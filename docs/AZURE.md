@@ -1,6 +1,6 @@
 # Azure: what Tethra runs on, and the startup-credit rules
 
-_Updated 2026-12-08 (inventory read from Azure Resource Manager the same day).
+_Updated 2026-12-08 (inventory read from Azure Resource Manager the same day; owner answers incorporated).
 Previous revision: 2026-08-21._
 
 This repo is **public**. This file holds resource names, regions, SKUs and how
@@ -37,10 +37,10 @@ maintainer, and don't resize, delete or downgrade anything here (see
 | `tethrastorage` (Storage, StorageV2) | East US | Standard_LRS | Azure Files share `tethra-sync-data` (100 GiB quota) mounted as the sync server's `/data` | **Live, wired** |
 | `tethra-site` (Static Web App) | East US 2 | Standard | Marketing/download site from `site/`, deployed by `deploy-site.yml` | **Live, wired** |
 | `tethra-signing` (Artifact Signing, ex-Trusted Signing) | East US | Basic ($9.99/mo) | Windows code signing in `release.yml`; profile `tethra-public-trust`, subject `CN=Biz Inbound Inc.`, endpoint `https://eus.codesigning.azure.net/` | **Live, wired** |
-| `tethra-openai` (Azure OpenAI, S0) | East US | S0, no deployments yet | Target for the built-in **Azure OpenAI** Assist preset (`crates/core/data/assist_providers.json`) | Live, preset wired, **no model deployed** |
-| `anthony-3564-resource` / project `anthony-3564` (Foundry AI Services) | East US 2 | S0, GlobalStandard deployments (GPT-5.4 family, DeepSeek V4/V4.1 Flash, Kimi, Mistral, Grok, MAI) | Models for agents running on `tethra-vm` and Anthony's personal Assist | Live, not referenced by repo code |
+| `tethra-openai` (Azure OpenAI, S0) | East US | S0 | Supplies the API key that **OpenClaw and Hermes** (the maintainer's agents on `tethra-vm`) use. **Not a Tethra app feature yet**; the repo's built-in Azure OpenAI Assist preset (`crates/core/data/assist_providers.json`) is a separate, bring-your-own-key option | Live; used by the VM agents, not by app code |
+| `anthony-3564-resource` / project `anthony-3564` (Foundry AI Services) | East US 2 | S0, GlobalStandard deployments (GPT-5.4 family, DeepSeek V4/V4.1 Flash, Kimi, Mistral, Grok, MAI) | Extra models (GPT-5.4 family, DeepSeek, Kimi, Grok, Mistral, MAI) for the agents on `tethra-vm` | Live, not referenced by repo code |
 | `tethra-vm` (Linux VM) | East US | Standard_D4as_v7, Ubuntu 24.04, 256 GB Premium data disk `tethra-vm-data` | Always-on remote host reached over SSH; runs the maintainer's AI agents (Hermes, OpenClaw) against the Foundry models and serves as a real host for Tethra's agent/reattach workflow. Data disk is for nightly agent backups | **Live** (dogfood host, not app infra) |
-| `tethra-win` (Windows 11 Pro VM) | East US | Standard_D4as_v7 | Windows 11 host, most likely for Windows installer/signing and SSH-to-Windows QA (purpose to be confirmed) | **Live** (test host) |
+| `tethra-win` (Windows 11 Pro VM) | East US | Standard_D4as_v7 | The maintainer's personal Windows machine, used for **trading** and possibly other things later. **Not part of the Tethra product**; it does not build, sign or test Tethra. Never wire it into CI or docs as app infra | **Live** (personal) |
 | `tethra-pg` (PostgreSQL Flexible Server 18) | Canada Central | Standard_B2s Burstable, 32 GB, no HA | Reserved for Phase 2 accounts / entitlements. No Tethra schema yet (default DBs only) | Live, **not wired** |
 | `tethra-api-plan` (App Service plan, Linux) + `tethra-accounts` (web app) | East US | **B3** | Future accounts + Stripe/entitlements API (ROADMAP Phase 2). Currently runs a placeholder container | Live (2026-12-07), **not wired** |
 | `tethra-pubsub` (Web PubSub) | East US | Standard_S1, 1 unit | Planned realtime push: "agent waiting / agent done" notifications to a user's other devices, sync change fan-out | Live (2026-12-07), **not wired** |
@@ -48,20 +48,20 @@ maintainer, and don't resize, delete or downgrade anything here (see
 | `tethra-kv` (Key Vault) | East US | Standard | Server-side secrets for the Azure-hosted services (sync token, future accounts API secrets). Never readable by the desktop app | Live |
 | `tethra-insights` (Application Insights) + `workspacetethraprod*` (Log Analytics) + `dcr-tethra-vms` (Data Collection Rule, Azure Monitor agents on both VMs) | East US | pay-as-you-go | Telemetry for server-side components and VM monitoring. The desktop app sends **no** telemetry | Live |
 | `vault-mt2xhots` (Recovery Services vault) | East US | RS0 Standard | Daily backup of both VMs | Live |
-| `snap-tethra-vm-data-20261207` (snapshot) | East US | Standard_LRS | Safety snapshot taken before the data-disk resize | Live (can be deleted later by a human) |
+| `snap-tethra-vm-data-20261207` (snapshot) | East US | Standard_LRS, incremental | Safety snapshot taken before the data-disk resize | Live. **Keep for now**; see "Snapshot decision rule" |
 | Networking: `vnet-eastus-1/2`, NSGs, Standard public IPs, `tethra-vm_key` SSH key | East US | Standard | VM connectivity | Live |
 
 ## How Tethra features map to Azure
 
 | Feature | Azure piece | Notes |
 |---|---|---|
-| Vault sync (Phase 2 prototype) | Container App `tethra-sync`, ACR, Azure Files | Server only ever sees ciphertext. Container needs `TETHRA_SYNC_ALLOW_ENROLL=true` or `TETHRA_SYNC_TOKEN`; `serve` refuses to start with neither. Data dir is the Azure Files mount (`TETHRA_SYNC_DATA=/data`). |
+| Vault sync (Phase 2 prototype) | Container App `tethra-sync`, ACR, Azure Files | Server only ever sees ciphertext. **Open enrollment is intentional for now**: the container runs with `TETHRA_SYNC_ALLOW_ENROLL=true`. Don't turn it off or add a token requirement without the maintainer. `serve` refuses to start with neither enrollment nor `TETHRA_SYNC_TOKEN`. Data dir is the Azure Files mount (`TETHRA_SYNC_DATA=/data`). |
 | Windows releases | Artifact Signing | Tauri `signCommand` + `artifact-signing-cli`; see [`UPDATES.md`](UPDATES.md). |
 | Website / downloads | Static Web App `tethra-site` | Deployed from `site/` on push. |
 | Assist (BYOK LLM) | Azure OpenAI `tethra-openai` or the Foundry project | Key lives in local app settings only; never in JS, never synced. |
 | Accounts, billing, entitlements (Phase 2, not built) | App Service `tethra-accounts`, PostgreSQL `tethra-pg`, Redis `tethra-redis`, Key Vault | Keep the vault promise: accounts store identity + entitlements only, never vault plaintext or keys. |
 | Cross-device "agent needs you" alerts (not built) | Web PubSub `tethra-pubsub` | Payloads must be metadata-only (session ID, state), never terminal contents. |
-| Dogfood + QA hosts | `tethra-vm`, `tethra-win` | Treat as remote hosts, not app infrastructure. |
+| Dogfood host | `tethra-vm` | A remote host, not app infrastructure. `tethra-win` is a personal trading VM and is unrelated to the product. |
 
 ## Access (names only; values live in GitHub Actions secrets, Key Vault, or app settings)
 
@@ -94,9 +94,15 @@ maintainer, and don't resize, delete or downgrade anything here (see
    was wrong.)
 3. **Milestone 3 grants a one-time two-year credit extension.** Current credit
    expiry is **2027-04-13**.
-4. As of 2026-12-07 the counted services are VMs, PostgreSQL, Storage, App
-   Service, Web PubSub, Container Registry (Premium) and Redis, targeting the
-   $50k tier. AI model usage is deliberately **not** relied on for the count.
+4. Microsoft counts a workload per Azure **service** (billing service name),
+   not per resource, and checks spend daily. Microsoft support's last review
+   (case closed 2026-11-17, repeated by the Startups advisor on 2026-12-08)
+   named only PostgreSQL, Storage and Trusted/Artifact Signing as qualifying,
+   and did not list Virtual Machines, so whether VMs count is unconfirmed. The
+   maintainer's own plan (2026-12-07) targets the $50k tier with VMs,
+   PostgreSQL, Storage, App Service, Web PubSub, Container Registry (Premium)
+   and Redis. AI model usage is deliberately **not** relied on for the count.
+   Microsoft has not confirmed a clock start date or the current tier deadline.
    So: **do not downsize SKUs, stop VMs, drop ACR back to Basic, or delete
    these resources**, even if Azure Advisor suggests it. Cost-cutting is the
    maintainer's call only.
@@ -104,12 +110,29 @@ maintainer, and don't resize, delete or downgrade anything here (see
    from Tethra (accounts API, alerts, rate limiting). Wiring them is legitimate
    roadmap work, not busywork.
 
+## Snapshot decision rule
+
+`snap-tethra-vm-data-20261207` is an incremental Standard_LRS snapshot of the
+`tethra-vm` data disk taken before it was grown from 64 GB to 256 GB. It is not
+a separate counted workload: snapshots and disks bill under the **Storage**
+service, which is already one workload. It adds only cents per day.
+
+- **Keep it** while the resized disk is still new, and while Storage's daily
+  spend has little headroom over the $1/day threshold (the file share itself
+  costs almost nothing; Storage is carried mostly by the data disk).
+- **Delete it only** after a human confirms (a) the resized disk and its
+  backups have been healthy for at least a week, and (b) Storage's daily spend
+  stays comfortably above $1 without the snapshot. Savings are negligible, so
+  there is no urgency.
+- Never delete or shrink the data disk to save money; that is what keeps
+  Storage above the threshold.
+
 ## Planned vs. live, in one line each
 
 - **Live and used by code:** sync Container App, ACR, Azure Files, Static Web
   App, Artifact Signing, Azure OpenAI preset.
 - **Live, waiting for code:** PostgreSQL, App Service accounts API, Web PubSub,
   Redis, Key Vault (server secrets).
-- **Live, supporting:** VMs, backups, monitoring, Foundry models.
+- **Live, supporting:** `tethra-vm` (agents), Azure OpenAI key and Foundry models for those agents, backups, monitoring. `tethra-win` is personal (trading), not product.
 - **Considered, not created:** Azure AI Search (Basic), scheduled Foundry
   agent jobs on `tethra-vm`.
