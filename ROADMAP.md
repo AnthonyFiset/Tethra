@@ -1,9 +1,9 @@
 # Tethra roadmap
 
-_Revision 8 — 2026-08-31 (v0.5.0 shipped: the visual overhaul — Warp blocks ×
-Termius organization, invisible tmux, full-screen agent handling, real-app QA
-harness). Current plan. Filename stays `ROADMAP.md`; bump the revision line,
-not the name._
+_Revision 9 — 2026-12-08 (v0.5.0 shipped 2026-08-31; Nov 14 sync-server fix for
+empty device-auth records on Azure Files; Azure resources provisioned for Phase 2
+but not yet wired into code). Current plan. Filename stays `ROADMAP.md`; bump the
+revision line, not the name._
 
 _Supersedes archived `docs/archive/ROADMAP-v2.md` / `ROADMAP-v3.md`._
 
@@ -104,6 +104,26 @@ restore across reload/restart, and the real-app QA harness
 (`scripts/app-drive.mjs`, docs/QA.md §1a) that gates terminal work in the live
 WKWebView. See `CHANGELOG.md` and PR #2. The Windows-native pass and command
 history search originally penciled for v0.5.0 move to v0.6.0.
+
+### Post-v0.5.0 fix — 2026-11-14
+Sync-server bug fix: empty device-auth records on Azure Files no longer crash
+enrollment. The session store wrote zero-length files when the filesystem
+returned early from a write; the fix ensures full record persistence.
+
+### Azure resources for Phase 2 — provisioned 2026-12-07, not yet wired into code
+
+PostgreSQL Flexible Server 18 (`tethra-pg`, Canada Central, Standard_B2s), App
+Service (`tethra-accounts` on `tethra-api-plan`, B3, East US), Azure Cache for
+Redis (`tethra-redis`, Standard C0, East US), Azure Web PubSub (`tethra-pubsub`,
+Standard S1, East US), and Key Vault (`tethra-kv`) are live. No Tethra schema
+exists in PostgreSQL yet, the accounts API runs a placeholder container, Redis
+and Web PubSub are unused, and Key Vault holds only server-side secrets for the
+sync server. See `docs/AZURE.md` for the full inventory and credit rules.
+
+**Phase 2 work** (hosted sync tier, accounts, Stripe entitlements, cross-device
+realtime alerts) is blocked on an owner decision about per-vault namespacing and
+enrollment. **The vault promise is non-negotiable:** the server must never see
+plaintext vault data or keys. Accounts store identity + entitlements only.
 
 ---
 
