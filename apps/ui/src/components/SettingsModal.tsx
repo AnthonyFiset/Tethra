@@ -20,6 +20,7 @@ import {
   getLoginShell,
   getMaterialPref,
   getTerminalBell,
+  getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
   getTerminalCursorStyle,
@@ -36,6 +37,7 @@ import {
   setLoginShell,
   setMaterialPref,
   setTerminalBell,
+  setTerminalBlocksUi,
   setTerminalCopyOnSelect,
   setTerminalCursorBlink,
   setTerminalCursorStyle,
@@ -600,6 +602,7 @@ function TerminalSection(): React.JSX.Element {
   const [copyOnSelect, setCopyOnSelect] = useState(() =>
     getTerminalCopyOnSelect(),
   );
+  const [blocksUi, setBlocksUi] = useState(() => getTerminalBlocksUi());
   const [bell, setBell] = useState(() => getTerminalBell());
 
   function apply(): void {
@@ -771,6 +774,17 @@ function TerminalSection(): React.JSX.Element {
         }}
       />
       <ToggleRow
+        title="Command bar & block headers"
+        detail="Warp-style bottom input box and OSC 133 block overlays (off = direct terminal)"
+        defaultOn={DEFAULTS.blocksUi}
+        checked={blocksUi}
+        onChange={(on) => {
+          setBlocksUi(on);
+          setTerminalBlocksUi(on);
+          apply();
+        }}
+      />
+      <ToggleRow
         title="Audible bell"
         detail="Stored preference — visual BEL handling comes with notifications"
         defaultOn={DEFAULTS.bell}
@@ -795,6 +809,7 @@ function TerminalSection(): React.JSX.Element {
           setCursorStyle(DEFAULTS.cursorStyle);
           setScrollback(DEFAULTS.scrollback);
           setCopyOnSelect(DEFAULTS.copyOnSelect);
+          setBlocksUi(DEFAULTS.blocksUi);
           setBell(DEFAULTS.bell);
           apply();
         }}

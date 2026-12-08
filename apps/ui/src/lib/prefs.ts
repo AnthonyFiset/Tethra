@@ -15,6 +15,7 @@ const KEYS = {
   cursorStyle: "tethra.terminal.cursorStyle",
   scrollback: "tethra.terminal.scrollback",
   copyOnSelect: "tethra.terminal.copyOnSelect",
+  blocksUi: "tethra.terminal.blocksUi",
   bell: "tethra.terminal.bell",
   notifyWaiting: "tethra.notify.waiting",
   notifyDone: "tethra.notify.done",
@@ -46,6 +47,12 @@ export const DEFAULTS = {
   cursorStyle: "bar" as CursorStylePref,
   scrollback: 10_000,
   copyOnSelect: false,
+  /**
+   * Direct terminal by default: typing goes straight to the terminal engine
+   * with no focus-stealing bottom input mirror or DOM row-blanking overlay.
+   * Users can opt back into Warp-style command bar & block headers in Settings.
+   */
+  blocksUi: false,
   bell: false,
   notifyWaiting: true,
   notifyDone: false,
@@ -134,6 +141,30 @@ export function getTerminalCopyOnSelect(): boolean {
 
 export function setTerminalCopyOnSelect(on: boolean): void {
   writeString(KEYS.copyOnSelect, on ? "1" : "0");
+}
+
+const blocksUiListeners = new Set<(enabled: boolean) => void>();
+
+export function getTerminalBlocksUi(): boolean {
+  const raw = readString(KEYS.blocksUi);
+  if (raw === null || raw === undefined) return DEFAULTS.blocksUi;
+  return raw === "1" || raw === "true";
+}
+
+export function setTerminalBlocksUi(on: boolean): void {
+  writeString(KEYS.blocksUi, on ? "1" : "0");
+  for (const listener of blocksUiListeners) {
+    listener(on);
+  }
+}
+
+export function subscribeTerminalBlocksUi(
+  listener: (enabled: boolean) => void,
+): () => void {
+  blocksUiListeners.add(listener);
+  return () => {
+    blocksUiListeners.delete(listener);
+  };
 }
 
 export function getTerminalFontFamily(): string {
@@ -306,5 +337,6 @@ export function resetTerminalPrefs(): void {
   setTerminalCursorStyle(DEFAULTS.cursorStyle);
   setTerminalScrollback(DEFAULTS.scrollback);
   setTerminalCopyOnSelect(DEFAULTS.copyOnSelect);
+  setTerminalBlocksUi(DEFAULTS.blocksUi);
   setTerminalBell(DEFAULTS.bell);
 }

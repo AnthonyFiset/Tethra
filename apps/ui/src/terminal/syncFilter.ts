@@ -1,24 +1,20 @@
 /**
- * Filter PTY bytes for agent TUI scroll-jump (M12.2).
+ * Filter PTY bytes for DEC 2026 synchronized output edge cases.
  *
- * Claude Code / Codex / Copilot redraw with DEC 2026 sync blocks that contain
- * ED2 (`CSI 2 J`) / ED3 (`CSI 3 J`). With `scrollOnEraseInDisplay` xterm.js
- * pushes the erased screen into scrollback and yanks viewportY on every
- * frame (xtermjs/xterm.js#5801). Native terminals feel fine.
+ * With `scrollOnEraseInDisplay: false` (xterm 6's standard default) and xterm
+ * 6's built-in DEC 2026 (`synchronizedOutput`) support, `ED2` (`CSI 2 J`)
+ * clears the viewport in place without pushing frames into scrollback and
+ * without needing cursor-clobbering `ESC 7`/`ESC 8` rewrites.
  *
- * Inside a sync block ED2 is REWRITTEN — not dropped — as "home + erase
- * below" wrapped in DECSC/DECRC, which clears the same cells without the
- * scrollback push. Dropping it (the previous behaviour) left every stale
- * row on screen and the next frame painted over them: Claude Code through
- * tmux (inline, no alt screen) rendered its logo and rules across leftover
- * shell text — "warped, lines everywhere". ED3 (wipe scrollback) inside a
- * sync block is still dropped. `clear`, vim, htop are unaffected — they
- * don't use mode 2026.
+ * This filter only drops `ED3` (`CSI 3 J`, wipe scrollback) emitted *inside*
+ * a `CSI ? 2026 h … l` synchronized frame, while properly passing through
+ * OSC and DCS (including tmux passthrough `ESC P tmux; … ESC \`) without
+ * losing parser state.
  *
- * Stateful across chunks (CSI may split on flush boundaries).
+ * Stateful across chunks (escape sequences may split on flush boundaries).
  */
 
-type State = "ground" | "esc" | "csi";
+type State = "ground" | "esc" | "csi" | "osc" | "osc_esc" | "dcs" | "dcs_esc";
 
 export class SyncClearFilter {
   private state: State = "ground";
@@ -50,10 +46,40 @@ export class SyncClearFilter {
             // CSI
             this.state = "csi";
             this.csi = "";
+          } else if (byte === 0x5d) {
+            // OSC — pass through verbatim until BEL or ST
+            out.push(0x1b, byte);
+            this.state = "osc";
+          } else if (byte === 0x50) {
+            // DCS (e.g. tmux passthrough) — pass through verbatim until ST
+            out.push(0x1b, byte);
+            this.state = "dcs";
           } else {
             out.push(0x1b, byte);
             this.state = "ground";
           }
+          break;
+        case "osc":
+          out.push(byte);
+          if (byte === 0x07) {
+            this.state = "ground";
+          } else if (byte === 0x1b) {
+            this.state = "osc_esc";
+          }
+          break;
+        case "osc_esc":
+          out.push(byte);
+          this.state = byte === 0x5c ? "ground" : "osc";
+          break;
+        case "dcs":
+          out.push(byte);
+          if (byte === 0x1b) {
+            this.state = "dcs_esc";
+          }
+          break;
+        case "dcs_esc":
+          out.push(byte);
+          this.state = byte === 0x5c ? "ground" : "dcs";
           break;
         case "csi": {
           // Collect until a final byte (0x40–0x7E).
@@ -64,25 +90,14 @@ export class SyncClearFilter {
             this.csi = "";
             this.handleCsi(params, final, out);
           } else if (byte >= 0x20 && byte <= 0x3f) {
-            // Parameter / intermediate bytes
             this.csi += String.fromCharCode(byte);
             if (this.csi.length > 64) {
-              // Pathological — emit and reset
-              out.push(0x1b, 0x5b);
-              for (let c = 0; c < this.csi.length; c++) {
-                out.push(this.csi.charCodeAt(c));
-              }
-              out.push(byte);
+              emitRawCsi(this.csi, byte, out);
               this.state = "ground";
               this.csi = "";
             }
           } else {
-            // Invalid — emit what we buffered
-            out.push(0x1b, 0x5b);
-            for (let c = 0; c < this.csi.length; c++) {
-              out.push(this.csi.charCodeAt(c));
-            }
-            out.push(byte);
+            emitRawCsi(this.csi, byte, out);
             this.state = "ground";
             this.csi = "";
           }
@@ -100,9 +115,6 @@ export class SyncClearFilter {
     this.inSync = false;
   }
 
-  /**
-   * Emit or swallow a completed CSI. Sync-block ED2/ED3 are dropped.
-   */
   private handleCsi(params: string, final: string, out: number[]): void {
     // DEC private mode set/reset: CSI ? 2026 h/l
     if (params.startsWith("?") && (final === "h" || final === "l")) {
@@ -117,26 +129,24 @@ export class SyncClearFilter {
       return;
     }
 
-    // ED: CSI Ps J — Ps defaults to 0
+    // ED3 inside a synchronized frame: drop scrollback wipe mid-redraw.
     if (final === "J" && !params.includes("?")) {
       const ps = params === "" ? "0" : (params.split(";")[0] ?? "0");
       if (this.inSync && ps === "3") {
-        // Drop ED3 inside sync blocks — wiping scrollback mid-frame.
-        return;
-      }
-      if (this.inSync && ps === "2") {
-        // ED2 → DECSC, CUP 1;1, ED0, DECRC: clears the whole screen with no
-        // scrollback push (the scroll yank) and the cursor stays put.
-        out.push(0x1b, 0x37); // ESC 7
-        emitCsi("1;1", "H", out);
-        emitCsi("", "J", out);
-        out.push(0x1b, 0x38); // ESC 8
         return;
       }
     }
 
     emitCsi(params, final, out);
   }
+}
+
+function emitRawCsi(params: string, lastByte: number, out: number[]): void {
+  out.push(0x1b, 0x5b);
+  for (let c = 0; c < params.length; c++) {
+    out.push(params.charCodeAt(c));
+  }
+  out.push(lastByte);
 }
 
 function emitCsi(params: string, final: string, out: number[]): void {

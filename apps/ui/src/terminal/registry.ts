@@ -6,8 +6,14 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { readClipboardText, writeClipboardText } from "../lib/ipc";
 import {
+  readClipboardText,
+  sendTerminalInput,
+  writeClipboardText,
+} from "../lib/ipc";
+import {
+  DEFAULTS,
+  getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
   getTerminalCursorStyle,
@@ -16,6 +22,7 @@ import {
   getTerminalLigatures,
   getTerminalLineHeight,
   getTerminalScrollback,
+  setTerminalFontSize,
 } from "../lib/prefs";
 import {
   debugBlockState,
@@ -28,9 +35,9 @@ import {
   readActiveShellInputLine,
   refreshActiveBlock,
   notifyTuiChange,
-  sessionScreenApp,
 } from "./blocks";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
+import type { TerminalEngineAdapter } from "./engine";
 import {
   SCROLLBACK_LINE_CAP,
   loadScrollbackSnapshot,
@@ -40,8 +47,10 @@ import { SyncClearFilter } from "./syncFilter";
 import { themeFromAppTokens } from "./theme";
 import {
   bindInjectGates,
+  deviceReportDropActive,
   looksLikeDeviceReport,
   stripDeviceReports,
+  stripEscDeviceReports,
 } from "./inject";
 
 interface TerminalRecord {
@@ -57,13 +66,12 @@ interface TerminalRecord {
   cwd?: string;
   /** Last git branch from shell integration (OSC 133;G), when reported. */
   gitBranch?: string;
-  /** Strips ED2/ED3 inside DEC 2026 sync blocks (agent TUI scroll-jump). */
+  /** Strips ED3 inside DEC 2026 sync blocks. */
   syncFilter: SyncClearFilter;
   /** Full-screen-app signals parsed from the output stream. */
   tui: TuiState;
-  /** One-shot post-attach scrollback sweep (see writeTerminal). */
-  attachSweepTimer?: number;
-  attachSwept?: boolean;
+  /** True after first fitted resize has been sent to the backend PTY. */
+  initialResizeSent?: boolean;
   disposables: { dispose(): void }[];
 }
 
@@ -188,8 +196,16 @@ if (import.meta.env.DEV && typeof window !== "undefined") {
   ) => noteSubmittedCommand(sessionId, cmd);
 }
 const encoder = new TextEncoder();
-/** Last non-empty selection per session (survives menu-bar focus/selection clear). */
-const lastSelections = new Map<string, string>();
+/** Short-lived selection cache so macOS menu-bar / context-menu focus loss doesn't drop Copy. */
+const lastSelections = new Map<
+  string,
+  { text: string; at: number; clearedAt?: number }
+>();
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /mac/i.test(navigator.platform || navigator.userAgent);
+}
 /** Drop xterm onData until this timestamp (ms) — blocks dialog click-through junk. */
 const inputSuppressedUntil = new Map<string, number>();
 /** Global gate — covers every session, including stale onData closures. */
@@ -291,18 +307,20 @@ export function createTerminal(
     cursorBlink: getTerminalCursorBlink(),
     cursorStyle: getTerminalCursorStyle(),
     convertEol: false,
-    // Bracketed paste stays enabled so shells that request it get it.
+    // Bracketed paste stays enabled so shells & agents that request it get it.
     ignoreBracketedPasteMode: false,
-    // macOS Option sends meta for readline / agent keybindings.
+    // macOS Option sends meta for readline / agent keybindings, while
+    // Option+click/drag forces selection even in mouse-tracking coding agents.
     macOptionIsMeta: true,
+    macOptionClickForcesSelection: true,
     fontFamily,
     fontSize,
     lineHeight,
     letterSpacing: 0,
     scrollback: getTerminalScrollback(),
-    // iTerm/Terminal.app–like ED2: push cleared viewport into scrollback instead
-    // of nuking it (xterm default). Softens agent full-redraw scroll yanks.
-    scrollOnEraseInDisplay: true,
+    // Standard xterm/Warp/Ghostty behavior: ED2 clears the viewport in place
+    // instead of pushing agent redraw frames into scrollback and yanking view.
+    scrollOnEraseInDisplay: false,
     scrollOnUserInput: true,
     theme: themeFromAppTokens(),
   });
@@ -318,7 +336,13 @@ export function createTerminal(
   terminal.loadAddon(unicode11);
   terminal.unicode.activeVersion = "11";
 
-  const clipboard = new ClipboardAddon();
+  // Route OSC 52 clipboard requests through Tauri's native NSPasteboard plugin
+  // instead of WKWebView's flaky navigator.clipboard.
+  const clipboard = new ClipboardAddon(undefined, {
+    readText: () => readClipboardText(),
+    writeText: (_selection, text) =>
+      writeClipboardText(text).then(() => undefined),
+  });
   terminal.loadAddon(clipboard);
 
   const serialize = new SerializeAddon();
@@ -326,6 +350,82 @@ export function createTerminal(
 
   const search = new SearchAddon();
   terminal.loadAddon(search);
+
+  // macOS native terminal keybindings + coding-agent Shift+Enter support.
+  terminal.attachCustomKeyEventHandler((event) => {
+    // Shift+Enter → ESC+CR (standard multi-line newline in Claude Code, Codex,
+    // OpenCode, zsh, bash — matches Warp/Ghostty/iTerm2).
+    if (
+      event.key === "Enter" &&
+      event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey
+    ) {
+      if (event.type === "keydown") {
+        event.preventDefault();
+        lastSelections.delete(sessionId);
+        inputHandlers.get(sessionId)?.onInput(encoder.encode("\x1b\r"));
+      }
+      return false;
+    }
+
+    if (isMacPlatform() && event.metaKey && !event.ctrlKey && !event.altKey) {
+      const k = event.key.toLowerCase();
+      // Standard macOS terminal line-editing chords (Warp / iTerm2 / Terminal.app).
+      if (event.key === "Backspace" && !event.shiftKey) {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          inputHandlers.get(sessionId)?.onInput(new Uint8Array([0x15]));
+        }
+        return false;
+      }
+      if (event.key === "ArrowLeft" && !event.shiftKey) {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          inputHandlers.get(sessionId)?.onInput(new Uint8Array([0x01]));
+        }
+        return false;
+      }
+      if (event.key === "ArrowRight" && !event.shiftKey) {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          inputHandlers.get(sessionId)?.onInput(new Uint8Array([0x05]));
+        }
+        return false;
+      }
+      // ⌘+ / ⌘- / ⌘0 font zoom.
+      if (event.key === "=" || event.key === "+") {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          setTerminalFontSize(getTerminalFontSize() + 1);
+          applyTerminalPrefs();
+        }
+        return false;
+      }
+      if (event.key === "-") {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          setTerminalFontSize(getTerminalFontSize() - 1);
+          applyTerminalPrefs();
+        }
+        return false;
+      }
+      if (k === "0") {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          setTerminalFontSize(DEFAULTS.fontSize);
+          applyTerminalPrefs();
+        }
+        return false;
+      }
+      // Let all other macOS ⌘ chords (⌘C, ⌘V, ⌘F, ⌘K, ⌘W, ⌘B, ⌘1–9, ⌘\, …)
+      // bubble cleanly to the app/menu without xterm emitting stray bytes.
+      return false;
+    }
+
+    return true;
+  });
 
   const disposables: { dispose(): void }[] = [];
   disposables.push(
@@ -412,33 +512,43 @@ export function createTerminal(
     if (inputIsSuppressed(sessionId)) return;
 
     // Always drop pure DA / OSC color replies — never legitimate typing.
-    // These fire when the host (or xterm theme) queries cursor/color/DA and
-    // xterm answers via onData; bash runs them as `1;2c…rgb:…` commands.
+    // Outside modal-inject gates, strip only genuine ESC-prefixed replies so
+    // ordinary text like `1;2c` or `>c` is never mangled.
     if (looksLikeDeviceReport(data)) return;
 
-    // Always strip known report sequences even when mixed with real input
-    // (ESC forms or ESC-stripped mash glued to typed text).
-    const payload = stripDeviceReports(data);
+    const payload = deviceReportDropActive()
+      ? stripDeviceReports(data)
+      : stripEscDeviceReports(data);
     if (!payload) return;
     if (looksLikeDeviceReport(payload)) return;
 
+    lastSelections.delete(sessionId);
     inputHandlers.get(sessionId)?.onInput(encoder.encode(payload));
   });
   terminal.onSelectionChange(() => {
     const text = terminal.getSelection();
-    // Keep last non-empty selection — macOS menu-bar clicks clear xterm
-    // selection before Edit→Copy runs.
-    if (text) lastSelections.set(sessionId, text);
-    if (!getTerminalCopyOnSelect()) return;
-    if (text) void writeClipboardText(text);
+    if (text) {
+      lastSelections.set(sessionId, { text, at: Date.now() });
+      if (getTerminalCopyOnSelect()) void writeClipboardText(text);
+    } else {
+      const prev = lastSelections.get(sessionId);
+      if (prev && !prev.clearedAt) {
+        prev.clearedAt = Date.now();
+      }
+    }
   });
   terminal.onResize(({ cols, rows }) => {
     const record = terminals.get(sessionId);
     if (!record) return;
     window.clearTimeout(record.resizeTimer);
+    if (!record.initialResizeSent) {
+      record.initialResizeSent = true;
+      inputHandlers.get(sessionId)?.onResize(cols, rows);
+      return;
+    }
     record.resizeTimer = window.setTimeout(() => {
       inputHandlers.get(sessionId)?.onResize(cols, rows);
-    }, 100);
+    }, 60);
   });
 
   const record: TerminalRecord = {
@@ -559,103 +669,98 @@ export function fitTerminal(sessionId: string): void {
   scheduleBlockOverlaySync(sessionId);
 }
 
-/** Serialize PTY writes + OSC 133 marker flushes per session.
- * Block events must apply only after preceding `terminal.write` bytes land;
- * flushing markers while a write is in flight parked them on the wrong row
- * (raw PS1 leaks, ls-output mistaken for commandText). */
-const terminalOpTail = new Map<string, Promise<void>>();
-
-function enqueueTerminalOp(sessionId: string, op: () => Promise<void>): void {
-  const prev = terminalOpTail.get(sessionId) ?? Promise.resolve();
-  const next = prev.then(op, op);
-  terminalOpTail.set(sessionId, next);
-  void next.finally(() => {
-    if (terminalOpTail.get(sessionId) === next) {
-      terminalOpTail.delete(sessionId);
-    }
-  });
-}
-
-/**
- * Attaching to a live tmux replays the mux screen; when a full-screen agent
- * (Claude Code etc.) owns it, the cursor churn scrolls banner fragments and
- * blank rows into xterm scrollback — a phantom scrollbar over junk. The real
- * history lives in tmux (PgUp), so once the replay settles, wipe whatever
- * scrollback it produced. One-shot per attach; skipped when the session is a
- * plain shell (its replayed prompt rows are legitimate history) or the user
- * has already scrolled up.
- */
-const ATTACH_SWEEP_MS = 1500;
-
-function scheduleAttachSweep(sessionId: string, record: TerminalRecord): void {
-  if (record.attachSwept || record.attachSweepTimer !== undefined) return;
-  record.attachSweepTimer = window.setTimeout(() => {
-    const rec = terminals.get(sessionId);
-    if (!rec) return;
-    rec.attachSweepTimer = undefined;
-    rec.attachSwept = true;
-    const buf = rec.terminal.buffer.active;
-    if (
-      sessionScreenApp(sessionId) &&
-      buf.type === "normal" &&
-      buf.baseY > 0 &&
-      buf.viewportY === buf.baseY
-    ) {
-      // ED3 wipes scrollback only — the replayed screen stays put.
-      rec.terminal.write("\x1b[3J");
-      rec.terminal.scrollToBottom();
-    }
-  }, ATTACH_SWEEP_MS);
-}
-
 export function writeTerminal(
   sessionId: string,
   data: number[] | Uint8Array,
 ): void {
   const record = terminals.get(sessionId);
   if (!record) return;
-  scheduleAttachSweep(sessionId, record);
   const raw = data instanceof Uint8Array ? data : Uint8Array.from(data);
-  enqueueTerminalOp(sessionId, () => {
-    const current = terminals.get(sessionId);
-    if (!current) return Promise.resolve();
-    const bytes = current.syncFilter.push(raw);
-    if (bytes.length === 0) {
-      refreshActiveBlock(sessionId, current.terminal);
-      scheduleBlockOverlaySync(sessionId);
-      return Promise.resolve();
-    }
-    return new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        if (import.meta.env.DEV) {
-          const tail = new TextDecoder()
-            .decode(bytes.slice(-40))
-            .replace(/\u001b/g, "~");
-          recordOpLog("W", `${bytes.length}b tail=${JSON.stringify(tail)}`);
-        }
-        refreshActiveBlock(sessionId, current.terminal);
+  const bytes = record.syncFilter.push(raw);
+  if (bytes.length === 0) return;
+
+  // Feed xterm's native FIFO WriteBuffer directly — avoids stalling every
+  // chunk behind a JS Promise/timeout round trip under heavy agent streaming.
+  if (getTerminalBlocksUi() || import.meta.env.DEV) {
+    record.terminal.write(bytes, () => {
+      if (import.meta.env.DEV) {
+        const tail = new TextDecoder()
+          .decode(bytes.slice(-40))
+          .replace(/\u001b/g, "~");
+        recordOpLog("W", `${bytes.length}b tail=${JSON.stringify(tail)}`);
+      }
+      if (getTerminalBlocksUi()) {
+        refreshActiveBlock(sessionId, record.terminal);
         scheduleBlockOverlaySync(sessionId);
-        resolve();
-      };
-      current.terminal.write(bytes, done);
-      // Safety: never stall the OSC marker queue if xterm skips the callback.
-      window.setTimeout(done, 500);
+      }
     });
+  } else {
+    record.terminal.write(bytes);
+  }
+}
+
+/**
+ * Apply queued OSC 133 phases at the exact FIFO boundary after all preceding
+ * `terminal.write` bytes have been parsed into the xterm buffer.
+ */
+export function scheduleFlushBlockPhases(sessionId: string): void {
+  const term = getTerminalInstance(sessionId);
+  if (!term) return;
+  term.write("", () => {
+    const live = getTerminalInstance(sessionId);
+    if (!live) return;
+    flushBlockPhases(sessionId, live);
+    if (getTerminalBlocksUi()) {
+      refreshActiveBlock(sessionId, live);
+      scheduleBlockOverlaySync(sessionId);
+    }
   });
 }
 
-/** Apply queued OSC 133 phases after all prior writes for this session. */
-export function scheduleFlushBlockPhases(sessionId: string): void {
-  enqueueTerminalOp(sessionId, async () => {
-    const term = getTerminalInstance(sessionId);
-    if (!term) return;
-    flushBlockPhases(sessionId, term);
-    refreshActiveBlock(sessionId, term);
-    scheduleBlockOverlaySync(sessionId);
-  });
+const PASTE_CHUNK_BYTES = 4096;
+
+/**
+ * Native terminal paste: honors live DEC bracketed-paste mode (`?2004h`),
+ * normalizes line endings to CR (`\r`), prevents bracketed-paste breakout
+ * (`\x1b[201~`), never mangles ordinary text with device-report regexes,
+ * and chunks large pastes so macOS PTY / SSH buffers never stall or drop.
+ */
+export async function pasteTerminalText(
+  sessionId: string,
+  text: string,
+): Promise<void> {
+  const record = terminals.get(sessionId);
+  if (!record || !text) return;
+
+  const normalized = text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
+  let payload: string;
+  if (record.terminal.modes.bracketedPasteMode) {
+    // Defend against bracketed-paste breakout sequences inside pasted text.
+    const safe = normalized.replace(/\u001b\[201~/g, "");
+    payload = `\u001b[200~${safe}\u001b[201~`;
+  } else {
+    // Without bracketed paste, strip raw escape sequences so untrusted text
+    // cannot inject terminal control commands, while preserving all content.
+    payload = normalized
+      .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+      .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, "")
+      .replace(/\u001b[PX^_][^\u001b]*\u001b\\/g, "")
+      .replace(/\u001b/g, "");
+  }
+  if (!payload) return;
+
+  lastSelections.delete(sessionId);
+  const bytes = encoder.encode(payload);
+  for (let offset = 0; offset < bytes.length; offset += PASTE_CHUNK_BYTES) {
+    const chunk = bytes.subarray(offset, offset + PASTE_CHUNK_BYTES);
+    await sendTerminalInput(sessionId, chunk, { force: true });
+    if (offset + PASTE_CHUNK_BYTES < bytes.length) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 2));
+    }
+  }
+  if (!getTerminalBlocksUi()) {
+    record.terminal.focus();
+  }
 }
 
 /** Re-apply prefs from localStorage to every live terminal. */
@@ -679,6 +784,7 @@ export function applyTerminalPrefs(): void {
       }
       logTerminalMetrics(sessionId, record.terminal);
     }
+    scheduleBlockOverlaySync(sessionId);
   }
 }
 
@@ -850,10 +956,9 @@ export function writeTerminalMessage(sessionId: string, message: string): void {
 export function clearTerminalViewport(sessionId: string): void {
   const record = terminals.get(sessionId);
   if (!record) return;
-  enqueueTerminalOp(sessionId, () => {
+  record.terminal.write("", () => {
     record.terminal.clear();
     scheduleBlockOverlaySync(sessionId);
-    return Promise.resolve();
   });
 }
 
@@ -892,17 +997,28 @@ export function getTerminalSelection(sessionId: string): string {
   return terminals.get(sessionId)?.terminal.getSelection() ?? "";
 }
 
-/** Live selection, or last non-empty selection if the menu bar cleared it. */
+/**
+ * Live selection, or a freshly-cleared selection when macOS menu-bar / context
+ * menu focus loss cleared xterm right before Copy ran. Never returns stale
+ * selections from earlier in the session.
+ */
 export function getTerminalSelectionForCopy(sessionId: string): string {
   const live = getTerminalSelection(sessionId);
   if (live) return live;
-  return lastSelections.get(sessionId) ?? "";
+  const cached = lastSelections.get(sessionId);
+  if (!cached) return "";
+  if (!document.hasFocus()) return cached.text;
+  if (cached.clearedAt != null && Date.now() - cached.clearedAt < 250) {
+    return cached.text;
+  }
+  return "";
 }
 
 export async function copyTerminalSelection(
   sessionId: string,
+  explicitText?: string,
 ): Promise<boolean> {
-  const text = getTerminalSelectionForCopy(sessionId);
+  const text = explicitText || getTerminalSelectionForCopy(sessionId);
   if (!text) return false;
   return writeClipboardText(text);
 }
@@ -911,11 +1027,9 @@ export function disposeTerminal(sessionId: string): void {
   const record = terminals.get(sessionId);
   if (!record) return;
   window.clearTimeout(record.resizeTimer);
-  window.clearTimeout(record.attachSweepTimer);
   inputSuppressedUntil.delete(sessionId);
   inputHandlers.delete(sessionId);
   lastSelections.delete(sessionId);
-  terminalOpTail.delete(sessionId);
   disposeBlockTracker(sessionId);
   record.syncFilter.reset();
   for (const disposable of record.disposables) {
@@ -928,6 +1042,31 @@ export function disposeTerminal(sessionId: string): void {
   record.terminal.dispose();
   terminals.delete(sessionId);
 }
+
+/** Phase 1 adapter implementing the engine-agnostic surface boundary. */
+export const xtermEngineAdapter: TerminalEngineAdapter = {
+  capabilities: {
+    kind: "xterm",
+    gpuAccelerated: false,
+    nativeClipboard: true,
+    synchronizedOutput: true,
+    bracketedPaste: true,
+    osc52Clipboard: true,
+  },
+  create: (sessionId, callbacks) => {
+    createTerminal(sessionId, callbacks);
+  },
+  attach: attachTerminal,
+  write: writeTerminal,
+  paste: pasteTerminalText,
+  getSelectionForCopy: getTerminalSelectionForCopy,
+  copySelection: (sessionId) => copyTerminalSelection(sessionId),
+  focus: focusTerminal,
+  fit: fitTerminal,
+  clear: clearTerminal,
+  reset: resetTerminal,
+  dispose: disposeTerminal,
+};
 
 /**
  * Snapshot scrollback for a project before disposing the UI terminal.

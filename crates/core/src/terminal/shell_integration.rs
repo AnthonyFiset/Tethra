@@ -254,12 +254,15 @@ if command -v tmux >/dev/null 2>&1; then
   cat > "$_tc" <<'TETHRA_TMUX_EOF'
 set -g status off
 set -g allow-passthrough on
+set -g set-clipboard on
 set -sg escape-time 0
 set -g focus-events on
+setw -g aggressive-resize on
 set -g default-terminal "tmux-256color"
 set -ga terminal-overrides ",*256col*:Tc"
 set -ga terminal-overrides ",*:smcup@:rmcup@"
 set -g history-limit 100000
+run-shell -b 'tmux -L tethra set -s extended-keys on 2>/dev/null || true'
 setw -g monitor-bell on
 set -g visual-bell off
 set -g bell-action any
@@ -277,7 +280,8 @@ TETHRA_TMUX_EOF
   # alternate screen (tmux draws inline like a plain shell), passthrough on
   # so OSC 133/7 marks reach the app. Fails harmlessly when no server runs —
   # then `new-session -f` below boots the server WITH this conf.
-  tmux -L tethra set -g status off \; set -g allow-passthrough on \; set -sg escape-time 0 \; set -g focus-events on \; set -ga terminal-overrides ',*:smcup@:rmcup@' \; set -g history-limit 100000 2>/dev/null || true
+  tmux -L tethra set -g status off \; set -g allow-passthrough on \; set -g set-clipboard on \; set -sg escape-time 0 \; set -g focus-events on \; setw -g aggressive-resize on \; set -ga terminal-overrides ',*:smcup@:rmcup@' \; set -g history-limit 100000 2>/dev/null || true
+  tmux -L tethra set -s extended-keys on 2>/dev/null || true
   # Sessions from builds that predate the OSC passthrough emitter can never
   # show block chrome again — replace them once; stamped sessions are kept.
   if tmux -L tethra has-session -t '{name}' 2>/dev/null; then

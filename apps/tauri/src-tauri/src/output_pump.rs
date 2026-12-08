@@ -18,10 +18,11 @@ use uuid::Uuid;
 
 use crate::{AgentAttentionState, TerminalBlockPhase, TerminalEvent, TerminalEventEnvelope};
 
-const FLUSH_INTERVAL: Duration = Duration::from_millis(8);
+const FLUSH_INTERVAL: Duration = Duration::from_millis(6);
 const MAX_CHUNK: usize = 64 * 1024;
-const MAX_PENDING: usize = 256 * 1024;
-const DROPPED_MARKER: &[u8] = b"\r\n\x1b[33m[output dropped: terminal fell behind]\x1b[0m\r\n";
+const MAX_PENDING: usize = 1024 * 1024;
+const DROPPED_MARKER: &[u8] =
+    b"\r\n\x1b[0m\x1b[33m[output dropped: terminal fell behind]\x1b[0m\r\n";
 
 fn encode_b64(data: &[u8]) -> String {
     use base64::Engine;
@@ -153,11 +154,59 @@ fn flush_one(pending: &mut Vec<u8>, app: &AppHandle, session_id: &str, dropped: 
 
 fn drop_middle(pending: &mut Vec<u8>) {
     let edge = (MAX_PENDING.saturating_sub(DROPPED_MARKER.len())) / 2;
-    let tail_start = pending.len().saturating_sub(edge);
+    let raw_head_end = edge.min(pending.len());
+    let head_end = safe_head_end(pending, raw_head_end);
+
+    let raw_tail_start = pending.len().saturating_sub(edge).max(head_end);
+    let tail_start = safe_tail_start(pending, raw_tail_start);
+
     let tail = pending[tail_start..].to_vec();
-    pending.truncate(edge);
+    pending.truncate(head_end);
     pending.extend_from_slice(DROPPED_MARKER);
     pending.extend_from_slice(&tail);
+}
+
+/// Trim `limit` backwards so we never slice in the middle of a UTF-8 codepoint
+/// or leave an unfinished ESC sequence dangling right before the drop marker.
+fn safe_head_end(buf: &[u8], mut limit: usize) -> usize {
+    if limit >= buf.len() {
+        return buf.len();
+    }
+    // Step back across UTF-8 continuation bytes (10xxxxxx) and their lead byte
+    // if the codepoint spans `limit`.
+    let mut back = 0usize;
+    while limit > 0 && back < 4 && (buf[limit] & 0b1100_0000) == 0b1000_0000 {
+        limit -= 1;
+        back += 1;
+    }
+    // If an ESC appeared right before `limit`, trim before it so we never split
+    // a CSI/OSC sequence in half.
+    let scan_from = limit.saturating_sub(32);
+    if let Some(rel_esc) = buf[scan_from..limit].iter().rposition(|&b| b == 0x1b) {
+        let esc_idx = scan_from + rel_esc;
+        // If there is no newline after that ESC, drop back to before the ESC.
+        if !buf[esc_idx..limit].contains(&b'\n') {
+            limit = esc_idx;
+        }
+    }
+    limit
+}
+
+/// Advance `start` forward to the next clean line boundary (when nearby) or a
+/// valid UTF-8 lead byte so the terminal never parses half of an ANSI sequence
+/// or half of a multi-byte character after a backpressure drop.
+fn safe_tail_start(buf: &[u8], mut start: usize) -> usize {
+    if start >= buf.len() {
+        return buf.len();
+    }
+    let search_end = (start + 4096).min(buf.len());
+    if let Some(rel_nl) = buf[start..search_end].iter().position(|&b| b == b'\n') {
+        return start + rel_nl + 1;
+    }
+    while start < buf.len() && (buf[start] & 0b1100_0000) == 0b1000_0000 {
+        start += 1;
+    }
+    start
 }
 
 #[cfg(test)]
@@ -174,5 +223,22 @@ mod tests {
                 .windows(DROPPED_MARKER.len())
                 .any(|window| window == DROPPED_MARKER)
         );
+    }
+
+    #[test]
+    fn middle_drop_preserves_utf8_and_ansi_boundaries() {
+        let line = "hello \x1b[38;2;120;200;255m🚀漢字\x1b[0m world\r\n";
+        let mut bytes = Vec::with_capacity(MAX_PENDING + 4096);
+        while bytes.len() <= MAX_PENDING + 2048 {
+            bytes.extend_from_slice(line.as_bytes());
+        }
+        drop_middle(&mut bytes);
+        assert!(bytes.len() <= MAX_PENDING);
+        assert!(
+            std::str::from_utf8(&bytes).is_ok(),
+            "dropped output must remain valid UTF-8"
+        );
+        let text = String::from_utf8(bytes).expect("utf8");
+        assert!(text.contains("[output dropped: terminal fell behind]"));
     }
 }

@@ -1,5 +1,6 @@
 import type { Terminal } from "@xterm/xterm";
 import { writeClipboardText } from "../lib/ipc";
+import { getTerminalBlocksUi } from "../lib/prefs";
 import { armShellInjectGate } from "./inject";
 import type { BlockChromeSnapshot, BlockChromeEntry } from "./blocks";
 import { getBlockChromeSnapshot, sessionScreenApp } from "./blocks";
@@ -52,22 +53,25 @@ export function setBlockOverlayHost(
 }
 
 export function scheduleBlockOverlaySync(sessionId: string): void {
-  if (!hosts.has(sessionId)) return;
-  // Pre-paint coalescing: a microtask runs before the browser paints the
-  // frame xterm just rendered, so covers/headers land in the SAME paint.
-  // rAF ran a frame later and flashed raw PS1/output for ~16ms on every
-  // write burst (visible on ls and on session attach).
+  const host = hosts.get(sessionId);
+  if (!host) return;
+  if (!getTerminalBlocksUi()) {
+    if (host.root.childElementCount > 0) {
+      host.root.replaceChildren();
+    }
+    return;
+  }
   if (pendingSync.has(sessionId)) return;
-  pendingSync.set(sessionId, 1);
-  queueMicrotask(() => {
+  const rafId = window.requestAnimationFrame(() => {
     pendingSync.delete(sessionId);
     syncBlockOverlay(sessionId);
   });
+  pendingSync.set(sessionId, rafId);
 }
 
 export function disposeBlockOverlay(sessionId: string): void {
   const pending = pendingSync.get(sessionId);
-  if (pending != null) cancelAnimationFrame(pending);
+  if (pending != null) window.cancelAnimationFrame(pending);
   pendingSync.delete(sessionId);
   const host = hosts.get(sessionId);
   if (host) {
@@ -181,9 +185,14 @@ function clampedFrame(
 
 function syncBlockOverlay(sessionId: string): void {
   const host = hosts.get(sessionId);
+  if (!host) return;
+  if (!getTerminalBlocksUi()) {
+    if (host.root.childElementCount > 0) host.root.replaceChildren();
+    return;
+  }
   const snapshot = getBlockChromeSnapshot(sessionId);
-  if (!host || !snapshot) {
-    host?.root.replaceChildren();
+  if (!snapshot) {
+    host.root.replaceChildren();
     return;
   }
 

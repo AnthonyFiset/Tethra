@@ -80,14 +80,15 @@ export function TerminalView({
     if (!container) return;
 
     attachTerminal(sessionId, container);
-    let fitTimer: number | undefined;
+    let fitRaf: number | undefined;
     const observer = new ResizeObserver(() => {
       if (!visibleRef.current) return;
-      window.clearTimeout(fitTimer);
-      fitTimer = window.setTimeout(() => {
+      if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
+      fitRaf = window.requestAnimationFrame(() => {
+        fitRaf = undefined;
         fitTerminal(sessionId);
         scheduleBlockOverlaySync(sessionId);
-      }, 180);
+      });
     });
     observer.observe(container);
 
@@ -98,7 +99,7 @@ export function TerminalView({
 
     return () => {
       observer.disconnect();
-      window.clearTimeout(fitTimer);
+      if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
       setBlockOverlayHost(sessionId, null, null);
     };
   }, [sessionId]);
@@ -184,7 +185,7 @@ export function TerminalView({
           ? "size-full"
           : cn(
               "absolute inset-0",
-              visible ? "z-10 block" : "-z-10 invisible",
+              visible ? "z-10 block" : "pointer-events-none -z-10 opacity-0",
             ),
       )}
       data-terminal-surface
@@ -192,6 +193,19 @@ export function TerminalView({
         boxShadow:
           chrome === "session" ? undefined : `inset 0 3px 0 0 ${color}`,
         backgroundColor: "var(--terminal-bg, #0d0d0d)",
+      }}
+      onPasteCapture={(event) => {
+        // Intercept native WKWebView paste on xterm's helper textarea so it
+        // routes through our single debounced pasteTerminalText path instead
+        // of double-pasting alongside macOS Edit → Paste.
+        const target = event.target as HTMLElement | null;
+        if (target && !target.closest(".xterm")) return;
+        const text = event.clipboardData?.getData("text/plain");
+        if (text) {
+          event.preventDefault();
+          event.stopPropagation();
+          onPaste?.(text);
+        }
       }}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -240,7 +254,7 @@ export function TerminalView({
           >
             <button
               {...itemProps(() => {
-                void copyTerminalSelection(sessionId);
+                void copyTerminalSelection(sessionId, menu.selection);
               }, !menu.selection)}
             >
               Copy

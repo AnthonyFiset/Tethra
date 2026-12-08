@@ -43,7 +43,11 @@ import { BlockMenuHost } from "./terminal/BlockMenuHost";
 import { HostFormModal } from "./hosts/HostFormModal";
 import { SshConfigImportModal } from "./hosts/SshConfigImportModal";
 import { SURFACE_NAV_EXPAND_MIN_PX } from "./lib/breakpoints";
-import { getIdleLockSecs, getLandingPref } from "./lib/prefs";
+import {
+  getIdleLockSecs,
+  getLandingPref,
+  getTerminalBlocksUi,
+} from "./lib/prefs";
 import {
   mergeAttention,
   type SessionAttention,
@@ -120,6 +124,7 @@ import {
   disposeTerminal,
   focusTerminal,
   getTerminalInstance,
+  pasteTerminalText,
   persistProjectScrollback,
   resetTerminal,
   restoreProjectScrollback,
@@ -1122,22 +1127,43 @@ function Workspace({
   }
 
   function pasteIntoTerminal(sessionId: string, text: string): void {
-    // Debounce: macOS may deliver both the keydown and the Edit→Paste.
+    // Debounce: macOS may deliver both Edit→Paste and DOM paste / keydown.
     const now = Date.now();
     if (now - lastTerminalPasteAt < 80) return;
     lastTerminalPasteAt = now;
-    injectShellText(sessionId, text, { run: false, clearLine: false });
+    void pasteTerminalText(sessionId, text);
   }
 
   function isEditableField(el: Element | null): boolean {
     if (!el || !(el instanceof HTMLElement)) return false;
-    // xterm keeps a hidden textarea for input — that is NOT a form field.
+    // xterm's hidden textarea and PromptPanel's mirrored input are terminal
+    // surfaces, NOT ordinary form fields — ⌘C / ⌘V must route to the terminal.
     if (el.closest(".xterm")) return false;
+    if (el.hasAttribute("data-tethra-prompt-input")) return false;
     return (
       el instanceof HTMLInputElement ||
       el instanceof HTMLTextAreaElement ||
       el.isContentEditable
     );
+  }
+
+  function setNativeInputValue(
+    el: HTMLInputElement | HTMLTextAreaElement,
+    value: string,
+    caret: number,
+  ): void {
+    const proto =
+      el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    if (setter) {
+      setter.call(el, value);
+    } else {
+      el.value = value;
+    }
+    el.setSelectionRange(caret, caret);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
   function handleMenuCommand(commandId: string): void {
@@ -1194,18 +1220,32 @@ function Workspace({
       case "edit.copy": {
         const el = document.activeElement;
         if (isEditableField(el)) {
-          const dom = window.getSelection()?.toString() ?? "";
-          if (dom) {
-            void writeClipboardText(dom).then((ok) => {
+          let selected = "";
+          if (
+            el instanceof HTMLInputElement ||
+            el instanceof HTMLTextAreaElement
+          ) {
+            const start = el.selectionStart ?? 0;
+            const end = el.selectionEnd ?? 0;
+            if (end > start) selected = el.value.slice(start, end);
+          }
+          if (!selected) {
+            selected = window.getSelection()?.toString() ?? "";
+          }
+          if (selected) {
+            void writeClipboardText(selected).then((ok) => {
               if (!ok) setError("Couldn't copy to the clipboard.");
             });
             break;
           }
         }
+        const domSelection = window.getSelection()?.toString() ?? "";
+        if (domSelection && !terminalActive) {
+          void writeClipboardText(domSelection);
+          break;
+        }
         if (terminalActive && active) {
-          void copyTerminalSelection(active.sessionId).then((ok) => {
-            if (!ok) setError("Nothing to copy — select text in the terminal first.");
-          });
+          void copyTerminalSelection(active.sessionId);
         }
         break;
       }
@@ -1213,18 +1253,16 @@ function Workspace({
         const el = document.activeElement;
         if (isEditableField(el)) {
           void readClipboardText().then((text) => {
-            if (!text) {
-              setError("Clipboard is empty.");
-              return;
-            }
+            if (!text) return;
             if (
               el instanceof HTMLInputElement ||
               el instanceof HTMLTextAreaElement
             ) {
               const start = el.selectionStart ?? el.value.length;
               const end = el.selectionEnd ?? el.value.length;
-              el.setRangeText(text, start, end, "end");
-              el.dispatchEvent(new Event("input", { bubbles: true }));
+              const next =
+                el.value.slice(0, start) + text + el.value.slice(end);
+              setNativeInputValue(el, next, start + text.length);
             } else {
               document.execCommand("insertText", false, text);
             }
@@ -1233,10 +1271,7 @@ function Workspace({
         }
         if (terminalActive && active) {
           void readClipboardText().then((text) => {
-            if (!text) {
-              setError("Clipboard is empty.");
-              return;
-            }
+            if (!text) return;
             pasteIntoTerminal(active.sessionId, text);
           });
         }
@@ -1325,6 +1360,9 @@ function Workspace({
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void onMenuCommand((commandId) => {
+      // Multi-window safety: macOS broadcasts menu-command globally; only the
+      // currently focused window should act on Edit→Copy/Paste, Close Tab, etc.
+      if (!document.hasFocus()) return;
       menuHandlerRef.current(commandId);
     }).then((fn) => {
       unlisten = fn;
@@ -1472,10 +1510,10 @@ function Workspace({
         ),
       );
       activateSession(sessionId);
-      // Reattach (restore/reconnect): the shell's prompt marks fired before
-      // we were attached, so block chrome would sit empty until the next
-      // command. Nudge a fresh prompt once the redraw has landed.
-      if (opts?.muxName) {
+      // Reattach (restore/reconnect): only nudge a fresh prompt when Warp block
+      // chrome is enabled — never send an unsolicited Enter into a live coding
+      // agent or half-typed command.
+      if (opts?.muxName && getTerminalBlocksUi()) {
         window.setTimeout(() => {
           void sendTerminalInput(sessionId, new Uint8Array([0x0d]), {
             force: true,
@@ -1503,7 +1541,8 @@ function Workspace({
     setError(undefined);
     setOpeningLocal(true);
     try {
-      const sessionId = await openLocalTerminal(80, 24);
+      const size = readLastPtySize();
+      const sessionId = await openLocalTerminal(size.cols, size.rows);
       wireTerminal(sessionId);
       void attachOutput(sessionId, "Local shell closed.");
       setTabs((current) => [
@@ -1617,8 +1656,13 @@ function Workspace({
       let kind: Tab["kind"];
       let cwdAlreadySet = false;
 
+      const initialSize = readLastPtySize();
       if (project.location.kind === "local") {
-        sessionId = await openLocalTerminal(80, 24, project.location.path);
+        sessionId = await openLocalTerminal(
+          initialSize.cols,
+          initialSize.rows,
+          project.location.path,
+        );
         hostId = "local";
         color = "#8B8B8B";
         kind = "local";
@@ -1632,7 +1676,11 @@ function Workspace({
         if (!host) {
           throw new Error("Project host is missing from the vault.");
         }
-        const opened = await openTerminal(host.id, 80, 24);
+        const opened = await openTerminal(
+          host.id,
+          initialSize.cols,
+          initialSize.rows,
+        );
         sessionId = opened.sessionId;
         agentForward = opened.agentForward;
         agentForwardHint = opened.agentForwardHint ?? undefined;
@@ -2260,7 +2308,14 @@ function Workspace({
         setZoomedId(undefined);
         return;
       }
-      if (!(event.metaKey || event.ctrlKey)) return;
+      const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+      // On macOS, app shortcuts MUST use ⌘ (metaKey) and NEVER Ctrl (ctrlKey)
+      // so Ctrl+C / Ctrl+V / Ctrl+W / Ctrl+K / Ctrl+B / Ctrl+I always reach
+      // shells, tmux, vim, and coding agents untouched.
+      const appMod = isMac
+        ? event.metaKey && !event.ctrlKey && !event.altKey
+        : event.ctrlKey && !event.metaKey && !event.altKey;
+      if (!appMod) return;
       // Cmd/Ctrl+Escape toggles Launcher ↔ Workspace (never kills sessions).
       if (event.key === "Escape") {
         event.preventDefault();
@@ -2275,6 +2330,7 @@ function Workspace({
       if (event.key.toLowerCase() === "b") {
         event.preventDefault();
         toggleRail();
+        return;
       }
       {
         // ⌘1…⌘9 jump straight to the nth session.
@@ -2301,17 +2357,14 @@ function Workspace({
           !isEditableField(document.activeElement);
         if (!inTerminal) return;
         // macOS: ⌘F. Win/Linux: Ctrl+Shift+F (plain Ctrl+F stays with the shell).
-        const isMac = navigator.platform.toLowerCase().includes("mac");
-        const wantFind = isMac
-          ? event.metaKey && !event.ctrlKey && !event.shiftKey
-          : event.ctrlKey && event.shiftKey;
+        const wantFind = isMac ? !event.shiftKey : event.shiftKey;
         if (wantFind) {
           event.preventDefault();
           setFindSessionId(tab.sessionId);
           return;
         }
       }
-      if (event.key.toLowerCase() === "c" && !event.shiftKey && status.unlocked) {
+      if (event.key.toLowerCase() === "c" && status.unlocked) {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2319,13 +2372,15 @@ function Workspace({
           tab &&
           (tab.kind === "terminal" || tab.kind === "local") &&
           !isEditableField(document.activeElement);
-        if (inTerminal) {
+        // macOS: ⌘C. Win/Linux: Ctrl+Shift+C (plain Ctrl+C sends SIGINT).
+        const wantCopy = isMac ? !event.shiftKey : event.shiftKey;
+        if (inTerminal && wantCopy) {
           event.preventDefault();
           void copyTerminalSelection(tab.sessionId);
           return;
         }
       }
-      if (event.key.toLowerCase() === "v" && !event.shiftKey && status.unlocked) {
+      if (event.key.toLowerCase() === "v" && status.unlocked) {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2333,7 +2388,9 @@ function Workspace({
           tab &&
           (tab.kind === "terminal" || tab.kind === "local") &&
           !isEditableField(document.activeElement);
-        if (inTerminal) {
+        // macOS: ⌘V. Win/Linux: Ctrl+Shift+V (plain Ctrl+V stays with shell/agent).
+        const wantPaste = isMac ? !event.shiftKey : event.shiftKey;
+        if (inTerminal && wantPaste) {
           event.preventDefault();
           void readClipboardText().then((text) => {
             if (text) pasteIntoTerminal(tab.sessionId, text);

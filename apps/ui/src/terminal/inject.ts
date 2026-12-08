@@ -47,15 +47,25 @@ export function deviceReportDropActive(): boolean {
 }
 
 /**
- * Strip Primary/Secondary DA and OSC 10–12 rgb color replies (xterm → PTY).
- * Safe to run on mixed user text: only known report shapes are removed.
+ * Strip ONLY real ESC-prefixed Primary/Secondary DA and OSC 10–12 color query
+ * replies (xterm → PTY). Safe for arbitrary user input — never touches normal
+ * typed text containing digits/semicolons/letters like `1;2c` or `>c`.
+ */
+export function stripEscDeviceReports(data: string): string {
+  return data
+    .replace(CSI_DA, "")
+    .replace(CSI_DA_SEC, "")
+    .replace(OSC_RGB, "");
+}
+
+/**
+ * Strip Primary/Secondary DA and OSC 10–12 rgb color replies, including
+ * ESC-stripped mash produced during modal teardown. Use only during gated UI
+ * injection — never on regular user paste or normal typing.
  */
 export function stripDeviceReports(data: string): string {
   return (
-    data
-      .replace(CSI_DA, "")
-      .replace(CSI_DA_SEC, "")
-      .replace(OSC_RGB, "")
+    stripEscDeviceReports(data)
       // ESC-stripped mash: 1;2c0;276;0c10;rgb:e8e8/e8e8/e8e811;rgb:0d0d/…
       .replace(BARE_DA, "")
       .replace(BARE_OSC_RGB, "")
@@ -74,15 +84,18 @@ export function stripDeviceReports(data: string): string {
 export function looksLikeDeviceReport(data: string): boolean {
   if (!data) return false;
 
-  const withoutReports = stripDeviceReports(data);
-  // Nothing report-shaped was removed — whatever remains (Enter, letters, …)
-  // is user input even if it has no printable characters.
+  // Outside a modal-inject gate, only classify real ESC-prefixed DA/OSC replies
+  // so ordinary user typing/paste is never dropped.
+  const withoutReports = deviceReportDropActive()
+    ? stripDeviceReports(data)
+    : stripEscDeviceReports(data);
   if (withoutReports === data) return false;
 
   const rest = withoutReports.replace(/[\s\u0000-\u001f\u007f]/g, "");
   if (rest.length === 0) return true;
-  // Tiny leftover residue that is still not a shell command
-  if (rest.length <= 8 && /^[\d;c?>/]+$/.test(rest)) return true;
+  if (deviceReportDropActive() && rest.length <= 8 && /^[\d;c?>/]+$/.test(rest)) {
+    return true;
+  }
   return false;
 }
 
