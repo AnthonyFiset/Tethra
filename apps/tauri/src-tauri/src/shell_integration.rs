@@ -123,6 +123,7 @@ fn write_bash_rcfile() -> std::io::Result<PathBuf> {
             }
         }
     }
+    body.push_str("type __tethra_hook >/dev/null 2>&1 && __tethra_hook\n");
     fs::write(&path, body)?;
     Ok(path)
 }

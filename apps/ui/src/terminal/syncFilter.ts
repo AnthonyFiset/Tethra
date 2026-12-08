@@ -21,6 +21,8 @@ export class SyncClearFilter {
   private csi = "";
   /** Inside CSI ? 2026 h … l */
   private inSync = false;
+  /** Inside alternate screen buffer (CSI ? 1049/1047/47 h … l). */
+  private inAlt = false;
 
   /**
    * Transform a chunk. Returns bytes safe to feed xterm (may be shorter).
@@ -108,15 +110,29 @@ export class SyncClearFilter {
     return Uint8Array.from(out);
   }
 
+  /**
+   * Called at a shell prompt boundary (OSC 133 D/A). Reports whether the
+   * preceding command left DEC 2026 sync or an alternate screen buffer open
+   * (e.g. a coding agent crashed / got killed before restoring modes), and
+   * clears both flags so subsequent output streams cleanly.
+   */
+  consumeStuckModes(): { wasInSync: boolean; wasInAlt: boolean } {
+    const res = { wasInSync: this.inSync, wasInAlt: this.inAlt };
+    this.inSync = false;
+    this.inAlt = false;
+    return res;
+  }
+
   /** Drop partial CSI / stuck sync state (reconnect, dispose). */
   reset(): void {
     this.state = "ground";
     this.csi = "";
     this.inSync = false;
+    this.inAlt = false;
   }
 
   private handleCsi(params: string, final: string, out: number[]): void {
-    // DEC private mode set/reset: CSI ? 2026 h/l
+    // DEC private mode set/reset: track DEC 2026 sync and alt-screen state.
     if (params.startsWith("?") && (final === "h" || final === "l")) {
       const modes = params
         .slice(1)
@@ -124,6 +140,13 @@ export class SyncClearFilter {
         .map((p) => p.trim());
       if (modes.includes("2026")) {
         this.inSync = final === "h";
+      }
+      if (
+        modes.includes("1049") ||
+        modes.includes("1047") ||
+        modes.includes("47")
+      ) {
+        this.inAlt = final === "h";
       }
       emitCsi(params, final, out);
       return;

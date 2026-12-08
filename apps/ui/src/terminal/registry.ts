@@ -122,6 +122,25 @@ export function getTuiState(sessionId: string): TuiState | undefined {
 }
 
 /**
+ * Synchronous FIFO boundary guard when a shell prompt / command-end mark
+ * arrives (`OSC 133;D` or `133;A`). If the preceding coding agent or TUI
+ * exited without closing DEC 2026 synchronized output or leaving the alternate
+ * screen buffer, enqueue the exact recovery sequence right BEFORE the shell
+ * prompt bytes land in xterm.
+ */
+export function recoverAtPromptBoundary(sessionId: string): void {
+  const record = terminals.get(sessionId);
+  if (!record) return;
+  const { wasInSync, wasInAlt } = record.syncFilter.consumeStuckModes();
+  if (!wasInSync && !wasInAlt) return;
+  const seq =
+    (wasInAlt ? "\u001b[?1049l" : "") +
+    (wasInSync ? "\u001b[?2026l" : "") +
+    "\u001b[?25h";
+  record.terminal.write(seq);
+}
+
+/**
  * Shell prompt reported — whatever ran before has given the screen back.
  * `agentLaunched` is NOT cleared here: the host shell's first prompt can
  * land after the launch script was sent (slow SSH shell start), which
@@ -131,6 +150,7 @@ export function getTuiState(sessionId: string): TuiState | undefined {
 export function resetTuiState(sessionId: string): void {
   const record = terminals.get(sessionId);
   if (!record) return;
+  record.syncFilter.consumeStuckModes();
   const t = record.tui;
   if (!t.sync && !t.mouse && !t.cursorHidden) return;
   t.sync = false;
