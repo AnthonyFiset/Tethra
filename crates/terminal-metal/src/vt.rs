@@ -594,9 +594,22 @@ impl TerminalEngine {
 
     pub fn clear_scrollback(&mut self) {
         self.flush_sync_buffer(true);
-        // Clear scrollback + viewport cleanly (same as Cmd+Shift+K).
-        self.processor
-            .advance(&mut self.term, b"\x1b[3J\x1b[2J\x1b[H");
+        if !self.in_alt_screen() {
+            let cur_row = self.term.grid().cursor.point.line.0;
+            let cur_col = self.term.grid().cursor.point.column.0;
+            // Reset any TUI scroll region, scroll lines above the prompt row off
+            // into history so the active prompt row lands cleanly at row 0,
+            // wipe scrollback + rows below row 0, and restore cursor column.
+            let mut seq = String::from("\x1b[r");
+            if cur_row > 0 {
+                seq.push_str(&format!("\x1b[{cur_row}S"));
+            }
+            seq.push_str("\x1b[2;1H\x1b[J\x1b[3J");
+            seq.push_str(&format!("\x1b[1;{}H", cur_col + 1));
+            self.processor.advance(&mut self.term, seq.as_bytes());
+        } else {
+            self.processor.advance(&mut self.term, b"\x1b[3J");
+        }
         self.term.selection = None;
         self.search_matches.clear();
         self.search_active = None;
@@ -1085,6 +1098,18 @@ mod tests {
         eng.feed(b"\x1b[?2026hstuck");
         assert!(eng.recover_at_prompt_boundary());
         assert!(!eng.in_alt_screen());
+    }
+
+    #[test]
+    fn clear_scrollback_keeps_active_prompt_row_at_top() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(b"line1\r\nline2\r\nroot@ubuntu:~# typed");
+        eng.clear_scrollback();
+        assert_eq!(eng.recent_text(24), "root@ubuntu:~# typed");
+        let snap = eng.snapshot(true, true);
+        assert_eq!(snap.history_size, 0);
+        assert_eq!(snap.cursor.row, 0);
+        assert_eq!(snap.cursor.col, 20);
     }
 
     #[test]

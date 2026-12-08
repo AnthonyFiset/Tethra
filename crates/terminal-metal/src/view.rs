@@ -598,9 +598,12 @@ impl TethraMetalTerminalView {
         );
 
         ivars.metal_layer.setContentsScale(scale as f64);
+        let cur_size = ivars.metal_layer.drawableSize();
         let dw = (bounds.size.width * scale as f64).round().max(1.0);
         let dh = (bounds.size.height * scale as f64).round().max(1.0);
-        ivars.metal_layer.setDrawableSize(CGSize::new(dw, dh));
+        if (cur_size.width - dw).abs() > 0.5 || (cur_size.height - dh).abs() > 0.5 {
+            ivars.metal_layer.setDrawableSize(CGSize::new(dw, dh));
+        }
 
         let (cols, rows) = ivars
             .renderer
@@ -651,9 +654,12 @@ impl TethraMetalTerminalView {
         let dw = (bounds.size.width * scale as f64).round().max(1.0) as u32;
         let dh = (bounds.size.height * scale as f64).round().max(1.0) as u32;
         ivars.metal_layer.setContentsScale(scale as f64);
-        ivars
-            .metal_layer
-            .setDrawableSize(CGSize::new(dw as f64, dh as f64));
+        let cur_size = ivars.metal_layer.drawableSize();
+        if (cur_size.width - dw as f64).abs() > 0.5 || (cur_size.height - dh as f64).abs() > 0.5 {
+            ivars
+                .metal_layer
+                .setDrawableSize(CGSize::new(dw as f64, dh as f64));
+        }
 
         let focused = ivars.shared.focused.load(Ordering::Relaxed);
         let blink_on = if ivars.shared.config.lock().cursor_blink {

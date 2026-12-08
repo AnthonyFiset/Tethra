@@ -15,7 +15,7 @@ use objc2_metal::{
     MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary,
     MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
     MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
-    MTLResourceOptions, MTLStoreAction, MTLViewport,
+    MTLResourceOptions, MTLStoreAction, MTLTexture, MTLViewport,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
@@ -54,6 +54,11 @@ struct GlyphInstance {
     _pad: [u32; 3],
 }
 
+// CPU/GPU instance strides must match the MSL structs below exactly.
+const _: () = assert!(std::mem::size_of::<QuadInstance>() == 32);
+const _: () = assert!(std::mem::size_of::<GlyphInstance>() == 64);
+const _: () = assert!(std::mem::size_of::<ViewportUniform>() == 16);
+
 const SHADER_SOURCE: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
@@ -70,13 +75,17 @@ struct QuadInstance {
     float4 color;
 };
 
+// NOTE: scalar padding only — `uint3` is 16-byte aligned in MSL and would
+// make the GPU stride 80 bytes instead of the 64 bytes Rust writes.
 struct GlyphInstance {
     float2 pos;
     float2 size;
     float4 uv;
     float4 color;
     uint is_color;
-    uint3 _pad;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 };
 
 struct QuadOut {
@@ -153,13 +162,15 @@ fragment float4 glyph_fragment(
 ) {
     constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
     if (in.is_color != 0u) {
-        float4 sample_c = color_tex.sample(s, in.uv);
-        return sample_c;
+        // color_tex holds premultiplied BGRA from CoreGraphics.
+        return color_tex.sample(s, in.uv);
     }
     float cov = mono_tex.sample(s, in.uv).r;
-    // Slight gamma lift for crisp dark-background Retina text contrast.
+    // Slight gamma lift for crisp dark-background Retina text contrast;
+    // output premultiplied RGB so both mono & color emoji share one blend mode.
     cov = pow(saturate(cov), 0.92);
-    return float4(in.color.rgb, in.color.a * cov);
+    float alpha = in.color.a * cov;
+    return float4(in.color.rgb * alpha, alpha);
 }
 "#;
 
@@ -288,7 +299,24 @@ impl MetalRenderer {
         let Some(drawable) = layer.nextDrawable() else {
             return;
         };
+        let target = drawable.texture();
+        let Some(cmd_buf) = self.encode(&target, snapshot, drawable_w, drawable_h) else {
+            return;
+        };
+        let drawable_proto: &ProtocolObject<dyn objc2_metal::MTLDrawable> =
+            ProtocolObject::from_ref(&*drawable);
+        cmd_buf.presentDrawable(drawable_proto);
+        cmd_buf.commit();
+    }
 
+    /// Encode a full frame into `target`; returns the uncommitted command buffer.
+    fn encode(
+        &mut self,
+        target: &ProtocolObject<dyn MTLTexture>,
+        snapshot: &RenderSnapshot,
+        drawable_w: u32,
+        drawable_h: u32,
+    ) -> Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
         let m = self.atlas.metrics;
         let pad_x = (PAD_X_PT * m.scale).round();
         let pad_y = (PAD_Y_PT * m.scale).round();
@@ -524,14 +552,11 @@ impl MetalRenderer {
             }
         }
 
-        let Some(cmd_buf) = self.queue.commandBuffer() else {
-            return;
-        };
+        let cmd_buf = self.queue.commandBuffer()?;
 
         let pass = MTLRenderPassDescriptor::renderPassDescriptor();
         let color_att = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-        let drawable_tex = drawable.texture();
-        color_att.setTexture(Some(&drawable_tex));
+        color_att.setTexture(Some(target));
         color_att.setLoadAction(MTLLoadAction::Clear);
         color_att.setStoreAction(MTLStoreAction::Store);
         color_att.setClearColor(MTLClearColor {
@@ -541,9 +566,7 @@ impl MetalRenderer {
             alpha: 1.0,
         });
 
-        let Some(encoder) = cmd_buf.renderCommandEncoderWithDescriptor(&pass) else {
-            return;
-        };
+        let encoder = cmd_buf.renderCommandEncoderWithDescriptor(&pass)?;
 
         encoder.setViewport(MTLViewport {
             originX: 0.0,
@@ -632,10 +655,7 @@ impl MetalRenderer {
         }
 
         encoder.endEncoding();
-        let drawable_proto: &ProtocolObject<dyn objc2_metal::MTLDrawable> =
-            ProtocolObject::from_ref(&*drawable);
-        cmd_buf.presentDrawable(drawable_proto);
-        cmd_buf.commit();
+        Some(cmd_buf)
     }
 
     fn ensure_quad_buffer(&mut self, needed: usize) {
@@ -664,6 +684,15 @@ impl MetalRenderer {
         } else {
             0
         };
+        // Verify Apple SF Mono also resolves cleanly via AppKit monospace font API.
+        let mut sf = MetalRenderer::new("SF Mono", 13.0, 1.0, 2.0).expect("SF Mono MetalRenderer");
+        let sf_g = sf.atlas.get_or_rasterize(&GlyphKey {
+            text: "A".into(),
+            bold: false,
+            italic: false,
+            wide: false,
+        });
+        assert!(!sf_g.empty);
     }
 }
 
@@ -689,7 +718,11 @@ fn build_pipeline(
     color_att.setBlendingEnabled(true);
     color_att.setRgbBlendOperation(MTLBlendOperation::Add);
     color_att.setAlphaBlendOperation(MTLBlendOperation::Add);
-    color_att.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+    color_att.setSourceRGBBlendFactor(if premultiplied_color_capable {
+        MTLBlendFactor::One
+    } else {
+        MTLBlendFactor::SourceAlpha
+    });
     color_att.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
     color_att.setSourceAlphaBlendFactor(if premultiplied_color_capable {
         MTLBlendFactor::One
@@ -849,6 +882,222 @@ fn emit_geometric_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vt::{RenderCell, RenderCursor};
+    use objc2_metal::{
+        MTLOrigin, MTLRegion, MTLSize, MTLStorageMode, MTLTextureDescriptor, MTLTextureUsage,
+    };
+
+    fn cell(col: u16, row: u16, ch: char, fg: Rgba, bg: Rgba) -> RenderCell {
+        RenderCell {
+            col,
+            row,
+            ch,
+            zerowidth: None,
+            fg,
+            bg,
+            bold: false,
+            italic: false,
+            underline: false,
+            double_underline: false,
+            strikeout: false,
+            wide: false,
+            wide_spacer: false,
+            selected: false,
+            search_match: false,
+            search_active: false,
+        }
+    }
+
+    /// Renders a row of 'H' glyphs OFFSCREEN and reads the pixels back: every
+    /// cell column must contain ink at its own position. A CPU/GPU instance
+    /// stride mismatch (the `uint3` padding bug) scatters glyphs and fails this.
+    #[test]
+    fn rendered_glyph_row_lands_in_every_cell_column() {
+        let mut r = MetalRenderer::new("JetBrains Mono", 13.0, 1.0, 2.0).expect("renderer");
+        let m = r.metrics();
+        let (w, h) = (1200u32, 300u32);
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                w as usize,
+                h as usize,
+                false,
+            )
+        };
+        desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        desc.setStorageMode(MTLStorageMode::Shared);
+        let tex = r.device().newTextureWithDescriptor(&desc).expect("texture");
+
+        let bg = Rgba::from_rgb(0x0d, 0x0d, 0x0d);
+        let fg = Rgba::from_rgb(0xff, 0xff, 0xff);
+        let n_cols = 24u16;
+        let cells: Vec<RenderCell> = (0..n_cols).map(|c| cell(c, 0, 'H', fg, bg)).collect();
+        let snap = RenderSnapshot {
+            cols: 100,
+            rows: 20,
+            background: bg,
+            cursor_color: fg,
+            cursor_text: bg,
+            selection_bg: bg,
+            search_match_bg: bg,
+            search_active_bg: bg,
+            scrollbar_thumb: bg,
+            cells,
+            cursor: RenderCursor {
+                col: 0,
+                row: 5,
+                shape: CursorStylePref::Bar,
+                visible: false,
+            },
+            display_offset: 0,
+            history_size: 0,
+            focused: true,
+            alt_screen: false,
+        };
+        let cmd = r.encode(&tex, &snap, w, h).expect("encode");
+        cmd.commit();
+        cmd.waitUntilCompleted();
+
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: w as usize,
+                height: h as usize,
+                depth: 1,
+            },
+        };
+        unsafe {
+            tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                NonNull::new(px.as_mut_ptr().cast()).unwrap(),
+                (w * 4) as usize,
+                region,
+                0,
+            );
+        }
+
+        let pad_x = (PAD_X_PT * m.scale).round();
+        let pad_y = (PAD_Y_PT * m.scale).round();
+        let y0 = pad_y as u32;
+        let y1 = (pad_y + m.height_px) as u32;
+        for c in 0..n_cols {
+            let x0 = (pad_x + c as f32 * m.width_px) as u32;
+            let x1 = (pad_x + (c as f32 + 1.0) * m.width_px) as u32;
+            let mut ink = 0u32;
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    let i = ((y * w + x) * 4) as usize;
+                    if px[i + 2] > 128 {
+                        ink += 1;
+                    }
+                }
+            }
+            assert!(
+                ink > 8,
+                "cell column {c} has no glyph ink (ink={ink}) — glyphs misplaced"
+            );
+        }
+        // Row 3 was never drawn: must be pure background.
+        let ys = (pad_y + 3.0 * m.height_px) as u32;
+        let ye = (pad_y + 4.0 * m.height_px) as u32;
+        for y in ys..ye {
+            for x in 0..w.min(400) {
+                let i = ((y * w + x) * 4) as usize;
+                assert!(px[i + 2] < 64, "stray ink at ({x},{y}) in an empty row");
+            }
+        }
+    }
+
+    /// Verify glyph vertical orientation isn't inverted: 'L' has wider horizontal
+    /// ink in its lower half (baseline foot) than in its upper half.
+    #[test]
+    fn rendered_l_glyph_is_right_side_up() {
+        let mut r = MetalRenderer::new("JetBrains Mono", 16.0, 1.0, 2.0).expect("renderer");
+        let m = r.metrics();
+        let (w, h) = (256u32, 160u32);
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                w as usize,
+                h as usize,
+                false,
+            )
+        };
+        desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        desc.setStorageMode(MTLStorageMode::Shared);
+        let tex = r.device().newTextureWithDescriptor(&desc).expect("texture");
+
+        let bg = Rgba::from_rgb(0x0d, 0x0d, 0x0d);
+        let fg = Rgba::from_rgb(0xff, 0xff, 0xff);
+        let snap = RenderSnapshot {
+            cols: 12,
+            rows: 4,
+            background: bg,
+            cursor_color: fg,
+            cursor_text: bg,
+            selection_bg: bg,
+            search_match_bg: bg,
+            search_active_bg: bg,
+            scrollbar_thumb: bg,
+            cells: vec![cell(0, 0, 'L', fg, bg)],
+            cursor: RenderCursor {
+                col: 0,
+                row: 1,
+                shape: CursorStylePref::Bar,
+                visible: false,
+            },
+            display_offset: 0,
+            history_size: 0,
+            focused: true,
+            alt_screen: false,
+        };
+        let cmd = r.encode(&tex, &snap, w, h).expect("encode");
+        cmd.commit();
+        cmd.waitUntilCompleted();
+
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: w as usize,
+                height: h as usize,
+                depth: 1,
+            },
+        };
+        unsafe {
+            tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                NonNull::new(px.as_mut_ptr().cast()).unwrap(),
+                (w * 4) as usize,
+                region,
+                0,
+            );
+        }
+
+        let pad_x = (PAD_X_PT * m.scale).round() as u32;
+        let pad_y = (PAD_Y_PT * m.scale).round() as u32;
+        let x0 = pad_x;
+        let x1 = (pad_x + m.width_px as u32).min(w);
+        let mid_y = pad_y + (m.height_px * 0.5) as u32;
+        let bot_y = (pad_y + m.height_px as u32).min(h);
+        let count_ink = |ya: u32, yb: u32| -> u32 {
+            let mut n = 0;
+            for y in ya..yb {
+                for x in x0..x1 {
+                    let i = ((y * w + x) * 4) as usize;
+                    if px[i + 2] > 128 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let top_ink = count_ink(pad_y, mid_y);
+        let bot_ink = count_ink(mid_y, bot_y);
+        assert!(
+            top_ink > 4 && bot_ink > top_ink,
+            "L orientation wrong: top={top_ink}, bot={bot_ink}"
+        );
+    }
 
     #[test]
     fn metal_shaders_compile_and_coretext_rasterizes_glyphs() {
@@ -876,5 +1125,14 @@ mod tests {
             assert!(!g.empty, "glyph {text:?} should have ink");
             assert_eq!(g.is_color, expect_color, "color mismatch for {text:?}");
         }
+        // Verify Apple SF Mono also resolves cleanly via AppKit monospace font API.
+        let mut sf = MetalRenderer::new("SF Mono", 13.0, 1.0, 2.0).expect("SF Mono MetalRenderer");
+        let sf_g = sf.atlas.get_or_rasterize(&GlyphKey {
+            text: "A".into(),
+            bold: false,
+            italic: false,
+            wide: false,
+        });
+        assert!(!sf_g.empty);
     }
 }

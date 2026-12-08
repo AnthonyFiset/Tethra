@@ -396,8 +396,10 @@ function ensureGlobalEventListener(): void {
   });
 }
 
+// Exclude tooltips (`[data-radix-popper-content-wrapper]` + `[role="tooltip"]`)
+// so hovering sidebar/titlebar buttons never blinks the Metal terminal.
 const PORTAL_SELECTOR =
-  '[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper], [cmdk-dialog]';
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [cmdk-dialog]';
 
 function ensurePortalOcclusionObserver(): void {
   if (portalObserverStarted || typeof document === "undefined") return;

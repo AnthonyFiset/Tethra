@@ -11,6 +11,7 @@ use std::ptr::{self, NonNull};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use objc2_app_kit::NSFont;
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFIndex, CFRetained, CFString, CGPoint, CGRect, CGSize,
     kCFBooleanTrue,
@@ -508,6 +509,13 @@ fn build_fonts(
 }
 
 fn load_ct_font(name: &str, size_px: f64) -> Option<CFRetained<CTFont>> {
+    // `SF Mono` does not resolve through `CTFontDescriptor::with_name_and_size`
+    // on macOS; AppKit's monospacedSystemFontOfSize returns the real SF Mono face.
+    if name.eq_ignore_ascii_case("SF Mono") {
+        let ns_font = NSFont::monospacedSystemFontOfSize_weight(size_px, 0.0);
+        let raw = objc2::rc::Retained::as_ptr(&ns_font) as *const CTFont;
+        return Some(unsafe { CFRetained::retain(NonNull::new(raw as *mut CTFont)?) });
+    }
     let cf_name = CFString::from_str(name);
     let desc = unsafe { CTFontDescriptor::with_name_and_size(&cf_name, size_px) };
     let font = unsafe { CTFont::with_font_descriptor(&desc, size_px, ptr::null()) };
@@ -656,8 +664,8 @@ fn rasterize_mono(
         );
         CGContext::set_allows_antialiasing(Some(&ctx), true);
         CGContext::set_should_antialias(Some(&ctx), true);
-        CGContext::set_allows_font_smoothing(Some(&ctx), true);
-        CGContext::set_should_smooth_fonts(Some(&ctx), true);
+        CGContext::set_allows_font_smoothing(Some(&ctx), false);
+        CGContext::set_should_smooth_fonts(Some(&ctx), false);
         CGContext::set_allows_font_subpixel_positioning(Some(&ctx), true);
         CGContext::set_should_subpixel_position_fonts(Some(&ctx), true);
         CGContext::set_rgb_fill_color(Some(&ctx), 1.0, 1.0, 1.0, 1.0);
