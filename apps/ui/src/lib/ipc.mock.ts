@@ -200,7 +200,7 @@ const state: {
     {
       id: "host-vm",
       label: "tethra-vm",
-      hostname: "52.150.38.5",
+      hostname: "192.0.2.10",
       port: 22,
       username: "anthony",
       hasPassword: false,
@@ -218,7 +218,7 @@ const state: {
     {
       id: "host-mini",
       label: "Mac mini",
-      hostname: "100.80.50.90",
+      hostname: "192.0.2.20",
       port: 22,
       username: "anthony",
       hasPassword: false,
@@ -235,10 +235,10 @@ const state: {
     },
     {
       id: "host-vps",
-      label: "VPS NLD",
-      hostname: "216.250.118.11",
+      label: "VPS Example",
+      hostname: "198.51.100.50",
       port: 22,
-      username: "root",
+      username: "deploy",
       hasPassword: true,
       identityId: "id-password",
       authKind: "password",
@@ -254,7 +254,7 @@ const state: {
     {
       id: "host-win",
       label: "tethra-win",
-      hostname: "20.114.7.32",
+      hostname: "203.0.113.30",
       port: 22,
       username: "anthony",
       hasPassword: false,

@@ -2,11 +2,12 @@
 
 _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT.md`](PROJECT.md) if needed._
 
-**As of:** 2026-08-31  
+**As of:** 2026-12-08  
 **Repo:** https://github.com/AnthonyFiset/Tethra (public)  
-**Branch / commit:** `main` (v0.5.0 merged from `visual-redesign`, PR #2)  
-**Latest tag:** `v0.5.0`  
-**Current task:** [`NEXT.md`](NEXT.md) — WebdriverIO real-app harness (build on `scripts/app-drive.mjs`)  
+**Branch / commit:** `main` (PR #3 merged Dec 8: Azure inventory + agent rules)  
+**Latest tag:** `v0.5.0` (shipped 2026-08-31)  
+**Latest fix:** 2026-11-14 sync-server fix for empty device-auth records on Azure Files  
+**Current task:** [`NEXT.md`](NEXT.md) — See candidate next tasks in priority order  
 **Status / plan:** [`ROADMAP.md`](ROADMAP.md) — **only** place milestone status lives
 
 > **v0.5.0 hard-won terminal facts** (don't relearn these):
@@ -94,6 +95,7 @@ Tab × = **detach**. Sidebar Kill = **kill mux**.
 
 ```bash
 scripts/ci-check.sh
+cargo test -p tethra-sync-server
 cargo test -p core --lib agents::
 cargo check -p tethra
 npm run typecheck --prefix apps/ui
@@ -101,6 +103,8 @@ npm run typecheck --prefix apps/ui
 # Desktop
 cd apps/tauri/src-tauri && npx --prefix ../../ui tauri dev
 ```
+
+**Full setup (Windows, Linux, iOS/Android status):** [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 **After any `inject.ts` / `registry.ts` onData change:**
 
@@ -114,10 +118,10 @@ cd apps/tauri/src-tauri && npx --prefix ../../ui tauri dev
 ## Release flow
 
 ```bash
-node scripts/set-version.mjs 0.3.0
+node scripts/set-version.mjs 0.6.0
 # commit
-git tag -a v0.3.0 -m "…"
-git push origin main && git push origin v0.3.0
+git tag -a v0.6.0 -m "…"
+git push origin main && git push origin v0.6.0
 # CI builds/signs/publishes latest.json (not a draft, not a prerelease)
 ```
 

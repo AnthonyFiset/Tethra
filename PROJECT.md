@@ -89,6 +89,7 @@ crates/
   platform/             # trait definitions ONLY. no impls.
   platform-desktop/     # keyring, dirs, desktop biometrics
   platform-ios/         # stub today. exists so the shape is obvious.
+  sync-server/          # HTTP vault sync server (optional; not the updater)
 apps/
   tauri/                # command handlers + event plumbing. glue only.
     src-tauri/

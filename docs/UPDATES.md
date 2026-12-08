@@ -8,11 +8,11 @@ for updates (vault sync over HTTP remains optional and separate).
 ## Release flow
 
 ```bash
-node scripts/set-version.mjs 0.3.0
-git commit -am "release: 0.3.0"
-git tag -a v0.3.0 -m "v0.3.0"
+node scripts/set-version.mjs 0.6.0
+git commit -am "release: 0.6.0"
+git tag -a v0.6.0 -m "v0.6.0"
 git push origin main
-git push origin v0.3.0
+git push origin v0.6.0
 # CI: require-ci → matrix builds → undraft release → latest.json live
 ```
 

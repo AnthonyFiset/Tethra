@@ -20,6 +20,8 @@ builds until Developer ID signing lands.
 
 Requirements: **Rust** (stable), **Node 22+** (see [`.nvmrc`](.nvmrc)).
 
+**Quick start (macOS / Linux):**
+
 ```bash
 git clone https://github.com/AnthonyFiset/Tethra.git
 cd Tethra
@@ -29,7 +31,10 @@ npx --prefix ../../ui tauri dev      # development
 # npx --prefix ../../ui tauri build  # release bundle
 ```
 
-Self-hosted vault sync (optional, Tailscale / LAN):
+**Per-platform setup (Windows, Linux system packages, iOS/Android status):**  
+See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+
+**Self-hosted vault sync (optional, Tailscale / LAN):**
 
 ```bash
 cargo build -p tethra-sync-server --release
