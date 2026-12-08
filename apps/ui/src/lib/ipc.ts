@@ -24,6 +24,7 @@ import type { IdentityProbeDto } from "./generated/IdentityProbeDto";
 import type { IdentitySummaryDto } from "./generated/IdentitySummaryDto";
 import type { MuxEnsureResultDto } from "./generated/MuxEnsureResultDto";
 import type { MissingToolDto } from "./generated/MissingToolDto";
+import type { NativeSearchResultDto } from "./generated/NativeSearchResultDto";
 import type { ProjectLocationDto } from "./generated/ProjectLocationDto";
 import type { ProjectSummaryDto } from "./generated/ProjectSummaryDto";
 import type { ProviderPresetDto } from "./generated/ProviderPresetDto";
@@ -58,6 +59,7 @@ export type {
   IdentityProbeDto,
   IdentitySummaryDto,
   MissingToolDto,
+  NativeSearchResultDto,
   MuxEnsureResultDto,
   ProjectLocationDto,
   ProjectSummaryDto,
@@ -472,17 +474,58 @@ export async function onAgentNotificationAction(
   };
 }
 
+export interface NativeTerminalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface NativeTerminalConfig {
+  fontFamily: string;
+  fontSize: number;
+  lineHeight: number;
+  cursorStyle: string;
+  cursorBlink: boolean;
+  scrollback: number;
+  copyOnSelect: boolean;
+}
+
+export type NativeTerminalAction =
+  | { kind: "copy" }
+  | { kind: "paste" }
+  | { kind: "assist"; selection?: string | null }
+  | { kind: "clear" }
+  | { kind: "find" }
+  | { kind: "splitRight" }
+  | { kind: "splitDown" }
+  | { kind: "closeTab" }
+  | { kind: "zoomDelta"; delta: number }
+  | { kind: "zoomReset" }
+  | { kind: "switchTab"; index: number };
+
+export type NativeTerminalUiEvent =
+  | { kind: "focused"; sessionId: string }
+  | { kind: "blurred"; sessionId: string }
+  | { kind: "resized"; sessionId: string; cols: number; rows: number }
+  | { kind: "cwd"; sessionId: string; cwd: string }
+  | { kind: "gitBranch"; sessionId: string; branch: string }
+  | { kind: "action"; sessionId: string; action: NativeTerminalAction };
+
 export function openTerminal(
   hostId: string,
   cols: number,
   rows: number,
   muxSession?: string,
+  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<OpenTerminalResultDto> {
   return invoke<OpenTerminalResultDto>("open_terminal", {
     hostId,
     cols,
     rows,
     muxSession: muxSession ?? null,
+    nativeEngine: opts?.nativeEngine ?? false,
+    nativeConfig: opts?.nativeConfig ?? null,
   });
 }
 
@@ -516,6 +559,7 @@ export function openLocalTerminal(
   cols: number,
   rows: number,
   cwd?: string,
+  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<string> {
   return invoke<string>("open_local_terminal", {
     cols,
@@ -523,6 +567,118 @@ export function openLocalTerminal(
     cwd,
     shell: getDefaultShell() || null,
     loginShell: getLoginShell(),
+    nativeEngine: opts?.nativeEngine ?? false,
+    nativeConfig: opts?.nativeConfig ?? null,
+  });
+}
+
+export function nativeTerminalAvailable(): Promise<boolean> {
+  return invoke<boolean>("native_terminal_available").catch(() => false);
+}
+
+export function nativeTerminalAttach(
+  sessionId: string,
+  rect: NativeTerminalRect,
+  visible: boolean,
+): Promise<[number, number]> {
+  return invoke<[number, number]>("native_terminal_attach", {
+    sessionId,
+    rect,
+    visible,
+  });
+}
+
+export function nativeTerminalSetFrame(
+  sessionId: string,
+  rect: NativeTerminalRect,
+  visible: boolean,
+): Promise<[number, number]> {
+  return invoke<[number, number]>("native_terminal_set_frame", {
+    sessionId,
+    rect,
+    visible,
+  });
+}
+
+export function nativeTerminalSetAllHidden(hidden: boolean): Promise<void> {
+  return invoke<void>("native_terminal_set_all_hidden", { hidden });
+}
+
+export function nativeTerminalFocus(sessionId: string): Promise<void> {
+  return invoke<void>("native_terminal_focus", { sessionId });
+}
+
+export function nativeTerminalUpdateConfig(
+  config: NativeTerminalConfig,
+): Promise<void> {
+  return invoke<void>("native_terminal_update_config", { config });
+}
+
+export function nativeTerminalPaste(
+  sessionId: string,
+  text?: string,
+): Promise<void> {
+  return invoke<void>("native_terminal_paste", {
+    sessionId,
+    text: text ?? null,
+  });
+}
+
+export function nativeTerminalGetSelection(sessionId: string): Promise<string> {
+  return invoke<string>("native_terminal_get_selection", { sessionId });
+}
+
+export function nativeTerminalCopySelection(
+  sessionId: string,
+): Promise<boolean> {
+  return invoke<boolean>("native_terminal_copy_selection", { sessionId });
+}
+
+export function nativeTerminalClear(sessionId: string): Promise<void> {
+  return invoke<void>("native_terminal_clear", { sessionId });
+}
+
+export function nativeTerminalReset(sessionId: string): Promise<void> {
+  return invoke<void>("native_terminal_reset", { sessionId });
+}
+
+export function nativeTerminalSearch(
+  sessionId: string,
+  query: string,
+  caseSensitive: boolean,
+  forward: boolean,
+): Promise<NativeSearchResultDto> {
+  return invoke<NativeSearchResultDto>("native_terminal_search", {
+    sessionId,
+    query,
+    caseSensitive,
+    forward,
+  });
+}
+
+export function nativeTerminalClearSearch(sessionId: string): Promise<void> {
+  return invoke<void>("native_terminal_clear_search", { sessionId });
+}
+
+export function nativeTerminalRecentText(
+  sessionId: string,
+  maxLines = 120,
+): Promise<string> {
+  return invoke<string>("native_terminal_recent_text", {
+    sessionId,
+    maxLines,
+  });
+}
+
+export function nativeTerminalDispose(sessionId: string): Promise<void> {
+  return invoke<void>("native_terminal_dispose", { sessionId });
+}
+
+export function onNativeTerminalEvent(
+  handler: (event: NativeTerminalUiEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<NativeTerminalUiEvent>("native-terminal-event", (event) => {
+    handler(event.payload);
   });
 }
 

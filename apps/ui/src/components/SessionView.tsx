@@ -11,6 +11,7 @@ import {
   subscribeBlockChanges,
 } from "../terminal/blocks";
 import { focusTerminal } from "../terminal/registry";
+import { isNativeMetalSession } from "../terminal/nativeMetal";
 import { PromptPanel } from "./PromptPanel";
 import { TerminalView } from "../terminal/TerminalView";
 
@@ -66,6 +67,7 @@ export function SessionView({
   sessionStartedAt,
 }: SessionViewProps): React.JSX.Element {
   const metaParts: string[] = [];
+  if (isNativeMetalSession(sessionId)) metaParts.push("Metal");
   if (connected) metaParts.push("tmux");
   if (sessionStartedAt) {
     metaParts.push(`up ${formatUptime(sessionStartedAt)}`);

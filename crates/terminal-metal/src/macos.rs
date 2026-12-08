@@ -1,0 +1,621 @@
+//! Safe macOS manager coordinating `TerminalEngine` state and `TethraMetalTerminalView`s.
+//!
+//! All `unsafe` AppKit / Metal / dispatch operations are encapsulated here so
+//! `apps/tauri/src-tauri` keeps `#![forbid(unsafe_code)]`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2_app_kit::{NSView, NSWindow};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
+use objc2_metal::MTLCreateSystemDefaultDevice;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::view::{SessionShared, TethraMetalTerminalView, read_pasteboard, write_pasteboard};
+use crate::vt::{CursorStylePref, TerminalEngine};
+
+pub type EventSink = Arc<dyn Fn(NativeTerminalEvent) + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeTerminalConfig {
+    pub font_family: String,
+    pub font_size: f64,
+    pub line_height: f64,
+    pub cursor_style: String,
+    pub cursor_blink: bool,
+    pub scrollback: usize,
+    pub copy_on_select: bool,
+}
+
+impl Default for NativeTerminalConfig {
+    fn default() -> Self {
+        Self {
+            font_family: "JetBrains Mono".into(),
+            font_size: 13.0,
+            line_height: 1.0,
+            cursor_style: "bar".into(),
+            cursor_blink: true,
+            scrollback: 10_000,
+            copy_on_select: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum NativeTerminalAction {
+    Copy,
+    Paste,
+    Assist { selection: Option<String> },
+    Clear,
+    Find,
+    SplitRight,
+    SplitDown,
+    CloseTab,
+    ZoomDelta { delta: i32 },
+    ZoomReset,
+    SwitchTab { index: usize },
+}
+
+#[derive(Debug, Clone)]
+pub enum NativeTerminalEvent {
+    Input {
+        session_id: Uuid,
+        data: Vec<u8>,
+    },
+    Resize {
+        session_id: Uuid,
+        cols: u32,
+        rows: u32,
+    },
+    Focused {
+        session_id: Uuid,
+    },
+    Blurred {
+        session_id: Uuid,
+    },
+    Cwd {
+        session_id: Uuid,
+        cwd: String,
+    },
+    GitBranch {
+        session_id: Uuid,
+        branch: String,
+    },
+    ClipboardWrite {
+        session_id: Uuid,
+        text: String,
+    },
+    Action {
+        session_id: Uuid,
+        action: NativeTerminalAction,
+    },
+}
+
+/// True when a Metal GPU device is available on this Mac.
+pub fn is_available() -> bool {
+    MTLCreateSystemDefaultDevice().is_some()
+}
+
+/// Wrapper storing a main-thread-only `Retained<TethraMetalTerminalView>` inside
+/// a global table that is ONLY ever accessed on the macOS main thread.
+struct MainThreadViewEntry {
+    view: Retained<TethraMetalTerminalView>,
+    desired_visible: bool,
+}
+
+// SAFETY: `MainThreadViewEntry` is ONLY ever created, accessed, mutated, or
+// dropped inside closures executing on the macOS main queue (`MainThreadMarker`).
+unsafe impl Send for MainThreadViewEntry {}
+
+struct MainViews {
+    map: HashMap<Uuid, MainThreadViewEntry>,
+    globally_hidden: bool,
+}
+
+static MAIN_VIEWS: std::sync::OnceLock<Mutex<MainViews>> = std::sync::OnceLock::new();
+
+fn main_views() -> &'static Mutex<MainViews> {
+    MAIN_VIEWS.get_or_init(|| {
+        Mutex::new(MainViews {
+            map: HashMap::new(),
+            globally_hidden: false,
+        })
+    })
+}
+
+fn on_main_async<F>(f: F)
+where
+    F: FnOnce(MainThreadMarker) + Send + 'static,
+{
+    if let Some(mtm) = MainThreadMarker::new() {
+        f(mtm);
+    } else {
+        DispatchQueue::main().exec_async(move || {
+            let mtm = MainThreadMarker::new().expect("running on main dispatch queue");
+            f(mtm);
+        });
+    }
+}
+
+fn on_main_sync<F, R>(f: F) -> R
+where
+    F: FnOnce(MainThreadMarker) -> R + Send,
+    R: Send,
+{
+    if let Some(mtm) = MainThreadMarker::new() {
+        f(mtm)
+    } else {
+        let mut out: Option<R> = None;
+        let out_slot = &mut out;
+        DispatchQueue::main().exec_sync(|| {
+            let mtm = MainThreadMarker::new().expect("running on main dispatch queue");
+            *out_slot = Some(f(mtm));
+        });
+        out.expect("main queue closure executed")
+    }
+}
+
+/// Convert CSS viewport coordinates (origin top-left of webview/contentView)
+/// into AppKit `NSView` frame coordinates inside `content_view`.
+fn css_rect_to_appkit(content_view: &NSView, rect: TerminalRect) -> NSRect {
+    let bounds = content_view.bounds();
+    let w = rect.width.max(0.0);
+    let h = rect.height.max(0.0);
+    let y = if content_view.isFlipped() {
+        rect.y
+    } else {
+        (bounds.size.height - (rect.y + h)).max(0.0)
+    };
+    NSRect::new(NSPoint::new(rect.x, y), NSSize::new(w, h))
+}
+
+pub struct NativeTerminalManager {
+    sessions: Mutex<HashMap<Uuid, Arc<SessionShared>>>,
+    config: Mutex<NativeTerminalConfig>,
+    sink: EventSink,
+}
+
+impl NativeTerminalManager {
+    pub fn new<F>(sink: F) -> Arc<Self>
+    where
+        F: Fn(NativeTerminalEvent) + Send + Sync + 'static,
+    {
+        let mgr = Arc::new(Self {
+            sessions: Mutex::new(HashMap::new()),
+            config: Mutex::new(NativeTerminalConfig::default()),
+            sink: Arc::new(sink),
+        });
+
+        // Lightweight background blink / DEC 2026 deadline driver (only wakes
+        // main thread when at least one mounted view is visible and focused).
+        std::thread::Builder::new()
+            .name("tethra-metal-blink".into())
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(Duration::from_millis(250));
+                    on_main_async(|_mtm| {
+                        let guard = main_views().lock();
+                        if guard.globally_hidden || guard.map.is_empty() {
+                            return;
+                        }
+                        let views: Vec<Retained<TethraMetalTerminalView>> = guard
+                            .map
+                            .values()
+                            .filter(|e| e.desired_visible)
+                            .map(|e| e.view.clone())
+                            .collect();
+                        drop(guard);
+                        for v in views {
+                            v.tick_blink();
+                        }
+                    });
+                }
+            })
+            .ok();
+
+        mgr
+    }
+
+    pub fn create_session(
+        &self,
+        session_id: Uuid,
+        cols: usize,
+        rows: usize,
+        config: NativeTerminalConfig,
+    ) {
+        *self.config.lock() = config.clone();
+        let mut sessions = self.sessions.lock();
+        if let Some(existing) = sessions.get(&session_id) {
+            *existing.config.lock() = config;
+            return;
+        }
+        let mut engine = TerminalEngine::new(cols, rows, config.scrollback);
+        engine.set_cursor_style(CursorStylePref::from_str_pref(&config.cursor_style));
+        let shared = Arc::new(SessionShared {
+            session_id,
+            engine: Mutex::new(engine),
+            config: Mutex::new(config),
+            dirty: AtomicBool::new(true),
+            render_scheduled: AtomicBool::new(false),
+            focused: AtomicBool::new(false),
+            sink: Arc::clone(&self.sink),
+        });
+        sessions.insert(session_id, shared);
+    }
+
+    pub fn has_session(&self, session_id: Uuid) -> bool {
+        self.sessions.lock().contains_key(&session_id)
+    }
+
+    /// Feed raw PTY bytes directly into the Rust VT engine (zero base64/JSON/DOM).
+    /// Returns `true` if the session is managed by the native Metal engine.
+    pub fn feed_output(&self, session_id: Uuid, bytes: &[u8]) -> bool {
+        let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
+            return false;
+        };
+        let outcome = shared.engine.lock().feed(bytes);
+
+        for reply in outcome.pty_writes {
+            shared.send_input(reply);
+        }
+        if let Some(text) = outcome.clipboard_store {
+            // Write OSC 52 straight to NSPasteboard on the main thread and notify UI.
+            let text_clone = text.clone();
+            on_main_async(move |_mtm| {
+                write_pasteboard(&text_clone);
+            });
+            shared.emit(NativeTerminalEvent::ClipboardWrite { session_id, text });
+        }
+        if let Some(cwd) = outcome.cwd {
+            shared.emit(NativeTerminalEvent::Cwd { session_id, cwd });
+        }
+        if let Some(branch) = outcome.git_branch {
+            shared.emit(NativeTerminalEvent::GitBranch { session_id, branch });
+        }
+        if outcome.dirty {
+            schedule_render(&shared);
+        }
+        true
+    }
+
+    pub fn recover_at_prompt_boundary(&self, session_id: Uuid) {
+        let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
+            return;
+        };
+        if shared.engine.lock().recover_at_prompt_boundary() {
+            schedule_render(&shared);
+        }
+    }
+
+    /// Attach or update a native `TethraMetalTerminalView` inside `ns_window_ptr`.
+    pub fn attach_to_window(
+        &self,
+        session_id: Uuid,
+        ns_window_ptr: usize,
+        rect: TerminalRect,
+        visible: bool,
+    ) -> Result<(u32, u32), String> {
+        if ns_window_ptr == 0 {
+            return Err("null NSWindow pointer".into());
+        }
+        let shared = {
+            let mut map = self.sessions.lock();
+            if let Some(s) = map.get(&session_id) {
+                Arc::clone(s)
+            } else {
+                let cfg = self.config.lock().clone();
+                let mut engine = TerminalEngine::new(100, 32, cfg.scrollback);
+                engine.set_cursor_style(CursorStylePref::from_str_pref(&cfg.cursor_style));
+                let s = Arc::new(SessionShared {
+                    session_id,
+                    engine: Mutex::new(engine),
+                    config: Mutex::new(cfg),
+                    dirty: AtomicBool::new(true),
+                    render_scheduled: AtomicBool::new(false),
+                    focused: AtomicBool::new(false),
+                    sink: Arc::clone(&self.sink),
+                });
+                map.insert(session_id, Arc::clone(&s));
+                s
+            }
+        };
+
+        on_main_sync(move |mtm| {
+            let window: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+            let Some(content_view) = window.contentView() else {
+                return Err("NSWindow has no contentView".into());
+            };
+            let frame = css_rect_to_appkit(&content_view, rect);
+            let scale = (window.backingScaleFactor() as f32).max(1.0);
+
+            let mut guard = main_views().lock();
+            let globally_hidden = guard.globally_hidden;
+            if let Some(entry) = guard.map.get_mut(&session_id) {
+                entry.desired_visible = visible;
+                let view = entry.view.clone();
+                drop(guard);
+                // Re-parent if moved to another OS window.
+                let same_parent = unsafe { view.superview() }
+                    .is_some_and(|p| Retained::as_ptr(&p) == Retained::as_ptr(&content_view));
+                if !same_parent {
+                    view.removeFromSuperview();
+                    content_view.addSubview(&view);
+                }
+                view.setFrame(frame);
+                view.setHidden(globally_hidden || !visible);
+                let size = view.sync_backing_scale_and_size();
+                if !globally_hidden && visible {
+                    view.render_now();
+                }
+                return Ok(size);
+            }
+            drop(guard);
+
+            let view = TethraMetalTerminalView::new(mtm, frame, shared, scale)?;
+            content_view.addSubview(&view);
+            view.setHidden(globally_hidden || !visible);
+            let size = view.sync_backing_scale_and_size();
+            if !globally_hidden && visible {
+                view.render_now();
+            }
+
+            main_views().lock().map.insert(
+                session_id,
+                MainThreadViewEntry {
+                    view,
+                    desired_visible: visible,
+                },
+            );
+            Ok(size)
+        })
+    }
+
+    pub fn set_frame(
+        &self,
+        session_id: Uuid,
+        rect: TerminalRect,
+        visible: bool,
+    ) -> Result<(u32, u32), String> {
+        on_main_sync(move |_mtm| {
+            let mut guard = main_views().lock();
+            let globally_hidden = guard.globally_hidden;
+            let Some(entry) = guard.map.get_mut(&session_id) else {
+                return Err("native terminal view not attached".into());
+            };
+            entry.desired_visible = visible;
+            let view = entry.view.clone();
+            drop(guard);
+
+            if let Some(parent) = unsafe { view.superview() } {
+                let frame = css_rect_to_appkit(&parent, rect);
+                view.setFrame(frame);
+            }
+            view.setHidden(globally_hidden || !visible);
+            let size = view.sync_backing_scale_and_size();
+            if !globally_hidden && visible {
+                view.render_now();
+            }
+            Ok(size)
+        })
+    }
+
+    /// Hide or restore all native views (used while HTML modals / Command
+    /// Palette / Launcher / Settings overlay the window).
+    pub fn set_all_hidden(&self, hidden: bool) {
+        on_main_async(move |_mtm| {
+            let mut guard = main_views().lock();
+            if guard.globally_hidden == hidden {
+                return;
+            }
+            guard.globally_hidden = hidden;
+            let items: Vec<(Retained<TethraMetalTerminalView>, bool)> = guard
+                .map
+                .values()
+                .map(|e| (e.view.clone(), e.desired_visible))
+                .collect();
+            drop(guard);
+
+            for (view, desired_visible) in items {
+                view.setHidden(hidden || !desired_visible);
+                if !hidden && desired_visible {
+                    view.render_now();
+                }
+            }
+        });
+    }
+
+    pub fn focus(&self, session_id: Uuid) {
+        on_main_async(move |_mtm| {
+            let guard = main_views().lock();
+            if guard.globally_hidden {
+                return;
+            }
+            let Some(entry) = guard.map.get(&session_id) else {
+                return;
+            };
+            if !entry.desired_visible {
+                return;
+            }
+            let view = entry.view.clone();
+            drop(guard);
+            if let Some(window) = view.window() {
+                window.makeFirstResponder(Some(&view));
+            }
+            view.render_now();
+        });
+    }
+
+    pub fn update_config(&self, config: NativeTerminalConfig) {
+        *self.config.lock() = config.clone();
+        let sessions: Vec<Arc<SessionShared>> = self.sessions.lock().values().cloned().collect();
+        for s in sessions {
+            *s.config.lock() = config.clone();
+        }
+        on_main_async(move |_mtm| {
+            let views: Vec<Retained<TethraMetalTerminalView>> = main_views()
+                .lock()
+                .map
+                .values()
+                .map(|e| e.view.clone())
+                .collect();
+            for v in views {
+                v.apply_config(&config);
+            }
+        });
+    }
+
+    pub fn paste_text(&self, session_id: Uuid, text: &str) {
+        let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
+            return;
+        };
+        let bytes = if text.is_empty() {
+            let pb = on_main_sync(|_| read_pasteboard()).unwrap_or_default();
+            shared.engine.lock().format_paste(&pb)
+        } else {
+            shared.engine.lock().format_paste(text)
+        };
+        if bytes.is_empty() {
+            return;
+        }
+        {
+            let mut eng = shared.engine.lock();
+            eng.clear_selection();
+            eng.scroll_to_bottom();
+        }
+        // Chunk large pastes at 4 KiB to avoid overflowing PTY/SSH buffers.
+        for chunk in bytes.chunks(4096) {
+            shared.send_input(chunk.to_vec());
+        }
+        schedule_render(&shared);
+    }
+
+    pub fn get_selection(&self, session_id: Uuid) -> String {
+        self.sessions
+            .lock()
+            .get(&session_id)
+            .and_then(|s| s.engine.lock().selected_text())
+            .unwrap_or_default()
+    }
+
+    pub fn copy_selection(&self, session_id: Uuid) -> bool {
+        let text = self.get_selection(session_id);
+        if text.is_empty() {
+            return false;
+        }
+        on_main_sync(move |_mtm| write_pasteboard(&text))
+    }
+
+    pub fn clear(&self, session_id: Uuid) {
+        let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
+            return;
+        };
+        shared.engine.lock().clear_scrollback();
+        schedule_render(&shared);
+    }
+
+    pub fn reset(&self, session_id: Uuid) {
+        let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
+            return;
+        };
+        shared.engine.lock().reset();
+        schedule_render(&shared);
+    }
+
+    pub fn search(
+        &self,
+        session_id: Uuid,
+        query: &str,
+        case_sensitive: bool,
+        forward: bool,
+    ) -> (usize, usize) {
+        let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
+            return (0, 0);
+        };
+        let status = shared.engine.lock().search(query, case_sensitive, forward);
+        schedule_render(&shared);
+        (status.active_index, status.total)
+    }
+
+    pub fn clear_search(&self, session_id: Uuid) {
+        let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
+            return;
+        };
+        shared.engine.lock().clear_search();
+        schedule_render(&shared);
+    }
+
+    pub fn recent_text(&self, session_id: Uuid, max_lines: usize) -> String {
+        self.sessions
+            .lock()
+            .get(&session_id)
+            .map(|s| s.engine.lock().recent_text(max_lines))
+            .unwrap_or_default()
+    }
+
+    pub fn dispose_session(&self, session_id: Uuid) {
+        self.sessions.lock().remove(&session_id);
+        on_main_async(move |_mtm| {
+            if let Some(entry) = main_views().lock().map.remove(&session_id) {
+                entry.view.removeFromSuperview();
+            }
+        });
+    }
+
+    pub fn dispose_all(&self) {
+        self.sessions.lock().clear();
+        on_main_async(|_mtm| {
+            let drained: Vec<_> = main_views().lock().map.drain().collect();
+            for (_id, entry) in drained {
+                entry.view.removeFromSuperview();
+            }
+        });
+    }
+}
+
+fn schedule_render(shared: &Arc<SessionShared>) {
+    shared.dirty.store(true, Ordering::Release);
+    if shared
+        .render_scheduled
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let session_id = shared.session_id;
+    let shared_clone = Arc::clone(shared);
+    on_main_async(move |_mtm| {
+        shared_clone
+            .render_scheduled
+            .store(false, Ordering::Release);
+        let guard = main_views().lock();
+        if guard.globally_hidden {
+            return;
+        }
+        let Some(entry) = guard.map.get(&session_id) else {
+            return;
+        };
+        if !entry.desired_visible {
+            return;
+        }
+        let view = entry.view.clone();
+        drop(guard);
+        view.render_now();
+    });
+}

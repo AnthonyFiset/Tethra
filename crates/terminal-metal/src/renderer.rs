@@ -1,0 +1,880 @@
+//! Metal GPU instanced terminal renderer targeting `CAMetalLayer`.
+//!
+//! Renders a complete `RenderSnapshot` in a single Metal render pass:
+//! 1. Background / selection / search / decoration / geometric block-element &
+//!    box-drawing / cursor / scrollbar quads (instanced).
+//! 2. CoreText grayscale text & Apple Color Emoji atlas quads (instanced).
+
+use std::ptr::NonNull;
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSString;
+use objc2_metal::{
+    MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLCommandBuffer,
+    MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary,
+    MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLResourceOptions, MTLStoreAction, MTLViewport,
+};
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+
+use crate::atlas::{CellMetrics, GlyphAtlas, GlyphKey};
+use crate::theme::Rgba;
+use crate::vt::{CursorStylePref, RenderSnapshot};
+
+/// Inner padding around the terminal cell grid (logical points, matching `.xterm`).
+pub const PAD_X_PT: f32 = 10.0;
+pub const PAD_Y_PT: f32 = 8.0;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct ViewportUniform {
+    width: f32,
+    height: f32,
+    _pad: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct QuadInstance {
+    pos: [f32; 2],
+    size: [f32; 2],
+    color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct GlyphInstance {
+    pos: [f32; 2],
+    size: [f32; 2],
+    uv: [f32; 4],
+    color: [f32; 4],
+    is_color: u32,
+    _pad: [u32; 3],
+}
+
+const SHADER_SOURCE: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+struct Viewport {
+    float width;
+    float height;
+    float2 _pad;
+};
+
+struct QuadInstance {
+    float2 pos;
+    float2 size;
+    float4 color;
+};
+
+struct GlyphInstance {
+    float2 pos;
+    float2 size;
+    float4 uv;
+    float4 color;
+    uint is_color;
+    uint3 _pad;
+};
+
+struct QuadOut {
+    float4 position [[position]];
+    float4 color;
+};
+
+struct GlyphOut {
+    float4 position [[position]];
+    float2 uv;
+    float4 color;
+    uint is_color;
+};
+
+constant float2 UNIT_QUAD[6] = {
+    float2(0.0, 0.0),
+    float2(1.0, 0.0),
+    float2(0.0, 1.0),
+    float2(1.0, 0.0),
+    float2(1.0, 1.0),
+    float2(0.0, 1.0),
+};
+
+vertex QuadOut quad_vertex(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant Viewport &vp [[buffer(0)]],
+    const device QuadInstance *instances [[buffer(1)]]
+) {
+    QuadInstance inst = instances[iid];
+    float2 px = inst.pos + UNIT_QUAD[vid] * inst.size;
+    float2 ndc = float2(
+        (px.x / vp.width) * 2.0 - 1.0,
+        1.0 - (px.y / vp.height) * 2.0
+    );
+    QuadOut out;
+    out.position = float4(ndc, 0.0, 1.0);
+    out.color = inst.color;
+    return out;
+}
+
+fragment float4 quad_fragment(QuadOut in [[stage_in]]) {
+    return in.color;
+}
+
+vertex GlyphOut glyph_vertex(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant Viewport &vp [[buffer(0)]],
+    const device GlyphInstance *instances [[buffer(1)]]
+) {
+    GlyphInstance inst = instances[iid];
+    float2 unit = UNIT_QUAD[vid];
+    float2 px = inst.pos + unit * inst.size;
+    float2 ndc = float2(
+        (px.x / vp.width) * 2.0 - 1.0,
+        1.0 - (px.y / vp.height) * 2.0
+    );
+    GlyphOut out;
+    out.position = float4(ndc, 0.0, 1.0);
+    out.uv = float2(
+        mix(inst.uv.x, inst.uv.z, unit.x),
+        mix(inst.uv.y, inst.uv.w, unit.y)
+    );
+    out.color = inst.color;
+    out.is_color = inst.is_color;
+    return out;
+}
+
+fragment float4 glyph_fragment(
+    GlyphOut in [[stage_in]],
+    texture2d<float> mono_tex [[texture(0)]],
+    texture2d<float> color_tex [[texture(1)]]
+) {
+    constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
+    if (in.is_color != 0u) {
+        float4 sample_c = color_tex.sample(s, in.uv);
+        return sample_c;
+    }
+    float cov = mono_tex.sample(s, in.uv).r;
+    // Slight gamma lift for crisp dark-background Retina text contrast.
+    cov = pow(saturate(cov), 0.92);
+    return float4(in.color.rgb, in.color.a * cov);
+}
+"#;
+
+pub struct MetalRenderer {
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    quad_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    glyph_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    pub atlas: GlyphAtlas,
+    quad_buf: Option<Retained<ProtocolObject<dyn MTLBuffer>>>,
+    quad_cap: usize,
+    glyph_buf: Option<Retained<ProtocolObject<dyn MTLBuffer>>>,
+    glyph_cap: usize,
+    // Reusable CPU staging vectors to avoid per-frame allocations.
+    bg_quads: Vec<QuadInstance>,
+    fg_quads: Vec<QuadInstance>,
+    glyphs: Vec<GlyphInstance>,
+}
+
+impl MetalRenderer {
+    pub fn new(
+        font_family: &str,
+        font_size_pt: f64,
+        line_height: f64,
+        scale: f32,
+    ) -> Result<Self, String> {
+        let device = MTLCreateSystemDefaultDevice()
+            .ok_or_else(|| "no Metal GPU device available".to_string())?;
+        let queue = device
+            .newCommandQueue()
+            .ok_or_else(|| "failed to create Metal command queue".to_string())?;
+
+        let src = NSString::from_str(SHADER_SOURCE);
+        let library = device
+            .newLibraryWithSource_options_error(&src, None)
+            .map_err(|e| format!("Metal shader compilation failed: {e}"))?;
+
+        let quad_pipeline =
+            build_pipeline(&device, &library, "quad_vertex", "quad_fragment", false)?;
+        let glyph_pipeline =
+            build_pipeline(&device, &library, "glyph_vertex", "glyph_fragment", true)?;
+
+        let atlas = GlyphAtlas::new(
+            device.clone(),
+            font_family,
+            font_size_pt,
+            line_height,
+            scale,
+        )?;
+
+        Ok(Self {
+            device,
+            queue,
+            quad_pipeline,
+            glyph_pipeline,
+            atlas,
+            quad_buf: None,
+            quad_cap: 0,
+            glyph_buf: None,
+            glyph_cap: 0,
+            bg_quads: Vec::with_capacity(1024),
+            fg_quads: Vec::with_capacity(512),
+            glyphs: Vec::with_capacity(4096),
+        })
+    }
+
+    pub fn device(&self) -> &ProtocolObject<dyn MTLDevice> {
+        &self.device
+    }
+
+    pub fn metrics(&self) -> CellMetrics {
+        self.atlas.metrics
+    }
+
+    pub fn update_font(
+        &mut self,
+        font_family: &str,
+        font_size_pt: f64,
+        line_height: f64,
+        scale: f32,
+    ) -> bool {
+        self.atlas
+            .update_font(font_family, font_size_pt, line_height, scale)
+    }
+
+    /// Compute `(cols, rows)` fitting cleanly inside logical viewport points.
+    pub fn grid_size_for_points(&self, width_pt: f64, height_pt: f64) -> (usize, usize) {
+        let m = self.atlas.metrics;
+        let inner_w = (width_pt as f32 - PAD_X_PT * 2.0).max(m.width_pt);
+        let inner_h = (height_pt as f32 - PAD_Y_PT * 2.0).max(m.height_pt);
+        let cols = (inner_w / m.width_pt).floor().max(2.0) as usize;
+        let rows = (inner_h / m.height_pt).floor().max(1.0) as usize;
+        (cols, rows)
+    }
+
+    /// Map a logical point (origin at top-left of view) to `(col, row, right_half)`.
+    pub fn point_to_cell(
+        &self,
+        x_pt: f64,
+        y_pt: f64,
+        cols: usize,
+        rows: usize,
+    ) -> (usize, usize, bool) {
+        let m = self.atlas.metrics;
+        let rel_x = (x_pt as f32 - PAD_X_PT).max(0.0);
+        let rel_y = (y_pt as f32 - PAD_Y_PT).max(0.0);
+        let col_f = rel_x / m.width_pt;
+        let row_f = rel_y / m.height_pt;
+        let col = (col_f.floor() as usize).min(cols.saturating_sub(1));
+        let row = (row_f.floor() as usize).min(rows.saturating_sub(1));
+        let right_half = col_f.fract() >= 0.5;
+        (col, row, right_half)
+    }
+
+    /// Render a `RenderSnapshot` into `layer`'s next Metal drawable.
+    pub fn render(
+        &mut self,
+        layer: &CAMetalLayer,
+        snapshot: &RenderSnapshot,
+        drawable_w: u32,
+        drawable_h: u32,
+    ) {
+        if drawable_w == 0 || drawable_h == 0 {
+            return;
+        }
+        let Some(drawable) = layer.nextDrawable() else {
+            return;
+        };
+
+        let m = self.atlas.metrics;
+        let pad_x = (PAD_X_PT * m.scale).round();
+        let pad_y = (PAD_Y_PT * m.scale).round();
+
+        self.bg_quads.clear();
+        self.fg_quads.clear();
+        self.glyphs.clear();
+
+        let default_bg = snapshot.background;
+        let cursor = snapshot.cursor;
+
+        for cell in &snapshot.cells {
+            if cell.wide_spacer {
+                continue;
+            }
+            let x = pad_x + cell.col as f32 * m.width_px;
+            let y = pad_y + cell.row as f32 * m.height_px;
+            let span_w = if cell.wide {
+                m.width_px * 2.0
+            } else {
+                m.width_px
+            };
+
+            // 1. Cell background (only emit when non-default, selected, or search-matched).
+            let bg_color = if cell.search_active {
+                Some(snapshot.search_active_bg)
+            } else if cell.selected {
+                Some(snapshot.selection_bg)
+            } else if cell.search_match {
+                Some(snapshot.search_match_bg)
+            } else if cell.bg != default_bg {
+                Some(cell.bg)
+            } else {
+                None
+            };
+            if let Some(bg) = bg_color {
+                self.bg_quads.push(QuadInstance {
+                    pos: [x, y],
+                    size: [span_w, m.height_px],
+                    color: bg.to_array(),
+                });
+            }
+
+            // 2. Underlines & strikethrough.
+            let mut fg = cell.fg;
+            let under_block_cursor = cursor.visible
+                && snapshot.focused
+                && cursor.shape == CursorStylePref::Block
+                && cursor.col == cell.col
+                && cursor.row == cell.row;
+            if under_block_cursor {
+                fg = snapshot.cursor_text;
+            }
+
+            if cell.underline {
+                self.fg_quads.push(QuadInstance {
+                    pos: [x, y + m.underline_y_px],
+                    size: [span_w, m.underline_thickness_px],
+                    color: fg.to_array(),
+                });
+            } else if cell.double_underline {
+                let t = m.underline_thickness_px;
+                self.fg_quads.push(QuadInstance {
+                    pos: [x, y + (m.underline_y_px - t).max(0.0)],
+                    size: [span_w, t],
+                    color: fg.to_array(),
+                });
+                self.fg_quads.push(QuadInstance {
+                    pos: [x, y + (m.underline_y_px + t).min(m.height_px - t)],
+                    size: [span_w, t],
+                    color: fg.to_array(),
+                });
+            }
+            if cell.strikeout {
+                self.fg_quads.push(QuadInstance {
+                    pos: [x, y + m.strikeout_y_px],
+                    size: [span_w, m.underline_thickness_px],
+                    color: fg.to_array(),
+                });
+            }
+
+            // 3. Glyph or exact geometric block/box-drawing character.
+            if cell.ch == ' ' && cell.zerowidth.is_none() {
+                continue;
+            }
+
+            if cell.zerowidth.is_none()
+                && emit_geometric_glyph(
+                    cell.ch,
+                    x,
+                    y,
+                    span_w,
+                    m.height_px,
+                    m.scale,
+                    fg,
+                    &mut self.fg_quads,
+                )
+            {
+                continue;
+            }
+
+            let mut text = String::with_capacity(4);
+            text.push(cell.ch);
+            if let Some(ref zw) = cell.zerowidth {
+                for &c in zw {
+                    text.push(c);
+                }
+            }
+            let key = GlyphKey {
+                text,
+                bold: cell.bold,
+                italic: cell.italic,
+                wide: cell.wide,
+            };
+            let cached = self.atlas.get_or_rasterize(&key);
+            if !cached.empty {
+                self.glyphs.push(GlyphInstance {
+                    pos: [x + cached.offset_x, y + cached.offset_y],
+                    size: [cached.width_px, cached.height_px],
+                    uv: cached.uv,
+                    color: fg.to_array(),
+                    is_color: u32::from(cached.is_color),
+                    _pad: [0; 3],
+                });
+            }
+        }
+
+        // 4. Cursor quad.
+        if cursor.visible {
+            let cx = pad_x + cursor.col as f32 * m.width_px;
+            let cy = pad_y + cursor.row as f32 * m.height_px;
+            let col_arr = snapshot.cursor_color.to_array();
+            if !snapshot.focused {
+                // Hollow 1pt outline when unfocused.
+                let t = m.scale.max(1.0);
+                self.fg_quads.push(QuadInstance {
+                    pos: [cx, cy],
+                    size: [m.width_px, t],
+                    color: col_arr,
+                });
+                self.fg_quads.push(QuadInstance {
+                    pos: [cx, cy + m.height_px - t],
+                    size: [m.width_px, t],
+                    color: col_arr,
+                });
+                self.fg_quads.push(QuadInstance {
+                    pos: [cx, cy],
+                    size: [t, m.height_px],
+                    color: col_arr,
+                });
+                self.fg_quads.push(QuadInstance {
+                    pos: [cx + m.width_px - t, cy],
+                    size: [t, m.height_px],
+                    color: col_arr,
+                });
+            } else {
+                match cursor.shape {
+                    CursorStylePref::Block => {
+                        self.bg_quads.push(QuadInstance {
+                            pos: [cx, cy],
+                            size: [m.width_px, m.height_px],
+                            color: col_arr,
+                        });
+                    }
+                    CursorStylePref::Bar => {
+                        let w = (2.0 * m.scale).round().max(2.0);
+                        self.fg_quads.push(QuadInstance {
+                            pos: [cx, cy],
+                            size: [w, m.height_px],
+                            color: col_arr,
+                        });
+                    }
+                    CursorStylePref::Underline => {
+                        let h = (2.0 * m.scale).round().max(2.0);
+                        self.fg_quads.push(QuadInstance {
+                            pos: [cx, cy + m.height_px - h],
+                            size: [m.width_px, h],
+                            color: col_arr,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 5. Minimal overlay scrollbar thumb when scrolled up into scrollback.
+        if snapshot.history_size > 0 && snapshot.display_offset > 0 {
+            let total_lines = (snapshot.history_size + snapshot.rows) as f32;
+            let track_h = (drawable_h as f32 - pad_y * 2.0).max(20.0);
+            let thumb_h =
+                ((snapshot.rows as f32 / total_lines) * track_h).clamp(24.0 * m.scale, track_h);
+            let frac = 1.0 - (snapshot.display_offset as f32 / snapshot.history_size as f32);
+            let thumb_y = pad_y + frac.clamp(0.0, 1.0) * (track_h - thumb_h);
+            let thumb_w = (4.0 * m.scale).round().max(3.0);
+            let thumb_x = drawable_w as f32 - thumb_w - (3.0 * m.scale).round();
+            self.fg_quads.push(QuadInstance {
+                pos: [thumb_x, thumb_y],
+                size: [thumb_w, thumb_h],
+                color: snapshot.scrollbar_thumb.to_array(),
+            });
+        }
+
+        // Combine bg_quads + fg_quads into one GPU quad buffer (bg first, then fg).
+        let bg_count = self.bg_quads.len();
+        let fg_count = self.fg_quads.len();
+        let total_quads = bg_count + fg_count;
+        self.ensure_quad_buffer(total_quads);
+        if total_quads > 0
+            && let Some(ref buf) = self.quad_buf
+        {
+            let dst = buf.contents().as_ptr() as *mut QuadInstance;
+            unsafe {
+                if bg_count > 0 {
+                    std::ptr::copy_nonoverlapping(self.bg_quads.as_ptr(), dst, bg_count);
+                }
+                if fg_count > 0 {
+                    std::ptr::copy_nonoverlapping(
+                        self.fg_quads.as_ptr(),
+                        dst.add(bg_count),
+                        fg_count,
+                    );
+                }
+            }
+        }
+
+        let glyph_count = self.glyphs.len();
+        self.ensure_glyph_buffer(glyph_count);
+        if glyph_count > 0
+            && let Some(ref buf) = self.glyph_buf
+        {
+            let dst = buf.contents().as_ptr() as *mut GlyphInstance;
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.glyphs.as_ptr(), dst, glyph_count);
+            }
+        }
+
+        let Some(cmd_buf) = self.queue.commandBuffer() else {
+            return;
+        };
+
+        let pass = MTLRenderPassDescriptor::renderPassDescriptor();
+        let color_att = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+        let drawable_tex = drawable.texture();
+        color_att.setTexture(Some(&drawable_tex));
+        color_att.setLoadAction(MTLLoadAction::Clear);
+        color_att.setStoreAction(MTLStoreAction::Store);
+        color_att.setClearColor(MTLClearColor {
+            red: default_bg.r as f64,
+            green: default_bg.g as f64,
+            blue: default_bg.b as f64,
+            alpha: 1.0,
+        });
+
+        let Some(encoder) = cmd_buf.renderCommandEncoderWithDescriptor(&pass) else {
+            return;
+        };
+
+        encoder.setViewport(MTLViewport {
+            originX: 0.0,
+            originY: 0.0,
+            width: drawable_w as f64,
+            height: drawable_h as f64,
+            znear: 0.0,
+            zfar: 1.0,
+        });
+
+        let vp = ViewportUniform {
+            width: drawable_w as f32,
+            height: drawable_h as f32,
+            _pad: [0.0, 0.0],
+        };
+        let vp_ptr = NonNull::new(&vp as *const ViewportUniform as *mut std::ffi::c_void)
+            .expect("non-null uniform");
+
+        // Pass 1a: Background + selection + block cursor quads.
+        if bg_count > 0
+            && let Some(ref buf) = self.quad_buf
+        {
+            encoder.setRenderPipelineState(&self.quad_pipeline);
+            unsafe {
+                encoder.setVertexBytes_length_atIndex(
+                    vp_ptr,
+                    std::mem::size_of::<ViewportUniform>(),
+                    0,
+                );
+                encoder.setVertexBuffer_offset_atIndex(Some(buf.as_ref()), 0, 1);
+                encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    6,
+                    bg_count,
+                );
+            }
+        }
+
+        // Pass 2: Text & emoji glyphs.
+        if glyph_count > 0
+            && let Some(ref buf) = self.glyph_buf
+        {
+            encoder.setRenderPipelineState(&self.glyph_pipeline);
+            unsafe {
+                encoder.setVertexBytes_length_atIndex(
+                    vp_ptr,
+                    std::mem::size_of::<ViewportUniform>(),
+                    0,
+                );
+                encoder.setVertexBuffer_offset_atIndex(Some(buf.as_ref()), 0, 1);
+                encoder.setFragmentTexture_atIndex(Some(self.atlas.mono_texture.as_ref()), 0);
+                encoder.setFragmentTexture_atIndex(Some(self.atlas.color_texture.as_ref()), 1);
+                encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    6,
+                    glyph_count,
+                );
+            }
+        }
+
+        // Pass 1b: Foreground decorations, geometric blocks/box-drawing, beam/underline cursor, scrollbar.
+        if fg_count > 0
+            && let Some(ref buf) = self.quad_buf
+        {
+            encoder.setRenderPipelineState(&self.quad_pipeline);
+            unsafe {
+                encoder.setVertexBytes_length_atIndex(
+                    vp_ptr,
+                    std::mem::size_of::<ViewportUniform>(),
+                    0,
+                );
+                encoder.setVertexBuffer_offset_atIndex(
+                    Some(buf.as_ref()),
+                    bg_count * std::mem::size_of::<QuadInstance>(),
+                    1,
+                );
+                encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    6,
+                    fg_count,
+                );
+            }
+        }
+
+        encoder.endEncoding();
+        let drawable_proto: &ProtocolObject<dyn objc2_metal::MTLDrawable> =
+            ProtocolObject::from_ref(&*drawable);
+        cmd_buf.presentDrawable(drawable_proto);
+        cmd_buf.commit();
+    }
+
+    fn ensure_quad_buffer(&mut self, needed: usize) {
+        if needed <= self.quad_cap {
+            return;
+        }
+        let next_cap = needed.next_power_of_two().max(512);
+        let bytes = next_cap * std::mem::size_of::<QuadInstance>();
+        self.quad_buf = self
+            .device
+            .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared);
+        self.quad_cap = if self.quad_buf.is_some() { next_cap } else { 0 };
+    }
+
+    fn ensure_glyph_buffer(&mut self, needed: usize) {
+        if needed <= self.glyph_cap {
+            return;
+        }
+        let next_cap = needed.next_power_of_two().max(1024);
+        let bytes = next_cap * std::mem::size_of::<GlyphInstance>();
+        self.glyph_buf = self
+            .device
+            .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared);
+        self.glyph_cap = if self.glyph_buf.is_some() {
+            next_cap
+        } else {
+            0
+        };
+    }
+}
+
+fn build_pipeline(
+    device: &ProtocolObject<dyn MTLDevice>,
+    library: &ProtocolObject<dyn MTLLibrary>,
+    vert_name: &str,
+    frag_name: &str,
+    premultiplied_color_capable: bool,
+) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String> {
+    let v_fn = library
+        .newFunctionWithName(&NSString::from_str(vert_name))
+        .ok_or_else(|| format!("missing Metal shader function {vert_name}"))?;
+    let f_fn = library
+        .newFunctionWithName(&NSString::from_str(frag_name))
+        .ok_or_else(|| format!("missing Metal shader function {frag_name}"))?;
+
+    let desc = MTLRenderPipelineDescriptor::new();
+    desc.setVertexFunction(Some(&v_fn));
+    desc.setFragmentFunction(Some(&f_fn));
+    let color_att = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+    color_att.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+    color_att.setBlendingEnabled(true);
+    color_att.setRgbBlendOperation(MTLBlendOperation::Add);
+    color_att.setAlphaBlendOperation(MTLBlendOperation::Add);
+    color_att.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+    color_att.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+    color_att.setSourceAlphaBlendFactor(if premultiplied_color_capable {
+        MTLBlendFactor::One
+    } else {
+        MTLBlendFactor::SourceAlpha
+    });
+    color_att.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+
+    device
+        .newRenderPipelineStateWithDescriptor_error(&desc)
+        .map_err(|e| format!("failed to build Metal pipeline {vert_name}: {e}"))
+}
+
+/// Draw Block Elements (`U+2580..=U+259F`) and straight Box Drawing
+/// (`U+2500..=U+254B`, `═`, `║`) as exact pixel-snapped quads so TUI art
+/// (Claude Code's banner, borders, dividers, progress bars) never bands.
+#[allow(clippy::too_many_arguments)]
+fn emit_geometric_glyph(
+    ch: char,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    fg: Rgba,
+    out: &mut Vec<QuadInstance>,
+) -> bool {
+    let c = fg.to_array();
+    let mut rect = |rx: f32, ry: f32, rw: f32, rh: f32, color: [f32; 4]| {
+        out.push(QuadInstance {
+            pos: [x + rx, y + ry],
+            size: [rw, rh],
+            color,
+        });
+    };
+
+    // Block Elements U+2580..=U+259F (full cell coverage, zero gaps).
+    match ch {
+        '▀' => rect(0.0, 0.0, w, (h * 0.5).round(), c),
+        '▁' => {
+            let bh = (h * 0.125).round().max(1.0);
+            rect(0.0, h - bh, w, bh, c);
+        }
+        '▂' => {
+            let bh = (h * 0.25).round().max(1.0);
+            rect(0.0, h - bh, w, bh, c);
+        }
+        '▃' => {
+            let bh = (h * 0.375).round().max(1.0);
+            rect(0.0, h - bh, w, bh, c);
+        }
+        '▄' => {
+            let bh = (h * 0.5).round();
+            rect(0.0, h - bh, w, bh, c);
+        }
+        '▅' => {
+            let bh = (h * 0.625).round();
+            rect(0.0, h - bh, w, bh, c);
+        }
+        '▆' => {
+            let bh = (h * 0.75).round();
+            rect(0.0, h - bh, w, bh, c);
+        }
+        '▇' => {
+            let bh = (h * 0.875).round();
+            rect(0.0, h - bh, w, bh, c);
+        }
+        '█' => rect(0.0, 0.0, w, h, c),
+        '▉' => rect(0.0, 0.0, (w * 0.875).round(), h, c),
+        '▊' => rect(0.0, 0.0, (w * 0.75).round(), h, c),
+        '▋' => rect(0.0, 0.0, (w * 0.625).round(), h, c),
+        '▌' => rect(0.0, 0.0, (w * 0.5).round(), h, c),
+        '▍' => rect(0.0, 0.0, (w * 0.375).round(), h, c),
+        '▎' => rect(0.0, 0.0, (w * 0.25).round().max(1.0), h, c),
+        '▏' => rect(0.0, 0.0, (w * 0.125).round().max(1.0), h, c),
+        '▐' => {
+            let bw = (w * 0.5).round();
+            rect(w - bw, 0.0, bw, h, c);
+        }
+        '░' => rect(0.0, 0.0, w, h, [c[0], c[1], c[2], c[3] * 0.25]),
+        '▒' => rect(0.0, 0.0, w, h, [c[0], c[1], c[2], c[3] * 0.50]),
+        '▓' => rect(0.0, 0.0, w, h, [c[0], c[1], c[2], c[3] * 0.75]),
+        '▔' => rect(0.0, 0.0, w, (h * 0.125).round().max(1.0), c),
+        '▕' => {
+            let bw = (w * 0.125).round().max(1.0);
+            rect(w - bw, 0.0, bw, h, c);
+        }
+        // Quadrants (heavily used by Claude Code / Codex / figlet logos).
+        '▖' | '▗' | '▘' | '▙' | '▚' | '▛' | '▜' | '▝' | '▞' | '▟' => {
+            let hw = (w * 0.5).round();
+            let hh = (h * 0.5).round();
+            let (tl, tr, bl, br) = match ch {
+                '▖' => (false, false, true, false),
+                '▗' => (false, false, false, true),
+                '▘' => (true, false, false, false),
+                '▙' => (true, false, true, true),
+                '▚' => (true, false, false, true),
+                '▛' => (true, true, true, false),
+                '▜' => (true, true, false, true),
+                '▝' => (false, true, false, false),
+                '▞' => (false, true, true, false),
+                '▟' => (false, true, true, true),
+                _ => unreachable!(),
+            };
+            if tl {
+                rect(0.0, 0.0, hw, hh, c);
+            }
+            if tr {
+                rect(hw, 0.0, w - hw, hh, c);
+            }
+            if bl {
+                rect(0.0, hh, hw, h - hh, c);
+            }
+            if br {
+                rect(hw, hh, w - hw, h - hh, c);
+            }
+        }
+        // Common straight Box Drawing lines (crisp zero-gap borders & dividers).
+        '─' | '━' | '│' | '┃' | '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' =>
+        {
+            let thick = matches!(ch, '━' | '┃');
+            let t = ((if thick { 2.0 } else { 1.0 }) * scale).round().max(1.0);
+            let mx = ((w - t) * 0.5).round();
+            let my = ((h - t) * 0.5).round();
+            let (left, right, up, down) = match ch {
+                '─' | '━' => (true, true, false, false),
+                '│' | '┃' => (false, false, true, true),
+                '┌' => (false, true, false, true),
+                '┐' => (true, false, false, true),
+                '└' => (false, true, true, false),
+                '┘' => (true, false, true, false),
+                '├' => (false, true, true, true),
+                '┤' => (true, false, true, true),
+                '┬' => (true, true, false, true),
+                '┴' => (true, true, true, false),
+                '┼' => (true, true, true, true),
+                _ => unreachable!(),
+            };
+            if left {
+                rect(0.0, my, mx + t, t, c);
+            }
+            if right {
+                rect(mx, my, w - mx, t, c);
+            }
+            if up {
+                rect(mx, 0.0, t, my + t, c);
+            }
+            if down {
+                rect(mx, my, t, h - my, c);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metal_shaders_compile_and_coretext_rasterizes_glyphs() {
+        let mut renderer =
+            MetalRenderer::new("JetBrains Mono", 13.0, 1.0, 2.0).expect("MetalRenderer init");
+        assert!(renderer.metrics().width_px > 4.0);
+        assert!(renderer.metrics().height_px > 8.0);
+        let (cols, rows) = renderer.grid_size_for_points(800.0, 500.0);
+        assert!(cols > 40 && rows > 15);
+
+        // Exercise ASCII, bold/italic, symbols, CJK, and color emoji rasterization.
+        for (text, bold, italic, wide, expect_color) in [
+            ("A", false, false, false, false),
+            ("g", true, true, false, false),
+            ("❯", false, false, false, false),
+            ("漢", false, false, true, false),
+            ("🚀", false, false, true, true),
+        ] {
+            let g = renderer.atlas.get_or_rasterize(&GlyphKey {
+                text: text.into(),
+                bold,
+                italic,
+                wide,
+            });
+            assert!(!g.empty, "glyph {text:?} should have ink");
+            assert_eq!(g.is_color, expect_color, "color mismatch for {text:?}");
+        }
+    }
+}

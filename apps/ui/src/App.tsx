@@ -44,9 +44,12 @@ import { HostFormModal } from "./hosts/HostFormModal";
 import { SshConfigImportModal } from "./hosts/SshConfigImportModal";
 import { SURFACE_NAV_EXPAND_MIN_PX } from "./lib/breakpoints";
 import {
+  DEFAULTS,
   getIdleLockSecs,
   getLandingPref,
   getTerminalBlocksUi,
+  getTerminalFontSize,
+  setTerminalFontSize,
 } from "./lib/prefs";
 import {
   mergeAttention,
@@ -105,6 +108,7 @@ import {
   type AgentSpecDto,
   type HostKeyPrompt,
   type HostSummaryDto,
+  type NativeTerminalConfig,
   type ProjectSummaryDto,
   type RunningSessionSummaryDto,
   type SyncStatusDto,
@@ -117,6 +121,7 @@ import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
 import { projectLaunchScript, sleep } from "./projects/launch";
 import { SftpBrowser } from "./sftp/SftpBrowser";
 import {
+  applyTerminalPrefs,
   markAgentLaunched,
   clearTerminal,
   copyTerminalSelection,
@@ -133,6 +138,17 @@ import {
   writeTerminal,
   writeTerminalMessage,
 } from "./terminal/registry";
+import {
+  bindNativeGlobalHandlers,
+  currentNativeTerminalConfig,
+  initNativeMetalSupport,
+  isNativeMetalFocusedInWindow,
+  isNativeMetalSession,
+  readNativeMetalRecentText,
+  registerNativeMetalSession,
+  setNativeOverlayOccluded,
+  shouldUseNativeMetal,
+} from "./terminal/nativeMetal";
 import { injectShellText } from "./terminal/inject";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
 import {
@@ -366,6 +382,7 @@ function Workspace({
   >("all");
   const [assistOpen, setAssistOpen] = useState(false);
   const [assistKeysEpoch, setAssistKeysEpoch] = useState(0);
+  const [, setAssistTranscriptTick] = useState(0);
   const [muxHint, setMuxHint] = useState<{
     probe: ToolsProbeDto;
     sessionId: string;
@@ -386,6 +403,7 @@ function Workspace({
   const menuHandlerRef = useRef<(commandId: string) => void>(() => undefined);
 
   useEffect(() => {
+    void initNativeMetalSupport();
     void getAppVersion()
       .then(setAppVersion)
       .catch(() => undefined);
@@ -1022,32 +1040,53 @@ function Workspace({
     }
   }
 
-  function wireTerminal(sessionId: string): void {
-    createTerminal(sessionId, {
-      onInput: (data) => {
+  async function resolveNativeOpenOpts(): Promise<{
+    nativeEngine: boolean;
+    nativeConfig?: NativeTerminalConfig;
+  }> {
+    await initNativeMetalSupport();
+    if (!shouldUseNativeMetal()) {
+      return { nativeEngine: false };
+    }
+    return {
+      nativeEngine: true,
+      nativeConfig: currentNativeTerminalConfig(),
+    };
+  }
+
+  function wireTerminal(sessionId: string, useNative = false): void {
+    const callbacks = {
+      onInput: (data: Uint8Array) => {
         void sendTerminalInput(sessionId, data).catch((reason: unknown) => {
           writeTerminalMessage(sessionId, `Input error: ${String(reason)}`);
         });
       },
-      onResize: (cols, rows) => {
+      onResize: (cols: number, rows: number) => {
         saveLastPtySize(cols, rows);
-        void resizeTerminal(sessionId, cols, rows);
+        if (!useNative) {
+          void resizeTerminal(sessionId, cols, rows);
+        }
       },
-      onCwd: (cwd) => {
+      onCwd: (cwd: string) => {
         setTabs((current) =>
           current.map((tab) =>
             tab.sessionId === sessionId ? { ...tab, cwd } : tab,
           ),
         );
       },
-      onGitBranch: (gitBranch) => {
+      onGitBranch: (gitBranch: string) => {
         setTabs((current) =>
           current.map((tab) =>
             tab.sessionId === sessionId ? { ...tab, gitBranch } : tab,
           ),
         );
       },
-    });
+    };
+    if (useNative) {
+      registerNativeMetalSession(sessionId, callbacks);
+    } else {
+      createTerminal(sessionId, callbacks);
+    }
     setBlockRerunHandler(sessionId, (command) => {
       injectShellText(sessionId, command, { run: false });
     });
@@ -1223,7 +1262,7 @@ function Workspace({
         break;
       case "edit.copy": {
         const el = document.activeElement;
-        if (isEditableField(el)) {
+        if (document.hasFocus() && isEditableField(el)) {
           let selected = "";
           if (
             el instanceof HTMLInputElement ||
@@ -1255,7 +1294,7 @@ function Workspace({
       }
       case "edit.paste": {
         const el = document.activeElement;
-        if (isEditableField(el)) {
+        if (document.hasFocus() && isEditableField(el)) {
           void readClipboardText().then((text) => {
             if (!text) return;
             if (
@@ -1365,13 +1404,64 @@ function Workspace({
     let unlisten: (() => void) | undefined;
     void onMenuCommand((commandId) => {
       // Multi-window safety: macOS broadcasts menu-command globally; only the
-      // currently focused window should act on Edit→Copy/Paste, Close Tab, etc.
-      if (!document.hasFocus()) return;
+      // currently focused window (either WKWebView or a native Metal NSView
+      // inside this window) should act on Copy/Paste, Close Tab, etc.
+      if (!document.hasFocus() && !isNativeMetalFocusedInWindow()) return;
       menuHandlerRef.current(commandId);
     }).then((fn) => {
       unlisten = fn;
     });
     return () => unlisten?.();
+  }, []);
+
+  useEffect(() => {
+    bindNativeGlobalHandlers({
+      onFocus: (sessionId) => {
+        setActiveId(sessionId);
+      },
+      onAction: (sessionId, action) => {
+        switch (action.kind) {
+          case "assist":
+            activateSession(sessionId);
+            setAssistOpen(true);
+            break;
+          case "find":
+            setFindSessionId(sessionId);
+            break;
+          case "splitRight":
+            activateSession(sessionId);
+            menuHandlerRef.current("view.split_right");
+            break;
+          case "splitDown":
+            activateSession(sessionId);
+            menuHandlerRef.current("view.split_down");
+            break;
+          case "closeTab":
+            activateSession(sessionId);
+            menuHandlerRef.current("file.close_tab");
+            break;
+          case "zoomDelta":
+            setTerminalFontSize(getTerminalFontSize() + action.delta);
+            applyTerminalPrefs();
+            break;
+          case "zoomReset":
+            setTerminalFontSize(DEFAULTS.fontSize);
+            applyTerminalPrefs();
+            break;
+          case "switchTab": {
+            const target = tabsRef.current[action.index];
+            if (target) {
+              activateSession(target.sessionId);
+              enterWorkspace();
+              if (target.kind !== "sftp") focusTerminal(target.sessionId);
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      },
+    });
   }, []);
 
   function selectTab(sessionId: string): void {
@@ -1480,13 +1570,20 @@ function Workspace({
 
     try {
       const size = readLastPtySize();
-      const opened = await openTerminal(host.id, size.cols, size.rows, muxName);
+      const nativeOpts = await resolveNativeOpenOpts();
+      const opened = await openTerminal(
+        host.id,
+        size.cols,
+        size.rows,
+        muxName,
+        nativeOpts,
+      );
       const tOpen = performance.now();
       console.info(
         `[tethra-open] ${host.label} open_terminal ${(tOpen - t0).toFixed(0)}ms (ssh=${(tOpen - tPaint).toFixed(0)}ms)`,
       );
       const sessionId = opened.sessionId;
-      wireTerminal(sessionId);
+      wireTerminal(sessionId, nativeOpts.nativeEngine);
       void attachOutput(sessionId, "Connection closed.");
       const connectedAt = new Date().toISOString();
       setHosts((current) =>
@@ -1546,8 +1643,14 @@ function Workspace({
     setOpeningLocal(true);
     try {
       const size = readLastPtySize();
-      const sessionId = await openLocalTerminal(size.cols, size.rows);
-      wireTerminal(sessionId);
+      const nativeOpts = await resolveNativeOpenOpts();
+      const sessionId = await openLocalTerminal(
+        size.cols,
+        size.rows,
+        undefined,
+        nativeOpts,
+      );
+      wireTerminal(sessionId, nativeOpts.nativeEngine);
       void attachOutput(sessionId, "Local shell closed.");
       setTabs((current) => [
         ...current,
@@ -1661,11 +1764,13 @@ function Workspace({
       let cwdAlreadySet = false;
 
       const initialSize = readLastPtySize();
+      const nativeOpts = await resolveNativeOpenOpts();
       if (project.location.kind === "local") {
         sessionId = await openLocalTerminal(
           initialSize.cols,
           initialSize.rows,
           project.location.path,
+          nativeOpts,
         );
         hostId = "local";
         color = "#8B8B8B";
@@ -1684,6 +1789,8 @@ function Workspace({
           host.id,
           initialSize.cols,
           initialSize.rows,
+          undefined,
+          nativeOpts,
         );
         sessionId = opened.sessionId;
         agentForward = opened.agentForward;
@@ -1693,7 +1800,7 @@ function Workspace({
         kind = "terminal";
       }
 
-      wireTerminal(sessionId);
+      wireTerminal(sessionId, nativeOpts.nativeEngine);
       await attachOutput(sessionId, "Connection closed.", {
         restoreProjectId: project.id,
       });
@@ -2019,8 +2126,16 @@ function Workspace({
       let sessionId: string;
       let newTab: Tab;
 
+      const splitSize = readLastPtySize();
+      const nativeOpts = await resolveNativeOpenOpts();
       if (activeTab.kind === "terminal") {
-        const opened = await openTerminal(activeTab.hostId, 80, 24);
+        const opened = await openTerminal(
+          activeTab.hostId,
+          splitSize.cols,
+          splitSize.rows,
+          undefined,
+          nativeOpts,
+        );
         sessionId = opened.sessionId;
         const host = hosts.find((entry) => entry.id === activeTab.hostId);
         newTab = {
@@ -2034,7 +2149,12 @@ function Workspace({
           agentForwardHint: opened.agentForwardHint ?? undefined,
         };
       } else {
-        sessionId = await openLocalTerminal(80, 24);
+        sessionId = await openLocalTerminal(
+          splitSize.cols,
+          splitSize.rows,
+          undefined,
+          nativeOpts,
+        );
         newTab = {
           sessionId,
           hostId: "local",
@@ -2045,7 +2165,7 @@ function Workspace({
         };
       }
 
-      wireTerminal(sessionId);
+      wireTerminal(sessionId, nativeOpts.nativeEngine);
       void attachOutput(
         sessionId,
         activeTab.kind === "local" ? "Local shell closed." : "Connection closed.",
@@ -2297,8 +2417,56 @@ function Workspace({
       (activeTab.kind !== "terminal" && activeTab.kind !== "local")
     ) {
       setAssistOpen(false);
+      return;
+    }
+    if (isNativeMetalSession(activeTab.sessionId)) {
+      const sid = activeTab.sessionId;
+      void readNativeMetalRecentText(sid, 120).then((text) => {
+        if (text) {
+          transcripts.current.set(sid, text.slice(-16_384));
+          setAssistTranscriptTick((n) => n + 1);
+        }
+      });
     }
   }, [activeTab, assistOpen]);
+
+  const nativeOccluded =
+    appMode !== "workspace" ||
+    activeSurface !== null ||
+    railNav === "tunnels" ||
+    railNav === "files" ||
+    paletteOpen ||
+    settingsOpen ||
+    aboutOpen ||
+    Boolean(prompt) ||
+    Boolean(editor) ||
+    Boolean(projectEditor) ||
+    Boolean(pendingDelete) ||
+    Boolean(pendingDeleteProject) ||
+    importOpen ||
+    Boolean(muxHint) ||
+    Boolean(activeTab?.kind === "sftp" && layout?.type !== "split");
+
+  useEffect(() => {
+    return () => {
+      // If Workspace unmounts (e.g. vault locked), hide native Metal NSViews
+      // immediately so they never sit above the unlock gate.
+      setNativeOverlayOccluded(true);
+    };
+  }, []);
+
+  useEffect(() => {
+    setNativeOverlayOccluded(nativeOccluded);
+    if (
+      !nativeOccluded &&
+      activeTab &&
+      activeTab.kind !== "sftp" &&
+      !findSessionId &&
+      isNativeMetalSession(activeTab.sessionId)
+    ) {
+      requestAnimationFrame(() => focusTerminal(activeTab.sessionId));
+    }
+  }, [nativeOccluded, activeTab, findSessionId]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

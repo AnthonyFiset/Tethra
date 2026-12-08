@@ -39,6 +39,23 @@ import {
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
 import {
+  applyNativeMetalPrefs,
+  clearNativeMetalSearch,
+  clearNativeMetalSession,
+  copyNativeMetalSelection,
+  disposeAllNativeMetalSessions,
+  disposeNativeMetalSession,
+  focusNativeMetalSession,
+  getNativeMetalCwd,
+  getNativeMetalGitBranch,
+  isNativeMetalSession,
+  onNativeSearchResults,
+  pasteNativeMetalText,
+  resetNativeMetalSession,
+  searchNativeMetalSession,
+  syncNativeMetalFrame,
+} from "./nativeMetal";
+import {
   SCROLLBACK_LINE_CAP,
   loadScrollbackSnapshot,
   saveScrollbackSnapshot,
@@ -679,6 +696,10 @@ export function attachTerminal(
 }
 
 export function fitTerminal(sessionId: string): void {
+  if (isNativeMetalSession(sessionId)) {
+    syncNativeMetalFrame(sessionId);
+    return;
+  }
   const record = terminals.get(sessionId);
   if (!record?.terminal.element) return;
   try {
@@ -693,6 +714,7 @@ export function writeTerminal(
   sessionId: string,
   data: number[] | Uint8Array,
 ): void {
+  if (isNativeMetalSession(sessionId)) return;
   const record = terminals.get(sessionId);
   if (!record) return;
   const raw = data instanceof Uint8Array ? data : Uint8Array.from(data);
@@ -749,6 +771,10 @@ export async function pasteTerminalText(
   sessionId: string,
   text: string,
 ): Promise<void> {
+  if (isNativeMetalSession(sessionId)) {
+    await pasteNativeMetalText(sessionId, text);
+    return;
+  }
   const record = terminals.get(sessionId);
   if (!record || !text) return;
 
@@ -785,6 +811,7 @@ export async function pasteTerminalText(
 
 /** Re-apply prefs from localStorage to every live terminal. */
 export function applyTerminalPrefs(): void {
+  applyNativeMetalPrefs();
   const fontSize = getTerminalFontSize();
   const fontFamily = terminalFontStack();
   const lineHeight = getTerminalLineHeight();
@@ -974,6 +1001,10 @@ export function writeTerminalMessage(sessionId: string, message: string): void {
 
 /** /clear: wipe viewport AND scrollback (shell `clear` keeps scrollback). */
 export function clearTerminalViewport(sessionId: string): void {
+  if (isNativeMetalSession(sessionId)) {
+    clearNativeMetalSession(sessionId);
+    return;
+  }
   const record = terminals.get(sessionId);
   if (!record) return;
   record.terminal.write("", () => {
@@ -983,6 +1014,10 @@ export function clearTerminalViewport(sessionId: string): void {
 }
 
 export function focusTerminal(sessionId: string): void {
+  if (isNativeMetalSession(sessionId)) {
+    focusNativeMetalSession(sessionId);
+    return;
+  }
   terminals.get(sessionId)?.terminal.focus();
 }
 
@@ -994,10 +1029,16 @@ bindInjectGates({
 });
 
 export function getTerminalCwd(sessionId: string): string | undefined {
+  if (isNativeMetalSession(sessionId)) {
+    return getNativeMetalCwd(sessionId);
+  }
   return terminals.get(sessionId)?.cwd;
 }
 
 export function getTerminalGitBranch(sessionId: string): string | undefined {
+  if (isNativeMetalSession(sessionId)) {
+    return getNativeMetalGitBranch(sessionId);
+  }
   return terminals.get(sessionId)?.gitBranch;
 }
 
@@ -1006,10 +1047,18 @@ export function getTerminalInstance(sessionId: string): Terminal | undefined {
 }
 
 export function clearTerminal(sessionId: string): void {
+  if (isNativeMetalSession(sessionId)) {
+    clearNativeMetalSession(sessionId);
+    return;
+  }
   terminals.get(sessionId)?.terminal.clear();
 }
 
 export function resetTerminal(sessionId: string): void {
+  if (isNativeMetalSession(sessionId)) {
+    resetNativeMetalSession(sessionId);
+    return;
+  }
   terminals.get(sessionId)?.terminal.reset();
 }
 
@@ -1038,12 +1087,20 @@ export async function copyTerminalSelection(
   sessionId: string,
   explicitText?: string,
 ): Promise<boolean> {
+  if (isNativeMetalSession(sessionId)) {
+    if (explicitText) return writeClipboardText(explicitText);
+    return copyNativeMetalSelection(sessionId);
+  }
   const text = explicitText || getTerminalSelectionForCopy(sessionId);
   if (!text) return false;
   return writeClipboardText(text);
 }
 
 export function disposeTerminal(sessionId: string): void {
+  if (isNativeMetalSession(sessionId)) {
+    disposeNativeMetalSession(sessionId);
+    return;
+  }
   const record = terminals.get(sessionId);
   if (!record) return;
   window.clearTimeout(record.resizeTimer);
@@ -1133,6 +1190,7 @@ export async function restoreProjectScrollback(
 }
 
 export function disposeAllTerminals(): void {
+  disposeAllNativeMetalSessions();
   for (const sessionId of [...terminals.keys()]) {
     disposeTerminal(sessionId);
   }
@@ -1162,6 +1220,16 @@ export function findTerminalNext(
   term: string,
   options?: { caseSensitive?: boolean; incremental?: boolean },
 ): boolean {
+  if (isNativeMetalSession(sessionId)) {
+    if (!term) return false;
+    searchNativeMetalSession(
+      sessionId,
+      term,
+      options?.caseSensitive ?? false,
+      true,
+    );
+    return true;
+  }
   const record = terminals.get(sessionId);
   if (!record || !term) return false;
   return record.search.findNext(term, {
@@ -1176,6 +1244,16 @@ export function findTerminalPrevious(
   term: string,
   options?: { caseSensitive?: boolean },
 ): boolean {
+  if (isNativeMetalSession(sessionId)) {
+    if (!term) return false;
+    searchNativeMetalSession(
+      sessionId,
+      term,
+      options?.caseSensitive ?? false,
+      false,
+    );
+    return true;
+  }
   const record = terminals.get(sessionId);
   if (!record || !term) return false;
   return record.search.findPrevious(term, {
@@ -1185,6 +1263,10 @@ export function findTerminalPrevious(
 }
 
 export function clearTerminalSearch(sessionId: string): void {
+  if (isNativeMetalSession(sessionId)) {
+    clearNativeMetalSearch(sessionId);
+    return;
+  }
   const record = terminals.get(sessionId);
   if (!record) return;
   record.search.clearDecorations();
@@ -1195,6 +1277,9 @@ export function onTerminalSearchResults(
   sessionId: string,
   handler: (resultIndex: number, resultCount: number) => void,
 ): () => void {
+  if (isNativeMetalSession(sessionId)) {
+    return onNativeSearchResults(sessionId, handler);
+  }
   const record = terminals.get(sessionId);
   if (!record) return () => undefined;
   const d = record.search.onDidChangeResults((event) => {

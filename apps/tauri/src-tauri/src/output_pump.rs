@@ -8,11 +8,13 @@
 //! Events are broadcast on the app event bus so any OS window can attach to a
 //! session (multi-window presentation layer).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use ssh_client_core::terminal::{AttentionKind, AttentionParser, BlockEvent, Osc133Parser};
 use tauri::{AppHandle, Emitter};
+use terminal_metal::NativeTerminalManager;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -29,13 +31,19 @@ fn encode_b64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(data)
 }
 
-pub async fn forward_output(session_id: Uuid, mut receiver: mpsc::Receiver<Bytes>, app: AppHandle) {
+pub async fn forward_output(
+    session_id: Uuid,
+    mut receiver: mpsc::Receiver<Bytes>,
+    app: AppHandle,
+    native: Arc<NativeTerminalManager>,
+) {
     let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut pending = Vec::with_capacity(MAX_CHUNK);
     let mut dropped = false;
     let mut osc133 = Osc133Parser::new();
     let mut attention = AttentionParser::new();
+    let session_uuid = session_id;
     let session_id = session_id.to_string();
 
     loop {
@@ -43,29 +51,50 @@ pub async fn forward_output(session_id: Uuid, mut receiver: mpsc::Receiver<Bytes
             message = receiver.recv() => {
                 match message {
                     Some(data) => {
-                        // Emit data segments before each OSC 133 marker so the
-                        // UI can place gutter markers after the right lines
-                        // instead of collapsing every phase onto one write.
-                        let mut cursor = 0usize;
-                        for (end, event) in osc133.push_indexed(&data) {
-                            if end > cursor {
-                                pending.extend_from_slice(&data[cursor..end]);
-                                cursor = end;
+                        if native.has_session(session_uuid) {
+                            // Zero-copy native Metal path: feed raw PTY bytes straight
+                            // into the Rust VT engine (no base64 / JSON / WKWebView hops).
+                            let mut cursor = 0usize;
+                            for (end, event) in osc133.push_indexed(&data) {
+                                if end > cursor {
+                                    native.feed_output(session_uuid, &data[cursor..end]);
+                                    cursor = end;
+                                }
+                                if matches!(
+                                    event,
+                                    BlockEvent::CommandEnd { .. } | BlockEvent::PromptStart
+                                ) {
+                                    native.recover_at_prompt_boundary(session_uuid);
+                                }
+                                emit(&app, &session_id, block_event(event));
                             }
-                            if !pending.is_empty() {
+                            if cursor < data.len() {
+                                native.feed_output(session_uuid, &data[cursor..]);
+                            }
+                        } else {
+                            // WebView xterm.js path: emit data segments before each OSC 133
+                            // marker so the UI places gutter markers after the right lines.
+                            let mut cursor = 0usize;
+                            for (end, event) in osc133.push_indexed(&data) {
+                                if end > cursor {
+                                    pending.extend_from_slice(&data[cursor..end]);
+                                    cursor = end;
+                                }
+                                if !pending.is_empty() {
+                                    flush_one(&mut pending, &app, &session_id, &mut dropped);
+                                }
+                                emit(&app, &session_id, block_event(event));
+                            }
+                            if cursor < data.len() {
+                                pending.extend_from_slice(&data[cursor..]);
+                            }
+                            if pending.len() > MAX_PENDING {
+                                drop_middle(&mut pending);
+                                dropped = true;
+                            }
+                            if pending.len() >= MAX_CHUNK {
                                 flush_one(&mut pending, &app, &session_id, &mut dropped);
                             }
-                            emit(&app, &session_id, block_event(event));
-                        }
-                        if cursor < data.len() {
-                            pending.extend_from_slice(&data[cursor..]);
-                        }
-                        if pending.len() > MAX_PENDING {
-                            drop_middle(&mut pending);
-                            dropped = true;
-                        }
-                        if pending.len() >= MAX_CHUNK {
-                            flush_one(&mut pending, &app, &session_id, &mut dropped);
                         }
 
                         for signal in attention.push(&data) {

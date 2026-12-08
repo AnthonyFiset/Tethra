@@ -1,0 +1,360 @@
+//! Safe Tauri glue for the native macOS Metal GPU terminal engine.
+//!
+//! All AppKit / Metal / CoreText `unsafe` lives inside `crates/terminal-metal`;
+//! this module stays 100% `#![forbid(unsafe_code)]`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde::Serialize;
+use ssh_client_core::model::PtySize;
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use terminal_metal::{
+    NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
+    TerminalRect,
+};
+use tokio::sync::{Mutex, mpsc};
+use ts_rs::TS;
+use uuid::Uuid;
+
+use crate::{AppState, LocalSessions, Sessions, parse_uuid};
+
+/// Serialized per-session write channels so keystrokes / pastes from the
+/// AppKit view reach SSH/local PTYs strictly in order with zero JS IPC hops.
+type InputDispatchMap = Arc<Mutex<HashMap<Uuid, mpsc::UnboundedSender<Vec<u8>>>>>;
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub struct NativeSearchResultDto {
+    pub active_index: usize,
+    pub total: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum NativeUiEvent {
+    Focused {
+        session_id: String,
+    },
+    Blurred {
+        session_id: String,
+    },
+    Resized {
+        session_id: String,
+        cols: u32,
+        rows: u32,
+    },
+    Cwd {
+        session_id: String,
+        cwd: String,
+    },
+    GitBranch {
+        session_id: String,
+        branch: String,
+    },
+    Action {
+        session_id: String,
+        action: NativeTerminalAction,
+    },
+}
+
+pub fn build_manager(
+    app: AppHandle,
+    sessions: Sessions,
+    local_sessions: LocalSessions,
+) -> Arc<NativeTerminalManager> {
+    let input_queues: InputDispatchMap = Arc::new(Mutex::new(HashMap::new()));
+
+    NativeTerminalManager::new(move |event| match event {
+        NativeTerminalEvent::Input { session_id, data } => {
+            let queues = Arc::clone(&input_queues);
+            let sessions = Arc::clone(&sessions);
+            let local_sessions = Arc::clone(&local_sessions);
+            tauri::async_runtime::spawn(async move {
+                let tx = {
+                    let mut map = queues.lock().await;
+                    if let Some(existing) = map.get(&session_id)
+                        && !existing.is_closed()
+                    {
+                        existing.clone()
+                    } else {
+                        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+                        let s_ssh = Arc::clone(&sessions);
+                        let s_local = Arc::clone(&local_sessions);
+                        let q_cleanup = Arc::clone(&queues);
+                        tauri::async_runtime::spawn(async move {
+                            while let Some(chunk) = rx.recv().await {
+                                let wrote_ssh = {
+                                    let mut guard = s_ssh.lock().await;
+                                    if let Some(handle) = guard.get_mut(&session_id) {
+                                        let _ = handle.write(&chunk).await;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if !wrote_ssh {
+                                    let mut guard = s_local.lock().await;
+                                    if let Some(handle) = guard.get_mut(&session_id) {
+                                        let _ = handle.write(&chunk);
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                            q_cleanup.lock().await.remove(&session_id);
+                        });
+                        map.insert(session_id, tx.clone());
+                        tx
+                    }
+                };
+                let _ = tx.send(data);
+            });
+        }
+        NativeTerminalEvent::Resize {
+            session_id,
+            cols,
+            rows,
+        } => {
+            let sessions = Arc::clone(&sessions);
+            let local_sessions = Arc::clone(&local_sessions);
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let resized_ssh = {
+                    let mut guard = sessions.lock().await;
+                    if let Some(handle) = guard.get_mut(&session_id) {
+                        let _ = handle.resize(PtySize::new(cols, rows)).await;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !resized_ssh {
+                    let mut guard = local_sessions.lock().await;
+                    if let Some(handle) = guard.get_mut(&session_id) {
+                        let _ = handle.resize(platform::PtySize::new(cols, rows));
+                    }
+                }
+                let _ = app_clone.emit(
+                    "native-terminal-event",
+                    NativeUiEvent::Resized {
+                        session_id: session_id.to_string(),
+                        cols,
+                        rows,
+                    },
+                );
+            });
+        }
+        NativeTerminalEvent::Focused { session_id } => {
+            let _ = app.emit(
+                "native-terminal-event",
+                NativeUiEvent::Focused {
+                    session_id: session_id.to_string(),
+                },
+            );
+        }
+        NativeTerminalEvent::Blurred { session_id } => {
+            let _ = app.emit(
+                "native-terminal-event",
+                NativeUiEvent::Blurred {
+                    session_id: session_id.to_string(),
+                },
+            );
+        }
+        NativeTerminalEvent::Cwd { session_id, cwd } => {
+            let _ = app.emit(
+                "native-terminal-event",
+                NativeUiEvent::Cwd {
+                    session_id: session_id.to_string(),
+                    cwd,
+                },
+            );
+        }
+        NativeTerminalEvent::GitBranch { session_id, branch } => {
+            let _ = app.emit(
+                "native-terminal-event",
+                NativeUiEvent::GitBranch {
+                    session_id: session_id.to_string(),
+                    branch,
+                },
+            );
+        }
+        NativeTerminalEvent::ClipboardWrite { .. } => {
+            // Already written directly to NSPasteboard by `terminal-metal`.
+        }
+        NativeTerminalEvent::Action { session_id, action } => {
+            let _ = app.emit(
+                "native-terminal-event",
+                NativeUiEvent::Action {
+                    session_id: session_id.to_string(),
+                    action,
+                },
+            );
+        }
+    })
+}
+
+#[tauri::command]
+pub fn native_terminal_available() -> bool {
+    terminal_metal::is_available()
+}
+
+#[tauri::command]
+pub fn native_terminal_attach(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    session_id: String,
+    rect: TerminalRect,
+    visible: bool,
+) -> Result<(u32, u32), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    #[cfg(target_os = "macos")]
+    let ns_window_ptr = window
+        .ns_window()
+        .map_err(|e| format!("failed to get NSWindow handle: {e}"))?
+        as usize;
+    #[cfg(not(target_os = "macos"))]
+    let ns_window_ptr = {
+        let _ = window;
+        0usize
+    };
+    state
+        .native_terminal
+        .attach_to_window(session_id, ns_window_ptr, rect, visible)
+}
+
+#[tauri::command]
+pub fn native_terminal_set_frame(
+    state: State<'_, AppState>,
+    session_id: String,
+    rect: TerminalRect,
+    visible: bool,
+) -> Result<(u32, u32), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    state.native_terminal.set_frame(session_id, rect, visible)
+}
+
+#[tauri::command]
+pub fn native_terminal_set_all_hidden(
+    state: State<'_, AppState>,
+    hidden: bool,
+) -> Result<(), String> {
+    state.native_terminal.set_all_hidden(hidden);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn native_terminal_focus(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    state.native_terminal.focus(session_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn native_terminal_update_config(
+    state: State<'_, AppState>,
+    config: NativeTerminalConfig,
+) -> Result<(), String> {
+    state.native_terminal.update_config(config);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn native_terminal_paste(
+    state: State<'_, AppState>,
+    session_id: String,
+    text: Option<String>,
+) -> Result<(), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    state
+        .native_terminal
+        .paste_text(session_id, text.as_deref().unwrap_or(""));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn native_terminal_get_selection(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<String, String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    Ok(state.native_terminal.get_selection(session_id))
+}
+
+#[tauri::command]
+pub fn native_terminal_copy_selection(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<bool, String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    Ok(state.native_terminal.copy_selection(session_id))
+}
+
+#[tauri::command]
+pub fn native_terminal_clear(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    state.native_terminal.clear(session_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn native_terminal_reset(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    state.native_terminal.reset(session_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn native_terminal_search(
+    state: State<'_, AppState>,
+    session_id: String,
+    query: String,
+    case_sensitive: bool,
+    forward: bool,
+) -> Result<NativeSearchResultDto, String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    let (active_index, total) =
+        state
+            .native_terminal
+            .search(session_id, &query, case_sensitive, forward);
+    Ok(NativeSearchResultDto {
+        active_index,
+        total,
+    })
+}
+
+#[tauri::command]
+pub fn native_terminal_clear_search(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    state.native_terminal.clear_search(session_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn native_terminal_recent_text(
+    state: State<'_, AppState>,
+    session_id: String,
+    max_lines: usize,
+) -> Result<String, String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    Ok(state.native_terminal.recent_text(session_id, max_lines))
+}
+
+#[tauri::command]
+pub fn native_terminal_dispose(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    state.native_terminal.dispose_session(session_id);
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn export_bindings(cfg: &ts_rs::Config) {
+    NativeSearchResultDto::export_all(cfg).unwrap();
+}

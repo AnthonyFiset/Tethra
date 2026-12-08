@@ -36,6 +36,7 @@ mod assist;
 mod local_fs;
 mod materials;
 mod mux;
+mod native_terminal;
 mod output_pump;
 mod sftp;
 mod shell_integration;
@@ -56,6 +57,7 @@ pub(crate) struct AppState {
     sessions: Sessions,
     local_pty: Arc<dyn platform::LocalPty>,
     local_sessions: LocalSessions,
+    native_terminal: Arc<terminal_metal::NativeTerminalManager>,
     pub(crate) approval_gate: Arc<dyn ApprovalGate>,
     sftp_sessions: sftp::SftpSessions,
     active_transfers: sftp::ActiveTransfers,
@@ -1227,6 +1229,7 @@ struct OpenTerminalResultDto {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn open_terminal(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1234,6 +1237,8 @@ async fn open_terminal(
     cols: u32,
     rows: u32,
     mux_session: Option<String>,
+    native_engine: Option<bool>,
+    native_config: Option<terminal_metal::NativeTerminalConfig>,
 ) -> Result<OpenTerminalResultDto, String> {
     let mux_session = match mux_session.as_deref().map(str::trim) {
         Some(name) if !name.is_empty() => {
@@ -1283,7 +1288,20 @@ async fn open_terminal(
             tunnel::auto_start_for_session_spawned(app2, session_id, host_id2).await;
         });
     }
-    tauri::async_runtime::spawn(output_pump::forward_output(session_id, opened.output, app));
+    if native_engine.unwrap_or(false) && terminal_metal::is_available() {
+        state.native_terminal.create_session(
+            session_id,
+            cols as usize,
+            rows as usize,
+            native_config.unwrap_or_default(),
+        );
+    }
+    tauri::async_runtime::spawn(output_pump::forward_output(
+        session_id,
+        opened.output,
+        app,
+        Arc::clone(&state.native_terminal),
+    ));
     Ok(OpenTerminalResultDto {
         session_id: session_id.to_string(),
         agent_forward: opened.agent_forward.as_str().into(),
@@ -1292,6 +1310,7 @@ async fn open_terminal(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn open_local_terminal(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1300,6 +1319,8 @@ async fn open_local_terminal(
     cwd: Option<String>,
     shell: Option<String>,
     login_shell: Option<bool>,
+    native_engine: Option<bool>,
+    native_config: Option<terminal_metal::NativeTerminalConfig>,
 ) -> Result<String, String> {
     let mut spec = state
         .local_pty
@@ -1336,7 +1357,20 @@ async fn open_local_terminal(
         .map_err(|error| error.to_string())?;
     let session_id = Uuid::now_v7();
     state.local_sessions.lock().await.insert(session_id, handle);
-    tauri::async_runtime::spawn(output_pump::forward_output(session_id, receiver, app));
+    if native_engine.unwrap_or(false) && terminal_metal::is_available() {
+        state.native_terminal.create_session(
+            session_id,
+            cols as usize,
+            rows as usize,
+            native_config.unwrap_or_default(),
+        );
+    }
+    tauri::async_runtime::spawn(output_pump::forward_output(
+        session_id,
+        receiver,
+        app,
+        Arc::clone(&state.native_terminal),
+    ));
     Ok(session_id.to_string())
 }
 
@@ -1389,6 +1423,7 @@ async fn resize_terminal(
 #[tauri::command]
 async fn close_terminal(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
+    state.native_terminal.dispose_session(session_id);
     tunnel::stop_session_tunnels(&state, session_id).await;
     if let Some(handle) = state.sessions.lock().await.remove(&session_id) {
         return handle.close().await.map_err(redacted_error);
@@ -1451,7 +1486,8 @@ async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto,
         let mut guard = state.sessions.lock().await;
         std::mem::take(&mut *guard)
     };
-    for (_id, handle) in sessions {
+    for (id, handle) in sessions {
+        state.native_terminal.dispose_session(id);
         let _ = handle.close().await;
     }
     sftp::close_all_sftp(state).await;
@@ -1580,6 +1616,11 @@ pub fn run() {
             let local_pty: Arc<dyn platform::LocalPty> =
                 Arc::new(platform_desktop::DesktopLocalPty);
             let local_sessions: LocalSessions = Arc::new(Mutex::new(HashMap::new()));
+            let native_terminal = native_terminal::build_manager(
+                app_handle.clone(),
+                Arc::clone(&sessions),
+                Arc::clone(&local_sessions),
+            );
             let sftp_sessions = Arc::new(Mutex::new(HashMap::new()));
             let active_transfers = Arc::new(Mutex::new(HashMap::new()));
             let tunnels = Arc::new(Mutex::new(HashMap::new()));
@@ -1591,6 +1632,7 @@ pub fn run() {
                 sessions: Arc::clone(&sessions),
                 local_pty,
                 local_sessions,
+                native_terminal: Arc::clone(&native_terminal),
                 approval_gate,
                 sftp_sessions: Arc::clone(&sftp_sessions),
                 active_transfers: Arc::clone(&active_transfers),
@@ -1636,6 +1678,7 @@ pub fn run() {
             let idle_app = app_handle.clone();
             let idle_vault = Arc::clone(&vault);
             let idle_sessions = Arc::clone(&sessions);
+            let idle_native = Arc::clone(&native_terminal);
             let idle_sftp_sessions = Arc::clone(&sftp_sessions);
             let idle_active_transfers = Arc::clone(&active_transfers);
             let idle_tunnels = Arc::clone(&tunnels);
@@ -1655,7 +1698,8 @@ pub fn run() {
                     };
                     let had_sessions = !sessions.is_empty();
                     if !sessions.is_empty() {
-                        for (_id, handle) in sessions {
+                        for (id, handle) in sessions {
+                            idle_native.dispose_session(id);
                             let _ = handle.close().await;
                         }
                     }
@@ -1702,6 +1746,7 @@ pub fn run() {
                 let power_app = app_handle.clone();
                 let power_vault = Arc::clone(&vault);
                 let power_sessions = Arc::clone(&sessions);
+                let power_native = Arc::clone(&native_terminal);
                 let power_sftp_sessions = Arc::clone(&sftp_sessions);
                 let power_active_transfers = Arc::clone(&active_transfers);
                 let power_tunnels = Arc::clone(&tunnels);
@@ -1716,6 +1761,7 @@ pub fn run() {
                             let app = power_app.clone();
                             let vault = Arc::clone(&power_vault);
                             let sessions = Arc::clone(&power_sessions);
+                            let native = Arc::clone(&power_native);
                             let sftp_sessions = Arc::clone(&power_sftp_sessions);
                             let active_transfers = Arc::clone(&power_active_transfers);
                             let tunnels = Arc::clone(&power_tunnels);
@@ -1726,9 +1772,11 @@ pub fn run() {
                                     let mut guard = sessions.lock().await;
                                     std::mem::take(&mut *guard)
                                 };
-                                for (_id, handle) in taken {
+                                for (id, handle) in taken {
+                                    native.dispose_session(id);
                                     let _ = handle.close().await;
                                 }
+                                native.set_all_hidden(true);
                                 for transfer in active_transfers.lock().await.values() {
                                     transfer.cancel();
                                 }
@@ -1830,6 +1878,21 @@ pub fn run() {
             terminal_input,
             resize_terminal,
             close_terminal,
+            native_terminal::native_terminal_available,
+            native_terminal::native_terminal_attach,
+            native_terminal::native_terminal_set_frame,
+            native_terminal::native_terminal_set_all_hidden,
+            native_terminal::native_terminal_focus,
+            native_terminal::native_terminal_update_config,
+            native_terminal::native_terminal_paste,
+            native_terminal::native_terminal_get_selection,
+            native_terminal::native_terminal_copy_selection,
+            native_terminal::native_terminal_clear,
+            native_terminal::native_terminal_reset,
+            native_terminal::native_terminal_search,
+            native_terminal::native_terminal_clear_search,
+            native_terminal::native_terminal_recent_text,
+            native_terminal::native_terminal_dispose,
             mux::ensure_local_mux,
             mux::detect_local_mux,
             mux::install_local_mux,
@@ -1907,6 +1970,7 @@ mod tests {
         AgentAttentionState::export_all(&cfg).unwrap();
         assist::export_bindings(&cfg);
         mux::export_bindings(&cfg);
+        native_terminal::export_bindings(&cfg);
         tunnel::export_bindings(&cfg);
         VaultStatusDto::export_all(&cfg).unwrap();
         SshConfigHostDto::export_all(&cfg).unwrap();

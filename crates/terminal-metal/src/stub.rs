@@ -1,0 +1,185 @@
+//! Non-macOS no-op stub so the workspace builds cleanly on Linux and Windows.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeTerminalConfig {
+    pub font_family: String,
+    pub font_size: f64,
+    pub line_height: f64,
+    pub cursor_style: String,
+    pub cursor_blink: bool,
+    pub scrollback: usize,
+    pub copy_on_select: bool,
+}
+
+impl Default for NativeTerminalConfig {
+    fn default() -> Self {
+        Self {
+            font_family: "JetBrains Mono".into(),
+            font_size: 13.0,
+            line_height: 1.0,
+            cursor_style: "bar".into(),
+            cursor_blink: true,
+            scrollback: 10_000,
+            copy_on_select: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum NativeTerminalAction {
+    Copy,
+    Paste,
+    Assist { selection: Option<String> },
+    Clear,
+    Find,
+    SplitRight,
+    SplitDown,
+    CloseTab,
+    ZoomDelta { delta: i32 },
+    ZoomReset,
+    SwitchTab { index: usize },
+}
+
+#[derive(Debug, Clone)]
+pub enum NativeTerminalEvent {
+    Input {
+        session_id: Uuid,
+        data: Vec<u8>,
+    },
+    Resize {
+        session_id: Uuid,
+        cols: u32,
+        rows: u32,
+    },
+    Focused {
+        session_id: Uuid,
+    },
+    Blurred {
+        session_id: Uuid,
+    },
+    Cwd {
+        session_id: Uuid,
+        cwd: String,
+    },
+    GitBranch {
+        session_id: Uuid,
+        branch: String,
+    },
+    ClipboardWrite {
+        session_id: Uuid,
+        text: String,
+    },
+    Action {
+        session_id: Uuid,
+        action: NativeTerminalAction,
+    },
+}
+
+pub fn is_available() -> bool {
+    false
+}
+
+pub struct NativeTerminalManager;
+
+impl NativeTerminalManager {
+    pub fn new<F>(_sink: F) -> Arc<Self>
+    where
+        F: Fn(NativeTerminalEvent) + Send + Sync + 'static,
+    {
+        Arc::new(Self)
+    }
+
+    pub fn create_session(
+        &self,
+        _session_id: Uuid,
+        _cols: usize,
+        _rows: usize,
+        _config: NativeTerminalConfig,
+    ) {
+    }
+
+    pub fn has_session(&self, _session_id: Uuid) -> bool {
+        false
+    }
+
+    pub fn feed_output(&self, _session_id: Uuid, _bytes: &[u8]) -> bool {
+        false
+    }
+
+    pub fn recover_at_prompt_boundary(&self, _session_id: Uuid) {}
+
+    pub fn attach_to_window(
+        &self,
+        _session_id: Uuid,
+        _ns_window_ptr: usize,
+        _rect: TerminalRect,
+        _visible: bool,
+    ) -> Result<(u32, u32), String> {
+        Err("native Metal terminal is only available on macOS".into())
+    }
+
+    pub fn set_frame(
+        &self,
+        _session_id: Uuid,
+        _rect: TerminalRect,
+        _visible: bool,
+    ) -> Result<(u32, u32), String> {
+        Err("native Metal terminal is only available on macOS".into())
+    }
+
+    pub fn set_all_hidden(&self, _hidden: bool) {}
+
+    pub fn focus(&self, _session_id: Uuid) {}
+
+    pub fn update_config(&self, _config: NativeTerminalConfig) {}
+
+    pub fn paste_text(&self, _session_id: Uuid, _text: &str) {}
+
+    pub fn get_selection(&self, _session_id: Uuid) -> String {
+        String::new()
+    }
+
+    pub fn copy_selection(&self, _session_id: Uuid) -> bool {
+        false
+    }
+
+    pub fn clear(&self, _session_id: Uuid) {}
+
+    pub fn reset(&self, _session_id: Uuid) {}
+
+    pub fn search(
+        &self,
+        _session_id: Uuid,
+        _query: &str,
+        _case_sensitive: bool,
+        _forward: bool,
+    ) -> (usize, usize) {
+        (0, 0)
+    }
+
+    pub fn clear_search(&self, _session_id: Uuid) {}
+
+    pub fn recent_text(&self, _session_id: Uuid, _max_lines: usize) -> String {
+        String::new()
+    }
+
+    pub fn dispose_session(&self, _session_id: Uuid) {}
+
+    pub fn dispose_all(&self) {}
+}

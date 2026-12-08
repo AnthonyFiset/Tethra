@@ -7,9 +7,15 @@ import {
   clearTerminal,
   copyTerminalSelection,
   fitTerminal,
+  focusTerminal,
   getTerminalInstance,
   getTerminalSelectionForCopy,
 } from "./registry";
+import {
+  attachNativeMetalSession,
+  isNativeMetalSession,
+  syncNativeMetalFrame,
+} from "./nativeMetal";
 import {
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
@@ -72,12 +78,47 @@ export function TerminalView({
   const menuRef = useRef<HTMLDivElement>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const findOpenRef = useRef(findOpen);
+  findOpenRef.current = findOpen;
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const nativeMetal = isNativeMetalSession(sessionId);
 
   useEffect(() => {
     const container = containerRef.current;
     const overlay = overlayRef.current;
     if (!container) return;
+
+    if (isNativeMetalSession(sessionId)) {
+      const topInset = () => (findOpenRef.current ? 44 : 0);
+      attachNativeMetalSession(
+        sessionId,
+        container,
+        visibleRef.current,
+        topInset(),
+      );
+      let fitRaf: number | undefined;
+      const syncFrame = () => {
+        if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
+        fitRaf = window.requestAnimationFrame(() => {
+          fitRaf = undefined;
+          syncNativeMetalFrame(
+            sessionId,
+            container,
+            visibleRef.current,
+            topInset(),
+          );
+        });
+      };
+      const observer = new ResizeObserver(syncFrame);
+      observer.observe(container);
+      window.addEventListener("resize", syncFrame);
+      return () => {
+        observer.disconnect();
+        window.removeEventListener("resize", syncFrame);
+        if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
+        syncNativeMetalFrame(sessionId, container, false, 0);
+      };
+    }
 
     attachTerminal(sessionId, container);
     let fitRaf: number | undefined;
@@ -105,6 +146,17 @@ export function TerminalView({
   }, [sessionId]);
 
   useEffect(() => {
+    if (isNativeMetalSession(sessionId)) {
+      const container = containerRef.current;
+      const topInset = findOpen ? 44 : 0;
+      requestAnimationFrame(() => {
+        syncNativeMetalFrame(sessionId, container, visible, topInset);
+        if (visible && active && !findOpen) {
+          focusTerminal(sessionId);
+        }
+      });
+      return;
+    }
     if (!visible) return;
     const overlay = overlayRef.current;
     const terminal = getTerminalInstance(sessionId);
@@ -121,13 +173,7 @@ export function TerminalView({
       }
       scheduleBlockOverlaySync(sessionId);
     });
-  }, [visible, sessionId]);
-
-  useEffect(() => {
-    if (active && visible) {
-      requestAnimationFrame(() => fitTerminal(sessionId));
-    }
-  }, [active, visible, sessionId]);
+  }, [visible, active, findOpen, sessionId]);
 
   useEffect(() => {
     if (!menu) return;
@@ -189,6 +235,7 @@ export function TerminalView({
             ),
       )}
       data-terminal-surface
+      data-terminal-engine={nativeMetal ? "native-metal" : "xterm"}
       style={{
         boxShadow:
           chrome === "session" ? undefined : `inset 0 3px 0 0 ${color}`,

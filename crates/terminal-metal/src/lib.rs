@@ -1,0 +1,43 @@
+//! Native macOS Metal GPU + CoreText + AppKit terminal engine for Tethra.
+//!
+//! Architecture (inspired by Warp's native macOS stack):
+//! - `vt`: Pure-Rust VT100/xterm terminal emulator powered by `alacritty_terminal`
+//!   (24-bit TrueColor, 256-color, DEC 2026 synchronized output, alternate screen,
+//!   bracketed paste, SGR mouse tracking, semantic word/line selection, scrollback,
+//!   search, OSC 7/52/133;G extraction).
+//! - `theme`: Tethra color palette, 256-color table, cursor & selection styling.
+//! - `atlas` (macOS): CoreText + CoreGraphics Retina glyph rasterizer and
+//!   dynamic texture atlas (grayscale text + BGRA color emoji + font fallback).
+//! - `renderer` (macOS): Metal GPU instanced cell/glyph/box-drawing renderer
+//!   targeting `CAMetalLayer` with dirty-driven vsync rendering.
+//! - `view` (macOS): Native AppKit `TethraMetalTerminalView : NSView` subclass
+//!   handling `CAMetalLayer` hosting, macOS keyboard & IME (`NSTextInputClient`),
+//!   mouse tracking & Option+drag selection, trackpad scroll, native `NSPasteboard`
+//!   copy/paste, and native `NSMenu` context menus.
+
+pub mod theme;
+pub mod vt;
+
+#[cfg(target_os = "macos")]
+mod atlas;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+mod renderer;
+#[cfg(target_os = "macos")]
+mod view;
+
+#[cfg(not(target_os = "macos"))]
+mod stub;
+
+#[cfg(target_os = "macos")]
+pub use macos::{
+    NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
+    TerminalRect, is_available,
+};
+
+#[cfg(not(target_os = "macos"))]
+pub use stub::{
+    NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
+    TerminalRect, is_available,
+};

@@ -1,11 +1,10 @@
 /**
- * Terminal engine boundary (Phase 1 → Phase 2 seam).
+ * Terminal engine boundary (Phase 1 xterm.js ↔ Phase 2 native macOS Metal GPU).
  *
  * Keeps the rest of the UI decoupled from the underlying terminal renderer so
- * the macOS build can swap the viewport surface from the hardened xterm.js
- * engine (Phase 1) to a native Metal GPU NSView engine (Phase 2 — e.g.
- * GhosttyKit / alacritty_terminal+Metal / Warp engine) without changing vault,
- * SSH, SFTP, tabs, splits, or clipboard wiring.
+ * macOS runs the native Rust + AppKit + CAMetalLayer + CoreText GPU engine
+ * while non-macOS platforms (and opt-in xterm/block-overlay mode) continue
+ * running the hardened Phase 1 xterm.js engine cleanly.
  */
 
 export type TerminalEngineKind = "xterm" | "native-metal";
@@ -39,8 +38,4 @@ export interface TerminalEngineAdapter {
   clear(sessionId: string): void;
   reset(sessionId: string): void;
   dispose(sessionId: string): void;
-}
-
-export function activeTerminalEngineKind(): TerminalEngineKind {
-  return "xterm";
 }

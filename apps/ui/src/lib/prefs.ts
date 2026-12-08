@@ -16,6 +16,7 @@ const KEYS = {
   scrollback: "tethra.terminal.scrollback",
   copyOnSelect: "tethra.terminal.copyOnSelect",
   blocksUi: "tethra.terminal.blocksUi",
+  terminalEngine: "tethra.terminal.engine",
   bell: "tethra.terminal.bell",
   notifyWaiting: "tethra.notify.waiting",
   notifyDone: "tethra.notify.done",
@@ -29,6 +30,7 @@ const KEYS = {
 } as const;
 
 export type CursorStylePref = "block" | "underline" | "bar";
+export type TerminalEnginePref = "auto" | "native-metal" | "xterm";
 
 export const DEFAULTS = {
   landing: "launcher" as LandingPref,
@@ -53,6 +55,7 @@ export const DEFAULTS = {
    * Users can opt back into Warp-style command bar & block headers in Settings.
    */
   blocksUi: false,
+  terminalEngine: "auto" as TerminalEnginePref,
   bell: false,
   notifyWaiting: true,
   notifyDone: false,
@@ -165,6 +168,18 @@ export function subscribeTerminalBlocksUi(
   return () => {
     blocksUiListeners.delete(listener);
   };
+}
+
+export function getTerminalEnginePref(): TerminalEnginePref {
+  const raw = readString(KEYS.terminalEngine);
+  if (raw === "native-metal" || raw === "xterm" || raw === "auto") {
+    return raw;
+  }
+  return DEFAULTS.terminalEngine;
+}
+
+export function setTerminalEnginePref(value: TerminalEnginePref): void {
+  writeString(KEYS.terminalEngine, value);
 }
 
 export function getTerminalFontFamily(): string {
@@ -338,5 +353,6 @@ export function resetTerminalPrefs(): void {
   setTerminalScrollback(DEFAULTS.scrollback);
   setTerminalCopyOnSelect(DEFAULTS.copyOnSelect);
   setTerminalBlocksUi(DEFAULTS.blocksUi);
+  setTerminalEnginePref(DEFAULTS.terminalEngine);
   setTerminalBell(DEFAULTS.bell);
 }

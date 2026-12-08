@@ -6,6 +6,7 @@ members = [
     "crates/platform-desktop",
     "crates/platform-ios",
     "crates/sync-server",
+    "crates/terminal-metal",
     "apps/tauri/src-tauri",
 ]
 default-members = ["crates/core"]
