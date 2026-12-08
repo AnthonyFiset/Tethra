@@ -39,6 +39,7 @@ Tethra is an E2E-encrypted SSH/SFTP vault client that **hosts coding agents** ac
 1. Read [`NEXT.md`](NEXT.md) for the active task. Completed briefs live in `docs/archive/`.
 2. Read [`ROADMAP.md`](ROADMAP.md) for what’s done / what’s next — **do not invent milestones.**
 3. Respect hard rules in [`PROJECT.md`](PROJECT.md). Especially: `core` ≠ Tauri, secrets ≠ JS, `ipc.ts` only.
+   For hosting, data, realtime, secrets or LLMs, use the Azure resources in [`docs/AZURE.md`](docs/AZURE.md).
 4. Do not widen terminal input suppress windows to “fix” focus bugs — see landmines.
 5. Ship desktop changes as tagged releases (GitHub Releases). See [`docs/UPDATES.md`](docs/UPDATES.md).
 
@@ -135,6 +136,7 @@ Details: [`docs/UPDATES.md`](docs/UPDATES.md).
 | [`HANDOFF.md`](HANDOFF.md) | This brief |
 | [`README.md`](README.md) | Product / install / threat model |
 | [`docs/UPDATES.md`](docs/UPDATES.md) | Self-update |
-| [`docs/AZURE.md`](docs/AZURE.md) | Azure credit constraints (maintainer notes) |
+| [`docs/AZURE.md`](docs/AZURE.md) | Azure resources Tethra runs on, feature mapping, credit rules |
+| [`AGENTS.md`](AGENTS.md) | Short rules for coding agents (Claude reads it via `CLAUDE.md`) |
 | [`docs/milestones/`](docs/milestones/) | Historical milestone writeups |
 | [`docs/archive/`](docs/archive/) | Superseded roadmaps + completed NEXT / STATUS |
