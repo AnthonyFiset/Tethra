@@ -1,9 +1,9 @@
 # Tethra roadmap
 
-_Revision 9 — 2026-12-08 (v0.5.0 shipped 2026-08-31; Nov 14 sync-server fix for
-empty device-auth records on Azure Files; Azure resources provisioned for Phase 2
-but not yet wired into code). Current plan. Filename stays `ROADMAP.md`; bump the
-revision line, not the name._
+_Revision 11 — 2026-12-09 (v0.5.1 released: native Metal terminal + terminal fixes;
+v0.5.0 shipped 2026-08-31; Nov 14 sync-server fix; Azure resources provisioned for
+Phase 2 but not yet wired into code). Current plan. Filename stays `ROADMAP.md`;
+bump the revision line, not the name._
 
 _Supersedes archived `docs/archive/ROADMAP-v2.md` / `ROADMAP-v3.md`._
 
@@ -109,6 +109,22 @@ history search originally penciled for v0.5.0 move to v0.6.0.
 Sync-server bug fix: empty device-auth records on Azure Files no longer crash
 enrollment. The session store wrote zero-length files when the filesystem
 returned early from a write; the fix ensures full record persistence.
+
+### v0.5.1 — native Metal terminal + terminal fixes — released 2026-12-08
+
+New `crates/terminal-metal` provides a macOS-only Metal GPU + CoreText + AppKit
+terminal engine: alacritty_terminal VT backend with 24-bit TrueColor, instanced
+cell/glyph rendering, CoreText + CoreGraphics Retina glyph atlas, native AppKit
+keyboard/IME/mouse/pasteboard. **Verified on real macOS hardware (MacBook Pro).**
+Stubs to no-op on Windows/Linux. Settings → Terminal → Engine picker with Auto /
+Native Metal / xterm.js; **Auto selects Metal on macOS only when blocks UI is
+disabled** (blocks ON is the default after owner decision). 15 new `native_terminal_*`
+IPC commands. tmux integration v4 (attaching kills sessions stamped v3, accepted).
+Output pump: 256 KiB→1 MiB buffer, 8ms→6ms flush. **Command bar & block headers
+back ON by default on ALL platforms** (owner decision: blocks with xterm.js is
+default; users wanting Metal can disable blocks in Settings). Removed v0.5 fixes
+(post-attach scrollback sweep, ED2 rewrite, scrollOnEraseInDisplay change, project
+tmux alternate-screen disable). PR #5 pending merge to `main`, tag after merge.
 
 ### Azure resources for Phase 2 — provisioned 2026-12-07, not yet wired into code
 

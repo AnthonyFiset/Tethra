@@ -119,6 +119,7 @@ export function projectLaunchScript(options: {
   // heredoc sat in scrollback under the agent's inline redraw and the
   // block parser turned `done` / `export PATH` / `fi` into blocks.
   const wipe = `  ${WIPE_SCREEN}`;
+  const cleanup = `  ${RESET_AFTER_TUI}`;
   return [
     ...byokPreamble,
     ...pathBootstrap,
@@ -131,13 +132,16 @@ export function projectLaunchScript(options: {
     `TETHRA_TMUX_EOF`,
     `  tmux -L ${socketQ} -f "\$_tethra_tmux_conf" new-session -A -s ${sessionQ} -c ${pathQ} -- ${inner}`,
     `  rm -f "\$_tethra_tmux_conf"`,
+    cleanup,
     `elif command -v zellij >/dev/null 2>&1; then`,
     wipe,
     `  cd ${pathQ} && zellij attach -c ${sessionQ} -- ${inner}`,
+    cleanup,
     `else`,
     wipe,
     `  echo "tethra: no tmux/zellij — session will not persist across disconnects" >&2`,
     `  cd ${pathQ} && ${inner}`,
+    cleanup,
     `fi`,
     "",
   ].join("\n");
@@ -150,6 +154,14 @@ export function projectLaunchScript(options: {
  * sync filter passes them through untouched.
  */
 export const WIPE_SCREEN = "printf '\\033[2J\\033[3J\\033[H'";
+
+/**
+ * Restore SGR, cursor visibility, mouse/focus/keyboard/sync modes, scroll
+ * region, and clear any leftover TUI rows at/below the cursor after a project
+ * agent exits back to the host shell.
+ */
+export const RESET_AFTER_TUI =
+  "printf '\\033[?1049l\\033[0m\\033[?25h\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?1015l\\033[?1004l\\033[>4m\\033[<u\\0337\\033[r\\0338\\r\\033[J\\033[?2026l'";
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {

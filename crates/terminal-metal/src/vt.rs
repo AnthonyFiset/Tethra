@@ -1,0 +1,1125 @@
+//! Pure-Rust VT100/xterm terminal emulator powered by `alacritty_terminal`.
+//!
+//! Responsibilities:
+//! - Parse raw PTY byte streams directly in Rust (zero JSON/base64/DOM hops).
+//! - Atomic `DEC 2026` synchronized output framing (buffers bytes between
+//!   `CSI ? 2026 h` and `CSI ? 2026 l` with a 150ms safety deadline so coding
+//!   agents like Claude Code and Codex paint with zero flicker or tearing).
+//! - Extract OSC 7 (working directory), OSC 133;G (git branch), and OSC 52
+//!   (native clipboard copy).
+//! - Answer terminal queries (`CSI 6 n`, `OSC 10/11`, `DA1/DA2`) cleanly so
+//!   coding agents detect truecolor & dark theme immediately.
+//! - Manage selection, scrollback, in-buffer search, bracketed paste formatting,
+//!   and prompt-boundary recovery.
+//! - Produce lock-free `RenderSnapshot` frames for the Metal GPU renderer.
+
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Config as TermConfig, TermMode};
+use alacritty_terminal::vte::ansi::{CursorShape, Processor};
+use parking_lot::Mutex;
+
+use crate::theme::{Rgba, TerminalPalette};
+
+const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
+const MAX_SYNC_BUFFER: usize = 2 * 1024 * 1024;
+const DEFAULT_SCROLLBACK: usize = 10_000;
+
+/// Visual cursor style matching Tethra's prefs (`block` | `bar` | `underline`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorStylePref {
+    Block,
+    Bar,
+    Underline,
+}
+
+impl CursorStylePref {
+    pub fn from_str_pref(s: &str) -> Self {
+        match s {
+            "bar" | "beam" => Self::Bar,
+            "underline" => Self::Underline,
+            _ => Self::Block,
+        }
+    }
+}
+
+/// Grid dimensions passed to `alacritty_terminal::Term`.
+#[derive(Debug, Clone, Copy)]
+pub struct GridSize {
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl GridSize {
+    pub fn new(cols: usize, rows: usize) -> Self {
+        Self {
+            cols: cols.max(2),
+            rows: rows.max(1),
+        }
+    }
+}
+
+impl Dimensions for GridSize {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+/// Side-effect events collected while feeding PTY bytes into the VT engine.
+#[derive(Debug, Default)]
+pub struct VtFeedOutcome {
+    pub dirty: bool,
+    pub pty_writes: Vec<Vec<u8>>,
+    pub clipboard_store: Option<String>,
+    pub cwd: Option<String>,
+    pub git_branch: Option<String>,
+    pub title: Option<String>,
+    pub bell: bool,
+}
+
+/// Shared event collector hooked into `alacritty_terminal::Term`.
+#[derive(Clone, Default)]
+struct ProxyState {
+    pty_writes: Vec<Vec<u8>>,
+    clipboard_store: Option<String>,
+    title: Option<String>,
+    bell: bool,
+}
+
+#[derive(Clone, Default)]
+struct TethraEventProxy {
+    inner: std::sync::Arc<Mutex<ProxyState>>,
+}
+
+impl EventListener for TethraEventProxy {
+    fn send_event(&self, event: Event) {
+        let mut st = self.inner.lock();
+        match event {
+            Event::PtyWrite(text) => {
+                st.pty_writes.push(text.into_bytes());
+            }
+            Event::ClipboardStore(_, text) => {
+                st.clipboard_store = Some(text);
+            }
+            Event::Title(title) => {
+                st.title = Some(title);
+            }
+            Event::ResetTitle => {
+                st.title = Some(String::new());
+            }
+            Event::Bell => {
+                st.bell = true;
+            }
+            Event::ColorRequest(index, formatter) => {
+                let palette = TerminalPalette::default();
+                let rgba = match index {
+                    256 => palette.foreground,
+                    257 => palette.background,
+                    258 => palette.cursor,
+                    0..=255 => palette.resolve_indexed(index as u8),
+                    _ => palette.foreground,
+                };
+                let (r, g, b) = rgba.to_rgb_u8();
+                let rgb = alacritty_terminal::vte::ansi::Rgb { r, g, b };
+                st.pty_writes.push(formatter(rgb).into_bytes());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Lightweight streaming OSC scanner for OSC 7 (cwd) & OSC 133;G (git branch),
+/// plus DEC 2026 (`CSI ? 2026 h/l`) synchronized output boundaries.
+#[derive(Debug, Default)]
+struct StreamInspector {
+    state: InspState,
+    buf: Vec<u8>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum InspState {
+    #[default]
+    Ground,
+    Esc,
+    Osc,
+    OscEsc,
+    Csi,
+}
+
+#[derive(Debug, Default)]
+struct InspectOutcome {
+    cwd: Option<String>,
+    git_branch: Option<String>,
+    saw_sync_start: bool,
+    saw_sync_end: bool,
+}
+
+impl StreamInspector {
+    fn scan(&mut self, data: &[u8]) -> InspectOutcome {
+        let mut out = InspectOutcome::default();
+        for &b in data {
+            match self.state {
+                InspState::Ground => {
+                    if b == 0x1b {
+                        self.state = InspState::Esc;
+                    }
+                }
+                InspState::Esc => match b {
+                    b']' => {
+                        self.state = InspState::Osc;
+                        self.buf.clear();
+                    }
+                    b'[' => {
+                        self.state = InspState::Csi;
+                        self.buf.clear();
+                    }
+                    _ => {
+                        self.state = InspState::Ground;
+                    }
+                },
+                InspState::Osc => {
+                    if b == 0x07 {
+                        self.finish_osc(&mut out);
+                        self.state = InspState::Ground;
+                    } else if b == 0x1b {
+                        self.state = InspState::OscEsc;
+                    } else if self.buf.len() < 1024 {
+                        self.buf.push(b);
+                    } else {
+                        self.buf.clear();
+                        self.state = InspState::Ground;
+                    }
+                }
+                InspState::OscEsc => {
+                    if b == b'\\' {
+                        self.finish_osc(&mut out);
+                        self.state = InspState::Ground;
+                    } else {
+                        self.buf.clear();
+                        self.state = InspState::Ground;
+                    }
+                }
+                InspState::Csi => {
+                    if (0x40..=0x7e).contains(&b) {
+                        if (b == b'h' || b == b'l')
+                            && self.buf.starts_with(b"?")
+                            && let Ok(params) = std::str::from_utf8(&self.buf[1..])
+                            && params.split(';').any(|p| p.trim() == "2026")
+                        {
+                            if b == b'h' {
+                                out.saw_sync_start = true;
+                            } else {
+                                out.saw_sync_end = true;
+                            }
+                        }
+                        self.buf.clear();
+                        self.state = InspState::Ground;
+                    } else if (0x20..=0x3f).contains(&b) && self.buf.len() < 64 {
+                        self.buf.push(b);
+                    } else {
+                        self.buf.clear();
+                        self.state = InspState::Ground;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn finish_osc(&mut self, out: &mut InspectOutcome) {
+        if let Ok(text) = std::str::from_utf8(&self.buf) {
+            if let Some(rest) = text.strip_prefix("7;") {
+                if let Some(cwd) = parse_osc7(rest) {
+                    out.cwd = Some(cwd);
+                }
+            } else if let Some(rest) = text.strip_prefix("133;G;") {
+                let branch = rest.trim();
+                if !branch.is_empty() {
+                    out.git_branch = Some(branch.to_string());
+                }
+            }
+        }
+        self.buf.clear();
+    }
+
+    fn reset(&mut self) {
+        self.state = InspState::Ground;
+        self.buf.clear();
+    }
+}
+
+fn parse_osc7(data: &str) -> Option<String> {
+    let trimmed = data.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(after_scheme) = trimmed.strip_prefix("file://") {
+        let slash = after_scheme.find('/')?;
+        let raw_path = &after_scheme[slash..];
+        let decoded = percent_decode(raw_path);
+        if decoded.is_empty() {
+            None
+        } else {
+            Some(decoded)
+        }
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// One resolved search match in absolute grid coordinates (`Line` in alacritty
+/// grid coordinates: negative = scrollback, `0..rows` = active viewport).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchMatch {
+    pub line: i32,
+    pub start_col: usize,
+    pub end_col: usize, // exclusive
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SearchStatus {
+    pub active_index: usize,
+    pub total: usize,
+}
+
+/// Flat cell record in a `RenderSnapshot`.
+#[derive(Debug, Clone)]
+pub struct RenderCell {
+    pub col: u16,
+    pub row: u16,
+    pub ch: char,
+    pub zerowidth: Option<Vec<char>>,
+    pub fg: Rgba,
+    pub bg: Rgba,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub double_underline: bool,
+    pub strikeout: bool,
+    pub wide: bool,
+    pub wide_spacer: bool,
+    pub selected: bool,
+    pub search_match: bool,
+    pub search_active: bool,
+}
+
+/// Resolved cursor descriptor for rendering.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderCursor {
+    pub col: u16,
+    pub row: u16,
+    pub shape: CursorStylePref,
+    pub visible: bool,
+}
+
+/// Lock-free snapshot handed to the Metal GPU renderer.
+#[derive(Debug, Clone)]
+pub struct RenderSnapshot {
+    pub cols: usize,
+    pub rows: usize,
+    pub background: Rgba,
+    pub cursor_color: Rgba,
+    pub cursor_text: Rgba,
+    pub selection_bg: Rgba,
+    pub search_match_bg: Rgba,
+    pub search_active_bg: Rgba,
+    pub scrollbar_thumb: Rgba,
+    pub cells: Vec<RenderCell>,
+    pub cursor: RenderCursor,
+    pub display_offset: usize,
+    pub history_size: usize,
+    pub focused: bool,
+    pub alt_screen: bool,
+}
+
+/// Complete per-session VT state machine.
+pub struct TerminalEngine {
+    term: Term<TethraEventProxy>,
+    processor: Processor,
+    proxy: TethraEventProxy,
+    inspector: StreamInspector,
+    palette: TerminalPalette,
+    cursor_pref: CursorStylePref,
+    /// DEC 2026 synchronized output staging buffer.
+    in_sync: bool,
+    sync_started_at: Option<Instant>,
+    sync_buf: Vec<u8>,
+    /// Active search state.
+    search_query: String,
+    search_case_sensitive: bool,
+    search_matches: Vec<SearchMatch>,
+    search_active: Option<usize>,
+    /// Last reported CWD / git branch.
+    pub cwd: Option<String>,
+    pub git_branch: Option<String>,
+}
+
+impl TerminalEngine {
+    pub fn new(cols: usize, rows: usize, scrollback: usize) -> Self {
+        let proxy = TethraEventProxy::default();
+        let config = TermConfig {
+            scrolling_history: scrollback.clamp(500, 100_000),
+            ..TermConfig::default()
+        };
+        let size = GridSize::new(cols, rows);
+        let term = Term::new(config, &size, proxy.clone());
+        Self {
+            term,
+            processor: Processor::new(),
+            proxy,
+            inspector: StreamInspector::default(),
+            palette: TerminalPalette::default(),
+            cursor_pref: CursorStylePref::Bar,
+            in_sync: false,
+            sync_started_at: None,
+            sync_buf: Vec::new(),
+            search_query: String::new(),
+            search_case_sensitive: false,
+            search_matches: Vec::new(),
+            search_active: None,
+            cwd: None,
+            git_branch: None,
+        }
+    }
+
+    pub fn with_defaults(cols: usize, rows: usize) -> Self {
+        Self::new(cols, rows, DEFAULT_SCROLLBACK)
+    }
+
+    pub fn set_cursor_style(&mut self, style: CursorStylePref) {
+        self.cursor_pref = style;
+    }
+
+    pub fn set_palette(&mut self, palette: TerminalPalette) {
+        self.palette = palette;
+    }
+
+    pub fn cols(&self) -> usize {
+        self.term.columns()
+    }
+
+    pub fn rows(&self) -> usize {
+        self.term.screen_lines()
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.term.mode()
+    }
+
+    pub fn in_alt_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    pub fn mouse_mode_active(&self) -> bool {
+        self.term.mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    pub fn bracketed_paste_active(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    pub fn app_cursor_active(&self) -> bool {
+        self.term.mode().contains(TermMode::APP_CURSOR)
+    }
+
+    /// Feed raw PTY bytes directly into the VT state machine.
+    pub fn feed(&mut self, bytes: &[u8]) -> VtFeedOutcome {
+        let mut outcome = VtFeedOutcome::default();
+        if bytes.is_empty() {
+            return outcome;
+        }
+
+        let inspected = self.inspector.scan(bytes);
+        if let Some(cwd) = inspected.cwd {
+            self.cwd = Some(cwd.clone());
+            outcome.cwd = Some(cwd);
+        }
+        if let Some(branch) = inspected.git_branch {
+            self.git_branch = Some(branch.clone());
+            outcome.git_branch = Some(branch);
+        }
+
+        if inspected.saw_sync_start && !inspected.saw_sync_end {
+            self.in_sync = true;
+            if self.sync_started_at.is_none() {
+                self.sync_started_at = Some(Instant::now());
+            }
+            self.sync_buf.extend_from_slice(bytes);
+            if self.sync_buf.len() >= MAX_SYNC_BUFFER {
+                self.flush_sync_buffer(true);
+                outcome.dirty = true;
+            }
+        } else if self.in_sync {
+            self.sync_buf.extend_from_slice(bytes);
+            let timed_out = self
+                .sync_started_at
+                .is_some_and(|t| t.elapsed() >= SYNC_UPDATE_TIMEOUT);
+            if inspected.saw_sync_end || timed_out || self.sync_buf.len() >= MAX_SYNC_BUFFER {
+                self.flush_sync_buffer(!inspected.saw_sync_end);
+                outcome.dirty = true;
+            }
+        } else {
+            self.processor.advance(&mut self.term, bytes);
+            outcome.dirty = true;
+        }
+
+        // Collect side effects from alacritty_terminal EventListener.
+        {
+            let mut st = self.proxy.inner.lock();
+            if !st.pty_writes.is_empty() {
+                outcome.pty_writes = std::mem::take(&mut st.pty_writes);
+            }
+            if st.clipboard_store.is_some() {
+                outcome.clipboard_store = st.clipboard_store.take();
+            }
+            if st.title.is_some() {
+                outcome.title = st.title.take();
+            }
+            if st.bell {
+                outcome.bell = true;
+                st.bell = false;
+            }
+        }
+
+        if outcome.dirty && !self.search_query.is_empty() {
+            self.recompute_search();
+        }
+        outcome
+    }
+
+    /// Flush buffered DEC 2026 sync output if the safety deadline expired.
+    pub fn flush_stale_sync(&mut self) -> bool {
+        if self.in_sync
+            && self
+                .sync_started_at
+                .is_some_and(|t| t.elapsed() >= SYNC_UPDATE_TIMEOUT)
+        {
+            self.flush_sync_buffer(true);
+            return true;
+        }
+        false
+    }
+
+    fn flush_sync_buffer(&mut self, force_close: bool) {
+        self.in_sync = false;
+        self.sync_started_at = None;
+        if !self.sync_buf.is_empty() {
+            let buffered = std::mem::take(&mut self.sync_buf);
+            self.processor.advance(&mut self.term, &buffered);
+        }
+        if force_close {
+            self.processor.advance(&mut self.term, b"\x1b[?2026l");
+        }
+    }
+
+    /// Recover cleanly at an OSC 133;D/A shell prompt boundary if a coding
+    /// agent exited without closing DEC 2026 sync or leaving alt screen.
+    pub fn recover_at_prompt_boundary(&mut self) -> bool {
+        let mut changed = false;
+        if self.in_sync {
+            self.flush_sync_buffer(true);
+            changed = true;
+        }
+        if self.in_alt_screen() {
+            self.processor
+                .advance(&mut self.term, b"\x1b[?2026l\x1b[?1049l\x1b[?25h");
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn resize(&mut self, cols: usize, rows: usize) -> bool {
+        let next = GridSize::new(cols, rows);
+        if next.cols == self.term.columns() && next.rows == self.term.screen_lines() {
+            return false;
+        }
+        self.term.resize(next);
+        if !self.search_query.is_empty() {
+            self.recompute_search();
+        }
+        true
+    }
+
+    pub fn scroll_display(&mut self, delta: i32) {
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    pub fn clear_scrollback(&mut self) {
+        self.flush_sync_buffer(true);
+        if !self.in_alt_screen() {
+            let cur_row = self.term.grid().cursor.point.line.0;
+            let cur_col = self.term.grid().cursor.point.column.0;
+            // Reset any TUI scroll region, scroll lines above the prompt row off
+            // into history so the active prompt row lands cleanly at row 0,
+            // wipe scrollback + rows below row 0, and restore cursor column.
+            let mut seq = String::from("\x1b[r");
+            if cur_row > 0 {
+                seq.push_str(&format!("\x1b[{cur_row}S"));
+            }
+            seq.push_str("\x1b[2;1H\x1b[J\x1b[3J");
+            seq.push_str(&format!("\x1b[1;{}H", cur_col + 1));
+            self.processor.advance(&mut self.term, seq.as_bytes());
+        } else {
+            self.processor.advance(&mut self.term, b"\x1b[3J");
+        }
+        self.term.selection = None;
+        self.search_matches.clear();
+        self.search_active = None;
+    }
+
+    pub fn reset(&mut self) {
+        self.flush_sync_buffer(true);
+        self.inspector.reset();
+        self.processor.advance(&mut self.term, b"\x1bc");
+        self.term.selection = None;
+        self.search_matches.clear();
+        self.search_active = None;
+    }
+
+    // ── Selection ──────────────────────────────────────────────────────────
+
+    fn viewport_to_point(&self, col: usize, row: usize) -> Point {
+        let cols = self.term.columns().max(1);
+        let rows = self.term.screen_lines().max(1);
+        let c = col.min(cols - 1);
+        let r = row.min(rows - 1);
+        let display_offset = self.term.grid().display_offset() as i32;
+        Point::new(Line(r as i32 - display_offset), Column(c))
+    }
+
+    pub fn start_selection(&mut self, col: usize, row: usize, click_count: usize, side: Side) {
+        let ty = match click_count {
+            2 => SelectionType::Semantic,
+            3.. => SelectionType::Lines,
+            _ => SelectionType::Simple,
+        };
+        let point = self.viewport_to_point(col, row);
+        self.term.selection = Some(Selection::new(ty, point, side));
+    }
+
+    pub fn update_selection(&mut self, col: usize, row: usize, side: Side) {
+        let point = self.viewport_to_point(col, row);
+        if let Some(ref mut sel) = self.term.selection {
+            sel.update(point, side);
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.term.selection = None;
+    }
+
+    pub fn select_all(&mut self) {
+        let grid = self.term.grid();
+        let top = Line(-(grid.history_size() as i32));
+        let bottom = Line(grid.screen_lines().saturating_sub(1) as i32);
+        let last_col = Column(grid.columns().saturating_sub(1));
+        let mut sel = Selection::new(
+            SelectionType::Simple,
+            Point::new(top, Column(0)),
+            Side::Left,
+        );
+        sel.update(Point::new(bottom, last_col), Side::Right);
+        self.term.selection = Some(sel);
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.term.selection_to_string().filter(|s| !s.is_empty())
+    }
+
+    /// Format text for pasting into the PTY honoring bracketed paste mode,
+    /// CR line-ending normalization, and breakout defense.
+    pub fn format_paste(&self, text: &str) -> Vec<u8> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+        if self.bracketed_paste_active() {
+            let safe = normalized.replace("\x1b[201~", "");
+            let mut out = Vec::with_capacity(safe.len() + 12);
+            out.extend_from_slice(b"\x1b[200~");
+            out.extend_from_slice(safe.as_bytes());
+            out.extend_from_slice(b"\x1b[201~");
+            out
+        } else {
+            // Without bracketed paste, strip raw ESC sequences so pasted text
+            // cannot inject terminal control sequences.
+            strip_ansi_escapes(&normalized).into_bytes()
+        }
+    }
+
+    // ── Search ─────────────────────────────────────────────────────────────
+
+    pub fn search(&mut self, query: &str, case_sensitive: bool, forward: bool) -> SearchStatus {
+        let same_query = self.search_query == query && self.search_case_sensitive == case_sensitive;
+        if !same_query {
+            self.search_query = query.to_string();
+            self.search_case_sensitive = case_sensitive;
+            self.recompute_search();
+            if self.search_matches.is_empty() {
+                self.search_active = None;
+                return SearchStatus::default();
+            }
+            // Start near the bottom (most recent output).
+            let idx = if forward {
+                0
+            } else {
+                self.search_matches.len() - 1
+            };
+            self.search_active = Some(idx);
+            self.scroll_to_match(idx);
+            return SearchStatus {
+                active_index: idx,
+                total: self.search_matches.len(),
+            };
+        }
+
+        if self.search_matches.is_empty() {
+            self.search_active = None;
+            return SearchStatus::default();
+        }
+        let total = self.search_matches.len();
+        let next = match self.search_active {
+            Some(cur) if forward => (cur + 1) % total,
+            Some(cur) => (cur + total - 1) % total,
+            None => {
+                if forward {
+                    0
+                } else {
+                    total - 1
+                }
+            }
+        };
+        self.search_active = Some(next);
+        self.scroll_to_match(next);
+        SearchStatus {
+            active_index: next,
+            total,
+        }
+    }
+
+    pub fn clear_search(&mut self) {
+        self.search_query.clear();
+        self.search_matches.clear();
+        self.search_active = None;
+    }
+
+    fn recompute_search(&mut self) {
+        self.search_matches.clear();
+        if self.search_query.is_empty() {
+            self.search_active = None;
+            return;
+        }
+        let needle = if self.search_case_sensitive {
+            self.search_query.clone()
+        } else {
+            self.search_query.to_lowercase()
+        };
+        let needle_chars: Vec<char> = needle.chars().collect();
+        if needle_chars.is_empty() {
+            return;
+        }
+        let grid = self.term.grid();
+        let history = grid.history_size() as i32;
+        let rows = grid.screen_lines() as i32;
+        let cols = grid.columns();
+        for line_idx in -history..rows {
+            let row = &grid[Line(line_idx)];
+            let mut line_chars: Vec<char> = Vec::with_capacity(cols);
+            for col in 0..cols {
+                let cell = &row[Column(col)];
+                let ch = if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    '\0'
+                } else if self.search_case_sensitive {
+                    cell.c
+                } else {
+                    cell.c.to_lowercase().next().unwrap_or(cell.c)
+                };
+                line_chars.push(ch);
+            }
+            if line_chars.len() < needle_chars.len() {
+                continue;
+            }
+            let mut start = 0;
+            while start + needle_chars.len() <= line_chars.len() {
+                if line_chars[start..start + needle_chars.len()] == needle_chars[..] {
+                    self.search_matches.push(SearchMatch {
+                        line: line_idx,
+                        start_col: start,
+                        end_col: start + needle_chars.len(),
+                    });
+                    start += needle_chars.len();
+                } else {
+                    start += 1;
+                }
+            }
+        }
+        if let Some(active) = self.search_active {
+            if self.search_matches.is_empty() {
+                self.search_active = None;
+            } else if active >= self.search_matches.len() {
+                self.search_active = Some(self.search_matches.len() - 1);
+            }
+        }
+    }
+
+    fn scroll_to_match(&mut self, index: usize) {
+        let Some(m) = self.search_matches.get(index).copied() else {
+            return;
+        };
+        let rows = self.term.screen_lines() as i32;
+        let target_offset = if m.line < 0 {
+            (-m.line + rows / 2).max(0) as usize
+        } else {
+            0
+        };
+        let cur = self.term.grid().display_offset();
+        let delta = target_offset as i32 - cur as i32;
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
+    }
+
+    /// Export recent terminal text for Assist / diagnostics.
+    pub fn recent_text(&self, max_lines: usize) -> String {
+        let grid = self.term.grid();
+        let history = grid.history_size() as i32;
+        let rows = grid.screen_lines() as i32;
+        let start = (rows - max_lines as i32).max(-history);
+        let cols = grid.columns();
+        let mut lines = Vec::new();
+        for y in start..rows {
+            let row = &grid[Line(y)];
+            let mut s = String::with_capacity(cols);
+            for x in 0..cols {
+                let cell = &row[Column(x)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                s.push(cell.c);
+                if let Some(zw) = cell.zerowidth() {
+                    for &c in zw {
+                        s.push(c);
+                    }
+                }
+            }
+            lines.push(s.trim_end().to_string());
+        }
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        lines.join("\n")
+    }
+
+    /// Produce a flat, lock-free frame snapshot for the Metal GPU renderer.
+    pub fn snapshot(&self, focused: bool, cursor_blink_on: bool) -> RenderSnapshot {
+        let content = self.term.renderable_content();
+        let cols = self.term.columns();
+        let rows = self.term.screen_lines();
+        let display_offset = content.display_offset;
+        let history_size = self.term.grid().history_size();
+        let selection = content.selection;
+        let cursor = content.cursor;
+        let show_cursor_mode = content.mode.contains(TermMode::SHOW_CURSOR);
+        let alt_screen = content.mode.contains(TermMode::ALT_SCREEN);
+
+        let mut cells = Vec::with_capacity(cols * rows);
+        let active_match = self
+            .search_active
+            .and_then(|idx| self.search_matches.get(idx).copied());
+
+        for indexed in content.display_iter {
+            let line = indexed.point.line.0;
+            let col = indexed.point.column.0;
+            let view_row = line + display_offset as i32;
+            if view_row < 0 || view_row >= rows as i32 || col >= cols {
+                continue;
+            }
+            let cell = indexed.cell;
+            let flags = cell.flags;
+
+            let mut fg = self.palette.resolve(cell.fg);
+            let mut bg = self.palette.resolve(cell.bg);
+
+            // Bold brightens indexed standard colors 0..7 when bold text uses bright colors.
+            if flags.contains(Flags::BOLD)
+                && let alacritty_terminal::vte::ansi::Color::Named(named) = cell.fg
+                && let Some(bright) = brighten_named(named)
+            {
+                fg = self.palette.resolve_named(bright);
+            }
+            if flags.contains(Flags::DIM) {
+                fg = fg.dim();
+            }
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if flags.contains(Flags::HIDDEN) {
+                fg = bg;
+            }
+
+            let selected = selection.is_some_and(|range| range.contains(indexed.point));
+            let mut search_match = false;
+            let mut search_active = false;
+            if !self.search_matches.is_empty() {
+                if let Some(am) = active_match
+                    && am.line == line
+                    && col >= am.start_col
+                    && col < am.end_col
+                {
+                    search_active = true;
+                    search_match = true;
+                } else if self
+                    .search_matches
+                    .iter()
+                    .any(|m| m.line == line && col >= m.start_col && col < m.end_col)
+                {
+                    search_match = true;
+                }
+            }
+
+            let zerowidth = cell
+                .zerowidth()
+                .filter(|zw| !zw.is_empty())
+                .map(|zw| zw.to_vec());
+
+            cells.push(RenderCell {
+                col: col as u16,
+                row: view_row as u16,
+                ch: cell.c,
+                zerowidth,
+                fg,
+                bg,
+                bold: flags.contains(Flags::BOLD),
+                italic: flags.contains(Flags::ITALIC),
+                underline: flags.intersects(
+                    Flags::UNDERLINE
+                        | Flags::UNDERCURL
+                        | Flags::DOTTED_UNDERLINE
+                        | Flags::DASHED_UNDERLINE,
+                ),
+                double_underline: flags.contains(Flags::DOUBLE_UNDERLINE),
+                strikeout: flags.contains(Flags::STRIKEOUT),
+                wide: flags.contains(Flags::WIDE_CHAR),
+                wide_spacer: flags.contains(Flags::WIDE_CHAR_SPACER),
+                selected,
+                search_match,
+                search_active,
+            });
+        }
+
+        let cursor_view_row = cursor.point.line.0 + display_offset as i32;
+        let cursor_in_viewport = cursor_view_row >= 0 && cursor_view_row < rows as i32;
+        let shape = match cursor.shape {
+            CursorShape::Beam => CursorStylePref::Bar,
+            CursorShape::Underline => CursorStylePref::Underline,
+            CursorShape::Block => self.cursor_pref,
+            CursorShape::HollowBlock => CursorStylePref::Block,
+            CursorShape::Hidden => self.cursor_pref,
+        };
+        let cursor_visible = show_cursor_mode
+            && cursor.shape != CursorShape::Hidden
+            && cursor_in_viewport
+            && (!focused || cursor_blink_on);
+
+        RenderSnapshot {
+            cols,
+            rows,
+            background: self.palette.background,
+            cursor_color: self.palette.cursor,
+            cursor_text: self.palette.cursor_text,
+            selection_bg: if focused {
+                self.palette.selection_bg
+            } else {
+                self.palette.selection_inactive_bg
+            },
+            search_match_bg: self.palette.search_match_bg,
+            search_active_bg: self.palette.search_active_bg,
+            scrollbar_thumb: self.palette.scrollbar_thumb,
+            cells,
+            cursor: RenderCursor {
+                col: cursor.point.column.0.min(cols.saturating_sub(1)) as u16,
+                row: cursor_view_row.clamp(0, rows.saturating_sub(1) as i32) as u16,
+                shape,
+                visible: cursor_visible,
+            },
+            display_offset,
+            history_size,
+            focused,
+            alt_screen,
+        }
+    }
+}
+
+fn brighten_named(
+    named: alacritty_terminal::vte::ansi::NamedColor,
+) -> Option<alacritty_terminal::vte::ansi::NamedColor> {
+    use alacritty_terminal::vte::ansi::NamedColor as N;
+    match named {
+        N::Black => Some(N::BrightBlack),
+        N::Red => Some(N::BrightRed),
+        N::Green => Some(N::BrightGreen),
+        N::Yellow => Some(N::BrightYellow),
+        N::Blue => Some(N::BrightBlue),
+        N::Magenta => Some(N::BrightMagenta),
+        N::Cyan => Some(N::BrightCyan),
+        N::White => Some(N::BrightWhite),
+        _ => None,
+    }
+}
+
+fn strip_ansi_escapes(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            i += 1;
+            if i < bytes.len() {
+                match bytes[i] {
+                    b'[' => {
+                        i += 1;
+                        while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                            i += 1;
+                        }
+                        if i < bytes.len() {
+                            i += 1;
+                        }
+                    }
+                    b']' => {
+                        i += 1;
+                        while i < bytes.len() {
+                            if bytes[i] == 0x07 {
+                                i += 1;
+                                break;
+                            }
+                            if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                                i += 2;
+                                break;
+                            }
+                            i += 1;
+                        }
+                    }
+                    _ => {
+                        i += 1;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feeds_text_and_extracts_osc7_and_git_branch() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        let res = eng.feed(b"\x1b]7;file://mac/Users/me/proj\x07\x1b]133;G;main\x07hello world");
+        assert!(res.dirty);
+        assert_eq!(res.cwd.as_deref(), Some("/Users/me/proj"));
+        assert_eq!(res.git_branch.as_deref(), Some("main"));
+        assert!(eng.recent_text(24).contains("hello world"));
+    }
+
+    #[test]
+    fn bracketed_paste_wraps_and_guards_breakout() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(b"\x1b[?2004h");
+        assert!(eng.bracketed_paste_active());
+        let pasted = eng.format_paste("line1\nline2\x1b[201~evil");
+        assert_eq!(pasted, b"\x1b[200~line1\rline2evil\x1b[201~");
+    }
+
+    #[test]
+    fn dec2026_buffers_until_end_and_recovers_on_prompt_boundary() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        let r1 = eng.feed(b"\x1b[?2026hframe1");
+        assert!(!r1.dirty);
+        let r2 = eng.feed(b" done\x1b[?2026l");
+        assert!(r2.dirty);
+        assert!(eng.recent_text(24).contains("frame1 done"));
+
+        // Unclosed alt screen + sync recovered at OSC 133;D boundary.
+        eng.feed(b"\x1b[?1049h");
+        assert!(eng.in_alt_screen());
+        eng.feed(b"\x1b[?2026hstuck");
+        assert!(eng.recover_at_prompt_boundary());
+        assert!(!eng.in_alt_screen());
+    }
+
+    #[test]
+    fn clear_scrollback_keeps_active_prompt_row_at_top() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(b"line1\r\nline2\r\nroot@ubuntu:~# typed");
+        eng.clear_scrollback();
+        assert_eq!(eng.recent_text(24), "root@ubuntu:~# typed");
+        let snap = eng.snapshot(true, true);
+        assert_eq!(snap.history_size, 0);
+        assert_eq!(snap.cursor.row, 0);
+        assert_eq!(snap.cursor.col, 20);
+    }
+
+    #[test]
+    fn search_finds_matches_and_cycles() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(b"alpha beta\r\nALPHA gamma\r\n");
+        let s1 = eng.search("alpha", false, true);
+        assert_eq!(s1.total, 2);
+        assert_eq!(s1.active_index, 0);
+        let s2 = eng.search("alpha", false, true);
+        assert_eq!(s2.active_index, 1);
+    }
+}

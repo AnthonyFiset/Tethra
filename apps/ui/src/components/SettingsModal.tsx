@@ -20,9 +20,11 @@ import {
   getLoginShell,
   getMaterialPref,
   getTerminalBell,
+  getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
   getTerminalCursorStyle,
+  getTerminalEnginePref,
   getTerminalFontFamily,
   getTerminalFontSize,
   getTerminalLigatures,
@@ -36,9 +38,11 @@ import {
   setLoginShell,
   setMaterialPref,
   setTerminalBell,
+  setTerminalBlocksUi,
   setTerminalCopyOnSelect,
   setTerminalCursorBlink,
   setTerminalCursorStyle,
+  setTerminalEnginePref,
   setTerminalFontFamily,
   setTerminalFontSize,
   setTerminalLigatures,
@@ -48,6 +52,7 @@ import {
   type CursorStylePref,
   type LandingPref,
   type MaterialPref,
+  type TerminalEnginePref,
 } from "../lib/prefs";
 import { cn } from "../lib/cn";
 import {
@@ -59,6 +64,7 @@ import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { ErrorBanner, Field } from "./ui/Field";
 import { applyTerminalPrefs } from "../terminal/registry";
+import { isNativeMetalAvailable } from "../terminal/nativeMetal";
 
 export type SettingsSectionId =
   | "general"
@@ -600,7 +606,12 @@ function TerminalSection(): React.JSX.Element {
   const [copyOnSelect, setCopyOnSelect] = useState(() =>
     getTerminalCopyOnSelect(),
   );
+  const [blocksUi, setBlocksUi] = useState(() => getTerminalBlocksUi());
+  const [enginePref, setEnginePref] = useState<TerminalEnginePref>(() =>
+    getTerminalEnginePref(),
+  );
   const [bell, setBell] = useState(() => getTerminalBell());
+  const metalAvailable = isNativeMetalAvailable();
 
   function apply(): void {
     applyTerminalPrefs();
@@ -608,6 +619,31 @@ function TerminalSection(): React.JSX.Element {
 
   return (
     <div className="flex flex-col gap-4">
+      {metalAvailable && (
+        <PrefRow
+          title="Terminal engine"
+          detail="Native Metal GPU renders directly via CoreText & CAMetalLayer (applies to new tabs)"
+          defaultLabel="Auto (Metal)"
+          onReset={() => {
+            setEnginePref(DEFAULTS.terminalEngine);
+            setTerminalEnginePref(DEFAULTS.terminalEngine);
+          }}
+        >
+          <select
+            className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
+            value={enginePref}
+            onChange={(event) => {
+              const next = event.target.value as TerminalEnginePref;
+              setEnginePref(next);
+              setTerminalEnginePref(next);
+            }}
+          >
+            <option value="auto">Auto (Native Metal GPU)</option>
+            <option value="native-metal">Native Metal (GPU)</option>
+            <option value="xterm">xterm.js (WebView)</option>
+          </select>
+        </PrefRow>
+      )}
       <PrefRow
         title="Font family"
         detail="Monospace stack for the terminal"
@@ -771,6 +807,17 @@ function TerminalSection(): React.JSX.Element {
         }}
       />
       <ToggleRow
+        title="Command bar & block headers"
+        detail="Warp-style bottom input box and OSC 133 block overlays (off = direct terminal)"
+        defaultOn={DEFAULTS.blocksUi}
+        checked={blocksUi}
+        onChange={(on) => {
+          setBlocksUi(on);
+          setTerminalBlocksUi(on);
+          apply();
+        }}
+      />
+      <ToggleRow
         title="Audible bell"
         detail="Stored preference — visual BEL handling comes with notifications"
         defaultOn={DEFAULTS.bell}
@@ -795,6 +842,8 @@ function TerminalSection(): React.JSX.Element {
           setCursorStyle(DEFAULTS.cursorStyle);
           setScrollback(DEFAULTS.scrollback);
           setCopyOnSelect(DEFAULTS.copyOnSelect);
+          setBlocksUi(DEFAULTS.blocksUi);
+          setEnginePref(DEFAULTS.terminalEngine);
           setBell(DEFAULTS.bell);
           apply();
         }}

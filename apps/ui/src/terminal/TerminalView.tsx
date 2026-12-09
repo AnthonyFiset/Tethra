@@ -7,9 +7,15 @@ import {
   clearTerminal,
   copyTerminalSelection,
   fitTerminal,
+  focusTerminal,
   getTerminalInstance,
   getTerminalSelectionForCopy,
 } from "./registry";
+import {
+  attachNativeMetalSession,
+  isNativeMetalSession,
+  syncNativeMetalFrame,
+} from "./nativeMetal";
 import {
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
@@ -72,22 +78,58 @@ export function TerminalView({
   const menuRef = useRef<HTMLDivElement>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const findOpenRef = useRef(findOpen);
+  findOpenRef.current = findOpen;
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const nativeMetal = isNativeMetalSession(sessionId);
 
   useEffect(() => {
     const container = containerRef.current;
     const overlay = overlayRef.current;
     if (!container) return;
 
+    if (isNativeMetalSession(sessionId)) {
+      const topInset = () => (findOpenRef.current ? 44 : 0);
+      attachNativeMetalSession(
+        sessionId,
+        container,
+        visibleRef.current,
+        topInset(),
+      );
+      let fitRaf: number | undefined;
+      const syncFrame = () => {
+        if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
+        fitRaf = window.requestAnimationFrame(() => {
+          fitRaf = undefined;
+          syncNativeMetalFrame(
+            sessionId,
+            container,
+            visibleRef.current,
+            topInset(),
+          );
+        });
+      };
+      const observer = new ResizeObserver(syncFrame);
+      observer.observe(container);
+      window.addEventListener("resize", syncFrame);
+      return () => {
+        observer.disconnect();
+        window.removeEventListener("resize", syncFrame);
+        if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
+        syncNativeMetalFrame(sessionId, container, false, 0);
+      };
+    }
+
     attachTerminal(sessionId, container);
-    let fitTimer: number | undefined;
+    let fitRaf: number | undefined;
     const observer = new ResizeObserver(() => {
       if (!visibleRef.current) return;
-      window.clearTimeout(fitTimer);
-      fitTimer = window.setTimeout(() => {
+      if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
+      fitRaf = window.requestAnimationFrame(() => {
+        fitRaf = undefined;
         fitTerminal(sessionId);
         scheduleBlockOverlaySync(sessionId);
-      }, 180);
+      });
     });
     observer.observe(container);
 
@@ -98,12 +140,23 @@ export function TerminalView({
 
     return () => {
       observer.disconnect();
-      window.clearTimeout(fitTimer);
+      if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
       setBlockOverlayHost(sessionId, null, null);
     };
   }, [sessionId]);
 
   useEffect(() => {
+    if (isNativeMetalSession(sessionId)) {
+      const container = containerRef.current;
+      const topInset = findOpen ? 44 : 0;
+      requestAnimationFrame(() => {
+        syncNativeMetalFrame(sessionId, container, visible, topInset);
+        if (visible && active && !findOpen) {
+          focusTerminal(sessionId);
+        }
+      });
+      return;
+    }
     if (!visible) return;
     const overlay = overlayRef.current;
     const terminal = getTerminalInstance(sessionId);
@@ -120,13 +173,7 @@ export function TerminalView({
       }
       scheduleBlockOverlaySync(sessionId);
     });
-  }, [visible, sessionId]);
-
-  useEffect(() => {
-    if (active && visible) {
-      requestAnimationFrame(() => fitTerminal(sessionId));
-    }
-  }, [active, visible, sessionId]);
+  }, [visible, active, findOpen, sessionId]);
 
   useEffect(() => {
     if (!menu) return;
@@ -184,14 +231,28 @@ export function TerminalView({
           ? "size-full"
           : cn(
               "absolute inset-0",
-              visible ? "z-10 block" : "-z-10 invisible",
+              visible ? "z-10 block" : "pointer-events-none -z-10 opacity-0",
             ),
       )}
       data-terminal-surface
+      data-terminal-engine={nativeMetal ? "native-metal" : "xterm"}
       style={{
         boxShadow:
           chrome === "session" ? undefined : `inset 0 3px 0 0 ${color}`,
         backgroundColor: "var(--terminal-bg, #0d0d0d)",
+      }}
+      onPasteCapture={(event) => {
+        // Intercept native WKWebView paste on xterm's helper textarea so it
+        // routes through our single debounced pasteTerminalText path instead
+        // of double-pasting alongside macOS Edit → Paste.
+        const target = event.target as HTMLElement | null;
+        if (target && !target.closest(".xterm")) return;
+        const text = event.clipboardData?.getData("text/plain");
+        if (text) {
+          event.preventDefault();
+          event.stopPropagation();
+          onPaste?.(text);
+        }
       }}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -240,7 +301,7 @@ export function TerminalView({
           >
             <button
               {...itemProps(() => {
-                void copyTerminalSelection(sessionId);
+                void copyTerminalSelection(sessionId, menu.selection);
               }, !menu.selection)}
             >
               Copy

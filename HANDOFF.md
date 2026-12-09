@@ -2,12 +2,12 @@
 
 _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT.md`](PROJECT.md) if needed._
 
-**As of:** 2026-12-08  
+**As of:** 2026-12-09  
 **Repo:** https://github.com/AnthonyFiset/Tethra (public)  
-**Branch / commit:** `main` (PR #3 merged Dec 8: Azure inventory + agent rules)  
+**Branch / commit:** `main` (v0.5.1 pending merge: native Metal terminal + terminal fixes)  
 **Latest tag:** `v0.5.0` (shipped 2026-08-31)  
-**Latest fix:** 2026-11-14 sync-server fix for empty device-auth records on Azure Files  
-**Current task:** [`NEXT.md`](NEXT.md) — See candidate next tasks in priority order  
+**Latest release:** v0.5.1 (2026-12-08) — pending tag after PR #5 merge  
+**Current task:** [`NEXT.md`](NEXT.md) — See candidate next tasks  
 **Status / plan:** [`ROADMAP.md`](ROADMAP.md) — **only** place milestone status lives
 
 > **v0.5.0 hard-won terminal facts** (don't relearn these):
@@ -24,6 +24,21 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 >   padding lives in CSS on `.xterm`, never on the host div (clips rows).
 > - tmux attach replays junk into scrollback under full-screen agents;
 >   `scheduleAttachSweep` (registry.ts) wipes it once post-attach.
+
+> **v0.5.1 terminal engine (Dec 2026 — shipped as PR #5):**
+> - New `crates/terminal-metal`: macOS-only Metal GPU + CoreText + AppKit engine
+>   with alacritty_terminal VT backend, instanced cell/glyph rendering, dynamic
+>   glyph atlas, native keyboard/IME/pasteboard. Stubs to no-op on other platforms.
+> - Settings → Terminal → Engine: Auto / Native Metal / xterm.js. **Auto picks Metal
+>   on macOS only when blocks UI is disabled**; with blocks enabled (the default),
+>   Auto uses xterm.js to render the block chrome.
+> - **Blocks UI back ON by default** on all platforms (owner decision after Mac QA).
+> - 15 new `native_terminal_*` IPC commands (attach, resize, input, clipboard, etc).
+> - **tmux integration v4** — attaching kills sessions stamped v3 (inc running agents).
+> - Output pump: 256 KiB→1 MiB buffer, 8ms→6ms flush.
+> - **Removed v0.5 fixes:** post-attach scrollback sweep, ED2 rewrite, scrollOnEraseInDisplay
+>   change, project tmux alternate-screen disable.
+> - **Verified on real macOS hardware** (MacBook Pro): copy/paste, shortcuts, rendering OK.
 
 ---
 
@@ -49,11 +64,12 @@ Tethra is an E2E-encrypted SSH/SFTP vault client that **hosts coding agents** ac
 ## Architecture (summary)
 
 ```
-crates/core          portable product logic — MUST NOT depend on Tauri
-crates/platform*     traits + desktop/ios adapters
-crates/sync-server   HTTP vault sync (optional; not the updater)
-apps/tauri/src-tauri IPC glue only
-apps/ui              React; apps/ui/src/lib/ipc.ts is the ONLY invoke() surface
+crates/core           portable product logic — MUST NOT depend on Tauri
+crates/platform*      traits + desktop/ios adapters
+crates/sync-server    HTTP vault sync (optional; not the updater)
+crates/terminal-metal macOS Metal GPU + CoreText + AppKit terminal (macOS-only, stub elsewhere)
+apps/tauri/src-tauri  IPC glue only
+apps/ui               React; apps/ui/src/lib/ipc.ts is the ONLY invoke() surface
 ```
 
 Full hard rules: [`PROJECT.md`](PROJECT.md).

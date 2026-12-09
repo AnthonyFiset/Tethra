@@ -1,10 +1,19 @@
 # NEXT — candidate tasks (prioritized)
 
+> **v0.5.1 released 2026-12-08** (native Metal terminal + terminal fixes — see
+> `CHANGELOG.md`, PR #5 pending merge). Owner decisions: blocks UI back ON by
+> default (Metal engine requires blocks OFF to activate on macOS), tmux v4
+> killing older sessions accepted, Mac QA passed. Tag will be created on `main`
+> after PR merge.
+>
 > **v0.5.0 shipped 2026-08-31** (visual overhaul — see `CHANGELOG.md`,
 > `ROADMAP.md` rev 8, archived brief `docs/archive/NEXT-v0.5.0.md`).
-> **PR #3 merged 2026-12-08** (Azure inventory, agent rules).
 > **Latest fix:** 2026-11-14 sync-server fix for empty device-auth records on Azure Files.
->
+
+---
+
+## Candidate next tasks (PR-sized, in priority order)
+
 > The WebdriverIO real-app harness brief from Aug 31 was never started. It
 > remains an option (see below), but other work has higher priority. The
 > Phase 2 hosted multi-user sync on PostgreSQL plus the accounts API waits on
@@ -22,10 +31,10 @@ runs the sync-server tests. No Docker SSH required; plain `cargo test`.
 ### (b) Move sync-server SessionStore and AuthRateLimiter to Redis
 
 The sync server currently holds sessions and rate-limit state in memory
-(`MemorySessionStore`, `MemoryAuthRateLimiter`). Move both to Redis
-(`crates/tethra-redis`), so sessions and rate limits survive a container
-restart and work across replicas. `tethra-redis` (Azure Cache for Redis,
-Standard C0) is provisioned but not wired into code yet (see `docs/AZURE.md`).
+(`MemorySessionStore`, `MemoryAuthRateLimiter`). Move both to Azure Cache for
+Redis (`tethra-redis`), so sessions and rate limits survive a container
+restart and work across replicas. The `tethra-redis` resource (Azure Cache for
+Redis, Standard C0) is provisioned but not wired into code yet (see `docs/AZURE.md`).
 
 ### (c) Cross-device "agent needs you" alerts over Azure Web PubSub (design + first slice)
 

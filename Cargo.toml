@@ -6,6 +6,7 @@ members = [
     "crates/platform-desktop",
     "crates/platform-ios",
     "crates/sync-server",
+    "crates/terminal-metal",
     "apps/tauri/src-tauri",
 ]
 default-members = ["crates/core"]
@@ -13,7 +14,7 @@ default-members = ["crates/core"]
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"
-version = "0.5.0"
+version = "0.5.1"
 
 [workspace.dependencies]
 argon2 = "0.5"

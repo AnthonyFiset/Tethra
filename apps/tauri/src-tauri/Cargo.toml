@@ -25,6 +25,7 @@ serde = { version = "1", features = ["derive"] }
 ssh-client-core = { package = "core", path = "../../../crates/core", features = ["sync-http"] }
 platform = { workspace = true }
 platform-desktop = { path = "../../../crates/platform-desktop" }
+terminal-metal = { path = "../../../crates/terminal-metal" }
 tauri = { version = "2.11", features = ["macos-private-api"] }
 tauri-plugin-dialog = "2"
 tokio = { workspace = true }

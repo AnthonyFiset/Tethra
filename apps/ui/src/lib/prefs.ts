@@ -15,6 +15,8 @@ const KEYS = {
   cursorStyle: "tethra.terminal.cursorStyle",
   scrollback: "tethra.terminal.scrollback",
   copyOnSelect: "tethra.terminal.copyOnSelect",
+  blocksUi: "tethra.terminal.blocksUi",
+  terminalEngine: "tethra.terminal.engine",
   bell: "tethra.terminal.bell",
   notifyWaiting: "tethra.notify.waiting",
   notifyDone: "tethra.notify.done",
@@ -28,6 +30,7 @@ const KEYS = {
 } as const;
 
 export type CursorStylePref = "block" | "underline" | "bar";
+export type TerminalEnginePref = "auto" | "native-metal" | "xterm";
 
 export const DEFAULTS = {
   landing: "launcher" as LandingPref,
@@ -46,6 +49,12 @@ export const DEFAULTS = {
   cursorStyle: "bar" as CursorStylePref,
   scrollback: 10_000,
   copyOnSelect: false,
+  /**
+   * Warp-style command bar & block headers with OSC 133 chrome.
+   * Users can opt into direct terminal mode (no blocks) in Settings.
+   */
+  blocksUi: true,
+  terminalEngine: "auto" as TerminalEnginePref,
   bell: false,
   notifyWaiting: true,
   notifyDone: false,
@@ -134,6 +143,42 @@ export function getTerminalCopyOnSelect(): boolean {
 
 export function setTerminalCopyOnSelect(on: boolean): void {
   writeString(KEYS.copyOnSelect, on ? "1" : "0");
+}
+
+const blocksUiListeners = new Set<(enabled: boolean) => void>();
+
+export function getTerminalBlocksUi(): boolean {
+  const raw = readString(KEYS.blocksUi);
+  if (raw === null || raw === undefined) return DEFAULTS.blocksUi;
+  return raw === "1" || raw === "true";
+}
+
+export function setTerminalBlocksUi(on: boolean): void {
+  writeString(KEYS.blocksUi, on ? "1" : "0");
+  for (const listener of blocksUiListeners) {
+    listener(on);
+  }
+}
+
+export function subscribeTerminalBlocksUi(
+  listener: (enabled: boolean) => void,
+): () => void {
+  blocksUiListeners.add(listener);
+  return () => {
+    blocksUiListeners.delete(listener);
+  };
+}
+
+export function getTerminalEnginePref(): TerminalEnginePref {
+  const raw = readString(KEYS.terminalEngine);
+  if (raw === "native-metal" || raw === "xterm" || raw === "auto") {
+    return raw;
+  }
+  return DEFAULTS.terminalEngine;
+}
+
+export function setTerminalEnginePref(value: TerminalEnginePref): void {
+  writeString(KEYS.terminalEngine, value);
 }
 
 export function getTerminalFontFamily(): string {
@@ -306,5 +351,7 @@ export function resetTerminalPrefs(): void {
   setTerminalCursorStyle(DEFAULTS.cursorStyle);
   setTerminalScrollback(DEFAULTS.scrollback);
   setTerminalCopyOnSelect(DEFAULTS.copyOnSelect);
+  setTerminalBlocksUi(DEFAULTS.blocksUi);
+  setTerminalEnginePref(DEFAULTS.terminalEngine);
   setTerminalBell(DEFAULTS.bell);
 }

@@ -24,6 +24,7 @@ interface PromptPanelProps {
   cwd?: string;
   gitBranch?: string;
   meta?: string;
+  onPaste?: (text: string) => void;
 }
 
 const encoder = new TextEncoder();
@@ -31,7 +32,7 @@ const encoder = new TextEncoder();
 /** Map a keyboard event to raw PTY bytes (xterm-compatible). */
 function encodeKeyToPty(event: KeyboardEvent): Uint8Array | null {
   if (event.isComposing) return null;
-  // App chords (⌘K, ⌘F, …) stay with the UI.
+  // App chords (⌘K, ⌘F, ⌘C, ⌘V, …) stay with the UI.
   if (event.metaKey) return null;
 
   if (event.ctrlKey && !event.altKey) {
@@ -39,17 +40,35 @@ function encodeKeyToPty(event: KeyboardEvent): Uint8Array | null {
     if (k >= "a" && k <= "z") {
       return new Uint8Array([k.charCodeAt(0) - 96]);
     }
+    if (event.key === " " || event.key === "@") return new Uint8Array([0x00]);
+    if (event.key === "[") return new Uint8Array([0x1b]);
+    if (event.key === "\\") return new Uint8Array([0x1c]);
+    if (event.key === "]") return new Uint8Array([0x1d]);
+    if (event.key === "^" || event.key === "6") return new Uint8Array([0x1e]);
+    if (event.key === "_") return new Uint8Array([0x1f]);
     if (event.key === "Enter") return new Uint8Array([0x0a]); // LF
+    return null;
+  }
+
+  if (event.altKey && !event.ctrlKey) {
+    if (event.key === "Backspace") return new Uint8Array([0x1b, 0x7f]);
+    if (event.key === "ArrowLeft") return encoder.encode("\x1bb");
+    if (event.key === "ArrowRight") return encoder.encode("\x1bf");
+    if (event.key.length === 1) return encoder.encode(`\x1b${event.key}`);
     return null;
   }
 
   switch (event.key) {
     case "Enter":
-      return new Uint8Array([0x0d]);
+      return event.shiftKey
+        ? encoder.encode("\x1b\r")
+        : new Uint8Array([0x0d]);
     case "Backspace":
       return new Uint8Array([0x7f]);
     case "Tab":
-      return new Uint8Array([0x09]);
+      return event.shiftKey
+        ? encoder.encode("\x1b[Z")
+        : new Uint8Array([0x09]);
     case "Escape":
       return new Uint8Array([0x1b]);
     case "ArrowUp":
@@ -90,6 +109,7 @@ export function PromptPanel({
   cwd,
   gitBranch,
   meta,
+  onPaste,
 }: PromptPanelProps): React.JSX.Element {
   const [blocks, setBlocks] = useState(() => blockCount(sessionId));
   const [mirror, setMirror] = useState("");
@@ -480,6 +500,7 @@ export function PromptPanel({
 
       <textarea
         ref={areaRef}
+        data-tethra-prompt-input="true"
         value={localCmd ?? (uncover ? "" : mirror + pending)}
         rows={1}
         readOnly={busyWithApp || uncover}
@@ -489,6 +510,14 @@ export function PromptPanel({
         autoCapitalize="off"
         placeholder={placeholder}
         aria-label={placeholder}
+        onPaste={(event) => {
+          const text = event.clipboardData?.getData("text/plain");
+          if (text) {
+            event.preventDefault();
+            event.stopPropagation();
+            onPaste?.(text);
+          }
+        }}
         onChange={() => {
           // Controlled mirror — shell owns the line; ignore local edits.
         }}

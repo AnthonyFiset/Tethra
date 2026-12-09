@@ -35,5 +35,6 @@ id_ed25519
 
 # Local-only maintainer notes (never publish)
 AZURE-PLAN.md
+STATUS-LOCAL.md
 _to_delete/
 .playwright-mcp/

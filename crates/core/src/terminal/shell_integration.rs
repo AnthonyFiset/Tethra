@@ -10,6 +10,7 @@ pub const BASH_INTEGRATION: &str = r#"
 # Tethra shell integration (bash) — OSC 133 + OSC 7
 export COLORTERM="${COLORTERM:-truecolor}"
 __tethra_has_cmd=0
+__tethra_was_tui=0
 # Inside tmux, wrap OSC in the passthrough envelope so marks reach the
 # outer terminal (needs tmux allow-passthrough on — our conf sets it).
 __tethra_osc() {
@@ -19,16 +20,39 @@ __tethra_osc() {
     printf '\033]%s\007' "$1"
   fi
 }
-__tethra_prompt_start() {
-  __tethra_osc '133;A'
-  __tethra_osc '133;B'
-  local _host="${HOSTNAME:-}"
-  __tethra_osc "7;file://${_host}${PWD}"
-  local _branch
-  _branch=$(command -v git >/dev/null 2>&1 && git branch --show-current 2>/dev/null)
-  if [ -n "$_branch" ]; then
-    __tethra_osc "133;G;${_branch}"
+# Batch multiple OSCs into one tmux passthrough envelope so tmux only emits
+# a single tty_reset() instead of homing the cursor between 133;D and 133;A.
+__tethra_osc_batch() {
+  local _item
+  if [ -n "${TMUX:-}" ]; then
+    printf '\033Ptmux;'
+    for _item in "$@"; do
+      printf '\033\033]%s\007' "$_item"
+    done
+    printf '\033\\'
+  else
+    for _item in "$@"; do
+      printf '\033]%s\007' "$_item"
+    done
   fi
+}
+__tethra_detect_tui() {
+  __tethra_was_tui=0
+  local _rest="$1" _w
+  while [ -n "$_rest" ]; do
+    _rest="${_rest#"${_rest%%[![:space:]]*}"}"
+    _w="${_rest%%[[:space:]]*}"
+    _rest="${_rest#"$_w"}"
+    case "$_w" in
+      ""|*=*|sudo|env|command|time|npx|bunx|pnpx|exec|-*) continue ;;
+      *)
+        case "${_w##*/}" in
+          claude|claude-code|codex|opencode|aider|goose|amp|gemini|vim|nvim|vi|nano|less|more|man|htop|btop|top|lazygit|k9s|tig|ranger|yazi|mc|fzf)
+            __tethra_was_tui=1 ;;
+        esac
+        return 0 ;;
+    esac
+  done
 }
 __tethra_at_prompt=0
 __tethra_ready=0
@@ -48,15 +72,36 @@ __tethra_preexec() {
   esac
   __tethra_at_prompt=0
   __tethra_has_cmd=1
+  __tethra_detect_tui "$BASH_COMMAND"
   __tethra_osc '133;C'
 }
 __tethra_precmd() {
   local __ec=$?
+  local -a _oscs=()
   if [ "$__tethra_has_cmd" -eq 1 ]; then
-    __tethra_osc "133;D;${__ec}"
+    # Restore terminal sanity after command exit so coding-agent TUIs
+    # (Claude Code, Codex, Ink/Ratatui apps) cannot leave stale TUI lines
+    # overlapping PS1 or leave mouse/focus/keyboard/sync modes stuck.
+    # For non-TUI commands, CSI J preserves partial output (e.g. `printf hi`)
+    # and triggers zero full-screen tmux redraws. For known TUIs, \r before
+    # CSI J clears mid-row cursor exits too and ?2026l unfreezes stuck sync.
+    if [ "$__tethra_was_tui" -eq 1 ]; then
+      printf '\033[?1049l\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u\0337\033[r\0338\r\033[J\033[?2026l'
+    else
+      printf '\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u\0337\033[r\0338\033[J'
+    fi
+    _oscs+=("133;D;${__ec}")
     __tethra_has_cmd=0
+    __tethra_was_tui=0
   fi
-  __tethra_prompt_start
+  local _host="${HOSTNAME:-}"
+  _oscs+=("133;A" "133;B" "7;file://${_host}${PWD}")
+  local _branch
+  _branch=$(command -v git >/dev/null 2>&1 && git branch --show-current 2>/dev/null)
+  if [ -n "$_branch" ]; then
+    _oscs+=("133;G;${_branch}")
+  fi
+  __tethra_osc_batch "${_oscs[@]}"
   __tethra_at_prompt=1
   __tethra_ready=1
 }
@@ -98,6 +143,7 @@ pub const ZSH_INTEGRATION: &str = r#"
 # Tethra shell integration (zsh) — OSC 133 + OSC 7
 export COLORTERM="${COLORTERM:-truecolor}"
 typeset -g __tethra_has_cmd=0
+typeset -g __tethra_was_tui=0
 __tethra_osc() {
   if [[ -n "${TMUX:-}" ]]; then
     printf '\033Ptmux;\033\033]%s\007\033\\' "$1"
@@ -105,27 +151,65 @@ __tethra_osc() {
     printf '\033]%s\007' "$1"
   fi
 }
-__tethra_prompt_start() {
-  __tethra_osc '133;A'
-  __tethra_osc '133;B'
-  __tethra_osc "7;file://${HOST:-}${PWD}"
-  local _branch
-  _branch=$(command -v git >/dev/null 2>&1 && git branch --show-current 2>/dev/null)
-  if [[ -n "$_branch" ]]; then
-    __tethra_osc "133;G;${_branch}"
+__tethra_osc_batch() {
+  local _item
+  if [[ -n "${TMUX:-}" ]]; then
+    printf '\033Ptmux;'
+    for _item in "$@"; do
+      printf '\033\033]%s\007' "$_item"
+    done
+    printf '\033\\'
+  else
+    for _item in "$@"; do
+      printf '\033]%s\007' "$_item"
+    done
   fi
+}
+__tethra_detect_tui() {
+  __tethra_was_tui=0
+  local _w _expect=1
+  for _w in ${(z)1}; do
+    case "$_w" in
+      ';'|'&&'|'||'|'|'|'&') _expect=1; continue ;;
+    esac
+    (( _expect )) || continue
+    case "$_w" in
+      ""|*=*|sudo|env|command|time|npx|bunx|pnpx|exec|-*) continue ;;
+      *)
+        case "${_w:t}" in
+          claude|claude-code|codex|opencode|aider|goose|amp|gemini|vim|nvim|vi|nano|less|more|man|htop|btop|top|lazygit|k9s|tig|ranger|yazi|mc|fzf)
+            __tethra_was_tui=1; return 0 ;;
+        esac
+        _expect=0 ;;
+    esac
+  done
 }
 __tethra_preexec() {
   __tethra_has_cmd=1
+  __tethra_detect_tui "$1"
   __tethra_osc '133;C'
 }
 __tethra_precmd() {
   local __ec=$?
+  local -a _oscs
+  _oscs=()
   if (( __tethra_has_cmd )); then
-    __tethra_osc "133;D;${__ec}"
+    if (( __tethra_was_tui )); then
+      printf '\033[?1049l\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u\0337\033[r\0338\r\033[J\033[?2026l'
+    else
+      printf '\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u\0337\033[r\0338\033[J'
+    fi
+    _oscs+=("133;D;${__ec}")
     __tethra_has_cmd=0
+    __tethra_was_tui=0
   fi
-  __tethra_prompt_start
+  _oscs+=("133;A" "133;B" "7;file://${HOST:-}${PWD}")
+  local _branch
+  _branch=$(command -v git >/dev/null 2>&1 && git branch --show-current 2>/dev/null)
+  if [[ -n "$_branch" ]]; then
+    _oscs+=("133;G;${_branch}")
+  fi
+  __tethra_osc_batch "${_oscs[@]}"
 }
 if [[ -z "${TETHRA_SHELL_INTEGRATION:-}" ]]; then
   export TETHRA_SHELL_INTEGRATION=1
@@ -235,7 +319,7 @@ esac"#,
 /// `session-created` hook). Attaching to a session whose stamp is older —
 /// or missing entirely — replaces it: the shell inside predates the OSC
 /// passthrough emitter and can never produce block marks again.
-pub const TMUX_INTEGRATION_VERSION: &str = "3";
+pub const TMUX_INTEGRATION_VERSION: &str = "4";
 
 pub fn ssh_persistent_wrapper_command(mux_session: &str) -> String {
     let inner = ssh_default_wrapper_command();
@@ -254,12 +338,15 @@ if command -v tmux >/dev/null 2>&1; then
   cat > "$_tc" <<'TETHRA_TMUX_EOF'
 set -g status off
 set -g allow-passthrough on
+set -g set-clipboard on
 set -sg escape-time 0
 set -g focus-events on
+setw -g aggressive-resize on
 set -g default-terminal "tmux-256color"
 set -ga terminal-overrides ",*256col*:Tc"
 set -ga terminal-overrides ",*:smcup@:rmcup@"
 set -g history-limit 100000
+run-shell -b 'tmux -L tethra set -s extended-keys on 2>/dev/null || true'
 setw -g monitor-bell on
 set -g visual-bell off
 set -g bell-action any
@@ -277,7 +364,9 @@ TETHRA_TMUX_EOF
   # alternate screen (tmux draws inline like a plain shell), passthrough on
   # so OSC 133/7 marks reach the app. Fails harmlessly when no server runs —
   # then `new-session -f` below boots the server WITH this conf.
-  tmux -L tethra set -g status off \; set -g allow-passthrough on \; set -sg escape-time 0 \; set -g focus-events on \; set -ga terminal-overrides ',*:smcup@:rmcup@' \; set -g history-limit 100000 2>/dev/null || true
+  tmux -L tethra set -g status off \; set -g allow-passthrough on \; set -g set-clipboard on \; set -sg escape-time 0 \; set -g focus-events on \; setw -g aggressive-resize on \; set -g history-limit 100000 2>/dev/null || true
+  tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'smcup@' || tmux -L tethra set -ga terminal-overrides ',*:smcup@:rmcup@' 2>/dev/null || true
+  tmux -L tethra set -s extended-keys on 2>/dev/null || true
   # Sessions from builds that predate the OSC passthrough emitter can never
   # show block chrome again — replace them once; stamped sessions are kept.
   if tmux -L tethra has-session -t '{name}' 2>/dev/null; then
@@ -375,9 +464,16 @@ mod tests {
         assert!(ZSH_INTEGRATION.contains("7;file://"));
         assert!(BASH_INTEGRATION.contains("133;G;"));
         assert!(ZSH_INTEGRATION.contains("133;G;"));
-        // Marks must survive tmux (passthrough envelope + emitter).
+        // Marks must survive tmux (passthrough envelope + batched emitter).
         assert!(BASH_INTEGRATION.contains("Ptmux;"));
         assert!(ZSH_INTEGRATION.contains("Ptmux;"));
+        assert!(BASH_INTEGRATION.contains("__tethra_osc_batch"));
+        assert!(ZSH_INTEGRATION.contains("__tethra_osc_batch"));
+        // Post-command TUI cleanup prevents stale lines overlapping PS1.
+        assert!(BASH_INTEGRATION.contains(r"\033[J"));
+        assert!(BASH_INTEGRATION.contains(r"\r\033[J"));
+        assert!(ZSH_INTEGRATION.contains(r"\033[J"));
+        assert!(ZSH_INTEGRATION.contains(r"\r\033[J"));
     }
 
     #[test]

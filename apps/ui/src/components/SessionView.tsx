@@ -1,11 +1,17 @@
 import { useEffect, useState } from "react";
+import { Folder, GitBranch } from "lucide-react";
 import type { HostSummaryDto } from "../lib/ipc";
+import {
+  getTerminalBlocksUi,
+  subscribeTerminalBlocksUi,
+} from "../lib/prefs";
 import {
   sessionScreenApp,
   setBlockSessionContext,
   subscribeBlockChanges,
 } from "../terminal/blocks";
 import { focusTerminal } from "../terminal/registry";
+import { isNativeMetalSession } from "../terminal/nativeMetal";
 import { PromptPanel } from "./PromptPanel";
 import { TerminalView } from "../terminal/TerminalView";
 
@@ -61,11 +67,15 @@ export function SessionView({
   sessionStartedAt,
 }: SessionViewProps): React.JSX.Element {
   const metaParts: string[] = [];
+  if (isNativeMetalSession(sessionId)) metaParts.push("Metal");
   if (connected) metaParts.push("tmux");
   if (sessionStartedAt) {
     metaParts.push(`up ${formatUptime(sessionStartedAt)}`);
   }
   if (host) metaParts.push(host.hostname);
+
+  const [blocksUi, setBlocksUi] = useState(() => getTerminalBlocksUi());
+  useEffect(() => subscribeTerminalBlocksUi(setBlocksUi), []);
 
   // Full-screen app (Claude Code, Codex, vim…) owns the session: drop the
   // prompt panel entirely so the terminal gets the rows and keys go straight
@@ -78,8 +88,10 @@ export function SessionView({
     });
   }, [sessionId]);
   useEffect(() => {
-    if (screenApp && active && (visible ?? true)) focusTerminal(sessionId);
-  }, [screenApp, active, visible, sessionId]);
+    if ((!blocksUi || screenApp) && active && (visible ?? true)) {
+      focusTerminal(sessionId);
+    }
+  }, [blocksUi, screenApp, active, visible, sessionId]);
 
   useEffect(() => {
     setBlockSessionContext(sessionId, {
@@ -125,14 +137,41 @@ export function SessionView({
           </div>
         ) : null}
       </div>
-      {screenApp ? null : (
-        <PromptPanel
-          sessionId={sessionId}
-          active={active && connected && (visible ?? true)}
-          cwd={cwd}
-          gitBranch={gitBranch}
-          meta={metaParts.length > 0 ? metaParts.join(" · ") : undefined}
-        />
+      {blocksUi ? (
+        screenApp ? null : (
+          <PromptPanel
+            sessionId={sessionId}
+            active={active && connected && (visible ?? true)}
+            cwd={cwd}
+            gitBranch={gitBranch}
+            meta={metaParts.length > 0 ? metaParts.join(" · ") : undefined}
+            onPaste={onPaste}
+          />
+        )
+      ) : (
+        <div className="flex h-7 shrink-0 items-center gap-2 border-t border-line/60 bg-rail px-3 font-mono text-[11px] text-fg-subtle">
+          {cwd ? (
+            <span className="flex min-w-0 items-center gap-1.5 truncate text-fg-muted">
+              <Folder size={10} strokeWidth={2} className="shrink-0 text-fg-subtle" />
+              <span className="truncate">{cwd}</span>
+            </span>
+          ) : null}
+          {gitBranch ? (
+            <span className="flex shrink-0 items-center gap-1 text-[#8bb8ff]">
+              <GitBranch size={10} strokeWidth={2} />
+              {gitBranch}
+            </span>
+          ) : null}
+          <span className="flex-1" />
+          <span className="hidden text-fg-subtle/80 sm:inline">
+            ⌥-drag select in TUI · ⇧↵ newline
+          </span>
+          {metaParts.length > 0 ? (
+            <span className="shrink-0 text-fg-subtle">
+              {metaParts.join(" · ")}
+            </span>
+          ) : null}
+        </div>
       )}
     </div>
   );
