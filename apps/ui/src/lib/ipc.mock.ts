@@ -1965,3 +1965,29 @@ export async function readClipboardText(): Promise<string> {
     return "";
   }
 }
+
+// ─── Parity work regions ────────────────────────────────────────────────────
+// Scaffolding for the terminal-parity branch: each area appends its new
+// wrappers inside its own region, directly above the matching "endregion"
+// line, so parallel branches merge cleanly. Removed before the PR.
+
+// region: pump
+// endregion: pump
+
+// region: sessions
+// endregion: sessions
+
+// region: term-core
+// endregion: term-core
+
+// region: appearance
+// endregion: appearance
+
+// region: metal
+// endregion: metal
+
+// region: verification
+// endregion: verification
+
+// region: other
+// endregion: other

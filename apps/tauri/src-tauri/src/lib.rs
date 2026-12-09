@@ -1931,6 +1931,29 @@ pub fn run() {
             sync::sync_now,
             updater::update_check,
             updater::update_install,
+            // Parity work regions (scaffolding, removed before the PR): each area
+            // registers its new commands inside its own region, above "endregion".
+
+            // region: pump
+            // endregion: pump
+
+            // region: sessions
+            // endregion: sessions
+
+            // region: term-core
+            // endregion: term-core
+
+            // region: appearance
+            // endregion: appearance
+
+            // region: metal
+            // endregion: metal
+
+            // region: verification
+            // endregion: verification
+
+            // region: other
+            // endregion: other
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Tauri application")
