@@ -28,7 +28,7 @@
 
 - [ ] Mac build passes (`cargo check -p terminal-metal`, `cargo check -p tethra`)
 - [ ] Real-app QA on macOS (copy/paste, shortcuts, agent exit/reattach, existing tmux sessions)
-- [ ] Decide: merge as-is (Metal off by default on macOS until QA'd), or gate behind a feature flag
+- [ ] Decide: merge as-is (Auto currently defaults to Metal on macOS), or gate behind a feature flag, or change Auto to default to xterm.js on macOS until QA'd
 - [ ] Decide: version bump (0.5.1 vs 0.6.0) — blocked UI default change may warrant 0.6.0
 
 ---
@@ -52,10 +52,10 @@ runs the sync-server tests. No Docker SSH required; plain `cargo test`.
 ### (b) Move sync-server SessionStore and AuthRateLimiter to Redis
 
 The sync server currently holds sessions and rate-limit state in memory
-(`MemorySessionStore`, `MemoryAuthRateLimiter`). Move both to Redis
-(`crates/tethra-redis`), so sessions and rate limits survive a container
-restart and work across replicas. `tethra-redis` (Azure Cache for Redis,
-Standard C0) is provisioned but not wired into code yet (see `docs/AZURE.md`).
+(`MemorySessionStore`, `MemoryAuthRateLimiter`). Move both to Azure Cache for
+Redis (`tethra-redis`), so sessions and rate limits survive a container
+restart and work across replicas. The `tethra-redis` resource (Azure Cache for
+Redis, Standard C0) is provisioned but not wired into code yet (see `docs/AZURE.md`).
 
 ### (c) Cross-device "agent needs you" alerts over Azure Web PubSub (design + first slice)
 
