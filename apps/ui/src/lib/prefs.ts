@@ -50,11 +50,10 @@ export const DEFAULTS = {
   scrollback: 10_000,
   copyOnSelect: false,
   /**
-   * Direct terminal by default: typing goes straight to the terminal engine
-   * with no focus-stealing bottom input mirror or DOM row-blanking overlay.
-   * Users can opt back into Warp-style command bar & block headers in Settings.
+   * Warp-style command bar & block headers with OSC 133 chrome.
+   * Users can opt into direct terminal mode (no blocks) in Settings.
    */
-  blocksUi: false,
+  blocksUi: true,
   terminalEngine: "auto" as TerminalEnginePref,
   bell: false,
   notifyWaiting: true,

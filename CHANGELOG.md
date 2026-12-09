@@ -1,20 +1,28 @@
 # Changelog
 
-## Unreleased
+## v0.5.1 — 2026-12-08
 
-### macOS Terminal Engine
+### Native macOS Terminal Engine
 
-- **Native Metal + CoreText + AppKit terminal:** new `crates/terminal-metal` provides a native macOS terminal engine using Metal GPU instanced rendering, CoreText glyph rasterization with dynamic texture atlas, and native AppKit keyboard/mouse/IME/pasteboard integration.
-- **Terminal engine selection:** Settings → Terminal → Engine picker with Auto / Native Metal / xterm.js options. On macOS, Auto selects the native Metal engine; on other platforms, Auto falls back to xterm.js. The native engine is macOS-only (stub elsewhere).
+- **Native Metal + CoreText + AppKit terminal:** new `crates/terminal-metal` provides a native macOS terminal engine using Metal GPU instanced rendering, CoreText glyph rasterization with dynamic texture atlas, and native AppKit keyboard/mouse/IME/pasteboard integration. **Verified on real macOS hardware (MacBook Pro).**
+- **Terminal engine selection:** Settings → Terminal → Engine picker with Auto / Native Metal / xterm.js options. On macOS with **blocks UI disabled**, Auto selects the native Metal engine; with blocks enabled (the default), Auto uses xterm.js. On other platforms, Auto always uses xterm.js. The native engine is macOS-only (stub elsewhere).
 - **New IPC commands:** 15 new `native_terminal_*` Tauri commands for attaching, resizing, input, clipboard, search, and disposal. These commands handle the bridge between the React UI and the Rust terminal manager.
 - **Copy/paste and shortcuts improvements:** overhauled macOS copy/paste handling, keyboard shortcuts, and agent rendering integration.
 - **TUI cleanup:** improved cleanup of TUI state and screen debris on coding agent exit.
 - **Output pump tuning:** increased buffer from 256 KiB to 1 MiB and reduced flush interval from 8ms to 6ms for improved throughput.
-- **Command bar & block headers now OFF by default on ALL platforms:** the bottom input + block headers have been replaced by a thin status bar. Users can opt back into Warp-style command bar & block headers in Settings → Terminal → Command blocks.
-- **tmux integration version 4:** attaching to a session kills any sessions stamped with an older integration version (including running agents). This ensures OSC passthrough marks work correctly.
-- **Removed v0.5 terminal fixes:** post-attach scrollback sweep, sync-block ED2 rewrite, scrollOnEraseInDisplay change, and project tmux config no longer disables alternate screen.
 
-**Note:** The Metal engine code has not been compiled or tested on a real macOS machine yet (Linux CI only). It requires a Mac build verification pass and real-app QA for copy/paste, agent exit/reattach, and tmux session compatibility.
+### Terminal UI
+
+- **Command bar & block headers ON by default:** Warp-style command blocks with OSC 133 chrome headers are the default on all platforms. Users can opt into direct terminal mode (no blocks) in Settings → Terminal → Command blocks.
+- **Blocks UI + Metal engine:** When blocks are enabled (default), sessions use xterm.js even on macOS to render the block chrome. Users who want the native Metal engine on macOS can disable blocks in Settings.
+
+### tmux Integration
+
+- **Version 4:** Attaching to a session kills any sessions stamped with integration version 3 or older (including running agents). This ensures OSC passthrough marks work correctly and eliminates stale sessions from pre-passthrough tmux.
+
+### Removed
+
+- **v0.5.0 terminal workarounds:** post-attach scrollback sweep, sync-block ED2 rewrite, scrollOnEraseInDisplay change, and project tmux config no longer disables alternate screen. These were specific to the v0.5.0 xterm-only implementation.
 
 ## v0.5.0
 

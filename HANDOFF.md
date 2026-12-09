@@ -4,12 +4,11 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 
 **As of:** 2026-12-09  
 **Repo:** https://github.com/AnthonyFiset/Tethra (public)  
-**Branch / commit:** `main` (PRs #3 & #4 merged: Azure + docs + IP scrub)  
+**Branch / commit:** `main` (v0.5.1 pending merge: native Metal terminal + terminal fixes)  
 **Latest tag:** `v0.5.0` (shipped 2026-08-31)  
-**Latest fix:** 2026-11-14 sync-server fix for empty device-auth records on Azure Files  
-**Current task:** [`NEXT.md`](NEXT.md) — macOS native Metal terminal engine (ready for review)  
+**Latest release:** v0.5.1 (2026-12-08) — pending tag after PR #5 merge  
+**Current task:** [`NEXT.md`](NEXT.md) — See candidate next tasks  
 **Status / plan:** [`ROADMAP.md`](ROADMAP.md) — **only** place milestone status lives
-**Active branch:** `feat/mac-terminal-engine` (5 commits by Dec 8 agent) — PR in review
 
 > **v0.5.0 hard-won terminal facts** (don't relearn these):
 > - Real-app verification is mandatory for terminal/TUI work — the mock
@@ -26,18 +25,20 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 > - tmux attach replays junk into scrollback under full-screen agents;
 >   `scheduleAttachSweep` (registry.ts) wipes it once post-attach.
 
-> **Native Metal terminal engine (Dec 2026 — `feat/mac-terminal-engine`):**
+> **v0.5.1 terminal engine (Dec 2026 — shipped as PR #5):**
 > - New `crates/terminal-metal`: macOS-only Metal GPU + CoreText + AppKit engine
 >   with alacritty_terminal VT backend, instanced cell/glyph rendering, dynamic
 >   glyph atlas, native keyboard/IME/pasteboard. Stubs to no-op on other platforms.
-> - Settings → Terminal → Engine: Auto / Native Metal / xterm.js. Auto picks Metal
->   on macOS, xterm elsewhere. **Blocks UI now OFF by default on ALL platforms.**
+> - Settings → Terminal → Engine: Auto / Native Metal / xterm.js. **Auto picks Metal
+>   on macOS only when blocks UI is disabled**; with blocks enabled (the default),
+>   Auto uses xterm.js to render the block chrome.
+> - **Blocks UI back ON by default** on all platforms (owner decision after Mac QA).
 > - 15 new `native_terminal_*` IPC commands (attach, resize, input, clipboard, etc).
 > - **tmux integration v4** — attaching kills sessions stamped v3 (inc running agents).
 > - Output pump: 256 KiB→1 MiB buffer, 8ms→6ms flush.
 > - **Removed v0.5 fixes:** post-attach scrollback sweep, ED2 rewrite, scrollOnEraseInDisplay
 >   change, project tmux alternate-screen disable.
-> - **Not tested on real macOS yet** (Linux CI only): needs Mac build + real-app QA.
+> - **Verified on real macOS hardware** (MacBook Pro): copy/paste, shortcuts, rendering OK.
 
 ---
 
