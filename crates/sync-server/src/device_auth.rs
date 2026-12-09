@@ -85,6 +85,12 @@ pub fn load_record(data_dir: &Path) -> Result<Option<DeviceAuthRecord>, String> 
         return Ok(None);
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("read device-auth: {e}"))?;
+    // An empty file is left behind when an earlier write was interrupted (e.g.
+    // chmod failing on an SMB / Azure Files mount after the file was created).
+    // Treat it as "no device enrolled yet" instead of failing every request.
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
     let record = serde_json::from_slice(&bytes).map_err(|e| format!("parse device-auth: {e}"))?;
     Ok(Some(record))
 }
@@ -100,18 +106,28 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
-    #[cfg(unix)]
+    // Write to a temp file first and rename over the target, so a failure
+    // part-way never leaves an empty or truncated record in place.
+    let tmp = path.with_extension("json.tmp");
     {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        // Best effort: network filesystems such as Azure Files (SMB) reject
+        // chmod. Permissions there are governed by the mount options instead.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+                eprintln!("warning: could not chmod {}: {e}", tmp.display());
+            }
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
     }
-    file.write_all(bytes)?;
-    file.sync_all()
+    std::fs::rename(&tmp, path)
 }
 
 pub fn hash_auth_key(auth_key: &[u8]) -> Result<String, String> {
@@ -193,5 +209,25 @@ mod tests {
         }
         assert!(!limiter.check_and_record("1.2.3.4"));
         assert!(limiter.check_and_record("9.9.9.9"));
+    }
+}
+
+#[cfg(test)]
+mod empty_record_tests {
+    use super::*;
+
+    #[test]
+    fn empty_verifier_file_is_treated_as_not_enrolled() {
+        let dir = std::env::temp_dir().join(format!("tethra-da-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(verifier_path(&dir), b"").unwrap();
+        assert!(load_record(&dir).unwrap().is_none());
+        let record = DeviceAuthRecord {
+            verifier: "x".into(),
+            created_at_unix: 1,
+        };
+        save_record(&dir, &record).unwrap();
+        assert_eq!(load_record(&dir).unwrap().unwrap().verifier, "x");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -2,11 +2,12 @@
 
 _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT.md`](PROJECT.md) if needed._
 
-**As of:** 2026-08-31  
+**As of:** 2026-12-08  
 **Repo:** https://github.com/AnthonyFiset/Tethra (public)  
-**Branch / commit:** `main` (v0.5.0 merged from `visual-redesign`, PR #2)  
-**Latest tag:** `v0.5.0`  
-**Current task:** [`NEXT.md`](NEXT.md) — WebdriverIO real-app harness (build on `scripts/app-drive.mjs`)  
+**Branch / commit:** `main` (PR #3 merged Dec 8: Azure inventory + agent rules)  
+**Latest tag:** `v0.5.0` (shipped 2026-08-31)  
+**Latest fix:** 2026-11-14 sync-server fix for empty device-auth records on Azure Files  
+**Current task:** [`NEXT.md`](NEXT.md) — See candidate next tasks in priority order  
 **Status / plan:** [`ROADMAP.md`](ROADMAP.md) — **only** place milestone status lives
 
 > **v0.5.0 hard-won terminal facts** (don't relearn these):
@@ -39,6 +40,7 @@ Tethra is an E2E-encrypted SSH/SFTP vault client that **hosts coding agents** ac
 1. Read [`NEXT.md`](NEXT.md) for the active task. Completed briefs live in `docs/archive/`.
 2. Read [`ROADMAP.md`](ROADMAP.md) for what’s done / what’s next — **do not invent milestones.**
 3. Respect hard rules in [`PROJECT.md`](PROJECT.md). Especially: `core` ≠ Tauri, secrets ≠ JS, `ipc.ts` only.
+   For hosting, data, realtime, secrets or LLMs, use the Azure resources in [`docs/AZURE.md`](docs/AZURE.md).
 4. Do not widen terminal input suppress windows to “fix” focus bugs — see landmines.
 5. Ship desktop changes as tagged releases (GitHub Releases). See [`docs/UPDATES.md`](docs/UPDATES.md).
 
@@ -93,6 +95,7 @@ Tab × = **detach**. Sidebar Kill = **kill mux**.
 
 ```bash
 scripts/ci-check.sh
+cargo test -p tethra-sync-server
 cargo test -p core --lib agents::
 cargo check -p tethra
 npm run typecheck --prefix apps/ui
@@ -100,6 +103,8 @@ npm run typecheck --prefix apps/ui
 # Desktop
 cd apps/tauri/src-tauri && npx --prefix ../../ui tauri dev
 ```
+
+**Full setup (Windows, Linux, iOS/Android status):** [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 **After any `inject.ts` / `registry.ts` onData change:**
 
@@ -113,10 +118,10 @@ cd apps/tauri/src-tauri && npx --prefix ../../ui tauri dev
 ## Release flow
 
 ```bash
-node scripts/set-version.mjs 0.3.0
+node scripts/set-version.mjs 0.6.0
 # commit
-git tag -a v0.3.0 -m "…"
-git push origin main && git push origin v0.3.0
+git tag -a v0.6.0 -m "…"
+git push origin main && git push origin v0.6.0
 # CI builds/signs/publishes latest.json (not a draft, not a prerelease)
 ```
 
@@ -135,6 +140,7 @@ Details: [`docs/UPDATES.md`](docs/UPDATES.md).
 | [`HANDOFF.md`](HANDOFF.md) | This brief |
 | [`README.md`](README.md) | Product / install / threat model |
 | [`docs/UPDATES.md`](docs/UPDATES.md) | Self-update |
-| [`docs/AZURE.md`](docs/AZURE.md) | Azure credit constraints (maintainer notes) |
+| [`docs/AZURE.md`](docs/AZURE.md) | Azure resources Tethra runs on, feature mapping, credit rules |
+| [`AGENTS.md`](AGENTS.md) | Short rules for coding agents (Claude reads it via `CLAUDE.md`) |
 | [`docs/milestones/`](docs/milestones/) | Historical milestone writeups |
 | [`docs/archive/`](docs/archive/) | Superseded roadmaps + completed NEXT / STATUS |

@@ -1,0 +1,178 @@
+# Sync server deployment
+
+This document explains how a sync-server image gets from the CI workflow to the
+running Azure Container App, and how to roll back.
+
+## Image build (CI)
+
+The `.github/workflows/sync-server-image.yml` workflow runs on:
+
+- Push to `main` when files in `crates/sync-server/`, `crates/core/`, or the
+  workflow itself change
+- Manual workflow dispatch
+
+The job:
+
+1. Builds `crates/sync-server/Dockerfile` (multi-stage Rust image)
+2. Tags the image with `:latest` and `:SHA` (first 7 chars of the commit SHA)
+3. Pushes to **Azure Container Registry** (`tethraacr.azurecr.io`) when
+   `ACR_LOGIN_SERVER`, `ACR_USERNAME`, and `ACR_PASSWORD` secrets are present
+4. Skips the push (but still builds) when ACR secrets are absent, so forks stay
+   green
+
+**Important:** The workflow does **not** deploy. It only builds and pushes the
+image. The Container App (`tethra-sync`) must be updated separately.
+
+## Deployment (manual today)
+
+**Status:** deployment from ACR to the Container App is **manual**. No
+auto-deploy on image push exists today.
+
+**To deploy a new image:**
+
+1. Confirm the CI workflow completed and pushed the new image to ACR. Check the
+   **Actions** tab on GitHub for a green `sync-server-image` run.
+
+2. Find the image SHA from the workflow run, or list tags in ACR:
+
+   ```bash
+   az acr repository show-tags \
+     --name tethraacr \
+     --repository tethra-sync-server \
+     --orderby time_desc \
+     --output table
+   ```
+
+3. Update the Container App to use the new image:
+
+   ```bash
+   az containerapp update \
+     --name tethra-sync \
+     --resource-group tethra-prod \
+     --image tethraacr.azurecr.io/tethra-sync-server:latest
+   ```
+
+   Or deploy a specific SHA tag:
+
+   ```bash
+   az containerapp update \
+     --name tethra-sync \
+     --resource-group tethra-prod \
+     --image tethraacr.azurecr.io/tethra-sync-server:a1b2c3d
+   ```
+
+4. Verify the new revision is running:
+
+   ```bash
+   az containerapp revision list \
+     --name tethra-sync \
+     --resource-group tethra-prod \
+     --output table
+   ```
+
+   The active revision shows `True` in the `Active` column.
+
+5. Check the logs to confirm the new version started cleanly:
+
+   ```bash
+   az containerapp logs show \
+     --name tethra-sync \
+     --resource-group tethra-prod \
+     --tail 100 \
+     --follow
+   ```
+
+   The first log line after startup prints the version (from `Cargo.toml`):
+
+   ```
+   INFO tethra_sync_server: Tethra sync server 0.5.0 starting
+   ```
+
+## Rollback
+
+Container Apps keep recent revisions. To roll back to a previous image:
+
+1. List revisions:
+
+   ```bash
+   az containerapp revision list \
+     --name tethra-sync \
+     --resource-group tethra-prod \
+     --output table
+   ```
+
+2. Activate the revision you want to restore:
+
+   ```bash
+   az containerapp revision activate \
+     --name tethra-sync \
+     --resource-group tethra-prod \
+     --revision <revision-name>
+   ```
+
+   The revision name has the format `tethra-sync--<suffix>` (e.g.
+   `tethra-sync--a1b2c3d-abc123`).
+
+3. Optionally deactivate the bad revision:
+
+   ```bash
+   az containerapp revision deactivate \
+     --name tethra-sync \
+     --resource-group tethra-prod \
+     --revision <bad-revision-name>
+   ```
+
+**Note:** Deactivation is not required. Multiple revisions can be active at once
+with traffic split between them, but the default is 100% to the most recently
+activated revision.
+
+## Health check
+
+The sync server exposes `GET /healthz`, which returns:
+
+```json
+{
+  "status": "ok",
+  "version": "0.5.0"
+}
+```
+
+After deployment, verify the endpoint is reachable:
+
+```bash
+curl https://<container-app-url>/healthz
+```
+
+**The actual hostname is not in this public doc.** Ask the maintainer or check
+Azure Portal → Container Apps → `tethra-sync` → **Application Url**.
+
+## Environment variables
+
+The Container App is configured with these environment variables (see
+`docs/AZURE.md` for details):
+
+- `TETHRA_SYNC_LISTEN` (or `TETHRA_SYNC_ADDR` + `TETHRA_SYNC_PORT`): bind address
+- `TETHRA_SYNC_DATA`: data directory (Azure Files mount at `/data`)
+- `TETHRA_SYNC_ALLOW_ENROLL`: `true` for open enrollment (prototype only)
+- `TETHRA_SYNC_TOKEN`: legacy bearer token (optional; device auth is preferred)
+- `TETHRA_SYNC_CLIENT_URL`: the desktop app's URL (for CORS)
+
+**Never commit these values to this repo.** They are set in the Container App's
+configuration in Azure Portal.
+
+## Data persistence
+
+The sync server's `/data` directory is an **Azure Files** mount
+(`tethrastorage` storage account, `tethra-sync-data` file share, 100 GiB quota).
+Data survives container restarts and re-deployments. Device-auth sessions and
+vault items are stored here as JSON files.
+
+## Future automation
+
+A GitHub Actions workflow that updates the Container App after a successful
+image push would eliminate the manual `az containerapp update` step. This is not
+implemented today; deployment is manual.
+
+**Do not add auto-deploy without approval.** A broken image that auto-deploys
+can take down the sync server. Manual deployment gives a human a chance to verify
+the image works before it goes live.
