@@ -1,10 +1,40 @@
-# NEXT — candidate tasks (prioritized)
+# NEXT — macOS native Metal terminal engine (in review)
 
+> **Status:** PR open from `cursor/metal-terminal-pr-6a01` (branched from
+> `feat/mac-terminal-engine`, 5 commits by Dec 8 agent + merge from main).
+> Ready for owner review. The Metal engine has not been built or tested on a
+> real Mac yet (Linux CI only); see QA checklist in PR description.
+>
 > **v0.5.0 shipped 2026-08-31** (visual overhaul — see `CHANGELOG.md`,
 > `ROADMAP.md` rev 8, archived brief `docs/archive/NEXT-v0.5.0.md`).
-> **PR #3 merged 2026-12-08** (Azure inventory, agent rules).
+> **PRs #3 & #4 merged 2026-12-08/09** (Azure + docs + IP scrub).
 > **Latest fix:** 2026-11-14 sync-server fix for empty device-auth records on Azure Files.
->
+
+## What's in the Metal engine PR
+
+- **New crate `crates/terminal-metal`:** macOS-only Metal GPU + CoreText + AppKit
+  terminal engine with alacritty_terminal VT backend, instanced rendering,
+  dynamic glyph atlas, native keyboard/IME/pasteboard. Stubs to no-op on Windows/Linux.
+- **Settings → Terminal → Engine:** Auto / Native Metal / xterm.js picker. Auto
+  selects Metal on macOS, falls back to xterm elsewhere.
+- **Command bar & block headers now OFF by default on ALL platforms** (thin status bar).
+- **15 new `native_terminal_*` IPC commands:** attach, resize, input, clipboard, search, etc.
+- **tmux integration v4:** attaching kills sessions stamped v3 (including running agents).
+- **Output pump tuning:** 256 KiB→1 MiB buffer, 8ms→6ms flush.
+- **Removed v0.5 terminal fixes:** post-attach scrollback sweep, ED2 rewrite,
+  scrollOnEraseInDisplay change, project tmux alternate-screen disable.
+
+## Owner review checklist
+
+- [ ] Mac build passes (`cargo check -p terminal-metal`, `cargo check -p tethra`)
+- [ ] Real-app QA on macOS (copy/paste, shortcuts, agent exit/reattach, existing tmux sessions)
+- [ ] Decide: merge as-is (Metal off by default on macOS until QA'd), or gate behind a feature flag
+- [ ] Decide: version bump (0.5.1 vs 0.6.0) — blocked UI default change may warrant 0.6.0
+
+---
+
+# Candidate next tasks (prioritized)
+
 > The WebdriverIO real-app harness brief from Aug 31 was never started. It
 > remains an option (see below), but other work has higher priority. The
 > Phase 2 hosted multi-user sync on PostgreSQL plus the accounts API waits on
