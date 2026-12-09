@@ -48,15 +48,15 @@ Install via `brew` if missing. Report all findings; do not auto-remediate.
 
 ### 1.3 Real infrastructure in the tree
 
-Known values that are likely present in fixtures, tests, or docs:
+Known values that were present in fixtures, tests, or docs and have been scrubbed:
 
-- `216.250.118.11` — **public IP with root user**. Highest priority to scrub.
-- `100.80.50.90`, `100.101.225.90` — Tailscale addresses
+- Real public VPS IP with root user (scrubbed) — highest priority
+- Real Tailscale addresses (scrubbed)
 - `anthonyfiset`, `Anthonys-MacBook-Pro`, `/Users/anthonyfiset/...`
 - Any tailnet hostnames in `crates/sync-server` config or docs
 
 ```bash
-git grep -nI '216\.250\|100\.80\.50\|100\.101\.225\|anthonyfiset' -- . | head -80
+git grep -nI '\(real-ip-pattern\)|anthonyfiset' -- . | head -80
 ```
 
 ### 1.4 Manual checks scanners miss
