@@ -199,6 +199,27 @@ test("the heartbeat is the only code that reports activity", () => {
   );
 });
 
+test("the IPC layer defines the report and never sends one itself", () => {
+  // lib/ipc.ts holds sendTerminalInput, the door every byte for a PTY goes
+  // through, typed keys and the terminal's own replies alike. No test can run
+  // that file (the mock takes its place), so its text is read: the report is
+  // named once, where it is defined, and so is the command it sends.
+  const lib = path.join("apps", "ui", "src", "lib");
+  const mentions = (file: string): string[] =>
+    readFileSync(path.join(lib, file), "utf8").match(/vaultNoteActivity|vault_note_activity/g) ??
+    [];
+  const why =
+    "must define vaultNoteActivity and never call it. A report sent from the IPC layer, from " +
+    "sendTerminalInput above all, would count every reply a terminal gives a program as a " +
+    "person typing.";
+  assert.deepEqual(
+    mentions("ipc.ts"),
+    ["vaultNoteActivity", "vault_note_activity"],
+    `lib/ipc.ts ${why}`,
+  );
+  assert.deepEqual(mentions("ipc.mock.ts"), ["vaultNoteActivity"], `lib/ipc.mock.ts ${why}`);
+});
+
 test("a storm of terminal replies sends bytes to the PTY and no activity", async (t) => {
   // The real xterm.js answers a program's queries by emitting onData, the
   // same event a typed key produces, and the app forwards onData to the PTY.
