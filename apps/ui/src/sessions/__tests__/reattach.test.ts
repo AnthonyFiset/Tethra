@@ -13,7 +13,7 @@ import {
   REATTACH_LIMIT_MS,
   REATTACH_QUIET_MS,
   seedAfterReattach,
-  seedForPaneState,
+  seedFromPaneState,
   type PromptSeed,
 } from "../reattach";
 
@@ -87,23 +87,23 @@ function reattached(t: TestContext, options: { isLive?: () => boolean } = {}) {
 }
 
 test("the answer of the host becomes a provisional state, or none", () => {
-  assert.deepEqual(seedForPaneState(AT_PROMPT), { state: "prompt" });
-  assert.deepEqual(seedForPaneState(pane({ state: "running", command: "sleep" })), {
+  assert.deepEqual(seedFromPaneState(AT_PROMPT), { state: "prompt" });
+  assert.deepEqual(seedFromPaneState(pane({ state: "running", command: "sleep" })), {
     state: "running",
     command: "sleep",
   });
-  assert.deepEqual(seedForPaneState(pane({ state: "tui", command: "less" })), {
+  assert.deepEqual(seedFromPaneState(pane({ state: "tui", command: "less" })), {
     state: "tui",
     command: "less",
   });
   // A host that does not know the program's name still knows that one runs.
-  assert.deepEqual(seedForPaneState(pane({ state: "running", command: "" })), {
+  assert.deepEqual(seedFromPaneState(pane({ state: "running", command: "" })), {
     state: "running",
   });
-  assert.equal(seedForPaneState(pane({ state: "unknown" })), null);
-  assert.equal(seedForPaneState(pane({ state: "gone" })), null);
+  assert.equal(seedFromPaneState(pane({ state: "unknown" })), null);
+  assert.equal(seedFromPaneState(pane({ state: "gone" })), null);
   // A state this build has never heard of is no ground for a guess.
-  assert.equal(seedForPaneState(pane({ state: "paused" as Pane["state"] })), null);
+  assert.equal(seedFromPaneState(pane({ state: "paused" as Pane["state"] })), null);
 });
 
 test("the host is asked once the redraw has been quiet for 150 ms", async (t) => {

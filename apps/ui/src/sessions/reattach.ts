@@ -33,7 +33,7 @@ export interface PromptSeed {
  * The provisional state a host's answer stands for, or null when the answer
  * is no ground for one: the host could not say, or the session is gone.
  */
-export function seedForPaneState(pane: PaneStateDto): PromptSeed | null {
+export function seedFromPaneState(pane: PaneStateDto): PromptSeed | null {
   switch (pane.state) {
     case "prompt":
       // The shell's own name is not a command anybody ran.
@@ -107,7 +107,7 @@ export function seedAfterReattach(
       : null;
     // A mark that arrived while the host was being asked has settled this.
     if (settled) return;
-    const seed = pane && isLive() ? seedForPaneState(pane) : null;
+    const seed = pane && isLive() ? seedFromPaneState(pane) : null;
     settle();
     if (seed) apply(sessionId, seed);
   }
