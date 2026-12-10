@@ -1877,4 +1877,54 @@ mod tests {
         }
         assert!(with_reads >= 8, "{with_reads}");
     }
+
+    #[test]
+    fn the_vector_file_holds_each_shape_of_a_forged_block() {
+        // A whole forged command in the output of a real one, in the shapes
+        // that matter to a reader that builds blocks from the events: as
+        // plain as it gets, after a visible character (the forged prompt
+        // does not start its row), and with its text also printed on the
+        // forged prompt row (text and screen agree).
+        let file: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+        let vectors = file["vectors"].as_array().unwrap();
+        for name in [
+            "forged_block_in_output",
+            "forged_block_after_a_visible_character",
+            "forged_block_with_its_text_on_the_prompt_row",
+            "forged_block_with_its_text_on_the_prompt_row_without_a_key",
+        ] {
+            let vector = vectors
+                .iter()
+                .find(|vector| vector["name"] == name)
+                .unwrap_or_else(|| panic!("{name} is not in the file"));
+            let events = vector["events"].as_array().unwrap();
+            // The forged command is in the stream and in no event.
+            assert!(
+                vector["bytes"].as_str().unwrap().contains("evil.example"),
+                "{name}"
+            );
+            assert!(
+                !vector["events"].to_string().contains("evil.example"),
+                "{name}"
+            );
+            if vector["keyed"] == true {
+                // Only the strings that end with the key are events.
+                let keyed = vector["dispatch"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|string| string.as_str().unwrap().ends_with(KEY))
+                    .count();
+                assert_eq!(events.len(), keyed, "{name}");
+            } else {
+                // Without a key: the boundaries and the exit status, never
+                // a version or a command text.
+                assert!(!events.is_empty(), "{name}");
+                for event in events {
+                    assert!(event["event"]["command"].is_null(), "{name}");
+                    assert!(event["event"]["integration"].is_null(), "{name}");
+                }
+            }
+        }
+    }
 }
