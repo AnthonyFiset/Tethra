@@ -736,3 +736,68 @@ async fn ubuntu_torture_transcript() {
     env.exec(&format!("tmux -L tethra kill-session -t {name} || true"))
         .await;
 }
+
+/// Output must still be in the pane after the next prompt, also for a
+/// command with the name of a full-screen program and also after an
+/// alternate-screen program has run in the pane. Release 0.5.1 kept a list
+/// of such names and, after any of them, left the alternate screen whether
+/// or not the pane was in it: that put the cursor back where the earlier
+/// program had saved it, and the hook then erased from there.
+#[tokio::test]
+#[ignore = "requires Docker openssh-server"]
+async fn listed_program_output_survives_through_ssh_tmux() {
+    let env = Env::setup_ubuntu().await;
+    let name = unique("keep");
+    let mut pty = Pty::open(&env, Some(&name)).await;
+    pty.wait_for(OSC_PROMPT_MARK, Duration::from_secs(30)).await;
+    pty.settle(Duration::from_millis(700)).await;
+
+    // Stand-ins that need nothing installed on the host: `top` has a name
+    // from the old list, `pager` uses the alternate screen and leaves it.
+    pty.run(
+        "top() { printf 'TOP-LINE-%s\\n' 1 2 3 4 5; }; \
+         pager() { printf '\\033[?1049h\\033[H\\033[2Jpage'; sleep 0.3; printf '\\033[?1049l'; }; \
+         echo defined-$((40+2))",
+        "defined-42",
+    )
+    .await;
+    pty.run("echo keep-$((3+4))", "keep-7").await;
+    pty.send("pager\n").await;
+    pty.settle(Duration::from_millis(1500)).await;
+    pty.send("top\n").await;
+    pty.wait_for("TOP-LINE-5", Duration::from_secs(15)).await;
+    pty.settle(Duration::from_secs(1)).await;
+    pty.run("echo after-$((11*3))", "after-33").await;
+    pty.settle(Duration::from_secs(1)).await;
+
+    let pane = env
+        .exec(&format!(
+            "tmux -L tethra capture-pane -p -t {name} -S - -E -"
+        ))
+        .await;
+    let rows: Vec<&str> = pane.lines().map(str::trim_end).collect();
+    for row in [
+        "keep-7",
+        "TOP-LINE-1",
+        "TOP-LINE-2",
+        "TOP-LINE-3",
+        "TOP-LINE-4",
+        "TOP-LINE-5",
+        "after-33",
+    ] {
+        assert!(
+            rows.contains(&row),
+            "{row} is not in the pane after the next prompt:\n{pane}"
+        );
+    }
+    let alternate = env
+        .exec(&format!(
+            "tmux -L tethra display-message -p -t {name} '#{{alternate_on}}'"
+        ))
+        .await;
+    assert_eq!(alternate.trim(), "0", "the pane is in the alternate screen");
+
+    pty.close().await;
+    env.exec(&format!("tmux -L tethra kill-session -t {name} || true"))
+        .await;
+}
