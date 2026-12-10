@@ -1696,4 +1696,112 @@ mod tests {
         assert!(!shown.contains("133"), "{shown}");
         assert!(shown.contains("has_key: true"), "{shown}");
     }
+
+    // ------------------------------------------------------------------
+    // The shared vector file. The mock UI's scanner is tested against the
+    // same file, and the strings it lists are checked against xterm.js.
+
+    const VECTORS: &str = include_str!("../../tests/data/shell_marks_vectors.json");
+
+    /// The event the app sends for a mark, as JSON.
+    fn event_json(mark: &ShellMark) -> serde_json::Value {
+        use serde_json::{Value, json};
+        let block = |phase: &str, exit_code: Option<i32>, command: Value, integration: Value| {
+            json!({
+                "kind": "block",
+                "phase": phase,
+                "exit_code": exit_code,
+                "command": command,
+                "integration": integration,
+            })
+        };
+        match mark {
+            ShellMark::PromptStart { integration } => block(
+                "promptStart",
+                None,
+                Value::Null,
+                integration.as_ref().map_or(Value::Null, |i| {
+                    json!({
+                        "version": i.version,
+                        "shell": i.shell,
+                        "bracketed_paste": i.bracketed_paste,
+                    })
+                }),
+            ),
+            ShellMark::CommandStart => block("commandStart", None, Value::Null, Value::Null),
+            ShellMark::OutputStart { command } => block(
+                "outputStart",
+                None,
+                command.as_ref().map_or(Value::Null, |c| {
+                    json!({
+                        "text": c.text,
+                        "truncated": c.truncated,
+                        "partial": c.partial,
+                        "late": c.late,
+                    })
+                }),
+                Value::Null,
+            ),
+            ShellMark::CommandEnd { exit_code } => {
+                block("commandEnd", *exit_code, Value::Null, Value::Null)
+            }
+            ShellMark::Cwd {
+                host,
+                path,
+                verified,
+            } => json!({"kind": "cwd", "host": host, "path": path, "verified": verified}),
+            ShellMark::Branch {
+                name,
+                detached,
+                verified,
+            } => {
+                json!({"kind": "branch", "name": name, "detached": detached, "verified": verified})
+            }
+            ShellMark::LineReport { body } => json!({"kind": "lineReport", "body": body}),
+        }
+    }
+
+    #[test]
+    fn the_vector_file_agrees() {
+        let file: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+        assert_eq!(file["key"], KEY);
+        let vectors = file["vectors"].as_array().unwrap();
+        assert!(vectors.len() > 90, "{}", vectors.len());
+        for vector in vectors {
+            let name = vector["name"].as_str().unwrap();
+            let bytes: Vec<u8> = vector["bytes"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .map(|c| u8::try_from(u32::from(c)).expect("one byte per character"))
+                .collect();
+            let keyed = vector["keyed"].as_bool().unwrap();
+            let want_events: Vec<(u64, serde_json::Value)> = vector["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| (e["at"].as_u64().unwrap(), e["event"].clone()))
+                .collect();
+            let want_strings: Vec<&str> = vector["dispatch"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap())
+                .collect();
+
+            let bytewise: Vec<&[u8]> = bytes.chunks(1).collect();
+            let halves = bytes.split_at(bytes.len() / 2);
+            for chunks in [vec![&bytes[..]], bytewise, vec![halves.0, halves.1]] {
+                let mut parser = parser_for(keyed);
+                let (data, marks) = observe(&mut parser, &chunks);
+                assert_eq!(data, bytes, "{name}");
+                let got_events: Vec<(u64, serde_json::Value)> = marks
+                    .iter()
+                    .map(|(at, mark)| (*at as u64, event_json(mark)))
+                    .collect();
+                assert_eq!(got_events, want_events, "{name}");
+                assert_eq!(parser.strings, want_strings, "{name}");
+            }
+        }
+    }
 }
