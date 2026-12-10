@@ -1,0 +1,172 @@
+// Rules the block tracker keeps in every session, whatever its shell can
+// prove: what is forgotten, what leaves no block, how many are remembered,
+// and what a lost mark may not turn into (../blocks.ts).
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+
+import {
+  getBlockChromeSnapshot,
+  lastBlockCommand,
+  rerunBlock,
+  sessionScreenApp,
+  setBlockRerunHandler,
+} from "../blocks";
+import { markAgentLaunched } from "../registry";
+import { replacedRows, seenBlocks, statusRails } from "./blockInspect";
+import { RECORDING_KEY } from "./blockRecordingsShell";
+import { openMarkedReplay, type MarkedReplay } from "./blockReplay";
+
+let sessions = 0;
+
+/** A session with nothing in it yet; `key: null` is one that cannot prove its marks. */
+async function open(t: TestContext, key: string | null): Promise<MarkedReplay> {
+  const replay = await openMarkedReplay(
+    { shell: "zsh", cols: 80, rows: 24, key: RECORDING_KEY, steps: [] },
+    `tracker-${++sessions}`,
+    { key },
+  );
+  t.after(() => replay.close());
+  return replay;
+}
+
+const mark = (body: string, key: string | null): string =>
+  `\x1b]133;${body}${key ? `;k=${key}` : ""}\x07`;
+
+/** A prompt, as the hooks announce it: the keyed ones say which hook drew it
+ * and mark its end after its text, the first ones mark both ends before it. */
+const prompt = (key: string | null): string =>
+  key
+    ? mark("A;v=2;sh=zsh", key) + "$ " + mark("B", key)
+    : mark("A", key) + mark("B", key) + "$ ";
+
+/** The start of a command typed at the prompt. */
+const started = (key: string | null, command: string): string =>
+  `${command}\r\n` + mark(key ? `C;cmdline_url=${encodeURIComponent(command)}` : "C", key);
+
+/** A whole command: typed, run, ended, and the prompt after it. */
+const ran = (key: string | null, command: string, output: string, exit: number): string =>
+  started(key, command) + output + mark(`D;${exit}`, key) + prompt(key);
+
+/** `clear`: home, erase the screen, erase the scrollback. */
+const CLEAR = "\x1b[H\x1b[2J\x1b[3J";
+
+const commands = (sessionId: string) =>
+  (getBlockChromeSnapshot(sessionId)?.blocks ?? []).filter((b) => b.entry === "command");
+
+for (const [kind, key] of [
+  ["that cannot prove its marks", null],
+  ["with keyed marks", RECORDING_KEY],
+] as const) {
+  test(`erasing the scrollback forgets every finished block (session ${kind})`, async (t) => {
+    const replay = await open(t, key);
+    await replay.feed(prompt(key));
+    await replay.feed(ran(key, "false", "", 1));
+    await replay.feed(ran(key, "echo hi", "hi\r\n", 0));
+    assert.deepEqual(seenBlocks(replay.sessionId).map((b) => b.exit), [1, 0]);
+    assert.equal(statusRails(replay.sessionId).length, 2);
+
+    await replay.feed(CLEAR);
+    assert.deepEqual(seenBlocks(replay.sessionId), []);
+    assert.deepEqual(statusRails(replay.sessionId), []);
+    assert.equal(lastBlockCommand(replay.sessionId), undefined);
+
+    // The shell is still at its prompt: the next command is a block again.
+    await replay.feed(prompt(key));
+    await replay.feed(ran(key, "true", "", 0));
+    assert.deepEqual(seenBlocks(replay.sessionId).map((b) => b.exit), [0]);
+  });
+
+  test(`a command whose end was never reported is over, with a status nobody knows (session ${kind})`, async (t) => {
+    const replay = await open(t, key);
+    await replay.feed(prompt(key));
+    // The end mark was lost: the next thing the shell says is a prompt.
+    await replay.feed(started(key, "sleep 9") + prompt(key));
+    // Here it is cut short by the start of another command, which ends as usual.
+    await replay.feed(started(key, "true") + started(key, "false") + mark("D;1", key) + prompt(key));
+    assert.deepEqual(
+      commands(replay.sessionId).map((b) => [b.status, b.exitCode, b.running]),
+      [
+        ["unknown", null, false],
+        ["unknown", null, false],
+        ["failed", 1, false],
+      ],
+    );
+  });
+}
+
+test("the script that starts a project's agent leaves no block and hands the screen back when it ends", async (t) => {
+  const replay = await open(t, null);
+  const id = replay.sessionId;
+  await replay.feed(prompt(null));
+  // The app starts the agent by typing a script into this shell.
+  markAgentLaunched(id);
+  assert.equal(sessionScreenApp(id), true);
+  // An earlier line of the script starts and ends like any command.
+  await replay.feed(ran(null, "export PATH=/opt/bin:$PATH", "", 0));
+  assert.equal(seenBlocks(id).length, 1);
+  // The compound that wipes the screen and runs the agent until it exits.
+  await replay.feed(started(null, "if cd proj; then clear; agent; fi") + CLEAR + "agent is working\r\n");
+  // The wipe took the earlier line's block with it; the compound is running.
+  assert.deepEqual(commands(id).map((b) => b.status), ["running"]);
+  assert.equal(sessionScreenApp(id), true);
+
+  await replay.feed(mark("D;0", null) + prompt(null));
+  assert.deepEqual(seenBlocks(id), []);
+  assert.deepEqual(statusRails(id), []);
+  assert.equal(sessionScreenApp(id), false);
+
+  // From here on the shell is the user's: a command is a block as usual.
+  await replay.feed(ran(null, "ls", "a\r\n", 0));
+  assert.deepEqual(seenBlocks(id).map((b) => [b.entry, b.exit]), [["command", 0]]);
+});
+
+test("the 80 newest commands and the 40 newest bare prompts are remembered, no more", async (t) => {
+  const replay = await open(t, RECORDING_KEY);
+  const id = replay.sessionId;
+  await replay.feed(prompt(RECORDING_KEY));
+  for (let i = 0; i < 85; i++) await replay.feed(ran(RECORDING_KEY, `echo ${i}`, `${i}\r\n`, 0));
+  const kept = seenBlocks(id);
+  assert.equal(kept.length, 80);
+  assert.equal(kept[0].label, "echo 5");
+  assert.equal(kept[79].label, "echo 84");
+
+  // Enter on an empty prompt, 45 times.
+  for (let i = 0; i < 45; i++) await replay.feed("\r\n" + prompt(RECORDING_KEY));
+  const after = seenBlocks(id);
+  assert.equal(after.filter((b) => b.entry === "promptOnly").length, 40);
+  assert.equal(after.filter((b) => b.entry === "command").length, 80);
+});
+
+test("a command is inserted only at a prompt the shell opened as version 2 or later", async (t) => {
+  const key = RECORDING_KEY;
+  const replay = await open(t, key);
+  const id = replay.sessionId;
+  const inserted: string[] = [];
+  setBlockRerunHandler(id, (command) => inserted.push(command));
+  await replay.feed(prompt(key));
+  await replay.feed(ran(key, "echo hi", "hi\r\n", 0));
+  const first = commands(id)[0];
+  assert.equal(first.commandText, "echo hi");
+  assert.equal(first.rerunBlocked, null);
+  assert.equal(lastBlockCommand(id), "echo hi");
+
+  // The next prompt carries the key but an older version: what is run at it
+  // is not labelled or replaced, and nothing is inserted while it is open.
+  const olderPrompt = mark("A;v=1;sh=zsh", key) + "$ " + mark("B", key);
+  await replay.feed(started(key, "echo there") + "there\r\n" + mark("D;0", key) + olderPrompt);
+  await replay.feed(started(key, "echo more") + "more\r\n" + mark("D;0", key) + olderPrompt);
+  const [one, two, three] = commands(id);
+  assert.deepEqual(
+    [one, two, three].map((b) => [b.verified, b.commandText]),
+    [
+      [true, "echo hi"],
+      [true, "echo there"],
+      [false, ""],
+    ],
+  );
+  assert.deepEqual(replacedRows(id).map(([what]) => what), ["header", "header"]);
+  assert.equal(one.rerunBlocked, "The shell is not at a prompt.");
+  assert.equal(rerunBlock(id, one.id), false);
+  assert.equal(lastBlockCommand(id), undefined);
+  assert.deepEqual(inserted, []);
+});
