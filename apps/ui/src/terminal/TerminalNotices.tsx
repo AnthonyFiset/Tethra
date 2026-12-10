@@ -1,0 +1,209 @@
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { cn } from "../lib/cn";
+import {
+  dismissNotice,
+  drawnNotices,
+  getNotices,
+  holdNotice,
+  progressFraction,
+  setNoticesShown,
+  subscribeNotices,
+  type DrawnNotice,
+  type Notice,
+  type NoticeTone,
+} from "./notices";
+import { focusTerminal } from "./registry";
+
+/** How long a row takes to fade out; matches the transition on the row. */
+const FADE_MS = 120;
+
+/** State is a dot and plain text: the colour is on the dot only. */
+const TONE_DOT: Record<NoticeTone, string> = {
+  info: "bg-fg-subtle",
+  success: "bg-success",
+  warning: "bg-warning",
+};
+
+/** The rows of a session's notice strip, oldest first. */
+export function useNotices(sessionId: string): readonly Notice[] {
+  const read = (): readonly Notice[] => getNotices(sessionId);
+  return useSyncExternalStore(subscribeNotices, read, read);
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+/** The session's rows plus the ones still fading out. */
+function useDrawnNotices(sessionId: string): readonly DrawnNotice[] {
+  const live = useNotices(sessionId);
+  const [seen, setSeen] = useState(live);
+  const [drawn, setDrawn] = useState<readonly DrawnNotice[]>(() =>
+    drawnNotices([], live),
+  );
+  if (seen !== live) {
+    // Worked out while rendering, so a new row is drawn in the same frame as
+    // the change that brought it.
+    setSeen(live);
+    setDrawn(drawnNotices(prefersReducedMotion() ? [] : drawn, live));
+  }
+
+  const fades = useRef(new Map<number, number>());
+  useEffect(() => {
+    for (const { notice, leaving } of drawn) {
+      if (!leaving || fades.current.has(notice.id)) continue;
+      const timer = window.setTimeout(() => {
+        fades.current.delete(notice.id);
+        setDrawn((rows) => rows.filter((row) => row.notice.id !== notice.id));
+      }, FADE_MS);
+      fades.current.set(notice.id, timer);
+    }
+  }, [drawn]);
+  useEffect(() => {
+    const pending = fades.current;
+    return () => {
+      for (const timer of pending.values()) window.clearTimeout(timer);
+      pending.clear();
+    };
+  }, []);
+
+  return drawn;
+}
+
+function NoticeRow({ notice, leaving }: DrawnNotice): React.JSX.Element {
+  const { sessionId, key, action, progress } = notice;
+  const textId = useId();
+  const release = useRef<(() => void) | null>(null);
+  useEffect(() => () => release.current?.(), []);
+
+  return (
+    <div
+      data-notice-key={key}
+      data-notice-tone={notice.tone}
+      aria-atomic="true"
+      // A row that shows progress is read out when it appears, not each time
+      // its numbers move.
+      aria-live={progress ? "off" : undefined}
+      className={cn(
+        // As wide as its text needs, up to 420px or the whole strip in a
+        // narrow terminal: a notice that is cut short says the wrong thing.
+        "pointer-events-auto flex max-w-[min(420px,100%)] items-start gap-2 rounded-md border border-line-strong bg-elevated px-2.5 py-1.5 text-micro text-fg-muted shadow-lg shadow-black/50 select-none",
+        "transition-opacity duration-120 starting:opacity-0",
+        leaving && "pointer-events-none opacity-0",
+      )}
+      // A click in the strip must not take the keyboard away from the
+      // terminal or the prompt box.
+      onMouseDown={(event) => event.preventDefault()}
+      // A notice has no menu of its own, and the terminal's menu (Copy,
+      // Paste, Clear) is not about the notice.
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onPointerEnter={() => {
+        release.current?.();
+        release.current = holdNotice(sessionId, key);
+      }}
+      onPointerLeave={() => {
+        release.current?.();
+        release.current = null;
+      }}
+    >
+      <span aria-hidden="true" className="flex h-[1.4em] shrink-0 items-center">
+        <span className={cn("size-1.5 rounded-full", TONE_DOT[notice.tone])} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p
+          id={textId}
+          className="line-clamp-3 wrap-anywhere"
+          onClick={() => dismissNotice(sessionId, key)}
+        >
+          {notice.text}
+        </p>
+        {progress && (
+          <span
+            role="progressbar"
+            aria-labelledby={textId}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(progressFraction(progress) * 100)}
+            className="mt-1 mb-0.5 block h-0.5 overflow-hidden rounded-full bg-line-strong"
+          >
+            <span
+              className="block h-full rounded-full bg-accent"
+              style={{ width: `${progressFraction(progress) * 100}%` }}
+            />
+          </span>
+        )}
+      </div>
+      {action && (
+        <button
+          type="button"
+          // Negative margins make the target as tall as the row without
+          // making the row taller.
+          className="-my-1.5 -mr-1 shrink-0 cursor-pointer rounded px-1 py-1.5 text-accent outline-none hover:text-accent-hover focus-visible:ring-2 focus-visible:ring-accent"
+          onClick={(event) => {
+            const hadFocus = event.currentTarget === document.activeElement;
+            // Dismiss first: the action may show a new notice under this key.
+            dismissNotice(sessionId, key);
+            action.run();
+            // The button is about to go; hand the keyboard back, as closing
+            // the find bar does.
+            if (hadFocus) focusTerminal(sessionId);
+          }}
+        >
+          {action.label}
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface TerminalNoticesProps {
+  sessionId: string;
+  /** Whether the session's terminal is on screen. */
+  visible: boolean;
+  /** The find bar is open: the strip sits below it. */
+  findOpen: boolean;
+}
+
+/**
+ * Up to three short rows at the top right of a terminal: what a program did,
+ * or what Tethra refused. An overlay that takes no room from the terminal and
+ * no pointer events outside its rows.
+ */
+export function TerminalNotices({
+  sessionId,
+  visible,
+  findOpen,
+}: TerminalNoticesProps): React.JSX.Element {
+  const drawn = useDrawnNotices(sessionId);
+
+  // Rows keep their time while nobody can see them.
+  useEffect(() => {
+    setNoticesShown(sessionId, visible);
+    return () => setNoticesShown(sessionId, false);
+  }, [sessionId, visible]);
+
+  return (
+    <div
+      // Always present, so a screen reader is already listening when the
+      // first row arrives; it reads each new row once, by itself.
+      role="status"
+      aria-live="polite"
+      aria-atomic="false"
+      data-terminal-notices
+      className={cn(
+        "pointer-events-none absolute z-30 flex flex-col items-end gap-1.5",
+        // Below the find bar, the rows share its right edge.
+        findOpen ? "inset-x-2 top-13" : "inset-x-3 top-2",
+      )}
+    >
+      {visible &&
+        drawn.map((row) => <NoticeRow key={row.notice.id} {...row} />)}
+    </div>
+  );
+}
