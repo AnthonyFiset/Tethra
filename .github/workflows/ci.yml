@@ -80,6 +80,9 @@ jobs:
           fi
           echo "OK: Tailwind utilities present"
 
+      - name: Frontend unit tests
+        run: npm --prefix apps/ui test
+
       - name: Test desktop shell
         run: cargo test -p tethra --locked
 

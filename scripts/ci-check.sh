@@ -60,6 +60,9 @@ if ! grep -qE '\.(flex|bg-surface)[{,]' apps/ui/dist/assets/*.css; then
   exit 1
 fi
 
+echo "==> frontend unit tests"
+npm --prefix apps/ui test
+
 echo "==> cargo test -p tethra"
 cargo test -p tethra --locked
 
