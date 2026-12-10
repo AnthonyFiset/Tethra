@@ -1136,6 +1136,24 @@ export async function readClipboardText(): Promise<string> {
 export function vaultNoteActivity(): Promise<void> {
   return invoke("vault_note_activity");
 }
+
+export type PaneState = import("./generated/PaneState").PaneState;
+export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
+
+/**
+ * What the tmux pane behind an SSH terminal is doing, asked of the host
+ * beside the terminal's PTY: nothing is typed into the pane. A tab that has
+ * just reattached asks, because tmux replays no shell marks.
+ *
+ * `unknown` when the host could not say (no tmux, no second channel, a
+ * timeout, a local terminal). `prompt` is the host's best answer and not a
+ * promise: a shell that is reading input for one of its own builtins looks
+ * the same from outside. `command` and `cwd` are chosen by programs on the
+ * host, so show them only through the display filter.
+ */
+export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
+  return invoke("mux_pane_state", { sessionId });
+}
 // endregion: sessions
 
 // region: term-core

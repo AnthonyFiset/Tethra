@@ -120,6 +120,7 @@ import { ProjectFormModal } from "./projects/ProjectFormModal";
 import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
 import { projectLaunchScript, sleep } from "./projects/launch";
 import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
+import { seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
 import { SftpBrowser } from "./sftp/SftpBrowser";
 import {
   applyTerminalPrefs,
@@ -346,6 +347,9 @@ function Workspace({
     window.matchMedia("(max-width: 767px)").matches,
   );
   const outputHandlers = useRef(new Map<string, (event: TerminalEvent) => void>());
+  // Terminals that have just reattached to a tmux session and do not know yet
+  // what their pane is doing.
+  const reattachSeeds = useRef(new Map<string, ReattachSeeding>());
   const transcripts = useRef(new Map<string, string>());
   const lastExitCodes = useRef(new Map<string, number>());
   const [connectingHostId, setConnectingHostId] = useState<string>();
@@ -852,6 +856,7 @@ function Workspace({
 
     const handle = (event: TerminalEvent) => {
       if (event.kind === "data") {
+        reattachSeeds.current.get(sessionId)?.noteOutput();
         const bytes = decodeBase64(event.data);
         writeTerminal(sessionId, bytes);
         appendTranscript(sessionId, bytes);
@@ -862,6 +867,7 @@ function Workspace({
           );
         }
       } else if (event.kind === "block") {
+        reattachSeeds.current.get(sessionId)?.noteShellMark();
         const exitRaw = event as {
           exit_code?: number | null;
           exitCode?: number | null;
@@ -919,6 +925,7 @@ function Workspace({
           event.source,
         );
       } else if (event.kind === "closed") {
+        reattachSeeds.current.get(sessionId)?.cancel();
         setTabs((current) =>
           current.map((tab) =>
             tab.sessionId === sessionId ? { ...tab, connected: false } : tab,
@@ -1589,6 +1596,17 @@ function Workspace({
       );
       const sessionId = opened.sessionId;
       wireTerminal(sessionId, nativeOpts.nativeEngine);
+      if (opts?.muxName && getTerminalBlocksUi()) {
+        // Reattach (restore/reconnect): tmux redraws the screen and replays no
+        // shell mark, so the host is asked what the pane is doing. Nothing is
+        // typed into the pane to find out: a key would run a half-typed
+        // command or answer the question a program is asking.
+        const seeding = seedAfterReattach(sessionId, {
+          isLive: () => outputHandlers.current.has(sessionId),
+          onSettled: () => reattachSeeds.current.delete(sessionId),
+        });
+        reattachSeeds.current.set(sessionId, seeding);
+      }
       void attachOutput(sessionId, "Connection closed.");
       const connectedAt = new Date().toISOString();
       setHosts((current) =>
@@ -1616,16 +1634,6 @@ function Workspace({
         ),
       );
       activateSession(sessionId);
-      // Reattach (restore/reconnect): only nudge a fresh prompt when Warp block
-      // chrome is enabled — never send an unsolicited Enter into a live coding
-      // agent or half-typed command.
-      if (opts?.muxName && getTerminalBlocksUi()) {
-        window.setTimeout(() => {
-          void sendTerminalInput(sessionId, new Uint8Array([0x0d]), {
-            force: true,
-          }).catch(() => undefined);
-        }, 600);
-      }
       // Probes stay off the critical path.
       void maybeShowToolsHint(sessionId, host.id, []);
       console.info(

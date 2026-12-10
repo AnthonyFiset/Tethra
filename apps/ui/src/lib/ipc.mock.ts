@@ -1986,6 +1986,49 @@ export function vaultNoteActivity(): Promise<void> {
 export function mockVaultActivityNotes(): number {
   return vaultActivityNotes;
 }
+
+export type PaneState = import("./generated/PaneState").PaneState;
+export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
+
+/** What a host that cannot say anything about a pane answers. */
+const UNKNOWN_PANE: PaneStateDto = {
+  state: "unknown",
+  command: "",
+  cwd: "",
+  cursor: [0, 0],
+  size: [0, 0],
+  historySize: 0,
+  sessionCreated: 0,
+  bracketedPaste: null,
+};
+
+const paneAnswers = new Map<string, Partial<PaneStateDto> | Error>();
+const paneStateQueries: string[] = [];
+
+/** The mock host knows nothing about a pane until a test tells it. */
+export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
+  paneStateQueries.push(sessionId);
+  const answer = paneAnswers.get(sessionId);
+  if (answer instanceof Error) return Promise.reject(answer);
+  return Promise.resolve({ ...UNKNOWN_PANE, ...answer });
+}
+
+/**
+ * Mock only: what the host says about the pane behind `sessionId` from now
+ * on. An `Error` makes the question fail, `null` forgets the answer.
+ */
+export function mockSetPaneState(
+  sessionId: string,
+  answer: Partial<PaneStateDto> | Error | null,
+): void {
+  if (answer === null) paneAnswers.delete(sessionId);
+  else paneAnswers.set(sessionId, answer);
+}
+
+/** Mock only: the sessions whose pane the app has asked about, in order. */
+export function mockPaneStateQueries(): string[] {
+  return [...paneStateQueries];
+}
 // endregion: sessions
 
 // region: term-core
