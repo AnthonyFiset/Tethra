@@ -818,6 +818,12 @@ function rerunBlockedBy(tracker: BlockTracker, block: Block): string | null {
   if (!block.verified || block.command.trim() === "") {
     return "The shell did not report this command.";
   }
+  // A label read from the rows is whatever those rows show, and a program can
+  // leave text of its own beside what was typed. Only the shell's own report
+  // of a command goes back to the shell.
+  if (block.source === "screen") {
+    return "This text was read from the screen, not reported by the shell.";
+  }
   if (block.incomplete) return "The shell reported only part of this command.";
   const live = tracker.live;
   const atPrompt = tracker.state === "prompt" || tracker.state === "input";
@@ -833,8 +839,9 @@ function rerunBlockedBy(tracker: BlockTracker, block: Block): string | null {
 /**
  * Insert a block's command at the prompt (it is not run: the user presses
  * Enter). The one way a block's text reaches the shell: nothing is inserted
- * from a session that cannot prove its marks, from a partial report, while
- * a command runs, or with a line break the shell would take as Enter.
+ * from a session that cannot prove its marks, from a label read off the
+ * screen, from a partial report, while a command runs, or with a line break
+ * the shell would take as Enter.
  */
 export function rerunBlock(sessionId: string, blockId: string): boolean {
   const tracker = trackers.get(sessionId);
