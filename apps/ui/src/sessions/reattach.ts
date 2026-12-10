@@ -129,8 +129,6 @@ export function seedAfterReattach(
  * The tracker cannot take one yet, so this does nothing: a reattached tab
  * keeps the neutral look of a tab whose host could not answer, and its prompt
  * state begins with the shell's first mark. Replaying mark phases into the
- * tracker here would pass the host's best guess off as the shell's own word,
- * and the tracker would treat the line under the cursor as a prompt to edit
- * while a builtin such as `read` is waiting for an answer there.
+ * tracker here would pass the host's best answer off as the shell's own word.
  */
 function applyPromptSeed(_sessionId: string, _seed: PromptSeed): void {}

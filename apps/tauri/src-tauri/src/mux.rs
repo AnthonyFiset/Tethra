@@ -946,14 +946,17 @@ pub async fn set_dock_badge(app: tauri::AppHandle, count: u32) -> Result<(), Str
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../ui/src/lib/generated/")]
 pub enum PaneState {
-    /// The pane's shell is in the foreground. Usually it waits at its prompt;
-    /// a shell that runs one of its own builtins (`read`) looks the same.
+    /// The pane's shell is in the foreground and reads a line with its
+    /// editor: it waits at its prompt. A builtin that reads a single key
+    /// without showing it looks the same.
     Prompt,
     /// A program started from the shell is in the foreground.
     Running,
     /// As `Running`, and the program has switched to the alternate screen.
     Tui,
-    /// The host could not say: no tmux, an answer cut short, a timeout.
+    /// The host could not say: no tmux, an answer cut short, a timeout, or a
+    /// shell in the foreground that is not reading a line (it is asking a
+    /// question with one of its builtins, or it has no line editor).
     Unknown,
     /// tmux has no session of that name.
     Gone,
@@ -1038,7 +1041,7 @@ export PATH"#;
 /// The facts tmux states about a pane, in the order the script prints them on
 /// one line, `|` between them. None of them is text a program in the pane can
 /// choose. A new fact goes at the end: [`parse_pane_state`] reads by position.
-const PANE_FACTS: [&str; 12] = [
+const PANE_FACTS: [&str; 13] = [
     "pane_pid",
     "alternate_on",
     "cursor_x",
@@ -1051,6 +1054,7 @@ const PANE_FACTS: [&str; 12] = [
     "pane_in_mode",
     "session_attached",
     "bracket_paste_flag",
+    "pane_tty",
 ];
 
 const PANE_ANSWER: &str = "tethra-pane|";
@@ -1074,7 +1078,13 @@ const PANE_CWD_MAX: usize = 4096;
 ///
 /// Whether the shell or one of its jobs is in the foreground is read from the
 /// process table: the pane's first process leads the terminal's foreground
-/// process group only while no job does.
+/// process group only while no job does. A shell leads it at its prompt and
+/// also while one of its builtins asks a question (`read -p '[Y/n] '`), so the
+/// modes of the pane's terminal are read as well: a shell that reads a line
+/// with its editor has taken the terminal out of line mode and echoes nothing
+/// itself. Only then does the status line say `shell`. A shell in the
+/// foreground with any other modes is `wait`, and one whose terminal could not
+/// be read stays `unknown`.
 pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
     let name = sanitize_mux_name(name)?;
     // The rule a name passes when its terminal is opened. It also keeps `:`
@@ -1088,16 +1098,28 @@ pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
         .map(|fact| format!("#{{{fact}}}"))
         .collect::<Vec<_>>()
         .join("|");
+    // The two facts the script itself needs, by their place among the facts.
+    let fields = PANE_FACTS
+        .iter()
+        .map(|fact| match *fact {
+            "pane_pid" => "_pid",
+            "pane_tty" => "_tty",
+            _ => "_x",
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     // The host's login shell runs this, and that is zsh as often as sh: zsh
-    // does not split `$var` into words, so the two numbers are split by
-    // `read`, which every shell does the same way. ksh reads a bare `|` in a
-    // pattern as "or", so the one that cuts off the process number is escaped.
+    // does not split `$var` into words, and ksh reads a bare `|` in a pattern
+    // as "or". So every line is taken apart by `read`, which all of them do
+    // the same way.
     Ok(format!(
         r#"{PATH_PRELUDE}
 command -v tmux >/dev/null 2>&1 || {{ echo '{PANE_ANSWER}notmux'; echo '{PANE_ANSWER_END}'; exit 0; }}
 _t='={name}:'
 _o=$(tmux -u -L tethra has-session -t "$_t" \; display-message -p -t "$_t" '{facts}' \; display-message -p -t "$_t" '#{{pane_current_command}}' \; display-message -p -t "$_t" '#{{pane_current_path}}' 2>/dev/null) || {{ echo '{PANE_ANSWER}gone'; echo '{PANE_ANSWER_END}'; exit 0; }}
-_pid=${{_o%%\|*}}
+IFS='|' read -r {fields} _x <<TETHRA_PANE_EOF
+$_o
+TETHRA_PANE_EOF
 _fg=unknown
 _a=; _b=
 if [ -r "/proc/$_pid/stat" ]; then
@@ -1112,7 +1134,15 @@ $(ps -o pgid= -o tpgid= -p "$_pid" 2>/dev/null)
 TETHRA_PANE_EOF
 fi
 if [ -n "$_a" ] && [ -n "$_b" ]; then
-  if [ "$_a" = "$_b" ]; then _fg=shell; else _fg=job; fi
+  if [ "$_a" != "$_b" ]; then
+    _fg=job
+  else
+    _m=" $( {{ stty -a <"$_tty" | tr ';\n' '  '; }} 2>/dev/null ) "
+    case "$_m" in
+      *" -icanon "*) case "$_m" in *" -echo "*) _fg=shell ;; *) _fg=wait ;; esac ;;
+      *" icanon "*) _fg=wait ;;
+    esac
+  fi
 fi
 echo "{PANE_ANSWER}ok|$_fg"
 printf '%s\n' "$_o"
@@ -1168,6 +1198,8 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
     let (Some(history_size), Some(session_created)) = (small(6), number(7)) else {
         return unknown();
     };
+    // `shell` is a shell that reads a line. One that leads the foreground in
+    // any other way (`wait`) is not known to be at its prompt.
     let state = match (foreground, alternate, dead) {
         ("shell", 0, 0) => PaneState::Prompt,
         ("job", 0, 0) => PaneState::Running,
@@ -1249,7 +1281,7 @@ mod pane_state_tests {
         let script = script();
         let asked = "'#{pane_pid}|#{alternate_on}|#{cursor_x}|#{cursor_y}|#{pane_width}|\
 #{pane_height}|#{history_size}|#{session_created}|#{pane_dead}|#{pane_in_mode}|\
-#{session_attached}|#{bracket_paste_flag}'";
+#{session_attached}|#{bracket_paste_flag}|#{pane_tty}'";
         assert!(script.contains(asked), "{script}");
         // What a program in the pane can choose comes after the facts.
         let facts = script.find(asked).expect("checked above");
@@ -1276,6 +1308,9 @@ mod pane_state_tests {
         ] {
             assert!(!script.contains(word), "the script holds `{word}`");
         }
+        // The one thing it does with the pane's terminal is to read its modes.
+        assert_eq!(script.matches("stty").count(), 1);
+        assert!(script.contains("stty -a <\"$_tty\""));
     }
 
     #[test]
@@ -1308,14 +1343,24 @@ mod pane_state_tests {
     }
 
     // Answers recorded from tmux 3.7b on macOS with bash 3.2 and zsh 5.9 in
-    // the pane; only the directory is renamed.
+    // the pane; only the directory is renamed. Those whose facts do not end
+    // with the terminal's path were recorded before the script asked for it:
+    // the script reads it, the report does not.
 
-    /// bash at an empty prompt, `lab> `.
+    /// bash at an empty prompt, `lab> `, after `clear`.
     const AT_PROMPT: &str = "tethra-pane|ok|shell\n\
-        8267|0|5|0|80|24|0|1796936561|0|0|0|0\n\
+        8267|0|5|0|80|24|9|1796936561|0|0|0|0|/dev/ttys000\n\
         bash\n\
         /home/qa\n\
         tethra-pane|end\n";
+
+    /// What [`AT_PROMPT`] says.
+    fn at_prompt() -> PaneReport {
+        PaneReport {
+            history_size: 9,
+            ..report(PaneState::Prompt)
+        }
+    }
 
     fn report(state: PaneState) -> PaneReport {
         PaneReport {
@@ -1337,8 +1382,8 @@ mod pane_state_tests {
     }
 
     #[test]
-    fn a_shell_in_the_foreground_is_a_prompt() {
-        assert_eq!(parse_pane_state(AT_PROMPT), report(PaneState::Prompt));
+    fn a_shell_reading_a_line_in_the_foreground_is_a_prompt() {
+        assert_eq!(parse_pane_state(AT_PROMPT), at_prompt());
         // `echo HALF > x` typed and not sent: the cursor has moved, no more.
         assert_eq!(
             recorded("ok|shell", "8267|0|18|0|80|24|0|1796936561|0|0|0|0", "bash"),
@@ -1355,15 +1400,6 @@ mod pane_state_tests {
                 history_size: 1,
                 session_created: 1_796_936_580,
                 bracketed_paste: Some(true),
-                ..report(PaneState::Prompt)
-            }
-        );
-        // bash inside `read -p '[Y/n] '`: the shell leads the foreground then
-        // too, so this is all the host can say.
-        assert_eq!(
-            recorded("ok|shell", "8267|0|6|3|80|24|0|1796936561|0|0|0|0", "bash"),
-            PaneReport {
-                cursor: [6, 3],
                 ..report(PaneState::Prompt)
             }
         );
@@ -1401,9 +1437,12 @@ mod pane_state_tests {
 
     #[test]
     fn anything_the_host_is_not_sure_of_is_unknown() {
-        // The alternate screen with the shell in the foreground, a pane whose
-        // process has ended, a process table that gave no answer.
+        // bash inside `read -p '[Y/n] '`: the shell leads the foreground and
+        // is not reading a line with its editor. Then the alternate screen
+        // with the shell in the foreground, a pane whose process has ended, a
+        // process table that gave no answer.
         for (foreground, facts) in [
+            ("wait", "8267|0|6|1|80|24|9|1796936561|0|0|0|0|/dev/ttys000"),
             ("shell", "8267|1|5|0|80|24|0|1796936561|0|0|0|0"),
             ("job", "8267|0|5|0|80|24|0|1796936561|1|0|0|0"),
             ("shell", "8267|0|5|0|80|24|0|1796936561|1|0|0|0"),
@@ -1470,9 +1509,9 @@ mod pane_state_tests {
     #[test]
     fn what_a_login_shell_prints_around_the_answer_is_ignored() {
         let noisy = format!("Welcome to qa-box\r\nLast login: never\r\n{AT_PROMPT}goodbye\n");
-        assert_eq!(parse_pane_state(&noisy), report(PaneState::Prompt));
+        assert_eq!(parse_pane_state(&noisy), at_prompt());
         let crlf = AT_PROMPT.replace('\n', "\r\n");
-        assert_eq!(parse_pane_state(&crlf), report(PaneState::Prompt));
+        assert_eq!(parse_pane_state(&crlf), at_prompt());
     }
 
     #[test]
@@ -1900,26 +1939,114 @@ mod pane_state_tests {
         }
     }
 
-    /// The limit of the query, pinned so that nobody takes `Prompt` for more
-    /// than it is: a shell reading input for one of its own builtins leads the
-    /// foreground exactly as a shell at its prompt does.
+    /// A shell that asks a question with one of its own builtins leads the
+    /// foreground exactly as a shell at its prompt does, and a key typed then
+    /// answers the question. Only a shell that reads a line with its editor
+    /// is at its prompt.
     #[test]
-    fn a_shell_builtin_waiting_for_input_cannot_be_told_from_a_prompt() {
+    fn a_shell_asking_a_question_is_not_at_its_prompt() {
+        let Some(lab) = Lab::start() else { return };
+        for (index, shell) in pane_shells().iter().enumerate() {
+            let name = format!("tethra-lab{index}");
+            lab.session(&name, shell, &lab.home());
+            let shell_name = shell.file_name().expect("a file").to_string_lossy();
+            // The question, and whether its answer is a whole line. The last
+            // of each asks the way a password is asked for: nothing is shown.
+            let questions = if shell.ends_with("zsh") {
+                [
+                    ("read 'answer?[Y/n] '", true),
+                    ("read -q '?[Y/n] '", false),
+                    ("read -s 'answer?[Y/n] '", true),
+                ]
+            } else {
+                [
+                    ("read -p '[Y/n] ' answer", true),
+                    ("read -n 1 -p '[Y/n] ' answer", false),
+                    ("read -s -p '[Y/n] ' answer", true),
+                ]
+            };
+            for (question, whole_line) in questions {
+                lab.type_text(&name, question);
+                lab.press(&name, "Enter");
+                let asked =
+                    lab.wait_for_screen(&name, |screen| screen.trim_end().ends_with("[Y/n]"));
+
+                for login in login_shells() {
+                    let report = lab.ask_with(&login, &name);
+                    assert_eq!(
+                        report.state,
+                        PaneState::Unknown,
+                        "{question} in {shell_name}, asked with {}",
+                        login.display()
+                    );
+                    assert_eq!(report.command, shell_name);
+                }
+
+                // The question is still waiting for its answer, and with the
+                // answer given the shell is back at its prompt.
+                assert_eq!(lab.screen(&name), asked);
+                lab.type_text(&name, "n");
+                if whole_line {
+                    lab.press(&name, "Enter");
+                }
+                lab.wait_for(Path::new("/bin/sh"), &name, PaneState::Prompt);
+            }
+        }
+    }
+
+    /// The limit of the query, pinned so that nobody takes `Prompt` for more
+    /// than it is: a builtin that reads a single key without showing it puts
+    /// the terminal in the very mode a line editor does.
+    #[test]
+    fn a_builtin_reading_one_hidden_key_cannot_be_told_from_a_prompt() {
         let Some(lab) = Lab::start() else { return };
         let Some(bash) = installed("bash") else {
             return;
         };
         lab.session("tethra-lab0", &bash, &lab.home());
-        lab.type_text("tethra-lab0", "read -p '[Y/n] ' answer");
+        lab.type_text("tethra-lab0", "read -s -n 1 -p 'any key' answer");
         lab.press("tethra-lab0", "Enter");
-        lab.wait_for_screen("tethra-lab0", |screen| screen.contains("\n[Y/n]"));
+        lab.wait_for_screen("tethra-lab0", |screen| {
+            screen.trim_end().ends_with("any key")
+        });
 
-        let report = lab.ask_with(Path::new("/bin/sh"), "tethra-lab0");
+        // bash may show the question before it changes the terminal's modes.
+        let report = lab.wait_for(Path::new("/bin/sh"), "tethra-lab0", PaneState::Prompt);
 
-        assert_eq!(report.state, PaneState::Prompt);
         assert_eq!(report.command, "bash");
-        // And the question is still waiting for its answer.
-        assert!(lab.screen("tethra-lab0").trim_end().ends_with("[Y/n]"));
+        assert!(lab.screen("tethra-lab0").trim_end().ends_with("any key"));
+    }
+
+    /// Without the terminal's modes a prompt cannot be told from a question,
+    /// and then the answer is not a guess.
+    #[test]
+    fn a_terminal_whose_modes_cannot_be_read_is_not_taken_for_a_prompt() {
+        let Some(lab) = Lab::start() else { return };
+        let Some(bash) = installed("bash") else {
+            return;
+        };
+        lab.session("tethra-lab0", &bash, &lab.home());
+        let script = mux_pane_state_script("tethra-lab0")
+            .expect("a plain name")
+            .replace("-L tethra ", &format!("-L {LAB_LABEL} "));
+        assert_eq!(script.matches("stty -a <\"$_tty\"").count(), 1);
+        let no_stty = script.replace("stty -a <", "stty-is-not-installed -a <");
+        let no_terminal = script.replace("stty -a <\"$_tty\"", "stty -a <\"$_tty.gone\"");
+
+        for login in login_shells() {
+            let shell = login.display();
+            assert_eq!(lab.run(&login, &script).state, PaneState::Prompt, "{shell}");
+            assert_eq!(
+                lab.run(&login, &no_stty).state,
+                PaneState::Unknown,
+                "{shell}"
+            );
+            assert_eq!(
+                lab.run(&login, &no_terminal).state,
+                PaneState::Unknown,
+                "{shell}"
+            );
+        }
     }
 
     #[test]
@@ -2096,6 +2223,52 @@ mod pane_state_tests {
                     lab.run(&login, &script).state,
                     expected,
                     "{} read {stat:?}",
+                    login.display()
+                );
+            }
+        }
+    }
+
+    /// Every stty lays the modes out its own way: several to a line with
+    /// blanks between them, one to a line, or with `;` after each. The two that
+    /// count are found in all of them, and only as whole words.
+    #[test]
+    fn the_modes_are_found_however_stty_lays_them_out() {
+        let Some(lab) = Lab::start() else { return };
+        let Some(bash) = installed("bash") else {
+            return;
+        };
+        lab.session("tethra-lab0", &bash, &lab.home());
+        let script = mux_pane_state_script("tethra-lab0")
+            .expect("a plain name")
+            .replace("-L tethra ", &format!("-L {LAB_LABEL} "));
+
+        for (stty, expected) in [
+            (
+                "printf '%s\\n' 'speed 9600 baud;' '-icanon' '-echo'",
+                PaneState::Prompt,
+            ),
+            ("printf '%s\\n' '-echo' '-icanon'", PaneState::Prompt),
+            ("printf '%s\\n' 'lflags: -icanon;-echo;'", PaneState::Prompt),
+            // A line editor's modes with one of the two switched back on.
+            ("printf '%s\\n' '-icanon' 'echo'", PaneState::Unknown),
+            ("printf '%s\\n' 'icanon;-echo;'", PaneState::Unknown),
+            // Modes that only begin like the two that count.
+            (
+                "printf '%s\\n' '-icanon -echoe -echok -echonl -echoctl'",
+                PaneState::Unknown,
+            ),
+            ("printf '%s\\n' '-icanonical -echo'", PaneState::Unknown),
+            // Nothing at all.
+            ("printf ''", PaneState::Unknown),
+        ] {
+            let with_layout = script.replace("stty -a <\"$_tty\"", stty);
+            assert_ne!(with_layout, script);
+            for login in login_shells() {
+                assert_eq!(
+                    lab.run(&login, &with_layout).state,
+                    expected,
+                    "{stty} read by {}",
                     login.display()
                 );
             }
