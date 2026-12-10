@@ -1,5 +1,5 @@
-// Which rows the blocks overlay hides (../blockModel.ts), checked on a real
-// recorded session: the bytes go through the real terminal and the real block
+// Which rows the blocks overlay hides (../blockModel.ts), checked on real
+// recorded sessions: the bytes go through the real terminal and the real block
 // tracker, and the plan is read where the overlay reads it. Drawing the plan
 // is the overlay's job and is checked in a browser engine, not here.
 import assert from "node:assert/strict";
@@ -8,7 +8,8 @@ import { test, type TestContext } from "node:test";
 import { coverGridOf, planRowCovers } from "../blockModel";
 import { getBlockChromeSnapshot } from "../blocks";
 import { NESTED_SHELL_SESSION } from "./blockRecordingNestedShell";
-import { openReplay, type Replay } from "./blockReplay";
+import { RERUN_SESSION } from "./blockRecordingRerun";
+import { openReplay, type Recording, type Replay } from "./blockReplay";
 
 // The prompt as the terminal holds it, with the space the shell prints after it.
 const PROMPT = "rig@rig proj % ";
@@ -25,6 +26,11 @@ interface HiddenRow {
   header: string | null;
   /** The shell said a prompt starts on this row. */
   marked: boolean;
+  /**
+   * The header belongs to the block that began on this row. False when the
+   * header of a block that began elsewhere sits here.
+   */
+  own: boolean;
 }
 
 let sessions = 0;
@@ -35,10 +41,13 @@ interface Session {
   playThrough(typed: string): Promise<void>;
 }
 
-async function open(t: TestContext): Promise<Session> {
-  const replay = await openReplay(NESTED_SHELL_SESSION, `covers-${++sessions}`);
+async function open(
+  t: TestContext,
+  recording: Recording = NESTED_SHELL_SESSION,
+): Promise<Session> {
+  const replay = await openReplay(recording, `covers-${++sessions}`);
   t.after(() => replay.close());
-  const { lines } = NESTED_SHELL_SESSION;
+  const { lines } = recording;
   let next = 0;
   return {
     replay,
@@ -57,14 +66,27 @@ function hiddenRows(replay: Replay): HiddenRow[] {
   const grid = coverGridOf(replay.terminal);
   const marked = new Set(replay.markedPromptRows());
   return planRowCovers(grid, snapshot)
-    .map((cover) => ({
-      row: cover.row,
-      text: grid.rowText(cover.row),
-      header:
-        snapshot.blocks.find((b) => b.id === cover.blockId)?.commandText ?? null,
-      marked: marked.has(cover.row),
-    }))
+    .map((cover) => {
+      const block = snapshot.blocks.find((b) => b.id === cover.blockId);
+      return {
+        row: cover.row,
+        text: grid.rowText(cover.row),
+        header: block?.commandText ?? null,
+        marked: marked.has(cover.row),
+        own: block?.promptLine === cover.row,
+      };
+    })
     .sort((a, b) => a.row - b.row);
+}
+
+/** What the terminal holds on each row of the screen, top to bottom. */
+function screenText(replay: Replay): string[] {
+  const grid = coverGridOf(replay.terminal);
+  const rows: string[] = [];
+  for (let row = grid.viewportStart; row <= grid.viewportEnd; row++) {
+    rows.push(grid.rowText(row));
+  }
+  return rows;
 }
 
 /** [row text, header label] of every hidden row the shell marked as a prompt. */
@@ -150,3 +172,82 @@ test("a row that only looks like a prompt is never hidden", async (t) => {
 
   assert.deepEqual(hiddenWithoutAMark, []);
 });
+
+// The second recording. Its first prompt rows scroll out of view, and the
+// commands on them are typed again further down: `ls nosuch` fails, is run
+// again after `touch nosuch` and succeeds; the outer shell's `ls` is typed
+// once more inside a nested shell; the last line retypes `touch nosuch`
+// without running it.
+
+test("a finished block whose row scrolled away never takes the row being typed on", async (t) => {
+  const { replay, playThrough } = await open(t, RERUN_SESSION);
+  await playThrough("touch nosuch");
+
+  const grid = coverGridOf(replay.terminal);
+  // The third prompt is where `touch nosuch` was run.
+  const firstRun = replay.markedPromptRows()[2];
+  assert.ok(firstRun < grid.viewportStart, "the first run is above the screen");
+  const onCursorRow = hiddenRows(replay).filter((h) => h.row === grid.cursorRow);
+  assert.deepEqual(
+    onCursorRow.map((h) => [h.text, h.header]),
+    [[`${PROMPT}touch nosuch`, ""]],
+  );
+});
+
+test("while a program runs every header stays on its own block's row", async (t) => {
+  const { replay, playThrough } = await open(t, RERUN_SESSION);
+  await playThrough(`${NESTED_SHELL}\r`);
+  // The nested shell's `ls`. The outer shell ran `ls` and `ls nosuch` on rows
+  // that are now above the screen.
+  await playThrough("ls\r");
+
+  assert.ok(screenText(replay).includes("root@web1:~# ls"));
+  assert.deepEqual(
+    hiddenRows(replay).map((h) => [h.text, h.header, h.own]),
+    [
+      [`${PROMPT}ls nosuch`, "ls nosuch", true],
+      [`${PROMPT}${NESTED_SHELL}`, NESTED_SHELL, true],
+    ],
+  );
+});
+
+test(
+  "a command run again is under the header of that run",
+  {
+    todo: "the block of an earlier run whose row scrolled away takes the row of the later run",
+  },
+  async (t) => {
+    const { replay, playThrough } = await open(t, RERUN_SESSION);
+    await playThrough("seq 1 44\r");
+    // The second `ls nosuch`; it succeeds. The first one failed and is above
+    // the screen, so its header drawn here shows a failure that did not happen.
+    await playThrough("ls nosuch\r");
+
+    const secondRun = hiddenRows(replay).filter(
+      (h) => h.text === `${PROMPT}ls nosuch`,
+    );
+    assert.deepEqual(
+      secondRun.map((h) => [h.header, h.own]),
+      [["ls nosuch", true]],
+    );
+  },
+);
+
+test(
+  "a command typed in a nested shell stays readable after leaving it",
+  {
+    todo: "a block whose row scrolled away takes a look-alike row that shows its command",
+  },
+  async (t) => {
+    const { replay, playThrough } = await open(t, RERUN_SESSION);
+    await playThrough("exit\r");
+
+    assert.ok(screenText(replay).includes("root@web1:~# ls"));
+    assert.deepEqual(
+      hiddenRows(replay)
+        .filter((h) => !h.marked)
+        .map((h) => [h.text, h.header]),
+      [],
+    );
+  },
+);
