@@ -700,12 +700,15 @@ impl TethraMetalTerminalView {
 
         ivars.shared.engine.lock().resize(cols, rows);
         if ivars.last_sent_size.get() != (cols, rows) {
-            ivars.last_sent_size.set((cols, rows));
             ivars.shared.emit(NativeTerminalEvent::Resize {
                 session_id: ivars.shared.session_id,
                 cols: cols as u32,
                 rows: rows as u32,
             });
+            // Recorded only once the sink has taken it. A sink that fails
+            // unwinds past this line, so the next sync reports the size
+            // again instead of leaving the PTY at the old one.
+            ivars.last_sent_size.set((cols, rows));
         }
         (cols as u32, rows as u32)
     }

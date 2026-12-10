@@ -536,7 +536,11 @@ mod probe {
             );
             let _ = self.take_resizes();
 
-            // setFrameSize: emits Resize, and the sink panics.
+            // setFrameSize: emits Resize, and the sink panics. That panic stops
+            // at the callback, so the call goes on to its own sync, which
+            // reports the size again and fails again: two panics, and the
+            // caller is told. One panic would mean the first unwound through
+            // AppKit and was only stopped by the guard around the whole call.
             self.sink_fails.store(true, Ordering::SeqCst);
             let in_callback = catch_unwind(AssertUnwindSafe(|| {
                 self.manager
@@ -545,7 +549,7 @@ mod probe {
             let panics = self.sink_panics.load(Ordering::SeqCst);
             self.check(
                 "containment/appkit-callback",
-                in_callback.is_ok() && panics == 1,
+                matches!(in_callback, Ok(Err(_))) && panics == 2,
                 format!(
                     "the sink panicked {panics} time(s); set_frame {}",
                     match &in_callback {
@@ -570,16 +574,36 @@ mod probe {
             let panics = self.sink_panics.load(Ordering::SeqCst);
             self.check(
                 "containment/main-queue-block",
-                panics == 2,
+                panics == 3,
                 format!(
-                    "the sink panicked {panics} time(s); the second, inside a main-queue block, \
+                    "the sink panicked {panics} time(s); the last, inside a main-queue block, \
                      did not abort the process"
                 ),
             );
 
-            // The view keeps working afterwards.
+            // A size the sink never took is not a size that was sent. It is
+            // reported at the next sync, here the same frame over again,
+            // instead of leaving the PTY at the old size until the pane
+            // changes once more.
             self.sink_fails.store(false, Ordering::SeqCst);
             let _ = self.take_resizes();
+            let again = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 700.0, 500.0), true);
+            let resizes = self.take_resizes();
+            let reported = again
+                .as_ref()
+                .is_ok_and(|(cols, rows)| resizes == [format!("resize {cols}x{rows}")]);
+            self.check(
+                "containment/unsent-size-is-reported-again",
+                reported,
+                format!(
+                    "the same frame with a working sink: set_frame {again:?}, \
+                     Resize events {resizes:?}"
+                ),
+            );
+
+            // The view keeps working afterwards.
             let after = self
                 .manager
                 .set_frame(id, rect(224.0, 68.0, 608.0, 717.0), true);
