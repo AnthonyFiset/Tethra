@@ -26,9 +26,7 @@ import {
   getTerminalCursorStyle,
   getTerminalEnginePref,
   getTerminalFontFamily,
-  getTerminalFontSize,
   getTerminalLigatures,
-  getTerminalLineHeight,
   getTerminalOpacity,
   getTerminalScrollback,
     resetTerminalPrefs,
@@ -49,6 +47,7 @@ import {
   setTerminalLineHeight,
   setTerminalOpacity,
   setTerminalScrollback,
+  usePref,
   type CursorStylePref,
   type LandingPref,
   type MaterialPref,
@@ -592,9 +591,11 @@ function AppearanceSection({
 }
 
 function TerminalSection(): React.JSX.Element {
-  const [fontSize, setFontSize] = useState(() => getTerminalFontSize());
+  // Read from the store, not kept here: the store rounds what it is given to
+  // its step, and zoom changes the size while Settings is open.
+  const fontSize = usePref("fontSize");
+  const lineHeight = usePref("lineHeight");
   const [fontFamily, setFontFamily] = useState(() => getTerminalFontFamily());
-  const [lineHeight, setLineHeight] = useState(() => getTerminalLineHeight());
   const [ligatures, setLigatures] = useState(() => getTerminalLigatures());
   const [cursorBlink, setCursorBlink] = useState(() =>
     getTerminalCursorBlink(),
@@ -675,7 +676,6 @@ function TerminalSection(): React.JSX.Element {
         detail="Live terminals update immediately"
         defaultLabel={`${DEFAULTS.fontSize}px`}
         onReset={() => {
-          setFontSize(DEFAULTS.fontSize);
           setTerminalFontSize(DEFAULTS.fontSize);
           apply();
         }}
@@ -686,9 +686,7 @@ function TerminalSection(): React.JSX.Element {
           max={20}
           value={fontSize}
           onChange={(event) => {
-            const next = Number(event.target.value);
-            setFontSize(next);
-            setTerminalFontSize(next);
+            setTerminalFontSize(Number(event.target.value));
             apply();
           }}
         />
@@ -701,7 +699,6 @@ function TerminalSection(): React.JSX.Element {
         detail="Spacing between terminal rows"
         defaultLabel={String(DEFAULTS.lineHeight)}
         onReset={() => {
-          setLineHeight(DEFAULTS.lineHeight);
           setTerminalLineHeight(DEFAULTS.lineHeight);
           apply();
         }}
@@ -710,11 +707,10 @@ function TerminalSection(): React.JSX.Element {
           type="range"
           min={100}
           max={160}
+          step={5}
           value={Math.round(lineHeight * 100)}
           onChange={(event) => {
-            const next = Number(event.target.value) / 100;
-            setLineHeight(next);
-            setTerminalLineHeight(next);
+            setTerminalLineHeight(Number(event.target.value) / 100);
             apply();
           }}
         />
@@ -834,9 +830,7 @@ function TerminalSection(): React.JSX.Element {
         variant="ghost"
         onClick={() => {
           resetTerminalPrefs();
-          setFontSize(DEFAULTS.fontSize);
           setFontFamily(DEFAULTS.fontFamily);
-          setLineHeight(DEFAULTS.lineHeight);
           setLigatures(DEFAULTS.ligatures);
           setCursorBlink(DEFAULTS.cursorBlink);
           setCursorStyle(DEFAULTS.cursorStyle);
