@@ -38,6 +38,7 @@ import {
 } from "./blocks";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
+import { installFeatures } from "./features";
 import { createInputLane } from "./inputLane";
 import {
   applyNativeMetalPrefs,
@@ -56,6 +57,7 @@ import {
   searchNativeMetalSession,
   syncNativeMetalFrame,
 } from "./nativeMetal";
+import { applyPromptEvent, type PromptEvent } from "./promptState";
 import {
   SCROLLBACK_LINE_CAP,
   loadScrollbackSnapshot,
@@ -596,6 +598,13 @@ export function createTerminal(
     }, 60);
   });
 
+  installFeatures({
+    sessionId,
+    terminal,
+    lane,
+    onDispose: (disposable) => disposables.push(disposable),
+  });
+
   const record: TerminalRecord = {
     terminal,
     fit,
@@ -751,14 +760,20 @@ export function writeTerminal(
 
 /**
  * Apply queued OSC 133 phases at the exact FIFO boundary after all preceding
- * `terminal.write` bytes have been parsed into the xterm buffer.
+ * `terminal.write` bytes have been parsed into the xterm buffer. When the
+ * caller passes the block event that the flush belongs to, the session's
+ * prompt state moves at the same boundary, so it is in step with the output.
  */
-export function scheduleFlushBlockPhases(sessionId: string): void {
+export function scheduleFlushBlockPhases(
+  sessionId: string,
+  event?: PromptEvent,
+): void {
   const term = getTerminalInstance(sessionId);
   if (!term) return;
   term.write("", () => {
     const live = getTerminalInstance(sessionId);
     if (!live) return;
+    if (event) applyPromptEvent(sessionId, event);
     flushBlockPhases(sessionId, live);
     if (getTerminalBlocksUi()) {
       refreshActiveBlock(sessionId, live);
