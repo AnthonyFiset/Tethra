@@ -634,23 +634,31 @@ pub enum Segment {
 
 /// Cuts a chunk at its marks. The `Data` segments are contiguous, start at 0
 /// and end at `data.len()`: joined, they are `data`, for any input and any
-/// chunking. Marks come in stream order, each after every byte up to and
-/// including its terminator and before any byte after it. The working
-/// directory of a verified session waits for what follows it (see
+/// chunking, by construction. Marks come in stream order, each after every
+/// byte up to and including its terminator and before any byte after it. The
+/// working directory of a verified session waits for what follows it (see
 /// [`ShellMarkParser`]): it comes where that became known, before the mark of
 /// the string that follows it.
 pub fn segment(parser: &mut ShellMarkParser, data: &[u8]) -> Vec<Segment> {
-    let mut out = Vec::new();
+    cut(data.len(), parser.push_indexed(data))
+}
+
+/// Lays marks out over a chunk of `len` bytes. Whatever the offsets are, the
+/// `Data` segments are contiguous and cover the chunk exactly once, so the
+/// bytes handed on never depend on where the scanner saw a mark.
+fn cut(len: usize, marks: Vec<(usize, ShellMark)>) -> Vec<Segment> {
+    let mut out = Vec::with_capacity(2 * marks.len() + 1);
     let mut cursor = 0;
-    for (end, mark) in parser.push_indexed(data) {
+    for (end, mark) in marks {
+        let end = end.min(len);
         if end > cursor {
             out.push(Segment::Data(cursor..end));
             cursor = end;
         }
         out.push(Segment::Mark(mark));
     }
-    if cursor < data.len() {
-        out.push(Segment::Data(cursor..data.len()));
+    if cursor < len {
+        out.push(Segment::Data(cursor..len));
     }
     out
 }
@@ -1470,6 +1478,41 @@ mod tests {
 
         fn below(&mut self, n: usize) -> usize {
             (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn the_cut_covers_the_chunk_whatever_the_offsets_are() {
+        // What is displayed must not depend on the scanner being right, so
+        // the cut is held to offsets no scanner should report: going back,
+        // repeated, and past the end of the chunk.
+        let mut rng = Rng(0x0123_4567_89ab_cdef);
+        for round in 0..2000 {
+            let len = rng.below(40);
+            let marks: Vec<(usize, ShellMark)> = (0..rng.below(8))
+                .map(|n| {
+                    let exit_code = Some(n as i32);
+                    (rng.below(2 * len + 3), ShellMark::CommandEnd { exit_code })
+                })
+                .collect();
+            let segments = cut(len, marks.clone());
+
+            let mut cursor = 0;
+            let mut seen = Vec::new();
+            for part in segments {
+                match part {
+                    Segment::Data(range) => {
+                        assert_eq!(range.start, cursor, "round {round}: contiguous");
+                        assert!(range.end > range.start, "round {round}: not empty");
+                        assert!(range.end <= len, "round {round}: inside the chunk");
+                        cursor = range.end;
+                    }
+                    Segment::Mark(mark) => seen.push(mark),
+                }
+            }
+            assert_eq!(cursor, len, "round {round}: the whole chunk");
+            let marks: Vec<ShellMark> = marks.into_iter().map(|(_, mark)| mark).collect();
+            assert_eq!(seen, marks, "round {round}: every mark, in order");
         }
     }
 
