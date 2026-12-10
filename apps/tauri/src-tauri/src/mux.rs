@@ -1212,6 +1212,7 @@ mod pane_state_tests {
 
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::process::{Child, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -1562,6 +1563,24 @@ mod pane_state_tests {
         std::env::var_os("TETHRA_REQUIRE_SHELLS").is_some_and(|value| value == "1")
     }
 
+    /// Wait for `child` to end by itself and say whether it ended well. One
+    /// that is still running after `limit` is stopped: a shell that cannot
+    /// read a script may run it over and over.
+    fn ended_well_within(child: &mut Child, limit: Duration) -> bool {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().expect("wait for the program") {
+                return status.success();
+            }
+            if started.elapsed() > limit {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// A program of the base system, if this machine has it.
     fn base_program(name: &str) -> Option<PathBuf> {
         ["/bin", "/usr/bin"]
@@ -1722,24 +1741,50 @@ mod pane_state_tests {
         }
 
         fn run(&self, login_shell: &Path, script: &str) -> PaneReport {
-            let output = std::process::Command::new(login_shell)
-                .arg("-c")
-                .arg(script)
+            let mut shell = std::process::Command::new(login_shell);
+            shell.arg("-c").arg(script);
+            let (ended_well, stdout, stderr) = self.printed(&mut shell, WAIT);
+            assert!(
+                ended_well && stderr.is_empty(),
+                "{} said {stderr:?} and printed {stdout:?}",
+                login_shell.display(),
+            );
+            parse_pane_state(&stdout)
+        }
+
+        /// Run `command` as an SSH server would, a bare environment and no
+        /// terminal, for at most `limit`. Whether it ended well by itself, and
+        /// what it printed: into files, so that a program that never stops
+        /// printing cannot hold the test up.
+        fn printed(
+            &self,
+            command: &mut std::process::Command,
+            limit: Duration,
+        ) -> (bool, String, String) {
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            let count = COUNT.fetch_add(1, Ordering::SeqCst);
+            let paths = ["out", "err"].map(|kind| self.root.join(format!("{kind}{count}")));
+            let [out, err] = paths
+                .each_ref()
+                .map(|path| fs::File::create(path).expect("a file for the output"));
+            let mut child = command
                 .env_clear()
                 .env("TMUX_TMPDIR", &self.root)
                 .env("HOME", self.home())
                 .env("ZDOTDIR", self.home())
                 .env("PATH", "/usr/bin:/bin")
-                .output()
-                .expect("run the login shell");
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && output.stderr.is_empty(),
-                "{} said {:?} and printed {stdout:?}",
-                login_shell.display(),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            parse_pane_state(&stdout)
+                .stdin(Stdio::null())
+                .stdout(out)
+                .stderr(err)
+                .spawn()
+                .expect("start the program");
+            let ended_well = ended_well_within(&mut child, limit);
+            let [stdout, stderr] = paths.map(|path| {
+                let bytes = fs::read(&path).expect("read the output");
+                let _ = fs::remove_file(&path);
+                String::from_utf8_lossy(&bytes).into_owned()
+            });
+            (ended_well, stdout, stderr)
         }
 
         /// Ask until the pane is in `state`: a program takes a moment to
@@ -2058,7 +2103,10 @@ mod pane_state_tests {
     }
 
     /// csh and its kin cannot read the script at all. What they print instead
-    /// is no answer, and no answer is unknown.
+    /// is no answer, and no answer is unknown. Started where interrupts are
+    /// ignored, as a background job of a script is, tcsh runs the text again
+    /// after every error and never ends: the app stops waiting for a host
+    /// after two seconds, and so does this test.
     #[test]
     fn a_login_shell_that_cannot_read_the_script_is_unknown() {
         let Some(lab) = Lab::start() else { return };
@@ -2074,19 +2122,23 @@ mod pane_state_tests {
             .expect("a plain name")
             .replace("-L tethra ", &format!("-L {LAB_LABEL} "));
 
-        let output = std::process::Command::new(tcsh)
-            .args(["-f", "-c", &script])
-            .env_clear()
-            .env("TMUX_TMPDIR", &lab.root)
-            .env("HOME", lab.home())
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .expect("run tcsh");
+        for start in [
+            "exec \"$0\" -f -c \"$1\"",
+            "trap '' INT; exec \"$0\" -f -c \"$1\"",
+        ] {
+            let mut shell = std::process::Command::new("/bin/sh");
+            shell.args(["-c", start]).arg(&tcsh).arg(&script);
+            let asked = Instant::now();
 
-        assert_eq!(
-            parse_pane_state(&String::from_utf8_lossy(&output.stdout)),
-            PaneReport::bare(PaneState::Unknown)
-        );
+            let (_, stdout, _) = lab.printed(&mut shell, Duration::from_secs(2));
+
+            assert_eq!(
+                parse_pane_state(&stdout),
+                PaneReport::bare(PaneState::Unknown),
+                "{start}"
+            );
+            assert!(asked.elapsed() < WAIT, "{start}");
+        }
         // The pane was there to be read: the same question in sh is answered.
         let asked_in_sh = lab.ask_with(Path::new("/bin/sh"), "tethra-lab0");
         assert_eq!(asked_in_sh.state, PaneState::Prompt);
