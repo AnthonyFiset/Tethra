@@ -2106,6 +2106,29 @@ mod pane_state_tests {
         assert_eq!(off.bracketed_paste, Some(false));
     }
 
+    /// A tmux that does not know a fact prints nothing in its place. The
+    /// facts after it keep theirs, for the script as for the report.
+    #[test]
+    fn a_fact_this_tmux_does_not_know_moves_no_other() {
+        let Some(lab) = Lab::start() else { return };
+        let Some(bash) = installed("bash") else {
+            return;
+        };
+        lab.session("tethra-lab0", &bash, &lab.home());
+        let script = mux_pane_state_script("tethra-lab0")
+            .expect("a plain name")
+            .replace("-L tethra ", &format!("-L {LAB_LABEL} "));
+        assert_eq!(script.matches("#{bracket_paste_flag}").count(), 1);
+        let older = script.replace("#{bracket_paste_flag}", "#{no_such_fact}");
+
+        for login in login_shells() {
+            let report = lab.run(&login, &older);
+            // The terminal's path, the fact after the missing one, was found.
+            assert_eq!(report.state, PaneState::Prompt, "{}", login.display());
+            assert_eq!(report.bracketed_paste, None);
+        }
+    }
+
     #[test]
     fn only_the_session_of_exactly_that_name_answers() {
         let Some(lab) = Lab::start() else { return };
