@@ -9,6 +9,10 @@
 // TIMEOUT, PICTURE. Exit status: 0 result written, 3 timeout, 4 load failed,
 // 5 the script threw.
 //
+// The page can reach the server it was loaded from and nothing else: every
+// other request is blocked before it is made. The compiled rules for that go
+// into a folder "webkit-rules" beside <result-file>.
+//
 // Built by scripts/replay.mjs with swiftc; nothing else depends on it.
 import AppKit
 import WebKit
@@ -27,13 +31,65 @@ let picturePath = arguments[5]
 let environment = ProcessInfo.processInfo.environment
 let timeLimit = Double(environment["REPLAY_PROBE_TIMEOUT"] ?? "") ?? 120
 
+/// Content rules that block every request except those to the server `url`
+/// is on (pages, scripts, fonts and the dev server's socket alike). Nil for a
+/// URL that names no server by a host name or an IPv4 address.
+func ownServerOnly(_ url: URL) -> String? {
+    guard let scheme = url.scheme, let host = url.host, !host.isEmpty, !host.contains(":") else { return nil }
+    let server = NSRegularExpression.escapedPattern(for: host + (url.port.map { ":\($0)" } ?? ""))
+    let socket = scheme == "https" ? "wss" : "ws"
+    func allow(_ prefix: String) -> [String: Any] {
+        return ["trigger": ["url-filter": "^" + prefix], "action": ["type": "ignore-previous-rules"]]
+    }
+    let rules: [[String: Any]] = [
+        ["trigger": ["url-filter": ".*"], "action": ["type": "block"]],
+        allow("\(scheme)://\(server)/"),
+        allow("\(socket)://\(server)/"),
+        // Not requests to anywhere: content the page holds itself.
+        allow("data:"),
+        allow("blob:"),
+    ]
+    guard let json = try? JSONSerialization.data(withJSONObject: rules) else { return nil }
+    return String(data: json, encoding: .utf8)
+}
+
 final class Probe: NSObject, WKNavigationDelegate, NSApplicationDelegate {
     var web: WKWebView!
     var window: NSWindow!
     var started = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeLimit) {
+            print("TIMEOUT after \(Int(timeLimit)) s")
+            exit(3)
+        }
+        guard let url = URL(string: pageURL), let rules = ownServerOnly(url) else {
+            print("NAV_FAIL not the URL of a server, by host name or IPv4 address: \(pageURL)")
+            exit(4)
+        }
+        // The compiled rules are kept beside the result, never in the user's
+        // WebKit data.
+        let folder = URL(fileURLWithPath: resultPath).deletingLastPathComponent()
+            .appendingPathComponent("webkit-rules", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard let store = WKContentRuleListStore(url: folder) else {
+            print("NAV_FAIL no place for the request rules: \(folder.path)")
+            exit(4)
+        }
+        store.compileContentRuleList(forIdentifier: "own-server-only", encodedContentRuleList: rules) {
+            list, error in
+            // Without its rules the page is not opened at all.
+            guard let list = list else {
+                print("NAV_FAIL the request rules did not compile: \(String(describing: error))")
+                exit(4)
+            }
+            self.open(url, blocking: list)
+        }
+    }
+
+    func open(_ url: URL, blocking rules: WKContentRuleList) {
         let configuration = WKWebViewConfiguration()
+        configuration.userContentController.add(rules)
         // Nothing the page stores outlives this process or touches the user's
         // WebKit data.
         configuration.websiteDataStore = .nonPersistent()
@@ -66,15 +122,7 @@ final class Probe: NSObject, WKNavigationDelegate, NSApplicationDelegate {
             window.hasShadow = false
         }
         window.orderFrontRegardless()
-        guard let url = URL(string: pageURL) else {
-            print("NAV_FAIL not a URL: \(pageURL)")
-            exit(4)
-        }
         web.load(URLRequest(url: url))
-        DispatchQueue.main.asyncAfter(deadline: .now() + timeLimit) {
-            print("TIMEOUT after \(Int(timeLimit)) s")
-            exit(3)
-        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
