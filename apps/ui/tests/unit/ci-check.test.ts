@@ -34,6 +34,8 @@ cargo() { stand_in cargo "$@"; }
 npm() { stand_in npm "$@"; }
 git() { stand_in git "$@"; }
 node() { stand_in node "$@"; }
+# The host is the one a test names in $STAND_IN_HOST, or else the real one.
+uname() { if [ -n "\${STAND_IN_HOST:-}" ]; then echo "$STAND_IN_HOST"; else command uname "$@"; fi; }
 `;
 
 function write(root: string, file: string, content: string): void {
@@ -154,6 +156,7 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.ok(calls.includes("cargo test -p core --lib --bins --locked"));
     assert.ok(calls.includes("cargo test -p core --test ssh_integration --locked"));
     assert.ok(calls.includes("cargo test -p tethra-sync-server --locked"));
+    assert.ok(calls.includes("cargo test -p terminal-metal --locked"));
     assert.equal(calls.includes("npm ci --prefix apps/ui"), false, "dependencies on disk are left alone");
   });
 
@@ -163,6 +166,20 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     const { status, output, calls } = await gate(root, ["--step", "frontend-build"]);
     assert.equal(status, 0, output);
     assert.deepEqual(calls.slice(-2), ["npm ci --prefix apps/ui", "npm run build --prefix apps/ui"]);
+  });
+
+  test("off macOS the native terminal step says what it could not build or test", async (t) => {
+    const root = sandbox(t);
+    const [linux, mac] = await Promise.all([
+      gate(root, ["--step", "test-metal"], { STAND_IN_HOST: "Linux" }),
+      gate(root, ["--step", "test-metal"], { STAND_IN_HOST: "Darwin" }),
+    ]);
+    for (const run of [linux, mac]) {
+      assert.equal(run.status, 0, run.output);
+      assert.deepEqual(run.calls, ["cargo test -p terminal-metal --locked"]);
+    }
+    assert.match(linux.stdout, /^note: this host is not macOS\b.*\n.*\n.*macos-terminal job/m);
+    assert.doesNotMatch(mac.stdout, /note:/);
   });
 
   test("--step runs the named steps only, in the order given", async (t) => {
@@ -312,6 +329,15 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
   test("the lint-test job runs every step of the gate, in order, and no check of its own", async (t) => {
     const steps = await listedSteps(sandbox(t));
     assert.deepEqual(workflowProblems(readFileSync(WORKFLOW, "utf8"), steps), []);
+  });
+
+  test("the macos-terminal job runs, on macOS, the steps that reach code only macOS compiles", () => {
+    const job = workflowJobs(readFileSync(WORKFLOW, "utf8")).get("macos-terminal");
+    assert.ok(job, "ci.yml has a job macos-terminal");
+    assert.ok(job.lines.some((line) => /^\s+runs-on:\s+macos-/.test(line)));
+    // clippy compiles every macOS-only module; the two test steps run the
+    // tests in them: the renderer's, and those of the app crate that drives it.
+    assert.deepEqual(job.steps, ["clippy", "test-metal", "test-tethra"]);
   });
 
   test("this suite notices a step that CI lost, moved or made up, and a check written into CI alone", () => {

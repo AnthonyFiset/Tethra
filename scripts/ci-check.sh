@@ -29,6 +29,7 @@ STEPS=(
   "test-tethra       tests of the desktop app crate"
   "test-core         tests of the portable core that need no server"
   "test-sync-server  tests of the sync server"
+  "test-metal        tests of the native terminal engine"
   "core-no-tauri     core does not depend on the Tauri stack"
 )
 
@@ -99,6 +100,16 @@ step_test_core() {
 
 step_test_sync_server() {
   cargo test -p tethra-sync-server --locked
+}
+
+step_test_metal() {
+  cargo test -p terminal-metal --locked
+  if [[ "$(uname -s)" != Darwin ]]; then
+    # Said out loud, so that a green step is not read for more than it is.
+    echo "note: this host is not macOS, so the renderer, the glyph atlas and the"
+    echo "      AppKit view of the native terminal engine were not compiled and their"
+    echo "      tests did not run. CI builds and tests them in its macos-terminal job."
+  fi
 }
 
 step_core_no_tauri() {

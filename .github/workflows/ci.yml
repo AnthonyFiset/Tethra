@@ -58,7 +58,33 @@ jobs:
       - run: scripts/ci-check.sh --step test-tethra
       - run: scripts/ci-check.sh --step test-core
       - run: scripts/ci-check.sh --step test-sync-server
+      - run: scripts/ci-check.sh --step test-metal
       - run: scripts/ci-check.sh --step core-no-tauri
+
+  # What only macOS compiles: the Metal renderer, the glyph atlas and the
+  # AppKit view of crates/terminal-metal, and the parts of the app crate and
+  # of platform-desktop that are behind cfg(target_os = "macos"). On Linux,
+  # lint-test builds a stub in their place and runs none of their tests.
+  macos-terminal:
+    name: macos-terminal
+    runs-on: macos-latest
+    # On probation: three renderer tests draw offscreen and need a Metal
+    # device, which a hosted runner may not provide. Until this job has been
+    # green on main, a failure here is shown on the job and does not fail the
+    # workflow. Delete this line once it has.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: scripts/ci-check.sh --step clippy
+      - run: scripts/ci-check.sh --step test-metal
+      - run: scripts/ci-check.sh --step test-tethra
 
   ios-portability:
     name: ios-core-check
