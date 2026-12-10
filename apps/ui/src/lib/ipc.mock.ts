@@ -2028,6 +2028,15 @@ export function nativeTerminalPasteChecked(
     mockNativePaste.answers.shift() ?? { kind: "noSession" },
   );
 }
+
+export type NativeOsc52Policy = "off" | "write" | "readWrite";
+export type NativeClipboardNotice =
+  import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
+export type NativeClipboardEvent = {
+  kind: "clipboard";
+  sessionId: string;
+  notice: NativeClipboardNotice;
+};
 // endregion: metal
 
 // region: verification

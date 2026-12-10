@@ -8,6 +8,7 @@ import { test } from "node:test";
 import {
   mockNativePaste,
   mockNativeTerminalVisibility,
+  type NativeClipboardNotice,
   type NativePasteOutcome,
 } from "../../lib/ipc.mock";
 import {
@@ -25,6 +26,7 @@ import {
   pasteNativeMetalText,
   registerNativeMetalSession,
   resolveTerminalEngine,
+  setNativeClipboardNoticeHandler,
   setNativeMetalSafetyPrefsSource,
   setNativePasteConfirm,
   shouldUseNativeMetal,
@@ -397,4 +399,58 @@ test("the engine is told to ask about several lines unless that is switched off"
   });
   assert.equal(currentNativeTerminalConfig().confirmMultilinePaste, true);
   setNativeMetalSafetyPrefsSource(null);
+});
+
+// -------------------------------------------------------------- clipboard
+
+test("programs may write the clipboard and not read it unless the setting says otherwise", () => {
+  setNativeMetalSafetyPrefsSource(null);
+  assert.equal(currentNativeTerminalConfig().osc52, "write");
+
+  for (const stored of ["off", "write", "readWrite"]) {
+    setNativeMetalSafetyPrefsSource(() => ({ osc52: stored }));
+    assert.equal(currentNativeTerminalConfig().osc52, stored);
+  }
+  // A value that is none of the three never opens the clipboard to reading.
+  for (const stored of ["readwrite", "READWRITE", "everything", "", true, 2, null, undefined, {}]) {
+    setNativeMetalSafetyPrefsSource(() => ({ osc52: stored }));
+    assert.equal(currentNativeTerminalConfig().osc52, "write", JSON.stringify(stored));
+  }
+  setNativeMetalSafetyPrefsSource(() => {
+    throw new Error("the settings could not be read");
+  });
+  assert.equal(currentNativeTerminalConfig().osc52, "write");
+  setNativeMetalSafetyPrefsSource(null);
+});
+
+test("what a program did with the clipboard is passed on to be shown", () => {
+  const id = pasteSession("clipboard-1");
+  const shown: Array<[string, NativeClipboardNotice]> = [];
+  const notices: NativeClipboardNotice[] = [
+    { kind: "written", chars: 5, bytes: 5 },
+    { kind: "writeRefused", bytes: 5 },
+    { kind: "writeTooLarge", bytes: 10_000_000 },
+    { kind: "read", bytes: 6 },
+    { kind: "readTooLarge", bytes: 2_000_000 },
+    { kind: "readRefused" },
+  ];
+
+  // With nothing named to show it, an event is taken and goes no further.
+  setNativeClipboardNoticeHandler(null);
+  handleNativeTerminalEvent({ kind: "clipboard", sessionId: id, notice: notices[0] });
+
+  setNativeClipboardNoticeHandler((sessionId, notice) => shown.push([sessionId, notice]));
+  for (const notice of notices) {
+    handleNativeTerminalEvent({ kind: "clipboard", sessionId: id, notice });
+  }
+  // A session this window does not show is another window's to tell about.
+  handleNativeTerminalEvent({ kind: "clipboard", sessionId: "clipboard-elsewhere", notice: notices[0] });
+  assert.deepEqual(shown, notices.map((notice) => [id, notice]));
+
+  // A notice that cannot be shown does not stop the events behind it.
+  setNativeClipboardNoticeHandler(() => {
+    throw new Error("the notice could not be shown");
+  });
+  handleNativeTerminalEvent({ kind: "clipboard", sessionId: id, notice: notices[0] });
+  setNativeClipboardNoticeHandler(null);
 });

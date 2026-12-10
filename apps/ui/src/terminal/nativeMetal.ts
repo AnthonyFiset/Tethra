@@ -25,6 +25,9 @@ import {
   nativeTerminalSetVisible,
   nativeTerminalUpdateConfig,
   onNativeTerminalEvent,
+  type NativeClipboardEvent,
+  type NativeClipboardNotice,
+  type NativeOsc52Policy,
   type NativePasteOutcome,
   type NativePasteReason,
   type NativeTerminalAction,
@@ -124,10 +127,46 @@ async function confirmNativePaste(
   }
 }
 
+/** Shows the user what a program did with the clipboard. */
+export type NativeClipboardNoticeHandler = (
+  sessionId: string,
+  notice: NativeClipboardNotice,
+) => void;
+
+let clipboardNoticeHandler: NativeClipboardNoticeHandler | null = null;
+
+/**
+ * Names what tells the user that a program in a native terminal wrote the
+ * clipboard, read it, or was refused. Null takes it away again.
+ */
+export function setNativeClipboardNoticeHandler(
+  handler: NativeClipboardNoticeHandler | null,
+): void {
+  clipboardNoticeHandler = handler;
+}
+
+/**
+ * The one place a program's use of the clipboard is passed on to be shown.
+ * The native view draws no notice of its own: while nothing is named to show
+ * one, the word stops here.
+ */
+function noteNativeClipboardUse(
+  sessionId: string,
+  notice: NativeClipboardNotice,
+): void {
+  try {
+    clipboardNoticeHandler?.(sessionId, notice);
+  } catch {
+    // A notice that cannot be shown must not stop the events behind it.
+  }
+}
+
 /** The settings of the native engine that are not about its look. */
 export interface NativeMetalSafetyPrefs {
   /** Ask before several lines go to a shell that would run each as it arrives. */
   confirmMultilinePaste: boolean;
+  /** What programs may do with the clipboard through OSC 52. */
+  osc52: NativeOsc52Policy;
 }
 
 /** What the native engine is configured with. */
@@ -154,6 +193,12 @@ export function normalizeNativeMetalSafetyPrefs(
   return {
     // Asking is the safe side: only a stored false switches it off.
     confirmMultilinePaste: stored.confirmMultilinePaste !== false,
+    // Programs may write the clipboard and not read it, unless the setting
+    // names one of the other two.
+    osc52:
+      stored.osc52 === "off" || stored.osc52 === "readWrite"
+        ? stored.osc52
+        : "write",
   };
 }
 
@@ -555,7 +600,9 @@ function measureRect(
 }
 
 /** Acts on one event from the native engine. */
-export function handleNativeTerminalEvent(event: NativeTerminalUiEvent): void {
+export function handleNativeTerminalEvent(
+  event: NativeTerminalUiEvent | NativeClipboardEvent,
+): void {
   const rec = nativeSessions.get(event.sessionId);
   switch (event.kind) {
     case "focused":
@@ -598,6 +645,11 @@ export function handleNativeTerminalEvent(event: NativeTerminalUiEvent): void {
         break;
       }
       globalHandlers.onAction?.(event.sessionId, event.action);
+      break;
+    case "clipboard":
+      // Every window hears every event: the one that shows the session
+      // tells the user.
+      if (rec) noteNativeClipboardUse(event.sessionId, event.notice);
       break;
   }
 }

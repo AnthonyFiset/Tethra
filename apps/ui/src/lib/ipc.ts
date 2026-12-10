@@ -1171,6 +1171,21 @@ export function nativeTerminalPasteChecked(
     confirmed,
   });
 }
+
+/** What programs in a terminal may do with the clipboard through OSC 52. */
+export type NativeOsc52Policy = "off" | "write" | "readWrite";
+/**
+ * What a program in a native terminal did with the clipboard, or tried to.
+ * It carries sizes and never the text.
+ */
+export type NativeClipboardNotice =
+  import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
+/** The native terminal event that carries one. */
+export type NativeClipboardEvent = {
+  kind: "clipboard";
+  sessionId: string;
+  notice: NativeClipboardNotice;
+};
 // endregion: metal
 
 // region: verification
