@@ -1,0 +1,91 @@
+// The rows of Settings as they are rendered: openSettings finds a row by its
+// address, so each row has one of its own, inside the section that shows it.
+// Scrolling to a row and focusing it need a browser and are not tested here.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { createElement } from "react";
+// The build of the renderer that needs no Node built-in, as in the app.
+import { renderToString } from "react-dom/server.browser";
+
+import { resetPref, setMaterialPref, type MaterialPref } from "../../lib/prefs";
+import { SETTINGS_SECTIONS, type SettingsSectionId } from "../settings/openSettings";
+
+/** The addresses of the rows Settings shows in `section`, top to bottom. */
+async function rowsOf(
+  section: SettingsSectionId,
+  material: MaterialPref = "opaque",
+): Promise<string[]> {
+  // On macOS Settings is a dialog in a portal, which a render to a string
+  // leaves out. Elsewhere it is a page of the window: render that. The chrome
+  // style is read when the modules load, so they are loaded after the switch.
+  const platform = Object.getOwnPropertyDescriptor(navigator, "platform");
+  Object.defineProperty(navigator, "platform", { value: "Win32", configurable: true });
+  setMaterialPref(material);
+  try {
+    const { SettingsModal } = await import("../SettingsModal");
+    const html = renderToString(
+      createElement(SettingsModal, {
+        open: true,
+        onClose: () => undefined,
+        initialSection: section,
+        sidebarCollapsed: false,
+        onSidebarCollapsedChange: () => undefined,
+        onOpenSurface: () => undefined,
+        appVersion: "0.0.0",
+      }),
+    );
+    assert.match(html, /aria-label="Settings"/, "Settings was rendered");
+    return [...html.matchAll(/data-settings-row="([^"]*)"/g)].map((match) => match[1]);
+  } finally {
+    resetPref("material");
+    if (platform) Object.defineProperty(navigator, "platform", platform);
+  }
+}
+
+test("every row has an address in its own section, and no two rows share one", async () => {
+  const all: string[] = [];
+  for (const section of SETTINGS_SECTIONS) {
+    // A translucent material adds the two opacity rows to Appearance.
+    const rows = await rowsOf(section, "custom");
+    for (const row of rows) {
+      assert.match(row, new RegExp(`^${section}\\.[A-Za-z][A-Za-z0-9]*$`), `${row} in ${section}`);
+    }
+    all.push(...rows);
+  }
+  assert.deepEqual([...new Set(all)], all, "no address twice");
+  assert.ok(all.includes("appearance.terminalOpacity"), "the opacity rows were looked at");
+});
+
+test("the rows Settings shows, by address", async () => {
+  assert.deepEqual(await rowsOf("general"), ["general.landing", "general.updates"]);
+  assert.deepEqual(await rowsOf("appearance"), [
+    "appearance.sidebar",
+    "appearance.chrome",
+    "appearance.material",
+  ]);
+  assert.deepEqual(await rowsOf("appearance", "custom"), [
+    "appearance.sidebar",
+    "appearance.chrome",
+    "appearance.material",
+    "appearance.chromeOpacity",
+    "appearance.terminalOpacity",
+  ]);
+  // The engine row (terminal.renderer) is shown only where the native engine
+  // answers, which it does not outside the app.
+  assert.deepEqual(await rowsOf("terminal"), [
+    "terminal.font",
+    "terminal.fontSize",
+    "terminal.lineHeight",
+    "terminal.ligatures",
+    "terminal.cursor",
+    "terminal.cursorBlink",
+    "terminal.scrollback",
+    "terminal.clipboard",
+    "terminal.blocks",
+    "terminal.bell",
+  ]);
+  assert.deepEqual(await rowsOf("shell"), ["shell.default", "shell.login"]);
+  assert.deepEqual(await rowsOf("keyboard"), []);
+  assert.deepEqual(await rowsOf("advanced"), ["advanced.sidebar", "advanced.diagnostics"]);
+});

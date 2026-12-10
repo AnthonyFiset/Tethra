@@ -1,4 +1,13 @@
-import { useEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Keyboard,
   Monitor,
@@ -64,14 +73,22 @@ import { Dialog } from "./ui/Dialog";
 import { ErrorBanner, Field } from "./ui/Field";
 import { applyTerminalPrefs } from "../terminal/registry";
 import { isNativeMetalAvailable } from "../terminal/nativeMetal";
+import {
+  attachSettingsDialog,
+  type SettingsRow,
+  type SettingsSectionId,
+  type SettingsTarget,
+} from "./settings/openSettings";
 
-export type SettingsSectionId =
-  | "general"
-  | "appearance"
-  | "terminal"
-  | "shell"
-  | "keyboard"
-  | "advanced";
+export type { SettingsSectionId } from "./settings/openSettings";
+
+/**
+ * The row a request asked for (openSettings), for the row with that address
+ * to act on; `leave` forgets it once the user has moved on.
+ */
+const RowTarget = createContext<{ target?: SettingsTarget; leave: () => void }>({
+  leave: () => undefined,
+});
 
 /** Former settings sections that are now first-class surfaces. */
 export type MigratedSettingsSection = "vault" | "sync" | "ai" | "agents";
@@ -194,11 +211,29 @@ export function SettingsModal({
 }: SettingsModalProps): React.JSX.Element | null {
   const chrome = useChrome();
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
+  const [target, setTarget] = useState<SettingsTarget>();
   const pageShell = chrome !== "mac";
 
-  useEffect(() => {
+  // Both run before paint and in this order, so that Settings opened for a
+  // row shows that row at once, in its own section.
+  useLayoutEffect(() => {
     if (open) setSection(initialSection);
+    else setTarget(undefined);
   }, [open, initialSection]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    return attachSettingsDialog((next) => {
+      setSection(next.section);
+      setTarget(next);
+    });
+  }, [open]);
+
+  const leaveTarget = useCallback(() => setTarget(undefined), []);
+  const rowTarget = useMemo(
+    () => ({ target, leave: leaveTarget }),
+    [target, leaveTarget],
+  );
 
   useEffect(() => {
     if (!open || !pageShell) return;
@@ -215,16 +250,21 @@ export function SettingsModal({
   if (!open) return null;
 
   const body = (
-    <SettingsBody
-      section={section}
-      setSection={setSection}
-      sidebarCollapsed={sidebarCollapsed}
-      onSidebarCollapsedChange={onSidebarCollapsedChange}
-      onOpenSurface={onOpenSurface}
-      appVersion={appVersion}
-      chrome={chrome}
-      tall={pageShell}
-    />
+    <RowTarget.Provider value={rowTarget}>
+      <SettingsBody
+        section={section}
+        setSection={(id) => {
+          setSection(id);
+          leaveTarget();
+        }}
+        sidebarCollapsed={sidebarCollapsed}
+        onSidebarCollapsedChange={onSidebarCollapsedChange}
+        onOpenSurface={onOpenSurface}
+        appVersion={appVersion}
+        chrome={chrome}
+        tall={pageShell}
+      />
+    </RowTarget.Provider>
   );
 
   if (pageShell) {
@@ -385,6 +425,7 @@ function GeneralSection({
         ))}
       </div>
       <PrefRow
+        row="general.landing"
         title="Default landing"
         detail="Where the main window opens after unlock"
         defaultLabel="Launcher"
@@ -403,6 +444,7 @@ function GeneralSection({
         </select>
       </PrefRow>
       <PrefRow
+        row="general.updates"
         title="Check for updates"
         detail={appVersion ? `Current ${appVersion}` : "Ask the sync host"}
       >
@@ -479,6 +521,7 @@ function AppearanceSection({
   return (
     <div className="flex flex-col gap-4">
       <PrefRow
+        row="appearance.sidebar"
         title="Sidebar"
         detail="Expanded shows labels; rail is icon-only"
         defaultLabel="Expanded"
@@ -494,12 +537,17 @@ function AppearanceSection({
           <option value="rail">Rail</option>
         </select>
       </PrefRow>
-      <PrefRow title="Chrome style" detail="Resolved from the host OS">
+      <PrefRow
+        row="appearance.chrome"
+        title="Chrome style"
+        detail="Resolved from the host OS"
+      >
         <span className="font-mono text-micro text-fg-muted uppercase">
           {chrome}
         </span>
       </PrefRow>
       <PrefRow
+        row="appearance.material"
         title="Window material"
         detail={
           caps?.note ??
@@ -531,6 +579,7 @@ function AppearanceSection({
       {(material === "custom" || material === "vibrant" || material === "acrylic") && (
         <>
           <PrefRow
+            row="appearance.chromeOpacity"
             title="Chrome opacity"
             detail="Sidebar, titlebar, launcher — not the terminal"
             defaultLabel={`${DEFAULTS.chromeOpacity}%`}
@@ -557,6 +606,7 @@ function AppearanceSection({
             </span>
           </PrefRow>
           <PrefRow
+            row="appearance.terminalOpacity"
             title="Terminal opacity"
             detail="Kept opaque for WebGL stability (reserved)"
             defaultLabel="100%"
@@ -622,6 +672,7 @@ function TerminalSection(): React.JSX.Element {
     <div className="flex flex-col gap-4">
       {metalAvailable && (
         <PrefRow
+          row="terminal.renderer"
           title="Terminal engine"
           detail="Native Metal GPU renders directly via CoreText & CAMetalLayer (applies to new tabs)"
           defaultLabel="Auto (Metal)"
@@ -646,6 +697,7 @@ function TerminalSection(): React.JSX.Element {
         </PrefRow>
       )}
       <PrefRow
+        row="terminal.font"
         title="Font family"
         detail="Monospace stack for the terminal"
         defaultLabel={DEFAULTS.fontFamily}
@@ -672,6 +724,7 @@ function TerminalSection(): React.JSX.Element {
         </select>
       </PrefRow>
       <PrefRow
+        row="terminal.fontSize"
         title="Font size"
         detail="Live terminals update immediately"
         defaultLabel={`${DEFAULTS.fontSize}px`}
@@ -695,6 +748,7 @@ function TerminalSection(): React.JSX.Element {
         </span>
       </PrefRow>
       <PrefRow
+        row="terminal.lineHeight"
         title="Line height"
         detail="Spacing between terminal rows"
         defaultLabel={String(DEFAULTS.lineHeight)}
@@ -719,6 +773,7 @@ function TerminalSection(): React.JSX.Element {
         </span>
       </PrefRow>
       <ToggleRow
+        row="terminal.ligatures"
         title="Ligatures"
         detail="Coding ligatures in JetBrains Mono"
         defaultOn={DEFAULTS.ligatures}
@@ -730,6 +785,7 @@ function TerminalSection(): React.JSX.Element {
         }}
       />
       <PrefRow
+        row="terminal.cursor"
         title="Cursor style"
         detail="Block, underline, or bar"
         defaultLabel={DEFAULTS.cursorStyle}
@@ -755,6 +811,7 @@ function TerminalSection(): React.JSX.Element {
         </select>
       </PrefRow>
       <ToggleRow
+        row="terminal.cursorBlink"
         title="Cursor blink"
         detail="Blinking cursor"
         defaultOn={DEFAULTS.cursorBlink}
@@ -766,6 +823,7 @@ function TerminalSection(): React.JSX.Element {
         }}
       />
       <PrefRow
+        row="terminal.scrollback"
         title="Scrollback"
         detail="Lines retained above the viewport"
         defaultLabel={`${DEFAULTS.scrollback.toLocaleString()} lines`}
@@ -792,6 +850,7 @@ function TerminalSection(): React.JSX.Element {
         </select>
       </PrefRow>
       <ToggleRow
+        row="terminal.clipboard"
         title="Copy on select"
         detail="Copy selection to the clipboard automatically"
         defaultOn={DEFAULTS.copyOnSelect}
@@ -803,6 +862,7 @@ function TerminalSection(): React.JSX.Element {
         }}
       />
       <ToggleRow
+        row="terminal.blocks"
         title="Command bar & block headers"
         detail="Warp-style bottom input box and OSC 133 block overlays (off = direct terminal)"
         defaultOn={DEFAULTS.blocksUi}
@@ -814,6 +874,7 @@ function TerminalSection(): React.JSX.Element {
         }}
       />
       <ToggleRow
+        row="terminal.bell"
         title="Audible bell"
         detail="Stored preference — visual BEL handling comes with notifications"
         defaultOn={DEFAULTS.bell}
@@ -855,6 +916,7 @@ function ShellSection(): React.JSX.Element {
   return (
     <div className="flex flex-col gap-4">
       <PrefRow
+        row="shell.default"
         title="Default local shell"
         detail="Empty uses $SHELL / system default. Applies to new local terminals."
         defaultLabel="System"
@@ -874,6 +936,7 @@ function ShellSection(): React.JSX.Element {
         />
       </PrefRow>
       <ToggleRow
+        row="shell.login"
         title="Login shell"
         detail="Pass -l when spawning the local shell"
         defaultOn={DEFAULTS.loginShell}
@@ -960,7 +1023,11 @@ function AdvancedSection({
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-4">
-      <PrefRow title="Reset sidebar" detail="Expand the sidebar and clear rail mode">
+      <PrefRow
+        row="advanced.sidebar"
+        title="Reset sidebar"
+        detail="Expand the sidebar and clear rail mode"
+      >
         <Button variant="subtle" onClick={onResetSidebar}>
           Reset
         </Button>
@@ -982,6 +1049,7 @@ function AdvancedSection({
         </div>
       </div>
       <PrefRow
+        row="advanced.diagnostics"
         title="Export diagnostics"
         detail="Copies version and platform info to the clipboard"
       >
@@ -1005,20 +1073,54 @@ function AdvancedSection({
 }
 
 function PrefRow({
+  row,
   title,
   detail,
   defaultLabel,
   onReset,
   children,
 }: {
+  /** The address openSettings finds this row by. */
+  row: SettingsRow;
   title: string;
   detail: string;
   defaultLabel?: string;
   onReset?: () => void;
   children: React.ReactNode;
 }): React.JSX.Element {
+  const { target, leave } = useContext(RowTarget);
+  const wanted = target?.row === row;
+  const element = useRef<HTMLDivElement>(null);
+
+  // A request asked for this row: bring it into view and put the focus on
+  // its control, so that the next key press acts on it. `target` is a new
+  // object for every request, which makes a repeated one count.
+  useLayoutEffect(() => {
+    const node = element.current;
+    if (!wanted || !node) return;
+    node.scrollIntoView({ block: "center" });
+    const control = node.querySelector<HTMLElement>(
+      "[data-settings-control] :is(button, select, input, textarea):not(:disabled)",
+    );
+    (control ?? node).focus({ preventScroll: true });
+  }, [wanted, target]);
+
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-elevated px-4 py-3">
+    <div
+      ref={element}
+      data-settings-row={row}
+      // Focusable only while it is asked for, for a row without a control.
+      tabIndex={wanted ? -1 : undefined}
+      onBlur={(event) => {
+        if (wanted && !event.currentTarget.contains(event.relatedTarget)) {
+          leave();
+        }
+      }}
+      className={cn(
+        "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-elevated px-4 py-3 outline-none",
+        wanted && "ring-2 ring-accent/50",
+      )}
+    >
       <div className="min-w-0 flex-1">
         <div className="text-ui font-medium text-fg">{title}</div>
         <div className="text-micro text-fg-subtle">{detail}</div>
@@ -1039,18 +1141,22 @@ function PrefRow({
           </button>
         )}
       </div>
-      <div className="flex items-center gap-2">{children}</div>
+      <div data-settings-control className="flex items-center gap-2">
+        {children}
+      </div>
     </div>
   );
 }
 
 function ToggleRow({
+  row,
   title,
   detail,
   defaultOn,
   checked,
   onChange,
 }: {
+  row: SettingsRow;
   title: string;
   detail: string;
   defaultOn: boolean;
@@ -1059,6 +1165,7 @@ function ToggleRow({
 }): React.JSX.Element {
   return (
     <PrefRow
+      row={row}
       title={title}
       detail={detail}
       defaultLabel={defaultOn ? "On" : "Off"}
