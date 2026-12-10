@@ -20,6 +20,7 @@
 
 pub mod geometry;
 pub mod panic_guard;
+pub mod paste;
 pub mod theme;
 pub mod vt;
 

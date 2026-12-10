@@ -26,6 +26,7 @@ use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 use parking_lot::Mutex;
 
 use crate::geometry::{MAX_GRID_COLS, MAX_GRID_ROWS};
+use crate::paste::{PasteTarget, encode_paste, sanitize_paste};
 use crate::theme::{Rgba, TerminalPalette};
 
 const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
@@ -679,25 +680,25 @@ impl TerminalEngine {
         self.term.selection_to_string().filter(|s| !s.is_empty())
     }
 
-    /// Format text for pasting into the PTY honoring bracketed paste mode,
-    /// CR line-ending normalization, and breakout defense.
+    /// What a paste is written to right now. Markers go around it when
+    /// bracketed paste is on, and the receiver is then taken to read the
+    /// paste as one block.
+    pub fn paste_target(&self) -> PasteTarget {
+        let wrap = self.bracketed_paste_active();
+        PasteTarget {
+            wrap,
+            line_safe: wrap,
+        }
+    }
+
+    /// The bytes a paste of `text` writes to the PTY right now: cleaned, with
+    /// CR line ends, and inside markers when bracketed paste is on.
     pub fn format_paste(&self, text: &str) -> Vec<u8> {
-        if text.is_empty() {
+        let paste = sanitize_paste(text);
+        if paste.bytes() == 0 {
             return Vec::new();
         }
-        let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
-        if self.bracketed_paste_active() {
-            let safe = normalized.replace("\x1b[201~", "");
-            let mut out = Vec::with_capacity(safe.len() + 12);
-            out.extend_from_slice(b"\x1b[200~");
-            out.extend_from_slice(safe.as_bytes());
-            out.extend_from_slice(b"\x1b[201~");
-            out
-        } else {
-            // Without bracketed paste, strip raw ESC sequences so pasted text
-            // cannot inject terminal control sequences.
-            strip_ansi_escapes(&normalized).into_bytes()
-        }
+        encode_paste(&paste, self.paste_target())
     }
 
     // ── Search ─────────────────────────────────────────────────────────────
@@ -1020,51 +1021,6 @@ fn brighten_named(
     }
 }
 
-fn strip_ansi_escapes(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1b {
-            i += 1;
-            if i < bytes.len() {
-                match bytes[i] {
-                    b'[' => {
-                        i += 1;
-                        while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
-                            i += 1;
-                        }
-                        if i < bytes.len() {
-                            i += 1;
-                        }
-                    }
-                    b']' => {
-                        i += 1;
-                        while i < bytes.len() {
-                            if bytes[i] == 0x07 {
-                                i += 1;
-                                break;
-                            }
-                            if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
-                                i += 2;
-                                break;
-                            }
-                            i += 1;
-                        }
-                    }
-                    _ => {
-                        i += 1;
-                    }
-                }
-            }
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1121,6 +1077,52 @@ mod tests {
         assert!(eng.bracketed_paste_active());
         let pasted = eng.format_paste("line1\nline2\x1b[201~evil");
         assert_eq!(pasted, b"\x1b[200~line1\rline2evil\x1b[201~");
+    }
+
+    /// How often the end marker of a bracketed paste occurs in `bytes`.
+    fn end_markers(bytes: &[u8]) -> usize {
+        bytes.windows(6).filter(|w| *w == b"\x1b[201~").count()
+    }
+
+    #[test]
+    fn a_paste_cannot_leave_the_bracket() {
+        let hostile = [
+            "a\x1b[201~\nid\n",
+            // Taking the inner marker out joins the pieces around it into a
+            // new one.
+            "a \x1b[20\x1b[201~1~\nid\n",
+            "a\x1b[20\x1b[20\x1b[201~1~1~\nid\n",
+            // So does taking out any other sequence.
+            "a\x1b[20\x1b[0m1~\nid\n",
+            // The one-character form of the introducer.
+            "a\u{9b}201~\nid\n",
+        ];
+        for text in hostile {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.feed(b"\x1b[?2004h");
+            let out = eng.format_paste(text);
+            let shown = String::from_utf8_lossy(&out).into_owned();
+            assert!(
+                out.starts_with(b"\x1b[200~") && out.ends_with(b"\x1b[201~"),
+                "{text:?} -> {shown:?}"
+            );
+            assert_eq!(end_markers(&out), 1, "{text:?} -> {shown:?}");
+            let body = &out[6..out.len() - 6];
+            assert!(
+                !body.contains(&0x1b) && !shown.contains('\u{9b}'),
+                "{text:?} -> {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_paste_carries_no_control_codes() {
+        // Ctrl-C, Ctrl-D, Ctrl-U, Ctrl-Z, DEL and a C1 code.
+        let text = "a\x03b\x04c\x15d\x1ae\x7ff\u{85}g";
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        assert_eq!(eng.format_paste(text), b"abcdefg");
+        eng.feed(b"\x1b[?2004h");
+        assert_eq!(eng.format_paste(text), b"\x1b[200~abcdefg\x1b[201~");
     }
 
     #[test]

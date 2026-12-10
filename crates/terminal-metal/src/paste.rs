@@ -1,0 +1,715 @@
+//! What a paste may write to a PTY, and when the user is asked first.
+//!
+//! Pasted text comes from outside the terminal and is written as if it had
+//! been typed, so it is cleaned before it is sent: nothing in it may end the
+//! bracket a paste is wrapped in, start a control sequence or press a control
+//! key. The xterm.js path applies the same rule, so that both engines send
+//! the same bytes for the same text.
+
+use serde::{Deserialize, Serialize};
+
+/// A paste larger than this is asked about, whatever receives it.
+pub const PASTE_CONFIRM_BYTES: usize = 1024 * 1024;
+/// A paste larger than this is refused.
+pub const PASTE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// How many rounds of sequence removal a text gets. Removing one sequence can
+/// join the text around it into another, so the removal is repeated until
+/// nothing changes; a text built to need more rounds than this is finished by
+/// the final sweep, which leaves no ESC behind in any case.
+const REMOVAL_ROUNDS: usize = 256;
+
+const ESC: u8 = 0x1b;
+const BEL: u8 = 0x07;
+
+/// Clipboard text made safe to write to a PTY, and what was found on the way.
+///
+/// The text has LF line ends and holds no ESC, no C0 control other than TAB
+/// and LF, no DEL and no C1 control. Printable text is never changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasteText {
+    pub text: String,
+    /// Lines the receiver gets. A trailing line end closes the last line; it
+    /// does not start another.
+    pub lines: usize,
+    pub ends_with_newline: bool,
+    /// How many control codes and control sequences were taken out.
+    pub removed: usize,
+    /// Whether the text held a bracketed-paste marker.
+    pub had_paste_marker: bool,
+}
+
+impl PasteText {
+    /// Size of the cleaned text in UTF-8.
+    pub fn bytes(&self) -> usize {
+        self.text.len()
+    }
+}
+
+/// Cleans `input` for writing to a PTY.
+///
+/// Line ends become LF. Bracketed-paste markers and whole CSI, OSC, DCS, SOS,
+/// PM and APC sequences are taken out as units, so that no `[31m` is left
+/// behind, and this is repeated until the text stops changing. Two-character
+/// escapes go next, and last every control code that is left, one at a time,
+/// except TAB and LF.
+pub fn sanitize_paste(input: &str) -> PasteText {
+    let mut text = if input.contains('\r') {
+        input.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        input.to_owned()
+    };
+    let mut removed = 0usize;
+    let mut had_paste_marker = false;
+
+    if text.as_bytes().contains(&ESC) {
+        for _ in 0..REMOVAL_ROUNDS {
+            let markers = remove_sequences(&mut text, paste_marker_end);
+            had_paste_marker |= markers > 0;
+            let units = markers
+                + remove_sequences(&mut text, csi_end)
+                + remove_sequences(&mut text, osc_end)
+                + remove_sequences(&mut text, string_end);
+            removed += units;
+            if units > 0 {
+                continue;
+            }
+            // Only when no longer sequence is left: taking a short escape out
+            // first could cut the head off a longer one and leave its tail.
+            let escapes = remove_sequences(&mut text, short_escape_end);
+            removed += escapes;
+            if escapes == 0 {
+                break;
+            }
+        }
+    }
+
+    if text.chars().any(is_removed_control) {
+        let before = text.chars().count();
+        text.retain(|c| !is_removed_control(c));
+        removed += before - text.chars().count();
+    }
+
+    let ends_with_newline = text.ends_with('\n');
+    let lines = if text.is_empty() {
+        0
+    } else {
+        text.strip_suffix('\n').unwrap_or(&text).split('\n').count()
+    };
+    PasteText {
+        text,
+        lines,
+        ends_with_newline,
+        removed,
+        had_paste_marker,
+    }
+}
+
+/// Every C0 control except TAB and LF, DEL, and the C1 range.
+fn is_removed_control(c: char) -> bool {
+    c.is_control() && c != '\t' && c != '\n'
+}
+
+/// Takes out every sequence `end_of` recognises, scanning once from the left,
+/// and returns how many there were. `end_of(bytes, at)` is asked at each ESC
+/// and answers with the index just past the sequence that starts there.
+///
+/// A sequence starts at an ESC and ends after an ASCII byte, before an ESC or
+/// at the end of the text, so what is left is still whole characters.
+fn remove_sequences(text: &mut String, end_of: fn(&[u8], usize) -> Option<usize>) -> usize {
+    let bytes = text.as_bytes();
+    let mut kept: Option<Vec<u8>> = None;
+    let mut copied = 0;
+    let mut count = 0;
+    let mut at = 0;
+    while let Some(offset) = bytes[at..].iter().position(|&b| b == ESC) {
+        let start = at + offset;
+        match end_of(bytes, start) {
+            Some(end) => {
+                let out = kept.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
+                out.extend_from_slice(&bytes[copied..start]);
+                copied = end;
+                at = end;
+                count += 1;
+            }
+            None => at = start + 1,
+        }
+    }
+    if let Some(mut out) = kept {
+        out.extend_from_slice(&bytes[copied..]);
+        *text = String::from_utf8_lossy(&out).into_owned();
+    }
+    count
+}
+
+/// `ESC [ 200 ~` and `ESC [ 201 ~`.
+fn paste_marker_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let rest = &bytes[at..];
+    let is_marker = rest.len() >= 6
+        && &rest[1..4] == b"[20"
+        && matches!(rest[4], b'0' | b'1')
+        && rest[5] == b'~';
+    is_marker.then_some(at + 6)
+}
+
+/// A complete CSI sequence: parameter bytes, intermediate bytes, a final byte.
+fn csi_end(bytes: &[u8], at: usize) -> Option<usize> {
+    if bytes.get(at + 1) != Some(&b'[') {
+        return None;
+    }
+    let mut i = at + 2;
+    while bytes.get(i).is_some_and(|b| (0x30..=0x3f).contains(b)) {
+        i += 1;
+    }
+    while bytes.get(i).is_some_and(|b| (0x20..=0x2f).contains(b)) {
+        i += 1;
+    }
+    bytes
+        .get(i)
+        .is_some_and(|b| (0x40..=0x7e).contains(b))
+        .then_some(i + 1)
+}
+
+/// An OSC string up to its terminator. One that is never terminated runs to
+/// the next ESC or to the end of the text.
+fn osc_end(bytes: &[u8], at: usize) -> Option<usize> {
+    if bytes.get(at + 1) != Some(&b']') {
+        return None;
+    }
+    let mut i = at + 2;
+    while bytes.get(i).is_some_and(|&b| b != BEL && b != ESC) {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&BEL) {
+        i += 1;
+    } else if bytes.get(i) == Some(&ESC) && bytes.get(i + 1) == Some(&b'\\') {
+        i += 2;
+    }
+    Some(i)
+}
+
+/// A DCS, SOS, PM or APC string up to its terminator, or to the next ESC or
+/// the end of the text.
+fn string_end(bytes: &[u8], at: usize) -> Option<usize> {
+    if !matches!(bytes.get(at + 1), Some(b'P' | b'X' | b'^' | b'_')) {
+        return None;
+    }
+    let mut i = at + 2;
+    while bytes.get(i).is_some_and(|&b| b != ESC) {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&ESC) && bytes.get(i + 1) == Some(&b'\\') {
+        i += 2;
+    }
+    Some(i)
+}
+
+/// A two-character escape, with any intermediate bytes. The introducers of
+/// the longer sequences (`[ ] P X ^ _`) are not final bytes here, so an
+/// unfinished CSI is never half eaten.
+fn short_escape_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let mut i = at + 1;
+    while bytes.get(i).is_some_and(|b| (0x20..=0x2f).contains(b)) {
+        i += 1;
+    }
+    bytes
+        .get(i)
+        .is_some_and(|b| matches!(b, 0x30..=0x4f | 0x51..=0x57 | 0x59 | 0x5a | 0x5c | 0x60..=0x7e))
+        .then_some(i + 1)
+}
+
+/// Why a paste is held until the user has agreed to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PasteReason {
+    /// The receiver runs each line as it arrives.
+    Multiline,
+    /// Control codes were taken out of text bound for such a receiver.
+    ControlsRemoved,
+    /// The text is larger than [`PASTE_CONFIRM_BYTES`].
+    Large,
+}
+
+/// What is done with a cleaned paste.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasteDecision {
+    Send,
+    /// Ask first; the reasons are in the order they are told to the user.
+    Confirm(Vec<PasteReason>),
+    /// Nothing is left to send.
+    Empty,
+    /// Larger than [`PASTE_MAX_BYTES`].
+    TooLarge,
+}
+
+/// What a paste is written to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteTarget {
+    /// The terminal was asked to bracket pastes (DEC 2004).
+    pub wrap: bool,
+    /// The receiver takes the paste as one block. False where each line would
+    /// run as it arrives.
+    pub line_safe: bool,
+}
+
+/// Decides whether `paste` is sent, asked about or refused.
+///
+/// A receiver that is not line-safe treats every line end inside the text as
+/// the Enter key. More than one line is asked about unless `confirm_multiline`
+/// is off. Control codes removed from text for such a receiver are always
+/// asked about: they are the mark of a source that meant harm. So is a paste
+/// over [`PASTE_CONFIRM_BYTES`], for any receiver.
+pub fn decide_paste(paste: &PasteText, line_safe: bool, confirm_multiline: bool) -> PasteDecision {
+    if paste.bytes() == 0 {
+        return PasteDecision::Empty;
+    }
+    if paste.bytes() > PASTE_MAX_BYTES {
+        return PasteDecision::TooLarge;
+    }
+    let mut reasons = Vec::new();
+    if !line_safe {
+        if paste.lines > 1 && confirm_multiline {
+            reasons.push(PasteReason::Multiline);
+        }
+        if paste.removed > 0 {
+            reasons.push(PasteReason::ControlsRemoved);
+        }
+    }
+    if paste.bytes() > PASTE_CONFIRM_BYTES {
+        reasons.push(PasteReason::Large);
+    }
+    if reasons.is_empty() {
+        PasteDecision::Send
+    } else {
+        PasteDecision::Confirm(reasons)
+    }
+}
+
+/// The bytes a paste writes. Line ends become CR, which is what the Enter key
+/// sends. The markers follow `wrap` alone: a multiplexer has the mode on for
+/// its own sake and removes the markers for a pane that did not ask for them.
+///
+/// For a receiver that is not line-safe the text never ends with a line end,
+/// so the last line waits for the user's own Enter.
+pub fn encode_paste(paste: &PasteText, target: PasteTarget) -> Vec<u8> {
+    let text = if target.line_safe {
+        paste.text.as_str()
+    } else {
+        paste.text.trim_end_matches('\n')
+    };
+    let mut out = Vec::with_capacity(text.len() + 12);
+    if target.wrap {
+        out.extend_from_slice(b"\x1b[200~");
+    }
+    out.extend(text.bytes().map(|b| if b == b'\n' { b'\r' } else { b }));
+    if target.wrap {
+        out.extend_from_slice(b"\x1b[201~");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINE_SAFE: PasteTarget = PasteTarget {
+        wrap: true,
+        line_safe: true,
+    };
+    const PLAIN: PasteTarget = PasteTarget {
+        wrap: false,
+        line_safe: false,
+    };
+
+    fn clean(input: &str) -> String {
+        sanitize_paste(input).text
+    }
+
+    /// What may never be in cleaned text, however the input was built.
+    fn assert_pty_safe(text: &str, from: &str) {
+        for c in text.chars() {
+            assert!(
+                c == '\t' || c == '\n' || !c.is_control(),
+                "{:?} left in {text:?}, cleaned from {from:?}",
+                c
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_text_is_not_changed() {
+        for text in [
+            "ls -la",
+            "tab\there",
+            "git commit -m \"it's [done] ~ 100%\"",
+            "echo $((1+2)) && printf '%s\\n' \"$HOME\" | sed -e 's/a/b/g'",
+            "accents é ü, CJK 中文, emoji 😀, combining e\u{301}",
+            "[31m is only text without an ESC before it",
+            "",
+        ] {
+            let paste = sanitize_paste(text);
+            assert_eq!(paste.text, text);
+            assert_eq!(paste.removed, 0, "{text:?}");
+            assert!(!paste.had_paste_marker);
+        }
+    }
+
+    #[test]
+    fn line_ends_become_lf() {
+        assert_eq!(clean("a\r\nb\rc\nd"), "a\nb\nc\nd");
+        assert_eq!(clean("a\r\r\nb"), "a\n\nb");
+        assert_eq!(sanitize_paste("a\r\nb").removed, 0);
+    }
+
+    #[test]
+    fn a_marker_cannot_be_put_together_by_removing_another() {
+        // The end marker, plain.
+        assert_eq!(clean("a\x1b[201~b"), "ab");
+        // Inside itself: one pass would join the outer pieces into a new one.
+        assert_eq!(clean("a\x1b[20\x1b[201~1~b"), "ab");
+        assert_eq!(clean("a\x1b[20\x1b[20\x1b[201~1~1~b"), "ab");
+        // Around another sequence: removing the colour does the joining.
+        assert_eq!(clean("a\x1b[20\x1b[0m1~b"), "ab");
+        assert_eq!(clean("a\x1b[20\x1b]0;t\x071~b"), "ab");
+        // The start marker is no more welcome.
+        assert_eq!(clean("\x1b[200~a"), "a");
+
+        let nested = sanitize_paste("a\x1b[20\x1b[201~1~b");
+        assert!(nested.had_paste_marker);
+        assert_eq!(nested.removed, 2);
+        assert!(!sanitize_paste("a\x1b[0mb").had_paste_marker);
+    }
+
+    #[test]
+    fn control_sequences_go_as_units() {
+        // No litter such as "[31m" or "0;title" is left behind.
+        assert_eq!(clean("\x1b[31mred\x1b[0m"), "red");
+        assert_eq!(clean("\x1b[?2004h\x1b[1;2Hx"), "x");
+        assert_eq!(clean("a\x1b]0;title\x07b"), "ab");
+        assert_eq!(clean("a\x1b]8;;https://example.com\x1b\\b"), "ab");
+        assert_eq!(clean("a\x1bPq#0;2;0;0;0\x1b\\b"), "ab");
+        assert_eq!(
+            clean("a\x1b_apc\x1b\\b\x1b^pm\x1b\\c\x1bXsos\x1b\\d"),
+            "abcd"
+        );
+        assert_eq!(clean("a\x1b7b\x1b8c\x1b(Bd\x1b=e"), "abcde");
+        assert_eq!(sanitize_paste("\x1b[31mred\x1b[0m").removed, 2);
+    }
+
+    #[test]
+    fn an_unfinished_sequence_loses_only_its_escape() {
+        // No final byte: only the ESC goes, the rest is text.
+        assert_eq!(clean("a\x1b[12"), "a[12");
+        assert_eq!(clean("a\x1b"), "a");
+        // A string that is never terminated runs to the end of the text.
+        assert_eq!(clean("a\x1b]0;title"), "a");
+        assert_eq!(clean("a\x1bPdata"), "a");
+        // It stops at an ESC, which starts something of its own.
+        assert_eq!(clean("a\x1b]0;t\x1bPx\x1b\\b"), "ab");
+        // A CSI inside it is taken out first, so the string then runs on.
+        assert_eq!(clean("a\x1b]0;t\x1b[0mb"), "a");
+    }
+
+    #[test]
+    fn control_codes_go_one_at_a_time() {
+        // Ctrl-C, Ctrl-D, Ctrl-U, Ctrl-Z, DEL, NUL, backspace, and the C1
+        // range, which holds the one-character CSI and OSC introducers.
+        let paste =
+            sanitize_paste("a\x03b\x04c\x15d\x1ae\x7ff\x00g\x08h\u{9b}i\u{9d}j\u{80}k\u{9f}l");
+        assert_eq!(paste.text, "abcdefghijkl");
+        assert_eq!(paste.removed, 11);
+        // TAB and the line end stay.
+        assert_eq!(clean("a\tb\nc"), "a\tb\nc");
+        // The character after the C1 range does too.
+        assert_eq!(clean("a\u{a0}b"), "a\u{a0}b");
+    }
+
+    #[test]
+    fn the_report_counts_lines_and_bytes() {
+        let lines = |text: &str| sanitize_paste(text).lines;
+        assert_eq!(lines(""), 0);
+        assert_eq!(lines("a"), 1);
+        assert_eq!(lines("a\n"), 1);
+        assert_eq!(lines("a\nb"), 2);
+        assert_eq!(lines("a\nb\n"), 2);
+        assert_eq!(lines("\n"), 1);
+        assert_eq!(lines("a\n\n"), 2);
+        assert!(sanitize_paste("a\n").ends_with_newline);
+        assert!(!sanitize_paste("a").ends_with_newline);
+        assert_eq!(sanitize_paste("é\n").bytes(), 3);
+        // Text that was nothing but control codes is empty.
+        let only_controls = sanitize_paste("\x1b[201~\x03\x1b[0m");
+        assert_eq!((only_controls.bytes(), only_controls.lines), (0, 0));
+    }
+
+    /// A small deterministic generator, so a failure can be run again.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) as usize
+        }
+    }
+
+    /// Text built from the pieces sequences are made of, in any order.
+    fn hostile_text(rng: &mut Lcg) -> String {
+        const PIECES: &[&str] = &[
+            "\x1b",
+            "[",
+            "]",
+            "20",
+            "0",
+            "1",
+            "~",
+            "\x1b[201~",
+            "\x1b[200~",
+            "\x1b[20",
+            "1~",
+            "\x1b[0m",
+            "\x1b]",
+            "\x07",
+            "\x1b\\",
+            "\\",
+            "P",
+            "X",
+            "^",
+            "_",
+            "\x1bP",
+            "?",
+            ";",
+            " ",
+            "/",
+            "m",
+            "a",
+            "id",
+            "\n",
+            "\r",
+            "\r\n",
+            "\t",
+            "\x03",
+            "\x7f",
+            "\u{9b}",
+            "\u{9d}",
+            "\u{85}",
+            "é",
+            "中",
+            "😀",
+            "(",
+            "B",
+            "c",
+            "@",
+            "`",
+        ];
+        let mut text = String::new();
+        for _ in 0..rng.next() % 24 {
+            text.push_str(PIECES[rng.next() % PIECES.len()]);
+        }
+        text
+    }
+
+    #[test]
+    fn nothing_dangerous_survives_any_nesting() {
+        let mut rng = Lcg(0x7e7a_2004);
+        for _ in 0..20_000 {
+            let text = hostile_text(&mut rng);
+            let paste = sanitize_paste(&text);
+            assert_pty_safe(&paste.text, &text);
+            // Clean text is left alone when it is cleaned again.
+            let again = sanitize_paste(&paste.text);
+            assert_eq!(again.text, paste.text, "from {text:?}");
+            assert_eq!(again.removed, 0, "from {text:?}");
+            // And so are the bytes that go out: one marker pair at most,
+            // around a body without an ESC.
+            for target in [LINE_SAFE, PLAIN] {
+                let out = encode_paste(&paste, target);
+                let body = if target.wrap {
+                    assert!(out.starts_with(b"\x1b[200~") && out.ends_with(b"\x1b[201~"));
+                    &out[6..out.len() - 6]
+                } else {
+                    &out[..]
+                };
+                assert!(
+                    !body.contains(&ESC) && !body.contains(&b'\n'),
+                    "{text:?} -> {:?}",
+                    String::from_utf8_lossy(&out)
+                );
+            }
+        }
+    }
+
+    fn unhex(field: &str) -> Vec<u8> {
+        if field == "-" {
+            return Vec::new();
+        }
+        (0..field.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&field[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    fn decision_name(decision: &PasteDecision) -> String {
+        match decision {
+            PasteDecision::Send => "send".into(),
+            PasteDecision::Empty => "empty".into(),
+            PasteDecision::TooLarge => "tooLarge".into(),
+            PasteDecision::Confirm(reasons) => {
+                let names: Vec<&str> = reasons
+                    .iter()
+                    .map(|reason| match reason {
+                        PasteReason::Multiline => "multiline",
+                        PasteReason::ControlsRemoved => "controlsRemoved",
+                        PasteReason::Large => "large",
+                    })
+                    .collect();
+                format!("confirm:{}", names.join("+"))
+            }
+        }
+    }
+
+    /// Holds this implementation to the recorded answers of the TypeScript
+    /// one, field by field. Returns how many cases were checked.
+    fn check_reference(cases: &str) -> usize {
+        let mut checked = 0;
+        for line in cases.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<&str> = line.split(' ').collect();
+            assert_eq!(fields.len(), 14, "malformed case: {line}");
+            let input = String::from_utf8(unhex(fields[0])).expect("input is UTF-8");
+            let paste = sanitize_paste(&input);
+
+            assert_eq!(paste.text.as_bytes(), unhex(fields[1]), "text of {input:?}");
+            assert_eq!(paste.lines.to_string(), fields[2], "lines of {input:?}");
+            assert_eq!(paste.removed.to_string(), fields[3], "removed of {input:?}");
+            assert_eq!(
+                u8::from(paste.had_paste_marker).to_string(),
+                fields[4],
+                "marker of {input:?}"
+            );
+            assert_eq!(
+                u8::from(paste.ends_with_newline).to_string(),
+                fields[5],
+                "line end of {input:?}"
+            );
+            assert_eq!(paste.bytes().to_string(), fields[6], "size of {input:?}");
+
+            let asked = [(false, true), (false, false), (true, true), (true, false)];
+            for ((line_safe, confirm), expected) in asked.into_iter().zip(&fields[7..11]) {
+                assert_eq!(
+                    decision_name(&decide_paste(&paste, line_safe, confirm)),
+                    *expected,
+                    "decision for {input:?}, line-safe {line_safe}, asking {confirm}"
+                );
+            }
+            let multiplexed = PasteTarget {
+                wrap: true,
+                line_safe: false,
+            };
+            for (target, expected) in [LINE_SAFE, PLAIN, multiplexed]
+                .into_iter()
+                .zip(&fields[11..])
+            {
+                assert_eq!(
+                    encode_paste(&paste, target),
+                    unhex(expected),
+                    "bytes for {input:?} to {target:?}"
+                );
+            }
+            checked += 1;
+        }
+        checked
+    }
+
+    #[test]
+    fn answers_match_the_typescript_implementation() {
+        let checked = check_reference(include_str!("../tests/fixtures/paste-reference.txt"));
+        assert!(checked >= 150, "only {checked} cases were read");
+
+        // A larger file in the same format can be named here.
+        if let Ok(path) = std::env::var("TETHRA_PASTE_REFERENCE") {
+            let cases = std::fs::read_to_string(&path).expect("the named file can be read");
+            println!("{} more cases from {path}", check_reference(&cases));
+        }
+    }
+
+    #[test]
+    fn a_paste_is_sent_asked_about_or_refused() {
+        let decide = |text: &str, line_safe: bool, confirm: bool| {
+            decide_paste(&sanitize_paste(text), line_safe, confirm)
+        };
+        use PasteReason::{ControlsRemoved, Large, Multiline};
+
+        // One line is sent, to anything.
+        assert_eq!(decide("ls", false, true), PasteDecision::Send);
+        assert_eq!(decide("ls\n", false, true), PasteDecision::Send);
+        // Several lines are asked about where they would run one by one.
+        assert_eq!(
+            decide("a\nb", false, true),
+            PasteDecision::Confirm(vec![Multiline])
+        );
+        assert_eq!(decide("a\nb", true, true), PasteDecision::Send);
+        // The question can be turned off.
+        assert_eq!(decide("a\nb", false, false), PasteDecision::Send);
+        // The one about removed control codes cannot.
+        assert_eq!(
+            decide("a\x03b", false, false),
+            PasteDecision::Confirm(vec![ControlsRemoved])
+        );
+        assert_eq!(
+            decide("a\x03\nb", false, true),
+            PasteDecision::Confirm(vec![Multiline, ControlsRemoved])
+        );
+        // A receiver that takes the paste as one block is not asked about them.
+        assert_eq!(decide("a\x03\nb", true, true), PasteDecision::Send);
+        // Nothing left is nothing to do.
+        assert_eq!(decide("", true, true), PasteDecision::Empty);
+        assert_eq!(decide("\x1b[201~", false, true), PasteDecision::Empty);
+
+        // Size is asked about for any receiver, and refused past the limit.
+        let big = "x".repeat(PASTE_CONFIRM_BYTES + 1);
+        assert_eq!(
+            decide(&big, true, true),
+            PasteDecision::Confirm(vec![Large])
+        );
+        assert_eq!(decide(&big[1..], true, true), PasteDecision::Send);
+        let too_large = PasteText {
+            text: "x".repeat(PASTE_MAX_BYTES + 1),
+            lines: 1,
+            ends_with_newline: false,
+            removed: 0,
+            had_paste_marker: false,
+        };
+        assert_eq!(
+            decide_paste(&too_large, true, true),
+            PasteDecision::TooLarge
+        );
+    }
+
+    #[test]
+    fn the_bytes_follow_the_receiver() {
+        let bytes = |text: &str, target| encode_paste(&sanitize_paste(text), target);
+        // One block: markers, CR for every line end, the last one included.
+        assert_eq!(bytes("a\nb\n", LINE_SAFE), b"\x1b[200~a\rb\r\x1b[201~");
+        // Line by line: no markers, and the last line waits for Enter.
+        assert_eq!(bytes("a\nb\n\n", PLAIN), b"a\rb");
+        assert_eq!(bytes("ls\n", PLAIN), b"ls");
+        // A multiplexer has the mode on for itself: markers, but no last Enter.
+        let multiplexed = PasteTarget {
+            wrap: true,
+            line_safe: false,
+        };
+        assert_eq!(bytes("a\nb\n", multiplexed), b"\x1b[200~a\rb\x1b[201~");
+        assert_eq!(bytes("\n", LINE_SAFE), b"\x1b[200~\r\x1b[201~");
+        assert_eq!(bytes("\n\n", PLAIN), b"");
+        // Text other than line ends goes out byte for byte.
+        assert_eq!(
+            bytes("tab\there é 中 😀", PLAIN),
+            "tab\there é 中 😀".as_bytes()
+        );
+    }
+}
