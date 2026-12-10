@@ -93,8 +93,11 @@ node scripts/replay.mjs list                                # the scenarios and 
 `run` builds the mock UI, serves it on 127.0.0.1 and stops that server at the
 end, also when it is interrupted. Neither engine shows a window or takes the
 keyboard. WebKit keeps its data in memory; Chrome gets a profile directory
-of its own, which is removed, and is driven over a pipe, not a port. One line
-per scenario and engine:
+of its own, which is removed, and is driven over a pipe, not a port. Neither
+can reach past this machine: the WebKit page is held to the server it was
+loaded from (every other request is blocked before it is made), and Chrome
+sends every address that is not local, its own update checks included, to a
+closed local port. One line per scenario and engine:
 
 - `PASS`, or `FAIL` with the check and what it saw.
 - `KNOWN`: the scenario pins a defect that is not fixed yet, and fails the
@@ -108,9 +111,10 @@ per scenario and engine:
 
 The exit code is 1 on any `FAIL` or `ERROR`. The report and a picture of
 each replay are in `target/dev/replay/run/` (`--out DIR` for another place).
-`--url http://127.0.0.1:PORT/` replays into a mock server that is already
-running, `--dev` starts the dev server in place of the build, and `--port N`
-(or `TETHRA_REPLAY_PORT`) fixes the port of the server it starts.
+`--url http://127.0.0.1:PORT/` (or `http://localhost:PORT/`) replays into a
+mock server that is already running, `--dev` starts the dev server in place
+of the build, and `--port N` (or `TETHRA_REPLAY_PORT`) fixes the port of the
+server it starts.
 
 The gate (`scripts/ci-check.sh`) has three steps for the corpus:
 `replay-hygiene` (below), `mark-parity` (the events stored with each
