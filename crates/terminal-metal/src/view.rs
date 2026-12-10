@@ -40,6 +40,7 @@ use objc2_quartz_core::{CALayer, CAMetalLayer};
 use parking_lot::Mutex;
 use uuid::Uuid;
 
+use crate::clipboard::Clipboard;
 use crate::macos::{EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent};
 use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
 use crate::renderer::MetalRenderer;
@@ -51,6 +52,7 @@ pub struct SessionShared {
     pub session_id: Uuid,
     pub engine: Mutex<TerminalEngine>,
     pub config: Mutex<NativeTerminalConfig>,
+    pub clipboard: Arc<dyn Clipboard>,
     pub dirty: AtomicBool,
     pub render_scheduled: AtomicBool,
     pub focused: AtomicBool,
@@ -380,7 +382,7 @@ define_class!(
                     if copy_on_select
                         && let Some(text) = self.ivars().shared.engine.lock().selected_text()
                     {
-                        write_pasteboard(&text);
+                        self.ivars().shared.clipboard.write(&text);
                     }
                 }
             });
@@ -484,7 +486,7 @@ define_class!(
         fn menu_copy(&self, _sender: Option<&AnyObject>) {
             contained("tethraMenuCopy:", (), || {
                 if let Some(text) = self.ivars().shared.engine.lock().selected_text() {
-                    write_pasteboard(&text);
+                    self.ivars().shared.clipboard.write(&text);
                 }
             });
         }
@@ -492,7 +494,7 @@ define_class!(
         #[unsafe(method(tethraMenuPaste:))]
         fn menu_paste(&self, _sender: Option<&AnyObject>) {
             contained("tethraMenuPaste:", (), || {
-                if let Some(text) = read_pasteboard() {
+                if let Some(text) = self.ivars().shared.clipboard.read() {
                     let bytes = self.ivars().shared.engine.lock().format_paste(&text);
                     self.send_user_input(bytes);
                 }
@@ -906,19 +908,22 @@ impl TethraMetalTerminalView {
     }
 }
 
-/// Read UTF-8 string from macOS `NSPasteboard.generalPasteboard`.
-pub fn read_pasteboard() -> Option<String> {
-    let pb = NSPasteboard::generalPasteboard();
-    let ns_type = unsafe { NSPasteboardTypeString };
-    pb.stringForType(ns_type).map(|s| s.to_string())
-}
+/// The clipboard of the Mac: `NSPasteboard.generalPasteboard`.
+pub struct SystemClipboard;
 
-/// Write UTF-8 string to macOS `NSPasteboard.generalPasteboard`.
-pub fn write_pasteboard(text: &str) -> bool {
-    let pb = NSPasteboard::generalPasteboard();
-    pb.clearContents();
-    let ns_type = unsafe { NSPasteboardTypeString };
-    pb.setString_forType(&NSString::from_str(text), ns_type)
+impl Clipboard for SystemClipboard {
+    fn read(&self) -> Option<String> {
+        let pb = NSPasteboard::generalPasteboard();
+        let ns_type = unsafe { NSPasteboardTypeString };
+        pb.stringForType(ns_type).map(|s| s.to_string())
+    }
+
+    fn write(&self, text: &str) -> bool {
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        let ns_type = unsafe { NSPasteboardTypeString };
+        pb.setString_forType(&NSString::from_str(text), ns_type)
+    }
 }
 
 /// Encode macOS AppKit `NSEvent` into VT100/xterm terminal input bytes.

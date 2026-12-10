@@ -27,9 +27,10 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::clipboard::Clipboard;
 use crate::geometry::TerminalRect;
 use crate::panic_guard::contained;
-use crate::view::{SessionShared, TethraMetalTerminalView, read_pasteboard, write_pasteboard};
+use crate::view::{SessionShared, SystemClipboard, TethraMetalTerminalView};
 use crate::vt::{CursorStylePref, TerminalEngine};
 
 pub type EventSink = Arc<dyn Fn(NativeTerminalEvent) + Send + Sync>;
@@ -242,6 +243,7 @@ pub struct NativeTerminalManager {
     sessions: Mutex<HashMap<Uuid, Arc<SessionShared>>>,
     config: Mutex<NativeTerminalConfig>,
     sink: EventSink,
+    clipboard: Arc<dyn Clipboard>,
 }
 
 impl NativeTerminalManager {
@@ -249,10 +251,20 @@ impl NativeTerminalManager {
     where
         F: Fn(NativeTerminalEvent) + Send + Sync + 'static,
     {
+        Self::with_clipboard(sink, Arc::new(SystemClipboard))
+    }
+
+    /// A manager whose sessions copy to and paste from `clipboard` instead of
+    /// the system clipboard.
+    pub fn with_clipboard<F>(sink: F, clipboard: Arc<dyn Clipboard>) -> Arc<Self>
+    where
+        F: Fn(NativeTerminalEvent) + Send + Sync + 'static,
+    {
         let mgr = Arc::new(Self {
             sessions: Mutex::new(HashMap::new()),
             config: Mutex::new(NativeTerminalConfig::default()),
             sink: Arc::new(sink),
+            clipboard,
         });
 
         // Lightweight background blink / DEC 2026 deadline driver (only wakes
@@ -305,6 +317,7 @@ impl NativeTerminalManager {
             session_id,
             engine: Mutex::new(engine),
             config: Mutex::new(config),
+            clipboard: Arc::clone(&self.clipboard),
             dirty: AtomicBool::new(true),
             render_scheduled: AtomicBool::new(false),
             focused: AtomicBool::new(false),
@@ -331,8 +344,9 @@ impl NativeTerminalManager {
         if let Some(text) = outcome.clipboard_store {
             // Write OSC 52 straight to NSPasteboard on the main thread and notify UI.
             let text_clone = text.clone();
+            let clipboard = Arc::clone(&shared.clipboard);
             on_main_async("clipboard write", move |_mtm| {
-                write_pasteboard(&text_clone);
+                clipboard.write(&text_clone);
             });
             shared.emit(NativeTerminalEvent::ClipboardWrite { session_id, text });
         }
@@ -381,6 +395,7 @@ impl NativeTerminalManager {
                     session_id,
                     engine: Mutex::new(engine),
                     config: Mutex::new(cfg),
+                    clipboard: Arc::clone(&self.clipboard),
                     dirty: AtomicBool::new(true),
                     render_scheduled: AtomicBool::new(false),
                     focused: AtomicBool::new(false),
@@ -576,8 +591,9 @@ impl NativeTerminalManager {
             return;
         };
         let bytes = if text.is_empty() {
-            let pb =
-                on_main_sync("read pasteboard", None, |_| read_pasteboard()).unwrap_or_default();
+            let clipboard = Arc::clone(&shared.clipboard);
+            let pb = on_main_sync("read pasteboard", None, move |_| clipboard.read())
+                .unwrap_or_default();
             shared.engine.lock().format_paste(&pb)
         } else {
             shared.engine.lock().format_paste(text)
@@ -610,7 +626,8 @@ impl NativeTerminalManager {
         if text.is_empty() {
             return false;
         }
-        on_main_sync("copy selection", false, move |_mtm| write_pasteboard(&text))
+        let clipboard = Arc::clone(&self.clipboard);
+        on_main_sync("copy selection", false, move |_mtm| clipboard.write(&text))
     }
 
     pub fn clear(&self, session_id: Uuid) {

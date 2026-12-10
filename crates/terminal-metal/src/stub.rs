@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::clipboard::Clipboard;
 use crate::geometry::TerminalRect;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +96,13 @@ pub struct NativeTerminalManager;
 
 impl NativeTerminalManager {
     pub fn new<F>(_sink: F) -> Arc<Self>
+    where
+        F: Fn(NativeTerminalEvent) + Send + Sync + 'static,
+    {
+        Arc::new(Self)
+    }
+
+    pub fn with_clipboard<F>(_sink: F, _clipboard: Arc<dyn Clipboard>) -> Arc<Self>
     where
         F: Fn(NativeTerminalEvent) + Send + Sync + 'static,
     {

@@ -18,6 +18,7 @@
 //!   method support and composed input (Chinese, Japanese, Korean, dead keys)
 //!   does not reach the terminal.
 
+pub mod clipboard;
 pub mod geometry;
 pub mod panic_guard;
 pub mod paste;
@@ -36,6 +37,7 @@ mod view;
 #[cfg(not(target_os = "macos"))]
 mod stub;
 
+pub use clipboard::Clipboard;
 pub use geometry::TerminalRect;
 
 #[cfg(target_os = "macos")]
