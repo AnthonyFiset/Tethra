@@ -19,16 +19,17 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # One line per step: its name, then what it checks. The order is the order of
 # the full gate. The step named "some-name" is the function step_some_name.
 STEPS=(
-  "fmt              Rust code is formatted"
-  "clippy           clippy over the whole workspace, warnings are errors"
-  "bindings         the TypeScript bindings in git are the ones the Rust types generate"
-  "ipc-confinement  only apps/ui/src/lib/ipc.ts imports @tauri-apps"
-  "frontend-build   the frontend type-checks and builds"
-  "tailwind         the built stylesheet has its utility classes"
-  "ui-test          frontend unit tests"
-  "test-tethra      tests of the desktop app crate"
-  "test-core        tests of the portable core that need no server"
-  "core-no-tauri    core does not depend on the Tauri stack"
+  "fmt               Rust code is formatted"
+  "clippy            clippy over the whole workspace, warnings are errors"
+  "bindings          the TypeScript bindings in git are the ones the Rust types generate"
+  "ipc-confinement   only apps/ui/src/lib/ipc.ts imports @tauri-apps"
+  "frontend-build    the frontend type-checks and builds"
+  "tailwind          the built stylesheet has its utility classes"
+  "ui-test           frontend unit tests"
+  "test-tethra       tests of the desktop app crate"
+  "test-core         tests of the portable core that need no server"
+  "test-sync-server  tests of the sync server"
+  "core-no-tauri     core does not depend on the Tauri stack"
 )
 
 step_fmt() {
@@ -94,6 +95,10 @@ step_test_core() {
   # Without --ignored: the tests of this target that need a real sshd are
   # part of scripts/qa-terminal.sh.
   cargo test -p core --test ssh_integration --locked
+}
+
+step_test_sync_server() {
+  cargo test -p tethra-sync-server --locked
 }
 
 step_core_no_tauri() {

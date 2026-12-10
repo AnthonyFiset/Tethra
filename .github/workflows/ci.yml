@@ -57,6 +57,7 @@ jobs:
       - run: scripts/ci-check.sh --step ui-test
       - run: scripts/ci-check.sh --step test-tethra
       - run: scripts/ci-check.sh --step test-core
+      - run: scripts/ci-check.sh --step test-sync-server
       - run: scripts/ci-check.sh --step core-no-tauri
 
   ios-portability:

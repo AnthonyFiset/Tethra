@@ -153,6 +153,7 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.ok(calls.includes("cargo test -p tethra --locked"));
     assert.ok(calls.includes("cargo test -p core --lib --bins --locked"));
     assert.ok(calls.includes("cargo test -p core --test ssh_integration --locked"));
+    assert.ok(calls.includes("cargo test -p tethra-sync-server --locked"));
     assert.equal(calls.includes("npm ci --prefix apps/ui"), false, "dependencies on disk are left alone");
   });
 
