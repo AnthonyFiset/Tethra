@@ -24,15 +24,17 @@
  * UI legible instead of looking like a stack of floating web cards.
  */
 @theme {
-  /* Contrast pass (Anthony, Aug 2026): surfaces lifted a step and text
-     brightened so cards/labels read clearly on #0d0d0d without losing the
-     dark modern look. */
+  /* Contrast pass (Aug 2026): lines and text brightened so cards and labels
+     read clearly on #0d0d0d without losing the dark modern look. The five
+     surface steps are also written on the root element by window materials
+     (lib/materials.ts), where they win over this block; a test holds the two
+     lists together. */
   --color-base: #0d0d0d;
   --color-rail: #111113;
-  --color-surface: #17181a;
-  --color-elevated: #1f2023;
-  --color-hover: #26272b;
-  --color-active: #2e2f34;
+  --color-surface: #141414;
+  --color-elevated: #1b1b1b;
+  --color-hover: #222222;
+  --color-active: #2a2a2a;
 
   --color-line: #2c2d31;
   --color-line-strong: #3f4046;
