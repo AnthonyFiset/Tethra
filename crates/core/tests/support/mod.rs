@@ -324,7 +324,11 @@ impl Lab {
         args.extend(env.iter().map(|(key, value)| format!("{key}={value}")));
         if let Some(tmux) = &tmux {
             let conf = root.join("tmux.conf");
-            fs::write(&conf, persistent_tab_tmux_conf()).expect("tmux conf");
+            // The lab's one line of its own. tmux is a daemon, and a test run
+            // that is killed drops no lab: with this the server ends when its
+            // only client, the lab's terminal, is gone.
+            let lines = format!("{}set -s exit-unattached on\n", persistent_tab_tmux_conf());
+            fs::write(&conf, lines).expect("tmux conf");
             args.push(tmux.display().to_string());
             args.extend(["-L", TMUX_LABEL, "-f"].map(str::to_owned));
             args.push(conf.display().to_string());
@@ -604,6 +608,27 @@ impl Lab {
         );
         let id = self.pane_of(SESSION, "#{pane_id}");
         Some(OtherPane { tmux, id })
+    }
+
+    /// Close the lab's terminal and stop nothing else: what the end of a
+    /// test run that is killed does to a lab.
+    pub fn close_terminal(&mut self) {
+        if let Some(session) = self.session.take() {
+            let _ = session.close();
+        }
+    }
+
+    /// Whether the lab's tmux server stops answering within `limit`.
+    pub fn tmux_server_ends_within(&self, limit: Duration) -> bool {
+        const POLL: Duration = Duration::from_millis(5);
+        let started = Instant::now();
+        while self.try_tmux(&["list-sessions"]).is_some() {
+            if started.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(POLL);
+        }
+        true
     }
 
     fn tmux(&self, args: &[&str]) -> String {

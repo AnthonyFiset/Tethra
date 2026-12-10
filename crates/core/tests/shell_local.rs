@@ -66,6 +66,25 @@ fn prints_a_prompt_mark(shell: Shell) {
     }
 }
 
+/// A test run can be killed before it drops its labs: Ctrl-C, a timeout. A
+/// tmux server is a daemon, so the lab's server, and the shell in it, must
+/// end by themselves once the lab's terminal is gone.
+#[test]
+fn tmux_server_of_a_lab_ends_with_its_terminal() {
+    let Some(mut lab) = Shell::ALL
+        .into_iter()
+        .find_map(|shell| Lab::start(shell, Place::Tmux))
+    else {
+        return;
+    };
+    lab.run_line("echo still-here");
+    lab.close_terminal();
+    assert!(
+        lab.tmux_server_ends_within(Duration::from_secs(5)),
+        "the lab's tmux server outlived the lab's terminal"
+    );
+}
+
 /// The byte-class check is the instrument of every test that runs on the pty
 /// itself. What it lets through and what it stops, case by case.
 #[test]
