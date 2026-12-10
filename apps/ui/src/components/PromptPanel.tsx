@@ -29,7 +29,12 @@ import {
   releaseSessionFocus,
   settleSessionFocus,
 } from "../terminal/input/focus";
-import { runCommandText, runEnded, runStartedAt } from "../terminal/input/runClock";
+import {
+  followRuns,
+  runCommandText,
+  runEnded,
+  runStartedAt,
+} from "../terminal/input/runClock";
 import { displaySafe } from "../terminal/pure/displaySafe";
 import { SessionContextBar } from "./SessionContextBar";
 import "../terminal/input/input.css";
@@ -291,6 +296,19 @@ export function PromptPanel({
   /** The command that is running, and since when, for the status line. */
   const [run, setRun] = useState<{ command: string; since: number } | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  /** Counts the commands whose start mark arrived while the panel was mounted. */
+  const [runStarts, setRunStarts] = useState(0);
+  // The run clock follows the command marks themselves, not what the panel
+  // has drawn. Between two draws a command can end and the next one start,
+  // and that one can clear the screen before the panel looks at it.
+  useEffect(() => {
+    const follow = followRuns(sessionId, sessionHasRunningCommand(sessionId), () =>
+      runningCommand(sessionId),
+    );
+    return subscribeBlockChanges(sessionId, () => {
+      if (follow(sessionHasRunningCommand(sessionId))) setRunStarts((count) => count + 1);
+    });
+  }, [sessionId]);
   useEffect(() => {
     if (!busyWithApp) {
       runEnded(sessionId);
@@ -314,7 +332,8 @@ export function PromptPanel({
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [sessionId, busyWithApp]);
+    // A command that starts while another was still shown is shown at once.
+  }, [sessionId, busyWithApp, runStarts]);
 
   const view = panelView({
     active,

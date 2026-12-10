@@ -55,3 +55,37 @@ export function runCommandText(sessionId: string): string {
 export function runEnded(sessionId: string): void {
   runs.delete(sessionId);
 }
+
+/**
+ * Follows one session's commands by their marks. The caller hands every
+ * change the block tracker reports to the returned function, with whether a
+ * command is running at that moment.
+ *
+ * A command that ended is forgotten at its end mark, and the next one is
+ * remembered at its start mark, while it can still be told apart. Left to the
+ * panel's next draw, a command that was typed ahead and clears the screen at
+ * once would be taken for the one before it.
+ *
+ * `running` is the state when following begins. `seen` reads the running
+ * command's key and name, or null when they cannot be read; it is called only
+ * when a command starts. The returned function says whether one just did.
+ */
+export function followRuns(
+  sessionId: string,
+  running: boolean,
+  seen: () => { key: number; text: string } | null,
+  now: () => number = Date.now,
+): (running: boolean) => boolean {
+  let was = running;
+  return (next) => {
+    if (next === was) return false;
+    was = next;
+    // An end mark ends the command. A start mark begins another one, whatever
+    // is still remembered.
+    runEnded(sessionId);
+    if (!next) return false;
+    const command = seen();
+    runStartedAt(sessionId, command?.key, now(), command?.text);
+    return true;
+  };
+}

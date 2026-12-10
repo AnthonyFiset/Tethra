@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { runCommandText, runEnded, runStartedAt } from "../runClock";
+import { followRuns, runCommandText, runEnded, runStartedAt } from "../runClock";
 
 test("the same command keeps the moment it was first seen", () => {
   assert.equal(runStartedAt("clock-a", 7, 1000), 1000);
@@ -93,4 +93,67 @@ test("a command first seen without a key counts from that moment, and ends like 
   runEnded("clock-h");
   assert.equal(runCommandText("clock-h"), "");
   assert.equal(runStartedAt("clock-h", undefined, 9000), 9000);
+});
+
+/** A follower over stand-ins: what the tracker would show of the command, and the time. */
+function follower(sessionId: string, running: boolean) {
+  const state = { seen: null as { key: number; text: string } | null, now: 0, asked: 0 };
+  const follow = followRuns(
+    sessionId,
+    running,
+    () => {
+      state.asked += 1;
+      return state.seen;
+    },
+    () => state.now,
+  );
+  return { state, follow };
+}
+
+test("a command typed ahead is counted from its own start, under its own name", () => {
+  // The panel has been counting the first command.
+  assert.equal(runStartedAt("clock-i", 1, 1000, "npm run dev"), 1000);
+  const { state, follow } = follower("clock-i", true);
+
+  // One chunk of output: the first command ends, a prompt is drawn, the next
+  // command starts.
+  assert.equal(follow(false), false);
+  assert.equal(runCommandText("clock-i"), "");
+  assert.equal(follow(false), false);
+  state.seen = { key: 2, text: "make test" };
+  state.now = 5000;
+  assert.equal(follow(true), true);
+
+  // That command clears the screen before the panel looks. It can no longer
+  // be told apart, and is still the one that started at its mark.
+  assert.equal(runStartedAt("clock-i", undefined, 6000), 5000);
+  assert.equal(runCommandText("clock-i"), "make test");
+});
+
+test("a start mark begins another command even when nothing can be told about it", () => {
+  assert.equal(runStartedAt("clock-j", 1, 1000, "npm run dev"), 1000);
+  // Following begins at a prompt; what is remembered is from before.
+  const { state, follow } = follower("clock-j", false);
+  state.now = 7000;
+  assert.equal(follow(true), true);
+  assert.equal(runStartedAt("clock-j", undefined, 8000), 7000);
+  assert.equal(runCommandText("clock-j"), "");
+});
+
+test("a change that is no start and no end leaves the clock alone", () => {
+  assert.equal(runStartedAt("clock-k", 4, 1000, "sleep 30"), 1000);
+  const { state, follow } = follower("clock-k", true);
+  state.seen = { key: 9, text: "another" };
+  state.now = 9000;
+  // Output arrives, the program redraws: still running.
+  assert.equal(follow(true), false);
+  assert.equal(follow(true), false);
+  assert.equal(state.asked, 0);
+  assert.equal(runStartedAt("clock-k", 4, 9500), 1000);
+  assert.equal(runCommandText("clock-k"), "sleep 30");
+  // The end is taken once; further changes at the prompt are nothing.
+  assert.equal(follow(false), false);
+  assert.equal(runCommandText("clock-k"), "");
+  assert.equal(follow(false), false);
+  assert.equal(state.asked, 0);
 });
