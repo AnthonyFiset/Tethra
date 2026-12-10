@@ -7,6 +7,8 @@
  */
 
 import type { Terminal } from "@xterm/xterm";
+import { readClipboardText, writeClipboardText } from "../lib/ipc";
+import { installOsc52 } from "./clipboardPolicy";
 import type { InputLane } from "./inputLane";
 import { installNotices, pushNotice, type NoticeInput } from "./notices";
 import {
@@ -48,6 +50,42 @@ export function termPref<K extends keyof TermCorePrefs>(
   return PREF_DEFAULTS[name];
 }
 
+/** The system clipboard, as a feature reaches it. */
+export interface ClipboardAccess {
+  /** The text on the clipboard; empty when it holds none or cannot be read. */
+  readText(): Promise<string>;
+  /** Resolves to whether the text is now on the clipboard. */
+  writeText(text: string): Promise<boolean>;
+}
+
+// The native clipboard, through the app's clipboard plugin: the page's own
+// navigator.clipboard is not reliable inside the app's web view.
+const SYSTEM_CLIPBOARD: ClipboardAccess = {
+  readText: readClipboardText,
+  writeText: writeClipboardText,
+};
+
+/** A row of Settings that a notice can lead to. */
+export type TerminalSettingsRow = "terminal.clipboard";
+
+let settingsOpener: ((row: TerminalSettingsRow) => void) | undefined;
+
+/**
+ * Say how Settings is opened at a row. Until the app has said so, notices
+ * offer no "Settings" action: a button that does nothing is worse than none.
+ */
+export function bindSettingsOpener(
+  open: ((row: TerminalSettingsRow) => void) | undefined,
+): void {
+  settingsOpener = open;
+}
+
+/** The "Settings" action of a notice, leading to `row`, when there is a way there. */
+export function settingsAction(row: TerminalSettingsRow): NoticeInput["action"] {
+  const open = settingsOpener;
+  return open ? { label: "Settings", run: () => open(row) } : undefined;
+}
+
 export interface FeatureContext {
   sessionId: string;
   terminal: Terminal;
@@ -58,29 +96,43 @@ export interface FeatureContext {
   /** The shell's state as of the output parsed so far. */
   prompt(): Readonly<PromptState>;
   pref<K extends keyof TermCorePrefs>(name: K): TermCorePrefs[K];
+  /** The system clipboard. A feature reaches it only through here. */
+  clipboard: ClipboardAccess;
+  /** A notice's route to a row of Settings; absent while there is none. */
+  settingsAction(row: TerminalSettingsRow): NoticeInput["action"];
   /** Register something to dispose when the terminal is disposed. */
   onDispose(d: { dispose(): void }): void;
 }
 
-/** What only the terminal's owner can supply; the rest is filled in here. */
+/**
+ * What only the terminal's owner can supply. It may also stand in for the
+ * app's preferences and clipboard, as a test does; the rest is filled in here.
+ */
 export type FeatureHost = Pick<
   FeatureContext,
   "sessionId" | "terminal" | "lane" | "onDispose"
->;
+> &
+  Partial<Pick<FeatureContext, "pref" | "clipboard">>;
 
 /** In this fixed order; a feature may rely on the ones before it. */
 const FEATURES: Array<(ctx: FeatureContext) => void> = [
   installPromptState,
   installNotices,
+  installOsc52,
 ];
 
 /** Install every feature on a new terminal and return the context they share. */
 export function installFeatures(host: FeatureHost): FeatureContext {
   const ctx: FeatureContext = {
-    ...host,
+    sessionId: host.sessionId,
+    terminal: host.terminal,
+    lane: host.lane,
+    onDispose: host.onDispose,
     notify: (notice) => pushNotice({ ...notice, sessionId: host.sessionId }),
     prompt: () => getPromptState(host.sessionId),
-    pref: termPref,
+    pref: host.pref ?? termPref,
+    clipboard: host.clipboard ?? SYSTEM_CLIPBOARD,
+    settingsAction,
   };
   for (const install of FEATURES) install(ctx);
   return ctx;

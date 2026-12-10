@@ -1,4 +1,3 @@
-import { ClipboardAddon } from "@xterm/addon-clipboard";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
@@ -6,11 +5,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import {
-  readClipboardText,
-  sendTerminalInput,
-  writeClipboardText,
-} from "../lib/ipc";
+import { sendTerminalInput, writeClipboardText } from "../lib/ipc";
 import {
   DEFAULTS,
   getTerminalBlocksUi,
@@ -79,7 +74,6 @@ interface TerminalRecord {
   search: SearchAddon;
   serialize: SerializeAddon;
   webgl?: WebglAddon;
-  clipboard?: ClipboardAddon;
   unicode11?: Unicode11Addon;
   resizeTimer?: number;
   /** Last OSC 7 working directory, when the shell reports one. */
@@ -376,15 +370,6 @@ export function createTerminal(
   terminal.loadAddon(unicode11);
   terminal.unicode.activeVersion = "11";
 
-  // Route OSC 52 clipboard requests through Tauri's native NSPasteboard plugin
-  // instead of WKWebView's flaky navigator.clipboard.
-  const clipboard = new ClipboardAddon(undefined, {
-    readText: () => readClipboardText(),
-    writeText: (_selection, text) =>
-      writeClipboardText(text).then(() => undefined),
-  });
-  terminal.loadAddon(clipboard);
-
   const serialize = new SerializeAddon();
   terminal.loadAddon(serialize);
 
@@ -610,7 +595,6 @@ export function createTerminal(
     fit,
     search,
     serialize,
-    clipboard,
     unicode11,
     syncFilter: new SyncClearFilter(),
     tui: freshTuiState(),
@@ -1136,7 +1120,6 @@ export function disposeTerminal(sessionId: string): void {
     disposable.dispose();
   }
   record.serialize.dispose();
-  record.clipboard?.dispose();
   record.unicode11?.dispose();
   record.webgl?.dispose();
   record.terminal.dispose();
