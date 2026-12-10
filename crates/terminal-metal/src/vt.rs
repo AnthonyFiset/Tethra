@@ -499,8 +499,8 @@ pub struct TerminalEngine {
     /// Last reported CWD / git branch.
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
-    /// Bracketed paste was on when the last prompt began and nothing has
-    /// asked for it since. See [`TerminalEngine::paste_target`].
+    /// A prompt has begun and nothing has asked for bracketed paste since.
+    /// See [`TerminalEngine::paste_target`].
     paste_mode_unvouched: bool,
     /// The session runs inside a terminal multiplexer.
     multiplexed: bool,
@@ -719,8 +719,9 @@ impl TerminalEngine {
     /// agent exited without closing DEC 2026 sync or leaving alt screen.
     ///
     /// A prompt also ends what the program before it said about pastes: if
-    /// bracketed paste is still on, it was that program's output that switched
-    /// it on, and the shell now reading may not know the mode at all.
+    /// bracketed paste is on, or comes on later without being asked for
+    /// again, it was that program's output that switched it on, and the shell
+    /// now reading may not know the mode at all.
     pub fn recover_at_prompt_boundary(&mut self) -> bool {
         let mut changed = false;
         if self.in_sync {
@@ -732,9 +733,10 @@ impl TerminalEngine {
                 .advance(&mut self.term, b"\x1b[?2026l\x1b[?1049l\x1b[?25h");
             changed = true;
         }
-        if self.bracketed_paste_active() {
-            self.paste_mode_unvouched = true;
-        }
+        // Whatever the mode is now: the parser can still be holding output
+        // from before this prompt, and a request in it takes effect when the
+        // parser lets go, which can be long after the prompt began.
+        self.paste_mode_unvouched = true;
         self.prompt_epoch = self.prompt_epoch.wrapping_add(1);
         // A read that was asked for before this prompt and has not been
         // handed out yet is not answered: the program that asked is gone.
@@ -1420,6 +1422,77 @@ mod tests {
         assert_eq!(
             zsh.plan_paste("id\nwhoami\n", true, &[]),
             PastePlan::Send(b"\x1b[200~id\rwhoami\r\x1b[201~".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_request_the_parser_held_back_does_not_vouch_when_it_lands() {
+        // A frame of synchronized output that ends in a way the parser does
+        // not take as its end leaves the parser holding everything after it,
+        // a request for bracketed paste included. The prompt begins with the
+        // mode still off, and the request lands later: when the screen is
+        // cleared, or when enough output has gone by.
+        let held_back: [&[u8]; 3] = [
+            b"\x1b]133;C\x07\x1b[?2026h\x1b[?25;2026l\x1b[?2004hdone\r\n",
+            b"\x1b]133;C\x07\x1b[?2026;25h\x1b[?2026;25l\x1b[?2004hdone\r\n",
+            b"\x1b]133;C\x07\x1b[?2026h\x1b[?2026;2004l\x1b[?2004h\r\n",
+        ];
+        let two_lines_are_asked_about = |eng: &TerminalEngine, when: &str| {
+            assert!(!eng.paste_target().line_safe, "{when}");
+            assert!(
+                matches!(
+                    eng.plan_paste("id\nwhoami\n", true, &[]),
+                    PastePlan::Confirm { reasons, .. } if reasons == [PasteReason::Multiline]
+                ),
+                "{when}"
+            );
+        };
+        for output in held_back {
+            // bash 3.2 never asks for the mode itself.
+            let mut cleared = TerminalEngine::with_defaults(80, 24);
+            feed_with_prompt_boundaries(&mut cleared, output);
+            feed_with_prompt_boundaries(&mut cleared, PROMPT_MARKS);
+            cleared.feed(b"$ ");
+            two_lines_are_asked_about(&cleared, "at the prompt");
+            cleared.clear_scrollback();
+            assert_eq!(cleared.paste_target(), UNBRACKETED, "after a clear");
+            two_lines_are_asked_about(&cleared, "after a clear");
+
+            let mut flooded = TerminalEngine::with_defaults(80, 24);
+            feed_with_prompt_boundaries(&mut flooded, output);
+            feed_with_prompt_boundaries(&mut flooded, PROMPT_MARKS);
+            flooded.feed(b"$ ");
+            for _ in 0..3 {
+                flooded.feed(&vec![b'x'; 1024 * 1024]);
+            }
+            assert_eq!(flooded.paste_target(), UNBRACKETED, "after a flood");
+            two_lines_are_asked_about(&flooded, "after a flood");
+        }
+
+        // The same when the frame and the request come in separate reads.
+        let mut split = TerminalEngine::with_defaults(80, 24);
+        split.feed(b"\x1b]133;C\x07\x1b[?2026h");
+        split.feed(b"\x1b[?25;2026l\x1b[?2004h");
+        split.feed(b"done\r\n");
+        feed_with_prompt_boundaries(&mut split, PROMPT_MARKS);
+        split.feed(b"$ ");
+        split.clear_scrollback();
+        assert_eq!(split.paste_target(), UNBRACKETED, "split over reads");
+        two_lines_are_asked_about(&split, "split over reads");
+
+        // A shell that asks at its prompt is still taken at its word once
+        // what the parser held has landed.
+        let mut zsh = TerminalEngine::with_defaults(80, 24);
+        feed_with_prompt_boundaries(&mut zsh, held_back[0]);
+        feed_with_prompt_boundaries(&mut zsh, PROMPT_MARKS);
+        zsh.feed(b"% \x1b[?2004h");
+        zsh.clear_scrollback();
+        assert_eq!(
+            zsh.paste_target(),
+            PasteTarget {
+                wrap: true,
+                line_safe: true
+            }
         );
     }
 
