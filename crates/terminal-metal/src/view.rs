@@ -43,8 +43,9 @@ use uuid::Uuid;
 use crate::clipboard::Clipboard;
 use crate::macos::{EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent};
 use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
+use crate::paste::{PasteOutcome, PasteReason};
 use crate::renderer::MetalRenderer;
-use crate::vt::TerminalEngine;
+use crate::vt::{PastePlan, TerminalEngine};
 
 /// Shared per-session state accessed by both the main-thread `NSView` and
 /// background Tokio PTY reader tasks.
@@ -70,6 +71,40 @@ impl SessionShared {
                 session_id: self.session_id,
                 data,
             });
+        }
+    }
+
+    /// Pastes `text` into the session: cleans it, then writes it to the PTY,
+    /// or holds it when the user has to agree first. `confirmed` are the
+    /// reasons the user has already agreed to.
+    pub fn paste(&self, text: &str, confirmed: &[PasteReason]) -> PasteOutcome {
+        let confirm_multiline = self.config.lock().confirm_multiline_paste;
+        let plan = self
+            .engine
+            .lock()
+            .plan_paste(text, confirm_multiline, confirmed);
+        match plan {
+            PastePlan::Send(bytes) => {
+                {
+                    let mut eng = self.engine.lock();
+                    eng.clear_selection();
+                    eng.scroll_to_bottom();
+                }
+                // 4 KiB at a time, so that a large paste does not overflow
+                // the buffers of the PTY or of an SSH channel.
+                for chunk in bytes.chunks(4096) {
+                    self.send_input(chunk.to_vec());
+                }
+                PasteOutcome::Sent { bytes: bytes.len() }
+            }
+            PastePlan::Confirm { paste, reasons } => PasteOutcome::NeedsConfirm {
+                lines: paste.lines,
+                removed: paste.removed,
+                text: paste.text,
+                reasons,
+            },
+            PastePlan::Empty => PasteOutcome::Empty,
+            PastePlan::TooLarge { bytes } => PasteOutcome::TooLarge { bytes },
         }
     }
 }
@@ -494,9 +529,28 @@ define_class!(
         #[unsafe(method(tethraMenuPaste:))]
         fn menu_paste(&self, _sender: Option<&AnyObject>) {
             contained("tethraMenuPaste:", (), || {
-                if let Some(text) = self.ivars().shared.clipboard.read() {
-                    let bytes = self.ivars().shared.engine.lock().format_paste(&text);
-                    self.send_user_input(bytes);
+                let ivars = self.ivars();
+                let Some(text) = ivars.shared.clipboard.read() else {
+                    return;
+                };
+                match ivars.shared.paste(&text, &[]) {
+                    PasteOutcome::Sent { .. } => {
+                        ivars.last_activity.set(Instant::now());
+                        ivars.cursor_blink_on.set(true);
+                        self.render_now();
+                    }
+                    // The user has to agree first, and the app's window is
+                    // where they are asked: the paste is handed over to it.
+                    PasteOutcome::NeedsConfirm { .. } => {
+                        ivars.shared.emit(NativeTerminalEvent::Action {
+                            session_id: ivars.shared.session_id,
+                            action: NativeTerminalAction::Paste,
+                        });
+                    }
+                    PasteOutcome::TooLarge { bytes } => {
+                        tracing::warn!(bytes, "a paste from the context menu was too large");
+                    }
+                    PasteOutcome::Empty | PasteOutcome::NoSession => {}
                 }
             });
         }

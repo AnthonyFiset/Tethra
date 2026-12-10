@@ -30,6 +30,7 @@ use uuid::Uuid;
 use crate::clipboard::Clipboard;
 use crate::geometry::TerminalRect;
 use crate::panic_guard::contained;
+use crate::paste::{PasteOutcome, PasteReason};
 use crate::view::{SessionShared, SystemClipboard, TethraMetalTerminalView};
 use crate::vt::{CursorStylePref, TerminalEngine};
 
@@ -45,6 +46,14 @@ pub struct NativeTerminalConfig {
     pub cursor_blink: bool,
     pub scrollback: usize,
     pub copy_on_select: bool,
+    /// Ask before a paste of several lines goes to a receiver that would run
+    /// each line as it arrives. On unless it is sent as false.
+    #[serde(default = "enabled")]
+    pub confirm_multiline_paste: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 impl Default for NativeTerminalConfig {
@@ -57,6 +66,7 @@ impl Default for NativeTerminalConfig {
             cursor_blink: true,
             scrollback: 10_000,
             copy_on_select: false,
+            confirm_multiline_paste: true,
         }
     }
 }
@@ -586,31 +596,42 @@ impl NativeTerminalManager {
         });
     }
 
-    pub fn paste_text(&self, session_id: Uuid, text: &str) {
+    /// Pastes `text`, or what is on the clipboard when `text` is empty.
+    ///
+    /// The text is cleaned first. It is written to the PTY unless the user
+    /// has to agree to it: then nothing is written and the answer says why.
+    /// The caller asks, and calls again with the cleaned text and the reasons
+    /// the user agreed to in `confirmed`. Whether to ask is decided anew on
+    /// that call, against what the terminal is running by then.
+    pub fn paste_text(
+        &self,
+        session_id: Uuid,
+        text: &str,
+        confirmed: &[PasteReason],
+    ) -> PasteOutcome {
         let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
-            return;
+            return PasteOutcome::NoSession;
         };
-        let bytes = if text.is_empty() {
+        let outcome = if text.is_empty() {
             let clipboard = Arc::clone(&shared.clipboard);
             let pb = on_main_sync("read pasteboard", None, move |_| clipboard.read())
                 .unwrap_or_default();
-            shared.engine.lock().format_paste(&pb)
+            shared.paste(&pb, confirmed)
         } else {
-            shared.engine.lock().format_paste(text)
+            shared.paste(text, confirmed)
         };
-        if bytes.is_empty() {
-            return;
+        if matches!(outcome, PasteOutcome::Sent { .. }) {
+            schedule_render(&shared);
         }
-        {
-            let mut eng = shared.engine.lock();
-            eng.clear_selection();
-            eng.scroll_to_bottom();
+        outcome
+    }
+
+    /// Says whether the session runs inside a terminal multiplexer, where
+    /// bracketed paste being on says nothing about the program in the pane.
+    pub fn set_multiplexed(&self, session_id: Uuid, multiplexed: bool) {
+        if let Some(shared) = self.sessions.lock().get(&session_id).cloned() {
+            shared.engine.lock().set_multiplexed(multiplexed);
         }
-        // Chunk large pastes at 4 KiB to avoid overflowing PTY/SSH buffers.
-        for chunk in bytes.chunks(4096) {
-            shared.send_input(chunk.to_vec());
-        }
-        schedule_render(&shared);
     }
 
     pub fn get_selection(&self, session_id: Uuid) -> String {

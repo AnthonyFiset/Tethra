@@ -308,6 +308,27 @@ pub fn encode_paste(paste: &PasteText, target: PasteTarget) -> Vec<u8> {
     out
 }
 
+/// What became of a request to paste.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasteOutcome {
+    /// Written to the PTY.
+    Sent { bytes: usize },
+    /// Held: nothing was written. `text` is the cleaned text, which is what
+    /// the user is shown and what is pasted when they agree.
+    NeedsConfirm {
+        text: String,
+        lines: usize,
+        removed: usize,
+        reasons: Vec<PasteReason>,
+    },
+    /// Nothing was left to paste after cleaning, or the clipboard held no text.
+    Empty,
+    /// Larger than [`PASTE_MAX_BYTES`]; nothing was written.
+    TooLarge { bytes: usize },
+    /// There is no such session.
+    NoSession,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

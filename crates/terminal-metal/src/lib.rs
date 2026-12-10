@@ -39,6 +39,7 @@ mod stub;
 
 pub use clipboard::Clipboard;
 pub use geometry::TerminalRect;
+pub use paste::{PasteOutcome, PasteReason};
 
 #[cfg(target_os = "macos")]
 pub use macos::{

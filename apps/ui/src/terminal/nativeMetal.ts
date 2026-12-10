@@ -16,7 +16,7 @@ import {
   nativeTerminalDispose,
   nativeTerminalFocus,
   nativeTerminalGetSelection,
-  nativeTerminalPaste,
+  nativeTerminalPasteChecked,
   nativeTerminalRecentText,
   nativeTerminalReset,
   nativeTerminalSearch,
@@ -25,6 +25,8 @@ import {
   nativeTerminalSetVisible,
   nativeTerminalUpdateConfig,
   onNativeTerminalEvent,
+  type NativePasteOutcome,
+  type NativePasteReason,
   type NativeTerminalAction,
   type NativeTerminalConfig,
   type NativeTerminalRect,
@@ -76,6 +78,98 @@ type NativeGlobalHandlers = {
 };
 
 let globalHandlers: NativeGlobalHandlers = {};
+
+/** A paste that waits for the user's word. */
+export interface NativePasteQuestion {
+  sessionId: string;
+  /** The cleaned text: what is sent when the user agrees. */
+  text: string;
+  lines: number;
+  bytes: number;
+  /** How many control codes and control sequences were taken out. */
+  removed: number;
+  reasons: NativePasteReason[];
+}
+
+/** Asks the user about a held paste. True, and only true, means they agree. */
+export type NativePasteConfirm = (
+  question: NativePasteQuestion,
+) => boolean | Promise<boolean>;
+
+let pasteConfirm: NativePasteConfirm | null = null;
+
+/**
+ * Names what asks the user about a paste the native engine holds back:
+ * several lines bound for a shell that would run each as it arrives, text
+ * that control codes were taken out of, or a very large text. Null takes it
+ * away again.
+ */
+export function setNativePasteConfirm(confirm: NativePasteConfirm | null): void {
+  pasteConfirm = confirm;
+}
+
+/**
+ * The one place a held paste is put to the user. While nothing has been named
+ * to ask them, the paste goes ahead as every paste did before the engine
+ * held any back; the text is cleaned either way.
+ */
+async function confirmNativePaste(
+  question: NativePasteQuestion,
+): Promise<boolean> {
+  if (!pasteConfirm) return true;
+  try {
+    return (await pasteConfirm(question)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** The settings of the native engine that are not about its look. */
+export interface NativeMetalSafetyPrefs {
+  /** Ask before several lines go to a shell that would run each as it arrives. */
+  confirmMultilinePaste: boolean;
+}
+
+/** What the native engine is configured with. */
+export type NativeMetalConfig = NativeTerminalConfig & NativeMetalSafetyPrefs;
+
+type StoredSafetyPrefs = { [K in keyof NativeMetalSafetyPrefs]?: unknown };
+
+let safetyPrefsSource: (() => StoredSafetyPrefs) | null = null;
+
+/**
+ * Names where the paste and clipboard settings are read from. Call
+ * `applyNativeMetalPrefs` when one of them changes.
+ */
+export function setNativeMetalSafetyPrefsSource(
+  source: (() => StoredSafetyPrefs) | null,
+): void {
+  safetyPrefsSource = source;
+}
+
+/** Settings as stored, made into settings the engine can be given. */
+export function normalizeNativeMetalSafetyPrefs(
+  stored: StoredSafetyPrefs,
+): NativeMetalSafetyPrefs {
+  return {
+    // Asking is the safe side: only a stored false switches it off.
+    confirmMultilinePaste: stored.confirmMultilinePaste !== false,
+  };
+}
+
+/**
+ * The paste and clipboard settings of the terminal. They are read here and
+ * nowhere else; while no source is named they have their defaults.
+ */
+function nativeMetalSafetyPrefs(): NativeMetalSafetyPrefs {
+  let stored: StoredSafetyPrefs = {};
+  try {
+    stored = safetyPrefsSource?.() ?? {};
+  } catch {
+    stored = {};
+  }
+  return normalizeNativeMetalSafetyPrefs(stored);
+}
 
 /** Probe macOS Metal GPU availability once at startup. */
 export function initNativeMetalSupport(): Promise<boolean> {
@@ -152,9 +246,10 @@ export function isNativeMetalFocusedInWindow(): boolean {
   );
 }
 
-export function currentNativeTerminalConfig(): NativeTerminalConfig {
+export function currentNativeTerminalConfig(): NativeMetalConfig {
   const family = getTerminalFontFamily().replace(/\s+Variable$/i, "").trim();
   return {
+    ...nativeMetalSafetyPrefs(),
     fontFamily: family || "JetBrains Mono",
     fontSize: getTerminalFontSize(),
     lineHeight: getTerminalLineHeight(),
@@ -297,12 +392,46 @@ export function applyNativeMetalPrefs(): void {
   );
 }
 
+/**
+ * How often one paste is put to the user. A second question is for a reason
+ * that turned up while they read the first: the terminal may run something
+ * else by then.
+ */
+const PASTE_QUESTIONS_MAX = 3;
+
+/**
+ * Pastes `text`, or the clipboard when there is none, into a native terminal.
+ * The engine cleans the text and decides whether the user has to agree; when
+ * they do not agree nothing is written, and the answer is the held paste.
+ */
 export async function pasteNativeMetalText(
   sessionId: string,
   text?: string,
-): Promise<void> {
-  if (!nativeSessions.has(sessionId)) return;
-  await nativeTerminalPaste(sessionId, text);
+): Promise<NativePasteOutcome> {
+  if (!nativeSessions.has(sessionId)) return { kind: "noSession" };
+  const agreed: NativePasteReason[] = [];
+  let outcome = await nativeTerminalPasteChecked(sessionId, text || null, agreed);
+  for (
+    let asked = 0;
+    outcome.kind === "needsConfirm" && asked < PASTE_QUESTIONS_MAX;
+    asked++
+  ) {
+    const { text: cleaned, lines, bytes, removed, reasons } = outcome;
+    const yes = await confirmNativePaste({
+      sessionId,
+      text: cleaned,
+      lines,
+      bytes,
+      removed,
+      reasons,
+    });
+    if (!yes) return outcome;
+    for (const reason of reasons) {
+      if (!agreed.includes(reason)) agreed.push(reason);
+    }
+    outcome = await nativeTerminalPasteChecked(sessionId, cleaned, agreed);
+  }
+  return outcome;
 }
 
 export function copyNativeMetalSelection(sessionId: string): Promise<boolean> {
@@ -425,49 +554,58 @@ function measureRect(
   };
 }
 
+/** Acts on one event from the native engine. */
+export function handleNativeTerminalEvent(event: NativeTerminalUiEvent): void {
+  const rec = nativeSessions.get(event.sessionId);
+  switch (event.kind) {
+    case "focused":
+      if (rec) {
+        focusedNativeSessionId = event.sessionId;
+        // Drop stale focus from any WKWebView <input> so Edit→Copy/Paste
+        // routes cleanly to the focused Metal terminal.
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (activeEl && activeEl !== document.body) {
+          activeEl.blur?.();
+        }
+        globalHandlers.onFocus?.(event.sessionId);
+      }
+      break;
+    case "blurred":
+      if (focusedNativeSessionId === event.sessionId) {
+        focusedNativeSessionId = null;
+      }
+      break;
+    case "resized":
+      rec?.callbacks.onResize(event.cols, event.rows);
+      break;
+    case "cwd":
+      if (rec) {
+        rec.cwd = event.cwd;
+        rec.callbacks.onCwd?.(event.cwd);
+      }
+      break;
+    case "gitBranch":
+      if (rec) {
+        rec.gitBranch = event.branch;
+        rec.callbacks.onGitBranch?.(event.branch);
+      }
+      break;
+    case "action":
+      if (event.action.kind === "paste") {
+        // The view held back a paste from its context menu. The user is
+        // asked here, and the engine reads the clipboard again itself.
+        void pasteNativeMetalText(event.sessionId).catch(() => undefined);
+        break;
+      }
+      globalHandlers.onAction?.(event.sessionId, event.action);
+      break;
+  }
+}
+
 function ensureGlobalEventListener(): void {
   if (eventListenerWired) return;
   eventListenerWired = true;
-  void onNativeTerminalEvent((event: NativeTerminalUiEvent) => {
-    const rec = nativeSessions.get(event.sessionId);
-    switch (event.kind) {
-      case "focused":
-        if (rec) {
-          focusedNativeSessionId = event.sessionId;
-          // Drop stale focus from any WKWebView <input> so Edit→Copy/Paste
-          // routes cleanly to the focused Metal terminal.
-          const activeEl = document.activeElement as HTMLElement | null;
-          if (activeEl && activeEl !== document.body) {
-            activeEl.blur?.();
-          }
-          globalHandlers.onFocus?.(event.sessionId);
-        }
-        break;
-      case "blurred":
-        if (focusedNativeSessionId === event.sessionId) {
-          focusedNativeSessionId = null;
-        }
-        break;
-      case "resized":
-        rec?.callbacks.onResize(event.cols, event.rows);
-        break;
-      case "cwd":
-        if (rec) {
-          rec.cwd = event.cwd;
-          rec.callbacks.onCwd?.(event.cwd);
-        }
-        break;
-      case "gitBranch":
-        if (rec) {
-          rec.gitBranch = event.branch;
-          rec.callbacks.onGitBranch?.(event.branch);
-        }
-        break;
-      case "action":
-        globalHandlers.onAction?.(event.sessionId, event.action);
-        break;
-    }
-  }).catch(() => {
+  void onNativeTerminalEvent(handleNativeTerminalEvent).catch(() => {
     eventListenerWired = false;
   });
 }

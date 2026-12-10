@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::clipboard::Clipboard;
 use crate::geometry::TerminalRect;
+use crate::paste::{PasteOutcome, PasteReason};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +19,12 @@ pub struct NativeTerminalConfig {
     pub cursor_blink: bool,
     pub scrollback: usize,
     pub copy_on_select: bool,
+    #[serde(default = "enabled")]
+    pub confirm_multiline_paste: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 impl Default for NativeTerminalConfig {
@@ -30,6 +37,7 @@ impl Default for NativeTerminalConfig {
             cursor_blink: true,
             scrollback: 10_000,
             copy_on_select: false,
+            confirm_multiline_paste: true,
         }
     }
 }
@@ -155,7 +163,16 @@ impl NativeTerminalManager {
 
     pub fn update_config(&self, _config: NativeTerminalConfig) {}
 
-    pub fn paste_text(&self, _session_id: Uuid, _text: &str) {}
+    pub fn paste_text(
+        &self,
+        _session_id: Uuid,
+        _text: &str,
+        _confirmed: &[PasteReason],
+    ) -> PasteOutcome {
+        PasteOutcome::NoSession
+    }
+
+    pub fn set_multiplexed(&self, _session_id: Uuid, _multiplexed: bool) {}
 
     pub fn get_selection(&self, _session_id: Uuid) -> String {
         String::new()

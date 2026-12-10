@@ -6,12 +6,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ssh_client_core::model::PtySize;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use terminal_metal::{
     NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
-    TerminalRect,
+    PasteOutcome, PasteReason, TerminalRect,
 };
 use tokio::sync::{Mutex, mpsc};
 use ts_rs::TS;
@@ -29,6 +29,87 @@ type InputDispatchMap = Arc<Mutex<HashMap<Uuid, mpsc::UnboundedSender<Vec<u8>>>>
 pub struct NativeSearchResultDto {
     pub active_index: usize,
     pub total: usize,
+}
+
+/// Why a paste is held until the user has agreed to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub enum NativePasteReasonDto {
+    /// The receiver would run each line as it arrives.
+    Multiline,
+    /// Control codes were taken out of text bound for such a receiver.
+    ControlsRemoved,
+    /// The text is larger than a paste goes through unasked.
+    Large,
+}
+
+impl From<PasteReason> for NativePasteReasonDto {
+    fn from(reason: PasteReason) -> Self {
+        match reason {
+            PasteReason::Multiline => Self::Multiline,
+            PasteReason::ControlsRemoved => Self::ControlsRemoved,
+            PasteReason::Large => Self::Large,
+        }
+    }
+}
+
+impl From<NativePasteReasonDto> for PasteReason {
+    fn from(reason: NativePasteReasonDto) -> Self {
+        match reason {
+            NativePasteReasonDto::Multiline => Self::Multiline,
+            NativePasteReasonDto::ControlsRemoved => Self::ControlsRemoved,
+            NativePasteReasonDto::Large => Self::Large,
+        }
+    }
+}
+
+/// What became of a paste into a native terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub enum NativePasteOutcomeDto {
+    /// Written to the terminal.
+    Sent { bytes: usize },
+    /// Nothing was written: the user has to agree first. `text` is the
+    /// cleaned text, which is what they are shown and what is pasted when
+    /// they agree.
+    NeedsConfirm {
+        text: String,
+        lines: usize,
+        bytes: usize,
+        removed: usize,
+        reasons: Vec<NativePasteReasonDto>,
+    },
+    /// Nothing was left to paste.
+    Empty,
+    /// Refused: larger than a paste may be.
+    TooLarge { bytes: usize },
+    /// The native engine has no such session.
+    NoSession,
+}
+
+impl From<PasteOutcome> for NativePasteOutcomeDto {
+    fn from(outcome: PasteOutcome) -> Self {
+        match outcome {
+            PasteOutcome::Sent { bytes } => Self::Sent { bytes },
+            PasteOutcome::NeedsConfirm {
+                text,
+                lines,
+                removed,
+                reasons,
+            } => Self::NeedsConfirm {
+                bytes: text.len(),
+                text,
+                lines,
+                removed,
+                reasons: reasons.into_iter().map(Into::into).collect(),
+            },
+            PasteOutcome::Empty => Self::Empty,
+            PasteOutcome::TooLarge { bytes } => Self::TooLarge { bytes },
+            PasteOutcome::NoSession => Self::NoSession,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -290,17 +371,27 @@ pub fn native_terminal_update_config(
     Ok(())
 }
 
+/// Pastes `text`, or the clipboard when there is none, into a native
+/// terminal. A paste the user has to agree to is not written: the answer
+/// carries the cleaned text and the reasons, and the caller asks and then
+/// calls again with that text and the reasons agreed to in `confirmed`.
 #[tauri::command]
 pub fn native_terminal_paste(
     state: State<'_, AppState>,
     session_id: String,
     text: Option<String>,
-) -> Result<(), String> {
+    confirmed: Option<Vec<NativePasteReasonDto>>,
+) -> Result<NativePasteOutcomeDto, String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    state
+    let confirmed: Vec<PasteReason> = confirmed
+        .unwrap_or_default()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    Ok(state
         .native_terminal
-        .paste_text(session_id, text.as_deref().unwrap_or(""));
-    Ok(())
+        .paste_text(session_id, text.as_deref().unwrap_or(""), &confirmed)
+        .into())
 }
 
 #[tauri::command]
@@ -387,4 +478,80 @@ pub fn native_terminal_dispose(
 #[cfg(test)]
 pub fn export_bindings(cfg: &ts_rs::Config) {
     NativeSearchResultDto::export_all(cfg).unwrap();
+    NativePasteOutcomeDto::export_all(cfg).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_paste_tells_the_ui_what_to_ask() {
+        let held = NativePasteOutcomeDto::from(PasteOutcome::NeedsConfirm {
+            text: "id\nwhoami\n".into(),
+            lines: 2,
+            removed: 1,
+            reasons: vec![PasteReason::Multiline, PasteReason::ControlsRemoved],
+        });
+        assert_eq!(
+            serde_json::to_value(&held).unwrap(),
+            serde_json::json!({
+                "kind": "needsConfirm",
+                "text": "id\nwhoami\n",
+                "lines": 2,
+                "bytes": 10,
+                "removed": 1,
+                "reasons": ["multiline", "controlsRemoved"],
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(NativePasteOutcomeDto::from(PasteOutcome::Sent { bytes: 7 }))
+                .unwrap(),
+            serde_json::json!({ "kind": "sent", "bytes": 7 })
+        );
+        assert_eq!(
+            serde_json::to_value(NativePasteOutcomeDto::from(PasteOutcome::NoSession)).unwrap(),
+            serde_json::json!({ "kind": "noSession" })
+        );
+
+        // The reasons come back in the same words when the user has agreed.
+        let agreed: Vec<NativePasteReasonDto> =
+            serde_json::from_str(r#"["multiline","controlsRemoved","large"]"#).unwrap();
+        let agreed: Vec<PasteReason> = agreed.into_iter().map(Into::into).collect();
+        assert_eq!(
+            agreed,
+            [
+                PasteReason::Multiline,
+                PasteReason::ControlsRemoved,
+                PasteReason::Large
+            ]
+        );
+    }
+
+    #[test]
+    fn a_config_from_an_older_ui_still_asks_about_several_lines() {
+        let config: NativeTerminalConfig = serde_json::from_value(serde_json::json!({
+            "fontFamily": "JetBrains Mono",
+            "fontSize": 13.0,
+            "lineHeight": 1.0,
+            "cursorStyle": "bar",
+            "cursorBlink": true,
+            "scrollback": 10000,
+            "copyOnSelect": false,
+        }))
+        .unwrap();
+        assert!(config.confirm_multiline_paste);
+        let off: NativeTerminalConfig = serde_json::from_value(serde_json::json!({
+            "fontFamily": "JetBrains Mono",
+            "fontSize": 13.0,
+            "lineHeight": 1.0,
+            "cursorStyle": "bar",
+            "cursorBlink": true,
+            "scrollback": 10000,
+            "copyOnSelect": false,
+            "confirmMultilinePaste": false,
+        }))
+        .unwrap();
+        assert!(!off.confirm_multiline_paste);
+    }
 }

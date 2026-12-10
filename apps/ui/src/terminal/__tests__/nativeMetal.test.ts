@@ -5,7 +5,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { mockNativeTerminalVisibility } from "../../lib/ipc.mock";
+import {
+  mockNativePaste,
+  mockNativeTerminalVisibility,
+  type NativePasteOutcome,
+} from "../../lib/ipc.mock";
 import {
   setTerminalBlocksUi,
   setTerminalEnginePref,
@@ -13,13 +17,20 @@ import {
 } from "../../lib/prefs";
 import {
   attachNativeMetalSession,
+  bindNativeGlobalHandlers,
+  currentNativeTerminalConfig,
+  handleNativeTerminalEvent,
   hideNativeMetalSession,
   nativeFrameStep,
+  pasteNativeMetalText,
   registerNativeMetalSession,
   resolveTerminalEngine,
+  setNativeMetalSafetyPrefsSource,
+  setNativePasteConfirm,
   shouldUseNativeMetal,
   syncNativeMetalFrame,
   type EngineResolution,
+  type NativePasteQuestion,
 } from "../nativeMetal";
 
 const PREFS: TerminalEnginePref[] = ["auto", "native-metal", "xterm"];
@@ -208,4 +219,182 @@ test("the frame sync of a laid-out pane does not hide its view", () => {
   syncNativeMetalFrame("resize-1", gone(), true, 0);
 
   assert.equal(mockNativeTerminalVisibility.has("resize-1"), false);
+});
+
+// ---------------------------------------------------------------- pasting
+
+const HELD: NativePasteOutcome = {
+  kind: "needsConfirm",
+  text: "id\nwhoami\n",
+  lines: 2,
+  bytes: 10,
+  removed: 0,
+  reasons: ["multiline"],
+};
+const SENT: NativePasteOutcome = { kind: "sent", bytes: 21 };
+
+/** A registered session, with the paste mock and the question handler cleared. */
+function pasteSession(sessionId: string): string {
+  registerNativeMetalSession(sessionId, {
+    onInput: () => undefined,
+    onResize: () => undefined,
+  });
+  mockNativePaste.calls.length = 0;
+  mockNativePaste.answers.length = 0;
+  setNativePasteConfirm(null);
+  return sessionId;
+}
+
+test("a paste the engine holds back is put to the user and sent when they agree", async () => {
+  const id = pasteSession("paste-1");
+  const asked: NativePasteQuestion[] = [];
+  setNativePasteConfirm((question) => {
+    asked.push(question);
+    return true;
+  });
+  mockNativePaste.answers.push(HELD, SENT);
+
+  const outcome = await pasteNativeMetalText(id, "id\x03\nwhoami\n");
+
+  assert.deepEqual(outcome, SENT);
+  assert.deepEqual(asked, [
+    { sessionId: id, text: "id\nwhoami\n", lines: 2, bytes: 10, removed: 0, reasons: ["multiline"] },
+  ]);
+  // The second call carries the cleaned text and what the user agreed to.
+  assert.deepEqual(mockNativePaste.calls, [
+    { sessionId: id, text: "id\x03\nwhoami\n", confirmed: [] },
+    { sessionId: id, text: "id\nwhoami\n", confirmed: ["multiline"] },
+  ]);
+});
+
+test("a held paste is not sent when the user says no, or cannot be asked properly", async () => {
+  const answers: Array<() => boolean | Promise<boolean>> = [
+    () => false,
+    () => Promise.resolve(false),
+    () => {
+      throw new Error("the dialog failed");
+    },
+    () => Promise.reject(new Error("the dialog failed")),
+    // Only true is a yes.
+    () => "yes" as unknown as boolean,
+  ];
+  for (const [index, answer] of answers.entries()) {
+    const id = pasteSession(`paste-no-${index}`);
+    setNativePasteConfirm(answer);
+    mockNativePaste.answers.push(HELD, SENT);
+
+    const outcome = await pasteNativeMetalText(id, "id\nwhoami\n");
+
+    assert.deepEqual(outcome, HELD, `answer ${index}`);
+    assert.equal(mockNativePaste.calls.length, 1, `answer ${index}`);
+  }
+});
+
+test("a reason that turns up while the user reads is asked about too", async () => {
+  const id = pasteSession("paste-again");
+  const asked: string[][] = [];
+  setNativePasteConfirm((question) => {
+    asked.push(question.reasons);
+    return true;
+  });
+  const large: NativePasteOutcome = { ...HELD, reasons: ["large"] };
+  const controls: NativePasteOutcome = { ...HELD, reasons: ["multiline", "controlsRemoved"] };
+  mockNativePaste.answers.push(large, controls, SENT);
+
+  assert.deepEqual(await pasteNativeMetalText(id, "text"), SENT);
+  assert.deepEqual(asked, [["large"], ["multiline", "controlsRemoved"]]);
+  assert.deepEqual(
+    mockNativePaste.calls.map((call) => call.confirmed),
+    [[], ["large"], ["large", "multiline", "controlsRemoved"]],
+  );
+
+  // An engine that never stops asking is given up on.
+  const stuck = pasteSession("paste-stuck");
+  let questions = 0;
+  setNativePasteConfirm(() => {
+    questions += 1;
+    return true;
+  });
+  mockNativePaste.answers.push(HELD, HELD, HELD, HELD, HELD, HELD);
+  assert.deepEqual(await pasteNativeMetalText(stuck, "text"), HELD);
+  assert.equal(questions, 3);
+  assert.equal(mockNativePaste.calls.length, 4);
+});
+
+test("with nothing named to ask, a held paste goes ahead with its reasons", async () => {
+  const id = pasteSession("paste-unasked");
+  mockNativePaste.answers.push(HELD, SENT);
+
+  assert.deepEqual(await pasteNativeMetalText(id, "id\nwhoami\n"), SENT);
+  assert.deepEqual(mockNativePaste.calls[1], {
+    sessionId: id,
+    text: "id\nwhoami\n",
+    confirmed: ["multiline"],
+  });
+});
+
+test("a paste that needs no question is one call, and no session is no call", async () => {
+  const id = pasteSession("paste-plain");
+  let questions = 0;
+  setNativePasteConfirm(() => {
+    questions += 1;
+    return true;
+  });
+  mockNativePaste.answers.push(SENT);
+  assert.deepEqual(await pasteNativeMetalText(id, "ls"), SENT);
+  // No text means the clipboard, which the engine reads itself.
+  mockNativePaste.answers.push(SENT);
+  assert.deepEqual(await pasteNativeMetalText(id), SENT);
+  assert.deepEqual(mockNativePaste.calls, [
+    { sessionId: id, text: "ls", confirmed: [] },
+    { sessionId: id, text: null, confirmed: [] },
+  ]);
+  assert.equal(questions, 0);
+
+  mockNativePaste.calls.length = 0;
+  assert.deepEqual(await pasteNativeMetalText("paste-unknown", "ls"), { kind: "noSession" });
+  assert.equal(mockNativePaste.calls.length, 0);
+});
+
+test("a paste the view held back from its context menu is asked about here", async () => {
+  const id = pasteSession("paste-menu");
+  const forwarded: string[] = [];
+  bindNativeGlobalHandlers({ onAction: (_session, action) => forwarded.push(action.kind) });
+  const asked: NativePasteQuestion[] = [];
+  setNativePasteConfirm((question) => {
+    asked.push(question);
+    return true;
+  });
+  mockNativePaste.answers.push(HELD, SENT);
+
+  handleNativeTerminalEvent({ kind: "action", sessionId: id, action: { kind: "paste" } });
+  handleNativeTerminalEvent({ kind: "action", sessionId: id, action: { kind: "find" } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(forwarded, ["find"]);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(mockNativePaste.calls, [
+    { sessionId: id, text: null, confirmed: [] },
+    { sessionId: id, text: "id\nwhoami\n", confirmed: ["multiline"] },
+  ]);
+  bindNativeGlobalHandlers({});
+});
+
+test("the engine is told to ask about several lines unless that is switched off", () => {
+  setNativeMetalSafetyPrefsSource(null);
+  assert.equal(currentNativeTerminalConfig().confirmMultilinePaste, true);
+
+  setNativeMetalSafetyPrefsSource(() => ({ confirmMultilinePaste: false }));
+  assert.equal(currentNativeTerminalConfig().confirmMultilinePaste, false);
+
+  // Anything but a stored false leaves the question on.
+  for (const stored of [undefined, null, 0, "", "false", "no"]) {
+    setNativeMetalSafetyPrefsSource(() => ({ confirmMultilinePaste: stored }));
+    assert.equal(currentNativeTerminalConfig().confirmMultilinePaste, true, String(stored));
+  }
+  setNativeMetalSafetyPrefsSource(() => {
+    throw new Error("the settings could not be read");
+  });
+  assert.equal(currentNativeTerminalConfig().confirmMultilinePaste, true);
+  setNativeMetalSafetyPrefsSource(null);
 });

@@ -1146,6 +1146,31 @@ export function nativeTerminalSetVisible(
 ): Promise<void> {
   return invoke<void>("native_terminal_set_visible", { sessionId, visible });
 }
+
+/** What became of a paste into a native terminal. */
+export type NativePasteOutcome =
+  import("./generated/NativePasteOutcomeDto").NativePasteOutcomeDto;
+/** Why a paste is held until the user has agreed to it. */
+export type NativePasteReason =
+  import("./generated/NativePasteReasonDto").NativePasteReasonDto;
+
+/**
+ * Pastes `text` into a native terminal, or the clipboard when `text` is null.
+ * The text is cleaned first. A paste the user has to agree to is not written:
+ * the answer carries the cleaned text and the reasons. Ask, then call again
+ * with that text and the reasons the user agreed to in `confirmed`.
+ */
+export function nativeTerminalPasteChecked(
+  sessionId: string,
+  text: string | null,
+  confirmed: NativePasteReason[],
+): Promise<NativePasteOutcome> {
+  return invoke<NativePasteOutcome>("native_terminal_paste", {
+    sessionId,
+    text,
+    confirmed,
+  });
+}
 // endregion: metal
 
 // region: verification

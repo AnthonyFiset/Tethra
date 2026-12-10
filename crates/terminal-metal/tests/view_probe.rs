@@ -29,7 +29,8 @@ mod probe {
     use objc2::{class, msg_send};
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use terminal_metal::{
-        NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager, TerminalRect,
+        Clipboard, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent,
+        NativeTerminalManager, PasteOutcome, PasteReason, TerminalRect,
     };
     use uuid::Uuid;
 
@@ -138,6 +139,105 @@ mod probe {
             out.extend_from_slice(format!("{tag}{i:06} {}\r\n", "x".repeat(72)).as_bytes());
         }
         out
+    }
+
+    /// A clipboard that lives in this process: the user's clipboard is
+    /// neither read nor changed by a check.
+    #[derive(Default)]
+    struct OwnClipboard {
+        text: Mutex<Option<String>>,
+        reads: AtomicUsize,
+        writes: AtomicUsize,
+    }
+
+    impl OwnClipboard {
+        fn set(&self, text: &str) {
+            *self.text.lock().unwrap() = Some(text.to_string());
+        }
+    }
+
+    impl Clipboard for OwnClipboard {
+        fn read(&self) -> Option<String> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.text.lock().unwrap().clone()
+        }
+
+        fn write(&self, text: &str) -> bool {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            *self.text.lock().unwrap() = Some(text.to_string());
+            true
+        }
+    }
+
+    /// A manager with a clipboard of its own, and what it emitted.
+    struct Desk {
+        manager: Arc<NativeTerminalManager>,
+        clipboard: Arc<OwnClipboard>,
+        /// The bytes of every Input event, in order.
+        input: Arc<Mutex<Vec<Vec<u8>>>>,
+        /// Every action a view asked the app for, by name.
+        actions: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            let clipboard = Arc::new(OwnClipboard::default());
+            let input = Arc::new(Mutex::new(Vec::new()));
+            let actions = Arc::new(Mutex::new(Vec::new()));
+            let (sent, asked) = (Arc::clone(&input), Arc::clone(&actions));
+            let manager = NativeTerminalManager::with_clipboard(
+                move |event| match event {
+                    NativeTerminalEvent::Input { data, .. } => sent.lock().unwrap().push(data),
+                    NativeTerminalEvent::Action { action, .. } => {
+                        let name = match action {
+                            NativeTerminalAction::Paste => "paste".to_string(),
+                            other => format!("{other:?}"),
+                        };
+                        asked.lock().unwrap().push(name);
+                    }
+                    _ => {}
+                },
+                Arc::clone(&clipboard) as Arc<dyn Clipboard>,
+            );
+            Self {
+                manager,
+                clipboard,
+                input,
+                actions,
+            }
+        }
+
+        fn session(&self) -> Uuid {
+            let id = Uuid::now_v7();
+            self.manager
+                .create_session(id, 80, 24, NativeTerminalConfig::default());
+            id
+        }
+
+        /// The Input events since the last call, each as its bytes.
+        fn take_input(&self) -> Vec<Vec<u8>> {
+            pump();
+            std::mem::take(&mut *self.input.lock().unwrap())
+        }
+
+        fn take_actions(&self) -> Vec<String> {
+            pump();
+            std::mem::take(&mut *self.actions.lock().unwrap())
+        }
+
+        /// Feeds what bash 3.2 with the shipped hook writes around a command
+        /// whose output switched bracketed paste on: the output, then the
+        /// prompt, which neither asks for the mode nor switches it off. The
+        /// prompt boundary is told the way the output pump tells it.
+        fn prompt_after_hostile_output(&self, id: Uuid) {
+            self.manager
+                .feed_output(id, b"\x1b]133;C\x07hostile\x1b[?2004hdone\r\n");
+            self.manager.feed_output(id, b"\x1b[0m\x1b]133;D;0\x07");
+            self.manager.recover_at_prompt_boundary(id);
+            self.manager.feed_output(id, b"\x1b]133;A\x07");
+            self.manager.recover_at_prompt_boundary(id);
+            self.manager.feed_output(id, b"\x1b]133;B\x07$ ");
+        }
     }
 
     struct Probe {
@@ -808,6 +908,187 @@ mod probe {
         }
     }
 
+    impl Probe {
+        /// A paste goes through the manager the way the app's paste command
+        /// and the view's context menu send it.
+        fn paste(&mut self) {
+            let desk = Desk::new();
+            let two_lines = "id\nwhoami\n";
+            let bracketed = b"\x1b[200~id\rwhoami\x1b[201~".to_vec();
+
+            // A shell that never asked for bracketed paste, at a prompt that
+            // follows output which switched the mode on.
+            let id = desk.session();
+            desk.prompt_after_hostile_output(id);
+            let held = desk.manager.paste_text(id, two_lines, &[]);
+            let written = desk.take_input();
+            self.check(
+                "paste/held-after-hostile-output",
+                held == PasteOutcome::NeedsConfirm {
+                    text: two_lines.to_string(),
+                    lines: 2,
+                    removed: 0,
+                    reasons: vec![PasteReason::Multiline],
+                } && written.is_empty(),
+                format!("paste of 2 lines -> {held:?}; written to the PTY: {written:?}"),
+            );
+            let agreed = desk
+                .manager
+                .paste_text(id, two_lines, &[PasteReason::Multiline]);
+            let written = desk.take_input();
+            self.check(
+                "paste/sent-when-agreed",
+                agreed
+                    == PasteOutcome::Sent {
+                        bytes: bracketed.len(),
+                    }
+                    && written == [bracketed.clone()],
+                format!("the same paste, agreed to -> {agreed:?}; written {written:?}"),
+            );
+
+            // The clipboard is read when no text is given. What comes back is
+            // the cleaned text: no marker, no control code.
+            desk.clipboard.set("a \x1b[20\x1b[201~1~\x03\r\nid\r\n");
+            let reads = desk.clipboard.reads.load(Ordering::SeqCst);
+            let from_clipboard = desk.manager.paste_text(id, "", &[]);
+            let written = desk.take_input();
+            self.check(
+                "paste/clipboard-is-cleaned",
+                from_clipboard
+                    == PasteOutcome::NeedsConfirm {
+                        text: "a \nid\n".to_string(),
+                        lines: 2,
+                        removed: 3,
+                        reasons: vec![PasteReason::Multiline, PasteReason::ControlsRemoved],
+                    }
+                    && written.is_empty()
+                    && desk.clipboard.reads.load(Ordering::SeqCst) == reads + 1,
+                format!("paste of the clipboard -> {from_clipboard:?}; written {written:?}"),
+            );
+
+            // With the question switched off several lines go out unasked,
+            // but not text that control codes were taken out of.
+            desk.manager.update_config(NativeTerminalConfig {
+                confirm_multiline_paste: false,
+                ..NativeTerminalConfig::default()
+            });
+            let unasked = desk.manager.paste_text(id, two_lines, &[]);
+            let written = desk.take_input();
+            let still_held = desk.manager.paste_text(id, "id\x03\nwhoami\n", &[]);
+            let nothing = desk.take_input();
+            self.check(
+                "paste/setting-off",
+                unasked
+                    == PasteOutcome::Sent {
+                        bytes: bracketed.len(),
+                    }
+                    && written == [bracketed.clone()]
+                    && matches!(
+                        &still_held,
+                        PasteOutcome::NeedsConfirm { reasons, .. }
+                            if reasons == &[PasteReason::ControlsRemoved]
+                    )
+                    && nothing.is_empty(),
+                format!(
+                    "confirmMultilinePaste off: 2 lines -> {unasked:?}; 2 lines with a \
+                     control code -> {still_held:?}, written {nothing:?}"
+                ),
+            );
+            desk.manager.update_config(NativeTerminalConfig::default());
+
+            // A program that asked for bracketed paste itself gets the block
+            // unasked, in pieces of at most 4096 bytes and in order.
+            let editor = desk.session();
+            desk.manager.feed_output(editor, b"\x1b[?2004h");
+            let long = format!("{}\n{}\n", "x".repeat(6000), "y".repeat(6000));
+            let sent = desk.manager.paste_text(editor, &long, &[]);
+            let pieces = desk.take_input();
+            let joined: Vec<u8> = pieces.concat();
+            let mut expected = b"\x1b[200~".to_vec();
+            expected.extend_from_slice(long.replace('\n', "\r").as_bytes());
+            expected.extend_from_slice(b"\x1b[201~");
+            self.check(
+                "paste/chunks",
+                sent == PasteOutcome::Sent {
+                    bytes: expected.len(),
+                } && joined == expected
+                    && pieces.len() == 3
+                    && pieces.iter().all(|piece| piece.len() <= 4096),
+                format!(
+                    "12002 bytes into a program that asked for bracketed paste -> {sent:?} in \
+                     pieces of {:?} bytes",
+                    pieces.iter().map(Vec::len).collect::<Vec<_>>()
+                ),
+            );
+
+            // The same program inside a terminal multiplexer: the mode being
+            // on says nothing about the pane.
+            let pane = desk.session();
+            desk.manager.set_multiplexed(pane, true);
+            desk.manager.feed_output(pane, b"\x1b[?2004h");
+            let in_pane = desk.manager.paste_text(pane, two_lines, &[]);
+            let written = desk.take_input();
+            let nowhere = desk.manager.paste_text(Uuid::now_v7(), two_lines, &[]);
+            self.check(
+                "paste/multiplexed",
+                matches!(&in_pane, PasteOutcome::NeedsConfirm { reasons, .. }
+                    if reasons == &[PasteReason::Multiline])
+                    && written.is_empty()
+                    && nowhere == PasteOutcome::NoSession,
+                format!(
+                    "2 lines into a multiplexed session -> {in_pane:?}; into no session -> \
+                     {nowhere:?}"
+                ),
+            );
+
+            // Paste from the view's context menu.
+            let attached = desk.manager.attach_to_window(
+                id,
+                self.window,
+                rect(40.0, 40.0, 640.0, 480.0),
+                true,
+            );
+            pump();
+            desk.take_input();
+            desk.take_actions();
+            desk.clipboard.set(two_lines);
+            self.menu_paste();
+            let (written, actions) = (desk.take_input(), desk.take_actions());
+            desk.clipboard.set("ls -la");
+            self.menu_paste();
+            let (one_line, no_action) = (desk.take_input(), desk.take_actions());
+            self.check(
+                "paste/context-menu",
+                attached.is_ok()
+                    && written.is_empty()
+                    && actions == ["paste"]
+                    && one_line == [b"\x1b[200~ls -la\x1b[201~".to_vec()]
+                    && no_action.is_empty(),
+                format!(
+                    "attach {attached:?}; menu Paste of 2 lines wrote {written:?} and asked the \
+                     app for {actions:?}; of one line wrote {one_line:?} and asked for \
+                     {no_action:?}"
+                ),
+            );
+            desk.manager.dispose_all();
+            pump();
+        }
+
+        /// Chooses Paste in the context menu of the view added last.
+        fn menu_paste(&self) {
+            unsafe {
+                let window = self.window as *mut AnyObject;
+                let content: *mut AnyObject = msg_send![window, contentView];
+                let subviews: *mut AnyObject = msg_send![content, subviews];
+                let view: *mut AnyObject = msg_send![subviews, lastObject];
+                if !view.is_null() {
+                    let nobody: *mut AnyObject = std::ptr::null_mut();
+                    let _: () = msg_send![view, tethraMenuPaste: nobody];
+                }
+            }
+        }
+    }
+
     pub fn run() {
         if !terminal_metal::is_available() {
             println!("skipped: no Metal device");
@@ -853,6 +1134,10 @@ mod probe {
         }
         if selected("containment") {
             probe.containment();
+            groups += 1;
+        }
+        if selected("paste") {
+            probe.paste();
             groups += 1;
         }
 
