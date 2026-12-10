@@ -3,7 +3,7 @@
 // git and node are stand-ins that record how they were called and fail on
 // request. Nothing is compiled, so a run of the whole gate takes milliseconds.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,7 +32,8 @@ stand_in() {
 }
 cargo() { stand_in cargo "$@"; }
 npm() { stand_in npm "$@"; }
-git() { stand_in git "$@"; }
+# The real git when a test asks for it: what git reports is then the point.
+git() { if [ -n "\${STAND_IN_REAL_GIT:-}" ]; then command git "$@"; else stand_in git "$@"; fi; }
 node() { stand_in node "$@"; }
 # The host is the one a test names in $STAND_IN_HOST, or else the real one.
 uname() { if [ -n "\${STAND_IN_HOST:-}" ]; then echo "$STAND_IN_HOST"; else command uname "$@"; fi; }
@@ -166,6 +167,49 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     const { status, output, calls } = await gate(root, ["--step", "frontend-build"]);
     assert.equal(status, 0, output);
     assert.deepEqual(calls.slice(-2), ["npm ci --prefix apps/ui", "npm run build --prefix apps/ui"]);
+  });
+
+  test("the bindings step fails on a generated file that is changed, gone or was never committed", async (t) => {
+    const root = sandbox(t);
+    const generated = "apps/ui/src/lib/generated";
+    // A real repository and the real git: the stand-in for cargo generates
+    // nothing, so the folder is in whatever state the test leaves it.
+    const env = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", STAND_IN_REAL_GIT: "1" };
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args], {
+        cwd: root,
+        env: { PATH: "/usr/bin:/bin", HOME: root, ...env },
+        stdio: "pipe",
+      });
+    write(root, `${generated}/HostDto.ts`, "export type HostDto = { id: string };\n");
+    write(root, `${generated}/TabDto.ts`, "export type TabDto = { id: string };\n");
+    git("init", "--quiet");
+    git("add", generated);
+    git("commit", "--quiet", "--message", "bindings");
+    const bindings = () => gate(root, ["--step", "bindings"], env);
+
+    const clean = await bindings();
+    assert.equal(clean.status, 0, clean.output);
+
+    write(root, `${generated}/HostDto.ts`, "export type HostDto = { id: string; label: string };\n");
+    const changed = await bindings();
+    assert.equal(changed.status, 1, changed.output);
+    assert.match(changed.stdout, /^ M apps\/ui\/src\/lib\/generated\/HostDto\.ts$/m);
+    assert.match(changed.stdout, /^\+export type HostDto = \{ id: string; label: string \};$/m, "the difference is shown");
+    git("checkout", "--quiet", "--", generated);
+
+    rmSync(path.join(root, generated, "TabDto.ts"));
+    const gone = await bindings();
+    assert.equal(gone.status, 1, gone.output);
+    assert.match(gone.stdout, /^ D apps\/ui\/src\/lib\/generated\/TabDto\.ts$/m);
+    git("checkout", "--quiet", "--", generated);
+
+    // Nothing differs from the commit, so `git diff` alone would be content.
+    write(root, `${generated}/PaneDto.ts`, "export type PaneDto = { id: string };\n");
+    const neverCommitted = await bindings();
+    assert.equal(neverCommitted.status, 1, neverCommitted.output);
+    assert.match(neverCommitted.stdout, /^\?\? apps\/ui\/src\/lib\/generated\/PaneDto\.ts$/m);
+    assert.match(lastLine(neverCommitted.stdout), /^FAIL: bindings /);
   });
 
   test("off macOS the native terminal step says what it could not build or test", async (t) => {

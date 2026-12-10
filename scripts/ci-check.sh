@@ -44,8 +44,18 @@ step_clippy() {
 }
 
 step_bindings() {
+  local generated=apps/ui/src/lib/generated stale
   cargo test -p tethra --locked export_bindings
-  git diff --exit-code -- apps/ui/src/lib/generated
+  # git status, not git diff: a binding that was generated and never
+  # committed differs from nothing, and the frontend build after this step
+  # would find it on this disk and on no other.
+  stale="$(git status --porcelain --untracked-files=all -- "$generated")"
+  if [[ -n "$stale" ]]; then
+    echo "FAIL: ${generated} in git is not what the Rust types generate. Commit:"
+    echo "$stale"
+    git --no-pager diff -- "$generated"
+    return 1
+  fi
 }
 
 step_ipc_confinement() {
