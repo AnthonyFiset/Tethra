@@ -419,6 +419,27 @@ test("subscribers hear of every change, and a session's list is the same object 
   assert.equal(heard, 2);
 });
 
+test("a reader cannot change what a row offers or how far its work has got", (t) => {
+  clock(t);
+  const s = open(t);
+  const progress = { done: 1, total: 4 };
+  const action = { label: "Cancel", run: noop };
+  s.push({ key: "paste-progress", text: "Pasting 1 MB of 4 MB", progress, action });
+  const [row] = getNotices(s.sessionId);
+  assert.throws(() => {
+    (row.progress as { done: number }).done = 4;
+  }, TypeError);
+  assert.throws(() => {
+    (row.action as { label: string }).label = "changed by a reader";
+  }, TypeError);
+
+  // The row holds copies: what the caller passed is still the caller's.
+  progress.done = 2;
+  action.label = "Stop";
+  assert.deepEqual(getNotices(s.sessionId)[0].progress, { done: 1, total: 4 });
+  assert.equal(getNotices(s.sessionId)[0].action?.label, "Cancel");
+});
+
 test("a notice for a session without a terminal is dropped, and disposing a session removes its rows", (t) => {
   const { advance } = clock(t);
   pushNotice({ sessionId: "notices-never-opened", key: "a", tone: "info", text: "x" });

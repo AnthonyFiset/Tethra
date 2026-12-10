@@ -188,14 +188,19 @@ export function pushNotice(input: NoticeInput): void {
     tone: input.tone,
     text: displaySafe(input.text, TEXT_MAX),
   };
+  // The row holds its own copies, frozen like the row itself: neither the
+  // caller nor a reader can change what is on show.
   if (input.action) {
-    notice.action = {
+    notice.action = Object.freeze({
       label: displaySafe(input.action.label, ACTION_LABEL_MAX),
       run: input.action.run,
-    };
+    });
   }
   if (input.progress) {
-    notice.progress = { done: input.progress.done, total: input.progress.total };
+    notice.progress = Object.freeze({
+      done: input.progress.done,
+      total: input.progress.total,
+    });
   }
   Object.freeze(notice);
   const ttlMs = lifetime(input);
