@@ -15,6 +15,7 @@
 //!   mouse tracking & Option+drag selection, trackpad scroll, native `NSPasteboard`
 //!   copy/paste, and native `NSMenu` context menus.
 
+pub mod geometry;
 pub mod theme;
 pub mod vt;
 

@@ -20,6 +20,7 @@ use objc2_metal::{
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use crate::atlas::{CellMetrics, GlyphAtlas, GlyphKey};
+use crate::geometry::scrollbar_thumb;
 use crate::theme::Rgba;
 use crate::vt::{CursorStylePref, RenderSnapshot};
 
@@ -502,18 +503,18 @@ impl MetalRenderer {
         }
 
         // 5. Minimal overlay scrollbar thumb when scrolled up into scrollback.
-        if snapshot.history_size > 0 && snapshot.display_offset > 0 {
-            let total_lines = (snapshot.history_size + snapshot.rows) as f32;
-            let track_h = (drawable_h as f32 - pad_y * 2.0).max(20.0);
-            let thumb_h =
-                ((snapshot.rows as f32 / total_lines) * track_h).clamp(24.0 * m.scale, track_h);
-            let frac = 1.0 - (snapshot.display_offset as f32 / snapshot.history_size as f32);
-            let thumb_y = pad_y + frac.clamp(0.0, 1.0) * (track_h - thumb_h);
-            let thumb_w = (4.0 * m.scale).round().max(3.0);
-            let thumb_x = drawable_w as f32 - thumb_w - (3.0 * m.scale).round();
+        if let Some(thumb) = scrollbar_thumb(
+            drawable_w as f32,
+            drawable_h as f32,
+            pad_y,
+            m.scale,
+            snapshot.rows,
+            snapshot.history_size,
+            snapshot.display_offset,
+        ) {
             self.fg_quads.push(QuadInstance {
-                pos: [thumb_x, thumb_y],
-                size: [thumb_w, thumb_h],
+                pos: [thumb.x, thumb.y],
+                size: [thumb.width, thumb.height],
                 color: snapshot.scrollbar_thumb.to_array(),
             });
         }
@@ -882,10 +883,153 @@ fn emit_geometric_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vt::{RenderCell, RenderCursor};
+    use crate::vt::{RenderCell, RenderCursor, TerminalEngine};
     use objc2_metal::{
         MTLOrigin, MTLRegion, MTLSize, MTLStorageMode, MTLTextureDescriptor, MTLTextureUsage,
     };
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    /// A renderer for a test that draws, or `None` with a notice on a machine
+    /// that has no Metal device.
+    fn test_renderer(font_size_pt: f64, scale: f32) -> Option<MetalRenderer> {
+        if MTLCreateSystemDefaultDevice().is_none() {
+            eprintln!("skipped: no Metal device");
+            return None;
+        }
+        Some(MetalRenderer::new("JetBrains Mono", font_size_pt, 1.0, scale).expect("renderer"))
+    }
+
+    /// Draws `snap` through the production `encode()` into an offscreen
+    /// texture of `w` x `h` device pixels and returns its BGRA bytes.
+    fn render_offscreen(r: &mut MetalRenderer, snap: &RenderSnapshot, w: u32, h: u32) -> Vec<u8> {
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                w as usize,
+                h as usize,
+                false,
+            )
+        };
+        desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        desc.setStorageMode(MTLStorageMode::Shared);
+        let tex = r.device().newTextureWithDescriptor(&desc).expect("texture");
+        let cmd = r.encode(&tex, snap, w, h).expect("encode");
+        cmd.commit();
+        cmd.waitUntilCompleted();
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: w as usize,
+                height: h as usize,
+                depth: 1,
+            },
+        };
+        unsafe {
+            tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                NonNull::new(px.as_mut_ptr().cast()).unwrap(),
+                (w * 4) as usize,
+                region,
+                0,
+            );
+        }
+        px
+    }
+
+    /// An engine of `cols` x `rows` holding `history` lines above the screen.
+    fn engine_with_history(cols: usize, rows: usize, history: usize) -> TerminalEngine {
+        let mut engine = TerminalEngine::new(cols, rows, 10_000);
+        for i in 0..history + rows {
+            engine.feed(format!("history line {i}\r\n").as_bytes());
+        }
+        engine
+    }
+
+    /// A pane shorter than the scrollbar's smallest thumb must still draw while
+    /// it is scrolled up: at 2..=39 pt the thumb height used to be clamped
+    /// between a minimum that was larger than the maximum, which panics.
+    #[test]
+    fn scrolled_up_pane_draws_at_every_height() {
+        let mut panicked = Vec::new();
+        let mut frames = 0u32;
+        for scale in [1.0f32, 2.0] {
+            let Some(mut r) = test_renderer(12.5, scale) else {
+                return;
+            };
+            let cell_h_pt = r.metrics().height_pt;
+            for h_pt in 2u32..=120 {
+                let fitted_rows = ((h_pt as f32 - PAD_Y_PT * 2.0) / cell_h_pt)
+                    .floor()
+                    .max(1.0);
+                // The grid that fits the pane, and a taller grid that the pane clips.
+                for rows in [fitted_rows as usize, 45] {
+                    let mut engine = engine_with_history(69, rows, 100);
+                    let dw = (600.0 * scale) as u32;
+                    let dh = (h_pt as f32 * scale).round() as u32;
+                    for scrolled_up in [true, false] {
+                        if scrolled_up {
+                            engine.scroll_display(3);
+                        } else {
+                            engine.scroll_to_bottom();
+                        }
+                        let snap = engine.snapshot(true, true);
+                        frames += 1;
+                        let drawn = catch_unwind(AssertUnwindSafe(|| {
+                            render_offscreen(&mut r, &snap, dw, dh);
+                        }));
+                        if drawn.is_err() {
+                            panicked.push((scale, h_pt, rows, scrolled_up));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            panicked.is_empty(),
+            "{} of {frames} frames panicked; (scale, height pt, rows, scrolled up): first {:?}, last {:?}",
+            panicked.len(),
+            panicked.first(),
+            panicked.last()
+        );
+    }
+
+    /// The thumb of an ordinary pane stays where it has always been drawn:
+    /// a 600 x 300 pt pane at 2x, scrolled up three lines.
+    #[test]
+    fn scrollbar_thumb_of_a_normal_pane_keeps_its_rectangle() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let mut engine = engine_with_history(69, 18, 100);
+        engine.scroll_display(3);
+        let mut snap = engine.snapshot(true, true);
+        assert_eq!((snap.history_size, snap.display_offset), (101, 3));
+        // An opaque colour no cell uses, so the thumb can be found by colour.
+        snap.scrollbar_thumb = Rgba::from_rgb(0xff, 0x00, 0xff);
+        let (w, h) = (1200u32, 600u32);
+        let px = render_offscreen(&mut r, &snap, w, h);
+
+        let (mut x0, mut y0, mut x1, mut y1, mut count) = (u32::MAX, u32::MAX, 0, 0, 0u32);
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                if px[i] > 200 && px[i + 1] < 50 && px[i + 2] > 200 {
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                    count += 1;
+                }
+            }
+        }
+        assert_eq!(
+            (x0, y0, x1, y1),
+            (1186, 484, 1193, 569),
+            "thumb pixels cover columns {x0}..={x1}, rows {y0}..={y1}"
+        );
+        assert_eq!(
+            count,
+            (x1 - x0 + 1) * (y1 - y0 + 1),
+            "the thumb is a solid rectangle"
+        );
+    }
 
     fn cell(col: u16, row: u16, ch: char, fg: Rgba, bg: Rgba) -> RenderCell {
         RenderCell {
