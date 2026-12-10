@@ -233,6 +233,24 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.equal(clean.status, 0, clean.output);
   });
 
+  test("the import check reads every kind of module the frontend can hold, not only .ts and .tsx", async (t) => {
+    // tsc compiles .mts and .cts as it compiles .ts, and Vite bundles the
+    // JavaScript kinds: each of them can put a Tauri import into the app.
+    const offenders = ["mts", "cts", "js", "jsx", "mjs", "cjs"].map((kind) => `apps/ui/src/lib/native.${kind}`);
+    const runs = await Promise.all(
+      offenders.map((file) => {
+        const root = sandbox(t);
+        write(root, file, `import { invoke } from "@tauri-apps/api/core";\n`);
+        return gate(root, ["--step", "ipc-confinement"]);
+      }),
+    );
+    for (const [index, file] of offenders.entries()) {
+      const { status, stdout, output } = runs[index];
+      assert.equal(status, 1, `${file} imports @tauri-apps and the step passed:\n${output}`);
+      assert.ok(stdout.includes(`\n${file}:1:import`), `the line is shown:\n${output}`);
+    }
+  });
+
   test("the stylesheet check tells a build without utility classes from no build at all", async (t) => {
     const bare = sandbox(t);
     write(bare, "apps/ui/dist/assets/index.css", ":root{color-scheme:dark}\n");

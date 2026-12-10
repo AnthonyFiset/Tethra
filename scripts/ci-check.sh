@@ -65,11 +65,16 @@ step_bindings() {
 }
 
 step_ipc_confinement() {
-  local elsewhere
+  local kind kinds=() elsewhere
+  # Every kind of module file: tsc compiles .mts and .cts as it compiles .ts,
+  # and Vite bundles the JavaScript kinds as well.
+  for kind in ts tsx mts cts js jsx mjs cjs; do
+    kinds+=("--include=*.${kind}")
+  done
   # Every file but the one, ipc.mock.ts included: the mock is the IPC of the
   # places that have no Tauri. The one file is exempt by its whole path, so
   # that a neighbour named ipc.tsx is not.
-  elsewhere="$(grep -RIn --include='*.ts' --include='*.tsx' '@tauri-apps/' apps/ui/src \
+  elsewhere="$(grep -RIn "${kinds[@]}" '@tauri-apps/' apps/ui/src \
     | grep -v '^apps/ui/src/lib/ipc\.ts:' || true)"
   if [[ -n "$elsewhere" ]]; then
     echo "FAIL: @tauri-apps may be imported only in apps/ui/src/lib/ipc.ts"
