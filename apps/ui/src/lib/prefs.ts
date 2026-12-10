@@ -625,6 +625,8 @@ export function createPrefStore(
   const seen = new Map<PrefName, { raw: string | null; value: unknown }>();
   const subscriptions = new Set<{
     names: ReadonlySet<PrefName> | "*";
+    /** The preferences that changed since this listener was last told. */
+    owed: Set<PrefName>;
     listener: (name: PrefName) => void;
   }>();
 
@@ -635,14 +637,29 @@ export function createPrefStore(
     if (last !== undefined && last.raw === raw) return last.value;
     const value = raw === null ? spec.def : (spec.decode(raw) ?? spec.def);
     seen.set(name, { raw, value });
+    // Any read can be the first to meet another window's change: a getter
+    // called before the event arrives. The listeners are owed the news all
+    // the same, and `tell` delivers it. Without `last` nobody has read or
+    // subscribed to the preference in this window.
+    if (last !== undefined && !Object.is(last.value, value)) {
+      for (const subscription of subscriptions) {
+        if (subscription.names === "*" || subscription.names.has(name)) {
+          subscription.owed.add(name);
+        }
+      }
+    }
     return value;
   }
 
-  function notify(name: PrefName): void {
+  /** Call the listeners that have not heard of the latest change of `name`. */
+  function tell(name: PrefName): void {
+    read(name);
     for (const subscription of [...subscriptions]) {
       // A listener that ran before this one may have ended it.
       if (!subscriptions.has(subscription)) continue;
-      if (subscription.names !== "*" && !subscription.names.has(name)) continue;
+      // Not owed: nothing changed, or a listener that ran before this one
+      // set the preference again and this one heard of it then.
+      if (!subscription.owed.delete(name)) continue;
       try {
         subscription.listener(name);
       } catch (error) {
@@ -662,12 +679,12 @@ export function createPrefStore(
       const raw = spec.encode(value);
       if (raw === undefined) return;
       const before = read(name);
-      if (seen.get(name)?.raw === raw) return;
-      storage.setItem(spec.key, raw);
-      // Only the spelling changed ("true" became "1"): nothing to tell.
-      if (Object.is(read(name), before)) return;
-      options.links?.announce(spec.key);
-      notify(name);
+      if (seen.get(name)?.raw !== raw) {
+        storage.setItem(spec.key, raw);
+        // Only the spelling changed ("true" became "1"): nothing to announce.
+        if (!Object.is(read(name), before)) options.links?.announce(spec.key);
+      }
+      tell(name);
     },
 
     subscribe(names, listener) {
@@ -676,6 +693,7 @@ export function createPrefStore(
           names === "*"
             ? ("*" as const)
             : new Set<PrefName>(typeof names === "string" ? [names] : names),
+        owed: new Set<PrefName>(),
         listener,
       };
       // Read now, so that a change made in another window is measured
@@ -694,11 +712,7 @@ export function createPrefStore(
       storage.forget(key);
       const names = key === null ? PREF_NAMES : [NAME_OF_KEY.get(key)];
       for (const name of names) {
-        if (name === undefined) continue;
-        const before = seen.get(name);
-        const now = read(name);
-        // Without `before` nobody has read or subscribed to it in this window.
-        if (before !== undefined && !Object.is(before.value, now)) notify(name);
+        if (name !== undefined) tell(name);
       }
     },
   };

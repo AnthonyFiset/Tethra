@@ -579,6 +579,21 @@ test("a listener reads the new value, and may set another preference", () => {
   ]);
 });
 
+test("a listener that sets the same preference again: the others hear of the last value once", () => {
+  const first: number[] = [];
+  const second: number[] = [];
+  const stopFirst = subscribePref("fontSize", () => {
+    first.push(getPref("fontSize"));
+    if (getPref("fontSize") === 14) setPref("fontSize", 15);
+  });
+  const stopSecond = subscribePref("fontSize", () => second.push(getPref("fontSize")));
+  setPref("fontSize", 14);
+  stopFirst();
+  stopSecond();
+  assert.deepEqual(first, [14, 15]);
+  assert.deepEqual(second, [15]);
+});
+
 // ─── The named getters and setters ──────────────────────────────────────────
 
 test("subscribeTerminalBlocksUi hands its listener the new state", () => {
@@ -822,6 +837,53 @@ test("a change elsewhere is measured against the value at the time of subscribin
   store.changedElsewhere(PREFS.optionKey.key);
   assert.deepEqual(told.names, ["optionKey"]);
   assert.equal(store.get("optionKey"), "compose");
+});
+
+test("a change made elsewhere is told although this window read the new value first", () => {
+  const storage = memoryStorage(MIGRATED);
+  const store = createPrefStore({ storage });
+  const told = recorder();
+  store.subscribe("blocksUi", told.listener);
+
+  // Another window switched the command blocks off. Before this window hears
+  // of it, it reads the preference, as the terminal does for every chunk of
+  // output.
+  storage.setItem(PREFS.blocksUi.key, "0");
+  assert.equal(store.get("blocksUi"), false);
+  assert.deepEqual(told.names, [], "reading tells nobody");
+  store.changedElsewhere(PREFS.blocksUi.key);
+  assert.deepEqual(told.names, ["blocksUi"]);
+
+  store.changedElsewhere(PREFS.blocksUi.key); // the same change, heard again
+  assert.deepEqual(told.names, ["blocksUi"]);
+});
+
+test("a subscriber that joins after a change elsewhere does not hide it from the others", () => {
+  const storage = memoryStorage(MIGRATED);
+  const store = createPrefStore({ storage });
+  const early = recorder();
+  store.subscribe("cursorStyle", early.listener);
+
+  storage.setItem(PREFS.cursorStyle.key, "block"); // another window, not yet heard here
+  const late = recorder();
+  store.subscribe("cursorStyle", late.listener); // starts from "block"
+  store.changedElsewhere(PREFS.cursorStyle.key);
+  assert.deepEqual(early.names, ["cursorStyle"]);
+  assert.deepEqual(late.names, [], "it subscribed to the value it already has");
+});
+
+test("choosing here what another window has just chosen still tells this window's subscribers, once", () => {
+  const storage = memoryStorage(MIGRATED);
+  const here = createPrefStore({ storage });
+  const there = createPrefStore({ storage });
+  const told = recorder();
+  here.subscribe("fontSize", told.listener);
+
+  there.set("fontSize", 15);
+  here.set("fontSize", 15); // before this window has heard of the other's change
+  assert.deepEqual(told.names, ["fontSize"]);
+  here.changedElsewhere(FONT_SIZE);
+  assert.deepEqual(told.names, ["fontSize"]);
 });
 
 test("anything else on the channel is ignored", async () => {
