@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ssh_client_core::terminal::{
-    AttentionKind, AttentionParser, Segment, ShellMark, ShellMarkParser, segment,
+    AttentionKind, AttentionParser, MarkKey, Segment, ShellMark, ShellMarkParser, segment,
 };
 use tauri::{AppHandle, Emitter};
 use terminal_metal::NativeTerminalManager;
@@ -38,15 +38,21 @@ fn encode_b64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(data)
 }
 
+/// Forwards one session's output until it ends.
+///
+/// `mark_key` is the key this session's shell integration was given, if it
+/// was given one. Marks that carry it are trusted; without a key every mark
+/// gets the legacy treatment (see [`ShellMarkParser`]).
 pub async fn forward_output(
     session_id: Uuid,
     mut receiver: mpsc::Receiver<Bytes>,
+    mark_key: Option<MarkKey>,
     app: AppHandle,
     native: Arc<NativeTerminalManager>,
 ) {
     let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut pump = Pump::new();
+    let mut pump = Pump::new(mark_key);
     let mut sink = AppSink {
         app,
         native,
@@ -130,11 +136,11 @@ struct Pump {
 }
 
 impl Pump {
-    fn new() -> Self {
+    fn new(mark_key: Option<MarkKey>) -> Self {
         Self {
             pending: Vec::with_capacity(MAX_CHUNK),
             dropped: false,
-            marks: ShellMarkParser::new(),
+            marks: ShellMarkParser::with_key(mark_key),
             attention: AttentionParser::new(),
         }
     }
@@ -374,7 +380,7 @@ mod tests {
     fn a_mark_never_overtakes_the_output_before_it() {
         // 40 KiB are waiting for the next tick when a read brings 30 KiB more
         // and then a mark: more than one data event comes before the mark.
-        let mut pump = Pump::new();
+        let mut pump = Pump::new(None);
         let mut ui = Recorder::default();
         pump.push(&vec![b'a'; 40 * 1024], &mut ui);
         assert!(ui.output.is_empty(), "nothing is sent before the tick");
@@ -400,7 +406,7 @@ mod tests {
         let mut read = vec![b'x'; 300 * 1024];
         read.extend_from_slice(COMMAND_END);
         read.extend_from_slice(b"\x1b]133;A\x07");
-        let mut pump = Pump::new();
+        let mut pump = Pump::new(None);
         let mut ui = Recorder::default();
         pump.push(&read, &mut ui);
 
@@ -430,7 +436,7 @@ mod tests {
 
     #[test]
     fn the_end_of_a_session_comes_after_its_last_output() {
-        let mut pump = Pump::new();
+        let mut pump = Pump::new(None);
         let mut ui = Recorder::default();
         pump.push(&vec![b'z'; 100 * 1024], &mut ui);
         pump.push(b"bye", &mut ui);
@@ -449,7 +455,7 @@ mod tests {
 
     #[test]
     fn output_is_batched_until_the_tick_or_a_full_chunk() {
-        let mut pump = Pump::new();
+        let mut pump = Pump::new(None);
         let mut ui = Recorder::default();
         pump.push(b"one", &mut ui);
         pump.push(b"two", &mut ui);
@@ -474,7 +480,7 @@ mod tests {
         }
         read.extend_from_slice(COMMAND_END);
         read.extend_from_slice(b"\x1b]133;A\x07$ ");
-        let mut pump = Pump::new();
+        let mut pump = Pump::new(None);
         let mut ui = Recorder::default();
         pump.push(&read, &mut ui);
         pump.close(TerminalEnd::Closed, &mut ui);
@@ -505,7 +511,7 @@ mod tests {
         let mut read = b"out".to_vec();
         read.extend_from_slice(COMMAND_END);
         read.extend_from_slice(b"\x1b]7;file://h/srv\x07\x1b]133;G;main\x07\x1b]133;A\x07$ ");
-        let mut pump = Pump::new();
+        let mut pump = Pump::new(None);
         let mut engine = Recorder::native();
         pump.push(&read, &mut engine);
 
@@ -581,7 +587,7 @@ mod tests {
 
     #[test]
     fn attention_signals_are_still_reported() {
-        let mut pump = Pump::new();
+        let mut pump = Pump::new(None);
         let mut ui = Recorder::default();
         pump.push(b"ding\x07 \x1b]9;Need input\x07", &mut ui);
         let kinds: Vec<(&str, &str)> = ui
@@ -612,9 +618,9 @@ mod tests {
         events: Vec<(usize, serde_json::Value)>,
     }
 
-    fn vectors() -> Vec<Vector> {
+    fn vectors() -> (String, Vec<Vector>) {
         let file: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
-        file["vectors"]
+        let vectors = file["vectors"]
             .as_array()
             .unwrap()
             .iter()
@@ -640,7 +646,12 @@ mod tests {
                     .map(|e| (e["at"].as_u64().unwrap() as usize, e["event"].clone()))
                     .collect(),
             })
-            .collect()
+            .collect();
+        (file["key"].as_str().unwrap().to_string(), vectors)
+    }
+
+    fn pump_for(keyed: bool, key: &str) -> Pump {
+        Pump::new(keyed.then(|| MarkKey::from_hex(key).expect("the file's key is a key")))
     }
 
     /// Cuts `bytes` into reads of the given lengths.
@@ -658,12 +669,10 @@ mod tests {
 
     #[test]
     fn the_pump_emits_what_the_vector_file_says() {
-        let vectors = vectors();
+        let (key, vectors) = vectors();
         assert!(vectors.len() > 100, "{}", vectors.len());
         let mut events = 0;
-        // The pump has no key to give the parser, so it can only be held to
-        // the streams of sessions without one.
-        for vector in vectors.iter().filter(|vector| !vector.keyed) {
+        for vector in &vectors {
             let name = &vector.name;
             let bytes = &vector.bytes[..];
             let mut ways = vec![vec![bytes], bytes.chunks(1).collect()];
@@ -672,7 +681,7 @@ mod tests {
             }
             for reads in ways {
                 for native in [false, true] {
-                    let mut pump = Pump::new();
+                    let mut pump = pump_for(vector.keyed, &key);
                     let mut sink = Recorder {
                         native,
                         ..Recorder::default()
@@ -700,7 +709,28 @@ mod tests {
                 }
             }
         }
-        assert!(events > 300, "{events}");
+        assert!(events > 1000, "{events}");
+    }
+
+    #[test]
+    fn no_event_carries_the_key() {
+        let (key, vectors) = vectors();
+        let mut keyed_events = 0;
+        for vector in vectors.iter().filter(|vector| vector.keyed) {
+            let mut pump = pump_for(true, &key);
+            let mut ui = Recorder::default();
+            pump.push(&vector.bytes, &mut ui);
+            pump.close(TerminalEnd::Closed, &mut ui);
+            for (_, event) in &ui.events {
+                assert!(
+                    !event.to_string().contains(&key),
+                    "{}: {event}",
+                    vector.name
+                );
+                keyed_events += 1;
+            }
+        }
+        assert!(keyed_events > 100, "{keyed_events}");
     }
 
     struct Rng(u64);
@@ -741,14 +771,18 @@ mod tests {
 
     #[test]
     fn any_chunking_gives_the_same_output_and_the_same_events_in_place() {
-        let vectors = vectors();
+        let (key, vectors) = vectors();
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         let (mut marks_seen, mut large) = (0, 0);
         for round in 0..300 {
             let stream = random_stream(&mut rng, &vectors);
+            let keyed = round % 2 == 0;
 
             // What the marks are and where, from one pass over the stream.
-            let want: Vec<(usize, serde_json::Value)> = ShellMarkParser::new()
+            let mut parser = ShellMarkParser::with_key(
+                keyed.then(|| MarkKey::from_hex(&key).expect("the file's key is a key")),
+            );
+            let want: Vec<(usize, serde_json::Value)> = parser
                 .push_indexed(&stream)
                 .into_iter()
                 .map(|(at, mark)| (at, serde_json::to_value(TerminalEvent::from(mark)).unwrap()))
@@ -756,7 +790,7 @@ mod tests {
             marks_seen += want.len();
 
             for native in [false, true] {
-                let mut pump = Pump::new();
+                let mut pump = pump_for(keyed, &key);
                 let mut sink = Recorder {
                     native,
                     ..Recorder::default()

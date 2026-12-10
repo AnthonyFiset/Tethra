@@ -1257,6 +1257,8 @@ async fn open_terminal(
     tauri::async_runtime::spawn(output_pump::forward_output(
         session_id,
         opened.output,
+        // No shell is given a mark key, so its marks are not trusted.
+        None,
         app,
         Arc::clone(&state.native_terminal),
     ));
@@ -1326,6 +1328,8 @@ async fn open_local_terminal(
     tauri::async_runtime::spawn(output_pump::forward_output(
         session_id,
         receiver,
+        // No shell is given a mark key, so its marks are not trusted.
+        None,
         app,
         Arc::clone(&state.native_terminal),
     ));
