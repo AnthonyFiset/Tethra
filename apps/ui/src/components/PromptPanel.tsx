@@ -10,11 +10,7 @@ import {
   setUncoverLivePrompt,
   subscribeBlockChanges,
 } from "../terminal/blocks";
-import {
-  clearTerminalViewport,
-  focusTerminal,
-  getTerminalInstance,
-} from "../terminal/registry";
+import { clearTerminalViewport, getTerminalInstance } from "../terminal/registry";
 import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
 import {
   readInputMetrics,
@@ -27,6 +23,11 @@ import {
   panelView,
   type PanelConnection,
 } from "../terminal/input/panelState";
+import {
+  isTextEntryTarget,
+  registerEditor,
+  settleSessionFocus,
+} from "../terminal/input/focus";
 import { runEnded, runStartedAt } from "../terminal/input/runClock";
 import { displaySafe } from "../terminal/pure/displaySafe";
 import { SessionContextBar } from "./SessionContextBar";
@@ -536,6 +537,23 @@ export function PromptPanel({
     requestAnimationFrame(() => refreshMirror());
   }
 
+  // The focus router knows this session's editor while the panel is mounted,
+  // and asks these two when it has to decide where the keyboard goes.
+  const isActiveRef = useRef(active);
+  isActiveRef.current = active;
+  const wantsKeysRef = useRef(false);
+  wantsKeysRef.current = active && view.editorShown;
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    return registerEditor(
+      sessionId,
+      area,
+      () => wantsKeysRef.current,
+      () => isActiveRef.current,
+    );
+  }, [sessionId]);
+
   // Leaving the session (home view hides the pane): release focus so the
   // hidden pane never traps it behind aria-hidden.
   useEffect(() => {
@@ -545,47 +563,38 @@ export function PromptPanel({
     }
   }, [active]);
 
-  // Default focus: bottom input owns the keyboard unless alt-screen is up.
+  // The pane became the active one: its session opened, or its tab or pane
+  // was chosen. The session takes the keyboard, also from another session's
+  // terminal. A frame later, so this is what stands after everything that
+  // mounts with the pane has had its say.
   useEffect(() => {
-    if (!active || busyWithApp) return;
-    const id = window.requestAnimationFrame(() => {
-      areaRef.current?.focus({ preventScroll: true });
-    });
+    if (!active) return;
+    const id = window.requestAnimationFrame(() => settleSessionFocus(sessionId, true));
     return () => window.cancelAnimationFrame(id);
-  }, [active, busyWithApp, sessionId]);
+  }, [active, sessionId]);
+
+  // The keyboard follows the session: to the editor at a prompt, to the
+  // terminal while a program has it. It is taken from the session's own
+  // editor or terminal, or picked up when nobody has it, and never from
+  // another field (the user may be typing in Find when a command ends).
+  useEffect(() => {
+    if (!active) return;
+    if (!view.editorShown) {
+      settleSessionFocus(sessionId);
+      return;
+    }
+    const id = window.requestAnimationFrame(() => settleSessionFocus(sessionId));
+    return () => window.cancelAnimationFrame(id);
+  }, [active, view.editorShown, sessionId]);
 
   // Typing anywhere (outside real inputs) routes into the prompt box.
   useEffect(() => {
-    if (!active || busyWithApp) return;
-
-    const isEditable = (node: EventTarget | null): boolean => {
-      if (!(node instanceof HTMLElement)) return false;
-      if (node === areaRef.current) return true;
-      const tag = node.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-      if (node.isContentEditable) return true;
-      return Boolean(
-        node.closest(
-          "[role='dialog'], [role='menu'], [data-radix-menu-content], [cmdk-root], [data-command-palette]",
-        ),
-      );
-    };
-
-    const onFocusIn = (event: FocusEvent) => {
-      const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
-      if (target.classList.contains("xterm-helper-textarea")) {
-        areaRef.current?.focus({ preventScroll: true });
-      }
-    };
+    if (!active || !view.editorShown) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
-      if (isEditable(event.target) && event.target !== areaRef.current) {
-        return;
-      }
-      // Already handled by the textarea's onKeyDown when focused there.
-      if (event.target === areaRef.current) return;
+      // A field's own key, or one already handled by the editor's onKeyDown.
+      if (isTextEntryTarget(event.target)) return;
 
       if (handleLocalCommandKey(event)) {
         event.preventDefault();
@@ -609,18 +618,9 @@ export function PromptPanel({
       void forwardBytes(bytes, { edit });
     };
 
-    document.addEventListener("focusin", onFocusIn, true);
     window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("focusin", onFocusIn, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [active, busyWithApp, sessionId, uncover]);
-
-  useEffect(() => {
-    if (!active || !busyWithApp) return;
-    focusTerminal(sessionId);
-  }, [active, busyWithApp, sessionId]);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [active, view.editorShown, sessionId, uncover]);
 
   const host = hostLabel ? displaySafe(hostLabel, HOST_LABEL_MAX) : "";
 
