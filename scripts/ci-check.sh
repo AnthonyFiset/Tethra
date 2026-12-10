@@ -11,6 +11,12 @@
 # Exit code: 0 every selected step passed; 1 a step failed, and the steps
 # after it did not run; 2 usage error, nothing ran.
 #
+# CI (.github/workflows/ci.yml) runs these steps and has no check of its own:
+# its lint-test job has one `--step` line per step, and its macOS job runs
+# again the steps that reach code only macOS compiles. To add a check, write
+# its function here, give it a line in STEPS and a line in lint-test.
+# apps/ui/tests/unit/ci-check.test.ts fails while the two lists differ.
+#
 # The checks that need a Docker daemon are not here: scripts/qa-terminal.sh.
 set -euo pipefail
 
