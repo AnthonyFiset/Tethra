@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
-import { installFeatures, termPref, type FeatureContext } from "../features";
+import { installFeatures, setTermPref, termPref, type FeatureContext } from "../features";
 import { createInputLane } from "../inputLane";
 import { getNotices } from "../notices";
 import { applyPromptEvent, getPromptState } from "../promptState";
@@ -47,6 +47,24 @@ test("each preference has its documented value until the user changes it", () =>
   assert.equal(termPref("screenReaderMode"), false);
   assert.equal(termPref("unicodeWidths"), "legacy");
   assert.equal(termPref("kittyKeyboard"), false);
+});
+
+test("a preference that is changed is what every terminal reads from then on", (t) => {
+  const { ctx } = install(t);
+  t.after(() => {
+    setTermPref("osc52", "write");
+    setTermPref("confirmMultilinePaste", true);
+  });
+  setTermPref("osc52", "readWrite");
+  assert.equal(termPref("osc52"), "readWrite");
+  assert.equal(ctx.pref("osc52"), "readWrite", "a terminal made before the change sees it too");
+  assert.equal(termPref("confirmMultilinePaste"), true, "the others keep their values");
+
+  // A value that reads as "no" is a choice like any other, not a missing one.
+  setTermPref("confirmMultilinePaste", false);
+  assert.equal(termPref("confirmMultilinePaste"), false);
+  setTermPref("osc52", "off");
+  assert.equal(install(t).ctx.pref("osc52"), "off");
 });
 
 test("a feature is handed the session's terminal and lane, and reads preferences through the context", (t) => {

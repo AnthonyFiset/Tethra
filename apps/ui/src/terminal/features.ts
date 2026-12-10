@@ -40,14 +40,27 @@ const PREF_DEFAULTS: TermCorePrefs = {
   kittyKeyboard: false,
 };
 
+/** What was chosen while the app has been running, in place of a default. */
+const chosen: Partial<TermCorePrefs> = {};
+
 /**
  * The value of one preference. This is the only place the terminal core
- * reads a preference; until these are stored it returns each one's default.
+ * reads a preference. They are not stored yet: each one has its default
+ * until `setTermPref` changes it, and a change lasts while the app runs.
  */
 export function termPref<K extends keyof TermCorePrefs>(
   name: K,
 ): TermCorePrefs[K] {
-  return PREF_DEFAULTS[name];
+  const value: TermCorePrefs[K] | undefined = chosen[name];
+  return value === undefined ? PREF_DEFAULTS[name] : value;
+}
+
+/** Change one preference. This is the only place the terminal core writes one. */
+export function setTermPref<K extends keyof TermCorePrefs>(
+  name: K,
+  value: TermCorePrefs[K],
+): void {
+  chosen[name] = value;
 }
 
 /** The system clipboard, as a feature reaches it. */
