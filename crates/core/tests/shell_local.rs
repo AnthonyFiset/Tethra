@@ -14,7 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::Duration;
 
-use support::{Hooks, Lab, Place, ResetRules, Shell, check_prompt_reset, show};
+use support::{COLS, Hooks, Lab, Place, ROWS, ResetRules, Shell, check_prompt_reset, show};
 
 // ---------------------------------------------------------------------------
 // The lab itself
@@ -238,6 +238,577 @@ fn the_hooks_of_0_5_1_fail_the_prompt_reset_check() {
         assert!(
             problem.starts_with("an erase below the cursor"),
             "{shell:?}: {problem}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exit cleanup: what the hooks write at a prompt must not erase anything
+// ---------------------------------------------------------------------------
+
+/// Stand-ins for real programs, put on the lab's PATH. Each writes to the
+/// terminal what one kind of program writes, without needing it installed.
+fn install_programs(lab: &Lab) {
+    // Print a few lines and exit. The names are those of programs that
+    // usually take the whole screen but also have an inline form
+    // (`claude -p`, `top -l 1`, `man -k`, `more` on a short file, `less` at
+    // the end of a pipe): release 0.5.1 chose its cleanup by name and erased
+    // the output of exactly these.
+    for (name, label, count) in [
+        ("claude", "CLAUDE", 6),
+        ("top", "TOP", 5),
+        ("man", "MAN", 5),
+        ("more", "MORE", 5),
+        ("less", "LESS", 5),
+    ] {
+        lab.add_program(
+            name,
+            &format!(
+                "i=1; while [ $i -le {count} ]; do echo \"{label}-LINE-$i\"; i=$((i+1)); done"
+            ),
+        );
+    }
+    // `fzf --height`: draws rows below the cursor, goes back up, clears them
+    // and prints the pick.
+    lab.add_program(
+        "fzf",
+        "printf '\\n\\n\\n\\n\\033[4A'\n\
+         printf '> pick\\033[K\\n  a\\033[K\\n  b\\033[K\\n  c\\033[K\\033[3A\\r'\n\
+         sleep 0.2\n\
+         printf '\\033[J'; echo FZF-PICK-a",
+    );
+    // Output whose last line has no newline.
+    for name in ["vi", "nonl"] {
+        lab.add_program(name, "printf 'NONL-1\\nNONL-2-no-trailing-newline'");
+    }
+    // One line of $1 characters and no newline. At the width of the terminal
+    // the cursor stays on the last cell, about to wrap.
+    for name in ["tig", "fullrow"] {
+        lab.add_program(
+            name,
+            "s=''; i=1; while [ $i -lt \"$1\" ]; do s=\"${s}-\"; i=$((i+1)); done; printf '%sZ' \"$s\"",
+        );
+    }
+    // Uses the alternate screen and leaves it, like less or vim.
+    lab.add_program(
+        "altprog",
+        "printf '\\033[?1049h\\033[H\\033[2JALT-SCREEN-CONTENT\\n'; sleep 0.4; printf '\\033[?1049l'",
+    );
+    // Enters the alternate screen, turns on mouse and focus reporting and
+    // synchronized output, hides the cursor, sets a scroll region, and is
+    // killed before it can undo any of it.
+    lab.add_program(
+        "altdie",
+        "printf '\\033[?1049h\\033[H\\033[2J\\033[?1000h\\033[?1002h\\033[?1006h\\033[?1004h\\033[?25l\\033[5;10r\\033[?2026h\\033[3;3HDYING-TUI'\n\
+         sleep 0.3; kill -9 $$",
+    );
+    // Prints two lines and exits with mouse reporting on, the cursor hidden
+    // and a colour set.
+    lab.add_program(
+        "mousedie",
+        "printf 'MOUSE-OUT-1\\nMOUSE-OUT-2\\n\\033[?1000h\\033[?1003h\\033[?1006h\\033[?25l\\033[31m'",
+    );
+    // An inline full-screen program that dies mid-frame: four rows drawn, the
+    // cursor parked three rows up, then killed.
+    lab.add_program(
+        "framedie",
+        "printf 'FRAME-1\\nFRAME-2\\nFRAME-3\\nFRAME-4\\n\\033[3A'; kill -9 $$",
+    );
+}
+
+struct Scenario {
+    name: &'static str,
+    /// Lines to type, each with the last bytes its program writes, as the
+    /// terminal receives them.
+    steps: Vec<(String, Vec<u8>)>,
+    /// Rows of output that must still be on the screen after the next prompt.
+    rows: Vec<String>,
+    /// The output ends without a newline, so the last row goes on with the
+    /// shell's next prompt (bash) or its end-of-line mark (zsh).
+    open_end: bool,
+    /// The output ends on the last cell of a row.
+    full_width: bool,
+}
+
+fn numbered(label: &str, count: usize) -> Vec<String> {
+    (1..=count).map(|i| format!("{label}-LINE-{i}")).collect()
+}
+
+fn scenarios() -> Vec<Scenario> {
+    let lines = |name, line: &str, label: &str, count| Scenario {
+        name,
+        steps: vec![(
+            line.to_owned(),
+            format!("{label}-LINE-{count}\r\n").into_bytes(),
+        )],
+        rows: numbered(label, count),
+        open_end: false,
+        full_width: false,
+    };
+    let unterminated = |name, line: &str| Scenario {
+        name,
+        steps: vec![(line.to_owned(), b"NONL-2-no-trailing-newline".to_vec())],
+        rows: vec!["NONL-1".into(), "NONL-2-no-trailing-newline".into()],
+        open_end: true,
+        full_width: false,
+    };
+    let full_row = format!("{}Z", "-".repeat(usize::from(COLS) - 1));
+    let full_width = |name, program: &str| Scenario {
+        name,
+        steps: vec![(format!("{program} {COLS}"), full_row.clone().into_bytes())],
+        rows: vec![full_row.clone()],
+        open_end: true,
+        full_width: true,
+    };
+    let mut after_alternate_screen = numbered("CLAUDE", 6);
+    after_alternate_screen.extend((1..=8).map(|i| i.to_string()));
+    vec![
+        lines("claude -p", "claude -p hi", "CLAUDE", 6),
+        lines("top -l 1", "top -l 1", "TOP", 5),
+        Scenario {
+            name: "fzf --height",
+            steps: vec![("fzf --height 40%".into(), b"FZF-PICK-a\r\n".to_vec())],
+            rows: vec!["FZF-PICK-a".into()],
+            open_end: false,
+            full_width: false,
+        },
+        lines("man -k", "man -k x", "MAN", 5),
+        lines("more", "more f", "MORE", 5),
+        lines("less in a pipe", "echo x | less", "LESS", 5),
+        unterminated("vi, no final newline", "vi"),
+        unterminated("no final newline", "nonl"),
+        full_width("tig, full-width line", "tig"),
+        full_width("full-width line", "fullrow"),
+        Scenario {
+            name: "after an alternate-screen program",
+            steps: vec![
+                ("altprog".into(), b"\x1b[?1049l".to_vec()),
+                ("seq 1 8".into(), b"8\r\n".to_vec()),
+                ("claude -p hi".into(), b"CLAUDE-LINE-6\r\n".to_vec()),
+            ],
+            rows: after_alternate_screen,
+            open_end: false,
+            full_width: false,
+        },
+    ]
+}
+
+/// Run every scenario in a fresh shell and list what went wrong: on the pty
+/// itself, any byte before a prompt that could move the cursor or erase; in
+/// tmux, any output row or command row that is no longer in the pane.
+/// `None` when the shell is not installed.
+fn inline_output_problems(shell: Shell, place: Place, hooks: Hooks) -> Option<Vec<String>> {
+    let mut problems = Vec::new();
+    for scenario in scenarios() {
+        // bash still resets the scroll region before its prompt, which costs
+        // a full-width line its last cell: see
+        // `full_width_line_keeps_its_last_cell_in_bash`.
+        if shell == Shell::Bash && scenario.full_width {
+            continue;
+        }
+        let mut lab = Lab::start_with(shell, place, hooks)?;
+        install_programs(&lab);
+        let mut steps = vec![(
+            "echo BEFORE-1; echo BEFORE-2".to_owned(),
+            b"BEFORE-2\r\n".to_vec(),
+        )];
+        steps.extend(scenario.steps.iter().cloned());
+        steps.push(("echo AFTER".to_owned(), b"AFTER\r\n".to_vec()));
+        let turns: Vec<_> = steps.iter().map(|(line, _)| lab.run_line(line)).collect();
+
+        let mut found = Vec::new();
+        match place {
+            Place::Direct => {
+                for ((line, tail), turn) in steps.iter().zip(&turns) {
+                    let written = turn.after_output(tail);
+                    if let Err(problem) = check_prompt_reset(shell, written, ResetRules::default())
+                    {
+                        found.push(format!("after `{line}`: {problem}"));
+                    }
+                }
+            }
+            Place::Tmux => {
+                let screen = lab.screen();
+                let mut rows = vec!["BEFORE-1".to_owned(), "BEFORE-2".to_owned()];
+                rows.extend(scenario.rows.iter().cloned());
+                rows.push("AFTER".to_owned());
+                let open_row = scenario.open_end.then(|| scenario.rows.last()).flatten();
+                for row in &rows {
+                    let kept = screen.iter().any(|on_screen| {
+                        on_screen == row
+                            || (Some(row) == open_row && on_screen.starts_with(row.as_str()))
+                    });
+                    if !kept {
+                        found.push(format!("row {row:?} is gone"));
+                    }
+                }
+                for (line, _) in &steps {
+                    let command_row = format!("{}{line}", shell.prompt());
+                    if !screen
+                        .iter()
+                        .any(|on_screen| on_screen.ends_with(&command_row))
+                    {
+                        found.push(format!("command row {command_row:?} is gone"));
+                    }
+                }
+                if lab.pane("#{alternate_on}") != "0" {
+                    found.push("the pane is still in the alternate screen".to_owned());
+                }
+                if !found.is_empty() {
+                    found.push(format!("the pane:\n{}", screen.join("\n")));
+                }
+            }
+        }
+        problems.extend(
+            found
+                .into_iter()
+                .map(|problem| format!("[{}] {problem}", scenario.name)),
+        );
+    }
+    Some(problems)
+}
+
+fn assert_inline_output_survives(shell: Shell, place: Place) {
+    let Some(problems) = inline_output_problems(shell, place, Hooks::CURRENT) else {
+        return;
+    };
+    assert!(
+        problems.is_empty(),
+        "{shell:?} {place:?}: output did not survive the next prompt:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn inline_output_survives_the_prompt_in_zsh() {
+    assert_inline_output_survives(Shell::Zsh, Place::Direct);
+}
+
+#[test]
+fn inline_output_survives_the_prompt_in_zsh_inside_tmux() {
+    assert_inline_output_survives(Shell::Zsh, Place::Tmux);
+}
+
+#[test]
+fn inline_output_survives_the_prompt_in_bash() {
+    assert_inline_output_survives(Shell::Bash, Place::Direct);
+}
+
+#[test]
+fn inline_output_survives_the_prompt_in_bash_inside_tmux() {
+    assert_inline_output_survives(Shell::Bash, Place::Tmux);
+}
+
+/// A pane that once showed an alternate-screen program keeps a saved cursor
+/// from that time; an unconditional `ESC[?1049l` restores it and whatever
+/// the hook erases next goes from there. The whole pane must read as typed.
+#[test]
+fn output_survives_after_an_alternate_screen_program_in_tmux() {
+    for shell in Shell::ALL {
+        let Some(mut lab) = Lab::start(shell, Place::Tmux) else {
+            continue;
+        };
+        install_programs(&lab);
+        let typed = [
+            "echo KEEP-1; echo KEEP-2",
+            "altprog",
+            "seq 1 3",
+            "claude -p hi",
+        ];
+        for line in typed {
+            lab.run_line(line);
+        }
+        let prompt = shell.prompt();
+        let mut expected = vec![
+            format!("{prompt}echo KEEP-1; echo KEEP-2"),
+            "KEEP-1".to_owned(),
+            "KEEP-2".to_owned(),
+            format!("{prompt}altprog"),
+            format!("{prompt}seq 1 3"),
+            "1".to_owned(),
+            "2".to_owned(),
+            "3".to_owned(),
+            format!("{prompt}claude -p hi"),
+        ];
+        expected.extend(numbered("CLAUDE", 6));
+        expected.push(prompt.trim_end().to_owned());
+        assert_eq!(lab.screen(), expected, "{shell:?}");
+        assert_eq!(lab.pane("#{alternate_on}"), "0", "{shell:?}");
+    }
+}
+
+/// Inside tmux only tmux knows whether the pane is in the alternate screen,
+/// so the hook asks it. A program killed there must not leave the shell
+/// stranded in it, nor leave its modes on.
+#[test]
+fn program_killed_in_the_alternate_screen_is_recovered_in_tmux() {
+    for shell in Shell::ALL {
+        let Some(mut lab) = Lab::start(shell, Place::Tmux) else {
+            continue;
+        };
+        install_programs(&lab);
+        lab.run_line("echo KEEP-1; echo KEEP-2");
+        lab.run_line("altdie");
+        lab.run_line("echo AFTER");
+
+        assert_eq!(lab.pane("#{alternate_on}"), "0", "{shell:?}");
+        let screen = lab.screen();
+        let shown = screen.join("\n");
+        for row in ["KEEP-1", "KEEP-2", "AFTER"] {
+            assert!(
+                screen.iter().any(|on_screen| on_screen == row),
+                "{shell:?}: {row} is gone:\n{shown}"
+            );
+        }
+        assert!(
+            !shown.contains("DYING-TUI"),
+            "{shell:?}: the dead program's frame is on screen:\n{shown}"
+        );
+        assert_eq!(
+            lab.pane("#{mouse_any_flag}"),
+            "0",
+            "{shell:?}: mouse reporting stayed on"
+        );
+        assert_eq!(
+            lab.pane("#{cursor_flag}"),
+            "1",
+            "{shell:?}: the cursor stayed hidden"
+        );
+        assert_eq!(
+            lab.pane("#{scroll_region_upper} #{scroll_region_lower}"),
+            format!("0 {}", ROWS - 1),
+            "{shell:?}: the scroll region stayed set"
+        );
+    }
+}
+
+/// The mode resets are the part of the cleanup that stays: a program that
+/// exits with mouse reporting on and the cursor hidden must not leave the
+/// prompt that way, and its output must still be there.
+#[test]
+fn mouse_modes_left_on_are_reset() {
+    for shell in Shell::ALL {
+        for place in Place::ALL {
+            let Some(mut lab) = Lab::start(shell, place) else {
+                continue;
+            };
+            install_programs(&lab);
+            let turn = lab.run_line("mousedie");
+            match place {
+                Place::Direct => {
+                    let written = turn.after_output(b"\x1b[31m");
+                    check_prompt_reset(shell, written, ResetRules::default())
+                        .unwrap_or_else(|problem| panic!("{shell:?}: {problem}"));
+                    for reset in [
+                        "\x1b[0m",
+                        "\x1b[?25h",
+                        "\x1b[?1000l",
+                        "\x1b[?1003l",
+                        "\x1b[?1006l",
+                    ] {
+                        assert!(
+                            written
+                                .windows(reset.len())
+                                .any(|bytes| bytes == reset.as_bytes()),
+                            "{shell:?}: no {} before the prompt in {}",
+                            show(reset.as_bytes()),
+                            show(written)
+                        );
+                    }
+                }
+                Place::Tmux => {
+                    assert_eq!(
+                        lab.pane("#{mouse_any_flag}"),
+                        "0",
+                        "{shell:?}: mouse reporting stayed on"
+                    );
+                    assert_eq!(
+                        lab.pane("#{cursor_flag}"),
+                        "1",
+                        "{shell:?}: the cursor stayed hidden"
+                    );
+                    let screen = lab.screen();
+                    for row in ["MOUSE-OUT-1", "MOUSE-OUT-2"] {
+                        assert!(
+                            screen.iter().any(|on_screen| on_screen == row),
+                            "{shell:?}: {row} is gone:\n{}",
+                            screen.join("\n")
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A program that exits with synchronized output on leaves the display
+/// frozen. On the pty itself the hook ends it. Inside tmux it must not send
+/// that: tmux then drops the marks that follow, and it ends a pane's
+/// synchronized output by itself.
+#[test]
+fn synchronized_output_left_on_is_ended_without_losing_marks() {
+    for shell in Shell::ALL {
+        for place in Place::ALL {
+            let Some(mut lab) = Lab::start(shell, place) else {
+                continue;
+            };
+            lab.add_program("syncdie", "printf 'SYNC-OUT-1\\nSYNC-OUT-2\\n\\033[?2026h'");
+            let turn = lab.run_line("syncdie");
+            assert_eq!(turn.sequence(), "CDAB", "{shell:?} {place:?}");
+            match place {
+                Place::Direct => {
+                    let written = turn.after_output(b"\x1b[?2026h");
+                    check_prompt_reset(shell, written, ResetRules::default())
+                        .unwrap_or_else(|problem| panic!("{shell:?}: {problem}"));
+                    assert!(
+                        written.windows(8).any(|bytes| bytes == b"\x1b[?2026l"),
+                        "{shell:?}: synchronized output stayed on: {}",
+                        show(written)
+                    );
+                }
+                Place::Tmux => {
+                    let screen = lab.screen();
+                    for row in ["SYNC-OUT-1", "SYNC-OUT-2"] {
+                        assert!(
+                            screen.iter().any(|on_screen| on_screen == row),
+                            "{shell:?}: {row} is gone:\n{}",
+                            screen.join("\n")
+                        );
+                    }
+                }
+            }
+            let turn = lab.run_line("echo AFTER");
+            assert_eq!(turn.sequence(), "CDAB", "{shell:?} {place:?}");
+        }
+    }
+}
+
+/// zsh resets the scroll region only when its `prompt_cr` option is on: only
+/// then has zsh itself moved the cursor to column 0 before the hook runs.
+/// With the option off the cursor may still sit on the last cell of a full
+/// row, about to wrap, and restoring it there would let the prompt overwrite
+/// that cell.
+#[test]
+fn zsh_without_prompt_cr_keeps_a_full_width_line() {
+    let full_row = format!("{}Z", "-".repeat(usize::from(COLS) - 1));
+    for place in Place::ALL {
+        let Some(mut lab) = Lab::start(Shell::Zsh, place) else {
+            return;
+        };
+        install_programs(&lab);
+        lab.run_line("unsetopt prompt_cr");
+        let turn = lab.run_line(&format!("fullrow {COLS}"));
+        match place {
+            Place::Direct => {
+                let written = turn.after_output(full_row.as_bytes());
+                check_prompt_reset(Shell::Zsh, written, ResetRules::default())
+                    .unwrap_or_else(|problem| panic!("{problem}"));
+                assert!(
+                    !written.windows(2).any(|bytes| bytes == b"\x1b8"),
+                    "a cursor restore with a wrap pending: {}",
+                    show(written)
+                );
+            }
+            Place::Tmux => {
+                let screen = lab.screen();
+                assert!(
+                    screen.contains(&full_row),
+                    "the full-width row lost a cell:\n{}",
+                    screen.join("\n")
+                );
+            }
+        }
+    }
+}
+
+/// An inline full-screen program killed mid-frame leaves its cursor above
+/// rows it drew. zsh clears below its prompt by itself; readline does not,
+/// so the bash hook erases below the cursor after a command that died from a
+/// signal, and only then. Without it the next output lands in the old frame.
+#[test]
+fn killed_inline_program_leaves_no_rows_under_the_prompt() {
+    for shell in Shell::ALL {
+        // What tmux shows afterwards.
+        if let Some(mut lab) = Lab::start(shell, Place::Tmux) {
+            install_programs(&lab);
+            lab.run_line("echo KEEP-A; echo KEEP-B");
+            lab.run_line("framedie");
+            lab.run_line("echo AFTER");
+            let screen = lab.screen();
+            let shown = screen.join("\n");
+            for row in ["KEEP-A", "KEEP-B", "FRAME-1", "AFTER"] {
+                assert!(
+                    screen.iter().any(|on_screen| on_screen == row),
+                    "{shell:?}: {row} is gone:\n{shown}"
+                );
+            }
+            for debris in ["FRAME-3", "FRAME-4", "AFTER-"] {
+                assert!(
+                    !shown.contains(debris),
+                    "{shell:?}: {debris} is left of the dead frame:\n{shown}"
+                );
+            }
+        }
+        // What the hook wrote to get there.
+        if let Some(mut lab) = Lab::start(shell, Place::Direct) {
+            install_programs(&lab);
+            let turn = lab.run_line("framedie");
+            assert_eq!(
+                turn.exit_status(),
+                Some(137),
+                "{shell:?}: killed by signal 9"
+            );
+            let rules = ResetRules {
+                erase_below: shell == Shell::Bash,
+            };
+            let written = turn.after_last_line();
+            check_prompt_reset(shell, written, rules)
+                .unwrap_or_else(|problem| panic!("{shell:?}: {problem}"));
+            let erases = written
+                .windows(3)
+                .filter(|bytes| bytes == b"\x1b[J")
+                .count();
+            assert_eq!(
+                erases,
+                usize::from(shell == Shell::Bash),
+                "{shell:?}: {}",
+                show(written)
+            );
+
+            // A command that merely fails gets no erase.
+            let turn = lab.run_line("false");
+            check_prompt_reset(shell, turn.after_last_line(), ResetRules::default())
+                .unwrap_or_else(|problem| panic!("{shell:?} after `false`: {problem}"));
+        }
+    }
+}
+
+/// bash resets the scroll region (save cursor, reset, restore cursor) before
+/// it draws its prompt. Restoring the cursor drops a pending wrap, so after
+/// a line that exactly fills a row the prompt overwrites the row's last
+/// cell. zsh is not affected: it has already moved to a new line by then.
+#[test]
+#[ignore = "waits for the bash hook that marks the end of the prompt: the scroll-region reset moves behind the prompt with it"]
+fn full_width_line_keeps_its_last_cell_in_bash() {
+    let full_row = format!("{}Z", "-".repeat(usize::from(COLS) - 1));
+    if let Some(mut lab) = Lab::start(Shell::Bash, Place::Tmux) {
+        install_programs(&lab);
+        lab.run_line(&format!("fullrow {COLS}"));
+        let screen = lab.screen();
+        assert!(
+            screen.contains(&full_row),
+            "the full-width row lost a cell:\n{}",
+            screen.join("\n")
+        );
+    }
+    if let Some(mut lab) = Lab::start(Shell::Bash, Place::Direct) {
+        install_programs(&lab);
+        let turn = lab.run_line(&format!("fullrow {COLS}"));
+        let written = turn.after_output(full_row.as_bytes());
+        assert!(
+            !written.windows(2).any(|bytes| bytes == b"\x1b8"),
+            "a cursor restore before the prompt drops the pending wrap: {}",
+            show(written)
         );
     }
 }

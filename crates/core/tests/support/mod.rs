@@ -186,6 +186,27 @@ impl Turn {
         &before[at + last_output.len()..]
     }
 
+    /// As [`Turn::after_output`], for a command whose output does not end in
+    /// bytes the test knows (the shell adds a line about a killed job) or
+    /// that wrote nothing: everything after the last line feed, or after the
+    /// mark that starts the command's output if that comes later.
+    pub fn after_last_line(&self) -> &[u8] {
+        let prompt = self.prompt_mark();
+        let before = &self.bytes[..prompt.start];
+        let line_end = before
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(0, |at| at + 1);
+        let output_start = self
+            .marks
+            .iter()
+            .filter(|mark| mark.is("133;C") && mark.end <= prompt.start)
+            .map(|mark| mark.end)
+            .next_back()
+            .unwrap_or(0);
+        &before[line_end.max(output_start)..]
+    }
+
     fn prompt_mark(&self) -> &Mark {
         self.mark("133;A").expect("a turn ends with a prompt mark")
     }
