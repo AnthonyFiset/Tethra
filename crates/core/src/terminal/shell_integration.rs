@@ -531,4 +531,25 @@ mod tests {
         // No tmux on host → plain wrapper fallback.
         assert!(cmd.contains("exec sh \"$_tw\""));
     }
+
+    /// Sessions created by release 0.5.1 carry stamp 4 and keep running
+    /// across an update, with everything the user has running in them. A
+    /// different stamp, or a different check, makes the wrapper kill them on
+    /// the next attach.
+    #[test]
+    fn persistent_wrapper_keeps_the_sessions_of_release_0_5_1() {
+        assert_eq!(TMUX_INTEGRATION_VERSION, "4");
+        let cmd = ssh_persistent_wrapper_command("tethra-test1");
+        assert!(cmd.contains(
+            r#"
+  if tmux -L tethra has-session -t 'tethra-test1' 2>/dev/null; then
+    _iv=$(tmux -L tethra show-options -qv -t 'tethra-test1' @tethra_iv 2>/dev/null)
+    case "$_iv" in
+      4) ;;
+      *) tmux -L tethra kill-session -t 'tethra-test1' 2>/dev/null || true ;;
+    esac
+  fi
+"#
+        ));
+    }
 }
