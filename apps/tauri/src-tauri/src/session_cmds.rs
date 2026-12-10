@@ -330,6 +330,18 @@ mod tests {
         }
     }
 
+    /// Asking about a pane is not a person using the app. A tab asks by itself
+    /// after a reattach, and anything that asks again later, on a paste or on
+    /// a timer, must not hold the vault open by doing so.
+    #[test]
+    fn asking_about_a_pane_reports_no_activity() {
+        let source = include_str!("session_cmds.rs");
+        let command = between(source, "pub async fn mux_pane_state(", "\n}\n");
+        let report = between(source, "async fn pane_report<", "\n}\n");
+        assert_no_reporter(command, "mux_pane_state");
+        assert_no_reporter(report, "pane_report");
+    }
+
     /// What a host said about bash waiting at its prompt.
     const AT_PROMPT: &str = "tethra-pane|ok|shell\n\
         8267|0|5|0|80|24|0|1796936561|0|0|0|0\n\
