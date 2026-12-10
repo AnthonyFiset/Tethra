@@ -11,11 +11,14 @@ pub(crate) mod store;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::Utc;
 use platform::{AppPaths, SecretStore};
 use tokio::sync::Mutex;
+// The idle timer reads tokio's clock: the same monotonic clock as
+// `std::time::Instant`, except in a test that pauses time and moves it by hand.
+use tokio::time::Instant;
 use uuid::Uuid;
 use zeroize::Zeroize;
 
