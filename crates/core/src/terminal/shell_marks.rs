@@ -1746,6 +1746,19 @@ mod tests {
     }
 
     #[test]
+    fn the_cap_is_the_longest_body_that_is_read() {
+        // The body is everything after the number: here `;D;` and a filler.
+        let stream = |body: usize| {
+            let mut stream = b"\x1b]133;D;".to_vec();
+            stream.extend(std::iter::repeat_n(b'x', body - ";D;".len()));
+            stream.push(0x07);
+            stream
+        };
+        assert_eq!(legacy(&stream(MAX_MARK_BODY)), vec![end(None)]);
+        assert_eq!(legacy(&stream(MAX_MARK_BODY + 1)), vec![]);
+    }
+
+    #[test]
     fn debug_output_shows_neither_the_key_nor_the_buffered_body() {
         let mut parser = keyed_parser();
         parser.push(format!("\x1b]133;A;k={KEY}").as_bytes());
