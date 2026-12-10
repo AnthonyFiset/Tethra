@@ -48,10 +48,13 @@ describe("node scripts/replay.mjs run", () => {
   });
 
   test("a page that is not on this machine is refused before anything is started", (t) => {
-    const { status, output, left } = run(t, "--engine", "chrome", "--url", "http://example.com/");
-    assert.equal(status, 1, output);
-    assert.match(output, /^replay: --url must be a page on this machine$/m);
-    assert.deepEqual(left, []);
+    // The last one is this machine, by a name the engines are not given.
+    for (const url of ["http://example.com/", "http://127.0.0.1.example.com/", "http://[::1]:15210/"]) {
+      const { status, output, left } = run(t, "--engine", "chrome", "--url", url);
+      assert.equal(status, 1, output);
+      assert.match(output, /^replay: --url must be a page on this machine: /m);
+      assert.deepEqual(left, []);
+    }
   });
 
   test("a mistyped engine, option or scenario name is an error, not a run of something else", (t) => {

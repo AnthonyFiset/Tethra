@@ -235,8 +235,8 @@ async function chromeEngine(binary, profile) {
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
-    // Nothing but 127.0.0.1: no update checks, no sync, no lookups, and every
-    // other address goes to a closed local port.
+    // Nothing but this machine: no update checks, no sync, no lookups of any
+    // name but localhost, and every other address goes to a closed local port.
     "--disable-background-networking",
     "--disable-component-update",
     "--disable-sync",
@@ -246,7 +246,7 @@ async function chromeEngine(binary, profile) {
     "--disable-client-side-phishing-detection",
     "--no-pings",
     "--proxy-server=127.0.0.1:9",
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
     // Never the login keychain or a saved-password store.
     "--use-mock-keychain",
     "--password-store=basic",
@@ -355,7 +355,9 @@ async function chromeEngine(binary, profile) {
           };
           listeners.add(listener);
         });
-        await send("Page.navigate", { url }, sessionId);
+        const navigation = await send("Page.navigate", { url }, sessionId);
+        // Chrome shows a page of its own in place of one it could not load.
+        if (navigation.errorText) throw new Error(`chrome: ${url} did not load: ${navigation.errorText}`);
         await within(loaded, 30000, "loading the page");
         const expression = `(async (arg) => {\n${readFileSync(script, "utf8")}\n})(${JSON.stringify(readFileSync(argFile, "utf8"))})`;
         const answer = await within(
@@ -421,8 +423,12 @@ function parseArgs(args) {
     if (!["all", "webkit", "chrome"].includes(name)) throw new Error(`unknown engine ${name}`);
   }
   if (options.url) {
+    // Both engines are held to this machine by name; these are the two names
+    // they are given.
     const host = new URL(options.url).hostname;
-    if (!["127.0.0.1", "localhost", "[::1]"].includes(host)) throw new Error("--url must be a page on this machine");
+    if (!["127.0.0.1", "localhost"].includes(host)) {
+      throw new Error("--url must be a page on this machine: http://127.0.0.1:PORT/ or http://localhost:PORT/");
+    }
   }
   return options;
 }
