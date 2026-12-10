@@ -138,10 +138,11 @@ impl Family {
 /// verified for good: from then on a mark without the key produces nothing.
 ///
 /// OSC 7 has no room for a key. A working directory is verified when the
-/// string that follows it, with no byte between, is a keyed `133;G`, which is
-/// how the hooks write the pair. A parser that has a key therefore reports a
-/// working directory once it knows what follows: at the end of that string,
-/// or at the first byte that shows no such string follows.
+/// session is verified and the string that follows it, with no byte between,
+/// is a keyed `133;G`, which is how the hooks write the pair. A verified
+/// session therefore reports a working directory once it knows what follows:
+/// at the end of that string, or at the first byte that shows no such string
+/// follows. Every other session reports it at once, unverified.
 #[derive(Default)]
 pub struct ShellMarkParser {
     state: State,
@@ -403,9 +404,8 @@ impl ShellMarkParser {
                 self.release_cwd(end, out);
                 if let Some((host, path)) = parse_cwd(&body) {
                     self.held_cwd = Some((host, path));
-                    if self.key.is_none() {
-                        // Nothing can verify it, so there is nothing to wait
-                        // for.
+                    if !self.verified {
+                        // Legacy treatment: there is nothing to wait for.
                         self.release_cwd(end, out);
                     }
                 }
@@ -635,9 +635,10 @@ pub enum Segment {
 /// Cuts a chunk at its marks. The `Data` segments are contiguous, start at 0
 /// and end at `data.len()`: joined, they are `data`, for any input and any
 /// chunking. Marks come in stream order, each after every byte up to and
-/// including its terminator and before any byte after it. A working
-/// directory that waits for what follows it (see [`ShellMarkParser`]) comes
-/// where that became known, before the mark of the string that follows it.
+/// including its terminator and before any byte after it. The working
+/// directory of a verified session waits for what follows it (see
+/// [`ShellMarkParser`]): it comes where that became known, before the mark of
+/// the string that follows it.
 pub fn segment(parser: &mut ShellMarkParser, data: &[u8]) -> Vec<Segment> {
     let mut out = Vec::new();
     let mut cursor = 0;
@@ -663,6 +664,14 @@ mod tests {
 
     fn keyed_parser() -> ShellMarkParser {
         ShellMarkParser::with_key(MarkKey::from_hex(KEY))
+    }
+
+    /// A session that has already seen a mark with its key.
+    fn verified_parser() -> ShellMarkParser {
+        let mut parser = keyed_parser();
+        assert_eq!(parser.push(&mark("133;B")), vec![ShellMark::CommandStart]);
+        assert!(parser.is_verified());
+        parser
     }
 
     /// What a session without a key reports.
@@ -1158,7 +1167,7 @@ mod tests {
         let verified = cwd("web1", "/home/me", true);
         let unverified = cwd("web1", "/home/me", false);
         let main = branch("main", false, true);
-        let after = |bytes: &[u8]| indexed(&mut keyed_parser(), &[bytes]);
+        let after = |bytes: &[u8]| indexed(&mut verified_parser(), &[bytes]);
 
         // Directly followed by the keyed branch: both come at its end.
         let pair = stream(&[home.clone(), mark("133;G;main")]);
@@ -1256,10 +1265,16 @@ mod tests {
 
         // Nothing after it yet: nothing is known yet.
         assert_eq!(after(&home), vec![]);
-        // A session without a key has nothing to wait for.
+        // A session without a key has nothing to wait for, and neither has
+        // one that has not seen its key yet: the keyed branch comes too late
+        // for the directory before it.
         assert_eq!(
             indexed(&mut ShellMarkParser::new(), &[&home]),
             vec![(n, unverified.clone())]
+        );
+        assert_eq!(
+            indexed(&mut keyed_parser(), &[&pair]),
+            vec![(n, unverified.clone()), (pair.len(), main.clone())]
         );
         // A forged directory printed just before the real pair.
         let forged = stream(&[osc("7;file://x/evil"), home.clone(), mark("133;G;main")]);
@@ -1431,7 +1446,7 @@ mod tests {
             vec![Segment::Mark(prompt()), Segment::Data(0..5)]
         );
         // A working directory that waited comes before the next byte.
-        let mut parser = keyed_parser();
+        let mut parser = verified_parser();
         assert_eq!(
             segment(&mut parser, b"\x1b]7;file://h/p\x07"),
             vec![Segment::Data(0..15)]
