@@ -595,6 +595,11 @@ export function PromptPanel({
       if (event.defaultPrevented) return;
       // A field's own key, or one already handled by the editor's onKeyDown.
       if (isTextEntryTarget(event.target)) return;
+      // A held key that repeats out here began in something that has since
+      // closed, like the Escape that closed a bar: it is not typing for the
+      // session. A key held from the start repeats in the editor, which its
+      // first key-down focused.
+      if (event.repeat) return;
 
       if (handleLocalCommandKey(event)) {
         event.preventDefault();
