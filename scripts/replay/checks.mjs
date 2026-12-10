@@ -1,0 +1,395 @@
+// Judges what scripts/replay/page.js saw.
+//
+// A check takes the scenario and the page's report and returns the reasons it
+// failed (none: it passed). A check that had nothing to look at fails: no
+// check passes by not looking.
+//
+// The reference for "where the prompts are" is `prompts` in each look: the
+// buffer lines at which the page's own handler saw the shell's marks, so the
+// overlay is compared with the recording, not with the block model's opinion.
+//
+// A prompt's region is the rows from its start mark to the row above its
+// "command started" mark: the prompt and the command typed at it, however
+// many rows they take. For the prompt being typed at, it ends at the cursor.
+//
+// Limit: a terminal multiplexer repaints rows in place, so a mark can be left
+// on a row that now shows something else. A prompt whose first row a later
+// prompt has taken is dropped; any other repaint needs "screen-text".
+
+const text = (value) => JSON.stringify(value);
+const decode = (b64) => Buffer.from(b64 ?? "", "base64").toString("latin1");
+
+const looks = (report, kinds) => report.snaps.filter((look) => kinds.includes(look.kind));
+const lastLook = (report) => report.snaps[report.snaps.length - 1];
+
+const visibleRow = (look, line) => {
+  if (line === null || line === undefined) return null;
+  const row = line - look.state.viewportY;
+  return row >= 0 && row < look.state.rows ? row : null;
+};
+
+/**
+ * The prompts of the recording that still have their place in the terminal,
+ * oldest first. `order` is the prompt's place among the prompts that ran a
+ * command (its index in "expect.commands"), `idle` marks the prompt that is
+ * being typed at, `first` and `last` are the buffer lines of its region.
+ */
+function livePrompts(look) {
+  const live = [];
+  let order = 0;
+  look.prompts.forEach((prompt, index) => {
+    const mine = prompt.ran ? order++ : null;
+    if (prompt.a === null) return;
+    if (look.prompts.slice(index + 1).some((later) => later.a === prompt.a)) return;
+    const idle = index === look.prompts.length - 1 && !prompt.ran;
+    const promptEnd = prompt.b ?? prompt.a;
+    let last = promptEnd;
+    if (prompt.c !== null) last = Math.max(promptEnd, prompt.c - 1);
+    else if (idle) last = Math.max(promptEnd, look.state.baseY + look.state.cursorY);
+    live.push({ prompt, order: mine, idle, first: prompt.a, last });
+  });
+  return live;
+}
+
+/** The rows on screen that the region of one live prompt occupies. */
+function regionRows(look, entry) {
+  const rows = [];
+  for (let line = entry.first; line <= entry.last; line += 1) {
+    const row = visibleRow(look, line);
+    if (row !== null) rows.push(row);
+  }
+  return rows;
+}
+
+const shownText = (look, row) => look.state.screen[row] ?? "";
+
+const covers = (element, row) => element.shown && element.rows[0] <= row && row <= element.rows[1];
+
+function freshFrames(_scenario, report) {
+  const env = report.env ?? {};
+  const reasons = [];
+  if (env.visibleAtStart !== "visible" || env.visibleAtEnd !== "visible") {
+    reasons.push(`the page was not visible (start ${text(env.visibleAtStart)}, end ${text(env.visibleAtEnd)})`);
+  }
+  if (!(env.framesAtStart >= 10) || !(env.framesAtEnd >= 10)) {
+    reasons.push(
+      `the page was not being painted: ${env.framesAtStart} and ${env.framesAtEnd} frames in 300 ms, at least 10 needed`,
+    );
+  }
+  return reasons;
+}
+
+function boxMirror(scenario, report) {
+  const reasons = [];
+  let judged = 0;
+  for (const record of report.steps) {
+    const step = scenario.steps[record.step];
+    if (!step.key || typeof step.box !== "string") continue;
+    judged += 1;
+    if (record.noBox) reasons.push(`step ${record.step} (${step.label}): there was no input box to type into`);
+    else if (!record.boxOk) {
+      reasons.push(`step ${record.step} (${step.label}): the input box shows ${text(record.box)}, typed ${text(step.box)}`);
+    }
+  }
+  if (judged === 0) reasons.push("no key step says what the input box must show");
+  return reasons.slice(0, 4);
+}
+
+function keysSent(scenario, report) {
+  const reasons = [];
+  let judged = 0;
+  for (const record of report.steps) {
+    const step = scenario.steps[record.step];
+    if (!step.key || step.local || record.noBox) continue;
+    judged += 1;
+    if (record.sent !== step.sent) {
+      reasons.push(
+        `step ${record.step} (${step.label}): the UI sent ${text(decode(record.sent))} to the shell, the recording was made with ${text(decode(step.sent))}`,
+      );
+    }
+  }
+  if (judged === 0) reasons.push("no key step reached the input box");
+  return reasons.slice(0, 4);
+}
+
+function slashCommands(scenario, report) {
+  const reasons = [];
+  let judged = 0;
+  for (const record of report.steps) {
+    const step = scenario.steps[record.step];
+    if (!step.local) continue;
+    judged += 1;
+    if (record.noBox) reasons.push(`step ${record.step} (${step.label}): there was no input box to type into`);
+    else if (record.sent !== "") {
+      reasons.push(`step ${record.step} (${step.label}): ${text(decode(record.sent))} went to the shell, nothing may`);
+    }
+  }
+  if (judged === 0) reasons.push("the scenario types nothing that must stay in the input box");
+  return reasons.slice(0, 4);
+}
+
+function noRawPrompt(_scenario, report) {
+  const reasons = [];
+  let judged = 0;
+  for (const look of report.snaps) {
+    if (look.state.alternate) continue;
+    const elements = [...look.headers, ...look.blanks, ...look.groups];
+    for (const entry of livePrompts(look)) {
+      if (!entry.prompt.ended && !entry.idle) continue;
+      for (const row of regionRows(look, entry)) {
+        const shown = shownText(look, row);
+        if (shown.trim() === "") continue;
+        judged += 1;
+        if (!elements.some((element) => covers(element, row))) {
+          reasons.push(`${look.label}: prompt row ${row} is not covered: ${text(shown)}`);
+        }
+      }
+    }
+  }
+  if (judged === 0) reasons.push("no prompt row was on screen at any look");
+  return [...new Set(reasons)].slice(0, 4);
+}
+
+function noOutputCover(_scenario, report) {
+  const reasons = [];
+  let judged = 0;
+  for (const look of report.snaps) {
+    if (look.state.alternate) continue;
+    const allowed = new Set(livePrompts(look).flatMap((entry) => regionRows(look, entry)));
+    for (const element of [...look.headers, ...look.blanks]) {
+      if (!element.shown || element.alpha < 0.5) continue;
+      for (let row = Math.max(0, element.rows[0]); row <= Math.min(look.state.rows - 1, element.rows[1]); row += 1) {
+        judged += 1;
+        const shown = shownText(look, row);
+        if (allowed.has(row) || shown.trim() === "") continue;
+        reasons.push(`${look.label}: row ${row} is not a prompt row but is covered: ${text(shown)}`);
+      }
+    }
+  }
+  if (judged === 0) reasons.push("no opaque cover was on screen at any look");
+  return [...new Set(reasons)].slice(0, 4);
+}
+
+function cursorRow(_scenario, report) {
+  const reasons = [];
+  let judged = 0;
+  for (const look of report.snaps) {
+    if (look.state.alternate) continue;
+    const idle = livePrompts(look).find((entry) => entry.idle);
+    if (!idle) continue;
+    const rows = regionRows(look, idle);
+    if (rows.length === 0) continue;
+    judged += 1;
+    const here = look.headers.filter((header) => header.shown && rows.some((row) => covers(header, row)));
+    if (here.length === 0) reasons.push(`${look.label}: no header on the row being typed on (row ${rows[rows.length - 1]})`);
+    for (const header of here) {
+      if (header.state !== "active") {
+        reasons.push(`${look.label}: the header of a finished command (${text(header.label)}) is on the row being typed on`);
+      } else if ((header.label ?? "").trim() !== "") {
+        reasons.push(`${look.label}: the header on the row being typed on shows ${text(header.label)}, it may show its mark only`);
+      }
+    }
+  }
+  if (judged === 0) reasons.push("no look was taken while a prompt was being typed at");
+  return [...new Set(reasons)].slice(0, 4);
+}
+
+function expectedBlocks(scenario) {
+  return scenario.expect.blocks ?? scenario.expect.commands;
+}
+
+function headersMatch(scenario, report) {
+  const reasons = [];
+  const look = lastLook(report);
+  // A block whose rows were erased (clear) keeps no line; it is not counted.
+  const kept = look.state.blocks
+    .filter((block) => block.kind !== "active" && block.promptLine >= 0)
+    .map((block) => block.commandText);
+  const want = expectedBlocks(scenario);
+  if (text(kept) !== text(want)) {
+    reasons.push(`finished blocks with rows in the terminal are ${text(kept)}, expected ${text(want)}`);
+  }
+
+  const ran = look.prompts.filter((prompt) => prompt.ran);
+  if (ran.length !== scenario.expect.commands.length) {
+    reasons.push(`the scenario lists ${scenario.expect.commands.length} commands, the recording ran ${ran.length}`);
+    return reasons;
+  }
+  // The finished commands whose rows are on screen, top to bottom.
+  const expected = [];
+  for (const entry of livePrompts(look)) {
+    if (!entry.prompt.ended) continue;
+    const rows = regionRows(look, entry);
+    if (rows.length === 0 || rows.every((row) => shownText(look, row).trim() === "")) continue;
+    expected.push({
+      rows,
+      whole: visibleRow(look, entry.first) !== null && visibleRow(look, entry.last) !== null,
+      // Where the prompt ends, when the shell says so (older hooks send that
+      // mark before the prompt is drawn, on the prompt's first cell).
+      commandRow: entry.prompt.b !== null && (entry.prompt.b > entry.prompt.a || entry.prompt.col > 0) ? visibleRow(look, entry.prompt.b) : null,
+      label: scenario.expect.commands[entry.order],
+      state: entry.prompt.exit ? "failed" : "ok",
+    });
+  }
+  const headers = look.headers
+    .filter((header) => header.shown && (header.state === "ok" || header.state === "failed"))
+    .sort((a, b) => a.rows[0] - b.rows[0]);
+  const got = headers.map((header) => (header.label ?? "").trim());
+  const wantLabels = expected.map((item) => item.label);
+  if (text(got) !== text(wantLabels)) {
+    reasons.push(`headers on screen are ${text(got)}, the commands on screen are ${text(wantLabels)}`);
+  } else {
+    expected.forEach((item, index) => {
+      const header = headers[index];
+      const first = item.rows[0];
+      const last = item.rows[item.rows.length - 1];
+      if (item.whole && (header.rows[0] < first || header.rows[1] > last)) {
+        reasons.push(`the header of ${text(item.label)} is on rows ${header.rows.join("-")}, its prompt and command are on rows ${first}-${last}`);
+      } else if (item.commandRow !== null && !covers(header, item.commandRow)) {
+        reasons.push(`the header of ${text(item.label)} is on rows ${header.rows.join("-")}, its command starts on row ${item.commandRow}`);
+      }
+      if (header.state !== item.state) {
+        reasons.push(`the header of ${text(item.label)} shows ${header.state}, the command ${item.state === "failed" ? "failed" : "succeeded"}`);
+      }
+    });
+  }
+  if (expected.length === 0 && want.length > 0) reasons.push("no finished command was on screen at the end");
+  return reasons.slice(0, 4);
+}
+
+function tuiOwnsScreen(_scenario, report) {
+  const reasons = [];
+  let judged = 0;
+  for (const look of report.snaps) {
+    if (!look.state.alternate) continue;
+    judged += 1;
+    const count = (list) => list.filter((element) => element.shown).length;
+    const chrome = { headers: count(look.headers), blanks: count(look.blanks), groups: count(look.groups) };
+    if (chrome.headers + chrome.blanks + chrome.groups > 0) {
+      reasons.push(`${look.label}: block chrome over a full-screen program: ${text(chrome)}`);
+    }
+    if (look.box.present && look.box.shown) reasons.push(`${look.label}: the input box is shown over a full-screen program`);
+  }
+  if (judged === 0) reasons.push("no look was taken while a full-screen program owned the screen");
+  return reasons.slice(0, 4);
+}
+
+function audit(report, kinds) {
+  const reasons = [];
+  const judged = looks(report, kinds);
+  for (const look of judged) {
+    const pending = look.state.model?.pending;
+    if (typeof pending === "number" && pending !== 0) {
+      reasons.push(`${look.label}: ${pending} block phases were still queued`);
+    }
+    const finished = look.state.blocks.filter((block) => block.kind !== "active" && block.promptLine >= 0);
+    const live = livePrompts(look);
+    let previous = -1;
+    for (const block of finished) {
+      if (block.promptLine <= previous) {
+        reasons.push(`${look.label}: block ${text(block.commandText)} starts on line ${block.promptLine}, not below the block before it`);
+      }
+      if (block.endLine < block.promptLine) {
+        reasons.push(`${look.label}: block ${text(block.commandText)} ends above its start`);
+      }
+      previous = block.promptLine;
+      const home = live.find((entry) => entry.first <= block.promptLine && block.promptLine <= entry.last);
+      if (!home) {
+        reasons.push(`${look.label}: block ${text(block.commandText)} starts on line ${block.promptLine}, where the recording has no prompt`);
+      } else if (!home.prompt.ended) {
+        reasons.push(`${look.label}: block ${text(block.commandText)} is finished, its command in the recording is not`);
+      }
+    }
+    for (const entry of live) {
+      if (!entry.prompt.ended) continue;
+      if (!finished.some((block) => entry.first <= block.promptLine && block.promptLine <= entry.last)) {
+        reasons.push(`${look.label}: the command on line ${entry.first} ended in the recording and has no finished block`);
+      }
+    }
+    const last = look.prompts[look.prompts.length - 1];
+    const running = Boolean(last && last.ran && !last.ended);
+    if (look.state.running !== running) {
+      reasons.push(`${look.label}: the block model says a command is ${look.state.running ? "" : "not "}running, the recording says it is ${running ? "" : "not "}`);
+    }
+  }
+  if (judged.length === 0) reasons.push("no look was taken");
+  return reasons.slice(0, 4);
+}
+
+function screenText(scenario, report) {
+  const reasons = [];
+  const wanted = scenario.expect.screen ?? [];
+  for (const item of wanted) {
+    const look = report.snaps.find((candidate) => candidate.label === item.snap);
+    if (!look) {
+      reasons.push(`no look named ${text(item.snap)}`);
+      continue;
+    }
+    const screen = look.state.screen;
+    if (typeof item.row === "number" && screen[item.row] !== item.text) {
+      reasons.push(`${look.label}: row ${item.row} is ${text(screen[item.row])}, expected ${text(item.text)}`);
+    }
+    if (typeof item.includes === "string" && !screen.some((row) => row.includes(item.includes))) {
+      reasons.push(`${look.label}: no row holds ${text(item.includes)}`);
+    }
+    if (typeof item.excludes === "string") {
+      const row = screen.findIndex((candidate) => candidate.includes(item.excludes));
+      if (row >= 0) reasons.push(`${look.label}: row ${row} holds ${text(item.excludes)}: ${text(screen[row])}`);
+    }
+  }
+  if (wanted.length === 0) reasons.push('the scenario names no "expect.screen" rows');
+  return reasons.slice(0, 4);
+}
+
+const CHECKS = {
+  // Always judged first (see judge); naming it in a scenario is allowed.
+  "fresh-frames": freshFrames,
+  "box-mirror": boxMirror,
+  "keys-sent": keysSent,
+  "slash-commands": slashCommands,
+  "no-raw-prompt": noRawPrompt,
+  "no-output-cover": noOutputCover,
+  "cursor-row": cursorRow,
+  "headers-match": headersMatch,
+  "tui-owns-screen": tuiOwnsScreen,
+  "audit-mid": (_scenario, report) => audit(report, ["mid", "snap"]),
+  "audit-end": (_scenario, report) => audit(report, ["end"]),
+  "screen-text": screenText,
+};
+
+/** The checks a scenario may name in "expect.checks". */
+export const CHECK_NAMES = Object.keys(CHECKS);
+
+/**
+ * The verdict on one replay.
+ *   ERROR  the replay could not be judged (it broke off, or the page was not
+ *          being painted): never a pass
+ *   PASS   every named check passed
+ *   FAIL   a check failed, or a known defect no longer shows
+ *   KNOWN  the scenario is a known defect and still fails, as recorded
+ */
+export function judge(scenario, report) {
+  if (report.error) return { verdict: "ERROR", reasons: [report.error] };
+  const stale = freshFrames(scenario, report);
+  if (stale.length > 0) return { verdict: "ERROR", reasons: stale.map((reason) => `fresh-frames: ${reason}`) };
+  // A look in passing ("mid") is judged as it was; a named look and the last
+  // one must have come to rest.
+  const named = report.snaps.filter((look) => look.settled === false && look.kind !== "mid");
+  if (named.length > 0) {
+    return { verdict: "ERROR", reasons: named.map((look) => `the page was still changing at "${look.label}" when the wait ran out`) };
+  }
+
+  const reasons = [];
+  for (const name of scenario.expect.checks ?? []) {
+    const check = CHECKS[name];
+    if (!check) {
+      reasons.push(`${name}: no such check`);
+      continue;
+    }
+    for (const reason of check(scenario, report)) reasons.push(`${name}: ${reason}`);
+  }
+  const status = scenario.expect.status;
+  if (status === "required") return { verdict: reasons.length > 0 ? "FAIL" : "PASS", reasons };
+  if (reasons.length > 0) return { verdict: "KNOWN", reasons: [`${status} still shows`, ...reasons] };
+  return { verdict: "FAIL", reasons: [`fixed: ${status} no longer shows; flip "expect.status" to "required"`] };
+}

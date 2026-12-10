@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""Record what a real shell writes while a scripted session is typed into it.
+
+Standard library only. Reads one job (JSON) from the file named on the command
+line, starts the shell on a pseudo-terminal the way the app starts it, sends
+each step's bytes and stores the bytes that come back.
+
+    capture.py <job.json> <raw-out.json>
+
+The shell runs in a rig that keeps the recording free of this machine at the
+source: a private HOME copied from a fixture, a private temp dir, the host
+name `rig`, the user name `rig`, and for tmux a private socket directory with
+its own server. What the rig cannot hide (file owners, absolute paths) is left
+to the scrub step of scripts/replay.mjs. The raw file written here names this
+machine and must never be committed.
+"""
+
+import base64
+import errno
+import fcntl
+import json
+import os
+import pty
+import pwd
+import re
+import select
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+STD_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+# The directories the app's wrappers put first on PATH when they exist. The rig
+# lists them itself, after its own bin directory, so the wrappers leave the
+# order alone and the rig's tmux stays first.
+EXTRA_PATH = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin"
+# sun_path of a Unix socket address on macOS; Linux allows 108.
+SOCKET_PATH_LIMIT = 104
+FORBIDDEN_SOCKETS = ("tethra", "default")
+
+
+class CaptureError(Exception):
+    pass
+
+
+def now_ms():
+    return time.monotonic() * 1000.0
+
+
+def read_step(fd, wait):
+    """Bytes the shell writes after one send.
+
+    Without `until`: wait up to `first` ms for the first byte (a key may echo
+    nothing), then until `quiet` ms pass in silence. With `until` (a regular
+    expression over the bytes of this step): read until it matches, then until
+    `quiet` ms of silence. `max` bounds both; a pattern that never shows is an
+    error, because the recording would stop in the middle of a command.
+    """
+    quiet = float(wait.get("quiet", 60))
+    first = float(wait.get("first", 400))
+    limit = float(wait.get("max", 4000))
+    until = wait.get("until")
+    pattern = re.compile(until.encode("latin-1")) if until else None
+    buf = b""
+    start = now_ms()
+    last = start
+    matched = pattern is None
+    while True:
+        now = now_ms()
+        if now - start >= limit:
+            break
+        if matched:
+            if buf or pattern is not None:
+                if now - last >= quiet:
+                    break
+                timeout = min(quiet - (now - last), limit - (now - start))
+            else:
+                if now - start >= first:
+                    break
+                timeout = min(first - (now - start), limit - (now - start))
+        else:
+            timeout = limit - (now - start)
+        ready, _, _ = select.select([fd], [], [], max(timeout, 0.0) / 1000.0)
+        if not ready:
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError as error:
+            if error.errno == errno.EIO:
+                break
+            raise
+        if not chunk:
+            break
+        buf += chunk
+        last = now_ms()
+        if not matched and pattern.search(buf):
+            matched = True
+    if not matched:
+        raise CaptureError(
+            "the pattern %r did not appear within %d ms; got %d bytes ending %r"
+            % (until, limit, len(buf), buf[-120:])
+        )
+    return buf
+
+
+def tool_version(argv, pattern):
+    try:
+        out = subprocess.run(
+            argv, capture_output=True, text=True, timeout=10, env={"PATH": STD_PATH}
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(pattern, out.stdout + out.stderr)
+    return match.group(1) if match else None
+
+
+def os_name():
+    if sys.platform == "darwin":
+        version = tool_version(["/usr/bin/sw_vers", "-productVersion"], r"([0-9.]+)")
+        return "macOS %s" % (version or "?")
+    return sys.platform
+
+
+def this_machine(rig_dir):
+    """Strings that identify this machine and its user. The scrub step
+    replaces every one of them; they never leave the raw recording."""
+    entry = pwd.getpwuid(os.getuid())
+    hosts = {socket.gethostname(), socket.gethostname().split(".")[0]}
+    for key in ("ComputerName", "LocalHostName", "HostName"):
+        try:
+            out = subprocess.run(
+                ["/usr/sbin/scutil", "--get", key],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if out.returncode == 0 and out.stdout.strip():
+                hosts.add(out.stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    roots = {rig_dir, os.path.realpath(rig_dir)}
+    for root in list(roots):
+        if root.startswith("/private/"):
+            roots.add(root[len("/private"):])
+    full_name = entry.pw_gecos.split(",")[0].strip()
+    return {
+        "roots": sorted(roots),
+        "home": entry.pw_dir,
+        "login": entry.pw_name,
+        "fullName": full_name,
+        "hosts": sorted(h for h in hosts if h),
+    }
+
+
+def write_file(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+    os.chmod(path, mode)
+
+
+def prepare_rig(job):
+    """A fresh private HOME and temp dir for this recording."""
+    rig = job["rigDir"]
+    if os.path.lexists(rig):
+        shutil.rmtree(rig)
+    home = os.path.join(rig, "home", "rig")
+    tmp = os.path.join(rig, "tmp")
+    os.makedirs(tmp)
+    fixture_home = os.path.join(job["fixtureDir"], "home")
+    if os.path.isdir(fixture_home):
+        shutil.copytree(fixture_home, home, symlinks=True)
+    else:
+        os.makedirs(home)
+    setup = os.path.join(job["fixtureDir"], "setup.sh")
+    if os.path.isfile(setup):
+        env = {
+            "HOME": home,
+            "PATH": STD_PATH,
+            "TMPDIR": tmp,
+            "TZ": "UTC",
+            "LANG": "en_US.UTF-8",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_SYSTEM": "/dev/null",
+            "GIT_AUTHOR_NAME": "rig",
+            "GIT_AUTHOR_EMAIL": "rig@example.invalid",
+            "GIT_COMMITTER_NAME": "rig",
+            "GIT_COMMITTER_EMAIL": "rig@example.invalid",
+            "GIT_AUTHOR_DATE": "2025-01-01T00:00:00Z",
+            "GIT_COMMITTER_DATE": "2025-01-01T00:00:00Z",
+        }
+        done = subprocess.run(
+            ["/bin/sh", setup], cwd=home, env=env, capture_output=True, text=True, timeout=60
+        )
+        if done.returncode != 0:
+            raise CaptureError("fixture setup.sh failed: %s" % done.stderr.strip()[-400:])
+    return home, tmp
+
+
+def local_zsh(job, tmp, home):
+    """zsh as the app starts a local terminal: a ZDOTDIR of its own that loads
+    the hooks, then the user's files."""
+    zdot = os.path.join(tmp, "tethra-shell-integration", "zdot")
+    hooks = os.path.join(zdot, ".tethra_si")
+    write_file(hooks, job["scripts"]["zsh"])
+    profile = ""
+    for name in (".zprofile", ".zlogin"):
+        path = os.path.join(home, name)
+        if os.path.isfile(path):
+            profile += "[ -f '%s' ] && source '%s'\n" % (path, path)
+    write_file(os.path.join(zdot, ".zprofile"), profile)
+    rc = "source '%s'\n" % hooks
+    user_rc = os.path.join(home, ".zshrc")
+    if os.path.isfile(user_rc):
+        rc += "[ -f '%s' ] && source '%s'\n" % (user_rc, user_rc)
+    write_file(os.path.join(zdot, ".zshrc"), rc)
+    return ["/bin/zsh", "-l", "-i"], {"ZDOTDIR": zdot}
+
+
+def local_bash(job, tmp, home):
+    """bash as the app starts a local terminal: an rc file that holds the
+    hooks, loads the user's files and then installs the hooks."""
+    rcfile = os.path.join(tmp, "tethra-shell-integration", "bashrc")
+    body = job["scripts"]["bash"] + "\n"
+    for name in (".bash_profile", ".profile", ".bashrc"):
+        path = os.path.join(home, name)
+        if os.path.isfile(path):
+            body += "[ -f '%s' ] && . '%s'\n" % (path, path)
+    body += "type __tethra_hook >/dev/null 2>&1 && __tethra_hook\n"
+    write_file(rcfile, body)
+    return ["/bin/bash", "--rcfile", rcfile, "-i"], {}
+
+
+def tmux_rig(job, rig):
+    """A tmux of the recording's own: a private socket directory and a `tmux`
+    first on PATH that sends every call to the recording's socket name, so the
+    name the app uses is never opened."""
+    conf = job.get("tmux") or {}
+    socket_name = conf.get("socket") or "tethra-replay"
+    if socket_name in FORBIDDEN_SOCKETS or not re.fullmatch(r"[A-Za-z0-9_-]+", socket_name):
+        raise CaptureError("tmux socket name %r is not allowed" % socket_name)
+    tmpdir = conf.get("tmpdir")
+    if not tmpdir:
+        raise CaptureError("the job names no private tmux directory")
+    os.makedirs(tmpdir, exist_ok=True)
+    os.chmod(tmpdir, 0o700)
+    socket_dir = os.path.join(tmpdir, "tmux-%d" % os.getuid())
+    socket_path = os.path.join(socket_dir, socket_name)
+    if len(socket_path.encode()) >= SOCKET_PATH_LIMIT:
+        raise CaptureError(
+            "tmux socket path is %d bytes, the limit is %d: %s"
+            % (len(socket_path.encode()), SOCKET_PATH_LIMIT - 1, socket_path)
+        )
+    real = shutil.which("tmux", path=EXTRA_PATH + ":" + STD_PATH)
+    if not real:
+        raise CaptureError("tmux is not installed")
+    probe = {"real": real, "socket": socket_name, "tmpdir": tmpdir}
+    if os.path.exists(socket_path):
+        if tmux_answers(probe):
+            raise CaptureError("a tmux server already uses %s" % socket_path)
+        # A server that was stopped leaves its socket file behind.
+        os.unlink(socket_path)
+    if re.search(r"tmux\s+-S\b", job["scripts"]["wrapper"]):
+        raise CaptureError("the wrapper names a socket path; the rig cannot redirect it")
+    shim = os.path.join(rig, "bin", "tmux")
+    write_file(
+        shim,
+        "#!/bin/sh\n"
+        "# Every tmux call of the recorded session goes to the recording's own server.\n"
+        'if [ "$1" = "-L" ]; then shift 2; fi\n'
+        "exec '%s' -L '%s' \"$@\"\n" % (real, socket_name),
+        0o755,
+    )
+    return {
+        "real": real,
+        "socket": socket_name,
+        "tmpdir": tmpdir,
+        "socketDir": socket_dir,
+        "socketPath": socket_path,
+        "binDir": os.path.dirname(shim),
+    }
+
+
+def tmux_env(tmux):
+    return {"PATH": STD_PATH, "TMUX_TMPDIR": tmux["tmpdir"]}
+
+
+def tmux_answers(tmux):
+    """True while a server listens on the recording's socket."""
+    try:
+        out = subprocess.run(
+            [tmux["real"], "-L", tmux["socket"], "list-sessions"],
+            env=tmux_env(tmux),
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0
+
+
+def stop_tmux(tmux):
+    """Stop the recording's server, and only it. Returns what went wrong."""
+    problems = []
+    pid = None
+    try:
+        out = subprocess.run(
+            [tmux["real"], "-L", tmux["socket"], "display-message", "-p", "#{pid}"],
+            env=tmux_env(tmux),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if out.returncode == 0 and out.stdout.strip().isdigit():
+            pid = int(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        subprocess.run(
+            [tmux["real"], "-L", tmux["socket"], "kill-server"],
+            env=tmux_env(tmux),
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        problems.append("kill-server: %s" % error)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if not tmux_answers(tmux) and (pid is None or not alive(pid)):
+            break
+        time.sleep(0.05)
+    if tmux_answers(tmux):
+        problems.append("the tmux server on %s still answers" % tmux["socketPath"])
+    elif os.path.exists(tmux["socketPath"]):
+        # The stopped server's socket file; nothing listens on it any more.
+        os.unlink(tmux["socketPath"])
+    if pid is not None and alive(pid):
+        problems.append("the tmux server (pid %d) is still running" % pid)
+    if os.path.isdir(tmux["socketDir"]):
+        for name in os.listdir(tmux["socketDir"]):
+            if name in FORBIDDEN_SOCKETS:
+                problems.append("a socket named %r was opened in the private directory" % name)
+    return problems
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stop_child(pid, master):
+    """End the recorded shell and what it started (its own process group)."""
+    try:
+        os.close(master)
+    except OSError:
+        pass
+    for sig, grace in ((signal.SIGHUP, 1.0), (signal.SIGTERM, 1.0), (signal.SIGKILL, 2.0)):
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            try:
+                done, _ = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if done == pid:
+                return
+            time.sleep(0.02)
+
+
+def record(job):
+    shell = job["shell"]
+    via = job["via"]
+    if shell not in ("zsh", "bash"):
+        raise CaptureError("unknown shell %r" % shell)
+    shell_path = "/bin/%s" % shell
+    rig = job["rigDir"]
+    home, tmp = prepare_rig(job)
+
+    env = {
+        "HOME": home,
+        "USER": "rig",
+        "LOGNAME": "rig",
+        "HOST": "rig",
+        "HOSTNAME": "rig",
+        "SHELL": shell_path,
+        "TERM": "xterm-256color",
+        "LANG": "en_US.UTF-8",
+        "TZ": "UTC",
+        "TMPDIR": tmp,
+        "PATH": STD_PATH,
+    }
+    if job.get("markKeyEnv"):
+        env["TETHRA_MARK_KEY"] = job["markKeyEnv"]
+
+    tmux = None
+    if via == "direct":
+        env["COLORTERM"] = "truecolor"
+        argv, extra = (local_zsh if shell == "zsh" else local_bash)(job, tmp, home)
+        env.update(extra)
+    elif via in ("ssh", "tmux"):
+        # An SSH server hands the command to the user's shell with -c.
+        argv = [shell_path, "-c", job["scripts"]["wrapper"]]
+        if via == "tmux":
+            tmux = tmux_rig(job, rig)
+            env["TMUX_TMPDIR"] = tmux["tmpdir"]
+            env["PATH"] = "%s:%s:%s" % (tmux["binDir"], EXTRA_PATH, STD_PATH)
+    else:
+        raise CaptureError("unknown way to start the shell: %r" % via)
+    for key, value in (job.get("env") or {}).items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = str(value)
+
+    cols, rows = int(job["cols"]), int(job["rows"])
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            os.chdir(home)
+            os.execve(argv[0], argv, env)
+        finally:
+            os._exit(127)
+
+    outs = []
+    problems = []
+    try:
+        try:
+            outs.append(read_step(master, job["startup"]))
+            for index, step in enumerate(job["steps"]):
+                data = base64.b64decode(step.get("sent") or "")
+                if data:
+                    os.write(master, data)
+                wait = step.get("wait") or {}
+                if not data and not wait.get("until") and "pause" not in wait:
+                    # Nothing was sent and nothing is awaited: the step is a
+                    # check point of the replay, the shell is not involved.
+                    outs.append(b"")
+                    continue
+                if "pause" in wait:
+                    time.sleep(float(wait["pause"]) / 1000.0)
+                try:
+                    outs.append(read_step(master, wait))
+                except CaptureError as error:
+                    raise CaptureError("step %d (%s): %s" % (index, step.get("label"), error))
+        finally:
+            stop_child(pid, master)
+    finally:
+        if tmux is not None:
+            problems.extend(stop_tmux(tmux))
+    if problems:
+        raise CaptureError("; ".join(problems))
+
+    versions = {
+        "zsh": tool_version(["/bin/zsh", "--version"], r"zsh ([0-9.]+)") if shell == "zsh" else None,
+        "bash": tool_version(["/bin/bash", "--version"], r"version ([0-9.]+)") if shell == "bash" else None,
+        "tmux": tool_version([tmux["real"], "-V"], r"tmux ([0-9a-z.]+)") if tmux else None,
+        "os": os_name(),
+    }
+    return {
+        "name": job["name"],
+        "outs": [base64.b64encode(out).decode("ascii") for out in outs],
+        "versions": versions,
+        "private": this_machine(rig),
+    }
+
+
+def main(argv):
+    if len(argv) != 3:
+        sys.stderr.write("usage: capture.py <job.json> <raw-out.json>\n")
+        return 2
+    with open(argv[1], encoding="utf-8") as handle:
+        job = json.load(handle)
+    try:
+        raw = record(job)
+    except CaptureError as error:
+        sys.stderr.write("capture: %s: %s\n" % (job.get("name"), error))
+        return 1
+    os.makedirs(os.path.dirname(os.path.abspath(argv[2])), exist_ok=True)
+    with open(argv[2], "w", encoding="utf-8") as handle:
+        json.dump(raw, handle)
+    total = sum(len(base64.b64decode(out)) for out in raw["outs"])
+    sys.stdout.write("recorded %s: %d steps, %d bytes\n" % (raw["name"], len(raw["outs"]) - 1, total))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

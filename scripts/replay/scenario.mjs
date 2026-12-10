@@ -1,0 +1,286 @@
+// Replay scenarios: where they live, how a recipe becomes steps, how a
+// scenario file is read and written.
+//
+// A scenario (apps/ui/tests/replay/scenarios/<name>.json, format 1) holds a
+// recipe (what to type), the recorded steps (what was sent and what the real
+// shell wrote back, base64), the events the production parser reads from those
+// bytes, and what the UI must show when the bytes are replayed into it.
+
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const REPLAY_DIR = path.join(REPO, "apps", "ui", "tests", "replay");
+export const SCENARIO_DIR = path.join(REPLAY_DIR, "scenarios");
+export const FIXTURE_DIR = path.join(REPLAY_DIR, "fixtures");
+export const HOOKS_SOURCE = "crates/core/src/terminal/shell_integration.rs";
+
+export const FORMAT = 1;
+
+// Recorded sessions are opened with this fixed key, never a real one: the
+// first half is what marks carry, the second half the operation token.
+export const TEST_MARK_KEY = "000102030405060708090a0b0c0d0e0f";
+export const TEST_OP_TOKEN = "101112131415161718191a1b1c1d1e1f";
+
+/** Build output of this checkout: cargo's target directory when one is set. */
+export function workDir() {
+  const target = process.env.CARGO_TARGET_DIR || path.join(REPO, "target");
+  return path.join(target, "dev", "replay");
+}
+
+/**
+ * The scenario and fixture directories: the committed ones, or those of
+ * another tree laid out the same way (a test of the gate checks a tree it
+ * spoiled on purpose).
+ */
+export function replayDirs(root) {
+  const base = root ? path.resolve(root) : REPLAY_DIR;
+  return { scenarios: path.join(base, "scenarios"), fixtures: path.join(base, "fixtures") };
+}
+
+export function listScenarioFiles(dir = SCENARIO_DIR) {
+  let names = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((name) => name.endsWith(".json"))
+    .sort()
+    .map((name) => path.join(dir, name));
+}
+
+/**
+ * Where each of `blocks` sits in `commands`, or null when `blocks` is not
+ * part of `commands` in that order. Matched from the end: what a terminal
+ * still holds after a clear is the latest commands.
+ */
+export function placeBlocks(commands, blocks) {
+  const places = [];
+  let before = commands.length;
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const at = before > 0 ? commands.lastIndexOf(blocks[index], before - 1) : -1;
+    if (at < 0) return null;
+    places.unshift(at);
+    before = at;
+  }
+  return places;
+}
+
+export function readScenario(file) {
+  const scenario = JSON.parse(readFileSync(file, "utf8"));
+  if (scenario.format !== FORMAT) {
+    throw new Error(`${path.basename(file)}: format ${scenario.format}, this tool reads ${FORMAT}`);
+  }
+  return scenario;
+}
+
+const b64 = (text) => Buffer.from(text, "utf8").toString("base64");
+
+// A mark that ends in BEL, plain or inside tmux's passthrough envelope.
+const PROMPT_READY = "\\]133;B\\x07";
+
+const KEY_BYTES = {
+  Enter: "\r",
+  Tab: "\t",
+  Backspace: "\x7f",
+  Escape: "\x1b",
+  ArrowUp: "\x1b[A",
+  ArrowDown: "\x1b[B",
+  ArrowRight: "\x1b[C",
+  ArrowLeft: "\x1b[D",
+  Home: "\x1b[H",
+  End: "\x1b[F",
+  Delete: "\x1b[3~",
+};
+
+function keyBytes(item) {
+  if (typeof item.send === "string") return item.send;
+  const key = item.key;
+  if (item.ctrl && key.length === 1) {
+    return String.fromCharCode(key.toUpperCase().charCodeAt(0) & 0x1f);
+  }
+  if (key in KEY_BYTES) return KEY_BYTES[key];
+  if (key.length === 1) return item.alt ? `\x1b${key}` : key;
+  throw new Error(`recipe: no bytes known for key ${JSON.stringify(key)}; give "send"`);
+}
+
+function waitOf(item, defaults) {
+  const wait = { ...defaults };
+  if (item.until === "prompt") wait.until = PROMPT_READY;
+  else if (item.until === "none") delete wait.until;
+  else if (typeof item.until === "string") wait.until = item.until;
+  for (const field of ["quiet", "first", "max", "pause"]) {
+    if (typeof item[field] === "number") wait[field] = item[field];
+  }
+  return wait;
+}
+
+/**
+ * The steps a recipe stands for, without recorded output.
+ *
+ * Recipe items:
+ *   {"type": "ls -l"}            one key press per character, typed in the input box
+ *   {"enter": true}              Enter; waits for the next prompt ("until": "none" or a
+ *                                pattern for a command that does not return)
+ *   {"key": "Tab"}               one named key, with "ctrl"/"alt"/"shift"; "send" overrides
+ *                                the bytes the shell receives
+ *   {"local": "/clear"}          typed in the box, nothing may reach the shell
+ *   {"pty": "q"}                 bytes for the shell with no key press in the box (typing
+ *                                into a full-screen program)
+ *   {"snap": "after ls"}         a point where the UI is inspected
+ * Any item may carry "snap", "label", "box" (the text the input box must show
+ * afterwards; null for "not checked"), and wait settings "quiet", "first",
+ * "max", "pause" in milliseconds.
+ */
+export function expandRecipe(recipe) {
+  const steps = [];
+  // What the input box must show after the step; null once a key was pressed
+  // whose effect on the line only the shell knows (Tab, arrows, control keys).
+  let typed = "";
+  const push = (step, extras = {}) => {
+    if ("box" in extras) typed = extras.box;
+    steps.push({
+      label: extras.label ?? step.label,
+      key: step.key ?? null,
+      sent: b64(step.send ?? ""),
+      ...(step.local ? { local: true } : {}),
+      wait: step.wait ?? {},
+      box: step.checkBox === false ? null : typed,
+      snap: extras.snap ?? null,
+      action: extras.action ?? null,
+    });
+  };
+  for (const item of recipe) {
+    if (typeof item.type === "string" || typeof item.local === "string") {
+      const local = typeof item.local === "string";
+      const chars = [...(local ? item.local : item.type)];
+      chars.forEach((ch, index) => {
+        if (typed !== null) typed += ch;
+        // "snap", "label" and "box" of the item belong to its last key.
+        push(
+          {
+            label: `key ${JSON.stringify(ch)}`,
+            key: { key: ch },
+            send: local ? "" : ch,
+            local,
+            wait: local ? {} : waitOf(item, { quiet: 60, first: 400, max: 4000 }),
+          },
+          index === chars.length - 1 ? item : {},
+        );
+      });
+    } else if (item.enter) {
+      typed = "";
+      push(
+        {
+          label: "Enter",
+          key: { key: "Enter", ...(item.shift ? { shiftKey: true } : {}) },
+          send: typeof item.send === "string" ? item.send : "\r",
+          wait: waitOf(item, { until: PROMPT_READY, quiet: 250, max: 10000 }),
+        },
+        item,
+      );
+    } else if (typeof item.key === "string") {
+      const key = { key: item.key };
+      if (item.ctrl) key.ctrlKey = true;
+      if (item.alt) key.altKey = true;
+      if (item.shift) key.shiftKey = true;
+      const plain = !item.ctrl && !item.alt;
+      if (item.key === "Backspace" && plain && typed !== null) {
+        typed = [...typed].slice(0, -1).join("");
+      } else if (item.key.length === 1 && plain && typed !== null) {
+        typed += item.key;
+      } else {
+        typed = null;
+      }
+      const name = [item.ctrl && "Ctrl", item.alt && "Alt", item.shift && "Shift", item.key];
+      push(
+        {
+          label: `key ${name.filter(Boolean).join("+")}`,
+          key,
+          send: keyBytes(item),
+          wait: waitOf(item, { quiet: 80, first: 500, max: 4000 }),
+        },
+        item,
+      );
+    } else if (typeof item.pty === "string") {
+      push(
+        {
+          label: `to the shell ${JSON.stringify(item.pty)}`,
+          send: item.pty,
+          checkBox: "box" in item,
+          wait: waitOf(item, { quiet: 150, first: 600, max: 6000 }),
+        },
+        item,
+      );
+    } else if ("snap" in item || "action" in item || "pause" in item) {
+      push(
+        {
+          label: item.snap ?? "check",
+          send: "",
+          wait: "pause" in item ? waitOf(item, { quiet: 150, first: 300, max: 6000 }) : {},
+        },
+        item,
+      );
+    } else {
+      throw new Error(`recipe: unknown item ${JSON.stringify(item)}`);
+    }
+  }
+  return steps;
+}
+
+/** The fingerprint the scrub step stamps on what was recorded. */
+export function recordedDigest(steps) {
+  const hash = createHash("sha256");
+  for (const step of steps) hash.update(`${step.sent ?? ""}:${step.out ?? ""}\n`);
+  return `sha256:${hash.digest("hex")}`;
+}
+
+/** The recorded output of a scenario, one buffer per step. */
+export function stepBytes(scenario) {
+  return scenario.steps.map((step) => Buffer.from(step.out ?? "", "base64"));
+}
+
+const ONE_PER_LINE = new Set(["recipe", "steps", "events"]);
+const KEY_ORDER = [
+  "format",
+  "name",
+  "covers",
+  "shell",
+  "via",
+  "fixture",
+  "cols",
+  "rows",
+  "markKey",
+  "captured",
+  "expect",
+  "recipe",
+  "scrub",
+  "events",
+  "steps",
+];
+
+/** JSON with one recipe item, step and event per line, so diffs stay readable. */
+export function formatScenario(scenario) {
+  const keys = [
+    ...KEY_ORDER.filter((key) => key in scenario),
+    ...Object.keys(scenario).filter((key) => !KEY_ORDER.includes(key)),
+  ];
+  const parts = keys.map((key) => {
+    const value = scenario[key];
+    if (ONE_PER_LINE.has(key) && Array.isArray(value) && value.length > 0) {
+      const lines = value.map((item) => `    ${JSON.stringify(item)}`).join(",\n");
+      return `  ${JSON.stringify(key)}: [\n${lines}\n  ]`;
+    }
+    const text = JSON.stringify(value, null, 2).replace(/\n/g, "\n  ");
+    return `  ${JSON.stringify(key)}: ${text}`;
+  });
+  return `{\n${parts.join(",\n")}\n}\n`;
+}
+
+export function writeScenario(file, scenario) {
+  writeFileSync(file, formatScenario(scenario));
+}

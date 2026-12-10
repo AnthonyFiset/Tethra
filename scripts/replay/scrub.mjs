@@ -1,0 +1,196 @@
+// Keeps recordings fit for a public repository.
+//
+// scrub: replaces what identifies the recording machine (rig directories,
+// home path, login, host names) with the fixed names of the rig, then refuses
+// the recording if anything on the leak list is still there.
+// findLeaks: the leak list itself, used again by the gate on every committed
+// scenario, so a file that never went through the scrub cannot pass.
+//
+// Bytes are handled as latin-1 strings: one character per byte, so offsets
+// and replacements are exact for any content.
+
+import os from "node:os";
+
+export const RIG_NAME = "rig";
+export const RIG_HOME = "/home/rig";
+
+const latin1 = (text) => Buffer.from(text, "utf8").toString("latin1");
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Names too common to say anything about a machine or a person.
+const GENERIC = new Set([
+  "rig", "root", "runner", "ubuntu", "debian", "user", "admin", "test", "tester",
+  "localhost", "local", "home", "build", "builder", "ci", "docker", "vagrant", "mac", "macbook",
+]);
+const telling = (name) => typeof name === "string" && name.length >= 4 && !GENERIC.has(name.toLowerCase());
+
+/** What identifies the machine this process runs on. */
+export function machineIdentity() {
+  const info = os.userInfo();
+  const host = os.hostname();
+  return {
+    roots: [],
+    home: os.homedir(),
+    login: info.username,
+    fullName: "",
+    hosts: [...new Set([host, host.split(".")[0]])].filter(Boolean),
+  };
+}
+
+/** Ordered replacements for one recording: longest and most specific first. */
+export function replacementsFor(identity) {
+  const list = [];
+  const roots = [...(identity.roots ?? [])].sort((a, b) => b.length - a.length);
+  for (const root of roots) {
+    list.push({ what: "rig home", from: `${root}/home/rig`, to: RIG_HOME });
+    list.push({ what: "rig temp", from: `${root}/tmp`, to: "/tmp/rig" });
+    list.push({ what: "rig files", from: root, to: "/opt/rig" });
+  }
+  for (const dir of identity.privateDirs ?? []) {
+    list.push({ what: "rig files", from: dir, to: "/tmp/rig-private" });
+  }
+  if (identity.home && identity.home !== "/") {
+    list.push({ what: "home path", from: identity.home, to: RIG_HOME });
+  }
+  const hosts = [...(identity.hosts ?? [])].filter(telling).sort((a, b) => b.length - a.length);
+  for (const host of hosts) list.push({ what: "host name", from: host, to: RIG_NAME, anyCase: true });
+  if (telling(identity.fullName)) {
+    list.push({ what: "full name", from: identity.fullName, to: RIG_NAME, anyCase: true });
+  }
+  if (telling(identity.login)) {
+    list.push({ what: "login", from: identity.login, to: RIG_NAME, anyCase: true });
+  }
+  return list;
+}
+
+/** Applies the replacements to one buffer. Returns the new buffer and counts. */
+export function scrubBytes(buffer, replacements, counts = {}) {
+  let text = buffer.toString("latin1");
+  for (const item of replacements) {
+    const pattern = new RegExp(escapeRe(latin1(item.from)), item.anyCase ? "gi" : "g");
+    text = text.replace(pattern, () => {
+      counts[item.what] = (counts[item.what] ?? 0) + 1;
+      return item.to;
+    });
+  }
+  return Buffer.from(text, "latin1");
+}
+
+const EXAMPLE_DOMAIN = /(?:^|\.)(?:example\.(?:com|org|net)|example|invalid|test|localhost)$/i;
+
+// In a terminal stream a secret can follow anything without a space: the
+// echo of a key, or the last letter of a colour sequence. So no rule asks for
+// a word boundary in front; where a prefix alone would match inside ordinary
+// words, the rule names the characters that may not come before it.
+const RULES = [
+  { id: "home-path", why: "a path under /Users/", re: /\/Users\/[^\s"'\x00-\x1f]*/g },
+  { id: "temp-path", why: "a per-user temp path", re: /\/(?:private\/)?var\/folders\/[^\s"'\x00-\x1f]*/g },
+  { id: "private-key", why: "a private key", re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g },
+  {
+    id: "ssh-public-key",
+    why: "an SSH public key",
+    re: /(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-[a-z0-9-]+@openssh\.com) AAAA[0-9A-Za-z+/]{16,}/g,
+  },
+  { id: "aws-key", why: "an AWS access key id", re: /(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])/g },
+  { id: "github-token", why: "a GitHub token", re: /(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})/g },
+  { id: "api-key", why: "an API key", re: /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g },
+  { id: "slack-token", why: "a Slack token", re: /xox[abeprs]-[A-Za-z0-9-]{10,}/g },
+  { id: "jwt", why: "a signed web token", re: /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
+  { id: "bearer", why: "a bearer token", re: /[Bb]earer\s+[A-Za-z0-9._~+/-]{20,}/g },
+  { id: "url-credentials", why: "a URL with credentials", re: /[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/:@]+@/g },
+  {
+    id: "connection-secret",
+    why: "a connection string secret",
+    re: /(?:AccountKey|SharedAccessKey|SharedAccessSignature)=[A-Za-z0-9+/%=&-]{16,}/g,
+  },
+  {
+    id: "secret-assignment",
+    why: "a value assigned to a password, secret or token name",
+    re: /[A-Za-z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY)[A-Za-z0-9_]*\s*[=:]\s*[^\s'"]{8,}/gi,
+  },
+  {
+    id: "private-address",
+    why: "a private network address",
+    re: /(?<![\d.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|169\.254|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}(?![\d.])/g,
+  },
+  {
+    id: "uuid",
+    why: "an identifier in UUID form",
+    re: /(?<![0-9a-fA-F])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])/g,
+  },
+];
+
+// A found secret is never printed whole: a failing gate must not spread it.
+function mask(text) {
+  const shown = text.slice(0, 6).replace(/[^\x20-\x7e]/g, "?");
+  return `${shown}... (${text.length} bytes)`;
+}
+
+/**
+ * Everything on the leak list found in `buffer`.
+ *   markKey   the only key marks may carry (null: none may carry one)
+ *   identity  when given, the checking machine's own login, home and host
+ *             names count as leaks too
+ */
+export function findLeaks(buffer, { markKey = null, identity = null } = {}) {
+  const text = buffer.toString("latin1");
+  const leaks = [];
+  const add = (rule, why, at, found) => leaks.push({ rule, why, at, found: mask(found) });
+
+  for (const rule of RULES) {
+    for (const match of text.matchAll(rule.re)) add(rule.id, rule.why, match.index, match[0]);
+  }
+  // The working-directory report names the host; only the rig's name may show.
+  for (const match of text.matchAll(/\x1b\]7;([^\x07\x1b]*)/g)) {
+    if (!/^file:\/\/rig(?:\/|$)/.test(match[1])) {
+      add("osc7-host", "a working-directory report that names another host than rig", match.index, match[1]);
+    }
+  }
+  for (const match of text.matchAll(/;k=([0-9a-f]{32})/g)) {
+    if (match[1] !== markKey) add("mark-key", "a mark key other than the fixed test key", match.index, match[1]);
+  }
+  for (const match of text.matchAll(/[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/g)) {
+    if (!EXAMPLE_DOMAIN.test(match[1])) add("address", "a mail or login address outside the example domains", match.index, match[0]);
+  }
+  if (identity) {
+    const own = [];
+    if (identity.home && identity.home !== "/" && identity.home !== RIG_HOME) own.push(["this machine's home path", identity.home]);
+    if (telling(identity.login)) own.push(["this machine's login", identity.login]);
+    for (const host of identity.hosts ?? []) if (telling(host)) own.push(["this machine's host name", host]);
+    for (const [why, value] of own) {
+      for (const match of text.matchAll(new RegExp(escapeRe(latin1(value)), "gi"))) {
+        add("this-machine", why, match.index, match[0]);
+      }
+    }
+  }
+  return leaks;
+}
+
+// Colour and cursor sequences can sit in the middle of a word; the leak list
+// is applied to the text with them removed as well.
+function withoutEscapes(buffer) {
+  const text = buffer
+    .toString("latin1")
+    .replace(/\x1b\[[0-9;?<=>]*[ -/]*[@-~]/g, "")
+    .replace(/.\x08/g, "");
+  return Buffer.from(text, "latin1");
+}
+
+/** The leak list over the bytes as recorded and as a person would read them. */
+export function findLeaksInStream(buffer, options) {
+  const seen = new Set();
+  const all = [];
+  for (const [view, bytes] of [["recorded", buffer], ["as shown", withoutEscapes(buffer)]]) {
+    for (const leak of findLeaks(bytes, options)) {
+      const key = `${leak.rule}:${leak.found}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      all.push({ ...leak, view });
+    }
+  }
+  return all;
+}
+
+export function describeLeak(leak) {
+  return `${leak.rule}: ${leak.why} at byte ${leak.at} (${leak.view ?? "recorded"}): ${leak.found}`;
+}
