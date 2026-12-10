@@ -261,6 +261,16 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]
 }
 
 /**
+ * Imports that are not code. A stylesheet has no effect under test. Any other
+ * asset is a string, as it is under Vite: there a URL, here a data URL.
+ */
+const ASSET_LOADERS = Object.fromEntries(
+  [".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".ttf", ".otf", ".woff", ".woff2"].map(
+    (extension) => [extension, "dataurl"],
+  ),
+);
+
+/**
  * The swaps are checked, not trusted: a bundle that still contains a swapped
  * module, or any Tauri package, is refused. Paths are as esbuild reports them,
  * relative to the repository root.
@@ -306,7 +316,7 @@ async function bundle(files, logLevel) {
         "import.meta.env.MODE": JSON.stringify("test"),
       },
       inject: [path.join(stubsDir, "node-env.ts")],
-      loader: { ".css": "empty", ".svg": "dataurl", ".ttf": "dataurl" },
+      loader: { ".css": "empty", ...ASSET_LOADERS },
       plugins: [swapPlugin],
       logLevel,
       logLimit: 0,

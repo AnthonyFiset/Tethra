@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
 
+import "@xterm/xterm/css/xterm.css";
 import * as overlay from "@ui/terminal/blockOverlay";
+import dot from "@tests/fixtures/dot.svg";
 import { overlayCalls, resetOverlayCalls } from "@tests/stubs/blockOverlay";
 
 test("browser globals that exist: window, self, storage, navigator", () => {
@@ -97,6 +99,12 @@ test("time zone and locale are the same on every machine", () => {
 
 test("the working directory is the repository root", () => {
   assert.equal(existsSync("apps/ui/tests/unit/harness.test.ts"), true);
+});
+
+test("a stylesheet import has no effect, and an asset import is a string", () => {
+  // The stylesheet imported at the top of this file was dropped: there is no
+  // document for it to style. An asset is a URL under Vite and a data URL here.
+  assert.match(dot, /^data:image\/svg\+xml/);
 });
 
 test("src/terminal/blockOverlay.ts is replaced by the recording stub", () => {
