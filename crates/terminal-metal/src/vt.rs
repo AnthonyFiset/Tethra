@@ -26,7 +26,9 @@ use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 use parking_lot::Mutex;
 
 use crate::geometry::{MAX_GRID_COLS, MAX_GRID_ROWS};
-use crate::paste::{PasteTarget, encode_paste, sanitize_paste};
+use crate::paste::{
+    PasteDecision, PasteReason, PasteTarget, PasteText, decide_paste, encode_paste, sanitize_paste,
+};
 use crate::theme::{Rgba, TerminalPalette};
 
 const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
@@ -149,7 +151,8 @@ impl EventListener for TethraEventProxy {
 }
 
 /// Lightweight streaming OSC scanner for OSC 7 (cwd) & OSC 133;G (git branch),
-/// plus DEC 2026 (`CSI ? 2026 h/l`) synchronized output boundaries.
+/// plus DEC 2026 (`CSI ? 2026 h/l`) synchronized output boundaries and the
+/// request for bracketed paste (`CSI ? 2004 h`).
 #[derive(Debug, Default)]
 struct StreamInspector {
     state: InspState,
@@ -172,6 +175,8 @@ struct InspectOutcome {
     git_branch: Option<String>,
     saw_sync_start: bool,
     saw_sync_end: bool,
+    /// Bracketed paste was switched on somewhere in this stretch of output.
+    asked_for_bracketed_paste: bool,
 }
 
 impl StreamInspector {
@@ -224,12 +229,17 @@ impl StreamInspector {
                         if (b == b'h' || b == b'l')
                             && self.buf.starts_with(b"?")
                             && let Ok(params) = std::str::from_utf8(&self.buf[1..])
-                            && params.split(';').any(|p| p.trim() == "2026")
                         {
-                            if b == b'h' {
-                                out.saw_sync_start = true;
-                            } else {
-                                out.saw_sync_end = true;
+                            let sets = |mode: &str| params.split(';').any(|p| p.trim() == mode);
+                            if sets("2026") {
+                                if b == b'h' {
+                                    out.saw_sync_start = true;
+                                } else {
+                                    out.saw_sync_end = true;
+                                }
+                            }
+                            if b == b'h' && sets("2004") {
+                                out.asked_for_bracketed_paste = true;
                             }
                         }
                         self.buf.clear();
@@ -400,6 +410,27 @@ pub struct TerminalEngine {
     /// Last reported CWD / git branch.
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
+    /// Bracketed paste was on when the last prompt began and nothing has
+    /// asked for it since. See [`TerminalEngine::paste_target`].
+    paste_mode_unvouched: bool,
+    /// The session runs inside a terminal multiplexer.
+    multiplexed: bool,
+}
+
+/// What a paste would do, before anything is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PastePlan {
+    /// Write these bytes.
+    Send(Vec<u8>),
+    /// Ask the user first, for these reasons.
+    Confirm {
+        paste: PasteText,
+        reasons: Vec<PasteReason>,
+    },
+    /// Nothing is left to write.
+    Empty,
+    /// The text is larger than a paste may be.
+    TooLarge { bytes: usize },
 }
 
 impl TerminalEngine {
@@ -427,6 +458,8 @@ impl TerminalEngine {
             search_active: None,
             cwd: None,
             git_branch: None,
+            paste_mode_unvouched: false,
+            multiplexed: false,
         }
     }
 
@@ -485,6 +518,9 @@ impl TerminalEngine {
         if let Some(branch) = inspected.git_branch {
             self.git_branch = Some(branch.clone());
             outcome.git_branch = Some(branch);
+        }
+        if inspected.asked_for_bracketed_paste {
+            self.paste_mode_unvouched = false;
         }
 
         if inspected.saw_sync_start && !inspected.saw_sync_end {
@@ -562,6 +598,10 @@ impl TerminalEngine {
 
     /// Recover cleanly at an OSC 133;D/A shell prompt boundary if a coding
     /// agent exited without closing DEC 2026 sync or leaving alt screen.
+    ///
+    /// A prompt also ends what the program before it said about pastes: if
+    /// bracketed paste is still on, it was that program's output that switched
+    /// it on, and the shell now reading may not know the mode at all.
     pub fn recover_at_prompt_boundary(&mut self) -> bool {
         let mut changed = false;
         if self.in_sync {
@@ -572,6 +612,9 @@ impl TerminalEngine {
             self.processor
                 .advance(&mut self.term, b"\x1b[?2026l\x1b[?1049l\x1b[?25h");
             changed = true;
+        }
+        if self.bracketed_paste_active() {
+            self.paste_mode_unvouched = true;
         }
         changed
     }
@@ -625,6 +668,7 @@ impl TerminalEngine {
         self.flush_sync_buffer(true);
         self.inspector.reset();
         self.processor.advance(&mut self.term, b"\x1bc");
+        self.paste_mode_unvouched = false;
         self.term.selection = None;
         self.search_matches.clear();
         self.search_active = None;
@@ -680,14 +724,65 @@ impl TerminalEngine {
         self.term.selection_to_string().filter(|s| !s.is_empty())
     }
 
-    /// What a paste is written to right now. Markers go around it when
-    /// bracketed paste is on, and the receiver is then taken to read the
-    /// paste as one block.
+    /// Says that this session's shell runs inside a terminal multiplexer.
+    ///
+    /// A multiplexer switches bracketed paste on for itself when it attaches
+    /// and leaves it on, whatever runs in its panes, so the mode says nothing
+    /// about the program that will get the paste.
+    pub fn set_multiplexed(&mut self, multiplexed: bool) {
+        self.multiplexed = multiplexed;
+    }
+
+    /// What a paste is written to right now.
+    ///
+    /// Markers go around a paste whenever bracketed paste is on. Whether the
+    /// receiver also takes the paste as one block is a narrower question: the
+    /// mode must have been asked for since the last prompt began. A shell
+    /// that brackets pastes asks again at every prompt, after its prompt
+    /// marks; one that does not never asks, so a mode left on by an earlier
+    /// program's output (a file shown on the screen is enough) does not count
+    /// for it. Without prompt marks there is nothing to measure against and
+    /// the mode is taken at its word.
     pub fn paste_target(&self) -> PasteTarget {
         let wrap = self.bracketed_paste_active();
         PasteTarget {
             wrap,
-            line_safe: wrap,
+            line_safe: wrap && !self.paste_mode_unvouched && !self.multiplexed,
+        }
+    }
+
+    /// Decides what pasting `text` does, without writing anything.
+    ///
+    /// `confirmed` holds the reasons the user has already agreed to. The
+    /// paste goes ahead only if every reason that holds now is among them, so
+    /// a paste agreed to while the receiver took it as one block is asked
+    /// about again if that changed in the meantime.
+    pub fn plan_paste(
+        &self,
+        text: &str,
+        confirm_multiline: bool,
+        confirmed: &[PasteReason],
+    ) -> PastePlan {
+        let paste = sanitize_paste(text);
+        let target = self.paste_target();
+        match decide_paste(&paste, target.line_safe, confirm_multiline) {
+            PasteDecision::Empty => PastePlan::Empty,
+            PasteDecision::TooLarge => PastePlan::TooLarge {
+                bytes: paste.bytes(),
+            },
+            PasteDecision::Confirm(reasons)
+                if reasons.iter().any(|reason| !confirmed.contains(reason)) =>
+            {
+                PastePlan::Confirm { paste, reasons }
+            }
+            PasteDecision::Confirm(_) | PasteDecision::Send => {
+                let bytes = encode_paste(&paste, target);
+                if bytes.is_empty() {
+                    PastePlan::Empty
+                } else {
+                    PastePlan::Send(bytes)
+                }
+            }
         }
     }
 
@@ -1024,6 +1119,7 @@ fn brighten_named(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paste::{PasteReason, PasteTarget};
 
     #[test]
     fn a_grid_size_is_bounded_whatever_is_asked_for() {
@@ -1123,6 +1219,195 @@ mod tests {
         assert_eq!(eng.format_paste(text), b"abcdefg");
         eng.feed(b"\x1b[?2004h");
         assert_eq!(eng.format_paste(text), b"\x1b[200~abcdefg\x1b[201~");
+    }
+
+    /// Feeds `stream` the way the output pump does: up to the end of each
+    /// command-end and prompt-start mark, then the prompt boundary, then on.
+    fn feed_with_prompt_boundaries(eng: &mut TerminalEngine, stream: &[u8]) {
+        let is_boundary = |at: usize| {
+            stream[at..].starts_with(b"\x1b]133;D") || stream[at..].starts_with(b"\x1b]133;A")
+        };
+        let mut fed = 0;
+        let mut at = 0;
+        while at < stream.len() {
+            if is_boundary(at) {
+                let end = at + stream[at..].iter().position(|&b| b == 0x07).expect("BEL") + 1;
+                eng.feed(&stream[fed..end]);
+                eng.recover_at_prompt_boundary();
+                fed = end;
+                at = end;
+            } else {
+                at += 1;
+            }
+        }
+        eng.feed(&stream[fed..]);
+    }
+
+    /// What the shipped hooks write when a command has ended, as recorded
+    /// from zsh 5.9 and bash 3.2: the reset of the modes a program may have
+    /// left on (bracketed paste is not among them), then the marks.
+    const PROMPT_MARKS: &[u8] = b"\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\
+\x1b[?1015l\x1b[?1004l\x1b[>4m\x1b[<u\x1b7\x1b[r\x1b8\x1b[J\x1b]133;D;0\x07\x1b]133;A\x07\
+\x1b]133;B\x07\x1b]7;file://host/home/user\x07";
+
+    /// A command whose output switches bracketed paste on and leaves it on.
+    const HOSTILE_OUTPUT: &[u8] = b"\x1b]133;C\x07hostile\x1b[?2004hdone\r\n";
+
+    const UNBRACKETED: PasteTarget = PasteTarget {
+        wrap: true,
+        line_safe: false,
+    };
+
+    #[test]
+    fn a_mode_left_on_by_output_does_not_vouch_for_the_next_prompt() {
+        // bash 3.2 never asks for bracketed paste. Its prompt follows output
+        // that switched the mode on, and nothing switches it off again.
+        let mut bash = TerminalEngine::with_defaults(80, 24);
+        feed_with_prompt_boundaries(&mut bash, HOSTILE_OUTPUT);
+        feed_with_prompt_boundaries(&mut bash, PROMPT_MARKS);
+        bash.feed(b"$ ");
+        assert!(bash.bracketed_paste_active());
+        assert_eq!(bash.paste_target(), UNBRACKETED);
+        // So two lines are asked about, as they are with the mode off.
+        assert!(matches!(
+            bash.plan_paste("id\nwhoami\n", true, &[]),
+            PastePlan::Confirm { reasons, .. } if reasons == [PasteReason::Multiline]
+        ));
+        // It stays that way over the prompts that follow.
+        feed_with_prompt_boundaries(&mut bash, b"true\r\n\x1b]133;C\x07");
+        feed_with_prompt_boundaries(&mut bash, PROMPT_MARKS);
+        assert_eq!(bash.paste_target(), UNBRACKETED);
+
+        // zsh asks for the mode at every prompt, after its marks: the same
+        // output, and the paste goes to the line editor as one block.
+        let mut zsh = TerminalEngine::with_defaults(80, 24);
+        feed_with_prompt_boundaries(&mut zsh, b"\x1b[?2004l\r\r\n");
+        feed_with_prompt_boundaries(&mut zsh, HOSTILE_OUTPUT);
+        feed_with_prompt_boundaries(&mut zsh, PROMPT_MARKS);
+        assert_eq!(zsh.paste_target(), UNBRACKETED);
+        zsh.feed(b"\r\x1b[0m\x1b[27m\x1b[24m\x1b[J% \x1b[K\x1b[?2004h");
+        assert_eq!(
+            zsh.paste_target(),
+            PasteTarget {
+                wrap: true,
+                line_safe: true
+            }
+        );
+        assert_eq!(
+            zsh.plan_paste("id\nwhoami\n", true, &[]),
+            PastePlan::Send(b"\x1b[200~id\rwhoami\r\x1b[201~".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_program_that_asks_for_bracketed_paste_gets_it() {
+        // An editor or an agent started from a prompt asks after the prompt
+        // began, and is given the paste as one block.
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        feed_with_prompt_boundaries(&mut eng, PROMPT_MARKS);
+        eng.feed(b"% \x1b[?2004h");
+        eng.feed(b"vim\x1b[?2004l\r\r\n\x1b]133;C\x07\x1b[?1049h\x1b[?2004h");
+        assert!(eng.paste_target().line_safe);
+        // Combined with other modes in one sequence, too.
+        eng.feed(b"\x1b[?2004l");
+        feed_with_prompt_boundaries(&mut eng, PROMPT_MARKS);
+        eng.feed(b"\x1b[?1004;2004h");
+        assert!(eng.paste_target().line_safe);
+
+        // Where no prompt was ever marked there is nothing to measure
+        // against, and the mode is taken at its word.
+        let mut unmarked = TerminalEngine::with_defaults(80, 24);
+        unmarked.feed(b"\x1b[?2004hprompt> ");
+        assert!(unmarked.paste_target().line_safe);
+        // A reset clears the mode and what was held against it.
+        feed_with_prompt_boundaries(&mut unmarked, PROMPT_MARKS);
+        assert_eq!(unmarked.paste_target(), UNBRACKETED);
+        unmarked.reset();
+        assert_eq!(
+            unmarked.paste_target(),
+            PasteTarget {
+                wrap: false,
+                line_safe: false
+            }
+        );
+        unmarked.feed(b"\x1b[?2004h");
+        assert!(unmarked.paste_target().line_safe);
+    }
+
+    #[test]
+    fn a_multiplexer_does_not_vouch_for_its_panes() {
+        // A multiplexer asks once, when it attaches, and the mode then stays
+        // on whatever runs in the pane. From the first prompt on a paste is
+        // bracketed but not taken to be one block.
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(b"\x1b[?2004h");
+        assert!(eng.paste_target().line_safe);
+        feed_with_prompt_boundaries(&mut eng, PROMPT_MARKS);
+        eng.feed(b"$ ");
+        assert_eq!(eng.paste_target(), UNBRACKETED);
+        feed_with_prompt_boundaries(&mut eng, b"cat\r\n\x1b]133;C\x07");
+        assert_eq!(eng.paste_target(), UNBRACKETED);
+        // The markers still go out: the multiplexer strips them for a pane
+        // that did not ask. The last line waits for the user's Enter.
+        assert_eq!(
+            eng.plan_paste("id\nwhoami\n", true, &[PasteReason::Multiline]),
+            PastePlan::Send(b"\x1b[200~id\rwhoami\x1b[201~".to_vec())
+        );
+
+        // A session known to run in one needs no prompt marks for that.
+        let mut known = TerminalEngine::with_defaults(80, 24);
+        known.set_multiplexed(true);
+        known.feed(b"\x1b[?2004h");
+        assert_eq!(known.paste_target(), UNBRACKETED);
+    }
+
+    #[test]
+    fn a_held_paste_goes_out_only_when_every_reason_was_agreed_to() {
+        use PasteReason::{ControlsRemoved, Multiline};
+        // Bracketed paste off: each line would run as it arrives.
+        let eng = TerminalEngine::with_defaults(80, 24);
+        let text = "id\x03\nwhoami\n";
+        let PastePlan::Confirm { paste, reasons } = eng.plan_paste(text, true, &[]) else {
+            panic!("a paste of two lines with a control code was not held");
+        };
+        assert_eq!(reasons, [Multiline, ControlsRemoved]);
+        // What the user is shown is what would be sent.
+        assert_eq!(
+            (paste.text.as_str(), paste.lines, paste.removed),
+            ("id\nwhoami\n", 2, 1)
+        );
+
+        assert!(matches!(
+            eng.plan_paste(text, true, &[Multiline]),
+            PastePlan::Confirm { .. }
+        ));
+        assert_eq!(
+            eng.plan_paste(text, true, &[Multiline, ControlsRemoved]),
+            PastePlan::Send(b"id\rwhoami".to_vec())
+        );
+        // Pasting the cleaned text again asks only about what still holds.
+        assert!(matches!(
+            eng.plan_paste(&paste.text, true, &[]),
+            PastePlan::Confirm { reasons, .. } if reasons == [Multiline]
+        ));
+        // With the question turned off, removed control codes still ask.
+        assert!(matches!(
+            eng.plan_paste(text, false, &[]),
+            PastePlan::Confirm { reasons, .. } if reasons == [ControlsRemoved]
+        ));
+        assert_eq!(
+            eng.plan_paste("id\nwhoami\n", false, &[]),
+            PastePlan::Send(b"id\rwhoami".to_vec())
+        );
+
+        // One line never runs by itself, and nothing is nothing.
+        assert_eq!(
+            eng.plan_paste("ls\n", true, &[]),
+            PastePlan::Send(b"ls".to_vec())
+        );
+        assert_eq!(eng.plan_paste("\n", true, &[]), PastePlan::Empty);
+        assert_eq!(eng.plan_paste("\x1b[201~", true, &[]), PastePlan::Empty);
+        assert_eq!(eng.format_paste("\x1b[201~\x03"), b"");
     }
 
     #[test]
