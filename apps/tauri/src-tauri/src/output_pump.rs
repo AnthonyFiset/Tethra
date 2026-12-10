@@ -40,96 +40,168 @@ pub async fn forward_output(
 ) {
     let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut pending = Vec::with_capacity(MAX_CHUNK);
-    let mut dropped = false;
-    let mut osc133 = Osc133Parser::new();
-    let mut attention = AttentionParser::new();
-    let session_uuid = session_id;
-    let session_id = session_id.to_string();
+    let mut pump = Pump::new();
+    let mut sink = AppSink {
+        app,
+        native,
+        session: session_id,
+        session_id: session_id.to_string(),
+    };
 
     loop {
         tokio::select! {
             message = receiver.recv() => {
                 match message {
-                    Some(data) => {
-                        if native.has_session(session_uuid) {
-                            // Zero-copy native Metal path: feed raw PTY bytes straight
-                            // into the Rust VT engine (no base64 / JSON / WKWebView hops).
-                            let mut cursor = 0usize;
-                            for (end, event) in osc133.push_indexed(&data) {
-                                if end > cursor {
-                                    native.feed_output(session_uuid, &data[cursor..end]);
-                                    cursor = end;
-                                }
-                                if matches!(
-                                    event,
-                                    BlockEvent::CommandEnd { .. } | BlockEvent::PromptStart
-                                ) {
-                                    native.recover_at_prompt_boundary(session_uuid);
-                                }
-                                emit(&app, &session_id, block_event(event));
-                            }
-                            if cursor < data.len() {
-                                native.feed_output(session_uuid, &data[cursor..]);
-                            }
-                        } else {
-                            // WebView xterm.js path: emit data segments before each OSC 133
-                            // marker so the UI places gutter markers after the right lines.
-                            let mut cursor = 0usize;
-                            for (end, event) in osc133.push_indexed(&data) {
-                                if end > cursor {
-                                    pending.extend_from_slice(&data[cursor..end]);
-                                    cursor = end;
-                                }
-                                if !pending.is_empty() {
-                                    flush_one(&mut pending, &app, &session_id, &mut dropped);
-                                }
-                                emit(&app, &session_id, block_event(event));
-                            }
-                            if cursor < data.len() {
-                                pending.extend_from_slice(&data[cursor..]);
-                            }
-                            if pending.len() > MAX_PENDING {
-                                drop_middle(&mut pending);
-                                dropped = true;
-                            }
-                            if pending.len() >= MAX_CHUNK {
-                                flush_one(&mut pending, &app, &session_id, &mut dropped);
-                            }
-                        }
-
-                        for signal in attention.push(&data) {
-                            emit(
-                                &app,
-                                &session_id,
-                                attention_event(signal),
-                            );
-                        }
-                    }
+                    Some(data) => pump.push(&data, &mut sink),
                     None => {
-                        while !pending.is_empty() {
-                            flush_one(&mut pending, &app, &session_id, &mut dropped);
-                        }
-                        emit(&app, &session_id, TerminalEvent::Closed);
+                        pump.close(&mut sink);
                         break;
                     }
                 }
             }
-            _ = ticker.tick(), if !pending.is_empty() => {
-                flush_one(&mut pending, &app, &session_id, &mut dropped);
-            }
+            _ = ticker.tick(), if pump.has_pending() => pump.flush_one(&mut sink),
         }
     }
 }
 
-fn emit(app: &AppHandle, session_id: &str, event: TerminalEvent) {
-    let _ = app.emit(
-        "terminal-event",
-        TerminalEventEnvelope {
-            session_id: session_id.to_string(),
-            event,
-        },
-    );
+/// Where one session's output goes.
+trait Sink {
+    /// Whether the native engine draws this session.
+    fn is_native(&self) -> bool;
+    /// Raw bytes for the native engine.
+    fn feed_native(&mut self, data: &[u8]);
+    /// Tells the native engine that the shell is back at a prompt.
+    fn recover_native(&mut self);
+    /// One event for the UI.
+    fn emit(&mut self, event: TerminalEvent);
+}
+
+/// The app's event bus and the native engine.
+struct AppSink {
+    app: AppHandle,
+    native: Arc<NativeTerminalManager>,
+    session: Uuid,
+    session_id: String,
+}
+
+impl Sink for AppSink {
+    fn is_native(&self) -> bool {
+        self.native.has_session(self.session)
+    }
+
+    fn feed_native(&mut self, data: &[u8]) {
+        self.native.feed_output(self.session, data);
+    }
+
+    fn recover_native(&mut self) {
+        self.native.recover_at_prompt_boundary(self.session);
+    }
+
+    fn emit(&mut self, event: TerminalEvent) {
+        let _ = self.app.emit(
+            "terminal-event",
+            TerminalEventEnvelope {
+                session_id: self.session_id.clone(),
+                event,
+            },
+        );
+    }
+}
+
+/// One session's output on its way to the UI: what was read and not yet
+/// sent, and the parsers that watch the stream.
+struct Pump {
+    pending: Vec<u8>,
+    dropped: bool,
+    osc133: Osc133Parser,
+    attention: AttentionParser,
+}
+
+impl Pump {
+    fn new() -> Self {
+        Self {
+            pending: Vec::with_capacity(MAX_CHUNK),
+            dropped: false,
+            osc133: Osc133Parser::new(),
+            attention: AttentionParser::new(),
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// One chunk read from the session.
+    fn push(&mut self, data: &[u8], sink: &mut impl Sink) {
+        if sink.is_native() {
+            // Zero-copy native Metal path: feed raw PTY bytes straight
+            // into the Rust VT engine (no base64 / JSON / WKWebView hops).
+            let mut cursor = 0usize;
+            for (end, event) in self.osc133.push_indexed(data) {
+                if end > cursor {
+                    sink.feed_native(&data[cursor..end]);
+                    cursor = end;
+                }
+                if matches!(
+                    event,
+                    BlockEvent::CommandEnd { .. } | BlockEvent::PromptStart
+                ) {
+                    sink.recover_native();
+                }
+                sink.emit(block_event(event));
+            }
+            if cursor < data.len() {
+                sink.feed_native(&data[cursor..]);
+            }
+        } else {
+            // WebView xterm.js path: emit data segments before each OSC 133
+            // marker so the UI places gutter markers after the right lines.
+            let mut cursor = 0usize;
+            for (end, event) in self.osc133.push_indexed(data) {
+                if end > cursor {
+                    self.pending.extend_from_slice(&data[cursor..end]);
+                    cursor = end;
+                }
+                if !self.pending.is_empty() {
+                    self.flush_one(sink);
+                }
+                sink.emit(block_event(event));
+            }
+            if cursor < data.len() {
+                self.pending.extend_from_slice(&data[cursor..]);
+            }
+            if self.pending.len() > MAX_PENDING {
+                drop_middle(&mut self.pending);
+                self.dropped = true;
+            }
+            if self.pending.len() >= MAX_CHUNK {
+                self.flush_one(sink);
+            }
+        }
+
+        for signal in self.attention.push(data) {
+            sink.emit(attention_event(signal));
+        }
+    }
+
+    /// The session ended: send what is left, then say so.
+    fn close(&mut self, sink: &mut impl Sink) {
+        while !self.pending.is_empty() {
+            self.flush_one(sink);
+        }
+        sink.emit(TerminalEvent::Closed);
+    }
+
+    /// Sends up to one chunk of what is pending.
+    fn flush_one(&mut self, sink: &mut impl Sink) {
+        let split = self.pending.len().min(MAX_CHUNK);
+        let remainder = self.pending.split_off(split);
+        let data = std::mem::replace(&mut self.pending, remainder);
+        sink.emit(TerminalEvent::Data {
+            data: encode_b64(&data),
+            dropped: std::mem::take(&mut self.dropped),
+        });
+    }
 }
 
 fn attention_event(signal: AttentionKind) -> TerminalEvent {
@@ -166,20 +238,6 @@ fn block_event(event: BlockEvent) -> TerminalEvent {
             exit_code,
         },
     }
-}
-
-fn flush_one(pending: &mut Vec<u8>, app: &AppHandle, session_id: &str, dropped: &mut bool) {
-    let split = pending.len().min(MAX_CHUNK);
-    let remainder = pending.split_off(split);
-    let data = std::mem::replace(pending, remainder);
-    emit(
-        app,
-        session_id,
-        TerminalEvent::Data {
-            data: encode_b64(&data),
-            dropped: std::mem::take(dropped),
-        },
-    );
 }
 
 fn drop_middle(pending: &mut Vec<u8>) {
