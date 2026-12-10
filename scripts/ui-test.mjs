@@ -5,6 +5,7 @@
 //   npm --prefix apps/ui test -- --filter sync      files whose path contains "sync"
 //   npm --prefix apps/ui test -- --name "ED3"       tests whose name matches the pattern
 //   npm --prefix apps/ui test -- --list             print the files that would run
+//   npm --prefix apps/ui test -- --watch            run again after every change
 //
 // Test files are apps/ui/tests/**/*.test.ts and apps/ui/src/**/__tests__/*.test.ts,
 // written with node:test and node:assert. Each one is bundled by esbuild (the
@@ -28,7 +29,7 @@
 // 2 usage or setup error (nothing was run).
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, watch as watchTree } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -37,7 +38,7 @@ import { fileURLToPath } from "node:url";
 
 const MIN_NODE = 22;
 const DEFAULT_TIMEOUT_S = 120;
-const USAGE = `usage: node scripts/ui-test.mjs [--filter <substr>]... [--name <pattern>] [--timeout <seconds>] [--list]
+const USAGE = `usage: node scripts/ui-test.mjs [--filter <substr>]... [--name <pattern>] [--timeout <seconds>] [--list | --watch]
 
   --filter <substr>    run only the test files whose path (relative to apps/ui)
                        contains <substr>; repeat it to select more files
@@ -46,6 +47,8 @@ const USAGE = `usage: node scripts/ui-test.mjs [--filter <substr>]... [--name <p
   --timeout <seconds>  fail a test, or a whole test file, that runs longer
                        than this (default ${DEFAULT_TIMEOUT_S})
   --list               print the selected test files and exit
+  --watch              run, then run again after every change under apps/ui/src
+                       or apps/ui/tests, until interrupted
 `;
 
 function die(message) {
@@ -74,6 +77,7 @@ const filters = [];
 let namePattern;
 let timeoutSeconds = DEFAULT_TIMEOUT_S;
 let listOnly = false;
+let watching = false;
 {
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
@@ -91,11 +95,56 @@ let listOnly = false;
       timeoutSeconds = Number(value());
       if (!(timeoutSeconds > 0)) die(`--timeout needs a number of seconds above zero\n\n${USAGE}`);
     } else if (arg === "--list") listOnly = true;
+    else if (arg === "--watch") watching = true;
     else if (arg === "--help" || arg === "-h") {
       process.stdout.write(USAGE);
       process.exit(0);
     } else die(`unknown argument ${JSON.stringify(arg)}\n\n${USAGE}`);
   }
+  if (listOnly && watching) die(`--list and --watch cannot be combined\n\n${USAGE}`);
+}
+
+// -------------------------------------------------------------------- watch
+
+if (watching) {
+  // Every run is a fresh process of this script without --watch, so a run in
+  // watch mode is exactly a run on its own. This process only waits for
+  // changes; it never ends by itself.
+  const args = process.argv.slice(2).filter((arg) => arg !== "--watch");
+  let run;
+  let changedDuringRun = false;
+  let settle;
+  const start = () => {
+    if (run) {
+      changedDuringRun = true; // run once more when this one has ended
+      return;
+    }
+    changedDuringRun = false;
+    process.stderr.write(`\nui-test: run at ${new Date().toTimeString().slice(0, 8)}\n`);
+    run = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { stdio: "inherit" });
+    run.on("close", (code) => {
+      run = undefined;
+      if (changedDuringRun) start();
+      else process.stderr.write(`ui-test: exit code ${code ?? 1}; waiting for a change (Ctrl-C to stop)\n`);
+    });
+  };
+  for (const dir of [srcDir, testsDir]) {
+    watchTree(dir, { recursive: true }, (_event, file) => {
+      // Not source: dot files, editor backups, the type checker's own state.
+      if (!file || /(?:^|[\\/])\.|~$|\.tsbuildinfo$/.test(file)) return;
+      clearTimeout(settle);
+      settle = setTimeout(start, 100);
+    });
+  }
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
+    process.on(signal, () => {
+      // Stop only the run this process started; it removes its own bundles.
+      if (run) run.kill(signal);
+      process.exit(code);
+    });
+  }
+  start();
+  await new Promise(() => {});
 }
 
 // --------------------------------------------------------------- test files
