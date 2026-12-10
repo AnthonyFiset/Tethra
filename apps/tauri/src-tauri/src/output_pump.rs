@@ -154,17 +154,16 @@ impl Pump {
                 sink.feed_native(&data[cursor..]);
             }
         } else {
-            // WebView xterm.js path: emit data segments before each OSC 133
-            // marker so the UI places gutter markers after the right lines.
+            // WebView xterm.js path: everything that came before an OSC 133
+            // marker goes out before the marker's event, however much is
+            // waiting, so the UI applies the event at the right place.
             let mut cursor = 0usize;
             for (end, event) in self.osc133.push_indexed(data) {
                 if end > cursor {
                     self.pending.extend_from_slice(&data[cursor..end]);
                     cursor = end;
                 }
-                if !self.pending.is_empty() {
-                    self.flush_one(sink);
-                }
+                self.flush_all(sink);
                 sink.emit(block_event(event));
             }
             if cursor < data.len() {
@@ -186,10 +185,15 @@ impl Pump {
 
     /// The session ended: send what is left, then say so.
     fn close(&mut self, sink: &mut impl Sink) {
+        self.flush_all(sink);
+        sink.emit(TerminalEvent::Closed);
+    }
+
+    /// Sends everything that is pending, a chunk at a time.
+    fn flush_all(&mut self, sink: &mut impl Sink) {
         while !self.pending.is_empty() {
             self.flush_one(sink);
         }
-        sink.emit(TerminalEvent::Closed);
     }
 
     /// Sends up to one chunk of what is pending.
@@ -300,6 +304,122 @@ fn safe_tail_start(buf: &[u8], mut start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sink that keeps what it is given, in order.
+    #[derive(Default)]
+    struct Recorder {
+        native: bool,
+        /// The output handed on so far: to the UI in data events, or to the
+        /// native engine.
+        output: Vec<u8>,
+        /// The size of each data event.
+        data_events: Vec<usize>,
+        /// Every other event, with how much output had been handed on before
+        /// it.
+        events: Vec<(usize, serde_json::Value)>,
+        /// How much output the native engine had been fed each time it was
+        /// told that the shell is back at a prompt.
+        recoveries: Vec<usize>,
+    }
+
+    impl Recorder {
+        /// The block events as `(output before the event, phase)`.
+        fn phases(&self) -> Vec<(usize, String)> {
+            self.events
+                .iter()
+                .filter(|(_, event)| event["kind"] == "block")
+                .map(|(at, event)| (*at, event["phase"].as_str().unwrap().to_string()))
+                .collect()
+        }
+    }
+
+    impl Sink for Recorder {
+        fn is_native(&self) -> bool {
+            self.native
+        }
+
+        fn feed_native(&mut self, data: &[u8]) {
+            self.output.extend_from_slice(data);
+        }
+
+        fn recover_native(&mut self) {
+            self.recoveries.push(self.output.len());
+        }
+
+        fn emit(&mut self, event: TerminalEvent) {
+            use base64::Engine;
+            let event = serde_json::to_value(&event).unwrap();
+            if event["kind"] == "data" {
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(event["data"].as_str().unwrap())
+                    .unwrap();
+                self.data_events.push(data.len());
+                self.output.extend_from_slice(&data);
+            } else {
+                self.events.push((self.output.len(), event));
+            }
+        }
+    }
+
+    const COMMAND_END: &[u8] = b"\x1b]133;D;0\x07";
+
+    #[test]
+    fn a_mark_never_overtakes_the_output_before_it() {
+        // 40 KiB are waiting for the next tick when a read brings 30 KiB more
+        // and then a mark: more than one data event comes before the mark.
+        let mut pump = Pump::new();
+        let mut ui = Recorder::default();
+        pump.push(&vec![b'a'; 40 * 1024], &mut ui);
+        assert!(ui.output.is_empty(), "nothing is sent before the tick");
+
+        let mut read = vec![b'b'; 30 * 1024];
+        read.extend_from_slice(COMMAND_END);
+        let mark_end = 40 * 1024 + read.len();
+        read.extend_from_slice(b"after");
+        pump.push(&read, &mut ui);
+
+        assert_eq!(ui.phases(), [(mark_end, "commandEnd".to_string())]);
+        assert_eq!(ui.data_events, [MAX_CHUNK, mark_end - MAX_CHUNK]);
+        assert!(ui.output.ends_with(COMMAND_END));
+
+        // What follows the mark waits for the tick, as any output does.
+        pump.flush_one(&mut ui);
+        assert!(ui.output.ends_with(b"after"));
+        assert_eq!(ui.output.len(), mark_end + 5);
+    }
+
+    #[test]
+    fn a_mark_comes_after_all_of_a_large_read() {
+        let mut read = vec![b'x'; 300 * 1024];
+        read.extend_from_slice(COMMAND_END);
+        read.extend_from_slice(b"\x1b]133;A\x07");
+        let mut pump = Pump::new();
+        let mut ui = Recorder::default();
+        pump.push(&read, &mut ui);
+
+        let end = 300 * 1024 + COMMAND_END.len();
+        assert_eq!(
+            ui.phases(),
+            [
+                (end, "commandEnd".to_string()),
+                (read.len(), "promptStart".to_string()),
+            ]
+        );
+        // Four full data events and the rest before the first mark, then the
+        // second mark's own bytes.
+        assert_eq!(
+            ui.data_events,
+            [
+                MAX_CHUNK,
+                MAX_CHUNK,
+                MAX_CHUNK,
+                MAX_CHUNK,
+                end - 4 * MAX_CHUNK,
+                read.len() - end,
+            ]
+        );
+        assert_eq!(ui.output, read);
+    }
 
     #[test]
     fn middle_drop_is_bounded_and_marked() {
