@@ -1,0 +1,393 @@
+// Who has the keyboard in a session.
+//
+// A session has two places to type: the editor line of its prompt panel and
+// the terminal itself. Which one is right depends on what the session is
+// doing, and this module is the one place that decides it:
+//
+// - `focusSessionInput` gives the keyboard to the right one, now. The app
+//   calls it when it closes something that had the keyboard.
+// - `settleSessionFocus` does the same when the session changes phase or its
+//   pane becomes the active one, within the limits of `settleDecision`.
+// - The focus net notices that nobody has the keyboard and gives it back.
+//
+// The net exists because of one browser behaviour: when the focused element
+// is removed from the page, WebKit fires neither `blur` nor `focusout`. Focus
+// is then on <body>, and every key goes nowhere until the user clicks. A bar
+// that closes on Escape removes its own field in exactly this way.
+
+import { isNativeMetalSession } from "../nativeMetal";
+import { focusTerminal, getTerminalInstance } from "../registry";
+
+export type InputFocusTarget = "editor" | "terminal" | "none";
+
+/** What this module needs from the terminal registry. Unit tests put a stand-in here. */
+export interface TerminalAccess {
+  /** Gives the session's terminal the keyboard. False when the session has no terminal. */
+  focus(sessionId: string): boolean;
+  /** The textarea an xterm terminal reads keys from, once the terminal is on the page. */
+  textarea(sessionId: string): HTMLTextAreaElement | undefined;
+}
+
+const registryAccess: TerminalAccess = {
+  focus(sessionId) {
+    if (!isNativeMetalSession(sessionId) && !getTerminalInstance(sessionId)) {
+      return false;
+    }
+    focusTerminal(sessionId);
+    return true;
+  },
+  textarea: (sessionId) => getTerminalInstance(sessionId)?.textarea,
+};
+
+let terminals: TerminalAccess = registryAccess;
+
+/** Replaces the terminal registry; returns the function that puts it back. */
+export function setTerminalAccess(access: TerminalAccess): () => void {
+  const previous = terminals;
+  terminals = access;
+  return () => {
+    terminals = previous;
+  };
+}
+
+/**
+ * Surfaces that own the keyboard while they are on the page: a dialog, a
+ * menu, the command palette.
+ */
+const OVERLAY =
+  "[role='dialog'], [role='alertdialog'], [role='menu'], [data-radix-menu-content], [cmdk-root], [data-command-palette]";
+
+/**
+ * A field that takes a secret: the lock screen, a credentials form. While one
+ * is on the page, focus is never moved to a terminal on its own. A password
+ * typed a moment too late must not land in a shell.
+ */
+const SECRET_FIELD = "input[type='password']";
+
+/**
+ * What the user cannot see. The app keeps the panes of other tabs, and the
+ * workspace behind the home view, mounted and marked like this; a menu
+ * returns focus to an anchor marked like this when it closes.
+ */
+const HIDDEN_PANE = "[aria-hidden='true']";
+
+/**
+ * True for a field the user types text into and for anything inside an
+ * overlay. A key aimed at one of these belongs to it, never to the session.
+ */
+export function isTextEntryTarget(node: EventTarget | null): boolean {
+  if (typeof HTMLElement === "undefined" || !(node instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = node.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (node.isContentEditable) return true;
+  return node.closest(OVERLAY) !== null;
+}
+
+/** On the page, laid out, and not in a pane the app has hidden. */
+function canTakeFocus(el: HTMLElement): boolean {
+  return el.isConnected && el.offsetParent !== null && el.closest(HIDDEN_PANE) === null;
+}
+
+/** Focuses the element and says whether it has the keyboard now. */
+function focusElement(el: HTMLElement): boolean {
+  el.focus({ preventScroll: true });
+  return el.ownerDocument.activeElement === el;
+}
+
+// ---------------------------------------------------------------- editors
+
+interface EditorEntry {
+  el: HTMLTextAreaElement;
+  wantsKeys: () => boolean;
+  isActive: () => boolean;
+}
+
+/** The mounted prompt panels, by session. */
+const editors = new Map<string, EditorEntry>();
+
+/**
+ * A prompt panel announces its editor while it is mounted.
+ *
+ * `wantsKeys` says whether the editor is the place to type right now: the
+ * panel is the active pane's and the session is at a prompt. `isActive` says
+ * whether the panel is the active pane's, whatever the session is doing.
+ *
+ * Returns the function that takes the registration back.
+ */
+export function registerEditor(
+  sessionId: string,
+  el: HTMLTextAreaElement,
+  wantsKeys: () => boolean,
+  isActive: () => boolean = wantsKeys,
+): () => void {
+  const entry: EditorEntry = { el, wantsKeys, isActive };
+  editors.set(sessionId, entry);
+  installFocusNet();
+  return () => {
+    // A panel that mounts twice removes its first registration last.
+    if (editors.get(sessionId) === entry) editors.delete(sessionId);
+  };
+}
+
+/**
+ * Gives the keyboard to the session's input target: the editor when the
+ * session's panel is mounted and at a prompt, the terminal in every other
+ * case (a program is running, a full-screen program has the screen, the
+ * panel is turned off, the session is drawn by the native engine).
+ */
+export function focusSessionInput(sessionId: string): InputFocusTarget {
+  const entry = editors.get(sessionId);
+  if (entry && entry.wantsKeys() && canTakeFocus(entry.el) && focusElement(entry.el)) {
+    return "editor";
+  }
+  return terminals.focus(sessionId) ? "terminal" : "none";
+}
+
+/**
+ * `focusSessionInput`, once the key or click being handled is over.
+ *
+ * For a handler that closes the field holding the keyboard. WebKit sends the
+ * rest of a key press, its `keypress`, to whatever has focus by then. A
+ * handler that moves focus to a terminal while it handles the key-down
+ * therefore types that key into the session: the Escape that closes a bar
+ * would reach the running program. A handler that has already called
+ * `preventDefault()` on the key may call `focusSessionInput` directly.
+ */
+export function focusSessionInputAfterEvent(sessionId: string): void {
+  setTimeout(() => focusSessionInput(sessionId), 0);
+}
+
+// ---------------------------------------------------------- phase changes
+
+export interface SettleState {
+  /** The session's panel is the active pane's. */
+  active: boolean;
+  /** Focus is on this session's editor or on this session's terminal. */
+  focusIsOwn: boolean;
+  /** Nothing the user can see has focus. */
+  focusIsNowhere: boolean;
+  overlayOpen: boolean;
+  /** Text is selected in the page. */
+  pageSelection: boolean;
+  /** The pane has just become the active one: its session opened, or its tab or pane was chosen. */
+  activated?: boolean;
+  /** Focus is in a field the user types into that is no terminal's: Find, Assist, a form. */
+  focusInOtherField?: boolean;
+}
+
+/**
+ * Whether a session may move the keyboard to its input target.
+ *
+ * A session that changed phase may move it between its own editor and
+ * terminal, and may pick it up when nobody has it. It takes it from nothing
+ * else: a command that ends while the user types in Find leaves the keyboard
+ * in Find.
+ *
+ * A session whose pane has just become the active one also takes it from
+ * another session's terminal and from a button or a tab: choosing a pane is
+ * choosing where to type. A field the user types into keeps it even then.
+ */
+export function settleDecision(s: SettleState): "take" | "leave" {
+  if (!s.active) return "leave";
+  if (s.focusIsOwn) return "take";
+  if (s.overlayOpen) return "leave";
+  if (s.focusIsNowhere) return s.pageSelection ? "leave" : "take";
+  return s.activated === true && s.focusInOtherField !== true ? "take" : "leave";
+}
+
+/**
+ * The session's phase changed, or, with `activated`, its pane became the
+ * active one: the keyboard follows to the session's input target when
+ * `settleDecision` allows it.
+ */
+export function settleSessionFocus(sessionId: string, activated = false): InputFocusTarget {
+  const entry = editors.get(sessionId);
+  if (!entry || typeof document === "undefined") return "none";
+  const active = document.activeElement;
+  const decision = settleDecision({
+    active: entry.isActive(),
+    focusIsOwn:
+      active !== null && (active === entry.el || active === terminals.textarea(sessionId)),
+    focusIsNowhere: nobodyHasFocus(),
+    overlayOpen: overlayOpen(),
+    pageSelection: pageSelection(),
+    activated,
+    focusInOtherField: isTextEntryTarget(active) && !isTerminalTarget(active),
+  });
+  return decision === "take" ? focusSessionInput(sessionId) : "none";
+}
+
+// ------------------------------------------------------------ the focus net
+
+export interface NetState {
+  /** Nobody has focus: the document's active element is <body>, nothing, or something the user cannot see. */
+  activeIsBody: boolean;
+  /** An overlay or a field that takes a secret is on the page. */
+  overlayOpen: boolean;
+  /** The event carries the Command key. */
+  metaKey: boolean;
+  /** Text is selected in the page. */
+  pageSelection: boolean;
+  /** The terminal that last had focus is still on screen and can take it again. */
+  rememberedUsable: boolean;
+  /** The active pane has a prompt panel, which names the session to give focus to. */
+  activePanel?: boolean;
+  /** The event is a key-down repeated by a key that is being held. */
+  heldKey?: boolean;
+}
+
+/**
+ * Whether the net gives the keyboard back. It does when nobody has it and
+ * there is a place to put it, unless an overlay is open, the key is part of a
+ * Command chord, or text is selected in the page: Cmd+C must still copy that
+ * selection, and focusing a textarea would drop it.
+ *
+ * A repeat of a held key never does it either. That press began in whatever
+ * had the keyboard before, usually the bar its first key-down closed, and
+ * with focus on a terminal the rest of the press would be typed into the
+ * session. Releasing the key gives the keyboard back.
+ */
+export function netDecision(s: NetState): "restore" | "skip" {
+  if (!s.activeIsBody || s.overlayOpen || s.metaKey || s.pageSelection) return "skip";
+  if (s.heldKey === true) return "skip";
+  return s.rememberedUsable || s.activePanel === true ? "restore" : "skip";
+}
+
+/** The terminal target that had focus last: an editor or an xterm textarea. */
+let remembered: HTMLElement | null = null;
+
+function isTerminalTarget(node: EventTarget | null): node is HTMLElement {
+  return (
+    node instanceof HTMLElement &&
+    (node.hasAttribute("data-tethra-prompt-input") ||
+      node.classList.contains("xterm-helper-textarea"))
+  );
+}
+
+/**
+ * Nothing the user can see has the keyboard. Focus is on <body>, or it was
+ * left on something hidden: a field in the pane of another tab, the anchor a
+ * closed menu handed it back to.
+ */
+function nobodyHasFocus(): boolean {
+  const active = document.activeElement;
+  if (active === null || active === document.body || active === document.documentElement) {
+    return true;
+  }
+  return active.closest(HIDDEN_PANE) !== null;
+}
+
+function overlayOpen(): boolean {
+  return document.querySelector(OVERLAY) !== null || document.querySelector(SECRET_FIELD) !== null;
+}
+
+function pageSelection(): boolean {
+  const selection = window.getSelection();
+  return selection !== null && selection.rangeCount > 0 && !selection.isCollapsed;
+}
+
+/** The session whose panel is the active pane's. */
+function activePanelSession(): string | null {
+  for (const [sessionId, entry] of editors) {
+    if (entry.isActive()) return sessionId;
+  }
+  return null;
+}
+
+/** True when the element is the editor or the terminal of a session that has a panel. */
+function belongsToPanel(el: HTMLElement): boolean {
+  for (const [sessionId, entry] of editors) {
+    if (entry.el === el || terminals.textarea(sessionId) === el) return true;
+  }
+  return false;
+}
+
+function onFocusIn(event: FocusEvent): void {
+  const target = event.target;
+  if (!isTerminalTarget(target)) return;
+  remembered = target;
+  if (!target.classList.contains("xterm-helper-textarea")) return;
+  // A click in the grid focuses the terminal's own textarea. While its
+  // session is at a prompt the editor is the place to type, so the editor
+  // takes the keyboard back. What is selected in the grid is not touched.
+  for (const [sessionId, entry] of editors) {
+    if (terminals.textarea(sessionId) !== target) continue;
+    if (entry.wantsKeys() && canTakeFocus(entry.el)) focusElement(entry.el);
+    return;
+  }
+}
+
+function runNet(metaKey: boolean, heldKey = false): void {
+  if (!nobodyHasFocus()) return;
+  const panel = activePanelSession();
+  // Without a panel in the active pane (a full-screen program, the panel
+  // turned off) the terminal that had focus last gets it back, if it is still
+  // on screen. One that belongs to another pane's panel is not used: that
+  // pane is not the active one.
+  let direct: HTMLElement | null = null;
+  if (panel === null && remembered !== null) {
+    if (!remembered.isConnected) remembered = null;
+    else if (canTakeFocus(remembered) && !belongsToPanel(remembered)) direct = remembered;
+  }
+  const decision = netDecision({
+    activeIsBody: true,
+    overlayOpen: overlayOpen(),
+    metaKey,
+    pageSelection: pageSelection(),
+    rememberedUsable: direct !== null,
+    activePanel: panel !== null,
+    heldKey,
+  });
+  if (decision === "skip") return;
+  if (panel !== null) focusSessionInput(panel);
+  else if (direct !== null) focusElement(direct);
+}
+
+function onKey(event: KeyboardEvent): void {
+  // The key-up that follows an Escape which closed a bar is what restores
+  // focus, so the key after it is not lost.
+  runNet(event.metaKey || event.key === "Meta", event.type === "keydown" && event.repeat);
+}
+
+function onPointer(): void {
+  // A click that closes something removes the focused field inside its click
+  // handler: look one frame later.
+  requestAnimationFrame(() => runNet(false));
+}
+
+/** Where the installed net keeps the function that removes it, one per window. */
+const NET_SLOT = "__tethraFocusNetOff";
+
+/**
+ * Installs the focus net's listeners on this window, once. Safe to call
+ * again; a hot reload of this module replaces the listeners of the old one.
+ * Does nothing where there is no document.
+ *
+ * It does not ask `document.hasFocus()`: key and pointer events reach a
+ * window only when it can take them, and the call is false in a web view
+ * that is not the key window.
+ */
+export function installFocusNet(): void {
+  if (typeof document === "undefined" || typeof window === "undefined") return;
+  const slot = window as unknown as Record<string, (() => void) | undefined>;
+  if (slot[NET_SLOT] === removeNet) return;
+  slot[NET_SLOT]?.();
+  document.addEventListener("focusin", onFocusIn, true);
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("keyup", onKey, true);
+  window.addEventListener("pointerup", onPointer, true);
+  window.addEventListener("click", onPointer, true);
+  slot[NET_SLOT] = removeNet;
+}
+
+function removeNet(): void {
+  document.removeEventListener("focusin", onFocusIn, true);
+  window.removeEventListener("keydown", onKey, true);
+  window.removeEventListener("keyup", onKey, true);
+  window.removeEventListener("pointerup", onPointer, true);
+  window.removeEventListener("click", onPointer, true);
+}
+
+installFocusNet();
