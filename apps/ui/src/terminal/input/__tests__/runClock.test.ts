@@ -42,6 +42,19 @@ test("only the most recent sessions are remembered", () => {
   assert.equal(runStartedAt("clock-many-79", 1, 5000), 179);
 });
 
+test("a session that starts its next command pushes no other session out", () => {
+  for (let i = 0; i < 64; i++) runStartedAt(`clock-keep-${i}`, 1, 1000 + i);
+  // Not a new session: nothing has to make room for it.
+  assert.equal(runStartedAt("clock-keep-5", 2, 5000), 5000);
+  for (let i = 0; i < 64; i++) {
+    if (i !== 5) assert.equal(runStartedAt(`clock-keep-${i}`, 1, 9000), 1000 + i, `clock-keep-${i}`);
+  }
+  // Its command is the newest now, so it is the last to make room.
+  assert.equal(runStartedAt("clock-keep-0", 2, 6000), 6000);
+  runStartedAt("clock-one-more", 1, 7000);
+  assert.equal(runStartedAt("clock-keep-0", 2, 9000), 6000);
+});
+
 test("a command that can no longer be told apart goes on counting", () => {
   assert.equal(runStartedAt("clock-f", 7, 1000), 1000);
   // The program cleared the screen: nothing identifies the command now.
