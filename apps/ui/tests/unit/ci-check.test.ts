@@ -228,3 +228,135 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     }
   });
 });
+
+// ------------------------------------------------------------ the workflow
+
+const WORKFLOW = ".github/workflows/ci.yml";
+
+interface Job {
+  /** The steps of the gate that the job runs, in order. */
+  steps: string[];
+  /** The lines of the job, without comments. */
+  lines: string[];
+}
+
+/**
+ * The jobs of a workflow, by id. This reads lines, not YAML: it relies on the
+ * shape the workflows here have, with job ids indented by two spaces under a
+ * top-level `jobs:` and one gate step per `run`.
+ */
+function workflowJobs(text: string): Map<string, Job> {
+  const jobs = new Map<string, Job>();
+  let inJobs = false;
+  let job: Job | undefined;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/(^|\s)#.*$/, "");
+    if (line.trim() === "") continue;
+    if (/^\S/.test(line)) {
+      inJobs = /^jobs:\s*$/.test(line);
+      job = undefined;
+      continue;
+    }
+    if (!inJobs) continue;
+    const id = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (id) {
+      job = { steps: [], lines: [] };
+      jobs.set(id[1], job);
+      continue;
+    }
+    if (!job) continue;
+    job.lines.push(line);
+    if (line.includes("ci-check.sh")) {
+      const steps = [...line.matchAll(/--step[= ]([^\s"']+)/g)].map((match) => match[1]);
+      job.steps.push(...(steps.length > 0 ? steps : ["(the whole gate at once)"]));
+    }
+  }
+  return jobs;
+}
+
+/** A command that checks the code, written into the workflow instead of the gate. */
+const CHECK_OUTSIDE_THE_GATE = /\bcargo\s+(fmt|clippy|check|build|test|tree|run)\b|\bnpm\b.*\s(run|test)\b/;
+
+/**
+ * Everything that keeps `text` from being a workflow that runs the gate whose
+ * steps are `gateSteps`; empty when nothing does.
+ */
+function workflowProblems(text: string, gateSteps: string[]): string[] {
+  const problems: string[] = [];
+  const jobs = workflowJobs(text);
+  for (const [id, job] of jobs) {
+    if (job.steps.length === 0) continue;
+    for (const step of job.steps) {
+      if (!gateSteps.includes(step)) problems.push(`job ${id} runs ${step}, which is not a step of the gate`);
+    }
+    // A check that exists only here is a check nobody runs before pushing.
+    for (const line of job.lines) {
+      if (CHECK_OUTSIDE_THE_GATE.test(line)) {
+        problems.push(`job ${id} runs "${line.trim()}" itself: make it a step of ${SCRIPT}`);
+      }
+    }
+  }
+  const all = jobs.get("check")?.steps ?? [];
+  if (all.join(" ") !== gateSteps.join(" ")) {
+    problems.push(
+      `job check (lint-test) must run every step of the gate, in the order of the gate\n` +
+        `  the gate: ${gateSteps.join(" ")}\n` +
+        `  the job:  ${all.join(" ")}`,
+    );
+  }
+  return problems;
+}
+
+describe(".github/workflows/ci.yml", { skip: noBash }, () => {
+  test("the lint-test job runs every step of the gate, in order, and no check of its own", async (t) => {
+    const steps = await listedSteps(sandbox(t));
+    assert.deepEqual(workflowProblems(readFileSync(WORKFLOW, "utf8"), steps), []);
+  });
+
+  test("this suite notices a step that CI lost, moved or made up, and a check written into CI alone", () => {
+    const steps = ["fmt", "clippy", "ui-test"];
+    const workflow = [
+      "name: CI",
+      "jobs:",
+      "  check:",
+      "    name: lint-test",
+      "    steps:",
+      "      - uses: actions/setup-node@v4",
+      "        with:",
+      "          cache: npm",
+      "      - run: npm ci --prefix apps/ui",
+      "      - run: scripts/ci-check.sh --step fmt",
+      "      - run: scripts/ci-check.sh --step clippy  # the slow one",
+      "      - run: scripts/ci-check.sh --step ui-test",
+      "  other:",
+      "    steps:",
+      "      - run: cargo check -p core --target aarch64-apple-ios --locked",
+      "",
+    ].join("\n");
+    const problems = (change: (text: string) => string) => workflowProblems(change(workflow), steps);
+    assert.deepEqual(workflowProblems(workflow, steps), []);
+
+    const lost = problems((text) => text.replace("      - run: scripts/ci-check.sh --step clippy  # the slow one\n", ""));
+    assert.equal(lost.length, 1);
+    assert.match(lost[0], /must run every step of the gate[^]*the job: {2}fmt ui-test$/);
+
+    const commentedOut = problems((text) => text.replace("      - run: scripts/ci-check.sh --step fmt", "      # - run: scripts/ci-check.sh --step fmt"));
+    assert.match(commentedOut.join("\n"), /the job: {2}clippy ui-test$/);
+
+    const moved = problems((text) => text.replace("--step fmt", "--step TMP").replace("--step ui-test", "--step fmt").replace("--step TMP", "--step ui-test"));
+    assert.match(moved.join("\n"), /the job: {2}ui-test clippy fmt$/);
+
+    const madeUp = problems((text) => text.replace("--step ui-test", "--step ui-test\n      - run: scripts/ci-check.sh --step lint"));
+    assert.ok(madeUp.includes("job check runs lint, which is not a step of the gate"), madeUp.join("\n"));
+
+    const atOnce = problems((text) => text.replace("scripts/ci-check.sh --step fmt", "scripts/ci-check.sh"));
+    assert.ok(atOnce.includes("job check runs (the whole gate at once), which is not a step of the gate"));
+
+    const alone = problems((text) => text.replace("--step ui-test", "--step ui-test\n      - run: cargo test -p core --locked"));
+    assert.deepEqual(alone, [`job check runs "- run: cargo test -p core --locked" itself: make it a step of ${SCRIPT}`]);
+
+    const aloneToo = problems((text) => text.replace("--step ui-test", "--step ui-test\n      - run: npm --prefix apps/ui test"));
+    assert.equal(aloneToo.length, 1);
+    assert.match(aloneToo[0], /npm --prefix apps\/ui test/);
+  });
+});

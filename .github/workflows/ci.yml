@@ -8,8 +8,16 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
+  # Node is the one actions/setup-node installs: scripts/ci-check.sh does not
+  # go looking for another.
+  CI_CHECK_NODE: setup-node
 
 jobs:
+  # The checks of this job are the steps of scripts/ci-check.sh, the gate that
+  # runs before a push: each is written once, there. The job prepares a runner
+  # and calls the steps one at a time, so a step that is red here is rerun
+  # locally with the command it shows. apps/ui/tests/unit/ci-check.test.ts
+  # fails while this list and the list in the script differ.
   check:
     name: lint-test
     runs-on: ubuntu-latest
@@ -40,67 +48,16 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefix apps/ui
 
-      # The one cargo line without --locked: cargo fmt has no such option and
-      # reads no lockfile.
-      - name: Format
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Generate and verify IPC types
-        run: |
-          cargo test -p tethra --locked export_bindings
-          git diff --exit-code -- apps/ui/src/lib/generated
-
-      - name: Frontend Tauri imports stay in ipc.ts
-        run: |
-          set -euo pipefail
-          matches="$(grep -RIn --include='*.ts' --include='*.tsx' '@tauri-apps/' apps/ui/src \
-            | grep -v 'apps/ui/src/lib/ipc.ts' || true)"
-          if [ -n "$matches" ]; then
-            echo "FAIL: Tauri imports must live only in apps/ui/src/lib/ipc.ts"
-            echo "$matches"
-            exit 1
-          fi
-          echo "OK: no Tauri imports outside ipc.ts"
-
-      - name: Build frontend
-        run: npm run build --prefix apps/ui
-
-      # A missing @tailwindcss/oxide binary, or a stale compiled vite.config.js
-      # shadowing vite.config.ts, both yield a stylesheet with zero utility
-      # classes and no build error. Fail loudly instead.
-      - name: Stylesheet contains generated utilities
-        run: |
-          set -euo pipefail
-          if ! grep -qE '\.(flex|bg-surface)[{,]' apps/ui/dist/assets/*.css; then
-            echo "FAIL: built CSS has no Tailwind utilities; check the Tailwind plugin"
-            exit 1
-          fi
-          echo "OK: Tailwind utilities present"
-
-      - name: Frontend unit tests
-        run: npm --prefix apps/ui test
-
-      - name: Test desktop shell
-        run: cargo test -p tethra --locked
-
-      - name: Unit tests
-        run: cargo test -p core --lib --bins --locked
-
-      - name: Integration tests (non-ignored)
-        run: cargo test -p core --test ssh_integration --locked
-
-      - name: Core must not depend on Tauri stack
-        run: |
-          set -euo pipefail
-          if cargo tree -p core --edges normal --prefix none --locked | grep -qE '^(tauri|wry|tao)($| )'; then
-            echo "FAIL: core depends on the Tauri stack"
-            cargo tree -p core --edges normal --locked | grep -E 'tauri|wry|tao' || true
-            exit 1
-          fi
-          echo "OK: no tauri/wry/tao in core dependency tree"
+      - run: scripts/ci-check.sh --step fmt
+      - run: scripts/ci-check.sh --step clippy
+      - run: scripts/ci-check.sh --step bindings
+      - run: scripts/ci-check.sh --step ipc-confinement
+      - run: scripts/ci-check.sh --step frontend-build
+      - run: scripts/ci-check.sh --step tailwind
+      - run: scripts/ci-check.sh --step ui-test
+      - run: scripts/ci-check.sh --step test-tethra
+      - run: scripts/ci-check.sh --step test-core
+      - run: scripts/ci-check.sh --step core-no-tauri
 
   ios-portability:
     name: ios-core-check
