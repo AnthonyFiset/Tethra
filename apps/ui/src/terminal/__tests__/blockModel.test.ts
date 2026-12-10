@@ -271,6 +271,36 @@ test("the plan: while a command runs its rail stays beside its own prompt rows",
   ]);
 });
 
+test("the plan: nothing is drawn on the cursor's row while a command runs", () => {
+  const running = [
+    BLOCKS[0],
+    entry({ id: "block-2", kind: "active", status: "running", running: true, promptLine: 2, commandLine: 2, endLine: 5, regionLogical: ["$false"], exitCode: null }),
+  ];
+  // The program moved the cursor back up onto the row its command was typed on.
+  assert.deepEqual(
+    planChrome(view(ROWS, 2), snapshot(running, { running: true })).map((p) => p.blockId),
+    ["block-1"],
+  );
+});
+
+test("the plan: the live prompt is replaced only while its rows read as the shell drew them", () => {
+  // A program left running in the background wrote over the prompt's row.
+  const changed = [...ROWS];
+  changed[5] = "Password: ";
+  assert.deepEqual(
+    planChrome(view(changed, 5), snapshot(BLOCKS)).map((p) => p.blockId),
+    ["block-1", "block-2", "block-3"],
+  );
+  // Typed text after the prompt is still the prompt's row.
+  const typed = [...ROWS];
+  typed[5] = "$ git st";
+  assert.deepEqual(planChrome(view(typed, 5), snapshot(BLOCKS)).at(-1), {
+    blockId: "active",
+    cover: { kind: "live", firstRow: 5, lastRow: 5 },
+    rail: null,
+  });
+});
+
 test("a command's status in words, for its rail", () => {
   const at = (status: BlockChromeEntry["status"], over: Partial<BlockChromeEntry> = {}) =>
     statusText(entry({ status, ...over }), 70_000);
