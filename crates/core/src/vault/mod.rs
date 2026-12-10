@@ -345,6 +345,37 @@ impl Vault {
         ))
     }
 
+    /// Record that a person is using the app right now: a key press, a click,
+    /// a scroll, a paste. Restarts the idle timer and returns `true` while the
+    /// vault is unlocked.
+    ///
+    /// It never unlocks anything. On a locked vault it does nothing, and a
+    /// vault whose timer has already run out is locked here rather than
+    /// revived; both return `false`.
+    ///
+    /// Callers must report people, not programs: terminal output, the
+    /// terminal's own answers to a program's queries and background work are
+    /// not activity, or a program that prints forever would hold the vault
+    /// open with nobody there.
+    pub async fn note_activity(&self) -> Result<bool> {
+        let timeout = self.idle_timeout();
+        let mut state = self.state.lock().await;
+        let expired = match &*state {
+            LockState::Locked => return Ok(false),
+            LockState::Unlocked { last_activity, .. } => {
+                timeout != IDLE_LOCK_DISABLED && last_activity.elapsed() >= timeout
+            }
+        };
+        if expired {
+            *state = LockState::Locked;
+            return Ok(false);
+        }
+        if let LockState::Unlocked { last_activity, .. } = &mut *state {
+            *last_activity = Instant::now();
+        }
+        Ok(true)
+    }
+
     pub(crate) async fn require_key(&self) -> Result<VaultKey> {
         self.touch_idle().await?;
         let mut state = self.state.lock().await;
@@ -505,6 +536,181 @@ mod tests {
         // Fast idle for most tests.
         let vault = Vault::open_with_idle(paths, secrets, Duration::from_secs(3600)).unwrap();
         (dir, vault)
+    }
+
+    const FIFTEEN_MINUTES: Duration = Duration::from_secs(15 * 60);
+
+    /// A vault that locks after `idle` without activity, created and left
+    /// unlocked.
+    async fn unlocked_vault(idle: Duration) -> (tempfile::TempDir, Vault) {
+        let dir = tempdir().unwrap();
+        let paths = Arc::new(FixedAppPaths {
+            data: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+        });
+        let secrets = Arc::new(MemorySecretStore::default());
+        let vault = Vault::open_with_idle(paths, secrets, idle).unwrap();
+        vault
+            .create(&SecretString::new("idle-clock"), false)
+            .await
+            .unwrap();
+        (dir, vault)
+    }
+
+    /// A terminal as the vault sees it. Bytes reach the PTY for two reasons: a
+    /// person pressed a key, or the terminal answered a question the program
+    /// on the other end printed (cursor position, device attributes). Only the
+    /// first is someone being present.
+    struct Terminal<'a> {
+        vault: &'a Vault,
+        pty: Vec<u8>,
+    }
+
+    impl<'a> Terminal<'a> {
+        fn new(vault: &'a Vault) -> Self {
+            Self {
+                vault,
+                pty: Vec::new(),
+            }
+        }
+
+        /// A key press: the bytes go to the PTY, and the app reports the key
+        /// event to the vault as activity.
+        async fn key_press(&mut self, bytes: &[u8]) {
+            self.pty.extend_from_slice(bytes);
+            self.vault.note_activity().await.unwrap();
+        }
+
+        /// The terminal's own answer to a query: bytes to the PTY, nothing
+        /// else.
+        fn reply(&mut self, bytes: &[u8]) {
+            self.pty.extend_from_slice(bytes);
+        }
+
+        /// What the app's idle watcher asks on every tick.
+        async fn vault_is_open(&self) -> bool {
+            self.vault.is_unlocked().await.unwrap()
+        }
+    }
+
+    /// Someone types in a terminal for an hour and touches nothing else. The
+    /// vault holds every open session, so it must stay unlocked throughout,
+    /// and lock one idle timeout after the last key.
+    #[tokio::test(start_paused = true)]
+    async fn typing_keeps_the_vault_unlocked() {
+        let (_dir, vault) = unlocked_vault(FIFTEEN_MINUTES).await;
+        let mut terminal = Terminal::new(&vault);
+
+        for second in (2..=3600).step_by(2) {
+            tokio::time::advance(Duration::from_secs(2)).await;
+            terminal.key_press(b"x").await;
+            assert!(
+                terminal.vault_is_open().await,
+                "the vault locked {second} s into typing"
+            );
+        }
+
+        tokio::time::advance(FIFTEEN_MINUTES - Duration::from_secs(1)).await;
+        assert!(terminal.vault_is_open().await, "one second early");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(
+            !terminal.vault_is_open().await,
+            "fifteen minutes after the last key"
+        );
+    }
+
+    /// Nobody is there, but a program prints a cursor-position and a
+    /// device-attributes query every two seconds and the terminal answers each
+    /// one. Those answers are PTY writes like keys are; they must not hold the
+    /// vault open.
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_storm_does_not_keep_the_vault_unlocked() {
+        let (_dir, vault) = unlocked_vault(FIFTEEN_MINUTES).await;
+        let mut terminal = Terminal::new(&vault);
+
+        // Cursor position report, then the device attributes answer.
+        const ANSWERS: &[u8] = b"\x1b[1;1R\x1b[?62;4;22c";
+
+        let mut locked_at = None;
+        for second in (2..=3600).step_by(2) {
+            tokio::time::advance(Duration::from_secs(2)).await;
+            terminal.reply(ANSWERS);
+            if locked_at.is_none() && !terminal.vault_is_open().await {
+                locked_at = Some(second);
+            }
+        }
+
+        assert_eq!(
+            locked_at,
+            Some(900),
+            "the vault must lock exactly at its idle timeout"
+        );
+        assert!(!terminal.vault_is_open().await, "and stay locked");
+        assert_eq!(
+            terminal.pty.len(),
+            1800 * ANSWERS.len(),
+            "the answers kept flowing for the whole hour"
+        );
+    }
+
+    /// Activity extends an unlocked vault; it cannot bring back one whose
+    /// timer has already run out, even before anything else noticed.
+    #[tokio::test(start_paused = true)]
+    async fn note_activity_never_revives() {
+        const MINUTE: Duration = Duration::from_secs(60);
+        let (_dir, vault) = unlocked_vault(MINUTE).await;
+
+        tokio::time::advance(MINUTE - Duration::from_secs(1)).await;
+        assert!(vault.note_activity().await.unwrap(), "one second left");
+        tokio::time::advance(MINUTE - Duration::from_secs(1)).await;
+        assert!(
+            vault.is_unlocked().await.unwrap(),
+            "the timer restarted from the activity, not from the unlock"
+        );
+
+        // The timer runs out and the first thing to happen is more activity.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!vault.note_activity().await.unwrap(), "too late");
+        assert!(matches!(vault.require_key().await, Err(Error::VaultLocked)));
+        assert!(!vault.note_activity().await.unwrap(), "still locked");
+        assert!(!vault.is_unlocked().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn note_activity_on_locked_vault_is_a_no_op() {
+        // A vault that does not exist yet.
+        let (_dir, missing) = test_vault();
+        assert!(!missing.note_activity().await.unwrap());
+        assert!(!missing.status().await.unwrap().exists);
+
+        // One that was locked on purpose.
+        let (_dir, vault) = unlocked_vault(FIFTEEN_MINUTES).await;
+        vault.lock().await.unwrap();
+        assert!(!vault.note_activity().await.unwrap());
+        assert!(!vault.is_unlocked().await.unwrap());
+        assert!(matches!(vault.require_key().await, Err(Error::VaultLocked)));
+    }
+
+    /// With the idle lock switched off nothing expires, and activity is still
+    /// recorded: turning the lock on later counts from the last activity, not
+    /// from the unlock.
+    #[tokio::test(start_paused = true)]
+    async fn note_activity_respects_disabled_timer() {
+        let (_dir, vault) = unlocked_vault(FIFTEEN_MINUTES).await;
+        vault.set_idle_timeout_secs(0);
+
+        tokio::time::advance(Duration::from_secs(30 * 24 * 60 * 60)).await;
+        assert!(vault.note_activity().await.unwrap());
+        assert!(vault.is_unlocked().await.unwrap());
+
+        tokio::time::advance(Duration::from_secs(30)).await;
+        vault.set_idle_timeout_secs(60);
+        assert!(
+            vault.is_unlocked().await.unwrap(),
+            "30 s since the last activity, against a 60 s lock"
+        );
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(!vault.is_unlocked().await.unwrap());
     }
 
     #[tokio::test]
