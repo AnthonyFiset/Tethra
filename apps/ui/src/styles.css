@@ -1,6 +1,13 @@
 @import "tailwindcss";
 
 /*
+ * Tests are not part of the app: a class name written in one is not a class
+ * to ship. Both paths are relative to this file.
+ */
+@source not "./**/__tests__";
+@source not "../tests";
+
+/*
  * Generated block-element face (scripts/gen-blocks-font.py) — leads the
  * terminal font stack so U+2580–259F fill the whole cell; every other glyph
  * falls through to the user's font. See terminalFontStack() in registry.ts.
