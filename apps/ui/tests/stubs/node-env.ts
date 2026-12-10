@@ -60,7 +60,12 @@ define("sessionStorage", new MemoryStorage());
 
 // The identity of the shipped app (WKWebView on macOS), on every machine: a
 // platform check must not give one answer on a Mac and another on the Linux CI
-// runner. A test of another platform assigns `navigator.platform` itself.
+// runner. A test of another platform redefines the property and puts it back:
+//
+//   Object.defineProperty(navigator, "platform", { value: "Win32", configurable: true });
+//
+// Only code that reads it when called sees that, not code that read it while
+// being imported.
 define("navigator", {
   platform: "MacIntel",
   userAgent:
