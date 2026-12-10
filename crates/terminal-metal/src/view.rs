@@ -83,6 +83,8 @@ pub struct ViewIvars {
     pub cursor_blink_on: Cell<bool>,
     pub last_activity: Cell<Instant>,
     pub last_sent_size: Cell<(usize, usize)>,
+    /// The backing scale of the window this view was made for or was last in.
+    pub last_scale: Cell<f32>,
     pub render_faults: RenderFaultGate,
 }
 
@@ -596,6 +598,7 @@ impl TethraMetalTerminalView {
             cursor_blink_on: Cell::new(true),
             last_activity: Cell::new(Instant::now()),
             last_sent_size: Cell::new((0, 0)),
+            last_scale: Cell::new(scale.max(1.0)),
             render_faults: RenderFaultGate::new(),
         });
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -639,11 +642,18 @@ impl TethraMetalTerminalView {
         self.render_now();
     }
 
+    /// The backing scale of the window this view is in.
+    ///
+    /// A view that is in no window has none of its own: it is being created,
+    /// or moved from one window to another. It keeps the scale it was made
+    /// for or last had. Assuming one instead would rebuild the font for a
+    /// scale no display asked for and tell the PTY a grid the pane never had.
     pub fn backing_scale(&self) -> f32 {
-        self.window()
-            .map(|w| w.backingScaleFactor() as f32)
-            .unwrap_or(2.0)
-            .max(1.0)
+        let last = &self.ivars().last_scale;
+        if let Some(window) = self.window() {
+            last.set((window.backingScaleFactor() as f32).max(1.0));
+        }
+        last.get()
     }
 
     /// True when a frame of this size, in points, can hold a grid.
