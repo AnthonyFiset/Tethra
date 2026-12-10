@@ -454,6 +454,24 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_session_sends_every_chunk_that_waits() {
+        // One read of several chunks: the first goes out at once, the rest
+        // waits for ticks that never come because the session ends.
+        let read = vec![b'q'; 300 * 1024];
+        let mut pump = Pump::new(None);
+        let mut ui = Recorder::default();
+        pump.push(&read, &mut ui);
+        assert_eq!(ui.data_events, [MAX_CHUNK]);
+
+        pump.close(TerminalEnd::Closed, &mut ui);
+        assert!(!pump.has_pending());
+        assert_eq!(ui.output, read);
+        assert_eq!(ui.data_events.len(), 5);
+        assert_eq!(ui.events.len(), 1);
+        assert_eq!(ui.events[0].0, read.len(), "the end comes last");
+    }
+
+    #[test]
     fn output_is_batched_until_the_tick_or_a_full_chunk() {
         let mut pump = Pump::new(None);
         let mut ui = Recorder::default();
