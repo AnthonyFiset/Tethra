@@ -172,6 +172,22 @@ test("the fields a hook appends to its branch report never reach chrome, the mar
   assert.equal(getBlockChromeSnapshot(replay.sessionId)?.blocks.at(-1)?.meta.gitBranch, "e30ff8b");
 });
 
+test("a branch is named as git names it, not as a hook encodes it for the wire", async (t) => {
+  const replay = await open(t, "z01_tabdir");
+  await replay.play();
+  const shown = async (report: string, key?: string): Promise<string | undefined> => {
+    await replay.feed(mark(report, key));
+    return getBlockChromeSnapshot(replay.sessionId)?.blocks.at(-1)?.meta.gitBranch;
+  };
+  // The keyed hooks encode `%`, `;`, control characters and every byte outside ASCII.
+  assert.equal(await shown("G;feature/%E6%97%A5%E6%9C%AC%E8%AA%9E", RECORDING_KEY), "feature/日本語");
+  assert.equal(await shown("G;wip%3Bdraft%25;d=1", RECORDING_KEY), "wip;draft%");
+  // A `%` that encodes nothing stays.
+  assert.equal(await shown("G;50%-off", RECORDING_KEY), "50%-off");
+  // The first hooks send the name as it is: nothing in it is an encoding.
+  assert.equal(await shown("G;100%25"), "100%25");
+});
+
 test("a block's buttons and menu offer nothing that needs a command the shell did not prove", async (t) => {
   const legacy = await open(t, "z24_failed_then_ok", null);
   const inserted: string[] = [];

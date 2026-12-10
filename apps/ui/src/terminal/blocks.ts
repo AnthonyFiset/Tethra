@@ -560,12 +560,34 @@ function lineUntouched(tracker: BlockTracker, live: LiveCycle): boolean {
  * version 2 hook appends to its branch report (`;d=1` on a detached HEAD,
  * `;k=` with the session's mark key). Where the registry keeps the whole
  * string, nothing after the name may reach chrome, the key least of all.
+ * A hook that appends fields also percent-encodes the name; the first hooks
+ * send it as it is.
  */
 function reportedBranch(sessionId: string): string | undefined {
   const raw = getTerminalGitBranch(sessionId);
   if (!raw) return undefined;
-  const name = raw.replace(/(?:;(?:d=1|k=[0-9a-fA-F]*))+$/, "");
+  const fields = /(?:;(?:d=1|k=[0-9a-fA-F]*))+$/.exec(raw);
+  const name = fields ? percentDecoded(raw.slice(0, fields.index)) : raw;
   return name === "" ? undefined : name;
+}
+
+/** `%XX` is one byte of UTF-8; a `%` not followed by two hex digits stays. */
+function percentDecoded(text: string): string {
+  if (!text.includes("%")) return text;
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  for (let i = 0; i < text.length; ) {
+    const hex = text[i] === "%" ? text.slice(i + 1, i + 3) : "";
+    if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+      bytes.push(Number.parseInt(hex, 16));
+      i += 3;
+      continue;
+    }
+    const ch = String.fromCodePoint(text.codePointAt(i) as number);
+    bytes.push(...encoder.encode(ch));
+    i += ch.length;
+  }
+  return new TextDecoder().decode(Uint8Array.from(bytes));
 }
 
 /** QA introspection: what the phase handlers saw at application time. */
