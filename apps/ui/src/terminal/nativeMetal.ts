@@ -40,6 +40,7 @@ import {
   getTerminalFontSize,
   getTerminalLineHeight,
   getTerminalScrollback,
+  type TerminalEnginePref,
 } from "../lib/prefs";
 import type { TerminalEngineCallbacks } from "./engine";
 
@@ -100,15 +101,43 @@ export function isNativeMetalAvailable(): boolean {
   return metalAvailable;
 }
 
+/** Why a new tab gets the engine it gets. */
+export type EngineReason = "ok" | "blocks-on" | "unavailable" | "pref-xterm";
+
+/** The engine a new tab uses, and the reason for it. */
+export interface EngineResolution {
+  engine: "native-metal" | "xterm";
+  reason: EngineReason;
+}
+
 /**
- * True when newly opened sessions should use the native macOS Metal GPU engine.
- * Falls back cleanly to xterm.js on non-macOS, when the user selects xterm.js
- * in Settings, or when DOM block-header overlays (`blocksUi`) are enabled.
+ * The engine a newly opened tab uses, and why. The decision is made here and
+ * nowhere else, so whatever the app says about the engine can be read from
+ * the same answer that opens the tab.
+ *
+ * In this order: a machine without the native engine uses xterm.js; so does a
+ * user who chose xterm.js; and so does everyone while the command bar and
+ * block headers are on, because the native engine has neither. That holds
+ * even when the preference names the native engine. Otherwise new tabs are
+ * native.
+ *
+ * Called without arguments it reads the stored preferences and what this
+ * machine can do.
  */
+export function resolveTerminalEngine(
+  pref: TerminalEnginePref = getTerminalEnginePref(),
+  blocksOn: boolean = getTerminalBlocksUi(),
+  available: boolean = metalAvailable,
+): EngineResolution {
+  if (!available) return { engine: "xterm", reason: "unavailable" };
+  if (pref === "xterm") return { engine: "xterm", reason: "pref-xterm" };
+  if (blocksOn) return { engine: "xterm", reason: "blocks-on" };
+  return { engine: "native-metal", reason: "ok" };
+}
+
+/** True when newly opened sessions use the native macOS Metal GPU engine. */
 export function shouldUseNativeMetal(): boolean {
-  if (!metalAvailable) return false;
-  if (getTerminalBlocksUi()) return false;
-  return getTerminalEnginePref() !== "xterm";
+  return resolveTerminalEngine().engine === "native-metal";
 }
 
 export function isNativeMetalSession(sessionId: string): boolean {
