@@ -24,6 +24,20 @@ const ESC2 = /\u001b[ -/]*[0-OQ-WYZ\\`-~]/g;
 // Whatever is left and is a control code goes, one code at a time.
 const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f\u0080-\u009f]/g;
 
+/** How many characters the sequence patterns may read in all, for one text. */
+const SCAN_BUDGET = 64 * 1024 * 1024;
+
+/**
+ * How many times the sequence patterns may be run over a text. Each run
+ * reads all of it, and a text needs as many runs as its sequences are nested
+ * inside one another, which ordinary text never is. A text built to need
+ * many gets fewer the larger it is, so that cleaning the largest paste stays
+ * a matter of moments; what the runs leave is caught by the last step.
+ */
+function sequencePasses(length: number): number {
+  return Math.min(256, Math.max(8, Math.floor(SCAN_BUDGET / Math.max(1, length))));
+}
+
 export interface PtyTextReport {
   /** Sanitised text with LF line ends. */
   text: string;
@@ -54,7 +68,7 @@ export function sanitizePtyText(input: string): PtyTextReport {
   };
   // Repeat until nothing changes: removing one sequence can splice a new one
   // together ("ESC[20" + "ESC[201~" + "1~", or "ESC[20" + "ESC[0m" + "1~").
-  for (let guard = 0; guard < 256; guard++) {
+  for (let pass = sequencePasses(s.length); pass > 0; pass--) {
     const before = s;
     strip(MARKERS, true);
     strip(CSI);
@@ -66,17 +80,38 @@ export function sanitizePtyText(input: string): PtyTextReport {
   }
   // After this no ESC exists, so the guarantee holds even if the loop gave up.
   strip(CONTROLS);
-  const endsWithNewline = s.endsWith("\n");
-  const body = endsWithNewline ? s.slice(0, -1) : s;
-  const lines = s.length === 0 ? 0 : body.split("\n").length;
   return {
     text: s,
-    lines,
-    endsWithNewline,
+    lines: countLines(s),
+    endsWithNewline: s.endsWith("\n"),
     removed,
     hadPasteMarker,
     bytes: new TextEncoder().encode(s).length,
   };
+}
+
+/**
+ * How many lines a text holds. A trailing newline ends a line; it does not
+ * start another, so "a\nb" and "a\nb\n" are both two lines.
+ */
+export function countLines(text: string): number {
+  if (text.length === 0) return 0;
+  let lines = 1;
+  const last = text.length - 1;
+  for (let at = text.indexOf("\n"); at !== -1 && at < last; at = text.indexOf("\n", at + 1)) {
+    lines += 1;
+  }
+  return lines;
+}
+
+/**
+ * True when the text holds any C0 control (TAB and line ends included), DEL
+ * or a C1 control. Text like that is never typed key by key: it goes through
+ * the paste decision, which removes what must not be sent and asks when the
+ * rest could run something.
+ */
+export function hasControlCharacter(text: string): boolean {
+  return /[\u0000-\u001f\u007f-\u009f]/.test(text);
 }
 
 export type PasteDecision =
@@ -84,30 +119,60 @@ export type PasteDecision =
   | { action: "confirm"; reasons: PasteReason[] }
   | { action: "reject"; reason: "tooLarge" | "empty" };
 
-export type PasteReason = "multiline" | "controlsRemoved" | "large";
+/**
+ * Why a paste asks first. When there are several, they are in this order:
+ * - "multiline": the receiver would take each line break as Enter;
+ * - "controlsRemoved": the text held control characters, and the receiver
+ *   would have acted on them;
+ * - "tab": the receiver takes a TAB as the Tab key, and completion can change
+ *   what runs;
+ * - "large": the text is over `PASTE_CONFIRM_BYTES`.
+ */
+export type PasteReason = "multiline" | "controlsRemoved" | "tab" | "large";
 
 /** Above this size a paste asks first, whatever the receiving program. */
 export const PASTE_CONFIRM_BYTES = 1024 * 1024;
 /** Above this size a paste is refused. */
 export const PASTE_MAX_BYTES = 64 * 1024 * 1024;
 
+/**
+ * The text a paste writes, before its line ends become CR and before any
+ * markers. A receiver that takes the paste as one block gets all of it. One
+ * that does not never gets the trailing newlines, so the last line always
+ * waits at the prompt for the user's own Enter.
+ */
+export function pasteBody(report: PtyTextReport, lineSafe: boolean): string {
+  const { text } = report;
+  if (lineSafe) return text;
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 0x0a) end -= 1;
+  return text.slice(0, end);
+}
+
+/**
+ * What to do with text that is about to be written to a PTY: send it, ask the
+ * user first, or refuse. `lineSafe` says whether the receiving program takes
+ * the text as one block. `confirmMultiline` is the user's choice to be asked
+ * about line breaks; the other reasons to ask cannot be switched off.
+ */
 export function decidePaste(
   report: PtyTextReport,
   opts: { lineSafe: boolean; confirmMultiline: boolean },
 ): PasteDecision {
-  if (report.bytes === 0) return { action: "reject", reason: "empty" };
+  const body = pasteBody(report, opts.lineSafe);
+  if (body.length === 0) return { action: "reject", reason: "empty" };
   if (report.bytes > PASTE_MAX_BYTES) {
     return { action: "reject", reason: "tooLarge" };
   }
   const reasons: PasteReason[] = [];
   if (!opts.lineSafe) {
-    // The receiver does not take the paste as one block: every newline inside
-    // it is an Enter key press. (A trailing newline is never sent to such a
-    // receiver, see encodePaste: the last line waits for the user.)
-    if (report.lines > 1 && opts.confirmMultiline) reasons.push("multiline");
+    // The receiver does not take the text as one block: every newline inside
+    // it is an Enter key press.
+    if (countLines(body) > 1 && opts.confirmMultiline) reasons.push("multiline");
     // Control characters in clipboard text are a sign of a hostile source.
-    // This reason cannot be switched off.
     if (report.removed > 0) reasons.push("controlsRemoved");
+    // A shell completes at a TAB, and completing can run part of the line.
+    if (body.includes("\t")) reasons.push("tab");
   }
   if (report.bytes > PASTE_CONFIRM_BYTES) reasons.push("large");
   return reasons.length > 0
@@ -128,21 +193,22 @@ export interface PasteTarget {
   lineSafe: boolean;
 }
 
+/** What ends a bracketed paste; the terminal sends it after the text. */
+export const PASTE_END_MARKER = "\u001b[201~";
+
 /**
  * Bytes to write for a paste. Newlines become CR, which is what the Enter key
- * sends. When the receiver is not line-safe the text never ends with Enter:
- * trailing newlines are dropped, so the last line always waits at the prompt
- * for the user's own Enter. Markers follow `wrap` alone: inside tmux the outer
- * flag is always on, and tmux strips the markers itself for a pane that did
- * not ask for them.
+ * sends. When the receiver is not line-safe the text never ends with Enter
+ * (see `pasteBody`). Markers follow `wrap` alone: inside tmux the outer flag
+ * is always on, and tmux strips the markers itself for a pane that did not
+ * ask for them.
  */
 export function encodePaste(
   report: PtyTextReport,
   target: PasteTarget,
 ): Uint8Array {
-  const text = target.lineSafe ? report.text : report.text.replace(/\n+$/, "");
-  const body = text.replace(/\n/g, "\r");
-  const payload = target.wrap ? `\u001b[200~${body}\u001b[201~` : body;
+  const body = pasteBody(report, target.lineSafe).replace(/\n/g, "\r");
+  const payload = target.wrap ? `\u001b[200~${body}${PASTE_END_MARKER}` : body;
   return new TextEncoder().encode(payload);
 }
 
