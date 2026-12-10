@@ -2,8 +2,7 @@
   "format": 1,
   "name": "gitprompt-labels-zsh",
   "covers": [
-    "blocks-D2",
-    "sessions-D4"
+    "blocks-D2"
   ],
   "shell": "zsh",
   "via": "direct",
@@ -37,6 +36,10 @@
       "no-raw-prompt",
       "no-output-cover",
       "audit-end"
+    ],
+    "fails": [
+      "box-mirror",
+      "headers-match"
     ]
   },
   "recipe": [

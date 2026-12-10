@@ -2,8 +2,7 @@
   "format": 1,
   "name": "multiline-prompt-bash",
   "covers": [
-    "QA1b-2",
-    "blocks-T14"
+    "QA1b-2"
   ],
   "shell": "bash",
   "via": "direct",

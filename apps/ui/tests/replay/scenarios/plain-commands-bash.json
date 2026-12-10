@@ -4,8 +4,7 @@
   "covers": [
     "QA1b-4",
     "QA1b-2",
-    "QA1b-3",
-    "sessions-D6"
+    "QA1b-3"
   ],
   "shell": "bash",
   "via": "direct",

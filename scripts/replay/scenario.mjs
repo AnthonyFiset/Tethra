@@ -5,6 +5,28 @@
 // recipe (what to type), the recorded steps (what was sent and what the real
 // shell wrote back, base64), the events the production parser reads from those
 // bytes, and what the UI must show when the bytes are replayed into it.
+//
+// A person writes the head of the file and the recording fills in the rest:
+//   name, covers       the file's name; what the scenario is there for
+//   shell, via         "zsh" or "bash"; started "direct" (a local terminal),
+//                      through the "ssh" wrapper, or through it inside "tmux"
+//   fixture            the directory under fixtures/ that becomes the HOME
+//   cols, rows         the size of the terminal
+//   recipe             what to type (see expandRecipe)
+//   expect.status      "required", or "known-defect:<id>" while a defect the
+//                      scenario shows is not fixed (docs/QA.md lists them)
+//   expect.fails       for a known defect: the checks that fail because of it
+//   expect.model       the same two forms for the replay under Node, when it
+//                      differs from "required"
+//   expect.commands    the commands that run, in order; expect.exits their
+//                      exit statuses
+//   expect.blocks      the commands whose rows are still in the terminal at
+//                      the end, when a clear took the others
+//   expect.checks      the checks to judge (scripts/replay/checks.mjs)
+//   expect.screen      for the check "screen-text": {"snap": <a look's name>}
+//                      with "row" and "text", "includes" or "excludes"
+// Written by the recording: markKey, captured (shell and tmux versions, the
+// blob id of the hook source), scrub (the stamp), events, steps.
 
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";

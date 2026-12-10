@@ -132,13 +132,44 @@ describe("the verdict", () => {
   });
 
   test("a known defect that still shows is KNOWN; one that no longer shows fails until it is flipped", () => {
-    const still = verdictAfter(EVERYDAY, (r) => (r.steps[1].boxOk = false), "known-defect:box-1");
+    const knownToFail = (...fails: string[]) => (change: (r: Loose) => void) =>
+      verdictAfter(
+        EVERYDAY,
+        (r, s) => {
+          s.expect.fails = fails;
+          change(r);
+        },
+        "known-defect:box-1",
+      );
+    const boxWrong = (r: Loose) => (r.steps[1].boxOk = false);
+    const still = knownToFail("box-mirror")(boxWrong);
     assert.equal(still.verdict, "KNOWN");
     assert.equal(still.reasons[0], "known-defect:box-1 still shows");
     assert.match(still.reasons[1], /^box-mirror: /);
-    const gone = verdictAfter(EVERYDAY, () => {}, "known-defect:box-1");
+    const gone = knownToFail("box-mirror")(() => {});
     assert.equal(gone.verdict, "FAIL");
     assert.deepEqual(gone.reasons, ['fixed: known-defect:box-1 no longer shows; flip "expect.status" to "required"']);
+
+    // A known defect excuses the checks it names and no other: something
+    // else that breaks in the same scenario is a failure.
+    const more = knownToFail("box-mirror")((r) => {
+      boxWrong(r);
+      r.steps[1].sent = btoa("x");
+    });
+    assert.equal(more.verdict, "FAIL");
+    assert.equal(more.reasons[0], "known-defect:box-1 is known to fail box-mirror; now keys-sent failed as well");
+    assert.match(more.reasons[1], /^keys-sent: /);
+    assert.equal(more.reasons.some((reason) => reason.startsWith("box-mirror: ")), false);
+
+    // A named check that passes again must leave the list, so that it guards.
+    const fewer = knownToFail("box-mirror", "keys-sent")(boxWrong);
+    assert.equal(fewer.verdict, "FAIL");
+    assert.deepEqual(fewer.reasons, [
+      'fixed in part: keys-sent passed, known-defect:box-1 still fails box-mirror; take what passed out of "expect.fails"',
+    ]);
+
+    // A scenario that names nothing excuses nothing.
+    assert.equal(knownToFail()(boxWrong).verdict, "FAIL");
   });
 
   test("a check nobody wrote fails the replay that names it", () => {

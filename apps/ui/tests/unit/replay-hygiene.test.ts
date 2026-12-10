@@ -147,7 +147,7 @@ interface Stored {
   covers: string[];
   markKey?: string | null;
   captured: { integration: string };
-  expect: { checks: string[] };
+  expect: { status: string; checks: string[]; fails?: string[] };
   scrub?: { version: number; digest: string };
   steps: { sent: string; out: string }[];
 }
@@ -200,6 +200,17 @@ describe("node scripts/replay.mjs check", () => {
       [/not scrubbed: scenario bytes are written by/, tree(t, (scenario) => delete scenario.scrub)],
       [/no "markKey"/, tree(t, (scenario) => delete scenario.markKey)],
       [/names an unknown check "looks-fine"/, tree(t, (scenario) => scenario.expect.checks.push("looks-fine"))],
+      // A known defect must say which checks it excuses, and only checks the
+      // scenario asks for; a required scenario excuses none.
+      [/a known defect must name in "expect\.fails"/, tree(t, (scenario) => (scenario.expect.status = "known-defect:x-1"))],
+      [
+        /a known defect must name in "expect\.fails"/,
+        tree(t, (scenario) => {
+          scenario.expect.status = "known-defect:x-1";
+          scenario.expect.fails = ["screen-text"];
+        }),
+      ],
+      [/"expect\.fails" belongs to a known defect/, tree(t, (scenario) => (scenario.expect.fails = ["box-mirror"]))],
       [
         /^FAIL fixtures\/plain\/home\/\.netrc\n\s+secret-assignment: /m,
         tree(t, (_scenario, root) => {

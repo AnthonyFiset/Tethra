@@ -2,8 +2,7 @@
   "format": 1,
   "name": "loop-multiline-zsh",
   "covers": [
-    "blocks-D5",
-    "blocks-D10"
+    "blocks-D5"
   ],
   "shell": "zsh",
   "via": "direct",
@@ -34,7 +33,10 @@
       "no-output-cover",
       "audit-end"
     ],
-    "model": "known-defect:blocks-D5"
+    "model": "known-defect:blocks-D5",
+    "fails": [
+      "headers-match"
+    ]
   },
   "recipe": [
     {"type":"for i in 1 2; do"},

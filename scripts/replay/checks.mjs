@@ -365,8 +365,13 @@ export const CHECK_NAMES = Object.keys(CHECKS);
  *   ERROR  the replay could not be judged (it broke off, or the page was not
  *          being painted): never a pass
  *   PASS   every named check passed
- *   FAIL   a check failed, or a known defect no longer shows
- *   KNOWN  the scenario is a known defect and still fails, as recorded
+ *   FAIL   a check failed, or a known defect is not what it was
+ *   KNOWN  the scenario is a known defect and fails as recorded
+ *
+ * A known defect is pinned from both sides. Its scenario names the checks
+ * that fail because of it ("expect.fails"). Any other check that fails is a
+ * failure like in any scenario. A named check that passes again is a failure
+ * too, until the scenario stops naming it: what was fixed becomes a guard.
  */
 export function judge(scenario, report) {
   if (report.error) return { verdict: "ERROR", reasons: [report.error] };
@@ -379,17 +384,28 @@ export function judge(scenario, report) {
     return { verdict: "ERROR", reasons: named.map((look) => `the page was still changing at "${look.label}" when the wait ran out`) };
   }
 
-  const reasons = [];
+  // The checks that failed, each with its reasons.
+  const failed = new Map();
   for (const name of scenario.expect.checks ?? []) {
     const check = CHECKS[name];
-    if (!check) {
-      reasons.push(`${name}: no such check`);
-      continue;
-    }
-    for (const reason of check(scenario, report)) reasons.push(`${name}: ${reason}`);
+    const found = check ? check(scenario, report) : ["no such check"];
+    if (found.length > 0) failed.set(name, found.map((reason) => `${name}: ${reason}`));
   }
+  const reasons = [...failed.values()].flat();
   const status = scenario.expect.status;
   if (status === "required") return { verdict: reasons.length > 0 ? "FAIL" : "PASS", reasons };
-  if (reasons.length > 0) return { verdict: "KNOWN", reasons: [`${status} still shows`, ...reasons] };
-  return { verdict: "FAIL", reasons: [`fixed: ${status} no longer shows; flip "expect.status" to "required"`] };
+
+  if (failed.size === 0) {
+    return { verdict: "FAIL", reasons: [`fixed: ${status} no longer shows; flip "expect.status" to "required"`] };
+  }
+  const known = scenario.expect.fails ?? [];
+  const more = [...failed.keys()].filter((name) => !known.includes(name));
+  const fewer = known.filter((name) => !failed.has(name));
+  if (more.length === 0 && fewer.length === 0) return { verdict: "KNOWN", reasons: [`${status} still shows`, ...reasons] };
+  const said = [];
+  if (more.length > 0) said.push(`${status} is known to fail ${known.join(", ") || "nothing"}; now ${more.join(", ")} failed as well`);
+  if (fewer.length > 0) {
+    said.push(`fixed in part: ${fewer.join(", ")} passed, ${status} still fails ${[...failed.keys()].join(", ")}; take what passed out of "expect.fails"`);
+  }
+  return { verdict: "FAIL", reasons: [...said, ...more.flatMap((name) => failed.get(name))] };
 }

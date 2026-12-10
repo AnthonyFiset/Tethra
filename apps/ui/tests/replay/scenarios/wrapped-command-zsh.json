@@ -34,6 +34,11 @@
       "no-raw-prompt",
       "no-output-cover",
       "audit-end"
+    ],
+    "fails": [
+      "box-mirror",
+      "headers-match",
+      "no-raw-prompt"
     ]
   },
   "recipe": [

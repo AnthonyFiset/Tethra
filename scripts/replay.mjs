@@ -353,6 +353,14 @@ function scenarioProblems(file, identity, fixtures) {
   for (const name of expect.checks ?? []) {
     if (!CHECK_NAMES.includes(name)) problems.push(`"expect.checks" names an unknown check ${JSON.stringify(name)}`);
   }
+  // A known defect says which of its checks fail because of it; every other
+  // check of the scenario stays a guard.
+  const fails = expect.fails;
+  if (expect.status === "required") {
+    if ("fails" in expect) problems.push('"expect.fails" belongs to a known defect; a required scenario fails nothing');
+  } else if (!Array.isArray(fails) || fails.length === 0 || fails.some((name) => !(expect.checks ?? []).includes(name))) {
+    problems.push('a known defect must name in "expect.fails" the checks of "expect.checks" that fail because of it');
+  }
   if (!Array.isArray(scenario.events)) problems.push('no "events" list: write it with `node scripts/replay.mjs events`');
   const stamp = scenario.scrub;
   if (!stamp || stamp.version !== SCRUB_VERSION) {

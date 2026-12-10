@@ -3,8 +3,7 @@
   "name": "plain-commands-ssh-bash",
   "covers": [
     "QA1b-4",
-    "QA1b-2",
-    "sessions-D6"
+    "QA1b-2"
   ],
   "shell": "bash",
   "via": "ssh",

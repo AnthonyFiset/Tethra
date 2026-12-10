@@ -32,6 +32,9 @@
       "no-raw-prompt",
       "no-output-cover",
       "audit-end"
+    ],
+    "fails": [
+      "no-output-cover"
     ]
   },
   "recipe": [
