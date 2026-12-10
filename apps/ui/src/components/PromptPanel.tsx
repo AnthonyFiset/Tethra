@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { Folder, GitBranch } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Terminal } from "@xterm/xterm";
+import { Lock } from "lucide-react";
 import { sendTerminalInput } from "../lib/ipc";
-import { cn } from "../lib/cn";
 import {
-  blockCount,
+  getBlockChromeSnapshot,
   noteSubmittedCommand,
   readActiveShellInputLine,
   sessionHasRunningCommand,
@@ -16,6 +16,21 @@ import {
   getTerminalInstance,
 } from "../terminal/registry";
 import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
+import {
+  readInputMetrics,
+  sameMetrics,
+  type InputMetrics,
+} from "../terminal/input/metrics";
+import {
+  formatElapsed,
+  isSecretPrompt,
+  panelView,
+  type PanelConnection,
+} from "../terminal/input/panelState";
+import { runEnded, runStartedAt } from "../terminal/input/runClock";
+import { displaySafe } from "../terminal/pure/displaySafe";
+import { SessionContextBar } from "./SessionContextBar";
+import "../terminal/input/input.css";
 
 interface PromptPanelProps {
   sessionId: string;
@@ -23,11 +38,53 @@ interface PromptPanelProps {
   active?: boolean;
   cwd?: string;
   gitBranch?: string;
+  /** Name of the host, shown in the context row. */
+  hostLabel?: string;
+  /** State of the link to the host. Not passed: the session is taken to be up. */
+  connection?: PanelConnection;
+  /** Home directory of the session's user; the path shows it as `~`. */
+  homeDir?: string;
   meta?: string;
   onPaste?: (text: string) => void;
 }
 
 const encoder = new TextEncoder();
+
+const PLACEHOLDER = "Run a command";
+const HOST_LABEL_MAX = 64;
+
+/** How many wrapped rows above the cursor's row still belong to one prompt. */
+const PROMPT_ROWS_JOINED = 4;
+
+/**
+ * The text in front of the cursor on its row, together with the rows that
+ * row wraps from: what a program printed last without ending the line.
+ */
+function textBeforeCursor(terminal: Terminal): string {
+  const buffer = terminal.buffer.active;
+  let y = buffer.baseY + buffer.cursorY;
+  let line = buffer.getLine(y);
+  if (!line) return "";
+  let text = line.translateToString(false, 0, buffer.cursorX);
+  for (let joined = 0; line.isWrapped && joined < PROMPT_ROWS_JOINED; joined++) {
+    y -= 1;
+    line = buffer.getLine(y);
+    if (!line) break;
+    text = line.translateToString(false) + text;
+  }
+  return text;
+}
+
+/**
+ * What the block tracker knows about the command that is running now: its
+ * text for display, and a number that differs from one command to the next.
+ */
+function runningCommand(sessionId: string): { text: string; key: number } {
+  const active = getBlockChromeSnapshot(sessionId)?.blocks.find(
+    (block) => block.kind === "active",
+  );
+  return { text: active?.commandText ?? "", key: active?.meta.startedAt ?? 0 };
+}
 
 /** Map a keyboard event to raw PTY bytes (xterm-compatible). */
 function encodeKeyToPty(event: KeyboardEvent): Uint8Array | null {
@@ -108,10 +165,12 @@ export function PromptPanel({
   active = true,
   cwd,
   gitBranch,
+  hostLabel,
+  connection,
+  homeDir,
   meta,
   onPaste,
 }: PromptPanelProps): React.JSX.Element {
-  const [blocks, setBlocks] = useState(() => blockCount(sessionId));
   const [mirror, setMirror] = useState("");
   /**
    * Optimistic local echo: printable keys render immediately instead of
@@ -146,7 +205,6 @@ export function PromptPanel({
   const lastForwardWasEdit = useRef(false);
 
   useEffect(() => {
-    setBlocks(blockCount(sessionId));
     setMirror("");
     mirrorRef.current = "";
     pendingRef.current = "";
@@ -162,7 +220,6 @@ export function PromptPanel({
     setUncoverLivePrompt(sessionId, false);
     setRunningCmd(sessionHasRunningCommand(sessionId));
     return subscribeBlockChanges(sessionId, () => {
-      setBlocks(blockCount(sessionId));
       setRunningCmd(sessionHasRunningCommand(sessionId));
     });
   }, [sessionId]);
@@ -184,6 +241,98 @@ export function PromptPanel({
   }, [sessionId]);
 
   const busyWithApp = interactive || runningCmd;
+
+  // What follows only decides what the panel displays. No key is routed by it.
+
+  /** The grid's face, size and row height: the editor line is set in them. */
+  const [metrics, setMetrics] = useState<InputMetrics | null>(() =>
+    readInputMetrics(getTerminalInstance(sessionId)),
+  );
+  function syncMetrics(): void {
+    const next = readInputMetrics(getTerminalInstance(sessionId));
+    if (next) setMetrics((current) => (sameMetrics(current, next) ? current : next));
+  }
+  useEffect(() => {
+    syncMetrics();
+    const terminal = getTerminalInstance(sessionId);
+    if (!terminal) return;
+    // A zoom or a font that finished loading changes the rows without always
+    // changing their number, so every render is checked, not only resizes.
+    const resized = terminal.onResize(() => syncMetrics());
+    const rendered = terminal.onRender(() => syncMetrics());
+    return () => {
+      resized.dispose();
+      rendered.dispose();
+    };
+    // syncMetrics reads nothing but sessionId.
+  }, [sessionId]);
+
+  /** The editor's textarea has the keyboard: the rail shows it. */
+  const [focused, setFocused] = useState(false);
+
+  /** The running program's last output reads as a request for a secret. */
+  const [secret, setSecret] = useState(false);
+  useEffect(() => {
+    const terminal = getTerminalInstance(sessionId);
+    if (!terminal || !busyWithApp) {
+      setSecret(false);
+      return;
+    }
+    const check = () => setSecret(isSecretPrompt(textBeforeCursor(terminal)));
+    check();
+    const written = terminal.onWriteParsed(check);
+    return () => written.dispose();
+  }, [sessionId, busyWithApp]);
+
+  /** The command that is running, and since when, for the status line. */
+  const [run, setRun] = useState<{ command: string; since: number } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!busyWithApp) {
+      runEnded(sessionId);
+      setRun(null);
+      return;
+    }
+    const tick = () => {
+      const command = runningCommand(sessionId);
+      const since = runStartedAt(sessionId, command.key, Date.now());
+      setRun((current) =>
+        current && current.command === command.text && current.since === since
+          ? current
+          : { command: command.text, since },
+      );
+      setNow(Date.now());
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [sessionId, busyWithApp]);
+
+  const view = panelView({
+    active,
+    runningCmd,
+    interactive,
+    uncover,
+    localCmd,
+    connection,
+    secret,
+    focused,
+  });
+
+  // A state can change what has focus without a blur event reaching the
+  // textarea (it stops being shown): take the truth from the document.
+  useEffect(() => {
+    setFocused(document.activeElement === areaRef.current);
+  }, [view.state]);
+
+  /** The text in the editor. */
+  const shownText = localCmd ?? (uncover ? "" : mirror + pending);
+  // The editor line is one row high. When the text wraps, keep its last row,
+  // where the typing happens, in view.
+  useLayoutEffect(() => {
+    const area = areaRef.current;
+    if (area) area.scrollTop = area.scrollHeight;
+  }, [shownText, metrics]);
 
   function refreshMirror(): void {
     if (uncoverRef.current) {
@@ -473,106 +622,141 @@ export function PromptPanel({
     focusTerminal(sessionId);
   }, [active, busyWithApp, sessionId]);
 
-  const placeholder = busyWithApp
-    ? "Command running — keys go to it (Ctrl+C to stop)"
-    : uncover
-      ? "Keys go to the shell — type here"
-      : "Message the session";
+  const host = hostLabel ? displaySafe(hostLabel, HOST_LABEL_MAX) : "";
 
   return (
-    <div className="shrink-0 border-t border-elevated bg-rail px-3.5 pt-2 pb-3">
-      <div className="mb-1.5 flex min-h-[22px] items-center gap-2 px-0.5 font-mono text-[11px]">
-        {cwd ? (
-          <span className="flex h-[22px] items-center gap-1.5 rounded-md border border-line bg-surface px-[9px] text-fg-muted">
-            <Folder size={10} strokeWidth={2} className="text-fg-subtle" />
-            {cwd}
-          </span>
-        ) : null}
-        {gitBranch ? (
-          <span className="flex h-[22px] items-center gap-1.5 rounded-md border border-line bg-surface px-[9px] text-[#8bb8ff]">
-            <GitBranch size={10} strokeWidth={2} />
-            {gitBranch}
-          </span>
-        ) : null}
-        <span className="flex-1" />
-        {meta ? <span className="text-fg-subtle">{meta}</span> : null}
-      </div>
-
-      <textarea
-        ref={areaRef}
-        data-tethra-prompt-input="true"
-        value={localCmd ?? (uncover ? "" : mirror + pending)}
-        rows={1}
-        readOnly={busyWithApp || uncover}
-        spellCheck={false}
-        autoComplete="off"
-        autoCorrect="off"
-        autoCapitalize="off"
-        placeholder={placeholder}
-        aria-label={placeholder}
-        onPaste={(event) => {
-          const text = event.clipboardData?.getData("text/plain");
-          if (text) {
-            event.preventDefault();
-            event.stopPropagation();
-            onPaste?.(text);
-          }
-        }}
-        onChange={() => {
-          // Controlled mirror — shell owns the line; ignore local edits.
-        }}
-        onKeyDown={(event) => {
-          if (busyWithApp) return;
-          if (handleLocalCommandKey(event.nativeEvent)) {
-            event.preventDefault();
-            event.stopPropagation();
-            return;
-          }
-          const bytes = encodeKeyToPty(event.nativeEvent);
-          if (!bytes) return;
-          event.preventDefault();
-          event.stopPropagation();
-          predictKey(event.nativeEvent);
-          const edit =
-            event.key.length === 1 ||
-            event.key === "Backspace" ||
-            event.key === "Tab" ||
-            event.key === "Delete";
-          void forwardBytes(bytes, { edit });
-        }}
-        className={cn(
-          "block w-full min-h-11 max-h-32 resize-y rounded-[10px] border border-line-strong bg-surface px-3 py-2.5 font-mono text-[13px] text-fg shadow-[inset_0_1px_0_rgba(255,255,255,0.02)] outline-none placeholder:text-fg-subtle focus:border-accent",
-          (busyWithApp || uncover) &&
-            "cursor-default text-fg-subtle focus:border-line-strong",
-        )}
+    <div
+      className="tin-panel"
+      data-state={view.state}
+      data-rail={view.rail}
+      data-editor={view.editorShown ? "shown" : "hidden"}
+      data-dim={view.dimContext ? "true" : undefined}
+      style={
+        metrics
+          ? ({
+              "--tin-font": metrics.font,
+              "--tin-size": `${metrics.size}px`,
+              "--tin-cell": `${metrics.cell}px`,
+              "--tin-liga": metrics.ligatures,
+            } as React.CSSProperties)
+          : undefined
+      }
+    >
+      <SessionContextBar
+        cwd={cwd}
+        gitBranch={gitBranch}
+        hostLabel={hostLabel}
+        connection={connection}
+        homeDir={homeDir}
+        meta={meta}
       />
-      <div className="flex gap-3.5 px-1 pt-1.5 text-[11px] text-fg-subtle">
-        {busyWithApp ? (
-          <span>Keys pass through to the terminal</span>
-        ) : uncover ? (
-          <span>Live keys → shell · prompt uncovered</span>
-        ) : (
-          <>
-            {localCmd !== null ? (
-              <span className="text-accent">
-                /clear — clear screen &amp; scrollback · Esc cancels
+      <div className="tin-line">
+        <textarea
+          ref={areaRef}
+          className="tin-input tin-text"
+          data-tethra-prompt-input="true"
+          value={shownText}
+          rows={1}
+          readOnly={view.readOnly}
+          spellCheck={false}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          placeholder={PLACEHOLDER}
+          aria-label={PLACEHOLDER}
+          onFocus={() => {
+            setFocused(true);
+            syncMetrics();
+          }}
+          onBlur={() => setFocused(false)}
+          onPaste={(event) => {
+            const text = event.clipboardData?.getData("text/plain");
+            if (text) {
+              event.preventDefault();
+              event.stopPropagation();
+              onPaste?.(text);
+            }
+          }}
+          onChange={() => {
+            // Controlled mirror — shell owns the line; ignore local edits.
+          }}
+          onKeyDown={(event) => {
+            if (busyWithApp) return;
+            if (handleLocalCommandKey(event.nativeEvent)) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
+            const bytes = encodeKeyToPty(event.nativeEvent);
+            if (!bytes) return;
+            event.preventDefault();
+            event.stopPropagation();
+            predictKey(event.nativeEvent);
+            const edit =
+              event.key.length === 1 ||
+              event.key === "Backspace" ||
+              event.key === "Tab" ||
+              event.key === "Delete";
+            void forwardBytes(bytes, { edit });
+          }}
+        />
+        {view.state === "running" ? (
+          <div className="tin-status" role="status">
+            <span className="tin-status-dot" data-tone="running" aria-hidden="true" />
+            <span className="tin-status-label">Running</span>
+            {run?.command ? (
+              <span className="tin-status-command">{displaySafe(run.command)}</span>
+            ) : null}
+            {run ? (
+              <span className="tin-status-time" role="timer" aria-live="off">
+                {formatElapsed(now - run.since)}
               </span>
-            ) : cmdHint ? (
-              <span className="text-accent">{cmdHint}</span>
-            ) : (
-              <>
-                <span>Live keys → shell</span>
-                <span>Tab completes</span>
-                <span>⌘F find</span>
-                <span>⌘K commands</span>
-              </>
-            )}
-          </>
-        )}
-        <span className="flex-1" />
-        <span className="font-mono">
-          blocks: {blocks} · scrollback synced
-        </span>
+            ) : null}
+            <span className="tin-status-end">⌃C stops it</span>
+          </div>
+        ) : view.state === "secret" ? (
+          <div className="tin-status" role="status">
+            <Lock size={12} strokeWidth={2} aria-hidden="true" />
+            <span className="tin-status-label">Password prompt</span>
+            <span className="tin-status-note">
+              Typing goes straight to the program. Tethra does not show or keep it.
+            </span>
+          </div>
+        ) : view.state === "shellUi" ? (
+          <div className="tin-status" role="status">
+            <span className="tin-status-note">The shell is showing its own prompt above</span>
+          </div>
+        ) : view.state === "reconnecting" ? (
+          <div className="tin-status" role="status">
+            <span className="tin-status-dot" data-tone="warning" aria-hidden="true" />
+            <span className="tin-status-label">
+              {connection === "connecting" ? "Connecting" : "Reconnecting"}
+              {host ? ` to ${host}` : ""}…
+            </span>
+            <span className="tin-status-note">
+              {connection === "connecting"
+                ? "Typing is paused until the session is up."
+                : "Typing is paused until the session is back."}
+            </span>
+          </div>
+        ) : view.state === "ended" ? (
+          <div className="tin-status" role="status">
+            <span className="tin-status-note">Session ended</span>
+          </div>
+        ) : null}
+        {view.state === "local" ? (
+          <div className="tin-aside" role="status">
+            <span>
+              <span className="tin-aside-command">/clear</span> clears the screen and
+              scrollback
+            </span>
+            <span>Esc cancels</span>
+          </div>
+        ) : cmdHint && view.editorShown ? (
+          <div className="tin-aside" role="status">
+            <span>{cmdHint}</span>
+          </div>
+        ) : null}
       </div>
     </div>
   );
