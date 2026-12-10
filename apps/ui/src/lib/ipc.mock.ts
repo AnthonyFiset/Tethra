@@ -486,7 +486,15 @@ let lastTerminalSession = "";
 // does for a session of its own. It keeps the session's place in its stream
 // between feeds, so a mark may arrive in any number of pieces.
 let feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
-if (typeof window !== "undefined") {
+/**
+ * Points the replay hooks at this copy of the mock backend. A page can hold
+ * more than one copy: the dev server answers with this module under two
+ * addresses when a module imports the bridge by a path the mock swap does
+ * not rewrite. The hooks have to feed the copy whose sessions are on screen,
+ * so a copy takes them when it loads and again whenever it opens a session.
+ */
+function claimReplayHooks(): void {
+  if (typeof window === "undefined") return;
   const w = window as unknown as Record<string, unknown>;
   w.__tethraFeedB64 = (b64: string) => {
     if (!lastTerminalSession) return false;
@@ -505,6 +513,7 @@ if (typeof window !== "undefined") {
   };
   w.__tethraLastSession = () => lastTerminalSession;
 }
+claimReplayHooks();
 
 function tunnelStatusFromDef(
   sessionId: string,
@@ -1276,6 +1285,7 @@ export function openTerminal(
   const sessionId = uid("term");
   lastTerminalSession = sessionId;
   feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
+  claimReplayHooks();
   ensureSessionTunnels(sessionId, hostId);
   const skipFixture =
     typeof window !== "undefined" &&

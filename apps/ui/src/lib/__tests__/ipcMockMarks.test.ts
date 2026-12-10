@@ -183,3 +183,29 @@ test("a session keeps its own place in its own stream", async () => {
     unlisten();
   }
 });
+
+test("the replay hooks belong to the copy of the backend that opened the last session", async () => {
+  // A page can hold more than one copy of the mock backend, and each copy
+  // sets the hooks when it loads. Another copy that loaded later stands in
+  // here as two hooks that know of no session.
+  const taken = { feed: hooks.__tethraFeedB64, last: hooks.__tethraLastSession };
+  hooks.__tethraFeedB64 = () => false;
+  hooks.__tethraLastSession = () => "";
+  try {
+    const stream = "\x1b]133;A\x07$ ";
+    const seen = await replay([bytesOf(stream)]);
+    assert.equal(hooks.__tethraLastSession(), seen.sessionId);
+    same(seen.output, stream, "the output");
+    assert.deepEqual(
+      seen.events.map(({ event }) => (event.kind === "block" ? event.phase : event.kind)),
+      ["promptStart"],
+    );
+  } finally {
+    // Only matters when the hooks were not taken back: leave the file's
+    // other tests what they had.
+    if (hooks.__tethraLastSession() === "") {
+      hooks.__tethraFeedB64 = taken.feed;
+      hooks.__tethraLastSession = taken.last;
+    }
+  }
+});
