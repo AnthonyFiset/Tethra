@@ -194,6 +194,16 @@ where
     }
 }
 
+/// The part of `rect` that lies inside `content_view`, still in CSS
+/// coordinates. A frame from the web side is not trusted: one with a
+/// coordinate that is not finite is refused, and no frame reaches past the
+/// window, so none can ask for more cells than the window has room for.
+fn pane_rect(content_view: &NSView, rect: TerminalRect) -> Result<TerminalRect, String> {
+    let bounds = content_view.bounds();
+    rect.within(bounds.size.width, bounds.size.height)
+        .map_err(|err| err.to_string())
+}
+
 /// Convert CSS viewport coordinates (origin top-left of webview/contentView)
 /// into AppKit `NSView` frame coordinates inside `content_view`.
 fn css_rect_to_appkit(content_view: &NSView, rect: TerminalRect) -> NSRect {
@@ -220,10 +230,12 @@ fn place_view(
     content_view: &NSView,
     rect: TerminalRect,
     visible: bool,
-) {
+) -> Result<(), String> {
+    let rect = pane_rect(content_view, rect)?;
     if visible || view.holds_a_grid(rect.width, rect.height) {
         view.setFrame(css_rect_to_appkit(content_view, rect));
     }
+    Ok(())
 }
 
 pub struct NativeTerminalManager {
@@ -356,6 +368,7 @@ impl NativeTerminalManager {
         if ns_window_ptr == 0 {
             return Err("null NSWindow pointer".into());
         }
+        rect.check_finite().map_err(|err| err.to_string())?;
         let shared = {
             let mut map = self.sessions.lock();
             if let Some(s) = map.get(&session_id) {
@@ -398,7 +411,7 @@ impl NativeTerminalManager {
                     view.removeFromSuperview();
                     content_view.addSubview(&view);
                 }
-                place_view(&view, &content_view, rect, visible);
+                place_view(&view, &content_view, rect, visible)?;
                 view.setHidden(globally_hidden || !visible);
                 let size = view.sync_backing_scale_and_size();
                 if !globally_hidden && visible {
@@ -408,7 +421,7 @@ impl NativeTerminalManager {
             }
             drop(guard);
 
-            let frame = css_rect_to_appkit(&content_view, rect);
+            let frame = css_rect_to_appkit(&content_view, pane_rect(&content_view, rect)?);
             let view = TethraMetalTerminalView::new(mtm, frame, shared, scale)?;
             content_view.addSubview(&view);
             view.setHidden(globally_hidden || !visible);
@@ -436,6 +449,7 @@ impl NativeTerminalManager {
         rect: TerminalRect,
         visible: bool,
     ) -> Result<(u32, u32), String> {
+        rect.check_finite().map_err(|err| err.to_string())?;
         on_main_sync("set frame", Err(VIEW_FAILED.into()), move |_mtm| {
             let mut guard = main_views().lock();
             let globally_hidden = guard.globally_hidden;
@@ -447,7 +461,7 @@ impl NativeTerminalManager {
             drop(guard);
 
             if let Some(parent) = unsafe { view.superview() } {
-                place_view(&view, &parent, rect, visible);
+                place_view(&view, &parent, rect, visible)?;
             }
             view.setHidden(globally_hidden || !visible);
             let size = view.sync_backing_scale_and_size();

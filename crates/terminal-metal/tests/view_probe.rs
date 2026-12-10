@@ -180,6 +180,16 @@ mod probe {
             id
         }
 
+        /// How many views the window holds.
+        fn view_count(&self) -> usize {
+            unsafe {
+                let window = self.window as *mut AnyObject;
+                let content: *mut AnyObject = msg_send![window, contentView];
+                let subviews: *mut AnyObject = msg_send![content, subviews];
+                msg_send![subviews, count]
+            }
+        }
+
         /// The view added to the window last: its frame as `[x, y, width,
         /// height]` in the content view's coordinates, whose origin is the
         /// bottom-left corner, and whether it is hidden.
@@ -292,7 +302,7 @@ mod probe {
             self.manager.dispose_session(alt);
         }
 
-        /// Frames that are not pane sizes.
+        /// Frames that are not pane sizes, and frames that cannot be trusted.
         fn frame_guard(&mut self) {
             let pane = rect(224.0, 68.0, 608.0, 717.0);
 
@@ -384,6 +394,80 @@ mod probe {
                 ),
             );
 
+            // A coordinate that is not a finite number is refused, whichever
+            // one it is and whichever call carries it.
+            let mut refused = Vec::new();
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                for field in 0..4 {
+                    let mut frame = pane;
+                    match field {
+                        0 => frame.x = bad,
+                        1 => frame.y = bad,
+                        2 => frame.width = bad,
+                        _ => frame.height = bad,
+                    }
+                    refused.push(self.manager.set_frame(id, frame, true));
+                    refused.push(self.manager.attach_to_window(id, self.window, frame, true));
+                    // A session that has no view yet gets none from such a frame.
+                    refused.push(self.manager.attach_to_window(
+                        Uuid::now_v7(),
+                        self.window,
+                        frame,
+                        true,
+                    ));
+                }
+            }
+            let resizes = self.take_resizes();
+            let views = self.view_count();
+            let view = self.newest_view();
+            let unchanged = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 900.0, 500.0), true);
+            let after = self.take_resizes();
+            self.check(
+                "frame-guard/non-finite-frame-is-refused",
+                refused.len() == 36
+                    && refused.iter().all(|r| {
+                        r.as_ref()
+                            .is_err_and(|message| message.contains("not a finite number"))
+                    })
+                    && resizes.is_empty()
+                    && views == 1
+                    && view == Some((frame, false))
+                    && unchanged == hidden
+                    && after.is_empty(),
+                format!(
+                    "{} of {} calls refused, first answer {:?}; Resize events {resizes:?}; \
+                     views in the window {views}, the view {view:?}; grid afterwards \
+                     {unchanged:?}",
+                    refused.iter().filter(|r| r.is_err()).count(),
+                    refused.len(),
+                    refused.first()
+                ),
+            );
+
+            // A frame larger than the window is cut to the window's content
+            // area (1440 x 900 here), so it is the same pane as the one that
+            // fills the window from its origin.
+            let absurd = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 1e12, 1e12), true);
+            let view = self.newest_view();
+            let filling = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 1216.0, 832.0), true);
+            let resizes = self.take_resizes();
+            self.check(
+                "frame-guard/oversize-frame-is-cut-to-the-window",
+                absurd.is_ok()
+                    && absurd == filling
+                    && resizes.len() == 1
+                    && view == Some(([224.0, 0.0, 1216.0, 832.0], false)),
+                format!(
+                    "set_frame(1e12 x 1e12) {absurd:?} with the view at {view:?}, \
+                     set_frame(1216x832) {filling:?}, Resize events {resizes:?}"
+                ),
+            );
             self.manager.dispose_session(id);
         }
 

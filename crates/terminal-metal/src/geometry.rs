@@ -36,6 +36,67 @@ pub struct TerminalRect {
     pub height: f64,
 }
 
+/// Why a frame was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameError {
+    /// A coordinate is NaN or infinite.
+    NotFinite,
+}
+
+impl std::fmt::Display for FrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFinite => {
+                f.write_str("the frame has a coordinate that is not a finite number")
+            }
+        }
+    }
+}
+
+impl TerminalRect {
+    /// Refuses a rectangle with a NaN or infinite coordinate.
+    pub fn check_finite(&self) -> Result<(), FrameError> {
+        if [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            Ok(())
+        } else {
+            Err(FrameError::NotFinite)
+        }
+    }
+
+    /// The part of this rectangle that lies inside a content area of
+    /// `content_w` x `content_h`. A negative size counts as empty, and a
+    /// rectangle outside the area comes back empty on its nearest edge.
+    ///
+    /// The result never reaches past the window, so no frame can ask for
+    /// more cells than the window has room for.
+    pub fn within(&self, content_w: f64, content_h: f64) -> Result<TerminalRect, FrameError> {
+        self.check_finite()?;
+        let (x, width) = span_within(self.x, self.width, content_w);
+        let (y, height) = span_within(self.y, self.height, content_h);
+        Ok(TerminalRect {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+}
+
+/// The part of `start .. start + length` inside `0 .. limit`, as `(start, length)`.
+fn span_within(start: f64, length: f64, limit: f64) -> (f64, f64) {
+    let limit = if limit.is_finite() {
+        limit.max(0.0)
+    } else {
+        0.0
+    };
+    let low = start.max(0.0).min(limit);
+    let high = (start + length.max(0.0)).max(low).min(limit);
+    (low, high - low)
+}
+
 /// The grid of whole cells that fits a pane of `width_pt` x `height_pt`
 /// points with cells of `cell_w_pt` x `cell_h_pt`, or `None` when that is
 /// not a pane size: the frame cannot hold one row of `MIN_GRID_COLS` cells
@@ -161,6 +222,15 @@ mod tests {
         }
     }
 
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> TerminalRect {
+        TerminalRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
     /// The grid rule before frames had a floor: every size gave a grid, down
     /// to 2 x 1 for an empty frame.
     fn grid_before(width_pt: f64, height_pt: f64, cell_w: f32, cell_h: f32) -> (usize, usize) {
@@ -169,6 +239,88 @@ mod tests {
         let cols = (inner_w / cell_w).floor().max(2.0) as usize;
         let rows = (inner_h / cell_h).floor().max(1.0) as usize;
         (cols, rows)
+    }
+
+    #[test]
+    fn a_frame_with_a_coordinate_that_is_not_finite_is_refused() {
+        let good = rect(224.0, 68.0, 608.0, 717.0);
+        assert_eq!(good.check_finite(), Ok(()));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for field in 0..4 {
+                let mut frame = good;
+                match field {
+                    0 => frame.x = bad,
+                    1 => frame.y = bad,
+                    2 => frame.width = bad,
+                    _ => frame.height = bad,
+                }
+                assert_eq!(
+                    frame.check_finite(),
+                    Err(FrameError::NotFinite),
+                    "{frame:?}"
+                );
+                assert_eq!(
+                    frame.within(1440.0, 900.0),
+                    Err(FrameError::NotFinite),
+                    "{frame:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_is_cut_to_the_window_content_area() {
+        let within = |x, y, width, height| rect(x, y, width, height).within(1440.0, 900.0);
+        // Inside the window: unchanged.
+        assert_eq!(
+            within(224.0, 68.0, 608.0, 717.0),
+            Ok(rect(224.0, 68.0, 608.0, 717.0))
+        );
+        // Larger than the window: cut to it.
+        assert_eq!(
+            within(0.0, 0.0, 1e12, 1e12),
+            Ok(rect(0.0, 0.0, 1440.0, 900.0))
+        );
+        assert_eq!(
+            within(224.0, 68.0, f64::MAX, f64::MAX),
+            Ok(rect(224.0, 68.0, 1216.0, 832.0))
+        );
+        // Partly off the top-left corner: the part that is inside.
+        assert_eq!(
+            within(-100.0, -50.0, 600.0, 400.0),
+            Ok(rect(0.0, 0.0, 500.0, 350.0))
+        );
+        // Wholly outside: empty, on the nearest edge.
+        assert_eq!(
+            within(5000.0, 5000.0, 600.0, 400.0),
+            Ok(rect(1440.0, 900.0, 0.0, 0.0))
+        );
+        assert_eq!(
+            within(-5000.0, -5000.0, 600.0, 400.0),
+            Ok(rect(0.0, 0.0, 0.0, 0.0))
+        );
+        // A negative size is empty.
+        assert_eq!(
+            within(100.0, 100.0, -600.0, -400.0),
+            Ok(rect(100.0, 100.0, 0.0, 0.0))
+        );
+        // The largest finite numbers stay finite on the way through.
+        assert_eq!(
+            within(f64::MAX, f64::MAX, f64::MAX, f64::MAX),
+            Ok(rect(1440.0, 900.0, 0.0, 0.0))
+        );
+        assert_eq!(
+            within(f64::MIN, f64::MIN, f64::MAX, f64::MAX),
+            Ok(rect(0.0, 0.0, 0.0, 0.0))
+        );
+        // A content area that is not a size holds nothing.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -900.0] {
+            assert_eq!(
+                rect(224.0, 68.0, 608.0, 717.0).within(bad, bad),
+                Ok(rect(0.0, 0.0, 0.0, 0.0)),
+                "content area {bad}"
+            );
+        }
     }
 
     #[test]
