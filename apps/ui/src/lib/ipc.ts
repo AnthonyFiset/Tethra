@@ -1127,6 +1127,15 @@ export async function readClipboardText(): Promise<string> {
 // endregion: pump
 
 // region: sessions
+/**
+ * Tell the vault that a person just used this window; it restarts the idle
+ * lock timer. Only for key presses, clicks, scrolls and pastes the browser
+ * marks as trusted. Never for terminal output or for bytes a terminal sends
+ * on its own, or a program could keep the vault unlocked.
+ */
+export function vaultNoteActivity(): Promise<void> {
+  return invoke("vault_note_activity");
+}
 // endregion: sessions
 
 // region: term-core

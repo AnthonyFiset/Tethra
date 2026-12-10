@@ -1975,6 +1975,17 @@ export async function readClipboardText(): Promise<string> {
 // endregion: pump
 
 // region: sessions
+let vaultActivityNotes = 0;
+
+export function vaultNoteActivity(): Promise<void> {
+  vaultActivityNotes += 1;
+  return Promise.resolve();
+}
+
+/** Mock only: how many times a window has reported user activity. */
+export function mockVaultActivityNotes(): number {
+  return vaultActivityNotes;
+}
 // endregion: sessions
 
 // region: term-core
