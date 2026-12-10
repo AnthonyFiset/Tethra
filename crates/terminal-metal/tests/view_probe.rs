@@ -85,6 +85,33 @@ mod probe {
         }
     }
 
+    /// One such window on each attached screen, with the backing scale it
+    /// has there. `hidden_window` always gets the scale of the main display.
+    fn hidden_window_per_screen() -> Vec<(usize, f64)> {
+        unsafe {
+            let rect = NSRect::new(NSPoint::new(60.0, 60.0), NSSize::new(1440.0, 900.0));
+            let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+            let count: usize = msg_send![screens, count];
+            (0..count)
+                .map(|index| {
+                    let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+                    let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+                    let window: *mut AnyObject = msg_send![
+                        window,
+                        initWithContentRect: rect,
+                        styleMask: NS_WINDOW_STYLE_MASK_TITLED,
+                        backing: NS_BACKING_STORE_BUFFERED,
+                        defer: true,
+                        screen: screen
+                    ];
+                    let _: () = msg_send![window, setReleasedWhenClosed: false];
+                    let scale: f64 = msg_send![window, backingScaleFactor];
+                    (window as usize, scale)
+                })
+                .collect()
+        }
+    }
+
     fn rect(x: f64, y: f64, width: f64, height: f64) -> TerminalRect {
         TerminalRect {
             x,
@@ -300,6 +327,38 @@ mod probe {
             let _ = self.take_resizes();
             self.manager.dispose_session(id);
             self.manager.dispose_session(alt);
+
+            // A new view is fitted once before it is in its window. The size
+            // it reports must be the one that window gives it, whatever the
+            // backing scale of the screen the window is on.
+            let mut seen = Vec::new();
+            let mut one_real_size_each = true;
+            for (window, scale) in hidden_window_per_screen() {
+                let fresh = self.session(120, 40);
+                let size = self.manager.attach_to_window(fresh, window, frame, true);
+                pump();
+                let resizes = self.take_resizes();
+                let real: Vec<String> = size
+                    .iter()
+                    .map(|(cols, rows)| format!("resize {cols}x{rows}"))
+                    .collect();
+                one_real_size_each &= size.is_ok() && resizes == real;
+                seen.push(format!(
+                    "scale {scale}: attach {size:?}, Resize events {resizes:?}"
+                ));
+                self.manager.dispose_session(fresh);
+            }
+            if seen.is_empty() {
+                seen.push("no screen is attached".to_string());
+            }
+            self.check(
+                "frames/first-size-is-real-on-every-screen",
+                one_real_size_each,
+                format!(
+                    "a new terminal in a window on each attached screen: {}",
+                    seen.join("; ")
+                ),
+            );
         }
 
         /// Frames that are not pane sizes, and frames that cannot be trusted.
