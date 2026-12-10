@@ -15,6 +15,7 @@ const SCRIPT = "scripts/ci-check.sh";
  * cargo, npm, git and node inside a sandbox, as shell functions that bash
  * reads from $BASH_ENV before it runs the script. Each call is appended to
  * $STAND_IN_LOG as one line, and succeeds unless $STAND_IN_FAIL is that line.
+ * `cargo tree` prints $STAND_IN_TREE, the others print nothing of interest.
  * (Functions, not programs on PATH: macOS takes about 70 ms to vet a program
  * file the first time it runs, and every sandbox would bring four new ones.)
  */
@@ -27,6 +28,7 @@ stand_in() {
   fi
   case "$*" in
     "node -v") echo v22.0.0 ;;
+    "cargo tree "*) printf '%s' "\${STAND_IN_TREE:-}" ;;
   esac
   return 0
 }
@@ -247,6 +249,27 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.equal(noBuild.status, 1, noBuild.output);
     assert.match(noBuild.stdout, /^FAIL: no stylesheet in apps\/ui\/dist\/assets: run the frontend-build step first$/m);
     assert.doesNotMatch(noBuild.output, /Tailwind plugin|No such file/);
+  });
+
+  test("core-no-tauri fails when the dependency tree of core lists tauri, wry or tao", async (t) => {
+    const root = sandbox(t);
+    const withTree = (...crates: string[]) =>
+      gate(root, ["--step", "core-no-tauri"], {
+        STAND_IN_TREE: ["core v0.5.1 (/repository/crates/core)", ...crates, ""].join("\n"),
+      });
+    const [clean, ...dirty] = await Promise.all([
+      withTree("serde v1.0.228", "tokio v1.47.1"),
+      withTree("serde v1.0.228", "tauri v2.11.5"),
+      withTree("wry v0.55.1"),
+      // How cargo writes a crate it has listed before.
+      withTree("tokio v1.47.1", "tao v0.35.3 (*)"),
+    ]);
+    assert.equal(clean.status, 0, clean.output);
+    for (const run of dirty) {
+      assert.equal(run.status, 1, run.output);
+      assert.match(run.stdout, /^FAIL: core depends on the Tauri stack$/m);
+      assert.match(lastLine(run.stdout), /^FAIL: core-no-tauri /);
+    }
   });
 
   test("off macOS the native terminal step says what it could not build or test", async (t) => {
