@@ -76,8 +76,24 @@ function useDrawnNotices(sessionId: string): readonly DrawnNotice[] {
 function NoticeRow({ notice, leaving }: DrawnNotice): React.JSX.Element {
   const { sessionId, key, action, progress } = notice;
   const textId = useId();
-  const release = useRef<(() => void) | null>(null);
-  useEffect(() => () => release.current?.(), []);
+
+  // The pointer over the row, or the keyboard on its button, keeps the row:
+  // it must not go while someone is about to use it.
+  const holds = useRef<{ pointer?: () => void; keyboard?: () => void }>({});
+  const hold = (by: "pointer" | "keyboard"): void => {
+    holds.current[by] ??= holdNotice(sessionId, key);
+  };
+  const letGo = (by: "pointer" | "keyboard"): void => {
+    holds.current[by]?.();
+    holds.current[by] = undefined;
+  };
+  useEffect(() => {
+    const held = holds.current;
+    return () => {
+      held.pointer?.();
+      held.keyboard?.();
+    };
+  }, []);
 
   return (
     <div
@@ -103,14 +119,10 @@ function NoticeRow({ notice, leaving }: DrawnNotice): React.JSX.Element {
         event.preventDefault();
         event.stopPropagation();
       }}
-      onPointerEnter={() => {
-        release.current?.();
-        release.current = holdNotice(sessionId, key);
-      }}
-      onPointerLeave={() => {
-        release.current?.();
-        release.current = null;
-      }}
+      onPointerEnter={() => hold("pointer")}
+      onPointerLeave={() => letGo("pointer")}
+      onFocus={() => hold("keyboard")}
+      onBlur={() => letGo("keyboard")}
     >
       <span aria-hidden="true" className="flex h-[1.4em] shrink-0 items-center">
         <span className={cn("size-1.5 rounded-full", TONE_DOT[notice.tone])} />
@@ -142,17 +154,18 @@ function NoticeRow({ notice, leaving }: DrawnNotice): React.JSX.Element {
       {action && (
         <button
           type="button"
+          // A row that is fading out is no longer there to be used.
+          tabIndex={leaving ? -1 : undefined}
           // Negative margins make the target as tall as the row without
           // making the row taller.
           className="-my-1.5 -mr-1 shrink-0 cursor-pointer rounded px-1 py-1.5 text-accent outline-none hover:text-accent-hover focus-visible:ring-2 focus-visible:ring-accent"
-          onClick={(event) => {
-            const hadFocus = event.currentTarget === document.activeElement;
+          onClick={() => {
+            if (leaving) return;
             // Dismiss first: the action may show a new notice under this key.
+            // If the keyboard is on this button, the strip gives it back to
+            // the terminal as the row goes, before the action runs.
             dismissNotice(sessionId, key);
             action.run();
-            // The button is about to go; hand the keyboard back, as closing
-            // the find bar does.
-            if (hadFocus) focusTerminal(sessionId);
           }}
         >
           {action.label}
@@ -188,8 +201,28 @@ export function TerminalNotices({
     return () => setNoticesShown(sessionId, false);
   }, [sessionId, visible]);
 
+  // A button that is taken away while the keyboard is on it leaves the
+  // keyboard nowhere. So when the rows change and the button under the
+  // keyboard is about to go, the keyboard returns to the terminal, as it does
+  // when the find bar closes. The store tells its listeners before the page
+  // is redrawn, so the button is still there to be asked.
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(
+    () =>
+      subscribeNotices(() => {
+        const focused = document.activeElement;
+        if (!focused || !strip.current?.contains(focused)) return;
+        const key = focused.closest<HTMLElement>("[data-notice-key]")?.dataset
+          .noticeKey;
+        const notice = getNotices(sessionId).find((row) => row.key === key);
+        if (!notice?.action) focusTerminal(sessionId);
+      }),
+    [sessionId],
+  );
+
   return (
     <div
+      ref={strip}
       // Always present, so a screen reader is already listening when the
       // first row arrives; it reads each new row once, by itself.
       role="status"

@@ -66,7 +66,7 @@ interface Row {
   timer: ReturnType<typeof setTimeout> | undefined;
   /** When the running clock was started. */
   startedAt: number;
-  /** How many holders (the pointer) keep the row. */
+  /** How many holders (the pointer, the keyboard) keep the row. */
   holds: number;
 }
 
@@ -268,8 +268,9 @@ export function setNoticesShown(sessionId: string, shown: boolean): void {
 }
 
 /**
- * Keep a row while the pointer is over it. The returned function lets it go:
- * the row then stays for what was left of its time.
+ * Keep a row, as the strip does while the pointer is over it and while the
+ * keyboard is on its button. The returned function lets it go; once every
+ * holder has, the row stays for what was left of its time.
  */
 export function holdNotice(sessionId: string, key: string): () => void {
   const session = sessions.get(sessionId);

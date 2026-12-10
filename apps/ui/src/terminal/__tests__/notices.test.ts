@@ -244,6 +244,28 @@ test("a row under the pointer stays; it leaves once the pointer has gone and the
   holdNotice(s.sessionId, "no-such-row")(); // nothing to hold: nothing happens
 });
 
+test("a row kept by the pointer and by the keyboard stays until both have let it go", (t) => {
+  const { advance } = clock(t);
+  const s = open(t);
+  s.push({ key: "a", text: "x", action: { label: "Settings", run: noop } });
+  advance(7000);
+  const pointerLeaves = holdNotice(s.sessionId, "a");
+  const keyboardLeaves = holdNotice(s.sessionId, "a");
+  advance(600_000);
+  assert.deepEqual(s.keys(), ["a"]);
+
+  pointerLeaves();
+  pointerLeaves(); // letting go twice does not let go for the keyboard
+  advance(600_000);
+  assert.deepEqual(s.keys(), ["a"]);
+
+  keyboardLeaves();
+  advance(999);
+  assert.deepEqual(s.keys(), ["a"]);
+  advance(1);
+  assert.deepEqual(s.keys(), []);
+});
+
 test("a row replaced while the pointer is over it still waits for the pointer", (t) => {
   const { advance } = clock(t);
   const s = open(t);
