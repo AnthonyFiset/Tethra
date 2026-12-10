@@ -156,9 +156,10 @@ function NoticeRow({ notice, leaving }: DrawnNotice): React.JSX.Element {
           type="button"
           // A row that is fading out is no longer there to be used.
           tabIndex={leaving ? -1 : undefined}
-          // Negative margins make the target as tall as the row without
-          // making the row taller.
-          className="-my-1.5 -mr-1 shrink-0 cursor-pointer rounded px-1 py-1.5 text-accent outline-none hover:text-accent-hover focus-visible:ring-2 focus-visible:ring-accent"
+          // Negative margins make the target as tall as a one-line row,
+          // border included, without making the row taller. The focus ring
+          // is drawn inside the button so that it stays inside the row.
+          className="-my-1.75 -mr-1 shrink-0 cursor-pointer rounded px-1 py-1.75 text-accent outline-none hover:text-accent-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
           onClick={() => {
             if (leaving) return;
             // Dismiss first: the action may show a new notice under this key.
