@@ -38,6 +38,7 @@ import {
 } from "./blocks";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
+import { createInputLane } from "./inputLane";
 import {
   applyNativeMetalPrefs,
   clearNativeMetalSearch,
@@ -388,6 +389,13 @@ export function createTerminal(
   const search = new SearchAddon();
   terminal.loadAddon(search);
 
+  // Keys and xterm's replies go to the session's input callback; paste and
+  // insert bodies are written even while that callback's input is suppressed.
+  const lane = createInputLane(sessionId, {
+    user: (bytes) => inputHandlers.get(sessionId)?.onInput(bytes),
+    forced: (bytes) => sendTerminalInput(sessionId, bytes, { force: true }),
+  });
+
   // macOS native terminal keybindings + coding-agent Shift+Enter support.
   terminal.attachCustomKeyEventHandler((event) => {
     // Shift+Enter → ESC+CR (standard multi-line newline in Claude Code, Codex,
@@ -402,7 +410,7 @@ export function createTerminal(
       if (event.type === "keydown") {
         event.preventDefault();
         lastSelections.delete(sessionId);
-        inputHandlers.get(sessionId)?.onInput(encoder.encode("\x1b\r"));
+        lane.user("\x1b\r");
       }
       return false;
     }
@@ -413,21 +421,21 @@ export function createTerminal(
       if (event.key === "Backspace" && !event.shiftKey) {
         if (event.type === "keydown") {
           event.preventDefault();
-          inputHandlers.get(sessionId)?.onInput(new Uint8Array([0x15]));
+          lane.userBytes(new Uint8Array([0x15]));
         }
         return false;
       }
       if (event.key === "ArrowLeft" && !event.shiftKey) {
         if (event.type === "keydown") {
           event.preventDefault();
-          inputHandlers.get(sessionId)?.onInput(new Uint8Array([0x01]));
+          lane.userBytes(new Uint8Array([0x01]));
         }
         return false;
       }
       if (event.key === "ArrowRight" && !event.shiftKey) {
         if (event.type === "keydown") {
           event.preventDefault();
-          inputHandlers.get(sessionId)?.onInput(new Uint8Array([0x05]));
+          lane.userBytes(new Uint8Array([0x05]));
         }
         return false;
       }
@@ -464,7 +472,7 @@ export function createTerminal(
     return true;
   });
 
-  const disposables: { dispose(): void }[] = [];
+  const disposables: { dispose(): void }[] = [lane];
   disposables.push(
     terminal.parser.registerOscHandler(7, (data) => {
       const cwd = parseOsc7(data);
@@ -560,7 +568,7 @@ export function createTerminal(
     if (looksLikeDeviceReport(payload)) return;
 
     lastSelections.delete(sessionId);
-    inputHandlers.get(sessionId)?.onInput(encoder.encode(payload));
+    lane.user(payload);
   });
   terminal.onSelectionChange(() => {
     const text = terminal.getSelection();

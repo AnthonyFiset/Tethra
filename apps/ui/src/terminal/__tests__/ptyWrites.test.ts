@@ -18,6 +18,7 @@ import type { Terminal } from "@xterm/xterm";
 
 import * as ipc from "../../lib/ipc";
 import { bindInjectGates, injectShellText } from "../inject";
+import { createInputLane, getInputLane } from "../inputLane";
 import {
   blurAllTerminals,
   createTerminal,
@@ -297,4 +298,67 @@ test("an insert that does not clear the line is one forced write, then focus, an
   terminal.input("\r");
   await settled();
   assert.deepEqual(log, [["forced", "echo hi"], ["user", "\r"], ["focus"]]);
+});
+
+test("keys and chords go through the session's lane: while it is held they wait, and paste and insert bodies pass", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  const lane = getInputLane(sessionId);
+  assert.ok(lane, "a terminal has an input lane");
+
+  const release = lane.beginExclusive();
+  terminal.input("x");
+  keyHandler(terminal)(keydown({ key: "Enter", shiftKey: true }));
+  keyHandler(terminal)(keydown({ key: "Backspace", metaKey: true }));
+  await pasteTerminalText(sessionId, "pasted");
+  injectShellText(sessionId, "inserted", { clearLine: false });
+  await settled();
+  assert.deepEqual(log, [["forced", "pasted"], ["forced", "inserted"], ["focus"]]);
+
+  release();
+  assert.deepEqual(log.slice(3), [
+    ["user", "x"],
+    ["user", `${ESC}\r`],
+    ["user", CTRL_U],
+  ]);
+});
+
+test("an insert is written through the lane registered for its session", async (t) => {
+  const { sessionId, log } = await openSession(t);
+  // Replace the terminal's lane with one that records what it is handed.
+  const viaLane: string[] = [];
+  const lane = createInputLane(sessionId, {
+    user: () => undefined,
+    forced: (bytes) => {
+      viaLane.push(decoder.decode(bytes));
+      return Promise.resolve();
+    },
+  });
+  t.after(() => lane.dispose());
+
+  injectShellText(sessionId, "echo hi", { clearLine: false });
+  await settled();
+  assert.deepEqual(viaLane, ["echo hi"]);
+  assert.deepEqual(log, [["focus"]], "nothing went around the lane");
+});
+
+test("a terminal's lane goes when the terminal is disposed", async (t) => {
+  const { sessionId } = await openSession(t);
+  assert.ok(getInputLane(sessionId));
+  disposeTerminal(sessionId);
+  assert.equal(getInputLane(sessionId), undefined);
+});
+
+test("an insert into a session without an xterm terminal is still written, forced", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: (clock += 100_000) });
+  const sessionId = "pty-writes-no-xterm";
+  const forced: string[] = [];
+  const unlisten = await ipc.onTerminalEvent((id, event) => {
+    if (id === sessionId && event.kind === "data") forced.push(atob(event.data));
+  });
+  t.after(unlisten);
+  assert.equal(getInputLane(sessionId), undefined);
+
+  injectShellText(sessionId, "echo hi", { clearLine: false });
+  await settled();
+  assert.deepEqual(forced, ["echo hi"]);
 });
