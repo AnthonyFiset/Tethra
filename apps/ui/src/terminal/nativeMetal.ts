@@ -283,11 +283,29 @@ export function isNativeMetalSession(sessionId: string): boolean {
   return nativeSessions.has(sessionId);
 }
 
-/** True when a native Metal NSView in THIS window currently holds keyboard focus. */
+/**
+ * Whether this window is the one the user is working in. In WebKit
+ * `document.hasFocus()` follows the window, not the web view: it stays true
+ * while a native view inside the window has the keyboard, and is false in
+ * every window that is not the active one.
+ */
+function windowIsActive(): boolean {
+  return typeof document === "undefined" || document.hasFocus();
+}
+
+/**
+ * True when a native Metal NSView in THIS window currently holds keyboard focus.
+ *
+ * The view says when it gains and loses the keyboard inside its window. It
+ * says nothing when the window itself stops being the active one, so a pane
+ * that had the keyboard would still count as focused in a window the user
+ * has left, and a menu command chosen in another window would run here too.
+ */
 export function isNativeMetalFocusedInWindow(): boolean {
   return (
     focusedNativeSessionId !== null &&
-    nativeSessions.has(focusedNativeSessionId)
+    nativeSessions.has(focusedNativeSessionId) &&
+    windowIsActive()
   );
 }
 

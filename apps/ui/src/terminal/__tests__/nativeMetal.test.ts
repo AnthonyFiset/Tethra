@@ -22,6 +22,7 @@ import {
   currentNativeTerminalConfig,
   handleNativeTerminalEvent,
   hideNativeMetalSession,
+  isNativeMetalFocusedInWindow,
   nativeFrameStep,
   pasteNativeMetalText,
   registerNativeMetalSession,
@@ -453,4 +454,39 @@ test("what a program did with the clipboard is passed on to be shown", () => {
   });
   handleNativeTerminalEvent({ kind: "clipboard", sessionId: id, notice: notices[0] });
   setNativeClipboardNoticeHandler(null);
+});
+
+// ------------------------------------------------------------------ focus
+
+test("a native pane has the keyboard only while its window is the active one", () => {
+  const id = "focus-1";
+  registerNativeMetalSession(id, {
+    onInput: () => undefined,
+    onResize: () => undefined,
+  });
+  bindNativeGlobalHandlers({});
+  // The page of a window, as far as the controller asks: whether the window
+  // is the active one, and which field has the caret.
+  let windowActive = true;
+  const page = globalThis as { document?: unknown };
+  page.document = { activeElement: null, body: null, hasFocus: () => windowActive };
+  try {
+    assert.equal(isNativeMetalFocusedInWindow(), false);
+    handleNativeTerminalEvent({ kind: "focused", sessionId: id });
+    assert.equal(isNativeMetalFocusedInWindow(), true);
+
+    // The user goes to another window. The view keeps the keyboard inside
+    // its own window and says nothing, and a menu command chosen in the
+    // other window must not be taken up here as well.
+    windowActive = false;
+    assert.equal(isNativeMetalFocusedInWindow(), false);
+    // Back in this window the pane still has the keyboard.
+    windowActive = true;
+    assert.equal(isNativeMetalFocusedInWindow(), true);
+
+    handleNativeTerminalEvent({ kind: "blurred", sessionId: id });
+    assert.equal(isNativeMetalFocusedInWindow(), false);
+  } finally {
+    delete page.document;
+  }
 });
