@@ -28,7 +28,7 @@ import {
   registerEditor,
   settleSessionFocus,
 } from "../terminal/input/focus";
-import { runEnded, runStartedAt } from "../terminal/input/runClock";
+import { runCommandText, runEnded, runStartedAt } from "../terminal/input/runClock";
 import { displaySafe } from "../terminal/pure/displaySafe";
 import { SessionContextBar } from "./SessionContextBar";
 import "../terminal/input/input.css";
@@ -79,12 +79,14 @@ function textBeforeCursor(terminal: Terminal): string {
 /**
  * What the block tracker knows about the command that is running now: its
  * text for display, and a number that differs from one command to the next.
+ * Null when the tracker can no longer point at the command: a program that
+ * clears the screen removes the marks the tracker follows it by.
  */
-function runningCommand(sessionId: string): { text: string; key: number } {
+function runningCommand(sessionId: string): { text: string; key: number } | null {
   const active = getBlockChromeSnapshot(sessionId)?.blocks.find(
     (block) => block.kind === "active",
   );
-  return { text: active?.commandText ?? "", key: active?.meta.startedAt ?? 0 };
+  return active ? { text: active.commandText, key: active.meta.startedAt } : null;
 }
 
 /** Map a keyboard event to raw PTY bytes (xterm-compatible). */
@@ -295,14 +297,18 @@ export function PromptPanel({
       return;
     }
     const tick = () => {
-      const command = runningCommand(sessionId);
-      const since = runStartedAt(sessionId, command.key, Date.now());
+      // The command the tracker has lost sight of is still the one that was
+      // being counted: it keeps its start and the name it was last seen under.
+      const seen = runningCommand(sessionId);
+      const at = Date.now();
+      const since = runStartedAt(sessionId, seen?.key, at, seen?.text);
+      const command = runCommandText(sessionId);
       setRun((current) =>
-        current && current.command === command.text && current.since === since
+        current && current.command === command && current.since === since
           ? current
-          : { command: command.text, since },
+          : { command, since },
       );
-      setNow(Date.now());
+      setNow(at);
     };
     tick();
     const id = window.setInterval(tick, 1000);
