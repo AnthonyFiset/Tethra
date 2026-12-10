@@ -1,6 +1,7 @@
 // Window materials (../materials.ts) set the chrome's surface colours on the
 // root element, where they win over the stylesheet. The stylesheet names the
-// same colours as tokens, so the two have to agree.
+// same colours as tokens, so the two have to agree; and a material must leave
+// the terminal's own colours to the terminal theme.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -64,5 +65,13 @@ test("a see-through window gets the same surface colours with an alpha", () => {
         assert.ok(Math.abs(Number(parts[4]) - alphas[step]) < 1e-9, where);
       }
     }
+  }
+});
+
+test("a material sets the chrome's surface steps and nothing else", () => {
+  // In particular not the terminal's background: a value set on the root
+  // element beats every stylesheet, the theme's included.
+  for (const kind of ["opaque", "vibrant", "custom", "acrylic"] as const) {
+    assert.deepEqual(Object.keys(materialTokens(kind, 92)).sort(), SURFACE_STEPS, kind);
   }
 });

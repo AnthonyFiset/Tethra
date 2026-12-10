@@ -36,9 +36,12 @@ function rgba(hex: string, alpha: number): string {
 
 /**
  * The custom properties a window material sets on the root element, by name:
- * the terminal's background, always solid, and the chrome's surface steps,
- * solid for an opaque window and see-through at `chromeOpacity` percent for
- * the others.
+ * the chrome's surface steps, solid for an opaque window and see-through at
+ * `chromeOpacity` percent for the others.
+ *
+ * Only the chrome's. A value set on the root element beats every stylesheet,
+ * so the terminal's background is left to the terminal theme, which is
+ * always opaque.
  */
 export function materialTokens(
   kind: MaterialPref,
@@ -46,7 +49,6 @@ export function materialTokens(
 ): Record<string, string> {
   if (kind === "opaque") {
     return {
-      "--terminal-bg": SOLID.base,
       "--color-base": SOLID.base,
       "--color-surface": SOLID.surface,
       "--color-elevated": SOLID.elevated,
@@ -56,7 +58,6 @@ export function materialTokens(
   }
   const chromeA = chromeOpacity / 100;
   return {
-    "--terminal-bg": SOLID.base,
     "--color-base": rgba(SOLID.base, chromeA * 0.88),
     "--color-surface": rgba(SOLID.surface, chromeA),
     "--color-elevated": rgba(SOLID.elevated, Math.min(1, chromeA + 0.04)),
@@ -65,7 +66,7 @@ export function materialTokens(
   };
 }
 
-/** Sync CSS tokens for chrome translucency. Terminal uses --terminal-bg (always solid). */
+/** Sync CSS tokens for chrome translucency. The terminal keeps its theme's solid background. */
 export function applyMaterialCss(
   kind: MaterialPref = getMaterialPref(),
   chromeOpacity: number = getChromeOpacity(),
