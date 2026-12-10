@@ -212,6 +212,25 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.match(lastLine(neverCommitted.stdout), /^FAIL: bindings /);
   });
 
+  test("only ipc.ts may import @tauri-apps: not the mock, and not a file whose name starts like it", async (t) => {
+    const offenders = ["apps/ui/src/components/Panel.tsx", "apps/ui/src/lib/ipc.mock.ts", "apps/ui/src/lib/ipc.tsx"];
+    const runs = await Promise.all(
+      offenders.map((file) => {
+        const root = sandbox(t);
+        write(root, file, `import { listen } from "@tauri-apps/api/event";\n`);
+        return gate(root, ["--step", "ipc-confinement"]);
+      }),
+    );
+    for (const [index, file] of offenders.entries()) {
+      const { status, stdout, output } = runs[index];
+      assert.equal(status, 1, `${file} imports @tauri-apps and the step passed:\n${output}`);
+      assert.ok(stdout.includes(`\n${file}:1:import`), `the line is shown:\n${output}`);
+      assert.match(lastLine(stdout), /^FAIL: ipc-confinement /);
+    }
+    const clean = await gate(sandbox(t), ["--step", "ipc-confinement"]);
+    assert.equal(clean.status, 0, clean.output);
+  });
+
   test("off macOS the native terminal step says what it could not build or test", async (t) => {
     const root = sandbox(t);
     const [linux, mac] = await Promise.all([

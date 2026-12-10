@@ -59,16 +59,15 @@ step_bindings() {
 }
 
 step_ipc_confinement() {
-  local matches
-  matches="$(grep -RIn --include='*.ts' --include='*.tsx' '@tauri-apps/' apps/ui/src \
-    | grep -v 'apps/ui/src/lib/ipc.ts' || true)"
-  if [[ -n "$matches" ]]; then
-    echo "FAIL: Tauri imports must live only in apps/ui/src/lib/ipc.ts"
-    echo "$matches"
-    return 1
-  fi
-  if grep -n '@tauri-apps/' apps/ui/src/lib/ipc.mock.ts; then
-    echo "FAIL: ipc.mock.ts must not import @tauri-apps/*"
+  local elsewhere
+  # Every file but the one, ipc.mock.ts included: the mock is the IPC of the
+  # places that have no Tauri. The one file is exempt by its whole path, so
+  # that a neighbour named ipc.tsx is not.
+  elsewhere="$(grep -RIn --include='*.ts' --include='*.tsx' '@tauri-apps/' apps/ui/src \
+    | grep -v '^apps/ui/src/lib/ipc\.ts:' || true)"
+  if [[ -n "$elsewhere" ]]; then
+    echo "FAIL: @tauri-apps may be imported only in apps/ui/src/lib/ipc.ts"
+    echo "$elsewhere"
     return 1
   fi
 }
