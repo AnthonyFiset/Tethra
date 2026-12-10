@@ -23,3 +23,21 @@ export function shortenPath(cwd: string | undefined): string {
   const home = cwd.replace(/^\/Users\/[^/]+/, "~");
   return home.replace(/^\/home\/[^/]+/, "~");
 }
+
+/** Room a path gets in a block header, in characters. */
+const HEADER_PATH_MAX = 32;
+
+/**
+ * A directory for a block header. A long path loses its start, not its end:
+ * the directory the shell is in is named last, and what follows the path on
+ * the line (branch, exit status, times) must stay in view. The cut is made
+ * at a separator where there is one.
+ */
+export function headerPath(cwd: string | undefined): string {
+  const chars = Array.from(shortenPath(cwd));
+  if (chars.length <= HEADER_PATH_MAX) return chars.join("");
+  let tail = chars.slice(chars.length - (HEADER_PATH_MAX - 1));
+  const separator = tail.indexOf("/");
+  if (separator > 0 && separator < tail.length - 1) tail = tail.slice(separator);
+  return `…${tail.join("")}`;
+}

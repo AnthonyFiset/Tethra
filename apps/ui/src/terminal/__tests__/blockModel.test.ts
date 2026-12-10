@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
+import { headerPath } from "../blockChrome";
 import {
   exitTag,
   flowMatch,
@@ -302,4 +303,15 @@ test("text is drawn at the end of a row only where the row is blank", async (t) 
   assert.equal(tailBlank(grid, 1, grid.cols - 1), false);
   assert.equal(tailBlank(grid, 1, grid.cols + 1), false);
   assert.equal(tailBlank(grid, 1, 0), false);
+});
+
+test("a long path keeps its end, where the directory the shell is in is named", () => {
+  assert.equal(headerPath("/home/rig/proj"), "~/proj");
+  assert.equal(headerPath(undefined), "");
+  const deep = "/srv/www/releases/2026-12-10T15-27-04Z/app/services/billing/src";
+  // Cut at a separator, so no directory name is shown in part.
+  assert.equal(headerPath(deep), "…/app/services/billing/src");
+  assert.ok(Array.from(headerPath(deep)).length <= 32);
+  // One name longer than the room there is: its end is kept.
+  assert.equal(headerPath(`/${"x".repeat(60)}`), `…${"x".repeat(31)}`);
 });

@@ -2,7 +2,7 @@ import type { Terminal } from "@xterm/xterm";
 import { getTerminalBlocksUi } from "../lib/prefs";
 import type { BlockChromeSnapshot, BlockChromeEntry } from "./blocks";
 import { getBlockChromeSnapshot, sessionScreenApp } from "./blocks";
-import { formatBlockTime, formatDuration, shortenPath } from "./blockChrome";
+import { formatBlockTime, formatDuration, headerPath } from "./blockChrome";
 import { requestBlockMenu, runBlockAction } from "./blockMenuBridge";
 import {
   blockActions,
@@ -444,7 +444,7 @@ function buildHeader(block: BlockChromeEntry, isLive: boolean, rows: number): HT
   if (block.entry === "promptOnly") header.classList.add("is-idle");
 
   const metaBits: string[] = [];
-  const path = displaySafe(shortenPath(block.meta.cwd), 80);
+  const path = displaySafe(headerPath(block.meta.cwd), 80);
   if (path) metaBits.push(path);
   const branch = displaySafe(block.meta.gitBranch ?? "", 60);
   if (branch) metaBits.push(branch);
