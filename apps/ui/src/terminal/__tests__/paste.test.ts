@@ -17,6 +17,7 @@ import {
   askBeforeWriting,
   cancelPasteQuestion,
   getPasteQuestion,
+  middleClickPastes,
   pasteBusy,
   pasteTarget,
   pasteText,
@@ -475,6 +476,19 @@ test("a session without a terminal takes no paste", async () => {
   assert.equal(await pasteText("no-such-session", "ls", { source: "api" }), "rejected");
   setSessionMultiplexed("no-such-session", true);
   assert.deepEqual(pasteTarget("no-such-session"), { wrap: false, lineSafe: false });
+});
+
+test("a middle click pastes unless the program asked for the mouse", async (t) => {
+  const { sessionId, terminal } = await openSession(t);
+  assert.equal(middleClickPastes(sessionId), true);
+  // Every way a program asks for mouse reports: on press, with drags, with any motion.
+  for (const mode of [9, 1000, 1002, 1003]) {
+    await output(t, terminal, `${ESC}[?${mode}h`);
+    assert.equal(middleClickPastes(sessionId), false, `mode ${mode} on: the click is the program's`);
+    await output(t, terminal, `${ESC}[?${mode}l`);
+    assert.equal(middleClickPastes(sessionId), true, `mode ${mode} off again`);
+  }
+  assert.equal(middleClickPastes("no-such-session"), false);
 });
 
 test("after the answer the terminal is read again: a new reason is put to the user instead of being sent", async (t) => {

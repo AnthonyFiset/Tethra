@@ -21,6 +21,7 @@ import {
   setBlockOverlayHost,
 } from "./blockOverlay";
 import { PasteConfirmDialog } from "./PasteConfirmDialog";
+import { middleClickPastes, pasteText } from "./paste";
 import { TerminalFindBar } from "./TerminalFindBar";
 import { TerminalNotices } from "./TerminalNotices";
 
@@ -50,6 +51,11 @@ interface MenuState {
   x: number;
   y: number;
   selection: string;
+}
+
+/** Whether a mouse event landed on the terminal's own text area. */
+function onTerminalText(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(".xterm") !== null;
 }
 
 /**
@@ -84,6 +90,8 @@ export function TerminalView({
   findOpenRef.current = findOpen;
   const [menu, setMenu] = useState<MenuState | null>(null);
   const nativeMetal = isNativeMetalSession(sessionId);
+  /** The middle button went down on the terminal's text. */
+  const middlePressed = useRef(false);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -204,6 +212,11 @@ export function TerminalView({
     if (text) onPaste?.(text);
   }
 
+  async function pasteFromMiddleClick(): Promise<void> {
+    const text = await readClipboardText();
+    if (text) await pasteText(sessionId, text, { source: "middleClick" });
+  }
+
   function run(action: () => void): void {
     setMenu(null);
     // Defer so unmount doesn't cancel the paste/copy promise path.
@@ -255,6 +268,18 @@ export function TerminalView({
           event.stopPropagation();
           onPaste?.(text);
         }
+      }}
+      onMouseDown={(event) => {
+        middlePressed.current = event.button === 1 && onTerminalText(event.target);
+      }}
+      onMouseUp={(event) => {
+        if (event.button !== 1) return;
+        const pressedHere = middlePressed.current;
+        middlePressed.current = false;
+        if (!pressedHere || !onTerminalText(event.target)) return;
+        if (!middleClickPastes(sessionId)) return;
+        event.preventDefault();
+        void pasteFromMiddleClick().catch(() => undefined);
       }}
       onContextMenu={(event) => {
         event.preventDefault();

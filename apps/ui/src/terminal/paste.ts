@@ -133,6 +133,15 @@ export function pasteTarget(sessionId: string): PasteTarget {
 }
 
 /**
+ * Whether a middle click on the session's terminal pastes the clipboard. A
+ * program that asked for mouse reports gets the click itself.
+ */
+export function middleClickPastes(sessionId: string): boolean {
+  const port = ports.get(sessionId);
+  return port !== undefined && port.ctx.terminal.modes.mouseTrackingMode === "none";
+}
+
+/**
  * Whether the shell at the session's prompt itself reported that it takes a
  * bracketed paste, and the terminal is bracketing. This is the only state in
  * which text that came out of the terminal may be written back with a line
