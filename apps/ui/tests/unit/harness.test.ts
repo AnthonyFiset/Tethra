@@ -24,6 +24,7 @@ test("browser globals that exist: window, self, storage, navigator", () => {
   assert.notEqual(sessionStorage, localStorage);
 
   assert.equal(navigator.platform, "MacIntel", "the same platform on every machine");
+  assert.equal(navigator.language, "en-US");
   assert.match(navigator.userAgent, /AppleWebKit/);
   assert.doesNotMatch(navigator.userAgent, /Chrome|Chromium/);
 });
