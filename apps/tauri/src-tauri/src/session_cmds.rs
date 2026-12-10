@@ -91,7 +91,7 @@ pub async fn vault_note_activity(state: State<'_, AppState>) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
 
@@ -261,6 +261,99 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Reporting activity is for the handler of a person's own key press,
+    /// click, scroll or paste, and for nothing else in this crate. A helper
+    /// that `terminal_input` calls, the output pump, a transfer and a timer
+    /// all run with nobody there, so no other source file names a reporter.
+    /// The glue for the native view may, in one place: the arm for the event
+    /// the view sends on the person's own input, calling the reporter by its
+    /// full path. The view sends no such event yet, and `UserActivity` is the
+    /// name accepted for it. No other arm may: bytes for the PTY, a change of
+    /// size or focus and what a program printed come without a key being
+    /// pressed, and an action the person picks comes with a key or a click
+    /// that `UserActivity` has reported already.
+    #[test]
+    fn only_the_handler_of_a_persons_input_reports_activity() {
+        const PERSONS_INPUT: [&str; 1] = ["UserActivity"];
+
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut read = Vec::new();
+        for path in rust_sources(&src) {
+            let name = path.strip_prefix(&src).unwrap().to_string_lossy();
+            let source = std::fs::read_to_string(&path).unwrap();
+            match &*name {
+                // Defines the reporters.
+                "session_cmds.rs" => {}
+                "native_terminal.rs" => {
+                    let mut pieces = source.split("NativeTerminalEvent::");
+                    assert_no_reporter(pieces.next().unwrap_or_default(), &name);
+                    for piece in pieces {
+                        let (arm, rest) = arm_and_rest(piece);
+                        let event: String =
+                            arm.chars().take_while(|c| c.is_alphanumeric()).collect();
+                        if !PERSONS_INPUT.contains(&event.as_str()) {
+                            assert_no_reporter(arm, &format!("the native view's {event} event"));
+                        }
+                        assert_no_reporter(rest, &name);
+                    }
+                }
+                _ => {
+                    // Registering the command is not calling it.
+                    let source = source.replace("session_cmds::vault_note_activity,", "");
+                    assert_no_reporter(&source, &name);
+                }
+            }
+            read.push(name.into_owned());
+        }
+        for file in ["lib.rs", "native_terminal.rs", "session_cmds.rs"] {
+            assert!(
+                read.iter().any(|name| name == file),
+                "{file} was not read: point this check at the crate's sources"
+            );
+        }
+    }
+
+    fn assert_no_reporter(source: &str, place: &str) {
+        for reporter in ["note_user_activity", "note_activity", "ActivityClock"] {
+            assert!(
+                !source.contains(reporter),
+                "{place} names {reporter}. Activity is a person's own key press, click, scroll \
+                 or paste, reported by the handler of that event and by nothing else: whatever \
+                 happens without one would keep the vault unlocked with nobody there"
+            );
+        }
+    }
+
+    /// Splits the text after an event's name into the match arm it opens and
+    /// what follows that arm. The arms of the handler start eight spaces in,
+    /// so an arm ends before the first line that starts further out.
+    fn arm_and_rest(piece: &str) -> (&str, &str) {
+        const ARM_INDENT: usize = 8;
+        let mut end = 0;
+        for (index, line) in piece.split_inclusive('\n').enumerate() {
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            if index > 0 && indent < ARM_INDENT && !line.trim().is_empty() {
+                break;
+            }
+            end += line.len();
+        }
+        piece.split_at(end)
+    }
+
+    /// Every `.rs` file under `dir`.
+    fn rust_sources(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(rust_sources(&path));
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+        found
     }
 
     /// The text from `start` up to the next `end`. Panics when either is
