@@ -493,6 +493,18 @@ impl NativeTerminalManager {
         });
     }
 
+    /// Makes the next `frames` frames of a session's view fail, so a test can
+    /// drive what the view does about failed frames. Debug builds only.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn fail_next_frames(&self, session_id: Uuid, frames: u32) {
+        on_main_sync("fail next frames", (), move |_mtm| {
+            if let Some(entry) = main_views().lock().map.get(&session_id) {
+                entry.view.fail_next_frames(frames);
+            }
+        });
+    }
+
     /// Hide or restore all native views (used while HTML modals / Command
     /// Palette / Launcher / Settings overlay the window).
     pub fn set_all_hidden(&self, hidden: bool) {

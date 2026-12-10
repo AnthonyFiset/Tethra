@@ -753,6 +753,13 @@ impl TethraMetalTerminalView {
         }
     }
 
+    /// Makes this view's next `frames` frames fail; see
+    /// [`RenderFaultGate::fail_next`].
+    #[cfg(debug_assertions)]
+    pub fn fail_next_frames(&self, frames: u32) {
+        self.ivars().render_faults.fail_next(frames);
+    }
+
     fn draw_frame(&self, bounds: NSRect) {
         let ivars = self.ivars();
         ivars.shared.dirty.store(false, Ordering::Relaxed);

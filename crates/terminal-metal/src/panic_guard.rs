@@ -82,12 +82,17 @@ pub enum FrameOutcome {
 #[derive(Debug, Default)]
 pub struct RenderFaultGate {
     consecutive: Cell<u32>,
+    /// Frames left to fail on purpose; see [`RenderFaultGate::fail_next`].
+    #[cfg(debug_assertions)]
+    forced: Cell<u32>,
 }
 
 impl RenderFaultGate {
     pub const fn new() -> Self {
         Self {
             consecutive: Cell::new(0),
+            #[cfg(debug_assertions)]
+            forced: Cell::new(0),
         }
     }
 
@@ -97,6 +102,8 @@ impl RenderFaultGate {
             return FrameOutcome::Suspended;
         }
         let drawn = contained(what, false, || {
+            #[cfg(debug_assertions)]
+            self.fail_if_asked();
             frame();
             true
         });
@@ -123,6 +130,27 @@ impl RenderFaultGate {
     /// the old geometry.
     pub fn rearm(&self) {
         self.consecutive.set(0);
+    }
+}
+
+/// No renderer fault is left to make a frame fail, so this is how a test
+/// drives what a view does about failed frames. Debug builds only: the app
+/// that ships has no such switch.
+#[cfg(debug_assertions)]
+impl RenderFaultGate {
+    /// Makes the next `frames` frames that are attempted panic before they
+    /// draw. A view that has stopped drawing attempts none, so it uses none
+    /// up.
+    pub fn fail_next(&self, frames: u32) {
+        self.forced.set(frames);
+    }
+
+    fn fail_if_asked(&self) {
+        let left = self.forced.get();
+        if left > 0 {
+            self.forced.set(left - 1);
+            panic!("a frame was made to fail");
+        }
     }
 }
 
@@ -245,5 +273,36 @@ mod tests {
             gate.run("test: gate rearms", || panic!("on purpose")),
             FrameOutcome::Faulted
         );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn frames_made_to_fail_count_like_any_failed_frame() {
+        let gate = RenderFaultGate::new();
+        let drawn = Cell::new(0);
+        let frame = || drawn.set(drawn.get() + 1);
+
+        // One per attempted frame, and the frame itself does not run.
+        gate.fail_next(2);
+        assert_eq!(gate.run("test: made to fail", frame), FrameOutcome::Faulted);
+        assert_eq!(gate.run("test: made to fail", frame), FrameOutcome::Faulted);
+        assert_eq!(gate.run("test: made to fail", frame), FrameOutcome::Drawn);
+        assert_eq!(drawn.get(), 1);
+
+        // A stopped view attempts nothing, so it uses none up: the two that
+        // are left are still there when it tries again.
+        gate.fail_next(5);
+        assert_eq!(gate.run("test: made to fail", frame), FrameOutcome::Faulted);
+        assert_eq!(gate.run("test: made to fail", frame), FrameOutcome::Faulted);
+        assert_eq!(gate.run("test: made to fail", frame), FrameOutcome::Tripped);
+        assert_eq!(
+            gate.run("test: made to fail", frame),
+            FrameOutcome::Suspended
+        );
+        gate.rearm();
+        assert_eq!(gate.run("test: made to fail", frame), FrameOutcome::Faulted);
+        assert_eq!(gate.run("test: made to fail", frame), FrameOutcome::Faulted);
+        assert_eq!(gate.run("test: made to fail", frame), FrameOutcome::Drawn);
+        assert_eq!(drawn.get(), 2);
     }
 }

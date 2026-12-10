@@ -523,6 +523,84 @@ mod probe {
             self.manager.dispose_session(id);
         }
 
+        /// Feeds output that does not scroll, `times` over, from another
+        /// thread the way the output pump does. Each one asks for a redraw
+        /// in a main-queue block.
+        #[cfg(debug_assertions)]
+        fn redraw_from_output(&self, id: Uuid, times: usize) {
+            for _ in 0..times {
+                let manager = Arc::clone(&self.manager);
+                std::thread::spawn(move || manager.feed_output(id, b"\x1b[0m"))
+                    .join()
+                    .unwrap();
+                pump();
+            }
+        }
+
+        /// What a view does about frames that fail: after three in a row it
+        /// stops drawing and says so once, output still reaches the terminal,
+        /// and it tries again when the pane changes size.
+        ///
+        /// No renderer fault is left to make a frame fail, so the frames are
+        /// made to fail, which only a debug build can do.
+        #[cfg(debug_assertions)]
+        fn render_faults(&mut self) {
+            let id = self.session(120, 40);
+            let _ = self.manager.attach_to_window(
+                id,
+                self.window,
+                rect(224.0, 68.0, 608.0, 717.0),
+                true,
+            );
+            let before = self.render_faults.load(Ordering::SeqCst);
+            let reported = |probe: &Self| probe.render_faults.load(Ordering::SeqCst) - before;
+
+            // Three failed frames stop the view. It then attempts no frame,
+            // so the three more it is asked to fail stay unused.
+            self.manager.fail_next_frames(id, 3);
+            self.redraw_from_output(id, 5);
+            let stopped = reported(self);
+            self.manager.fail_next_frames(id, 3);
+            self.redraw_from_output(id, 5);
+            let while_stopped = reported(self);
+            self.check(
+                "render-faults/stops-and-says-so-once",
+                stopped == 1 && while_stopped == 1,
+                format!(
+                    "RenderFault events after 3 failed frames in 5 redraws: {stopped}; \
+                     after 5 more redraws with 3 more frames to fail: {while_stopped}"
+                ),
+            );
+
+            let manager = Arc::clone(&self.manager);
+            std::thread::spawn(move || manager.feed_output(id, b"WHILE-STOPPED\r\n"))
+                .join()
+                .unwrap();
+            pump();
+            let text = self.manager.recent_text(id, 1000);
+            self.check(
+                "render-faults/output-still-arrives",
+                text.contains("WHILE-STOPPED"),
+                format!("the last lines of the terminal while its view is stopped: {text:?}"),
+            );
+
+            // A new pane size is another try. The three frames still waiting
+            // to fail are attempted now, so the view stops and says so again.
+            let resized = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 700.0, 500.0), true);
+            self.redraw_from_output(id, 5);
+            let after_resize = reported(self);
+            self.check(
+                "render-faults/new-size-tries-again",
+                resized.is_ok() && after_resize == 2,
+                format!("set_frame(700x500) {resized:?}; RenderFault events {after_resize}"),
+            );
+
+            let _ = self.take_resizes();
+            self.manager.dispose_session(id);
+        }
+
         /// A panic below an AppKit callback or a main-queue block must not
         /// leave this crate: the first is undefined behaviour, the second
         /// aborts the process.
@@ -655,6 +733,11 @@ mod probe {
         }
         if selected("short-pane") {
             probe.short_pane();
+            groups += 1;
+        }
+        #[cfg(debug_assertions)]
+        if selected("render-faults") {
+            probe.render_faults();
             groups += 1;
         }
         if selected("containment") {
