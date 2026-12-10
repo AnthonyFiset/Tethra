@@ -1116,6 +1116,65 @@ fn head_in_a_git_directory_others_can_write_is_not_read() {
 // Tabs on an SSH host: the command the app sends, and the hidden tmux server
 // ---------------------------------------------------------------------------
 
+/// What a prompt framework does in the user's rc file: it sets its options
+/// inside a function, and its prompt calls a function. The app's start-up
+/// files run before the user's; if they leave `localoptions` on, zsh puts
+/// every option back when the function returns, and the prompt shows the
+/// call instead of its output.
+#[test]
+fn zsh_options_survive_the_ssh_wrapper() {
+    const FRAMEWORK: &str = "lab_framework() { setopt prompt_subst auto_cd }
+lab_framework
+lab_tag() { print -n 'tag-ok ' }
+PS1='$(lab_tag)zp%% '
+";
+    let mut problems = Vec::new();
+    for place in Place::ALL {
+        let Some(mut lab) = Lab::open(Setup {
+            rc: FRAMEWORK,
+            ..Setup::ssh(Shell::Zsh, place)
+        }) else {
+            return;
+        };
+        let turn = lab.run_line(
+            "print -r -- \"subst=${options[promptsubst]} autocd=${options[autocd]} localoptions=${options[localoptions]}\"",
+        );
+        let (options, prompt) = match place {
+            // The output follows its mark, and the turn ends with the
+            // prompt that follows the command.
+            Place::Direct => {
+                let output = turn.mark("133;C").expect("output mark").end;
+                let output = String::from_utf8_lossy(&turn.bytes[output..]).into_owned();
+                let text = turn.text();
+                let prompt = text.rsplit(['\r', '\n']).next().unwrap_or_default();
+                (
+                    output.lines().next().unwrap_or_default().to_owned(),
+                    prompt.to_owned(),
+                )
+            }
+            Place::Tmux => {
+                let screen = lab.screen();
+                let options = screen.iter().find(|row| row.starts_with("subst="));
+                (
+                    options.cloned().unwrap_or_default(),
+                    screen.last().cloned().unwrap_or_default(),
+                )
+            }
+        };
+        if options.trim_end() != "subst=on autocd=on localoptions=off" {
+            problems.push(format!(
+                "{place:?}: the user's rc file set two options in a function; at the prompt: {options}"
+            ));
+        }
+        if !prompt.contains("tag-ok zp%") || prompt.contains("lab_tag") {
+            problems.push(format!(
+                "{place:?}: the prompt shows the call, not its output: {prompt:?}"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// What the alert hook of a project tab writes for a session, once it has.
 fn alert_file(lab: &Lab, session: &str) -> Option<String> {
     fs::read_to_string(lab.home().join(".tethra/alerts").join(session)).ok()

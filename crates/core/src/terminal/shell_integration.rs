@@ -267,7 +267,6 @@ case "$_base" in
     fi
     # Login files: Homebrew PATH usually lives in ~/.zprofile, not ~/.zshrc.
     {{
-      printf '%s\n' 'emulate -L zsh'
       printf '%s\n' '[ -f "'"$_user_zdot"'/.zprofile" ] && source "'"$_user_zdot"'/.zprofile"'
       printf '%s\n' '[ -f "'"$_user_zdot"'/.zlogin" ] && source "'"$_user_zdot"'/.zlogin"'
     }} > "$_td/.zprofile"
@@ -454,6 +453,17 @@ mod tests {
         assert!(cmd.contains("_user_zdot"));
         assert!(cmd.contains(".zprofile"));
         assert!(cmd.contains("-l -i"));
+    }
+
+    /// The generated zsh start-up files run before the user's and must leave
+    /// the shell's options as they found them. `emulate -L` at the top of
+    /// one switches `localoptions` on for the whole session, and zsh then
+    /// undoes every option a function of the user's sets.
+    #[test]
+    fn default_wrapper_leaves_zsh_options_alone() {
+        assert!(!ssh_default_wrapper_command().contains("emulate"));
+        assert!(!ssh_zsh_wrapper_command().contains("emulate"));
+        assert!(!ZSH_INTEGRATION.contains("emulate"));
     }
 
     #[test]
