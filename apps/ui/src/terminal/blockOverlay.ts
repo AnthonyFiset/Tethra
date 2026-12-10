@@ -208,9 +208,7 @@ function syncBlockOverlay(sessionId: string): void {
   // function only draws the answer.
   const covers = planRowCovers(coverGridOf(terminal), snapshot);
   const headerRow = new Map<string, number>();
-  for (const cover of covers) {
-    if (cover.blockId != null) headerRow.set(cover.blockId, cover.row);
-  }
+  for (const cover of covers) headerRow.set(cover.blockId, cover.row);
 
   for (const block of snapshot.blocks) {
     // No confident cover → no chrome (never paint over output).
@@ -221,18 +219,6 @@ function syncBlockOverlay(sessionId: string): void {
       snapshot,
       headerRow.get(block.id) ?? null,
     );
-  }
-
-  for (const cover of covers) {
-    if (cover.blockId != null) continue;
-    const rect = lineRect(terminal, root, cover.row);
-    if (!rect) continue;
-    const blank = document.createElement("div");
-    blank.className = "tethra-block-overlay-blank";
-    blank.style.top = `${rect.top}px`;
-    blank.style.height = `${rect.height}px`;
-    applyHorizontal(blank, rect.left, rect.width);
-    root.appendChild(blank);
   }
 }
 

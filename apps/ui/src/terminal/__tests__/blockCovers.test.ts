@@ -117,40 +117,36 @@ test("text typed at the prompt stays under the live prompt's header", async (t) 
   );
 });
 
-test(
-  "a row that only looks like a prompt is never hidden",
-  { todo: "rows shaped like a prompt are still painted blank" },
-  async (t) => {
-    const { replay } = await open(t);
-    const hiddenWithoutAMark: string[] = [];
-    for (const line of NESTED_SHELL_SESSION.lines) {
-      await replay.play(line);
-      for (const hidden of hiddenRows(replay)) {
-        if (!hidden.marked && !hiddenWithoutAMark.includes(hidden.text)) {
-          hiddenWithoutAMark.push(hidden.text);
-        }
+test("a row that only looks like a prompt is never hidden", async (t) => {
+  const { replay } = await open(t);
+  const hiddenWithoutAMark: string[] = [];
+  for (const line of NESTED_SHELL_SESSION.lines) {
+    await replay.play(line);
+    for (const hidden of hiddenRows(replay)) {
+      if (!hidden.marked && !hiddenWithoutAMark.includes(hidden.text)) {
+        hiddenWithoutAMark.push(hidden.text);
       }
     }
+  }
 
-    // The look-alike rows are on screen, so the check below is not empty.
-    const grid = coverGridOf(replay.terminal);
-    const screen: string[] = [];
-    for (let row = grid.viewportStart; row <= grid.viewportEnd; row++) {
-      screen.push(grid.rowText(row));
-    }
-    for (const text of [
-      "root@web1:~# apt update",
-      "deploy@web1:/srv/app$ git pull",
-      "user@host:~$ ls",
-      "~/proj",
-      "root@web1:~# echo step one",
-      "root@web1:~# ls",
-      "root@web1:~# id -un >/dev/null",
-      "root@web1:~# exit",
-    ]) {
-      assert.ok(screen.includes(text), `the screen shows ${JSON.stringify(text)}`);
-    }
+  // The look-alike rows are on screen, so the check below is not empty.
+  const grid = coverGridOf(replay.terminal);
+  const screen: string[] = [];
+  for (let row = grid.viewportStart; row <= grid.viewportEnd; row++) {
+    screen.push(grid.rowText(row));
+  }
+  for (const text of [
+    "root@web1:~# apt update",
+    "deploy@web1:/srv/app$ git pull",
+    "user@host:~$ ls",
+    "~/proj",
+    "root@web1:~# echo step one",
+    "root@web1:~# ls",
+    "root@web1:~# id -un >/dev/null",
+    "root@web1:~# exit",
+  ]) {
+    assert.ok(screen.includes(text), `the screen shows ${JSON.stringify(text)}`);
+  }
 
-    assert.deepEqual(hiddenWithoutAMark, []);
-  },
-);
+  assert.deepEqual(hiddenWithoutAMark, []);
+});

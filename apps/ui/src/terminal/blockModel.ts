@@ -22,8 +22,8 @@ export interface CoverGrid {
 /** One screen row the overlay hides behind an opaque element. */
 export interface RowCover {
   row: number;
-  /** The block whose header is drawn on the row; null: the row is painted blank. */
-  blockId: string | null;
+  /** The block whose header is drawn on the row. */
+  blockId: string;
 }
 
 export function coverGridOf(terminal: Terminal): CoverGrid {
@@ -37,8 +37,11 @@ export function coverGridOf(terminal: Terminal): CoverGrid {
 }
 
 /**
- * Every row the overlay hides for this snapshot: at most one header row per
- * block, then the rows painted blank.
+ * Every row the overlay hides for this snapshot: at most one per block, under
+ * that block's header. A row no block claimed is never hidden, whatever its
+ * text looks like: a line shaped like a prompt can be real output (a nested
+ * shell after `sudo -i`, `docker exec` or `ssh`, a pasted transcript, a bare
+ * path), and hiding it hides what the user ran.
  */
 export function planRowCovers(
   grid: CoverGrid,
@@ -69,45 +72,7 @@ export function planRowCovers(
     if (row != null) covers.push({ row, blockId: block.id });
   }
 
-  // Raw "root@host:~#" rows leak between styled blocks whenever their
-  // covers die: bash tab-completion reprints the PS1, tmux redraws restore
-  // old prompt lines, and `clear` DISPOSES block markers so finished
-  // blocks' chrome vanishes mid-session (the "shows all the details"
-  // glitch during apt). Blank every unused STRICT prompt row across the
-  // whole viewport, composing or running — output rows are safe: only
-  // user@host / ornament-~ prompt shapes qualify.
-  const activeBlock = snapshot.blocks.find((b) => b.kind === "active");
-  if (activeBlock && !snapshot.running && !snapshot.uncoverLivePrompt) {
-    for (let y = grid.viewportStart; y <= grid.viewportEnd; y++) {
-      if (usedRows.has(y)) continue;
-      const raw = grid.rowText(y);
-      if (!raw.trim()) continue;
-      if (!strictPromptRow(raw)) continue;
-      usedRows.add(y);
-      covers.push({ row: y, blockId: null });
-    }
-  }
-
   return covers;
-}
-
-/**
- * Much stricter than lineLooksLikePrompt: only unmistakable PS1 shapes.
- * Used for blanking — a false positive here would hide real output, so
- * the loose "glyph somewhere in the head" branch is deliberately absent
- * (ls -l symlink arrows contain ">" and must never be blanked).
- */
-function strictPromptRow(raw: string): boolean {
-  const t = raw.trimEnd();
-  if (!t) return false;
-  if (/^[\w.-]+@[\w.-]+:[^\s]*[#\$](?:\s|$)/.test(t)) return true;
-  if (/^[\w.-]+@[\w.-]+[^\n]{0,60}[$#%❯](?:\s|$)/.test(t)) return true;
-  const line = t.replace(/^[·•∙▲▶►▸☛➢✩★◆◇○●]\s*/u, "").trimStart();
-  if (/^~(?:\/\S*)?\s*[$#%❯>]?\s*$/.test(line)) return true;
-  // "~ ❯ ls" style (path + glyph + short typed text) — the glyph is required,
-  // so multi-column output rows never qualify.
-  if (/^~(?:\/\S*)?\s+[$#%❯]\s+\S[^\n]{0,160}$/.test(line)) return true;
-  return false;
 }
 
 /**
