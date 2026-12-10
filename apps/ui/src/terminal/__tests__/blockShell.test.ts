@@ -1,0 +1,511 @@
+// The block model on sessions whose marks are verified (../blocks.ts): real
+// zsh and bash sessions recorded with the version 2 hooks go through the real
+// terminal and the real tracker, mark by mark, the way the app delivers them.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+
+import {
+  debugBlockState,
+  getBlockChromeSnapshot,
+  lastBlockCommand,
+  noteSubmittedCommand,
+  paneBusy,
+  readActiveShellInputLine,
+  rerunBlock,
+  seedPromptState,
+  sessionHasRunningCommand,
+  sessionRunsScreenCommand,
+  sessionScreenApp,
+  setBlockRerunHandler,
+} from "../blocks";
+import {
+  cursorRow,
+  replacedRows,
+  rowText,
+  screenText,
+  seenBlocks,
+  statusRails,
+  type SeenBlock,
+} from "./blockInspect";
+import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
+import {
+  openMarkedReplay,
+  type MarkedReplay,
+  type MarkedReplayOptions,
+} from "./blockReplay";
+
+let sessions = 0;
+
+async function open(
+  t: TestContext,
+  name: string,
+  options?: MarkedReplayOptions,
+): Promise<MarkedReplay> {
+  const replay = await openMarkedReplay(SHELL_RECORDINGS[name], `shell-${++sessions}`, options);
+  t.after(() => replay.close());
+  return replay;
+}
+
+const ran = (
+  label: string,
+  rows: [number, number] | null,
+  exit: number | null,
+  source = "shell",
+): SeenBlock => ({ entry: "command", label, source, rows, exit });
+/** A prompt that was left without running anything. */
+const left = (label: string, rows: [number, number]): SeenBlock => ({
+  entry: "promptOnly",
+  label,
+  source: label === "" ? "none" : "screen",
+  rows,
+  exit: null,
+});
+
+const LONG = `echo ${Array.from({ length: 24 }, (_, i) => `word${String(i).padStart(2, "0")}`).join(" ")}`;
+const NESTED_SHELL = "PS1='root@web1:~# ' bash --norc --noprofile -i";
+
+// For every recording: the blocks after the whole session, and the rows the
+// overlay replaces then (a header per command, a blank where a prompt was left
+// empty, the live prompt).
+const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, number, number]> }> = {
+  // `cd sr`, Tab, Enter: the shell ran `cd src`.
+  z01_tabdir: {
+    blocks: [ran("cd src", [0, 0], 0), ran("echo there", [1, 1], 0)],
+    replaced: [["header", 0, 0], ["header", 1, 1], ["live", 3, 3]],
+  },
+  // A command line longer than the terminal is wide: zle breaks it itself.
+  z02_wrapped: {
+    blocks: [ran(LONG, [0, 1], 0), ran("echo after", [4, 4], 0)],
+    replaced: [["header", 0, 1], ["header", 4, 4], ["live", 6, 6]],
+  },
+  // A loop typed on three lines, with zsh's continuation prompts.
+  z04_multiline: {
+    blocks: [ran("for i in 1 2 3; do\necho $i\ndone", [0, 2], 0), ran("ls", [6, 6], 0)],
+    replaced: [["header", 0, 2], ["header", 6, 6], ["live", 8, 8]],
+  },
+  // hist_verify: `!!` and Enter only puts `echo hi` on a new prompt.
+  z06_histverify: {
+    blocks: [ran("echo hi", [0, 0], 0), left("!!", [2, 2]), ran("echo hi", [3, 3], 0), ran("echo there", [5, 5], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["header", 3, 3], ["header", 5, 5], ["live", 7, 7]],
+  },
+  // `!!` runs at once; zsh echoes the expansion on the row below.
+  z07_bangbang: {
+    blocks: [ran("echo hi", [0, 0], 0), ran("echo hi", [2, 3], 0, "shellRelocated"), ran("echo there", [5, 5], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 3], ["header", 5, 5], ["live", 7, 7]],
+  },
+  // Enter on an empty prompt, then Ctrl+C on a half-typed line.
+  z09_empty_ctrlc: {
+    blocks: [left("", [0, 0]), left("half typed", [1, 1]), ran("echo ok", [2, 2], 0)],
+    replaced: [["blank", 0, 0], ["header", 1, 1], ["header", 2, 2], ["live", 4, 4]],
+  },
+  // Output that does not end its last line.
+  z10_partial: {
+    blocks: [ran("printf foo", [0, 0], 0), ran("echo next", [2, 2], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]],
+  },
+  // A right prompt on the command's row.
+  z12_rprompt: {
+    blocks: [ran("echo rp", [0, 0], 0), ran("echo there", [2, 2], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]],
+  },
+  // A prompt of two rows.
+  z13_twoline: {
+    blocks: [ran("echo two-line", [0, 1], 0), ran("false", [3, 4], 1)],
+    replaced: [["header", 0, 1], ["header", 3, 4], ["live", 5, 6]],
+  },
+  // Ctrl+L while typing: the screen is cleared and the prompt drawn again on
+  // the first row. The rows `echo before` ran on were erased.
+  z14_ctrl_l: {
+    blocks: [ran("echo before", null, 0), ran("echo partial", [0, 0], 0)],
+    replaced: [["header", 0, 0], ["live", 2, 2]],
+  },
+  // An alias, and a line that starts with a space.
+  z15_alias_space: {
+    blocks: [ran("ll", [0, 0], 0), ran(" echo secret", [2, 2], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]],
+  },
+  // The window is resized while a line is being typed.
+  z18_resize: {
+    blocks: [ran("echo one", [0, 0], 0), ran("echo partial", [2, 2], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]],
+  },
+  // A transient prompt: two rows while typing, redrawn as one when accepted.
+  z19_transient: {
+    blocks: [ran("echo transient", [0, 0], 0), ran("false", [2, 2], 1)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["live", 3, 4]],
+  },
+  // Spelling correction: `gti` was typed, zsh asked and ran `git`. The rows
+  // show `gti status -sb`, and that is what the header that replaces them says.
+  z20_correct: {
+    blocks: [ran("gti status -sb", [0, 0], 0, "screen"), ran("echo done", [5, 5], 0)],
+    replaced: [["header", 0, 0], ["header", 5, 5], ["live", 7, 7]],
+  },
+  // A here-document: three typed rows.
+  z22_heredoc: {
+    blocks: [ran("cat <<EOF\nbody 50%; x\nEOF", [0, 2], 0), ran("echo after", [4, 4], 0)],
+    replaced: [["header", 0, 2], ["header", 4, 4], ["live", 6, 6]],
+  },
+  z24_failed_then_ok: {
+    blocks: [ran("false", [0, 0], 1), ran("true", [1, 1], 0), ran("sh -c 'exit 3'", [2, 2], 3)],
+    replaced: [["header", 0, 0], ["header", 1, 1], ["header", 2, 2], ["live", 3, 3]],
+  },
+  // bash runs nothing for a comment line.
+  b01_comment: {
+    blocks: [left("# hello", [0, 0]), ran("echo after", [1, 1], 0)],
+    replaced: [["header", 0, 0], ["header", 1, 1], ["live", 3, 3]],
+  },
+  // bash 3.2 reports a line that only runs a subshell after it ran.
+  b02_subshell: {
+    blocks: [ran("( cd /tmp; echo sub )", [0, 0], 0), ran("false", [2, 2], 1), ran("echo after", [3, 3], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["header", 3, 3], ["live", 5, 5]],
+  },
+  // bash reports a loop typed on three lines as one line.
+  b04_multiline: {
+    blocks: [ran("for i in 1 2 3; do echo $i; done", [0, 2], 0), ran("ls", [6, 6], 0)],
+    replaced: [["header", 0, 2], ["header", 6, 6], ["live", 8, 8]],
+  },
+  // bash draws its prompt right after output that did not end its line: the
+  // second prompt starts in the middle of row 1, which is never replaced.
+  b05_partial: {
+    blocks: [ran("printf foo", [0, 0], 0), ran("echo next", [1, 1], 0)],
+    replaced: [["header", 0, 0], ["live", 3, 3]],
+  },
+  // HISTCONTROL=ignoreboth: a repeated line, then a line bash did not save
+  // (it starts with a space) and reports only in part.
+  b07_histcontrol: {
+    blocks: [ran("echo a", [0, 0], 0), ran("echo a", [2, 2], 0), ran("echo spaced", [4, 4], 0), ran("echo b", [6, 6], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["header", 4, 4], ["header", 6, 6], ["live", 8, 8]],
+  },
+  b08_bangbang: {
+    blocks: [ran("echo hi", [0, 0], 0), ran("echo hi", [2, 3], 0, "shellRelocated"), ran("echo there", [5, 5], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 3], ["header", 5, 5], ["live", 7, 7]],
+  },
+  // Ctrl+C on a running command: exit status 130.
+  b10_ctrlc: {
+    blocks: [ran("sleep 5", [0, 0], 130), ran("echo ok", [2, 2], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]],
+  },
+  // bash 3.2 does not keep a here-document's body: it reports the first line
+  // and says the report is partial. The header still replaces all three rows.
+  b12_heredoc: {
+    blocks: [ran("cat <<EOF", [0, 2], 0), ran("echo after", [4, 4], 0)],
+    replaced: [["header", 0, 2], ["header", 4, 4], ["live", 6, 6]],
+  },
+  // histverify: readline shows the expansion on a fresh prompt below.
+  b13_histverify: {
+    blocks: [ran("echo hi", [0, 0], 0), left("!!", [2, 2]), ran("echo hi", [3, 3], 0), ran("echo there", [5, 5], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["header", 3, 3], ["header", 5, 5], ["live", 7, 7]],
+  },
+};
+
+for (const [name, expected] of Object.entries(EXPECTED)) {
+  test(`${name}: every block has the shell's own command, on its own rows`, async (t) => {
+    const replay = await open(t, name);
+    await replay.play();
+    assert.deepEqual(seenBlocks(replay.sessionId), expected.blocks);
+    assert.deepEqual(replacedRows(replay.sessionId), expected.replaced);
+  });
+}
+
+test("where the screen shows other text than the shell ran, that is counted", async (t) => {
+  const corrected = await open(t, "z20_correct");
+  await corrected.play();
+  assert.equal(debugBlockState(corrected.sessionId).disagreements, 1);
+
+  const plain = await open(t, "z01_tabdir");
+  await plain.play();
+  assert.equal(debugBlockState(plain.sessionId).disagreements, 0);
+});
+
+test("a command's output is its rows as text: wraps joined, no end-of-line mark, cut where it ended", async (t) => {
+  const output = async (name: string): Promise<string[]> => {
+    const replay = await open(t, name);
+    await replay.play();
+    return (getBlockChromeSnapshot(replay.sessionId)?.blocks ?? [])
+      .filter((b) => b.entry === "command")
+      .map((b) => b.outputText);
+  };
+  // 163 characters of output on a terminal 100 wide: one line, not two.
+  assert.deepEqual(await output("z02_wrapped"), [LONG.slice(5), "after"]);
+  assert.deepEqual(await output("z04_multiline"), ["1\n2\n3", "README.md       src"]);
+  // zsh marks the unfinished line with an inverse `%`; it is not output.
+  assert.deepEqual(await output("z10_partial"), ["foo", "next"]);
+  // bash starts its prompt right after `foo`, on the same row.
+  assert.deepEqual(await output("b05_partial"), ["foo", "next"]);
+  // Reported late: `sub` was printed before the command start arrived.
+  assert.deepEqual(await output("b02_subshell"), ["sub", "", "after"]);
+  assert.deepEqual(await output("z22_heredoc"), ["body 50%; x", "after"]);
+});
+
+test("a block's times are when its marks arrived", async (t) => {
+  let now = 1_000_000;
+  const replay = await open(t, "b02_subshell", { clock: () => (now += 500) });
+  await replay.play();
+  const blocks = getBlockChromeSnapshot(replay.sessionId)?.blocks.filter((b) => b.entry === "command");
+  assert.ok(blocks);
+  // Reported after it ran: when it started is not known.
+  assert.equal(blocks[0].meta.startedAt, null);
+  for (const block of blocks.slice(1)) {
+    assert.ok(block.meta.startedAt !== null && block.meta.endedAt !== undefined);
+    assert.equal(block.meta.endedAt - block.meta.startedAt, 500);
+  }
+});
+
+test("the box mirrors the line the shell holds, read from the end of the prompt", async (t) => {
+  const replay = await open(t, "z01_tabdir");
+  await replay.play(1);
+  assert.equal(readActiveShellInputLine(replay.sessionId), "");
+  await replay.playThrough(" ");
+  // The space after `cd` is input.
+  assert.equal(readActiveShellInputLine(replay.sessionId), "cd ");
+  await replay.playThrough("\t");
+  // Tab completed the directory.
+  assert.equal(readActiveShellInputLine(replay.sessionId), "cd src/");
+
+  // A prompt of two rows: the line starts after the second row's glyph.
+  const twoRows = await open(t, "z13_twoline");
+  await twoRows.playThrough("echo two-line");
+  assert.equal(rowText(twoRows.terminal, cursorRow(twoRows.terminal)), "❯ echo two-line");
+  assert.equal(readActiveShellInputLine(twoRows.sessionId), "echo two-line");
+});
+
+test("while a command runs nothing is drawn below its own header", async (t) => {
+  const replay = await open(t, "z04_multiline");
+  // Everything up to the Enter that runs the loop, then that Enter's bytes
+  // up to what the hook writes when the command has ended (it resets the
+  // terminal's modes, then sends the end mark).
+  await replay.playThrough("done");
+  const [, received] = SHELL_RECORDINGS.z04_multiline.steps[SHELL_RECORDINGS.z04_multiline.steps.length - replay.left()];
+  const end = received.lastIndexOf("\x1b[0m\x1b[?25h", received.indexOf("\x1b]133;D"));
+  assert.ok(end > 0);
+  await replay.feed(received.slice(0, end));
+
+  assert.equal(sessionHasRunningCommand(replay.sessionId), true);
+  assert.deepEqual(screenText(replay.terminal).slice(0, 6), [
+    "rig@rig proj % for i in 1 2 3; do",
+    "for> echo $i",
+    "for> done",
+    "1",
+    "2",
+    "3",
+  ]);
+  // The header on the three typed rows, its rail beside them, and nothing
+  // else: no live prompt, nothing on the output rows.
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 2]]);
+  assert.deepEqual(statusRails(replay.sessionId), [["running", 0, 2]]);
+});
+
+test("the row the cursor is on belongs to the live prompt only", async (t) => {
+  for (const name of Object.keys(EXPECTED)) {
+    const replay = await open(t, name);
+    while (replay.left() > 0) {
+      await replay.play(1);
+      const cursor = cursorRow(replay.terminal);
+      for (const [what, first, last] of replacedRows(replay.sessionId)) {
+        if (what === "live") continue;
+        assert.ok(cursor < first || cursor > last, `${name}: a ${what} over rows ${first}-${last} hides the cursor row ${cursor}`);
+      }
+      for (const [, first, last] of statusRails(replay.sessionId)) {
+        if (sessionHasRunningCommand(replay.sessionId)) continue;
+        assert.ok(cursor < first || cursor > last, `${name}: a rail on rows ${first}-${last} runs along the cursor row ${cursor}`);
+      }
+    }
+  }
+});
+
+test("Ctrl+L: the prompt is found again where it was redrawn, and cleared rows lose their header", async (t) => {
+  const replay = await open(t, "z14_ctrl_l");
+  await replay.playThrough("\x0c");
+  assert.deepEqual(screenText(replay.terminal).slice(0, 2), ["rig@rig proj % echo par", ""]);
+  // `echo before` ran on row 0. That row now holds the live prompt.
+  assert.deepEqual(replacedRows(replay.sessionId), [["live", 0, 0]]);
+  assert.deepEqual(statusRails(replay.sessionId), []);
+  assert.equal(readActiveShellInputLine(replay.sessionId), "echo par");
+});
+
+test("a command run again shows the status of that run, on that run's rows", async (t) => {
+  const replay = await open(t, "z21_rerun");
+  // A scrollback too short to keep the first run.
+  replay.terminal.options.scrollback = 10;
+  await replay.playThrough("\r");
+  await replay.playThrough("\r");
+  await replay.playThrough("\r");
+  await replay.playThrough("\r");
+  // The second `ls nosuch`; it succeeds. The first one failed and its rows
+  // are gone.
+  await replay.playThrough("\r");
+  const rows = screenText(replay.terminal);
+  const top = replay.terminal.buffer.active.viewportY;
+  const second = top + rows.indexOf("rig@rig proj % ls nosuch");
+  assert.ok(second >= top, "the second run is on screen");
+
+  const blocks = getBlockChromeSnapshot(replay.sessionId)?.blocks ?? [];
+  const runs = blocks.filter((b) => b.commandText === "ls nosuch");
+  assert.deepEqual(runs.map((b) => [b.status, b.promptLine >= 0]), [["failed", false], ["ok", true]]);
+  assert.deepEqual(
+    replacedRows(replay.sessionId).filter(([, first]) => first === second),
+    [["header", second, second]],
+  );
+  assert.deepEqual(
+    statusRails(replay.sessionId).filter(([, first]) => first === second),
+    [["ok", second, second + 1]],
+  );
+});
+
+test("rows typed in a shell that sends no marks are never replaced", async (t) => {
+  const replay = await open(t, "z21_rerun");
+  const notReplaced = new Set<string>();
+  while (replay.left() > 0) {
+    await replay.play(1);
+    const covered = new Set<number>();
+    for (const [, first, last] of replacedRows(replay.sessionId)) {
+      for (let row = first; row <= last; row++) covered.add(row);
+    }
+    const top = replay.terminal.buffer.active.viewportY;
+    screenText(replay.terminal).forEach((text, i) => {
+      if (!text.startsWith("root@web1:~# ")) return;
+      assert.ok(!covered.has(top + i), `${JSON.stringify(text)} is replaced`);
+      notReplaced.add(text);
+    });
+  }
+  // The nested shell's rows were on screen, so the check above is not empty.
+  // The outer shell also ran `ls`, on a row that is above the screen by now.
+  assert.deepEqual([...notReplaced].sort(), ["root@web1:~# exit", "root@web1:~# ls"]);
+  const nested = getBlockChromeSnapshot(replay.sessionId)?.blocks.find((b) => b.commandText === NESTED_SHELL);
+  assert.equal(nested?.status, "ok");
+});
+
+test("`clear` leaves no header behind", async (t) => {
+  const replay = await open(t, "z23_clear");
+  await replay.play();
+  assert.deepEqual(screenText(replay.terminal).slice(0, 2), ["rig@rig proj % echo tw", ""]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["live", 0, 0]]);
+  assert.deepEqual(statusRails(replay.sessionId), []);
+  assert.equal(readActiveShellInputLine(replay.sessionId), "echo tw");
+});
+
+test("the terminal's own clear keeps the live prompt", async (t) => {
+  const replay = await open(t, "z24_failed_then_ok");
+  await replay.play();
+  // What the prompt box's /clear does. No byte follows it.
+  replay.terminal.clear();
+  assert.deepEqual(screenText(replay.terminal).slice(0, 2), ["rig@rig proj %", ""]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["live", 0, 0]]);
+  assert.equal(readActiveShellInputLine(replay.sessionId), "");
+});
+
+test("the end of a prompt that arrives before the prompt text is read from where the cursor comes to rest", async (t) => {
+  // What tmux does to the end-of-prompt mark: it reaches the terminal before
+  // the prompt text it belongs to.
+  const early = (stream: string): string =>
+    stream.replace(/(\r\x1b\[0m\x1b\[27m\x1b\[24m\x1b\[Jrig@rig \w+ % )(\x1b\]133;B[^\x07]*\x07)/g, "$2$1");
+  const recording = SHELL_RECORDINGS.z01_tabdir;
+  const moved = {
+    ...recording,
+    steps: recording.steps.map(([keys, received, to]) => [keys, early(received), to] as typeof recording.steps[number]),
+  };
+  assert.notDeepEqual(moved.steps[0], recording.steps[0]);
+  const replay = await openMarkedReplay(moved, `shell-${++sessions}`);
+  t.after(() => replay.close());
+
+  await replay.play(1);
+  assert.deepEqual((debugBlockState(replay.sessionId).live as Record<string, unknown>).bQuality, "sampled");
+  await replay.playThrough("\t");
+  assert.equal(readActiveShellInputLine(replay.sessionId), "cd src/");
+  await replay.play();
+  assert.deepEqual(seenBlocks(replay.sessionId), EXPECTED.z01_tabdir.blocks);
+  assert.deepEqual(replacedRows(replay.sessionId), EXPECTED.z01_tabdir.replaced);
+});
+
+test("Re-run inserts a command only where the shell is at a prompt and would not take a line break as Enter", async (t) => {
+  const inserted: string[] = [];
+  const run = async (name: string, paste: boolean | null) => {
+    const replay = await open(t, name, {
+      amend: (event) =>
+        event.integration ? { ...event, integration: { ...event.integration, bracketed_paste: paste } } : event,
+    });
+    setBlockRerunHandler(replay.sessionId, (command) => inserted.push(command));
+    await replay.play();
+    return replay;
+  };
+  const idOf = (sessionId: string, label: string): string => {
+    const block = getBlockChromeSnapshot(sessionId)?.blocks.find((b) => b.commandText === label);
+    assert.ok(block, `a block labelled ${JSON.stringify(label)}`);
+    return block.id;
+  };
+  const LOOP = "for i in 1 2 3; do\necho $i\ndone";
+
+  // The recorded hooks do not say whether bracketed paste is on.
+  const unknown = await run("z04_multiline", null);
+  assert.equal(rerunBlock(unknown.sessionId, idOf(unknown.sessionId, "ls")), true);
+  assert.equal(rerunBlock(unknown.sessionId, idOf(unknown.sessionId, LOOP)), false);
+  assert.deepEqual(inserted, ["ls"]);
+  assert.equal(lastBlockCommand(unknown.sessionId), "ls");
+
+  const off = await run("z04_multiline", false);
+  assert.equal(rerunBlock(off.sessionId, idOf(off.sessionId, LOOP)), false);
+
+  const on = await run("z04_multiline", true);
+  assert.equal(rerunBlock(on.sessionId, idOf(on.sessionId, LOOP)), true);
+  assert.deepEqual(inserted, ["ls", LOOP]);
+
+  // A partial report is never inserted.
+  const partial = await run("b12_heredoc", true);
+  assert.equal(rerunBlock(partial.sessionId, idOf(partial.sessionId, "cat <<EOF")), false);
+  // Nor is anything while a command runs.
+  const busy = await open(t, "z24_failed_then_ok");
+  setBlockRerunHandler(busy.sessionId, (command) => inserted.push(command));
+  await busy.playThrough("\r");
+  const id = idOf(busy.sessionId, "false");
+  assert.equal(rerunBlock(busy.sessionId, id), true);
+  await busy.feed(`\x1b]133;C;cmdline_url=sleep 9;k=${RECORDING_KEY}\x07`);
+  assert.equal(rerunBlock(busy.sessionId, id), false);
+  assert.equal(lastBlockCommand(busy.sessionId), undefined);
+  assert.deepEqual(inserted, ["ls", LOOP, "false"]);
+});
+
+test("what the app knew of a pane before its first mark is replaced by that mark", async (t) => {
+  const replay = await open(t, "z24_failed_then_ok");
+  // Nothing is known yet.
+  assert.deepEqual(paneBusy(replay.sessionId), { state: "unknown" });
+  assert.equal(sessionHasRunningCommand(replay.sessionId), false);
+
+  // The app attached to a pane in which vim runs.
+  seedPromptState(replay.sessionId, { state: "running", command: "vim notes.txt" });
+  assert.equal(sessionHasRunningCommand(replay.sessionId), true);
+  assert.equal(sessionScreenApp(replay.sessionId), true);
+  assert.deepEqual(paneBusy(replay.sessionId), { state: "running", command: "vim notes.txt" });
+  // No block is drawn for it.
+  assert.deepEqual(seenBlocks(replay.sessionId), []);
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+
+  seedPromptState(replay.sessionId, { state: "prompt" });
+  assert.deepEqual(paneBusy(replay.sessionId), { state: "idle" });
+  assert.equal(sessionHasRunningCommand(replay.sessionId), false);
+
+  // The shell speaks: from here on only its marks count.
+  seedPromptState(replay.sessionId, { state: "tui" });
+  await replay.play(1);
+  assert.deepEqual(paneBusy(replay.sessionId), { state: "idle" });
+  assert.equal(sessionScreenApp(replay.sessionId), false);
+  seedPromptState(replay.sessionId, { state: "running", command: "vim notes.txt" });
+  assert.deepEqual(paneBusy(replay.sessionId), { state: "idle" });
+
+  // A running command is named only by what the shell itself reported.
+  await replay.playThrough("\r");
+  await replay.feed(`\r\n\x1b]133;C;cmdline_url=sleep 9;k=${RECORDING_KEY}\x07`);
+  assert.deepEqual(paneBusy(replay.sessionId), { state: "running", command: "sleep 9" });
+});
+
+test("in a session that cannot prove its marks a running command is not named", async (t) => {
+  const replay = await open(t, "z24_failed_then_ok", { key: null });
+  await replay.play(1);
+  // The box submitted a line; a later edit of the same submission replaces it.
+  noteSubmittedCommand(replay.sessionId, "ls");
+  noteSubmittedCommand(replay.sessionId, "vim notes.txt", { replaceLast: true });
+  await replay.feed("vim notes.txt\r\n\x1b]133;C\x07");
+  assert.equal(sessionHasRunningCommand(replay.sessionId), true);
+  // Known well enough to tell that a full-screen program runs, said to no one.
+  assert.equal(sessionRunsScreenCommand(replay.sessionId), true);
+  assert.deepEqual(paneBusy(replay.sessionId), { state: "tui" });
+});
