@@ -1,17 +1,23 @@
 import type { Terminal } from "@xterm/xterm";
-import { writeClipboardText } from "../lib/ipc";
 import { getTerminalBlocksUi } from "../lib/prefs";
-import { armShellInjectGate } from "./inject";
 import type { BlockChromeSnapshot, BlockChromeEntry } from "./blocks";
 import { getBlockChromeSnapshot, sessionScreenApp } from "./blocks";
+import { formatBlockTime, formatDuration, shortenPath } from "./blockChrome";
+import { requestBlockMenu, runBlockAction } from "./blockMenuBridge";
 import {
-  BLOCK_COLORS,
-  formatBlockTime,
-  formatDuration,
-  shortenPath,
-} from "./blockChrome";
-import { requestBlockMenu } from "./blockMenuBridge";
-import { coverGridOf, planRowCovers } from "./blockModel";
+  blockActions,
+  chromeViewOf,
+  exitTag,
+  labelOf,
+  planChrome,
+  statusText,
+  tailBlank,
+  type BlockAction,
+  type BlockChrome,
+  type ChromeView,
+} from "./blockModel";
+import { displaySafe } from "./pure/displaySafe";
+import "./blocks.css";
 
 interface OverlayHost {
   root: HTMLElement;
@@ -200,25 +206,22 @@ function syncBlockOverlay(sessionId: string): void {
   const { root, terminal } = host;
   root.replaceChildren();
 
-  // Alt-screen / TUI (Claude Code, Codex, vim…): the app owns every cell.
-  // No headers, no covers, no blanking — chrome floated into its UI.
-  if (sessionScreenApp(sessionId)) return;
+  // Which rows are replaced and where a rail runs is decided without the DOM
+  // (blockModel.ts); this file only draws the answer. The plan is empty while
+  // a full-screen program owns the session: the app owns every cell then.
+  const view = chromeViewOf(terminal, sessionScreenApp(sessionId));
+  if (view.screenApp) return;
+  root.style.setProperty("--block-row-h", `${measureCellHeight(terminal)}px`);
 
-  // Which rows to hide is decided without the DOM (blockModel.ts); this
-  // function only draws the answer.
-  const covers = planRowCovers(coverGridOf(terminal), snapshot);
-  const headerRow = new Map<string, number>();
-  for (const cover of covers) headerRow.set(cover.blockId, cover.row);
+  const byId = new Map(snapshot.blocks.map((block) => [block.id, block]));
+  for (const item of planChrome(view, snapshot)) {
+    const block = byId.get(item.blockId);
+    if (block) renderBlock(root, terminal, view, snapshot, block, item);
+  }
 
-  for (const block of snapshot.blocks) {
-    // No confident cover → no chrome (never paint over output).
-    renderBlock(
-      root,
-      terminal,
-      block,
-      snapshot,
-      headerRow.get(block.id) ?? null,
-    );
+  const active = snapshot.blocks.find((block) => block.kind === "active");
+  if (active && snapshot.context.waiting) {
+    renderWaitingBanner(root, terminal, snapshot, active);
   }
 }
 
@@ -241,68 +244,69 @@ function lastContentLine(
   return endLine;
 }
 
+/** What tests and the QA harness find an element by. */
+function tag(el: HTMLElement, block: BlockChromeEntry): void {
+  el.dataset.blockId = block.id;
+  el.dataset.entry = block.entry;
+  el.dataset.state = block.status;
+  el.dataset.source = block.source;
+}
+
 function renderBlock(
   root: HTMLElement,
   terminal: Terminal,
-  block: BlockChromeEntry,
+  view: ChromeView,
   snapshot: BlockChromeSnapshot,
-  coverLine: number | null,
+  block: BlockChromeEntry,
+  item: BlockChrome,
 ): void {
-  const isActive = block.kind === "active";
-  const hasCommand = Boolean(block.commandText.trim());
+  const cover = item.cover
+    ? clampedFrame(terminal, root, item.cover.firstRow, item.cover.lastRow)
+    : null;
 
-  const cover =
-    coverLine == null
-      ? null
-      : clampedFrame(terminal, root, coverLine, coverLine);
+  if (item.cover && cover) {
+    const firstShown = Math.max(item.cover.firstRow, view.viewportStart);
+    const rows = Math.min(item.cover.lastRow, view.viewportEnd) - firstShown + 1;
+    // Never taller than the rows it replaces, whatever the layout reports:
+    // an element that grew would blanket output.
+    const height = Math.min(cover.height, rows * measureCellHeight(terminal) * 1.5);
 
-  // Composing (typing in the input box, command not running yet): the block
-  // snapshot already reports an EMPTY commandText, so the styled header
-  // renders as a bare prompt row — no double echo of typed text. Rendering
-  // the header (instead of a pure blank cover, as before) means the live
-  // prompt is always visibly styled: after `clear` the screen shows one
-  // Warp-style prompt block instead of going completely black.
-
-  // Warp: elevated tint on the cover row only — never span prompt→end
-  // (that painted a veil over remote command output when markers drifted).
-  if (cover && isActive) {
-    const tint = document.createElement("div");
-    tint.className = "tethra-block-overlay-tint";
-    tint.style.top = `${cover.top}px`;
-    tint.style.height = `${cover.height}px`;
-    applyHorizontal(tint, cover.left, Math.max(48, cover.width - 4));
-    root.appendChild(tint);
-  }
-
-  // Don't paint meta-only chrome for finished blocks (defensive).
-  // Active idle prompt still gets an opaque cover so raw PS1 stays hidden.
-  // Hard-cap height to ~1.5 cells so a bad layout never blankets output.
-  if (cover) {
-    if (!hasCommand && !isActive) {
-      // skip
+    if (item.cover.kind === "blank") {
+      // A prompt that was left empty: nothing to say, the rows just go quiet.
+      const blank = document.createElement("div");
+      blank.className = "tethra-block-overlay-blank";
+      blank.style.top = `${cover.top}px`;
+      blank.style.height = `${height}px`;
+      applyHorizontal(blank, cover.left, cover.width);
+      tag(blank, block);
+      root.appendChild(blank);
     } else {
-      const cellCap = Math.max(cover.height, 8) * 1.5;
+      const isLive = item.cover.kind === "live";
+      if (isLive) {
+        const tint = document.createElement("div");
+        tint.className = "tethra-block-overlay-tint";
+        tint.style.top = `${cover.top}px`;
+        tint.style.height = `${height}px`;
+        applyHorizontal(tint, cover.left, Math.max(48, cover.width - 4));
+        root.appendChild(tint);
+      }
+
       const group = document.createElement("div");
       group.className = "tethra-block-chrome-group";
       group.style.top = `${cover.top}px`;
-      group.style.height = `${Math.min(cover.height, cellCap)}px`;
-      group.style.maxHeight = `${cellCap}px`;
+      group.style.height = `${height}px`;
       group.style.overflow = "hidden";
       applyHorizontal(group, cover.left, cover.width);
+      tag(group, block);
 
-      const header = buildHeader(block, isActive);
+      const header = buildHeader(block, isLive, rows);
       header.style.position = "absolute";
       header.style.inset = "0";
       group.appendChild(header);
 
-      if (hasCommand || isActive) {
-        const actions = buildActionCluster(
-          block,
-          snapshot,
-          hasCommand,
-          isActive,
-        );
-        actions.style.top = `${Math.max(0, (cover.height - 22) / 2)}px`;
+      const actions = buildActionCluster(block, snapshot, isLive);
+      if (actions) {
+        actions.style.top = "0";
         actions.style.right = "4px";
         actions.style.left = "auto";
         group.appendChild(actions);
@@ -311,72 +315,146 @@ function renderBlock(
     }
   }
 
-  if (isActive && snapshot.context.waiting) {
-    const contentLine = lastContentLine(
-      terminal,
-      block.promptLine,
-      block.endLine,
-    );
-    const contentRect = lineRect(terminal, root, contentLine);
-    const endRect = lineRect(terminal, root, block.endLine);
-    const prompt = lineRect(terminal, root, block.promptLine);
-    if (contentRect) {
-      const minTop = contentRect.top + contentRect.height + BANNER_GAP;
-      let bannerTop =
-        endRect && endRect.top >= contentRect.top
-          ? endRect.top + endRect.height + BANNER_GAP
-          : minTop;
-      bannerTop = Math.max(bannerTop, minTop);
+  if (!item.rail) return;
+  const railFrame = clampedFrame(terminal, root, item.rail.firstRow, item.rail.lastRow);
+  if (!railFrame) return;
+  root.appendChild(buildRail(block, snapshot, railFrame));
 
-      const room = root.clientHeight - bannerTop;
-      const compact = room < 44;
-      const bannerH = compact ? 28 : 40;
-      const maxTop = root.clientHeight - bannerH - 2;
-      if (bannerTop > maxTop && maxTop >= minTop) {
-        bannerTop = maxTop;
-      }
+  // A failed command whose rows are not replaced has no header to say its
+  // exit status in. It is written at the end of the command's first row, when
+  // that row is on screen and blank there.
+  const text = exitTag(block);
+  if (item.cover || text === "" || item.rail.firstRow < view.viewportStart) return;
+  if (!tailBlank(view.grid, item.rail.firstRow, STATUS_TAG_CELLS)) return;
+  const row = lineRect(terminal, root, item.rail.firstRow);
+  if (!row) return;
+  const status = document.createElement("span");
+  status.className = "tethra-block-status-tag";
+  status.textContent = text;
+  status.style.top = `${row.top}px`;
+  status.style.height = `${row.height}px`;
+  status.style.left = "auto";
+  status.style.right = `${Math.max(0, root.clientWidth - (row.left + row.width))}px`;
+  tag(status, block);
+  root.appendChild(status);
+}
 
-      if (bannerTop >= 0) {
-        const banner = buildWaitingBanner(snapshot);
-        if (compact) banner.classList.add("tethra-block-waiting-compact");
-        banner.style.top = `${bannerTop}px`;
-        const left = prompt?.left ?? cover?.left ?? 0;
-        const width = prompt?.width ?? cover?.width ?? root.clientWidth;
-        banner.style.left = `${left}px`;
-        banner.style.width = `${Math.max(120, width - ACTIONS_WIDTH - 10)}px`;
-        banner.style.right = "auto";
-        root.appendChild(banner);
-      }
-    }
+/** Cells at the end of a row that must be blank for the exit status to be
+ * written there ("exit 255" and the dot before it). */
+const STATUS_TAG_CELLS = 12;
+/** Where the rail sits in the terminal's left padding, and how wide the
+ * strip that answers the pointer is. It never reaches the first cell. */
+const RAIL_OFFSET = 12;
+const RAIL_WIDTH = 10;
+/** Blocks that follow each other read as separate segments. */
+const RAIL_INSET = 2;
+
+/**
+ * The status rail: a line in the left padding along a command's rows, in the
+ * colour of how it ended. It covers no cell. It is a button: it names the
+ * status in words and opens the block's menu, with the pointer or the keyboard.
+ */
+function buildRail(
+  block: BlockChromeEntry,
+  snapshot: BlockChromeSnapshot,
+  frame: { top: number; height: number; left: number; width: number },
+): HTMLElement {
+  const rail = document.createElement("button");
+  rail.type = "button";
+  rail.className = `tethra-block-rail is-${block.status}`;
+  rail.style.top = `${frame.top + RAIL_INSET}px`;
+  rail.style.height = `${Math.max(2, frame.height - RAIL_INSET * 2)}px`;
+  rail.style.left = `${Math.max(0, frame.left - RAIL_OFFSET)}px`;
+  rail.style.width = `${RAIL_WIDTH}px`;
+  const status = statusText(block, Date.now());
+  rail.title = status;
+  rail.setAttribute("aria-label", `${status}. Block actions`);
+  rail.setAttribute("aria-haspopup", "menu");
+  tag(rail, block);
+  const open = (x: number, y: number): void => {
+    // The rail is at the terminal's left edge: the menu opens to its right.
+    requestBlockMenu({ anchorX: x, anchorY: y, align: "start", block, snapshot });
+  };
+  // pointerdown: fires before outside-dismiss / xterm capture races.
+  rail.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    open(event.clientX + 6, event.clientY);
+  });
+  rail.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    // A click with no pointer position is the keyboard.
+    if (event.detail !== 0) return;
+    const rect = rail.getBoundingClientRect();
+    open(rect.right, rect.top);
+  });
+  return rail;
+}
+
+function renderWaitingBanner(
+  root: HTMLElement,
+  terminal: Terminal,
+  snapshot: BlockChromeSnapshot,
+  block: BlockChromeEntry,
+): void {
+  const contentLine = lastContentLine(terminal, block.promptLine, block.endLine);
+  const contentRect = lineRect(terminal, root, contentLine);
+  const endRect = lineRect(terminal, root, block.endLine);
+  const prompt = lineRect(terminal, root, block.promptLine);
+  if (!contentRect) return;
+  const minTop = contentRect.top + contentRect.height + BANNER_GAP;
+  let bannerTop =
+    endRect && endRect.top >= contentRect.top
+      ? endRect.top + endRect.height + BANNER_GAP
+      : minTop;
+  bannerTop = Math.max(bannerTop, minTop);
+
+  const room = root.clientHeight - bannerTop;
+  const compact = room < 44;
+  const bannerH = compact ? 28 : 40;
+  const maxTop = root.clientHeight - bannerH - 2;
+  if (bannerTop > maxTop && maxTop >= minTop) {
+    bannerTop = maxTop;
   }
+  if (bannerTop < 0) return;
+
+  const banner = buildWaitingBanner(snapshot);
+  if (compact) banner.classList.add("tethra-block-waiting-compact");
+  banner.style.top = `${bannerTop}px`;
+  const left = prompt?.left ?? contentRect.left;
+  const width = prompt?.width ?? contentRect.width;
+  banner.style.left = `${left}px`;
+  banner.style.width = `${Math.max(120, width - ACTIONS_WIDTH - 10)}px`;
+  banner.style.right = "auto";
+  root.appendChild(banner);
 }
 
 /**
- * Warp anatomy: one row — dim meta · bold command.
- * Must fit a single cell height so the opaque cover fully hides PS1.
+ * The element that replaces a prompt region: dim meta, then the command.
+ *
+ * Everything in it that a program chose (the directory, the branch, the
+ * command line) passes the display filter first. A command of several lines
+ * shows its first line and says how many more there are; the later lines
+ * take the rows below when the region has them, and the tooltip lists them.
  */
-function buildHeader(block: BlockChromeEntry, isActive: boolean): HTMLElement {
+function buildHeader(block: BlockChromeEntry, isLive: boolean, rows: number): HTMLElement {
   const header = document.createElement("div");
-  header.className = "tethra-block-overlay-header";
+  header.className = "tethra-block-overlay-header is-region";
+  if (block.entry === "promptOnly") header.classList.add("is-idle");
 
   const metaBits: string[] = [];
-  const path = shortenPath(block.meta.cwd);
+  const path = displaySafe(shortenPath(block.meta.cwd), 80);
   if (path) metaBits.push(path);
-  if (block.meta.gitBranch) metaBits.push(block.meta.gitBranch);
-  if (isActive) {
-    const elapsed = block.meta.startedAt
-      ? formatDuration(Date.now() - block.meta.startedAt)
-      : null;
-    if (elapsed) metaBits.push(elapsed);
-  } else if (block.exitCode != null && block.exitCode !== 0) {
-    metaBits.push(`exit ${block.exitCode}`);
-    if (block.meta.endedAt && block.meta.startedAt) {
-      metaBits.push(formatDuration(block.meta.endedAt - block.meta.startedAt));
-    }
-    if (block.meta.endedAt) metaBits.push(formatBlockTime(block.meta.endedAt));
-  } else if (block.meta.endedAt && block.meta.startedAt) {
-    metaBits.push(formatDuration(block.meta.endedAt - block.meta.startedAt));
-    metaBits.push(formatBlockTime(block.meta.endedAt));
+  const branch = displaySafe(block.meta.gitBranch ?? "", 60);
+  if (branch) metaBits.push(branch);
+  const { startedAt, endedAt } = block.meta;
+  if (block.running) {
+    if (startedAt != null) metaBits.push(formatDuration(Date.now() - startedAt));
+  } else if (block.entry === "command") {
+    if (block.status === "failed") metaBits.push(`exit ${block.exitCode}`);
+    if (endedAt != null && startedAt != null) metaBits.push(formatDuration(endedAt - startedAt));
+    if (endedAt != null) metaBits.push(formatBlockTime(endedAt));
   }
 
   if (metaBits.length > 0) {
@@ -386,36 +464,40 @@ function buildHeader(block: BlockChromeEntry, isActive: boolean): HTMLElement {
     header.appendChild(meta);
   }
 
-  const command = (block.commandText || "").trim();
-  if (command) {
-    const cmdWrap = document.createElement("span");
-    cmdWrap.className = "tethra-block-header-cmd";
-    const mark = document.createElement("span");
-    mark.className = isActive
-      ? "tethra-block-header-prompt is-active"
-      : block.exitCode != null && block.exitCode !== 0
-        ? "tethra-block-header-prompt is-failed"
-        : "tethra-block-header-prompt is-ok";
-    mark.textContent = "❯";
+  const cmdWrap = document.createElement("span");
+  cmdWrap.className = "tethra-block-header-cmd";
+  const mark = document.createElement("span");
+  const tone = isLive || block.running
+    ? "is-active"
+    : block.status === "failed"
+      ? "is-failed"
+      : block.status === "ok"
+        ? "is-ok"
+        : "is-none";
+  mark.className = `tethra-block-header-prompt ${tone}`;
+  mark.textContent = "❯";
+  mark.setAttribute("aria-hidden", "true");
+  cmdWrap.appendChild(mark);
+
+  // The live prompt shows the glyph alone: what is typed at it is in the
+  // prompt box, and showing it twice would read as an echo.
+  if (!isLive && block.commandText.trim() !== "") {
+    const label = labelOf(block.commandText, block.incomplete);
     const cmd = document.createElement("span");
     cmd.className = "tethra-block-header-cmd-text";
-    cmd.textContent = command;
-    cmd.title = command;
-    cmdWrap.appendChild(mark);
+    cmd.textContent = [label.text, ...label.rest.slice(0, Math.max(0, rows - 1))].join("\n");
+    cmd.title = label.title;
+    cmd.style.setProperty("--block-rows", String(Math.max(1, rows)));
     cmdWrap.appendChild(cmd);
-    header.appendChild(cmdWrap);
-  } else if (isActive) {
-    // Bare live prompt (idle or composing in the input box): show the prompt
-    // glyph so the row reads as "ready" — never an empty black row.
-    const cmdWrap = document.createElement("span");
-    cmdWrap.className = "tethra-block-header-cmd";
-    const mark = document.createElement("span");
-    mark.className = "tethra-block-header-prompt is-active";
-    mark.textContent = "❯";
-    cmdWrap.appendChild(mark);
-    header.appendChild(cmdWrap);
+    if (label.moreLines > 0) {
+      const more = document.createElement("span");
+      more.className = "tethra-block-header-more";
+      more.textContent = label.moreLines === 1 ? "+1 line" : `+${label.moreLines} lines`;
+      more.title = label.title;
+      cmdWrap.appendChild(more);
+    }
   }
-
+  header.appendChild(cmdWrap);
   return header;
 }
 
@@ -428,9 +510,10 @@ function buildWaitingBanner(snapshot: BlockChromeSnapshot): HTMLElement {
   banner.appendChild(dot);
 
   const msg = document.createElement("span");
-  msg.textContent =
-    snapshot.context.waitingMessage ??
-    "Waiting for you — the agent needs your input";
+  // The message can be an agent's own words.
+  msg.textContent = snapshot.context.waitingMessage
+    ? displaySafe(snapshot.context.waitingMessage)
+    : "Waiting for you — the agent needs your input";
   banner.appendChild(msg);
 
   const spacer = document.createElement("span");
@@ -452,60 +535,68 @@ function buildWaitingBanner(snapshot: BlockChromeSnapshot): HTMLElement {
   return banner;
 }
 
-/** Inline hover actions: copy · share · re-run · ⋮ (Radix menu for the rest). */
+const ACTION_GLYPH: Record<BlockAction["id"], string> = {
+  copyCommand: "⧉",
+  copyOutput: "≡",
+  shareBlock: "↗",
+  rerun: "↻",
+};
+
+/** The buttons at the end of a header: the block's actions, then the menu
+ * (which also holds what belongs to the session). null: nothing to offer. */
 function buildActionCluster(
   block: BlockChromeEntry,
   snapshot: BlockChromeSnapshot,
-  hasCommand: boolean,
-  isActive: boolean,
-): HTMLElement {
+  isLive: boolean,
+): HTMLElement | null {
+  const { items } = blockActions(block);
+  const sessionItems = Boolean(
+    snapshot.context.isAgentSession && snapshot.context.onJumpToAgent,
+  );
+  if (items.length === 0 && !sessionItems) return null;
+
   const wrap = document.createElement("div");
-  wrap.className = isActive
+  wrap.className = isLive
     ? "tethra-block-actions-cluster is-active"
     : "tethra-block-actions-cluster";
 
   function iconBtn(
     label: string,
     glyph: string,
+    blocked: string | null,
     run: () => void,
   ): HTMLButtonElement {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "tethra-block-action-btn";
-    btn.title = label;
-    btn.setAttribute("aria-label", label);
+    const name = blocked ? `${label}. ${blocked}` : label;
+    btn.title = name;
+    btn.setAttribute("aria-label", name);
+    // Not `disabled`: the button stays reachable so that the reason can be read.
+    if (blocked) {
+      btn.setAttribute("aria-disabled", "true");
+      btn.classList.add("is-blocked");
+    }
     btn.textContent = glyph;
     btn.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      run();
+      if (!blocked) run();
     });
     return btn;
   }
 
-  if (hasCommand) {
+  for (const action of items) {
+    // Copy output lives in the menu; the row keeps to three buttons.
+    if (action.id === "copyOutput") continue;
     wrap.appendChild(
-      iconBtn("Copy command", "⧉", () => {
-        void writeClipboardText(block.commandText || "");
-      }),
-    );
-    wrap.appendChild(
-      iconBtn("Share block", "↗", () => {
-        void writeClipboardText(
-          [block.commandText, block.outputText].filter(Boolean).join("\n\n"),
-        );
-      }),
-    );
-    wrap.appendChild(
-      iconBtn("Re-run", "↻", () => {
-        if (!block.commandText) return;
-        armShellInjectGate();
-        snapshot.onRerun?.(block.commandText);
+      iconBtn(action.label, ACTION_GLYPH[action.id], action.blocked, () => {
+        runBlockAction(action.id, block, snapshot);
       }),
     );
   }
 
-  const more = iconBtn("More", "⋯", () => {
+  const openMenu = (): void => {
     const rect = more.getBoundingClientRect();
     requestBlockMenu({
       anchorX: rect.right,
@@ -513,23 +604,16 @@ function buildActionCluster(
       block,
       snapshot,
     });
-  });
+  };
+  const more = iconBtn("More", "⋯", null, openMenu);
+  more.setAttribute("aria-haspopup", "menu");
   // pointerdown: fires before outside-dismiss / xterm capture races.
   more.addEventListener("pointerdown", (event) => {
     event.preventDefault();
     event.stopPropagation();
-    const rect = more.getBoundingClientRect();
-    requestBlockMenu({
-      anchorX: rect.right,
-      anchorY: rect.bottom,
-      block,
-      snapshot,
-    });
+    openMenu();
   });
   wrap.appendChild(more);
 
   return wrap;
 }
-
-// Keep color constants referenced so tree-shaking doesn't drop the module export use.
-void BLOCK_COLORS;
