@@ -539,7 +539,7 @@ mod probe {
 
         /// What a view does about frames that fail: after three in a row it
         /// stops drawing and says so once, output still reaches the terminal,
-        /// and it tries again when the pane changes size.
+        /// and it tries again when the pane changes size or the font changes.
         ///
         /// No renderer fault is left to make a frame fail, so the frames are
         /// made to fail, which only a debug build can do.
@@ -597,8 +597,31 @@ mod probe {
                 format!("set_frame(700x500) {resized:?}; RenderFault events {after_resize}"),
             );
 
+            // So is a new font, which Settings applies in a main-queue block:
+            // a fault can come from the glyphs a view draws.
+            self.manager.fail_next_frames(id, 3);
+            let manager = Arc::clone(&self.manager);
+            std::thread::spawn(move || {
+                manager.update_config(NativeTerminalConfig {
+                    font_size: 15.0,
+                    ..NativeTerminalConfig::default()
+                });
+            })
+            .join()
+            .unwrap();
+            pump();
+            self.redraw_from_output(id, 5);
+            let after_font = reported(self);
+            self.check(
+                "render-faults/new-font-tries-again",
+                after_font == 3,
+                format!("RenderFault events after the font size changed: {after_font}"),
+            );
+
             let _ = self.take_resizes();
             self.manager.dispose_session(id);
+            self.manager.update_config(NativeTerminalConfig::default());
+            pump();
         }
 
         /// A panic below an AppKit callback or a main-queue block must not

@@ -631,6 +631,9 @@ impl TethraMetalTerminalView {
             eng.set_cursor_style(crate::vt::CursorStylePref::from_str_pref(&cfg.cursor_style));
         }
         if font_changed {
+            // A view that stopped drawing gets another try with the new font.
+            // The sync cannot tell: by then the font is already in place.
+            self.ivars().render_faults.rearm();
             self.sync_backing_scale_and_size();
         }
         self.render_now();
