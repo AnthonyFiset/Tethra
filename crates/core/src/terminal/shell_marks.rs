@@ -1781,7 +1781,8 @@ mod tests {
         let file: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
         assert_eq!(file["key"], KEY);
         let vectors = file["vectors"].as_array().unwrap();
-        assert!(vectors.len() > 90, "{}", vectors.len());
+        assert!(vectors.len() > 100, "{}", vectors.len());
+        let mut with_reads = 0;
         for vector in vectors {
             let name = vector["name"].as_str().unwrap();
             let bytes: Vec<u8> = vector["bytes"]
@@ -1806,7 +1807,20 @@ mod tests {
 
             let bytewise: Vec<&[u8]> = bytes.chunks(1).collect();
             let halves = bytes.split_at(bytes.len() / 2);
-            for chunks in [vec![&bytes[..]], bytewise, vec![halves.0, halves.1]] {
+            let mut chunkings = vec![vec![&bytes[..]], bytewise, vec![halves.0, halves.1]];
+            if let Some(reads) = vector["reads"].as_array() {
+                let mut rest = &bytes[..];
+                let mut chunks = Vec::new();
+                for read in reads {
+                    let (chunk, tail) = rest.split_at(read.as_u64().unwrap() as usize);
+                    chunks.push(chunk);
+                    rest = tail;
+                }
+                assert!(rest.is_empty(), "{name}: the reads cover the stream");
+                chunkings.push(chunks);
+                with_reads += 1;
+            }
+            for chunks in chunkings {
                 let mut parser = parser_for(keyed);
                 let (data, marks) = observe(&mut parser, &chunks);
                 assert_eq!(data, bytes, "{name}");
@@ -1818,5 +1832,6 @@ mod tests {
                 assert_eq!(parser.strings, want_strings, "{name}");
             }
         }
+        assert!(with_reads >= 8, "{with_reads}");
     }
 }
