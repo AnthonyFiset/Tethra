@@ -509,8 +509,9 @@ export const PREFS_VERSION = 1;
 
 /**
  * One-time rewrites of values stored by earlier versions. Runs when a store
- * is created, does nothing once the version is recorded, and gives the same
- * storage however often it runs, so two windows starting together are safe.
+ * is created and before it writes, does nothing once the version is
+ * recorded, and gives the same storage however often it runs, so two
+ * windows starting together are safe.
  *
  * Version 1: font size 13 and line height 1.25 were the defaults before
  * 0.5 and have been read as 12.5 and 1 ever since. They are now stored that
@@ -678,6 +679,10 @@ export function createPrefStore(
       const spec = PREFS[name] as PrefSpec<unknown>;
       const raw = spec.encode(value);
       if (raw === undefined) return;
+      // Storage that was cleared since this store was made has lost its
+      // version, and a value written to it now would be migrated at the
+      // next start: a size of 13 would come back as 12.5.
+      migratePrefs(storage);
       const before = read(name);
       if (seen.get(name)?.raw !== raw) {
         storage.setItem(spec.key, raw);

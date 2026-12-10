@@ -211,6 +211,37 @@ test("a store migrates the profile it is opened on", () => {
   assert.equal(createPrefStore({ storage }).get("fontSize"), 13, "13 survives the next start");
 });
 
+test("what is chosen after the storage was cleared is not migrated at the next start", () => {
+  const storage = memoryStorage({ ...MIGRATED, [FONT_SIZE]: "16" });
+  const store = createPrefStore({ storage });
+
+  // Cleared in this window, which hears no event of its own clear. The
+  // version went with everything else, and a profile without one is taken
+  // for an old one.
+  storage.clear();
+  store.set("fontSize", 13);
+  store.set("lineHeight", 1.25);
+
+  const next = createPrefStore({ storage });
+  assert.equal(next.get("fontSize"), 13);
+  assert.equal(next.get("lineHeight"), 1.25);
+  assert.deepEqual(storage.dump(), {
+    [PREFS_VERSION_KEY]: "1",
+    [FONT_SIZE]: "13",
+    [LINE_HEIGHT]: "1.25",
+  });
+});
+
+test("nor is what is chosen after another window cleared the storage", () => {
+  const storage = memoryStorage({ ...MIGRATED, [FONT_SIZE]: "16" });
+  const store = createPrefStore({ storage });
+  storage.clear();
+  store.changedElsewhere(null);
+  assert.equal(store.get("fontSize"), 12.5);
+  store.set("fontSize", 13);
+  assert.equal(createPrefStore({ storage }).get("fontSize"), 13);
+});
+
 // ─── The registry ───────────────────────────────────────────────────────────
 
 test("every preference has a key of its own under tethra. and its default", () => {
