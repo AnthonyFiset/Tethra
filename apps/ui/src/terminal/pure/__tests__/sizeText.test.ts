@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { characterCount, countText, sizeText } from "../sizeText";
+import { characterCount, countText, sizeText, utf8Length } from "../sizeText";
 
 const KIB = 1024;
 const MIB = 1024 * 1024;
@@ -53,4 +53,24 @@ test("characters are counted as a reader counts them, not as UTF-16 units", () =
   assert.equal(characterCount("\ud83d"), 1);
   assert.equal(characterCount("\ud83d😀"), 2);
   assert.equal(characterCount("\ude00\ud83d"), 2);
+});
+
+test("the UTF-8 size of a text is counted without making the bytes", () => {
+  const encoder = new TextEncoder();
+  for (const text of [
+    "",
+    "plain ascii",
+    "h\u00e9llo w\u00f6rld",
+    "\u20ac 12,50",
+    "\ud83d\ude00",
+    "a\ud83d\ude00b",
+    "\u07ff\u0800\uffff",
+    // Half a pair is written as the replacement character, three bytes.
+    "\ud83d",
+    "\ude00",
+    "x\ud83dy\ude00z",
+    "\ud83d\ud83d\ude00",
+  ]) {
+    assert.equal(utf8Length(text), encoder.encode(text).length, JSON.stringify(text));
+  }
 });
