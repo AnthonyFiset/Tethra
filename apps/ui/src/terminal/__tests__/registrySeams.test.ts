@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { Terminal } from "@xterm/xterm";
 
+import type { TerminalEvent } from "../../lib/generated/TerminalEvent";
 import { getNotices, pushNotice } from "../notices";
 import { getPromptState } from "../promptState";
 import * as registry from "../registry";
@@ -13,6 +14,12 @@ import * as registry from "../registry";
 const ESC = "\u001b";
 const BEL = "\u0007";
 const encoder = new TextEncoder();
+
+// This line compiles only while a block event, as the backend types it, can
+// be handed to scheduleFlushBlockPhases as it is.
+type BlockEvent = Extract<TerminalEvent, { kind: "block" }>;
+const flushWithBlockEvent: (sessionId: string, event: BlockEvent) => void =
+  registry.scheduleFlushBlockPhases;
 
 let created = 0;
 
@@ -96,6 +103,18 @@ test("the prompt start of a verified session carries the line editor's paste sta
     phase: "prompt",
     shellBracketedPaste: false,
     commandEpoch: 0,
+    integrationSeen: true,
+  });
+});
+
+test("a block event of the backend's own type moves the prompt state", async (t) => {
+  const { sessionId, terminal } = openSession(t);
+  flushWithBlockEvent(sessionId, { kind: "block", phase: "outputStart", exit_code: null } as BlockEvent);
+  flushWithBlockEvent(sessionId, { kind: "block", phase: "commandEnd", exit_code: 0 } as BlockEvent);
+  await parsed(terminal);
+  assert.deepEqual(getPromptState(sessionId), {
+    phase: "prompt",
+    commandEpoch: 1,
     integrationSeen: true,
   });
 });
