@@ -340,6 +340,13 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
     assert.deepEqual(job.steps, ["clippy", "test-metal", "test-tethra"]);
   });
 
+  test("the terminal-qa job runs the Docker gate with the script a person runs", () => {
+    const job = workflowJobs(readFileSync(WORKFLOW, "utf8")).get("terminal-qa");
+    assert.ok(job, "ci.yml has a job terminal-qa");
+    assert.ok(job.lines.some((line) => /^\s+- run: scripts\/qa-terminal\.sh$/.test(line)));
+    assert.equal(existsSync("scripts/qa-terminal.sh"), true);
+  });
+
   test("this suite notices a step that CI lost, moved or made up, and a check written into CI alone", () => {
     const steps = ["fmt", "clippy", "ui-test"];
     const workflow = [

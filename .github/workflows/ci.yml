@@ -133,3 +133,22 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose -f crates/core/tests/docker-compose.yml down -v
+
+  # The gate for terminal, tmux and shell-integration changes (docs/QA.md,
+  # section 1): a real sshd and a real tmux in Docker, driven by the script a
+  # person runs before shipping such a change. It needs a Docker daemon, which
+  # is why it is not a step of scripts/ci-check.sh.
+  terminal-qa:
+    name: terminal-qa
+    runs-on: ubuntu-latest
+    # On probation, like macos-terminal: this suite has only ever run on a
+    # developer machine, and its keystroke-latency budget was set on one.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: scripts/qa-terminal.sh
