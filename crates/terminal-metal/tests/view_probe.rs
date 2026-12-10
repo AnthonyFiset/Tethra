@@ -446,6 +446,35 @@ mod probe {
                 ),
             );
 
+            // Such a frame is refused before anything else is done with the
+            // call: it opens no session, and it does not change whether the
+            // pane is meant to be shown. Hiding and showing all views puts
+            // each back the way it was last asked for, so that is where a
+            // changed answer would show.
+            let stranger = Uuid::now_v7();
+            let not_a_frame = TerminalRect {
+                width: f64::NAN,
+                ..pane
+            };
+            let _ = self
+                .manager
+                .attach_to_window(stranger, self.window, not_a_frame, true);
+            let _ = self.manager.set_frame(id, not_a_frame, false);
+            self.manager.set_all_hidden(true);
+            pump();
+            self.manager.set_all_hidden(false);
+            pump();
+            let opened = self.manager.has_session(stranger);
+            let view = self.newest_view();
+            self.check(
+                "frame-guard/refused-frame-changes-nothing",
+                !opened && view == Some((frame, false)),
+                format!(
+                    "a session opened by the refused attach: {opened}; the view after a \
+                     refused set_frame(hidden) and hiding and showing all views: {view:?}"
+                ),
+            );
+
             // A frame larger than the window is cut to the window's content
             // area (1440 x 900 here), so it is the same pane as the one that
             // fills the window from its origin.
