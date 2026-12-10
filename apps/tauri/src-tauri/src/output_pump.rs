@@ -19,7 +19,9 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::AgentAttentionState;
-use crate::terminal_event::{TerminalBlockPhase, TerminalEvent, TerminalEventEnvelope};
+use crate::terminal_event::{
+    TerminalBlockPhase, TerminalEnd, TerminalEvent, TerminalEventEnvelope,
+};
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(6);
 const MAX_CHUNK: usize = 64 * 1024;
@@ -54,7 +56,7 @@ pub async fn forward_output(
                 match message {
                     Some(data) => pump.push(&data, &mut sink),
                     None => {
-                        pump.close(&mut sink);
+                        pump.close(TerminalEnd::Closed, &mut sink);
                         break;
                     }
                 }
@@ -184,9 +186,9 @@ impl Pump {
     }
 
     /// The session ended: send what is left, then say so.
-    fn close(&mut self, sink: &mut impl Sink) {
+    fn close(&mut self, end: TerminalEnd, sink: &mut impl Sink) {
         self.flush_all(sink);
-        sink.emit(TerminalEvent::Closed);
+        sink.emit(TerminalEvent::Closed { end });
     }
 
     /// Sends everything that is pending, a chunk at a time.
@@ -419,6 +421,25 @@ mod tests {
             ]
         );
         assert_eq!(ui.output, read);
+    }
+
+    #[test]
+    fn the_end_of_a_session_comes_after_its_last_output() {
+        let mut pump = Pump::new();
+        let mut ui = Recorder::default();
+        pump.push(&vec![b'z'; 100 * 1024], &mut ui);
+        pump.push(b"bye", &mut ui);
+        assert!(pump.has_pending());
+        pump.close(TerminalEnd::Closed, &mut ui);
+        assert!(!pump.has_pending());
+        assert_eq!(
+            ui.events,
+            [(
+                100 * 1024 + 3,
+                serde_json::json!({"kind": "closed", "end": {"kind": "closed"}})
+            )]
+        );
+        assert!(ui.output.ends_with(b"zbye"));
     }
 
     #[test]
