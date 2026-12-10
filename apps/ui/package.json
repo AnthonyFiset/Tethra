@@ -11,6 +11,7 @@
     "dev:web": "VITE_TETHRA_MOCK=1 vite --host 0.0.0.0 --port 5173",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
+    "test": "node ../../scripts/ui-test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
