@@ -19,6 +19,8 @@ import type { Terminal } from "@xterm/xterm";
 import * as ipc from "../../lib/ipc";
 import { bindInjectGates, injectShellText } from "../inject";
 import { createInputLane, getInputLane } from "../inputLane";
+import { getNotices, subscribeNotices } from "../notices";
+import { answerPasteQuestion, getPasteQuestion } from "../paste";
 import {
   blurAllTerminals,
   createTerminal,
@@ -215,18 +217,24 @@ test("a multi-line paste is wrapped once when the program asked for bracketed pa
   assert.deepEqual(log, [["forced", `${ESC}[200~a\rb\rc${ESC}[201~`]]);
 });
 
-test("without bracketed paste a multi-line paste goes out as lines ending in CR", async (t) => {
+test("without bracketed paste a multi-line paste asks first, then goes out as lines ending in CR, the last one without", async (t) => {
   const { sessionId, log } = await openSession(t);
-  await pasteTerminalText(sessionId, "a\r\nb\nc");
+  const pasted = pasteTerminalText(sessionId, "a\r\nb\nc\n");
+  await settled();
+  assert.deepEqual(log, [], "nothing is written while the question is open");
+
+  const question = getPasteQuestion(sessionId);
+  assert.ok(question, "the user is asked");
+  answerPasteQuestion(sessionId, question.id, { go: true });
+  assert.equal(await pasted, true);
+  // Each line break is an Enter. The last line is left for the user's own.
   assert.deepEqual(log, [["forced", "a\rb\rc"]]);
 });
 
 test("a paste larger than one chunk goes out as 4096-byte pieces, in order", async (t) => {
   const { sessionId, log } = await openSession(t);
   const text = Array.from({ length: 10_000 }, (_, i) => String.fromCharCode(97 + (i % 26))).join("");
-  const pasted = pasteTerminalText(sessionId, text);
-  await advance(t, 10); // the pause between pieces
-  await pasted;
+  await pasteTerminalText(sessionId, text);
 
   assert.deepEqual(
     log.map(([via]) => via),
@@ -238,6 +246,53 @@ test("a paste larger than one chunk goes out as 4096-byte pieces, in order", asy
     [4096, 4096, 1808],
   );
   assert.equal(pieces.join(""), text);
+});
+
+test("Esc in the terminal stops a paste that is still being sent, and is not typed into the program", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  await output(t, terminal, `${ESC}[?2004h`);
+  const handle = keyHandler(terminal);
+  const press = (init: Parameters<typeof keydown>[0]): { taken: boolean; prevented: number } => {
+    let prevented = 0;
+    const event = { ...keydown(init), preventDefault: () => prevented++ } as unknown as KeyboardEvent;
+    return { taken: !handle(event), prevented };
+  };
+
+  // With nothing on its way, Esc is the program's key.
+  assert.deepEqual(press({ key: "Escape" }), { taken: false, prevented: 0 });
+
+  // Esc is pressed as soon as the paste says it has begun.
+  const pressed: { taken: boolean; prevented: number }[] = [];
+  const unsubscribe = subscribeNotices(() => {
+    if (pressed.length > 0 || !getNotices(sessionId).some((notice) => notice.key === "paste-progress")) return;
+    // With a modifier it is some other chord, and the paste goes on.
+    pressed.push(press({ key: "Escape", shiftKey: true }), press({ key: "Escape" }), press({ key: "Escape" }));
+  });
+  t.after(unsubscribe);
+
+  const text = "x".repeat(1.5 * 1024 * 1024);
+  const pasted = pasteTerminalText(sessionId, text);
+  await settled();
+  const question = getPasteQuestion(sessionId);
+  assert.ok(question, "a paste of this size asks first");
+  answerPasteQuestion(sessionId, question.id, { go: true });
+
+  assert.equal(await pasted, false, "the paste reports that it was not sent");
+  assert.deepEqual(pressed, [
+    { taken: false, prevented: 0 },
+    { taken: true, prevented: 1 },
+    // Until the paste has ended, a second Esc is still about the paste.
+    { taken: true, prevented: 1 },
+  ]);
+
+  const sent = log.map((write) => write[1] ?? "").join("");
+  assert.equal(log.every(([via]) => via === "forced"), true, "no Esc was typed into the program");
+  // What had been handed over is closed properly: the program is told that the paste ended.
+  assert.equal(sent, `${ESC}[200~${"x".repeat(64 * 4096 - 6)}${ESC}[201~`);
+  assert.deepEqual(getNotices(sessionId), []);
+
+  // Afterwards Esc is an ordinary key again.
+  assert.deepEqual(press({ key: "Escape" }), { taken: false, prevented: 0 });
 });
 
 test("Insert clears the line, clears it again with the command, then returns focus", async (t) => {

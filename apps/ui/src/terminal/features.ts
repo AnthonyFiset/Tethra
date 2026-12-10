@@ -10,7 +10,8 @@ import type { Terminal } from "@xterm/xterm";
 import { readClipboardText, writeClipboardText } from "../lib/ipc";
 import { installOsc52 } from "./clipboardPolicy";
 import type { InputLane } from "./inputLane";
-import { installNotices, pushNotice, type NoticeInput } from "./notices";
+import { dismissNotice, installNotices, pushNotice, type NoticeInput } from "./notices";
+import { installPaste } from "./paste";
 import {
   getPromptState,
   installPromptState,
@@ -106,13 +107,21 @@ export interface FeatureContext {
   lane: InputLane;
   /** Tell the user something about this session. */
   notify(notice: Omit<NoticeInput, "sessionId">): void;
+  /** Take away this session's notice with that key, if it is on show. */
+  dismissNotice(key: string): void;
   /** The shell's state as of the output parsed so far. */
   prompt(): Readonly<PromptState>;
   pref<K extends keyof TermCorePrefs>(name: K): TermCorePrefs[K];
+  setPref<K extends keyof TermCorePrefs>(name: K, value: TermCorePrefs[K]): void;
   /** The system clipboard. A feature reaches it only through here. */
   clipboard: ClipboardAccess;
   /** A notice's route to a row of Settings; absent while there is none. */
   settingsAction(row: TerminalSettingsRow): NoticeInput["action"];
+  /**
+   * What the terminal's owner does once a paste has been written: what it
+   * does after any input, and where it puts the keyboard.
+   */
+  afterPaste(): void;
   /** Register something to dispose when the terminal is disposed. */
   onDispose(d: { dispose(): void }): void;
 }
@@ -125,13 +134,14 @@ export type FeatureHost = Pick<
   FeatureContext,
   "sessionId" | "terminal" | "lane" | "onDispose"
 > &
-  Partial<Pick<FeatureContext, "pref" | "clipboard">>;
+  Partial<Pick<FeatureContext, "pref" | "setPref" | "clipboard" | "afterPaste">>;
 
 /** In this fixed order; a feature may rely on the ones before it. */
 const FEATURES: Array<(ctx: FeatureContext) => void> = [
   installPromptState,
   installNotices,
   installOsc52,
+  installPaste,
 ];
 
 /** Install every feature on a new terminal and return the context they share. */
@@ -142,10 +152,13 @@ export function installFeatures(host: FeatureHost): FeatureContext {
     lane: host.lane,
     onDispose: host.onDispose,
     notify: (notice) => pushNotice({ ...notice, sessionId: host.sessionId }),
+    dismissNotice: (key) => dismissNotice(host.sessionId, key),
     prompt: () => getPromptState(host.sessionId),
     pref: host.pref ?? termPref,
+    setPref: host.setPref ?? setTermPref,
     clipboard: host.clipboard ?? SYSTEM_CLIPBOARD,
     settingsAction,
+    afterPaste: host.afterPaste ?? (() => undefined),
   };
   for (const install of FEATURES) install(ctx);
   return ctx;

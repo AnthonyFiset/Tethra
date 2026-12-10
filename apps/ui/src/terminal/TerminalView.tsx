@@ -20,6 +20,7 @@ import {
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
 } from "./blockOverlay";
+import { PasteConfirmDialog } from "./PasteConfirmDialog";
 import { TerminalFindBar } from "./TerminalFindBar";
 import { TerminalNotices } from "./TerminalNotices";
 
@@ -297,6 +298,9 @@ export function TerminalView({
           findOpen={findOpen}
         />
       )}
+
+      {/* A dialog of the app's own, above everything: both engines ask here. */}
+      <PasteConfirmDialog sessionId={sessionId} />
 
       {menu &&
         createPortal(

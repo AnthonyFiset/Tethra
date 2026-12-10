@@ -1,0 +1,349 @@
+/**
+ * The question Tethra asks before it writes text to a terminal that could
+ * run something the user has not read. It says what will happen and shows
+ * the text with its real line numbers. Everything in the text can be reached
+ * from here, and nothing in it is drawn as nothing.
+ */
+
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type RefObject,
+} from "react";
+
+import { Button } from "../components/ui/Button";
+import { Dialog } from "../components/ui/Dialog";
+import { cn } from "../lib/cn";
+import {
+  answerPasteQuestion,
+  cancelPasteQuestion,
+  getPasteQuestion,
+  subscribePasteQuestions,
+  type PasteQuestion,
+} from "./paste";
+import { DISPLAY_MARK } from "./pure/displaySafe";
+import {
+  PREVIEW_MAX_CHARS,
+  PREVIEW_MAX_LINES,
+  hasLineLongerThan,
+  pastePreview,
+  pasteQuestionCopy,
+  type PreviewLine,
+} from "./pure/pasteQuestion";
+import { countText } from "./pure/sizeText";
+
+/**
+ * A yes this soon after the question appeared is not taken: the Enter of a
+ * paste-then-Enter habit lands on the button before anyone has read a word.
+ */
+export const CONFIRM_DELAY_MS = 350;
+
+/** Whether a yes given at `now` counts for a question. */
+export function mayConfirm(question: Pick<PasteQuestion, "askedAt">, now: number): boolean {
+  return now - question.askedAt >= CONFIRM_DELAY_MS;
+}
+
+/** The narrower panel holds about this many characters of a line. */
+const NARROW_LINE_CHARS = 44;
+
+/** How a tab is drawn: an arrow, as editors that show white space draw it. */
+const TAB_MARK = "\u2192";
+/** Stands in the number column where lines are left out. */
+const GAP_MARK = "\u22ee";
+
+/** The question a session's terminal has on show, if any. */
+export function usePendingPaste(sessionId: string): PasteQuestion | undefined {
+  const read = (): PasteQuestion | undefined => getPasteQuestion(sessionId);
+  return useSyncExternalStore(subscribePasteQuestions, read, read);
+}
+
+/** Asks a session's question, when it has one. Draws nothing otherwise. */
+export function PasteConfirmDialog({ sessionId }: { sessionId: string }): React.JSX.Element | null {
+  const question = usePendingPaste(sessionId);
+  // Once this view is gone nobody can answer, so the answer is no.
+  useEffect(() => () => cancelPasteQuestion(sessionId), [sessionId]);
+  return question ? <QuestionDialog question={question} /> : null;
+}
+
+/** What the user has opened or ticked in one question. */
+interface Opened {
+  /** The question these belong to; a question that replaces it starts closed. */
+  id: number;
+  all: boolean;
+  lines: ReadonlySet<number>;
+  stopAsking: boolean;
+}
+
+function nothingOpened(id: number): Opened {
+  return { id, all: false, lines: new Set(), stopAsking: false };
+}
+
+function QuestionDialog({ question }: { question: PasteQuestion }): React.JSX.Element {
+  const { sessionId, id, text } = question;
+  const copy = pasteQuestionCopy(question);
+  const [stored, setOpened] = useState(() => nothingOpened(id));
+  const opened = stored.id === id ? stored : nothingOpened(id);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const wide = useMemo(() => hasLineLongerThan(text, NARROW_LINE_CHARS), [text]);
+
+  // The keyboard goes back to where it was when the question appeared.
+  const [returnTo] = useState(() =>
+    typeof document === "undefined" ? null : document.activeElement,
+  );
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+      // After the dialog has let go of the keyboard. A development build
+      // mounts twice; then the dialog is still up and keeps the keyboard.
+      window.setTimeout(() => {
+        if (shown.current) return;
+        if (returnTo instanceof HTMLElement && returnTo.isConnected) {
+          returnTo.focus({ preventScroll: true });
+        }
+      }, 0);
+    };
+  }, [returnTo]);
+
+  const cancel = (): void => answerPasteQuestion(sessionId, id, { go: false });
+  const confirm = (): void => {
+    if (!mayConfirm(question, Date.now())) return;
+    answerPasteQuestion(sessionId, id, {
+      go: true,
+      stopAsking: question.canStopAsking && opened.stopAsking,
+    });
+  };
+  // The control that opened something goes away with what it opened. When it
+  // had the keyboard, the text takes it, so the arrow keys scroll at once.
+  const keepKeyboard = (control: HTMLElement): void => {
+    if (document.activeElement === control) previewRef.current?.focus({ preventScroll: true });
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) cancel();
+      }}
+      title={copy.title}
+      description={copy.sentences.map((sentence, index) => (
+        <span key={sentence} className={cn("block max-w-[68ch]", index > 0 && "mt-1.5")}>
+          {sentence}
+        </span>
+      ))}
+      width={wide ? "lg" : "md"}
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-end gap-x-2 gap-y-3">
+          {question.canStopAsking && (
+            <label className="mr-auto flex min-h-7 cursor-pointer items-center gap-2 text-ui text-fg-muted">
+              <input
+                type="checkbox"
+                className="size-3.5 shrink-0"
+                checked={opened.stopAsking}
+                onChange={(event) => setOpened({ ...opened, stopAsking: event.target.checked })}
+              />
+              {"Don't ask again for multi-line pastes"}
+            </label>
+          )}
+          <Button onClick={cancel}>Cancel</Button>
+          <Button
+            variant="primary"
+            autoFocus
+            onClick={confirm}
+            onKeyDown={(event) => {
+              // A key that is still held from before is not an answer.
+              if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+            }}
+          >
+            {copy.confirm}
+          </Button>
+        </div>
+      }
+    >
+      <PastePreviewView
+        text={text}
+        label={question.kind === "insert" ? "Text to insert" : "Text to paste"}
+        tabIsReason={question.reasons.includes("tab")}
+        all={opened.all}
+        openLines={opened.lines}
+        regionRef={previewRef}
+        onShowAll={(control) => {
+          keepKeyboard(control);
+          setOpened({ ...opened, all: true });
+        }}
+        onOpenLine={(number, control) => {
+          keepKeyboard(control);
+          setOpened({ ...opened, lines: new Set(opened.lines).add(number) });
+        }}
+      />
+    </Dialog>
+  );
+}
+
+interface PastePreviewViewProps {
+  text: string;
+  /** What the text is, for a reader who cannot see it. */
+  label: string;
+  /** Tabs are among the reasons the user is asked: their marks stand out. */
+  tabIsReason: boolean;
+  /** The fold is open. */
+  all: boolean;
+  /** The long lines the user has opened. */
+  openLines: ReadonlySet<number>;
+  onShowAll(control: HTMLElement): void;
+  onOpenLine(number: number, control: HTMLElement): void;
+  regionRef?: RefObject<HTMLDivElement | null>;
+}
+
+const TEXT_CONTROL =
+  "-mx-1 min-h-7 cursor-pointer rounded px-1 font-sans text-micro text-accent hover:text-accent-hover hover:underline";
+const TEXT_NOTE = "font-sans text-micro text-fg-subtle";
+
+/** The text of a question: numbered lines, a fold, and marks for what has no shape. */
+export function PastePreviewView({
+  text,
+  label,
+  tabIsReason,
+  all,
+  openLines,
+  onShowAll,
+  onOpenLine,
+  regionRef,
+}: PastePreviewViewProps): React.JSX.Element {
+  const preview = useMemo(
+    () => pastePreview(text, { all, open: openLines }),
+    [text, all, openLines],
+  );
+  const drawn = [...preview.head, ...preview.tail];
+  const hasTab = drawn.some((line) => line.parts.length > 1);
+  const hasMark = drawn.some((line) => line.parts.some((part) => part.includes(DISPLAY_MARK)));
+  // Only then does opening the fold show every line.
+  const allFit = preview.total <= PREVIEW_MAX_LINES && text.length <= PREVIEW_MAX_CHARS;
+
+  const row = (line: PreviewLine): ReactNode => (
+    <Fragment key={line.number}>
+      <span className="text-right text-fg-subtle tabular-nums">{line.number}</span>
+      {/* Logical order, left to right, whatever the script: the order in
+          which the characters are sent. */}
+      <span
+        data-selectable
+        className="min-w-0 whitespace-pre-wrap [direction:ltr] [overflow-wrap:anywhere] [unicode-bidi:bidi-override]"
+      >
+        {line.parts.map((part, index) => (
+          <Fragment key={index}>
+            {index > 0 && (
+              <span
+                role="img"
+                aria-label="tab"
+                className={cn(
+                  "inline-block min-w-[2ch] text-center",
+                  tabIsReason ? "text-warning" : "text-fg-subtle",
+                )}
+              >
+                {TAB_MARK}
+              </span>
+            )}
+            <Marked text={part} />
+          </Fragment>
+        ))}
+        {line.cut > 0 &&
+          (line.open ? (
+            <span className={cn("ml-2", TEXT_NOTE)}>
+              {countText(line.cut, "more character")} not shown: the line is too long to draw
+              in full.
+            </span>
+          ) : (
+            <button
+              type="button"
+              className={cn("ml-2", TEXT_CONTROL)}
+              onClick={(event) => onOpenLine(line.number, event.currentTarget)}
+            >
+              Show {countText(line.cut, "more character")}
+            </button>
+          ))}
+      </span>
+    </Fragment>
+  );
+
+  return (
+    <>
+      <div
+        ref={regionRef}
+        role="group"
+        aria-label={label}
+        tabIndex={0}
+        className="rounded-md border border-line bg-base px-3 py-2 font-mono text-ui text-fg"
+      >
+        <div className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3">
+          {preview.head.map(row)}
+          {preview.hidden > 0 && (
+            <>
+              <span aria-hidden className="self-center text-right text-fg-subtle">
+                {GAP_MARK}
+              </span>
+              {all ? (
+                <span className={cn("py-1.5", TEXT_NOTE)}>
+                  {countText(preview.hidden, "line")} in between{" "}
+                  {preview.hidden === 1 ? "is" : "are"} not shown: the text is too long to draw
+                  in full.
+                </span>
+              ) : (
+                <span>
+                  <button
+                    type="button"
+                    className={TEXT_CONTROL}
+                    onClick={(event) => onShowAll(event.currentTarget)}
+                  >
+                    {allFit ? `Show all ${countText(preview.total, "line")}` : "Show more lines"}
+                  </button>
+                </span>
+              )}
+            </>
+          )}
+          {preview.tail.map(row)}
+        </div>
+      </div>
+      {(hasTab || hasMark) && (
+        <p className="mt-2 mb-0 text-micro text-fg-subtle">
+          {hasTab && (
+            <>
+              <span className={cn("font-mono", tabIsReason && "text-warning")}>{TAB_MARK}</span>{" "}
+              is a tab.{" "}
+            </>
+          )}
+          {hasMark && (
+            <>
+              <span className="font-mono text-warning">{DISPLAY_MARK}</span> stands for a
+              character that cannot be seen. It is sent as it is.
+            </>
+          )}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** A part of a line, with each stand-in for an unseen character set apart. */
+function Marked({ text }: { text: string }): React.JSX.Element {
+  if (!text.includes(DISPLAY_MARK)) return <>{text}</>;
+  return (
+    <>
+      {text.split(DISPLAY_MARK).map((piece, index) => (
+        <Fragment key={index}>
+          {index > 0 && (
+            <span role="img" aria-label="unseen character" className="text-warning">
+              {DISPLAY_MARK}
+            </span>
+          )}
+          {piece}
+        </Fragment>
+      ))}
+    </>
+  );
+}
