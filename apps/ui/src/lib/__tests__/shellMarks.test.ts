@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import file from "../../../../../crates/core/tests/data/shell_marks_vectors.json";
+import { KEY, bytesOf, cut, latin1, same, slices, vectors } from "./markVectors";
 import {
   MAX_DATA_EVENT,
   MAX_MARK_BODY,
@@ -18,25 +18,6 @@ import {
   type MarkEvent,
 } from "../shellMarks";
 
-interface Vector {
-  name: string;
-  /** Whether the session was opened with the file's key. */
-  keyed: boolean;
-  /** One character per byte. */
-  bytes: string;
-  /** The strings of the three kinds, as `number;payload`. */
-  dispatch: string[];
-  /** The lengths of the reads the stream arrives in, where that matters. */
-  reads?: number[];
-  /** What the pump emits, each after exactly `at` bytes have gone out. */
-  events: { at: number; event: unknown }[];
-}
-
-const vectors: Vector[] = file.vectors;
-const KEY: string = file.key;
-
-const bytesOf = (text: string) => Uint8Array.from(text, (character) => character.charCodeAt(0));
-const latin1 = (bytes: Uint8Array) => Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
 const ascii = (text: string) => new TextEncoder().encode(text);
 
 function concat(...parts: Uint8Array[]): Uint8Array {
@@ -61,11 +42,12 @@ function scannerFor(keyed: boolean): ShellMarkScanner {
 }
 
 /**
- * Runs the chunks through `splitMarks`. Returns the bytes handed on and each
- * mark's event with the number of bytes handed on before it.
+ * Runs the chunks through `splitMarks`. Returns the bytes handed on, one
+ * character per byte, and each mark's event with the number of bytes handed
+ * on before it.
  */
 function observe(scanner: ShellMarkScanner, chunks: Uint8Array[]) {
-  const data: number[] = [];
+  let data = "";
   const marks: IndexedMark[] = [];
   for (const chunk of chunks) {
     let cursor = 0;
@@ -74,30 +56,18 @@ function observe(scanner: ShellMarkScanner, chunks: Uint8Array[]) {
         marks.push({ at: data.length, event: piece.event });
         continue;
       }
-      assert.equal(piece.bytes.buffer, chunk.buffer, "data is a view of the chunk");
+      assert.ok(piece.bytes.buffer === chunk.buffer, "data is a view of the chunk");
       assert.equal(piece.bytes.byteOffset, chunk.byteOffset + cursor, "data segments are contiguous");
       assert.ok(piece.bytes.length > 0, "no empty data segment");
-      data.push(...piece.bytes);
+      data += latin1(piece.bytes);
       cursor += piece.bytes.length;
     }
     assert.equal(cursor, chunk.length, "the whole chunk is handed on");
   }
-  return { data: Uint8Array.from(data), marks };
+  return { data, marks };
 }
 
-/** Cuts `bytes` into reads of the given lengths. */
-function cut(bytes: Uint8Array, lengths: number[]): Uint8Array[] {
-  const reads: Uint8Array[] = [];
-  let start = 0;
-  for (const length of lengths) {
-    reads.push(bytes.subarray(start, start + length));
-    start += length;
-  }
-  assert.equal(start, bytes.length, "the reads cover the stream");
-  return reads;
-}
-
-const bytewise = (bytes: Uint8Array) => Array.from(bytes, (_, index) => bytes.subarray(index, index + 1));
+const bytewise = (bytes: Uint8Array) => slices(bytes, 1);
 
 const events = (marks: IndexedMark[]) => marks.map(({ event }) => event);
 
@@ -125,7 +95,7 @@ test("the scanner agrees with the vector file the Rust parser is held to", () =>
   let keyed = 0;
   for (const vector of vectors) {
     const bytes = bytesOf(vector.bytes);
-    assert.equal(latin1(bytes), vector.bytes, `${vector.name}: one character per byte`);
+    same(latin1(bytes), vector.bytes, `${vector.name}: one character per byte`);
     const half = Math.floor(bytes.length / 2);
     const chunkings = [[bytes], bytewise(bytes), [bytes.subarray(0, half), bytes.subarray(half)]];
     if (vector.reads) {
@@ -137,9 +107,9 @@ test("the scanner agrees with the vector file the Rust parser is held to", () =>
       const scanner = scannerFor(vector.keyed);
       const { data, marks } = observe(scanner, chunks);
       const where = `${vector.name}, in ${chunks.length} reads`;
-      assert.deepEqual(data, bytes, where);
-      assert.deepEqual(marks, vector.events, where);
-      assert.deepEqual(scanner.strings, vector.dispatch, where);
+      same(data, vector.bytes, `${where}: the bytes handed on`);
+      same(marks, vector.events, `${where}: events`);
+      same(scanner.strings, vector.dispatch, `${where}: strings`);
     }
   }
   assert.ok(withReads >= 8, `${withReads} vectors with reads`);
@@ -160,9 +130,9 @@ test("no result depends on where a read ends", () => {
       const scanner = scannerFor(vector.keyed);
       const { data, marks } = observe(scanner, [bytes.subarray(0, place), bytes.subarray(place)]);
       const where = `${vector.name}, cut at ${place}`;
-      assert.equal(data.length, bytes.length, where);
-      assert.deepEqual(marks, vector.events, where);
-      assert.deepEqual(scanner.strings, vector.dispatch, where);
+      same(data, vector.bytes, `${where}: the bytes handed on`);
+      same(marks, vector.events, `${where}: events`);
+      same(scanner.strings, vector.dispatch, `${where}: strings`);
       runs += 1;
     }
   }
@@ -322,7 +292,7 @@ test("pure noise is handed on unchanged", () => {
     const scanner = scannerFor(keyed);
     for (let round = 0; round < 2000; round += 1) {
       const chunk = Uint8Array.from({ length: rng.below(200) }, () => Number(rng.next() & 0xffn));
-      assert.deepEqual(observe(scanner, [chunk]).data, chunk);
+      same(observe(scanner, [chunk]).data, latin1(chunk), `round ${round}`);
     }
   }
 });
@@ -335,10 +305,10 @@ test("the cap is the longest body that is read", () => {
 
   // One byte more than the cap is too long, whatever follows it.
   const over = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".length + 1);
-  assert.deepEqual(new ShellMarkScanner(KEY).push(mark(`133;C;cmdline_url=${over}`)), []);
+  same(new ShellMarkScanner(KEY).push(mark(`133;C;cmdline_url=${over}`)), [], "one byte too long");
   const fits = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".length - `;k=${KEY}`.length);
   const [longest] = new ShellMarkScanner(KEY).push(mark(`133;C;cmdline_url=${fits}`));
-  assert.equal(longest.event.kind === "block" && longest.event.command?.text, fits);
+  same(longest?.event.kind === "block" && longest.event.command?.text, fits, "the longest command that fits");
 });
 
 test("hostile input is bounded", () => {
@@ -348,7 +318,7 @@ test("hostile input is bounded", () => {
   endless.push(ascii("\x1b]133;C;cmdline_url="));
   const filler = ascii("x".repeat(64 * 1024));
   for (let round = 0; round < 64; round += 1) assert.deepEqual(endless.push(filler), []);
-  assert.deepEqual(endless.push(ascii(`;k=${KEY}\x07`)), []);
+  same(endless.push(ascii(`;k=${KEY}\x07`)), [], "the end of an endless mark");
   assert.equal(endless.verified, false);
   assert.deepEqual(events(endless.push(osc("133;A"))), [promptStart]);
 
@@ -363,7 +333,7 @@ test("hostile input is bounded", () => {
   // encoded) fits.
   const big = "%F0%9F%98%80".repeat(8192);
   const [sent] = new ShellMarkScanner(KEY).push(mark(`133;C;cmdline_url=${big};t=1`));
-  assert.ok(sent.event.kind === "block" && sent.event.command);
+  assert.ok(sent?.event.kind === "block" && sent.event.command);
   assert.equal(sent.event.command.truncated, true);
   assert.equal(Array.from(sent.event.command.text).length, 8192);
 
@@ -395,8 +365,8 @@ test("pumpOutput sends the bytes unchanged and each mark's event in its place", 
           }
         }
       }
-      assert.equal(output, vector.bytes, vector.name);
-      assert.deepEqual(seen, vector.events, vector.name);
+      same(output, vector.bytes, `${vector.name}: the bytes sent`);
+      same(seen, vector.events, `${vector.name}: events`);
       total += seen.length;
     }
   }
@@ -424,5 +394,5 @@ test("pumpOutput puts at most 64 KiB into one data event", () => {
   const [only, ...rest] = pumpOutput(every, new ShellMarkScanner());
   assert.deepEqual(rest, []);
   assert.ok(only.kind === "data");
-  assert.deepEqual(bytesOf(atob(only.data)), every);
+  same(atob(only.data), latin1(every), "bytes of every value");
 });

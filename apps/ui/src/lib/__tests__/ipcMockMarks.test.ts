@@ -7,23 +7,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import file from "../../../../../crates/core/tests/data/shell_marks_vectors.json";
 import * as mock from "../ipc.mock";
-
-interface Vector {
-  name: string;
-  /** Whether the session was opened with the file's key. */
-  keyed: boolean;
-  /** One character per byte. */
-  bytes: string;
-  /** The lengths of the reads the stream arrives in, where that matters. */
-  reads?: number[];
-  /** What the pump emits, each after exactly `at` bytes have gone out. */
-  events: { at: number; event: unknown }[];
-}
-
-const vectors: Vector[] = file.vectors;
-const KEY: string = file.key;
+import { KEY, bytesOf, cut, difference, latin1, same, slices, vectors } from "./markVectors";
 
 const hooks = window as unknown as {
   __tethraSkipFixture?: boolean;
@@ -31,28 +16,6 @@ const hooks = window as unknown as {
   __tethraLastSession: () => string;
   __tethraFeedStats?: Record<string, number>;
 };
-
-const bytesOf = (text: string) => Uint8Array.from(text, (character) => character.charCodeAt(0));
-const textOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
-
-/** Cuts `bytes` into reads of the given lengths. */
-function cut(bytes: Uint8Array, lengths: number[]): Uint8Array[] {
-  const reads: Uint8Array[] = [];
-  let start = 0;
-  for (const length of lengths) {
-    reads.push(bytes.subarray(start, start + length));
-    start += length;
-  }
-  assert.equal(start, bytes.length, "the reads cover the stream");
-  return reads;
-}
-
-/** `bytes` in reads of `size` bytes. */
-function slices(bytes: Uint8Array, size: number): Uint8Array[] {
-  const reads: Uint8Array[] = [];
-  for (let start = 0; start < bytes.length; start += size) reads.push(bytes.subarray(start, start + size));
-  return reads;
-}
 
 interface Replay {
   sessionId: string;
@@ -83,7 +46,7 @@ async function replay(reads: Uint8Array[]): Promise<Replay> {
   try {
     let fed = 0;
     for (const read of reads) {
-      assert.equal(hooks.__tethraFeedB64(btoa(textOf(read))), true);
+      assert.equal(hooks.__tethraFeedB64(btoa(latin1(read))), true);
       fed += read.length;
       seen.heldBack = Math.max(seen.heldBack, fed - seen.output.length);
     }
@@ -131,19 +94,22 @@ test("the mock backend emits what the vector file says, however the stream is fe
     if (vector.reads) ways.push(["in its own reads", cut(bytes, vector.reads)]);
     for (const [way, reads] of ways) {
       const seen = await replay(reads);
-      try {
-        assert.equal(seen.output, vector.bytes, "the output is handed on unchanged");
-        assert.equal(seen.heldBack, 0, "no byte waits for a later feed");
-        assert.deepEqual(seen.events, vector.events);
-      } catch (error) {
-        const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+      const reason =
+        (seen.output === vector.bytes ? null : "the output is not handed on unchanged") ??
+        (seen.heldBack === 0 ? null : `${seen.heldBack} bytes wait for a later feed`) ??
+        difference(seen.events, vector.events);
+      if (reason !== null) {
         failures.push(`${vector.name}, ${way}: ${reason}`);
         break;
       }
       events += seen.events.length;
     }
   }
-  assert.deepEqual(failures, [], `${failures.length} of ${applicable.length} vectors disagree`);
+  assert.equal(
+    failures.length,
+    0,
+    `${failures.length} of ${applicable.length} vectors disagree. The first: ${failures.slice(0, 3).join(" | ")}`,
+  );
   assert.ok(events > 1000, `${events} events`);
 });
 
@@ -167,7 +133,7 @@ test("a stream of the shipped hooks gives the block events it always gave", asyn
     "\x1b]133;C\x07a  b\r\n\x1b]133;D;2\x07\x1b]133;A\x07\x1b]133;B\x07user@host:~$ ";
   const before = { ...(hooks.__tethraFeedStats ?? {}) };
   const seen = await replay(slices(bytesOf(stream), 5));
-  assert.equal(seen.output, stream);
+  same(seen.output, stream, "the output");
   const block = (phase: string, exit_code: number | null = null) => ({
     kind: "block",
     phase,
