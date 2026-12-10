@@ -685,15 +685,6 @@ impl MetalRenderer {
         } else {
             0
         };
-        // Verify Apple SF Mono also resolves cleanly via AppKit monospace font API.
-        let mut sf = MetalRenderer::new("SF Mono", 13.0, 1.0, 2.0).expect("SF Mono MetalRenderer");
-        let sf_g = sf.atlas.get_or_rasterize(&GlyphKey {
-            text: "A".into(),
-            bold: false,
-            italic: false,
-            wide: false,
-        });
-        assert!(!sf_g.empty);
     }
 }
 
@@ -888,6 +879,7 @@ mod tests {
         MTLOrigin, MTLRegion, MTLSize, MTLStorageMode, MTLTextureDescriptor, MTLTextureUsage,
     };
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::time::{Duration, Instant};
 
     /// A renderer for a test that draws, or `None` with a notice on a machine
     /// that has no Metal device.
@@ -1028,6 +1020,31 @@ mod tests {
             count,
             (x1 - x0 + 1) * (y1 - y0 + 1),
             "the thumb is a solid rectangle"
+        );
+    }
+
+    /// Growing the glyph buffer is one buffer allocation. It happens inside a
+    /// frame, the first one with more glyphs than any before it, so anything
+    /// heavier (building a second renderer, say) is a hitch the user sees.
+    #[test]
+    fn growing_the_glyph_buffer_is_only_an_allocation() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let mut fastest = Duration::MAX;
+        for _ in 0..20 {
+            r.glyph_cap = 0;
+            r.glyph_buf = None;
+            let start = Instant::now();
+            r.ensure_glyph_buffer(2000);
+            fastest = fastest.min(start.elapsed());
+            assert_eq!(r.glyph_cap, 2048);
+            assert!(r.glyph_buf.is_some());
+        }
+        eprintln!("glyph buffer growth to 2048 instances, fastest of 20: {fastest:?}");
+        assert!(
+            fastest < Duration::from_micros(200),
+            "growing the glyph buffer took {fastest:?}"
         );
     }
 
