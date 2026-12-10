@@ -1,22 +1,4 @@
-/** DOM helpers for OSC 133 block chrome (session-reference.html values). */
-
-export const BLOCK_COLORS = {
-  ok: "#3fb950",
-  fail: "#e5544b",
-  accent: "#3d8ef0",
-  branch: "#8bb8ff",
-  subtle: "#6b6b6b",
-  fgMuted: "#a1a1a1",
-  waiting: "#d29922",
-  activeBorder: "rgba(61,142,240,0.5)",
-  activeBg: "rgba(61,142,240,0.05)",
-  activeShadow: "0 0 0 3px rgba(61,142,240,0.06)",
-  waitingBg: "rgba(210,153,34,0.09)",
-  waitingBorder: "rgba(210,153,34,0.3)",
-  menuBg: "#1b1b1b",
-  menuBorder: "#363636",
-  menuWidth: "190px",
-} as const;
+/** How block chrome words times and paths. */
 
 export function formatBlockTime(ms: number): string {
   return new Date(ms).toLocaleTimeString(undefined, {
