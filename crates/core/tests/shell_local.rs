@@ -582,6 +582,49 @@ fn program_killed_in_the_alternate_screen_is_recovered_in_tmux() {
     }
 }
 
+/// `TMUX` names a tmux server; it does not say that the shell is in one of
+/// its panes. An app started from a tmux pane hands the variable, and
+/// `TMUX_PANE`, to every shell it starts, each on a terminal of its own. Such
+/// a shell must not act on the state of that pane: leaving an alternate
+/// screen its terminal is not in puts the cursor back on an old position, the
+/// prompt is drawn there, and zsh erases everything below it.
+#[test]
+fn alternate_screen_of_a_pane_the_shell_is_not_in_is_left_alone() {
+    for shell in Shell::ALL {
+        let Some(mut lab) = Lab::start(shell, Place::Direct) else {
+            continue;
+        };
+        // A full-screen program in a pane elsewhere; it ends by itself.
+        let Some(pane) = lab.pane_elsewhere(
+            "printf '\\033[?1049h'; exec /bin/sleep 30",
+            "#{alternate_on}",
+        ) else {
+            return;
+        };
+        let typed = [
+            format!("export TMUX='{}' TMUX_PANE='{}'", pane.tmux, pane.id),
+            // What the hook asks, typed by hand: without the answer `1` the
+            // rest of this test would prove nothing.
+            "command tmux display-message -p -t \"$TMUX_PANE\" 'in-alternate-screen=#{alternate_on}'"
+                .to_owned(),
+            "echo KEEP".to_owned(),
+        ];
+        let turns: Vec<_> = typed.iter().map(|line| lab.run_line(line)).collect();
+        assert!(
+            turns[1].text().contains("in-alternate-screen=1\r\n"),
+            "{shell:?}: the shell cannot ask about the pane elsewhere:\n{}",
+            show(&turns[1].bytes)
+        );
+        for (line, turn) in typed.iter().zip(&turns) {
+            assert!(
+                !turn.bytes.windows(8).any(|bytes| bytes == b"\x1b[?1049l"),
+                "{shell:?}: after `{line}` the hook left an alternate screen its terminal is not in:\n{}",
+                show(&turn.bytes)
+            );
+        }
+    }
+}
+
 /// The mode resets are the part of the cleanup that stays: a program that
 /// exits with mouse reporting on and the cursor hidden must not leave the
 /// prompt that way, and its output must still be there.

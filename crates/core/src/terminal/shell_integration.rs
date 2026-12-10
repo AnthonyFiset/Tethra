@@ -66,9 +66,14 @@ __tethra_precmd() {
     local _r=$'\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u'
     if [ -n "${TMUX:-}" ]; then
       # Only tmux knows whether the pane is in the alternate screen: leave it
-      # when tmux says so. tmux then redraws, and drops the marks sent below
-      # unless a second round trip lets it finish first.
-      if [ "$(command tmux display-message -p -t "${TMUX_PANE:-}" '#{alternate_on}' 2>/dev/null)" = 1 ]; then
+      # when tmux says so, and says that the pane is this shell's terminal.
+      # TMUX also reaches shells that are in no pane (an app started from a
+      # tmux pane hands it to every shell it starts), and a terminal told to
+      # leave an alternate screen it is not in puts the cursor back on an old
+      # position. tmux then redraws, and drops the marks sent below unless a
+      # second round trip lets it finish first.
+      [ -n "${__tethra_tty:-}" ] || __tethra_tty=$(command tty 2>/dev/null)
+      if [ "$(command tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_tty} #{alternate_on}' 2>/dev/null)" = "$__tethra_tty 1" ]; then
         printf '\033[?1049l'
         command tmux display-message -p -t "${TMUX_PANE:-}" '' >/dev/null 2>&1
       fi
@@ -174,9 +179,13 @@ __tethra_precmd() {
     local _r=$'\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u'
     if [[ -n ${TMUX-} ]]; then
       # Only tmux knows whether the pane is in the alternate screen: leave it
-      # when tmux says so. tmux then redraws, and drops the marks sent below
-      # unless a second round trip lets it finish first.
-      if [[ $(command tmux display-message -p -t "${TMUX_PANE-}" '#{alternate_on}' 2>/dev/null) == 1 ]]; then
+      # when tmux says so, and says that the pane is this shell's terminal.
+      # TMUX also reaches shells that are in no pane (an app started from a
+      # tmux pane hands it to every shell it starts), and a terminal told to
+      # leave an alternate screen it is not in puts the cursor back on an old
+      # position. tmux then redraws, and drops the marks sent below unless a
+      # second round trip lets it finish first.
+      if [[ $(command tmux display-message -p -t "${TMUX_PANE-}" '#{pane_tty} #{alternate_on}' 2>/dev/null) == "${TTY-} 1" ]]; then
         printf '\033[?1049l'
         command tmux display-message -p -t "${TMUX_PANE-}" '' >/dev/null 2>&1
       fi
@@ -485,19 +494,22 @@ mod tests {
             // output is ended in one place: the two sides of the tmux test.
             assert_eq!(hook.matches("1049l").count(), 1);
             assert_eq!(hook.matches("2026l").count(), 1);
-            let asks_tmux = hook.find("'#{alternate_on}'").expect("asks tmux");
+            let asks_tmux = hook
+                .find("'#{pane_tty} #{alternate_on}'")
+                .expect("asks tmux");
             let leaves = hook.find(r"printf '\033[?1049l'").expect("leaves it");
             let outside_tmux = hook.find(r"_r+=$'\033[?2026l'").expect("outside tmux");
             assert!(asks_tmux < leaves && leaves < outside_tmux);
         }
-        // The alternate screen is left only when tmux says the pane is in it.
+        // The alternate screen is left only when tmux says that the pane is
+        // in it and that the pane is the terminal the shell runs on.
         assert!(BASH_INTEGRATION.contains(
-            r#"'#{alternate_on}' 2>/dev/null)" = 1 ]; then
+            r#"'#{pane_tty} #{alternate_on}' 2>/dev/null)" = "$__tethra_tty 1" ]; then
         printf '\033[?1049l'
 "#
         ));
         assert!(ZSH_INTEGRATION.contains(
-            r#"'#{alternate_on}' 2>/dev/null) == 1 ]]; then
+            r#"'#{pane_tty} #{alternate_on}' 2>/dev/null) == "${TTY-} 1" ]]; then
         printf '\033[?1049l'
 "#
         ));

@@ -42,6 +42,9 @@ const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
 const TMUX_LABEL: &str = "tethra-sh";
 const TMUX_SESSION: &str = "lab";
 
+/// Where tmux is looked for.
+const TMUX_DIRS: [&str; 4] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+
 /// Labs run one at a time: a loaded machine is the main source of flaky
 /// terminal timing.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -212,6 +215,15 @@ impl Turn {
     }
 }
 
+/// A tmux pane the lab's shell does not run in: see [`Lab::pane_elsewhere`].
+#[derive(Debug, Clone)]
+pub struct OtherPane {
+    /// What `TMUX` is inside the pane: socket path, server pid, session.
+    pub tmux: String,
+    /// What `TMUX_PANE` is inside the pane.
+    pub id: String,
+}
+
 pub struct Lab {
     shell: Shell,
     place: Place,
@@ -236,10 +248,7 @@ impl Lab {
         let program = installed(shell.name(), &["/bin", "/usr/bin", "/usr/local/bin"])?;
         let tmux = match place {
             Place::Direct => None,
-            Place::Tmux => Some(installed(
-                "tmux",
-                &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"],
-            )?),
+            Place::Tmux => Some(installed("tmux", &TMUX_DIRS)?),
         };
         let serial = SERIAL
             .lock()
@@ -528,9 +537,73 @@ impl Lab {
 
     /// One tmux format of the pane, for example `#{alternate_on}`.
     pub fn pane(&self, format: &str) -> String {
-        self.tmux(&["display-message", "-p", "-t", TMUX_SESSION, format])
+        self.pane_of(TMUX_SESSION, format)
+    }
+
+    fn pane_of(&self, target: &str, format: &str) -> String {
+        self.tmux(&["display-message", "-p", "-t", target, format])
             .trim()
             .to_owned()
+    }
+
+    /// Start a second session on the lab's own tmux server, detached and
+    /// running `script` with `sh`, and put `tmux` on the shell's PATH. The
+    /// lab's shell is not in that session's pane; the values returned are
+    /// what `TMUX` and `TMUX_PANE` are inside it. A shell has such values
+    /// without being in the pane when the program that started it ran there:
+    /// an app started from a tmux pane hands them to every shell it starts.
+    ///
+    /// Returns once the tmux format `ready` is `1` in that pane. `None`
+    /// (after saying so) when tmux is not installed.
+    ///
+    /// Let the script end by itself after a while. The server goes with the
+    /// lab, but a test run that is killed drops no lab.
+    pub fn pane_elsewhere(&mut self, script: &str, ready: &str) -> Option<OtherPane> {
+        const SESSION: &str = "elsewhere";
+        const POLL: Duration = Duration::from_millis(5);
+        if self.tmux.is_none() {
+            // From here on the lab has a server to stop when it is dropped.
+            self.tmux = Some(installed("tmux", &TMUX_DIRS)?);
+        }
+        let tmux = self.tmux.clone().expect("set above");
+        self.add_program(
+            "tmux",
+            &format!("exec {} \"$@\"", sh_quote(&tmux.display().to_string())),
+        );
+        let (columns, rows) = (COLS.to_string(), ROWS.to_string());
+        self.tmux(&[
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            SESSION,
+            "-x",
+            &columns,
+            "-y",
+            &rows,
+            "--",
+            "/bin/sh",
+            "-c",
+            script,
+        ]);
+        let started = Instant::now();
+        while self.pane_of(SESSION, ready) != "1" {
+            assert!(
+                started.elapsed() < PROMPT_TIMEOUT,
+                "the pane elsewhere never reached {ready}"
+            );
+            std::thread::sleep(POLL);
+        }
+        // The variable ends in the session's number: its id without the `$`.
+        let session = self.pane_of(SESSION, "#{session_id}");
+        let tmux = format!(
+            "{},{}",
+            self.pane_of(SESSION, "#{socket_path},#{pid}"),
+            session.trim_start_matches('$')
+        );
+        let id = self.pane_of(SESSION, "#{pane_id}");
+        Some(OtherPane { tmux, id })
     }
 
     fn tmux(&self, args: &[&str]) -> String {
