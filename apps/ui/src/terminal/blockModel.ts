@@ -15,7 +15,11 @@ export interface CoverGrid {
   viewportEnd: number;
   /** Row the cursor is on. */
   cursorRow: number;
-  /** Text of a row without trailing blanks; "" when the row does not exist. */
+  /**
+   * Text of a row up to its last written cell (a space the shell printed
+   * counts, cells never written or erased do not); "" when the row does not
+   * exist.
+   */
   rowText(row: number): string;
 }
 
