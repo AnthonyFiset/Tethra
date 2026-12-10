@@ -1,14 +1,17 @@
-//! Commands for the session as a whole rather than one terminal's bytes. So
-//! far: telling the vault that a person is using the app.
+//! Commands for the session as a whole rather than one terminal's bytes:
+//! telling the vault that a person is using the app, and asking a host what
+//! the pane behind a terminal is doing.
 
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use ssh_client_core::ssh::ExecResult;
 use ssh_client_core::vault::Vault;
 use tauri::State;
 
-use crate::AppState;
+use super::{PaneReport, PaneState, PaneStateDto, mux_pane_state_script, parse_pane_state};
+use crate::{AppState, parse_uuid};
 
 /// How often, at most, user activity is passed on to the vault. The shortest
 /// idle lock a user can set is 60 s, so a report this stale never locks the
@@ -87,6 +90,68 @@ pub(crate) async fn note_user_activity(vault: &Vault) {
 pub async fn vault_note_activity(state: State<'_, AppState>) -> Result<(), String> {
     note_user_activity(state.repo.vault()).await;
     Ok(())
+}
+
+/// How long a host gets to say what a pane is doing. One that is there at all
+/// answers in a few hundredths of a second.
+const PANE_STATE_LIMIT: Duration = Duration::from_secs(2);
+
+/// What the tmux pane behind an open SSH terminal is doing: waiting at its
+/// prompt, running a program, showing a full-screen one. A tab that has just
+/// reattached asks once, so that it can set itself up without typing anything
+/// into the pane.
+///
+/// The question travels on the terminal's own connection, beside its PTY.
+/// Whatever keeps the host from answering (no tmux, a server that allows one
+/// channel, a timeout) comes back as `unknown`, never as a guess.
+#[tauri::command]
+pub async fn mux_pane_state(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<PaneStateDto, String> {
+    // First of all: once the vault is locked nothing may reach a host.
+    crate::ensure_vault_unlocked(&state).await?;
+    let id = parse_uuid(&session_id, "session")?;
+    // Take what the question needs and let go of the map: every keystroke of
+    // every terminal waits for the same lock.
+    let asked = {
+        let sessions = state.sessions.lock().await;
+        sessions
+            .get(&id)
+            .map(|handle| (handle.side_exec(), handle.mux_session().map(str::to_owned)))
+    };
+    let Some((side, name)) = asked else {
+        // A local terminal has no host to ask.
+        if state.local_sessions.lock().await.contains_key(&id) {
+            return Ok(PaneReport::bare(PaneState::Unknown).dto());
+        }
+        return Err("session not found".into());
+    };
+    let report = pane_report(name.as_deref(), |script, limit| async move {
+        side.exec(&script, limit).await
+    });
+    Ok(report.await.dto())
+}
+
+/// What the pane of the tmux session `name` is doing. `run` puts the question
+/// to the host: it is given the script and how long the host has to answer.
+async fn pane_report<Run, Answer>(name: Option<&str>, run: Run) -> PaneReport
+where
+    Run: FnOnce(String, Duration) -> Answer,
+    Answer: Future<Output = ssh_client_core::Result<ExecResult>>,
+{
+    let unknown = PaneReport::bare(PaneState::Unknown);
+    // A terminal that was not opened in tmux has no pane to ask about.
+    let Some(name) = name else {
+        return unknown;
+    };
+    let Ok(script) = mux_pane_state_script(name) else {
+        return unknown;
+    };
+    match run(script, PANE_STATE_LIMIT).await {
+        Ok(answer) => parse_pane_state(&String::from_utf8_lossy(&answer.stdout)),
+        Err(_) => unknown,
+    }
 }
 
 #[cfg(test)]
@@ -236,6 +301,105 @@ mod tests {
             !vault.is_unlocked().await.unwrap(),
             "the vault must lock once the reports stop"
         );
+    }
+
+    /// Once the vault is locked nothing may reach a host: the pane-state
+    /// command looks at the vault before it looks at a session or builds
+    /// anything to run.
+    #[test]
+    fn the_pane_state_command_checks_the_lock_before_anything_else() {
+        let body = between(
+            include_str!("session_cmds.rs"),
+            "pub async fn mux_pane_state(",
+            "\n}\n",
+        );
+        let checked = body
+            .find("crate::ensure_vault_unlocked(&state).await?;")
+            .expect("the command no longer checks that the vault is unlocked");
+        for step in [
+            "parse_uuid(",
+            "state.sessions",
+            "state.local_sessions",
+            "side_exec()",
+            "pane_report(",
+        ] {
+            let at = body
+                .find(step)
+                .unwrap_or_else(|| panic!("`{step}` not found: point this check at its new place"));
+            assert!(checked < at, "`{step}` comes before the vault is checked");
+        }
+    }
+
+    /// What a host said about bash waiting at its prompt.
+    const AT_PROMPT: &str = "tethra-pane|ok|shell\n\
+        8267|0|5|0|80|24|0|1796936561|0|0|0|0\n\
+        bash\n\
+        /home/qa\n\
+        tethra-pane|end\n";
+
+    fn said(stdout: &str, exit_code: u32) -> ssh_client_core::Result<ExecResult> {
+        Ok(ExecResult {
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+            exit_code,
+        })
+    }
+
+    #[tokio::test]
+    async fn the_host_is_asked_once_with_the_script_for_that_session_and_two_seconds() {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let report = pane_report(Some("tethra-ab12cd34"), |script, limit| {
+            asked.lock().unwrap().push((script, limit));
+            async { said(AT_PROMPT, 0) }
+        })
+        .await;
+
+        assert_eq!(report, parse_pane_state(AT_PROMPT));
+        assert_eq!(
+            serde_json::to_value(report.dto()).unwrap()["state"],
+            "prompt"
+        );
+        let script = mux_pane_state_script("tethra-ab12cd34").unwrap();
+        assert_eq!(*asked.lock().unwrap(), [(script, Duration::from_secs(2))]);
+    }
+
+    /// A terminal that was not opened in tmux, and a name no terminal can
+    /// have been opened with, are answered without a word to the host.
+    #[tokio::test]
+    async fn nothing_is_run_for_a_terminal_without_a_tmux_session() {
+        for name in [None, Some(""), Some("x'; touch pwned; '"), Some("a:b")] {
+            let asked = AtomicUsize::new(0);
+            let report = pane_report(name, |_script, _limit| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                async { said(AT_PROMPT, 0) }
+            })
+            .await;
+
+            assert_eq!(report, PaneReport::bare(PaneState::Unknown), "{name:?}");
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "{name:?} reached the host");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_does_not_answer_is_unknown_and_not_an_error() {
+        let unknown = PaneReport::bare(PaneState::Unknown);
+        let failures = [
+            ssh_client_core::Error::Ssh("remote command timed out".into()),
+            ssh_client_core::Error::ChannelClosed,
+            ssh_client_core::Error::SessionClosed,
+        ];
+        for failure in failures {
+            let report = pane_report(Some("tethra-ab12cd34"), |_, _| async { Err(failure) });
+            assert_eq!(report.await, unknown);
+        }
+        // A host that ran something else: its login shell had no `command`,
+        // or printed an error and gave up.
+        for (stdout, exit_code) in [("", 127), ("sh: command: not found\n", 127), ("", 0)] {
+            let report = pane_report(Some("tethra-ab12cd34"), |_, _| async move {
+                said(stdout, exit_code)
+            });
+            assert_eq!(report.await, unknown, "{stdout:?}");
+        }
     }
 
     /// Bytes reach a PTY from two places: the `terminal_input` command and
