@@ -5,14 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalRect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
+use crate::geometry::TerminalRect;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +138,8 @@ impl NativeTerminalManager {
     ) -> Result<(u32, u32), String> {
         Err("native Metal terminal is only available on macOS".into())
     }
+
+    pub fn set_visible(&self, _session_id: Uuid, _visible: bool) {}
 
     pub fn set_all_hidden(&self, _hidden: bool) {}
 

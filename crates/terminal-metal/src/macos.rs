@@ -27,20 +27,12 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::geometry::TerminalRect;
 use crate::panic_guard::contained;
 use crate::view::{SessionShared, TethraMetalTerminalView, read_pasteboard, write_pasteboard};
 use crate::vt::{CursorStylePref, TerminalEngine};
 
 pub type EventSink = Arc<dyn Fn(NativeTerminalEvent) + Send + Sync>;
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalRect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -216,6 +208,24 @@ fn css_rect_to_appkit(content_view: &NSView, rect: TerminalRect) -> NSRect {
     NSRect::new(NSPoint::new(rect.x, y), NSSize::new(w, h))
 }
 
+/// Gives an attached view the frame the web side asked for.
+///
+/// A hidden pane whose frame cannot hold a grid is being removed or laid out
+/// (an unmounted element measures 0 x 0): its view keeps the frame it has,
+/// and with it the grid. A visible one gets the frame, however small, so the
+/// view never covers what is beside the pane; the view then keeps its grid
+/// and draws it clipped.
+fn place_view(
+    view: &TethraMetalTerminalView,
+    content_view: &NSView,
+    rect: TerminalRect,
+    visible: bool,
+) {
+    if visible || view.holds_a_grid(rect.width, rect.height) {
+        view.setFrame(css_rect_to_appkit(content_view, rect));
+    }
+}
+
 pub struct NativeTerminalManager {
     sessions: Mutex<HashMap<Uuid, Arc<SessionShared>>>,
     config: Mutex<NativeTerminalConfig>,
@@ -373,7 +383,6 @@ impl NativeTerminalManager {
             let Some(content_view) = window.contentView() else {
                 return Err("NSWindow has no contentView".into());
             };
-            let frame = css_rect_to_appkit(&content_view, rect);
             let scale = (window.backingScaleFactor() as f32).max(1.0);
 
             let mut guard = main_views().lock();
@@ -389,7 +398,7 @@ impl NativeTerminalManager {
                     view.removeFromSuperview();
                     content_view.addSubview(&view);
                 }
-                view.setFrame(frame);
+                place_view(&view, &content_view, rect, visible);
                 view.setHidden(globally_hidden || !visible);
                 let size = view.sync_backing_scale_and_size();
                 if !globally_hidden && visible {
@@ -399,6 +408,7 @@ impl NativeTerminalManager {
             }
             drop(guard);
 
+            let frame = css_rect_to_appkit(&content_view, rect);
             let view = TethraMetalTerminalView::new(mtm, frame, shared, scale)?;
             content_view.addSubview(&view);
             view.setHidden(globally_hidden || !visible);
@@ -437,8 +447,7 @@ impl NativeTerminalManager {
             drop(guard);
 
             if let Some(parent) = unsafe { view.superview() } {
-                let frame = css_rect_to_appkit(&parent, rect);
-                view.setFrame(frame);
+                place_view(&view, &parent, rect, visible);
             }
             view.setHidden(globally_hidden || !visible);
             let size = view.sync_backing_scale_and_size();
@@ -447,6 +456,27 @@ impl NativeTerminalManager {
             }
             Ok(size)
         })
+    }
+
+    /// Shows or hides a session's view and touches nothing else: not its
+    /// frame, not its grid. This is how a pane that is leaving the page is
+    /// hidden, since it has no frame left to report.
+    pub fn set_visible(&self, session_id: Uuid, visible: bool) {
+        on_main_async("set visible", move |_mtm| {
+            let mut guard = main_views().lock();
+            let globally_hidden = guard.globally_hidden;
+            let Some(entry) = guard.map.get_mut(&session_id) else {
+                return;
+            };
+            entry.desired_visible = visible;
+            let view = entry.view.clone();
+            drop(guard);
+
+            view.setHidden(globally_hidden || !visible);
+            if !globally_hidden && visible {
+                view.render_now();
+            }
+        });
     }
 
     /// Hide or restore all native views (used while HTML modals / Command

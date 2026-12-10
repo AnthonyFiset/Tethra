@@ -30,13 +30,9 @@ use objc2_metal::{
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use crate::atlas::{CellMetrics, GlyphAtlas, GlyphKey};
-use crate::geometry::scrollbar_thumb;
+use crate::geometry::{PAD_X_PT, PAD_Y_PT, grid_for_frame, scrollbar_thumb};
 use crate::theme::Rgba;
 use crate::vt::{CursorStylePref, RenderSnapshot};
-
-/// Inner padding around the terminal cell grid (logical points, matching `.xterm`).
-pub const PAD_X_PT: f32 = 10.0;
-pub const PAD_Y_PT: f32 = 8.0;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -267,14 +263,11 @@ impl MetalRenderer {
             .update_font(font_family, font_size_pt, line_height, scale)
     }
 
-    /// Compute `(cols, rows)` fitting cleanly inside logical viewport points.
-    pub fn grid_size_for_points(&self, width_pt: f64, height_pt: f64) -> (usize, usize) {
+    /// The `(cols, rows)` of whole cells that fit a pane of this size in
+    /// points, or `None` when the size cannot hold a grid at all.
+    pub fn grid_size_for_points(&self, width_pt: f64, height_pt: f64) -> Option<(usize, usize)> {
         let m = self.atlas.metrics;
-        let inner_w = (width_pt as f32 - PAD_X_PT * 2.0).max(m.width_pt);
-        let inner_h = (height_pt as f32 - PAD_Y_PT * 2.0).max(m.height_pt);
-        let cols = (inner_w / m.width_pt).floor().max(2.0) as usize;
-        let rows = (inner_h / m.height_pt).floor().max(1.0) as usize;
-        (cols, rows)
+        grid_for_frame(width_pt, height_pt, m.width_pt, m.height_pt)
     }
 
     /// Map a logical point (origin at top-left of view) to `(col, row, right_half)`.
@@ -1276,7 +1269,9 @@ mod tests {
             MetalRenderer::new("JetBrains Mono", 13.0, 1.0, 2.0).expect("MetalRenderer init");
         assert!(renderer.metrics().width_px > 4.0);
         assert!(renderer.metrics().height_px > 8.0);
-        let (cols, rows) = renderer.grid_size_for_points(800.0, 500.0);
+        let (cols, rows) = renderer
+            .grid_size_for_points(800.0, 500.0)
+            .expect("an 800 x 500 pt pane holds a grid");
         assert!(cols > 40 && rows > 15);
 
         // Exercise ASCII, bold/italic, symbols, CJK, and color emoji rasterization.

@@ -32,14 +32,16 @@ mod view;
 #[cfg(not(target_os = "macos"))]
 mod stub;
 
+pub use geometry::TerminalRect;
+
 #[cfg(target_os = "macos")]
 pub use macos::{
     NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
-    TerminalRect, is_available,
+    is_available,
 };
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{
     NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
-    TerminalRect, is_available,
+    is_available,
 };

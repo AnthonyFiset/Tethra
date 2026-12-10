@@ -578,8 +578,12 @@ impl TethraMetalTerminalView {
         let drawable_h = (frame.size.height * scale as f64).round().max(1.0);
         metal_layer.setDrawableSize(CGSize::new(drawable_w, drawable_h));
 
-        let initial_size = renderer.grid_size_for_points(frame.size.width, frame.size.height);
-        shared.engine.lock().resize(initial_size.0, initial_size.1);
+        // A frame that is not a pane size leaves the grid the session has.
+        if let Some((cols, rows)) =
+            renderer.grid_size_for_points(frame.size.width, frame.size.height)
+        {
+            shared.engine.lock().resize(cols, rows);
+        }
 
         let this = mtm.alloc::<Self>().set_ivars(ViewIvars {
             shared,
@@ -639,6 +643,24 @@ impl TethraMetalTerminalView {
             .max(1.0)
     }
 
+    /// True when a frame of this size, in points, can hold a grid.
+    pub fn holds_a_grid(&self, width_pt: f64, height_pt: f64) -> bool {
+        self.ivars()
+            .renderer
+            .borrow()
+            .grid_size_for_points(width_pt, height_pt)
+            .is_some()
+    }
+
+    /// Brings the font, the drawable and the grid in line with the view's
+    /// bounds and returns the grid as `(cols, rows)`.
+    ///
+    /// Bounds that cannot hold a grid are not a pane size: the pane is being
+    /// removed, hidden or laid out. Resizing to them would reflow the
+    /// scrollback into a couple of columns and throw most of it away, so the
+    /// grid and the size the PTY was last told stay as they are and the kept
+    /// grid is returned. A view that is still visible draws that grid clipped
+    /// to its bounds.
     pub fn sync_backing_scale_and_size(&self) -> (u32, u32) {
         let scale = self.backing_scale();
         let bounds = self.bounds();
@@ -652,29 +674,32 @@ impl TethraMetalTerminalView {
             scale,
         );
 
+        if font_changed {
+            // A view that stopped drawing gets another try with the new font.
+            ivars.render_faults.rearm();
+        }
+
+        let fitted = ivars
+            .renderer
+            .borrow()
+            .grid_size_for_points(bounds.size.width, bounds.size.height);
+        let Some((cols, rows)) = fitted else {
+            let engine = ivars.shared.engine.lock();
+            return (engine.cols() as u32, engine.rows() as u32);
+        };
+
         ivars.metal_layer.setContentsScale(scale as f64);
         let cur_size = ivars.metal_layer.drawableSize();
         let dw = (bounds.size.width * scale as f64).round().max(1.0);
         let dh = (bounds.size.height * scale as f64).round().max(1.0);
-        let drawable_changed =
-            (cur_size.width - dw).abs() > 0.5 || (cur_size.height - dh).abs() > 0.5;
-        if drawable_changed {
+        if (cur_size.width - dw).abs() > 0.5 || (cur_size.height - dh).abs() > 0.5 {
             ivars.metal_layer.setDrawableSize(CGSize::new(dw, dh));
-        }
-        if font_changed || drawable_changed {
             // A view that stopped drawing gets another try on new geometry.
             ivars.render_faults.rearm();
         }
 
-        let (cols, rows) = ivars
-            .renderer
-            .borrow()
-            .grid_size_for_points(bounds.size.width, bounds.size.height);
         ivars.shared.engine.lock().resize(cols, rows);
-        if ivars.last_sent_size.get() != (cols, rows)
-            && bounds.size.width > 16.0
-            && bounds.size.height > 16.0
-        {
+        if ivars.last_sent_size.get() != (cols, rows) {
             ivars.last_sent_size.set((cols, rows));
             ivars.shared.emit(NativeTerminalEvent::Resize {
                 session_id: ivars.shared.session_id,

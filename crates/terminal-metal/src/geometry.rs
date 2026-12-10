@@ -3,8 +3,79 @@
 //! Plain arithmetic with no AppKit or Metal types, so it builds and is tested
 //! on every platform.
 
+use serde::{Deserialize, Serialize};
+
+/// Inner padding around the cell grid, in points (matches `.xterm` in the web UI).
+pub const PAD_X_PT: f32 = 10.0;
+pub const PAD_Y_PT: f32 = 8.0;
+
+/// Fewest columns a pane can show. A frame that cannot hold one row of this
+/// many cells is not a pane size: the pane is being removed, hidden or laid
+/// out, and its grid must survive that.
+pub const MIN_GRID_COLS: usize = 4;
+
+/// Largest grid a frame can ask for, however large the frame claims to be.
+pub const MAX_GRID_COLS: usize = 2048;
+pub const MAX_GRID_ROWS: usize = 1024;
+
+// Cell positions travel as `u16` and grid sizes as `u32`.
+const _: () = assert!(MAX_GRID_COLS <= u16::MAX as usize);
+const _: () = assert!(MAX_GRID_ROWS <= u16::MAX as usize);
+
 /// Smallest scrollbar thumb that is still easy to see and grab, in points.
 const MIN_THUMB_PT: f32 = 24.0;
+
+/// A pane's rectangle in CSS pixels, measured from the top-left corner of the
+/// window's content area. It arrives over IPC, so nothing about it is trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The grid of whole cells that fits a pane of `width_pt` x `height_pt`
+/// points with cells of `cell_w_pt` x `cell_h_pt`, or `None` when that is
+/// not a pane size: the frame cannot hold one row of `MIN_GRID_COLS` cells
+/// inside the padding, or a value is not a positive finite number.
+///
+/// Both counts are capped, so their product and every conversion of them to
+/// a narrower integer are safe whatever the frame says.
+pub fn grid_for_frame(
+    width_pt: f64,
+    height_pt: f64,
+    cell_w_pt: f32,
+    cell_h_pt: f32,
+) -> Option<(usize, usize)> {
+    if !(width_pt.is_finite() && height_pt.is_finite())
+        || !(cell_w_pt.is_finite() && cell_h_pt.is_finite())
+        || cell_w_pt <= 0.0
+        || cell_h_pt <= 0.0
+    {
+        return None;
+    }
+    let cols = ((width_pt as f32 - PAD_X_PT * 2.0) / cell_w_pt).floor();
+    let rows = ((height_pt as f32 - PAD_Y_PT * 2.0) / cell_h_pt).floor();
+    // Written as positive tests so a NaN count is refused as well.
+    if !(cols >= MIN_GRID_COLS as f32 && rows >= 1.0) {
+        return None;
+    }
+    // The counts are compared as floats first: a huge frame gives a huge or
+    // infinite count, which must become the cap and not a cast gone wrong.
+    let cols = if cols >= MAX_GRID_COLS as f32 {
+        MAX_GRID_COLS
+    } else {
+        cols as usize
+    };
+    let rows = if rows >= MAX_GRID_ROWS as f32 {
+        MAX_GRID_ROWS
+    } else {
+        rows as usize
+    };
+    Some((cols, rows))
+}
 
 /// The overlay scrollbar thumb in device pixels, measured from the top-left
 /// corner of the drawable.
@@ -87,6 +158,117 @@ mod tests {
             y: pad_y + frac.clamp(0.0, 1.0) * (track_h - thumb_h),
             width: thumb_w,
             height: thumb_h,
+        }
+    }
+
+    /// The grid rule before frames had a floor: every size gave a grid, down
+    /// to 2 x 1 for an empty frame.
+    fn grid_before(width_pt: f64, height_pt: f64, cell_w: f32, cell_h: f32) -> (usize, usize) {
+        let inner_w = (width_pt as f32 - PAD_X_PT * 2.0).max(cell_w);
+        let inner_h = (height_pt as f32 - PAD_Y_PT * 2.0).max(cell_h);
+        let cols = (inner_w / cell_w).floor().max(2.0) as usize;
+        let rows = (inner_h / cell_h).floor().max(1.0) as usize;
+        (cols, rows)
+    }
+
+    #[test]
+    fn a_frame_that_cannot_hold_one_row_of_four_cells_has_no_grid() {
+        let (cell_w, cell_h) = (7.5f32, 17.0f32);
+        // What a detached or hidden element measures.
+        assert_eq!(grid_for_frame(0.0, 0.0, cell_w, cell_h), None);
+        // Exactly one row of four cells inside the padding.
+        let (w, h) = (20.0 + 4.0 * 7.5, 16.0 + 17.0);
+        assert_eq!(grid_for_frame(w, h, cell_w, cell_h), Some((4, 1)));
+        // Half a point less either way.
+        assert_eq!(grid_for_frame(w - 0.5, h, cell_w, cell_h), None);
+        assert_eq!(grid_for_frame(w, h - 0.5, cell_w, cell_h), None);
+        // Wide but flat, tall but thin, and a negative size.
+        assert_eq!(grid_for_frame(2000.0, 20.0, cell_w, cell_h), None);
+        assert_eq!(grid_for_frame(40.0, 2000.0, cell_w, cell_h), None);
+        assert_eq!(grid_for_frame(-600.0, -400.0, cell_w, cell_h), None);
+    }
+
+    #[test]
+    fn a_real_pane_gets_the_grid_it_always_got() {
+        let mut compared = 0u32;
+        for (cell_w, cell_h) in [
+            (7.5f32, 17.0f32),
+            (7.224, 15.0),
+            (6.0, 12.0),
+            (8.4287, 19.5),
+            (14.4, 29.0),
+        ] {
+            for step in 0..=4300 {
+                let w = f64::from(step) * 0.7;
+                let h = w * 0.618;
+                let before = grid_before(w, h, cell_w, cell_h);
+                match grid_for_frame(w, h, cell_w, cell_h) {
+                    Some(grid) => {
+                        assert_eq!(grid, before, "{w} x {h} pt, cell {cell_w} x {cell_h}");
+                        compared += 1;
+                    }
+                    // No grid only where the old rule had hit one of its floors.
+                    None => assert!(
+                        before.0 < MIN_GRID_COLS || before.1 == 1,
+                        "{w} x {h} pt, cell {cell_w} x {cell_h}"
+                    ),
+                }
+            }
+        }
+        assert!(compared > 20_000, "compared {compared} sizes");
+    }
+
+    #[test]
+    fn an_absurd_frame_gets_the_largest_grid_instead_of_an_overflow() {
+        let (cell_w, cell_h) = (7.5f32, 17.0f32);
+        let largest = Some((MAX_GRID_COLS, MAX_GRID_ROWS));
+        for huge in [1e7, 1e12, 1e39, 1e300, f64::MAX] {
+            assert_eq!(
+                grid_for_frame(huge, huge, cell_w, cell_h),
+                largest,
+                "{huge}"
+            );
+        }
+        // The cap starts exactly where the count reaches it.
+        let width_of = |cols: f64| 20.0 + 7.5 * cols;
+        assert_eq!(
+            grid_for_frame(width_of(2047.0), 400.0, cell_w, cell_h),
+            Some((2047, 22))
+        );
+        assert_eq!(
+            grid_for_frame(width_of(2048.0), 400.0, cell_w, cell_h),
+            Some((2048, 22))
+        );
+        assert_eq!(
+            grid_for_frame(width_of(2049.0), 400.0, cell_w, cell_h),
+            Some((2048, 22))
+        );
+        // Cells of almost no size cannot multiply the count either.
+        for tiny in [1e-30f32, f32::MIN_POSITIVE] {
+            assert_eq!(
+                grid_for_frame(3000.0, 2000.0, tiny, tiny),
+                largest,
+                "{tiny}"
+            );
+        }
+        // The largest grid is a few million cells, far from any overflow.
+        assert_eq!(
+            MAX_GRID_COLS.checked_mul(MAX_GRID_ROWS),
+            Some(2_097_152usize)
+        );
+    }
+
+    #[test]
+    fn a_grid_needs_finite_sizes_and_positive_cells() {
+        let (cell_w, cell_h) = (7.5f32, 17.0f32);
+        assert_eq!(grid_for_frame(600.0, 400.0, cell_w, cell_h), Some((77, 22)));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(grid_for_frame(bad, 400.0, cell_w, cell_h), None, "{bad}");
+            assert_eq!(grid_for_frame(600.0, bad, cell_w, cell_h), None, "{bad}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -7.5] {
+            assert_eq!(grid_for_frame(600.0, 400.0, bad, cell_h), None, "{bad}");
+            assert_eq!(grid_for_frame(600.0, 400.0, cell_w, bad), None, "{bad}");
         }
     }
 

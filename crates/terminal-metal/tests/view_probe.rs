@@ -94,6 +94,16 @@ mod probe {
         }
     }
 
+    /// Lines of `text` that start with a marker written by `numbered_lines`.
+    fn marked_lines(text: &str, tag: u8) -> usize {
+        text.lines()
+            .filter(|line| {
+                let bytes = line.as_bytes();
+                bytes.len() >= 7 && bytes[0] == tag && bytes[1..7].iter().all(u8::is_ascii_digit)
+            })
+            .count()
+    }
+
     /// `count` lines of 80 characters, each starting with `tag` and its number.
     fn numbered_lines(tag: char, count: usize) -> Vec<u8> {
         let mut out = Vec::new();
@@ -168,6 +178,213 @@ mod probe {
             self.manager
                 .create_session(id, cols, rows, NativeTerminalConfig::default());
             id
+        }
+
+        /// The view added to the window last: its frame as `[x, y, width,
+        /// height]` in the content view's coordinates, whose origin is the
+        /// bottom-left corner, and whether it is hidden.
+        fn newest_view(&self) -> Option<([f64; 4], bool)> {
+            unsafe {
+                let window = self.window as *mut AnyObject;
+                let content: *mut AnyObject = msg_send![window, contentView];
+                let subviews: *mut AnyObject = msg_send![content, subviews];
+                let view: *mut AnyObject = msg_send![subviews, lastObject];
+                if view.is_null() {
+                    return None;
+                }
+                let frame: NSRect = msg_send![view, frame];
+                let hidden: bool = msg_send![view, isHidden];
+                Some((
+                    [
+                        frame.origin.x,
+                        frame.origin.y,
+                        frame.size.width,
+                        frame.size.height,
+                    ],
+                    hidden,
+                ))
+            }
+        }
+
+        /// What the UI sends when a pane is unmounted and mounted again (a
+        /// split, an unsplit, a tab move): a real frame, then a hidden 0 x 0
+        /// frame measured on the detached element, then a real frame.
+        fn frames(&mut self) {
+            let id = self.session(120, 40);
+            let mut output = numbered_lines('L', 3000);
+            output.extend_from_slice(b"$ ");
+            self.manager.feed_output(id, &output);
+
+            let first = self.manager.attach_to_window(
+                id,
+                self.window,
+                rect(224.0, 68.0, 608.0, 717.0),
+                true,
+            );
+            pump();
+            let before = marked_lines(&self.manager.recent_text(id, 2_000_000), b'L');
+            let placed = self.newest_view();
+            let unmounted = self.manager.set_frame(id, rect(0.0, 0.0, 0.0, 0.0), false);
+            let left = self.newest_view();
+            let second = self.manager.attach_to_window(
+                id,
+                self.window,
+                rect(224.0, 40.0, 1216.0, 745.0),
+                true,
+            );
+            let after = marked_lines(&self.manager.recent_text(id, 2_000_000), b'L');
+            let resizes = self.take_resizes();
+
+            self.check(
+                "frames/hidden-0x0-keeps-grid",
+                first.is_ok() && unmounted == first,
+                format!("attach {first:?}, set_frame(0x0, hidden) {unmounted:?}"),
+            );
+            self.check(
+                "frames/unmounted-pane-is-only-hidden",
+                matches!(
+                    (placed, left),
+                    (Some((at, false)), Some((still, true))) if at == still
+                ),
+                format!("view (frame, hidden) {placed:?}, after set_frame(0x0, hidden) {left:?}"),
+            );
+            self.check(
+                "frames/scrollback-survives",
+                before == 3000 && after == 3000,
+                format!("history lines {before} -> {after}"),
+            );
+            let real_sizes: Vec<String> = [&first, &second]
+                .iter()
+                .filter_map(|size| size.as_ref().ok())
+                .map(|(cols, rows)| format!("resize {cols}x{rows}"))
+                .collect();
+            self.check(
+                "frames/pty-sees-only-real-sizes",
+                resizes == real_sizes,
+                format!("Resize events {resizes:?}, real sizes {real_sizes:?}"),
+            );
+
+            // The alternate screen has no scrollback to reflow from: rows cut
+            // by a shrink are gone for good.
+            let alt = self.session(120, 40);
+            let frame = rect(224.0, 68.0, 608.0, 717.0);
+            let size = self.manager.attach_to_window(alt, self.window, frame, true);
+            let rows = size.as_ref().map(|s| s.1 as usize).unwrap_or(0);
+            let mut screen = b"\x1b[?1049h\x1b[H".to_vec();
+            for i in 0..rows {
+                if i > 0 {
+                    screen.extend_from_slice(b"\r\n");
+                }
+                screen.extend_from_slice(format!("A{i:06} alternate screen").as_bytes());
+            }
+            self.manager.feed_output(alt, &screen);
+            let before = marked_lines(&self.manager.recent_text(alt, 1000), b'A');
+            let _ = self.manager.set_frame(alt, rect(0.0, 0.0, 0.0, 0.0), false);
+            let _ = self.manager.attach_to_window(alt, self.window, frame, true);
+            let after = marked_lines(&self.manager.recent_text(alt, 1000), b'A');
+            self.check(
+                "frames/alternate-screen-survives",
+                rows > 1 && before == rows && after == rows,
+                format!("alternate screen rows {before} -> {after} of {rows}"),
+            );
+            let _ = self.take_resizes();
+            self.manager.dispose_session(id);
+            self.manager.dispose_session(alt);
+        }
+
+        /// Frames that are not pane sizes.
+        fn frame_guard(&mut self) {
+            let pane = rect(224.0, 68.0, 608.0, 717.0);
+
+            // A view whose first frame is empty keeps the grid the session
+            // was created with, and the PTY hears nothing until a real frame.
+            let id = self.session(120, 40);
+            self.manager.feed_output(id, &numbered_lines('L', 500));
+            let empty_first =
+                self.manager
+                    .attach_to_window(id, self.window, rect(0.0, 0.0, 0.0, 0.0), false);
+            let quiet = self.take_resizes();
+            let waiting = self.newest_view();
+            let real = self.manager.set_frame(id, pane, true);
+            let resizes = self.take_resizes();
+            let placed = self.newest_view();
+            self.check(
+                "frame-guard/empty-first-frame",
+                empty_first == Ok((120, 40))
+                    && quiet.is_empty()
+                    && matches!(waiting, Some((_, true)))
+                    && real.is_ok()
+                    && real != Ok((120, 40))
+                    && resizes.len() == 1
+                    && placed == Some(([224.0, 115.0, 608.0, 717.0], false)),
+                format!(
+                    "attach(0x0, hidden) {empty_first:?} with Resize events {quiet:?}, view \
+                     {waiting:?}; then set_frame(608x717) {real:?} with {resizes:?}, view \
+                     {placed:?}"
+                ),
+            );
+
+            // A visible pane squeezed below one row keeps its grid and clips.
+            let squeezed = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 608.0, 12.0), true);
+            let resizes = self.take_resizes();
+            let lines = marked_lines(&self.manager.recent_text(id, 100_000), b'L');
+            let view = self.newest_view();
+            self.check(
+                "frame-guard/squeezed-pane-keeps-grid",
+                squeezed == real
+                    && resizes.is_empty()
+                    && lines == 500
+                    && view == Some(([224.0, 820.0, 608.0, 12.0], false)),
+                format!(
+                    "set_frame(608x12, visible) {squeezed:?}, Resize events {resizes:?}, \
+                     history lines {lines}, view {view:?}"
+                ),
+            );
+
+            // A hidden pane that is given a real frame still follows it.
+            let hidden = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 900.0, 500.0), false);
+            let resizes = self.take_resizes();
+            self.check(
+                "frame-guard/hidden-pane-follows-a-real-frame",
+                hidden.is_ok() && hidden != real && resizes.len() == 1,
+                format!("set_frame(900x500, hidden) {hidden:?}, Resize events {resizes:?}"),
+            );
+
+            // Showing and hiding by itself changes neither the frame nor the
+            // grid.
+            let frame = [224.0, 332.0, 900.0, 500.0];
+            let was = self.newest_view();
+            self.manager.set_visible(id, true);
+            pump();
+            let shown = self.newest_view();
+            self.manager.set_visible(id, false);
+            pump();
+            let hidden_again = self.newest_view();
+            let resizes = self.take_resizes();
+            let same = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 900.0, 500.0), true);
+            let after = self.take_resizes();
+            self.check(
+                "frame-guard/set-visible-only-shows-and-hides",
+                was == Some((frame, true))
+                    && shown == Some((frame, false))
+                    && hidden_again == Some((frame, true))
+                    && resizes.is_empty()
+                    && same == hidden
+                    && after.is_empty(),
+                format!(
+                    "view {was:?}, after set_visible(true) {shown:?}, after \
+                     set_visible(false) {hidden_again:?}; Resize events {resizes:?}; the \
+                     same frame again {same:?} with {after:?}"
+                ),
+            );
+
+            self.manager.dispose_session(id);
         }
 
         /// A pane too short for the scrollbar thumb, scrolled into history by
@@ -320,6 +537,14 @@ mod probe {
 
         let mut probe = Probe::new();
         let mut groups = 0;
+        if selected("frames") {
+            probe.frames();
+            groups += 1;
+        }
+        if selected("frame-guard") {
+            probe.frame_guard();
+            groups += 1;
+        }
         if selected("short-pane") {
             probe.short_pane();
             groups += 1;
