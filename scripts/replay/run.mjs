@@ -3,8 +3,9 @@
 //
 // Engines:
 //   webkit  a WKWebView in a small Swift program (macOS), built on first use
-//   chrome  headless Chrome over the DevTools protocol, with a profile
-//           directory of its own that is removed afterwards
+//   chrome  headless Chrome over the DevTools protocol, spoken on a pipe (no
+//           port is opened), with a profile directory of its own that is
+//           removed afterwards
 // An engine that is not installed is reported SKIPPED, never passed, and
 // --require makes that a failure. The two engines work through the scenarios
 // side by side.
@@ -12,9 +13,15 @@
 // The page comes from --url, or from a server this command starts on 127.0.0.1
 // and stops again by process id: the production build of the mock UI, or with
 // --dev the dev server.
+//
+// Two runs at once in one checkout share nothing they write to while they
+// work: each has a directory of its own for the bundle it serves, its
+// browser's profile and what goes to and comes back from the engines. That
+// directory goes when the run ends, and so does every process the run
+// started, also when the run is interrupted.
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
@@ -27,20 +34,44 @@ const SCENARIO_LIMIT_MS = 120000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The processes this command started and has not seen end.
+const running = new Set();
+
+/** Starts a process and keeps count of it until it ends. */
+function start(command, args, options) {
+  const child = spawn(command, args, options);
+  running.add(child);
+  child.once("exit", () => running.delete(child));
+  // A process that could not be started never exits; it is not running either.
+  child.once("error", (error) => {
+    child.startError = error;
+    running.delete(child);
+  });
+  return child;
+}
+
+const gone = (child) => child.exitCode !== null || child.signalCode !== null || Boolean(child.startError);
+
 function waitForExit(child, limitMs) {
   return new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) return resolve(true);
-    const timer = setTimeout(() => resolve(false), limitMs);
-    child.once("exit", () => {
+    if (gone(child)) return resolve(true);
+    const done = () => {
       clearTimeout(timer);
       resolve(true);
-    });
+    };
+    const timer = setTimeout(() => {
+      child.off("exit", done);
+      child.off("error", done);
+      resolve(false);
+    }, limitMs);
+    child.once("exit", done);
+    child.once("error", done);
   });
 }
 
 /** Ends a process this command started: asks first, then insists. */
 async function stop(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (gone(child)) return;
   child.kill("SIGTERM");
   if (await waitForExit(child, 5000)) return;
   child.kill("SIGKILL");
@@ -72,22 +103,25 @@ function freePort() {
 
 /**
  * Serves the mock UI on 127.0.0.1 and waits until it answers.
- *   bundle  the production build of the mock UI, built now and served as
- *           files: what a release would ship, with nothing rebuilt mid-run
+ *   bundle  the production build of the mock UI, built now into `dist` and
+ *           served as files: what a release would ship, with nothing rebuilt
+ *           mid-run
  *   dev     the dev server, for working on the UI and the harness together
  */
-async function startServer(port, mode) {
+async function startServer(port, mode, dist) {
   const url = `http://127.0.0.1:${port}/`;
   if (await answers(url)) {
     throw new Error(`something already answers on ${url}; pass it with --url or choose another --port`);
   }
   const ui = path.join(REPO, "apps", "ui");
   const vite = path.join(ui, "node_modules", "vite", "bin", "vite.js");
+  if (!existsSync(vite)) {
+    throw new Error("the frontend's packages are not installed: run `npm ci --prefix apps/ui` first");
+  }
   const env = { ...process.env, VITE_TETHRA_MOCK: "1" };
   const listen = ["--host", "127.0.0.1", "--port", String(port), "--strictPort"];
   let args = listen;
   if (mode === "bundle") {
-    const dist = path.join(path.dirname(workDir()), "dist-mock");
     const built = spawnSync(process.execPath, [vite, "build", "--outDir", dist, "--emptyOutDir", "--logLevel", "error"], {
       cwd: ui,
       env,
@@ -96,13 +130,13 @@ async function startServer(port, mode) {
     if (built.status !== 0) throw new Error(`the mock bundle did not build:\n${(built.stderr || built.stdout).trim().slice(-800)}`);
     args = ["preview", "--outDir", dist, ...listen];
   }
-  const child = spawn(process.execPath, [vite, ...args], { cwd: ui, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = start(process.execPath, [vite, ...args], { cwd: ui, env, stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   child.stdout.on("data", (data) => (log += data));
   child.stderr.on("data", (data) => (log += data));
   const deadline = Date.now() + 60000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`the mock server exited ${child.exitCode}: ${log.trim().slice(-400)}`);
+    if (gone(child)) throw new Error(`the mock server exited ${child.exitCode}: ${log.trim().slice(-400)}`);
     if (await answers(url)) return { url, child };
     await sleep(150);
   }
@@ -119,12 +153,19 @@ function webkitProbe() {
   const binary = path.join(dir, "webkit-probe");
   if (!existsSync(binary) || statSync(binary).mtimeMs < statSync(PROBE_SOURCE).mtimeMs) {
     mkdirSync(dir, { recursive: true });
+    // Built beside its place and moved there whole: another run that starts
+    // now finds the old program or the new one, never half of one.
+    const fresh = `${binary}.${process.pid}`;
     const built = spawnSync(
       "swiftc",
-      ["-O", "-module-cache-path", path.join(dir, "swift-module-cache"), PROBE_SOURCE, "-o", binary],
+      ["-O", "-module-cache-path", path.join(dir, "swift-module-cache"), PROBE_SOURCE, "-o", fresh],
       { encoding: "utf8" },
     );
-    if (built.status !== 0) throw new Error(`swiftc could not build the WebKit probe:\n${built.stderr}`);
+    if (built.status !== 0) {
+      rmSync(fresh, { force: true });
+      throw new Error(`swiftc could not build the WebKit probe:\n${built.stderr}`);
+    }
+    renameSync(fresh, binary);
   }
   return { binary };
 }
@@ -134,7 +175,7 @@ function webkitEngine(binary) {
     name: "webkit",
     async run(url, script, argFile, resultFile, pictureFile) {
       rmSync(resultFile, { force: true });
-      const child = spawn(binary, [url, script, argFile, resultFile, pictureFile], {
+      const child = start(binary, [url, script, argFile, resultFile, pictureFile], {
         env: { ...process.env, REPLAY_PROBE_TIMEOUT: String(SCENARIO_LIMIT_MS / 1000) },
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -144,7 +185,8 @@ function webkitEngine(binary) {
       if (!(await waitForExit(child, SCENARIO_LIMIT_MS + 10000))) await stop(child);
       if (!existsSync(resultFile)) {
         const said = log.split("\n").filter((line) => /^(JS_ERROR|NAV_FAIL|TIMEOUT)/.test(line));
-        throw new Error(`webkit: ${said.join(" | ").slice(0, 400) || `no result (exit ${child.exitCode})`}`);
+        const how = child.startError ? child.startError.message : `exit ${child.exitCode ?? child.signalCode}`;
+        throw new Error(`webkit: ${said.join(" | ").slice(0, 400) || `no result (${how})`}`);
       }
       return JSON.parse(readFileSync(resultFile, "utf8"));
     },
@@ -175,12 +217,13 @@ function findChrome() {
   return null;
 }
 
-async function chromeEngine(binary) {
-  mkdirSync(workDir(), { recursive: true });
-  const profile = mkdtempSync(path.join(workDir(), "chrome-profile-"));
+async function chromeEngine(binary, profile) {
+  mkdirSync(profile, { recursive: true });
   const flags = [
     "--headless=new",
-    "--remote-debugging-port=0",
+    // The DevTools protocol on two pipes of this process, not on a port that
+    // anything else on the machine could connect to.
+    "--remote-debugging-pipe",
     `--user-data-dir=${profile}`,
     "--no-first-run",
     "--no-default-browser-check",
@@ -211,46 +254,24 @@ async function chromeEngine(binary) {
   ];
   // The CI runner's sandbox settings do not allow Chrome's own sandbox.
   if (process.platform === "linux" && process.env.CI) flags.push("--no-sandbox");
-  const child = spawn(binary, [...flags, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  // Chrome reads commands from its descriptor 3 and writes answers and
+  // events to its descriptor 4, each message ended by a zero byte.
+  const child = start(binary, [...flags, "about:blank"], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
+  const [, , errors, toChrome, fromChrome] = child.stdio;
+  let said = "";
+  errors.on("data", (data) => (said = (said + data).slice(-2000)));
+  // A write to a browser that has gone is answered by the exit below.
+  toChrome.on("error", () => {});
 
   const cleanUp = async () => {
     await stop(child);
     rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   };
 
-  let socket;
-  try {
-    const address = await new Promise((resolve, reject) => {
-      let said = "";
-      const timer = setTimeout(() => reject(new Error("Chrome did not announce a DevTools port within 30 s")), 30000);
-      child.stderr.on("data", (data) => {
-        said += data;
-        const match = said.match(/DevTools listening on (ws:\/\/\S+)/);
-        if (match) {
-          clearTimeout(timer);
-          resolve(match[1]);
-        }
-      });
-      child.once("exit", (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Chrome exited ${code}: ${said.trim().slice(-300)}`));
-      });
-    });
-    socket = new WebSocket(address);
-    await new Promise((resolve, reject) => {
-      socket.onopen = resolve;
-      socket.onerror = () => reject(new Error("the DevTools socket did not open"));
-    });
-  } catch (error) {
-    await cleanUp();
-    throw error;
-  }
-
   let nextId = 0;
   const waiting = new Map();
   const listeners = new Set();
-  socket.onmessage = (message) => {
-    const data = JSON.parse(message.data);
+  const receive = (data) => {
     if (data.id && waiting.has(data.id)) {
       const { resolve, reject } = waiting.get(data.id);
       waiting.delete(data.id);
@@ -260,11 +281,32 @@ async function chromeEngine(binary) {
       for (const listener of listeners) listener(data);
     }
   };
+  let parts = [];
+  fromChrome.on("data", (chunk) => {
+    let from = 0;
+    for (;;) {
+      const end = chunk.indexOf(0, from);
+      if (end < 0) break;
+      parts.push(chunk.subarray(from, end));
+      receive(JSON.parse(Buffer.concat(parts).toString("utf8")));
+      parts = [];
+      from = end + 1;
+    }
+    if (from < chunk.length) parts.push(chunk.subarray(from));
+  });
+  // Nothing answers once the browser has gone.
+  const lost = (why) => {
+    for (const { reject } of waiting.values()) reject(new Error(why));
+    waiting.clear();
+  };
+  child.once("exit", (code, signal) => lost(`chrome: the browser exited (${code ?? signal}): ${said.trim().slice(-300)}`));
+  child.once("error", (error) => lost(`chrome: the browser did not start: ${error.message}`));
   const send = (method, params = {}, sessionId) =>
     new Promise((resolve, reject) => {
+      if (gone(child)) return reject(new Error("chrome: the browser has gone"));
       const id = ++nextId;
       waiting.set(id, { resolve, reject });
-      socket.send(JSON.stringify({ id, method, params, sessionId }));
+      toChrome.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
     });
   const within = (promise, ms, what) =>
     new Promise((resolve, reject) => {
@@ -280,6 +322,13 @@ async function chromeEngine(binary) {
         },
       );
     });
+
+  try {
+    await within(send("Browser.getVersion"), 30000, "the first answer of the browser");
+  } catch (error) {
+    await cleanUp();
+    throw error;
+  }
 
   return {
     name: "chrome",
@@ -410,12 +459,37 @@ export async function commandRun(args) {
 
   const outDir = options.out ?? path.join(workDir(), "run");
   mkdirSync(outDir, { recursive: true });
+  // What only this run reads and writes.
+  mkdirSync(workDir(), { recursive: true });
+  const own = mkdtempSync(path.join(workDir(), "tmp-"));
 
   const wanted = options.engine === "all" ? ["webkit", "chrome"] : [options.engine];
   const engines = [];
   const skipped = [];
-  let server = null;
   const count = { PASS: 0, KNOWN: 0, FAIL: 0, ERROR: 0 };
+
+  // The end of the run, however it comes: the browsers are closed, every
+  // process still counted is stopped by its process id, and the run's own
+  // directory is removed.
+  let stopping = false;
+  let ended = null;
+  const end = () =>
+    (ended ??= (async () => {
+      stopping = true;
+      for (const engine of engines) await engine.close().catch(() => {});
+      for (let round = 0; round < 3 && running.size > 0; round += 1) {
+        for (const child of [...running]) await stop(child);
+      }
+      for (const child of running) console.log(`replay: process ${child.pid} did not stop`);
+      rmSync(own, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    })());
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
+    process.once(signal, () => {
+      console.log(`replay: stopped by ${signal}`);
+      end().finally(() => process.exit(code));
+    });
+  }
+
   try {
     for (const name of wanted) {
       if (name === "webkit") {
@@ -425,7 +499,7 @@ export async function commandRun(args) {
       } else {
         const binary = findChrome();
         if (!binary) skipped.push("chrome: no Chrome or Chromium found (set TETHRA_REPLAY_CHROME to its path)");
-        else engines.push(await chromeEngine(binary));
+        else engines.push(await chromeEngine(binary, path.join(own, "chrome-profile")));
       }
     }
     for (const line of skipped) console.log(`SKIPPED ${line}`);
@@ -433,28 +507,38 @@ export async function commandRun(args) {
     if (engines.length > 0) {
       let url = options.url;
       if (!url) {
-        server = await startServer(options.port ?? (await freePort()), options.serve);
+        const server = await startServer(options.port ?? (await freePort()), options.serve, path.join(own, "dist"));
         url = server.url;
       }
       for (const scenario of scenarios) {
+        if (stopping) break;
         const results = await Promise.all(
           engines.map(async (engine) => {
-            const base = path.join(outDir, `${scenario.name}.${engine.name}`);
-            const argFile = `${base}.arg.json`;
+            const base = `${scenario.name}.${engine.name}`;
+            const argFile = path.join(own, `${base}.arg.json`);
+            const made = [`${base}.json`, `${base}.png`];
+            // What an earlier run left for this scenario says nothing about this one.
+            for (const name of made) rmSync(path.join(outDir, name), { force: true });
             writeFileSync(argFile, pageArgument(scenario));
             const started = Date.now();
             let verdict;
             try {
-              const report = await engine.run(url, PAGE_SCRIPT, argFile, `${base}.json`, `${base}.png`);
+              const report = await engine.run(url, PAGE_SCRIPT, argFile, path.join(own, made[0]), path.join(own, made[1]));
               verdict = judge(scenario, report);
             } catch (error) {
               verdict = { verdict: "ERROR", reasons: [error.message] };
             } finally {
+              // The report and the picture are kept for whoever reads a failure.
+              for (const name of made) {
+                if (existsSync(path.join(own, name))) copyFileSync(path.join(own, name), path.join(outDir, name));
+                rmSync(path.join(own, name), { force: true });
+              }
               rmSync(argFile, { force: true });
             }
             return { engine: engine.name, verdict, ms: Date.now() - started };
           }),
         );
+        if (stopping) break;
         for (const { engine, verdict, ms } of results) {
           count[verdict.verdict] += 1;
           console.log(`${verdict.verdict.padEnd(5)} ${scenario.name.padEnd(34)} ${engine.padEnd(6)} ${String(ms).padStart(6)} ms`);
@@ -463,8 +547,7 @@ export async function commandRun(args) {
       }
     }
   } finally {
-    for (const engine of engines) await engine.close().catch(() => {});
-    if (server) await stop(server.child);
+    await end();
   }
 
   const failures = count.FAIL + count.ERROR;
