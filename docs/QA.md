@@ -74,79 +74,196 @@ Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
 
 ## 1b. Real-stream UI replay (renderer truth)
 
-The Ubuntu QA test (`ubuntu_apt_update_clear_then_typing_works`) saves the
-raw byte stream it captured to `target/qa-transcripts/ubuntu-apt-clear.bin`.
-Replay it against the live renderer to catch overlay/renderer bugs the
-core tests can't see (black screens, stuck covers, dead input box):
+What a real shell wrote, replayed into the real UI. Sessions of zsh, bash and
+tmux are recorded once, key by key, into
+`apps/ui/tests/replay/scenarios/*.json` and replayed on three tiers:
+
+| Tier | What runs | When |
+|---|---|---|
+| Node | the recorded bytes through the mock backend's mark scanner into real xterm.js and the real block model (`apps/ui/tests/model/replay.test.ts`) | every `npm test`, Linux CI included |
+| WebKit | the mock UI in a `WKWebView`, the engine the app runs in: each recorded key is pressed in the input box, then the bytes the shell wrote after it are fed | `node scripts/replay.mjs run`, macOS |
+| Chrome | the same page script in headless Chrome | the same command, when Chrome is installed |
 
 ```bash
-base64 -i target/qa-transcripts/ubuntu-apt-clear.bin -o apps/ui/public/qa-apt-clear.b64
-cd apps/ui && npm run dev:web
+node scripts/replay.mjs run                                 # every scenario, both engines
+node scripts/replay.mjs run qa6-slash-zsh --engine webkit   # one scenario, one engine
+node scripts/replay.mjs list                                # the scenarios and what is expected of each
 ```
 
-Then in Playwright (or the browser console) on http://localhost:5173:
+`run` builds the mock UI, serves it on 127.0.0.1 and stops that server at the
+end, also when it is interrupted. Neither engine shows a window or takes the
+keyboard. WebKit keeps its data in memory; Chrome gets a profile directory
+of its own, which is removed, and is driven over a pipe, not a port. One line
+per scenario and engine:
+
+- `PASS`, or `FAIL` with the check and what it saw.
+- `KNOWN`: the scenario pins a defect that is not fixed yet, and fails the
+  way it was recorded (see the table of known defects below).
+- `ERROR`: the replay could not be judged. The page was not being painted
+  (fewer than 10 frames in 300 ms, at the start or at the end: a hidden or
+  starved page shows old frames), it never came to rest, or the page script
+  broke off. An `ERROR` is never a pass.
+- `SKIPPED`: an engine is not installed. `--require webkit`, which the gate
+  uses, turns that into a failure.
+
+The exit code is 1 on any `FAIL` or `ERROR`. The report and a picture of
+each replay are in `target/dev/replay/run/` (`--out DIR` for another place).
+`--url http://127.0.0.1:PORT/` replays into a mock server that is already
+running, `--dev` starts the dev server in place of the build, and `--port N`
+(or `TETHRA_REPLAY_PORT`) fixes the port of the server it starts.
+
+The gate (`scripts/ci-check.sh`) has three steps for the corpus:
+`replay-hygiene` (below), `mark-parity` (the events stored with each
+recording are what the app's parser reads from its bytes; the Node tier
+asserts that the mock backend reads the same) and `replay-ui` (the command
+above with `--require webkit`; off macOS it prints a note and passes).
+
+### What is checked
+
+The mandatory assertions, each of which caught a shipped bug, with the check
+that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
+
+1. **Typing mirrors after `clear`**: the input box shows exactly what was
+   typed, also when `clear` has disposed the block markers and the mirror
+   falls back to the cursor row. Checks `box-mirror`, `screen-text`;
+   scenarios `qa1-clear-then-type-*` (zsh and bash, alone and inside tmux).
+2. **No uncovered raw prompt rows**: every row of a finished or idle prompt
+   that still has text is under a header or a cover. The prompt rows are
+   taken from where the shell's marks landed, not from a pattern. Check
+   `no-raw-prompt`, which nearly every scenario names
+   (`node scripts/replay.mjs show <name>` prints a scenario's checks).
+3. **The audit runs mid-stream and at the end**: finished blocks are in
+   order, each sits on a prompt of the recording whose command has ended,
+   every ended command has its block, no phase is left queued, and "a
+   command is running" agrees with the recording. Checks `audit-mid` (after
+   every fifth step and at every named look) and `audit-end`.
+4. **Header consistency**: every finished command that is still on screen
+   shows a header with its own text and its own exit colour, on its own
+   prompt. Check `headers-match`; scenarios `plain-commands-*` (local,
+   through the SSH wrapper and inside tmux). The recorded Ubuntu `apt`
+   session is not converted yet: replay it by hand, see below.
+5. **Torture replay**: not converted yet; by hand, see below.
+6. **Slash commands**: with the box empty, `/` starts a local command and
+   nothing reaches the shell while it is typed. Check `slash-commands`;
+   scenario `qa6-slash-zsh`. Not recorded yet: `/clear` followed by Enter.
+7. **Full-screen programs own the screen**: while the alternate screen is
+   on there is no header, no cover and no input box. Check
+   `tui-owns-screen`; scenarios `qa7-tui-less-*`.
+8. **Retyping a command that ran before**: the only chrome on the row being
+   typed on is the active header showing its mark alone, never the typed
+   text and never a finished block's header. Check `cursor-row`; scenarios
+   `qa8-retype-*`.
+
+Three more checks came out of building the corpus. `keys-sent`: what the UI
+sends to the shell for each key is what the recording was made with (Enter
+is a carriage return, not a line feed). `no-output-cover`: no opaque chrome
+sits on a row that holds output. `fresh-frames` is judged for every replay
+whether the scenario names it or not.
+
+A check that had nothing to look at fails: no check passes by not looking.
+Each check has a unit test in which it fails on the change it exists to
+catch (`apps/ui/tests/unit/replay-checks.test.ts`).
+
+### Known defects
+
+A scenario whose `expect.status` is `known-defect:<id>` shows a defect that
+is not fixed yet. It names the checks that fail because of it
+(`expect.fails`). Those must fail and every other check of the scenario must
+pass, so the scenario still guards everything else. When a named check
+passes again the run fails and says so: the fix lands together with the
+edit that turns its scenario into a guard (take the check out of
+`expect.fails`; when none is left, set `expect.status` to `required`).
+
+| Id | Defect | Scenario |
+|---|---|---|
+| `blocks-D1` | Output rows that look like a prompt (`root@web1:~# apt update` in a file) are painted blank while the shell is idle | `prompt-lookalike-output-zsh`, `-bash` |
+| `blocks-D2` | A prompt that the shell builds by command substitution leaks into the input box and into block labels | `gitprompt-labels-zsh` |
+| `blocks-D3` | A command that wraps onto a second row: the input box and the block's label show the second row only, the block has no header and that row stays uncovered | `wrapped-command-zsh` |
+| `blocks-D4` | The text of a right-hand prompt (a clock) is mirrored into the input box and into block labels | `rprompt-clock-zsh` |
+| `blocks-D5` | A command typed over two lines: its block is labelled with the first line, and the block of the next command with the second | `loop-multiline-zsh` |
+
+### Recording
+
+```bash
+node scripts/replay.mjs capture <name>...   # record again from a real shell; --all for every scenario
+node scripts/replay.mjs show <name>         # the decoded recording, to read before a commit
+node scripts/replay.mjs check               # the hygiene gate
+```
+
+This repository is public, and a terminal recording is exactly where a home
+path, a host name or a token ends up. Three things keep them out:
+
+- **The rig.** `capture` starts the shell on a pseudo-terminal the way the
+  app starts it, with the hook scripts this checkout builds
+  (`cargo run -p core --example dump_shell_integration`), in a private
+  `HOME` copied from `apps/ui/tests/replay/fixtures/<fixture>/home`, with the
+  user name and the host name `rig`, a minimal `PATH` and `TZ=UTC`. tmux
+  scenarios get a socket directory and a server of their own, which is
+  stopped afterwards; the socket the app uses is never opened. It needs
+  cargo, python3 and, for the tmux scenarios, tmux. Each scenario records
+  the versions it was made with (`captured`).
+- **The scrub.** It is the only writer of recorded bytes. It replaces what
+  still names the recording machine (the rig's directory, the real home
+  path, login, full name and host names), refuses to write a recording in
+  which a leak rule still fires, and stamps what it wrote. What was
+  recorded before the scrub stays in `target/` and is deleted once the
+  scenario is written. Bytes from elsewhere go through
+  `node scripts/replay.mjs scrub <file>`.
+- **The gate.** `check` decodes every committed scenario and reads every
+  fixture file. It fails on a path under `/Users/` or under another `/home/`
+  than the rig's, a per-user temp path, a working-directory report from
+  another host than `rig`, a key, token, password assignment, credential in
+  a URL, private network address, mail address outside the example domains
+  or UUID, a mark that carries another key than the fixed test key, the
+  names of the machine it runs on, bytes that changed after the scrub, and
+  a missing stamp. It reads the bytes as recorded and with their escape
+  sequences removed (a colour change in the middle of a path does not hide
+  it), the bytes that were typed, and the file's own text. What it finds
+  is not printed whole.
+
+To add a scenario, write `apps/ui/tests/replay/scenarios/<name>.json` with
+`format`, `name`, `covers`, `shell` (`zsh` or `bash`), `via` (`direct`,
+`ssh` or `tmux`), `fixture`, `cols`, `rows`, a `recipe` (the items are
+listed in `scripts/replay/scenario.mjs`) and `expect`, then run `capture`
+on it and read `show` before committing. Prompts in fixtures spell `rig@rig`
+out: zsh and bash read the login name from the system, not from the
+environment.
+
+**After a change to the shell hooks**, record everything again with the one
+command `node scripts/replay.mjs capture --all`, read the diff, and run the
+replays. Until then `check` names the stale recordings in a `recapture:`
+line; `check --strict-stale` makes that a failure.
+
+Each scenario carries `markKey`, the fixed test key its shell was started
+with. Hooks that sign their marks will put it into the recorded stream, and
+the gate already refuses a mark with any other key.
+
+### Transcripts that are still replayed by hand
+
+Three transcripts of real Ubuntu sessions in `apps/ui/public/` are not
+scenarios yet: `qa-apt-clear.b64`, `qa-apt-full.b64` and `qa-torture.b64`.
+(The first is what `ubuntu_apt_update_clear_then_typing_works` saves to
+`target/qa-transcripts/ubuntu-apt-clear.bin`; `base64 -i` that file to
+refresh it.) Replay them in the browser console of the mock UI
+(`cd apps/ui && npm run dev:web`):
 
 ```js
 window.__tethraSkipFixture = true;   // set BEFORE the session opens (reload)
-const b64 = (await (await fetch('/qa-apt-clear.b64')).text()).replace(/\s/g,'');
+const b64 = (await (await fetch('/qa-apt-full.b64')).text()).replace(/\s/g,'');
 const raw = atob(b64);
 for (let i = 0; i < raw.length; i += 1024) {
   window.__tethraFeedB64(btoa(raw.slice(i, i + 1024)));
-  await new Promise(r => setTimeout(r, 15));
 }
 ```
 
-The feed hook parses OSC 133 marks and emits block events exactly like the
-Rust backend. Assert with `window.__tethraTermDebug(window.__tethraLastSession())`:
-viewport shows the prompt, headers exist (`.tethra-block-overlay-header`),
-no oversized `.tethra-block-overlay-blank`, and typing mirrors into the
-input box (`textarea[placeholder]`, NOT xterm's helper textarea).
-
-Note: xterm's WebGL canvas screenshots BLACK in headless captures — assert
-on buffer/DOM state, never on screenshot pixels of the terminal area.
-
-Mandatory replay assertions (each caught a real shipped bug):
-1. **Typing mirrors after `clear`**: type in `textarea[placeholder]`; its
-   value must show the typed text (clear DISPOSES block markers — the
-   mirror must fall back to the cursor row).
-2. **No uncovered raw PS1 rows**: for every viewport row matching
-   `^[\w.-]+@[\w.-]+:[^\s]*[#$](\s|$)`, a `.tethra-block-chrome-group` or
-   `.tethra-block-overlay-blank` must cover its midpoint. Row pixel math:
-   base off `.xterm-screen`'s rect (the overlay root sits ~8px above it),
-   cell = screenRect.height / term.rows.
-3. Run the audit BOTH mid-stream (during the running command) and at the
-   end — the mid-apt state is where covers historically died.
-4. **Header consistency (the user's #1 complaint)**: after replaying
-   `qa-apt-full.b64` (preload the submitted commands via
-   `__tethraNoteCmd(sid, cmd)` — that simulates the input box), EVERY
-   finished command must show a header with ITS OWN text: `ls -a`, the
-   sudo rm, `sudo apt-get update`, the echo. Feed at full speed (no
-   delays) — burst timing is what broke attribution (whole-queue phase
-   flush), and short plain commands ("sudo apt update", "npm run build")
-   were once discarded by the directory-listing heuristic.
-5. **Torture replay** (`qa-torture.b64`, from `ubuntu_torture_transcript`):
-   long fast output, ANSI colors/unicode/emoji, 500-char lines, rapid
-   back-to-back Enters, clear mid-stream, big find — preload the 10
-   commands via `__tethraNoteCmd`, feed at full burst, assert all 10
-   finished blocks carry their exact labels in order.
-6. **Slash commands**: with the box empty, typing `/` enters local mode
-   (nothing forwarded to the shell — typing `/clear` used to run the
-   literal path in bash); `/clear` + Enter runs shell clear AND wipes
-   local scrollback; Escape/Backspace exit the mode cleanly.
-7. **TUI / agent apps own the screen**: feed A+B+PS1, the command echo,
-   then C with NO D, then screen-takeover content (cursor home, clear,
-   banner rows, a `> `-style input row, cursor parked mid-screen).
-   Assert ZERO overlay elements (headers, groups, blanks) while running —
-   block chrome floated into Claude Code's UI when the active header
-   anchored to the cursor row. After D + a fresh prompt, chrome returns;
-   a plain running command with an intact PS1 row keeps its header.
-8. **Retype a previously-run command** (a finished block's exact text):
-   the chrome on the CURSOR row must be the active header showing a bare
-   `❯` — never the typed text, never a finished block's header. (Finished
-   blocks text-matching the live row painted the user's in-progress typing
-   into the terminal.)
-`window.__tethraTermDebug(sid)` exposes `mirror` and `blockState`
-(markers disposed? open phases?) for diagnosing failures.
+Preload the submitted commands with `__tethraNoteCmd(sid, cmd)` (that
+stands in for the input box) and feed at full speed, with no delays: burst
+timing is what broke attribution. Then every finished command must show a
+header with its own text (`ls -a`, the sudo rm, `sudo apt-get update`, the
+echo; for the torture transcript all 10 labels, in order). Assert on buffer
+and DOM state (`window.__tethraTermDebug(window.__tethraLastSession())`
+exposes `mirror` and `blockState`), never on screenshot pixels of the
+terminal area: xterm's WebGL canvas screenshots black in headless captures.
 
 ## 2. UI harness (automated, every UI change)
 
