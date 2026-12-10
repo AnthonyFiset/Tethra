@@ -13,9 +13,9 @@ echo "==> starting sshd containers (openssh + openssh-tmux)"
 docker compose -f "$COMPOSE" up -d --build
 
 echo "==> terminal QA (real tmux: marks, invisibility, persistence, migration, latency)"
-cargo test -p core --test terminal_qa -- --ignored --test-threads=1 --nocapture
+cargo test -p core --test terminal_qa --locked -- --ignored --test-threads=1 --nocapture
 
 echo "==> ssh integration (exec, pty, sftp, host keys)"
-cargo test -p core --test ssh_integration -- --ignored --test-threads=1
+cargo test -p core --test ssh_integration --locked -- --ignored --test-threads=1
 
 echo "==> all real-SSH QA passed"

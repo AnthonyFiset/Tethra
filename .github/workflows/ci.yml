@@ -40,15 +40,17 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefix apps/ui
 
+      # The one cargo line without --locked: cargo fmt has no such option and
+      # reads no lockfile.
       - name: Format
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Generate and verify IPC types
         run: |
-          cargo test -p tethra export_bindings
+          cargo test -p tethra --locked export_bindings
           git diff --exit-code -- apps/ui/src/lib/generated
 
       - name: Frontend Tauri imports stay in ipc.ts
@@ -79,20 +81,20 @@ jobs:
           echo "OK: Tailwind utilities present"
 
       - name: Test desktop shell
-        run: cargo test -p tethra
+        run: cargo test -p tethra --locked
 
       - name: Unit tests
-        run: cargo test -p core --lib --bins
+        run: cargo test -p core --lib --bins --locked
 
       - name: Integration tests (non-ignored)
-        run: cargo test -p core --test ssh_integration
+        run: cargo test -p core --test ssh_integration --locked
 
       - name: Core must not depend on Tauri stack
         run: |
           set -euo pipefail
-          if cargo tree -p core --edges normal --prefix none | grep -qE '^(tauri|wry|tao)($| )'; then
+          if cargo tree -p core --edges normal --prefix none --locked | grep -qE '^(tauri|wry|tao)($| )'; then
             echo "FAIL: core depends on the Tauri stack"
-            cargo tree -p core --edges normal | grep -E 'tauri|wry|tao' || true
+            cargo tree -p core --edges normal --locked | grep -E 'tauri|wry|tao' || true
             exit 1
           fi
           echo "OK: no tauri/wry/tao in core dependency tree"
@@ -110,7 +112,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Core compiles for iOS
-        run: cargo check -p core --target aarch64-apple-ios
+        run: cargo check -p core --target aarch64-apple-ios --locked
 
   ssh-integration:
     name: openssh-container
@@ -139,7 +141,7 @@ jobs:
           exit 1
 
       - name: Run ignored SSH integration tests
-        run: cargo test -p core --test ssh_integration -- --ignored --test-threads=1 --nocapture
+        run: cargo test -p core --test ssh_integration --locked -- --ignored --test-threads=1 --nocapture
 
       - name: Tear down
         if: always()

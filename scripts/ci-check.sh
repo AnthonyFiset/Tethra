@@ -23,13 +23,14 @@ if [[ -z "${CI_CHECK_NODE:-}" ]]; then
 fi
 
 echo "==> cargo fmt --check"
+# The one cargo line without --locked: cargo fmt has no such option and reads no lockfile.
 cargo fmt --all -- --check
 
 echo "==> cargo clippy"
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
 
 echo "==> export IPC bindings"
-cargo test -p tethra export_bindings
+cargo test -p tethra --locked export_bindings
 git diff --exit-code -- apps/ui/src/lib/generated
 
 echo "==> Tauri imports confined to ipc.ts"
@@ -60,18 +61,18 @@ if ! grep -qE '\.(flex|bg-surface)[{,]' apps/ui/dist/assets/*.css; then
 fi
 
 echo "==> cargo test -p tethra"
-cargo test -p tethra
+cargo test -p tethra --locked
 
 echo "==> cargo test -p core --lib --bins"
-cargo test -p core --lib --bins
+cargo test -p core --lib --bins --locked
 
 echo "==> cargo test -p core --test ssh_integration"
-cargo test -p core --test ssh_integration
+cargo test -p core --test ssh_integration --locked
 
 echo "==> core must not depend on Tauri"
-if cargo tree -p core --edges normal --prefix none | grep -qE '^(tauri|wry|tao)($| )'; then
+if cargo tree -p core --edges normal --prefix none --locked | grep -qE '^(tauri|wry|tao)($| )'; then
   echo "FAIL: core depends on the Tauri stack"
-  cargo tree -p core --edges normal | grep -E 'tauri|wry|tao' || true
+  cargo tree -p core --edges normal --locked | grep -E 'tauri|wry|tao' || true
   exit 1
 fi
 
