@@ -309,6 +309,8 @@ test("keys and chords go through the session's lane: while it is held they wait,
   terminal.input("x");
   keyHandler(terminal)(keydown({ key: "Enter", shiftKey: true }));
   keyHandler(terminal)(keydown({ key: "Backspace", metaKey: true }));
+  keyHandler(terminal)(keydown({ key: "ArrowLeft", metaKey: true }));
+  keyHandler(terminal)(keydown({ key: "ArrowRight", metaKey: true }));
   await pasteTerminalText(sessionId, "pasted");
   injectShellText(sessionId, "inserted", { clearLine: false });
   await settled();
@@ -319,6 +321,8 @@ test("keys and chords go through the session's lane: while it is held they wait,
     ["user", "x"],
     ["user", `${ESC}\r`],
     ["user", CTRL_U],
+    ["user", "\u0001"],
+    ["user", "\u0005"],
   ]);
 });
 
