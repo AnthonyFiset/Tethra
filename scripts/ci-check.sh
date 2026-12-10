@@ -65,17 +65,30 @@ step_bindings() {
 }
 
 step_ipc_confinement() {
-  local kind kinds=() elsewhere
+  local kind kinds=() found searched=0 elsewhere
   # Every kind of module file: tsc compiles .mts and .cts as it compiles .ts,
   # and Vite bundles the JavaScript kinds as well.
   for kind in ts tsx mts cts js jsx mjs cjs; do
     kinds+=("--include=*.${kind}")
   done
+  # A search that could not look must not pass for one that found nothing.
+  # The folder is asked for first, because BSD grep, given --include, is
+  # silent about a folder that is not there and ends as if no line matched.
+  if [[ ! -d apps/ui/src ]]; then
+    echo "FAIL: there is no apps/ui/src to search"
+    return 1
+  fi
+  # grep ends with 1 when no line matched, and with 2 when there was a file
+  # or a folder it could not read, whatever it found in the others.
+  found="$(grep -RIn "${kinds[@]}" '@tauri-apps/' apps/ui/src)" || searched=$?
+  if [[ $searched -gt 1 ]]; then
+    echo "FAIL: could not read all of apps/ui/src, so an import of @tauri-apps may have gone unseen"
+    return 1
+  fi
   # Every file but the one, ipc.mock.ts included: the mock is the IPC of the
   # places that have no Tauri. The one file is exempt by its whole path, so
   # that a neighbour named ipc.tsx is not.
-  elsewhere="$(grep -RIn "${kinds[@]}" '@tauri-apps/' apps/ui/src \
-    | grep -v '^apps/ui/src/lib/ipc\.ts:' || true)"
+  elsewhere="$(grep -v '^apps/ui/src/lib/ipc\.ts:' <<<"$found" || true)"
   if [[ -n "$elsewhere" ]]; then
     echo "FAIL: @tauri-apps may be imported only in apps/ui/src/lib/ipc.ts"
     echo "$elsewhere"

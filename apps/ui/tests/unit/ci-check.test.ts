@@ -4,7 +4,7 @@
 // request. Nothing is compiled, so a run of the whole gate takes milliseconds.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -248,6 +248,26 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
       const { status, stdout, output } = runs[index];
       assert.equal(status, 1, `${file} imports @tauri-apps and the step passed:\n${output}`);
       assert.ok(stdout.includes(`\n${file}:1:import`), `the line is shown:\n${output}`);
+    }
+  });
+
+  test("the import check fails when it could not search, where it used to pass for having found nothing", async (t) => {
+    const moved = sandbox(t);
+    rmSync(path.join(moved, "apps/ui/src"), { recursive: true });
+    const noSource = await gate(moved, ["--step", "ipc-confinement"]);
+    assert.equal(noSource.status, 1, `nothing was searched and the step passed:\n${noSource.output}`);
+    assert.match(noSource.stdout, /^FAIL: there is no apps\/ui\/src to search$/m);
+
+    // A file the search is not allowed to open. Root may open any file, so
+    // this half says nothing when the tests run as root.
+    if (process.getuid?.() !== 0) {
+      const locked = sandbox(t);
+      const file = "apps/ui/src/components/Panel.tsx";
+      write(locked, file, `import { listen } from "@tauri-apps/api/event";\n`);
+      chmodSync(path.join(locked, file), 0o000);
+      const unread = await gate(locked, ["--step", "ipc-confinement"]);
+      assert.equal(unread.status, 1, `${file} was not read and the step passed:\n${unread.output}`);
+      assert.match(unread.stdout, /^FAIL: could not read all of apps\/ui\/src\b/m);
     }
   });
 
