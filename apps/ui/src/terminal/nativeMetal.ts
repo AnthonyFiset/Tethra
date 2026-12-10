@@ -22,6 +22,7 @@ import {
   nativeTerminalSearch,
   nativeTerminalSetAllHidden,
   nativeTerminalSetFrame,
+  nativeTerminalSetVisible,
   nativeTerminalUpdateConfig,
   onNativeTerminalEvent,
   type NativeTerminalAction,
@@ -186,6 +187,28 @@ export function attachNativeMetalSession(
     });
 }
 
+/** What a frame sync sends to the native side. */
+export type NativeFrameStep = "attach" | "frame" | "hide";
+
+/**
+ * Decides what a frame sync does with the rectangle it measured.
+ *
+ * A hidden pane that measures nothing is not laid out: its element has left
+ * the page or is not displayed. Its view is hidden and keeps the frame, the
+ * grid and the scrollback it has, because an empty rectangle is not a size a
+ * terminal can be fitted to. A visible pane always sends its frame, so the
+ * native view never stays over what is beside a pane that shrank.
+ */
+export function nativeFrameStep(
+  attached: boolean,
+  visible: boolean,
+  rect: NativeTerminalRect,
+): NativeFrameStep {
+  if (!attached) return "attach";
+  if (!visible && !(rect.width > 0 && rect.height > 0)) return "hide";
+  return "frame";
+}
+
 export function syncNativeMetalFrame(
   sessionId: string,
   container?: HTMLElement | null,
@@ -200,12 +223,36 @@ export function syncNativeMetalFrame(
   if (!rec.container) return;
 
   const rect = measureRect(rec.container, rec.topInsetPx);
-  if (!rec.attached) {
-    rec.attached = true;
-    void nativeTerminalAttach(sessionId, rect, rec.visible).catch(() => undefined);
-    return;
+  switch (nativeFrameStep(rec.attached, rec.visible, rect)) {
+    case "attach":
+      rec.attached = true;
+      void nativeTerminalAttach(sessionId, rect, rec.visible).catch(
+        () => undefined,
+      );
+      return;
+    case "hide":
+      void nativeTerminalSetVisible(sessionId, false).catch(() => undefined);
+      return;
+    case "frame":
+      void nativeTerminalSetFrame(sessionId, rect, rec.visible).catch(
+        () => undefined,
+      );
+      return;
   }
-  void nativeTerminalSetFrame(sessionId, rect, rec.visible).catch(() => undefined);
+}
+
+/**
+ * Hides a session's native view without measuring anything. This is what a
+ * pane does when it leaves the page: by then its element is detached and
+ * measures 0 x 0, which is not a frame. The view keeps its frame, its grid
+ * and its scrollback until the pane is attached again.
+ */
+export function hideNativeMetalSession(sessionId: string): void {
+  const rec = nativeSessions.get(sessionId);
+  if (!rec) return;
+  rec.visible = false;
+  if (!rec.attached) return;
+  void nativeTerminalSetVisible(sessionId, false).catch(() => undefined);
 }
 
 export function focusNativeMetalSession(sessionId: string): void {

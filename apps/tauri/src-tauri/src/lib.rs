@@ -1947,6 +1947,7 @@ pub fn run() {
             // endregion: appearance
 
             // region: metal
+            native_terminal::native_terminal_set_visible,
             // endregion: metal
 
             // region: verification

@@ -251,6 +251,20 @@ pub fn native_terminal_set_frame(
     state.native_terminal.set_frame(session_id, rect, visible)
 }
 
+/// Shows or hides one session's native view without giving it a frame. A
+/// pane that is leaving the page has no frame to report, so it is hidden
+/// this way and its grid and scrollback are left alone.
+#[tauri::command]
+pub fn native_terminal_set_visible(
+    state: State<'_, AppState>,
+    session_id: String,
+    visible: bool,
+) -> Result<(), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    state.native_terminal.set_visible(session_id, visible);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn native_terminal_set_all_hidden(
     state: State<'_, AppState>,
