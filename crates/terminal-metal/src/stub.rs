@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::clipboard::Clipboard;
+use crate::clipboard::{Clipboard, ClipboardNotice};
 use crate::geometry::TerminalRect;
 use crate::paste::{PasteOutcome, PasteReason};
 
@@ -21,10 +21,16 @@ pub struct NativeTerminalConfig {
     pub copy_on_select: bool,
     #[serde(default = "enabled")]
     pub confirm_multiline_paste: bool,
+    #[serde(default = "osc52_write")]
+    pub osc52: String,
 }
 
 fn enabled() -> bool {
     true
+}
+
+fn osc52_write() -> String {
+    "write".into()
 }
 
 impl Default for NativeTerminalConfig {
@@ -38,6 +44,7 @@ impl Default for NativeTerminalConfig {
             scrollback: 10_000,
             copy_on_select: false,
             confirm_multiline_paste: true,
+            osc52: osc52_write(),
         }
     }
 }
@@ -83,9 +90,9 @@ pub enum NativeTerminalEvent {
         session_id: Uuid,
         branch: String,
     },
-    ClipboardWrite {
+    Clipboard {
         session_id: Uuid,
-        text: String,
+        notice: ClipboardNotice,
     },
     Action {
         session_id: Uuid,

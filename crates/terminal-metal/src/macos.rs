@@ -27,12 +27,12 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::clipboard::Clipboard;
+use crate::clipboard::{Clipboard, ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
 use crate::geometry::TerminalRect;
 use crate::panic_guard::contained;
 use crate::paste::{PasteOutcome, PasteReason};
 use crate::view::{SessionShared, SystemClipboard, TethraMetalTerminalView};
-use crate::vt::{CursorStylePref, TerminalEngine};
+use crate::vt::{ClipboardRead, CursorStylePref, TerminalEngine};
 
 pub type EventSink = Arc<dyn Fn(NativeTerminalEvent) + Send + Sync>;
 
@@ -50,10 +50,19 @@ pub struct NativeTerminalConfig {
     /// each line as it arrives. On unless it is sent as false.
     #[serde(default = "enabled")]
     pub confirm_multiline_paste: bool,
+    /// What programs may do with the clipboard through OSC 52: `off`,
+    /// `write` or `readWrite`. `write` unless it is sent, and for any other
+    /// value.
+    #[serde(default = "osc52_write")]
+    pub osc52: String,
 }
 
 fn enabled() -> bool {
     true
+}
+
+fn osc52_write() -> String {
+    "write".into()
 }
 
 impl Default for NativeTerminalConfig {
@@ -67,6 +76,7 @@ impl Default for NativeTerminalConfig {
             scrollback: 10_000,
             copy_on_select: false,
             confirm_multiline_paste: true,
+            osc52: osc52_write(),
         }
     }
 }
@@ -112,9 +122,10 @@ pub enum NativeTerminalEvent {
         session_id: Uuid,
         branch: String,
     },
-    ClipboardWrite {
+    /// A program used the clipboard through OSC 52, or was refused.
+    Clipboard {
         session_id: Uuid,
-        text: String,
+        notice: ClipboardNotice,
     },
     Action {
         session_id: Uuid,
@@ -317,12 +328,15 @@ impl NativeTerminalManager {
     ) {
         *self.config.lock() = config.clone();
         let mut sessions = self.sessions.lock();
+        let osc52 = Osc52Policy::from_pref(&config.osc52);
         if let Some(existing) = sessions.get(&session_id) {
+            existing.engine.lock().set_osc52_policy(osc52);
             *existing.config.lock() = config;
             return;
         }
         let mut engine = TerminalEngine::new(cols, rows, config.scrollback);
         engine.set_cursor_style(CursorStylePref::from_str_pref(&config.cursor_style));
+        engine.set_osc52_policy(osc52);
         let shared = Arc::new(SessionShared {
             session_id,
             engine: Mutex::new(engine),
@@ -346,19 +360,28 @@ impl NativeTerminalManager {
         let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
             return false;
         };
-        let outcome = shared.engine.lock().feed(bytes);
+        let mut outcome = shared.engine.lock().feed(bytes);
 
-        for reply in outcome.pty_writes {
+        // Replies go out in the order they were asked for. One that needs
+        // the clipboard is made on the main thread, and those asked for
+        // after it wait for it there.
+        let mut replies = std::mem::take(&mut outcome.pty_writes);
+        let read = outcome.clipboard_read.take();
+        let after_read = match &read {
+            Some(read) => replies.split_off(read.after.min(replies.len())),
+            None => Vec::new(),
+        };
+        for reply in replies {
             shared.send_input(reply);
         }
+        if let Some(read) = read {
+            answer_clipboard_read(&shared, read, after_read);
+        }
         if let Some(text) = outcome.clipboard_store {
-            // Write OSC 52 straight to NSPasteboard on the main thread and notify UI.
-            let text_clone = text.clone();
-            let clipboard = Arc::clone(&shared.clipboard);
-            on_main_async("clipboard write", move |_mtm| {
-                clipboard.write(&text_clone);
-            });
-            shared.emit(NativeTerminalEvent::ClipboardWrite { session_id, text });
+            write_clipboard(&shared, text);
+        }
+        for notice in outcome.clipboard_notices {
+            shared.emit(NativeTerminalEvent::Clipboard { session_id, notice });
         }
         if let Some(cwd) = outcome.cwd {
             shared.emit(NativeTerminalEvent::Cwd { session_id, cwd });
@@ -401,6 +424,7 @@ impl NativeTerminalManager {
                 let cfg = self.config.lock().clone();
                 let mut engine = TerminalEngine::new(100, 32, cfg.scrollback);
                 engine.set_cursor_style(CursorStylePref::from_str_pref(&cfg.cursor_style));
+                engine.set_osc52_policy(Osc52Policy::from_pref(&cfg.osc52));
                 let s = Arc::new(SessionShared {
                     session_id,
                     engine: Mutex::new(engine),
@@ -579,7 +603,10 @@ impl NativeTerminalManager {
     pub fn update_config(&self, config: NativeTerminalConfig) {
         *self.config.lock() = config.clone();
         let sessions: Vec<Arc<SessionShared>> = self.sessions.lock().values().cloned().collect();
+        let osc52 = Osc52Policy::from_pref(&config.osc52);
         for s in sessions {
+            // The clipboard setting holds from the next byte of output on.
+            s.engine.lock().set_osc52_policy(osc52);
             *s.config.lock() = config.clone();
         }
         on_main_async("apply config", move |_mtm| {
@@ -716,6 +743,57 @@ impl NativeTerminalManager {
             }
         });
     }
+}
+
+/// Puts text a program sent through OSC 52 on the clipboard and says so.
+/// The clipboard belongs to the main thread.
+fn write_clipboard(shared: &Arc<SessionShared>, text: String) {
+    let shared = Arc::clone(shared);
+    on_main_async("clipboard write", move |_mtm| {
+        if shared.clipboard.write(&text) {
+            shared.emit(NativeTerminalEvent::Clipboard {
+                session_id: shared.session_id,
+                notice: ClipboardNotice::Written {
+                    chars: text.encode_utf16().count(),
+                    bytes: text.len(),
+                },
+            });
+        }
+    });
+}
+
+/// Answers a program that may read the clipboard, then sends the replies
+/// that were asked for after it.
+fn answer_clipboard_read(shared: &Arc<SessionShared>, read: ClipboardRead, after: Vec<Vec<u8>>) {
+    let shared = Arc::clone(shared);
+    on_main_async("clipboard read", move |_mtm| {
+        // The answer is typed into whatever reads the PTY by now. After a
+        // new prompt that is no longer the program that asked, and a
+        // setting changed in the meantime holds as well.
+        let still_owed = {
+            let engine = shared.engine.lock();
+            engine.prompt_epoch() == read.prompt_epoch
+                && engine.osc52_policy() == Osc52Policy::ReadWrite
+        };
+        if still_owed {
+            let text = shared.clipboard.read().unwrap_or_default();
+            let bytes = text.len();
+            let notice = if bytes > OSC52_MAX_BYTES {
+                shared.send_input(read.reply(""));
+                ClipboardNotice::ReadTooLarge { bytes }
+            } else {
+                shared.send_input(read.reply(&text));
+                ClipboardNotice::Read { bytes }
+            };
+            shared.emit(NativeTerminalEvent::Clipboard {
+                session_id: shared.session_id,
+                notice,
+            });
+        }
+        for reply in after {
+            shared.send_input(reply);
+        }
+    });
 }
 
 fn schedule_render(shared: &Arc<SessionShared>) {

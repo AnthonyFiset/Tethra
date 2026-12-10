@@ -5,8 +5,11 @@
 //! - Atomic `DEC 2026` synchronized output framing (buffers bytes between
 //!   `CSI ? 2026 h` and `CSI ? 2026 l` with a 150ms safety deadline so coding
 //!   agents like Claude Code and Codex paint with zero flicker or tearing).
-//! - Extract OSC 7 (working directory), OSC 133;G (git branch), and OSC 52
-//!   (native clipboard copy).
+//! - Extract OSC 7 (working directory) and OSC 133;G (git branch).
+//! - Decide what an OSC 52 clipboard request does: a write within the size
+//!   cap is handed out to be put on the clipboard, a read is handed out to be
+//!   answered only where the policy allows reading, and what is refused gets
+//!   no reply.
 //! - Answer terminal queries (`CSI 6 n`, `OSC 10/11`, `DA1/DA2`) cleanly so
 //!   coding agents detect truecolor & dark theme immediately.
 //! - Manage selection, scrollback, in-buffer search, bracketed paste formatting,
@@ -21,10 +24,11 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config as TermConfig, TermMode};
+use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 use parking_lot::Mutex;
 
+use crate::clipboard::{ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
 use crate::geometry::{MAX_GRID_COLS, MAX_GRID_ROWS};
 use crate::paste::{
     PasteDecision, PasteReason, PasteTarget, PasteText, decide_paste, encode_paste, sanitize_paste,
@@ -92,20 +96,106 @@ impl Dimensions for GridSize {
 pub struct VtFeedOutcome {
     pub dirty: bool,
     pub pty_writes: Vec<Vec<u8>>,
+    /// Text a program put on the clipboard through OSC 52, and may.
     pub clipboard_store: Option<String>,
+    /// A read of the clipboard that a program is allowed and is still owed.
+    pub clipboard_read: Option<ClipboardRead>,
+    /// Clipboard requests that were refused, one of a kind at most.
+    pub clipboard_notices: Vec<ClipboardNotice>,
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
     pub title: Option<String>,
     pub bell: bool,
 }
 
+/// Turns clipboard text into the reply to the OSC 52 request that asked for it.
+type ClipboardReply = std::sync::Arc<dyn Fn(&str) -> String + Sync + Send>;
+
+/// A read of the clipboard through OSC 52 that the policy allows. The
+/// clipboard is not the engine's to read: whoever holds it makes the reply.
+#[derive(Clone)]
+pub struct ClipboardRead {
+    /// How many of the feed's replies to the PTY were asked for before it.
+    pub after: usize,
+    /// The prompt count when the request was collected. Once
+    /// [`TerminalEngine::prompt_epoch`] has moved on, the program that asked
+    /// is gone and the reply would be typed at a prompt.
+    pub prompt_epoch: u64,
+    reply: ClipboardReply,
+}
+
+impl ClipboardRead {
+    /// The bytes that answer the request with `text`.
+    pub fn reply(&self, text: &str) -> Vec<u8> {
+        (self.reply)(text).into_bytes()
+    }
+}
+
+impl std::fmt::Debug for ClipboardRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipboardRead")
+            .field("after", &self.after)
+            .field("prompt_epoch", &self.prompt_epoch)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Shared event collector hooked into `alacritty_terminal::Term`.
 #[derive(Clone, Default)]
 struct ProxyState {
     pty_writes: Vec<Vec<u8>>,
+    osc52: Osc52Policy,
     clipboard_store: Option<String>,
+    /// The first allowed read of this feed, and how many replies were queued
+    /// before it.
+    clipboard_read: Option<(usize, ClipboardReply)>,
+    clipboard_notices: Vec<ClipboardNotice>,
     title: Option<String>,
     bell: bool,
+}
+
+impl ProxyState {
+    /// Keeps one notice of each kind for a feed: a program can repeat a
+    /// request as often as it likes.
+    fn note(&mut self, notice: ClipboardNotice) {
+        let kind = std::mem::discriminant(&notice);
+        if !self
+            .clipboard_notices
+            .iter()
+            .any(|kept| std::mem::discriminant(kept) == kind)
+        {
+            self.clipboard_notices.push(notice);
+        }
+    }
+
+    /// A program asks to put `text` on the clipboard.
+    fn clipboard_write(&mut self, target: ClipboardType, text: String) {
+        // A Mac has one clipboard and no primary selection: a write to the
+        // selection is not a write to the clipboard. An empty write would
+        // only clear what the user has copied.
+        if !matches!(target, ClipboardType::Clipboard) || text.is_empty() {
+            return;
+        }
+        if self.osc52 == Osc52Policy::Off {
+            self.note(ClipboardNotice::WriteRefused { bytes: text.len() });
+        } else if text.len() > OSC52_MAX_BYTES {
+            self.note(ClipboardNotice::WriteTooLarge { bytes: text.len() });
+        } else {
+            self.clipboard_store = Some(text);
+        }
+    }
+
+    /// A program asks for what is on the clipboard.
+    fn clipboard_read(&mut self, reply: ClipboardReply) {
+        if self.osc52 != Osc52Policy::ReadWrite {
+            // No reply of any kind. Even an empty one is input for whatever
+            // reads the PTY, and tells a program that the terminal answers.
+            self.note(ClipboardNotice::ReadRefused);
+        } else if self.clipboard_read.is_none() {
+            // One reply for a feed: each can be as large as the clipboard.
+            self.clipboard_read = Some((self.pty_writes.len(), reply));
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -120,9 +210,8 @@ impl EventListener for TethraEventProxy {
             Event::PtyWrite(text) => {
                 st.pty_writes.push(text.into_bytes());
             }
-            Event::ClipboardStore(_, text) => {
-                st.clipboard_store = Some(text);
-            }
+            Event::ClipboardStore(target, text) => st.clipboard_write(target, text),
+            Event::ClipboardLoad(_, reply) => st.clipboard_read(reply),
             Event::Title(title) => {
                 st.title = Some(title);
             }
@@ -415,6 +504,8 @@ pub struct TerminalEngine {
     paste_mode_unvouched: bool,
     /// The session runs inside a terminal multiplexer.
     multiplexed: bool,
+    /// How many prompt boundaries the terminal has been told of.
+    prompt_epoch: u64,
 }
 
 /// What a paste would do, before anything is written.
@@ -438,6 +529,9 @@ impl TerminalEngine {
         let proxy = TethraEventProxy::default();
         let config = TermConfig {
             scrolling_history: scrollback.clamp(500, 100_000),
+            // Every OSC 52 request comes through to the event proxy, which
+            // holds the policy: a refusal has to be seen to be told.
+            osc52: Osc52::CopyPaste,
             ..TermConfig::default()
         };
         let size = GridSize::new(cols, rows);
@@ -460,7 +554,24 @@ impl TerminalEngine {
             git_branch: None,
             paste_mode_unvouched: false,
             multiplexed: false,
+            prompt_epoch: 0,
         }
+    }
+
+    /// Sets what programs may do with the clipboard through OSC 52. A new
+    /// engine lets them write and not read.
+    pub fn set_osc52_policy(&mut self, policy: Osc52Policy) {
+        self.proxy.inner.lock().osc52 = policy;
+    }
+
+    pub fn osc52_policy(&self) -> Osc52Policy {
+        self.proxy.inner.lock().osc52
+    }
+
+    /// Counts the prompt boundaries the terminal has been told of. A reply
+    /// owed to a program is not made once this has moved on.
+    pub fn prompt_epoch(&self) -> u64 {
+        self.prompt_epoch
     }
 
     pub fn with_defaults(cols: usize, rows: usize) -> Self {
@@ -556,6 +667,14 @@ impl TerminalEngine {
             if st.clipboard_store.is_some() {
                 outcome.clipboard_store = st.clipboard_store.take();
             }
+            outcome.clipboard_notices = std::mem::take(&mut st.clipboard_notices);
+            if let Some((after, reply)) = st.clipboard_read.take() {
+                outcome.clipboard_read = Some(ClipboardRead {
+                    after: after.min(outcome.pty_writes.len()),
+                    prompt_epoch: self.prompt_epoch,
+                    reply,
+                });
+            }
             if st.title.is_some() {
                 outcome.title = st.title.take();
             }
@@ -616,6 +735,10 @@ impl TerminalEngine {
         if self.bracketed_paste_active() {
             self.paste_mode_unvouched = true;
         }
+        self.prompt_epoch = self.prompt_epoch.wrapping_add(1);
+        // A read that was asked for before this prompt and has not been
+        // handed out yet is not answered: the program that asked is gone.
+        self.proxy.inner.lock().clipboard_read = None;
         changed
     }
 
@@ -1119,6 +1242,7 @@ fn brighten_named(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clipboard::{ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
     use crate::paste::{PasteReason, PasteTarget};
 
     #[test]
@@ -1408,6 +1532,171 @@ mod tests {
         assert_eq!(eng.plan_paste("\n", true, &[]), PastePlan::Empty);
         assert_eq!(eng.plan_paste("\x1b[201~", true, &[]), PastePlan::Empty);
         assert_eq!(eng.format_paste("\x1b[201~\x03"), b"");
+    }
+
+    /// An OSC 52 request as a program writes it: the selection it names and
+    /// the base64 of `payload`.
+    fn osc52(selection: &str, payload: &[u8]) -> Vec<u8> {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(payload);
+        format!("\x1b]52;{selection};{encoded}\x07").into_bytes()
+    }
+
+    #[test]
+    fn a_clipboard_write_is_capped_and_goes_to_the_clipboard_only() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        assert_eq!(
+            eng.feed(&osc52("c", b"hello")).clipboard_store.as_deref(),
+            Some("hello")
+        );
+        // Exactly the cap is taken, one byte more is not.
+        let at_cap = vec![b'x'; 1024 * 1024];
+        assert_eq!(
+            eng.feed(&osc52("c", &at_cap))
+                .clipboard_store
+                .map(|t| t.len()),
+            Some(1024 * 1024)
+        );
+        let over = vec![b'x'; 1024 * 1024 + 1];
+        let refused = eng.feed(&osc52("c", &over));
+        assert_eq!(refused.clipboard_store, None);
+        assert_eq!(
+            refused.clipboard_notices,
+            [ClipboardNotice::WriteTooLarge {
+                bytes: OSC52_MAX_BYTES + 1
+            }]
+        );
+        let ten_mb = vec![b'x'; 10 * 1000 * 1000];
+        let refused = eng.feed(&osc52("c", &ten_mb));
+        assert_eq!(refused.clipboard_store, None);
+        assert_eq!(
+            refused.clipboard_notices,
+            [ClipboardNotice::WriteTooLarge { bytes: 10_000_000 }]
+        );
+
+        // The primary selection is not the clipboard: a write to it is
+        // dropped, and so are an empty write and one that is not base64.
+        // None of them is worth a word to the user.
+        let dropped: [&[u8]; 4] = [
+            &osc52("p", b"primary"),
+            &osc52("s", b"select"),
+            b"\x1b]52;c;\x07",
+            b"\x1b]52;c;!!!not base64!!!\x07",
+        ];
+        for request in dropped {
+            let out = eng.feed(request);
+            assert_eq!(out.clipboard_store, None);
+            assert!(out.clipboard_notices.is_empty());
+        }
+        // With no selection named the clipboard is meant.
+        assert_eq!(
+            eng.feed(&osc52("", b"plain")).clipboard_store.as_deref(),
+            Some("plain")
+        );
+    }
+
+    #[test]
+    fn the_clipboard_setting_decides_what_a_write_does() {
+        assert_eq!(
+            TerminalEngine::with_defaults(80, 24).osc52_policy(),
+            Osc52Policy::Write
+        );
+        for (pref, policy) in [
+            ("off", Osc52Policy::Off),
+            ("write", Osc52Policy::Write),
+            ("readWrite", Osc52Policy::ReadWrite),
+            // A value that is none of the three never opens the clipboard
+            // to reading.
+            ("", Osc52Policy::Write),
+            ("readwrite", Osc52Policy::Write),
+            ("READWRITE", Osc52Policy::Write),
+            ("everything", Osc52Policy::Write),
+        ] {
+            assert_eq!(Osc52Policy::from_pref(pref), policy, "{pref:?}");
+        }
+
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.set_osc52_policy(Osc52Policy::Off);
+        let mut twice = osc52("c", b"hello");
+        twice.extend_from_slice(&osc52("c", b"again!"));
+        let out = eng.feed(&twice);
+        assert_eq!(out.clipboard_store, None);
+        // One word about it, however often the program tries.
+        assert_eq!(
+            out.clipboard_notices,
+            [ClipboardNotice::WriteRefused { bytes: 5 }]
+        );
+
+        for policy in [Osc52Policy::Write, Osc52Policy::ReadWrite] {
+            eng.set_osc52_policy(policy);
+            let out = eng.feed(&twice);
+            // The last write of a feed is the one that counts.
+            assert_eq!(out.clipboard_store.as_deref(), Some("again!"));
+            assert!(out.clipboard_notices.is_empty());
+        }
+        // A reset of the terminal is not a change of the setting.
+        eng.set_osc52_policy(Osc52Policy::Off);
+        eng.reset();
+        assert_eq!(eng.osc52_policy(), Osc52Policy::Off);
+    }
+
+    #[test]
+    fn a_refused_clipboard_read_gets_no_reply_of_any_kind() {
+        let queries: [&[u8]; 5] = [
+            b"\x1b]52;c;?\x07",
+            b"\x1b]52;p;?\x07",
+            b"\x1b]52;;?\x1b\\",
+            b"\x1b]52;c;?\x07\x1b]52;s;?\x07\x1b]52;c;?\x07",
+            b"\x1b]52;cps;?\x07",
+        ];
+        for policy in [Osc52Policy::Off, Osc52Policy::Write] {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.set_osc52_policy(policy);
+            for query in queries {
+                let out = eng.feed(query);
+                assert!(out.pty_writes.is_empty(), "{policy:?}: a reply was written");
+                assert!(out.clipboard_read.is_none(), "{policy:?}: a reply is owed");
+                assert_eq!(out.clipboard_notices, [ClipboardNotice::ReadRefused]);
+            }
+            // Other reports are still made: only the clipboard is closed.
+            let out = eng.feed(b"\x1b[6n\x1b]52;c;?\x07");
+            assert_eq!(out.pty_writes, [b"\x1b[1;1R".to_vec()]);
+            assert!(out.clipboard_read.is_none());
+        }
+    }
+
+    #[test]
+    fn an_allowed_clipboard_read_is_owed_one_reply_in_its_place() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.set_osc52_policy(Osc52Policy::ReadWrite);
+        // A cursor report before the request and one after it.
+        let out = eng.feed(b"\x1b[6n\x1b]52;c;?\x07\x1b[6n\x1b]52;c;?\x07");
+        assert_eq!(out.pty_writes.len(), 2);
+        assert!(out.clipboard_notices.is_empty());
+        let read = out.clipboard_read.expect("the read is allowed");
+        assert_eq!(read.after, 1);
+        assert_eq!(read.reply("hi"), b"\x1b]52;c;aGk=\x07");
+        // The reply ends the way the request did.
+        let out = eng.feed(b"\x1b]52;c;?\x1b\\");
+        let read = out.clipboard_read.expect("the read is allowed");
+        assert_eq!((read.after, read.prompt_epoch), (0, 0));
+        assert_eq!(read.reply(""), b"\x1b]52;c;\x1b\\");
+
+        // A request counts for the prompt it was collected under.
+        assert_eq!(eng.prompt_epoch(), 0);
+        eng.recover_at_prompt_boundary();
+        assert_eq!(eng.prompt_epoch(), 1);
+        let out = eng.feed(b"\x1b]52;c;?\x07");
+        assert_eq!(out.clipboard_read.map(|read| read.prompt_epoch), Some(1));
+
+        // One that a prompt overtakes before it is handed out is dropped:
+        // here it sits in a synchronized update that the prompt cuts short.
+        let held = eng.feed(b"\x1b[?2026h\x1b]52;c;?\x07");
+        assert!(held.clipboard_read.is_none());
+        eng.recover_at_prompt_boundary();
+        let out = eng.feed(b"$ ");
+        assert!(out.clipboard_read.is_none());
+        assert!(out.pty_writes.is_empty());
     }
 
     #[test]

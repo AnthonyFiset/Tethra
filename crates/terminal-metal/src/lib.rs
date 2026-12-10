@@ -37,7 +37,7 @@ mod view;
 #[cfg(not(target_os = "macos"))]
 mod stub;
 
-pub use clipboard::Clipboard;
+pub use clipboard::{Clipboard, ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
 pub use geometry::TerminalRect;
 pub use paste::{PasteOutcome, PasteReason};
 
