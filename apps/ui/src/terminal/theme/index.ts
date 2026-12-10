@@ -1,0 +1,96 @@
+// Terminal themes: what the rest of the app uses.
+//
+// A theme is plain data (themes/), resolved once into everything drawn from
+// it (resolve.ts). This module holds the one appearance of this window: the
+// theme the stored choice selects, written into the document as `--term-*`
+// custom properties and kept on every attached terminal.
+import type { ITheme, Terminal } from "@xterm/xterm";
+
+import { getPref, subscribePref } from "../../lib/prefs";
+import {
+  createAppearance,
+  searchDecorationsFor,
+  type AppearanceDebugState,
+  type SearchDecorations,
+} from "./apply";
+import { BUILT_IN_THEMES } from "./themes";
+import type { ResolvedTheme, TerminalThemeDef } from "./types";
+
+export { THEME_STYLE_ID } from "./apply";
+export type { AppearanceDebugState, SearchDecorations } from "./apply";
+export { TERM_VAR_NAMES } from "./types";
+export type {
+  Hex,
+  ResolvedTheme,
+  SearchColors,
+  TermDerivedVar,
+  TermVarName,
+  TerminalThemeDef,
+} from "./types";
+
+const appearance = createAppearance({
+  themes: BUILT_IN_THEMES,
+  themeId: () => getPref("terminalTheme"),
+  document: () => (typeof document === "undefined" ? undefined : document),
+});
+
+// The choice changed, in this window or in another one.
+subscribePref("terminalTheme", () => appearance.refresh());
+
+// The document carries the theme from the moment this module is loaded, which
+// is before the first frame: chrome that reads `--term-*` never sees them
+// undefined, whether or not a terminal exists yet. Without a document (unit
+// tests) this does nothing.
+appearance.applyToDocument();
+
+/** Every theme the app ships, in the order to list them. */
+export function listThemes(): readonly TerminalThemeDef[] {
+  return appearance.listThemes();
+}
+
+/** The theme in use, resolved: its xterm theme, custom properties and find colours. */
+export function currentTheme(): ResolvedTheme {
+  return appearance.currentTheme();
+}
+
+/**
+ * The value for a terminal's `theme` option. The same object for as long as
+ * the theme stays the same.
+ */
+export function currentXtermTheme(): ITheme {
+  return appearance.currentTheme().xterm;
+}
+
+/** The colours of find matches, in the shape the search addon takes. Read at each search. */
+export function searchDecorations(): SearchDecorations {
+  return searchDecorationsFor(appearance.currentTheme());
+}
+
+/** Write the theme into the document again. Done at load; harmless to repeat. */
+export function applyAppearanceToDocument(): void {
+  appearance.applyToDocument();
+}
+
+/**
+ * Keep `terminal` on the theme in use, now and whenever the choice changes.
+ * Call it once the terminal is open; call the returned function when the
+ * terminal is disposed. Attaching the same terminal again is harmless.
+ */
+export function attachTerminalAppearance(terminal: Terminal): () => void {
+  return appearance.attach(terminal);
+}
+
+/** Bring the document and every attached terminal to the theme in use. */
+export function refreshTerminalAppearance(): void {
+  appearance.refresh();
+}
+
+/** Call `listener` after the theme in use has changed; returns the way to stop. */
+export function onAppearanceChange(listener: (theme: ResolvedTheme) => void): () => void {
+  return appearance.onChange(listener);
+}
+
+/** For the dev bridge: what this window's appearance is right now. */
+export function appearanceDebugState(): AppearanceDebugState {
+  return appearance.debugState();
+}

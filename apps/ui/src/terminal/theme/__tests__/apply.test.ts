@@ -1,0 +1,446 @@
+// Putting a theme to use (../apply.ts): the document's style element, and the
+// terminals kept on the theme. The terminals are real xterm.js ones, never
+// opened; the document is a stand-in with the few members the code touches.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { Terminal } from "@xterm/xterm";
+
+import { createAppearance, searchDecorationsFor, THEME_STYLE_ID, writeThemeStyle } from "../apply";
+import { resolveTheme } from "../resolve";
+import { TETHRA_DARK } from "../themes/tethra-dark";
+import type { ResolvedTheme, TerminalThemeDef } from "../types";
+
+const PAPER: TerminalThemeDef = {
+  ...TETHRA_DARK,
+  id: "paper",
+  name: "Paper",
+  appearance: "light",
+  background: "#fbfbfc",
+  foreground: "#1c1d21",
+  selection: "#cfe0f8",
+  // Too pale to read on paper: the theme in use has a darker one.
+  accent: "#8bb8ff",
+  ui: undefined,
+};
+
+interface FakeElement {
+  tagName: string;
+  id: string;
+  textContent: string | null;
+}
+
+/** A document that can hold style elements in its head, and counts text writes. */
+function fakeDocument() {
+  const children: FakeElement[] = [];
+  const state = { writes: 0, created: 0 };
+  const element = (tagName: string): FakeElement => {
+    let text: string | null = "";
+    return {
+      tagName: tagName.toUpperCase(),
+      id: "",
+      get textContent() {
+        return text;
+      },
+      set textContent(value: string | null) {
+        state.writes += 1;
+        text = value;
+      },
+    };
+  };
+  const doc = {
+    head: {
+      appendChild(node: FakeElement) {
+        children.push(node);
+        return node;
+      },
+    },
+    createElement(tagName: string) {
+      state.created += 1;
+      return element(tagName);
+    },
+    getElementById(id: string) {
+      return children.find((child) => child.id === id) ?? null;
+    },
+  };
+  return { doc: doc as unknown as Document, children, state, element };
+}
+
+/** A terminal that is only a parser, a buffer and its options; disposed with the test. */
+function createTerminal(t: TestContext): Terminal {
+  const terminal = new Terminal({ cols: 20, rows: 4, allowProposedApi: true });
+  t.after(() => terminal.dispose());
+  return terminal;
+}
+
+/** An appearance over two themes whose choice and document the test controls. */
+function setup(options: { document?: Document } = {}) {
+  const choice = { id: "tethra-dark" };
+  const appearance = createAppearance({
+    themes: [TETHRA_DARK, PAPER],
+    themeId: () => choice.id,
+    document: () => options.document,
+  });
+  return { appearance, choice };
+}
+
+test("the theme is written into one style element in the head, made on first use", () => {
+  const { doc, children, state } = fakeDocument();
+  writeThemeStyle(doc, ":root { --term-bg: #0d0d0d; }");
+  assert.equal(children.length, 1);
+  assert.equal(children[0].tagName, "STYLE");
+  assert.equal(children[0].id, THEME_STYLE_ID);
+  assert.equal(children[0].id, "tethra-theme");
+  assert.equal(children[0].textContent, ":root { --term-bg: #0d0d0d; }");
+
+  // Another theme replaces the text of the same element.
+  writeThemeStyle(doc, ":root { --term-bg: #fbfbfc; }");
+  assert.equal(children.length, 1);
+  assert.equal(state.created, 1);
+  assert.equal(children[0].textContent, ":root { --term-bg: #fbfbfc; }");
+});
+
+test("writing the text the element already has touches nothing", () => {
+  const { doc, state } = fakeDocument();
+  writeThemeStyle(doc, ":root { --term-bg: #0d0d0d; }");
+  const writes = state.writes;
+  writeThemeStyle(doc, ":root { --term-bg: #0d0d0d; }");
+  writeThemeStyle(doc, ":root { --term-bg: #0d0d0d; }");
+  assert.equal(state.writes, writes, "a style element was rewritten with its own text");
+  assert.equal(state.created, 1);
+});
+
+test("an element that is already in the document is used, not doubled", () => {
+  const { doc, children, state, element } = fakeDocument();
+  // As after a reload of the module that wrote it.
+  const existing = element("style");
+  existing.id = THEME_STYLE_ID;
+  existing.textContent = ":root { --term-bg: #000000; }";
+  children.push(existing);
+
+  writeThemeStyle(doc, ":root { --term-bg: #0d0d0d; }");
+  assert.equal(children.length, 1);
+  assert.equal(state.created, 0);
+  assert.equal(existing.textContent, ":root { --term-bg: #0d0d0d; }");
+});
+
+test("an appearance needs a theme", () => {
+  assert.throws(
+    () => createAppearance({ themes: [], themeId: () => "x", document: () => undefined }),
+    /at least one theme/,
+  );
+});
+
+test("the theme in use is the stored choice, or the first theme when the choice names none", () => {
+  const { appearance, choice } = setup();
+  assert.deepEqual(appearance.listThemes(), [TETHRA_DARK, PAPER]);
+  assert.equal(appearance.currentTheme(), resolveTheme(TETHRA_DARK));
+  choice.id = "paper";
+  assert.equal(appearance.currentTheme(), resolveTheme(PAPER));
+  choice.id = "a-theme-removed-since";
+  assert.equal(appearance.currentTheme(), resolveTheme(TETHRA_DARK));
+  // The stored choice is reported as it is, not rewritten.
+  assert.equal(appearance.debugState().storedThemeId, "a-theme-removed-since");
+  assert.equal(appearance.debugState().themeId, "tethra-dark");
+});
+
+test("applying writes the current theme's properties into the document", () => {
+  const { doc, children, state } = fakeDocument();
+  const { appearance, choice } = setup({ document: doc });
+  assert.equal(children.length, 0, "making an appearance writes nothing");
+
+  appearance.applyToDocument();
+  assert.equal(children.length, 1);
+  assert.equal(children[0].textContent, resolveTheme(TETHRA_DARK).css);
+  assert.match(children[0].textContent ?? "", /^ {2}--term-bg: #0d0d0d;$/m);
+
+  const writes = state.writes;
+  appearance.applyToDocument();
+  appearance.refresh();
+  assert.equal(state.writes, writes, "the same theme was written again");
+
+  choice.id = "paper";
+  appearance.refresh();
+  assert.equal(children.length, 1);
+  assert.equal(children[0].textContent, resolveTheme(PAPER).css);
+  assert.match(children[0].textContent ?? "", /^ {2}--term-bg: #fbfbfc;$/m);
+});
+
+test("without a document nothing is written and nothing fails", (t) => {
+  const { appearance, choice } = setup();
+  const terminal = createTerminal(t);
+  appearance.applyToDocument();
+  appearance.attach(terminal);
+  choice.id = "paper";
+  appearance.refresh();
+  assert.equal(terminal.options.theme, resolveTheme(PAPER).xterm);
+  assert.equal(appearance.debugState().styleElement, "no document");
+});
+
+test("an attached terminal gets the theme's one object, and follows the choice", (t) => {
+  const { appearance, choice } = setup();
+  const terminal = createTerminal(t);
+  assert.notEqual(terminal.options.theme, resolveTheme(TETHRA_DARK).xterm);
+
+  appearance.attach(terminal);
+  assert.equal(terminal.options.theme, resolveTheme(TETHRA_DARK).xterm);
+  assert.equal(terminal.options.theme?.background, "#0d0d0d");
+
+  choice.id = "paper";
+  assert.equal(terminal.options.theme, resolveTheme(TETHRA_DARK).xterm, "nothing moves until a refresh");
+  appearance.refresh();
+  assert.equal(terminal.options.theme, resolveTheme(PAPER).xterm);
+  assert.equal(terminal.options.theme?.background, "#fbfbfc");
+
+  choice.id = "tethra-dark";
+  appearance.refresh();
+  assert.equal(terminal.options.theme, resolveTheme(TETHRA_DARK).xterm);
+});
+
+test("attaching brings a new terminal to a choice that changed since the last refresh", (t) => {
+  const { doc, children } = fakeDocument();
+  const { appearance, choice } = setup({ document: doc });
+  const first = createTerminal(t);
+  appearance.attach(first);
+
+  choice.id = "paper";
+  const second = createTerminal(t);
+  appearance.attach(second);
+  assert.equal(second.options.theme, resolveTheme(PAPER).xterm);
+  // The document and the terminal attached earlier are never left behind on
+  // the old theme.
+  assert.equal(first.options.theme, resolveTheme(PAPER).xterm);
+  assert.equal(children[0].textContent, resolveTheme(PAPER).css);
+});
+
+test("a detached terminal keeps the theme it has and stops following", (t) => {
+  const { appearance, choice } = setup();
+  const kept = createTerminal(t);
+  const released = createTerminal(t);
+  appearance.attach(kept);
+  const detach = appearance.attach(released);
+  assert.equal(appearance.debugState().terminals, 2);
+
+  detach();
+  assert.equal(appearance.debugState().terminals, 1);
+  choice.id = "paper";
+  appearance.refresh();
+  assert.equal(kept.options.theme, resolveTheme(PAPER).xterm);
+  assert.equal(released.options.theme, resolveTheme(TETHRA_DARK).xterm);
+
+  detach(); // Twice is harmless.
+  assert.equal(appearance.debugState().terminals, 1);
+});
+
+test("attaching a terminal twice attaches it once", (t) => {
+  const { appearance, choice } = setup();
+  const terminal = createTerminal(t);
+  const first = appearance.attach(terminal);
+  const second = appearance.attach(terminal);
+  assert.equal(second, first);
+  assert.equal(appearance.debugState().terminals, 1);
+
+  // One call releases it, and it can be attached again afterwards.
+  first();
+  assert.equal(appearance.debugState().terminals, 0);
+  choice.id = "paper";
+  appearance.refresh();
+  assert.equal(terminal.options.theme, resolveTheme(TETHRA_DARK).xterm);
+  appearance.attach(terminal);
+  assert.equal(appearance.debugState().terminals, 1);
+  assert.equal(terminal.options.theme, resolveTheme(PAPER).xterm);
+});
+
+test("a terminal disposed without being detached does not stop the others", (t) => {
+  const { appearance, choice } = setup();
+  const disposed = new Terminal({ cols: 20, rows: 4, allowProposedApi: true });
+  const alive = createTerminal(t);
+  appearance.attach(disposed);
+  appearance.attach(alive);
+  disposed.dispose();
+  choice.id = "paper";
+  appearance.refresh();
+  assert.equal(alive.options.theme, resolveTheme(PAPER).xterm);
+});
+
+test("a terminal that is dropped without being detached is let go", async (t) => {
+  // Node only hands out its collector when asked to.
+  setFlagsFromString("--expose-gc");
+  const collect = runInNewContext("gc") as () => void;
+
+  const { appearance, choice } = setup();
+  const kept = createTerminal(t);
+  appearance.attach(kept);
+  (() => {
+    const dropped = new Terminal({ cols: 20, rows: 4, allowProposedApi: true });
+    appearance.attach(dropped);
+    dropped.dispose();
+  })();
+  assert.equal(appearance.debugState().terminals, 2);
+
+  // An object that was just looked at through a weak reference stays until
+  // the turn of the loop that looked has ended, so each try collects in a
+  // later one.
+  for (let tries = 0; tries < 20 && appearance.debugState().terminals > 1; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    collect();
+  }
+  assert.equal(appearance.debugState().terminals, 1);
+
+  choice.id = "paper";
+  appearance.refresh();
+  assert.equal(kept.options.theme, resolveTheme(PAPER).xterm);
+});
+
+test("listeners hear of a change once, after the document and the terminals have it", (t) => {
+  const { doc, children } = fakeDocument();
+  const { appearance, choice } = setup({ document: doc });
+  const terminal = createTerminal(t);
+  appearance.attach(terminal);
+
+  const heard: Array<{ theme: ResolvedTheme; terminalHasIt: boolean; documentHasIt: boolean }> = [];
+  const stop = appearance.onChange((theme) => {
+    heard.push({
+      theme,
+      terminalHasIt: terminal.options.theme === theme.xterm,
+      documentHasIt: children[0].textContent === theme.css,
+    });
+  });
+
+  // Nothing changed: nothing to hear, however it is asked.
+  appearance.refresh();
+  appearance.applyToDocument();
+  appearance.attach(createTerminal(t));
+  assert.equal(heard.length, 0);
+
+  choice.id = "paper";
+  appearance.refresh();
+  appearance.refresh();
+  assert.deepEqual(heard, [
+    { theme: resolveTheme(PAPER), terminalHasIt: true, documentHasIt: true },
+  ]);
+
+  // A choice that names no theme falls back: that is a change too.
+  choice.id = "gone";
+  appearance.refresh();
+  assert.equal(heard.length, 2);
+  assert.equal(heard[1].theme, resolveTheme(TETHRA_DARK));
+  // From one unknown choice to another, the theme in use stays the same.
+  choice.id = "also-gone";
+  appearance.refresh();
+  assert.equal(heard.length, 2);
+
+  stop();
+  choice.id = "paper";
+  appearance.refresh();
+  assert.equal(heard.length, 2, "a stopped listener was called");
+});
+
+test("one failing listener does not keep the others from hearing", (t) => {
+  const errors = t.mock.method(console, "error", () => undefined);
+  const { appearance, choice } = setup();
+  const heard: string[] = [];
+  appearance.onChange(() => {
+    throw new Error("listener failure");
+  });
+  appearance.onChange((theme) => heard.push(theme.def.id));
+
+  choice.id = "paper";
+  appearance.refresh();
+  assert.deepEqual(heard, ["paper"]);
+  assert.equal(errors.mock.callCount(), 1);
+  assert.match(String(errors.mock.calls[0].arguments[0]), /a theme listener threw/);
+});
+
+test("the same function can listen twice, and each registration stops on its own", () => {
+  const { appearance, choice } = setup();
+  let calls = 0;
+  const listener = () => {
+    calls += 1;
+  };
+  const stopFirst = appearance.onChange(listener);
+  appearance.onChange(listener);
+  choice.id = "paper";
+  appearance.refresh();
+  assert.equal(calls, 2);
+
+  stopFirst();
+  choice.id = "tethra-dark";
+  appearance.refresh();
+  assert.equal(calls, 3);
+});
+
+test("a listener stopped by an earlier listener in the same round is not called", () => {
+  const { appearance, choice } = setup();
+  const heard: string[] = [];
+  let stopSecond = () => {};
+  appearance.onChange(() => {
+    heard.push("first");
+    stopSecond();
+  });
+  stopSecond = appearance.onChange(() => heard.push("second"));
+  choice.id = "paper";
+  appearance.refresh();
+  assert.deepEqual(heard, ["first"]);
+});
+
+test("the debug state says which theme is in use and whether the document has it", (t) => {
+  const { doc, children } = fakeDocument();
+  const { appearance, choice } = setup({ document: doc });
+  assert.deepEqual(appearance.debugState(), {
+    themeId: "tethra-dark",
+    storedThemeId: "tethra-dark",
+    appearance: "dark",
+    vars: { bg: "#0d0d0d", fg: "#ededee", accent: "#3d8ef0" },
+    styleElement: "missing",
+    terminals: 0,
+    listeners: 0,
+  });
+
+  appearance.attach(createTerminal(t));
+  assert.equal(appearance.debugState().styleElement, "current");
+  assert.equal(appearance.debugState().terminals, 1);
+
+  const stopFirst = appearance.onChange(() => undefined);
+  const stopSecond = appearance.onChange(() => undefined);
+  assert.equal(appearance.debugState().listeners, 2);
+  stopFirst();
+  stopFirst();
+  assert.equal(appearance.debugState().listeners, 1);
+
+  // The choice changed and nothing has refreshed yet.
+  choice.id = "paper";
+  assert.deepEqual(appearance.debugState(), {
+    themeId: "paper",
+    storedThemeId: "paper",
+    appearance: "light",
+    // The accent as resolved, not as the theme states it.
+    vars: { bg: "#fbfbfc", fg: "#1c1d21", accent: "#6485b9" },
+    styleElement: "stale",
+    terminals: 1,
+    listeners: 1,
+  });
+  appearance.refresh();
+  assert.equal(appearance.debugState().styleElement, "current");
+  assert.equal(children.length, 1);
+  stopSecond();
+  assert.equal(appearance.debugState().listeners, 0);
+});
+
+test("find colours reach the search addon as the six values it takes", () => {
+  assert.deepEqual(searchDecorationsFor(resolveTheme(TETHRA_DARK)), {
+    matchBackground: "#433413",
+    matchBorder: "#83611a",
+    matchOverviewRuler: "#83611a",
+    activeMatchBackground: "#705318",
+    activeMatchBorder: "#d29922",
+    activeMatchColorOverviewRuler: "#d29922",
+  });
+  // The addon only takes "#rrggbb" for the two backgrounds.
+  for (const def of [TETHRA_DARK, PAPER]) {
+    const decorations = searchDecorationsFor(resolveTheme(def));
+    assert.match(decorations.matchBackground ?? "", /^#[0-9a-f]{6}$/);
+    assert.match(decorations.activeMatchBackground ?? "", /^#[0-9a-f]{6}$/);
+  }
+});
