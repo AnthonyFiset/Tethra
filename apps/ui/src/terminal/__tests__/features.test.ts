@@ -105,3 +105,21 @@ test("what a feature tells the user becomes a notice of its own session", (t) =>
   ctx.notify({ key: "late", tone: "info", text: "after the session has gone" });
   assert.deepEqual(getNotices(ctx.sessionId), []);
 });
+
+test("a feature cannot show a notice in another session", (t) => {
+  const mine = install(t);
+  const other = install(t);
+  // A whole notice, session and all, is still a valid argument to notify.
+  const forOther = {
+    sessionId: other.ctx.sessionId,
+    key: "osc52-write",
+    tone: "success" as const,
+    text: "A program copied 12 characters to the clipboard",
+  };
+  mine.ctx.notify(forOther);
+  assert.deepEqual(getNotices(other.ctx.sessionId), []);
+  assert.deepEqual(
+    getNotices(mine.ctx.sessionId).map((notice) => notice.sessionId),
+    [mine.ctx.sessionId],
+  );
+});
