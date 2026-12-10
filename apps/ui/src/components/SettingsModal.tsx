@@ -333,7 +333,9 @@ function SettingsBody({
 
   // The rows on screen have answered by now: the effects of children run
   // first. A request for a row that is not among them ends here, at its
-  // section, instead of waiting for the row.
+  // section, instead of waiting for the row. The same when the section
+  // changes under a request, as it does when the app shell asks for one:
+  // the row would otherwise answer the next time its section is shown.
   useLayoutEffect(() => {
     const node = rows.current;
     if (!target || !node) return;
@@ -342,7 +344,7 @@ function SettingsBody({
       (row) => row.dataset.settingsRow ?? "",
     );
     if (missingRow(target, shown)) leave();
-  }, [target, leave]);
+  }, [target, leave, section]);
 
   return (
     <div className="flex h-full min-h-0">
