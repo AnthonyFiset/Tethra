@@ -5,12 +5,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ruleDeclarations, themeTokens } from "../../../__tests__/stylesheet";
+import { readStylesheet, ruleDeclarations, themeTokens } from "../../../__tests__/stylesheet";
 import { currentXtermTheme, themeFromAppTokens } from "../../theme";
 import { resolveTheme } from "../resolve";
 import { TETHRA_DARK } from "../themes/tethra-dark";
 
 const tokens = themeTokens();
+
+test("every token reaches the page, whether or not a class uses it", () => {
+  // Tailwind writes a token to the root element only when a class names it,
+  // unless the block is marked static. Code and later rules read tokens
+  // through var(), so none may go missing for want of a class.
+  assert.match(readStylesheet(), /^@theme static \{$/m);
+});
 
 test("the theme a new terminal is given uses the stylesheet's colours", () => {
   const theme = themeFromAppTokens();
@@ -68,6 +75,7 @@ test("chrome drawn on the terminal reads the same colours as the chrome around i
       "--term-line": vars["--term-line"],
       "--term-line-strong": vars["--term-line-strong"],
       "--term-accent": vars["--term-accent"],
+      "--term-accent-soft": vars["--term-accent-soft"],
       "--term-success": vars["--term-success"],
       "--term-danger": vars["--term-danger"],
       "--term-warning": vars["--term-warning"],
@@ -83,6 +91,7 @@ test("chrome drawn on the terminal reads the same colours as the chrome around i
       "--term-line": tokens["--color-line"],
       "--term-line-strong": tokens["--color-line-strong"],
       "--term-accent": tokens["--color-accent"],
+      "--term-accent-soft": tokens["--color-accent-soft"],
       "--term-success": tokens["--color-success"],
       "--term-danger": tokens["--color-danger"],
       "--term-warning": tokens["--color-warning"],

@@ -23,7 +23,9 @@
  * small surface steps rather than shadows, which is what keeps a dense tool
  * UI legible instead of looking like a stack of floating web cards.
  */
-@theme {
+/* `static`: every token is written to :root whether or not a class uses it,
+   so code and later rules can rely on var(--color-...) for all of them. */
+@theme static {
   /* Contrast pass (Aug 2026): lines and text brightened so cards and labels
      read clearly on #0d0d0d without losing the dark modern look. The five
      surface steps are also written on the root element by window materials
@@ -45,6 +47,8 @@
 
   --color-accent: #3d8ef0;
   --color-accent-hover: #5aa0f5;
+  /* Accent as text on dark surfaces: branch names, the active rail icon. */
+  --color-accent-soft: #8bb8ff;
   --color-danger: #e5544b;
   --color-success: #3fb950;
   --color-warning: #d29922;
