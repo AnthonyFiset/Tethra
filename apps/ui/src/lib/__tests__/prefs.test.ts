@@ -988,6 +988,45 @@ test("a write the storage refuses is kept for this window until another window w
   assert.deepEqual(told.names, ["fontSize", "fontSize"]);
 });
 
+test("once the storage takes writes again, a value kept for this window no longer hides the stored one", () => {
+  const backing = memoryStorage({ ...MIGRATED, [FONT_SIZE]: "12" });
+  let full = true;
+  const storage: PrefStorage = {
+    getItem: (key) => backing.getItem(key),
+    setItem(key, value) {
+      if (full) throw new Error("quota exceeded");
+      backing.setItem(key, value);
+    },
+  };
+  const store = createPrefStore({ storage });
+  store.set("fontSize", 16);
+  assert.equal(backing.getItem(FONT_SIZE), "12", "kept for this window only");
+
+  full = false;
+  store.set("fontSize", 17);
+  assert.equal(backing.getItem(FONT_SIZE), "17");
+  assert.equal(store.get("fontSize"), 17);
+});
+
+test("when another window clears the storage, a value kept for this window goes too", () => {
+  const backing = memoryStorage({ ...MIGRATED, [FONT_SIZE]: "12" });
+  const full: PrefStorage = {
+    getItem: (key) => backing.getItem(key),
+    setItem() {
+      throw new Error("quota exceeded");
+    },
+  };
+  const store = createPrefStore({ storage: full });
+  const told = recorder();
+  store.subscribe("fontSize", told.listener);
+  store.set("fontSize", 16);
+
+  backing.clear();
+  store.changedElsewhere(null);
+  assert.equal(store.get("fontSize"), 12.5);
+  assert.deepEqual(told.names, ["fontSize", "fontSize"]);
+});
+
 test("a profile that cannot be rewritten is still read as migrated", () => {
   const backing = memoryStorage({ [FONT_SIZE]: "13", [LINE_HEIGHT]: "1.25" });
   const readOnly: PrefStorage = {
