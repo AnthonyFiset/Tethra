@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "name": "qa6-slash-zsh",
+  "covers": [
+    "QA1b-6"
+  ],
+  "shell": "zsh",
+  "via": "direct",
+  "fixture": "plain",
+  "cols": 156,
+  "rows": 42,
+  "markKey": "000102030405060708090a0b0c0d0e0f",
+  "captured": {
+    "zsh": "5.9",
+    "bash": null,
+    "tmux": null,
+    "os": "macOS 27.0.1",
+    "integration": "1b9513d5673e9970739415be97ec40a800416572"
+  },
+  "expect": {
+    "status": "required",
+    "commands": [
+      "echo ok"
+    ],
+    "exits": [
+      0
+    ],
+    "checks": [
+      "slash-commands",
+      "box-mirror",
+      "keys-sent",
+      "headers-match",
+      "audit-end"
+    ]
+  },
+  "recipe": [
+    {"local":"/","snap":"slash typed"},
+    {"key":"Escape","send":"","box":""},
+    {"type":"echo ok"},
+    {"enter":true,"snap":"after echo ok"}
+  ],
+  "scrub": {
+    "version": 1,
+    "digest": "sha256:b44fc0a9a9eda1997b54da71089e62c52ab19fd73667fc18e626bfcd539ff51b"
+  },
+  "events": [
+    {"at":188,"event":{"exit_code":null,"kind":"block","phase":"promptStart"}},
+    {"at":196,"event":{"exit_code":null,"kind":"block","phase":"commandStart"}},
+    {"at":289,"event":{"exit_code":null,"kind":"block","phase":"outputStart"}},
+    {"at":560,"event":{"exit_code":0,"kind":"block","phase":"commandEnd"}},
+    {"at":568,"event":{"exit_code":null,"kind":"block","phase":"promptStart"}},
+    {"at":576,"event":{"exit_code":null,"kind":"block","phase":"commandStart"}}
+  ],
+  "steps": [
+    {"label":"startup","key":null,"sent":"","wait":{"until":"\\]133;B\\x07","quiet":300,"max":15000},"box":"","snap":null,"action":null,"out":"G1sxbRtbN20lG1syN20bWzFtG1swbSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgDSANG10xMzM7QQcbXTEzMztCBxtdNztmaWxlOi8vcmlnL2hvbWUvcmlnBw0bWzBtG1syN20bWzI0bRtbSnJpZ0ByaWcgfiAlIBtbSxtbPzIwMDRo"},
+    {"label":"key \"/\"","key":{"key":"/"},"sent":"","local":true,"wait":{},"box":"/","snap":"slash typed","action":null,"out":""},
+    {"label":"key Escape","key":{"key":"Escape"},"sent":"","wait":{"quiet":80,"first":500,"max":4000},"box":"","snap":null,"action":null,"out":""},
+    {"label":"key \"e\"","key":{"key":"e"},"sent":"ZQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"e","snap":null,"action":null,"out":"ZQ=="},
+    {"label":"key \"c\"","key":{"key":"c"},"sent":"Yw==","wait":{"quiet":60,"first":400,"max":4000},"box":"ec","snap":null,"action":null,"out":"CGVj"},
+    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":"ech","snap":null,"action":null,"out":"aA=="},
+    {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo","snap":null,"action":null,"out":"bw=="},
+    {"label":"key \" \"","key":{"key":" "},"sent":"IA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo ","snap":null,"action":null,"out":"IA=="},
+    {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo o","snap":null,"action":null,"out":"bw=="},
+    {"label":"key \"k\"","key":{"key":"k"},"sent":"aw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo ok","snap":null,"action":null,"out":"aw=="},
+    {"label":"Enter","key":{"key":"Enter"},"sent":"DQ==","wait":{"until":"\\]133;B\\x07","quiet":250,"max":10000},"box":"","snap":"after echo ok","action":null,"out":"G1s/MjAwNGwNDQobXTEzMztDB29rDQobWzFtG1s3bSUbWzI3bRtbMW0bWzBtICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICANIA0bWzBtG1s/MjVoG1s/MTAwMGwbWz8xMDAybBtbPzEwMDNsG1s/MTAwNmwbWz8xMDE1bBtbPzEwMDRsG1s+NG0bWzx1GzcbW3IbOBtbShtdMTMzO0Q7MAcbXTEzMztBBxtdMTMzO0IHG103O2ZpbGU6Ly9yaWcvaG9tZS9yaWcHDRtbMG0bWzI3bRtbMjRtG1tKcmlnQHJpZyB+ICUgG1tLG1s/MjAwNGg="}
+  ]
+}
