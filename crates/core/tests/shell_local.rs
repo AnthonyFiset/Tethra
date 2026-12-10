@@ -14,7 +14,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::Duration;
 
-use support::{COLS, Hooks, Lab, Place, ROWS, ResetRules, Shell, check_prompt_reset, show};
+use ssh_client_core::terminal::TMUX_INTEGRATION_VERSION;
+use support::{
+    COLS, Earlier, Hooks, Lab, Place, ROWS, ResetRules, Setup, Shell, bells, check_prompt_reset,
+    find, show,
+};
 
 // ---------------------------------------------------------------------------
 // The lab itself
@@ -66,23 +70,158 @@ fn prints_a_prompt_mark(shell: Shell) {
     }
 }
 
+/// The lab's contract for a tab on a host: the login shell ran the command
+/// the app sends, the shell that came up is the hooked one, it read the
+/// user's rc file from the lab's HOME, and what the command wrote on the way
+/// is in the lab, not in the machine's temporary directory.
+#[test]
+fn a_tab_on_a_host_starts_from_the_command_the_app_sends() {
+    for shell in Shell::ALL {
+        for place in Place::ALL {
+            let Some(mut lab) = Lab::open(Setup::ssh(shell, place)) else {
+                return;
+            };
+            let turn =
+                lab.run_line("echo \"hooks=${TETHRA_SHELL_INTEGRATION:-none} tmux=${TMUX:+yes}\"");
+            assert_eq!(turn.sequence(), "CDAB", "{shell:?} {place:?}");
+            match place {
+                Place::Direct => assert!(
+                    turn.text().contains("hooks=1 tmux=\r\n"),
+                    "{shell:?}: no output of a hooked shell outside tmux in\n{}",
+                    show(&turn.bytes)
+                ),
+                Place::Tmux => {
+                    let screen = lab.screen();
+                    assert!(
+                        screen.iter().any(|row| row == "hooks=1 tmux=yes"),
+                        "{shell:?}: no output of a hooked shell inside tmux in\n{}",
+                        screen.join("\n")
+                    );
+                    // The session is the one the command names, stamped.
+                    let stamp = lab.tmux(&["show-options", "-qv", "-t", "lab", "@tethra_iv"]);
+                    assert_eq!(stamp.trim(), TMUX_INTEGRATION_VERSION, "{shell:?}");
+                }
+            }
+            let lab_root = lab.home().parent().expect("home is in the lab").to_owned();
+            let hook_files = fs::read_dir(&lab_root)
+                .expect("lab directory")
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("tethra-si.")
+                })
+                .count();
+            assert_eq!(hook_files, 1, "{shell:?} {place:?}: hook files in the lab");
+        }
+    }
+}
+
 /// A test run can be killed before it drops its labs: Ctrl-C, a timeout. A
 /// tmux server is a daemon, so the lab's server, and the shell in it, must
-/// end by themselves once the lab's terminal is gone.
+/// end by themselves once the lab's terminals are gone. That holds for every
+/// way a lab gets a server: started by the lab, by the command the app
+/// sends, or by an earlier tab.
 #[test]
 fn tmux_server_of_a_lab_ends_with_its_terminal() {
-    let Some(mut lab) = Shell::ALL
+    let Some(shell) = Shell::ALL
         .into_iter()
-        .find_map(|shell| Lab::start(shell, Place::Tmux))
+        .find(|&shell| Lab::start(shell, Place::Direct).is_some())
     else {
         return;
     };
-    lab.run_line("echo still-here");
-    lab.close_terminal();
+    let labs = [
+        Setup::new(shell, Place::Tmux),
+        Setup::ssh(shell, Place::Tmux),
+        Setup {
+            earlier: Some(Earlier::HostTab),
+            ..Setup::ssh(shell, Place::Tmux)
+        },
+        Setup {
+            earlier: Some(Earlier::ProjectTab),
+            ..Setup::ssh(shell, Place::Tmux)
+        },
+    ];
+    for setup in labs {
+        let Some(mut lab) = Lab::open(setup) else {
+            return;
+        };
+        lab.run_line("echo still-here");
+        lab.close_terminal();
+        assert!(
+            lab.tmux_server_ends_within(Duration::from_secs(5)),
+            "the tmux server outlived the terminals of the lab {setup:?}"
+        );
+    }
+}
+
+/// Type `keys` and Enter at a program that prints every line it reads with
+/// the control characters spelled out. `true` when `shown` came back twice:
+/// from the terminal's own echo and from the program.
+fn program_reads(lab: &mut Lab, keys: &[u8], shown: &str) -> bool {
+    // The program says when it runs: from then on the terminal is its own,
+    // not the line editor's, and keys typed ahead are read as lines.
+    lab.add_program("show-keys", "printf 'ready\\n'\nexec cat -v");
+    let from = lab.type_keys(b"show-keys\r");
+    let ready = |bytes: &[u8]| find(bytes, b"ready").is_some();
     assert!(
-        lab.tmux_server_ends_within(Duration::from_secs(5)),
-        "the lab's tmux server outlived the lab's terminal"
+        lab.terminal().hears(from, Duration::from_secs(10), ready),
+        "show-keys never started:\n{}",
+        show(lab.terminal().heard_since(from))
     );
+    let typed = lab.type_keys(&[keys, b"\r"].concat());
+    let twice = |bytes: &[u8]| {
+        bytes
+            .windows(shown.len())
+            .filter(|window| *window == shown.as_bytes())
+            .count()
+            >= 2
+    };
+    let came_back = lab.terminal().hears(typed, Duration::from_secs(3), twice);
+    if came_back {
+        // End of input ends the program; the prompt returns.
+        lab.type_keys(b"\x04");
+        lab.prompt_after(typed);
+    }
+    came_back
+}
+
+/// The lab's keyboard: bytes sent while a program runs reach that program,
+/// on the pty itself and through tmux.
+#[test]
+fn keys_typed_at_a_program_reach_it() {
+    for shell in Shell::ALL {
+        for place in Place::ALL {
+            let Some(mut lab) = Lab::start(shell, place) else {
+                return;
+            };
+            assert!(
+                program_reads(&mut lab, b"\x01x", "^Ax"),
+                "{shell:?} {place:?}: Ctrl-a and x did not reach the program:\n{}",
+                show(lab.terminal().heard_since(0))
+            );
+            // The shell is back and still marks its commands.
+            assert_eq!(
+                lab.run_line("true").sequence(),
+                "CDAB",
+                "{shell:?} {place:?}"
+            );
+        }
+    }
+}
+
+/// The bell counter is the instrument of the attention tests. A BEL that
+/// ends an OSC string is part of the string, alone or inside the envelope
+/// the hooks use in tmux.
+#[test]
+fn bells_are_counted_outside_strings() {
+    assert_eq!(bells(b"one\x07two\x07"), 2);
+    assert_eq!(bells(b"\x1b]133;A\x07"), 0);
+    assert_eq!(bells(b"\x1b]133;D;0\x07\x07\x1b]133;A\x07"), 1);
+    assert_eq!(bells(b"\x1b]0;title\x1b\\\x07"), 1);
+    assert_eq!(bells(b"\x1bPtmux;\x1b\x1b]133;A\x07\x1b\\"), 0);
+    assert_eq!(bells(b"\x07\x1b]0;a title that has not ended"), 1);
 }
 
 /// The byte-class check is the instrument of every test that runs on the pty
@@ -971,4 +1110,80 @@ fn head_with_a_64_mib_line_cannot_stall_the_prompt() {
 #[ignore = "waits for the hooks that read .git/HEAD themselves (bounded read, regular files only, git directory writable by the user alone)"]
 fn head_in_a_git_directory_others_can_write_is_not_read() {
     hostile_head_cannot_stall_the_prompt(HostileHead::OpenDirectory);
+}
+
+// ---------------------------------------------------------------------------
+// Tabs on an SSH host: the command the app sends, and the hidden tmux server
+// ---------------------------------------------------------------------------
+
+/// What the alert hook of a project tab writes for a session, once it has.
+fn alert_file(lab: &Lab, session: &str) -> Option<String> {
+    fs::read_to_string(lab.home().join(".tethra/alerts").join(session)).ok()
+}
+
+/// A bell is how a program in a tab asks for attention, and for a tab in the
+/// background it is all the app has. It must reach the terminal of the
+/// session it rang in, once, and no other; and on a server a project tab
+/// started, tmux must run the hook that leaves a note for the app.
+#[test]
+fn program_bell_still_reaches_the_client() {
+    const LIMIT: Duration = Duration::from_secs(5);
+    const SETTLE: Duration = Duration::from_millis(300);
+    let rang = |bytes: &[u8]| bells(bytes) > 0;
+    for shell in Shell::ALL {
+        // A server the tab itself starts.
+        let Some(mut lab) = Lab::open(Setup::ssh(shell, Place::Tmux)) else {
+            return;
+        };
+        let from = lab.terminal().position();
+        lab.run_line("printf '\\a'");
+        assert!(
+            lab.terminal().hears(from, LIMIT, rang),
+            "{shell:?}: the bell did not reach the tab's terminal"
+        );
+        lab.terminal().listen(SETTLE);
+        assert_eq!(bells(lab.terminal().heard_since(from)), 1, "{shell:?}");
+        drop(lab);
+
+        // A server a project tab of the last release started.
+        let Some(mut lab) = Lab::open(Setup {
+            earlier: Some(Earlier::ProjectTab),
+            ..Setup::ssh(shell, Place::Tmux)
+        }) else {
+            return;
+        };
+        let project = Earlier::ProjectTab.session();
+        let from = lab.terminal().position();
+        let project_from = lab.earlier_tab().position();
+        lab.run_line("printf '\\a'");
+        assert!(
+            lab.terminal().hears(from, LIMIT, rang),
+            "{shell:?}: the bell did not reach the tab's terminal on a project tab's server"
+        );
+        assert!(
+            lab.wait_until(LIMIT, |lab| alert_file(lab, "lab").as_deref()
+                == Some("bell")),
+            "{shell:?}: no note for the app about the bell in the tab's session"
+        );
+        // The agent in the project tab rings when it reads a line.
+        lab.tmux(&["send-keys", "-t", project, "Enter"]);
+        assert!(
+            lab.earlier_tab().hears(project_from, LIMIT, rang),
+            "{shell:?}: the agent's bell did not reach the project tab's terminal"
+        );
+        assert!(
+            lab.wait_until(LIMIT, |lab| alert_file(lab, project).as_deref()
+                == Some("bell")),
+            "{shell:?}: no note for the app about the agent's bell"
+        );
+        // Each terminal heard its own session's bell and not the other's.
+        lab.terminal().listen(SETTLE);
+        lab.earlier_tab().listen(Duration::ZERO);
+        assert_eq!(bells(lab.terminal().heard_since(from)), 1, "{shell:?}");
+        assert_eq!(
+            bells(lab.earlier_tab().heard_since(project_from)),
+            1,
+            "{shell:?}"
+        );
+    }
 }
