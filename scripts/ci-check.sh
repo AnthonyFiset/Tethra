@@ -83,10 +83,17 @@ step_frontend_build() {
 }
 
 step_tailwind() {
+  # This step reads what frontend-build wrote. Without a match the pattern
+  # stays as it is written, and names no file.
+  local sheets=(apps/ui/dist/assets/*.css)
+  if [[ ! -e "${sheets[0]}" ]]; then
+    echo "FAIL: no stylesheet in apps/ui/dist/assets: run the frontend-build step first"
+    return 1
+  fi
   # A missing @tailwindcss/oxide binary, or a stale compiled vite.config.js
   # shadowing vite.config.ts, both yield a stylesheet with zero utility
   # classes and no build error. Fail loudly instead.
-  if ! grep -qE '\.(flex|bg-surface)[{,]' apps/ui/dist/assets/*.css; then
+  if ! grep -qE '\.(flex|bg-surface)[{,]' "${sheets[@]}"; then
     echo "FAIL: built CSS has no Tailwind utilities; check the Tailwind plugin"
     return 1
   fi

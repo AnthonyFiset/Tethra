@@ -231,6 +231,24 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.equal(clean.status, 0, clean.output);
   });
 
+  test("the stylesheet check tells a build without utility classes from no build at all", async (t) => {
+    const bare = sandbox(t);
+    write(bare, "apps/ui/dist/assets/index.css", ":root{color-scheme:dark}\n");
+    const unbuilt = sandbox(t);
+    rmSync(path.join(unbuilt, "apps/ui/dist"), { recursive: true });
+    const [noUtilities, noBuild] = await Promise.all([
+      gate(bare, ["--step", "tailwind"]),
+      gate(unbuilt, ["--step", "tailwind"]),
+    ]);
+    assert.equal(noUtilities.status, 1, noUtilities.output);
+    assert.match(noUtilities.stdout, /^FAIL: built CSS has no Tailwind utilities/m);
+    // Run alone on a fresh checkout, the step has nothing to read yet: that
+    // is not a fault of the Tailwind plugin, and the step must not say so.
+    assert.equal(noBuild.status, 1, noBuild.output);
+    assert.match(noBuild.stdout, /^FAIL: no stylesheet in apps\/ui\/dist\/assets: run the frontend-build step first$/m);
+    assert.doesNotMatch(noBuild.output, /Tailwind plugin|No such file/);
+  });
+
   test("off macOS the native terminal step says what it could not build or test", async (t) => {
     const root = sandbox(t);
     const [linux, mac] = await Promise.all([
