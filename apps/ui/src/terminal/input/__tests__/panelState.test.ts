@@ -235,6 +235,16 @@ test("a secret prompt is read whatever its letter case and trailing blanks", () 
   assert.equal(isSecretPrompt("Password: "), true);
 });
 
+test("a secret prompt's colon is at most 40 characters after its word", () => {
+  const after = (count: number) => `Password ${"x".repeat(count - 1)}:`;
+  assert.equal(isSecretPrompt(after(40)), true);
+  assert.equal(isSecretPrompt(after(41)), false);
+  // What is quoted does not count: the prompt may name a long path or address.
+  const quoted = `'${"p".repeat(200)}'`;
+  assert.equal(isSecretPrompt(`Password for ${quoted} ${"x".repeat(34)}:`), true);
+  assert.equal(isSecretPrompt(`Password for ${quoted} ${"x".repeat(35)}:`), false);
+});
+
 test("a hostile row cannot stall the check", () => {
   const started = Date.now();
   for (const filler of ["'", "\"", "' ", ":", "password "]) {
