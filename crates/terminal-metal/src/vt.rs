@@ -728,14 +728,23 @@ impl TerminalEngine {
             self.flush_sync_buffer(true);
             changed = true;
         }
+        // The parser stages frames of its own and takes fewer sequences as
+        // the end of one than this engine's scan does, so it can be holding
+        // output when the engine thinks no frame is open. That output is the
+        // work of the program before this prompt. It is let go here: the
+        // screen is not left behind, and nothing in it (a mode, a request to
+        // read the clipboard) takes effect once the prompt has begun.
+        if self.processor.sync_timeout().sync_timeout().is_some() {
+            self.processor.stop_sync(&mut self.term);
+            changed = true;
+        }
         if self.in_alt_screen() {
             self.processor
                 .advance(&mut self.term, b"\x1b[?2026l\x1b[?1049l\x1b[?25h");
             changed = true;
         }
-        // Whatever the mode is now: the parser can still be holding output
-        // from before this prompt, and a request in it takes effect when the
-        // parser lets go, which can be long after the prompt began.
+        // Whatever the mode is now: only a request read after this prompt
+        // began gives the trust back.
         self.paste_mode_unvouched = true;
         self.prompt_epoch = self.prompt_epoch.wrapping_add(1);
         // A read that was asked for before this prompt and has not been
@@ -1770,6 +1779,49 @@ mod tests {
         let out = eng.feed(b"$ ");
         assert!(out.clipboard_read.is_none());
         assert!(out.pty_writes.is_empty());
+    }
+
+    #[test]
+    fn a_prompt_lets_go_of_what_the_parser_held_back() {
+        // A frame of synchronized output closed in a way the parser does not
+        // take as its end: the parser keeps the output that follows, and a
+        // request to read the clipboard in it, to itself.
+        let held_back: [&[u8]; 2] = [
+            b"\x1b]133;C\x07\x1b[?2026h\x1b[?25;2026lshown\x1b]52;c;?\x07\r\n",
+            b"\x1b]133;C\x07\x1b[?2026;25h\x1b[?2026;25lshown\x1b]52;c;?\x07\r\n",
+        ];
+        for output in held_back {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.set_osc52_policy(Osc52Policy::ReadWrite);
+            // The prompt count of every read that is handed out.
+            let mut owed = Vec::new();
+            let mut feed = |eng: &mut TerminalEngine, bytes: &[u8]| {
+                owed.extend(eng.feed(bytes).clipboard_read.map(|read| read.prompt_epoch));
+            };
+            feed(&mut eng, output);
+            feed(&mut eng, b"\x1b]133;D;0\x07");
+            eng.recover_at_prompt_boundary();
+            feed(&mut eng, b"\x1b]133;A\x07");
+            eng.recover_at_prompt_boundary();
+            // The prompt is drawn under the output, not held with it.
+            feed(&mut eng, b"$ ");
+            assert!(
+                eng.recent_text(24).contains("shown"),
+                "the screen is behind"
+            );
+            // Nothing is left for a clear, or a flood of output, to let go.
+            eng.clear_scrollback();
+            feed(&mut eng, b"x");
+            for _ in 0..3 {
+                feed(&mut eng, &vec![b'x'; 1024 * 1024]);
+            }
+            // A read asked for before the prompt is not answered at it: the
+            // reply would be typed into the shell.
+            assert!(
+                owed.iter().all(|&epoch| epoch != eng.prompt_epoch()),
+                "a read from before the prompt is owed at it: {owed:?}"
+            );
+        }
     }
 
     #[test]
