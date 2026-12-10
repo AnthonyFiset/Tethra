@@ -1,0 +1,238 @@
+// What keeps recorded terminal sessions fit for a public repository: the
+// leak list and the scrub (scripts/replay/scrub.mjs) and the gate that reads
+// every committed scenario and fixture (`node scripts/replay.mjs check`).
+//
+// Everything that looks like a secret or a person's path below is put
+// together from pieces at run time, so that this file holds none.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, test, type TestContext } from "node:test";
+
+import { TEST_MARK_KEY, expandRecipe, placeBlocks, recordedDigest } from "../../../../scripts/replay/scenario.mjs";
+import { findLeaksInStream, replacementsFor, scrubBytes } from "../../../../scripts/replay/scrub.mjs";
+
+const REPLAY_DIR = path.join("apps", "ui", "tests", "replay");
+const bytes = (text: string): Buffer => Buffer.from(text, "latin1");
+const rulesIn = (text: string, markKey: string | null = null): string[] =>
+  [...new Set(findLeaksInStream(bytes(text), { markKey }).map((leak) => leak.rule))].sort();
+
+const HOME = ["", "Us" + "ers", "someone"].join("/");
+const KEY_ID = "AK" + "IA" + "ABCDEFGHIJKLMNOP";
+const HOST_TOKEN = "gh" + "p_" + "a1B2".repeat(9);
+const PEM = "-----BEGIN OPENSSH PRIV" + "ATE KEY-----";
+
+describe("the leak list", () => {
+  test("what the rig writes is clean", () => {
+    const session =
+      "\x1b]133;A\x07\x1b]133;B\x07\x1b]7;file://rig/home/rig/proj\x07rig@rig proj % ls\r\n" +
+      "notes.txt\tREADME.md\r\nalice@example.com,95%\r\n\x1b]133;G;main\x07";
+    assert.deepEqual(rulesIn(session), []);
+    assert.deepEqual(rulesIn(`\x1b]133;A;k=${TEST_MARK_KEY}\x07`, TEST_MARK_KEY), []);
+  });
+
+  test("a path under /Users/, a working directory on another host, a mark with another key", () => {
+    assert.deepEqual(rulesIn(`cd ${HOME}/project\r\n`), ["home-path"]);
+    assert.deepEqual(rulesIn("\x1b]7;file://buildbox.example.net/home/rig\x07"), ["osc7-host"]);
+    assert.deepEqual(rulesIn("\x1b]7;file://rigged/home/rig\x07"), ["osc7-host"], "a name that only starts like the rig's");
+    const otherKey = "ffeeddccbbaa99887766554433221100";
+    assert.deepEqual(rulesIn(`\x1b]133;A;k=${otherKey}\x07`, TEST_MARK_KEY), ["mark-key"]);
+    assert.deepEqual(rulesIn(`\x1b]133;A;k=${TEST_MARK_KEY}\x07`, null), ["mark-key"], "a scenario without a key may carry none");
+  });
+
+  test("secret patterns", () => {
+    assert.deepEqual(rulesIn(`${KEY_ID}\r\n`), ["aws-key"]);
+    assert.deepEqual(rulesIn(`${HOST_TOKEN}\r\n`), ["github-token"]);
+    assert.deepEqual(rulesIn(`${PEM}\r\n`), ["private-key"]);
+    assert.deepEqual(rulesIn("export DB_PASS" + "WORD=correct-horse-battery\r\n"), ["secret-assignment"]);
+    assert.deepEqual(rulesIn("curl https://deploy:s3cr3tvalue@" + "example.com/x\r\n"), ["url-credentials"]);
+    assert.deepEqual(rulesIn("ping 10.20.30.40\r\n"), ["private-address"]);
+    assert.deepEqual(rulesIn("someone@corp-mail.io\r\n"), ["address"]);
+    assert.deepEqual(rulesIn("id 123e4567-e89b-12d3-a456-426614174000\r\n"), ["uuid"]);
+  });
+
+  test("a secret is found wherever it sits in the stream", () => {
+    // Straight after the echo of a key, with no space between.
+    assert.deepEqual(rulesIn(`h${KEY_ID}`), ["aws-key"]);
+    assert.deepEqual(rulesIn(`e${HOST_TOKEN}h`), ["github-token"]);
+    // Straight after a colour sequence, whose last byte is a letter.
+    assert.deepEqual(rulesIn(`\x1b[32m${KEY_ID}\x1b[0m`), ["aws-key"]);
+    // With a colour sequence in the middle of it.
+    assert.deepEqual(rulesIn(`${HOME.slice(0, 7)}\x1b[1msomeone\x1b[0m/x`), ["home-path"]);
+    assert.deepEqual(rulesIn(`${KEY_ID.slice(0, 8)}\x1b[1m${KEY_ID.slice(8)}\x1b[0m`), ["aws-key"]);
+  });
+
+  test("a finding names the rule and where, and never prints what it found", () => {
+    const [leak] = findLeaksInStream(bytes(`token ${HOST_TOKEN}`), {});
+    assert.equal(leak.rule, "github-token");
+    assert.equal(leak.at, 6);
+    assert.equal(leak.found, `${HOST_TOKEN.slice(0, 6)}... (${HOST_TOKEN.length} bytes)`);
+  });
+
+  test("the machine that checks counts too: its own login, home and host names", () => {
+    const identity = { home: "/home/mfarrow", login: "mfarrow", hosts: ["farrow-desk.lan", "farrow-desk"] };
+    const found = findLeaksInStream(bytes("mfarrow@Farrow-Desk:/home/mfarrow$ "), { identity }).map((leak) => leak.why);
+    assert.deepEqual([...new Set(found)].sort(), ["this machine's home path", "this machine's host name", "this machine's login"]);
+    // Names too common to tell anything are not looked for.
+    assert.deepEqual(findLeaksInStream(bytes("runner@ubuntu:~$ "), { identity: { home: "/home/runner", login: "runner", hosts: ["ubuntu"] } }), []);
+  });
+});
+
+describe("the scrub", () => {
+  test("names the rig where the recording machine was named, and nothing else changes", () => {
+    const root = "/private/var/tmp/work/rig/plain";
+    const identity = { roots: [root], home: HOME, login: "someone", fullName: "Some One", hosts: ["Someones-Mini.local", "Someones-Mini"] };
+    const counts: Record<string, number> = {};
+    const recorded =
+      `\x1b]7;file://rig${root}/home/rig/proj\x07` +
+      `${root}/home/rig/proj\r\n${root}/tmp/zsh1\r\n${root}/bin/tmux\r\n` +
+      `${HOME}/.config\r\nsomeone  staff  SOMEONES-MINI.LOCAL\r\nSome One\r\n\xe2\x9e\x9c  \x00\xff`;
+    const scrubbed = scrubBytes(bytes(recorded), replacementsFor(identity), counts).toString("latin1");
+    assert.equal(
+      scrubbed,
+      "\x1b]7;file://rig/home/rig/proj\x07/home/rig/proj\r\n/tmp/rig/zsh1\r\n/opt/rig/bin/tmux\r\n" +
+        "/home/rig/.config\r\nrig  staff  rig\r\nrig\r\n\xe2\x9e\x9c  \x00\xff",
+    );
+    assert.deepEqual(counts, { "rig home": 2, "rig temp": 1, "rig files": 1, "home path": 1, "host name": 1, "full name": 1, login: 1 });
+    assert.deepEqual(findLeaksInStream(bytes(scrubbed), { identity }), []);
+  });
+});
+
+describe("recipes and expectations", () => {
+  test("a recipe becomes one step per key, each with what the input box must then show", () => {
+    const steps = expandRecipe([{ type: "ls" }, { enter: true, snap: "after ls" }, { local: "/c" }, { key: "Tab" }, { pty: "q" }]);
+    assert.deepEqual(
+      steps.map((step) => [step.label, step.key?.key ?? null, Buffer.from(step.sent, "base64").toString("latin1"), step.box, step.snap]),
+      [
+        ['key "l"', "l", "l", "l", null],
+        ['key "s"', "s", "s", "ls", null],
+        ["Enter", "Enter", "\r", "", "after ls"],
+        ['key "/"', "/", "", "/", null],
+        ['key "c"', "c", "", "/c", null],
+        // After a key whose effect only the shell knows, the box is not judged.
+        ["key Tab", "Tab", "\t", null, null],
+        ['to the shell "q"', null, "q", null, null],
+      ],
+    );
+    assert.deepEqual(steps.map((step) => Boolean(step.local)), [false, false, false, true, true, false, false]);
+    assert.throws(() => expandRecipe([{ dance: true }]), /unknown item/);
+  });
+
+  test("\"expect.blocks\" is matched to the commands from the end", () => {
+    assert.deepEqual(placeBlocks(["echo hi", "clear", "echo hi"], ["echo hi"]), [2]);
+    assert.deepEqual(placeBlocks(["a", "b", "c"], ["a", "c"]), [0, 2]);
+    assert.deepEqual(placeBlocks(["a", "b"], []), []);
+    assert.equal(placeBlocks(["a", "b"], ["b", "a"]), null);
+    assert.equal(placeBlocks(["a"], ["a", "a"]), null);
+  });
+});
+
+// ------------------------------------------------------------------ the gate
+
+interface Gate {
+  status: number | null;
+  output: string;
+}
+
+/** `node scripts/replay.mjs check` on a tree. */
+function check(root: string | null, ...more: string[]): Gate {
+  const args = ["scripts/replay.mjs", "check", ...(root ? ["--root", root] : []), ...more];
+  const done = spawnSync(process.execPath, args, { encoding: "utf8" });
+  return { status: done.status, output: done.stdout + done.stderr };
+}
+
+interface Stored {
+  covers: string[];
+  markKey?: string | null;
+  captured: { integration: string };
+  expect: { checks: string[] };
+  scrub?: { version: number; digest: string };
+  steps: { sent: string; out: string }[];
+}
+
+/**
+ * A copy of the committed fixtures and of one committed scenario, changed by
+ * `spoil`. The stamp is renewed unless `stamp` is false: a leak must be found
+ * in a file whose stamp is in order, too.
+ */
+function tree(t: TestContext, spoil: (scenario: Stored, root: string) => void, stamp = true): string {
+  const root = mkdtempSync(path.join(os.tmpdir(), "tethra-replay-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(path.join(REPLAY_DIR, "fixtures"), path.join(root, "fixtures"), { recursive: true });
+  mkdirSync(path.join(root, "scenarios"));
+  const name = "plain-commands-zsh.json";
+  const scenario = JSON.parse(readFileSync(path.join(REPLAY_DIR, "scenarios", name), "utf8")) as Stored;
+  spoil(scenario, root);
+  if (stamp && scenario.scrub) scenario.scrub.digest = recordedDigest(scenario.steps);
+  writeFileSync(path.join(root, "scenarios", name), JSON.stringify(scenario));
+  return root;
+}
+
+const written = (text: string) => (scenario: Stored) => {
+  const step = scenario.steps[3];
+  step.out = Buffer.concat([Buffer.from(step.out, "base64"), bytes(text)]).toString("base64");
+};
+
+describe("node scripts/replay.mjs check", () => {
+  test("the committed scenarios and fixtures pass, and there are some", () => {
+    const names = readdirSync(path.join(REPLAY_DIR, "scenarios")).filter((name) => name.endsWith(".json"));
+    assert.ok(names.length >= 20, `${names.length} scenarios`);
+    const { status, output } = check(null);
+    assert.equal(status, 0, output);
+    assert.match(output, new RegExp(`^replay check: ${names.length} scenarios are stamped and clean$`, "m"));
+  });
+
+  test("an untouched copy passes; each way of spoiling it fails and is named", (t) => {
+    const clean = check(tree(t, () => {}));
+    assert.equal(clean.status, 0, clean.output);
+
+    const spoiled: [RegExp, string][] = [
+      [/output: home-path: a path under \/Users\//, tree(t, written(`${HOME}/project/notes.txt\r\n`))],
+      [/output: osc7-host: .* another host than rig/, tree(t, written("\x1b]7;file://buildbox.example.net/home/rig\x07"))],
+      [/output: aws-key: /, tree(t, written(KEY_ID))],
+      [/output: private-key: /, tree(t, written(`${PEM}\r\n`))],
+      [/output: mark-key: /, tree(t, written("\x1b]133;A;k=ffeeddccbbaa99887766554433221100\x07"))],
+      [/input: github-token: /, tree(t, (scenario) => (scenario.steps[2].sent = bytes(HOST_TOKEN).toString("base64")))],
+      [/file text: home-path: /, tree(t, (scenario) => scenario.covers.push(`${HOME}/x`))],
+      [/the recorded bytes changed after the scrub/, tree(t, written("one more harmless line\r\n"), false)],
+      [/not scrubbed: scenario bytes are written by/, tree(t, (scenario) => delete scenario.scrub)],
+      [/no "markKey"/, tree(t, (scenario) => delete scenario.markKey)],
+      [/names an unknown check "looks-fine"/, tree(t, (scenario) => scenario.expect.checks.push("looks-fine"))],
+      [
+        /^FAIL fixtures\/plain\/home\/\.netrc\n\s+secret-assignment: /m,
+        tree(t, (_scenario, root) => {
+          writeFileSync(path.join(root, "fixtures", "plain", "home", ".netrc"), "machine example.com pass" + "word=hunter2hunter2\n");
+        }),
+      ],
+    ];
+    for (const [pattern, root] of spoiled) {
+      const { status, output } = check(root);
+      assert.equal(status, 1, `${pattern}\n${output}`);
+      assert.match(output, pattern);
+      assert.match(output, /^replay check: 1 problem\(s\)$/m);
+    }
+  });
+
+  test("what the gate found is not printed whole", (t) => {
+    const { status, output } = check(tree(t, written(`${HOST_TOKEN}\r\n`)));
+    assert.equal(status, 1, output);
+    assert.equal(output.includes(HOST_TOKEN), false);
+    assert.match(output, /github-token: .*: ghp_a1\.\.\. \(40 bytes\)/);
+  });
+
+  test("a recording made with other shell hooks is named, and fails only with --strict-stale", (t) => {
+    const root = tree(t, (scenario) => (scenario.captured.integration = "0".repeat(40)));
+    const named = check(root);
+    assert.equal(named.status, 0, named.output);
+    assert.match(named.output, /^recapture: 1 of 1 scenarios .* run: node scripts\/replay\.mjs capture --all$/m);
+    const strict = check(root, "--strict-stale");
+    assert.equal(strict.status, 1, strict.output);
+    // The committed recordings were made with the hooks the source holds now.
+    const hooks = execFileSync("git", ["hash-object", "crates/core/src/terminal/shell_integration.rs"], { encoding: "utf8" }).trim();
+    const committed = JSON.parse(readFileSync(path.join(REPLAY_DIR, "scenarios", "plain-commands-zsh.json"), "utf8")) as Stored;
+    assert.equal(committed.captured.integration, hooks);
+    assert.equal(check(null, "--strict-stale").status, 0);
+  });
+});
