@@ -5,6 +5,16 @@
 //!    box-drawing / cursor / scrollbar quads (instanced).
 //! 2. CoreText grayscale text & Apple Color Emoji atlas quads (instanced).
 
+// This code runs under AppKit callbacks and inside frames, where a panic is a
+// crash in someone's terminal. The lints keep panicking shortcuts out of it;
+// test modules opt out.
+#![deny(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::ptr::NonNull;
 
 use objc2::rc::Retained;
@@ -583,8 +593,7 @@ impl MetalRenderer {
             height: drawable_h as f32,
             _pad: [0.0, 0.0],
         };
-        let vp_ptr = NonNull::new(&vp as *const ViewportUniform as *mut std::ffi::c_void)
-            .expect("non-null uniform");
+        let vp_ptr = NonNull::from(&vp).cast::<std::ffi::c_void>();
 
         // Pass 1a: Background + selection + block cursor quads.
         if bg_count > 0
@@ -817,7 +826,7 @@ fn emit_geometric_glyph(
                 '▝' => (false, true, false, false),
                 '▞' => (false, true, true, false),
                 '▟' => (false, true, true, true),
-                _ => unreachable!(),
+                _ => return false,
             };
             if tl {
                 rect(0.0, 0.0, hw, hh, c);
@@ -851,7 +860,7 @@ fn emit_geometric_glyph(
                 '┬' => (true, true, false, true),
                 '┴' => (true, true, true, false),
                 '┼' => (true, true, true, true),
-                _ => unreachable!(),
+                _ => return false,
             };
             if left {
                 rect(0.0, my, mx + t, t, c);
@@ -872,6 +881,7 @@ fn emit_geometric_glyph(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::vt::{RenderCell, RenderCursor, TerminalEngine};

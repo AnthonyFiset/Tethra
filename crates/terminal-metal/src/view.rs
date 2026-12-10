@@ -9,6 +9,16 @@
 //! - Smooth trackpad scrollback & alt-screen wheel forwarding
 //! - Native `NSPasteboard` copy/paste & native `NSMenu` right-click context menu
 
+// This code runs under AppKit callbacks and inside frames, where a panic is a
+// crash in someone's terminal. The lints keep panicking shortcuts out of it;
+// test modules opt out.
+#![deny(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

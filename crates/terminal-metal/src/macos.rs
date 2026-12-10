@@ -3,6 +3,16 @@
 //! All `unsafe` AppKit / Metal / dispatch operations are encapsulated here so
 //! `apps/tauri/src-tauri` keeps `#![forbid(unsafe_code)]`.
 
+// This code runs under AppKit callbacks and inside frames, where a panic is a
+// crash in someone's terminal. The lints keep panicking shortcuts out of it;
+// test modules opt out.
+#![deny(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
