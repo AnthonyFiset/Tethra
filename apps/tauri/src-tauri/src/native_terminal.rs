@@ -57,6 +57,10 @@ enum NativeUiEvent {
         session_id: String,
         action: NativeTerminalAction,
     },
+    /// The session's view stopped drawing; its terminal state is intact.
+    RenderFault {
+        session_id: String,
+    },
 }
 
 pub fn build_manager(
@@ -189,6 +193,18 @@ pub fn build_manager(
                 NativeUiEvent::Action {
                     session_id: session_id.to_string(),
                     action,
+                },
+            );
+        }
+        NativeTerminalEvent::RenderFault { session_id } => {
+            tracing::error!(
+                %session_id,
+                "the native terminal view stopped drawing after repeated render failures"
+            );
+            let _ = app.emit(
+                "native-terminal-event",
+                NativeUiEvent::RenderFault {
+                    session_id: session_id.to_string(),
                 },
             );
         }

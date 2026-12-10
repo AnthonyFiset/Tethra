@@ -89,6 +89,9 @@ pub enum NativeTerminalEvent {
         session_id: Uuid,
         action: NativeTerminalAction,
     },
+    RenderFault {
+        session_id: Uuid,
+    },
 }
 
 pub fn is_available() -> bool {

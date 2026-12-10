@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::panic_guard::contained;
 use crate::view::{SessionShared, TethraMetalTerminalView, read_pasteboard, write_pasteboard};
 use crate::vt::{CursorStylePref, TerminalEngine};
 
@@ -106,7 +107,16 @@ pub enum NativeTerminalEvent {
         session_id: Uuid,
         action: NativeTerminalAction,
     },
+    /// The view stopped drawing after its renderer failed several frames in a
+    /// row. Output still reaches the terminal state; the pane keeps showing
+    /// its last good frame until its size, scale or font changes.
+    RenderFault {
+        session_id: Uuid,
+    },
 }
+
+/// What a caller is told when the main-thread half of a call panicked.
+const VIEW_FAILED: &str = "the native terminal view failed; the error is in the log";
 
 /// True when a Metal GPU device is available on this Mac.
 pub fn is_available() -> bool {
@@ -140,35 +150,45 @@ fn main_views() -> &'static Mutex<MainViews> {
     })
 }
 
-fn on_main_async<F>(f: F)
+/// Runs `f` on the main thread: at once when already there, otherwise queued.
+///
+/// A panic in `f` stops here. Queued, it would otherwise cross libdispatch,
+/// which aborts the process; run at once, it would unwind into whoever called
+/// in on the main thread, which is usually a system callback.
+fn on_main_async<F>(what: &'static str, f: F)
 where
     F: FnOnce(MainThreadMarker) + Send + 'static,
 {
     if let Some(mtm) = MainThreadMarker::new() {
-        f(mtm);
+        contained(what, (), || f(mtm));
     } else {
         DispatchQueue::main().exec_async(move || {
-            let mtm = MainThreadMarker::new().expect("running on main dispatch queue");
-            f(mtm);
+            contained(what, (), || {
+                // The main queue is only ever drained by the main thread.
+                if let Some(mtm) = MainThreadMarker::new() {
+                    f(mtm);
+                }
+            });
         });
     }
 }
 
-fn on_main_sync<F, R>(f: F) -> R
+/// Runs `f` on the main thread and waits for its result. A panic in `f`
+/// stops here and the caller gets `fallback`.
+fn on_main_sync<F, R>(what: &'static str, fallback: R, f: F) -> R
 where
     F: FnOnce(MainThreadMarker) -> R + Send,
     R: Send,
 {
     if let Some(mtm) = MainThreadMarker::new() {
-        f(mtm)
+        contained(what, fallback, || f(mtm))
     } else {
         let mut out: Option<R> = None;
         let out_slot = &mut out;
         DispatchQueue::main().exec_sync(|| {
-            let mtm = MainThreadMarker::new().expect("running on main dispatch queue");
-            *out_slot = Some(f(mtm));
+            *out_slot = contained(what, None, || MainThreadMarker::new().map(f));
         });
-        out.expect("main queue closure executed")
+        out.unwrap_or(fallback)
     }
 }
 
@@ -210,7 +230,7 @@ impl NativeTerminalManager {
             .spawn(|| {
                 loop {
                     std::thread::sleep(Duration::from_millis(250));
-                    on_main_async(|_mtm| {
+                    on_main_async("cursor blink", |_mtm| {
                         let guard = main_views().lock();
                         if guard.globally_hidden || guard.map.is_empty() {
                             return;
@@ -223,7 +243,8 @@ impl NativeTerminalManager {
                             .collect();
                         drop(guard);
                         for v in views {
-                            v.tick_blink();
+                            // One view's fault must not skip the others.
+                            contained("cursor blink of one view", (), || v.tick_blink());
                         }
                     });
                 }
@@ -278,7 +299,7 @@ impl NativeTerminalManager {
         if let Some(text) = outcome.clipboard_store {
             // Write OSC 52 straight to NSPasteboard on the main thread and notify UI.
             let text_clone = text.clone();
-            on_main_async(move |_mtm| {
+            on_main_async("clipboard write", move |_mtm| {
                 write_pasteboard(&text_clone);
             });
             shared.emit(NativeTerminalEvent::ClipboardWrite { session_id, text });
@@ -337,7 +358,7 @@ impl NativeTerminalManager {
             }
         };
 
-        on_main_sync(move |mtm| {
+        on_main_sync("attach", Err(VIEW_FAILED.into()), move |mtm| {
             let window: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
             let Some(content_view) = window.contentView() else {
                 return Err("NSWindow has no contentView".into());
@@ -371,18 +392,20 @@ impl NativeTerminalManager {
             let view = TethraMetalTerminalView::new(mtm, frame, shared, scale)?;
             content_view.addSubview(&view);
             view.setHidden(globally_hidden || !visible);
+            // Track the view before anything below can fail, so a failed
+            // attach never leaves a view in the window that nothing can move,
+            // hide or remove.
+            main_views().lock().map.insert(
+                session_id,
+                MainThreadViewEntry {
+                    view: view.clone(),
+                    desired_visible: visible,
+                },
+            );
             let size = view.sync_backing_scale_and_size();
             if !globally_hidden && visible {
                 view.render_now();
             }
-
-            main_views().lock().map.insert(
-                session_id,
-                MainThreadViewEntry {
-                    view,
-                    desired_visible: visible,
-                },
-            );
             Ok(size)
         })
     }
@@ -393,7 +416,7 @@ impl NativeTerminalManager {
         rect: TerminalRect,
         visible: bool,
     ) -> Result<(u32, u32), String> {
-        on_main_sync(move |_mtm| {
+        on_main_sync("set frame", Err(VIEW_FAILED.into()), move |_mtm| {
             let mut guard = main_views().lock();
             let globally_hidden = guard.globally_hidden;
             let Some(entry) = guard.map.get_mut(&session_id) else {
@@ -419,7 +442,7 @@ impl NativeTerminalManager {
     /// Hide or restore all native views (used while HTML modals / Command
     /// Palette / Launcher / Settings overlay the window).
     pub fn set_all_hidden(&self, hidden: bool) {
-        on_main_async(move |_mtm| {
+        on_main_async("hide all", move |_mtm| {
             let mut guard = main_views().lock();
             if guard.globally_hidden == hidden {
                 return;
@@ -442,7 +465,7 @@ impl NativeTerminalManager {
     }
 
     pub fn focus(&self, session_id: Uuid) {
-        on_main_async(move |_mtm| {
+        on_main_async("focus", move |_mtm| {
             let guard = main_views().lock();
             if guard.globally_hidden {
                 return;
@@ -468,7 +491,7 @@ impl NativeTerminalManager {
         for s in sessions {
             *s.config.lock() = config.clone();
         }
-        on_main_async(move |_mtm| {
+        on_main_async("apply config", move |_mtm| {
             let views: Vec<Retained<TethraMetalTerminalView>> = main_views()
                 .lock()
                 .map
@@ -476,7 +499,8 @@ impl NativeTerminalManager {
                 .map(|e| e.view.clone())
                 .collect();
             for v in views {
-                v.apply_config(&config);
+                // One view's fault must not keep the new settings from the others.
+                contained("apply config to one view", (), || v.apply_config(&config));
             }
         });
     }
@@ -486,7 +510,8 @@ impl NativeTerminalManager {
             return;
         };
         let bytes = if text.is_empty() {
-            let pb = on_main_sync(|_| read_pasteboard()).unwrap_or_default();
+            let pb =
+                on_main_sync("read pasteboard", None, |_| read_pasteboard()).unwrap_or_default();
             shared.engine.lock().format_paste(&pb)
         } else {
             shared.engine.lock().format_paste(text)
@@ -519,7 +544,7 @@ impl NativeTerminalManager {
         if text.is_empty() {
             return false;
         }
-        on_main_sync(move |_mtm| write_pasteboard(&text))
+        on_main_sync("copy selection", false, move |_mtm| write_pasteboard(&text))
     }
 
     pub fn clear(&self, session_id: Uuid) {
@@ -571,7 +596,7 @@ impl NativeTerminalManager {
 
     pub fn dispose_session(&self, session_id: Uuid) {
         self.sessions.lock().remove(&session_id);
-        on_main_async(move |_mtm| {
+        on_main_async("dispose", move |_mtm| {
             if let Some(entry) = main_views().lock().map.remove(&session_id) {
                 entry.view.removeFromSuperview();
             }
@@ -580,7 +605,7 @@ impl NativeTerminalManager {
 
     pub fn dispose_all(&self) {
         self.sessions.lock().clear();
-        on_main_async(|_mtm| {
+        on_main_async("dispose all", |_mtm| {
             let drained: Vec<_> = main_views().lock().map.drain().collect();
             for (_id, entry) in drained {
                 entry.view.removeFromSuperview();
@@ -600,7 +625,7 @@ fn schedule_render(shared: &Arc<SessionShared>) {
     }
     let session_id = shared.session_id;
     let shared_clone = Arc::clone(shared);
-    on_main_async(move |_mtm| {
+    on_main_async("scheduled render", move |_mtm| {
         shared_clone
             .render_scheduled
             .store(false, Ordering::Release);

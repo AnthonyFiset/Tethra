@@ -16,6 +16,7 @@
 //!   copy/paste, and native `NSMenu` context menus.
 
 pub mod geometry;
+pub mod panic_guard;
 pub mod theme;
 pub mod vt;
 

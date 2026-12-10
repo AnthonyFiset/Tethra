@@ -1,0 +1,345 @@
+//! Drives the real `NativeTerminalManager` and its AppKit view inside windows
+//! that are never put on screen.
+//!
+//! The process first sets its activation policy to "prohibited": it has no
+//! Dock icon, takes no focus and receives no user events. The windows are
+//! created deferred and never ordered in, so nothing is drawn on a display.
+//! Every call goes straight to the manager, exactly as the app's commands do.
+//!
+//! This runs without the libtest harness because AppKit views live on the
+//! main thread and need its run loop to drain the main dispatch queue.
+//! Arguments that are not flags select checks by name: `cargo test -p
+//! terminal-metal --test view_probe -- containment`.
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    probe::run();
+}
+
+#[cfg(target_os = "macos")]
+mod probe {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use terminal_metal::{
+        NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager, TerminalRect,
+    };
+    use uuid::Uuid;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopDefaultMode: *const std::ffi::c_void;
+        fn CFRunLoopRunInMode(
+            mode: *const std::ffi::c_void,
+            seconds: f64,
+            return_after_source_handled: u8,
+        ) -> i32;
+        fn CFRelease(object: *const std::ffi::c_void);
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
+    }
+
+    /// Lets the main dispatch queue and the run loop do their pending work.
+    fn pump() {
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0) };
+    }
+
+    /// True when this process can talk to the window server at all.
+    fn has_window_server() -> bool {
+        let session = unsafe { CGSessionCopyCurrentDictionary() };
+        if session.is_null() {
+            return false;
+        }
+        unsafe { CFRelease(session) };
+        true
+    }
+
+    const NS_WINDOW_STYLE_MASK_TITLED: usize = 1;
+    const NS_BACKING_STORE_BUFFERED: usize = 2;
+    const NS_APPLICATION_ACTIVATION_POLICY_PROHIBITED: isize = 2;
+
+    /// A window with a 1440 x 900 pt content area that is never ordered in.
+    fn hidden_window() -> usize {
+        unsafe {
+            let rect = NSRect::new(NSPoint::new(60.0, 60.0), NSSize::new(1440.0, 900.0));
+            let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+            let window: *mut AnyObject = msg_send![
+                window,
+                initWithContentRect: rect,
+                styleMask: NS_WINDOW_STYLE_MASK_TITLED,
+                backing: NS_BACKING_STORE_BUFFERED,
+                defer: true
+            ];
+            let _: () = msg_send![window, setReleasedWhenClosed: false];
+            window as usize
+        }
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> TerminalRect {
+        TerminalRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// `count` lines of 80 characters, each starting with `tag` and its number.
+    fn numbered_lines(tag: char, count: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for i in 0..count {
+            out.extend_from_slice(format!("{tag}{i:06} {}\r\n", "x".repeat(72)).as_bytes());
+        }
+        out
+    }
+
+    struct Probe {
+        manager: Arc<NativeTerminalManager>,
+        window: usize,
+        /// `resize CxR` for every Resize event the manager emitted.
+        resizes: Arc<Mutex<Vec<String>>>,
+        /// While set, the event sink panics on a Resize event.
+        sink_fails: Arc<AtomicBool>,
+        /// How often the sink has panicked.
+        sink_panics: Arc<AtomicUsize>,
+        /// RenderFault events the manager emitted.
+        render_faults: Arc<AtomicUsize>,
+        failures: Vec<String>,
+    }
+
+    impl Probe {
+        fn new() -> Self {
+            let resizes = Arc::new(Mutex::new(Vec::new()));
+            let sink_fails = Arc::new(AtomicBool::new(false));
+            let sink_panics = Arc::new(AtomicUsize::new(0));
+            let render_faults = Arc::new(AtomicUsize::new(0));
+            let (log, fails) = (Arc::clone(&resizes), Arc::clone(&sink_fails));
+            let (panics, faults) = (Arc::clone(&sink_panics), Arc::clone(&render_faults));
+            let manager = NativeTerminalManager::new(move |event| match event {
+                NativeTerminalEvent::Resize { cols, rows, .. } => {
+                    if fails.load(Ordering::SeqCst) {
+                        panics.fetch_add(1, Ordering::SeqCst);
+                        panic!("probe: the event sink failed on purpose");
+                    }
+                    log.lock().unwrap().push(format!("resize {cols}x{rows}"));
+                }
+                NativeTerminalEvent::RenderFault { .. } => {
+                    faults.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {}
+            });
+            Self {
+                manager,
+                window: hidden_window(),
+                resizes,
+                sink_fails,
+                sink_panics,
+                render_faults,
+                failures: Vec::new(),
+            }
+        }
+
+        fn check(&mut self, name: &str, passed: bool, detail: String) {
+            if passed {
+                println!("ok   {name}: {detail}");
+            } else {
+                println!("FAIL {name}: {detail}");
+                self.failures.push(name.to_string());
+            }
+        }
+
+        fn take_resizes(&self) -> Vec<String> {
+            pump();
+            std::mem::take(&mut *self.resizes.lock().unwrap())
+        }
+
+        fn session(&self, cols: usize, rows: usize) -> Uuid {
+            let id = Uuid::now_v7();
+            self.manager
+                .create_session(id, cols, rows, NativeTerminalConfig::default());
+            id
+        }
+
+        /// A pane too short for the scrollbar thumb, scrolled into history by
+        /// Find. It is drawn from an AppKit callback when its frame changes
+        /// and from a main-queue block when output arrives.
+        fn short_pane(&mut self) {
+            let id = self.session(120, 40);
+            self.manager.feed_output(id, &numbered_lines('L', 400));
+            let _ = self.manager.attach_to_window(
+                id,
+                self.window,
+                rect(224.0, 68.0, 608.0, 300.0),
+                true,
+            );
+            let (_, matches) = self.manager.search(id, "L000007", true, true);
+            pump();
+
+            let shrunk = catch_unwind(AssertUnwindSafe(|| {
+                self.manager
+                    .set_frame(id, rect(224.0, 112.0, 608.0, 32.0), true)
+            }));
+            self.check(
+                "short-pane/frame-change-draws",
+                matches >= 1 && matches!(shrunk, Ok(Ok(_))),
+                format!(
+                    "Find matches {matches}, set_frame(608x32) while scrolled up {}",
+                    match &shrunk {
+                        Ok(size) => format!("returned {size:?}"),
+                        Err(_) => "PANICKED in the render path".to_string(),
+                    }
+                ),
+            );
+
+            // Output that does not scroll, fed from another thread the way the
+            // output pump does: each redraw runs in a main-queue block. Five
+            // of them is more than the fault limit, so a renderer that fails
+            // on this pane would have been stopped and reported by the end.
+            for _ in 0..5 {
+                let manager = Arc::clone(&self.manager);
+                std::thread::spawn(move || manager.feed_output(id, b"\x1b[0m"))
+                    .join()
+                    .unwrap();
+                pump();
+            }
+            let faults = self.render_faults.load(Ordering::SeqCst);
+            self.check(
+                "short-pane/output-draws",
+                faults == 0,
+                format!("5 redraws from the main queue, RenderFault events {faults}"),
+            );
+            let _ = self.take_resizes();
+            self.manager.dispose_session(id);
+        }
+
+        /// A panic below an AppKit callback or a main-queue block must not
+        /// leave this crate: the first is undefined behaviour, the second
+        /// aborts the process.
+        fn containment(&mut self) {
+            let id = self.session(120, 40);
+            let _ = self.manager.attach_to_window(
+                id,
+                self.window,
+                rect(224.0, 68.0, 608.0, 717.0),
+                true,
+            );
+            let _ = self.take_resizes();
+
+            // setFrameSize: emits Resize, and the sink panics.
+            self.sink_fails.store(true, Ordering::SeqCst);
+            let in_callback = catch_unwind(AssertUnwindSafe(|| {
+                self.manager
+                    .set_frame(id, rect(224.0, 68.0, 700.0, 500.0), true)
+            }));
+            let panics = self.sink_panics.load(Ordering::SeqCst);
+            self.check(
+                "containment/appkit-callback",
+                in_callback.is_ok() && panics == 1,
+                format!(
+                    "the sink panicked {panics} time(s); set_frame {}",
+                    match &in_callback {
+                        Ok(size) => format!("returned {size:?}"),
+                        Err(_) => "let the panic out through AppKit".to_string(),
+                    }
+                ),
+            );
+
+            // A font change from another thread is applied in a main-queue
+            // block; the new cell size changes the grid, which emits Resize.
+            let manager = Arc::clone(&self.manager);
+            std::thread::spawn(move || {
+                manager.update_config(NativeTerminalConfig {
+                    font_size: 18.0,
+                    ..NativeTerminalConfig::default()
+                });
+            })
+            .join()
+            .unwrap();
+            pump();
+            let panics = self.sink_panics.load(Ordering::SeqCst);
+            self.check(
+                "containment/main-queue-block",
+                panics == 2,
+                format!(
+                    "the sink panicked {panics} time(s); the second, inside a main-queue block, \
+                     did not abort the process"
+                ),
+            );
+
+            // The view keeps working afterwards.
+            self.sink_fails.store(false, Ordering::SeqCst);
+            let _ = self.take_resizes();
+            let after = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 608.0, 717.0), true);
+            let resizes = self.take_resizes();
+            self.check(
+                "containment/view-still-works",
+                after.is_ok() && resizes.len() == 1,
+                format!("set_frame {after:?}, Resize events {resizes:?}"),
+            );
+            self.manager.dispose_session(id);
+            self.manager.update_config(NativeTerminalConfig::default());
+            pump();
+        }
+    }
+
+    pub fn run() {
+        if !terminal_metal::is_available() {
+            println!("skipped: no Metal device");
+            return;
+        }
+        if !has_window_server() {
+            println!("skipped: no window server session");
+            return;
+        }
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let _: bool = msg_send![
+                app,
+                setActivationPolicy: NS_APPLICATION_ACTIVATION_POLICY_PROHIBITED
+            ];
+        }
+
+        // Flags meant for the standard test harness are not names.
+        let wanted: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|arg| !arg.starts_with('-'))
+            .collect();
+        let selected = |name: &str| wanted.is_empty() || wanted.iter().any(|w| name.contains(w));
+
+        let mut probe = Probe::new();
+        let mut groups = 0;
+        if selected("short-pane") {
+            probe.short_pane();
+            groups += 1;
+        }
+        if selected("containment") {
+            probe.containment();
+            groups += 1;
+        }
+
+        if groups == 0 {
+            println!("view probe: no check is named like {wanted:?}");
+        } else if probe.failures.is_empty() {
+            println!("view probe: all checks passed");
+        } else {
+            println!(
+                "view probe: {} failed: {:?}",
+                probe.failures.len(),
+                probe.failures
+            );
+            std::process::exit(1);
+        }
+    }
+}
