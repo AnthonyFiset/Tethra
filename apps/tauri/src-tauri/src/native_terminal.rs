@@ -112,8 +112,15 @@ impl From<PasteOutcome> for NativePasteOutcomeDto {
     }
 }
 
+/// What the UI is told about a native terminal. Fields are camelCase on the
+/// wire, like every other payload the UI reads: it finds the pane an event is
+/// for by `sessionId`.
 #[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 enum NativeUiEvent {
     Focused {
         session_id: String,
@@ -526,6 +533,48 @@ mod tests {
                 PasteReason::Large
             ]
         );
+    }
+
+    #[test]
+    fn an_event_names_its_session_the_way_the_ui_reads_it() {
+        // The UI reads `sessionId` off every event to find the pane it is for.
+        let events = [
+            (
+                NativeUiEvent::Focused {
+                    session_id: "s-1".into(),
+                },
+                serde_json::json!({ "kind": "focused", "sessionId": "s-1" }),
+            ),
+            (
+                NativeUiEvent::Resized {
+                    session_id: "s-1".into(),
+                    cols: 80,
+                    rows: 24,
+                },
+                serde_json::json!({ "kind": "resized", "sessionId": "s-1", "cols": 80, "rows": 24 }),
+            ),
+            (
+                NativeUiEvent::GitBranch {
+                    session_id: "s-1".into(),
+                    branch: "main".into(),
+                },
+                serde_json::json!({ "kind": "gitBranch", "sessionId": "s-1", "branch": "main" }),
+            ),
+            (
+                NativeUiEvent::Action {
+                    session_id: "s-1".into(),
+                    action: NativeTerminalAction::Paste,
+                },
+                serde_json::json!({
+                    "kind": "action",
+                    "sessionId": "s-1",
+                    "action": { "kind": "paste" },
+                }),
+            ),
+        ];
+        for (event, expected) in events {
+            assert_eq!(serde_json::to_value(&event).unwrap(), expected);
+        }
     }
 
     #[test]
