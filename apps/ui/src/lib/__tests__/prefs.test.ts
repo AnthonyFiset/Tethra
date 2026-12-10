@@ -86,9 +86,15 @@ function recorder(): { names: PrefName[]; listener: (name: PrefName) => void } {
   return { names, listener: (name) => names.push(name) };
 }
 
-/** Long enough for everything posted on a channel to have arrived. */
+/**
+ * Resolves when everything posted on a channel has arrived. A timer alone
+ * does not say so: on a busy machine the process can be held up for longer
+ * than the timer, which then fires before the event loop has looked at the
+ * channel. The wait ends on the turn of the loop after the timer, and that
+ * turn passes the channel first.
+ */
 function delivered(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 25));
+  return new Promise((resolve) => setTimeout(() => setImmediate(resolve), 25));
 }
 
 // ─── The defects this store removes ─────────────────────────────────────────
