@@ -1090,13 +1090,14 @@ pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
         .join("|");
     // The host's login shell runs this, and that is zsh as often as sh: zsh
     // does not split `$var` into words, so the two numbers are split by
-    // `read`, which every shell does the same way.
+    // `read`, which every shell does the same way. ksh reads a bare `|` in a
+    // pattern as "or", so the one that cuts off the process number is escaped.
     Ok(format!(
         r#"{PATH_PRELUDE}
 command -v tmux >/dev/null 2>&1 || {{ echo '{PANE_ANSWER}notmux'; echo '{PANE_ANSWER_END}'; exit 0; }}
 _t='={name}:'
 _o=$(tmux -u -L tethra has-session -t "$_t" \; display-message -p -t "$_t" '{facts}' \; display-message -p -t "$_t" '#{{pane_current_command}}' \; display-message -p -t "$_t" '#{{pane_current_path}}' 2>/dev/null) || {{ echo '{PANE_ANSWER}gone'; echo '{PANE_ANSWER_END}'; exit 0; }}
-_pid=${{_o%%|*}}
+_pid=${{_o%%\|*}}
 _fg=unknown
 _a=; _b=
 if [ -r "/proc/$_pid/stat" ]; then
@@ -1561,12 +1562,17 @@ mod pane_state_tests {
         std::env::var_os("TETHRA_REQUIRE_SHELLS").is_some_and(|value| value == "1")
     }
 
-    /// A program of the base system, or `None` (said out loud) without it.
-    fn installed(name: &str) -> Option<PathBuf> {
-        let found = ["/bin", "/usr/bin"]
+    /// A program of the base system, if this machine has it.
+    fn base_program(name: &str) -> Option<PathBuf> {
+        ["/bin", "/usr/bin"]
             .iter()
             .map(|dir| Path::new(dir).join(name))
-            .find(|path| path.is_file());
+            .find(|path| path.is_file())
+    }
+
+    /// A program of the base system, or `None` (said out loud) without it.
+    fn installed(name: &str) -> Option<PathBuf> {
+        let found = base_program(name);
         if found.is_none() {
             assert!(
                 !required(),
@@ -1762,12 +1768,16 @@ mod pane_state_tests {
         }
     }
 
-    /// The shells an SSH server may run the script with.
+    /// The shells an SSH server may run the script with: the three almost
+    /// every host has, and dash and ksh where this machine has them, because
+    /// each reads a script a little differently.
     fn login_shells() -> Vec<PathBuf> {
-        ["sh", "bash", "zsh"]
+        let mut shells: Vec<PathBuf> = ["sh", "bash", "zsh"]
             .into_iter()
             .filter_map(installed)
-            .collect()
+            .collect();
+        shells.extend(["dash", "ksh"].into_iter().filter_map(base_program));
+        shells
     }
 
     /// The shells a pane may run.
@@ -2045,6 +2055,41 @@ mod pane_state_tests {
                 );
             }
         }
+    }
+
+    /// csh and its kin cannot read the script at all. What they print instead
+    /// is no answer, and no answer is unknown.
+    #[test]
+    fn a_login_shell_that_cannot_read_the_script_is_unknown() {
+        let Some(lab) = Lab::start() else { return };
+        let Some(bash) = installed("bash") else {
+            return;
+        };
+        let Some(tcsh) = base_program("tcsh") else {
+            eprintln!("skipped: tcsh is not installed");
+            return;
+        };
+        lab.session("tethra-lab0", &bash, &lab.home());
+        let script = mux_pane_state_script("tethra-lab0")
+            .expect("a plain name")
+            .replace("-L tethra ", &format!("-L {LAB_LABEL} "));
+
+        let output = std::process::Command::new(tcsh)
+            .args(["-f", "-c", &script])
+            .env_clear()
+            .env("TMUX_TMPDIR", &lab.root)
+            .env("HOME", lab.home())
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("run tcsh");
+
+        assert_eq!(
+            parse_pane_state(&String::from_utf8_lossy(&output.stdout)),
+            PaneReport::bare(PaneState::Unknown)
+        );
+        // The pane was there to be read: the same question in sh is answered.
+        let asked_in_sh = lab.ask_with(Path::new("/bin/sh"), "tethra-lab0");
+        assert_eq!(asked_in_sh.state, PaneState::Prompt);
     }
 
     #[test]
