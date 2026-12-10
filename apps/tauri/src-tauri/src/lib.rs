@@ -41,6 +41,7 @@ mod output_pump;
 mod sftp;
 mod shell_integration;
 mod sync;
+mod terminal_event;
 mod tunnel;
 mod updater;
 mod webview_chrome;
@@ -419,49 +420,6 @@ pub(crate) enum AgentAttentionState {
     Waiting,
     Done,
     Failed,
-}
-
-#[derive(Clone, Serialize, TS)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-#[ts(export, export_to = "../../../ui/src/lib/generated/")]
-pub(crate) enum TerminalEvent {
-    /// PTY bytes as standard base64 (JSON number arrays are too slow for PTY).
-    Data {
-        data: String,
-        dropped: bool,
-    },
-    /// OSC 133 command-block marker (beside raw bytes, never instead of them).
-    Block {
-        phase: TerminalBlockPhase,
-        exit_code: Option<i32>,
-    },
-    /// Agent attention / lifecycle hint (BEL, OSC notify, silence, or command end).
-    Attention {
-        state: AgentAttentionState,
-        message: Option<String>,
-        /// bel | osc | silence | exit | tmux
-        source: String,
-    },
-    Closed,
-}
-
-/// App-wide terminal stream envelope so any OS window can attach to a session.
-#[derive(Clone, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../ui/src/lib/generated/")]
-pub(crate) struct TerminalEventEnvelope {
-    pub session_id: String,
-    pub event: TerminalEvent,
-}
-
-#[derive(Clone, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../ui/src/lib/generated/")]
-pub(crate) enum TerminalBlockPhase {
-    PromptStart,
-    CommandStart,
-    OutputStart,
-    CommandEnd,
 }
 
 #[derive(Deserialize)]
@@ -1999,9 +1957,7 @@ mod tests {
         SshConfigHostDto::export_all(&cfg).unwrap();
         SshConfigPreviewDto::export_all(&cfg).unwrap();
         HostKeyPrompt::export_all(&cfg).unwrap();
-        TerminalEvent::export_all(&cfg).unwrap();
-        TerminalEventEnvelope::export_all(&cfg).unwrap();
-        TerminalBlockPhase::export_all(&cfg).unwrap();
+        terminal_event::export_bindings(&cfg);
         sync::SyncStatusDto::export_all(&cfg).unwrap();
         sync::SyncReportDto::export_all(&cfg).unwrap();
         sync::SyncJoinResultDto::export_all(&cfg).unwrap();

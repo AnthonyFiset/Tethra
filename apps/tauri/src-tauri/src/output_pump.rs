@@ -18,7 +18,8 @@ use terminal_metal::NativeTerminalManager;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::{AgentAttentionState, TerminalBlockPhase, TerminalEvent, TerminalEventEnvelope};
+use crate::AgentAttentionState;
+use crate::terminal_event::{TerminalBlockPhase, TerminalEvent, TerminalEventEnvelope};
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(6);
 const MAX_CHUNK: usize = 64 * 1024;
