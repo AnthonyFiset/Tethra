@@ -879,6 +879,25 @@ mod tests {
         terminal_still_echoes(&mut pty, b"still here").await;
     }
 
+    /// The test server runs commands on this machine, so it must not do that
+    /// for whoever finds its port.
+    #[tokio::test]
+    async fn the_test_server_lets_in_only_the_clients_it_made() {
+        let server = TestServer::start().await;
+        let (stranger, host_id) = server.stranger().await;
+
+        let refused = stranger
+            .open_pty_named(host_id, PtySize::new(80, 24), None)
+            .await;
+        assert!(refused.is_err(), "a guessed password opened a terminal");
+        let refused = stranger.exec(host_id, "echo in").await;
+        assert!(refused.is_err(), "a guessed password ran a command");
+
+        assert_eq!(server.seen().logins(), 0);
+        assert_eq!(server.seen().channels(), 0);
+        assert!(server.seen().commands().await.is_empty());
+    }
+
     #[tokio::test]
     async fn a_terminal_remembers_the_tmux_session_it_was_opened_in() {
         let server = TestServer::start().await;

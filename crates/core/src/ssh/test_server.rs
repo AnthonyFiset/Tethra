@@ -1,5 +1,9 @@
 //! An SSH server for tests, inside the test process: the real protocol on a
-//! loopback socket, every password accepted, commands run by `/bin/sh`.
+//! loopback socket, commands run by `/bin/sh`.
+//!
+//! It lets in one password, made up when it starts and known to nobody but
+//! the clients it hands out, so that no other program on the machine can run
+//! commands through it while a test is under way.
 //!
 //! A channel that asked for a terminal runs nothing and echoes what it is
 //! sent. A channel that did not is a plain remote command. [`Seen`] counts what
@@ -64,6 +68,7 @@ impl Seen {
 
 pub(crate) struct TestServer {
     port: u16,
+    password: Arc<str>,
     seen: Arc<Seen>,
     accept: tokio::task::JoinHandle<()>,
 }
@@ -84,17 +89,27 @@ impl TestServer {
             auth_rejection_time_initial: Some(Duration::ZERO),
             ..Default::default()
         });
+        let mut secret = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut secret);
+        let password: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+        let password: Arc<str> = password.into();
         let listener = listen().await;
         let port = listener.local_addr().expect("listener address").port();
         let seen = Arc::new(Seen::default());
         let mut factory = Factory {
             seen: Arc::clone(&seen),
             max_channels,
+            password: Arc::clone(&password),
         };
         let accept = tokio::spawn(async move {
             let _ = factory.run_on_socket(config, &listener).await;
         });
-        Self { port, seen, accept }
+        Self {
+            port,
+            password,
+            seen,
+            accept,
+        }
     }
 
     pub(crate) fn seen(&self) -> &Seen {
@@ -110,12 +125,26 @@ impl TestServer {
         &self,
         gate: Arc<dyn super::ApprovalGate>,
     ) -> (SessionManager, uuid::Uuid) {
+        self.client_with(&self.password, gate).await
+    }
+
+    /// A client that does not know the server's password.
+    pub(crate) async fn stranger(&self) -> (SessionManager, uuid::Uuid) {
+        self.client_with("guessed", Arc::new(super::AlwaysApprove))
+            .await
+    }
+
+    async fn client_with(
+        &self,
+        password: &str,
+        gate: Arc<dyn super::ApprovalGate>,
+    ) -> (SessionManager, uuid::Uuid) {
         let hosts = Arc::new(InMemoryHostStore::new());
         let host = Host::new("test server", "127.0.0.1", "tester").with_port(self.port);
         let host_id = hosts.insert(host).await;
         let manager = SessionManager::new(
             hosts as Arc<dyn HostStore>,
-            Arc::new(StaticAuthProvider::password("any password")),
+            Arc::new(StaticAuthProvider::password(password)),
             Arc::new(super::TofuHostKeyPolicy),
             gate,
         );
@@ -155,6 +184,7 @@ async fn listen() -> TcpListener {
 struct Factory {
     seen: Arc<Seen>,
     max_channels: usize,
+    password: Arc<str>,
 }
 
 impl Server for Factory {
@@ -164,6 +194,7 @@ impl Server for Factory {
         Connection {
             seen: Arc::clone(&self.seen),
             max_channels: self.max_channels,
+            password: Arc::clone(&self.password),
             channels: HashMap::new(),
         }
     }
@@ -181,13 +212,20 @@ enum Kind {
 struct Connection {
     seen: Arc<Seen>,
     max_channels: usize,
+    password: Arc<str>,
     channels: HashMap<ChannelId, Kind>,
 }
 
 impl Handler for Connection {
     type Error = russh::Error;
 
-    async fn auth_password(&mut self, _user: &str, _password: &str) -> Result<Auth, Self::Error> {
+    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
+        if password != &*self.password {
+            return Ok(Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: false,
+            });
+        }
         self.seen.logins.fetch_add(1, Ordering::SeqCst);
         Ok(Auth::Accept)
     }
