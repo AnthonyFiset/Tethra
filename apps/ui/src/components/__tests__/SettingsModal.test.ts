@@ -2,6 +2,7 @@
 // address, so each row has one of its own, inside the section that shows it.
 // Scrolling to a row and focusing it need a browser and are not tested here.
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { createElement } from "react";
@@ -101,4 +102,25 @@ test("a request for an opacity row has a row to go to only while the window is t
   // Opaque: the dialog shows Appearance and drops the request. Kept, it
   // would take the focus from the material control when that brings the row.
   assert.equal(missingRow(request, await rowsOf("appearance", "opaque")), true);
+});
+
+test("no control of Settings is disabled for the time its action runs", () => {
+  // A control that is disabled while it holds the keyboard focus gives the
+  // focus up: it falls to the page behind Settings, and the next key press is
+  // typed into the terminal there. What a row shows without a reset is a
+  // label, disabled for good, and so is a control that is switched off in
+  // every state. The runner starts every test in the repository root.
+  const folder = "apps/ui/src/components";
+  const sources = [
+    `${folder}/SettingsModal.tsx`,
+    ...readdirSync(`${folder}/settings`)
+      .filter((name) => name.endsWith(".tsx"))
+      .map((name) => `${folder}/settings/${name}`),
+  ];
+  const conditions = sources.flatMap((source) =>
+    [...readFileSync(source, "utf8").matchAll(/(?<![-\w])disabled=\{([^}]*)\}/g)].map(
+      (match) => `${source}: ${match[1]}`,
+    ),
+  );
+  assert.deepEqual(conditions, [`${folder}/SettingsModal.tsx: !onReset`]);
 });

@@ -404,6 +404,15 @@ function SettingsBody({
   );
 }
 
+/**
+ * The look of a control whose action is running. Such a control is marked
+ * `aria-disabled` and ignores a second go; it is never `disabled`, because a
+ * disabled control gives up the keyboard focus. The focus would fall to the
+ * page behind Settings, and the next key press would be typed into the
+ * terminal there.
+ */
+const WORKING = "pointer-events-none opacity-45";
+
 function GeneralSection({
   appVersion,
   onOpenSurface,
@@ -469,8 +478,10 @@ function GeneralSection({
       >
         <Button
           variant="subtle"
-          disabled={busy}
+          aria-disabled={busy || undefined}
+          className={cn(busy && WORKING)}
           onClick={() => {
+            if (busy) return;
             setBusy(true);
             setUpdateMsg(undefined);
             void updateCheck()
@@ -580,10 +591,14 @@ function AppearanceSection({
         }}
       >
         <select
-          className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
+          className={cn(
+            "h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent",
+            busy && WORKING,
+          )}
           value={material}
-          disabled={busy}
+          aria-disabled={busy || undefined}
           onChange={(event) => {
+            if (busy) return;
             void commitMaterial(event.target.value as MaterialPref);
           }}
         >
