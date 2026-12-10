@@ -26,6 +26,7 @@ import {
 import {
   isTextEntryTarget,
   registerEditor,
+  releaseSessionFocus,
   settleSessionFocus,
 } from "../terminal/input/focus";
 import { runCommandText, runEnded, runStartedAt } from "../terminal/input/runClock";
@@ -560,14 +561,14 @@ export function PromptPanel({
     );
   }, [sessionId]);
 
-  // Leaving the session (home view hides the pane): release focus so the
-  // hidden pane never traps it behind aria-hidden.
+  // The pane is no longer where the user types (the home view or another tab
+  // hides it, another pane was chosen, the session went offline): the session
+  // lets go of the keyboard, on its editor and on its terminal alike. Left on
+  // the terminal of a running program, focus would send what is typed on the
+  // home view to that program.
   useEffect(() => {
-    if (active) return;
-    if (document.activeElement === areaRef.current) {
-      areaRef.current?.blur();
-    }
-  }, [active]);
+    if (!active) releaseSessionFocus(sessionId);
+  }, [active, sessionId]);
 
   // The pane became the active one: its session opened, or its tab or pane
   // was chosen. The session takes the keyboard, also from another session's

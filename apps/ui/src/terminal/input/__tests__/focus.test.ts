@@ -10,6 +10,7 @@ import {
   focusSessionInputAfterEvent,
   netDecision,
   registerEditor,
+  releaseSessionFocus,
   setTerminalAccess,
   settleDecision,
   type NetState,
@@ -185,6 +186,8 @@ test("a phase change never takes focus from another field", () => {
 interface FakeArea {
   el: HTMLTextAreaElement;
   focusCalls: Array<FocusOptions | undefined>;
+  /** How many times the element was asked to give up focus. */
+  blurs(): number;
   set(change: { connected?: boolean; displayed?: boolean; hiddenPane?: boolean; takesFocus?: boolean }): void;
 }
 
@@ -197,6 +200,7 @@ function fakePage(): { area(): FakeArea; active(): unknown } {
     area() {
       const state = { connected: true, displayed: true, hiddenPane: false, takesFocus: true };
       const focusCalls: Array<FocusOptions | undefined> = [];
+      let blurs = 0;
       const el = {
         ownerDocument: page,
         get isConnected() { return state.connected; },
@@ -209,10 +213,15 @@ function fakePage(): { area(): FakeArea; active(): unknown } {
           focusCalls.push(options);
           if (state.takesFocus) active = el;
         },
+        blur() {
+          blurs += 1;
+          if (active === el) active = null;
+        },
       };
       return {
         el: el as unknown as HTMLTextAreaElement,
         focusCalls,
+        blurs: () => blurs,
         set: (change) => Object.assign(state, change),
       };
     },
@@ -330,6 +339,91 @@ test("removing an old registration leaves the newer one of the same session in p
   assert.equal(page.active(), second.el);
   unregisterSecond();
   assert.equal(focusSessionInput("s1"), "terminal");
+});
+
+/** A registry in which each named session's terminal reads keys from the given stand-in. */
+function fakeTerminalAreas(areas: Record<string, FakeArea>): () => void {
+  return setTerminalAccess({
+    focus(sessionId) {
+      const area = areas[sessionId];
+      if (!area) return false;
+      area.el.focus();
+      return true;
+    },
+    textarea: (sessionId) => areas[sessionId]?.el,
+  });
+}
+
+test("a pane the user stops typing in lets go of the keyboard, on its editor or on its terminal", () => {
+  const page = fakePage();
+  const editor = page.area();
+  const terminal = page.area();
+  cleanups.push(fakeTerminalAreas({ s1: terminal }));
+  let wantsKeys = true;
+  cleanups.push(registerEditor("s1", editor.el, () => wantsKeys));
+
+  // At a prompt the editor has it.
+  assert.equal(focusSessionInput("s1"), "editor");
+  assert.equal(releaseSessionFocus("s1"), true);
+  assert.equal(page.active(), null);
+  assert.deepEqual([editor.blurs(), terminal.blurs()], [1, 0]);
+
+  // A program is running: the terminal has it.
+  wantsKeys = false;
+  assert.equal(focusSessionInput("s1"), "terminal");
+  assert.equal(page.active(), terminal.el);
+  assert.equal(releaseSessionFocus("s1"), true);
+  assert.equal(page.active(), null);
+  assert.deepEqual([editor.blurs(), terminal.blurs()], [1, 1]);
+
+  // Nothing of the session has it any more: nothing to let go.
+  assert.equal(releaseSessionFocus("s1"), false);
+  assert.deepEqual([editor.blurs(), terminal.blurs()], [1, 1]);
+});
+
+test("a session without a panel lets go of its terminal", () => {
+  // A full-screen program, or the panel turned off: no editor is registered.
+  const page = fakePage();
+  const terminal = page.area();
+  cleanups.push(fakeTerminalAreas({ s1: terminal }));
+  assert.equal(focusSessionInput("s1"), "terminal");
+  assert.equal(releaseSessionFocus("s1"), true);
+  assert.equal(page.active(), null);
+  assert.equal(terminal.blurs(), 1);
+});
+
+test("letting go never takes the keyboard from another session or another field", () => {
+  const page = fakePage();
+  const editorOne = page.area();
+  const terminalOne = page.area();
+  const editorTwo = page.area();
+  const terminalTwo = page.area();
+  const field = page.area();
+  cleanups.push(fakeTerminalAreas({ s1: terminalOne, s2: terminalTwo }));
+  cleanups.push(registerEditor("s1", editorOne.el, () => true));
+  let twoWantsKeys = true;
+  cleanups.push(registerEditor("s2", editorTwo.el, () => twoWantsKeys));
+
+  // The other session's editor, then its terminal, then a field of the page.
+  assert.equal(focusSessionInput("s2"), "editor");
+  assert.equal(releaseSessionFocus("s1"), false);
+  assert.equal(page.active(), editorTwo.el);
+
+  twoWantsKeys = false;
+  assert.equal(focusSessionInput("s2"), "terminal");
+  assert.equal(releaseSessionFocus("s1"), false);
+  assert.equal(page.active(), terminalTwo.el);
+
+  field.el.focus();
+  assert.equal(releaseSessionFocus("s1"), false);
+  assert.equal(releaseSessionFocus("s2"), false);
+  assert.equal(page.active(), field.el);
+
+  // A session nobody knows.
+  assert.equal(releaseSessionFocus("nobody"), false);
+  for (const area of [editorOne, terminalOne, editorTwo, terminalTwo, field]) {
+    assert.equal(area.blurs(), 0);
+  }
 });
 
 test("a handler can ask for focus once its event is over, and nothing moves before that", async () => {

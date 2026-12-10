@@ -8,6 +8,8 @@
 //   calls it when it closes something that had the keyboard.
 // - `settleSessionFocus` does the same when the session changes phase or its
 //   pane becomes the active one, within the limits of `settleDecision`.
+// - `releaseSessionFocus` takes the keyboard away from a session whose pane
+//   the user no longer types in.
 // - The focus net notices that nobody has the keyboard and gives it back.
 //
 // The net exists because of one browser behaviour: when the focused element
@@ -157,6 +159,25 @@ export function focusSessionInput(sessionId: string): InputFocusTarget {
  */
 export function focusSessionInputAfterEvent(sessionId: string): void {
   setTimeout(() => focusSessionInput(sessionId), 0);
+}
+
+/**
+ * Takes the keyboard away from the session when its editor or its terminal
+ * has it. For a pane the user no longer types in: it went behind the home
+ * view or another tab, another pane was chosen, or the session went offline.
+ * Focus left there is invisible, and what the user types next would reach a
+ * program in a session they are not looking at.
+ *
+ * Says whether the session had the keyboard.
+ */
+export function releaseSessionFocus(sessionId: string): boolean {
+  for (const el of [editors.get(sessionId)?.el, terminals.textarea(sessionId)]) {
+    if (el && el.ownerDocument.activeElement === el) {
+      el.blur();
+      return true;
+    }
+  }
+  return false;
 }
 
 // ---------------------------------------------------------- phase changes
