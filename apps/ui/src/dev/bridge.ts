@@ -18,6 +18,7 @@ import {
   getBlockChromeSnapshot,
   sessionScreenApp,
 } from "../terminal/blocks";
+import { installReplayHooks } from "./hooks";
 
 const PORT = 47811;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -218,8 +219,12 @@ const devApi = {
 let started = false;
 
 export function startDevBridge(): void {
-  if (started || !import.meta.env.DEV) return;
+  if (started) return;
   started = true;
+  // The replay hooks decide for themselves where they exist (dev servers and
+  // the mock bundle); everything below is for dev servers only.
+  installReplayHooks();
+  if (!import.meta.env.DEV) return;
   (window as unknown as { __tethraDev?: unknown }).__tethraDev = devApi;
   // Only the REAL app polls the driver. dev:web pages get `__tethraDev`
   // for console/Playwright use but must not steal jobs meant for Tauri —
