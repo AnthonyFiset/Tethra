@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { Terminal } from "@xterm/xterm";
 
+import { getNotices, pushNotice } from "../notices";
 import { getPromptState } from "../promptState";
 import * as registry from "../registry";
 
@@ -138,6 +139,19 @@ test("disposing a terminal forgets its prompt state", async (t) => {
   assert.equal(getPromptState(sessionId).phase, "running");
   registry.disposeTerminal(sessionId);
   assert.equal(getPromptState(sessionId).phase, "unknown");
+});
+
+test("a terminal can show notices, and they go when the terminal is disposed", (t) => {
+  const { sessionId } = openSession(t);
+  pushNotice({ sessionId, key: "a", tone: "info", text: "x" });
+  assert.deepEqual(
+    getNotices(sessionId).map((notice) => notice.key),
+    ["a"],
+  );
+  registry.disposeTerminal(sessionId);
+  assert.deepEqual(getNotices(sessionId), []);
+  pushNotice({ sessionId, key: "late", tone: "info", text: "y" });
+  assert.deepEqual(getNotices(sessionId), []);
 });
 
 test("registry.ts still exports every name other modules import from it", () => {

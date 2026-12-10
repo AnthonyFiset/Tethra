@@ -8,7 +8,7 @@
 
 import type { Terminal } from "@xterm/xterm";
 import type { InputLane } from "./inputLane";
-import type { NoticeInput } from "./notices";
+import { installNotices, pushNotice, type NoticeInput } from "./notices";
 import {
   getPromptState,
   installPromptState,
@@ -69,13 +69,16 @@ export type FeatureHost = Pick<
 >;
 
 /** In this fixed order; a feature may rely on the ones before it. */
-const FEATURES: Array<(ctx: FeatureContext) => void> = [installPromptState];
+const FEATURES: Array<(ctx: FeatureContext) => void> = [
+  installPromptState,
+  installNotices,
+];
 
 /** Install every feature on a new terminal and return the context they share. */
 export function installFeatures(host: FeatureHost): FeatureContext {
   const ctx: FeatureContext = {
     ...host,
-    notify: () => undefined,
+    notify: (notice) => pushNotice({ ...notice, sessionId: host.sessionId }),
     prompt: () => getPromptState(host.sessionId),
     pref: termPref,
   };

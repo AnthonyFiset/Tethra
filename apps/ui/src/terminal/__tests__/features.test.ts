@@ -6,6 +6,7 @@ import { Terminal } from "@xterm/xterm";
 
 import { installFeatures, termPref, type FeatureContext } from "../features";
 import { createInputLane } from "../inputLane";
+import { getNotices } from "../notices";
 import { applyPromptEvent, getPromptState } from "../promptState";
 
 let created = 0;
@@ -78,4 +79,29 @@ test("what a feature registers for disposal is disposed with the session", (t) =
   assert.equal(disposed, 0);
   dispose();
   assert.equal(disposed, 1);
+});
+
+test("what a feature tells the user becomes a notice of its own session", (t) => {
+  const { ctx, dispose } = install(t);
+  ctx.notify({
+    key: "osc52-write",
+    tone: "success",
+    text: "A program copied 12 characters to the clipboard",
+  });
+  assert.deepEqual(
+    getNotices(ctx.sessionId).map(({ sessionId, key, tone, text }) => ({ sessionId, key, tone, text })),
+    [
+      {
+        sessionId: ctx.sessionId,
+        key: "osc52-write",
+        tone: "success",
+        text: "A program copied 12 characters to the clipboard",
+      },
+    ],
+  );
+
+  dispose();
+  assert.deepEqual(getNotices(ctx.sessionId), []);
+  ctx.notify({ key: "late", tone: "info", text: "after the session has gone" });
+  assert.deepEqual(getNotices(ctx.sessionId), []);
 });
