@@ -1,0 +1,303 @@
+//! An SSH server for tests, inside the test process: the real protocol on a
+//! loopback socket, every password accepted, commands run by `/bin/sh`.
+//!
+//! A channel that asked for a terminal runs nothing and echoes what it is
+//! sent. A channel that did not is a plain remote command. [`Seen`] counts what
+//! the client did, which is how a test tells one login from two.
+//!
+//! The server listens on a port the system picks. Set `TETHRA_TEST_PORTS` to
+//! `first-last` to keep it inside a range instead.
+
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use rand::RngCore;
+use russh::keys::PrivateKey;
+use russh::keys::ssh_key::private::Ed25519Keypair;
+use russh::server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Server, Session};
+use russh::{Channel, ChannelId, ChannelOpenFailure, Pty};
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, oneshot};
+
+use super::{HostStore, InMemoryHostStore, SessionManager, StaticAuthProvider};
+use crate::model::Host;
+
+/// What the server saw its clients do.
+#[derive(Default)]
+pub(crate) struct Seen {
+    logins: AtomicUsize,
+    channels: AtomicUsize,
+    refused_channels: AtomicUsize,
+    cut_short: AtomicUsize,
+    commands: Mutex<Vec<String>>,
+}
+
+impl Seen {
+    /// Authentications that succeeded: one per connection a client opened.
+    pub(crate) fn logins(&self) -> usize {
+        self.logins.load(Ordering::SeqCst)
+    }
+
+    /// Session channels the server accepted.
+    pub(crate) fn channels(&self) -> usize {
+        self.channels.load(Ordering::SeqCst)
+    }
+
+    /// Session channels the server turned down.
+    pub(crate) fn refused_channels(&self) -> usize {
+        self.refused_channels.load(Ordering::SeqCst)
+    }
+
+    /// Commands whose channel the client closed while they were still running.
+    pub(crate) fn cut_short(&self) -> usize {
+        self.cut_short.load(Ordering::SeqCst)
+    }
+
+    /// Every command a client asked for, terminal or not, in order.
+    pub(crate) async fn commands(&self) -> Vec<String> {
+        self.commands.lock().await.clone()
+    }
+}
+
+pub(crate) struct TestServer {
+    port: u16,
+    seen: Arc<Seen>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl TestServer {
+    pub(crate) async fn start() -> Self {
+        Self::start_limited(usize::MAX).await
+    }
+
+    /// A server that accepts at most `max_channels` session channels on one
+    /// connection, the way `MaxSessions` does.
+    pub(crate) async fn start_limited(max_channels: usize) -> Self {
+        let mut seed = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut seed);
+        let config = Arc::new(Config {
+            keys: vec![PrivateKey::from(Ed25519Keypair::from_seed(&seed))],
+            auth_rejection_time: Duration::ZERO,
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            ..Default::default()
+        });
+        let listener = listen().await;
+        let port = listener.local_addr().expect("listener address").port();
+        let seen = Arc::new(Seen::default());
+        let mut factory = Factory {
+            seen: Arc::clone(&seen),
+            max_channels,
+        };
+        let accept = tokio::spawn(async move {
+            let _ = factory.run_on_socket(config, &listener).await;
+        });
+        Self { port, seen, accept }
+    }
+
+    pub(crate) fn seen(&self) -> &Seen {
+        &self.seen
+    }
+
+    /// A session manager with one host: this server. Returns the host's id.
+    pub(crate) async fn client(&self) -> (SessionManager, uuid::Uuid) {
+        self.client_with_gate(Arc::new(super::AlwaysApprove)).await
+    }
+
+    pub(crate) async fn client_with_gate(
+        &self,
+        gate: Arc<dyn super::ApprovalGate>,
+    ) -> (SessionManager, uuid::Uuid) {
+        let hosts = Arc::new(InMemoryHostStore::new());
+        let host = Host::new("test server", "127.0.0.1", "tester").with_port(self.port);
+        let host_id = hosts.insert(host).await;
+        let manager = SessionManager::new(
+            hosts as Arc<dyn HostStore>,
+            Arc::new(StaticAuthProvider::password("any password")),
+            Arc::new(super::TofuHostKeyPolicy),
+            gate,
+        );
+        (manager, host_id)
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+async fn listen() -> TcpListener {
+    let Ok(range) = std::env::var("TETHRA_TEST_PORTS") else {
+        return TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("a loopback port");
+    };
+    let (first, last) = range
+        .split_once('-')
+        .and_then(|(first, last)| Some((first.parse::<u16>().ok()?, last.parse::<u16>().ok()?)))
+        .expect("TETHRA_TEST_PORTS is first-last");
+    // Tests run side by side and each takes the first port that is free; one
+    // that finds none waits for another test to finish.
+    for _ in 0..600 {
+        for port in first..=last {
+            if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+                return listener;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no free port in TETHRA_TEST_PORTS={range}");
+}
+
+struct Factory {
+    seen: Arc<Seen>,
+    max_channels: usize,
+}
+
+impl Server for Factory {
+    type Handler = Connection;
+
+    fn new_client(&mut self, _peer: Option<std::net::SocketAddr>) -> Connection {
+        Connection {
+            seen: Arc::clone(&self.seen),
+            max_channels: self.max_channels,
+            channels: HashMap::new(),
+        }
+    }
+}
+
+enum Kind {
+    /// Opened, nothing asked of it yet.
+    Fresh,
+    /// Asked for a terminal: echoes its input.
+    Terminal,
+    /// Runs a command; dropping the sender stops it.
+    Command { _stop: oneshot::Sender<()> },
+}
+
+struct Connection {
+    seen: Arc<Seen>,
+    max_channels: usize,
+    channels: HashMap<ChannelId, Kind>,
+}
+
+impl Handler for Connection {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, _user: &str, _password: &str) -> Result<Auth, Self::Error> {
+        self.seen.logins.fetch_add(1, Ordering::SeqCst);
+        Ok(Auth::Accept)
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if self.channels.len() >= self.max_channels {
+            self.seen.refused_channels.fetch_add(1, Ordering::SeqCst);
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        }
+        self.seen.channels.fetch_add(1, Ordering::SeqCst);
+        self.channels.insert(channel.id(), Kind::Fresh);
+        reply.accept().await;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _col_width: u32,
+        _row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.insert(channel, Kind::Terminal);
+        session.channel_success(channel)
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let command = String::from_utf8_lossy(data).into_owned();
+        self.seen.commands.lock().await.push(command.clone());
+        session.channel_success(channel)?;
+        if matches!(self.channels.get(&channel), Some(Kind::Terminal)) {
+            return Ok(());
+        }
+
+        let (stop, stopped) = oneshot::channel();
+        self.channels.insert(channel, Kind::Command { _stop: stop });
+        let handle = session.handle();
+        let seen = Arc::clone(&self.seen);
+        tokio::spawn(async move {
+            let run = tokio::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&command)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output();
+            tokio::select! {
+                output = run => {
+                    let Ok(output) = output else { return };
+                    let _ = handle.data(channel, output.stdout).await;
+                    let _ = handle.extended_data(channel, 1, output.stderr).await;
+                    let code = output.status.code().unwrap_or(255);
+                    let _ = handle.exit_status_request(channel, code as u32).await;
+                    let _ = handle.eof(channel).await;
+                    let _ = handle.close(channel).await;
+                }
+                // The client closed the channel first. Leaving this block
+                // drops `run`, which kills the command.
+                _ = stopped => {
+                    seen.cut_short.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if matches!(self.channels.get(&channel), Some(Kind::Terminal)) {
+            session.data(channel, data.to_vec())?;
+        }
+        Ok(())
+    }
+
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        // Dropping a command's sender is what tells its task to stop.
+        self.channels.remove(&channel);
+        Ok(())
+    }
+}
