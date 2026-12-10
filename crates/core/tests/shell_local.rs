@@ -10,6 +10,9 @@
 mod support;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+use std::time::Duration;
 
 use support::{Hooks, Lab, Place, ResetRules, Shell, check_prompt_reset, show};
 
@@ -237,4 +240,102 @@ fn the_hooks_of_0_5_1_fail_the_prompt_reset_check() {
             "{shell:?}: {problem}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Hostile .git/HEAD
+// ---------------------------------------------------------------------------
+//
+// A hook that reads `.git/HEAD` itself, instead of asking git, reads whatever
+// sits at that path in any directory the user enters: something another
+// user planted in a shared directory, or something an archive unpacked. The
+// read must be bounded and must refuse anything that is not an ordinary file
+// in a directory only the user can change. These tests describe that reader;
+// they are ignored until the hooks have one.
+
+/// How long a prompt may take in a directory with a hostile `.git`.
+const HOSTILE_HEAD_BUDGET: Duration = Duration::from_millis(200);
+
+enum HostileHead {
+    /// A named pipe nobody writes to: an unbounded read blocks for ever.
+    Fifo,
+    /// A link to a device that never ends: an unbounded read eats memory.
+    DeviceLink,
+    /// One line of 64 MiB.
+    HugeLine,
+    /// A well-formed HEAD in a git directory that everybody can write to,
+    /// standing in for a directory that belongs to somebody else.
+    OpenDirectory,
+}
+
+fn hostile_head_cannot_stall_the_prompt(case: HostileHead) {
+    for shell in Shell::ALL {
+        let Some(mut lab) = Lab::start(shell, Place::Direct) else {
+            continue;
+        };
+        let git = lab.home().join("planted").join(".git");
+        fs::create_dir_all(git.join("objects")).expect("git dir");
+        fs::create_dir_all(git.join("refs/heads")).expect("git dir");
+        let head = git.join("HEAD");
+        match case {
+            HostileHead::Fifo => {
+                let made = Command::new("mkfifo").arg(&head).status().expect("mkfifo");
+                assert!(made.success(), "mkfifo failed");
+            }
+            HostileHead::DeviceLink => {
+                std::os::unix::fs::symlink("/dev/zero", &head).expect("symlink");
+            }
+            HostileHead::HugeLine => {
+                let mut line = b"ref: refs/heads/".to_vec();
+                line.resize(64 * 1024 * 1024, b'a');
+                line.push(b'\n');
+                fs::write(&head, line).expect("huge HEAD");
+            }
+            HostileHead::OpenDirectory => {
+                fs::write(&head, "ref: refs/heads/planted\n").expect("HEAD");
+                fs::set_permissions(&git, fs::Permissions::from_mode(0o777)).expect("chmod");
+            }
+        }
+        // The prompt after `cd` is the first to look at the directory; the
+        // one after `true` shows the shell is still alive in it.
+        for line in ["cd planted", "true"] {
+            let turn = lab
+                .try_run_line(line, Duration::from_secs(5))
+                .unwrap_or_else(|problem| panic!("{shell:?}: no prompt after `{line}`: {problem}"));
+            assert!(
+                turn.prompt_after < HOSTILE_HEAD_BUDGET,
+                "{shell:?}: the prompt after `{line}` took {:?}",
+                turn.prompt_after
+            );
+            assert_eq!(
+                turn.branch(),
+                "",
+                "{shell:?}: a branch was read from the hostile HEAD"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "waits for the hooks that read .git/HEAD themselves (bounded read, regular files only, git directory writable by the user alone)"]
+fn head_that_is_a_fifo_cannot_stall_the_prompt() {
+    hostile_head_cannot_stall_the_prompt(HostileHead::Fifo);
+}
+
+#[test]
+#[ignore = "waits for the hooks that read .git/HEAD themselves (bounded read, regular files only, git directory writable by the user alone)"]
+fn head_that_links_to_a_device_cannot_stall_the_prompt() {
+    hostile_head_cannot_stall_the_prompt(HostileHead::DeviceLink);
+}
+
+#[test]
+#[ignore = "waits for the hooks that read .git/HEAD themselves (bounded read, regular files only, git directory writable by the user alone)"]
+fn head_with_a_64_mib_line_cannot_stall_the_prompt() {
+    hostile_head_cannot_stall_the_prompt(HostileHead::HugeLine);
+}
+
+#[test]
+#[ignore = "waits for the hooks that read .git/HEAD themselves (bounded read, regular files only, git directory writable by the user alone)"]
+fn head_in_a_git_directory_others_can_write_is_not_read() {
+    hostile_head_cannot_stall_the_prompt(HostileHead::OpenDirectory);
 }

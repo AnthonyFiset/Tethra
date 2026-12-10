@@ -129,6 +129,8 @@ impl Mark {
 pub struct Turn {
     pub bytes: Vec<u8>,
     pub marks: Vec<Mark>,
+    /// Time from the write of the line to the arrival of the prompt mark.
+    pub prompt_after: Duration,
 }
 
 impl Turn {
@@ -153,6 +155,15 @@ impl Turn {
             .strip_prefix("133;D;")?
             .parse()
             .ok()
+    }
+
+    /// The branch the shell reported at the prompt; empty when it reported
+    /// none or an empty one.
+    pub fn branch(&self) -> String {
+        self.mark("133;G")
+            .and_then(|mark| mark.body.strip_prefix("133;G;"))
+            .map(|rest| rest.split(';').next().unwrap_or_default().to_owned())
+            .unwrap_or_default()
     }
 
     pub fn text(&self) -> String {
@@ -376,9 +387,11 @@ impl Lab {
     ) -> Result<Turn, String> {
         const PANE_POLL: Duration = Duration::from_millis(5);
         let prompt = self.shell.prompt().as_bytes();
+        let mut prompt_after = None;
         loop {
             let marks = scan_marks(&self.seen[from..]);
             if let Some(mark) = marks.iter().find(|mark| mark.is("133;A")) {
+                let prompt_after = *prompt_after.get_or_insert(started.elapsed());
                 let end = match self.place {
                     Place::Direct => find(&self.seen[from + mark.end..], prompt)
                         .map(|at| mark.end + at + prompt.len()),
@@ -388,6 +401,7 @@ impl Lab {
                     return Ok(Turn {
                         bytes: self.seen[from..from + end].to_vec(),
                         marks: marks.into_iter().filter(|m| m.end <= end).collect(),
+                        prompt_after,
                     });
                 }
             }
