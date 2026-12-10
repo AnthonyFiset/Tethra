@@ -117,3 +117,23 @@ export async function openReplay(
     close: () => disposeTerminal(sessionId),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Sessions recorded with the version 2 hooks.
+
+/** One step of a recording: the keys sent, the bytes received in answer, and
+ * (optionally) that the keys went to a running program rather than through
+ * the prompt box, or that the terminal was resized before the bytes came. */
+export type RecordedStep =
+  | [keys: string, received: string]
+  | [keys: string, received: string, to: "program" | { rows: number; cols: number }];
+
+export interface MarkedRecording {
+  shell: "zsh" | "bash";
+  cols: number;
+  rows: number;
+  /** The key the session was opened with; every mark in `steps` carries it. */
+  key: string;
+  /** The first step is what the shell printed before the first key. */
+  steps: RecordedStep[];
+}
