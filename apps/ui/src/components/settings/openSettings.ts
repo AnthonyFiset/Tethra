@@ -49,6 +49,21 @@ export function settingsTarget(address: string): SettingsTarget {
 }
 
 /**
+ * Whether a request names a row that is not among the rows on screen
+ * (`shown`, by address). Some rows come and go: the opacity rows are there
+ * only for a translucent window. Such a request ends at its section. Kept
+ * until the row appeared, it would take the focus at that moment from the
+ * very control that made the row appear.
+ */
+export function missingRow(target: SettingsTarget, shown: Iterable<string>): boolean {
+  if (target.row === undefined) return false;
+  for (const row of shown) {
+    if (row === target.row) return false;
+  }
+  return true;
+}
+
+/**
  * Opens Settings for a request; returns false when it cannot be shown now
  * (the vault is locked, for instance).
  */

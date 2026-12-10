@@ -75,6 +75,7 @@ import { applyTerminalPrefs } from "../terminal/registry";
 import { isNativeMetalAvailable } from "../terminal/nativeMetal";
 import {
   attachSettingsDialog,
+  missingRow,
   type SettingsRow,
   type SettingsSectionId,
   type SettingsTarget,
@@ -327,6 +328,22 @@ function SettingsBody({
   chrome: ChromeStyle;
   tall: boolean;
 }): React.JSX.Element {
+  const { target, leave } = useContext(RowTarget);
+  const rows = useRef<HTMLDivElement>(null);
+
+  // The rows on screen have answered by now: the effects of children run
+  // first. A request for a row that is not among them ends here, at its
+  // section, instead of waiting for the row.
+  useLayoutEffect(() => {
+    const node = rows.current;
+    if (!target || !node) return;
+    const shown = Array.from(
+      node.querySelectorAll<HTMLElement>("[data-settings-row]"),
+      (row) => row.dataset.settingsRow ?? "",
+    );
+    if (missingRow(target, shown)) leave();
+  }, [target, leave]);
+
   return (
     <div className="flex h-full min-h-0">
       <nav
@@ -356,7 +373,7 @@ function SettingsBody({
           </button>
         ))}
       </nav>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-5">
+      <div ref={rows} className="min-h-0 min-w-0 flex-1 overflow-y-auto p-5">
         <SectionHeading section={section} />
         {section === "general" && (
           <GeneralSection

@@ -9,7 +9,12 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server.browser";
 
 import { resetPref, setMaterialPref, type MaterialPref } from "../../lib/prefs";
-import { SETTINGS_SECTIONS, type SettingsSectionId } from "../settings/openSettings";
+import {
+  missingRow,
+  settingsTarget,
+  SETTINGS_SECTIONS,
+  type SettingsSectionId,
+} from "../settings/openSettings";
 
 /** The addresses of the rows Settings shows in `section`, top to bottom. */
 async function rowsOf(
@@ -88,4 +93,12 @@ test("the rows Settings shows, by address", async () => {
   assert.deepEqual(await rowsOf("shell"), ["shell.default", "shell.login"]);
   assert.deepEqual(await rowsOf("keyboard"), []);
   assert.deepEqual(await rowsOf("advanced"), ["advanced.sidebar", "advanced.diagnostics"]);
+});
+
+test("a request for an opacity row has a row to go to only while the window is translucent", async () => {
+  const request = settingsTarget("appearance.chromeOpacity");
+  assert.equal(missingRow(request, await rowsOf("appearance", "custom")), false);
+  // Opaque: the dialog shows Appearance and drops the request. Kept, it
+  // would take the focus from the material control when that brings the row.
+  assert.equal(missingRow(request, await rowsOf("appearance", "opaque")), true);
 });

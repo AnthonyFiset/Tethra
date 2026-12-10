@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import {
   attachSettingsDialog,
+  missingRow,
   onOpenSettings,
   openSettings,
   settingsTarget,
@@ -61,6 +62,18 @@ test("an address that names no section leads to General", () => {
     assert.deepEqual(settingsTarget(address), { section: "general" }, JSON.stringify(address));
   }
   assert.deepEqual(settingsTarget(undefined as never), { section: "general" });
+});
+
+test("a request for a row that is not on screen is missing its row", () => {
+  const shown = ["appearance.sidebar", "appearance.chrome", "appearance.material"];
+  assert.equal(missingRow(settingsTarget("appearance.material"), shown), false);
+  assert.equal(missingRow(settingsTarget("appearance.chromeOpacity"), shown), true);
+  assert.equal(missingRow(settingsTarget("appearance.chromeOpacity"), []), true);
+  // The same name in another section is another row.
+  assert.equal(missingRow(settingsTarget("advanced.sidebar"), shown), true);
+  // A request for a section asks for no row, so none is missing.
+  assert.equal(missingRow(settingsTarget("appearance"), shown), false);
+  assert.equal(missingRow(settingsTarget("appearance"), []), false);
 });
 
 test("with nothing listening, openSettings says so and leaves nothing behind", () => {
