@@ -46,6 +46,12 @@ export function coverGridOf(terminal: Terminal): CoverGrid {
  * text looks like: a line shaped like a prompt can be real output (a nested
  * shell after `sudo -i`, `docker exec` or `ssh`, a pasted transcript, a bare
  * path), and hiding it hides what the user ran.
+ *
+ * A block still claims its row by text, though. At a prompt, a finished block
+ * whose own row is not on screen takes the nearest prompt-shaped row that
+ * shows its command, alone or followed by arguments. That row can be a later
+ * run of the same command, or a row typed in a nested shell: the two tests
+ * marked todo in __tests__/blockCovers.test.ts.
  */
 export function planRowCovers(
   grid: CoverGrid,
