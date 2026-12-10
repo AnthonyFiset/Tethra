@@ -1,0 +1,300 @@
+// Every byte the xterm side of a session writes to its PTY: typing, Enter,
+// paste and insert. These are the four things HANDOFF.md says to check by hand
+// after any change to inject.ts or to the onData path in registry.ts; here
+// they are pinned as bytes, so a change to that path that alters what the
+// shell receives fails this file.
+//
+// The terminal is the real xterm.js without a DOM. Keys arrive through
+// terminal.input(), which fires onData exactly as a key press does. A write is
+// recorded with the route it took:
+//   "user"   the session's onInput callback (keys and xterm's own replies);
+//            the app drops these at the IPC layer while an insert is in flight
+//   "forced" sendTerminalInput(..., { force: true }) (paste and insert bodies),
+//            seen as the echo of the mock backend
+//   "focus"  the terminal was given keyboard focus back
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import type { Terminal } from "@xterm/xterm";
+
+import * as ipc from "../../lib/ipc";
+import { bindInjectGates, injectShellText } from "../inject";
+import {
+  blurAllTerminals,
+  createTerminal,
+  disposeTerminal,
+  pasteTerminalText,
+  suppressAllTerminalUserInput,
+} from "../registry";
+
+const ESC = "\u001b";
+const CTRL_U = "\u0015";
+/** What the mock backend prints after any input that holds a line end. */
+const MOCK_OUTPUT = "\r\nok\r\n$ ";
+
+type Write = ["user", string] | ["forced", string] | ["focus"];
+
+const logs = new Map<string, Write[]>();
+const decoder = new TextDecoder();
+
+// The click shield is a DOM element and there is no DOM here; the other gates
+// are the real ones. Focus is recorded instead of performed.
+bindInjectGates({
+  suppressAll: suppressAllTerminalUserInput,
+  armShield: () => undefined,
+  blurAll: blurAllTerminals,
+  focus: (sessionId) => logs.get(sessionId)?.push(["focus"]),
+});
+
+// The insert gates are module state on the wall clock. Each test starts its
+// mocked clock well after the previous one, so no test inherits a gate.
+let clock = 1_000_000;
+let opened = 0;
+
+interface Session {
+  sessionId: string;
+  terminal: Terminal;
+  log: Write[];
+}
+
+async function openSession(t: TestContext): Promise<Session> {
+  clock += 100_000;
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: clock });
+  const sessionId = `pty-writes-${++opened}`;
+  const log: Write[] = [];
+  logs.set(sessionId, log);
+  const { terminal } = createTerminal(sessionId, {
+    onInput: (data) => log.push(["user", decoder.decode(data)]),
+    onResize: () => undefined,
+  });
+  let mockOutputDue = false;
+  const unlisten = await ipc.onTerminalEvent((id, event) => {
+    if (id !== sessionId || event.kind !== "data") return;
+    const text = decoder.decode(Uint8Array.from(atob(event.data), (c) => c.charCodeAt(0)));
+    if (mockOutputDue && text === MOCK_OUTPUT) {
+      mockOutputDue = false;
+      return;
+    }
+    mockOutputDue = /[\r\n]/.test(text);
+    log.push(["forced", text]);
+  });
+  t.after(() => {
+    unlisten();
+    disposeTerminal(sessionId);
+    logs.delete(sessionId);
+  });
+  return { sessionId, terminal, log };
+}
+
+/** Let promise callbacks that are already due run. */
+const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/** Move the mocked clock forward a millisecond at a time, as real time passes. */
+async function advance(t: TestContext, ms: number): Promise<void> {
+  for (let i = 0; i < ms; i++) {
+    t.mock.timers.tick(1);
+    await settled();
+  }
+}
+
+/** Hand output to the terminal and wait until xterm has parsed it. */
+async function output(t: TestContext, terminal: Terminal, data: string): Promise<void> {
+  let parsed = false;
+  terminal.write(data, () => (parsed = true));
+  for (let i = 0; i < 50 && !parsed; i++) await advance(t, 1);
+  assert.equal(parsed, true, "xterm parsed the output");
+}
+
+type KeyHandler = (event: KeyboardEvent) => boolean;
+
+/**
+ * xterm calls the custom key handler only from a DOM key event. Without a DOM
+ * the stored function is called directly; if xterm moves it, this fails
+ * instead of testing nothing.
+ */
+function keyHandler(terminal: Terminal): KeyHandler {
+  const core = (terminal as unknown as { _core?: { _customKeyEventHandler?: KeyHandler } })._core;
+  const handler = core?._customKeyEventHandler;
+  assert.equal(typeof handler, "function", "xterm keeps the custom key handler in _core");
+  return handler as KeyHandler;
+}
+
+function keydown(init: Partial<Pick<KeyboardEvent, "key" | "shiftKey" | "metaKey" | "ctrlKey" | "altKey">>): KeyboardEvent {
+  return {
+    type: "keydown",
+    key: "",
+    shiftKey: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    preventDefault: () => undefined,
+    ...init,
+  } as unknown as KeyboardEvent;
+}
+
+test("typed text and Enter reach the PTY unchanged, one write per key", async (t) => {
+  const { terminal, log } = await openSession(t);
+  for (const key of ["l", "s", " ", "-", "l", "a", "\r"]) terminal.input(key);
+  assert.deepEqual(log, [
+    ["user", "l"],
+    ["user", "s"],
+    ["user", " "],
+    ["user", "-"],
+    ["user", "l"],
+    ["user", "a"],
+    ["user", "\r"],
+  ]);
+});
+
+test("a lone control key is never taken for a device report", async (t) => {
+  const { terminal, log } = await openSession(t);
+  const keys = ["\r", "\t", "\u0003", "\u0004", ESC, "\u007f"];
+  for (const key of keys) terminal.input(key);
+  assert.deepEqual(
+    log,
+    keys.map((key) => ["user", key]),
+  );
+});
+
+test("typed text that only looks like a device report is sent as typed", async (t) => {
+  const { terminal, log } = await openSession(t);
+  const typed = ["1;2c", ">c", "?1;2c", "10;rgb:ffff/ffff/ffff", "echo 0;276;0c"];
+  for (const text of typed) terminal.input(text);
+  assert.deepEqual(
+    log,
+    typed.map((text) => ["user", text]),
+  );
+});
+
+test("xterm's answers to identity queries are dropped; a cursor position report is sent", async (t) => {
+  const { terminal, log } = await openSession(t);
+  await output(t, terminal, `${ESC}[c`); // primary device attributes: xterm answers ESC[?1;2c
+  await output(t, terminal, `${ESC}[>c`); // secondary: ESC[>0;276;0c
+  assert.deepEqual(log, []);
+
+  await output(t, terminal, `ab${ESC}[6n`);
+  assert.deepEqual(log, [["user", `${ESC}[1;3R`]]);
+});
+
+test("the key handler's own chords are sent as their control bytes", async (t) => {
+  const { terminal, log } = await openSession(t);
+  const handle = keyHandler(terminal);
+
+  assert.equal(handle(keydown({ key: "Enter", shiftKey: true })), false);
+  assert.equal(handle(keydown({ key: "Backspace", metaKey: true })), false);
+  assert.equal(handle(keydown({ key: "ArrowLeft", metaKey: true })), false);
+  assert.equal(handle(keydown({ key: "ArrowRight", metaKey: true })), false);
+  assert.deepEqual(log, [
+    ["user", `${ESC}\r`],
+    ["user", CTRL_U],
+    ["user", "\u0001"],
+    ["user", "\u0005"],
+  ]);
+
+  // Any other Command chord belongs to the app menu, and a plain key to xterm:
+  // neither writes anything here.
+  assert.equal(handle(keydown({ key: "c", metaKey: true })), false);
+  assert.equal(handle(keydown({ key: "a" })), true);
+  assert.equal(log.length, 4);
+});
+
+test("a paste is one forced write, and the Enter typed after it is sent at once", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  await pasteTerminalText(sessionId, "echo hi");
+  terminal.input("\r");
+  assert.deepEqual(log, [
+    ["forced", "echo hi"],
+    ["user", "\r"],
+  ]);
+});
+
+test("a multi-line paste is wrapped once when the program asked for bracketed paste", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  await output(t, terminal, `${ESC}[?2004h`);
+  await pasteTerminalText(sessionId, "a\r\nb\nc");
+  assert.deepEqual(log, [["forced", `${ESC}[200~a\rb\rc${ESC}[201~`]]);
+});
+
+test("without bracketed paste a multi-line paste goes out as lines ending in CR", async (t) => {
+  const { sessionId, log } = await openSession(t);
+  await pasteTerminalText(sessionId, "a\r\nb\nc");
+  assert.deepEqual(log, [["forced", "a\rb\rc"]]);
+});
+
+test("a paste larger than one chunk goes out as 4096-byte pieces, in order", async (t) => {
+  const { sessionId, log } = await openSession(t);
+  const text = Array.from({ length: 10_000 }, (_, i) => String.fromCharCode(97 + (i % 26))).join("");
+  const pasted = pasteTerminalText(sessionId, text);
+  await advance(t, 10); // the pause between pieces
+  await pasted;
+
+  assert.deepEqual(
+    log.map(([via]) => via),
+    ["forced", "forced", "forced"],
+  );
+  const pieces = log.map((write) => write[1] ?? "");
+  assert.deepEqual(
+    pieces.map((piece) => piece.length),
+    [4096, 4096, 1808],
+  );
+  assert.equal(pieces.join(""), text);
+});
+
+test("Insert clears the line, clears it again with the command, then returns focus", async (t) => {
+  const { sessionId, log } = await openSession(t);
+  injectShellText(sessionId, "npm install -g @scope/tool", { run: false });
+  assert.deepEqual(log, [], "nothing is written before the dialog has gone");
+
+  await advance(t, 10);
+  assert.deepEqual(log, [["forced", CTRL_U]]);
+
+  await advance(t, 35);
+  assert.equal(log.length, 1, "the second write waits 50 ms for late replies to land");
+
+  await advance(t, 20);
+  assert.deepEqual(log, [
+    ["forced", CTRL_U],
+    ["forced", `${CTRL_U}npm install -g @scope/tool`],
+    ["focus"],
+  ]);
+});
+
+test("Insert with run ends the command with a line feed", async (t) => {
+  const { sessionId, log } = await openSession(t);
+  injectShellText(sessionId, "ls -la", { run: true });
+  await advance(t, 80);
+  assert.deepEqual(log, [["forced", CTRL_U], ["forced", `${CTRL_U}ls -la\n`], ["focus"]]);
+});
+
+test("a multi-line insert is wrapped in paste markers", async (t) => {
+  const { sessionId, log } = await openSession(t);
+  injectShellText(sessionId, "for f in *\ndo echo $f\ndone\n", { run: false });
+  await advance(t, 80);
+  assert.deepEqual(log, [
+    ["forced", CTRL_U],
+    ["forced", `${CTRL_U}${ESC}[200~for f in *\ndo echo $f\ndone${ESC}[201~`],
+    ["focus"],
+  ]);
+});
+
+test("keys typed while an insert is in flight are dropped, and typing works again afterwards", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  injectShellText(sessionId, "ls", { run: false });
+  terminal.input("x");
+  await advance(t, 80);
+  terminal.input("x");
+  await advance(t, 2_300);
+  terminal.input("x");
+  assert.deepEqual(log, [["forced", CTRL_U], ["forced", `${CTRL_U}ls`], ["focus"]]);
+
+  await advance(t, 200);
+  terminal.input("y");
+  assert.deepEqual(log.at(-1), ["user", "y"]);
+});
+
+test("an insert that does not clear the line is one forced write, then focus, and blocks no key", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  injectShellText(sessionId, "echo hi", { clearLine: false });
+  terminal.input("\r");
+  await settled();
+  assert.deepEqual(log, [["forced", "echo hi"], ["user", "\r"], ["focus"]]);
+});
