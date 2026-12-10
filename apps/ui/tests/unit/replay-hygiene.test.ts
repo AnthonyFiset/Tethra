@@ -35,6 +35,11 @@ describe("the leak list", () => {
 
   test("a path under /Users/, a working directory on another host, a mark with another key", () => {
     assert.deepEqual(rulesIn(`cd ${HOME}/project\r\n`), ["home-path"]);
+    // A recording made on Linux: only the rig lives under /home.
+    assert.deepEqual(rulesIn("/home/" + "someone/project\r\n"), ["other-home"]);
+    assert.deepEqual(rulesIn("/home/" + "rigged/project\r\n"), ["other-home"], "a name that only starts like the rig's");
+    assert.deepEqual(rulesIn("ls /home/ /home/rig /home/rig/proj /home/rig.\r\n"), ["other-home"]);
+    assert.deepEqual(rulesIn("ls /home/ /home/rig /home/rig/proj\r\n"), []);
     assert.deepEqual(rulesIn("\x1b]7;file://buildbox.example.net/home/rig\x07"), ["osc7-host"]);
     assert.deepEqual(rulesIn("\x1b]7;file://rigged/home/rig\x07"), ["osc7-host"], "a name that only starts like the rig's");
     const otherKey = "ffeeddccbbaa99887766554433221100";
@@ -74,7 +79,12 @@ describe("the leak list", () => {
   test("the machine that checks counts too: its own login, home and host names", () => {
     const identity = { home: "/home/mfarrow", login: "mfarrow", hosts: ["farrow-desk.lan", "farrow-desk"] };
     const found = findLeaksInStream(bytes("mfarrow@Farrow-Desk:/home/mfarrow$ "), { identity }).map((leak) => leak.why);
-    assert.deepEqual([...new Set(found)].sort(), ["this machine's home path", "this machine's host name", "this machine's login"]);
+    assert.deepEqual([...new Set(found)].sort(), [
+      "a home directory that is not the rig's",
+      "this machine's home path",
+      "this machine's host name",
+      "this machine's login",
+    ]);
     // Names too common to tell anything are not looked for.
     assert.deepEqual(findLeaksInStream(bytes("runner@ubuntu:~$ "), { identity: { home: "/home/runner", login: "runner", hosts: ["ubuntu"] } }), []);
   });
@@ -190,6 +200,7 @@ describe("node scripts/replay.mjs check", () => {
 
     const spoiled: [RegExp, string][] = [
       [/output: home-path: a path under \/Users\//, tree(t, written(`${HOME}/project/notes.txt\r\n`))],
+      [/output: other-home: a home directory that is not the rig's/, tree(t, written("/home/" + "someone/project/notes.txt\r\n"))],
       [/output: osc7-host: .* another host than rig/, tree(t, written("\x1b]7;file://buildbox.example.net/home/rig\x07"))],
       [/output: aws-key: /, tree(t, written(KEY_ID))],
       [/output: private-key: /, tree(t, written(`${PEM}\r\n`))],

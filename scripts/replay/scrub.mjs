@@ -84,6 +84,11 @@ const EXAMPLE_DOMAIN = /(?:^|\.)(?:example\.(?:com|org|net)|example|invalid|test
 // words, the rule names the characters that may not come before it.
 const RULES = [
   { id: "home-path", why: "a path under /Users/", re: /\/Users\/[^\s"'\x00-\x1f]*/g },
+  {
+    id: "other-home",
+    why: "a home directory that is not the rig's",
+    re: /\/home\/(?!rig(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+[^\s"'\x00-\x1f]*/g,
+  },
   { id: "temp-path", why: "a per-user temp path", re: /\/(?:private\/)?var\/folders\/[^\s"'\x00-\x1f]*/g },
   { id: "private-key", why: "a private key", re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g },
   {
