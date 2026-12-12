@@ -579,41 +579,60 @@ export function topOfLines(grid: GridReader, endRow: number, lines: number, floo
 /** A prompt taller than this is not believed. */
 export const PROMPT_MAX_ROWS = 8;
 
+/** Where a command's output stands. */
+export interface OutputRows {
+  /** Its first row. */
+  from: number;
+  /** The row it ends on and how far it goes there. 0: the row above is its last. */
+  endRow: number;
+  endCol: number;
+}
+
 /**
- * A command's output as text: rows outStart..dRow-1, plus the part of row
- * dRow left of dCol when the output did not end its last line. Rows the
- * terminal wrapped are joined into their line, the mark zsh prints after an
- * unfinished last line (a bold, inverse `%` or `#`) is dropped, and so are
- * trailing blanks and trailing blank lines. At most the last `maxRows` rows
- * are read.
+ * The mark zsh prints after an unfinished last line: a bold, inverse `%` or
+ * `#`, with nothing but blanks behind it up to where the output ends. The
+ * blanks can have rows of their own since the window was made narrower.
  */
-export function joinOutput(
+function unfinishedLineMark(
   grid: GridReader,
-  outStart: number,
-  dRow: number,
-  dCol: number,
-  maxRows = 20_000,
-): string {
-  const lastRow = dCol > 0 ? dRow : dRow - 1;
-  if (outStart < 0 || lastRow < outStart) return "";
-  const from = Math.max(outStart, lastRow - maxRows + 1);
-  const lines: string[] = [];
-  for (let row = from; row <= lastRow; row++) {
-    let endCol = row === dRow && dCol > 0 ? dCol : grid.cols;
-    if (row === lastRow) {
-      let x = endCol - 1;
-      while (x >= 0 && isBlankCell(grid.cell(row, x))) x -= 1;
-      const cell = x >= 0 ? grid.cell(row, x) : null;
-      if (cell && (cell.chars === "%" || cell.chars === "#") && cell.inverse && cell.bold) {
-        endCol = x;
-      }
+  { from, endRow, endCol }: OutputRows,
+): { row: number; col: number } | null {
+  for (let row = endCol > 0 ? endRow : endRow - 1; row >= from; row--) {
+    let col = (row === endRow ? endCol : grid.cols) - 1;
+    while (col >= 0 && isBlankCell(grid.cell(row, col))) col -= 1;
+    const cell = col >= 0 ? grid.cell(row, col) : null;
+    if (cell) {
+      const mark = (cell.chars === "%" || cell.chars === "#") && cell.inverse && cell.bold;
+      return mark ? { row, col } : null;
     }
-    const continues = row < lastRow && grid.isWrapped(row + 1);
-    const text = grid.rowText(row, 0, !continues, endCol);
-    if (row > from && grid.isWrapped(row)) lines[lines.length - 1] += text;
-    else lines.push(text);
+    if (!grid.isWrapped(row)) return null;
   }
-  while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+  return null;
+}
+
+/**
+ * A command's output as text. Rows the terminal wrapped are joined into their
+ * line. Trailing blanks, trailing blank lines and, once the command has
+ * `ended`, zsh's mark for an unfinished line are dropped.
+ */
+export function joinOutput(grid: GridReader, output: OutputRows, ended = true): string {
+  const { from, endRow, endCol } = output;
+  const last = endCol > 0 ? endRow : endRow - 1;
+  const mark = ended ? unfinishedLineMark(grid, output) : null;
+  const lines: string[] = [];
+  let line = "";
+  for (let row = from; row <= last; row++) {
+    let to = row === mark?.row ? mark.col : row === endRow ? endCol : grid.cols;
+    const continues = row < last && grid.isWrapped(row + 1);
+    // A character two cells wide did not fit into the last cell and went on to
+    // the next row: the cell it left is not a space.
+    if (continues && to === grid.cols && grid.cell(row, to - 1)?.chars === "") to -= 1;
+    line += grid.rowText(row, 0, !continues, to);
+    if (continues) continue;
+    lines.push(line.trimEnd());
+    line = "";
+  }
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   return lines.join("\n");
 }
 
@@ -863,18 +882,15 @@ export function blockActions(block: BlockChromeEntry): BlockActions {
   const items: BlockAction[] = [];
   if (known) items.push({ id: "copyCommand", label: "Copy command", blocked: null });
   if (block.entry !== "command") return { items, note: null };
-  const noOutput = block.running
+  const unreadable = block.running
     ? "The command is still running."
-    : block.outputText === ""
-      ? "This command printed nothing."
+    : block.output === "unreadable"
+      ? "This output can no longer be read from the terminal."
       : null;
-  items.push({ id: "copyOutput", label: "Copy output", blocked: noOutput });
+  const nothing = block.output === "none" ? "This command printed nothing." : null;
+  items.push({ id: "copyOutput", label: "Copy output", blocked: unreadable ?? nothing });
   if (known) {
-    items.push({
-      id: "shareBlock",
-      label: "Share block",
-      blocked: block.running ? "The command is still running." : null,
-    });
+    items.push({ id: "shareBlock", label: "Share block", blocked: unreadable });
     items.push({ id: "rerun", label: "Re-run", blocked: block.rerunBlocked });
   }
   return {

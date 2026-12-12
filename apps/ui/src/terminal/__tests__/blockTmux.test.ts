@@ -9,6 +9,7 @@ import { test, type TestContext } from "node:test";
 import { getBlockChromeSnapshot, rerunBlock, setBlockRerunHandler } from "../blocks";
 import {
   cursorRow,
+  outputs,
   replacedRows,
   rowText,
   screenText,
@@ -121,10 +122,12 @@ test("inside tmux with keyed hooks: a header on each prompt row, labelled by the
 });
 
 /** Each finished command: the row of its typed line, its status, its output. */
-const finished = (sessionId: string) =>
-  (getBlockChromeSnapshot(sessionId)?.blocks ?? [])
+const finished = (sessionId: string) => {
+  const printed = outputs(sessionId);
+  return (getBlockChromeSnapshot(sessionId)?.blocks ?? [])
     .filter((b) => b.entry === "command")
-    .map((b) => [b.commandLine, b.exitCode, b.outputText.trimEnd()]);
+    .map((b, i) => [b.commandLine, b.exitCode, printed[i]]);
+};
 
 test("inside tmux with the first hooks: a command keeps its status where its start arrived ahead of its line", async (t) => {
   const replay = await replayed(t, TMUX_FIRST_HOOKS_BASH, { key: null });

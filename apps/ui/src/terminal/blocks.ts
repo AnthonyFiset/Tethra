@@ -26,6 +26,7 @@ import {
   verifyRegion,
   type BlockChrome,
   type LabelSource,
+  type OutputRows,
   type Placement,
   type RightPrompt,
 } from "./blockModel";
@@ -102,6 +103,16 @@ interface EndOfPrompt {
   quality: "exact" | "sampled";
 }
 
+/**
+ * A place in a line of text. A resize lays a line that takes several rows out
+ * anew, so the place is kept as the row its line starts on and the number of
+ * cells from there.
+ */
+interface Place {
+  line: IMarker;
+  cells: number;
+}
+
 interface Block {
   id: string;
   kind: "command" | "promptOnly";
@@ -131,9 +142,9 @@ interface Block {
   /** First row of the output. */
   out: IMarker | null;
   /** Where the output ended. */
-  d: IMarker | null;
-  dCol: number;
-  outputText: string;
+  d: Place | null;
+  /** There was text in the output when it ended. */
+  printed: boolean;
   /**
    * What an unverified session's command probably is (the line the prompt
    * box submitted, or a guess from the screen). Only ever used to decide
@@ -271,7 +282,9 @@ export type BlockChromeEntry = {
   regionLogical: string[] | null;
   /** Why the command cannot be inserted at the prompt again; null: it can. */
   rerunBlocked: string | null;
-  outputText: string;
+  /** What there is to copy of its output. "unreadable": it printed something,
+   * and its rows are gone or can no longer be told from others. */
+  output: "some" | "none" | "unreadable";
   exitCode: number | null;
   meta: BlockMeta;
   lineCount: number;
@@ -412,6 +425,22 @@ function markerAt(terminal: Terminal, row: number): IMarker {
     return dead;
   }
   return terminal.registerMarker(row - (active.baseY + active.cursorY));
+}
+
+function placeAt(terminal: Terminal, pos: { row: number; col: number }): Place {
+  const buf = terminal.buffer.normal;
+  let row = pos.row;
+  while (row > 0 && buf.getLine(row)?.isWrapped) row -= 1;
+  return { line: markerAt(terminal, row), cells: (pos.row - row) * terminal.cols + pos.col };
+}
+
+function whereIs(
+  terminal: Terminal | undefined,
+  place: Place | null,
+): { row: number; col: number } | null {
+  const row = lineOf(place?.line);
+  if (!terminal || !place || row === null) return null;
+  return { row: row + Math.floor(place.cells / terminal.cols), col: place.cells % terminal.cols };
 }
 
 // ---------------------------------------------------------------------------
@@ -778,7 +807,7 @@ export function debugBlockState(sessionId: string): Record<string, unknown> {
     row: lineOf(block.a),
     regionRows: block.regionRows,
     outRow: lineOf(block.out),
-    endRow: lineOf(block.d),
+    endRow: whereIs(terminal, block.d)?.row ?? null,
   });
   return {
     hasTracker: Boolean(tracker),
@@ -805,7 +834,7 @@ export function debugBlockState(sessionId: string): Record<string, unknown> {
       .map((b) => ({
         cmd: b.command,
         promptLine: lineOf(b.a),
-        endLine: lineOf(b.d),
+        endLine: whereIs(terminal, b.d)?.row ?? null,
         exit: b.exitCode,
       })),
     pending: tracker?.pending.length ?? 0,
@@ -931,6 +960,192 @@ export function rerunBlock(sessionId: string, blockId: string): boolean {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// The text of a block. Output is read from the terminal when it is asked for:
+// no copy of it is kept, so what is gone from the terminal is gone.
+
+/** Text of a block, with what there is to say about it. */
+export interface BlockText {
+  text: string;
+  /** Whether the command is in it, and whether that is all of the command. */
+  command: "whole" | "part" | null;
+  /** What it holds of the output; null when none was asked for. */
+  output: {
+    lines: number;
+    /** The command still runs. */
+    soFar: boolean;
+    /** Earlier lines left the scrollback. */
+    startGone: boolean;
+    /** Later lines were cleared from the screen. */
+    endGone: boolean;
+  } | null;
+}
+
+/** A block and its place in the list. The command that runs has the place
+ * behind the last one. */
+function findBlock(tracker: BlockTracker, id: string): { block: Block; index: number } | null {
+  const index = tracker.blocks.findIndex((b) => b.id === id);
+  if (index >= 0) return { block: tracker.blocks[index], index };
+  const running = tracker.live?.block;
+  return running?.id === id ? { block: running, index: tracker.blocks.length } : null;
+}
+
+/**
+ * The command of a block, its output as it stands in the terminal now, or
+ * both with a blank line between them. null when there is no such text: the
+ * command is not known, or the rows of the output are gone or can no longer
+ * be told from others.
+ */
+export function getBlockText(
+  sessionId: string,
+  blockId: string,
+  what: "command" | "output" | "both",
+): BlockText | null {
+  const tracker = trackers.get(sessionId);
+  const terminal = getTerminalInstance(sessionId);
+  const found = tracker ? findBlock(tracker, blockId) : null;
+  if (!tracker || !terminal || !found) return null;
+  const { block, index } = found;
+
+  let command: BlockText["command"] = null;
+  if (what !== "output") {
+    if (block.command.trim() === "") return null;
+    command = block.incomplete ? "part" : "whole";
+  }
+  if (what === "command") return { text: block.command, command, output: null };
+
+  if (block.kind !== "command") return null;
+  const grid = gridOf(terminal);
+  const a = lineOf(block.a);
+  let typedEnd: number | null = null;
+  if (a !== null && block.regionLogical) {
+    typedEnd = verifyRegion(grid, a, block.regionLogical);
+    // Something else was drawn there: the marks are not where the rows are.
+    if (typedEnd === null) return null;
+  }
+  const now = outputNow(terminal, tracker, block, index, typedEnd);
+  if (!now) return null;
+  const output = joinOutput(grid, now, !block.running);
+  if (output === "" && (now.startGone || now.endGone)) return null;
+  return {
+    text: command ? [block.command, output].filter(Boolean).join("\n\n") : output,
+    command,
+    output: {
+      lines: output === "" ? 0 : output.split("\n").length,
+      soFar: block.running,
+      startGone: now.startGone,
+      endGone: now.endGone,
+    },
+  };
+}
+
+interface OutputNow extends OutputRows {
+  startGone: boolean;
+  endGone: boolean;
+}
+
+/**
+ * Where a command's output stands now; null when that is not known any more.
+ * Its ends are known by markers, which move with their rows and go with them:
+ * the scrollback drops its oldest rows, and clearing the screen drops what is
+ * on it. Where one is gone, what stands next to the output is its end.
+ *
+ * `index` is the block's place in the list (see `findBlock`). `typedEnd` is
+ * the last row of its typed line, where that was looked up just now.
+ */
+function outputNow(
+  terminal: Terminal,
+  tracker: BlockTracker,
+  block: Block,
+  index: number,
+  typedEnd: number | null,
+): OutputNow | null {
+  const a = lineOf(block.a);
+  const out = lineOf(block.out);
+  let from: number;
+  let startGone = false;
+  if (out !== null) {
+    // The command can have started when there was no row below its line yet.
+    from = typedEnd === null ? out : Math.max(out, typedEnd + 1);
+  } else if (a !== null) {
+    from = typedEnd === null ? a + block.regionRows : typedEnd + 1;
+  } else {
+    const above = endAbove(terminal, tracker, index);
+    if (above === null) return null;
+    from = above;
+    startGone = above === 0 && scrollbackFull(terminal);
+  }
+
+  // A prompt never starts above the end of the command before it, so this is
+  // also where the next block starts.
+  const end = block.running
+    ? { row: cursorOf(terminal).row, col: terminal.cols }
+    : whereIs(terminal, block.d);
+  const until = end ?? startBelow(tracker, index);
+  return until && { from, endRow: until.row, endCol: until.col, startGone, endGone: !end };
+}
+
+/** The first row below what stands above a block; null when it is not known
+ * where that ends. */
+function endAbove(terminal: Terminal, tracker: BlockTracker, index: number): number | null {
+  for (let i = index - 1; i >= 0; i--) {
+    const above = tracker.blocks[i];
+    const end = whereIs(terminal, above.d);
+    if (end) return end.col > 0 ? end.row + 1 : end.row;
+    const a = lineOf(above.a);
+    if (a !== null && above.kind === "promptOnly") return a + above.regionRows;
+    if (a !== null || lineOf(above.out) !== null) return null;
+  }
+  return 0;
+}
+
+/** Where the next block or the prompt below a block starts; null when that is
+ * not known. */
+function startBelow(tracker: BlockTracker, index: number): { row: number; col: number } | null {
+  for (let i = index + 1; i < tracker.blocks.length; i++) {
+    const { a, aCol, out, d } = tracker.blocks[i];
+    const row = lineOf(a);
+    if (row !== null) return { row, col: aCol };
+    if (lineOf(out) !== null || lineOf(d?.line) !== null) return null;
+  }
+  const { live } = tracker;
+  const row = lineOf(live?.a);
+  return live && row !== null ? { row, col: live.aCol } : null;
+}
+
+/** The terminal drops its oldest row for every new one. */
+function scrollbackFull(terminal: Terminal): boolean {
+  return terminal.buffer.normal.length >= terminal.rows + (terminal.options.scrollback ?? 0);
+}
+
+/** Rows at the end of an output that are searched for text when it ends. */
+const PRINTED_LOOK = 200;
+
+/** Keeps whether a command that ended printed anything but blanks. */
+function notePrinted(terminal: Terminal, tracker: BlockTracker, block: Block): void {
+  const now = outputNow(terminal, tracker, block, tracker.blocks.indexOf(block), null);
+  const from = now && Math.max(now.from, now.endRow - PRINTED_LOOK);
+  block.printed =
+    !now || from !== now.from || joinOutput(gridOf(terminal), { ...now, from }) !== "";
+}
+
+/** What there is to copy of a block's output. Asked for every block whenever
+ * the chrome is drawn, so it reads one row at most. */
+function outputOf(
+  terminal: Terminal | undefined,
+  tracker: BlockTracker,
+  block: Block,
+  index: number,
+): BlockChromeEntry["output"] {
+  if (block.kind !== "command" || !(block.running || block.printed)) return "none";
+  const now = terminal ? outputNow(terminal, tracker, block, index, null) : null;
+  if (!terminal || !now) return "unreadable";
+  const last = now.endCol > 0 ? now.endRow : now.endRow - 1;
+  if (!block.running) return now.from <= last ? "some" : "unreadable";
+  const onLast = now.from === last && gridOf(terminal).rowText(last) !== "";
+  return now.from < last || onLast ? "some" : "none";
+}
+
 /**
  * The finished blocks that something newer was drawn over. A row that is
  * erased in place keeps its markers (`clear` inside tmux does that to the top
@@ -949,8 +1164,10 @@ function drawnOver(tracker: BlockTracker): Set<Block> {
 }
 
 function entryOf(
+  terminal: Terminal | undefined,
   tracker: BlockTracker,
   block: Block,
+  index: number,
   cursorRow: number | undefined,
   gone: { count: number; over: Set<Block> },
 ): BlockChromeEntry {
@@ -966,10 +1183,10 @@ function entryOf(
   } else {
     promptLine = a;
     commandLine = a + block.regionRows - 1;
-    const d = lineOf(block.d);
+    const end = whereIs(terminal, block.d);
     if (block.running) endLine = Math.max(commandLine, cursorRow ?? commandLine);
-    else if (block.kind === "promptOnly" || d === null) endLine = commandLine;
-    else endLine = Math.max(commandLine, block.dCol > 0 ? d : d - 1);
+    else if (block.kind === "promptOnly" || end === null) endLine = commandLine;
+    else endLine = Math.max(commandLine, end.col > 0 ? end.row : end.row - 1);
   }
   const failed = block.exitCode !== null && block.exitCode !== 0;
   return {
@@ -996,7 +1213,7 @@ function entryOf(
     coverable: block.coverable,
     regionLogical: block.regionLogical,
     rerunBlocked: rerunBlockedBy(tracker, block),
-    outputText: block.outputText,
+    output: outputOf(terminal, tracker, block, index),
     exitCode: block.exitCode,
     meta: {
       cwd: block.cwd,
@@ -1019,9 +1236,11 @@ export function getBlockChromeSnapshot(
   // `terminal.clear()` is followed by no byte: the prompt is found again here.
   if (terminal && live) reanchorIfLost(terminal, tracker, live);
   const gone = { count: 0, over: drawnOver(tracker) };
-  const blocks = tracker.blocks.map((b) => entryOf(tracker, b, cursorRow, gone));
+  const entry = (block: Block, index: number): BlockChromeEntry =>
+    entryOf(terminal, tracker, block, index, cursorRow, gone);
+  const blocks = tracker.blocks.map(entry);
   if (live?.block) {
-    blocks.push(entryOf(tracker, live.block, cursorRow, gone));
+    blocks.push(entry(live.block, tracker.blocks.length));
   } else if (live && cursorRow !== undefined) {
     const a = lineOf(live.a);
     // Where the shell marked the start of its prompt the live entry starts
@@ -1048,7 +1267,7 @@ export function getBlockChromeSnapshot(
         a !== null && live.aCol === 0 && live.promptText !== null && mirrorOrigin(tracker, live) !== null,
       regionLogical: live.verified ? live.promptText : null,
       rerunBlocked: "Nothing ran here.",
-      outputText: "",
+      output: "none",
       exitCode: null,
       meta: {
         cwd: getTerminalCwd(sessionId),
@@ -1280,8 +1499,7 @@ function endPromptWithoutCommand(
     coverable: true,
     out: null,
     d: null,
-    dCol: 0,
-    outputText: "",
+    printed: false,
     hint: "",
     ahead: false,
     anchors: null,
@@ -1340,27 +1558,26 @@ function readPrompt(
   const top = topOfLines(grid, pos.row, height, aRow);
   live.passed += top - aRow;
   if (!inPlace && (far || live.aCol > 0)) live.outran = true;
-  if (live.outran) {
-    extendOutput(terminal, tracker, top - live.passed, top);
-    live.passed = 0;
-  }
   if (!live.aTaken) live.a.dispose();
   live.a = markerAt(terminal, top);
   live.aCol = 0;
   live.aTaken = false;
+  if (live.outran) {
+    extendOutput(terminal, tracker, top - live.passed, top);
+    live.passed = 0;
+  }
   return text.slice(-height);
 }
 
 /** The command that seemed to end on row `from` goes on to row `to`. */
 function extendOutput(terminal: Terminal, tracker: BlockTracker, from: number, to: number): void {
   const block = tracker.blocks.at(-1);
-  if (!block || block.kind !== "command" || lineOf(block.d) !== from) return;
+  if (!block || block.kind !== "command") return;
+  if (whereIs(terminal, block.d)?.row !== from) return;
   if (block.ahead && !block.verified) readAhead(terminal, block);
-  block.d?.dispose();
-  block.d = markerAt(terminal, to);
-  block.dCol = 0;
-  const out = lineOf(block.out);
-  block.outputText = out === null ? "" : joinOutput(gridOf(terminal), out, to, 0);
+  block.d?.line.dispose();
+  block.d = placeAt(terminal, { row: to, col: 0 });
+  notePrinted(terminal, tracker, block);
 }
 
 function setEndOfPrompt(
@@ -1610,8 +1827,7 @@ function commandStarted(
     coverable: false,
     out: null,
     d: null,
-    dCol: 0,
-    outputText: "",
+    printed: false,
     hint: "",
     ahead,
     anchors: {
@@ -1735,7 +1951,7 @@ function disposeBlock(block: Block | undefined): void {
   if (!block) return;
   block.a.dispose();
   block.out?.dispose();
-  block.d?.dispose();
+  block.d?.line.dispose();
   block.anchors?.b?.marker.dispose();
   block.anchors?.c?.dispose();
 }
@@ -1767,18 +1983,17 @@ function closeBlock(
   block.running = false;
   block.exitCode = exitCode;
   block.endedAt = at;
-  block.d = markerAt(terminal, pos.row);
-  block.dCol = pos.col;
+  block.d = placeAt(terminal, pos);
   block.anchors?.b?.marker.dispose();
   block.anchors?.c?.dispose();
   block.anchors = null;
-  const out = lineOf(block.out);
-  const d = lineOf(block.d);
-  block.outputText =
-    out === null || d === null ? "" : joinOutput(gridOf(terminal), out, d, block.dCol);
   if (tracker.live?.block === block) tracker.live.block = null;
-  if (discard) disposeBlock(block);
-  else pushBlock(tracker, block);
+  if (discard) {
+    disposeBlock(block);
+    return;
+  }
+  pushBlock(tracker, block);
+  notePrinted(terminal, tracker, block);
 }
 
 /** Command end. An exit status of null means the shell did not say. */

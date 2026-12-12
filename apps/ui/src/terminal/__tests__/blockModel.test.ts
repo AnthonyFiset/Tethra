@@ -291,13 +291,15 @@ test("a prompt drawn again has as many lines as it had, none above what was ther
 test("output is read as lines of text", async (t) => {
   const wrapped = await gridAfter(t, "z02_wrapped");
   assert.equal(wrapped.isWrapped(3), true);
-  assert.equal(joinOutput(wrapped, 2, 4, 0).split("\n").length, 1);
+  assert.equal(joinOutput(wrapped, { from: 2, endRow: 4, endCol: 0 }).split("\n").length, 1);
   const partial = await gridAfter(t, "z10_partial");
   assert.ok(partial.rowText(1).startsWith("foo%"));
-  assert.equal(joinOutput(partial, 1, 2, 0), "foo");
+  assert.equal(joinOutput(partial, { from: 1, endRow: 2, endCol: 0 }), "foo");
+  // Such a sign is zsh's only where the command has ended.
+  assert.equal(joinOutput(partial, { from: 1, endRow: 2, endCol: 0 }, false), "foo%");
   const bash = await gridAfter(t, "b05_partial");
-  assert.equal(joinOutput(bash, 1, 1, 3), "foo");
-  assert.equal(joinOutput(bash, 1, 1, 0), "");
+  assert.equal(joinOutput(bash, { from: 1, endRow: 1, endCol: 3 }), "foo");
+  assert.equal(joinOutput(bash, { from: 1, endRow: 1, endCol: 0 }), "");
 });
 
 // The drawing plan, on a made-up grid: three blocks and a live prompt.
@@ -318,7 +320,7 @@ function entry(over: Partial<BlockChromeEntry>): BlockChromeEntry {
   return {
     id: "block-1", kind: "ok", entry: "command", status: "ok", running: false, verified: true,
     promptLine: 0, commandLine: 0, endLine: 0, commandText: "ls", source: "shell", incomplete: false,
-    coverable: true, regionLogical: null, rerunBlocked: null, outputText: "", exitCode: 0,
+    coverable: true, regionLogical: null, rerunBlocked: null, output: "none", exitCode: 0,
     meta: { startedAt: 0 }, lineCount: 1, ...over,
   };
 }

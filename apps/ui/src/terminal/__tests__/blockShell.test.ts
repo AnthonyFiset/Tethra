@@ -21,6 +21,7 @@ import {
 } from "../blocks";
 import {
   cursorRow,
+  outputs,
   replacedRows,
   rowText,
   screenText,
@@ -276,12 +277,10 @@ test("where the screen shows other text than the shell ran, that is counted", as
 });
 
 test("a command's output is its rows as text: wraps joined, no end-of-line mark, cut where it ended", async (t) => {
-  const output = async (name: string): Promise<string[]> => {
+  const output = async (name: string): Promise<Array<string | null>> => {
     const replay = await open(t, name);
     await replay.play();
-    return (getBlockChromeSnapshot(replay.sessionId)?.blocks ?? [])
-      .filter((b) => b.entry === "command")
-      .map((b) => b.outputText);
+    return outputs(replay.sessionId);
   };
   // 163 characters of output on a terminal 100 wide: one line, not two.
   assert.deepEqual(await output("z02_wrapped"), [LONG.slice(5), "after"]);

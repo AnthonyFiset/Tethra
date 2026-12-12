@@ -3,7 +3,12 @@
 
 import { writeClipboardText } from "../lib/ipc";
 import type { BlockActionId } from "./blockModel";
-import { rerunBlock, type BlockChromeEntry, type BlockChromeSnapshot } from "./blocks";
+import {
+  getBlockText,
+  rerunBlock,
+  type BlockChromeEntry,
+  type BlockChromeSnapshot,
+} from "./blocks";
 import { armShellInjectGate } from "./inject";
 
 export type BlockMenuRequest = {
@@ -53,37 +58,28 @@ export function blockMenuClosed(): void {
   closed?.onClosed?.();
 }
 
+/** What each of the copying actions copies. */
+const COPIES = { copyCommand: "command", copyOutput: "output", shareBlock: "both" } as const;
+
 /**
  * Carries out a block action for a button or a menu item. Returns false when
- * nothing was done. Whether a command may be inserted at the prompt is not
- * decided here: the model decides (`rerunBlock`), from its own state, so a
- * stale button cannot insert anything.
+ * nothing was done. The text of a block is asked for now, and whether a
+ * command may be inserted at the prompt is not decided here: the model
+ * decides (`rerunBlock`), from its own state, so a stale button cannot insert
+ * anything.
  */
 export function runBlockAction(
   id: BlockActionId,
   block: BlockChromeEntry,
   snapshot: BlockChromeSnapshot,
 ): boolean {
-  switch (id) {
-    case "copyCommand":
-      if (block.commandText === "") return false;
-      void writeClipboardText(block.commandText);
-      return true;
-    case "copyOutput":
-      if (block.outputText === "") return false;
-      void writeClipboardText(block.outputText);
-      return true;
-    case "shareBlock":
-      if (block.commandText === "") return false;
-      void writeClipboardText(
-        [block.commandText, block.outputText].filter(Boolean).join("\n\n"),
-      );
-      return true;
-    case "rerun":
-      if (block.rerunBlocked !== null) return false;
-      armShellInjectGate();
-      return rerunBlock(snapshot.sessionId, block.id);
-    default:
-      return false;
+  if (id === "rerun") {
+    if (block.rerunBlocked !== null) return false;
+    armShellInjectGate();
+    return rerunBlock(snapshot.sessionId, block.id);
   }
+  const copied = getBlockText(snapshot.sessionId, block.id, COPIES[id]);
+  if (!copied || copied.text === "") return false;
+  void writeClipboardText(copied.text);
+  return true;
 }

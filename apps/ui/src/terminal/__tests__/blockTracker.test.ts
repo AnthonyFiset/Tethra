@@ -15,7 +15,7 @@ import {
   setBlockRerunHandler,
 } from "../blocks";
 import { markAgentLaunched } from "../registry";
-import { replacedRows, seenBlocks, statusRails } from "./blockInspect";
+import { outputs, replacedRows, seenBlocks, statusRails } from "./blockInspect";
 import { RECORDING_KEY } from "./blockRecordingsShell";
 import { openMarkedReplay, type MarkedReplay } from "./blockReplay";
 
@@ -247,7 +247,7 @@ test("what the shell prints above a prompt is never a part of the output before 
   await first.feed(ran(null, "echo hi", "hi\r\n", 0));
   await first.feed("\r\n" + mark("A", null) + mark("B", null) + "x\r\n".repeat(12) + "$ ");
   await first.feed(ran(null, "false", "", 1));
-  assert.deepEqual(commands(first.sessionId).map((b) => b.outputText), ["hi", ""]);
+  assert.deepEqual(outputs(first.sessionId), ["hi", ""]);
   assert.deepEqual(statusRails(first.sessionId), [["ok", 0, 1], ["failed", 15, 15]]);
 
   // The marks of a version 2 hook come in their place, also in the middle of
@@ -258,7 +258,7 @@ test("what the shell prints above a prompt is never a part of the output before 
   await keyed.feed(ask + "$ " + mark("B", K));
   await keyed.feed(started(K, "printf abc") + "abc" + mark("D;0", K) + ask);
   await keyed.feed("\r\n[1]+  Done   sleep 1\r\n$ " + mark("B", K));
-  assert.deepEqual(commands(keyed.sessionId).map((b) => b.outputText), ["abc"]);
+  assert.deepEqual(outputs(keyed.sessionId), ["abc"]);
   assert.deepEqual(replacedRows(keyed.sessionId), [["header", 0, 0], ["live", 3, 3]]);
 });
 
@@ -291,7 +291,7 @@ for (const [how, late, inLine, kept] of [
       await replay.feed(started(null, "false") + mark("D;1", null) + prompt(null));
       // It is the rest of the output where it cannot be anything else; a few
       // whole rows can be what the shell prints above a prompt.
-      assert.deepEqual(commands(id).map((b) => b.outputText), [ALL_ROWS.slice(0, kept).join("\n"), ""]);
+      assert.deepEqual(outputs(id), [ALL_ROWS.slice(0, kept).join("\n"), ""]);
       assert.deepEqual(commands(id).map((b) => b.endLine), [kept, 41]);
       assert.deepEqual(statusRails(id), [["ok", 0, kept], ["failed", 41, 41]]);
     }
@@ -326,7 +326,7 @@ for (const [how, ps] of [["one line", "$ "], ["two lines", "~/proj\r\n$ "]] as c
     await replay.feed(end + "cat <<E\r\n" + lines + started(null, "> E") + "line\r\n".repeat(12) + end);
     const h = ps.split("\n").length;
     assert.deepEqual(statusRails(id), [["ok", 0, h - 1], ["ok", h, 2 * h + 3], ["ok", 2 * h + 4, 3 * h + 28]]);
-    assert.deepEqual(commands(id).map((b) => b.outputText), ["", "1\n2", "line\n".repeat(12).trimEnd()]);
+    assert.deepEqual(outputs(id), ["", "1\n2", "line\n".repeat(12).trimEnd()]);
   });
 }
 
@@ -370,7 +370,7 @@ test("an end of prompt that arrives at the start of a row is looked at again", a
     await type(replay, "\r\n" + mark("C;cmdline_url=false", K) + mark("D;1", K) + ask + "$ " + mark("B", K));
     assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 41, 41], ["live", 42, 42]]);
     assert.deepEqual(statusRails(replay.sessionId), [["ok", 0, kept], ["failed", 41, 41]]);
-    assert.deepEqual(commands(replay.sessionId).map((b) => b.outputText), [ALL_ROWS.slice(0, kept).join("\n"), ""]);
+    assert.deepEqual(outputs(replay.sessionId), [ALL_ROWS.slice(0, kept).join("\n"), ""]);
   }
 
   // A prompt that ends with a line break: the mark stands where it belongs.
@@ -466,10 +466,16 @@ test("a command start that arrives on the typed row, or before the line is there
   ]) {
     const replay = await open(t, K);
     await replay.feed(ask + line);
-    const block = commands(replay.sessionId)[0];
-    assert.deepEqual([block.commandText, block.outputText], ["echo hi", "hi"], how);
+    assert.equal(commands(replay.sessionId)[0].commandText, "echo hi", how);
+    assert.deepEqual(outputs(replay.sessionId), ["hi"], how);
     assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 1], ["live", 3, 4]], how);
     assert.deepEqual(statusRails(replay.sessionId), [["ok", 0, 2]], how);
+
+    // On the last row of the window there is no row below the line yet.
+    const full = await open(t, K);
+    await full.feed("x\r\n".repeat(22) + ask + line);
+    assert.deepEqual(outputs(full.sessionId), ["hi"], `${how}, on the last row`);
+    assert.deepEqual(statusRails(full.sessionId), [["ok", 22, 24]], `${how}, on the last row`);
   }
 });
 
@@ -483,7 +489,7 @@ test("a command whose start came ahead of its line takes the line as it is on sc
   await narrow.feed(prompt(null));
   await narrow.feed(start + "echo one two three four\r\none two three four\r\n" + end(0));
   assert.deepEqual(statusRails(narrow.sessionId), [["ok", 0, 2]]);
-  assert.deepEqual(commands(narrow.sessionId).map((b) => b.outputText), ["one two three four"]);
+  assert.deepEqual(outputs(narrow.sessionId), ["one two three four"]);
 
   // All of its marks came ahead of it, and those of the next prompt too.
   const quick = await open(t, null);
@@ -509,7 +515,8 @@ test("a report that comes behind an unfinished line of output leaves that line t
   // the last command of it when all of them have run.
   const report = mark("C;late=1;p=1;cmdline_url=printf%20abc", K);
   await replay.feed(" echo a; printf abc\r\na\r\nabc" + report + mark("D;0", K) + ask);
-  assert.deepEqual(commands(replay.sessionId).map((b) => [b.incomplete, b.outputText]), [[true, "abc"]]);
+  assert.deepEqual(commands(replay.sessionId).map((b) => b.incomplete), [true]);
+  assert.deepEqual(outputs(replay.sessionId), ["abc"]);
   assert.deepEqual(statusRails(replay.sessionId), [["ok", 0, 1]]);
   assert.deepEqual(replacedRows(replay.sessionId), []);
 });

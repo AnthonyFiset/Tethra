@@ -4,7 +4,7 @@
 
 import type { Terminal } from "@xterm/xterm";
 
-import { debugBlockState, getBlockChromeSnapshot } from "../blocks";
+import { debugBlockState, getBlockChromeSnapshot, getBlockText } from "../blocks";
 
 export interface SeenBlock {
   /** "command", or "promptOnly" for a prompt that was left without running anything. */
@@ -29,6 +29,14 @@ export function seenBlocks(sessionId: string): SeenBlock[] {
       rows: b.promptLine < 0 ? null : [b.promptLine, b.commandLine],
       exit: b.exitCode,
     }));
+}
+
+/** What copying the output of each command gives, oldest first; null where
+ * there is nothing to read it from. */
+export function outputs(sessionId: string): Array<string | null> {
+  return (getBlockChromeSnapshot(sessionId)?.blocks ?? [])
+    .filter((b) => b.entry === "command")
+    .map((b) => getBlockText(sessionId, b.id, "output")?.text ?? null);
 }
 
 interface Planned {
