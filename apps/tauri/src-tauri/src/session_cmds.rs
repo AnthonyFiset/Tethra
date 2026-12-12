@@ -219,7 +219,11 @@ where
 /// shell that this command starts. A tmux session that was there before has
 /// another shell, with the secret it got when it was made. So the session is
 /// asked, beside the terminal, which takes as long as its shell needs to draw
-/// the first prompt or a little longer.
+/// the first prompt or a little longer. Both begin with the start-up files of
+/// the account's login shell, so a host that is slow with the answer is as
+/// slow with the terminal: the time to answer begins when there is something
+/// to show. A session that gave no answer is not believed for as long as the
+/// tab is open, and the window gets to see its key.
 ///
 /// `output` is the terminal's, and comes back with everything that the host
 /// has sent meanwhile still in it.
@@ -229,18 +233,23 @@ pub(crate) async fn mark_key(
     given: Option<SessionSecret>,
     output: mpsc::Receiver<Bytes>,
 ) -> (Option<MarkKey>, mpsc::Receiver<Bytes>) {
-    let report = pane_report(mux_session, |script, limit| async move {
-        side.exec(&script, limit).await
+    let report = pane_report(mux_session, |script, _limit| async move {
+        side.exec(&script, KEY_LIMIT).await
     });
-    let (report, output) = beside(report, output).await;
+    let (report, output) = beside(report, output, PANE_STATE_LIMIT).await;
+    let report = report.unwrap_or_else(|| PaneReport::bare(PaneState::Unknown));
     (key_in_force(report, given), output)
 }
+
+/// How long a tab waits for its key on a host that shows nothing at all.
+const KEY_LIMIT: Duration = Duration::from_secs(10);
 
 /// How much of a terminal's output is kept while its host is asked something.
 const KEPT_LIMIT: usize = 16 << 20;
 
 /// Wait for `answer`, which comes over the connection that also carries
-/// `output`.
+/// `output`, but not longer than `patience` once there is output or the end
+/// of it.
 ///
 /// That connection stands still once the queue of `output` is full and nobody
 /// takes anything from it: for the answer, and for every other terminal on it.
@@ -251,16 +260,25 @@ const KEPT_LIMIT: usize = 16 << 20;
 async fn beside<T>(
     answer: impl Future<Output = T>,
     mut output: mpsc::Receiver<Bytes>,
-) -> (T, mpsc::Receiver<Bytes>) {
+    patience: Duration,
+) -> (Option<T>, mpsc::Receiver<Bytes>) {
     let mut answer = pin!(answer);
     let mut look = tokio::time::interval(Duration::from_millis(5));
+    let mut since = None;
     let (mut early, mut kept) = (Vec::new(), 0);
     let answer = loop {
         tokio::select! {
             biased;
-            answer = &mut answer => break answer,
-            _ = look.tick(), if kept < KEPT_LIMIT => {
-                while output.len() > output.max_capacity() / 2
+            answer = &mut answer => break Some(answer),
+            _ = look.tick() => {
+                if since.is_none() && (!output.is_empty() || output.is_closed()) {
+                    since = Some(Instant::now());
+                }
+                if since.is_some_and(|since| since.elapsed() >= patience) {
+                    break None;
+                }
+                while kept < KEPT_LIMIT
+                    && output.len() > output.max_capacity() / 2
                     && let Ok(data) = output.try_recv()
                 {
                     kept += data.len();
@@ -769,8 +787,8 @@ mod tests {
                 terminal.send(text.into()).await.expect("still there");
             }
         });
-        let asked = tokio::time::timeout(Duration::from_secs(2), beside(answer, output)).await;
-        let (answer, mut output) = asked.expect("the host gets its answer through");
+        let (answer, mut output) = beside(answer, output, Duration::from_secs(2)).await;
+        let answer = answer.expect("the host gets its answer through");
         assert_eq!(answer, Ok("the key"));
         let mut read = Vec::new();
         while let Some(data) = output.recv().await {
@@ -794,6 +812,37 @@ mod tests {
         }
     }
 
+    /// The time to answer is counted from the moment there is something to show.
+    /// A host that needs long for both is asked to the end, and one that shows
+    /// its terminal and does not answer keeps nobody waiting.
+    #[tokio::test]
+    async fn the_time_to_answer_begins_with_the_output() {
+        const PATIENCE: Duration = Duration::from_millis(400);
+        let later = |factor| tokio::time::sleep(PATIENCE * factor);
+        let started = Instant::now();
+
+        let (terminal, output) = mpsc::channel(8);
+        let (answer, _output) = beside(later(3), output, PATIENCE).await;
+        assert_eq!(answer, Some(()), "nothing was shown before it");
+
+        // Output, and the end of a terminal that had none.
+        for data in [Some(Bytes::from_static(b"ready")), None] {
+            let (terminal, output) = mpsc::channel(8);
+            let asked = Instant::now();
+            if let Some(data) = data.clone() {
+                terminal.try_send(data).expect("room");
+            } else {
+                drop(terminal);
+            }
+            let (answer, mut output) = beside(later(60), output, PATIENCE).await;
+            assert_eq!(answer, None, "{data:?}");
+            assert!(asked.elapsed() >= PATIENCE, "{data:?}");
+            assert_eq!(output.try_recv().ok(), data);
+        }
+        assert!(started.elapsed() < PATIENCE * 30);
+        drop(terminal);
+    }
+
     /// The end of a terminal whose output was kept is as good as any other:
     /// the sender hears that nobody listens, and the reader that nobody sends.
     #[tokio::test]
@@ -804,7 +853,7 @@ mod tests {
         }
         let answer = tokio::time::sleep(Duration::from_millis(50));
         let sender = terminal.clone();
-        let ((), mut output) = beside(answer, output).await;
+        let (_, mut output) = beside(answer, output, Duration::from_secs(2)).await;
         drop(terminal);
         output.recv().await.expect("the first");
         drop(output);
