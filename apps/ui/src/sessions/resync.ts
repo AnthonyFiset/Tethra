@@ -9,7 +9,9 @@
  * is missing. Where that is not certain, the old screen goes to the scrollback
  * as it is, and one line says that output may be missing there.
  *
- * Pure: it works on rows of text and says what to do.
+ * Pure: it works on rows of text and says what to do. The native engine goes by
+ * the same rule, in `crates/terminal-metal/src/resync.rs`: the two have to agree,
+ * so what is changed here is changed there as well, with its tests.
  */
 
 /** A screen as text, without the spaces at the end of its rows. */

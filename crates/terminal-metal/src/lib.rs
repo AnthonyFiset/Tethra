@@ -7,6 +7,8 @@
 //!   search, OSC 52). The shell's marks come from the app's output pump.
 //! - `prefilter`: rewrites the few sequences that the emulator takes otherwise
 //!   than xterm does, before it reads them.
+//! - `resync`: what becomes of the screen of a session that has
+//!   lost its connection and gets another one.
 //! - `theme`: the colors the UI sends: the ANSI colors, the cursor, highlights.
 //! - `text_colors`: which color a character is drawn in, so that it can be read.
 //! - `fonts` (macOS): JetBrains Mono, which comes with the crate, and the fonts
@@ -28,6 +30,7 @@ pub mod geometry;
 pub mod panic_guard;
 pub mod paste;
 pub mod prefilter;
+pub mod resync;
 pub mod text_colors;
 pub mod theme;
 pub mod vt;
@@ -51,6 +54,7 @@ mod stub;
 pub use clipboard::{Clipboard, ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
 pub use geometry::TerminalRect;
 pub use paste::{PasteOutcome, PasteReason};
+pub use resync::PaneActivity;
 pub use theme::NativePalette;
 
 #[cfg(target_os = "macos")]
