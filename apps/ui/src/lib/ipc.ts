@@ -1195,6 +1195,14 @@ export function listMuxSessions(hostId: string): Promise<MuxSessionDto[]> {
   return invoke("list_mux_sessions", { hostId });
 }
 
+/**
+ * Ends the session of a tab that was closed at its prompt, unless the host
+ * sees more in it than that prompt. Resolves to `false` when it goes on.
+ */
+export function endIdleMuxSession(hostId: string, muxSession: string): Promise<boolean> {
+  return invoke("end_idle_mux_session", { hostId, muxSession });
+}
+
 export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
 
 /**

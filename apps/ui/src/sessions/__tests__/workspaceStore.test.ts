@@ -80,7 +80,8 @@ function aWindow(t: TestContext) {
       log.push(`close ${sessionId}`);
       alive.delete(sessionId);
     },
-    endShell: (pane) => log.push(`end ${pane.muxName}`),
+    endShell: (pane, onlyIdle) =>
+      log.push(`end ${pane.muxName}${onlyIdle ? " if nothing runs in it" : ""}`),
     shellOver: (pane) => shellsOver.push(pane.id),
     runs: (pane) => running.has(pane.sessionId ?? ""),
   });
@@ -237,7 +238,7 @@ test("closing an idle tab ends its session and the shell its host keeps, once it
   await win.pass(9_999);
   assert.deepEqual(win.since(), [], "for ten seconds nothing is touched");
   await win.pass(1);
-  assert.deepEqual(win.since(), [`forget ${a}`, `close ${a}`, "end tethra-a", `forget ${project}`, `close ${project}`]);
+  assert.deepEqual(win.since(), [`forget ${a}`, `close ${a}`, "end tethra-a if nothing runs in it", `forget ${project}`, `close ${project}`]);
   assert.deepEqual([...win.alive], []);
   win.openTab("b");
   const b = await win.last("b").answer();

@@ -66,6 +66,7 @@ import {
   closeTerminal,
   deleteHost,
   deleteProject,
+  endIdleMuxSession,
   endRunningSession,
   killMuxSession,
   listAgents,
@@ -1825,11 +1826,22 @@ function Workspace({
       void (kind === "sftp" ? closeSftp(sessionId) : closeTerminal(sessionId)).catch(
         () => undefined,
       ),
-    endShell: (pane) => {
-      if (!pane.muxName) return;
-      void endHostSession(pane.hostId, pane.muxName).catch((reason: unknown) =>
+    endShell: (pane, onlyIdle) => {
+      const { hostId, muxName } = pane;
+      if (!muxName) return;
+      const host = hostNameOf.current(pane) ?? displaySafe(pane.title, 60);
+      const end = onlyIdle
+        ? endIdleMuxSession(hostId, muxName).then((ended) => {
+            if (ended) forgetKnown(muxName);
+            else {
+              const text = `Session kept on ${host}. Something may still run in it.`;
+              setTabNote({ text, tone: "quiet" });
+            }
+          })
+        : endHostSession(hostId, muxName);
+      void end.catch((reason: unknown) =>
         setTabNote({
-          text: `The session on ${hostNameOf.current(pane) ?? pane.title} could not be ended and may still run. ${displaySafe(String(reason), 200)}`,
+          text: `The session on ${host} could not be ended and may still run. ${displaySafe(String(reason), 200)}`,
           tone: "danger",
         }),
       );

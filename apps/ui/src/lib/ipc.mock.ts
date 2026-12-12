@@ -2068,6 +2068,18 @@ function mockKillMux(hostId: string | undefined, name: string): Promise<void> {
   return Promise.resolve();
 }
 
+/** One whose list entry names a program that is no shell goes on. */
+export async function endIdleMuxSession(hostId: string, muxSession: string): Promise<boolean> {
+  const there = muxSessions.get(hostId) ?? [];
+  const listed = Array.isArray(there) && there.find(({ name }) => name === muxSession);
+  if (listed && !/^(ba|z|fi)?sh$/.test(listed.command)) {
+    muxCalls.push(`keep ${muxSession}`);
+    return false;
+  }
+  await mockKillMux(hostId, muxSession);
+  return true;
+}
+
 /** Mock only: the sessions whose pane the app has asked about, in order. */
 export function mockPaneStateQueries(): string[] {
   return [...paneStateQueries];

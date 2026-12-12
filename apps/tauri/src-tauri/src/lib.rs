@@ -1794,6 +1794,7 @@ pub fn run() {
             session_cmds::mux_pane_state,
             session_cmds::probe_session,
             mux::list_mux_sessions,
+            mux::end_idle_mux_session,
             // endregion: sessions
 
             // region: term-core

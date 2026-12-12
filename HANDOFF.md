@@ -98,6 +98,7 @@ Closing a tab, by its ×, ⌘W or the menu (`apps/ui/src/sessions/closeDecision.
 
 - A project's or an agent's tab **detaches**. Kill in the list of running ones ends its session.
 - A plain host tab at its prompt ends its tmux session, ten seconds later. Until then ⇧⌘T brings it back.
+  The host looks once more then: a session with another window or a program in it goes on.
 - Where a program runs, Tethra asks first, or does what Settings → Terminal says. What it cannot see
   (no connection, no answer within 1.5 s) is **never ended**: the session is kept.
 - What a host has kept is counted on its card, with Reattach and End. The host is asked only then.

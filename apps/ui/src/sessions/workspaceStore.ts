@@ -48,8 +48,11 @@ export interface WorkspacePorts<Opened extends OpenedSession = OpenedSession> {
   over: (pane: Pane) => void;
   /** Ends a session at the backend, and whatever is left there of one that has ended. */
   close: (kind: PaneKind, sessionId: string) => void;
-  /** Ends the shell that the pane's host keeps in tmux. */
-  endShell: (pane: Pane) => void;
+  /**
+   * Ends the shell that the pane's host keeps in tmux. `onlyIdle`: the user
+   * was not asked, so it goes on if the host sees something else in it.
+   */
+  endShell: (pane: Pane, onlyIdle: boolean) => void;
   /** The shell of the pane has ended by itself, and no host keeps it. */
   shellOver?: (pane: Pane) => void;
   /** Whether a program is known to run in the pane's session at this moment. */
@@ -200,15 +203,20 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
       if (shellIsOver(because)) this.#ports.shellOver?.(pane);
     }
     if (because.t === "closePanes" || because.t === "letGo") this.#close(pane);
-    if (ends) this.#ports.endShell(pane);
+    if (ends) this.#ports.endShell(pane, ends === "idle");
   }
 
-  #endsNow(pane: Pane, shells: "end" | "keep" | undefined, verdict?: CloseVerdict): boolean {
+  #endsNow(
+    pane: Pane,
+    shells: "end" | "keep" | undefined,
+    verdict?: CloseVerdict,
+  ): "asked" | "idle" | false {
     if (!endsWithTab(pane) || shells === "keep") return false;
-    if (shells === "end" || verdict === "endAsked") return true;
+    if (shells === "end" || verdict === "endAsked") return "asked";
     // It was at its prompt when it was closed. Only while it is in view does
     // that still hold, and a line entered just before may have begun since.
-    return verdict === "end" && pane.status.s === "connected" && !this.#ports.runs?.(pane);
+    const idle = verdict === "end" && pane.status.s === "connected" && !this.#ports.runs?.(pane);
+    return idle && "idle";
   }
 
   #wants(id: string, gen: number): Pane | undefined {
@@ -290,6 +298,8 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
     const left = this.#underWay.get(attempt);
     if (left?.because.t !== "closePanes") return;
     const { pane } = left;
-    if (endsWithTab(pane) && !pane.everConnected && !pane.restored) this.#ports.endShell(pane);
+    if (endsWithTab(pane) && !pane.everConnected && !pane.restored) {
+      this.#ports.endShell(pane, false);
+    }
   }
 }

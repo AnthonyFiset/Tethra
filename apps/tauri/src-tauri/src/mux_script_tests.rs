@@ -68,6 +68,11 @@ fn every_script_finds_tmux_and_names_its_sessions_exactly() {
     }
     let scripts = [
         ("kill", mux_kill_script(SHORT), vec!["'=tethra-lab0'"]),
+        (
+            "kill one of a single pane",
+            mux_kill_single_script(SHORT),
+            vec!["'=tethra-lab0'"],
+        ),
         ("alive", mux_alive_script(SHORT), vec!["'=tethra-lab0'"]),
         ("watch", watch, vec!["\"=$_s\"", "\"=$_s:\""]),
         ("pane state", pane_state, vec!["\"$_t\""]),
@@ -105,6 +110,72 @@ fn a_session_is_not_ended_by_the_start_of_its_name() {
         assert!(has_session(&lab, SHORT), "{}", login.display());
         run(&lab, &login, &mux_kill_script(SHORT));
         assert!(!has_session(&lab, SHORT), "{}", login.display());
+    }
+}
+
+/// A tab shows one pane of its session. Somebody who typed `tmux new-window`
+/// there has more in it than the tab can show.
+#[test]
+fn a_session_with_another_window_does_not_end_with_its_idle_tab() {
+    let Some(lab) = Lab::start() else { return };
+    let Some(bash) = installed("bash") else {
+        return;
+    };
+    let target = format!("={SHORT}:");
+    for login in login_shells() {
+        let end = || run(&lab, &login, &mux_kill_single_script(SHORT));
+        lab.session(LONG, &bash, &lab.home());
+        for another in ["new-window", "split-window"] {
+            lab.session(SHORT, &bash, &lab.home());
+            lab.tmux(&[another, "-d", "-t", &target, "sleep 60"]);
+            let look = run(&lab, &login, &mux_pane_state_script(SHORT).expect("a name"));
+            assert_eq!(parse_pane_state(&look).state, PaneState::Prompt, "{look}");
+
+            assert_eq!(end().trim(), MUX_KEPT, "{another}, {}", login.display());
+            assert!(has_session(&lab, SHORT), "{another}, {}", login.display());
+            run(&lab, &login, &mux_kill_script(SHORT));
+        }
+        lab.session(SHORT, &bash, &lab.home());
+        assert_eq!(end(), "", "{}", login.display());
+        assert!(!has_session(&lab, SHORT), "{}", login.display());
+        assert_eq!(end(), "", "it is gone already: {}", login.display());
+        assert!(has_session(&lab, LONG), "{}", login.display());
+        run(&lab, &login, &mux_kill_script(LONG));
+    }
+}
+
+/// After an update tmux cannot talk to a server that was started before it.
+/// Its sessions go on, so nobody may be told that there are none, or that one
+/// has ended.
+#[cfg(unix)]
+#[test]
+fn a_tmux_that_cannot_reach_its_sessions_does_not_say_that_there_are_none() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(lab) = Lab::start() else { return };
+    let complaint = "protocol version mismatch (client 8, server 7)";
+    let dir = lab.home().join("stand-in");
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let program = dir.join("tmux");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\necho '{complaint}' >&2\nexit 1\n"),
+    )
+    .expect("a stand-in");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("it can be run");
+    let first = format!("{PATH_PRELUDE}PATH=\"{}:$PATH\"\n", dir.display());
+    for login in login_shells() {
+        let says = |script: String| run(&lab, &login, &script.replacen(PATH_PRELUDE, &first, 1));
+        assert_eq!(parse_mux_list(&says(mux_list_script())), None);
+        for script in [mux_kill_script(SHORT), mux_kill_single_script(SHORT)] {
+            assert_eq!(
+                mux_killed(&says(script)),
+                Err(format!("tmux: {complaint}")),
+                "{}",
+                login.display()
+            );
+        }
     }
 }
 
@@ -305,7 +376,7 @@ fn no_command_here_reaches_a_host_by_itself() {
     for way in [".manager", "side_exec(", ".exec(", ".exec_within("] {
         assert!(!source.contains(way), "mux.rs uses `{way}`");
     }
-    assert_eq!(source.matches("run_on_host(").count(), 5);
+    assert_eq!(source.matches("run_on_host(").count(), 7);
 }
 
 /// What runs in a terminal on this machine is read off the system, whatever

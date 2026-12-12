@@ -601,14 +601,57 @@ pub async fn kill_mux_session(
 ) -> Result<(), String> {
     let name = mux_name(&mux_session)?;
     let script = mux_kill_script(name);
-    if let Some(id) = host_id {
+    let said = if let Some(id) = host_id {
         let host_id = parse_uuid(&id, "host")?;
         let what = format!("kill_mux:{name}");
-        run_on_host(&state, host_id, &what, &script, MUX_LIMIT).await?;
+        run_on_host(&state, host_id, &what, &script, MUX_LIMIT).await?
     } else {
-        run_local_script(&script).await?;
+        run_local_script(&script).await?
+    };
+    mux_killed(&said)
+}
+
+/// Ends the session of a tab that was closed at its prompt, if there is still
+/// nothing in it but that prompt. `false`: it goes on.
+///
+/// A tab shows one pane. What runs in another window of the session, or what
+/// somebody has started since from another computer, only the host knows.
+#[tauri::command]
+pub async fn end_idle_mux_session(
+    state: State<'_, AppState>,
+    host_id: String,
+    mux_session: String,
+) -> Result<bool, String> {
+    let host_id = parse_uuid(&host_id, "host")?;
+    let name = mux_name(&mux_session)?;
+    let look = mux_pane_state_script(name)?;
+    let seen = run_on_host(&state, host_id, "mux_pane_state", &look, MUX_LIMIT).await?;
+    match parse_pane_state(&seen).state {
+        PaneState::Gone | PaneState::NoTmux => return Ok(true),
+        PaneState::Prompt => {}
+        PaneState::Running | PaneState::Tui | PaneState::Unknown => return Ok(false),
     }
-    Ok(())
+    let what = format!("kill_mux:{name}");
+    let script = mux_kill_single_script(name);
+    let said = run_on_host(&state, host_id, &what, &script, MUX_LIMIT).await?;
+    mux_killed(&said).map(|()| !said.lines().any(|line| line == MUX_KEPT))
+}
+
+/// What tmux says when there is nothing it could have done something to. Every
+/// other complaint means that it did not do it: after an update, for one, it
+/// cannot talk to the sessions that were started before.
+const NOTHING_THERE: &str = r#"*"no server running"*|*"No such file or directory"*|*"Connection refused"*|*"can't find session"*"#;
+
+const MUX_KILL_FAILED: &str = "TETHRA_KILL_FAILED ";
+const MUX_KEPT: &str = "TETHRA_KEPT";
+
+/// Read what [`mux_kill_script`] or [`mux_kill_single_script`] printed.
+fn mux_killed(stdout: &str) -> Result<(), String> {
+    let mut lines = stdout.lines();
+    match lines.find_map(|line| line.strip_prefix(MUX_KILL_FAILED)) {
+        Some(why) => Err(format!("tmux: {}", clip(why, 200))),
+        None => Ok(()),
+    }
 }
 
 /// A script that ends the session `name` and no other.
@@ -618,12 +661,30 @@ pub async fn kill_mux_session(
 fn mux_kill_script(name: &str) -> String {
     format!(
         r#"{PATH_PRELUDE}if command -v tmux >/dev/null 2>&1; then
-  tmux -L tethra kill-session -t '={name}' 2>/dev/null || true
+  _e=$(LC_ALL=C tmux -L tethra kill-session -t '={name}' 2>&1) || case "$_e" in
+    {NOTHING_THERE}) ;;
+    *) echo "{MUX_KILL_FAILED}$_e" ;;
+  esac
 fi
 if command -v zellij >/dev/null 2>&1; then
   zellij kill-session '{name}' 2>/dev/null || zellij delete-session -f '{name}' 2>/dev/null || true
 fi
 "#
+    )
+}
+
+/// The same, but a session with more than one pane, in whichever window, is
+/// left alone and the script says so.
+fn mux_kill_single_script(name: &str) -> String {
+    let kill = mux_kill_script(name);
+    let kill = kill.strip_prefix(PATH_PRELUDE).unwrap_or(&kill);
+    format!(
+        r#"{PATH_PRELUDE}_n=$(tmux -L tethra list-panes -s -t '={name}' -F x 2>/dev/null | wc -l)
+if [ "$((_n))" -gt 1 ]; then
+  echo {MUX_KEPT}
+  exit 0
+fi
+{kill}"#
     )
 }
 
@@ -686,12 +747,20 @@ pub async fn list_mux_sessions(
 }
 
 /// A script that lists the host's sessions, one line each. A program chooses
-/// the name at the end of its line.
+/// the name at the end of its line. There is no last line when tmux could not
+/// say what there is.
 fn mux_list_script() -> String {
     format!(
         r#"{PATH_PRELUDE}echo TETHRA_LIST_BEGIN
 if command -v tmux >/dev/null 2>&1; then
-  tmux -u -L tethra list-sessions -F '#{{session_name}}|#{{session_created}}|#{{session_attached}}|#{{pane_current_command}}' 2>/dev/null
+  if _l=$(LC_ALL=C tmux -u -L tethra list-sessions -F '#{{session_name}}|#{{session_created}}|#{{session_attached}}|#{{pane_current_command}}' 2>&1); then
+    printf '%s\n' "$_l"
+  else
+    case "$_l" in
+      {NOTHING_THERE}) ;;
+      *) exit 0 ;;
+    esac
+  fi
 fi
 echo TETHRA_LIST_END
 "#
