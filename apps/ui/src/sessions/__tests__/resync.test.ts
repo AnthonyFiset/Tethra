@@ -65,7 +65,46 @@ test("in doubt the old screen goes to the scrollback as a whole", () => {
   assert.equal(filledRows(before), 4);
   assert.equal(filledRows(screen(["a", "% "])), 2);
   assert.equal(plan({ before, now: before, resized: true }).divider, "missed");
-  assert.equal(plan({ before, now: before, is: "tui" }).divider, "missed");
+  assert.equal(plan({ before, now: screen(lines(1, 5)), is: "tui" }).divider, "missed");
+});
+
+test("a screen that looks just the same is the same one", () => {
+  const same = { divider: null, scroll: 0, end: null, next: null };
+  // Right below its command, and nothing printed yet.
+  const silent = screen(["% sleep 60", ""]);
+  assert.deepEqual(plan({ before: silent, now: silent }), same);
+  // A program that nobody knew to be a full-screen one.
+  const picture = screen([...lines(1, 7), ":"]);
+  assert.deepEqual(plan({ before: picture, now: picture, is: "tui" }), same);
+  const moved = { ...picture, cursor: { row: 2, col: 0 } };
+  assert.equal(plan({ before: picture, now: moved, is: "tui" }).divider, "missed");
+});
+
+test("a command that prints one row over and over may have printed more of it", () => {
+  const full = screen([...Array<string>(7).fill("retrying"), ""]);
+  assert.equal(plan({ before: full, now: full }).divider, "missed");
+  // As long as it has not filled the screen, nothing can have left it.
+  const part = screen(["retrying", "retrying", "retrying", ""]);
+  assert.equal(plan({ before: part, now: part }).divider, null);
+  // A shell that waits prints nothing.
+  const prompts = screen(Array<string>(8).fill("% "));
+  assert.equal(plan({ before: prompts, now: prompts, was: "prompt", is: "prompt" }).divider, null);
+});
+
+test("a sign that tmux draws in another width than it printed it is the same one", () => {
+  // As tmux 3.7 sends them: first while a program prints, then for a new client.
+  const printed = ["% check", "\u26a0\ufe0f  two warnings \u2764\ufe0f  end", "\u{1f44d} skin"];
+  const drawn = ["% check", "\u26a0\ufe0f two warnings \u2764\ufe0f end", "\u{1f44d}\u{1f3fd} skin"];
+  const before = screen([...printed, "% "]);
+  assert.equal(plan({ before, now: screen([...drawn, "% "]) }).divider, null);
+  assert.equal(plan({ before, now: screen([...drawn.slice(1), "a", "% "]) }).divider, "missed");
+  const other = [drawn[0], drawn[1].replace("two", "ten"), drawn[2]];
+  assert.equal(plan({ before, now: screen([...other, "% "]) }).divider, "missed");
+  const kept = [...drawn, ...lines(1, 20), "% "];
+  assert.deepEqual(missedLines(kept, before, screen([...lines(14, 20), "% "])), {
+    lines: lines(1, 13),
+    whole: true,
+  });
 });
 
 test("a command whose end nobody saw ends where the screens meet, or at the new prompt", () => {

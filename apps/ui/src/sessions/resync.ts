@@ -51,6 +51,19 @@ export interface ResyncPlan {
   next: "prompt" | "running" | null;
 }
 
+/**
+ * A row as it is compared. tmux and the terminal disagree about the width of
+ * some signs that are put together from several: where a program prints one,
+ * its row gets a space more than where tmux draws the whole row, or the sign
+ * loses its last part. Such rows are the same when their text is.
+ */
+function plain(row: string): string {
+  if (!/\p{Extended_Pictographic}/u.test(row)) return row;
+  return row.replace(/[ \u200d\ufe0e\ufe0f\u{1f3fb}-\u{1f3ff}]/gu, "");
+}
+
+const comparable = (screen: Screen): Screen => ({ ...screen, rows: screen.rows.map(plain) });
+
 const isText = (row: string | undefined): row is string => row !== undefined && row !== "";
 
 /** The rows a screen fills, from the top. */
@@ -103,8 +116,28 @@ export function scrolledBy(before: Screen, now: Screen): number | null {
   return null;
 }
 
+/**
+ * Whether the two look the same, cursor and all. A screen of nothing but the
+ * same row looks so however much of it a command has printed meanwhile.
+ */
+function sameScreen(before: Screen, now: Screen, was: PaneActivity): boolean {
+  const { rows, cursor } = before;
+  if (cursor.row !== now.cursor.row || cursor.col !== now.cursor.col) return false;
+  if (rows.length !== now.rows.length || rows.some((row, i) => row !== now.rows[i])) return false;
+  return !looksAlike(before, was);
+}
+
+/** A command fills the whole screen, and not one row of it stands there only once. */
+function looksAlike({ rows, cursor }: Screen, was: PaneActivity): boolean {
+  if (was !== "running" || cursor.row < rows.length - 1) return false;
+  const text = rows.filter(isText);
+  return text.every((row) => text.indexOf(row) !== text.lastIndexOf(row));
+}
+
 export function planResync(input: ResyncInput): ResyncPlan {
-  const { before, now, was, is, newShell, resized, mark } = input;
+  const { was, is, newShell, resized, mark } = input;
+  const before = comparable(input.before);
+  const now = comparable(input.now);
   const divided = (divider: "missed" | "newShell", plan: Partial<ResyncPlan> = {}): ResyncPlan => ({
     scroll: filledRows(before),
     divider,
@@ -132,7 +165,14 @@ export function planResync(input: ResyncInput): ResyncPlan {
     return { scroll: 0, divider, end: { at: "cursor" }, next: "prompt" };
   }
 
-  const by = resized || is === "tui" ? null : scrolledBy(before, now);
+  const moved = (): number | null => {
+    if (resized) return null;
+    if (sameScreen(before, now, was)) return 0;
+    if (is === "tui") return null;
+    const rows = scrolledBy(before, now);
+    return rows === 0 && looksAlike(before, was) ? null : rows;
+  };
+  const by = moved();
   const line = by === null ? null : before.cursor.row - by;
   // The prompt that was there is not the one that is there now.
   const left =
@@ -198,9 +238,10 @@ export function missedLines(
   };
   let filled = kept.length;
   while (filled > 0 && !isText(kept[filled - 1])) filled -= 1;
-  const end = lastPlaceOf(head(now), kept, filled) ?? filled;
-  const old = head(before);
-  const start = lastPlaceOf(old, kept, end);
+  const rows = kept.map(plain);
+  const end = lastPlaceOf(head(comparable(now)), rows, filled) ?? filled;
+  const old = head(comparable(before));
+  const start = lastPlaceOf(old, rows, end);
   if (start === null) return { lines: kept.slice(0, end), whole: false };
   let from = start + old.length;
   // The line that the cursor was in stands in the old screen already.
