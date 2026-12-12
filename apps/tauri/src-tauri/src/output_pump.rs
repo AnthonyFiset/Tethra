@@ -1,6 +1,8 @@
 //! Shared terminal output batching and backpressure for SSH and local PTYs.
 //!
-//! Raw bytes are forwarded unchanged. The shell's marks (OSC 133, 7 and 7701)
+//! Raw bytes are forwarded unchanged, but for one string: the key of the
+//! session's marks is taken out, so nothing that shows or keeps the output can
+//! hold it. The shell's marks (OSC 133, 7 and 7701)
 //! and attention signals (BEL / OSC 9 / OSC 777) are parsed in parallel and
 //! emitted as structured events beside the stream. Waiting never comes from
 //! output silence — only those explicit agent signals (same path as desktop
@@ -19,7 +21,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ssh_client_core::terminal::{
-    AttentionKind, AttentionParser, MarkKey, Segment, ShellMark, ShellMarkParser, segment,
+    AttentionKind, AttentionParser, KeyCutter, MarkKey, Segment, ShellMark, ShellMarkParser,
+    segment,
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use terminal_metal::NativeTerminalManager;
@@ -42,7 +45,9 @@ fn encode_b64(data: &[u8]) -> String {
 ///
 /// `mark_key` is the key this session's shell integration was given, if it
 /// was given one. Marks that carry it are trusted; without a key every mark
-/// gets the legacy treatment (see [`ShellMarkParser`]).
+/// gets the legacy treatment (see [`ShellMarkParser`]). The key itself goes no
+/// further than this: neither the UI nor the native engine gets it, in the
+/// output or in an event (see [`KeyCutter`]).
 ///
 /// The session can be acknowledged as soon as this returns, before the future
 /// it returns has run.
@@ -107,7 +112,7 @@ fn forward(
                         }
                     }
                 }
-                _ = ticker.tick(), if pump.has_pending() => pump.flush_one(&mut sink),
+                _ = ticker.tick(), if pump.has_pending() => pump.tick(&mut sink),
             }
         }
     }
@@ -117,7 +122,7 @@ fn forward(
 trait Sink {
     /// Whether the native engine draws this session.
     fn is_native(&self) -> bool;
-    /// Raw bytes for the native engine.
+    /// Output for the native engine: the same bytes the UI would get.
     fn feed_native(&mut self, data: &[u8]);
     /// A mark for the native engine, which has been fed every byte before it
     /// and none after it.
@@ -210,6 +215,9 @@ fn is_open(session: Uuid, remote: &Sessions, local: &LocalSessions) -> Option<bo
 /// sent, and the parsers that watch the stream.
 struct Pump {
     pending: Vec<u8>,
+    /// Takes the session's key out of what goes to `pending` or to the native
+    /// engine. `None`: the session has no key, and nothing is taken out.
+    key: Option<KeyCutter>,
     marks: ShellMarkParser,
     attention: AttentionParser,
     flow: Arc<Flow>,
@@ -219,32 +227,38 @@ impl Pump {
     fn new(mark_key: Option<MarkKey>) -> Self {
         Self {
             pending: Vec::with_capacity(MAX_CHUNK),
+            key: mark_key.as_ref().map(KeyCutter::new),
             marks: ShellMarkParser::with_key(mark_key),
             attention: AttentionParser::new(),
             flow: Arc::default(),
         }
     }
 
+    /// Whether the next tick has something to send.
     fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || self.key.as_ref().is_some_and(KeyCutter::has_held)
     }
 
     /// One chunk read from the session.
     fn push(&mut self, data: &[u8], sink: &mut impl Sink) {
-        // Native Metal path: raw PTY bytes go straight into the Rust VT
-        // engine (no base64 / JSON / WKWebView hops). WebView xterm.js path:
-        // they wait here for the next flush.
         let native = sink.is_native();
         for part in segment(&mut self.marks, data) {
             match part {
-                Segment::Data(range) if native => sink.feed_native(&data[range]),
                 Segment::Data(range) => {
-                    self.pending.extend_from_slice(&data[range]);
+                    let pending = &mut self.pending;
+                    match &mut self.key {
+                        Some(key) => key.push(&data[range], |piece| {
+                            hand_on(piece, native, pending, sink);
+                        }),
+                        None => hand_on(&data[range], native, pending, sink),
+                    }
                 }
                 Segment::Mark(mark) => {
                     // Everything that came before the mark goes out before
                     // its event, however much is waiting, so the UI applies
-                    // the event at the right place.
+                    // the event at the right place. Nothing is held back as
+                    // the possible start of the key: the byte that ended the
+                    // mark decided that.
                     self.flush_all(sink);
                     if native {
                         sink.native_mark(&mark);
@@ -267,8 +281,26 @@ impl Pump {
         }
     }
 
+    /// No more output came for a moment: what waits for company goes out.
+    fn tick(&mut self, sink: &mut impl Sink) {
+        self.release(sink);
+        if !self.pending.is_empty() {
+            self.flush_one(sink);
+        }
+    }
+
+    /// Gives up what was held back as the possible start of the key. It may be
+    /// a character somebody has just typed.
+    fn release(&mut self, sink: &mut impl Sink) {
+        let native = sink.is_native();
+        if let Some(key) = &mut self.key {
+            key.release(|piece| hand_on(piece, native, &mut self.pending, sink));
+        }
+    }
+
     /// The session ended: send what is left, then say so.
     fn close(&mut self, end: TerminalEnd, sink: &mut impl Sink) {
+        self.release(sink);
         self.flush_all(sink);
         sink.emit(TerminalEvent::Closed { end });
     }
@@ -290,6 +322,17 @@ impl Pump {
             data: encode_b64(&data),
             dropped: false,
         });
+    }
+}
+
+/// Output on its way to whoever draws the session. The native engine gets it
+/// straight (no base64 / JSON / WKWebView hops). For xterm.js in the WebView it
+/// waits in `pending` for the next flush.
+fn hand_on(piece: &[u8], native: bool, pending: &mut Vec<u8>, sink: &mut impl Sink) {
+    if native {
+        sink.feed_native(piece);
+    } else {
+        pending.extend_from_slice(piece);
     }
 }
 
@@ -495,6 +538,31 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_session_gives_up_what_may_be_the_start_of_the_key() {
+        let key = "0011223344556677c8d9eafb0c1d2e3f";
+        // The last one: the connection broke in the middle of a mark.
+        let broken = format!("bye;k={}", &key[..31]);
+        for (last, shown) in [
+            ("bye;", "bye;"),
+            ("bye;k=0011", "bye;k=0011"),
+            (&broken, "bye"),
+        ] {
+            for native in [false, true] {
+                let mut pump = Pump::new(MarkKey::from_hex(key));
+                let mut sink = Recorder {
+                    native,
+                    ..Recorder::default()
+                };
+                pump.push(last.as_bytes(), &mut sink);
+                pump.close(TerminalEnd::Closed, &mut sink);
+                assert_eq!(String::from_utf8_lossy(&sink.output), shown);
+                assert_eq!(sink.events.len(), 1, "the end, and after the output");
+                assert_eq!(sink.events[0].0, shown.len());
+            }
+        }
+    }
+
+    #[test]
     fn the_end_of_a_session_sends_every_chunk_that_waits() {
         // One read of several chunks: the full ones go out at once, the rest
         // waits for a tick that never comes because the session ends.
@@ -620,6 +688,46 @@ mod tests {
         let told: Vec<usize> = engine.native_marks.iter().map(|(at, _)| *at).collect();
         assert_eq!(places, told);
         assert_eq!(engine.marks()[1].1["kind"], "cwd");
+    }
+
+    #[test]
+    fn the_key_reaches_neither_the_ui_nor_the_native_engine() {
+        let key = "0011223344556677c8d9eafb0c1d2e3f";
+        let read = format!(
+            "out\r\n\x1b]133;D;0;k={key}\x07{}\x1b]133;A;v=2;sh=zsh;k={key}\x07% ;",
+            enclosed(key, "G", "main;cwd=file://h/srv")
+        );
+        let shown: &[u8] = b"out\r\n\x1b]133;D;0\x07\
+            \x1b]133;G;n=000021;main;cwd=file://h/srv\x07\x1b]133;A;v=2;sh=zsh\x07% ";
+        for native in [false, true] {
+            // In one read, in two, and byte by byte.
+            for size in [read.len(), 40, 1] {
+                let mut pump = Pump::new(MarkKey::from_hex(key));
+                let mut sink = Recorder {
+                    native,
+                    ..Recorder::default()
+                };
+                for part in read.as_bytes().chunks(size) {
+                    pump.push(part, &mut sink);
+                }
+                // The last character may be the start of a key, so it waits for
+                // the tick, for the engine as for the UI.
+                assert!(pump.has_pending());
+                assert!(!sink.output.ends_with(b";"));
+                pump.tick(&mut sink);
+                assert!(!pump.has_pending());
+                assert_eq!(sink.output, [shown, b";"].concat(), "reads of {size}");
+                assert_eq!(sink.marks().len(), 4);
+            }
+            // What the UI counts and acknowledges is what it was sent.
+            let mut pump = Pump::new(MarkKey::from_hex(key));
+            let session = Uuid::now_v7();
+            let _registration = Registration::new(session, Arc::clone(&pump.flow));
+            flow::acknowledge(session, "main", 0);
+            let marks = format!("\x1b]133;B;k={key}\x07").repeat(5 * 1024 * 1024 / 44);
+            pump.push(marks.as_bytes(), &mut Recorder::default());
+            assert!(!pump.flow.is_full(), "1 MiB of it went out");
+        }
     }
 
     #[test]
@@ -841,8 +949,52 @@ mod tests {
         (file["key"].as_str().unwrap().to_string(), vectors)
     }
 
+    /// A `G` or a `C` as a shell with `key` writes it.
+    fn enclosed(key: &str, letter: &str, text: &str) -> String {
+        let length = text.len();
+        format!("\x1b]133;{letter};k={key};n={length:06};k={key};{text};k={key}\x07")
+    }
+
     fn pump_for(keyed: bool, key: &str) -> Pump {
         Pump::new(keyed.then(|| MarkKey::from_hex(key).expect("the file's key is a key")))
+    }
+
+    /// What goes out of a session for `stream`, and how much of it has gone
+    /// out after each number of bytes of the stream.
+    ///
+    /// A tick may come while a key is still arriving. It gives up what may be
+    /// text, which is the key's first seven digits at most, so that much is
+    /// left of a key that a tick comes into. `ticks`: how many bytes of the
+    /// stream had come at each tick.
+    fn handed_on(stream: &[u8], key: Option<&str>, ticks: &[usize]) -> (Vec<u8>, Vec<usize>) {
+        let field = key.map(|key| format!(";k={key}").into_bytes());
+        let is_key = |at: usize| field.as_ref().is_some_and(|f| stream[at..].starts_with(f));
+        let (mut out, mut places) = (Vec::new(), vec![0]);
+        while places.len() <= stream.len() {
+            let at = places.len() - 1;
+            let (length, left) = if is_key(at) {
+                let tick_in = ticks.iter().filter(|&&tick| at < tick && tick <= at + 10);
+                (35, tick_in.max().map_or(0, |tick| tick - at))
+            } else {
+                (1, 1)
+            };
+            for (n, byte) in stream[at..at + length].iter().enumerate() {
+                if n < left {
+                    out.push(*byte);
+                }
+                places.push(out.len());
+            }
+        }
+        (out, places)
+    }
+
+    /// Each event with how much had gone out before it, not how much had come.
+    fn placed(
+        events: &[(usize, serde_json::Value)],
+        places: &[usize],
+    ) -> Vec<(usize, serde_json::Value)> {
+        let place = |(at, event): &(usize, serde_json::Value)| (places[*at], event.clone());
+        events.iter().map(place).collect()
     }
 
     /// Cuts `bytes` into reads of the given lengths.
@@ -866,6 +1018,8 @@ mod tests {
         for vector in &vectors {
             let name = &vector.name;
             let bytes = &vector.bytes[..];
+            let (output, places) = handed_on(bytes, vector.keyed.then_some(&key[..]), &[]);
+            let want = placed(&vector.events, &places);
             let mut ways = vec![vec![bytes], bytes.chunks(1).collect()];
             if let Some(reads) = &vector.reads {
                 ways.push(cut(bytes, reads));
@@ -885,15 +1039,15 @@ mod tests {
                     assert_eq!(closed["kind"], "closed", "{name}");
 
                     assert_eq!(
-                        sink.output, bytes,
-                        "{name}: the output is handed on unchanged"
+                        sink.output, output,
+                        "{name}: the output is handed on without the key"
                     );
-                    assert_eq!(sink.marks(), vector.events, "{name}");
+                    assert_eq!(sink.marks(), want, "{name}");
                     assert_eq!(
                         sink.native_marks.len(),
                         if native { vector.events.len() } else { 0 }
                     );
-                    for ((told, _), (at, _)) in sink.native_marks.iter().zip(&vector.events) {
+                    for ((told, _), (at, _)) in sink.native_marks.iter().zip(&want) {
                         assert_eq!(told, at, "{name}: the engine is told at the same place");
                     }
                     events += vector.events.len();
@@ -933,21 +1087,35 @@ mod tests {
         let halves = key.split_at(key.len() / 2);
         let mark = |content: &str| format!("\x1b]133;{content};k={key}\x07");
         let prompt = format!(
-            "\x1b]7;file://web1/srv/app\x07{}{}$ {}",
-            mark("G;main;cwd=file://web1/srv/app"),
+            "\x1b]7;file://web1/srv/app\x07{}{}$ {}{}",
+            enclosed(&key, "G", "main;cwd=file://web1/srv/app"),
             mark("A;v=2;sh=zsh;bp=1"),
             mark("B"),
+            enclosed(&key, "C", "cmdline_url=ls"),
         );
         let mut without_text = 0;
         // The first prompt of a session, and one after a command.
         for earlier in [String::new(), mark("D;0")] {
-            for opening in ["7;file://x/", "7;file://", "133;G;", "9;", "777;notify;x;"] {
+            for opening in [
+                "7;file://x/",
+                "7;file://",
+                "133;G;",
+                "133;G",
+                "133;C",
+                "133;A;v=2;sh=",
+                "7701;",
+                "9;",
+                "777;notify;x;",
+            ] {
                 for at in 0..=prompt.len() {
                     let (head, tail) = prompt.split_at(at);
                     let stream = format!("{earlier}{head}\x07\x1b]{opening}{tail}");
                     let mut pump = pump_for(true, &key);
                     let mut ui = Recorder::default();
                     pump.push(stream.as_bytes(), &mut ui);
+                    pump.close(TerminalEnd::Closed, &mut ui);
+                    let output = String::from_utf8_lossy(&ui.output);
+                    assert!(!output.contains(&format!(";k={key}")), "{output:?}");
                     for (_, event) in &ui.events {
                         let shown = event.to_string();
                         assert!(
@@ -1006,7 +1174,7 @@ mod tests {
     fn any_chunking_gives_the_same_output_and_the_same_events_in_place() {
         let (key, vectors) = vectors();
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-        let (mut marks_seen, mut large) = (0, 0);
+        let (mut marks_seen, mut keys_seen, mut large) = (0, 0, 0);
         for round in 0..300 {
             let stream = random_stream(&mut rng, &vectors);
             let keyed = round % 2 == 0;
@@ -1028,6 +1196,7 @@ mod tests {
                     native,
                     ..Recorder::default()
                 };
+                let mut ticks = Vec::new();
                 let mut rest = &stream[..];
                 while !rest.is_empty() {
                     let longest = [1, 7, 300, 4096, MAX_CHUNK, 3 * MAX_CHUNK][rng.below(6)];
@@ -1037,18 +1206,26 @@ mod tests {
                     pump.push(read, &mut sink);
                     // The tick comes at any time.
                     if pump.has_pending() && rng.below(3) == 0 {
-                        pump.flush_one(&mut sink);
+                        pump.tick(&mut sink);
+                        ticks.push(stream.len() - rest.len());
                     }
                 }
                 pump.close(TerminalEnd::Closed, &mut sink);
                 sink.events.pop();
 
-                assert!(sink.output == stream, "round {round}: the output changed");
-                assert_eq!(sink.marks(), want, "round {round}");
+                let (output, places) = handed_on(&stream, keyed.then_some(&key[..]), &ticks);
+                assert!(sink.output == output, "round {round}: the output changed");
+                if keyed {
+                    keys_seen += (stream.len() - output.len()) / (key.len() + 3);
+                } else {
+                    assert!(output == stream, "round {round}: nothing is taken out");
+                }
+                assert_eq!(sink.marks(), placed(&want, &places), "round {round}");
                 assert_eq!(sink.native_marks.len(), if native { want.len() } else { 0 });
             }
         }
         assert!(marks_seen > 5000, "{marks_seen}");
+        assert!(keys_seen > 5000, "{keys_seen}");
         assert!(large > 200, "{large}");
     }
 
@@ -1137,6 +1314,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_possible_start_of_the_key_waits_for_the_tick_and_no_longer() {
+        let (key, _) = vectors();
+        let mut session = Session::new(MarkKey::from_hex(&key));
+        // Somebody types a command with a semicolon, and waits for it.
+        for typed in [";", "k", "=", "0", ";k=0001020", "x"] {
+            session.print(typed.as_bytes()).await;
+            let mut shown = String::new();
+            while shown.len() < typed.len() {
+                let (_, event) = session.next().await.unwrap();
+                let mut ui = Recorder::default();
+                ui.emit(event);
+                shown += str::from_utf8(&ui.output).unwrap();
+            }
+            assert_eq!(shown, typed);
+        }
+        // Nobody waits for eight digits of the key: the shell is writing it.
+        session.print(format!(";k={}", &key[..31]).as_bytes()).await;
+        tokio::time::sleep(5 * FLUSH_INTERVAL).await;
+        session
+            .print(format!("{}\x07$ ", &key[31..]).as_bytes())
+            .await;
+        assert_eq!(session.end().await.output, b"\x07$ ");
+    }
+
+    #[tokio::test]
     async fn what_comes_close_together_goes_out_together() {
         let session = Session::new(None);
         let started = Instant::now();
@@ -1156,20 +1358,25 @@ mod tests {
 
     #[tokio::test]
     async fn the_loop_emits_what_the_vector_file_says() {
-        let (key, vectors) = vectors();
+        let (file_key, vectors) = vectors();
         for vector in &vectors {
             let name = &vector.name;
-            let key = vector.keyed.then(|| MarkKey::from_hex(&key).unwrap());
+            let key = vector.keyed.then(|| MarkKey::from_hex(&file_key).unwrap());
             let session = Session::new(key);
-            for read in vector.bytes.chunks(3) {
+            // With a key, where the clock comes in between the reads can show
+            // in the output.
+            let reads = if vector.keyed { vector.bytes.len() } else { 3 };
+            for read in vector.bytes.chunks(reads) {
                 session.print(read).await;
             }
             let mut ui = session.end().await;
             let (at, closed) = ui.events.pop().expect("the session closes");
             assert_eq!(closed["kind"], "closed", "{name}");
-            assert_eq!(at, vector.bytes.len(), "{name}: the end comes last");
-            assert!(ui.output == vector.bytes, "{name}: the output changed");
-            assert_eq!(ui.marks(), vector.events, "{name}");
+            let file_key = file_key.as_str();
+            let (output, places) = handed_on(&vector.bytes, vector.keyed.then_some(file_key), &[]);
+            assert_eq!(at, output.len(), "{name}: the end comes last");
+            assert!(ui.output == output, "{name}: the output changed");
+            assert_eq!(ui.marks(), placed(&vector.events, &places), "{name}");
         }
     }
 }
