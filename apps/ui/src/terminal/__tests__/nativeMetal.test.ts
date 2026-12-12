@@ -809,6 +809,22 @@ test("a terminal that can no longer be drawn is told of once", () => {
   disposeNativeMetalSession(sessionId);
 });
 
+test("what nobody saw before does not crowd out that a terminal is no longer drawn", () => {
+  const sessionId = "native-old-notices";
+  registerNativeMetalSession(sessionId, { onInput() {}, onResize() {} });
+  // The native view covers the page, so these wait for as long as it is drawn.
+  for (const key of ["osc52-read", "osc52-write"]) {
+    pushNotice({ sessionId, key, tone: "info", text: "A program used the clipboard" });
+  }
+  handleNativeTerminalEvent({ kind: "renderFault", sessionId });
+  assert.deepEqual(
+    getNotices(sessionId).map(({ key }) => key),
+    ["render-fault"],
+  );
+  disposeNativeMetalSession(sessionId);
+  assert.deepEqual(getNotices(sessionId), []);
+});
+
 test("what is said of a native terminal goes with it", () => {
   const sessionId = "native-notices";
   registerNativeMetalSession(sessionId, { onInput() {}, onResize() {} });

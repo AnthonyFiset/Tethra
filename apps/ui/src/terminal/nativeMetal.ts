@@ -413,15 +413,22 @@ export function registerNativeMetalSession(
     attached: false,
   };
   nativeSessions.set(sessionId, rec);
-  // What is said of a terminal is dropped unless it may have notices.
+  startNotices(sessionId, rec);
+  ensureGlobalEventListener();
+  ensurePortalOcclusionObserver();
+}
+
+/**
+ * Gives a terminal an empty list of notices. What is said of one that has none
+ * is dropped.
+ */
+function startNotices(sessionId: string, rec: NativeSessionRecord): void {
   installNotices({
     sessionId,
     onDispose: (notices) => {
       rec.endNotices = () => notices.dispose();
     },
   });
-  ensureGlobalEventListener();
-  ensurePortalOcclusionObserver();
 }
 
 export function attachNativeMetalSession(
@@ -785,6 +792,9 @@ export function handleNativeTerminalEvent(
       if (!rec || rec.faultSaid) break;
       rec.faultSaid = true;
       console.warn("[tethra:metal] a terminal is no longer drawn", event.sessionId);
+      // The native view covers the page, so whatever was said before was never
+      // seen. It is old, and would push this out of the room there is.
+      startNotices(event.sessionId, rec);
       pushNotice({
         sessionId: event.sessionId,
         key: "render-fault",
