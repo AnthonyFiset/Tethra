@@ -1782,6 +1782,10 @@ function Workspace({
     if (!kept) {
       wireTerminal(pane.id, sessionId, opened.native);
       shellsSince.current.set(sessionId, Date.now());
+    } else {
+      // A program that waited for the user may have ended, and nobody was
+      // there to hear it.
+      setPtyAttention((current) => without(current, sessionId));
     }
     // What it prints is drawn for this size. A pane that is not on the page,
     // behind a zoomed one for instance, is not measured before it is seen.

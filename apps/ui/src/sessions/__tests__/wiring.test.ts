@@ -158,6 +158,8 @@ test("a pane that gets its session back keeps its terminal, and nothing is typed
   assert.match(open, /native = isNativeMetalSession\(last\);/, "with the engine it has");
   const show = body("showSession");
   assert.match(show, /const kept = sessionId === pane\.sessionId;\s*if \(!kept\) \{\s*wireTerminal\(/);
+  // "Waiting for you" would stay for a program that has ended meanwhile.
+  assert.match(show, /\} else \{[^}]*setPtyAttention\(\(current\) => without\(current, sessionId\)\);/);
   // The native engine draws by itself: its output never comes here to be held.
   assert.match(show, /if \(kept && !opened\.native\) \{\s*void attachOutput\(sessionId, undefined, \(deliver\) =>/);
   assert.match(show, /onMissed: \(missed\) => offerMissedOutput\(sessionId, missed\)/);
