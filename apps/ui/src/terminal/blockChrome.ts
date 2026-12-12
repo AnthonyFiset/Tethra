@@ -208,6 +208,15 @@ function makeButton(classes: string, name: string): Part<HTMLButtonElement> {
   return button;
 }
 
+/** The height a place in rows is at (see `BlockDrawing.top`), on a whole device
+ * pixel as the edges of the rows are. */
+export function heightAt({ edges }: RowFrame, at: number): number {
+  const row = Math.floor(at);
+  if (row === at) return edges[row];
+  const dpr = window.devicePixelRatio || 1;
+  return Math.round((edges[row] + (edges[row + 1] - edges[row]) * (at - row)) * dpr) / dpr;
+}
+
 const px = (value: number): string => `${Math.round(value * 1000) / 1000}px`;
 
 /** What tests and the QA harness find an element by, and the overlay the block
@@ -220,7 +229,7 @@ function tag(part: Part, block: BlockChromeEntry): void {
 }
 
 /** The elements of one block. They stand on a box without height that is moved
- * to the block's first row on screen. */
+ * to the row that says what the command is (see `BlockDrawing.row`). */
 interface BlockParts {
   box: Part;
   option: Part;
@@ -399,25 +408,28 @@ function writeBlock(
   now: number,
   tools: { el: Part; count: number } | null,
 ): void {
-  const { block, firstRow, cover, rail } = drawing;
+  const { block, row: firstRow, cover, rail } = drawing;
   const { box, group, blank, header, end, sticky } = parts;
   const top = frame.edges[firstRow];
   const heightTo = (row: number): number => frame.edges[row + 1] - top;
   const classes = ["tethra-block-item"];
-  // A line between blocks. The first row of the screen has nothing above it.
-  if (firstRow > 0 && cover?.kind !== "blank" && block.entry !== "promptOnly") classes.push("is-divided");
+  if (drawing.divided) classes.push("is-divided");
   if (tools) classes.push("is-at");
   box.set("class", classes.join(" "));
   box.style("left", px(frame.left));
   box.style("width", px(frame.width));
   box.style("transform", `translateY(${px(top)})`);
+  box.style("--block-line-top", px(heightAt(frame, drawing.top) - top));
 
   if (rail) {
     parts.rail.set("class", `tethra-block-rail is-${block.status}`);
     parts.rail.style("left", px(-Math.min(RAIL_OFFSET, frame.left)));
     parts.rail.style("width", px(RAIL_WIDTH));
-    parts.rail.style("top", px(RAIL_INSET));
-    parts.rail.style("height", px(Math.max(2, heightTo(rail.lastRow) - RAIL_INSET * 2)));
+    const from = Math.max(frame.edges[rail.firstRow], heightAt(frame, drawing.top)) + RAIL_INSET;
+    // An empty last row of the output is cut in two by the next block's line.
+    const to = Math.min(frame.edges[rail.lastRow + 1], heightAt(frame, drawing.bottom)) - RAIL_INSET;
+    parts.rail.style("top", px(from - top));
+    parts.rail.style("height", px(Math.max(2, to - from)));
     const words = statusText(block, now);
     parts.rail.set("title", words);
     parts.rail.set("aria-label", `${words}. Block actions`);
@@ -555,7 +567,7 @@ function writeOption(
   grid: GridReader,
 ): void {
   const { option } = parts;
-  const { block, firstRow, lastRow, cut } = drawing;
+  const { block, cut } = drawing;
   const { choice } = snapshot;
   const number = blockNumber(block.id);
   const chosen = choice != null && choice.first <= number && number <= choice.last;
@@ -575,8 +587,9 @@ function writeOption(
     parts.counted = { rows, cols: grid.cols, lines: outputLines(grid, block) };
   }
   option.set("aria-label", describeBlock(block, parts.counted?.lines ?? null));
-  option.style("top", px(frame.edges[firstRow]));
-  option.style("height", px(frame.edges[lastRow + 1] - frame.edges[firstRow]));
+  const top = heightAt(frame, drawing.top);
+  option.style("top", px(top));
+  option.style("height", px(heightAt(frame, drawing.bottom) - top));
 }
 
 const optionId = (sessionId: string, blockId: string): string => `${sessionId}-${blockId}`;
@@ -848,7 +861,9 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     const { edges, rootTop } = last.frame;
     const y = pointerY - rootTop;
     const row = edges.findIndex((edge, at) => edge <= y && y < (edges[at + 1] ?? edge));
-    return row < 0 ? null : (drawingAt(last.drawings, row)?.block.id ?? null);
+    if (row < 0) return null;
+    const at = row + (y - edges[row]) / (edges[row + 1] - edges[row]);
+    return drawingAt(last.drawings, at)?.block.id ?? null;
   }
 
   /** The block whose rail or toolbar has the keyboard's focus, or the one the
@@ -965,7 +980,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       // It may have been scrolled away, and the menu opens at its first row.
       surfaceOfKeys.reveal(block);
       draw();
-      const row = last.drawings.find((drawing) => drawing.block.id === focus)?.firstRow ?? 0;
+      const row = last.drawings.find((drawing) => drawing.block.id === focus)?.row ?? 0;
       const { left } = options.root.getBoundingClientRect();
       const { frame, snapshot } = last;
       const at = { x: left + frame.left, y: frame.rootTop + frame.edges[row + 1], align: "start" as const };

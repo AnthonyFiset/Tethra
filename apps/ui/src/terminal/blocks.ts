@@ -166,6 +166,9 @@ interface Block {
   regionRows: number;
   /** Text of the prompt region, to recognise its rows later. */
   regionLogical: string[] | null;
+  /** How many of its lines are the prompt's alone, above the one the command
+   * was typed on. */
+  headLines: number;
   /** The prompt region may be replaced by one element. */
   coverable: boolean;
   /** The row above the screen the command started on, to tell a start that was
@@ -350,10 +353,14 @@ export type BlockChromeEntry = {
   source: LabelSource;
   /** The label is not the whole command. */
   incomplete: boolean;
-  /** Rows promptLine..commandLine may be replaced by one element. */
+  /** What was typed on rows promptLine..commandLine, and the line of the prompt
+   * before it, may be replaced by one element. */
   coverable: boolean;
   /** Text of those rows when they were placed (see `regionText`). */
   regionLogical: string[] | null;
+  /** How many of these lines, from the first on, are the prompt's alone. They
+   * stay as the shell drew them. */
+  headLines: number;
   /** The rows of its prompt and typed line have left the scrollback, and rows
    * of its output have not: those are 0..endLine. */
   startGone: boolean;
@@ -2021,6 +2028,7 @@ function entryOf(
     incomplete: block.incomplete,
     coverable: block.coverable,
     regionLogical: block.regionLogical,
+    headLines: block.headLines,
     startGone,
     rerunBlocked: rerunBlockedBy(tracker, block),
     output: outputOf(terminal, tracker, block, index),
@@ -2146,6 +2154,7 @@ function snapshotOf(
         live.promptText !== null &&
         mirrorOrigin(tracker, live) !== null,
       regionLogical: live.verified ? live.promptText : null,
+      headLines: (live.promptText?.length ?? 1) - 1,
       startGone: false,
       rerunBlocked: "Nothing ran here.",
       output: "none",
@@ -2426,6 +2435,7 @@ function endPromptWithoutCommand(
     aCol: 0,
     regionRows: end - aRow + 1,
     regionLogical: regionText(grid, aRow, end),
+    headLines: regionText(grid, aRow, bRow).length - 1,
     coverable: true,
     above: null,
     out: null,
@@ -2444,14 +2454,22 @@ function endPromptWithoutCommand(
 /**
  * How many of the lines between the prompt-start mark and the end of the
  * prompt are the prompt. Both hooks send the mark after everything that runs
- * or is said before a prompt, bash's as the first thing of the prompt
- * itself, so the first prompt is believed as it is, unless it has more rows
- * than a prompt takes: then only its last line. A hook of an older release
- * sends it earlier, and the shell prints between the two: a finished job,
- * new mail, what the user's own PROMPT_COMMAND says. A prompt is as tall as
- * the prompts before it, so the lowest of the last few is believed.
+ * or is said before a prompt, bash's as the first thing of the prompt itself,
+ * so where both marks are in their place in the output (`inPlace`) all of them
+ * are, unless they are more than a prompt takes: then only its last line. A
+ * hook of an older release sends the first one earlier, and the shell prints
+ * between the two: a finished job, new mail, what the user's own
+ * PROMPT_COMMAND says. And what tmux draws can come behind a mark. A prompt is
+ * as tall as the prompts before it, so the lowest of the last few is believed
+ * there.
  */
-function promptHeight(tracker: BlockTracker, live: LiveCycle, far: boolean): number {
+function promptHeight(
+  tracker: BlockTracker,
+  live: LiveCycle,
+  far: boolean,
+  inPlace: boolean,
+): number {
+  if (inPlace && !far && live.verified && !tracker.drawnAgain) return Number.POSITIVE_INFINITY;
   const shell = live.integration?.shell ?? "";
   const { shell: seen, counts } = tracker.promptLines;
   if (seen === shell && counts.length > 0) return Math.min(...counts);
@@ -2473,12 +2491,18 @@ function readPrompt(
   pos: { row: number; col: number },
   inPlace: boolean,
 ): string[] | null {
-  const aRow = lineOf(live.a);
+  let aRow = lineOf(live.a);
   if (aRow === null) return null;
   const grid = gridOf(terminal);
+  // The prompt starts with a line end, and that ended the output's last line.
+  const broken = live.aCol > 0 && pos.row > aRow && grid.rowText(aRow, live.aCol) === "";
+  if (inPlace && live.verified && broken && !grid.isWrapped(aRow + 1)) {
+    aRow += 1;
+    movePrompt(terminal, tracker, live, aRow);
+  }
   const text = regionText(grid, aRow, pos.row, pos.col);
   const far = live.passed + pos.row - aRow > PROMPT_MAX_ROWS;
-  const height = promptHeight(tracker, live, far);
+  const height = promptHeight(tracker, live, far, inPlace);
   if (text.length > height && !live.verified) {
     // An old hook does not say where its prompt ends. Where one stands at the
     // mark, what is below it was typed ahead or pasted there.
@@ -2805,6 +2829,7 @@ function commandStarted(
     aCol: live.aCol,
     regionRows: ahead ? below + 1 : 1,
     regionLogical: null,
+    headLines: 0,
     coverable: false,
     above: rowAboveScreen(terminal),
     out: null,
@@ -2901,7 +2926,23 @@ function place(terminal: Terminal, block: Block): void {
   }
   block.regionRows = end - aRow + 1;
   block.regionLogical = regionText(grid, aRow, end);
+  block.headLines = headLinesOf(grid, block, aRow, end);
   setOut(out);
+}
+
+/**
+ * How many lines of a prompt region on rows `first` to `end` are above the one
+ * the command was typed on. That line is the one the prompt ends on. Where the
+ * shell's word for that is not there, or cannot be right, it is as far above
+ * the end of the region as the command has lines.
+ */
+function headLinesOf(grid: GridReader, block: Block, first: number, end: number): number {
+  const lines = block.regionLogical?.length ?? 1;
+  const ends = lineOf(block.anchors?.b?.marker);
+  let head = lines - block.command.split("\n").length;
+  if (ends !== null && first <= ends && ends <= end) head = regionText(grid, first, ends).length - 1;
+  else if (block.anchors?.prompt) head = block.anchors.prompt.length - 1;
+  return Math.max(0, Math.min(head, lines - 1));
 }
 
 /**

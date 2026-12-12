@@ -393,48 +393,46 @@ test("what empties the terminal takes the blocks with it, and the next ones star
   }
 });
 
-test("a prompt is as tall as the prompts before it; what the shell prints above it stays", async (t) => {
+test("a prompt starts where the shell says, however tall the prompts before it were", async (t) => {
   const K = RECORDING_KEY;
   const drawn = (shell: string, lines: string): string =>
     mark(`A;v=2;sh=${shell}`, K) + lines + mark("B", K);
   const enter = "\r\n" + mark("C;cmdline_url=true", K) + mark("D;0", K);
-  const live = (id: string) => replacedRows(id).at(-1);
+  /** The first row of the prompt, the row of it that is replaced, the last. */
+  const live = (id: string) => {
+    const block = getBlockChromeSnapshot(id)?.blocks.at(-1);
+    const [kind, first, last] = replacedRows(id).at(-1) ?? [];
+    return block?.entry === "live" && kind === "live" ? [block.promptLine, first, last] : null;
+  };
 
-  // zsh's hook runs last before a prompt, so its first prompt is whole.
-  const zsh = await open(t, K);
-  await zsh.feed(drawn("zsh", "~/proj\r\n$ "));
-  assert.deepEqual(live(zsh.sessionId), ["live", 0, 1]);
-  // Two lines from then on; a third one above them is not the prompt.
-  await zsh.feed("true" + enter + drawn("zsh", "You have mail\r\n~/proj\r\n$ "));
-  assert.deepEqual(live(zsh.sessionId), ["live", 3, 4]);
-
-  // bash's mark is the first thing of the prompt itself: its first prompt is
-  // whole too.
-  const bash = await open(t, K);
-  await bash.feed(drawn("bash", "~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 0, 1]);
-  await bash.feed("true" + enter + drawn("bash", "~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 2, 3]);
-  await bash.feed("true" + enter + drawn("bash", "[1]+  Done   sleep 1\r\n~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 5, 6]);
-
-  // Another shell's prompt, started at this one: what it is like is not known
-  // from the prompts before it.
-  const inner = await open(t, K);
-  await inner.feed(drawn("zsh", "~/proj\r\n$ "));
-  await inner.feed("bash\r\n" + mark("C;cmdline_url=bash", K));
-  await inner.feed("direnv: loading\r\n" + drawn("bash", "bash$ "));
-  assert.deepEqual(live(inner.sessionId), ["live", 3, 3]);
+  for (const shell of ["zsh", "bash"]) {
+    const replay = await open(t, K);
+    await replay.feed(drawn(shell, "$ "));
+    assert.deepEqual(live(replay.sessionId), [0, 0, 0]);
+    await replay.feed("true" + enter + drawn(shell, "$ "));
+    assert.deepEqual(live(replay.sessionId), [1, 1, 1]);
+    // Another theme: the next prompt already starts on the first row of it, and
+    // only the line the command is typed on is replaced.
+    await replay.feed("true" + enter + drawn(shell, "\r\n~/proj\r\n$ "));
+    assert.deepEqual(live(replay.sessionId), [2, 4, 4]);
+    await replay.feed("true" + enter + drawn(shell, "~/proj\r\n$ "));
+    assert.deepEqual(live(replay.sessionId), [5, 6, 6]);
+    await replay.feed("true" + enter + drawn(shell, "$ "));
+    assert.deepEqual(live(replay.sessionId), [7, 7, 7]);
+    const typed = seenBlocks(replay.sessionId).map((block) => block.rows);
+    assert.deepEqual(typed, [[0, 0], [1, 1], [2, 4], [5, 6]]);
+    assert.deepEqual(outputs(replay.sessionId), ["", "", "", ""]);
+  }
 
   // More rows than a prompt is believed to take: only its last line is sure.
   const tall = await open(t, K);
   await tall.feed(drawn("zsh", "x\r\n".repeat(9) + "$ "));
-  assert.deepEqual(replacedRows(tall.sessionId), [["live", 9, 9]]);
+  assert.deepEqual(live(tall.sessionId), [9, 9, 9]);
   // Nor does it say how tall the next one is.
   const notices = await open(t, K);
   await notices.feed(drawn("bash", "x\r\n".repeat(9) + "$ "));
   await notices.feed("true" + enter + drawn("bash", "~/proj\r\n$ "));
-  assert.deepEqual(live(notices.sessionId), ["live", 10, 11]);
+  assert.deepEqual(live(notices.sessionId), [10, 11, 11]);
 
   // Drawn again on a cleared screen, in one line this time: what scrolled out
   // above the screen is not a part of it.
@@ -444,13 +442,18 @@ test("a prompt is as tall as the prompts before it; what the shell prints above 
   const top = cleared.terminal.buffer.normal.baseY;
   assert.ok(top > 0);
   await cleared.feed("\x1b[H\x1b[2J$ " + mark("B", K));
-  assert.deepEqual(live(cleared.sessionId), ["live", top, top]);
+  assert.deepEqual(live(cleared.sessionId), [top, top, top]);
+});
 
-  // A prompt that stays taller (another theme) is whole after five of them.
-  for (let i = 0; i < 4; i++) await bash.feed("true" + enter + drawn("bash", "\r\n~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 17, 18]);
-  await bash.feed("true" + enter + drawn("bash", "\r\n~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 19, 21]);
+test("a prompt that starts with the line end of the output before it starts on the next row", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  const ask = mark("A;v=2;sh=bash", K) + "\r\n~/proj\r\n$ " + mark("B", K);
+  await replay.feed(ask + started(K, "printf abc") + "abc" + mark("D;0", K) + ask);
+  await replay.feed(ran(K, "false", "", 1) + ask);
+  assert.deepEqual(outputs(replay.sessionId), ["abc", ""]);
+  assert.deepEqual(statusRails(replay.sessionId), [["ok", 1, 3], ["failed", 4, 5]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 5, 5], ["live", 8, 8]]);
 });
 
 test("a prompt does not start above the end of the command before it, wherever its mark came to stand", async (t) => {
@@ -612,11 +615,11 @@ test("an end of prompt that arrives at the start of a row is looked at again", a
   const below = await open(t, K);
   await below.feed(ask + "~/proj\r\n" + mark("B", K));
   await type(below, "ls");
-  assert.deepEqual(live(below.sessionId), [["live", 0, 1]]);
+  assert.deepEqual(live(below.sessionId), [["live", 1, 1]]);
   assert.equal(readActiveShellInputLine(below.sessionId), "ls");
   for (const text of ["~/proj", "~/proj *"]) {
     await below.feed(`\x1b[H\x1b[2J${text}\r\n` + mark("B", K) + "ls");
-    assert.deepEqual(live(below.sessionId), [["live", 0, 1]]);
+    assert.deepEqual(live(below.sessionId), [["live", 1, 1]]);
     assert.equal(readActiveShellInputLine(below.sessionId), "ls");
   }
 
@@ -703,7 +706,7 @@ test("a command start that arrives on the typed row, or before the line is there
     await replay.feed(ask + line);
     assert.equal(commands(replay.sessionId)[0].commandText, "echo hi", how);
     assert.deepEqual(outputs(replay.sessionId), ["hi"], how);
-    assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 1], ["live", 3, 4]], how);
+    assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["live", 4, 4]], how);
     assert.deepEqual(statusRails(replay.sessionId), [["ok", 0, 2]], how);
 
     // On the last row of the window there is no row below the line yet.

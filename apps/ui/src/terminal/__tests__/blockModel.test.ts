@@ -37,6 +37,7 @@ import {
   type RightPrompt,
 } from "../blockModel";
 import type { BlockChromeEntry, BlockChromeSnapshot } from "../blocks";
+import { createTerminal, disposeTerminal } from "../registry";
 import { SHELL_RECORDINGS } from "./blockRecordingsShell";
 import { openMarkedReplay } from "./blockReplay";
 
@@ -314,6 +315,7 @@ function gridOfRows(rows: string[], wrapped: number[] = []): GridReader {
       return trimRight ? text.trimEnd() : text;
     },
     isWrapped: (row) => wrapped.includes(row),
+    isEmpty: (row) => row < rows.length && rows[row].trim() === "",
     cell: (row, col) => ({ chars: rows[row]?.[col] ?? "", inverse: false, bold: false }),
   };
 }
@@ -322,7 +324,7 @@ function entry(over: Partial<BlockChromeEntry>): BlockChromeEntry {
   return {
     id: "block-1", kind: "ok", entry: "command", status: "ok", running: false, verified: true,
     promptLine: 0, commandLine: 0, endLine: 0, commandText: "ls", source: "shell", incomplete: false,
-    coverable: true, regionLogical: null, startGone: false, rerunBlocked: null, output: "none", exitCode: 0,
+    coverable: true, regionLogical: null, headLines: 0, startGone: false, rerunBlocked: null, output: "none", exitCode: 0,
     meta: { startedAt: 0 }, lineCount: 1, ...over,
   };
 }
@@ -345,10 +347,10 @@ function snapshot(blocks: BlockChromeEntry[], over: Partial<BlockChromeSnapshot>
 
 test("the plan: one element per verified prompt region, a rail per command", () => {
   assert.deepEqual(planChrome(view(ROWS, 5), snapshot(BLOCKS)), [
-    { blockId: "block-1", cover: { kind: "header", firstRow: 0, lastRow: 0 }, rail: { firstRow: 0, lastRow: 1 } },
-    { blockId: "block-2", cover: { kind: "header", firstRow: 2, lastRow: 2 }, rail: { firstRow: 2, lastRow: 2 } },
-    { blockId: "block-3", cover: { kind: "header", firstRow: 3, lastRow: 3 }, rail: { firstRow: 3, lastRow: 4 } },
-    { blockId: "active", cover: { kind: "live", firstRow: 5, lastRow: 5 }, rail: null },
+    { blockId: "block-1", firstRow: 0, start: 0, cover: { kind: "header", firstRow: 0, lastRow: 0 }, rail: { firstRow: 0, lastRow: 1 } },
+    { blockId: "block-2", firstRow: 2, start: 2, cover: { kind: "header", firstRow: 2, lastRow: 2 }, rail: { firstRow: 2, lastRow: 2 } },
+    { blockId: "block-3", firstRow: 3, start: 3, cover: { kind: "header", firstRow: 3, lastRow: 3 }, rail: { firstRow: 3, lastRow: 4 } },
+    { blockId: "active", firstRow: 5, start: 5, cover: { kind: "live", firstRow: 5, lastRow: 5 }, rail: null },
   ]);
 });
 
@@ -404,8 +406,8 @@ test("the plan: while a command runs its rail stays beside its own prompt rows",
     entry({ id: "block-2", kind: "active", status: "running", running: true, promptLine: 2, commandLine: 2, endLine: 5, regionLogical: ["$false"], exitCode: null }),
   ];
   assert.deepEqual(planChrome(view(ROWS, 5), snapshot(running, { running: true })), [
-    { blockId: "block-1", cover: { kind: "header", firstRow: 0, lastRow: 0 }, rail: { firstRow: 0, lastRow: 1 } },
-    { blockId: "block-2", cover: { kind: "header", firstRow: 2, lastRow: 2 }, rail: { firstRow: 2, lastRow: 2 } },
+    { blockId: "block-1", firstRow: 0, start: 0, cover: { kind: "header", firstRow: 0, lastRow: 0 }, rail: { firstRow: 0, lastRow: 1 } },
+    { blockId: "block-2", firstRow: 2, start: 2, cover: { kind: "header", firstRow: 2, lastRow: 2 }, rail: { firstRow: 2, lastRow: 2 } },
   ]);
 });
 
@@ -437,7 +439,7 @@ test("the plan: the live prompt is replaced only while its rows read as the shel
   const typed = [...ROWS];
   typed[5] = "$ git st";
   assert.deepEqual(planChrome(view(typed, 5), snapshot(BLOCKS)).at(-1), {
-    blockId: "active",
+    blockId: "active", firstRow: 5, start: 5,
     cover: { kind: "live", firstRow: 5, lastRow: 5 },
     rail: null,
   });
@@ -446,7 +448,7 @@ test("the plan: the live prompt is replaced only while its rows read as the shel
 test("the plan: below its own rows the live prompt takes only rows the typed line goes on over", () => {
   const typed = [...ROWS.slice(0, 5), "$ a line wider than the term", "inal"];
   assert.deepEqual(planChrome(view(typed, 6, false, [6]), snapshot(BLOCKS)).at(-1), {
-    blockId: "active",
+    blockId: "active", firstRow: 5, start: 5,
     cover: { kind: "live", firstRow: 5, lastRow: 6 },
     rail: null,
   });
@@ -493,6 +495,81 @@ test("the drawing: what the plan has in view, cut to the screen and counted from
   }
 });
 
+test("space between two blocks belongs to each of them by half, and the line stands in the middle of it", () => {
+  const command = entry({ id: "block-1", promptLine: 0, commandLine: 0, endLine: 1, regionLogical: ["$ls"] });
+  /** The second prompt starts on row `first` with `head` lines of its own, and
+   * the live one below its command takes the same. */
+  const places = (rows: string[], first: number, head: string[], over: Partial<ChromeView> = {}) => {
+    const typed = first + head.length;
+    const region = head.map((line) => line.replace(/ /g, ""));
+    const next = entry({ id: "block-2", promptLine: first, commandLine: typed, endLine: typed, regionLogical: [...region, "$false"], headLines: head.length });
+    return drawingsOf({ ...view(rows, rows.length - 1), ...over }, snapshot([command, next]), 10).map((d) => [
+      d.block.id, d.top, d.bottom, d.divided, [d.firstRow, d.row, d.lastRow], d.rail && [d.rail.firstRow, d.rail.lastRow],
+    ]);
+  };
+  const one = ["block-1", 0, 2, false, [0, 0, 1], [0, 1]];
+  // No empty row: the line is the edge of the prompt's first row.
+  assert.deepEqual(places(["$ ls", "a b", "$ false", ""], 2, []), [one, ["block-2", 2, 3, true, [2, 2, 2], [2, 2]]]);
+  assert.deepEqual(places(["$ ls", "a b", "~/p", "$ false", ""], 2, ["~/p"]), [
+    one, ["block-2", 2, 4, true, [2, 3, 3], [2, 3]],
+  ]);
+  // One that the shell left above its prompt.
+  const half = ["block-1", 0, 2.5, false, [0, 0, 1], [0, 1]];
+  assert.deepEqual(places(["$ ls", "a b", "", "$ false", ""], 3, []), [half, ["block-2", 2.5, 4, true, [3, 3, 3], [3, 3]]]);
+  assert.deepEqual(places(["$ ls", "a b", "", "~/p", "$ false", ""], 3, ["~/p"]), [
+    half, ["block-2", 2.5, 5, true, [3, 4, 4], [3, 4]],
+  ]);
+  // One that the prompt starts with looks the same, the rail too.
+  assert.deepEqual(places(["$ ls", "a b", "", "~/p", "$ false", ""], 2, ["", "~/p"]), [
+    half, ["block-2", 2.5, 5, true, [2, 4, 4], [3, 4]],
+  ]);
+  // Both: one above the line and one below it.
+  assert.deepEqual(places(["$ ls", "a b", "", "", "$ false", ""], 3, [""]), [
+    ["block-1", 0, 3, false, [0, 0, 1], [0, 1]], ["block-2", 3, 5, true, [3, 4, 4], [4, 4]],
+  ]);
+  // Text between the two is neither's.
+  assert.deepEqual(places(["$ ls", "a b", "a notice", "$ false", ""], 3, []), [
+    ["block-1", 0, 2, false, [0, 0, 1], [0, 1]], ["block-2", 3, 4, true, [3, 3, 3], [3, 3]],
+  ]);
+  // The space at the top of the screen has nothing above it.
+  assert.deepEqual(places(["$ ls", "a b", "", "$ false", ""], 3, [], { viewportStart: 2 }), [
+    ["block-2", 0.5, 2, false, [1, 1, 1], [1, 1]],
+  ]);
+  // A prompt's own rows can be above the screen and its command on it.
+  assert.deepEqual(places(["$ ls", "a b", "", "~/p", "$ false", ""], 3, ["~/p"], { viewportStart: 4 }), [
+    ["block-2", 0, 1, false, [0, 0, 0], [0, 0]],
+  ]);
+
+  // The pointer: the upper half of the empty row is the block above.
+  const rows = ["$ ls", "a b", "", "$ false", ""];
+  const next = entry({ id: "block-2", promptLine: 3, commandLine: 3, endLine: 3, regionLogical: ["$false"] });
+  const drawings = drawingsOf(view(rows, 4), snapshot([command, next]), 10);
+  assert.deepEqual([1.9, 2.4, 2.5, 3.9, 4].map((at) => drawingAt(drawings, at)?.block.id ?? null), [
+    "block-1", "block-1", "block-2", "block-2", null,
+  ]);
+});
+
+test("a prompt that was left has a line above it only where a row of it can be read", () => {
+  const rows = ["$ ls", "a b", "", "~/p", "$", "", "$", ""];
+  const left = (at: number, head: string[]) =>
+    entry({ id: `left-${at}`, entry: "promptOnly", status: "none", commandText: "", promptLine: at, commandLine: at + head.length, endLine: at + head.length, regionLogical: [...head, "$"], headLines: head.length });
+  const drawings = drawingsOf(view(rows, 7), snapshot([BLOCKS[0], left(3, ["~/p"]), left(6, [])]), 10);
+  assert.deepEqual(drawings.map((d) => [d.block.id, d.divided, d.row, d.cover?.kind]), [
+    ["block-1", false, 0, "header"], ["left-3", true, 4, "blank"], ["left-6", false, 6, "blank"],
+  ]);
+});
+
+test("a row with a bar of colour on it is not empty", async (t) => {
+  const { terminal } = createTerminal("model-empty", { onInput: () => {}, onResize: () => {} });
+  t.after(() => disposeTerminal("model-empty"));
+  const rows = ["text", "\x1b[44m    \x1b[m", "\x1b[7m \x1b[m", "   ", "", "\x1b[4m  \x1b[m", "\x1b[31m \x1b[m"];
+  await new Promise<void>((done) => terminal.write(rows.join("\r\n"), done));
+  const grid = gridOf(terminal);
+  assert.deepEqual(rows.map((_, row) => grid.isEmpty(row)), [false, false, false, true, true, false, true]);
+  assert.equal(grid.isEmpty(-1), false);
+  assert.equal(grid.isEmpty(terminal.buffer.normal.length), false);
+});
+
 /** The blocks of a session whose shell proves nothing: every row stays. */
 const RAW = BLOCKS.slice(0, 3).map((b) => ({
   ...b, verified: false, coverable: false, regionLogical: null, commandText: "", source: "none" as const,
@@ -537,7 +614,7 @@ test("the end of a row says what there is room for: how the command ended, then 
   const at = formatBlockTime(65_000);
   const says = (room: number, over: Partial<BlockChromeEntry> = {}, tools = 0, cols = 80, size = 11) => {
     const block = entry({ ...RAW[1], exitCode: 127, meta, ...over });
-    const end = rowEnd({ block, firstRow: 0, lastRow: 0, cut: { above: false, below: false }, cover: null, sticky: false, rail: { lastRow: 0 }, room }, tools, cols, size);
+    const end = rowEnd({ block, top: 0, bottom: 1, divided: false, row: 0, firstRow: 0, lastRow: 0, cut: { above: false, below: false }, cover: null, sticky: false, rail: { firstRow: 0, lastRow: 0 }, room }, tools, cols, size);
     return end && [end.status, end.took, end.at].filter((text) => text !== "");
   };
   // From plenty of room to none: the last one goes first, and whole, also
@@ -637,24 +714,26 @@ test("rows are read from the terminal once, until they may have changed", async 
     rowCount: grid.rowCount,
     rowText: (...asked) => (reads++, grid.rowText(...asked)),
     isWrapped: (row) => (reads++, grid.isWrapped(row)),
+    isEmpty: (row) => (reads++, grid.isEmpty(row)),
     cell: (row, col) => (reads++, grid.cell(row, col)),
   };
   const cached = cachedGrid(counting);
   const read = () => [
     cached.rowText(0), cached.rowText(0, 5), cached.rowText(0, 5, false), cached.rowText(0, 5, true, 9),
     cached.isWrapped(1), cached.cell(0, 3), cached.cell(0, 4), cached.cell(500, 0),
+    cached.isEmpty(0),
   ];
   const first = read();
   assert.deepEqual(first, [
     grid.rowText(0), grid.rowText(0, 5), grid.rowText(0, 5, false), grid.rowText(0, 5, true, 9),
-    grid.isWrapped(1), grid.cell(0, 3), grid.cell(0, 4), null,
+    grid.isWrapped(1), grid.cell(0, 3), grid.cell(0, 4), null, false,
   ]);
-  assert.equal(reads, 8);
+  assert.equal(reads, 9);
   assert.deepEqual(read(), first);
-  assert.equal(reads, 8);
+  assert.equal(reads, 9);
   cached.forget();
   read();
-  assert.equal(reads, 16);
+  assert.equal(reads, 18);
 });
 
 test("a command's status in words, for its rail", () => {

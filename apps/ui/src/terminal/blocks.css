@@ -13,6 +13,7 @@
  *   --block-root-w                     cell, all cells, and the whole overlay
  *   --block-rows                       rows a command has in its header
  *   --block-after                      characters to the right of the toolbar
+ *   --block-line-top                   from a block's box up to its first pixel
  *
  * Columns counted in --block-meta-ch have the numbers blockModel.ts works with.
  */
@@ -22,20 +23,21 @@
   pointer-events: none;
 }
 
-/* One for each block on screen: a box without height on the first of the
-   block's rows there. The block's elements stand on it and move with it. */
+/* One for each block on screen: a box without height on the row of its command.
+   The block's elements stand on it and move with it. */
 .tethra-block-overlay-root .tethra-block-item {
   position: absolute;
   top: 0;
   height: 0;
 }
 
-/* Where a block starts: a line from edge to edge on the top pixel of its first
-   row. There is no room between rows to put it in. */
+/* Where a block starts: a line from edge to edge, in the middle of the empty row
+   above its prompt. Without one there is no room between rows to put it in, and
+   it is the top pixel of the prompt's first row. */
 .tethra-block-overlay-root .tethra-block-item.is-divided::before {
   content: "";
   position: absolute;
-  top: 0;
+  top: var(--block-line-top, 0);
   left: calc(-1 * var(--block-inset));
   width: var(--block-root-w);
   height: 1px;

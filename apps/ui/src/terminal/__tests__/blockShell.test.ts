@@ -116,7 +116,7 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
   // A prompt of two rows.
   z13_twoline: {
     blocks: [ran("echo two-line", [0, 1], 0), ran("false", [3, 4], 1)],
-    replaced: [["header", 0, 1], ["header", 3, 4], ["live", 5, 6]],
+    replaced: [["header", 1, 1], ["header", 4, 4], ["live", 6, 6]],
   },
   // Ctrl+L while typing: the screen is cleared and the prompt drawn again on
   // the first row. The rows `echo before` ran on were erased.
@@ -137,7 +137,7 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
   // A transient prompt: two rows while typing, redrawn as one when accepted.
   z19_transient: {
     blocks: [ran("echo transient", [0, 0], 0), ran("false", [2, 2], 1)],
-    replaced: [["header", 0, 0], ["header", 2, 2], ["live", 3, 4]],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]],
   },
   // Spelling correction: `gti` was typed, zsh asked and ran `git`. The rows
   // show `gti status -sb`, and that is what the header that replaces them says.
@@ -160,9 +160,10 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
     blocks: [ran("( sleep 0.6; echo copied one; echo copied two ) &!", [0, 0], 0), ran("true", [1, 3], 0), ran("echo after", [4, 4], 0)],
     replaced: [["header", 0, 0], ["header", 4, 4], ["live", 6, 6]],
   },
-  // zsh says that mail arrived between the start of its prompt and the prompt.
+  // zsh says that mail arrived between the start of its prompt and the prompt:
+  // that stands above the command, and stays there to be read.
   z30_mail: {
-    blocks: [ran("sleep 1.2; echo x >> ~/mbox", [0, 0], 0), ran("true", [2, 2], 0), ran("echo done", [3, 3], 0)],
+    blocks: [ran("sleep 1.2; echo x >> ~/mbox", [0, 0], 0), ran("true", [1, 2], 0), ran("echo done", [3, 3], 0)],
     replaced: [["header", 0, 0], ["header", 2, 2], ["header", 3, 3], ["live", 5, 5]],
   },
   // A right prompt beside a loop, an empty prompt and a line left by Ctrl+C.
@@ -231,7 +232,7 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
   // The same in bash, which also says above its next prompt that the job is
   // done.
   b14_background: {
-    blocks: [ran("( sleep 0.5; echo copied one; echo copied two ) &", [0, 0], 0), ran("true", [2, 4], 0), ran("echo after", [6, 6], 0)],
+    blocks: [ran("( sleep 0.5; echo copied one; echo copied two ) &", [0, 0], 0), ran("true", [2, 4], 0), ran("echo after", [5, 6], 0)],
     replaced: [["header", 0, 0], ["header", 6, 6], ["live", 8, 8]],
   },
   // Three rows joined by a backslash at the end of each.
@@ -247,12 +248,12 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
   },
   // What the user's own PROMPT_COMMAND prints, and a job that is done.
   b17_notices: {
-    blocks: [ran("sleep 0.2 &", [0, 0], 0), ran("cd src", [2, 2], 0), ran("ls", [6, 6], 0), ran("true", [8, 8], 0)],
+    blocks: [ran("sleep 0.2 &", [0, 0], 0), ran("cd src", [2, 2], 0), ran("ls", [3, 6], 0), ran("true", [8, 8], 0)],
     replaced: [["header", 0, 0], ["header", 2, 2], ["header", 6, 6], ["header", 8, 8], ["live", 9, 9]],
   },
   // The same above a prompt that reads differently every time.
   b18_clockjobs: {
-    blocks: [ran("sleep 0.2 &", [0, 0], 0), ran("sleep 0.5 &", [2, 2], 0), ran("echo a", [5, 5], 0), ran("echo b", [8, 8], 0), ran("true", [10, 10], 0)],
+    blocks: [ran("sleep 0.2 &", [0, 0], 0), ran("sleep 0.5 &", [2, 2], 0), ran("echo a", [4, 5], 0), ran("echo b", [7, 8], 0), ran("true", [10, 10], 0)],
     replaced: [["header", 0, 0], ["header", 2, 2], ["header", 5, 5], ["header", 8, 8], ["header", 10, 10], ["live", 11, 11]],
   },
 };
@@ -557,11 +558,11 @@ test("a prompt whose own text changes while a line is typed at it is still the l
   const replay = await open(t, "z26_vimode");
   await replay.playThrough("\x1b");
   assert.deepEqual(screenText(replay.terminal).slice(4, 6), ["[NORMAL] proj", "% echo x"]);
-  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", 4, 5]);
+  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", 5, 5]);
   assert.equal(readActiveShellInputLine(replay.sessionId), "echo x");
   await replay.play();
   assert.deepEqual(seenBlocks(replay.sessionId).at(-1), ran("echo xy", [4, 5], 0));
-  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 1], ["header", 4, 5], ["live", 7, 8]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 8, 8]]);
 });
 
 test("a command run again shows the status of that run, on that run's rows", async (t) => {
@@ -661,14 +662,14 @@ test("a screen that is drawn anew as it was keeps the live prompt, and no other 
   await replay.play();
   const { terminal } = replay;
   const cursor = cursorRow(terminal);
-  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", cursor - 1, cursor]);
+  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", cursor, cursor]);
   // tmux does this: it erases the screen and prints its rows. The shell is
   // not asked, so it marks nothing again.
   const rows = screenText(terminal).slice(0, cursor + 1);
   const anew = (lines: string[]) => replay.feed(`\x1b[H\x1b[2J${lines.join("\r\n")} `);
   await anew(rows);
   assert.deepEqual(screenText(terminal).slice(0, cursor + 1), rows);
-  assert.deepEqual(replacedRows(replay.sessionId), [["live", cursor - 1, cursor]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["live", cursor, cursor]]);
 
   // Drawn anew with another row below the prompt: the prompt is not where it
   // was, and the row that reads like it one row higher is left alone.
