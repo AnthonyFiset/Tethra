@@ -897,7 +897,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
         <ChoiceRow
           row="terminal.closeTabOnExit"
           title="Close a tab when its shell exits"
-          detail="After a clean exit, a tab whose shell reports an error stays, so its last lines can be read. A lost connection never closes a tab."
+          detail="Leaving the shell yourself counts as a clean exit. A tab whose shell ends with an error stays, so its last lines can be read. A lost connection never closes a tab."
           pref="closeTabOnExit"
           labels={{ clean: "After a clean exit", always: "Always", never: "Never" }}
         />

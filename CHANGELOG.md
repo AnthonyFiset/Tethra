@@ -67,7 +67,7 @@
 
 ### Tabs
 
-- **`exit` closes its tab, and no other:** a tab on a host connected again instead, and when one of several tabs ended, the others could lose their sessions. A shell that reports an error keeps its tab, so that its last lines can be read. Settings has the choice: after a clean exit, always or never.
+- **`exit` closes its tab, and no other:** a tab on a host connected again instead, and when one of several tabs ended, the others could lose their sessions. Ctrl-D does the same, also after a command that failed. A shell that something else ends with an error keeps its tab, so that its last lines can be read. Settings has the choice: after a clean exit, always or never.
 - **A tab says what became of its session:** a connection that fails keeps its tab and says what went wrong and what helps, with "Try again" and "Edit host". One that is lost is tried again after 1, 2, 5, 10, 20 and 30 seconds, with a countdown and "Connect now", and what was on the screen stays readable meanwhile. A persistent session that was detached can be reattached or ended.
 - **Two new hosts at once:** the question about an unknown host key waits for the one before it and names its host. The second one used to take the place of the first while it was being read.
 - **Cmd+W closes one tab,** and none behind an open dialog.

@@ -2901,6 +2901,30 @@ export function sessionHasRunningCommand(sessionId: string): boolean {
   return tracker.state === "running";
 }
 
+/** A line that does nothing but end its shell. */
+const LEAVES_SHELL_RE = /^\s*(?:exit|logout)(?:\s+\d+)?\s*$/;
+
+/**
+ * Whether the user left the shell of a session that has just ended: its last
+ * command was `exit` or `logout`, or it was at its prompt, where Ctrl-D ends
+ * it. The exit status does not tell. Without a number a shell hands on the one
+ * of the command before, so leaving after a failure looks like a failure.
+ */
+export function shellWasLeft(sessionId: string): boolean {
+  const tracker = trackers.get(sessionId);
+  if (!tracker || tracker.seed) return false;
+  // A mark is applied once the terminal has drawn what came before it. The end
+  // of a session does not wait for that, so what still waits says it first.
+  const last = tracker.pending.at(-1);
+  if (last) {
+    return last.phase === "outputStart"
+      ? LEAVES_SHELL_RE.test(last.command?.text ?? "")
+      : last.phase === "commandStart";
+  }
+  if (tracker.state === "running") return LEAVES_SHELL_RE.test(currentCommandText(sessionId));
+  return tracker.state === "input";
+}
+
 /**
  * The last command, for "run the last block again": only when it may be
  * inserted at the prompt right now (see `rerunBlock`). An older command is

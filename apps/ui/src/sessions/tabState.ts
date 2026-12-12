@@ -162,6 +162,8 @@ export type WorkspaceAction =
       at: number;
       end?: TerminalEnd | null;
       closeOnExit?: CloseOnExit;
+      /** The user left the shell, whatever status it ended with. */
+      left?: boolean;
     }
   /** The wait that was to end at `retryAt` is over. */
   | { t: "retryDue"; id: string; retryAt: number }
@@ -370,6 +372,7 @@ function ended(
   at: number,
   end: TerminalEnd | null | undefined,
   closeOnExit: CloseOnExit,
+  left: boolean,
 ): WorkspaceState {
   // A connection that is closed on this side takes its pane with it, so this
   // is the backend ending a session by itself. Nothing asked for a new one.
@@ -402,8 +405,9 @@ function ended(
   const own = statusIsTheShells(pane);
   const status = own ? end.status : null;
   const signal = own ? end.signal : null;
+  const meant = left && !end.signal;
   // A clock that was set back says nothing about how long it lasted.
-  if (lived >= 0 && lived < MIN_LIFETIME_MS) {
+  if (!meant && lived >= 0 && lived < MIN_LIFETIME_MS) {
     return withStatus(ws, pane, {
       s: "failed",
       what: "start",
@@ -412,7 +416,7 @@ function ended(
       attempts,
     });
   }
-  const clean = end.status === 0 && !end.signal;
+  const clean = meant || (end.status === 0 && !end.signal);
   if (closeOnExit === "always" || (closeOnExit === "clean" && clean)) {
     return withoutPanes(ws, [pane.id]);
   }
@@ -522,7 +526,7 @@ export function tabsReducer(ws: WorkspaceState, action: WorkspaceAction): Worksp
     case "ended": {
       const pane = paneOfSession(ws, action.sessionId);
       return pane
-        ? ended(ws, pane, action.at, action.end, action.closeOnExit ?? "clean")
+        ? ended(ws, pane, action.at, action.end, action.closeOnExit ?? "clean", action.left ?? false)
         : ws;
     }
     case "retryDue": {

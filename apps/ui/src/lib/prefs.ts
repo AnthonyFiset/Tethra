@@ -71,7 +71,10 @@ export type LinkOpenPref = (typeof LINK_OPENS)[number];
 export type UnicodeWidthsPref = (typeof UNICODE_WIDTHS)[number];
 /** Whether the native terminal view sits above or below the web view. */
 export type MetalLayerPref = (typeof METAL_LAYERS)[number];
-/** Close the tab when its shell ends: after a clean exit, always, or never. */
+/**
+ * Close the tab when its shell ends: after a clean exit or when the user left
+ * it, always, or never.
+ */
 export type CloseTabOnExitPref = (typeof CLOSE_TAB_ON_EXIT)[number];
 /** Closing a tab whose program is still running: ask, keep it running, end it. */
 export type CloseRunningPref = (typeof CLOSE_RUNNING)[number];

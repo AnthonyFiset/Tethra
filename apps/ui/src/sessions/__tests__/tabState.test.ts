@@ -77,8 +77,9 @@ function ends(
   at: number,
   end?: Extract<WorkspaceAction, { t: "ended" }>["end"],
   closeOnExit?: "clean" | "always" | "never",
+  left?: boolean,
 ): WorkspaceState {
-  return run(ws, { t: "ended", sessionId: ws.panes[id].sessionId ?? "", at, end, closeOnExit });
+  return run(ws, { t: "ended", sessionId: ws.panes[id].sessionId ?? "", at, end, closeOnExit, left });
 }
 /** Waits out the backoff of the pane. */
 function waited(ws: WorkspaceState, id: string): WorkspaceState {
@@ -288,6 +289,7 @@ interface EndRow {
   at?: number;
   pane?: Partial<NewPane>;
   closeOnExit?: "clean" | "always" | "never";
+  left?: boolean;
   becomes: Partial<PaneStatus> | "closed";
 }
 const LOCAL = { kind: "local", hostId: "local", muxName: undefined } as const;
@@ -315,13 +317,20 @@ const ENDS: EndRow[] = [
   { name: "always: a start that failed is still shown", end: exited(2), at: 200, pane: PLAIN, closeOnExit: "always", becomes: { s: "failed", what: "start" } },
   { name: "always: a detached session is still there", end: exited(0, true), closeOnExit: "always", becomes: { s: "detached" } },
   { name: "never: a clean exit stays in view", end: exited(0, false), closeOnExit: "never", becomes: { s: "ended", status: null, signal: null } },
+  { name: "left after a command that failed", end: exited(1), pane: LOCAL, left: true, becomes: "closed" },
+  { name: "left after Ctrl-C, on a host without tmux", end: exited(130), pane: PLAIN, left: true, becomes: "closed" },
+  { name: "left as soon as it was open", end: exited(0), at: 200, pane: LOCAL, left: true, becomes: "closed" },
+  { name: "left, and the setting keeps every tab", end: exited(1), at: 200, pane: LOCAL, closeOnExit: "never", left: true, becomes: { s: "ended", status: 1, signal: null } },
+  { name: "killed at its prompt", end: exited(null, null, "KILL"), pane: LOCAL, left: true, becomes: { s: "ended", status: null, signal: "KILL" } },
+  { name: "detached at its prompt", end: exited(0, true), left: true, becomes: { s: "detached" } },
+  { name: "lost at its prompt", end: LOST, left: true, becomes: { s: "waiting", attempt: 1 } },
 ];
 for (const row of ENDS) {
   test(`end: ${row.name}`, () => {
     const before = run(
       opened(run(emptyWorkspace, open("x"), open("a", row.pane)), "x"),
     );
-    const ws = ends(opened(before, "a", 0), "a", row.at ?? 60_000, row.end, row.closeOnExit);
+    const ws = ends(opened(before, "a", 0), "a", row.at ?? 60_000, row.end, row.closeOnExit, row.left);
     assert.equal(ws.panes.x, before.panes.x);
     if (row.becomes === "closed") {
       assert.deepEqual(order(ws), ["x"]);

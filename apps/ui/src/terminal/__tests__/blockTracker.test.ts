@@ -13,8 +13,10 @@ import {
   noteUserInput,
   readActiveShellInputLine,
   rerunBlock,
+  queueBlockPhase,
   sessionScreenApp,
   setBlockRerunHandler,
+  shellWasLeft,
 } from "../blocks";
 import { chromeViewOf, planChrome } from "../blockModel";
 import { markAgentLaunched } from "../registry";
@@ -58,6 +60,38 @@ const CLEAR = "\x1b[H\x1b[2J\x1b[3J";
 
 const commands = (sessionId: string) =>
   (getBlockChromeSnapshot(sessionId)?.blocks ?? []).filter((b) => b.entry === "command");
+
+for (const [line, left] of [
+  ["exit", true],
+  ["exit 3", true],
+  ["logout", true],
+  ["exit; echo no", false],
+  ["source deploy.sh", false],
+  ["exec bash", false],
+] as const) {
+  test(`a shell that ended with ${line}: ${left ? "the user left it" : "something in it ended it"}`, async (t) => {
+    const replay = await open(t, RECORDING_KEY);
+    await replay.feed(prompt(RECORDING_KEY));
+    await replay.feed(ran(RECORDING_KEY, "false", "", 1));
+    assert.equal(shellWasLeft(replay.sessionId), true, "Ctrl-D at the prompt");
+    await replay.feed(started(RECORDING_KEY, line));
+    assert.equal(shellWasLeft(replay.sessionId), left);
+  });
+}
+
+test("a mark that waits for the terminal says why a shell ended before it is applied", async (t) => {
+  const replay = await open(t, RECORDING_KEY);
+  assert.equal(shellWasLeft(replay.sessionId), false, "no prompt was seen");
+  await replay.feed(prompt(RECORDING_KEY));
+  const typed = (text: string): void =>
+    queueBlockPhase(replay.sessionId, "outputStart", null, {
+      command: { text, truncated: false, partial: false, late: false },
+    });
+  typed("source deploy.sh");
+  assert.equal(shellWasLeft(replay.sessionId), false);
+  typed("exit");
+  assert.equal(shellWasLeft(replay.sessionId), true);
+});
 
 for (const [kind, key] of [
   ["that cannot prove its marks", null],

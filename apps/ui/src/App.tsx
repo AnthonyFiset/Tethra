@@ -178,7 +178,7 @@ import { injectShellText } from "./terminal/inject";
 import { wireNativeEngine } from "./terminal/nativeWiring";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
 import { rerunLastBlock } from "./terminal/blockMenuBridge";
-import { sessionRunsAgentCommand, setBlockRerunHandler } from "./terminal/blocks";
+import { sessionRunsAgentCommand, setBlockRerunHandler, shellWasLeft } from "./terminal/blocks";
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
 import { bindSettingsOpener } from "./terminal/features";
 import { SplitPanes } from "./terminal/SplitPanes";
@@ -937,6 +937,7 @@ function Workspace({
           at: Date.now(),
           end: event.end,
           closeOnExit: getPref("closeTabOnExit"),
+          left: shellWasLeft(sessionId),
         });
       }
     };
