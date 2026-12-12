@@ -310,6 +310,25 @@ describe("each check fails on what it exists to catch", () => {
     failsWith(["headers-match"], /the scenario lists 2 commands, the recording ran 1/, (_r, s) => s.expect.commands.push("pwd"));
   });
 
+  test("headers-match: a label may be cut where a command is long, and has to say so", () => {
+    const long = `echo ${Array.from({ length: 40 }, (_, index) => `w${index}`).join(" ")}`;
+    const ran = (label: string) => (r: Loose, s: Loose) => {
+      s.expect.commands = [long];
+      eachLook(r, (l) => {
+        l.state.blocks[0].commandText = long;
+        l.headers[0].label = label;
+      });
+    };
+    for (const label of [long, `${long.slice(0, 120)}\u2026`]) {
+      assert.deepEqual(verdictAfter(["headers-match"], ran(label)), { verdict: "PASS", reasons: [] });
+    }
+    // Cut without a word, cut where there was room, or the start of another text.
+    for (const label of [long.slice(0, 120), `${long.slice(0, 40)}\u2026`, `sudo ${long.slice(0, 120)}\u2026`, "\u2026", ""]) {
+      failsWith(["headers-match"], /headers on screen are \[/, ran(label));
+    }
+    failsWith(["headers-match"], /headers on screen are \["l\u2026"\], the commands on screen are \["ls"\]/, (r) => eachLook(r, (l) => (l.headers[0].label = "l\u2026")));
+  });
+
   test("tui-owns-screen: chrome or the input box over a full-screen program", () => {
     const fullScreen = (l: Loose): void => {
       l.state.alternate = true;

@@ -145,8 +145,9 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    command is running" agrees with the recording. Checks `audit-mid` (after
    every fifth step and at every named look) and `audit-end`.
 4. **Header consistency**: every finished command that is still on screen
-   shows a header with its own text and its own exit colour, on its own
-   prompt. Check `headers-match`; scenarios `plain-commands-*` (local,
+   shows a header with its own text (a long one may be cut if it ends in an
+   ellipsis) and its own exit colour, on its own prompt. Check
+   `headers-match`; scenarios `plain-commands-*` (local,
    through the SSH wrapper and inside tmux). The recorded Ubuntu `apt`
    session is not converted yet: replay it by hand, see below.
 5. **Torture replay**: not converted yet; by hand, see below.

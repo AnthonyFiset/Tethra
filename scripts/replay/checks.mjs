@@ -226,6 +226,16 @@ function expectedBlocks(scenario) {
   return scenario.expect.blocks ?? scenario.expect.commands;
 }
 
+/**
+ * Whether a header's label is the command's own. The whole text is; so is the
+ * start of a long one that ends in an ellipsis, which is how the app shows a
+ * text that does not fit (apps/ui/src/terminal/pure/displaySafe.ts). A label
+ * that was cut although it is shorter than LABEL_ROOM is not.
+ */
+const LABEL_ROOM = 100;
+const labels = (label, command) =>
+  label === command || (label.endsWith("\u2026") && [...label].length >= LABEL_ROOM && command.startsWith(label.slice(0, -1)));
+
 function headersMatch(scenario, report) {
   const reasons = [];
   const look = lastLook(report);
@@ -264,7 +274,7 @@ function headersMatch(scenario, report) {
     .sort((a, b) => a.rows[0] - b.rows[0]);
   const got = headers.map((header) => (header.label ?? "").trim());
   const wantLabels = expected.map((item) => item.label);
-  if (text(got) !== text(wantLabels)) {
+  if (got.length !== wantLabels.length || !got.every((label, index) => labels(label, wantLabels[index]))) {
     reasons.push(`headers on screen are ${text(got)}, the commands on screen are ${text(wantLabels)}`);
   } else {
     expected.forEach((item, index) => {
