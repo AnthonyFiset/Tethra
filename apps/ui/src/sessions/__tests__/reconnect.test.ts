@@ -10,7 +10,8 @@ import type { PaneStateDto } from "../../lib/ipc";
 import { cursorRow, replacedRows, rowText, seenBlocks } from "../../terminal/__tests__/blockInspect";
 import { type MarkedReplay, createMarkReader, openMarkedReplay } from "../../terminal/__tests__/blockReplay";
 import { deliverBlockEvent } from "../../terminal/blockEvents";
-import { noteUserInput, paneBusy } from "../../terminal/blocks";
+import { chromeViewOf, drawingsOf } from "../../terminal/blockModel";
+import { getBlockChromeView, noteUserInput, paneBusy, sessionFullScreen } from "../../terminal/blocks";
 import { writeTerminal } from "../../terminal/registry";
 import { type Reconnecting, reconnectInPlace } from "../reconnect";
 import * as cut from "./cutRecordings";
@@ -241,6 +242,38 @@ test("output that comes while the old screen is still compared is neither lost n
   assert.deepEqual(fresh, Array.from({ length: fresh.length }, (_, i) => fresh[0] + i));
   assert.equal(fresh.at(-1), 260);
   assertOnTheirRows(back);
+  back.replay.close();
+});
+
+test("the header of a command that still runs stays at the top after its output was divided", async () => {
+  // The output that came while nobody looked has left the screen, and the line
+  // that says so too. What is in view is the command's, as before.
+  const back = await cutOff(cut.STREAM, {
+    query: () => Promise.resolve({ state: "running", shellMarks: true, command: "zsh", sessionAge: 3600 } as PaneStateDto),
+  });
+  const pinned = (): string | undefined => {
+    const view = chromeViewOf(back.replay.terminal, sessionFullScreen(back.id));
+    const snapshot = getBlockChromeView(back.id, view.viewportStart, view.viewportEnd);
+    return snapshot ? drawingsOf(view, snapshot, 8, true).find(({ sticky }) => sticky)?.block.commandText : undefined;
+  };
+  const [drawing] = eventsOf(cut.STREAM.drawn, cut.STREAM.key).filter(({ kind }) => kind === "data");
+  // tmux's drawing in two pieces, in the middle of the way to the first row.
+  const bytes = Buffer.from(drawing.kind === "data" ? drawing.data : "", "base64").toString("latin1");
+  const apart = bytes.indexOf("\u001b[H\u001b[2J") + 2;
+  assert.ok(apart > 1);
+  for (const piece of [bytes.slice(0, apart), bytes.slice(apart)]) back.connection.take(data(piece));
+  await back.done;
+  const print = async (): Promise<void> => {
+    for (let i = 0; i < 40; i++) back.connection.take(data(`more ${i}\r\n`));
+    await back.parsed();
+  };
+  await print();
+  assert.equal(back.rows().filter((row) => DIVIDER.test(row)).length, 1);
+  assert.equal(pinned(), "stream");
+  // A command that draws from the first row on is not covered, as ever.
+  back.connection.take(data("\u001b[H"));
+  await print();
+  assert.equal(pinned(), undefined);
   back.replay.close();
 });
 

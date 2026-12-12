@@ -83,7 +83,26 @@ const START_OVER =
   `${ESC}[?1000l${ESC}[?1002l${ESC}[?1003l${ESC}[?1005l${ESC}[?1006l${ESC}[?1004l` +
   `${ESC}[!p${ESC}[?25h`;
 
-const at = (row: number, col = 0): string => `${ESC}[${row + 1};${col + 1}H`;
+/** Goes to a place as `CSI H` does. A command that uses that one for the first
+ * row draws the screen itself, as far as the blocks can tell, and loses its
+ * header there. This is not the command. */
+const at = (row: number, col = 0): string => `${ESC}[${row + 1};${col + 1}f`;
+
+/**
+ * tmux goes to the first row to draw the screen: the same in the other form of
+ * it, for the same reason. The pieces that the output comes in keep their
+ * lengths, and a sequence may begin in one and end in the next.
+ */
+function drawnByTmux(events: readonly TerminalEvent[]): TerminalEvent[] {
+  const pieces = events.map((event) => (event.kind === "data" ? atob(event.data) : ""));
+  // eslint-disable-next-line no-control-regex
+  const all = pieces.join("").replace(/\u001b\[1?(?:;\d*)?H/g, (found) => `${found.slice(0, -1)}f`);
+  let from = 0;
+  return events.map((event, index) => {
+    const piece = all.slice(from, (from += pieces[index].length));
+    return event.kind === "data" && piece !== pieces[index] ? { ...event, data: btoa(piece) } : event;
+  });
+}
 
 function decode(base64: string): Uint8Array {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
@@ -307,6 +326,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     // drawing, and before what the shell says about it.
     const first = held.findIndex((event) => event.kind === "block");
     const rest = first < 0 ? [] : held.splice(first);
+    held.splice(0, held.length, ...drawnByTmux(held));
     handOn(!newShell && !ended && left === now.rows.join("\n"));
     catchUp(plan);
     for (const event of rest) deliver(event);
