@@ -109,11 +109,26 @@ Mandatory replay assertions (each caught a real shipped bug):
 1. **Typing mirrors after `clear`**: type in `textarea[placeholder]`; its
    value must show the typed text (clear DISPOSES block markers — the
    mirror must fall back to the cursor row).
-2. **No uncovered raw PS1 rows**: for every viewport row matching
-   `^[\w.-]+@[\w.-]+:[^\s]*[#$](\s|$)`, a `.tethra-block-chrome-group` or
-   `.tethra-block-overlay-blank` must cover its midpoint. Row pixel math:
-   base off `.xterm-screen`'s rect (the overlay root sits ~8px above it),
-   cell = screenRect.height / term.rows.
+2. **Covers follow the shell's marks, never a row's text**: every row on
+   which the shell marked a prompt (OSC 133;A) has a
+   `.tethra-block-chrome-group` or `.tethra-block-overlay-blank` over its
+   midpoint, mid-stream and at the end, and no row without a mark has any
+   overlay element over it. Check the second half with `cat` of a transcript
+   that holds `root@web1:~# apt update` and `user@host:~$ ls`, and with a
+   nested shell that sends no marks (`PS1='root@web1:~# ' bash --norc`, three
+   commands, `exit`): every such row stays readable. Run the nested-shell
+   check a second time after the outer shell has run one of the same commands
+   (for example `ls`) and more than a screen of output has scrolled that row
+   away. Compare element rectangles, not `document.elementFromPoint` (the
+   blank cover ignores pointer events). Row pixel math: base off
+   `.xterm-screen`'s rect (the overlay root sits ~8px above it), cell =
+   screenRect.height / term.rows.
+   Known to fail until headers are placed by the shell's marks: a prompt row
+   left by Enter on an empty line has no cover; in the second nested-shell run
+   the nested `ls` row is drawn under the outer `ls` header; a command run
+   again after its first run scrolled away is drawn under the first run's
+   header (the last two are the todo tests in
+   `apps/ui/src/terminal/__tests__/blockCovers.test.ts`).
 3. Run the audit BOTH mid-stream (during the running command) and at the
    end — the mid-apt state is where covers historically died.
 4. **Header consistency (the user's #1 complaint)**: after replaying
