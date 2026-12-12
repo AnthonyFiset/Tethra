@@ -525,7 +525,9 @@ function makeBanner(): Banner {
 export interface LayerOptions {
   root: HTMLElement;
   terminal: Terminal;
-  snapshot(): BlockChromeSnapshot | undefined;
+  /** The blocks with a row from `first` to `last`, and what is being typed at
+   * or runs. */
+  snapshot(first: number, last: number): BlockChromeSnapshot | undefined;
   /** A full-screen program owns the session. */
   fullScreen(): boolean;
   /** Asks for `draw` in the next frame. */
@@ -584,7 +586,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     stopClock();
     // Nobody sees a session behind another one. It is drawn when it is shown.
     if (!shown()) return;
-    const snapshot = options.snapshot();
+    const first = terminal.buffer.active.viewportY;
+    const snapshot = options.snapshot(first, first + terminal.rows - 1);
     if (!snapshot || options.fullScreen()) {
       clear();
       return;

@@ -1,6 +1,6 @@
 import type { Terminal } from "@xterm/xterm";
 import { getPref, getTerminalBlocksUi, subscribePref } from "../lib/prefs";
-import { getBlockChromeSnapshot, sessionFullScreen } from "./blocks";
+import { getBlockChromeView, sessionFullScreen } from "./blocks";
 import { createBlockLayer, type BlockLayer } from "./blockChrome";
 import { pressFocusedButton } from "./blockKeys";
 import "./blocks.css";
@@ -50,7 +50,7 @@ export function setBlockOverlayHost(
     layer: createBlockLayer({
       root,
       terminal,
-      snapshot: () => getBlockChromeSnapshot(sessionId),
+      snapshot: (first, last) => getBlockChromeView(sessionId, first, last),
       fullScreen: () => sessionFullScreen(sessionId),
       request: () => requestSync(host),
       sticky: () => getPref("blockStickyHeader"),

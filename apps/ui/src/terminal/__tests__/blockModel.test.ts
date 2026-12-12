@@ -322,7 +322,7 @@ function entry(over: Partial<BlockChromeEntry>): BlockChromeEntry {
   return {
     id: "block-1", kind: "ok", entry: "command", status: "ok", running: false, verified: true,
     promptLine: 0, commandLine: 0, endLine: 0, commandText: "ls", source: "shell", incomplete: false,
-    coverable: true, regionLogical: null, rerunBlocked: null, output: "none", exitCode: 0,
+    coverable: true, regionLogical: null, startGone: false, rerunBlocked: null, output: "none", exitCode: 0,
     meta: { startedAt: 0 }, lineCount: 1, ...over,
   };
 }

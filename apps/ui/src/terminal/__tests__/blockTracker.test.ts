@@ -1,12 +1,14 @@
 // Rules the block tracker keeps in every session, whatever its shell can
-// prove: what is forgotten, what leaves no block, how many are remembered,
+// prove: what is forgotten, what leaves no block, how long one is remembered,
 // and what a lost mark may not turn into (../blocks.ts).
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
+import { setTerminalBlocksUi } from "../../lib/prefs";
 import {
   debugBlockState,
   getBlockChromeSnapshot,
+  getBlockChromeView,
   lastBlockCommand,
   noteUserInput,
   readActiveShellInputLine,
@@ -14,8 +16,9 @@ import {
   sessionScreenApp,
   setBlockRerunHandler,
 } from "../blocks";
+import { chromeViewOf, planChrome } from "../blockModel";
 import { markAgentLaunched } from "../registry";
-import { outputs, replacedRows, seenBlocks, statusRails } from "./blockInspect";
+import { outputs, replacedRows, rowText, seenBlocks, statusRails } from "./blockInspect";
 import { RECORDING_KEY } from "./blockRecordingsShell";
 import { openMarkedReplay, type MarkedReplay } from "./blockReplay";
 
@@ -141,21 +144,174 @@ test("the script that starts a project's agent leaves no block and hands the scr
   assert.deepEqual(seenBlocks(id).map((b) => [b.entry, b.exit]), [["command", 0]]);
 });
 
-test("the 80 newest commands and the 40 newest bare prompts are remembered, no more", async (t) => {
-  const replay = await open(t, RECORDING_KEY);
-  const id = replay.sessionId;
-  await replay.feed(prompt(RECORDING_KEY));
-  for (let i = 0; i < 85; i++) await replay.feed(ran(RECORDING_KEY, `echo ${i}`, `${i}\r\n`, 0));
-  const kept = seenBlocks(id);
-  assert.equal(kept.length, 80);
-  assert.equal(kept[0].label, "echo 5");
-  assert.equal(kept[79].label, "echo 84");
+const KEY = RECORDING_KEY;
+const NUMBERED = /^\$ echo (\d+)$/;
 
-  // Enter on an empty prompt, 45 times.
-  for (let i = 0; i < 45; i++) await replay.feed("\r\n" + prompt(RECORDING_KEY));
-  const after = seenBlocks(id);
-  assert.equal(after.filter((b) => b.entry === "promptOnly").length, 40);
-  assert.equal(after.filter((b) => b.entry === "command").length, 80);
+/** The commands whose typed line is in the terminal, and the rows of those. */
+function typedRows(replay: MarkedReplay): Map<string, number> {
+  const found = new Map<string, number>();
+  for (let row = 0; row < replay.terminal.buffer.normal.length; row++) {
+    const text = rowText(replay.terminal, row);
+    if (NUMBERED.test(text)) found.set(text.slice(2), row);
+  }
+  return found;
+}
+
+/** Runs `echo <from>` up to `echo <to - 1>`, each with two lines of output. */
+async function runNumbered(replay: MarkedReplay, from: number, to: number): Promise<void> {
+  for (let i = from; i < to; i += 100) {
+    let all = "";
+    for (let n = i; n < Math.min(i + 100, to); n++) all += ran(KEY, `echo ${n}`, `${n}\r\n-\r\n`, 0);
+    await replay.feed(all);
+  }
+}
+
+/** Every header on `replay`'s rows, at every place it can be scrolled to. */
+function headersAnywhere(replay: MarkedReplay): Map<string, number> {
+  const { terminal, sessionId } = replay;
+  const found: Array<[string, number]> = [];
+  const at = chromeViewOf(terminal, false);
+  const tops = [at.screenStart];
+  for (let top = 0; top < at.screenStart; top += terminal.rows) tops.push(top);
+  for (const top of tops) {
+    const last = top + terminal.rows - 1;
+    const view = { ...at, viewportStart: top, viewportEnd: last };
+    const blocks = getBlockChromeView(sessionId, top, last);
+    assert.ok(blocks);
+    for (const { blockId, cover } of planChrome(view, blocks)) {
+      const block = blocks.blocks.find((b) => b.id === blockId);
+      if (cover?.kind === "header" && block) found.push([block.commandText, cover.firstRow]);
+    }
+  }
+  return new Map(found.sort((one, other) => one[1] - other[1]));
+}
+
+test("a command keeps its header as long as its row is there, however many there are", async (t) => {
+  const replay = await open(t, KEY);
+  const { terminal, sessionId } = replay;
+  terminal.options.scrollback = 10_000;
+  await replay.feed(prompt(KEY));
+  await runNumbered(replay, 0, 2000);
+  assert.equal(typedRows(replay).size, 2000);
+  assert.deepEqual(headersAnywhere(replay), typedRows(replay));
+  // One marker follows all rows above the screen. Three for each command made
+  // every line that a full scrollback drops cost 6,000 steps.
+  assert.ok(terminal.markers.length < 60, `${terminal.markers.length} markers`);
+  // What is drawn is told from the few blocks that are on the screen.
+  for (const top of [0, 3000, terminal.buffer.active.baseY]) {
+    const drawn = getBlockChromeView(sessionId, top, top + terminal.rows - 1)?.blocks.length ?? 0;
+    assert.ok(drawn > 5 && drawn < 16, `${drawn} blocks for the rows from ${top}`);
+  }
+
+  // The scrollback is full and drops its first rows, and with them the headers
+  // that stood there. No other one goes.
+  await runNumbered(replay, 2000, 3800);
+  const typed = typedRows(replay);
+  assert.ok(typed.size > 3300 && typed.size < 3800, `${typed.size} of 3,800 are left`);
+  assert.deepEqual(headersAnywhere(replay), typed);
+  const held = seenBlocks(sessionId).length;
+  assert.ok(held - typed.size <= 1, "nothing is kept for rows that are gone");
+});
+
+test("another size of the window leaves every header on its row, in a full scrollback too", async (t) => {
+  const replay = await open(t, KEY);
+  const { terminal } = replay;
+  terminal.options.scrollback = 1000;
+  await replay.feed(prompt(KEY));
+  const long = "0123456789".repeat(11);
+  for (let i = 0; i < 500; i++) await replay.feed(ran(KEY, `echo ${i}`, `${long.slice(i % 90)}\r\n-\r\n`, 0));
+  for (const [cols, rows] of [[80, 40], [80, 12], [60, 12], [43, 30], [120, 24], [50, 8], [80, 24]]) {
+    terminal.resize(cols, rows);
+    const typed = typedRows(replay);
+    assert.ok(typed.size > 100, `${typed.size} are left at ${cols} columns`);
+    assert.deepEqual(headersAnywhere(replay), typed, `${cols} columns, ${rows} rows`);
+  }
+  await replay.feed(ran(KEY, "echo 999", "", 0));
+  assert.deepEqual(headersAnywhere(replay), typedRows(replay));
+});
+
+test("with the blocks turned off few markers are kept, and turned on again they are on their rows", async (t) => {
+  const replay = await open(t, KEY);
+  setTerminalBlocksUi(false);
+  t.after(() => setTerminalBlocksUi(true));
+  await replay.feed(prompt(KEY));
+  await runNumbered(replay, 0, 200);
+  assert.ok(replay.terminal.markers.length < 60, `${replay.terminal.markers.length} markers`);
+  setTerminalBlocksUi(true);
+  await runNumbered(replay, 200, 202);
+  assert.equal(typedRows(replay).size, 202);
+  assert.deepEqual(headersAnywhere(replay), typedRows(replay));
+});
+
+test("rows that a program deletes take their blocks along, and those above keep their headers", async (t) => {
+  const replay = await open(t, KEY);
+  await replay.feed(prompt(KEY));
+  await runNumbered(replay, 0, 40);
+  // Commands go from the top of the screen, and the rest is scrolled away
+  // before the next one ends.
+  await replay.feed(started(KEY, "echo 999") + "\x1b[H\x1b[8M\x1b[24;1H" + "line\r\n".repeat(60));
+  await replay.feed(mark("D;0", KEY) + prompt(KEY));
+  await runNumbered(replay, 40, 80);
+  const typed = typedRows(replay);
+  assert.ok(typed.size < 81 && typed.size > 76, `${typed.size} are left`);
+  assert.deepEqual(headersAnywhere(replay), typed);
+  assert.ok(replay.terminal.markers.length < 60, `${replay.terminal.markers.length} markers`);
+  // Wherever it is scrolled to, the few blocks asked for draw what all would.
+  const all = getBlockChromeSnapshot(replay.sessionId);
+  const at = chromeViewOf(replay.terminal, false);
+  for (let top = 0; top <= at.screenStart; top++) {
+    const view = { ...at, viewportStart: top, viewportEnd: top + 23 };
+    const some = getBlockChromeView(replay.sessionId, top, top + 23);
+    assert.ok(all && some);
+    assert.deepEqual(planChrome(view, some), planChrome(view, all), `from row ${top}`);
+  }
+});
+
+test("rows that a taller window takes back from the scrollback can be erased", async (t) => {
+  const replay = await open(t, KEY);
+  await replay.feed(prompt(KEY));
+  await runNumbered(replay, 0, 40);
+  replay.terminal.resize(80, 60);
+  assert.equal(typedRows(replay).size, 40);
+  assert.deepEqual(headersAnywhere(replay), typedRows(replay));
+  // Ctrl+L: the rows on the screen are gone, and so are their blocks.
+  await replay.feed("\x1b[H\x1b[2J$ " + mark("B", KEY));
+  const left = typedRows(replay);
+  assert.ok(left.size > 10 && left.size < 30, `${left.size} are above the screen`);
+  assert.deepEqual(headersAnywhere(replay), left);
+  const withRows = seenBlocks(replay.sessionId).filter((b) => b.rows);
+  assert.equal(withRows.length, left.size);
+});
+
+test("prompts left without a command are kept as long as their rows are", async (t) => {
+  const replay = await open(t, KEY);
+  await replay.feed(prompt(KEY) + ran(KEY, "echo 1", "", 0));
+  for (let i = 0; i < 300; i++) await replay.feed("\r\n" + prompt(KEY));
+  const after = seenBlocks(replay.sessionId);
+  assert.equal(after.filter((b) => b.entry === "promptOnly").length, 300);
+  assert.equal(after[0].label, "echo 1");
+});
+
+test("what empties the terminal takes the blocks with it, and the next ones start afresh", async (t) => {
+  const erased = async (replay: MarkedReplay) => replay.feed(CLEAR + "$ " + mark("B", KEY));
+  const reset = async (replay: MarkedReplay) => replay.feed("\x1bc" + "$ " + mark("B", KEY));
+  const cleared = async (replay: MarkedReplay) => replay.terminal.clear();
+  for (const empty of [erased, reset, cleared]) {
+    const replay = await open(t, KEY);
+    await replay.feed(prompt(KEY));
+    await runNumbered(replay, 0, 100);
+    await empty(replay);
+    assert.deepEqual(typedRows(replay).size, 0);
+    assert.deepEqual(headersAnywhere(replay).size, 0, empty.name);
+    assert.deepEqual(seenBlocks(replay.sessionId).filter((b) => b.rows), [], empty.name);
+    // Who erases the scrollback wants it forgotten. Otherwise the last command
+    // can be run again all the same.
+    assert.equal(lastBlockCommand(replay.sessionId), empty === erased ? undefined : "echo 99");
+    await runNumbered(replay, 100, 200);
+    assert.deepEqual(headersAnywhere(replay), typedRows(replay), empty.name);
+    assert.ok(typedRows(replay).size >= 99, empty.name);
+    assert.ok(seenBlocks(replay.sessionId).length <= 101, `${empty.name}: what is gone is not kept`);
+  }
 });
 
 test("a prompt is as tall as the prompts before it; what the shell prints above it stays", async (t) => {

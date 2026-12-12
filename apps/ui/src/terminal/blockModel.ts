@@ -1142,6 +1142,15 @@ function planBlock(
   const screenRows = view.viewportEnd - view.viewportStart + 1;
   if (first > view.viewportEnd) return null;
 
+  if (block.startGone) {
+    // Rows of its output are left, from the first row of the scrollback on.
+    // Its header has no rows to stand on.
+    const railEnd = Math.min(block.endLine, floor - 1, view.cursorRow - 1);
+    if (railEnd < view.viewportStart) return null;
+    const rail = block.running ? null : { firstRow: first, lastRow: railEnd };
+    return { blockId: block.id, cover: null, rail };
+  }
+
   if (block.entry === "live") {
     if (!block.verified || !block.coverable || snapshot.uncoverLivePrompt) return null;
     if (!block.regionLogical) return null;
@@ -1258,8 +1267,8 @@ export function drawingsOf(
   const drawings: BlockDrawing[] = [];
   for (const item of planChrome(view, snapshot)) {
     const block = blocks.get(item.blockId);
-    const top = (item.cover ?? item.rail)?.firstRow;
-    if (!block || top === undefined) continue;
+    if (!block) continue;
+    const top = (item.cover ?? item.rail)?.firstRow ?? block.promptLine;
     const firstRow = Math.max(onScreen(top), 0);
     // The rows of a block end where the next one starts.
     const before = drawings[drawings.length - 1];
@@ -1271,7 +1280,8 @@ export function drawingsOf(
     if (coverRow < 0 && railRow < 0 && !stays) continue;
     // A command whose rows stay has no header. How it ended is said at the end
     // of the row it was typed on, one cell from the text there.
-    const ownRow = !item.cover && !block.running && top >= view.viewportStart;
+    const ownRow =
+      !item.cover && !block.running && !block.startGone && top >= view.viewportStart;
     const blank = ownRow ? view.grid.cols - blankFrom(view.grid, top) - 1 : 0;
     drawings.push({
       block,
