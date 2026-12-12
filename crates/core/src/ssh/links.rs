@@ -338,8 +338,17 @@ struct HostLinks {
 }
 
 /// Held by whoever is connecting to a host for a command, or to find out
-/// whether it can be reached at all. Says when the latter last failed.
-type Trying = Arc<tokio::sync::Mutex<Option<Instant>>>;
+/// whether it can be reached at all.
+type Trying = Arc<tokio::sync::Mutex<Tried>>;
+
+/// How attempts have ended, for those who waited meanwhile.
+#[derive(Default)]
+pub(super) struct Tried {
+    /// When it last turned out that the host cannot be reached.
+    pub(super) failed: Option<Instant>,
+    /// When a person last said that it is not the right host.
+    pub(super) refused: Option<Instant>,
+}
 
 impl Links {
     fn hosts(&self) -> MutexGuard<'_, HashMap<Uuid, HostLinks>> {

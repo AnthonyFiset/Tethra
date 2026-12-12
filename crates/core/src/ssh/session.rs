@@ -22,7 +22,7 @@ use super::agent_forward::{AgentForwardStatus, LocalAgentEndpoint};
 use super::approval::{Action, AlwaysApprove, ApprovalGate};
 use super::fingerprint::PresentedHostKey;
 use super::handler::ClientHandler;
-use super::links::{ANSWER_LIMIT, Door, Link, Links, VaultLock, client_config, dial};
+use super::links::{ANSWER_LIMIT, Door, Link, Links, Tried, VaultLock, client_config, dial};
 use super::sftp::SftpSession;
 use crate::model::{AuthMaterial, Host, KnownHostKey, PtySize, SecretBytes, SecretString};
 use crate::{Error, Result};
@@ -355,6 +355,42 @@ const LAST_LIMIT: Duration = Duration::from_secs(15);
 /// reach.
 const REACH_LIMIT: Duration = Duration::from_secs(10);
 
+/// How much longer it may take to connect to a new host: a person is asked
+/// whether it is the right one.
+const PERSON_LIMIT: Duration = Duration::from_secs(120);
+
+/// The time a command has. It starts over when a person has been asked.
+struct Clock {
+    limit: Duration,
+    started: Instant,
+}
+
+impl Clock {
+    fn start(limit: Duration) -> Self {
+        let started = Instant::now();
+        Self { limit, started }
+    }
+
+    fn left(&self) -> Duration {
+        self.limit.saturating_sub(self.started.elapsed())
+    }
+
+    /// Wait for a connection to `host`, made by the command or by another.
+    async fn while_connecting<T>(
+        &mut self,
+        host: &Host,
+        work: impl Future<Output = T>,
+    ) -> Result<T> {
+        let is_new = host.known_host_key.is_none();
+        let person = if is_new { PERSON_LIMIT } else { Duration::ZERO };
+        let done = tokio::time::timeout(self.left() + person, work).await;
+        if is_new {
+            self.started = Instant::now();
+        }
+        done.map_err(|_elapsed| timed_out())
+    }
+}
+
 /// Owns host/auth/policy/gate and opens SSH sessions.
 ///
 /// Connections are used more than once: a terminal that ends leaves its own to
@@ -631,7 +667,7 @@ impl SessionManager {
     /// host is connected to, and that connection is kept for the next time.
     /// Commands that start together make one connection between them. `limit`
     /// includes all that, unless the host is a new one: then a person is asked
-    /// whether it is the right one, and takes as long as it takes.
+    /// whether it is the right one, and has two minutes to say so.
     ///
     /// A command is tried again elsewhere only if it cannot have started. If
     /// its connection ends while it runs, nobody knows how far it got.
@@ -648,44 +684,42 @@ impl SessionManager {
                     command: cmd.to_string(),
                 })
                 .await?;
-            let mut started = Instant::now();
-            let left = |started: Instant| limit.saturating_sub(started.elapsed());
-
+            let asked = Instant::now();
+            let mut clock = Clock::start(limit);
             let trying = self.links.trying(host_id);
-            let (host, turn) = loop {
-                let host = self.hosts.get(host_id).await?;
-                if let Some(outcome) = self.exec_on_open(&host, cmd, left(started)).await {
+            let mut turn = None;
+            let mut host = self.hosts.get(host_id).await?;
+            let open = self.exec_on_open(&host, cmd, clock.left(), &mut turn);
+            if let Some(outcome) = open.await {
+                return outcome;
+            }
+            turn = trying.try_lock().ok();
+            if turn.is_none() {
+                // Somebody else is connecting to the host right now, and that
+                // connection will do. If nothing comes of it, this is next.
+                let tried = clock.while_connecting(&host, trying.lock()).await?;
+                if tried.refused.is_some_and(|refused| refused > asked) {
+                    return Err(Error::HostKeyRejected);
+                }
+                turn = Some(tried);
+                host = self.hosts.get(host_id).await?;
+                let open = self.exec_on_open(&host, cmd, clock.left(), &mut turn);
+                if let Some(outcome) = open.await {
                     return outcome;
                 }
-                // Somebody else may be connecting to the host right now. That
-                // connection will do.
-                match trying.try_lock() {
-                    Ok(turn) => break (host, turn),
-                    Err(_) if host.known_host_key.is_none() => {
-                        drop(trying.lock().await);
-                        started = Instant::now();
-                    }
-                    Err(_) => {
-                        let waited = tokio::time::timeout(left(started), trying.lock()).await;
-                        drop(waited.map_err(|_elapsed| timed_out())?);
-                    }
-                }
-            };
+            }
 
-            let connect = self.connect(&host, None);
-            let link = if host.known_host_key.is_some() {
-                let link = tokio::time::timeout(left(started), connect).await;
-                link.map_err(|_elapsed| timed_out())??
-            } else {
-                let link = connect.await?;
-                started = Instant::now();
-                link
-            };
+            let link = self.connect(&host, None);
+            let link = clock.while_connecting(&host, link).await?;
+            if let (Err(Error::HostKeyRejected), Some(turn)) = (&link, &mut turn) {
+                turn.refused = Some(Instant::now());
+            }
+            let link = link?;
             let place = link.next_place().await?;
             self.links.add(host_id, &link);
             self.links.keep(host_id, &link);
             drop(turn);
-            let left = left(started);
+            let left = clock.left();
             exec_on(link, place, cmd, left, left)
                 .await
                 .map_err(Error::from)?
@@ -695,16 +729,21 @@ impl SessionManager {
 
     /// Run a command on a connection that is open already. `None`: there is
     /// none that takes it, and it has not started.
+    ///
+    /// Gives up `turn` when it finds one, before the command runs: whoever is
+    /// next may find a place there too.
     async fn exec_on_open(
         &self,
         host: &Host,
         cmd: &str,
         limit: Duration,
+        turn: &mut Option<tokio::sync::MutexGuard<'_, Tried>>,
     ) -> Option<Result<ExecResult>> {
         let started = Instant::now();
         for (link, beside_terminal) in self.links.for_commands(host.id, &Door::of(host)) {
             let Some(link) = link.upgrade() else { continue };
             let Some(place) = link.place() else { continue };
+            turn.take();
             let left = limit.saturating_sub(started.elapsed());
             let open_limit = ANSWER_LIMIT.min(left);
             match exec_on(Arc::clone(&link), place, cmd, open_limit, left).await {
@@ -799,12 +838,16 @@ impl SessionManager {
     async fn reach(&self, host_id: Uuid, agent: bool) -> Result<Arc<Link>> {
         let asked = Instant::now();
         let trying = self.links.trying(host_id);
-        let mut failed = trying.lock().await;
-        if failed.is_some_and(|failed| failed > asked) {
+        // As long as this takes itself. A command that is connecting may take
+        // longer.
+        let wait = ANSWER_LIMIT + REACH_LIMIT;
+        let tried = tokio::time::timeout(wait, trying.lock()).await;
+        let mut tried = tried.map_err(|_elapsed| timed_out())?;
+        if tried.failed.is_some_and(|failed| failed > asked) {
             return Err(Error::SessionClosed);
         }
         let reached = self.reach_anew(host_id, agent).await;
-        *failed = reached.is_err().then(Instant::now);
+        tried.failed = reached.is_err().then(Instant::now);
         reached
     }
 
@@ -1731,6 +1774,20 @@ mod tests {
             panic!("the command cannot have ended, got {outcome:?}");
         };
         assert_eq!(message, "remote command timed out");
+    }
+
+    /// A command may take longer over connecting to a host than a probe can
+    /// wait for it.
+    #[tokio::test]
+    async fn whether_a_host_can_be_reached_is_known_within_seconds() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+        let trying = manager.links.trying(host_id);
+        let _connecting = trying.lock().await;
+
+        tokio::time::pause();
+        let reached = tokio::time::timeout(LIMIT, manager.reach(host_id, false)).await;
+        assert!(reached.expect("an answer").is_err());
     }
 
     #[tokio::test]

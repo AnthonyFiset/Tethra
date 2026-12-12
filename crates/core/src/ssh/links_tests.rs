@@ -1,7 +1,7 @@
 //! What connects to a host, and what uses a connection that is there already.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -156,6 +156,44 @@ async fn a_person_is_asked_once_for_commands_that_start_together() {
     assert_eq!(server.seen().logins(), 1);
 }
 
+/// A no is for all of them as well. Those who come later ask again, and by
+/// then the answer may be another.
+#[tokio::test]
+async fn a_person_who_says_no_says_it_once() {
+    let server = TestServer::start().await;
+    let person = Arc::new(Person {
+        takes: Duration::from_millis(300),
+        says_no: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let asking = Arc::clone(&person) as Arc<dyn HostKeyPolicy>;
+    let (manager, host_id, _) = server.client_that_asks(asking).await;
+
+    let together = async {
+        tokio::join!(
+            manager.exec_within(host_id, "echo 1", LIMIT),
+            manager.exec_within(host_id, "echo 2", LIMIT),
+            manager.exec_within(host_id, "echo 3", LIMIT)
+        )
+    };
+    let done = tokio::time::timeout(LIMIT, together).await;
+    let (first, second, third) = done.expect("they end");
+    for done in [first, second, third] {
+        assert!(matches!(done, Err(Error::HostKeyRejected)), "{done:?}");
+    }
+    assert_eq!(person.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(server.seen().logins(), 0);
+
+    person.says_no.store(false, Ordering::SeqCst);
+    let later = tokio::join!(
+        ask(&manager, host_id, "echo 4"),
+        ask(&manager, host_id, "echo 5")
+    );
+    assert_eq!(later, ("4\n".into(), "5\n".into()));
+    assert_eq!(person.asked.load(Ordering::SeqCst), 2);
+    assert_eq!(server.seen().logins(), 1);
+}
+
 /// Whoever waits for somebody else's connection waits no longer than it may
 /// take itself, and tries on its own when that one fails.
 #[tokio::test]
@@ -172,14 +210,50 @@ async fn a_command_does_not_depend_on_the_one_it_waits_for() {
         let outcome = manager.exec_within(host_id, "echo 3", limit).await;
         (outcome, asked.elapsed())
     };
-    let (first, second, (third, took)) = tokio::join!(
+    let (first, second, (third, took), fourth) = tokio::join!(
         manager.exec_within(host_id, "echo 1", LIMIT),
         manager.exec_within(host_id, "echo 2", LIMIT),
-        in_a_hurry
+        in_a_hurry,
+        manager.exec_within(host_id, "echo 4", LIMIT)
     );
-    assert!(first.is_err() && second.is_err() && third.is_err());
+    assert!(first.is_err() && second.is_err() && third.is_err() && fourth.is_err());
     assert!(took < Duration::from_millis(400), "{took:?}");
-    assert_eq!(server.turned_away(), 2);
+    assert_eq!(server.turned_away(), 3);
+
+    // One of those who are left makes the connection for the others.
+    server.turn_away(1);
+    let (first, second, third) = tokio::join!(
+        manager.exec_within(host_id, "echo 1", LIMIT),
+        manager.exec_within(host_id, "echo 2", LIMIT),
+        manager.exec_within(host_id, "echo 3", LIMIT)
+    );
+    assert!(first.is_err() && second.is_ok() && third.is_ok());
+    assert_eq!(server.seen().logins(), 2);
+}
+
+/// A person may take their time over a new host. A host that never says a word
+/// may not, and neither may those who wait for whoever is connecting to it.
+#[tokio::test]
+async fn a_new_host_that_says_nothing_is_given_up_on() {
+    let server = TestServer::start().await;
+    let (manager, host_id, hosts) = server.client_and_hosts().await;
+    let mute = listen().await;
+    let mut host = hosts.get(host_id).await.expect("the host");
+    host.port = mute.local_addr().expect("an address").port();
+    hosts.insert(host).await;
+
+    tokio::time::pause();
+    let hour = Duration::from_secs(3600);
+    let together = async {
+        tokio::join!(
+            manager.exec_within(host_id, "echo 1", LIMIT),
+            manager.exec_within(host_id, "echo 2", LIMIT)
+        )
+    };
+    let (first, second) = tokio::time::timeout(hour, together)
+        .await
+        .expect("they end");
+    assert!(first.is_err() && second.is_err());
 }
 
 /// Servers allow ten channels on a connection unless told otherwise, and a
@@ -334,10 +408,11 @@ async fn a_command_ends_at_its_limit_and_its_connection_does_not() {
 }
 
 /// Is asked whether an unknown host is the right one, and looks at it for a
-/// while before saying yes.
+/// while before saying yes or no.
 #[derive(Default)]
 struct Person {
     takes: Duration,
+    says_no: AtomicBool,
     asked: AtomicUsize,
 }
 
@@ -351,7 +426,11 @@ impl HostKeyPolicy for Person {
     ) -> crate::Result<HostKeyDecision> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.takes).await;
-        Ok(HostKeyDecision::AcceptAndRemember)
+        Ok(if self.says_no.load(Ordering::SeqCst) {
+            HostKeyDecision::Reject
+        } else {
+            HostKeyDecision::AcceptAndRemember
+        })
     }
 }
 
@@ -607,7 +686,7 @@ async fn the_probe_leaves_a_terminal_alone_while_the_host_is_out_of_reach() {
     let (manager, host_id) = server.client().await;
     let mut pty = open_named(&manager, host_id, NAME).await;
     server.set_line(0, Line::Silent).await;
-    server.stop_listening().await;
+    server.turn_everybody_away();
 
     assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Unknown);
 

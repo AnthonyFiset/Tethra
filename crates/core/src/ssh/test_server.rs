@@ -162,7 +162,8 @@ impl ServerTerminal {
 struct Reach {
     full: AtomicBool,
     runs_nothing: AtomicBool,
-    turns_away: AtomicBool,
+    /// How many of the next clients are turned away.
+    unwelcome: AtomicUsize,
     turned_away: AtomicUsize,
     lines: Mutex<Vec<watch::Sender<Line>>>,
     /// Every connection that got as far as a login.
@@ -230,7 +231,9 @@ impl TestServer {
         };
         let accept = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                if visitor.reach.turns_away.load(Ordering::SeqCst) {
+                let unwelcome = &visitor.reach.unwelcome;
+                if unwelcome.load(Ordering::SeqCst) > 0 {
+                    unwelcome.fetch_sub(1, Ordering::SeqCst);
                     visitor.reach.turned_away.fetch_add(1, Ordering::SeqCst);
                     tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -283,18 +286,16 @@ impl TestServer {
             .expect("hang up");
     }
 
-    /// From now on nobody can connect. The connections there are stay.
-    pub(crate) async fn stop_listening(&self) {
-        self.accept.abort();
-        while TcpStream::connect(("127.0.0.1", self.port)).await.is_ok() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+    /// From now on whoever connects is hung up on after a moment, as by a box
+    /// on the way that is in trouble. The connections there are stay. The port
+    /// is not given up: a test that runs beside this one would take it.
+    pub(crate) fn turn_everybody_away(&self) {
+        self.turn_away(usize::MAX);
     }
 
-    /// From now on whoever connects is hung up on after a moment, as by a box
-    /// on the way that is in trouble. The connections there are stay.
-    pub(crate) fn turn_everybody_away(&self) {
-        self.reach.turns_away.store(true, Ordering::SeqCst);
+    /// Do that to so many, and let in those who come after them.
+    pub(crate) fn turn_away(&self, count: usize) {
+        self.reach.unwelcome.store(count, Ordering::SeqCst);
     }
 
     /// How many have been turned away.
