@@ -60,25 +60,49 @@ pub(super) fn client_config() -> Arc<Config> {
 /// Says whether the vault is locked. Nothing is asked of a host while it is:
 /// a connection that is open already would let anybody in without the vault.
 #[derive(Clone, Default)]
-pub(super) struct VaultLock(watch::Sender<bool>);
+pub(super) struct VaultLock(watch::Sender<LockState>);
+
+#[derive(Clone, Copy, Default)]
+struct LockState {
+    locked: bool,
+    /// How often the vault has been locked. A lock that was short is still
+    /// one: what was let in before it is not let in after it.
+    times: u64,
+}
+
+/// A time in which the vault is unlocked, from one lock to the next. Whoever
+/// waits for a host takes it along, and asks at the end whether it is still
+/// the same one: see [`SessionManager::is_still`](super::SessionManager::is_still).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnlockedTime(u64);
 
 impl VaultLock {
     pub(super) fn set(&self, locked: bool) {
-        self.0.send_replace(locked);
+        self.0.send_modify(|state| {
+            state.times += u64::from(locked && !state.locked);
+            state.locked = locked;
+        });
     }
 
     pub(super) fn is_set(&self) -> bool {
-        *self.0.borrow()
+        self.0.borrow().locked
+    }
+
+    /// `None` while the vault is locked.
+    pub(super) fn unlocked(&self) -> Option<UnlockedTime> {
+        let state = *self.0.borrow();
+        (!state.locked).then_some(UnlockedTime(state.times))
     }
 
     /// Do `work` while the vault is unlocked: none of it if the vault is
     /// locked now, and no more of it once it is.
     pub(super) async fn unless_set<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
-        let mut locked = self.0.subscribe();
+        let mut state = self.0.subscribe();
+        let since = self.unlocked().ok_or(Error::VaultLocked)?.0;
         tokio::select! {
             biased;
             // It cannot fail: this holds a sender.
-            _ = locked.wait_for(|locked| *locked) => Err(Error::VaultLocked),
+            _ = state.wait_for(|state| state.times != since) => Err(Error::VaultLocked),
             done = work => done,
         }
     }
