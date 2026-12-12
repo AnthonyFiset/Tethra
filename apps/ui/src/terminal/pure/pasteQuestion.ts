@@ -7,8 +7,8 @@
  * the fold in the middle and the cut at the end of a long line are things
  * the user opens, and a text too long to draw says how much of it is not
  * drawn. And nothing in a drawn line is invisible: a tab is its own part, to
- * be drawn as a mark, and a character without a shape of its own is replaced
- * by a visible one.
+ * be drawn as a mark, and a character without a shape of its own, or a space
+ * of another kind than the usual one, is replaced by a visible one.
  */
 
 import { DISPLAY_MARK, displaySafe } from "./displaySafe";
@@ -171,9 +171,21 @@ function codePointsFrom(text: string, from: number): number {
   return count;
 }
 
-// The display filter draws these as nothing or as a plain space. Here each
-// one stays visible: a reader checking the text must see that it is there.
-const DRAWS_NOTHING = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g;
+/**
+ * What is drawn as nothing, or as a space that a shell takes for a letter.
+ * Here each one has to be seen: after `cd build<no-break space>; rm -rf *`
+ * the cd fails and rm runs where it is. The display filter keeps some of
+ * these, because in a label they shape the text around them. The first
+ * group is what stays here: an emoji made of several characters is seen.
+ */
+const UNSEEN =
+  /([#*0-9]\ufe0f\u20e3|\u{1f3f4}[\u{e0030}-\u{e0039}\u{e0061}-\u{e007a}]{1,6}\u{e007f}|\p{Extended_Pictographic}[\ufe0e\ufe0f\u{1f3fb}-\u{1f3ff}]?(?:\u200d\p{Extended_Pictographic}[\ufe0e\ufe0f\u{1f3fb}-\u{1f3ff}]?)*)|[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u2800\ufffc]|(?! )\p{Zs}|\p{Default_Ignorable_Code_Point}/gu;
+
+/** A part of a line with a stand-in for every character that cannot be seen. */
+function visible(part: string): string {
+  const marked = part.replace(UNSEEN, (_, emoji?: string) => emoji ?? DISPLAY_MARK);
+  return displaySafe(marked, Number.MAX_SAFE_INTEGER);
+}
 
 function previewLine(number: number, raw: string, open: boolean): PreviewLine {
   const limit = open ? PREVIEW_OPEN_LINE_CHARS : PREVIEW_LINE_CHARS;
@@ -187,9 +199,7 @@ function previewLine(number: number, raw: string, open: boolean): PreviewLine {
   }
   return {
     number,
-    parts: shown
-      .split("\t")
-      .map((part) => displaySafe(part.replace(DRAWS_NOTHING, DISPLAY_MARK), limit + 1)),
+    parts: shown.split("\t").map(visible),
     cut,
     open,
   };

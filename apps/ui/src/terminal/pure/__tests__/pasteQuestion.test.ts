@@ -264,6 +264,42 @@ test("a character that draws nothing or reorders its neighbours is replaced by a
   assert.equal(show("  git commit -m 'caf\u00e9  \ud83d\ude00'  "), "  git commit -m 'caf\u00e9  \ud83d\ude00'  ");
 });
 
+test("a filler, a variation selector and a space of another kind are marked too: none of them can be seen", () => {
+  const show = (text: string): string => pastePreview(text, { all: false }).head[0].parts.join("<TAB>");
+  // To a shell the first is one word, so the cd fails and rm runs where it is.
+  assert.equal(show("cd build\u00a0; rm -rf *"), `cd build${DISPLAY_MARK}; rm -rf *`);
+  const unseen = [
+    0x00a0, 0x034f, 0x115f, 0x1160, 0x17b4, 0x180b, 0x2002, 0x2009, 0x202f, 0x205f, 0x2800, 0x3000,
+    0x3164, 0xfe00, 0xfe0f, 0xffa0, 0xfffc, 0xe0100, 0xe01ef,
+    // The joiners, between letters that take their form from them as well.
+    0x200c, 0x200d,
+  ];
+  for (const cp of unseen) {
+    const code = cp.toString(16);
+    assert.equal(show(`a${String.fromCodePoint(cp)}b`), `a${DISPLAY_MARK}b`, code);
+    assert.equal(show(`\u0645${String.fromCodePoint(cp)}\u062e`), `\u0645${DISPLAY_MARK}\u062e`, `${code} between letters`);
+  }
+  // Letters hidden behind a flag, in the tag characters a flag is made of.
+  const hidden = [..."run this"].map((ch) => String.fromCodePoint(0xe0000 + ch.charCodeAt(0))).join("");
+  assert.equal(show(`\u{1f3f4}${hidden}`), `\u{1f3f4}${DISPLAY_MARK.repeat(8)}`);
+  // Bytes hidden in variation selectors: the one that belongs to the emoji stays.
+  assert.equal(show("\u2764\ufe0f\ufe01\u{e0101}"), `\u2764\ufe0f${DISPLAY_MARK}${DISPLAY_MARK}`);
+});
+
+test("an emoji made of several characters is seen as one, and stays whole", () => {
+  for (const emoji of [
+    "\u2764\ufe0f", // a heart with its colours
+    "\u{1f44d}\u{1f3fd}", // a skin tone
+    "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}", // a family
+    "\u{1f3c3}\u{1f3fd}\u200d\u2642\ufe0f", // a runner
+    "1\ufe0f\u20e3", // a keycap
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}", // the flag of England
+    "\u{1f1f8}\u{1f1ea}", // the flag of Sweden
+  ]) {
+    assert.deepEqual(pastePreview(`a ${emoji} b`, { all: false }).head[0].parts, [`a ${emoji} b`]);
+  }
+});
+
 test("a long line is cut after 2,000 characters and says how many are left, without splitting a character", () => {
   const exact = pastePreview("x".repeat(PREVIEW_LINE_CHARS), { all: false }).head[0];
   assert.equal(exact.cut, 0);
