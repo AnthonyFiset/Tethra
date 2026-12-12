@@ -183,10 +183,12 @@ test("text is drawn as text, never as markup", () => {
 });
 
 test("a yes counts only once the question has been up long enough to be read", () => {
-  const question = { askedAt: 1_000_000 };
+  const shownAt = 1_000_000;
   assert.equal(CONFIRM_DELAY_MS, 350);
-  assert.equal(mayConfirm(question, 1_000_000), false);
-  assert.equal(mayConfirm(question, 1_000_349), false);
-  assert.equal(mayConfirm(question, 1_000_350), true);
-  assert.equal(mayConfirm(question, 1_005_000), true);
+  assert.equal(mayConfirm(shownAt, 1_000_000), false);
+  assert.equal(mayConfirm(shownAt, 1_000_349), false);
+  assert.equal(mayConfirm(shownAt, 1_000_350), true);
+  assert.equal(mayConfirm(shownAt, 1_005_000), true);
+  // However long ago it was put, a question that is yet to be drawn was not read.
+  assert.equal(mayConfirm(undefined, 1_005_000), false);
 });

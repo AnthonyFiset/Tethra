@@ -39,9 +39,13 @@ import {
 import { countText } from "./pure/sizeText";
 import { focusTerminal } from "./registry";
 
-/** Whether a yes given at `now` counts for a question: not before it can have been read. */
-export function mayConfirm(question: Pick<PasteQuestion, "askedAt">, now: number): boolean {
-  return now - question.askedAt >= CONFIRM_DELAY_MS;
+/**
+ * Whether a yes given at `now` counts for a question that has been on show
+ * since `shownAt`: not before it can have been read, nor while it is still to
+ * be drawn.
+ */
+export function mayConfirm(shownAt: number | undefined, now: number): boolean {
+  return shownAt !== undefined && now - shownAt >= CONFIRM_DELAY_MS;
 }
 
 /** The narrower panel holds about this many characters of a line. */
@@ -137,9 +141,21 @@ function QuestionDialog({ question, onScreen }: QuestionDialogProps): React.JSX.
     };
   }, [returnTo, sessionId, onScreen]);
 
+  // When the question was on show, which is not when it was put: a busy window
+  // draws it late, and the Enter it must not take for a yes is waiting by then.
+  // That key is handled before this timer, or right after it.
+  const drawn = useRef<{ id: number; at: number }>(undefined);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      drawn.current = { id, at: Date.now() };
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [id]);
+
   const cancel = (): void => answerPasteQuestion(sessionId, id, { go: false });
   const confirm = (): void => {
-    if (!mayConfirm(question, Date.now())) return;
+    const shownAt = drawn.current?.id === id ? drawn.current.at : undefined;
+    if (!mayConfirm(shownAt, Date.now())) return;
     answerPasteQuestion(sessionId, id, {
       go: true,
       stopAsking: question.canStopAsking && opened.stopAsking,

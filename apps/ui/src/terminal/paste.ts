@@ -177,8 +177,6 @@ export interface PasteQuestion extends PasteQuestionFacts {
   text: string;
   /** The user may switch the question about line breaks off from here. */
   canStopAsking: boolean;
-  /** When it was put, as `Date.now()`. */
-  askedAt: number;
 }
 
 /** What is asked: the facts the question states and the text it shows. */
@@ -236,7 +234,6 @@ function put(
       reasons: Object.freeze([...input.reasons]),
       id,
       sessionId,
-      askedAt: Date.now(),
     });
     waiting.set(sessionId, { question, resolve, answered: false });
     changed();
