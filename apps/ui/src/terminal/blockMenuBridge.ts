@@ -2,9 +2,12 @@
  * and the one place a block action is carried out. */
 
 import { writeClipboardText } from "../lib/ipc";
-import { copiedText, type BlockActionId } from "./blockModel";
+import { copiedText, copiedTexts, severalActions, type BlockActionId, type BlockActions } from "./blockModel";
 import {
+  blockEntry,
+  chosenBlocks,
   getBlockChromeSnapshot,
+  getBlocksText,
   getBlockText,
   rerunBlock,
   type BlockChromeEntry,
@@ -21,6 +24,8 @@ export type BlockMenuRequest = {
   align?: "start" | "end";
   block: BlockChromeEntry;
   snapshot: BlockChromeSnapshot;
+  /** The menu is for all of the chosen blocks, of which `block` is one. */
+  several?: BlockActions;
   /** Gives the keyboard focus back to the button the menu was opened from. */
   returnFocus?: () => void;
   /** The menu is gone and the focus was given back, or the menu of another
@@ -81,6 +86,41 @@ export async function runBlockAction(
   return outcome === "inserted";
 }
 
+/** Copies text of the chosen blocks. */
+export async function copyChosen(
+  sessionId: string,
+  action: keyof typeof COPIES,
+): Promise<boolean> {
+  const ids = chosenBlocks(sessionId)?.ids ?? [];
+  if (ids.length === 1) return runBlockAction(sessionId, ids[0], action);
+  const what = COPIES[action];
+  const found = getBlocksText(sessionId, ids, what);
+  return put(sessionId, found.text, () => copiedTexts(found, what));
+}
+
+/** The actions on the chosen blocks, when the block is one of several. */
+export function actionsOnSeveral(sessionId: string, blockId: string): BlockActions | undefined {
+  const ids = chosenBlocks(sessionId)?.ids ?? [];
+  if (ids.length < 2 || !ids.includes(blockId)) return undefined;
+  return severalActions(ids.flatMap((id) => blockEntry(sessionId, id) ?? []));
+}
+
+/**
+ * Puts the command of a block at the prompt, for the keyboard: it has no button
+ * to read the reason from, so where that cannot be done the terminal says why.
+ */
+export function insertFrom(sessionId: string, blockId: string): boolean {
+  const block = blockEntry(sessionId, blockId);
+  const reason = !block || block.commandText.trim() === "" ? NOT_KNOWN : block.rerunBlocked;
+  if (reason === null) {
+    void runBlockAction(sessionId, blockId, "rerun");
+    return true;
+  }
+  say(sessionId, "info", reason);
+  return false;
+}
+const NOT_KNOWN = "The shell did not say which command ran here, so it cannot be inserted.";
+
 /**
  * Inserts the last command again, for the app's menu. An older command is
  * never taken in its place: where the last one may not be inserted, the
@@ -106,15 +146,24 @@ function say(
 
 /** Copies text of a block, and says what was copied or that it failed. */
 async function copy(sessionId: string, found: BlockText | null): Promise<boolean> {
-  if (!found || found.text === "") {
+  return put(sessionId, found?.text ?? "", () => (found ? copiedText(found) : NOTHING));
+}
+const NOTHING = { text: "", whole: true };
+
+async function put(
+  sessionId: string,
+  copied: string,
+  said: () => { text: string; whole: boolean },
+): Promise<boolean> {
+  if (copied === "") {
     say(sessionId, "info", "There is no text left to copy.");
     return false;
   }
-  if (!(await writeClipboardText(found.text))) {
+  if (!(await writeClipboardText(copied))) {
     say(sessionId, "warning", "Couldn't copy to the clipboard.");
     return false;
   }
-  const { text, whole } = copiedText(found);
+  const { text, whole } = said();
   if (whole) say(sessionId, "success", text, { ttlMs: 2000 });
   else say(sessionId, "info", text);
   return true;

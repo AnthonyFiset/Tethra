@@ -793,8 +793,11 @@ test("one press goes back to the start, and the keyboard goes on from there", as
   page.focus(page.one(".tethra-block-sticky-start"));
   page.one(".tethra-block-sticky-start").click();
   assert.equal(replay.terminal.buffer.active.viewportY, start);
-  assert.equal(page.activeElement.getAttribute("data-entry"), "command");
-  assert.ok(page.activeElement.matches(".tethra-block-rail.is-failed"));
+  const list = page.one(".tethra-block-list");
+  sameElement(page.activeElement, list);
+  const current = page.one(".tethra-block-option.is-current");
+  assert.equal(list.getAttribute("aria-activedescendant"), current.getAttribute("id"));
+  assert.match(current.getAttribute("aria-label") ?? "", /^seq 40, failed with exit status 3, /);
 });
 
 test("the block at the top has its buttons in the header that stays there", async (t) => {

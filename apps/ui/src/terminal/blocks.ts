@@ -11,6 +11,18 @@ import {
 } from "./registry";
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
 import {
+  blockId,
+  blockNumber,
+  boundsOf,
+  chosenPlaces,
+  leftOf,
+  placeOf,
+  stepFrom,
+  type BlockList,
+  type Choice,
+  type ChoiceStep,
+} from "./blockChoice";
+import {
   PROMPT_MAX_ROWS,
   holdsControls,
   beforeRightPrompt,
@@ -129,6 +141,9 @@ interface Place {
 
 interface Block {
   id: string;
+  /** Its place among the blocks that can be chosen, counted from the first one
+   * of the session. */
+  ordinal: number;
   kind: "command" | "promptOnly";
   verified: boolean;
   /** The label, and the text every action uses. "" when not known. */
@@ -279,6 +294,10 @@ interface BlockTracker {
   context: SessionBlockContext;
   onRerun?: (command: string) => void;
   nextId: number;
+  /** The blocks that can be chosen so far. */
+  choosable: number;
+  /** The chosen blocks; null: none is. */
+  choice: Choice | null;
   /** When true, leave the live prompt uncovered (input-box mirror failed). */
   uncoverLivePrompt: boolean;
   /** Counts prompts, to tie a submitted line to the prompt it was typed at. */
@@ -346,6 +365,9 @@ export type BlockChromeEntry = {
   exitCode: number | null;
   meta: BlockMeta;
   lineCount: number;
+  /** Its place in the list of blocks that can be chosen, from 1 on, and how many
+   * there are. */
+  place?: { at: number; of: number };
 };
 
 export type BlockChromeSnapshot = {
@@ -359,6 +381,9 @@ export type BlockChromeSnapshot = {
   /** Something may draw on every row of the screen: what stands on one of them
    * did not have to come there as output. */
   painted: boolean;
+  /** The chosen blocks: the numbers in the ids of the first and the last one,
+   * and the one the keyboard is at. */
+  choice?: { first: number; last: number; focus: string } | null;
 };
 
 /** Rows to the next prompt that are counted to find a block again. What is
@@ -395,6 +420,8 @@ function ensure(sessionId: string): BlockTracker {
       pending: [],
       context: {},
       nextId: 0,
+      choosable: 0,
+      choice: null,
       uncoverLivePrompt: false,
       cycle: 0,
       hints: [],
@@ -414,7 +441,7 @@ function ensure(sessionId: string): BlockTracker {
 
 function nextBlockId(tracker: BlockTracker): string {
   tracker.nextId += 1;
-  return `block-${tracker.nextId}`;
+  return blockId(tracker.nextId);
 }
 
 function notify(sessionId: string): void {
@@ -422,6 +449,9 @@ function notify(sessionId: string): void {
 }
 
 function syncChrome(sessionId: string): void {
+  const tracker = trackers.get(sessionId);
+  // Its rows are the program's now, and nothing of a block is seen.
+  if (tracker?.choice && sessionFullScreen(sessionId)) tracker.choice = null;
   scheduleBlockOverlaySync(sessionId);
   notify(sessionId);
 }
@@ -618,6 +648,12 @@ function tidy(terminal: Terminal, tracker: BlockTracker): void {
 function drop(tracker: BlockTracker, index: number): void {
   const [block] = tracker.blocks.splice(index, 1);
   disposeBlock(block);
+  if (canChoose(block)) {
+    // What is above the screen stays, so few come after it.
+    for (const later of tracker.blocks.slice(index)) later.ordinal -= 1;
+    if (tracker.live?.block) tracker.live.block.ordinal -= 1;
+    tracker.choosable -= 1;
+  }
   const before = tracker.blocks[index - 1];
   if (!before?.below) return;
   const { a, d } = before.below;
@@ -1509,6 +1545,124 @@ export function rerunBlock(sessionId: string, blockId: string): RerunOutcome {
 }
 
 // ---------------------------------------------------------------------------
+// The chosen blocks. What a choice is and how it moves is in blockChoice.ts. It
+// ends when a command starts, when the last of its blocks is gone and when a
+// full-screen program takes the screen.
+
+/** A command, or a line that was typed and left without running it. */
+function canChoose(block: Block): boolean {
+  return block.kind === "command" || block.command.trim() !== "";
+}
+
+/** Whether a block has rows that show it: one whose first rows were wiped by
+ * the command itself, like `clear; ls`, is drawn nowhere. */
+function isDrawn(tracker: BlockTracker, terminal: Terminal | undefined, index: number): boolean {
+  const block = tracker.blocks[index] ?? tracker.live?.block;
+  if (!block) return false;
+  if (lineOf(block.a) !== null) return true;
+  // Its output is what is left of it, when a row of that is.
+  const end = outputEnd(terminal, block, Number.POSITIVE_INFINITY) ?? -1;
+  return end >= 0 && startLeft(terminal, tracker, block, index);
+}
+
+/** The finished blocks and the command that runs. */
+function listOf(tracker: BlockTracker, over?: Set<Block>): BlockList {
+  const { blocks } = tracker;
+  const running = tracker.live?.block ?? null;
+  const at = (index: number): Block | null => blocks[index] ?? running;
+  return {
+    length: blocks.length + (running ? 1 : 0),
+    numberAt: (index) => blockNumber(at(index)?.id ?? ""),
+    stands(index) {
+      const block = at(index);
+      return block !== null && canChoose(block) && hasRows(block) && !over?.has(block);
+    },
+  };
+}
+
+/** The choice as the blocks are now. */
+function choiceOf(tracker: BlockTracker): Choice | null {
+  if (!tracker.choice) return null;
+  tracker.choice = leftOf(listOf(tracker, drawnOver(tracker)), tracker.choice);
+  return tracker.choice;
+}
+
+/** Chooses one block, or with `extend` all from the one that was chosen first
+ * up to it. Returns whether it can be chosen. */
+export function chooseBlock(sessionId: string, id: string, extend = false): boolean {
+  const tracker = trackers.get(sessionId);
+  const found = tracker && findBlock(tracker, id);
+  if (!tracker || !found || !canChoose(found.block) || !hasRows(found.block)) return false;
+  const focus = blockNumber(id);
+  const before = choiceOf(tracker);
+  tracker.choice = { anchor: extend && before ? before.anchor : focus, focus };
+  scheduleBlockOverlaySync(sessionId);
+  return true;
+}
+
+/**
+ * Moves the choice by a step, from the prompt to the newest block when there is
+ * none. Returns the block it is at now; "end" when the step went past the
+ * newest one, which ends the choice; null when there is nowhere to go.
+ */
+export function stepChoice(
+  sessionId: string,
+  step: ChoiceStep,
+  extend = false,
+): BlockChromeEntry | "end" | null {
+  const tracker = trackers.get(sessionId);
+  // Turned off, the blocks are nowhere to be seen.
+  if (!tracker || !getTerminalBlocksUi() || sessionFullScreen(sessionId)) return null;
+  const list = listOf(tracker, drawnOver(tracker));
+  const terminal = getTerminalInstance(sessionId);
+  // It goes to what can be seen. What is chosen already stays while its rows
+  // are looked for, which is why only a step asks this.
+  const seen = { ...list, stands: (at: number) => list.stands(at) && isDrawn(tracker, terminal, at) };
+  const next = stepFrom(seen, choiceOf(tracker), step, extend);
+  if (next === null) return null;
+  tracker.choice = next === "end" ? null : next;
+  scheduleBlockOverlaySync(sessionId);
+  return next === "end" ? "end" : blockEntry(sessionId, blockId(next.focus));
+}
+
+/** Ends the choice. Returns whether there was one. */
+export function endChoice(sessionId: string): boolean {
+  const tracker = trackers.get(sessionId);
+  if (!tracker?.choice) return false;
+  tracker.choice = null;
+  scheduleBlockOverlaySync(sessionId);
+  return true;
+}
+
+/** The ids of the chosen blocks, oldest first. `focus` is the one the keyboard
+ * is at. */
+export function chosenBlocks(sessionId: string): { ids: string[]; focus: string } | null {
+  const tracker = trackers.get(sessionId);
+  const choice = tracker && choiceOf(tracker);
+  if (!tracker || !choice) return null;
+  const list = listOf(tracker, drawnOver(tracker));
+  const ids = chosenPlaces(list, choice).map((at) => blockId(list.numberAt(at)));
+  return { ids, focus: blockId(choice.focus) };
+}
+
+/** Whether any block is chosen: asked for every key. */
+export function hasChoice(sessionId: string): boolean {
+  const tracker = trackers.get(sessionId);
+  return tracker !== undefined && choiceOf(tracker) !== null;
+}
+
+/** One block as it is now. */
+export function blockEntry(sessionId: string, id: string): BlockChromeEntry | null {
+  let found: BlockChromeEntry | null = null;
+  snapshotOf(sessionId, (tracker, entry) => {
+    const at = findBlock(tracker, id);
+    if (at) found = entry(at.block, at.index);
+    return [];
+  });
+  return found;
+}
+
+// ---------------------------------------------------------------------------
 // The text of a block. Output is read from the terminal when it is asked for:
 // no copy of it is kept, so what is gone from the terminal is gone.
 
@@ -1532,8 +1686,8 @@ export interface BlockText {
 /** A block and its place in the list. The command that runs has the place
  * behind the last one. */
 function findBlock(tracker: BlockTracker, id: string): { block: Block; index: number } | null {
-  const index = tracker.blocks.findIndex((b) => b.id === id);
-  if (index >= 0) return { block: tracker.blocks[index], index };
+  const index = placeOf(listOf(tracker), blockNumber(id));
+  if (tracker.blocks[index]?.id === id) return { block: tracker.blocks[index], index };
   if (tracker.newest?.id === id) return { block: tracker.newest, index: 0 };
   const running = tracker.live?.block;
   return running?.id === id ? { block: running, index: tracker.blocks.length } : null;
@@ -1586,6 +1740,63 @@ export function getBlockText(
       endGone: now.endGone,
     },
   };
+}
+
+/** Text of several blocks, oldest first, with what there is to say about it. */
+export interface BlocksText {
+  text: string;
+  /** How many of the blocks are in it. */
+  blocks: number;
+  /** How many are not, or not with everything that was asked for, because the
+   * command is not known or the output can no longer be read. */
+  without: number;
+  /** A command of which only a part is known, or lines that left the terminal. */
+  partly: boolean;
+  /** A command that still runs. */
+  soFar: boolean;
+}
+
+/**
+ * The text of several blocks as one: commands on lines of their own, outputs
+ * with an empty line between them, and for "both" a command, then its output,
+ * with an empty line before the next command. A command that printed nothing
+ * is its command alone.
+ */
+export function getBlocksText(
+  sessionId: string,
+  blockIds: readonly string[],
+  what: "command" | "output" | "both",
+): BlocksText {
+  const all: BlocksText = { text: "", blocks: 0, without: 0, partly: false, soFar: false };
+  const texts: string[] = [];
+  for (const id of blockIds) {
+    const command = what === "output" ? null : getBlockText(sessionId, id, "command");
+    const output = what === "command" ? null : getBlockText(sessionId, id, "output");
+    const typed = blockKind(sessionId, id) === "promptOnly";
+    if ((what !== "output" && !command) || (what !== "command" && !output && !typed)) all.without += 1;
+    const parts = [command?.text, output?.text].flatMap((part) => (part && withoutLastBreaks(part)) || []);
+    if (parts.length === 0) continue;
+    texts.push(parts.join("\n"));
+    all.blocks += 1;
+    all.partly ||= command?.command === "part";
+    all.partly ||= Boolean(output?.output?.startGone || output?.output?.endGone);
+    all.soFar ||= Boolean(output?.output?.soFar);
+  }
+  all.text = texts.join(what === "command" ? "\n" : "\n\n");
+  return all;
+}
+
+/** The text up to its last line that is not empty. A pattern would begin again
+ * at each of many empty lines. */
+function withoutLastBreaks(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "\n") end -= 1;
+  return text.slice(0, end);
+}
+
+function blockKind(sessionId: string, id: string): Block["kind"] | undefined {
+  const tracker = trackers.get(sessionId);
+  return tracker && findBlock(tracker, id)?.block.kind;
 }
 
 interface OutputNow extends OutputRows {
@@ -1821,7 +2032,15 @@ function entryOf(
       endedAt: block.endedAt ?? undefined,
     },
     lineCount: Math.max(1, endLine - promptLine + 1),
+    place: placeInList(tracker, block),
   };
+}
+
+function placeInList(tracker: BlockTracker, block: Block): BlockChromeEntry["place"] {
+  if (!canChoose(block)) return undefined;
+  const oldest = tracker.blocks[0] ?? tracker.live?.block ?? block;
+  const before = canChoose(oldest) ? oldest.ordinal - 1 : oldest.ordinal;
+  return { at: block.ordinal - before, of: tracker.choosable - before };
 }
 
 /** Every block of a session, oldest first, then the command that runs or the
@@ -1939,6 +2158,7 @@ function snapshotOf(
       lineCount: Math.max(1, cursorRow - first + 1),
     });
   }
+  const choice = choiceOf(tracker);
 
   return {
     sessionId,
@@ -1947,6 +2167,7 @@ function snapshotOf(
     uncoverLivePrompt: tracker.uncoverLivePrompt,
     running: tracker.state === "running",
     painted: terminal !== undefined && live !== null && painted(terminal, tracker, live),
+    choice: choice && { ...boundsOf(choice), focus: blockId(choice.focus) },
   };
 }
 
@@ -2021,7 +2242,10 @@ export function refreshActiveBlock(sessionId: string, terminal: Terminal): void 
 
 // What came since the last mark was not looked at while they were turned off.
 subscribeTerminalBlocksUi((on) => {
-  if (!on) return;
+  if (!on) {
+    for (const tracker of trackers.values()) tracker.choice = null;
+    return;
+  }
   for (const sessionId of trackers.keys()) {
     const terminal = getTerminalInstance(sessionId);
     if (terminal) refreshActiveBlock(sessionId, terminal);
@@ -2184,6 +2408,7 @@ function endPromptWithoutCommand(
   live.aTaken = true;
   pushBlock(tracker, {
     id: nextBlockId(tracker),
+    ordinal: typed.text.trim() === "" ? tracker.choosable : ++tracker.choosable,
     kind: "promptOnly",
     verified: true,
     command: typed.text,
@@ -2561,6 +2786,7 @@ function commandStarted(
   const ahead = below === 0 || (pos.col !== 0 && !late);
   const block: Block = {
     id: nextBlockId(tracker),
+    ordinal: ++tracker.choosable,
     kind: "command",
     verified: live.verified,
     command: "",
@@ -2600,6 +2826,7 @@ function commandStarted(
   };
   live.aTaken = true;
   live.block = block;
+  tracker.choice = null;
   live.homes = 0;
   tracker.state = "running";
   tracker.resized = false;
@@ -2723,6 +2950,8 @@ function pushBlock(tracker: BlockTracker, block: Block): void {
   for (let i = tracker.blocks.length - 1; i >= tracker.cold; i--) {
     if (!hasRows(tracker.blocks[i])) drop(tracker, i);
   }
+  // It was counted already, and some before it may have gone since.
+  block.ordinal = tracker.choosable;
   tracker.blocks.push(block);
   if (block.kind === "command") tracker.newest = block;
 }
@@ -2763,6 +2992,7 @@ function closeBlock(
   block.anchors = null;
   if (tracker.live?.block === block) tracker.live.block = null;
   if (discard) {
+    tracker.choosable -= 1;
     disposeBlock(block);
     return;
   }

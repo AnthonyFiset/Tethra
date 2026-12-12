@@ -4,7 +4,7 @@
 // them and the overlay draws what `planChrome` returns.
 
 import type { Terminal } from "@xterm/xterm";
-import type { BlockChromeEntry, BlockChromeSnapshot, BlockText } from "./blocks";
+import type { BlockChromeEntry, BlockChromeSnapshot, BlocksText, BlockText } from "./blocks";
 import { displaySafe } from "./pure/displaySafe";
 
 /** Where a block's label came from. */
@@ -977,10 +977,11 @@ export function headerText(
   const missing = (["cwd", "branch", "took", "at"] as const).filter((item) => all[item] !== meta[item]);
   if (missing.length > 0) title.push(missing.map((item) => all[item]).join("  "));
   // The buttons stand over the directory. Where that is not shown they stand
-  // over the times, and else before the exit status.
+  // over the times, and else before the exit status. On a row of its own the
+  // exit status is at the other end.
   let afterTools = 0;
   if (meta.at !== "" && (ownRow || placeWidth(meta) > 0)) afterTools = TIMES;
-  else if (meta.at === "") afterTools = statusCells(meta);
+  else if (meta.at === "" && !ownRow) afterTools = statusCells(meta);
   return { tone, meta, ownRow, label, more, title: title.join("\n"), afterTools };
 }
 
@@ -1045,6 +1046,75 @@ export function blockActions(block: BlockChromeEntry): BlockActions {
   };
 }
 
+/** What can be done with several blocks together. Nothing is inserted from more
+ * than one: that would be a script nobody wrote. */
+export function severalActions(blocks: readonly BlockChromeEntry[]): BlockActions {
+  const { length } = blocks;
+  const known = blocks.some((block) => block.commandText.trim() !== "");
+  const some = blocks.some((block) => block.output === "some");
+  const items: BlockAction[] = [];
+  if (known) items.push({ id: "copyCommand", label: `Copy ${length} commands`, blocked: null });
+  const nothing = "There is no output of these commands to copy.";
+  items.push({ id: "copyOutput", label: `Copy ${length} outputs`, blocked: some ? null : nothing });
+  if (known) items.push({ id: "copyBlock", label: `Copy ${length} blocks`, blocked: null });
+  return { items, note: null };
+}
+
+/** Rows up to which the lines of an output are counted. Above it every row
+ * counts as one. */
+const COUNTED_ROWS = 2000;
+
+/** Lines a command has printed: rows that only go on with the row above them
+ * are no lines of their own. null when that cannot be told any more. */
+export function outputLines(grid: GridReader, block: BlockChromeEntry): number | null {
+  if (block.output !== "some") return block.output === "none" ? 0 : null;
+  const first = Math.max(0, block.commandLine + 1);
+  const rows = block.endLine - first + 1;
+  if (rows > COUNTED_ROWS) return rows;
+  let lines = 0;
+  for (let row = first; row <= block.endLine; row += 1) {
+    if (row === first || !grid.isWrapped(row)) lines += 1;
+  }
+  return lines;
+}
+
+/**
+ * What a block is called in the list, for a person who hears it: the command,
+ * how it ended and how much it printed. `lines` as `outputLines` says.
+ */
+export function describeBlock(block: BlockChromeEntry, lines: number | null): string {
+  const label = labelOf(block.commandText, block.incomplete);
+  const parts = [block.commandText.trim() === "" ? "Command not known" : label.text];
+  if (label.moreLines === 1) parts.push("1 more line");
+  if (label.moreLines > 1) parts.push(`${label.moreLines} more lines`);
+  const ended: Record<BlockChromeEntry["status"], string> = {
+    running: "running",
+    ok: "finished",
+    failed: `failed with exit status ${block.exitCode}`,
+    unknown: "ended, exit status not known",
+    none: "not run",
+  };
+  parts.push(ended[block.status]);
+  if (block.entry === "command" && !block.running && lines !== null) {
+    const count = lines === 1 ? "1 line of output" : `${lines.toLocaleString()} lines of output`;
+    parts.push(lines === 0 ? "no output" : count);
+  }
+  return parts.join(", ");
+}
+
+/** A command that ended after this long is worth saying so. */
+const LONG_MS = 10_000;
+
+/** What is said of a command that just ended; null when nobody has to be told:
+ * one that was over at once and went well speaks for itself. */
+export function endedText(block: BlockChromeEntry): string | null {
+  const { startedAt, endedAt } = block.meta;
+  const took = startedAt != null && endedAt != null ? endedAt - startedAt : 0;
+  if (block.running || (block.status !== "failed" && took < LONG_MS)) return null;
+  const { text } = labelOf(block.commandText, block.incomplete);
+  return `${text === "" ? "Command" : text}. ${statusText(block, 0)}`;
+}
+
 /** What is said once text of a block is on the clipboard. `whole` is false
  * where that is not all there is of it, or was: the text says what is left out. */
 export function copiedText({ command, output }: BlockText): { text: string; whole: boolean } {
@@ -1063,6 +1133,20 @@ export function copiedText({ command, output }: BlockText): { text: string; whol
   if (endGone) text += "; the lines after them were cleared";
   return { text, whole: command !== "part" && !growing && !startGone && !endGone };
 }
+
+/** What is said once the text of several blocks is on the clipboard. */
+export function copiedTexts(
+  { blocks, without, partly, soFar }: BlocksText,
+  what: "command" | "output" | "both",
+): { text: string; whole: boolean } {
+  const count = (noun: string): string => (blocks === 1 ? `1 ${noun}` : `${blocks} ${noun}s`);
+  let text = `Copied ${count(what === "both" ? "block" : what)}`;
+  if (soFar) text += " so far";
+  if (without > 0) text += `; ${without} could not be read in full`;
+  if (partly) text += "; some of it is missing";
+  return { text, whole: without === 0 && !partly && !soFar };
+}
+
 const NO_OUTPUT = { lines: 0, soFar: false, startGone: false, endGone: false };
 
 /** A button of the toolbar. "more" opens the block's menu. */
@@ -1253,6 +1337,8 @@ export interface BlockDrawing {
   firstRow: number;
   /** The last of its rows on screen, its output included. */
   lastRow: number;
+  /** Whether rows of it are above the screen, and below it. */
+  cut: { above: boolean; below: boolean };
   /** What stands in place of its prompt and typed line. */
   cover: { kind: "header" | "live" | "blank"; lastRow: number } | null;
   /** Its header stands on the first row of the screen, over its output: the
@@ -1330,6 +1416,7 @@ export function drawingsOf(
       block,
       firstRow,
       lastRow: Math.max(firstRow, coverRow, railRow, onScreen(block.endLine)),
+      cut: { above: top < view.viewportStart, below: block.endLine > view.viewportEnd },
       cover: item.cover && coverRow >= 0 ? { kind: item.cover.kind, lastRow: coverRow } : null,
       sticky: stays,
       rail: railRow >= 0 ? { lastRow: railRow } : null,
