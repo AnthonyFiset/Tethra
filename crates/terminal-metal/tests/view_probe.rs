@@ -1595,6 +1595,47 @@ mod probe {
                 ),
             );
 
+            // Nobody has to be looking: the program waits for its reply in a
+            // hidden pane as well, and in a terminal that has no view. Nor
+            // does it wait for the main thread, which a menu or a drag can
+            // keep busy for long. Here it does nothing at all.
+            let hidden = desk.session();
+            let attached = desk
+                .manager
+                .attach_to_window(hidden, self.window, pane, false);
+            let without_a_view = desk.session();
+            desk.take_input();
+            let mut waits = Vec::new();
+            for (place, id) in [
+                ("a pane that is shown", id),
+                ("a hidden pane", hidden),
+                ("no view", without_a_view),
+            ] {
+                let asked = Instant::now();
+                // The frame begins in the read that ends the one before it.
+                desk.feed_off_main(id, b"\x1b[?2026h\x1b[Hone", false);
+                desk.feed_off_main(id, b"\x1b[?2026l\x1b[?2026h\x1b[5n", false);
+                let replies = loop {
+                    let replies = desk.take_input_so_far();
+                    if !replies.is_empty() || asked.elapsed() > Duration::from_secs(1) {
+                        break shown(&replies);
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                };
+                waits.push((place, replies, asked.elapsed().as_millis()));
+            }
+            self.check(
+                "replies/open-frame-nobody-sees",
+                attached.is_ok()
+                    && waits.iter().all(|(_, replies, after)| {
+                        replies == &["^[0n"] && (150..400).contains(after)
+                    }),
+                format!("where, answered, after how many ms: {waits:?}"),
+            );
+            desk.manager.dispose_session(hidden);
+            desk.manager.dispose_session(without_a_view);
+            desk.take_input();
+
             // So are those in a frame that is cut short by a clear or a
             // reset. The program copied something before it read the
             // clipboard, and that is what it reads.

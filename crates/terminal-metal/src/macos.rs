@@ -23,7 +23,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSView, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use objc2_metal::MTLCreateSystemDefaultDevice;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 use ssh_client_core::terminal::ShellMark;
 use uuid::Uuid;
@@ -268,12 +268,54 @@ fn place_view(
     Ok(())
 }
 
+/// How often the cursor of the view that has the keyboard is seen to.
+const BLINK_TICK: Duration = Duration::from_millis(250);
+
+/// Tells the timer thread when the next DEC 2026 frame has been held back for
+/// long enough. The program that began it may be waiting for a reply, or gone.
+#[derive(Default)]
+struct FrameClock {
+    /// No open frame is due before this. It may have ended by itself since.
+    due: Mutex<Option<Instant>>,
+    sooner: Condvar,
+}
+
+impl FrameClock {
+    /// A frame is open and is to be let go of at `deadline`.
+    fn set(&self, deadline: Instant) {
+        let mut due = self.due.lock();
+        if due.is_none_or(|due| deadline < due) {
+            *due = Some(deadline);
+            self.sooner.notify_one();
+        }
+    }
+
+    /// Waits for a frame to be due, and no longer than until `limit`. True
+    /// when one is.
+    fn wait(&self, limit: Instant) -> bool {
+        let mut due = self.due.lock();
+        loop {
+            let now = Instant::now();
+            if due.is_some_and(|due| due <= now) {
+                *due = None;
+                return true;
+            }
+            if limit <= now {
+                return false;
+            }
+            let until = due.map_or(limit, |due| due.min(limit));
+            self.sooner.wait_until(&mut due, until);
+        }
+    }
+}
+
 pub struct NativeTerminalManager {
     sessions: Mutex<HashMap<Uuid, Arc<SessionShared>>>,
     /// The settings as the app last told them, and None until it does.
     config: Mutex<Option<NativeTerminalConfig>>,
     sink: EventSink,
     clipboard: Arc<dyn Clipboard>,
+    frames: Arc<FrameClock>,
 }
 
 impl NativeTerminalManager {
@@ -295,32 +337,30 @@ impl NativeTerminalManager {
             config: Mutex::default(),
             sink: Arc::new(sink),
             clipboard,
+            frames: Arc::default(),
         });
 
-        // Lightweight background blink / DEC 2026 deadline driver (only wakes
-        // main thread when at least one mounted view is visible and focused).
+        // Ends with the manager. It wakes the main thread for a cursor that
+        // blinks and for nothing else.
+        let (manager, frames) = (Arc::downgrade(&mgr), Arc::clone(&mgr.frames));
         std::thread::Builder::new()
-            .name("tethra-metal-blink".into())
-            .spawn(|| {
+            .name("tethra-metal-tick".into())
+            .spawn(move || {
+                let mut next_blink = Instant::now() + BLINK_TICK;
                 loop {
-                    std::thread::sleep(Duration::from_millis(250));
-                    on_main_async("cursor blink", |_mtm| {
-                        let guard = main_views().lock();
-                        if guard.globally_hidden || guard.map.is_empty() {
-                            return;
+                    let due = frames.wait(next_blink);
+                    let Some(manager) = manager.upgrade() else {
+                        return;
+                    };
+                    if due {
+                        manager.release_late_frames();
+                    }
+                    if next_blink <= Instant::now() {
+                        if manager.has_a_cursor_that_blinks() {
+                            blink();
                         }
-                        let views: Vec<Retained<TethraMetalTerminalView>> = guard
-                            .map
-                            .values()
-                            .filter(|e| e.desired_visible)
-                            .map(|e| e.view.clone())
-                            .collect();
-                        drop(guard);
-                        for v in views {
-                            // One view's fault must not skip the others.
-                            contained("cursor blink of one view", (), || v.tick_blink());
-                        }
-                    });
+                        next_blink = Instant::now() + BLINK_TICK;
+                    }
                 }
             })
             .ok();
@@ -410,10 +450,47 @@ impl NativeTerminalManager {
         let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
             return false;
         };
-        if run_on_engine(&shared, step) {
-            schedule_render(&shared);
-        }
+        self.step_of(&shared, step);
         true
+    }
+
+    fn step_of(
+        &self,
+        shared: &Arc<SessionShared>,
+        step: impl FnOnce(&mut TerminalEngine) -> VtFeedOutcome,
+    ) {
+        let mut open_until = None;
+        let dirty = run_on_engine(shared, |engine| {
+            let outcome = step(engine);
+            open_until = engine.frame_deadline();
+            outcome
+        });
+        if let Some(deadline) = open_until {
+            self.frames.set(deadline);
+        }
+        if dirty {
+            schedule_render(shared);
+        }
+    }
+
+    /// Only the cursor of a view that has the keyboard blinks.
+    fn has_a_cursor_that_blinks(&self) -> bool {
+        self.sessions.lock().values().any(|shared| {
+            shared.focused.load(Ordering::Relaxed) && shared.config.lock().cursor_blink
+        })
+    }
+
+    /// Lets go of every frame whose time is up, and sees to it that this is
+    /// called again for those that are still open. It makes no difference
+    /// whether anyone sees the session or whether it has a view.
+    fn release_late_frames(&self) {
+        let sessions: Vec<Arc<SessionShared>> = self.sessions.lock().values().cloned().collect();
+        for shared in sessions {
+            // One session's fault must not keep the others waiting.
+            contained("late frame", (), || {
+                self.step_of(&shared, TerminalEngine::flush_stale_sync);
+            });
+        }
     }
 
     /// Attach or update a native `TethraMetalTerminalView` inside `ns_window_ptr`.
@@ -745,13 +822,35 @@ impl NativeTerminalManager {
     }
 }
 
+/// Blinks the cursor of the view that has the keyboard, if it is shown.
+fn blink() {
+    on_main_async("cursor blink", |_mtm| {
+        let guard = main_views().lock();
+        if guard.globally_hidden || guard.map.is_empty() {
+            return;
+        }
+        let views: Vec<Retained<TethraMetalTerminalView>> = guard
+            .map
+            .values()
+            .filter(|e| e.desired_visible)
+            .map(|e| e.view.clone())
+            .collect();
+        drop(guard);
+        for v in views {
+            // One view's fault must not skip the others.
+            contained("cursor blink of one view", (), || v.tick_blink());
+        }
+    });
+}
+
 /// Takes a session's engine one step on and sees to what programs asked for
 /// in it. True when there is something new to draw.
 ///
-/// Output is fed on one thread, and the main thread takes steps as well: it
-/// lets go of a frame whose time is up. The queue stays locked from the step
-/// to its last reply, so that the replies to two steps go out in the order of
-/// the steps. It is locked before the engine, here and everywhere.
+/// Output is fed on one thread, and others take steps as well: a frame whose
+/// time is up is let go of on the timer's, and a clear or a reset comes from
+/// the user. The queue stays locked from the step to its last reply, so that
+/// the replies to two steps go out in the order of the steps. It is locked
+/// before the engine, here and everywhere.
 pub(crate) fn run_on_engine(
     shared: &Arc<SessionShared>,
     step: impl FnOnce(&mut TerminalEngine) -> VtFeedOutcome,
@@ -939,6 +1038,59 @@ mod tests {
             [("the step is taken", true), ("the reply is sent", true)]
         );
         assert!(!shared.clipboard_queue.is_locked());
+    }
+
+    #[test]
+    fn the_frame_clock_rings_for_the_frame_that_is_due_first() {
+        let clock = FrameClock::default();
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        assert!(!clock.wait(after(20)), "no frame is open");
+        assert!(start.elapsed() >= Duration::from_millis(20));
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                // The second is due before the first, the third after both.
+                for ms in [10_000, 60, 20_000] {
+                    clock.set(after(ms));
+                }
+            });
+            assert!(clock.wait(after(60_000)));
+        });
+        let rang = start.elapsed();
+        assert!(rang >= Duration::from_millis(60) && rang < Duration::from_secs(5));
+        // It has told, and is set anew for the frames that are still open.
+        assert!(!clock.wait(Instant::now()));
+        clock.set(after(0));
+        assert!(clock.wait(after(60_000)));
+    }
+
+    #[test]
+    fn the_timer_thread_ends_with_its_manager() {
+        let manager = NativeTerminalManager::with_clipboard(|_| {}, Arc::new(NoClipboard));
+        let held_by_the_thread = Arc::downgrade(&manager.frames);
+        drop(manager);
+        let start = Instant::now();
+        while held_by_the_thread.strong_count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "it goes on");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_cursor_blinks_where_the_keyboard_is() {
+        let manager = NativeTerminalManager::with_clipboard(|_| {}, Arc::new(NoClipboard));
+        let [one, other] = [1, 2].map(Uuid::from_u128);
+        for id in [one, other] {
+            manager.create_session(id, 80, 24, NativeTerminalConfig::default());
+        }
+        assert!(!manager.has_a_cursor_that_blinks());
+        let shared = Arc::clone(&manager.sessions.lock()[&other]);
+        shared.focused.store(true, Ordering::Relaxed);
+        assert!(manager.has_a_cursor_that_blinks());
+        shared.config.lock().cursor_blink = false;
+        assert!(!manager.has_a_cursor_that_blinks());
     }
 
     #[test]

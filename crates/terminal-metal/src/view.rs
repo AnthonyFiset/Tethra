@@ -907,16 +907,11 @@ impl TethraMetalTerminalView {
         if self.isHidden() {
             return;
         }
-        // A DEC 2026 frame whose time is up is drawn wherever the keyboard
-        // is: the user may be looking on from another window.
-        let flushed = run_on_engine(&ivars.shared, TerminalEngine::flush_stale_sync);
         let blinks = ivars.shared.focused.load(Ordering::Relaxed)
             && ivars.shared.config.lock().cursor_blink
             && ivars.last_activity.get().elapsed() >= Duration::from_millis(530);
         if blinks {
             ivars.cursor_blink_on.set(!ivars.cursor_blink_on.get());
-        }
-        if blinks || flushed {
             self.render_now();
         }
     }
