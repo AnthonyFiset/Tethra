@@ -185,9 +185,14 @@ test("the keyboard is not taken from a terminal the user has gone to meanwhile",
   back = withholdKeyboard(sessionId);
   t.mock.timers.reset();
   const other = await openSession(t);
+  withholdKeyboard(other.sessionId)();
   injectShellText(other.sessionId, "ls");
   await advance(t, SEQUENCE_MS);
   assert.deepEqual(other.log, cleared("ls"));
+  log.length = 0;
+  injectShellText(sessionId, "ls");
+  await advance(t, SEQUENCE_MS);
+  assert.deepEqual(log, [["forced", CTRL_U], ["forced", `${CTRL_U}ls`]]);
   back();
 });
 
