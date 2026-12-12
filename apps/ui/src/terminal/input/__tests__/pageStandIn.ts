@@ -35,6 +35,8 @@ export interface StandInEvent {
   code: string;
   repeat: boolean;
   metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
   defaultPrevented: boolean;
   /** No further listener of the window gets the event, and its target does not either. */
   stopped: boolean;
@@ -63,6 +65,8 @@ export class StandInElement {
   readonly children: StandInElement[] = [];
   readonly isContentEditable = false;
   disabled = false;
+  /** The key-downs that reached the element and the characters typed into it, oldest first. */
+  readonly received: string[] = [];
   readonly tagName: string;
   readonly ownerDocument: StandInPage["document"];
   readonly #page: StandInPage;
@@ -151,6 +155,10 @@ export class StandInElement {
   blur(): void {
     if (this.#page.document.activeElement === this) this.#page.moveFocus(this.#page.body);
   }
+  dispatchEvent(event: StandInEvent): void {
+    event.target = this;
+    this.#page.deliver(event);
+  }
 }
 
 export class StandInPage {
@@ -195,6 +203,7 @@ export class StandInPage {
       addEventListener: (type: string, listener: Listener) => this.#window.add(type, listener),
       removeEventListener: (type: string, listener: Listener) => this.#window.remove(type, listener),
       getSelection: () => ({ rangeCount: this.selection ? 1 : 0, isCollapsed: !this.selection }),
+      KeyboardEvent: this.#keyboardEvent(),
     };
     for (const [name, value] of Object.entries(globals)) {
       Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -219,6 +228,14 @@ export class StandInPage {
     }
   }
 
+  /** The constructor a page has for key events. Its target is set when the event is dispatched. */
+  #keyboardEvent(): new (type: string, init: Partial<StandInEvent>) => StandInEvent {
+    const make = (type: string, init: Partial<StandInEvent>) => this.#event(type, this.body, init);
+    return function (type: string, init: Partial<StandInEvent>) {
+      return make(type, init);
+    } as unknown as new (type: string, init: Partial<StandInEvent>) => StandInEvent;
+  }
+
   #event(type: string, target: StandInElement, init: Partial<StandInEvent> = {}): StandInEvent {
     const event: StandInEvent = {
       type,
@@ -227,6 +244,8 @@ export class StandInPage {
       code: "",
       repeat: false,
       metaKey: false,
+      ctrlKey: false,
+      altKey: false,
       defaultPrevented: false,
       stopped: false,
       reachesTarget: true,
@@ -241,10 +260,27 @@ export class StandInPage {
     return event;
   }
 
-  /** Sends one key event to whatever has focus and returns it as the listeners left it. */
+  /** Sends an event down to its target, past the listeners of the window. */
+  deliver(event: StandInEvent): void {
+    this.#window.send(event.type, event);
+    if (event.type === "keydown" && event.reachesTarget) event.target.received.push(event.key);
+  }
+
+  /**
+   * Sends one key event to whatever has focus and returns it as the listeners
+   * left it. What a press types goes to whatever has focus after the key-down,
+   * unless that was prevented: a character, and in WebKit an Escape too.
+   */
   key(type: "keydown" | "keyup", key: string, init: Partial<StandInEvent> = {}): StandInEvent {
     const event = this.#event(type, this.document.activeElement, { key, code: key, ...init });
-    this.#window.send(type, event);
+    this.deliver(event);
+    const types =
+      (key.length === 1 && !event.ctrlKey) ||
+      key === "Enter" ||
+      (key === "Escape" && this.engine === "webkit");
+    if (type === "keydown" && types && !event.defaultPrevented) {
+      this.document.activeElement.received.push(`typed ${key}`);
+    }
     return event;
   }
 

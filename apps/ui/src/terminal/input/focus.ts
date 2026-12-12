@@ -585,6 +585,38 @@ function onKey(event: KeyboardEvent): void {
   // The key-up that follows an Escape which closed a bar is what restores
   // focus, so the key after it is not lost.
   runNet(event.metaKey || event.key === "Meta", event.type === "keydown" && event.repeat);
+  if (unclaimed.has(event)) passOn(event);
+}
+
+/**
+ * A key that landed on nothing has just made the net give a terminal the
+ * keyboard. A character gets there by itself: the press goes on with a
+ * `keypress`, and that goes to whatever has focus by then. Any other key is
+ * its key-down and nothing else: the first arrow or Backspace after a dialog
+ * closed by itself would be lost. The terminal gets it as an event of its own,
+ * and nobody else sees the one that landed on nothing.
+ */
+function passOn(event: KeyboardEvent): void {
+  const terminal = document.activeElement;
+  if (!isTerminalTarget(terminal) || !terminal.classList.contains("xterm-helper-textarea")) return;
+  if (event.key.length === 1 && (event.altKey || !event.ctrlKey)) return;
+  if (MODIFIER_KEYS.has(event.key) || event.key === "Dead" || event.isComposing) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  const { key, code, keyCode, location, ctrlKey, shiftKey, altKey } = event;
+  terminal.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key,
+      code,
+      keyCode,
+      location,
+      ctrlKey,
+      shiftKey,
+      altKey,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
 }
 
 function onPress(event: PointerEvent): void {

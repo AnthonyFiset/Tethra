@@ -293,6 +293,34 @@ test("a key pressed while nothing has focus is typing for the session", () => {
   assert.deepEqual(typedByPanel(...KEYS), []);
 });
 
+test("a key that lands on nothing while a program runs reaches its terminal, once", () => {
+  for (const engine of ["webkit", "chromium"] as const) {
+    page.engine = engine;
+    ws.running = true;
+    for (const key of ["ArrowDown", "Backspace", "Tab", "PageUp", "F5", "Enter", "Escape"]) {
+      ws.terminal.focus();
+      ws.terminal.blur();
+      ws.terminal.received.length = 0;
+      const event = page.key("keydown", key);
+      assert.equal(event.stopped, true, "no other listener takes it for a second press");
+      page.key("keyup", key);
+      assert.deepEqual(ws.terminal.received, [key], `${key} in ${engine}`);
+    }
+    // A character, composed with Option or not, is typed by the rest of its press.
+    for (const [key, init] of [["x", {}], [" ", {}], ["\u00e5", { altKey: true }]] as const) {
+      ws.terminal.blur();
+      ws.terminal.received.length = 0;
+      page.key("keydown", key, init);
+      page.key("keyup", key, init);
+      assert.deepEqual(ws.terminal.received, [`typed ${key}`], `${key} in ${engine}`);
+    }
+    ws.terminal.blur();
+    ws.terminal.received.length = 0;
+    page.key("keydown", "c", { ctrlKey: true });
+    assert.deepEqual(ws.terminal.received, ["c"], `Ctrl+C in ${engine}`);
+  }
+});
+
 test("no key is typed into the shell while a dialog, a menu or a password field is open", () => {
   const layers: Array<Record<string, string>> = [
     { role: "dialog" },
