@@ -69,15 +69,21 @@ const covers = (element, row) => element.shown && element.rows[0] <= row && row 
 // groups one block's chrome is see-through and lies over the same rows.
 const hides = (element, row) => covers(element, row) && element.alpha >= 0.95;
 
+// An engine that saves power paints 30 times a second instead of 60: Chrome
+// does on a laptop whose battery runs low. That is 9 frames in 300 ms, or 8
+// when one is late, and a page that gets them is being painted. A hidden or
+// starved one gets none or a few.
+const MIN_FRAMES = 6;
+
 function freshFrames(_scenario, report) {
   const env = report.env ?? {};
   const reasons = [];
   if (env.visibleAtStart !== "visible" || env.visibleAtEnd !== "visible") {
     reasons.push(`the page was not visible (start ${text(env.visibleAtStart)}, end ${text(env.visibleAtEnd)})`);
   }
-  if (!(env.framesAtStart >= 10) || !(env.framesAtEnd >= 10)) {
+  if (!(env.framesAtStart >= MIN_FRAMES) || !(env.framesAtEnd >= MIN_FRAMES)) {
     reasons.push(
-      `the page was not being painted: ${env.framesAtStart} and ${env.framesAtEnd} frames in 300 ms, at least 10 needed`,
+      `the page was not being painted: ${env.framesAtStart} and ${env.framesAtEnd} frames in 300 ms, at least ${MIN_FRAMES} needed`,
     );
   }
   return reasons;

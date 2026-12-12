@@ -103,10 +103,11 @@ closed local port. One line per scenario and engine:
 - `KNOWN`: the scenario pins a defect that is not fixed yet, and fails the
   way it was recorded (see the table of known defects below).
 - `ERROR`: the replay could not be judged. The page was not being painted
-  (fewer than 10 frames in 300 ms, at the start or at the end: a hidden or
-  starved page shows old frames), it never came to rest, or the page script
-  broke off. An `ERROR` is never a pass. Only a page that was not being
-  painted gets a second try, and its line says so; what was judged stands.
+  (fewer than 6 frames in 300 ms, at the start or at the end: a hidden or
+  starved page shows old frames, while one that is painted at half rate to
+  save power gets 9), it never came to rest, or the page script broke off.
+  An `ERROR` is never a pass. Only a page that was not being painted gets a
+  second try, and its line says so; what was judged stands.
 - `SKIPPED`: an engine is not installed. `--require webkit`, which the gate
   uses, turns that into a failure.
 
