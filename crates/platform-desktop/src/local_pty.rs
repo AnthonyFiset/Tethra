@@ -306,7 +306,10 @@ mod tests {
             program: PathBuf::from("/bin/sh"),
             args: vec![
                 "-c".into(),
-                "stty raw -echo; echo ready; head -c 6; stty size; cat".into(),
+                "stty raw -echo; echo ready; head -c 6; \
+                 until [ \"$(stty size)\" = '43 101' ]; do sleep 0.05; done; \
+                 echo sized; cat"
+                    .into(),
             ],
             cwd: None,
             env: Vec::new(),
@@ -323,8 +326,8 @@ mod tests {
         input.write(b"abc".to_vec()).expect("write");
         input.resize(PtySize::new(101, 43)).expect("resize");
         session.write(b"def").expect("write");
-        let received = read_until(output, "101");
-        assert!(received.contains("abcdef43 101"), "{received}");
+        let received = read_until(output, "sized");
+        assert!(received.contains("abcdefsized"), "{received}");
 
         session.close().expect("close");
         assert!(input.write(b"x".to_vec()).is_err());

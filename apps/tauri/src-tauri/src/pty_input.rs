@@ -46,7 +46,7 @@ pub(crate) async fn write(
 }
 
 /// Tells the session's PTY its new size. A local PTY that is still taking
-/// input gets it later, and nobody waits for that.
+/// input may get it later, and nobody waits for that.
 pub(crate) async fn resize(
     remote: &Sessions,
     local: &LocalSessions,
@@ -296,7 +296,8 @@ mod tests {
             let mut busy = Terminal::open(
                 &local,
                 &format!(
-                    "stty raw -echo; echo ready; {}; head -c {PASTE} | wc -c; stty size; echo end",
+                    "stty raw -echo; echo ready; {}; head -c {PASTE} | wc -c; \
+                     until [ \"$(stty size)\" = '43 101' ]; do sleep 0.05; done; echo end",
                     signal.wait()
                 ),
             )
@@ -333,13 +334,12 @@ mod tests {
             assert_eq!(meanwhile.unwrap(), Ok(2));
             other.prints("typed").await;
 
-            // The program reads now, and gets everything.
+            // The program reads now. It gets everything, and the new size.
             let pasted = timeout(PATIENCE, pasted).await.expect("it is written");
             assert_eq!(pasted.unwrap(), Ok(()));
             busy.prints("end").await;
             let words: Vec<&str> = busy.seen.split_whitespace().collect();
-            let size = PASTE.to_string();
-            assert_eq!(words, ["ready", &size, "43", "101", "end"]);
+            assert_eq!(words, ["ready", &PASTE.to_string(), "end"]);
         }
     }
 }

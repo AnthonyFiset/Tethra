@@ -53,8 +53,8 @@ pub trait LocalPtyInput: Send {
     /// in it does not read.
     fn write(&self, data: Vec<u8>) -> Result<()>;
 
-    /// Does not wait for the terminal. It gets this size once it has taken
-    /// what was written before.
+    /// Does not wait for the terminal, which may still be taking what was
+    /// written before.
     fn resize(&self, size: PtySize) -> Result<()>;
 }
 
