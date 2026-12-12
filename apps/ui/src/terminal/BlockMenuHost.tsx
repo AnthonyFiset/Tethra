@@ -3,6 +3,7 @@ import { MoreHorizontal } from "lucide-react";
 import { BLOCK_ICON_BOX, BLOCK_ICONS, blockIconWidth } from "./blockIcons";
 import {
   blockMenuClosed,
+  copyChosen,
   dismissBlockMenu,
   runBlockAction,
   setBlockMenuListener,
@@ -63,11 +64,16 @@ export function BlockMenuHost(): React.JSX.Element {
   const anchorY = request?.anchorY ?? 0;
   const block = request?.block;
   const snapshot = request?.snapshot;
-  const actions = block ? blockActions(block) : null;
+  const actions = request?.several ?? (block ? blockActions(block) : null);
 
   function run(action: () => void): void {
     dismissBlockMenu();
     action();
+  }
+
+  function carryOut(sessionId: string, blockId: string, id: BlockActionId): void {
+    if (request?.several && id !== "rerun") void copyChosen(sessionId, id);
+    else void runBlockAction(sessionId, blockId, id);
   }
 
   return (
@@ -113,7 +119,7 @@ export function BlockMenuHost(): React.JSX.Element {
                   disabled={action.blocked !== null}
                   className="data-[disabled]:cursor-default data-[disabled]:text-fg-subtle"
                   onSelect={() =>
-                    run(() => void runBlockAction(snapshot.sessionId, block.id, action.id))
+                    run(() => carryOut(snapshot.sessionId, block.id, action.id))
                   }
                 >
                   <span className="flex min-w-0 flex-col">

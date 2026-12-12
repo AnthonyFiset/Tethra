@@ -9,28 +9,43 @@
 
 import type { Terminal } from "@xterm/xterm";
 import { BLOCK_ICON_BOX, BLOCK_ICONS, blockIconWidth, type BlockIconName } from "./blockIcons";
-import { focusButton } from "./blockKeys";
-import { requestBlockMenu, runBlockAction } from "./blockMenuBridge";
+import { blockNumber } from "./blockChoice";
+import { focusButton, type BlockSurface } from "./blockKeys";
+import { actionsOnSeveral, requestBlockMenu, runBlockAction } from "./blockMenuBridge";
 import {
   cachedGrid,
   chromeViewOf,
+  describeBlock,
   drawingAt,
   drawingsOf,
+  endedText,
   gridOf,
   headerText,
   labelOf,
   metaSize,
+  outputLines,
   placeBanner,
   rowEnd,
   statusText,
   toolsPlace,
   type BlockActionId,
+  type BlockActions,
   type BlockDrawing,
   type BlockTool,
+  type GridReader,
   type HeaderText,
   type ToolsPlace,
 } from "./blockModel";
-import type { BlockChromeEntry, BlockChromeSnapshot } from "./blocks";
+import {
+  blockEntry,
+  chooseBlock,
+  chosenBlocks,
+  endChoice,
+  hasChoice,
+  stepChoice,
+  type BlockChromeEntry,
+  type BlockChromeSnapshot,
+} from "./blocks";
 import { displaySafe } from "./pure/displaySafe";
 
 /** Where the terminal's rows are, in CSS pixels from the overlay's top left. */
@@ -187,6 +202,9 @@ function makeButton(classes: string, name: string): Part<HTMLButtonElement> {
   const button = make("button", classes);
   button.set("type", "button");
   button.set("data-button", name);
+  // The blocks are one stop for Tab, their list, and their toolbar is the next.
+  // The two do everything the buttons on the blocks do.
+  button.set("tabindex", "-1");
   return button;
 }
 
@@ -205,6 +223,9 @@ function tag(part: Part, block: BlockChromeEntry): void {
  * to the block's first row on screen. */
 interface BlockParts {
   box: Part;
+  option: Part;
+  /** The lines of its output, counted for so many rows of that width. */
+  counted: { rows: number; cols: number; lines: number | null } | null;
   rail: Part<HTMLButtonElement>;
   blank: Part;
   group: Part;
@@ -249,8 +270,11 @@ const GLYPH = { active: "❯", ok: "❯", none: "❯", failed: "✕" } as const;
 function makeHeader(classes: string): HeaderParts {
   const mark = make("span", "tethra-block-header-prompt");
   mark.set("aria-hidden", "true");
+  const el = make("div", classes);
+  // The block's entry in the list says it, in words.
+  el.set("aria-hidden", "true");
   return {
-    el: make("div", classes),
+    el,
     command: make("span", "tethra-block-header-cmd"),
     mark,
     text: make("span", "tethra-block-header-cmd-text"),
@@ -269,8 +293,12 @@ function makeBlock(id: string): BlockParts {
   const rail = makeButton("tethra-block-rail", `${id} rail`);
   rail.set("aria-haspopup", "menu");
   const start = makeButton("tethra-block-sticky-start", `${id} start`).icon("toStart");
+  const option = make("div", "tethra-block-option");
+  option.set("role", "option");
   return {
     box: make("div", "tethra-block-item"),
+    option,
+    counted: null,
     rail,
     blank: make("div", "tethra-block-overlay-blank"),
     group: make("div", "tethra-block-chrome-group"),
@@ -463,7 +491,7 @@ interface Toolbar {
 
 function makeToolbar(): Toolbar {
   const el = make("div", "tethra-block-tools");
-  el.set("role", "group");
+  el.set("role", "toolbar");
   const button = (id: BlockTool["id"]): Part<HTMLButtonElement> => {
     const part = makeButton("tethra-block-action-btn", `tool ${id}`);
     part.set("data-tool", id);
@@ -494,9 +522,60 @@ function writeToolbar(toolbar: Toolbar, { drawing, tools, resting }: ToolsPlace)
     // Not `disabled`: the button stays in reach so that the reason can be read.
     part.set("aria-disabled", tool.blocked ? "true" : null);
     part.set("class", tool.blocked ? "tethra-block-action-btn is-blocked" : "tethra-block-action-btn");
+    // One stop for Tab; the arrows go from button to button.
+    part.set("tabindex", tool === tools[0] ? "0" : "-1");
   }
   toolbar.el.hold(...tools.map((tool) => toolbar.buttons[tool.id]));
 }
+
+/** The list of the blocks, for the keyboard and for who hears the page instead
+ * of seeing it. Its options stand over the rows of their blocks, and the chosen
+ * ones are what shows a choice. The focus stays on the list itself, so it is not
+ * lost when a block scrolls away. */
+function makeList(): Part {
+  const list = make("div", "tethra-block-list");
+  list.set("role", "listbox");
+  list.set("aria-label", "Commands in this terminal");
+  list.set("aria-multiselectable", "true");
+  list.set("tabindex", "0");
+  return list;
+}
+
+/** Whether the block can be chosen: a command, or a line that was typed and
+ * left. */
+const isListed = (block: BlockChromeEntry): boolean =>
+  block.entry === "command" || (block.entry === "promptOnly" && block.commandText.trim() !== "");
+
+function writeOption(
+  parts: BlockParts,
+  drawing: BlockDrawing,
+  snapshot: BlockChromeSnapshot,
+  frame: RowFrame,
+  grid: GridReader,
+): void {
+  const { option } = parts;
+  const { block, firstRow, lastRow } = drawing;
+  const { choice } = snapshot;
+  const number = blockNumber(block.id);
+  const chosen = choice != null && choice.first <= number && number <= choice.last;
+  const classes = ["tethra-block-option"];
+  if (chosen) classes.push("is-chosen");
+  if (choice?.focus === block.id) classes.push("is-current");
+  option.set("class", classes.join(" "));
+  option.set("id", optionId(snapshot.sessionId, block.id));
+  option.set("aria-selected", String(chosen));
+  option.set("aria-posinset", block.place ? String(block.place.at) : null);
+  option.set("aria-setsize", block.place ? String(block.place.of) : null);
+  const rows = block.endLine - block.commandLine;
+  if (parts.counted?.rows !== rows || parts.counted.cols !== grid.cols) {
+    parts.counted = { rows, cols: grid.cols, lines: block.running ? null : outputLines(grid, block) };
+  }
+  option.set("aria-label", describeBlock(block, parts.counted.lines));
+  option.style("top", px(frame.edges[firstRow]));
+  option.style("height", px(frame.edges[lastRow + 1] - frame.edges[firstRow]));
+}
+
+const optionId = (sessionId: string, blockId: string): string => `${sessionId}-${blockId}`;
 
 /** Width at the end of a header that its actions take. */
 const ACTIONS_WIDTH = 108;
@@ -513,6 +592,7 @@ interface Banner {
 function makeBanner(): Banner {
   const review = makeButton("tethra-block-review-btn", "review");
   review.text("Review");
+  review.set("tabindex", "0");
   return {
     el: make("div", "tethra-block-waiting tethra-block-overlay-waiting"),
     dot: make("span", "tethra-block-waiting-dot"),
@@ -537,11 +617,16 @@ export interface LayerOptions {
   measure?(): RowFrame | null;
   /** Whether the header of a long command stays in view. */
   sticky?(): boolean;
+  /** Gives the keyboard to the session: the list that had it has nothing more
+   * to choose from. */
+  leave?(): void;
 }
 
-export interface BlockLayer {
+export interface BlockLayer extends BlockSurface {
   /** Shows the blocks as they are now. */
   draw(): void;
+  /** Whether the terminal can be seen. */
+  seen(): boolean;
   /** The terminal's rows may read differently than they did. */
   forget(): void;
   clear(): void;
@@ -560,6 +645,14 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   let rowsWere = "";
   const pool = new Map<string, BlockParts>();
   const toolbar = makeToolbar();
+  const list = makeList();
+  /** Says what is not to be seen at the list's current entry. */
+  const spoken = make("div", "tethra-block-spoken");
+  spoken.set("role", "status");
+  /** The command that ran when the overlay was last drawn. */
+  let ran: string | null = null;
+  /** How many blocks were chosen when that was last said. */
+  let saidChosen = 1;
   let banner: Banner | null = null;
   /** What is on screen now. */
   let last: { snapshot: BlockChromeSnapshot; drawings: BlockDrawing[]; frame: RowFrame } | null = null;
@@ -592,6 +685,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       clear();
       return;
     }
+    // The choice ended: a command started, or its blocks are gone.
+    if (document.activeElement === list.el && !snapshot.choice) options.leave?.();
     const { length, baseY, cursorY } = terminal.buffer.normal;
     const rowsAre = `${terminal.cols} ${length} ${baseY} ${cursorY}`;
     if (rowsAre !== rowsWere) grid.forget();
@@ -648,16 +743,52 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       const tools =
         place?.drawing === drawing ? { el: toolbar.el, count: place.tools.length } : null;
       writeBlock(parts, drawing, frame, terminal.cols, size, now, tools);
+      if (isListed(drawing.block)) writeOption(parts, drawing, snapshot, frame, grid);
       return parts.box;
     });
+    const listed = drawings.filter((drawing) => isListed(drawing.block));
+    list.hold(...listed.map((drawing) => pool.get(drawing.block.id)?.option ?? null));
+    const current = listed.find((drawing) => drawing.block.id === snapshot.choice?.focus);
+    list.set(
+      "aria-activedescendant",
+      current ? optionId(snapshot.sessionId, current.block.id) : null,
+    );
+    announce(snapshot);
     const drawn = new Set(drawings.map((drawing) => drawing.block.id));
     for (const id of pool.keys()) if (!drawn.has(id)) pool.delete(id);
-    root.hold(...boxes, writeBanner(snapshot, frame, view.viewportStart));
+    // The list comes first: from it, Tab goes on to the toolbar.
+    const some = listed.length > 0 || snapshot.choice != null;
+    root.hold(some ? list : null, ...boxes, writeBanner(snapshot, frame, view.viewportStart), spoken);
     const timed = drawings.find(({ block, cover, sticky }) => block.running && (cover || sticky));
     const startedAt = timed?.block.meta.startedAt;
     if (startedAt != null) {
       clock = setTimeout(options.request, 1005 - (Math.max(0, now - startedAt) % 1000));
     }
+  }
+
+  /** Says that a command failed or that a long one ended, and how many blocks
+   * are chosen once it is more than one. */
+  function announce(snapshot: BlockChromeSnapshot): void {
+    const running = snapshot.blocks.find((block) => block.running)?.id ?? null;
+    if (ran !== null && ran !== running) {
+      const ended = snapshot.blocks.find((block) => block.id === ran);
+      const words = ended && endedText(ended);
+      if (words) spoken.text(words);
+    }
+    // The same words again are news only after something else was there.
+    if (running !== null && running !== ran) spoken.text("");
+    ran = running;
+    const { choice } = snapshot;
+    if (!choice || choice.first === choice.last) {
+      saidChosen = 1;
+      return;
+    }
+    if (document.activeElement !== list.el) return;
+    const chosen = choice.last - choice.first + 1;
+    if (chosen === saidChosen) return;
+    saidChosen = chosen;
+    const count = chosenBlocks(snapshot.sessionId)?.ids.length ?? 0;
+    spoken.text(count === 1 ? "1 block chosen" : `${count} blocks chosen`);
   }
 
   /** The banner, where the snapshot asks for one and the row it goes under is
@@ -695,7 +826,10 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
 
   function clear(): void {
     stopClock();
+    const had = root.el.contains(document.activeElement);
     root.hold();
+    if (had) options.leave?.();
+    ran = null;
     pool.clear();
     last = null;
     toolsOn = null;
@@ -710,32 +844,47 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     return row < 0 ? null : (drawingAt(last.drawings, row)?.block.id ?? null);
   }
 
-  /** The block whose rail or toolbar has the keyboard's focus. Focus that a
-   * press of the pointer left there asks for nothing. */
+  /** The block whose rail or toolbar has the keyboard's focus, or the one the
+   * list is at. Focus that a press of the pointer left on a button asks for
+   * nothing. */
   function focusedBlock(): string | null {
     const active = document.activeElement;
+    if (active === list.el) return last?.snapshot.choice?.focus ?? null;
     if (!active || !options.root.contains(active) || !active.matches(":focus-visible")) return null;
     return blockOf(active);
   }
 
-  function openMenu(
+  interface MenuPlace {
+    x: number;
+    y: number;
+    align: "start" | "end";
+  }
+
+  function openMenuFrom(block: BlockChromeEntry, button: HTMLElement, at: MenuPlace): void {
+    const name = button.dataset.button ?? "";
+    // By its name: the button may have been made anew while the menu was open.
+    // A menu the pointer opened gives nothing back.
+    const focused = document.activeElement === button;
+    openMenuOf(block, at, focused ? () => focusButton(options.root, name) : undefined);
+  }
+
+  /** `several`: what can be done with all of the chosen blocks. */
+  function openMenuOf(
     block: BlockChromeEntry,
-    button: HTMLElement,
-    at: { x: number; y: number; align: "start" | "end" },
+    at: MenuPlace,
+    returnFocus: (() => void) | undefined,
+    several?: BlockActions,
   ): void {
     if (!last) return;
     const opened = { blockId: block.id };
-    const name = button.dataset.button ?? "";
     const there = requestBlockMenu({
       anchorX: at.x,
       anchorY: at.y,
       align: at.align,
       block,
       snapshot: last.snapshot,
-      // By its name: the button may have been made anew while the menu was open.
-      // A menu the pointer opened gives nothing back.
-      returnFocus:
-        document.activeElement === button ? () => focusButton(options.root, name) : undefined,
+      several,
+      returnFocus,
       onClosed: () => {
         if (menu !== opened) return;
         menu = null;
@@ -756,24 +905,76 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     if (!block) return;
     const rect = button.getBoundingClientRect();
     if (button.dataset.tool === "more") {
-      openMenu(block, button, { x: rect.right, y: rect.bottom, align: "end" });
+      openMenuFrom(block, button, { x: rect.right, y: rect.bottom, align: "end" });
     } else {
       // The rail is at the terminal's left edge: the menu opens to its right.
       const at = pointer ? { x: pointer.clientX + 6, y: pointer.clientY } : { x: rect.right, y: rect.top };
-      openMenu(block, button, { ...at, align: "start" });
+      openMenuFrom(block, button, { ...at, align: "start" });
     }
   }
 
   /** Shows the first row of the block whose header stands at the top. */
   function goToStart(button: HTMLElement): void {
     const block = entryOf(button);
-    if (!block || block.promptLine < 0) return;
+    if (!block || !last || block.promptLine < 0) return;
     const focused = document.activeElement === button && button.matches(":focus-visible");
     terminal.scrollToLine(block.promptLine);
     draw();
     // The button is gone with the header it stood on.
-    if (focused) focusButton(options.root, `${block.id} rail`);
+    if (focused && chooseBlock(last.snapshot.sessionId, block.id)) surfaceOfKeys.focusList();
   }
+
+  /** The chosen blocks, the list and its menu. */
+  const surfaceOfKeys: BlockSurface = {
+    focusList() {
+      // The list is there once there is something in it.
+      draw();
+      byKeyboard = true;
+      list.el.focus({ preventScroll: true });
+      draw();
+    },
+    focusTool(by) {
+      // The toolbar may stand where the pointer is.
+      byKeyboard = true;
+      draw();
+      const tools = Array.from(toolbar.el.el.children) as HTMLElement[];
+      if (!toolsOn || tools.length === 0 || !options.root.contains(toolbar.el.el)) return false;
+      const at = tools.indexOf(document.activeElement as HTMLElement);
+      const next = by === undefined ? 0 : (at + by + tools.length) % tools.length;
+      tools[next].focus({ preventScroll: true });
+      return true;
+    },
+    reveal(block) {
+      const top = terminal.buffer.active.viewportY;
+      const first = block.promptLine;
+      const beyond = block.endLine - (top + terminal.rows - 1);
+      if (first < top) terminal.scrollToLine(Math.max(0, first));
+      else if (beyond > 0) terminal.scrollToLine(Math.min(first, top + beyond));
+    },
+    openMenu() {
+      const focus = last?.snapshot.choice?.focus;
+      const block = focus && blockEntry(last!.snapshot.sessionId, focus);
+      if (!last || !block) return;
+      // It may have been scrolled away, and the menu opens at its first row.
+      surfaceOfKeys.reveal(block);
+      draw();
+      const row = last.drawings.find((drawing) => drawing.block.id === focus)?.firstRow ?? 0;
+      const { left } = options.root.getBoundingClientRect();
+      const { frame, snapshot } = last;
+      const at = { x: left + frame.left, y: frame.rootTop + frame.edges[row + 1], align: "start" as const };
+      const back = (): void => surfaceOfKeys.focusList();
+      openMenuOf(block, at, back, actionsOnSeveral(snapshot.sessionId, block.id));
+    },
+    scrollPages: (pages) => terminal.scrollPages(pages),
+    scrollToPrompt: () => terminal.scrollToBottom(),
+  };
+
+  /** The block whose header is at that place, when it can be chosen. */
+  const headerAt = (target: EventTarget | null): BlockChromeEntry | null => {
+    const group = (target as Element | null)?.closest?.(".tethra-block-chrome-group");
+    const block = group && entryOf(group);
+    return block && isListed(block) ? block : null;
+  };
 
   function letGo(): void {
     if (pressed === null) return;
@@ -807,7 +1008,15 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   });
   listen(options.root, "click", (event) => {
     const button = buttonOf(event.target);
-    if (!button) return;
+    if (!button) {
+      const block = headerAt(event.target);
+      if (!block || !last || !chooseBlock(last.snapshot.sessionId, block.id, event.shiftKey)) return;
+      surfaceOfKeys.focusList();
+      // The pointer is at the block, and stays the one that says where the
+      // buttons stand.
+      byKeyboard = false;
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (button === banner?.review.el) {
@@ -823,8 +1032,38 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       void runBlockAction(last.snapshot.sessionId, toolsOn.id, action);
     }
   });
+  listen(options.root, "contextmenu", (event) => {
+    const block = headerAt(event.target);
+    if (!block || !last) return;
+    // Not the terminal's menu: nothing of its text is under the pointer.
+    event.preventDefault();
+    event.stopPropagation();
+    const { sessionId } = last.snapshot;
+    if (!actionsOnSeveral(sessionId, block.id)) chooseBlock(sessionId, block.id);
+    surfaceOfKeys.focusList();
+    const at = { x: event.clientX, y: event.clientY, align: "start" as const };
+    const back = (): void => surfaceOfKeys.focusList();
+    openMenuOf(block, at, back, actionsOnSeveral(sessionId, block.id));
+  });
+  // A press in the terminal's text leaves the blocks, as a press beside the
+  // entries of any list does.
+  listen(
+    surface,
+    "pointerdown",
+    (event) => {
+      if (event.button !== 0 || !last) return;
+      const target = event.target as Element | null;
+      if (target?.closest(".xterm-screen")) endChoice(last.snapshot.sessionId);
+    },
+    { capture: true },
+  );
   // The toolbar comes to a block before the next Tab looks for a button.
-  listen(options.root, "focusin", () => {
+  listen(options.root, "focusin", (event) => {
+    // Tab went to the list from somewhere else on the page.
+    if (event.target === list.el && last && !hasChoice(last.snapshot.sessionId)) {
+      const newest = stepChoice(last.snapshot.sessionId, "newest");
+      if (newest && newest !== "end") surfaceOfKeys.reveal(newest);
+    }
     byKeyboard = focusedBlock() !== null;
     draw();
   });
@@ -863,11 +1102,14 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   );
 
   return {
+    ...surfaceOfKeys,
     draw,
+    seen: shown,
     forget: () => grid.forget(),
     clear,
     dispose() {
       for (const stop of stopListening) stop();
+      stopClock();
       clear();
     },
   };

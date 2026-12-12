@@ -66,6 +66,53 @@
 }
 
 /*
+ * The list of the blocks. It lies over them, lets the pointer through and draws
+ * only the choice: a veil of the text's own colour over all rows of a chosen
+ * block, and a line around it. Never the accent: that is the running command's
+ * and the prompt's. The line around the one the keyboard is at is strong while
+ * it is there, and is then the mark of the focus.
+ */
+.tethra-block-overlay-root .tethra-block-list {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  outline: none;
+  z-index: 1;
+}
+
+.tethra-block-overlay-root .tethra-block-option {
+  position: absolute;
+  left: 0;
+  width: var(--block-root-w);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.tethra-block-overlay-root .tethra-block-option.is-chosen {
+  background: color-mix(in srgb, var(--term-fg) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-fg) 28%, transparent);
+}
+
+.tethra-block-overlay-root .tethra-block-option.is-chosen.is-current {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-fg) 48%, transparent);
+}
+
+.tethra-block-overlay-root .tethra-block-list:focus .tethra-block-option.is-chosen.is-current {
+  box-shadow: inset 0 0 0 2px var(--term-fg-muted);
+}
+
+/* For who hears the page: never seen. */
+.tethra-block-overlay-root .tethra-block-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/*
  * A header: the command where the terminal's own text starts and in its font,
  * what is said about it at the end of the row.
  */
@@ -529,6 +576,50 @@
   cursor: pointer;
   color: var(--term-bg);
   background: var(--term-warning);
+}
+
+/* More contrast: what is said beside a command in the colour of the command, and
+   a choice with a full line around it. */
+@media (prefers-contrast: more) {
+  .tethra-block-overlay-root
+    :is(
+      .tethra-block-header-meta-line,
+      .tethra-block-header-more,
+      .tethra-block-row-end,
+      .tethra-block-action-btn:not(.is-blocked)
+    ) {
+    color: var(--term-fg);
+  }
+
+  .tethra-block-overlay-root .tethra-block-item.is-divided::before {
+    background: var(--term-fg-subtle);
+  }
+
+  .tethra-block-overlay-root .tethra-block-option.is-chosen {
+    box-shadow: inset 0 0 0 1px var(--term-fg);
+  }
+
+  .tethra-block-overlay-root .tethra-block-option.is-chosen.is-current,
+  .tethra-block-overlay-root .tethra-block-list:focus .tethra-block-option.is-chosen.is-current {
+    box-shadow: inset 0 0 0 3px var(--term-fg);
+  }
+}
+
+/* The system's own colours, and shadows are not drawn: outlines are. */
+@media (forced-colors: active) {
+  .tethra-block-overlay-root .tethra-block-option.is-chosen {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+
+  .tethra-block-overlay-root .tethra-block-option.is-chosen.is-current {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+
+  .tethra-block-overlay-root .tethra-block-rail {
+    forced-color-adjust: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
