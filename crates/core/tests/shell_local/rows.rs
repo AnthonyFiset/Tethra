@@ -81,7 +81,10 @@ fn the_row_holds_nothing() {
             "-t",
             super::support::TMUX_SESSION,
         ]);
-        let row = pane.lines().skip_while(|row| row.trim_end() != "LAST-ROW").nth(1);
+        let row = pane
+            .lines()
+            .skip_while(|row| row.trim_end() != "LAST-ROW")
+            .nth(1);
         assert_eq!(row, Some(""), "{shell:?}");
     }
 }
