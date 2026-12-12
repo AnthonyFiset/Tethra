@@ -22,6 +22,12 @@
   --tin-accent-soft: var(--term-accent-soft, var(--color-accent-hover));
   --tin-success: var(--term-success, var(--color-success));
   --tin-warning: var(--term-warning, var(--color-warning));
+  /* The parts of a command line. The component holds these to a contrast. */
+  --tin-command: var(--term-ansi-4, var(--tin-fg));
+  --tin-option: var(--term-ansi-6, var(--tin-fg));
+  --tin-string: var(--term-ansi-3, var(--tin-fg));
+  --tin-path: var(--term-ansi-2, var(--tin-fg));
+  --tin-variable: var(--term-ansi-5, var(--tin-fg));
   --tin-caret: var(--term-cursor, var(--tin-fg));
   --tin-caret-accent: var(--term-cursor-accent, var(--tin-bg));
   --tin-caret-width: var(--term-cursor-width, 2px);
@@ -288,8 +294,8 @@
   outline: none;
   box-shadow: none;
   background: transparent;
-  color: var(--tin-fg);
-  /* The layer has the caret. */
+  /* The layer has the text and the caret. */
+  color: transparent;
   caret-color: transparent;
   resize: none;
   overflow: hidden;
@@ -301,6 +307,7 @@
 }
 
 .tin-panel[data-composing] .tin-input {
+  color: var(--tin-fg);
   caret-color: var(--tin-caret);
 }
 
@@ -313,20 +320,63 @@
   cursor: default;
 }
 
-/* ---------------------------------------------------- cursor and suggestion */
+/* ------------------------------------------------ the line and its cursor */
 
-/* Nothing of it is seen but the cursor and what the shell suggests. */
 .tin-layer {
   position: relative;
   min-height: calc(var(--tin-cell) + 2 * var(--tin-pad-y));
-  color: transparent;
   pointer-events: none;
   user-select: none;
 }
 
-.tin-suggestion,
-.tin-caret[data-suggested] {
-  color: var(--tin-fg-subtle);
+/* The field shows what is being composed. The layer still has the height. */
+.tin-panel[data-composing] .tin-layer {
+  visibility: hidden;
+}
+
+/*
+ * The parts of the line differ in colour and in what is drawn under them, and
+ * in nothing that has a width: the field under the layer has none of this.
+ */
+.tin-layer > span {
+  --tin-ink: var(--tin-fg);
+
+  color: var(--tin-ink);
+}
+
+.tin-layer > [data-kind="command"] {
+  --tin-ink: var(--tin-command);
+}
+
+.tin-layer > [data-kind="option"] {
+  --tin-ink: var(--tin-option);
+}
+
+.tin-layer > :is([data-kind="string"], [data-kind="error"]) {
+  --tin-ink: var(--tin-string);
+}
+
+.tin-layer > [data-kind="path"] {
+  --tin-ink: var(--tin-path);
+}
+
+.tin-layer > [data-kind="variable"] {
+  --tin-ink: var(--tin-variable);
+}
+
+.tin-layer > [data-kind="operator"] {
+  --tin-ink: var(--tin-fg-muted);
+}
+
+.tin-layer > :is([data-kind="comment"], [data-kind="suggestion"]) {
+  --tin-ink: var(--tin-fg-subtle);
+}
+
+/* Still open: a quote, a bracket, a backslash at the end. */
+.tin-layer > [data-kind="error"] {
+  text-decoration: underline dotted var(--tin-warning);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 2px;
 }
 
 /*
@@ -356,7 +406,7 @@
   transform: translateY(-100%);
 }
 
-.tin-layer[data-cursor="block"] .tin-caret {
+.tin-layer[data-cursor="block"] > .tin-caret {
   color: var(--tin-caret-accent);
 }
 
@@ -365,8 +415,14 @@
   width: 100%;
 }
 
-/* In the terminal's rhythm, lit first: a cursor that has moved is seen at once. */
-.tin-layer[data-blink] .tin-caret,
+/*
+ * In the terminal's rhythm, lit first: a cursor that has moved is seen at once.
+ * Where it is a block, its character is back in its own colour in between.
+ */
+.tin-layer[data-blink] .tin-caret {
+  animation: tin-blink-ink 1s step-end infinite;
+}
+
 .tin-layer[data-blink] .tin-caret::before {
   animation: tin-blink 1s step-end infinite;
 }
@@ -375,16 +431,11 @@
  * No cursor where typing does not go: the field has not got the keyboard, the
  * shell shows its own, an input method does, or a part of the line is selected.
  */
-.tin-panel:not([data-rail="accent"]) .tin-caret,
-.tin-panel[data-state="shellUi"] .tin-caret,
-.tin-layer[data-selecting] .tin-caret {
-  color: transparent;
+.tin-panel:not([data-rail="accent"]) .tin-layer > .tin-caret,
+.tin-panel[data-state="shellUi"] .tin-layer > .tin-caret,
+.tin-panel .tin-layer[data-selecting] > .tin-caret {
+  color: var(--tin-ink);
   animation: none;
-}
-
-.tin-panel:not([data-rail="accent"]) .tin-caret[data-suggested],
-.tin-layer[data-selecting] .tin-caret[data-suggested] {
-  color: var(--tin-fg-subtle);
 }
 
 .tin-panel:not([data-rail="accent"]) .tin-caret::before,
@@ -414,8 +465,8 @@
 }
 
 /* A local command is not the shell's text. */
-.tin-panel[data-state="local"] .tin-input {
-  color: var(--tin-accent-soft);
+.tin-panel[data-state="local"] .tin-layer > span {
+  --tin-ink: var(--tin-accent-soft);
 }
 
 /* ----------------------------------------------------------- status line */
@@ -541,6 +592,12 @@
 @keyframes tin-blink {
   50% {
     visibility: hidden;
+  }
+}
+
+@keyframes tin-blink-ink {
+  50% {
+    color: var(--tin-ink);
   }
 }
 

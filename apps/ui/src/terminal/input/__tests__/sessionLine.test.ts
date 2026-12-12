@@ -1028,3 +1028,22 @@ test("the one of two that was run last is suggested", async (t) => {
   await box.type("l").answer();
   assert.equal(box.line.view.suggestion, "l");
 });
+
+test("the text is a command line unless it is a part of one, or something else", async (t) => {
+  const box = await Box.open(t, "echo 'one");
+  assert.equal(box.line.view.command, true);
+  box.key("\x12");
+  assert.equal(box.line.view.command, false, "the shell shows what it finds");
+  box.key("\x1b");
+  assert.equal(box.line.view.command, true);
+
+  const open = await Box.open(t, "echo 'one");
+  open.do({ kind: "submit", bytes: "\r" });
+  await open.write("\r\nquote> ");
+  open.wait(200);
+  assert.equal(open.line.view.command, false, "it has begun on the line before");
+
+  const local = await Box.open(t);
+  local.type("/cl");
+  assert.equal(local.line.view.command, false);
+});

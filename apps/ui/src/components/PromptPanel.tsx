@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Lock } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
 import { readClipboardText, writeClipboardText } from "../lib/ipc";
@@ -52,8 +52,10 @@ import {
   runStartedAt,
 } from "../terminal/input/runClock";
 import { registerLine, SessionLine, type LineHost } from "../terminal/input/sessionLine";
+import { syntaxColours } from "../terminal/input/syntaxColours";
 import { trackOption, type OptionState } from "../terminal/pure/optionKey";
 import { displaySafe } from "../terminal/pure/displaySafe";
+import { currentPalette, onPaletteChange } from "../terminal/theme";
 import { SessionContextBar } from "./SessionContextBar";
 import "../terminal/input/input.css";
 
@@ -295,7 +297,7 @@ export function PromptPanel({
     const view = lineRef.current?.view;
     if (!view) return;
     setBelow(view.below);
-    surfaceRef.current?.render(view.text, view.caret, view.suggestion);
+    surfaceRef.current?.render(view.text, view.caret, view.suggestion, view.command);
   }
 
   const onPasteRef = useRef(onPaste);
@@ -329,6 +331,10 @@ export function PromptPanel({
     };
     // syncMetrics reads nothing but sessionId.
   }, [sessionId]);
+
+  /** The colours of the parts of the line, from the terminal's theme. */
+  const palette = useSyncExternalStore(onPaletteChange, currentPalette);
+  const syntax = useMemo(() => syntaxColours(palette), [palette]);
 
   /** The editor's textarea has the keyboard: the rail shows it. */
   const [focused, setFocused] = useState(false);
@@ -710,14 +716,15 @@ export function PromptPanel({
       data-composing={composing ? "true" : undefined}
       data-below={below ? "true" : undefined}
       style={
-        metrics
-          ? ({
-              "--tin-font": metrics.font,
-              "--tin-size": `${metrics.size}px`,
-              "--tin-cell": `${metrics.cell}px`,
-              "--tin-liga": metrics.ligatures,
-            } as React.CSSProperties)
-          : undefined
+        {
+          ...syntax,
+          ...(metrics && {
+            "--tin-font": metrics.font,
+            "--tin-size": `${metrics.size}px`,
+            "--tin-cell": `${metrics.cell}px`,
+            "--tin-liga": metrics.ligatures,
+          }),
+        } as React.CSSProperties
       }
     >
       <div className="tin-body">

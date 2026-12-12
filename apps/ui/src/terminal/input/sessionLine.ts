@@ -125,6 +125,11 @@ export interface LineView extends LineAt {
    * cover that. Only told of a line that may take more than one row.
    */
   below: boolean;
+  /**
+   * The text is a command line from its beginning. Not so what a search in the
+   * history has found, a further line of a command, and the app's own commands.
+   */
+  command: boolean;
 }
 
 /** A change that waits for its turn, or is being made. */
@@ -218,12 +223,15 @@ export class SessionLine {
   /** What the box shows, with the changes that are still to be made. */
   get view(): LineView {
     const { typedLocal: local, line } = this;
-    if (local !== null) return { text: local, caret: local.length, suggestion: "", below: false };
+    if (local !== null) {
+      return { text: local, caret: local.length, suggestion: "", below: false, command: false };
+    }
     const { at } = this.ahead;
     const suggestion = (this.waiting.length > 0 ? "" : line.suggestion) || this.offerAt(at);
     const columns = this.host.terminal()?.cols ?? 0;
     const tall = 2 * (at.text.length + suggestion.length) >= columns;
-    return { ...at, suggestion, below: tall && this.place?.nothingBelow() === false };
+    const below = tall && this.place?.nothingBelow() === false;
+    return { ...at, suggestion, below, command: !line.searches && !line.goesOn };
   }
 
   /** What was typed of one of the app's own commands. */
