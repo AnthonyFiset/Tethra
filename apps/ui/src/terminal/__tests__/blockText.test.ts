@@ -195,6 +195,38 @@ test("a program that clears the screen leaves what it printed since", async (t) 
   }
 });
 
+test("a line longer than the scrollback is copied up to its end, and nothing is said to be cleared", async (t) => {
+  const row = "0123456789".repeat(8);
+  // The last row of the line is full, or it is not.
+  for (const rest of ["", "the end"]) {
+    const replay = await atPrompt(t);
+    replay.terminal.options.scrollback = 100;
+    await replay.feed(runs("cat min.json", row.repeat(250) + rest) + ends());
+    await replay.feed(runs("ls", "a\r\nb\r\n") + ends());
+    const copied = textOf(replay, "output");
+    assert.equal(copied?.text.slice(-(row + rest).length), row + rest);
+    assert.deepEqual(copied?.output, { ...ALL, lines: 1, startGone: true });
+  }
+});
+
+test("what stood in the terminal before a command is never taken for its output", async (t) => {
+  // Lines of an earlier session, then a command that clears the screen. The
+  // scrollback has room for more, or it is full.
+  for (const scrollback of [1000, 40]) {
+    for (const key of [RECORDING_KEY, null]) {
+      const recording: MarkedRecording = { shell: "zsh", cols: 80, rows: 24, key: RECORDING_KEY, steps: [] };
+      const replay = await open(t, recording, key);
+      replay.terminal.options.scrollback = scrollback;
+      await replay.feed(printed(lines(1, 100)) + ASK);
+      await replay.feed(runs("clear; ls", "\x1b[H\x1b[2Jfile\r\n"));
+      assert.equal(textOf(replay, "output"), null);
+      await replay.feed(ends());
+      assert.equal(textOf(replay, "output"), null);
+      assert.deepEqual(offered(replay), ["unreadable"]);
+    }
+  }
+});
+
 test("a command whose output was cleared away has none to copy", async (t) => {
   const replay = await atPrompt(t);
   await replay.feed(runs("seq 23", printed(lines(1, 23))) + ends());

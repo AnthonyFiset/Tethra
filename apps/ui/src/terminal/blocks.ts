@@ -111,6 +111,9 @@ interface EndOfPrompt {
 interface Place {
   line: IMarker;
   cells: number;
+  /** Its own row and column in a terminal of that width: where the place is
+   * once the start of its line has left the scrollback. */
+  own: { row: IMarker; col: number; cols: number };
 }
 
 interface Block {
@@ -139,6 +142,8 @@ interface Block {
   regionLogical: string[] | null;
   /** The prompt region may be replaced by one element. */
   coverable: boolean;
+  /** The row above the screen the command started on; null when there was none. */
+  above: IMarker | null;
   /** First row of the output. */
   out: IMarker | null;
   /** Where the output ended. */
@@ -427,19 +432,38 @@ function markerAt(terminal: Terminal, row: number): IMarker {
   return terminal.registerMarker(row - (active.baseY + active.cursorY));
 }
 
+/** A marker on the last row that has left the screen upwards. */
+function rowAboveScreen(terminal: Terminal): IMarker | null {
+  const { baseY } = terminal.buffer.normal;
+  return baseY > 0 ? markerAt(terminal, baseY - 1) : null;
+}
+
 function placeAt(terminal: Terminal, pos: { row: number; col: number }): Place {
   const buf = terminal.buffer.normal;
   let row = pos.row;
   while (row > 0 && buf.getLine(row)?.isWrapped) row -= 1;
-  return { line: markerAt(terminal, row), cells: (pos.row - row) * terminal.cols + pos.col };
+  return {
+    line: markerAt(terminal, row),
+    cells: (pos.row - row) * terminal.cols + pos.col,
+    own: { row: markerAt(terminal, pos.row), col: pos.col, cols: terminal.cols },
+  };
+}
+
+function disposePlace(place: Place | null): void {
+  place?.line.dispose();
+  place?.own.row.dispose();
 }
 
 function whereIs(
   terminal: Terminal | undefined,
   place: Place | null,
 ): { row: number; col: number } | null {
-  const row = lineOf(place?.line);
-  if (!terminal || !place || row === null) return null;
+  if (!terminal || !place) return null;
+  const row = lineOf(place.line);
+  if (row === null) {
+    const own = terminal.cols === place.own.cols ? lineOf(place.own.row) : null;
+    return own === null ? null : { row: own, col: place.own.col };
+  }
   return { row: row + Math.floor(place.cells / terminal.cols), col: place.cells % terminal.cols };
 }
 
@@ -1086,7 +1110,10 @@ function outputNow(
     from = typedEnd === null ? a + block.regionRows : typedEnd + 1;
   } else {
     const above = endAbove(terminal, tracker, index);
-    if (above === null) return null;
+    // Nothing that stands above the output is known, and its start was not
+    // pushed out, or what is older would be gone too: it was cleared. How much
+    // of what is older is above it cannot be told.
+    if (above === null || (above === 0 && lineOf(block.above) !== null)) return null;
     from = above;
     startGone = above === 0 && scrollbackFull(terminal);
   }
@@ -1512,6 +1539,7 @@ function endPromptWithoutCommand(
     regionRows: end - aRow + 1,
     regionLogical: regionText(grid, aRow, end),
     coverable: true,
+    above: null,
     out: null,
     d: null,
     printed: false,
@@ -1590,7 +1618,7 @@ function extendOutput(terminal: Terminal, tracker: BlockTracker, from: number, t
   if (!block || block.kind !== "command") return;
   if (whereIs(terminal, block.d)?.row !== from) return;
   if (block.ahead && !block.verified) readAhead(terminal, block);
-  block.d?.line.dispose();
+  disposePlace(block.d);
   block.d = placeAt(terminal, { row: to, col: 0 });
   notePrinted(terminal, tracker, block);
 }
@@ -1840,6 +1868,7 @@ function commandStarted(
     regionRows: ahead ? below + 1 : 1,
     regionLogical: null,
     coverable: false,
+    above: rowAboveScreen(terminal),
     out: null,
     d: null,
     printed: false,
@@ -1965,8 +1994,9 @@ function needsAnotherLook(block: Block): boolean {
 function disposeBlock(block: Block | undefined): void {
   if (!block) return;
   block.a.dispose();
+  block.above?.dispose();
   block.out?.dispose();
-  block.d?.line.dispose();
+  disposePlace(block.d);
   block.anchors?.b?.marker.dispose();
   block.anchors?.c?.dispose();
 }
