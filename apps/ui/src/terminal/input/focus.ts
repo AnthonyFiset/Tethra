@@ -77,7 +77,8 @@ const SECRET_FIELD = "input[type='password']";
 /**
  * What the user cannot see. The app keeps the panes of other tabs, and the
  * workspace behind the home view, mounted and marked like this; a menu
- * returns focus to an anchor marked like this when it closes.
+ * returns focus to an anchor marked like this when it closes. An open dialog
+ * marks everything behind it in the same way.
  */
 const HIDDEN_PANE = "[aria-hidden='true']";
 
@@ -281,10 +282,10 @@ export function isSessionKey(s: KeyState): boolean {
 }
 
 function keyAim(target: EventTarget | null): KeyAim {
-  if (isTerminalTarget(target)) return "session";
   if (!(target instanceof Element)) return "page";
   if (target === document.body || target === document.documentElement) return "page";
-  return target.closest(HIDDEN_PANE) === null ? "elsewhere" : "page";
+  if (target.closest(HIDDEN_PANE) !== null) return "page";
+  return isTerminalTarget(target) ? "session" : "elsewhere";
 }
 
 /** The state `isSessionKey` decides on. The page is searched for overlays only when that matters. */
@@ -427,6 +428,11 @@ function isTerminalTarget(node: EventTarget | null): node is HTMLElement {
   );
 }
 
+/** A session's editor or terminal in a pane that the app has hidden. */
+function isHiddenTerminal(node: EventTarget | null): node is HTMLElement {
+  return isTerminalTarget(node) && node.closest(HIDDEN_PANE) !== null && !overlayOpen();
+}
+
 /**
  * Nothing the user can see has the keyboard. Focus is on <body>, or it was
  * left on something hidden: a field in the pane of another tab, the anchor a
@@ -511,7 +517,12 @@ function onFocusIn(event: FocusEvent): void {
  * because its menu closed: it counts as nobody.
  */
 function runNet(metaKey: boolean, heldKey = false, button: EventTarget | null = null): void {
-  if (!nobodyHasFocus() && document.activeElement !== button) return;
+  const active = document.activeElement;
+  if (!nobodyHasFocus() && active !== button) return;
+  // A session's panel lets go of the keyboard when the session is hidden, but
+  // a full-screen program has no panel. Its terminal kept focus behind the
+  // home view, and what was typed there went to the program.
+  if (isHiddenTerminal(active)) active.blur();
   // An open bar comes first. A field that is switched off does not take
   // focus, and then nobody has it until the bar's answer is there.
   let direct = openBarField();
@@ -539,6 +550,10 @@ function runNet(metaKey: boolean, heldKey = false, button: EventTarget | null = 
 }
 
 function onKey(event: KeyboardEvent): void {
+  // Chosen from the native menu, the home view hides a session without any
+  // event that the net could see, and the first key is still aimed at it. The
+  // other listeners of the window get that key: it may be typing for a panel.
+  if (event.type === "keydown" && isHiddenTerminal(event.target)) event.stopPropagation();
   if (event.type === "keydown" && !event.repeat) {
     press = null;
     const state = keyState(event);

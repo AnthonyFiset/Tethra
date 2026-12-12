@@ -36,7 +36,10 @@ export interface StandInEvent {
   repeat: boolean;
   metaKey: boolean;
   defaultPrevented: boolean;
+  /** No further listener of the window gets the event, and its target does not either. */
   stopped: boolean;
+  /** False once a listener of the window has stopped the event on its way down. */
+  reachesTarget: boolean;
   preventDefault(): void;
   stopPropagation(): void;
   stopImmediatePropagation(): void;
@@ -84,6 +87,9 @@ export class StandInElement {
   }
   setAttribute(name: string, value: string): void {
     this.#attributes[name] = value;
+  }
+  removeAttribute(name: string): void {
+    delete this.#attributes[name];
   }
 
   add(tag: string, attributes: Attributes = {}): StandInElement {
@@ -223,10 +229,14 @@ export class StandInPage {
       metaKey: false,
       defaultPrevented: false,
       stopped: false,
+      reachesTarget: true,
       ...init,
       preventDefault: () => void (event.defaultPrevented = true),
-      stopPropagation: () => undefined,
-      stopImmediatePropagation: () => void (event.stopped = true),
+      stopPropagation: () => void (event.reachesTarget = false),
+      stopImmediatePropagation: () => {
+        event.stopped = true;
+        event.reachesTarget = false;
+      },
     };
     return event;
   }

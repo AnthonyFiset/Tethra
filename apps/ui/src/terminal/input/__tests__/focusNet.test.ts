@@ -23,6 +23,8 @@ interface Workspace {
   editor: StandInElement;
   /** A program is running: the terminal is the place to type, not the editor. */
   running: boolean;
+  /** A full-screen program took the screen: the session has no panel any more. */
+  closePanel(): void;
   /** Where the keyboard is. */
   focus(): string;
 }
@@ -44,21 +46,6 @@ beforeEach(() => {
     .add("div", { class: "xterm" })
     .add("textarea", { class: "xterm-helper-textarea" });
   const editor = pane.add("div").add("textarea", { "data-tethra-prompt-input": "true" });
-  ws = {
-    more,
-    column,
-    surface,
-    terminal,
-    editor,
-    running: false,
-    focus() {
-      const active = page.document.activeElement;
-      if (active === page.body) return "nobody";
-      if (active === editor) return "editor";
-      if (active === terminal) return "terminal";
-      return active.getAttribute("aria-label") ?? active.tagName;
-    },
-  };
   cleanups.push(
     setTerminalAccess({
       focus: () => {
@@ -68,14 +55,32 @@ beforeEach(() => {
       textarea: () => terminal as unknown as HTMLTextAreaElement,
     }),
   );
-  cleanups.push(
-    registerEditor(
-      "s1",
-      editor as unknown as HTMLTextAreaElement,
-      () => !ws.running,
-      () => true,
-    ),
+  const unregister = registerEditor(
+    "s1",
+    editor as unknown as HTMLTextAreaElement,
+    () => !ws.running,
+    () => true,
   );
+  cleanups.push(unregister);
+  ws = {
+    more,
+    column,
+    surface,
+    terminal,
+    editor,
+    running: false,
+    closePanel() {
+      unregister();
+      editor.remove();
+    },
+    focus() {
+      const active = page.document.activeElement;
+      if (active === page.body) return "nobody";
+      if (active === editor) return "editor";
+      if (active === terminal) return "terminal";
+      return active.getAttribute("aria-label") ?? active.tagName;
+    },
+  };
   editor.focus();
 });
 
@@ -350,7 +355,7 @@ function hold(key: string, times: number): string[] {
   const reached: string[] = [];
   for (let i = 0; i < times; i += 1) {
     const event = page.key("keydown", key, { repeat: true });
-    if (!event.defaultPrevented && !event.stopped) reached.push(ws.focus());
+    if (!event.defaultPrevented && event.reachesTarget) reached.push(ws.focus());
   }
   return reached;
 }
@@ -374,7 +379,7 @@ test("a key held in a bar or on a button is not typed into the session once that
         assert.deepEqual(hold(key, 3), [], at);
         page.key("keyup", key);
         // The same key pressed again is typed, and so are its repeats.
-        assert.equal(page.key("keydown", key).stopped, false, at);
+        assert.equal(page.key("keydown", key).reachesTarget, true, at);
         assert.equal(hold(key, 3).length, 3, at);
         page.key("keyup", key);
       }
@@ -407,4 +412,48 @@ test("a key held in the session repeats, also when nothing had focus at first", 
   ws.editor.focus();
   page.key("keydown", "z");
   assert.deepEqual(hold("z", 2), ["editor", "editor"]);
+});
+
+test("a full-screen program behind the home view does not get what is typed there", () => {
+  ws.closePanel();
+  ws.terminal.focus();
+  // The home view opens on Command+Escape: the Command key coming up is the next event.
+  ws.column.setAttribute("aria-hidden", "true");
+  page.key("keyup", "Meta");
+  assert.equal(ws.focus(), "nobody");
+  assert.equal(page.key("keydown", "x").target, page.body);
+
+  // Back in the workspace the program has the keyboard again with the next key.
+  ws.column.removeAttribute("aria-hidden");
+  page.key("keydown", "y");
+  assert.equal(ws.focus(), "terminal");
+
+  // Chosen from the native menu, the home view opens without any event here,
+  // and the first key is still aimed at the program.
+  ws.column.setAttribute("aria-hidden", "true");
+  assert.equal(page.key("keydown", "Enter").reachesTarget, false);
+  assert.equal(ws.focus(), "nobody");
+});
+
+test("the first key after a hidden program had the keyboard is typed in the session on screen", () => {
+  // The program of another tab: hidden, and focus was left on it.
+  const other = page.body.add("section", { "aria-hidden": "true" });
+  other.add("textarea", { class: "xterm-helper-textarea" }).focus();
+  const event = page.key("keydown", "x");
+  assert.equal(event.reachesTarget, false);
+  assert.equal(isUnclaimedKey(event as unknown as KeyboardEvent), true);
+  assert.equal(ws.focus(), "editor");
+});
+
+test("a terminal behind a dialog is left to the dialog", () => {
+  ws.running = true;
+  ws.terminal.focus();
+  const dialog = page.body.add("div", { role: "dialog" });
+  ws.column.setAttribute("aria-hidden", "true");
+  page.key("keyup", "Escape");
+  assert.equal(ws.focus(), "terminal");
+  dialog.remove();
+  ws.column.removeAttribute("aria-hidden");
+  assert.equal(page.key("keydown", "Enter").reachesTarget, true);
+  assert.equal(ws.focus(), "terminal");
 });
