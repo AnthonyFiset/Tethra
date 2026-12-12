@@ -337,8 +337,8 @@ struct HostLinks {
     trying: Trying,
 }
 
-/// Held by whoever is finding out whether a host can be reached at all. Says
-/// when somebody last found that it cannot.
+/// Held by whoever is connecting to a host for a command, or to find out
+/// whether it can be reached at all. Says when the latter last failed.
 type Trying = Arc<tokio::sync::Mutex<Option<Instant>>>;
 
 impl Links {

@@ -111,6 +111,77 @@ async fn a_host_that_allows_one_channel_is_asked_on_another_connection() {
     still_echoes(&mut pty, "still here").await;
 }
 
+/// When the vault is unlocked, several things are asked of a host at once.
+/// None of them waits for another to be over.
+#[tokio::test]
+async fn commands_that_start_together_take_one_login() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let meet = |own: &str, other: &str| {
+        format!(
+            "touch \"$HOME/{own}\"; until [ -e \"$HOME/{other}\" ]; do sleep 0.05; done; echo {own}"
+        )
+    };
+    let (first, second, third) = (meet("1", "2"), meet("2", "3"), meet("3", "1"));
+    let said = tokio::join!(
+        ask(&manager, host_id, &first),
+        ask(&manager, host_id, &second),
+        ask(&manager, host_id, &third)
+    );
+    assert_eq!(said, ("1\n".into(), "2\n".into(), "3\n".into()));
+    assert_eq!(server.seen().logins(), 1);
+}
+
+/// And if the host is a new one, a person is asked about it once. However long
+/// that takes, all of the commands still run.
+#[tokio::test]
+async fn a_person_is_asked_once_for_commands_that_start_together() {
+    let server = TestServer::start().await;
+    let limit = Duration::from_secs(5);
+    let person = Arc::new(Person {
+        takes: limit + Duration::from_millis(500),
+        ..Default::default()
+    });
+    let asking = Arc::clone(&person) as Arc<dyn HostKeyPolicy>;
+    let (manager, host_id, _) = server.client_that_asks(asking).await;
+
+    let (first, second) = tokio::join!(
+        manager.exec_within(host_id, "echo 1", limit),
+        manager.exec_within(host_id, "echo 2", limit)
+    );
+
+    assert_eq!(first.expect("the first runs").stdout, b"1\n");
+    assert_eq!(second.expect("the second runs").stdout, b"2\n");
+    assert_eq!(person.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(server.seen().logins(), 1);
+}
+
+/// Whoever waits for somebody else's connection waits no longer than it may
+/// take itself, and tries on its own when that one fails.
+#[tokio::test]
+async fn a_command_does_not_depend_on_the_one_it_waits_for() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    ask(&manager, host_id, "true").await;
+    manager.drain_pool(None).await;
+    server.turn_everybody_away();
+
+    let in_a_hurry = async {
+        let asked = Instant::now();
+        let limit = Duration::from_millis(100);
+        let outcome = manager.exec_within(host_id, "echo 3", limit).await;
+        (outcome, asked.elapsed())
+    };
+    let (first, second, (third, took)) = tokio::join!(
+        manager.exec_within(host_id, "echo 1", LIMIT),
+        manager.exec_within(host_id, "echo 2", LIMIT),
+        in_a_hurry
+    );
+    assert!(first.is_err() && second.is_err() && third.is_err());
+    assert!(took < Duration::from_millis(400), "{took:?}");
+    assert_eq!(server.turned_away(), 2);
+}
+
 /// Servers allow ten channels on a connection unless told otherwise, and a
 /// terminal may come to need one.
 #[tokio::test]
@@ -576,7 +647,7 @@ async fn a_host_out_of_reach_is_tried_once_for_all_its_terminals() {
     for which in 0..3 {
         server.set_line(which, Line::Silent).await;
     }
-    let tried = server.turn_everybody_away().await;
+    server.turn_everybody_away();
 
     let answers = tokio::join!(
         probe(&manager, &first),
@@ -585,11 +656,11 @@ async fn a_host_out_of_reach_is_tried_once_for_all_its_terminals() {
     );
     let unknown = ProbeAnswer::Unknown;
     assert_eq!(answers, (unknown, unknown, unknown));
-    assert_eq!(tried.load(Ordering::SeqCst), 1);
+    assert_eq!(server.turned_away(), 1);
 
     // It is tried again for the next question.
     assert_eq!(probe(&manager, &first).await, unknown);
-    assert_eq!(tried.load(Ordering::SeqCst), 2);
+    assert_eq!(server.turned_away(), 2);
 }
 
 /// With no tmux to come back to, the shell and what runs in it end with the

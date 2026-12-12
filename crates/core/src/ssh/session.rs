@@ -629,8 +629,9 @@ impl SessionManager {
     /// It runs on a connection that is open already: one that nobody uses, or
     /// else that of a terminal. If there is none, or none that answers, the
     /// host is connected to, and that connection is kept for the next time.
-    /// `limit` includes that, unless the host is a new one: then a person is
-    /// asked whether it is the right one, and takes as long as it takes.
+    /// Commands that start together make one connection between them. `limit`
+    /// includes all that, unless the host is a new one: then a person is asked
+    /// whether it is the right one, and takes as long as it takes.
     ///
     /// A command is tried again elsewhere only if it cannot have started. If
     /// its connection ends while it runs, nobody knows how far it got.
@@ -650,25 +651,26 @@ impl SessionManager {
             let mut started = Instant::now();
             let left = |started: Instant| limit.saturating_sub(started.elapsed());
 
-            let host = self.hosts.get(host_id).await?;
-            for (link, beside_terminal) in self.links.for_commands(host_id, &Door::of(&host)) {
-                let Some(link) = link.upgrade() else { continue };
-                let Some(place) = link.place() else { continue };
-                let left = left(started);
-                let open_limit = ANSWER_LIMIT.min(left);
-                match exec_on(Arc::clone(&link), place, cmd, open_limit, left).await {
-                    Ok(outcome) => return outcome,
-                    Err(NotStarted::Refused(_)) if beside_terminal => {
-                        self.links.allows_one_channel(host_id);
+            let trying = self.links.trying(host_id);
+            let (host, turn) = loop {
+                let host = self.hosts.get(host_id).await?;
+                if let Some(outcome) = self.exec_on_open(&host, cmd, left(started)).await {
+                    return outcome;
+                }
+                // Somebody else may be connecting to the host right now. That
+                // connection will do.
+                match trying.try_lock() {
+                    Ok(turn) => break (host, turn),
+                    Err(_) if host.known_host_key.is_none() => {
+                        drop(trying.lock().await);
+                        started = Instant::now();
                     }
-                    Err(NotStarted::Refused(_)) => {}
-                    Err(NotStarted::Unreachable(_)) => {
-                        // Another may be as dead, and as slow to tell.
-                        self.links.retire(host_id, &link);
-                        break;
+                    Err(_) => {
+                        let waited = tokio::time::timeout(left(started), trying.lock()).await;
+                        drop(waited.map_err(|_elapsed| timed_out())?);
                     }
                 }
-            }
+            };
 
             let connect = self.connect(&host, None);
             let link = if host.known_host_key.is_some() {
@@ -682,12 +684,43 @@ impl SessionManager {
             let place = link.next_place().await?;
             self.links.add(host_id, &link);
             self.links.keep(host_id, &link);
+            drop(turn);
             let left = left(started);
             exec_on(link, place, cmd, left, left)
                 .await
                 .map_err(Error::from)?
         };
         self.links.vault.unless_set(run).await
+    }
+
+    /// Run a command on a connection that is open already. `None`: there is
+    /// none that takes it, and it has not started.
+    async fn exec_on_open(
+        &self,
+        host: &Host,
+        cmd: &str,
+        limit: Duration,
+    ) -> Option<Result<ExecResult>> {
+        let started = Instant::now();
+        for (link, beside_terminal) in self.links.for_commands(host.id, &Door::of(host)) {
+            let Some(link) = link.upgrade() else { continue };
+            let Some(place) = link.place() else { continue };
+            let left = limit.saturating_sub(started.elapsed());
+            let open_limit = ANSWER_LIMIT.min(left);
+            match exec_on(Arc::clone(&link), place, cmd, open_limit, left).await {
+                Ok(outcome) => return Some(outcome),
+                Err(NotStarted::Refused(_)) if beside_terminal => {
+                    self.links.allows_one_channel(host.id);
+                }
+                Err(NotStarted::Refused(_)) => {}
+                Err(NotStarted::Unreachable(_)) => {
+                    // Another may be as dead, and as slow to tell.
+                    self.links.retire(host.id, &link);
+                    break;
+                }
+            }
+        }
+        None
     }
 
     /// Find out whether a terminal's connection still works, and end the

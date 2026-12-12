@@ -162,6 +162,8 @@ impl ServerTerminal {
 struct Reach {
     full: AtomicBool,
     runs_nothing: AtomicBool,
+    turns_away: AtomicBool,
+    turned_away: AtomicUsize,
     lines: Mutex<Vec<watch::Sender<Line>>>,
     /// Every connection that got as far as a login.
     calls: Mutex<Vec<Handle>>,
@@ -228,6 +230,14 @@ impl TestServer {
         };
         let accept = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
+                if visitor.reach.turns_away.load(Ordering::SeqCst) {
+                    visitor.reach.turned_away.fetch_add(1, Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        drop(socket);
+                    });
+                    continue;
+                }
                 let (line, carried) = watch::channel(Line::Up);
                 visitor.reach.lines.lock().await.push(line);
                 let connection = visitor.connection();
@@ -282,23 +292,14 @@ impl TestServer {
     }
 
     /// From now on whoever connects is hung up on after a moment, as by a box
-    /// on the way that is in trouble. Counts those who try. The connections
-    /// there are stay.
-    pub(crate) async fn turn_everybody_away(&self) -> Arc<AtomicUsize> {
-        self.stop_listening().await;
-        let listener = listen_on(self.port).expect("the same port");
-        let tried = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&tried);
-        tokio::spawn(async move {
-            while let Ok((socket, _)) = listener.accept().await {
-                count.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    drop(socket);
-                });
-            }
-        });
-        tried
+    /// on the way that is in trouble. The connections there are stay.
+    pub(crate) fn turn_everybody_away(&self) {
+        self.reach.turns_away.store(true, Ordering::SeqCst);
+    }
+
+    /// How many have been turned away.
+    pub(crate) fn turned_away(&self) -> usize {
+        self.reach.turned_away.load(Ordering::SeqCst)
     }
 
     /// From now on every further channel is turned down.
