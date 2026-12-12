@@ -519,6 +519,24 @@ test("input that did not reach the PTY is passed on to be shown", (t) => {
   setNativeInputErrorHandler(null);
 });
 
+test("a paste from the context menu that is too large is said to be", async () => {
+  const id = pasteSession("input-2");
+  const shown: Array<[string, string]> = [];
+  setNativeInputErrorHandler((sessionId, message) => shown.push([sessionId, message]));
+  const pastes: NativePasteOutcome[] = [
+    { kind: "tooLarge", bytes: 67_108_865 },
+    SENT,
+    { kind: "empty" },
+  ];
+  for (const outcome of pastes) {
+    mockNativePaste.answers.push(outcome);
+    handleNativeTerminalEvent({ kind: "action", sessionId: id, action: { kind: "paste" } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.deepEqual(shown, [[id, "the text on the clipboard is too large to paste"]]);
+  setNativeInputErrorHandler(null);
+});
+
 // -------------------------------------------------------------- clipboard
 
 test("programs may write the clipboard and not read it unless the setting says otherwise", () => {

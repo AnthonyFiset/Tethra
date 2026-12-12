@@ -175,9 +175,9 @@ export type NativeInputErrorHandler = (
 let inputErrorHandler: NativeInputErrorHandler | null = null;
 
 /**
- * Names what tells the user that input for a native terminal was lost. It is
- * called once, and again only when input has got through in between. Null
- * takes it away again.
+ * Names what tells the user that input for a native terminal was lost. While
+ * the PTY takes nothing it is called once, and again only when input has got
+ * through in between. Null takes it away again.
  */
 export function setNativeInputErrorHandler(
   handler: NativeInputErrorHandler | null,
@@ -660,6 +660,21 @@ function measureRect(
   };
 }
 
+/**
+ * Takes up a paste that the view held back from its context menu. The user is
+ * asked here, or told, and the engine reads the clipboard again itself.
+ */
+async function pasteFromContextMenu(sessionId: string): Promise<void> {
+  try {
+    const outcome = await pasteNativeMetalText(sessionId);
+    if (outcome.kind === "tooLarge") {
+      noteNativeInputError(sessionId, "the text on the clipboard is too large to paste");
+    }
+  } catch {
+    // The engine says itself when input did not reach the PTY.
+  }
+}
+
 /** Acts on one event from the native engine. */
 export function handleNativeTerminalEvent(
   event: NativeTerminalUiEvent | NativeClipboardEvent | NativeInputErrorEvent,
@@ -703,9 +718,7 @@ export function handleNativeTerminalEvent(
       // is in front: only the window that shows the session takes it up.
       if (!rec) break;
       if (event.action.kind === "paste") {
-        // The view held back a paste from its context menu. The user is
-        // asked here, and the engine reads the clipboard again itself.
-        void pasteNativeMetalText(event.sessionId).catch(() => undefined);
+        void pasteFromContextMenu(event.sessionId);
         break;
       }
       globalHandlers.onAction?.(event.sessionId, event.action);

@@ -1315,6 +1315,18 @@ mod probe {
                      {no_action:?}"
                 ),
             );
+            desk.clipboard.set(&oversized);
+            self.menu_paste();
+            let (written, actions) = (desk.take_input(), desk.take_actions());
+            self.check(
+                "paste/oversized-context-menu",
+                written.is_empty() && actions == ["paste"],
+                format!(
+                    "menu Paste of a text over the limit wrote {written:?} and asked the app, \
+                     which tells the user, for {actions:?}"
+                ),
+            );
+            desk.clipboard.set("ls -la");
 
             // Command-V with a key typed right behind it. What can go out at
             // once has its place before the key. By way of the menu bar and

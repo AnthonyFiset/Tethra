@@ -598,17 +598,15 @@ define_class!(
         #[unsafe(method(tethraMenuPaste:))]
         fn menu_paste(&self, _sender: Option<&AnyObject>) {
             contained("tethraMenuPaste:", (), || match self.paste_clipboard() {
-                // The user has to agree first, and the app's window is where
-                // they are asked: the paste is handed over to it.
-                PasteOutcome::NeedsConfirm { .. } => {
+                // The user has to agree first, or to hear that it is too
+                // large. The app's window is where that happens: the paste is
+                // handed over to it.
+                PasteOutcome::NeedsConfirm { .. } | PasteOutcome::TooLarge { .. } => {
                     let shared = &self.ivars().shared;
                     shared.emit(NativeTerminalEvent::Action {
                         session_id: shared.session_id,
                         action: NativeTerminalAction::Paste,
                     });
-                }
-                PasteOutcome::TooLarge { bytes } => {
-                    tracing::warn!(bytes, "a paste from the context menu was too large");
                 }
                 PasteOutcome::Sent { .. } | PasteOutcome::Empty | PasteOutcome::NoSession => {}
             });
