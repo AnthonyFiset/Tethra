@@ -6,11 +6,15 @@ import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
 import {
+  MAX_URL_LENGTH,
   classifyTarget,
   findLinks,
+  otherHostShown,
   provideLinksFor,
   readLogicalLine,
   trimUrl,
+  type LinkVerdict,
+  type WebTarget,
 } from "../linkText";
 
 /** A terminal that exists only as a parser and a buffer, disposed with the test. */
@@ -55,16 +59,141 @@ test("address detection: punctuation, brackets, IPv6, markdown, box borders", ()
   assert.equal(trimUrl("https://x.test/a)))"), "https://x.test/a");
 });
 
+/** The verdict on a target that has to be one Tethra opens. */
+function opened(target: string): WebTarget {
+  const verdict = classifyTarget(target);
+  assert.equal(verdict.kind, "open", target);
+  return verdict as WebTarget;
+}
+
+/** Why a target is only copied. */
+function refusal(target: string): string {
+  const verdict: LinkVerdict = classifyTarget(target);
+  assert.equal(verdict.kind, "copyOnly", target);
+  return verdict.kind === "copyOnly" ? verdict.reason : "";
+}
+
 test("only http and https targets may be opened; anything else is copy-only", () => {
-  assert.equal(classifyTarget("https://example.com").kind, "open");
+  assert.equal(opened("https://example.com").host, "example.com");
   assert.deepEqual(classifyTarget("file://host/etc/passwd"), {
     kind: "copyOnly",
     reason: "file",
     text: "file://host/etc/passwd",
   });
-  assert.equal((classifyTarget("javascript:alert(1)") as { reason: string }).reason, "scheme");
-  assert.equal((classifyTarget("vscode://file/x") as { reason: string }).reason, "scheme");
-  assert.equal((classifyTarget("not a url") as { reason: string }).reason, "invalid");
+  for (const target of ["javascript:alert(1)", "vscode://file/x", "ssh://host", "mailto:a@b.test"]) {
+    assert.equal(refusal(target), "scheme", target);
+  }
+  for (const target of ["not a url", "", "http://", "https://a.test:99999/"]) {
+    assert.equal(refusal(target), "invalid", target);
+  }
+});
+
+test("what is opened is the address as the URL parser writes it, never the text it was given", () => {
+  const cases: Array<[string, string]> = [
+    ["HTTPS://EXAMPLE.COM/UP", "https://example.com/UP"],
+    [" https://example.com/a b ", "https://example.com/a%20b"],
+    ["https:\\\\other.test\\x", "https://other.test/x"],
+    ["https://a.test/\u202egnp.exe", "https://a.test/%E2%80%AEgnp.exe"],
+    ["https://example.com/\"|calc", "https://example.com/%22|calc"],
+    ["https://example.com/a&calc.exe", "https://example.com/a&calc.exe"],
+  ];
+  for (const [target, url] of cases) {
+    assert.equal(opened(target).url, url);
+    assert.match(opened(target).url, /^[\x21-\x7e]+$/, "visible ASCII and no space");
+  }
+});
+
+test("the host is the one that is contacted, whatever stands before it or how it is spelled", () => {
+  const disguised = opened(
+    "https://accounts.google.com-signin-v2-identifier-flowName-GlifWebSignIn@evil.example/accounts.google.com/signin/v2/identifier",
+  );
+  assert.equal(disguised.host, "evil.example");
+  assert.equal(disguised.user, "accounts.google.com-signin-v2-identifier-flowName-GlifWebSignIn");
+  assert.equal(disguised.password, false);
+
+  // A Cyrillic letter among Latin ones shows in the encoded form only.
+  assert.equal(opened("https://ex\u0430mple.com/").host, "xn--exmple-4nf.com");
+  assert.equal(opened("https://%65vil.example/").host, "evil.example");
+  assert.equal(opened("http://2130706433/").host, "127.0.0.1");
+  assert.equal(opened("http://[2001:db8::1]:8080/p").host, "[2001:db8::1]");
+});
+
+test("a user name or a password in an address is noticed", () => {
+  const facts = (target: string) => {
+    const { user, password } = opened(target);
+    return { user, password };
+  };
+  assert.deepEqual(facts("https://example.com/"), { user: "", password: false });
+  assert.deepEqual(facts("https://@example.com/"), { user: "", password: false });
+  assert.deepEqual(facts("https://anna@example.com/"), { user: "anna", password: false });
+  assert.deepEqual(facts("https://anna:s3cret@example.com/"), { user: "anna", password: true });
+  assert.deepEqual(facts("https://:s3cret@example.com/"), { user: "", password: true });
+});
+
+test("an address past the length limit is copied, not opened, also when only its encoded form is too long", () => {
+  const base = "https://example.com/";
+  const longest = base + "a".repeat(MAX_URL_LENGTH - base.length);
+  assert.equal(opened(longest).url, longest);
+  assert.equal(refusal(`${longest}a`), "tooLong");
+  // Each of these letters becomes six characters.
+  assert.equal(refusal(base + "\u00e9".repeat(MAX_URL_LENGTH / 4)), "tooLong");
+  assert.deepEqual(findLinks(base + "\u00e9".repeat(MAX_URL_LENGTH / 4)), []);
+});
+
+test("a host no name can have is no host: what is shown of it is always all of it", () => {
+  const name = (length: number) => `${"a".repeat(length - 5)}.test`;
+  assert.equal(opened(`https://${name(255)}/`).host.length, 255);
+  assert.equal(refusal(`https://${name(256)}/`), "invalid");
+  assert.deepEqual(findLinks(`https://${name(256)}/`), []);
+});
+
+test("a hyperlink whose text shows an address with another host is noticed", async (t) => {
+  const terminal = createTerminal(t, 40, 8);
+  await write(
+    terminal,
+    [
+      "see https://example.com/login now", // row 1, the address in columns 5 to 29
+      "docs at www.example.com/x today", // row 2, columns 9 to 25
+      "read README.md or main.rs first", // row 3
+      "https://good.test https://other.test/y", // row 4, columns 1 to 17 and 19 to 38
+    ].join("\r\n"),
+  );
+  const cells = (y: number, from: number, to: number) => ({
+    start: { x: from, y },
+    end: { x: to, y },
+  });
+
+  assert.equal(otherHostShown(terminal, cells(1, 5, 29), "evil.example"), "example.com");
+  assert.equal(otherHostShown(terminal, cells(1, 5, 29), "example.com"), undefined);
+  assert.equal(otherHostShown(terminal, cells(1, 5, 29), "www.example.com"), undefined, "the same site");
+  assert.equal(otherHostShown(terminal, cells(1, 25, 33), "evil.example"), "example.com", "a part of it");
+  assert.equal(otherHostShown(terminal, cells(1, 31, 33), "evil.example"), undefined, "only beside it");
+  assert.equal(otherHostShown(terminal, cells(1, 1, 3), "evil.example"), undefined, "only beside it");
+
+  assert.equal(otherHostShown(terminal, cells(2, 9, 25), "evil.example"), "www.example.com");
+  assert.equal(otherHostShown(terminal, cells(2, 9, 25), "example.com"), undefined);
+  assert.equal(otherHostShown(terminal, cells(3, 1, 31), "evil.example"), undefined, "file names");
+
+  assert.equal(otherHostShown(terminal, cells(4, 1, 38), "good.test"), "other.test", "any of several");
+  assert.equal(otherHostShown(terminal, cells(4, 1, 17), "good.test"), undefined);
+});
+
+test("what looks like a second address inside an address is a part of its path", async (t) => {
+  const terminal = createTerminal(t, 80, 4);
+  const address = "https://example.com/(www.other.test)";
+  await write(terminal, address);
+  const whole = { start: { x: 1, y: 1 }, end: { x: address.length, y: 1 } };
+  assert.equal(otherHostShown(terminal, whole, "example.com"), undefined);
+  assert.equal(otherHostShown(terminal, whole, "other.test"), "example.com");
+});
+
+test("a wrapped address is compared whole, from the row the hyperlink was found on", async (t) => {
+  const terminal = createTerminal(t, 20, 6);
+  // Row 1 holds "see https://example." and row 2 "com/a/long/path here".
+  await write(terminal, "see https://example.com/a/long/path here");
+  const secondRow = { start: { x: 1, y: 2 }, end: { x: 15, y: 2 } };
+  assert.equal(otherHostShown(terminal, secondRow, "example.com"), undefined);
+  assert.equal(otherHostShown(terminal, secondRow, "other.test"), "example.com");
 });
 
 test("an address that wraps over two rows is one link, found from either row", async (t) => {

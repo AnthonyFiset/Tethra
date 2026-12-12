@@ -1,7 +1,7 @@
 /**
- * Plain web addresses in terminal output: finding them in a line of text,
- * deciding what a link target may do, and mapping a find back onto buffer
- * cells for xterm.js's link provider.
+ * Web addresses in terminal output: finding them in a line of text, deciding
+ * what a link target may do, and mapping a find back onto buffer cells for
+ * xterm.js's link provider.
  *
  * The buffer is typed structurally (the few members used), so this module
  * does not import xterm.js and loads anywhere.
@@ -14,17 +14,21 @@ export interface TextLink {
   url: string;
 }
 
-// A candidate is the scheme and then everything up to a character that cannot
-// be part of an address in running text: white space, quotes, angle brackets,
-// control characters, box-drawing and block characters. Square brackets stay
-// allowed (IPv6 hosts); unbalanced closers are trimmed afterwards.
-const CANDIDATE =
-  /https?:\/\/[^\s<>"'`{}|\\^\u0000-\u001f\u007f-\u009f─-╿▀-▟]+/gi;
+// An address in running text goes on to the first character that cannot be
+// part of it: white space, quotes, angle brackets, control characters,
+// box-drawing and block characters. Square brackets stay allowed (IPv6
+// hosts); unbalanced closers are trimmed afterwards.
+const ADDRESS = "[^\\s<>\"'`{}|\\\\^\\u0000-\\u001f\\u007f-\\u009f\\u2500-\\u259f]+";
+const CANDIDATE = new RegExp(`https?://${ADDRESS}`, "gi");
+/** What a reader takes for an address although the scheme is missing. */
+const WITHOUT_SCHEME = new RegExp(`(^|[\\s([<"'])(www\\.${ADDRESS})`, "gi");
 const TRAILING = new Set([
   ".", ",", ";", ":", "!", "?", "'", '"', "*", "_", "~", "…", "。", "，",
 ]);
 const PAIRS: Record<string, string> = { ")": "(", "]": "[", "}": "{", ">": "<" };
 export const MAX_URL_LENGTH = 4096;
+/** A name in the DNS cannot be longer. So a host can always be shown whole. */
+const MAX_HOST_LENGTH = 255;
 
 function count(s: string, ch: string): number {
   let n = 0;
@@ -51,51 +55,85 @@ export function trimUrl(candidate: string): string {
   }
 }
 
-/** True for an http or https address with a host, within the length limit. */
-export function isOpenableUrl(url: string): boolean {
-  if (url.length > MAX_URL_LENGTH) return false;
+/** The address as a URL if it is one to open: http or https, with a host, not too long. */
+function webAddress(text: string): URL | undefined {
+  if (text.length > MAX_URL_LENGTH) return undefined;
+  let url: URL;
   try {
-    const u = new URL(url);
-    return (
-      (u.protocol === "http:" || u.protocol === "https:") &&
-      u.hostname.length > 0
-    );
+    url = new URL(text);
   } catch {
-    return false;
+    return undefined;
   }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+  if (url.hostname === "" || url.hostname.length > MAX_HOST_LENGTH) return undefined;
+  // Written out, with what it has to encode, it can be longer than it was.
+  return url.href.length <= MAX_URL_LENGTH ? url : undefined;
 }
 
 export function findLinks(text: string): TextLink[] {
   const out: TextLink[] = [];
-  CANDIDATE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = CANDIDATE.exec(text)) !== null) {
-    const url = trimUrl(m[0]);
-    if (url.length > "https://".length - 1 && isOpenableUrl(url)) {
-      out.push({ start: m.index, end: m.index + url.length, url });
-    }
+  for (const match of text.matchAll(CANDIDATE)) {
+    const url = trimUrl(match[0]);
+    if (webAddress(url)) out.push({ start: match.index, end: match.index + url.length, url });
   }
   return out;
 }
 
-/**
- * What the scheme allow-list says about a target. The target of an explicit
- * hyperlink (OSC 8) can be anything.
- */
-export type LinkVerdict =
-  | { kind: "open"; url: string }
-  | { kind: "copyOnly"; reason: "file" | "scheme" | "invalid"; text: string };
+/** A web address as the target of a link. */
+export interface WebTarget {
+  kind: "open";
+  /**
+   * The address as the URL parser writes it: ASCII, with nothing in it that
+   * cannot be seen. This is what is opened and copied, never the text that
+   * was given, which another parser might read in another way.
+   */
+  url: string;
+  /** The host it leads to. A name outside ASCII is in its encoded form, `xn--`. */
+  host: string;
+  /** The user name it signs in with, as it stands in the address; empty without one. */
+  user: string;
+  /** It holds a password. */
+  password: boolean;
+}
 
+/** A target that is not opened, as it was given. */
+export interface OtherTarget {
+  kind: "copyOnly";
+  reason: "file" | "scheme" | "tooLong" | "invalid";
+  text: string;
+}
+
+export type LinkVerdict = WebTarget | OtherTarget;
+
+/**
+ * What may be done with a target. That of an explicit hyperlink (OSC 8) can
+ * be anything, and whoever wrote the output chose it. Only a web address is
+ * opened: a file would be run by the program it belongs to, and another
+ * scheme hands text to whatever has registered for it.
+ */
 export function classifyTarget(target: string): LinkVerdict {
-  if (isOpenableUrl(target)) return { kind: "open", url: target };
-  let scheme = "";
+  const url = webAddress(target);
+  if (!url) return { kind: "copyOnly", reason: whyNot(target), text: target };
+  return {
+    kind: "open",
+    url: url.href,
+    host: url.hostname,
+    user: url.username,
+    password: url.password !== "",
+  };
+}
+
+function whyNot(target: string): OtherTarget["reason"] {
+  if (target.length > MAX_URL_LENGTH) return "tooLong";
+  let url: URL;
   try {
-    scheme = new URL(target).protocol;
+    url = new URL(target);
   } catch {
-    return { kind: "copyOnly", reason: "invalid", text: target };
+    return "invalid";
   }
-  if (scheme === "file:") return { kind: "copyOnly", reason: "file", text: target };
-  return { kind: "copyOnly", reason: "scheme", text: target };
+  if (url.protocol === "file:") return "file";
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "scheme";
+  return url.href.length > MAX_URL_LENGTH ? "tooLong" : "invalid";
 }
 
 // ---- The buffer side, typed as the subset of xterm.js that is used ----
@@ -117,8 +155,13 @@ export interface XTerm {
   cols: number;
   buffer: { active: XBuffer };
 }
+/** Cells of the buffer as xterm.js counts them: from 1, the last one included. */
+export interface CellRange {
+  start: { x: number; y: number };
+  end: { x: number; y: number };
+}
 export interface XLink {
-  range: { start: { x: number; y: number }; end: { x: number; y: number } };
+  range: CellRange;
   text: string;
   activate(event: MouseEvent, text: string): void;
   hover?(event: MouseEvent, text: string): void;
@@ -232,4 +275,52 @@ export function provideLinksFor(
     links.push(link);
   }
   return links.length > 0 ? links : undefined;
+}
+
+/** A host without what makes no other site of it. */
+function siteOf(host: string): string {
+  return host.replace(/^www\./, "").replace(/\.$/, "");
+}
+
+/** The addresses a reader sees in `text`, with the host each one names. */
+function shownAddresses(text: string): Array<{ start: number; end: number; host: string }> {
+  const out = findLinks(text).map(({ start, end, url }) => ({
+    start,
+    end,
+    host: new URL(url).hostname,
+  }));
+  const complete = [...out];
+  for (const match of text.matchAll(WITHOUT_SCHEME)) {
+    const written = trimUrl(match[2]);
+    const host = webAddress(`https://${written}`)?.hostname;
+    if (!host || siteOf(host).indexOf(".") === -1) continue;
+    const start = match.index + match[1].length;
+    // In the path of another address it names no host.
+    if (complete.some((other) => other.start <= start && start < other.end)) continue;
+    out.push({ start, end: start + written.length, host });
+  }
+  return out;
+}
+
+/**
+ * The host of an address that stands in the text of a hyperlink, when it is
+ * another one than `host`, where the link leads.
+ */
+export function otherHostShown(
+  term: XTerm,
+  range: CellRange,
+  host: string,
+): string | undefined {
+  const logical = readLogicalLine(term, range.start.y - 1);
+  if (!logical) return undefined;
+  const cell = (row: number, col: number): number => row * term.cols + col;
+  const first = cell(range.start.y - 1, range.start.x - 1);
+  const last = cell(range.end.y - 1, range.end.x - 1);
+  const at = (offset: number): number => cell(logical.rows[offset], logical.cols[offset]);
+  return shownAddresses(logical.text).find(
+    (shown) =>
+      at(shown.start) <= last &&
+      at(shown.end - 1) >= first &&
+      siteOf(shown.host) !== siteOf(host),
+  )?.host;
 }
