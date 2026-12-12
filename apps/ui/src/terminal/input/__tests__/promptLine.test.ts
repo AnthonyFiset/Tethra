@@ -174,7 +174,7 @@ test("a deletion that does not happen is taken back", () => {
 
 test("Backspace waits for the shell where one key may delete more or less than a character", () => {
   // An accent of its own, a skin tone, a flag.
-  for (const line of ["é", "👍🏽", "🇸🇪", "👍"]) {
+  for (const line of ["e\u0301", "👍🏽", "🇸🇪", "👍"]) {
     const box = new Box(line).erase();
     assert.equal(box.text, line);
     assert.deepEqual(box.enter().names, []);
@@ -726,4 +726,31 @@ test("where the line cannot be read, it is empty until something was sent", () =
   assert.equal(box.key(UP).line.empty, false);
   assert.equal(box.key(CTRL_C).line.empty, true);
   assert.equal(box.key(LEFT).line.empty, true);
+});
+
+test("the caret is known while the line is, and only then", () => {
+  const box = new Box("echo one");
+  assert.equal(box.line.caret, 8);
+  box.line.type("x");
+  assert.equal(box.line.caret, 9);
+  box.line.read("echo onex");
+  box.line.key(LEFT);
+  // The key has no answer yet.
+  assert.equal(box.line.caret, null);
+  box.line.read("echo onex", "x");
+  box.now += 400;
+  assert.equal(box.line.caret, 8);
+  box.line.key(CTRL_R);
+  box.line.read("echo onex", "x");
+  box.now += 400;
+  assert.equal(box.line.caret, null);
+
+  const vi = new Box("echo one");
+  vi.line.key(ESCAPE);
+  vi.now += 400;
+  assert.equal(vi.line.caret, null);
+  assert.equal(new Box(null).line.caret, null);
+  const ran = new Box("echo one");
+  ran.line.enter(true, true);
+  assert.equal(ran.line.caret, null);
 });

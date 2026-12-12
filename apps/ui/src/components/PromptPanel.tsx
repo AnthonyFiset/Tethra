@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { IMarker, Terminal } from "@xterm/xterm";
 import { Lock } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
+import { writeClipboardText } from "../lib/ipc";
 import { adjustFontSize, getPref } from "../lib/prefs";
 import {
   getBlockChromeSnapshot,
@@ -12,18 +13,28 @@ import {
   subscribeBlockChanges,
 } from "../terminal/blocks";
 import { getInputLane, sendBody } from "../terminal/inputLane";
+import { pushNotice } from "../terminal/notices";
+import { pasteBusy } from "../terminal/paste";
 import { getPromptState, type PromptState } from "../terminal/promptState";
-import { clearTerminalViewport, getTerminalInstance } from "../terminal/registry";
+import {
+  clearTerminalViewport,
+  getTerminalInstance,
+  pasteTerminalText,
+} from "../terminal/registry";
 import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
+import { registerEditorCommands, type EditorCommand } from "../terminal/input/commands";
 import { textBeforeCursor } from "../terminal/input/cursorRows";
+import { EditorSurface, type SurfaceHost } from "../terminal/input/editorSurface";
 import {
   isUnclaimedKey,
+  overlayOpen,
   registerEditor,
   releaseSessionFocus,
   settleSessionFocus,
 } from "../terminal/input/focus";
-import { resolveKey, type KeyAction } from "../terminal/input/keymap";
+import { clipboardKey, resolveKey, type KeyAction } from "../terminal/input/keymap";
 import { LinePlace, type SeenLine } from "../terminal/input/linePlace";
+import { asTyped, editKeys, edited, type LineEdit } from "../terminal/input/lineText";
 import { localStep, matchLocal, type LocalCommand } from "../terminal/input/localCommands";
 import {
   readInputMetrics,
@@ -45,6 +56,7 @@ import {
 } from "../terminal/input/runClock";
 import { trackOption, type OptionState } from "../terminal/pure/optionKey";
 import { displaySafe } from "../terminal/pure/displaySafe";
+import { PASTE_START_MARKER } from "../terminal/pure/ptyText";
 import { SessionContextBar } from "./SessionContextBar";
 import "../terminal/input/input.css";
 
@@ -67,6 +79,9 @@ interface PromptPanelProps {
 const encoder = new TextEncoder();
 
 const BACKSPACE = "\x7f";
+const UNDO = "\x1f";
+/** The keys that delete the selected text when there is some. */
+const DELETES_SELECTION: ReadonlySet<string> = new Set([BACKSPACE, "\x1b[3~"]);
 
 const PLACEHOLDER = "Run a command";
 const HOST_LABEL_MAX = 64;
@@ -118,8 +133,6 @@ export function PromptPanel({
 }: PromptPanelProps): React.JSX.Element {
   /** What the box knows of the shell's line. */
   const lineRef = useRef(new PromptLine());
-  /** The line as the box shows it. */
-  const [shown, setShown] = useState("");
   /** A command that was sent and has not reported its start yet, though it is time. */
   const [presumed, setPresumed] = useState("");
   const [interactive, setInteractive] = useState(false);
@@ -135,6 +148,10 @@ export function PromptPanel({
   const [localCmd, setLocalCmd] = useState<string | null>(null);
   const localCmdRef = useRef<string | null>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
+  /** The text field. It alone writes the field's text: see EditorSurface. */
+  const surfaceRef = useRef<EditorSurface | null>(null);
+  /** An input method has the field, and its text covers what stood in it. */
+  const [composing, setComposing] = useState(false);
 
   /** Finds the shell's line on the terminal. */
   const placeRef = useRef<LinePlace | null>(null);
@@ -224,11 +241,20 @@ export function PromptPanel({
   }
 
   function showLine(): void {
-    setShown(lineRef.current.text);
     setPresumed(lineRef.current.presumed);
+    paint();
+  }
+
+  /** Puts what the box has into the text field. */
+  function paint(): void {
+    const local = localCmdRef.current;
+    if (local !== null) surfaceRef.current?.render(local, local.length);
+    else surfaceRef.current?.render(lineRef.current.text, lineRef.current.caret);
   }
 
   const busyWithApp = interactive || runningCmd;
+  const busyRef = useRef(busyWithApp);
+  busyRef.current = busyWithApp;
 
   // What follows only decides what the panel displays. No key is routed by it.
 
@@ -318,20 +344,13 @@ export function PromptPanel({
     setFocused(document.activeElement === areaRef.current);
   }, [view.state]);
 
-  /** The text in the editor. */
-  const shownText = localCmd ?? shown;
-  // The editor line is one row high. When the text wraps, keep its last row,
-  // where the typing happens, in view. A change of width wraps it anew.
-  useLayoutEffect(() => {
-    const area = areaRef.current;
-    if (area) area.scrollTop = area.scrollHeight;
-  }, [shownText, metrics]);
+  // The editor line is one row high. When the text wraps, its last row, where
+  // the typing happens, stays in view. A change of width wraps it anew.
+  useLayoutEffect(() => surfaceRef.current?.showEnd(), [metrics]);
   useEffect(() => {
     const area = areaRef.current;
     if (!area) return;
-    const sized = new ResizeObserver(() => {
-      area.scrollTop = area.scrollHeight;
-    });
+    const sized = new ResizeObserver(() => surfaceRef.current?.showEnd());
     sized.observe(area);
     return () => sized.disconnect();
   }, []);
@@ -414,12 +433,17 @@ export function PromptPanel({
     // uncover/interactive toggle rebind
   }, [sessionId, busyWithApp, uncover]);
 
-  /** Everything the box sends to the session goes through here. */
+  /**
+   * Everything the box sends to the session goes through here: the bytes of a
+   * key, and text that `asTyped` has passed.
+   */
   async function send(bytes: string): Promise<void> {
     const data = encoder.encode(bytes);
     try {
       const lane = getInputLane(sessionId);
-      await (lane ? lane.payload(data) : sendBody(sessionId, data));
+      // What is typed during a long paste waits for its end.
+      if (lane && pasteBusy(sessionId)) lane.userBytes(data);
+      else await (lane ? lane.payload(data) : sendBody(sessionId, data));
     } catch {
       // The session took no input: its line is what the terminal shows.
     }
@@ -453,11 +477,17 @@ export function PromptPanel({
     const line = lineRef.current;
     const place = placeRef.current;
     switch (action.kind) {
-      case "text":
-        line.type(action.text);
+      case "text": {
+        const typed = asTyped(action.text);
+        if (typed === null) {
+          pasteInstead(action.text);
+          break;
+        }
+        line.type(typed);
         place?.typed();
-        void send(action.text);
+        void send(typed);
         break;
+      }
       case "send":
         if (action.bytes === BACKSPACE) {
           line.erase();
@@ -481,10 +511,199 @@ export function PromptPanel({
     showLine();
   }
 
+  /**
+   * Text the shell could act on while it arrives goes the way of a paste: it
+   * is cleaned, and the user is asked before anything could run.
+   */
+  function pasteInstead(text: string, paste = insertAsked): void {
+    if (text === "") return;
+    // What was typed after a slash is the beginning of the line the text goes
+    // into.
+    const typed = localCmdRef.current;
+    if (typed !== null) {
+      setLocal(null);
+      carryOut({ kind: "text", text: typed });
+    }
+    lineRef.current.key(PASTE_START_MARKER);
+    placeRef.current?.keySent();
+    paste(text);
+  }
+
+  function insertAsked(text: string): void {
+    void pasteTerminalText(sessionId, text, { source: "drop" }).catch(() => undefined);
+  }
+
   function setLocal(typed: string | null): void {
     localCmdRef.current = typed;
     setLocalCmd(typed);
+    paint();
   }
+
+  /** Carries out an action at the prompt, whatever it came from. */
+  function perform(action: KeyAction): void {
+    if (action.kind === "text" && asTyped(action.text) === null) {
+      pasteInstead(action.text);
+      return;
+    }
+    // A slash at the start of a line may begin one of the app's own commands.
+    // Until that is settled the shell gets nothing of it.
+    const typed = localCmdRef.current;
+    const forLine =
+      action.kind === "text" || action.kind === "send" || action.kind === "submit";
+    if (typed !== null && forLine) {
+      const step = localStep(typed, action);
+      setLocal(step.kind === "keep" ? step.typed : null);
+      if (step.kind === "run") runLocal(step.command);
+      if (step.kind === "shell") {
+        carryOut({ kind: "text", text: step.typed });
+        if (step.key) carryOut(step.key);
+      }
+    } else if (
+      action.kind === "text" &&
+      lineRef.current.empty &&
+      matchLocal(action.text).commands.length > 0
+    ) {
+      setLocal(action.text);
+    } else {
+      carryOut(action);
+    }
+  }
+
+  /**
+   * Makes `edit` in the line that the box shows. False when it cannot be made
+   * with certainty; then nothing was sent.
+   */
+  function editLine(edit: LineEdit): boolean {
+    const local = localCmdRef.current;
+    if (local !== null) {
+      if (edit.text !== "" && asTyped(edit.text) === null) return false;
+      const next = edited(local, edit);
+      setLocal(null);
+      if (next !== "") perform({ kind: "text", text: next });
+      return true;
+    }
+    const line = lineRef.current;
+    const place = placeRef.current;
+    if (line.caret === null || place === null) return false;
+    const keys = editKeys(line.text, line.caret, edit);
+    if (!keys) return false;
+    // A line that is shown in part may begin with a piece of the prompt, which
+    // Backspace does not reach.
+    if (keys.erase > 1 && !seeLine(place).whole) return false;
+    if (keys.erase > 0) {
+      for (let i = 0; i < keys.erase; i += 1) line.erase();
+      place.typed();
+      void send(BACKSPACE.repeat(keys.erase));
+    }
+    if (keys.text !== "") perform({ kind: "text", text: keys.text });
+    showLine();
+    return true;
+  }
+
+  /** What the text field reports. See SurfaceHost. */
+  const surfaceHost: SurfaceHost = {
+    insert: (text) => perform({ kind: "text", text }),
+    replace: (edit, chosen) => {
+      if (editLine(edit)) return;
+      if (chosen) {
+        if (edit.text !== "") perform({ kind: "text", text: edit.text });
+        return;
+      }
+      // A correction of text that cannot be reached. Typed at the caret it
+      // would stand beside what it was to replace.
+      pushNotice({
+        sessionId,
+        key: "prompt-replace",
+        tone: "warning",
+        text: "The line was left as it is: the change is not where the cursor stands.",
+      });
+    },
+    erase: () => perform({ kind: "send", bytes: BACKSPACE }),
+    paste: (text) => pasteInstead(text, onPaste),
+    undo: () => perform({ kind: "send", bytes: UNDO }),
+    // What is still being composed when a dialog or the lock screen takes the
+    // keyboard was never accepted, and nothing goes to a shell from behind one.
+    accepts: (leaving) => {
+      if (busyRef.current) return false;
+      return (!leaving && surfaceRef.current?.focused === true) || !overlayOpen();
+    },
+  };
+  const surfaceHostRef = useRef(surfaceHost);
+  surfaceHostRef.current = surfaceHost;
+  useLayoutEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    const surface = new EditorSurface(
+      area,
+      {
+        insert: (text) => surfaceHostRef.current.insert(text),
+        replace: (edit, chosen) => surfaceHostRef.current.replace(edit, chosen),
+        erase: () => surfaceHostRef.current.erase(),
+        paste: (text) => surfaceHostRef.current.paste(text),
+        undo: () => surfaceHostRef.current.undo(),
+        accepts: (leaving) => surfaceHostRef.current.accepts(leaving),
+      },
+      setComposing,
+    );
+    surfaceRef.current = surface;
+    paint();
+    return () => {
+      surface.dispose();
+      surfaceRef.current = null;
+    };
+    // The field lives as long as the panel.
+  }, []);
+
+  /** Copy, cut and select all, on the line in the box. False when it has no use for it. */
+  function editCommand(command: EditorCommand): boolean {
+    const area = areaRef.current;
+    const surface = surfaceRef.current;
+    if (!area || !surface || surface.composing || !surface.focused) return false;
+    if (command === "selectAll") {
+      area.select();
+      return true;
+    }
+    const { selection } = surface;
+    if (!selection) return false;
+    const line = area.value;
+    void writeClipboardText(line.slice(selection.start, selection.end)).then((ok) => {
+      if (!ok) {
+        pushNotice({
+          sessionId,
+          key: "prompt-copy",
+          tone: "warning",
+          text: "Couldn't copy to the clipboard.",
+        });
+      } else if (command === "cut" && area.value === line) {
+        surfaceHostRef.current.replace({ ...selection, text: "" }, true);
+      }
+    });
+    return true;
+  }
+  // One selection at a time, so that Copy never has two texts to choose from.
+  useEffect(() => {
+    const terminal = getTerminalInstance(sessionId);
+    const area = areaRef.current;
+    if (!terminal || !area) return;
+    const chosen = () => {
+      if (surfaceRef.current?.selection) terminal.clearSelection();
+    };
+    area.addEventListener("select", chosen);
+    const grid = terminal.onSelectionChange(() => {
+      if (terminal.hasSelection()) surfaceRef.current?.deselect();
+    });
+    return () => {
+      area.removeEventListener("select", chosen);
+      grid.dispose();
+    };
+  }, [sessionId]);
+
+  const editCommandRef = useRef(editCommand);
+  editCommandRef.current = editCommand;
+  useEffect(
+    () => registerEditorCommands(sessionId, (command) => editCommandRef.current(command)),
+    [sessionId],
+  );
 
   function runLocal(command: LocalCommand): void {
     if (command.name !== "/clear") return;
@@ -508,35 +727,35 @@ export function PromptPanel({
 
   /** Does what a key pressed at the prompt is for. False when it is not the box's key. */
   function handleKey(event: KeyboardEvent): boolean {
+    const surface = surfaceRef.current;
+    // The key that accepted a composed text, or dropped it, has done its work.
+    if (surface?.endedBy(event)) return false;
+    const mac = detectChromeStyle() === "mac";
+    const command = clipboardKey(event, mac);
     const terminal = getTerminalInstance(sessionId);
     const action = resolveKey(event, {
-      mac: detectChromeStyle() === "mac",
+      mac,
       appCursor: terminal?.modes.applicationCursorKeysMode ?? false,
       modifiedKeys: shellKnowsModifiedKeys(),
       optionKey: getPref("optionKey"),
       option: optionRef.current,
     });
-    if (action.kind === "none") return false;
+    if (command ? !editCommand(command) : action.kind === "none") return false;
     event.preventDefault();
     event.stopPropagation();
+    if (command) return true;
+    // Where Option is Meta, the accent that an input method has begun over the
+    // same key is not wanted, nor is the letter it would go on.
+    surface?.discard();
 
-    // A slash at the start of a line may begin one of the app's own commands.
-    // Until that is settled the shell gets nothing of it.
-    const typed = localCmdRef.current;
-    const forLine =
-      action.kind === "text" || action.kind === "send" || action.kind === "submit";
-    if (typed !== null && forLine) {
-      const step = localStep(typed, action);
-      setLocal(step.kind === "keep" ? step.typed : null);
-      if (step.kind === "run") runLocal(step.command);
-      if (step.kind === "shell") {
-        carryOut({ kind: "text", text: step.typed });
-        if (step.key) carryOut(step.key);
-      }
-    } else if (action.kind === "text" && action.text === "/" && lineRef.current.empty) {
-      setLocal("/");
+    const selection = event.target === areaRef.current ? surface?.selection : null;
+    const erases = action.kind === "send" && DELETES_SELECTION.has(action.bytes);
+    if (selection && erases) {
+      if (!editLine({ ...selection, text: "" })) surface?.deselect();
+    } else if (selection && action.kind === "text" && editLine({ ...selection, text: action.text })) {
+      // The selected text gave way to the character.
     } else {
-      carryOut(action);
+      perform(action);
     }
     return true;
   }
@@ -616,6 +835,7 @@ export function PromptPanel({
       data-rail={view.rail}
       data-editor={view.editorShown ? "shown" : "hidden"}
       data-dim={view.dimContext ? "true" : undefined}
+      data-composing={composing ? "true" : undefined}
       style={
         metrics
           ? ({
@@ -640,7 +860,6 @@ export function PromptPanel({
           ref={areaRef}
           className="tin-input tin-text"
           data-tethra-prompt-input="true"
-          value={shownText}
           rows={1}
           readOnly={view.readOnly}
           spellCheck={false}
@@ -659,19 +878,7 @@ export function PromptPanel({
             if (!text) return;
             event.preventDefault();
             event.stopPropagation();
-            // What was typed after a slash is the beginning of the line the
-            // text goes into.
-            const typed = localCmdRef.current;
-            if (typed !== null) {
-              setLocal(null);
-              carryOut({ kind: "text", text: typed });
-            }
-            lineRef.current.key(text);
-            placeRef.current?.keySent();
-            onPaste?.(text);
-          }}
-          onChange={() => {
-            // The shell has the line: nothing is edited here.
+            pasteInstead(text, onPaste);
           }}
           onKeyDown={(event) => {
             if (!busyWithApp && handleKey(event.nativeEvent)) event.stopPropagation();

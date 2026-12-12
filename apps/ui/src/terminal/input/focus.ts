@@ -65,7 +65,7 @@ export function setTerminalAccess(access: TerminalAccess): () => void {
  * menu, the command palette.
  */
 const OVERLAY =
-  "[role='dialog'], [role='alertdialog'], [role='menu'], [data-radix-menu-content], [cmdk-root], [data-command-palette]";
+  "dialog[open], [role='dialog'], [role='alertdialog'], [role='menu'], [data-radix-menu-content], [cmdk-root], [data-command-palette]";
 
 /**
  * A field that takes a secret: the lock screen, a credentials form. While one
@@ -454,7 +454,8 @@ function nobodyHasFocus(): boolean {
   return active.closest(HIDDEN_PANE) !== null;
 }
 
-function overlayOpen(): boolean {
+/** A dialog, a menu or a field for a secret is on the page: the keyboard is theirs. */
+export function overlayOpen(): boolean {
   return document.querySelector(OVERLAY) !== null || document.querySelector(SECRET_FIELD) !== null;
 }
 

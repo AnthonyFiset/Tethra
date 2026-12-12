@@ -212,6 +212,17 @@ export class PromptLine {
   }
 
   /**
+   * Where in `text` the next character goes. Null while that is not certain:
+   * a key is on its way that may have moved it, or the keyboard is not on the
+   * line at all.
+   */
+  get caret(): number | null {
+    if (!this.editing || this.searching || this.blind || this.awaits(SETTLED_MS)) return null;
+    if (this.guesses.length > 0) return this.expected.length;
+    return this.line.endsWith(this.behind) ? this.line.length - this.behind.length : null;
+  }
+
+  /**
    * The shell answered what was typed again and again, and the line stayed
    * empty. It has another chance once it shows something, and after the next
    * command.

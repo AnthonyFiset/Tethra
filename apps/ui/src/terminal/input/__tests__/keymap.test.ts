@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { resolveKey, type KeyAction, type KeyContext, type KeyEventLike } from "../keymap";
+import { clipboardKey, resolveKey, type KeyAction, type KeyContext, type KeyEventLike } from "../keymap";
 
 /** The key's name, its place on the keyboard and its key code, on a US layout. */
 const KEYS: Record<string, [key: string, code: string, keyCode: number]> = {
@@ -305,7 +305,7 @@ test("Option as Meta sends Escape and the key's own character", () => {
       ["opt+]", send("\x1b]"), "‘"],
       ["opt+1", send("\x1b1"), "¡"],
       ["opt+0", send("\x1b0"), "º"],
-      ["opt+Space", send("\x1b "), " "],
+      ["opt+Space", send("\x1b "), "\u00a0"],
       ["shift+opt+F", send("\x1bF"), "Ï"],
       ["shift+opt+.", send("\x1b>"), "˘"],
       ["shift+opt+,", send("\x1b<"), "¯"],
@@ -363,7 +363,7 @@ test("Option as the compose key types what the layout composes", () => {
       ["opt+b", text("∫"), "∫"],
       ["opt+l", text("¬"), "¬"],
       ["shift+opt+L", text("Ò"), "Ò"],
-      ["opt+Space", text(" "), " "],
+      ["opt+Space", text("\u00a0"), "\u00a0"],
       // The letter it waits for makes the character.
       ["opt+e", none, "Dead"],
       ["opt+e", none, "Dead", 229],
@@ -595,9 +595,38 @@ test("the key that ends a composition does nothing to the shell's line", () => {
       assert.notDeepEqual(resolveKey(press(chord), ctx), none, `${chord} by itself`);
     }
   }
-  // An input method that has nothing to offer hands on what is typed.
-  assert.deepEqual(resolveKey(press("a", "a", 229), MAC), text("a"));
-  assert.deepEqual(resolveKey(press("Backspace", undefined, 229), MAC), send("\x7f"));
+});
+
+test("a key that an input method had types nothing by itself", () => {
+  // Its text reaches the text field, or there is none: sent from the key as
+  // well, it would be in the line twice.
+  for (const key of ["a", "ê", " ", "/", "日", "Process"]) {
+    for (const ctx of [MAC, PC]) {
+      assert.deepEqual(resolveKey(press("a", key, 229), ctx), none, key);
+    }
+  }
+  for (const chord of ["Backspace", "Delete", "opt+Enter", "ctrl+Enter", "opt+Backspace"]) {
+    assert.deepEqual(resolveKey(press(chord, undefined, 229), MAC), none, chord);
+  }
+  // Where Option composes characters, what it composed is text like any other.
+  assert.deepEqual(resolveKey(press("opt+b", "∫", 229), { ...MAC, optionKey: "compose" }), none);
+});
+
+test("copy, cut and select all are about the text in the box", () => {
+  const command = (chord: string, mac: boolean) => clipboardKey(press(chord), mac);
+  assert.equal(command("cmd+c", true), "copy");
+  assert.equal(command("cmd+x", true), "cut");
+  assert.equal(command("cmd+a", true), "selectAll");
+  assert.equal(command("ctrl+shift+C", false), "copy");
+  assert.equal(command("ctrl+shift+X", false), "cut");
+  assert.equal(command("ctrl+shift+A", false), "selectAll");
+  // These are the shell's, or the app's.
+  for (const chord of ["ctrl+c", "ctrl+x", "ctrl+a", "cmd+shift+C", "cmd+opt+c", "cmd+v", "c"]) {
+    assert.equal(command(chord, true), null, chord);
+  }
+  for (const chord of ["ctrl+c", "ctrl+x", "ctrl+a", "ctrl+shift+V", "c"]) {
+    assert.equal(command(chord, false), null, chord);
+  }
 });
 
 test("keys that are not for typing are left alone", () => {

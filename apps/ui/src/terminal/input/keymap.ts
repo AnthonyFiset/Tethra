@@ -148,30 +148,20 @@ const KEY_CODES: ReadonlyMap<string, number> = new Map([
   ["Quote", 222],
 ]);
 
-/** The key code of a key that an input method has had. */
-const TAKEN = 229;
-
 /**
- * Keys an input method takes for what it has on offer: Enter accepts it,
- * Escape drops it, the others choose. WebKit ends the composition first, so
- * the event does not say that the key is part of one. The shell would run the
- * line on that Enter, and on that Escape take the next letter for a command.
- * When the input method has nothing on offer it leaves these keys alone, and
- * they come with their own key codes.
+ * The key code of a key that an input method has had. Such a key has done its
+ * work: it chose or accepted what the input method had on offer, or dropped
+ * it, or changed what is being composed. WebKit reports the end of a
+ * composition first, so the event need not say that it is part of one. Text
+ * that comes of the key reaches the text field by itself. Were the key sent as
+ * well, the shell would get that text twice, run the line on an Enter that
+ * accepted a candidate, and lose a character to a Backspace that was meant for
+ * the composition.
+ *
+ * Control and Meta chords are the exception. They are no text, and some input
+ * methods put this code on every key they were shown.
  */
-const CHOOSES: ReadonlySet<string> = new Set([
-  "Enter",
-  "Escape",
-  "Tab",
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-]);
+const TAKEN = 229;
 
 /** What `event` does at the prompt. */
 export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
@@ -179,11 +169,10 @@ export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   // letter has only begun one by now: where Option is Meta, it is a chord like
   // any other.
   if (event.isComposing && event.key !== "Dead") return NONE;
-  if (event.keyCode === TAKEN && CHOOSES.has(event.key)) return NONE;
 
   if (event.metaKey) return commandKey(event, ctx);
   const named = namedKey(event, ctx);
-  if (named) return named;
+  if (named) return event.keyCode === TAKEN ? NONE : named;
 
   if (ctx.mac && event.altKey) {
     const option = optionAction(event, ctx.optionKey, ctx.option);
@@ -197,6 +186,30 @@ export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
     return isCharacter(event.key) ? send(ESC + event.key) : NONE;
   }
   return event.ctrlKey ? controlKey(event, ctx) : typedKey(event);
+}
+
+/**
+ * Copy, cut and select all, which are about the text in the box. On Windows
+ * and Linux they take Shift as well: without it the keys are the shell's.
+ */
+export function clipboardKey(
+  event: KeyEventLike,
+  mac: boolean,
+): "copy" | "cut" | "selectAll" | null {
+  const held = mac
+    ? event.metaKey && !event.ctrlKey && !event.shiftKey
+    : event.ctrlKey && event.shiftKey && !event.metaKey;
+  if (!held || event.altKey || event.isComposing) return null;
+  switch (event.key.toLowerCase()) {
+    case "c":
+      return "copy";
+    case "x":
+      return "cut";
+    case "a":
+      return "selectAll";
+    default:
+      return null;
+  }
 }
 
 /** The few Command chords that edit the line or change the text's size, as in the terminal. */
@@ -324,7 +337,7 @@ function isCharacter(key: string): boolean {
 }
 
 function typedKey(event: KeyEventLike): KeyAction {
-  return isCharacter(event.key) ? text(event.key) : NONE;
+  return isCharacter(event.key) && event.keyCode !== TAKEN ? text(event.key) : NONE;
 }
 
 function controlKey(event: KeyEventLike, ctx: KeyContext): KeyAction {

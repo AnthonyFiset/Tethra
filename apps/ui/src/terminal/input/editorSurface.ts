@@ -1,0 +1,255 @@
+// The text field of the prompt box.
+//
+// The field shows the shell's line and nothing is edited in it. Keys are read
+// off their key-down, so the field never gets to act on them. What is left are
+// the ways text reaches a field without a key of its own: an input method,
+// a dead key, the emoji picker, dictation, the accent menu and a drop. This
+// class turns each of them into one call to its host, at the moment the text
+// is final, and puts the shell's line back into the field.
+//
+// While something is being composed the field belongs to the input method.
+// Writing to it then would end the composition, and the letters typed for it
+// are not text yet. So the field is left alone until the composition is over,
+// and nobody else may write to it: it must not have a `value` from React.
+
+import { editBetween, type LineEdit } from "./lineText";
+
+/** What the text field reports. */
+export interface SurfaceHost {
+  /** `text` was entered where the caret is. */
+  insert(text: string): void;
+  /**
+   * A part of the line gives way to other text. `chosen` when the user had
+   * selected that part; otherwise the system corrects what it entered before.
+   */
+  replace(edit: LineEdit, chosen: boolean): void;
+  /** Backspace, without a key the box could have seen. */
+  erase(): void;
+  /** Text was pasted. */
+  paste(text: string): void;
+  undo(): void;
+  /**
+   * Whether text may go to the shell now. Text that may not is dropped.
+   * `leaving`: the field is losing the keyboard, and the text was not accepted.
+   */
+  accepts(leaving: boolean): boolean;
+}
+
+/** The part of a textarea this class uses. */
+export type SurfaceArea = Pick<
+  HTMLTextAreaElement,
+  | "value"
+  | "selectionStart"
+  | "selectionEnd"
+  | "setSelectionRange"
+  | "scrollTop"
+  | "scrollHeight"
+  | "addEventListener"
+  | "removeEventListener"
+  | "ownerDocument"
+>;
+
+/** The key code of a key that an input method has had. */
+const TAKEN = 229;
+
+export class EditorSurface {
+  /** The shell's line, and the caret in it. Null while nobody knows where that is. */
+  private text = "";
+  private caret: number | null = null;
+  private active = false;
+  /** What the composition takes the place of. */
+  private replaced = { start: 0, end: 0 };
+  /** A composition has ended and no key was pressed since. */
+  private ended = false;
+  private pointerDown = false;
+  private readonly off: (() => void)[] = [];
+
+  constructor(
+    private readonly area: SurfaceArea,
+    private readonly host: SurfaceHost,
+    /** Called when a composition begins and when it is over. */
+    private readonly onComposing: (composing: boolean) => void = () => undefined,
+  ) {
+    this.listen("compositionstart", () => this.begin());
+    this.listen("compositionend", (event) => this.finish(event.data));
+    this.listen("beforeinput", (event) => this.beforeInput(event as InputEvent));
+    this.listen("input", () => this.changed());
+    this.listen("keyup", () => {
+      this.ended = false;
+    });
+    // The field's text is the shell's: none of it can be dragged out of it.
+    this.listen("dragstart", (event) => event.preventDefault());
+    this.listen("mousedown", () => {
+      this.pointerDown = true;
+    });
+    this.listen("focus", () => this.paint());
+    const up = () => {
+      this.pointerDown = false;
+    };
+    const page = area.ownerDocument;
+    page.addEventListener("mouseup", up, true);
+    this.off.push(() => page.removeEventListener("mouseup", up, true));
+  }
+
+  dispose(): void {
+    for (const off of this.off) off();
+    this.off.length = 0;
+  }
+
+  /** Something is being composed: the field's text is not the shell's line. */
+  get composing(): boolean {
+    return this.active;
+  }
+
+  /** The selected part of the line. Null when nothing is selected. */
+  get selection(): { start: number; end: number } | null {
+    if (this.active || this.area.value !== this.text) return null;
+    const { selectionStart: start, selectionEnd: end } = this.area;
+    return end > start ? { start, end } : null;
+  }
+
+  /** The field has the keyboard. */
+  get focused(): boolean {
+    const { activeElement } = this.area.ownerDocument;
+    return activeElement !== null && Object.is(activeElement, this.area);
+  }
+
+  /** Gives up the selection, if there is one. The caret goes back to its place. */
+  deselect(): void {
+    if (!this.selection) return;
+    const at = this.caret ?? this.text.length;
+    this.area.setSelectionRange(at, at);
+  }
+
+  /**
+   * Whether the key-down belongs to a composition that is already over: the
+   * key that accepted the text, or dropped it. WebKit reports the end first.
+   * Ask once for every key-down.
+   */
+  endedBy(event: Pick<KeyboardEvent, "keyCode">): boolean {
+    const { ended } = this;
+    this.ended = false;
+    return ended && event.keyCode === TAKEN;
+  }
+
+  /** Shows `text` with the caret at `caret`, once nothing is being composed. */
+  render(text: string, caret: number | null): void {
+    this.text = text;
+    this.caret = caret;
+    this.paint();
+  }
+
+  /** Brings the last row of a text that wraps into view. */
+  showEnd(): void {
+    this.area.scrollTop = this.area.scrollHeight;
+  }
+
+  /** Gives up what is being composed. No text comes of it. */
+  discard(): void {
+    if (!this.active) return;
+    this.setActive(false);
+    this.paint();
+  }
+
+  private paint(): void {
+    if (this.active) return;
+    const { area } = this;
+    const at = this.caret ?? this.text.length;
+    const focused = this.focused;
+    if (area.value !== this.text) {
+      area.value = this.text;
+      if (focused) area.setSelectionRange(at, at);
+      this.showEnd();
+      return;
+    }
+    // A selection stays, and so does one the user is about to make. In a field
+    // without focus, setting the caret would take the page's own selection.
+    if (!focused || this.pointerDown || area.selectionStart !== area.selectionEnd) return;
+    if (area.selectionStart !== at) area.setSelectionRange(at, at);
+  }
+
+  private begin(): void {
+    const { selectionStart: start, selectionEnd: end } = this.area;
+    this.replaced = { start, end };
+    this.setActive(true);
+  }
+
+  private finish(data: string): void {
+    // One that was given up before has nothing to add.
+    if (!this.active) return;
+    // A field that loses the keyboard keeps what was composed. WebKit does not
+    // name that text: it stands in the field and nowhere else.
+    const text = data || this.composed();
+    this.setActive(false);
+    this.ended = true;
+    if (text !== "" && this.host.accepts(data === "")) this.enter(this.replaced, text, true);
+    this.paint();
+  }
+
+  /** What stands in the place that the composition took. */
+  private composed(): string {
+    const { value } = this.area;
+    const front = this.text.slice(0, this.replaced.start);
+    const back = this.text.slice(this.replaced.end);
+    if (value.length <= front.length + back.length) return "";
+    if (!value.startsWith(front) || !value.endsWith(back)) return "";
+    return value.slice(front.length, value.length - back.length);
+  }
+
+  private setActive(active: boolean): void {
+    this.active = active;
+    this.onComposing(active);
+  }
+
+  private beforeInput(event: InputEvent): void {
+    if (this.active) return;
+    const { inputType: type } = event;
+    event.preventDefault();
+    if (this.host.accepts(false)) this.act(type, event);
+    this.paint();
+  }
+
+  private act(type: string, event: InputEvent): void {
+    // The pieces of a composition. Their text came, or comes, with its end.
+    if (type.includes("Composition")) return;
+    const range = { start: this.area.selectionStart, end: this.area.selectionEnd };
+    const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
+    if (type.startsWith("insertFromPaste")) {
+      if (text !== "") this.host.paste(text);
+    } else if (type === "insertFromDrop") {
+      // The shell has one caret, and it is not where the pointer is.
+      if (text !== "") this.host.insert(text);
+    } else if (type === "insertLineBreak" || type === "insertParagraph") {
+      // Only Enter itself runs a line.
+    } else if (type.startsWith("insert")) {
+      if (text !== "") this.enter(range, text, type !== "insertReplacementText");
+    } else if (type === "historyUndo") {
+      this.host.undo();
+    } else if (type.startsWith("delete") && type !== "deleteByDrag") {
+      if (range.end > range.start) this.host.replace({ ...range, text: "" }, true);
+      else if (type === "deleteContentBackward") this.host.erase();
+    }
+  }
+
+  private enter(range: { start: number; end: number }, text: string, chosen: boolean): void {
+    if (range.start === range.end) this.host.insert(text);
+    else this.host.replace({ ...range, text }, chosen);
+  }
+
+  /** The field was changed in a way that could not be prevented. */
+  private changed(): void {
+    if (this.active) return;
+    const edit = editBetween(this.text, this.area.value);
+    if (!edit) return;
+    if (this.host.accepts(false)) this.enter(edit, edit.text, false);
+    this.paint();
+  }
+
+  private listen<K extends keyof HTMLElementEventMap>(
+    type: K,
+    listener: (event: HTMLElementEventMap[K]) => void,
+  ): void {
+    this.area.addEventListener(type, listener as EventListener);
+    this.off.push(() => this.area.removeEventListener(type, listener as EventListener));
+  }
+}

@@ -274,6 +274,11 @@
   color: transparent;
 }
 
+/* What is being composed stands where these are. */
+.tin-panel[data-composing] :is(.tin-status, .tin-aside) {
+  visibility: hidden;
+}
+
 /* A local command is not the shell's text. */
 .tin-panel[data-state="local"] .tin-input {
   color: var(--tin-accent-soft);
