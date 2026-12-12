@@ -22,13 +22,7 @@
 
 ## Candidate next tasks (PR-sized, in priority order)
 
-### (a) Add sync-server tests to CI
-
-`crates/sync-server` has unit tests today (`cargo test -p tethra-sync-server`
-runs locally). They are not in `.github/workflows/ci.yml`. Add a CI job that
-runs the sync-server tests. No Docker SSH required; plain `cargo test`.
-
-### (b) Move sync-server SessionStore and AuthRateLimiter to Redis
+### (a) Move sync-server SessionStore and AuthRateLimiter to Redis
 
 The sync server currently holds sessions and rate-limit state in memory
 (`MemorySessionStore`, `MemoryAuthRateLimiter`). Move both to Azure Cache for
@@ -36,7 +30,7 @@ Redis (`tethra-redis`), so sessions and rate limits survive a container
 restart and work across replicas. The `tethra-redis` resource (Azure Cache for
 Redis, Standard C0) is provisioned but not wired into code yet (see `docs/AZURE.md`).
 
-### (c) Cross-device "agent needs you" alerts over Azure Web PubSub (design + first slice)
+### (b) Cross-device "agent needs you" alerts over Azure Web PubSub (design + first slice)
 
 **Design first, then implement one slice.** When an agent on `tethra-vm`
 enters the "waiting" state, the user's other devices should receive a
@@ -47,14 +41,14 @@ Azure Web PubSub (`tethra-pubsub`, Standard S1) for realtime push; it is
 provisioned but not wired yet. The first slice covers one device pushing an
 alert and another device receiving it; full multi-device fan-out comes later.
 
-### (d) Live sync notifications after push via Redis pub/sub
+### (c) Live sync notifications after push via Redis pub/sub
 
 After a successful `sync push`, publish a Redis pub/sub message so other
 connected devices can pull the new vault items immediately, rather than
-waiting for the next periodic sync. This is a natural follow-on to task (b).
+waiting for the next periodic sync. This is a natural follow-on to task (a).
 The message is metadata-only (cursor, item count), never vault plaintext.
 
-### (e) WebdriverIO real-app harness (deferred from v0.5.0)
+### (d) WebdriverIO real-app harness (deferred from v0.5.0)
 
 > **Head start:** `scripts/app-drive.mjs` + the DEV-only bridge
 > (`apps/ui/src/dev/bridge.ts`, docs/QA.md §1a) already drive the live
