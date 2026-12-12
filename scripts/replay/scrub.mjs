@@ -9,6 +9,7 @@
 // Bytes are handled as latin-1 strings: one character per byte, so offsets
 // and replacements are exact for any content.
 
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 
 export const RIG_NAME = "rig";
@@ -23,17 +24,41 @@ const GENERIC = new Set([
   "localhost", "local", "home", "build", "builder", "ci", "docker", "vagrant", "mac", "macbook",
 ]);
 const telling = (name) => typeof name === "string" && name.length >= 4 && !GENERIC.has(name.toLowerCase());
+// Two or three letters say as much, but turn up inside other words: such a
+// name is replaced where it is a word of its own, and the gate, which would
+// trip over every command of that name, does not look for it.
+const short = (name) => /^(?=.*[A-Za-z])[A-Za-z0-9_-]{2,3}$/.test(name ?? "") && !GENERIC.has(name.toLowerCase());
 
-/** What identifies the machine this process runs on. */
-export function machineIdentity() {
+/** What a program of this system prints, or "" where it is not there or has no answer. */
+function systemAnswer(program, args) {
+  const done = spawnSync(program, args, { encoding: "utf8", timeout: 5000 });
+  return done.status === 0 ? done.stdout.trim() : "";
+}
+
+/**
+ * What identifies the machine this process runs on and the person it runs
+ * for: the names capture.py reads for a recording, so that the gate, and a
+ * scrub of bytes from elsewhere, look for the same ones. The name a network
+ * hands out (os.hostname) changes from place to place; on macOS the names the
+ * owner gave the machine are asked for too, and they carry the owner's.
+ */
+export function machineIdentity(platform = process.platform, ask = systemAnswer) {
   const info = os.userInfo();
-  const host = os.hostname();
+  const hosts = [os.hostname()];
+  let fullName = "";
+  if (platform === "darwin") {
+    for (const name of ["ComputerName", "LocalHostName", "HostName"]) hosts.push(ask("/usr/sbin/scutil", ["--get", name]));
+    fullName = ask("/usr/bin/id", ["-F"]);
+  } else if (platform === "linux") {
+    // The comment of the password entry; the name is what stands before its first comma.
+    fullName = (ask("getent", ["passwd", info.username]).split(":")[4] ?? "").split(",")[0].trim();
+  }
   return {
     roots: [],
     home: os.homedir(),
     login: info.username,
-    fullName: "",
-    hosts: [...new Set([host, host.split(".")[0]])].filter(Boolean),
+    fullName,
+    hosts: [...new Set(hosts.flatMap((host) => [host, host.split(".")[0]]))].filter(Boolean),
   };
 }
 
@@ -52,14 +77,13 @@ export function replacementsFor(identity) {
   if (identity.home && identity.home !== "/") {
     list.push({ what: "home path", from: identity.home, to: RIG_HOME });
   }
-  const hosts = [...(identity.hosts ?? [])].filter(telling).sort((a, b) => b.length - a.length);
-  for (const host of hosts) list.push({ what: "host name", from: host, to: RIG_NAME, anyCase: true });
-  if (telling(identity.fullName)) {
-    list.push({ what: "full name", from: identity.fullName, to: RIG_NAME, anyCase: true });
-  }
-  if (telling(identity.login)) {
-    list.push({ what: "login", from: identity.login, to: RIG_NAME, anyCase: true });
-  }
+  const name = (what, from) => {
+    if (telling(from)) list.push({ what, from, to: RIG_NAME, anyCase: true });
+    else if (short(from)) list.push({ what, from, to: RIG_NAME, word: true });
+  };
+  for (const host of [...(identity.hosts ?? [])].sort((a, b) => b.length - a.length)) name("host name", host);
+  name("full name", identity.fullName);
+  name("login", identity.login);
   return list;
 }
 
@@ -67,7 +91,12 @@ export function replacementsFor(identity) {
 export function scrubBytes(buffer, replacements, counts = {}) {
   let text = buffer.toString("latin1");
   for (const item of replacements) {
-    const pattern = new RegExp(escapeRe(latin1(item.from)), item.anyCase ? "gi" : "g");
+    const name = escapeRe(latin1(item.from));
+    // The last letter of a colour sequence is not part of the word after it.
+    const pattern = new RegExp(
+      item.word ? `(?:(?<![A-Za-z0-9_])|(?<=\\x1b\\[[0-9;]*m))${name}(?![A-Za-z0-9_])` : name,
+      item.anyCase ? "gi" : "g",
+    );
     text = text.replace(pattern, () => {
       counts[item.what] = (counts[item.what] ?? 0) + 1;
       return item.to;
@@ -161,6 +190,7 @@ export function findLeaks(buffer, { markKey = null, identity = null } = {}) {
     const own = [];
     if (identity.home && identity.home !== "/" && identity.home !== RIG_HOME) own.push(["this machine's home path", identity.home]);
     if (telling(identity.login)) own.push(["this machine's login", identity.login]);
+    if (telling(identity.fullName)) own.push(["the name of this machine's user", identity.fullName]);
     for (const host of identity.hosts ?? []) if (telling(host)) own.push(["this machine's host name", host]);
     for (const [why, value] of own) {
       for (const match of text.matchAll(new RegExp(escapeRe(latin1(value)), "gi"))) {

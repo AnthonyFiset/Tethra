@@ -31,6 +31,7 @@ declare module "*/scripts/replay/scrub.mjs" {
     from: string;
     to: string;
   }
+  export function machineIdentity(platform?: string, ask?: (program: string, args: string[]) => string): Identity;
   export function findLeaksInStream(
     buffer: Buffer,
     options?: { markKey?: string | null; identity?: Identity | null },

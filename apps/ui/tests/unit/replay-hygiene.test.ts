@@ -12,7 +12,7 @@ import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
 
 import { TEST_MARK_KEY, expandRecipe, placeBlocks, recordedDigest } from "../../../../scripts/replay/scenario.mjs";
-import { findLeaksInStream, replacementsFor, scrubBytes } from "../../../../scripts/replay/scrub.mjs";
+import { findLeaksInStream, machineIdentity, replacementsFor, scrubBytes } from "../../../../scripts/replay/scrub.mjs";
 
 const REPLAY_DIR = path.join("apps", "ui", "tests", "replay");
 const bytes = (text: string): Buffer => Buffer.from(text, "latin1");
@@ -88,6 +88,27 @@ describe("the leak list", () => {
     // Names too common to tell anything are not looked for.
     assert.deepEqual(findLeaksInStream(bytes("runner@ubuntu:~$ "), { identity: { home: "/home/runner", login: "runner", hosts: ["ubuntu"] } }), []);
   });
+
+  test("every name the system knows the machine and its user by is looked for, and replaced", () => {
+    const names: Record<string, string> = {
+      ComputerName: "Someone\u2019s Mac mini",
+      LocalHostName: "Someones-Mac-mini",
+      HostName: "studio.someone-lan",
+      "-F": "Some One",
+    };
+    const asked = (answers: Record<string, string>) => (_program: string, args: string[]) => answers[args[args.length - 1]] ?? "";
+    const mac = machineIdentity("darwin", asked(names));
+    for (const name of Object.values(names)) {
+      const recorded = Buffer.from(`Darwin ${name} 27.0.0\r\n`, "utf8");
+      const rules = findLeaksInStream(recorded, { identity: mac }).map((leak) => leak.rule);
+      assert.deepEqual([...new Set(rules)], ["this-machine"], name);
+      assert.equal(scrubBytes(recorded, replacementsFor(mac)).toString("utf8"), "Darwin rig 27.0.0\r\n", name);
+    }
+    const entry = "someone:x:1000:1000:Some One,room 4,,:/home/" + "someone:/bin/zsh";
+    assert.equal(machineIdentity("linux", (program) => (program === "getent" ? entry : "")).fullName, "Some One");
+    // A system that has none of these programs still has a login and a host name.
+    assert.deepEqual(machineIdentity("darwin", () => ""), machineIdentity("linux", () => ""));
+  });
 });
 
 describe("the scrub", () => {
@@ -107,6 +128,15 @@ describe("the scrub", () => {
     );
     assert.deepEqual(counts, { "rig home": 2, "rig temp": 1, "rig files": 1, "home path": 1, "host name": 1, "full name": 1, login: 1 });
     assert.deepEqual(findLeaksInStream(bytes(scrubbed), { identity }), []);
+  });
+
+  test("a login or host name of two or three letters is replaced where it is a word of its own", () => {
+    const names = replacementsFor({ login: "bo", hosts: ["m2a", "10"] });
+    const scrub = (text: string) => scrubBytes(bytes(text), names).toString("latin1");
+    assert.equal(scrub("-rw-r--r--  1 bo  staff  219 notes.txt\r\n"), "-rw-r--r--  1 rig  staff  219 notes.txt\r\n");
+    assert.equal(scrub("\x1b[32mbo\x1b[0m@m2a ~ % "), "\x1b[32mrig\x1b[0m@rig ~ % ");
+    assert.equal(scrub("uid=501(bo) total 10\r\n"), "uid=501(rig) total 10\r\n");
+    assert.equal(scrub("boot about bo_x xbo\r\n"), "boot about bo_x xbo\r\n");
   });
 });
 

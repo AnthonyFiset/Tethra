@@ -208,19 +208,23 @@ path, a host name or a token ends up. Three things keep them out:
   the versions it was made with (`captured`).
 - **The scrub.** It is the only writer of recorded bytes. It replaces what
   still names the recording machine (the rig's directory, the real home
-  path, login, full name and host names), refuses to write a recording in
-  which a leak rule still fires, and stamps what it wrote. What was
-  recorded before the scrub stays in `target/` and is deleted once the
-  scenario is written. Bytes from elsewhere go through
-  `node scripts/replay.mjs scrub <file>`.
+  path, login, full name and host names, on macOS also the names given to
+  the machine in its settings), refuses to write a recording in which a
+  leak rule still fires, and stamps what it wrote. A login or host name of
+  two or three letters is replaced only where it stands as a word of its
+  own, and the gate does not look for it. What was recorded before the
+  scrub stays in `target/` and is deleted once the scenario is written.
+  Bytes from elsewhere go through `node scripts/replay.mjs scrub <file>`;
+  it knows the names of the machine it runs on, not of the one they came
+  from, so read those with `show`.
 - **The gate.** `check` decodes every committed scenario and reads every
   fixture file. It fails on a path under `/Users/` or under another `/home/`
   than the rig's, a per-user temp path, a working-directory report from
   another host than `rig`, a key, token, password assignment, credential in
   a URL, private network address, mail address outside the example domains
   or UUID, a mark that carries another key than the fixed test key, the
-  names of the machine it runs on, bytes that changed after the scrub, and
-  a missing stamp. It reads the bytes as recorded and with their escape
+  names of the machine it runs on and of its user, bytes that changed after
+  the scrub, and a missing stamp. It reads the bytes as recorded and with their escape
   sequences removed (a colour change in the middle of a path does not hide
   it), the bytes that were typed, and the file's own text. What it finds
   is not printed whole.
