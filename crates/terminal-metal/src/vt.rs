@@ -2,9 +2,10 @@
 //!
 //! Responsibilities:
 //! - Parse raw PTY byte streams directly in Rust (zero JSON/base64/DOM hops).
-//! - Atomic `DEC 2026` synchronized output framing (buffers bytes between
-//!   `CSI ? 2026 h` and `CSI ? 2026 l` with a 150ms safety deadline so coding
-//!   agents like Claude Code and Codex paint with zero flicker or tearing).
+//! - Atomic `DEC 2026` synchronized output framing (what comes between
+//!   `CSI ? 2026 h` and `CSI ? 2026 l` is held back and shown in one go, with a
+//!   150ms safety deadline, so coding agents like Claude Code and Codex paint
+//!   with zero flicker or tearing).
 //! - Take the working directory, the git branch and the prompt boundaries from
 //!   the shell's marks, which the output pump reads and verifies. The engine
 //!   reads no marks from the output itself.
@@ -37,10 +38,13 @@ use crate::paste::{
     PasteDecision, PasteReason, PasteTarget, PasteText, count_lines, decide_paste, encode_paste,
     sanitize_paste,
 };
+use crate::prefilter::Prefilter;
 use crate::theme::{Rgba, TerminalPalette};
 
+/// How long a DEC 2026 frame that has not ended is held back.
 const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
-const MAX_SYNC_BUFFER: usize = 2 * 1024 * 1024;
+/// The mark that begins one, in the only form the parser gets.
+const FRAME_START: &[u8] = b"\x1b[?2026h";
 const DEFAULT_SCROLLBACK: usize = 10_000;
 
 /// Visual cursor style matching Tethra's prefs (`block` | `bar` | `underline`).
@@ -200,13 +204,20 @@ impl ProxyState {
         if !matches!(target, ClipboardType::Clipboard) || text.is_empty() {
             return;
         }
-        if self.osc52 == Osc52Policy::Off {
-            self.note(ClipboardNotice::WriteRefused { bytes: text.len() });
-        } else if text.len() > OSC52_MAX_BYTES {
-            self.note(ClipboardNotice::WriteTooLarge { bytes: text.len() });
+        if self.osc52 == Osc52Policy::Off || text.len() > OSC52_MAX_BYTES {
+            self.turn_away_copy(text.len());
         } else {
             self.clipboard_store = Some(text);
         }
+    }
+
+    /// A text of `bytes` does not go on the clipboard.
+    fn turn_away_copy(&mut self, bytes: usize) {
+        self.note(if self.osc52 == Osc52Policy::Off {
+            ClipboardNotice::WriteRefused { bytes }
+        } else {
+            ClipboardNotice::WriteTooLarge { bytes }
+        });
     }
 
     /// A program asks for what is on the clipboard.
@@ -264,87 +275,6 @@ impl EventListener for TethraEventProxy {
             }
             _ => {}
         }
-    }
-}
-
-/// Lightweight streaming scanner for DEC 2026 (`CSI ? 2026 h/l`) synchronized
-/// output boundaries and the request for bracketed paste (`CSI ? 2004 h`).
-#[derive(Debug, Default)]
-struct StreamInspector {
-    state: InspState,
-    buf: Vec<u8>,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum InspState {
-    #[default]
-    Ground,
-    Esc,
-    Csi,
-}
-
-#[derive(Debug, Default)]
-struct InspectOutcome {
-    saw_sync_start: bool,
-    saw_sync_end: bool,
-    /// Bracketed paste was switched on somewhere in this stretch of output.
-    asked_for_bracketed_paste: bool,
-}
-
-impl StreamInspector {
-    fn scan(&mut self, data: &[u8]) -> InspectOutcome {
-        let mut out = InspectOutcome::default();
-        for &b in data {
-            match self.state {
-                InspState::Ground => {
-                    if b == 0x1b {
-                        self.state = InspState::Esc;
-                    }
-                }
-                InspState::Esc => match b {
-                    b'[' => {
-                        self.state = InspState::Csi;
-                        self.buf.clear();
-                    }
-                    _ => {
-                        self.state = InspState::Ground;
-                    }
-                },
-                InspState::Csi => {
-                    if (0x40..=0x7e).contains(&b) {
-                        if (b == b'h' || b == b'l')
-                            && self.buf.starts_with(b"?")
-                            && let Ok(params) = std::str::from_utf8(&self.buf[1..])
-                        {
-                            let sets = |mode: &str| params.split(';').any(|p| p.trim() == mode);
-                            if sets("2026") {
-                                if b == b'h' {
-                                    out.saw_sync_start = true;
-                                } else {
-                                    out.saw_sync_end = true;
-                                }
-                            }
-                            if b == b'h' && sets("2004") {
-                                out.asked_for_bracketed_paste = true;
-                            }
-                        }
-                        self.buf.clear();
-                        self.state = InspState::Ground;
-                    } else if (0x20..=0x3f).contains(&b) && self.buf.len() < 64 {
-                        self.buf.push(b);
-                    } else {
-                        self.buf.clear();
-                        self.state = InspState::Ground;
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    fn reset(&mut self) {
-        self.state = InspState::Ground;
-        self.buf.clear();
     }
 }
 
@@ -418,13 +348,11 @@ pub struct TerminalEngine {
     term: Term<TethraEventProxy>,
     processor: Processor,
     proxy: TethraEventProxy,
-    inspector: StreamInspector,
+    prefilter: Prefilter,
     palette: TerminalPalette,
     cursor_pref: CursorStylePref,
-    /// DEC 2026 synchronized output staging buffer.
-    in_sync: bool,
-    sync_started_at: Option<Instant>,
-    sync_buf: Vec<u8>,
+    /// When the DEC 2026 frame began that the parser is holding back.
+    frame_since: Option<Instant>,
     /// Active search state.
     search_query: String,
     search_case_sensitive: bool,
@@ -478,12 +406,10 @@ impl TerminalEngine {
             term,
             processor: Processor::new(),
             proxy,
-            inspector: StreamInspector::default(),
+            prefilter: Prefilter::default(),
             palette: TerminalPalette::default(),
             cursor_pref: CursorStylePref::Bar,
-            in_sync: false,
-            sync_started_at: None,
-            sync_buf: Vec::new(),
+            frame_since: None,
             search_query: String::new(),
             search_case_sensitive: false,
             search_matches: Vec::new(),
@@ -554,45 +480,74 @@ impl TerminalEngine {
 
     /// Feed raw PTY bytes directly into the VT state machine.
     pub fn feed(&mut self, bytes: &[u8]) -> VtFeedOutcome {
-        let mut outcome = VtFeedOutcome::default();
         if bytes.is_empty() {
-            return outcome;
+            return VtFeedOutcome::default();
         }
-
-        let inspected = self.inspector.scan(bytes);
-        if inspected.asked_for_bracketed_paste {
+        let late = self.release_late_frame();
+        let filtered = self.prefilter.rewrite(bytes);
+        if filtered.asked_for_bracketed_paste {
             self.paste_mode_unvouched = false;
         }
-
-        if inspected.saw_sync_start && !inspected.saw_sync_end {
-            self.in_sync = true;
-            if self.sync_started_at.is_none() {
-                self.sync_started_at = Some(Instant::now());
-            }
-            self.sync_buf.extend_from_slice(bytes);
-            if self.sync_buf.len() >= MAX_SYNC_BUFFER {
-                self.flush_sync_buffer(true);
-                outcome.dirty = true;
-            }
-        } else if self.in_sync {
-            self.sync_buf.extend_from_slice(bytes);
-            let timed_out = self
-                .sync_started_at
-                .is_some_and(|t| t.elapsed() >= SYNC_UPDATE_TIMEOUT);
-            if inspected.saw_sync_end || timed_out || self.sync_buf.len() >= MAX_SYNC_BUFFER {
-                self.flush_sync_buffer(!inspected.saw_sync_end);
-                outcome.dirty = true;
-            }
-        } else {
-            self.processor.advance(&mut self.term, bytes);
-            outcome.dirty = true;
+        if let Some(size) = filtered.oversized_copy {
+            self.proxy.inner.lock().turn_away_copy(size);
         }
+        let shown = self.parse(&filtered.bytes);
+        self.outcome(late || shown)
+    }
 
-        self.hand_out(&mut outcome);
-        if outcome.dirty && !self.search_query.is_empty() {
-            self.recompute_search();
+    /// Gives `bytes` to the parser. True when something came of them, or of
+    /// what it was holding back: it holds back a frame until the end of it.
+    fn parse(&mut self, bytes: &[u8]) -> bool {
+        let before = self.held_back();
+        self.processor.advance(&mut self.term, bytes);
+        let after = self.held_back();
+        let shown = match (before, after) {
+            (_, None) => !bytes.is_empty(),
+            // A frame has begun. Was there anything before it?
+            (None, Some(held)) => bytes.len() > held + FRAME_START.len(),
+            // One was open and one is. Is it still the same?
+            (Some(before), Some(held)) => held < before + bytes.len(),
+        };
+        if after.is_none() {
+            self.frame_since = None;
+        } else if before.is_none() || shown {
+            self.frame_since = Some(Instant::now());
         }
-        outcome
+        shown
+    }
+
+    /// How many bytes of a frame the parser is holding back, if one is open.
+    fn held_back(&self) -> Option<usize> {
+        self.processor
+            .sync_timeout()
+            .sync_timeout()
+            .map(|_| self.processor.sync_bytes_count())
+    }
+
+    /// Lets go of the frame that is open. False when there is none.
+    fn release_frame(&mut self) -> bool {
+        self.frame_since = None;
+        let open = self.held_back().is_some();
+        if open {
+            self.processor.stop_sync(&mut self.term);
+        }
+        open
+    }
+
+    /// Lets go of a frame that has been open for too long.
+    ///
+    /// The parser has a deadline of its own and does nothing about it. It also
+    /// starts that one anew whenever a frame is begun inside a frame, so that
+    /// a program which begins many and ends none would never be seen.
+    fn release_late_frame(&mut self) -> bool {
+        self.frame_deadline()
+            .is_some_and(|deadline| deadline <= Instant::now())
+            && self.release_frame()
+    }
+
+    /// When [`Self::flush_stale_sync`] has to be called, if a frame is open.
+    pub fn frame_deadline(&self) -> Option<Instant> {
+        self.frame_since.map(|since| since + SYNC_UPDATE_TIMEOUT)
     }
 
     /// Puts into `outcome` what the parser came across since the last time:
@@ -612,39 +567,24 @@ impl TerminalEngine {
         outcome.bell = std::mem::take(&mut st.bell);
     }
 
-    /// What came of a step that fed nothing.
+    /// What came of a step. `dirty`: the screen is another one.
     fn outcome(&mut self, dirty: bool) -> VtFeedOutcome {
         let mut outcome = VtFeedOutcome {
             dirty,
             ..VtFeedOutcome::default()
         };
         self.hand_out(&mut outcome);
+        if dirty && !self.search_query.is_empty() {
+            self.recompute_search();
+        }
         outcome
     }
 
     /// Lets go of a DEC 2026 frame whose time is up.
     #[must_use = "programs wait for the replies in it"]
     pub fn flush_stale_sync(&mut self) -> VtFeedOutcome {
-        let due = self.in_sync
-            && self
-                .sync_started_at
-                .is_some_and(|t| t.elapsed() >= SYNC_UPDATE_TIMEOUT);
-        if due {
-            self.flush_sync_buffer(true);
-        }
-        self.outcome(due)
-    }
-
-    fn flush_sync_buffer(&mut self, force_close: bool) {
-        self.in_sync = false;
-        self.sync_started_at = None;
-        if !self.sync_buf.is_empty() {
-            let buffered = std::mem::take(&mut self.sync_buf);
-            self.processor.advance(&mut self.term, &buffered);
-        }
-        if force_close {
-            self.processor.advance(&mut self.term, b"\x1b[?2026l");
-        }
+        let late = self.release_late_frame();
+        self.outcome(late)
     }
 
     /// Takes in what one of the shell's marks says. Every byte up to the end
@@ -687,27 +627,17 @@ impl TerminalEngine {
     /// now reading may not know the mode at all.
     ///
     /// What a frame held back until now gets no reply: the program that asked
-    /// is gone, and the reply would be typed at the prompt.
+    /// is gone, and the reply would be typed at the prompt. The frame is let
+    /// go of all the same, so that the screen is not left behind and nothing
+    /// in it (a mode, a request to read the clipboard) takes effect once the
+    /// prompt has begun.
     #[must_use = "what a program copied is in it"]
     pub fn recover_at_prompt_boundary(&mut self) -> VtFeedOutcome {
-        let mut changed = false;
-        if self.in_sync {
-            self.flush_sync_buffer(true);
-            changed = true;
-        }
-        // The parser stages frames of its own and takes fewer sequences as
-        // the end of one than this engine's scan does, so it can be holding
-        // output when the engine thinks no frame is open. That output is the
-        // work of the program before this prompt. It is let go here: the
-        // screen is not left behind, and nothing in it (a mode, a request to
-        // read the clipboard) takes effect once the prompt has begun.
-        if self.processor.sync_timeout().sync_timeout().is_some() {
-            self.processor.stop_sync(&mut self.term);
-            changed = true;
-        }
+        let mut changed = self.release_frame();
+        self.prefilter.end_redraw();
         if self.in_alt_screen() {
             self.processor
-                .advance(&mut self.term, b"\x1b[?2026l\x1b[?1049l\x1b[?25h");
+                .advance(&mut self.term, b"\x1b[?1049l\x1b[?25h");
             changed = true;
         }
         // Whatever the mode is now: only a request read after this prompt
@@ -748,7 +678,7 @@ impl TerminalEngine {
 
     #[must_use = "programs wait for the replies in it"]
     pub fn clear_scrollback(&mut self) -> VtFeedOutcome {
-        self.flush_sync_buffer(true);
+        self.release_frame();
         if !self.in_alt_screen() {
             let cur_row = self.term.grid().cursor.point.line.0;
             let cur_col = self.term.grid().cursor.point.column.0;
@@ -766,19 +696,17 @@ impl TerminalEngine {
             self.processor.advance(&mut self.term, b"\x1b[3J");
         }
         self.term.selection = None;
-        self.search_matches.clear();
         self.search_active = None;
         self.outcome(true)
     }
 
     #[must_use = "programs wait for the replies in it"]
     pub fn reset(&mut self) -> VtFeedOutcome {
-        self.flush_sync_buffer(true);
-        self.inspector.reset();
+        self.release_frame();
+        self.prefilter = Prefilter::default();
         self.processor.advance(&mut self.term, b"\x1bc");
         self.paste_mode_unvouched = false;
         self.term.selection = None;
-        self.search_matches.clear();
         self.search_active = None;
         self.outcome(true)
     }
@@ -1756,13 +1684,23 @@ mod tests {
                 bytes: OSC52_MAX_BYTES + 1
             }]
         );
-        let ten_mb = vec![b'x'; 10 * 1000 * 1000];
-        let refused = eng.feed(&osc52("c", &ten_mb));
-        assert_eq!(refused.clipboard_store, None);
-        assert_eq!(
-            refused.clipboard_notices,
-            [ClipboardNotice::WriteTooLarge { bytes: 10_000_000 }]
-        );
+        // Nor is one so large that the parser is spared it. The setting says
+        // which word the user gets.
+        let bytes = 10_000_000;
+        let request = osc52("c", &vec![b'x'; bytes]);
+        for (policy, notice) in [
+            (Osc52Policy::Off, ClipboardNotice::WriteRefused { bytes }),
+            (Osc52Policy::Write, ClipboardNotice::WriteTooLarge { bytes }),
+        ] {
+            eng.set_osc52_policy(policy);
+            let mut told = Vec::new();
+            for read in request.chunks(64 * 1024) {
+                let out = eng.feed(read);
+                assert_eq!(out.clipboard_store, None);
+                told.extend(out.clipboard_notices);
+            }
+            assert_eq!(told, [notice]);
+        }
 
         // The primary selection is not the clipboard: a write to it is
         // dropped, and so are an empty write and one that is not base64.
@@ -1927,12 +1865,15 @@ mod tests {
 
     #[test]
     fn a_prompt_lets_go_of_what_the_parser_held_back() {
-        // A frame of synchronized output closed in a way the parser does not
-        // take as its end: the parser keeps the output that follows, and a
-        // request to read the clipboard in it, to itself.
-        let held_back: [&[u8]; 2] = [
-            b"\x1b]133;C\x07\x1b[?2026h\x1b[?25;2026lshown\x1b]52;c;?\x07\r\n",
-            b"\x1b]133;C\x07\x1b[?2026;25h\x1b[?2026;25lshown\x1b]52;c;?\x07\r\n",
+        // A frame that is never closed: the parser keeps the output in it, and
+        // a request to read the clipboard, to itself.
+        let held_back: [&[u8]; 4] = [
+            b"\x1b]133;C\x07\x1b[?2026hshown\x1b]52;c;?\x07\r\n",
+            b"\x1b]133;C\x07\x1b[?2026;25hshown\x1b]52;c;?\x07\r\n",
+            // One that began as another ended.
+            b"\x1b]133;C\x07\x1b[?2026h\x1b[?2026l\x1b[?2026hshown\x1b]52;c;?\x07\r\n",
+            // One begun twice.
+            b"\x1b]133;C\x07\x1b[?2026h\x1b[?2026hshown\x1b]52;c;?\x07\r\n",
         ];
         for output in held_back {
             let mut eng = TerminalEngine::with_defaults(80, 24);
@@ -1980,7 +1921,7 @@ mod tests {
         type LetGo = fn(&mut TerminalEngine) -> VtFeedOutcome;
         let ways: [(&str, LetGo); 3] = [
             ("its time is up", |eng| {
-                eng.sync_started_at = Some(Instant::now() - SYNC_UPDATE_TIMEOUT);
+                eng.frame_since = Instant::now().checked_sub(SYNC_UPDATE_TIMEOUT);
                 eng.flush_stale_sync()
             }),
             ("a clear", TerminalEngine::clear_scrollback),
@@ -2018,10 +1959,11 @@ mod tests {
 
     #[test]
     fn a_prompt_drops_the_replies_to_what_a_frame_held_back() {
-        // Held by this engine, and held by the parser alone.
-        let held_back: [&[u8]; 2] = [
+        let held_back: [&[u8]; 3] = [
             b"\x1b[?2026h\x1b[5n\x1b[c",
-            b"\x1b[?2026h\x1b[?25;2026l\x1b[5n\x1b[c",
+            b"\x1b[?25;2026h\x1b[5n\x1b[c",
+            // In a frame that began as another ended.
+            b"\x1b[?2026h\x1b[?2026l\x1b[?2026h\x1b[5n\x1b[c",
         ];
         for output in held_back {
             let mut eng = TerminalEngine::with_defaults(80, 24);
@@ -2050,6 +1992,494 @@ mod tests {
         eng.feed(b"\x1b[?2026hstuck");
         assert!(eng.recover_at_prompt_boundary().dirty);
         assert!(!eng.in_alt_screen());
+    }
+
+    /// What is on the screen, where the cursor is and how much lies above it.
+    fn state(eng: &TerminalEngine) -> (String, (u16, u16), usize) {
+        let snap = eng.snapshot(true, true);
+        (
+            eng.recent_text(eng.rows()),
+            (snap.cursor.col, snap.cursor.row),
+            snap.history_size,
+        )
+    }
+
+    /// Lets the time of a frame that is open run out.
+    fn wait_out_a_frame() {
+        std::thread::sleep(SYNC_UPDATE_TIMEOUT);
+    }
+
+    /// `count` numbered lines.
+    fn lines(count: usize) -> Vec<u8> {
+        (1..=count)
+            .flat_map(|n| format!("line {n}\r\n").into_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn every_alternate_screen_mode_switches_the_screen_and_back() {
+        let pairs: [(&[u8], &[u8]); 7] = [
+            (b"\x1b[?1049h", b"\x1b[?1049l"),
+            // What terminfo has for xterm-r6, rxvt, nsterm and konsole.
+            (b"\x1b7\x1b[?47h", b"\x1b[2J\x1b[?47l\x1b8"),
+            // For putty.
+            (b"\x1b[?47h", b"\x1b[2J\x1b[?47l"),
+            (b"\x1b[?1047h", b"\x1b[?1047l"),
+            // Several modes in one sequence.
+            (b"\x1b[?1;47h", b"\x1b[?47;1l"),
+            (b"\x1b[?47;1047;1049h", b"\x1b[?1049;1047;47l"),
+            // Switched on one way and off another.
+            (b"\x1b[?1047h", b"\x1b[?1049l"),
+        ];
+        for (enter, leave) in pairs {
+            let shown = String::from_utf8_lossy(enter).replace('\x1b', "^");
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.feed(&lines(40));
+            eng.feed(b"$ less notes");
+            let before = state(&eng);
+
+            eng.feed(enter);
+            assert!(eng.in_alt_screen(), "{shown}");
+            eng.feed(b"\x1b[Hthe notes");
+            assert_eq!(eng.recent_text(24), "the notes", "{shown}");
+
+            eng.feed(leave);
+            assert!(!eng.in_alt_screen(), "{shown}");
+            assert_eq!(state(&eng), before, "{shown}");
+            // Left again by a program that tidies up after another one.
+            eng.feed(b"\x1b[?47l\x1b[?1047l\x1b[?1049l");
+            assert_eq!(state(&eng), before, "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_soft_reset_puts_back_what_a_program_changed() {
+        let mut eng = TerminalEngine::with_defaults(40, 10);
+        eng.feed(b"one\r\ntwo\r\nthree");
+        // Insert, origin, no wrapping, no cursor, application keys, rows 2
+        // to 5 as the scrolling region, line drawing, red, an underline
+        // cursor. Then the cursor goes to the end of "three".
+        eng.feed(b"\x1b[4h\x1b[2;5r\x1b[?6h\x1b[?7l\x1b[?25l\x1b[?1h\x1b=\x1b(0\x1b[31m\x1b[4 q");
+        eng.feed(b"\x1b[2;6H");
+        let before = state(&eng);
+        assert_eq!(before.1, (5, 2));
+
+        eng.feed(b"\x1b[!p");
+        assert_eq!(
+            state(&eng),
+            before,
+            "a soft reset changes no text and moves nothing"
+        );
+        let left_on =
+            TermMode::INSERT | TermMode::ORIGIN | TermMode::APP_CURSOR | TermMode::APP_KEYPAD;
+        assert!(!eng.mode().intersects(left_on), "{:?}", eng.mode());
+        assert!(
+            eng.mode()
+                .contains(TermMode::SHOW_CURSOR | TermMode::LINE_WRAP)
+        );
+        assert_eq!(eng.snapshot(true, true).cursor.shape, CursorStylePref::Bar);
+
+        // What is written now is plain, and the whole screen scrolls.
+        eng.feed(b"q");
+        let plain = TerminalPalette::default().foreground;
+        let snap = eng.snapshot(true, true);
+        let cell = snap
+            .cells
+            .iter()
+            .find(|c| (c.col, c.row) == (5, 2))
+            .expect("a cell");
+        assert_eq!((cell.ch, cell.fg), ('q', plain));
+        eng.feed(b"\x1b[10;1Hlast\r\n");
+        assert_eq!(
+            state(&eng).2,
+            1,
+            "the first row went up into the scrollback"
+        );
+    }
+
+    #[test]
+    fn a_frame_ends_with_its_mark_whatever_comes_with_it() {
+        let frames: [&[u8]; 4] = [
+            b"\x1b[?2026h\x1b[Hframe\x1b[?25;2026l",
+            b"\x1b[?25;2026h\x1b[Hframe\x1b[?2026;25l",
+            b"\x1b[?02026h\x1b[Hframe\x1b[?02026l",
+            b"\x1b[?2026h\x1b[Hframe\x1b[5n\x1b[?2026;25;7l",
+        ];
+        for frame in frames {
+            let shown = String::from_utf8_lossy(frame).replace('\x1b', "^");
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            let out = eng.feed(frame);
+            assert!(out.dirty, "{shown}");
+            assert_eq!(eng.recent_text(24), "frame", "{shown}");
+            assert_eq!(
+                out.pty_writes.len(),
+                usize::from(shown.contains("5n")),
+                "{shown}"
+            );
+            // Nothing is held back of what comes after it.
+            eng.feed(b"\r\nnext");
+            assert_eq!(eng.recent_text(24), "frame\nnext", "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_frame_left_open_is_shown_when_its_time_is_up() {
+        // The end of one frame and the start of the next come in one read,
+        // and the program is gone after that.
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(b"\x1b[?2026hone");
+        let between = eng.feed(b"\x1b[?2026l\x1b[?2026h");
+        assert!(between.dirty);
+        assert_eq!(eng.recent_text(24), "one");
+        let held = eng.feed(b" two");
+        wait_out_a_frame();
+        let late = eng.flush_stale_sync();
+        assert_eq!(eng.recent_text(24), "one two");
+        assert!(!held.dirty && late.dirty);
+        // What comes after it is not held back either.
+        assert!(eng.feed(b" three").dirty);
+        assert_eq!(eng.recent_text(24), "one two three");
+
+        // Without a timer the next output lets it go.
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(b"\x1b[?2026hone\x1b[?2026l\x1b[?2026h\x1b[5n");
+        wait_out_a_frame();
+        let late = eng.feed(b" two");
+        assert_eq!(late.pty_writes, [b"\x1b[0n".to_vec()]);
+        assert_eq!(eng.recent_text(24), "one two");
+    }
+
+    #[test]
+    fn a_read_tells_whether_it_changed_the_screen() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        // There is text before the frame.
+        assert!(eng.feed(b"text\x1b[?2026h one").dirty);
+        assert!(!eng.feed(b" frame").dirty);
+        assert_eq!(eng.recent_text(24), "text");
+        // The next one begins when the time of the first is up.
+        wait_out_a_frame();
+        assert!(eng.feed(b"\x1b[?2026h and").dirty);
+        assert_eq!(eng.recent_text(24), "text one frame");
+        // One ends and one begins. That one has all of its time before it.
+        eng.frame_since = Instant::now().checked_sub(SYNC_UPDATE_TIMEOUT / 2);
+        let now = Instant::now();
+        assert!(eng.feed(b"\x1b[?2026l\x1b[?2026h another").dirty);
+        assert_eq!(eng.recent_text(24), "text one frame and");
+        assert!(eng.frame_deadline() >= Some(now + SYNC_UPDATE_TIMEOUT));
+        assert!(eng.feed(b"\x1b[?2026l").dirty);
+        assert_eq!(eng.recent_text(24), "text one frame and another");
+        assert_eq!(eng.frame_deadline(), None);
+    }
+
+    #[test]
+    fn an_open_search_follows_what_is_on_the_screen() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(b"a needle\r\n");
+        assert_eq!(eng.search("needle", false, true).total, 1);
+        eng.feed(b"another needle\r\n");
+        assert_eq!(eng.search_matches.len(), 2);
+        eng.feed(b"\x1b[?2026hthe third needle");
+        assert_eq!(eng.search_matches.len(), 2, "that one is not there yet");
+        eng.feed(b"\x1b[?2026l");
+        assert_eq!(eng.search_matches.len(), 3);
+        // The line of the cursor stays.
+        let _ = eng.clear_scrollback();
+        assert_eq!(eng.search_matches.len(), 1);
+        let _ = eng.reset();
+        assert_eq!(eng.search_matches.len(), 0);
+    }
+
+    #[test]
+    fn a_frame_opened_over_and_over_is_not_held_longer() {
+        // A program that starts a frame with every write and ends none.
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        let started = Instant::now();
+        while started.elapsed() < 2 * SYNC_UPDATE_TIMEOUT {
+            eng.feed(b"\x1b[?2026h.");
+            std::thread::sleep(SYNC_UPDATE_TIMEOUT / 10);
+            let _ = eng.flush_stale_sync();
+        }
+        assert!(eng.recent_text(24).contains('.'), "nothing was ever shown");
+    }
+
+    #[test]
+    fn a_redraw_inside_a_frame_leaves_the_scrollback_alone() {
+        let redraws: [&[u8]; 3] = [
+            b"\x1b[?2026h\x1b[2J\x1b[3J\x1b[Hframe\r\nframe\x1b[?2026l",
+            b"\x1b[?2026h\x1b[H\x1b[2J\x1b[3Jframe\r\nframe\x1b[?2026l",
+            b"\x1b[?25;2026h\x1b[3J\x1b[H\x1b[2Jframe\r\nframe\x1b[?25;2026l",
+        ];
+        for redraw in redraws {
+            let shown = String::from_utf8_lossy(redraw).replace('\x1b', "^");
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.feed(&lines(223));
+            assert_eq!(state(&eng).2, 200);
+            // The user has scrolled up to read.
+            eng.scroll_display(50);
+            let above = eng.snapshot(true, true);
+            for _ in 0..5 {
+                eng.feed(redraw);
+            }
+            let after = eng.snapshot(true, true);
+            assert_eq!(after.history_size, 200, "{shown}");
+            assert_eq!(after.display_offset, 50, "{shown}");
+            assert_eq!(row_text(&after, 0), row_text(&above, 0), "{shown}");
+            assert_eq!(eng.recent_text(24), "frame\nframe", "{shown}");
+
+            // A clear that is no part of a frame still clears it.
+            eng.feed(b"\x1b[H\x1b[2J\x1b[3J");
+            assert_eq!(state(&eng).2, 0, "{shown}");
+        }
+    }
+
+    /// Run in a release build, with nothing else going on:
+    /// `cargo test --release -p terminal-metal --lib -- --ignored --nocapture what_the_filter_costs`
+    #[test]
+    #[ignore = "measures time, and only a release build's is worth anything"]
+    fn what_the_filter_costs() {
+        /// The shortest of some runs, the two taking turns.
+        fn times(output: &[u8]) -> (Duration, Duration) {
+            let mut fastest = (Duration::MAX, Duration::MAX);
+            for _ in 0..15 {
+                let mut eng = TerminalEngine::with_defaults(140, 47);
+                let start = Instant::now();
+                for read in output.chunks(64 * 1024) {
+                    eng.feed(read);
+                }
+                fastest.0 = fastest.0.min(start.elapsed());
+
+                let mut eng = TerminalEngine::with_defaults(140, 47);
+                let start = Instant::now();
+                for read in output.chunks(64 * 1024) {
+                    eng.processor.advance(&mut eng.term, read);
+                }
+                fastest.1 = fastest.1.min(start.elapsed());
+            }
+            fastest
+        }
+        let mut colourful = Vec::new();
+        let mut plain = Vec::new();
+        for n in 0..100_000 {
+            for word in ["error", "src/main.rs", "expected", "found"] {
+                let colour = 16 + n % 200;
+                colourful.extend_from_slice(
+                    format!("\x1b[1;38;5;{colour}m{word}\x1b[0m \x1b[4m{n}\x1b[24m ").as_bytes(),
+                );
+                plain.extend_from_slice(format!("{word} {n} ").as_bytes());
+            }
+            colourful.extend_from_slice(b"\r\n");
+            plain.extend_from_slice(b"\r\n");
+        }
+        for (name, output) in [("colourful", colourful), ("plain", plain)] {
+            let (with, without) = times(&output);
+            let cost = with.as_secs_f64() / without.as_secs_f64();
+            let mib = output.len() as f64 / f64::from(1 << 20);
+            println!(
+                "{name}: {:.0} MiB/s, {:.0} MiB/s without the filter, {cost:.3} times the time",
+                mib / with.as_secs_f64(),
+                mib / without.as_secs_f64(),
+            );
+            assert!(cost < 1.1, "{name}: {cost:.3}");
+        }
+    }
+
+    #[test]
+    fn a_clear_inside_a_frame_leaves_what_any_clear_leaves() {
+        let (cols, rows) = (20, 6);
+        let mut checked = 0;
+        for screen in ["", "\x1b[?1049h"] {
+            for margins in ["", "\x1b[1;4r", "\x1b[2;4r", "\x1b[3;5r"] {
+                for origin in ["", "\x1b[?6h"] {
+                    // The first column, one in the middle, the last one, and
+                    // the last one with a character in it, so that the next
+                    // one wraps.
+                    for column in ["", "\x1b[7G", "\x1b[20G", "\x1b[20Gx"] {
+                        for row in 1..=rows {
+                            let before = format!(
+                                "{screen}{}{margins}{origin}\x1b[{row}d{column}\x1b[44m",
+                                "x".repeat(cols * rows),
+                            );
+                            let after = |clear: &str| {
+                                let mut eng = TerminalEngine::new(cols, rows, 1_000);
+                                eng.feed(before.as_bytes());
+                                let (_, cursor, above) = state(&eng);
+                                eng.feed(clear.as_bytes());
+                                let cleared = eng.snapshot(true, true);
+                                // Where the next character goes.
+                                eng.feed(b"y");
+                                (cursor, above, cleared, state(&eng))
+                            };
+                            let (cursor, above, cleared, written) =
+                                after("\x1b[?2026h\x1b[2J\x1b[?2026l");
+                            // See `CLEAR_IN_PLACE` for this one.
+                            if cursor.1 == 1 && margins.len() > 2 && !margins.contains("[1;") {
+                                continue;
+                            }
+                            let (.., any, written_after_any) = after("\x1b[2J");
+                            let looks = |snap: &RenderSnapshot| -> Vec<_> {
+                                snap.cells.iter().map(|cell| (cell.ch, cell.bg)).collect()
+                            };
+                            let shown = before.replace('\x1b', "^");
+                            assert_eq!(looks(&cleared), looks(&any), "{shown}");
+                            assert!(cleared.cells.iter().all(|cell| cell.ch == ' '));
+                            assert_eq!((cleared.cursor.col, cleared.cursor.row), cursor);
+                            assert_eq!(cleared.history_size, above, "{shown}");
+                            assert_eq!(written.0, written_after_any.0, "{shown}");
+                            assert_eq!(written.1, written_after_any.1, "{shown}");
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 300, "{checked}");
+    }
+
+    #[test]
+    fn a_clear_at_the_prompt_is_no_redraw() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(&lines(100));
+        // A program died in the middle of a frame.
+        eng.feed(b"\x1b[?2026hhalf of");
+        let _ = eng.on_shell_mark(&ShellMark::PromptStart { integration: None });
+        assert_eq!(state(&eng).2, 77);
+        eng.feed(b"$ clear\r\n\x1b[H\x1b[2J\x1b[3J");
+        assert_eq!(state(&eng), (String::new(), (0, 0), 0));
+    }
+
+    #[test]
+    fn a_reset_forgets_the_sequence_the_output_was_in() {
+        for half in [&b"\x1b[?47"[..], b"\x1b]0;a title", b"\xe4\xb8", b"\x1b"] {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.feed(half);
+            let _ = eng.reset();
+            eng.feed(b"hello");
+            assert_eq!(eng.recent_text(24), "hello", "{half:?}");
+            assert!(!eng.in_alt_screen());
+        }
+    }
+
+    #[test]
+    fn a_read_that_ends_inside_a_character_costs_none() {
+        let text = "привет и пока, é à\r\né\r\nà 中文 b😀c é中 ü\x1b[1m中\x1b[m";
+        let whole = {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.feed(text.as_bytes());
+            eng.recent_text(24)
+        };
+        assert_eq!(whole, "привет и пока, é à\né\nà 中文 b😀c é中 ü中");
+        for cut in 1..text.len() {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            let (first, second) = text.as_bytes().split_at(cut);
+            eng.feed(first);
+            eng.feed(second);
+            assert_eq!(eng.recent_text(24), whole, "cut at {cut}");
+        }
+        for read in 1..6 {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            for bytes in text.as_bytes().chunks(read) {
+                eng.feed(bytes);
+            }
+            assert_eq!(eng.recent_text(24), whole, "reads of {read}");
+        }
+    }
+
+    /// What a coding agent writes: `replies` answers that stay on the screen,
+    /// and under them a live part of four rows that is drawn again and again,
+    /// a frame each time. Every third answer comes after a full redraw, as
+    /// when the window has got another size, and after the fifth the user
+    /// looks at a file in a pager of the old school.
+    fn agent_session(replies: usize) -> Vec<u8> {
+        let mut out = lines(120);
+        out.extend_from_slice(b"\x1b[?2004h\x1b[?1004h\x1b[?25l");
+        let mut say = |text: String| out.extend_from_slice(text.as_bytes());
+        for reply in 1..=replies {
+            say("\x1b[?2026h".into());
+            if reply % 3 == 0 {
+                say(format!("\x1b[2J\x1b[3J\x1b[Hredraw before {reply}\r\n"));
+            }
+            say(format!(
+                "\x1b[38;2;215;119;87m\u{23fa}\x1b[39m reply {reply}: \x1b[1mread\x1b[22m \
+                 \x1b]8;;file:///srv/{reply}\x1b\\src/é{reply}.rs\x1b]8;;\x1b\\ 中文 \u{1f600}\r\n"
+            ));
+            for step in 0..6 {
+                if step > 0 {
+                    say("\x1b[?2026h\x1b[4A\x1b[G".into());
+                }
+                say(format!("\x1b[2K\x1b[2mthinking {step}\x1b[22m\r\n"));
+                say("\x1b[2K\u{256d}\u{2500}\u{2500}\u{256e}\r\n\x1b[2K> \r\n".into());
+                say(format!("\x1b[2K{reply}.{step}\x1b[K\r\n"));
+                say(if step % 2 == 0 {
+                    "\x1b[?2026l"
+                } else {
+                    "\x1b[?25;2026l"
+                }
+                .into());
+                say("\x1b[?25l".into());
+            }
+            say("\x1b[4A\x1b[G\x1b[J".into());
+            if reply == 5 {
+                say("\x1b7\x1b[?47h\x1b[H\x1b[2Jpage one\x1b[24;1H:\x1b[2J\x1b[?47l\x1b8".into());
+                say("\x1b[!p\x1b[?3;4l\x1b[4l\x1b>".into());
+            }
+        }
+        say("\x1b[?2004l\x1b[?1004l\x1b[?25h$ ".into());
+        out
+    }
+
+    #[test]
+    fn how_the_output_is_cut_into_reads_makes_no_difference_to_the_terminal() {
+        let session = agent_session(40);
+        let ends = [64 * 1024, 7, 1].map(|read| {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            for bytes in session.chunks(read) {
+                eng.feed(bytes);
+            }
+            let snap = eng.snapshot(true, true);
+            let cells: Vec<_> = snap
+                .cells
+                .iter()
+                .map(|cell| (cell.col, cell.row, cell.ch, cell.fg, cell.bg, cell.bold))
+                .collect();
+            (eng.recent_text(10_000), state(&eng), eng.mode(), cells)
+        });
+        let [whole, sevens, ones] = &ends;
+        assert_eq!(whole.0, sevens.0);
+        assert_eq!(whole.0, ones.0);
+        assert!(whole == sevens && whole == ones);
+
+        // What was in the scrollback is still there. What the agent has
+        // drawn over is nowhere, and nor is the page of the pager.
+        let text = &whole.0;
+        let earlier = String::from_utf8(lines(90)).expect("text");
+        assert!(text.starts_with(&earlier.replace("\r\n", "\n")), "{text}");
+        assert_eq!(text.matches("redraw before").count(), 1, "{text}");
+        assert!(!text.contains("thinking") && !text.contains("page one"));
+        assert!(text.ends_with("中文 \u{1f600}\n$"), "{text}");
+    }
+
+    fn row_text(snap: &RenderSnapshot, row: u16) -> String {
+        snap.cells
+            .iter()
+            .filter(|cell| cell.row == row)
+            .map(|cell| cell.ch)
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    #[test]
+    fn what_tput_init_writes_leaves_the_screen_alone() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(&lines(30));
+        eng.feed(b"$ tput init\r\n");
+        let before = state(&eng);
+        // For xterm-256color.
+        eng.feed(b"\x1b[!p\x1b[?3;4l\x1b[4l\x1b>");
+        assert_eq!(state(&eng), before);
+        // A program that asks for 132 columns does not get them either.
+        eng.feed(b"\x1b[?3h");
+        assert_eq!((state(&eng), eng.cols()), (before, 80));
     }
 
     #[test]
