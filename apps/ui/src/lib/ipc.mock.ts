@@ -637,12 +637,11 @@ function emitMockSessionFixture(sessionId: string): void {
     "\x1b[32manthony@tethra-vm\x1b[0m:\x1b[34m~/srv/tethra\x1b[0m$ ";
 
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const scanner = new ShellMarkScanner(TEST_MARK_KEY);
   const data = (text: string) => {
-    emitTerminal(sessionId, {
-      kind: "data",
-      data: b64Terminal(text),
-      dropped: false,
-    });
+    for (const event of pumpOutput(new TextEncoder().encode(text), scanner)) {
+      emitTerminal(sessionId, event);
+    }
   };
   const block = (
     phase: "promptStart" | "commandStart" | "outputStart" | "commandEnd",
@@ -1275,7 +1274,9 @@ export type NativeTerminalUiEvent =
   | { kind: "resized"; sessionId: string; cols: number; rows: number }
   | { kind: "cwd"; sessionId: string; cwd: string }
   | { kind: "gitBranch"; sessionId: string; branch: string }
-  | { kind: "action"; sessionId: string; action: NativeTerminalAction };
+  | { kind: "action"; sessionId: string; action: NativeTerminalAction }
+  /** The session's view stopped drawing; its terminal state is intact. */
+  | { kind: "renderFault"; sessionId: string };
 
 export function openTerminal(
   hostId: string,
@@ -1370,33 +1371,36 @@ export function openLocalTerminal(
   _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<string> {
   const sessionId = uid("local");
-  queueMicrotask(() => {
+  // The app has to know the session before its first output arrives.
+  setTimeout(() => {
     emitTerminal(sessionId, {
       kind: "data",
-      data: "\r\n\x1b[36mmock-local\x1b[0m$ ",
+      data: b64Terminal("\r\n\x1b[36mmock-local\x1b[0m$ "),
       dropped: false,
     });
-  });
+  }, 80);
   return Promise.resolve(sessionId);
 }
 
 export function nativeTerminalAvailable(): Promise<boolean> {
-  return Promise.resolve(false);
+  return Promise.resolve(mockNativeTerminalIsAvailable);
 }
 
 export function nativeTerminalAttach(
-  _sessionId: string,
-  _rect: NativeTerminalRect,
-  _visible: boolean,
+  sessionId: string,
+  rect: NativeTerminalRect,
+  visible: boolean,
 ): Promise<[number, number]> {
+  mockNativeTerminalFrames.push({ call: "attach", sessionId, rect, visible });
   return Promise.resolve([80, 24]);
 }
 
 export function nativeTerminalSetFrame(
-  _sessionId: string,
-  _rect: NativeTerminalRect,
-  _visible: boolean,
+  sessionId: string,
+  rect: NativeTerminalRect,
+  visible: boolean,
 ): Promise<[number, number]> {
+  mockNativeTerminalFrames.push({ call: "frame", sessionId, rect, visible });
   return Promise.resolve([80, 24]);
 }
 
@@ -1409,8 +1413,9 @@ export function nativeTerminalFocus(_sessionId: string): Promise<void> {
 }
 
 export function nativeTerminalUpdateConfig(
-  _config: NativeTerminalConfig,
+  config: NativeTerminalConfig,
 ): Promise<void> {
+  mockNativeTerminalConfigs.push(config);
   return Promise.resolve();
 }
 
@@ -1480,13 +1485,27 @@ export function onTerminalEvent(
   });
 }
 
-export function suppressPtyUserInput(_durationMs = 800): void {}
+// As in ipc.ts: while an insert is in flight, input that is not forced is
+// dropped.
+let ptyUserInputSuppressedUntil = 0;
+
+export function suppressPtyUserInput(durationMs = 800): void {
+  ptyUserInputSuppressedUntil = Math.max(
+    ptyUserInputSuppressedUntil,
+    Date.now() + durationMs,
+  );
+}
 
 export function sendTerminalInput(
   sessionId: string,
   data: Uint8Array,
-  _options?: { force?: boolean },
+  options?: { force?: boolean },
 ): Promise<void> {
+  if (!options?.force && Date.now() < ptyUserInputSuppressedUntil) {
+    return Promise.resolve();
+  }
+  ptyWrites.push({ sessionId, data: btoa(String.fromCharCode(...data)) });
+  if (!answerInput) return Promise.resolve();
   const text = new TextDecoder().decode(data);
   // Terminal data events carry base64 (matches the Tauri backend).
   emitTerminal(sessionId, {
@@ -1955,6 +1974,50 @@ export function vaultNoteActivity(): Promise<void> {
 export function mockVaultActivityNotes(): number {
   return vaultActivityNotes;
 }
+
+export type PaneState = import("./generated/PaneState").PaneState;
+export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
+
+/** What a host that cannot say anything about a pane answers. */
+const UNKNOWN_PANE: PaneStateDto = {
+  state: "unknown",
+  command: "",
+  cwd: "",
+  cursor: [0, 0],
+  size: [0, 0],
+  historySize: 0,
+  sessionCreated: 0,
+  bracketedPaste: null,
+  shellMarks: false,
+};
+
+const paneAnswers = new Map<string, Partial<PaneStateDto> | Error>();
+const paneStateQueries: string[] = [];
+
+/** The mock host knows nothing about a pane until a test tells it. */
+export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
+  paneStateQueries.push(sessionId);
+  const answer = paneAnswers.get(sessionId);
+  if (answer instanceof Error) return Promise.reject(answer);
+  return Promise.resolve({ ...UNKNOWN_PANE, ...answer });
+}
+
+/**
+ * Mock only: what the host says about the pane behind `sessionId` from now
+ * on. An `Error` makes the question fail, `null` forgets the answer.
+ */
+export function mockSetPaneState(
+  sessionId: string,
+  answer: Partial<PaneStateDto> | Error | null,
+): void {
+  if (answer === null) paneAnswers.delete(sessionId);
+  else paneAnswers.set(sessionId, answer);
+}
+
+/** Mock only: the sessions whose pane the app has asked about, in order. */
+export function mockPaneStateQueries(): string[] {
+  return [...paneStateQueries];
+}
 // endregion: sessions
 
 // region: term-core
@@ -1964,6 +2027,27 @@ export function mockVaultActivityNotes(): number {
 // endregion: appearance
 
 // region: metal
+let mockNativeTerminalIsAvailable = false;
+
+/**
+ * Says whether this machine has the native engine. It has none until a test
+ * says so, which it must do before the app asks: the app asks once.
+ */
+export function setMockNativeTerminalAvailable(value: boolean): void {
+  mockNativeTerminalIsAvailable = value;
+}
+
+/** Every rectangle a native view was given, in order. */
+export const mockNativeTerminalFrames: Array<{
+  call: "attach" | "frame";
+  sessionId: string;
+  rect: NativeTerminalRect;
+  visible: boolean;
+}> = [];
+
+/** Every configuration the native engine was given, in order. */
+export const mockNativeTerminalConfigs: NativeTerminalConfig[] = [];
+
 /**
  * What `nativeTerminalSetVisible` last asked for, per session. The mock has
  * no native views, so this is all that a hide or a show leaves behind, and
@@ -1978,9 +2062,61 @@ export function nativeTerminalSetVisible(
   mockNativeTerminalVisibility.set(sessionId, visible);
   return Promise.resolve();
 }
+
+export type NativePasteOutcome =
+  import("./generated/NativePasteOutcomeDto").NativePasteOutcomeDto;
+export type NativePasteReason =
+  import("./generated/NativePasteReasonDto").NativePasteReasonDto;
+
+/**
+ * What `nativeTerminalPasteChecked` was called with, and the answers a test
+ * has lined up for it. The mock has no native engine: with no answer lined up
+ * it says there is no such session.
+ */
+export const mockNativePaste: {
+  calls: Array<{
+    sessionId: string;
+    text: string | null;
+    confirmed: NativePasteReason[];
+  }>;
+  answers: NativePasteOutcome[];
+} = { calls: [], answers: [] };
+
+export function nativeTerminalPasteChecked(
+  sessionId: string,
+  text: string | null,
+  confirmed: NativePasteReason[],
+): Promise<NativePasteOutcome> {
+  mockNativePaste.calls.push({ sessionId, text, confirmed: [...confirmed] });
+  return Promise.resolve(
+    mockNativePaste.answers.shift() ?? { kind: "noSession" },
+  );
+}
+
+export type NativeOsc52Policy = "off" | "write" | "readWrite";
+export type NativeClipboardNotice =
+  import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
+export type NativeClipboardEvent = {
+  kind: "clipboard";
+  sessionId: string;
+  notice: NativeClipboardNotice;
+};
 // endregion: metal
 
 // region: verification
+/**
+ * What the app sent to each shell, and a switch for a test that feeds the
+ * shell's own output: while it is off, input is neither echoed nor answered.
+ */
+const ptyWrites: { sessionId: string; data: string }[] = [];
+let answerInput = true;
+if (typeof window !== "undefined") {
+  const w = window as unknown as Record<string, unknown>;
+  w.__tethraPtyWrites = () => ptyWrites.slice();
+  w.__tethraAnswerInput = (on: boolean) => {
+    answerInput = on;
+  };
+}
 // endregion: verification
 
 // region: other

@@ -627,6 +627,27 @@ mod tests {
         assert!(ui.marks().is_empty());
     }
 
+    #[test]
+    fn a_long_mark_is_a_mark_and_no_bell() {
+        // The BEL that ends a command mark ends it, however long the command
+        // line in it is. Read as a bell it would say that the program that is
+        // just starting waits for an answer.
+        for length in [100, 500, 4000] {
+            let mut read = b"\x1b]133;C;cmdline_url=".to_vec();
+            read.extend(std::iter::repeat_n(b'a', length));
+            read.push(0x07);
+            let mut pump = Pump::new(None);
+            let mut ui = Recorder::default();
+            pump.push(&read, &mut ui);
+            let kinds: Vec<&str> = ui
+                .events
+                .iter()
+                .map(|(_, event)| event["kind"].as_str().unwrap())
+                .collect();
+            assert_eq!(kinds, ["block"], "{length} characters of command line");
+        }
+    }
+
     // The shared vector file: what the pump emits for each stream, and where.
 
     const VECTORS: &str =

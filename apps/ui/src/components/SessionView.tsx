@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Folder, GitBranch } from "lucide-react";
+import { SessionContextBar } from "./SessionContextBar";
 import type { HostSummaryDto } from "../lib/ipc";
 import {
   getTerminalBlocksUi,
@@ -10,7 +10,7 @@ import {
   setBlockSessionContext,
   subscribeBlockChanges,
 } from "../terminal/blocks";
-import { focusTerminal } from "../terminal/registry";
+import { settleSessionFocus } from "../terminal/input/focus";
 import { isNativeMetalSession } from "../terminal/nativeMetal";
 import { PromptPanel } from "./PromptPanel";
 import { TerminalView } from "../terminal/TerminalView";
@@ -72,7 +72,6 @@ export function SessionView({
   if (sessionStartedAt) {
     metaParts.push(`up ${formatUptime(sessionStartedAt)}`);
   }
-  if (host) metaParts.push(host.hostname);
 
   const [blocksUi, setBlocksUi] = useState(() => getTerminalBlocksUi());
   useEffect(() => subscribeTerminalBlocksUi(setBlocksUi), []);
@@ -89,7 +88,7 @@ export function SessionView({
   }, [sessionId]);
   useEffect(() => {
     if ((!blocksUi || screenApp) && active && (visible ?? true)) {
-      focusTerminal(sessionId);
+      settleSessionFocus(sessionId, true);
     }
   }, [blocksUi, screenApp, active, visible, sessionId]);
 
@@ -144,34 +143,21 @@ export function SessionView({
             active={active && connected && (visible ?? true)}
             cwd={cwd}
             gitBranch={gitBranch}
+            hostLabel={host?.label ?? host?.hostname}
+            connection={connected ? "connected" : "connecting"}
             meta={metaParts.length > 0 ? metaParts.join(" · ") : undefined}
             onPaste={onPaste}
           />
         )
       ) : (
-        <div className="flex h-7 shrink-0 items-center gap-2 border-t border-line/60 bg-rail px-3 font-mono text-[11px] text-fg-subtle">
-          {cwd ? (
-            <span className="flex min-w-0 items-center gap-1.5 truncate text-fg-muted">
-              <Folder size={10} strokeWidth={2} className="shrink-0 text-fg-subtle" />
-              <span className="truncate">{cwd}</span>
-            </span>
-          ) : null}
-          {gitBranch ? (
-            <span className="flex shrink-0 items-center gap-1 text-[#8bb8ff]">
-              <GitBranch size={10} strokeWidth={2} />
-              {gitBranch}
-            </span>
-          ) : null}
-          <span className="flex-1" />
-          <span className="hidden text-fg-subtle/80 sm:inline">
-            ⌥-drag select in TUI · ⇧↵ newline
-          </span>
-          {metaParts.length > 0 ? (
-            <span className="shrink-0 text-fg-subtle">
-              {metaParts.join(" · ")}
-            </span>
-          ) : null}
-        </div>
+        <SessionContextBar
+          className="border-t border-line"
+          cwd={cwd}
+          gitBranch={gitBranch}
+          hostLabel={host?.label ?? host?.hostname}
+          connection={connected ? "connected" : "connecting"}
+          meta={metaParts.length > 0 ? metaParts.join(" · ") : undefined}
+        />
       )}
     </div>
   );
