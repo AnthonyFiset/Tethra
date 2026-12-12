@@ -5,6 +5,7 @@ import { afterEach, beforeEach, test } from "node:test";
 
 import {
   installFocusNet,
+  isUnclaimedKey,
   registerEditor,
   setTerminalAccess,
   settleSessionFocus,
@@ -214,4 +215,132 @@ test("the palette opened from a bar gives the keyboard back to the bar", async (
   palette.remove();
   page.key("keyup", "Escape");
   assert.equal(ws.focus(), "bar");
+});
+
+/** The keys, one after another, that the panel would type into the shell. */
+function typedByPanel(...keys: string[]): string[] {
+  const typed: string[] = [];
+  for (const key of keys) {
+    const event = page.key("keydown", key);
+    if (isUnclaimedKey(event as unknown as KeyboardEvent)) typed.push(key);
+    page.key("keyup", key);
+  }
+  return typed;
+}
+
+const KEYS = ["Enter", "Tab", " ", "Escape", "Backspace", "x"];
+
+test("a key pressed on a button is the button's, never the shell's", () => {
+  const { button } = openBar(ws.surface);
+  button.focus();
+  assert.deepEqual(typedByPanel(...KEYS), []);
+  assert.equal(ws.focus(), "bar button");
+
+  // The action of a notice at the top of the terminal.
+  const action = ws.surface.add("div", { role: "status" }).add("button", { "aria-label": "action" });
+  action.focus();
+  assert.deepEqual(typedByPanel(...KEYS), []);
+  assert.equal(ws.focus(), "action");
+
+  // A button that has nothing to do with a session.
+  ws.more.focus();
+  assert.deepEqual(typedByPanel(...KEYS), []);
+  assert.equal(ws.focus(), "More actions");
+});
+
+test("a key pressed while nothing has focus is typing for the session", () => {
+  for (const key of KEYS) {
+    ws.editor.blur();
+    assert.equal(ws.focus(), "nobody");
+    assert.deepEqual(typedByPanel(key), [key]);
+    assert.equal(ws.focus(), "editor");
+  }
+  // Focus was left on something the user cannot see.
+  page.body.add("div", { "aria-hidden": "true" }).add("button").focus();
+  assert.deepEqual(typedByPanel("x"), ["x"]);
+  // The editor types its own keys.
+  assert.equal(ws.focus(), "editor");
+  assert.deepEqual(typedByPanel(...KEYS), []);
+});
+
+test("no key is typed into the shell while a dialog, a menu or a password field is open", () => {
+  const layers: Array<Record<string, string>> = [
+    { role: "dialog" },
+    { role: "alertdialog" },
+    { role: "menu" },
+    { "data-command-palette": "" },
+  ];
+  for (const attributes of layers) {
+    const layer = page.body.add("div", attributes);
+    ws.editor.blur();
+    assert.deepEqual(typedByPanel(...KEYS), [], JSON.stringify(attributes));
+    assert.equal(ws.focus(), "nobody");
+    layer.remove();
+  }
+  const secret = page.body.add("input", { type: "password" });
+  ws.editor.blur();
+  assert.deepEqual(typedByPanel(...KEYS), []);
+  secret.remove();
+  assert.deepEqual(typedByPanel("x"), ["x"]);
+});
+
+test("the Escape that closes a menu is not typed, whichever listener runs first", () => {
+  const menu = page.body.add("div", { role: "menu" });
+  ws.editor.blur();
+  // The menu's own listener has removed it by the time the panel's asks.
+  const event = page.key("keydown", "Escape");
+  menu.remove();
+  assert.equal(isUnclaimedKey(event as unknown as KeyboardEvent), false);
+});
+
+test("no key is typed into the shell while a bar waits with its field off", () => {
+  const { bar, field } = openBar(ws.column);
+  field.setDisabled(true);
+  assert.equal(ws.focus(), "nobody");
+  assert.deepEqual(typedByPanel(...KEYS), []);
+  bar.remove();
+  assert.deepEqual(typedByPanel("x"), ["x"]);
+});
+
+test("a click on a button is not a choice of where to type, in either engine", async () => {
+  for (const engine of ["webkit", "chromium"] as const) {
+    page.engine = engine;
+    ws.running = false;
+    ws.editor.focus();
+    await page.click(ws.more);
+    assert.equal(ws.focus(), "editor", engine);
+
+    ws.running = true;
+    ws.terminal.focus();
+    await page.click(ws.more);
+    assert.equal(ws.focus(), "terminal", engine);
+
+    // Nor does a button that was clicked keep the keyboard from its own bar.
+    const { bar, button } = openBar(ws.surface);
+    await page.click(button);
+    assert.equal(ws.focus(), "bar", engine);
+    bar.remove();
+  }
+});
+
+test("a button that is pressed with the keyboard keeps it", async () => {
+  for (const engine of ["webkit", "chromium"] as const) {
+    page.engine = engine;
+    const { bar, button } = openBar(ws.surface);
+    // A click first: what it leaves behind must not count later.
+    await page.click(button);
+    button.focus();
+    await page.pressFocused(" ");
+    await page.pressFocused("Enter");
+    assert.equal(ws.focus(), "bar button", engine);
+    bar.remove();
+  }
+});
+
+test("a field that is clicked keeps the keyboard", async () => {
+  const { bar, field } = openBar(ws.surface);
+  ws.editor.focus();
+  await page.click(field);
+  assert.equal(ws.focus(), "bar");
+  bar.remove();
 });

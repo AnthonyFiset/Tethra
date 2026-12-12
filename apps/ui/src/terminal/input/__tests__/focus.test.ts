@@ -1,13 +1,14 @@
 // Who gets the keyboard (../focus.ts). The decisions are pure functions and
 // are checked here in full; picking a session's input target is checked with
 // stand-ins for the editor's textarea and for the terminal registry. What the
-// listeners do in a real page is checked in WebKit, not here.
+// listeners do with the events of a page is checked in focusNet.test.ts.
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
 import {
   focusSessionInput,
   focusSessionInputAfterEvent,
+  isSessionKey,
   netDecision,
   registerEditor,
   releaseSessionFocus,
@@ -78,6 +79,24 @@ test("the net: each reason to stay out, one at a time", () => {
   assert.equal(netDecision({ ...lost, rememberedUsable: false, activePanel: false }), "skip");
   // No element is remembered, but the visible session has a panel.
   assert.equal(netDecision({ ...lost, rememberedUsable: false, activePanel: true }), "restore");
+});
+
+test("a key belongs to a session on its own input, or on the page with nothing open", () => {
+  for (const overlayOpen of BOOLS)
+    for (const barOpen of BOOLS) {
+      // Its editor or its terminal has the keyboard: the key is its own.
+      assert.equal(isSessionKey({ aim: "session", overlayOpen, barOpen }), true);
+      // A button, a field, a tab has it: never the session's.
+      assert.equal(isSessionKey({ aim: "elsewhere", overlayOpen, barOpen }), false);
+    }
+  // Nothing has it: typing for the session, unless something open has the better claim.
+  const page = { aim: "page", overlayOpen: false, barOpen: false } as const;
+  assert.equal(isSessionKey(page), true);
+  // Settings, the palette, a menu, the lock screen.
+  assert.equal(isSessionKey({ ...page, overlayOpen: true }), false);
+  // Find or Assist, while its field is switched off.
+  assert.equal(isSessionKey({ ...page, barOpen: true }), false);
+  assert.equal(isSessionKey({ ...page, overlayOpen: true, barOpen: true }), false);
 });
 
 test("a phase change takes focus only from the session itself or from nobody", () => {

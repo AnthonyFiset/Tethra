@@ -11,6 +11,13 @@
 // - `releaseSessionFocus` takes the keyboard away from a session whose pane
 //   the user no longer types in.
 // - The focus net notices that nobody has the keyboard and gives it back.
+// - `isUnclaimedKey` tells the panel which keys to type although its editor
+//   does not have the keyboard.
+//
+// One rule holds for every key press: it belongs to a session only when focus
+// is on the session's editor or terminal, or on the page itself with no dialog
+// or menu open. While anything else has focus the key is meant for that, for a
+// button as much as for a field.
 //
 // The net exists because of one browser behaviour: when the focused element
 // is removed from the page, WebKit fires neither `blur` nor `focusout`. Focus
@@ -244,6 +251,66 @@ export function settleSessionFocus(sessionId: string, activated = false): InputF
   return decision === "take" ? focusSessionInput(sessionId) : "none";
 }
 
+// ---------------------------------------------------- whose key press it is
+
+/**
+ * Where a key press lands: on a session's editor or terminal, on the page
+ * itself because nothing the user can see has focus, or on something else
+ * that has it.
+ */
+export type KeyAim = "session" | "page" | "elsewhere";
+
+export interface KeyState {
+  aim: KeyAim;
+  /** An overlay or a field that takes a secret is on the page. */
+  overlayOpen: boolean;
+  /** Find or Assist is open and the keyboard is still its own: see `barField`. */
+  barOpen: boolean;
+}
+
+/**
+ * Whether a key press belongs to a session. One that lands on nothing is
+ * typing for the session that is on screen, unless a dialog, a menu or an
+ * open bar has the better claim to it. One that lands on a button never is:
+ * Enter presses the button and Tab leaves it, and neither may reach a shell.
+ */
+export function isSessionKey(s: KeyState): boolean {
+  if (s.aim !== "page") return s.aim === "session";
+  return !s.overlayOpen && !s.barOpen;
+}
+
+function keyAim(target: EventTarget | null): KeyAim {
+  if (isTerminalTarget(target)) return "session";
+  if (!(target instanceof Element)) return "page";
+  if (target === document.body || target === document.documentElement) return "page";
+  return target.closest(HIDDEN_PANE) === null ? "elsewhere" : "page";
+}
+
+/** The state `isSessionKey` decides on. The page is searched for overlays only when that matters. */
+function keyState(event: KeyboardEvent): KeyState {
+  const aim = keyAim(event.target);
+  if (aim !== "page") return { aim, overlayOpen: false, barOpen: false };
+  return { aim, overlayOpen: overlayOpen(), barOpen: openBarField() !== null };
+}
+
+/** The key-downs that landed on nothing and belong to the session on screen. */
+const unclaimed = new WeakSet<Event>();
+
+/**
+ * For a listener that types keys into the session on behalf of the whole
+ * window: whether this key-down landed on nothing and belongs to the session.
+ * A repeat of a held key never does. The press began in something that has
+ * closed since, like the Escape that closed a bar; a key held from the start
+ * repeats in the editor, which its first key-down focused.
+ *
+ * The answer is settled before any other handler runs. A menu that closes on
+ * Escape is gone by the time the next listener looks, and the Escape would
+ * pass for one that nothing had a claim to.
+ */
+export function isUnclaimedKey(event: KeyboardEvent): boolean {
+  return unclaimed.has(event);
+}
+
 // ------------------------------------------------------------ the focus net
 
 export interface NetState {
@@ -287,6 +354,8 @@ let remembered: HTMLElement | null = null;
 let overlayHadFocus = false;
 /** What had focus last outside every overlay. */
 let focusedOutside: EventTarget | null = null;
+/** The pointer went down and its click is not over: the button, if any, that took focus from that. */
+let press: { button: EventTarget | null } | null = null;
 
 /**
  * The field of a bar above the session, Find or Assist, that the user was
@@ -380,8 +449,12 @@ function onFocusIn(event: FocusEvent): void {
   }
   focusedOutside = target;
   if (!isTerminalTarget(target)) {
-    if (isTextEntryTarget(target)) barField = target as HTMLElement;
-    else if (barField !== null && !inBarOf(barField, target as Node)) barField = null;
+    if (isTextEntryTarget(target)) {
+      barField = target as HTMLElement;
+    } else {
+      if (press !== null) press.button = target;
+      if (barField !== null && !inBarOf(barField, target as Node)) barField = null;
+    }
     return;
   }
   barField = null;
@@ -398,11 +471,12 @@ function onFocusIn(event: FocusEvent): void {
 }
 
 /**
- * Gives the keyboard back when nobody has it. `opener` is a button that has
- * focus without the user having put it there: it counts as nobody.
+ * Gives the keyboard back when nobody has it. `button` is one that has focus
+ * without the user having chosen to type there, because it was clicked or
+ * because its menu closed: it counts as nobody.
  */
-function runNet(metaKey: boolean, heldKey = false, opener: EventTarget | null = null): void {
-  if (!nobodyHasFocus() && document.activeElement !== opener) return;
+function runNet(metaKey: boolean, heldKey = false, button: EventTarget | null = null): void {
+  if (!nobodyHasFocus() && document.activeElement !== button) return;
   // An open bar comes first. A field that is switched off does not take
   // focus, and then nobody has it until the bar's answer is there.
   let direct = openBarField();
@@ -430,12 +504,18 @@ function runNet(metaKey: boolean, heldKey = false, opener: EventTarget | null = 
 }
 
 function onKey(event: KeyboardEvent): void {
+  if (event.type === "keydown" && !event.repeat) {
+    press = null;
+    const state = keyState(event);
+    if (state.aim === "page" && isSessionKey(state)) unclaimed.add(event);
+  }
   // The key-up that follows an Escape which closed a bar is what restores
   // focus, so the key after it is not lost.
   runNet(event.metaKey || event.key === "Meta", event.type === "keydown" && event.repeat);
 }
 
 function onPress(event: PointerEvent): void {
+  press = { button: null };
   const target = event.target;
   if (barField === null || !(target instanceof Element)) return;
   if (target.closest(OVERLAY) === null && !inBarOf(barField, target)) barField = null;
@@ -443,8 +523,14 @@ function onPress(event: PointerEvent): void {
 
 function onPointer(): void {
   // A click that closes something removes the focused field inside its click
-  // handler: look one frame later.
-  requestAnimationFrame(() => runNet(false));
+  // handler: look one frame later. WebKit does not focus a button that is
+  // clicked. Other engines do, but the user did not choose to type there. A
+  // button that is pressed with the keyboard has focus for a reason.
+  const button = press?.button ?? null;
+  requestAnimationFrame(() => {
+    press = null;
+    runNet(false, false, button);
+  });
 }
 
 /** Where the installed net keeps the function that removes it, one per window. */

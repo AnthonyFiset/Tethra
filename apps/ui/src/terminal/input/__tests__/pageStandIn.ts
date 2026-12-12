@@ -252,6 +252,15 @@ export class StandInPage {
     await this.frame();
   }
 
+  /** Presses the button that has focus with the keyboard: a click without a pointer. */
+  async pressFocused(key: "Enter" | " "): Promise<void> {
+    const button = this.document.activeElement;
+    this.key("keydown", key);
+    this.#window.send("click", this.#event("click", button));
+    this.key("keyup", key);
+    await this.frame();
+  }
+
   /** Waits until what was asked for the next frame has run. */
   frame(): Promise<void> {
     return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));

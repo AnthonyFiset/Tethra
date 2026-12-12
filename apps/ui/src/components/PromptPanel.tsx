@@ -24,7 +24,7 @@ import {
   type PanelConnection,
 } from "../terminal/input/panelState";
 import {
-  isTextEntryTarget,
+  isUnclaimedKey,
   registerEditor,
   releaseSessionFocus,
   settleSessionFocus,
@@ -613,19 +613,14 @@ export function PromptPanel({
     return () => window.cancelAnimationFrame(id);
   }, [active, view.editorShown, sessionId]);
 
-  // Typing anywhere (outside real inputs) routes into the prompt box.
+  // Typing while nothing has focus goes into the prompt box. A key that a
+  // field, a button, a dialog or a menu has a claim to is left to it, and one
+  // aimed at the editor is handled by the editor's own onKeyDown.
   useEffect(() => {
     if (!active || !view.editorShown) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      // A field's own key, or one already handled by the editor's onKeyDown.
-      if (isTextEntryTarget(event.target)) return;
-      // A held key that repeats out here began in something that has since
-      // closed, like the Escape that closed a bar: it is not typing for the
-      // session. A key held from the start repeats in the editor, which its
-      // first key-down focused.
-      if (event.repeat) return;
+      if (event.defaultPrevented || !isUnclaimedKey(event)) return;
 
       if (handleLocalCommandKey(event)) {
         event.preventDefault();
