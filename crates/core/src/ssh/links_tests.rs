@@ -317,6 +317,31 @@ async fn a_connection_that_has_gone_silent_holds_a_command_up_for_seconds() {
     assert_eq!(server.seen().logins(), 2);
 }
 
+/// A command that has waited for long may have next to no time left when it gets
+/// its turn. That the host does not answer by then says nothing about it.
+#[tokio::test]
+async fn a_command_that_is_short_of_time_gives_no_connection_up() {
+    let server = TestServer::start_slow().await;
+    let (manager, host_id) = server.client().await;
+    let mut pty = open(&manager, host_id).await;
+
+    let moment = Duration::from_millis(100);
+    let hurried = manager.exec_within(host_id, "echo late", moment).await;
+    assert!(hurried.is_err(), "{hurried:?}");
+
+    // The channel that came too late is closed again.
+    server.open_one_more();
+    let asked = Instant::now();
+    while server.seen().closed_channels() < 1 {
+        assert!(asked.elapsed() < SOON, "it stays open");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    server.open_one_more();
+    assert_eq!(ask(&manager, host_id, "echo next").await, "next\n");
+    assert_eq!(server.seen().logins(), 1);
+    still_echoes(&mut pty, "here").await;
+}
+
 /// Each of them finds out by itself that the connection is dead, one after the
 /// other. All but the first find a new one when they have.
 #[tokio::test]

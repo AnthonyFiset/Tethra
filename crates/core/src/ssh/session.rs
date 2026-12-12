@@ -766,8 +766,11 @@ impl SessionManager {
                 }
                 Err(NotStarted::Refused(_)) => {}
                 Err(NotStarted::Unreachable(_)) => {
+                    // Less time than a host may take proves nothing.
+                    if open_limit == ANSWER_LIMIT {
+                        self.links.retire(host.id, &link);
+                    }
                     // Another may be as dead, and as slow to tell.
-                    self.links.retire(host.id, &link);
                     break;
                 }
             }
