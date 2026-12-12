@@ -95,19 +95,19 @@ export function PasteConfirmDialog({
   const question = usePendingPaste(sessionId);
   const place = useRef<Place>({ visible, active });
   place.current = { visible, active };
+  /** The question that was on show while the terminal was the one in use. */
+  const [metInUse, setMetInUse] = useState<number>();
+  if (question && active && metInUse !== question.id) setMetInUse(question.id);
   // The user agrees to a text for the terminal they work in. Once that is
-  // another one, the home screen, or this view is gone, the answer is no.
+  // another one, the home screen, or this view is gone, the answer is no. Of
+  // two panes on screen nothing in the question says which one it is about.
+  // It is gone in the same step, before the other terminal takes the keyboard.
+  const left = !visible || (!active && question !== undefined && metInUse === question.id);
   useEffect(() => {
-    if (question && !visible) cancelPasteQuestion(sessionId);
-  }, [question, visible, sessionId]);
-  // Two panes are on screen at once, and nothing in the question says which
-  // one it is about.
-  useEffect(() => {
-    if (!active) return undefined;
-    return () => cancelPasteQuestion(sessionId);
-  }, [active, sessionId]);
+    if (question && left) cancelPasteQuestion(sessionId);
+  }, [question, left, sessionId]);
   useEffect(() => () => cancelPasteQuestion(sessionId), [sessionId]);
-  return question && visible ? <QuestionDialog question={question} place={place} /> : null;
+  return question && !left ? <QuestionDialog question={question} place={place} /> : null;
 }
 
 /** What the user has opened or ticked in one question. */
@@ -169,6 +169,11 @@ function QuestionDialog({ question, place }: QuestionDialogProps): React.JSX.Ele
   useEffect(() => {
     const timer = window.setTimeout(() => {
       drawn.current = { id, at: Date.now() };
+      // The app takes the keyboard for the prompt box when a command ends, or
+      // for the terminal when a program fills its screen. The dialog then
+      // gives it back to the control it has seen take it. It has seen none:
+      // the button had it before the dialog began to look. So it is told.
+      document.activeElement?.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
     }, 0);
     return () => window.clearTimeout(timer);
   }, [id]);
