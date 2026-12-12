@@ -1061,6 +1061,11 @@ impl Lab {
     /// (A blank row at the top is zsh's doing: its first prompt clears the
     /// screen from the home position, and tmux scrolls the row zsh had
     /// filled with its end-of-line mark into the history.)
+    ///
+    /// One row of the machine's own is left out. The bash of macOS 27 says
+    /// `bash: child setpgid (95262 to 95262): Operation not permitted` at one
+    /// in some 500 commands, with nothing of the app's loaded, and then runs
+    /// the command.
     pub fn screen(&self) -> Vec<String> {
         let text = self.tmux(&[
             "capture-pane",
@@ -1072,7 +1077,11 @@ impl Lab {
             "-E",
             "-",
         ]);
-        let rows: Vec<&str> = text.lines().map(str::trim_end).collect();
+        let rows: Vec<&str> = text
+            .lines()
+            .map(str::trim_end)
+            .filter(|row| !row.starts_with("bash: child setpgid ("))
+            .collect();
         let first = rows
             .iter()
             .position(|row| !row.is_empty())
