@@ -467,15 +467,20 @@ impl Links {
         Arc::clone(&self.hosts().entry(host_id).or_default().trying)
     }
 
-    /// Forget the connections that have no terminal on them, to one host or to
-    /// all of them, and give them out for the caller to end.
+    /// Use the connections to one host, or to all of them, for nothing new.
+    /// Those that have no terminal on them are given out for the caller to
+    /// end. The others end with their terminals.
     pub(super) fn drain(&self, host_id: Option<Uuid>) -> Vec<Arc<Link>> {
         let mut hosts = self.hosts();
         let mut drained = Vec::new();
         for (id, host) in hosts.iter_mut() {
             if host_id.is_none_or(|wanted| wanted == *id) {
-                let open = host.open.iter().filter_map(Weak::upgrade);
-                drained.extend(open.filter(|link| !link.has_terminal.load(Ordering::SeqCst)));
+                for link in host.open.iter().filter_map(Weak::upgrade) {
+                    link.is_retired.store(true, Ordering::SeqCst);
+                    if !link.has_terminal.load(Ordering::SeqCst) {
+                        drained.push(link);
+                    }
+                }
                 host.idle.clear();
             }
         }

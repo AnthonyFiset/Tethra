@@ -648,7 +648,8 @@ impl SessionManager {
     }
 
     /// End the connections that are kept for later, to one host or to all of
-    /// them: the vault was locked, or the host was deleted.
+    /// them: the vault was locked, or the host was deleted. One that has a
+    /// terminal on it ends with the terminal.
     pub async fn drain_pool(&self, host_id: Option<Uuid>) {
         let mut ending = JoinSet::new();
         for link in self.links.drain(host_id) {

@@ -668,6 +668,21 @@ async fn no_connection_outlives_the_lock() {
     assert_eq!(server.seen().logins(), 3);
 }
 
+/// The window closes the terminals of a host only after the host has been
+/// deleted, and nobody will ever ask for their connections again.
+#[tokio::test]
+async fn a_terminal_of_a_deleted_host_leaves_no_connection_behind() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let mut pty = open(&manager, host_id).await;
+
+    manager.drain_pool(Some(host_id)).await;
+    still_echoes(&mut pty, "still here").await;
+    pty.handle.close().await.expect("close");
+
+    all_connections_end(&server).await;
+}
+
 #[tokio::test]
 async fn the_connections_to_one_host_can_be_ended() {
     let server = TestServer::start().await;
