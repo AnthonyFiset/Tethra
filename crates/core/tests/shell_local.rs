@@ -14,7 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::Duration;
 
-use ssh_client_core::terminal::TMUX_INTEGRATION_VERSION;
+use ssh_client_core::terminal::{TMUX_INTEGRATION_VERSION, ssh_persistent_wrapper_command};
 use support::{
     COLS, Earlier, Hooks, Lab, Place, ROWS, ResetRules, Setup, Shell, bells, check_prompt_reset,
     find, show,
@@ -1244,5 +1244,320 @@ fn program_bell_still_reaches_the_client() {
             1,
             "{shell:?}"
         );
+    }
+}
+
+/// The servers a persistent tab can find: none, so the tab starts one, or
+/// one the last release started for a tab of either kind.
+const SERVERS: [Option<Earlier>; 3] = [None, Some(Earlier::HostTab), Some(Earlier::ProjectTab)];
+
+/// A persistent tab on a host, opened by this build.
+fn persistent_tab(shell: Shell, earlier: Option<Earlier>) -> Setup {
+    Setup {
+        earlier,
+        ..Setup::ssh(shell, Place::Tmux)
+    }
+}
+
+/// One option of the lab's tmux server as tmux reports it, whichever of its
+/// three tables holds it; `unknown` if this tmux has no such option.
+fn server_option(lab: &Lab, name: &str) -> String {
+    ["-gv", "-sv", "-gwv"]
+        .iter()
+        .find_map(|table| lab.try_tmux(&["show", table, name]))
+        .map_or_else(|| "unknown".to_owned(), |value| value.trim().to_owned())
+}
+
+/// A new server makes two of its settings from jobs in the background: they
+/// land a moment after it starts. Give them that moment, and no more than a
+/// few seconds, before looking at the server or typing at it.
+fn wait_for_server_jobs(lab: &Lab) {
+    lab.wait_until(Duration::from_secs(5), |lab| {
+        server_option(lab, "prefix") == "None" && server_option(lab, "extended-keys") == "on"
+    });
+}
+
+/// Whichever tab started the server, and whichever build, a tab this build
+/// opens leaves the server with one set of options, and takes nothing away
+/// from what is running on it: tmux stays out of sight, the marks arrive,
+/// the session is stamped, and the sessions that were there are still there.
+#[test]
+fn a_tab_leaves_every_server_with_the_same_options() {
+    const OPTIONS: [(&str, &str); 15] = [
+        ("status", "off"),
+        ("allow-passthrough", "on"),
+        ("set-clipboard", "on"),
+        ("escape-time", "0"),
+        ("focus-events", "on"),
+        ("aggressive-resize", "on"),
+        ("default-terminal", "tmux-256color"),
+        ("history-limit", "100000"),
+        ("extended-keys", "on"),
+        ("prefix", "None"),
+        ("prefix2", "None"),
+        ("monitor-bell", "on"),
+        ("visual-bell", "off"),
+        ("bell-action", "any"),
+        ("silence-action", "none"),
+    ];
+    let mut problems = Vec::new();
+    for shell in Shell::ALL {
+        for earlier in SERVERS {
+            let Some(mut lab) = Lab::open(persistent_tab(shell, earlier)) else {
+                return;
+            };
+            // The marks come through tmux, and the shell is the one that was
+            // there: a session of the last release is attached to, not
+            // replaced.
+            let turn = lab.run_line("echo \"shell=${LAB_EARLIER_SHELL:-new}\"");
+            assert_eq!(turn.sequence(), "CDAB", "{shell:?} {earlier:?}");
+            let shell_row = match earlier {
+                Some(Earlier::HostTab) => "shell=1",
+                Some(Earlier::ProjectTab) | None => "shell=new",
+            };
+            assert!(
+                lab.screen().iter().any(|row| row == shell_row),
+                "{shell:?} {earlier:?}: no row {shell_row} in\n{}",
+                lab.screen().join("\n")
+            );
+            if let Some(earlier) = earlier {
+                assert!(
+                    lab.try_tmux(&["has-session", "-t", earlier.session()])
+                        .is_some(),
+                    "{shell:?}: the session of the earlier {earlier:?} is gone"
+                );
+            }
+            let stamp = lab.tmux(&["show-options", "-qv", "-t", "lab", "@tethra_iv"]);
+            assert_eq!(
+                stamp.trim(),
+                TMUX_INTEGRATION_VERSION,
+                "{shell:?} {earlier:?}"
+            );
+            // tmux never took the screen of the tab's terminal.
+            assert!(
+                find(lab.terminal().heard_since(0), b"\x1b[?1049h").is_none(),
+                "{shell:?} {earlier:?}: tmux entered the alternate screen"
+            );
+
+            wait_for_server_jobs(&lab);
+            let overrides = server_option(&lab, "terminal-overrides");
+            let found = OPTIONS
+                .iter()
+                .map(|(name, value)| (*name, *value, server_option(&lab, name)))
+                .chain([
+                    (
+                        "truecolor overrides",
+                        "1",
+                        overrides.matches(":Tc").count().to_string(),
+                    ),
+                    (
+                        "inline overrides",
+                        "1",
+                        overrides.matches("smcup@").count().to_string(),
+                    ),
+                ]);
+            for (name, wanted, found) in found {
+                if found != wanted {
+                    problems.push(format!(
+                        "{shell:?}, server before the tab {earlier:?}: {name} is {found}, not {wanted}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The hidden tmux must take no key from the program in the tab. With tmux's
+/// own prefix, Ctrl-b never arrives, and Ctrl-b then c opens a second window
+/// that nothing in the app shows or closes.
+#[test]
+fn ctrl_b_reaches_the_program() {
+    let mut problems = Vec::new();
+    for shell in Shell::ALL {
+        for earlier in SERVERS {
+            let Some(mut lab) = Lab::open(persistent_tab(shell, earlier)) else {
+                return;
+            };
+            let windows = |lab: &Lab| lab.tmux(&["list-windows", "-a"]).lines().count();
+            let windows_before = windows(&lab);
+            wait_for_server_jobs(&lab);
+            if !program_reads(&mut lab, b"\x02c", "^Bc") {
+                problems.push(format!(
+                    "{shell:?}, server before the tab {earlier:?}: Ctrl-b and c did not reach the program; windows on the server before {windows_before}, after {}",
+                    windows(&lab)
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A tmux that will not take `None` for a key keeps Ctrl-b as its prefix.
+/// What the tab runs there instead must leave a program the one way it had
+/// to get that key, pressing it twice, and still let nothing behind the
+/// prefix open a window. No such tmux is at hand, so this one is put where
+/// that one would be: its prefix back at Ctrl-b, then the commands the tab's
+/// line falls back to.
+#[test]
+fn where_tmux_keeps_its_prefix_ctrl_b_twice_reaches_the_program() {
+    let wrapper = ssh_persistent_wrapper_command("lab");
+    let line = wrapper
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("tmux -L tethra set -g prefix None "))
+        .expect("the tab frees the prefix before it attaches");
+    let steps: Vec<&str> = line.split(" || ").collect();
+    assert_eq!(steps.len(), 3, "set, or else, or nothing: {line}");
+    let or_else = steps[1]
+        .strip_prefix("tmux -L tethra ")
+        .and_then(|rest| rest.strip_suffix(" 2>/dev/null"))
+        .unwrap_or_else(|| panic!("not a quiet tmux call: {}", steps[1]));
+    // The words as `sh` hands them to tmux: nothing in them is quoted.
+    assert!(!or_else.contains(['\'', '"', '$']), "{or_else}");
+    let or_else: Vec<&str> = or_else
+        .split(' ')
+        .map(|word| if word == r"\;" { ";" } else { word })
+        .collect();
+
+    for shell in Shell::ALL {
+        let Some(mut lab) = Lab::open(persistent_tab(shell, None)) else {
+            return;
+        };
+        wait_for_server_jobs(&lab);
+        lab.tmux(&["set", "-g", "prefix", "C-b"]);
+        lab.tmux(&or_else);
+        let windows = |lab: &Lab| lab.tmux(&["list-windows", "-a"]).lines().count();
+        let windows_before = windows(&lab);
+        lab.type_keys(b"\x02c");
+        assert!(
+            !lab.wait_until(Duration::from_secs(1), |lab| windows(lab) != windows_before),
+            "{shell:?}: Ctrl-b and c opened a window"
+        );
+        assert!(
+            program_reads(&mut lab, b"\x02\x02x", "^Bx"),
+            "{shell:?}: Ctrl-b pressed twice did not reach the program"
+        );
+    }
+}
+
+/// The app's terminal is UTF-8 whatever the host says. A host without a
+/// locale made the tmux client treat it as ASCII and print `_` for every
+/// other character.
+#[test]
+fn utf8_without_a_locale() {
+    let mut problems = Vec::new();
+    for shell in Shell::ALL {
+        for earlier in [None, Some(Earlier::HostTab)] {
+            let Some(mut lab) = Lab::open(Setup {
+                lang: None,
+                ..persistent_tab(shell, earlier)
+            }) else {
+                return;
+            };
+            let from = lab.terminal().position();
+            lab.run_line("printf 'caf\\303\\251-ok\\n'");
+            let accent = |bytes: &[u8]| find(bytes, "caf\u{e9}-ok".as_bytes()).is_some();
+            if !lab.terminal().hears(from, Duration::from_secs(3), accent) {
+                problems.push(format!(
+                    "{shell:?}, server before the tab {earlier:?}: the terminal received\n{}",
+                    show(lab.terminal().heard_since(from))
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Silence is not a request for attention. The app's watch arms
+/// `monitor-silence` on the sessions it watches, and the project tabs of the
+/// last release armed it on every window with `silence-action any`: each
+/// time the clock ran out tmux rang the bell of the idle tab, and the app
+/// showed the tab as waiting. Nor does tmux run the hook that leaves a note
+/// for the app. The flag the watch reads must still be raised.
+#[test]
+fn silence_sends_no_bell() {
+    const QUIET: Duration = Duration::from_millis(2500);
+    const LIMIT: Duration = Duration::from_secs(10);
+    let Some(shell) = Shell::ALL
+        .into_iter()
+        .find(|&shell| Lab::start(shell, Place::Direct).is_some())
+    else {
+        return;
+    };
+    for earlier in [None, Some(Earlier::ProjectTab)] {
+        let Some(mut lab) = Lab::open(persistent_tab(shell, earlier)) else {
+            return;
+        };
+        // A session with no terminal on it, as a tab in the background is.
+        let idle = [
+            "new-session",
+            "-d",
+            "-s",
+            "background",
+            "--",
+            "/bin/sh",
+            "-c",
+        ];
+        lab.tmux(&[&idle[..], &["exec sleep 600"]].concat());
+        // What the watch does, with one second for its thirty.
+        let sessions = lab.tmux(&["list-sessions", "-F", "#{session_name}"]);
+        for session in sessions.lines() {
+            lab.tmux(&["set-window-option", "-t", session, "monitor-silence", "1"]);
+        }
+        let from = lab.terminal().position();
+        let earlier_from = earlier.map(|_| lab.earlier_tab().position());
+        lab.terminal().listen(QUIET);
+        assert_eq!(
+            bells(lab.terminal().heard_since(from)),
+            0,
+            "server before the tab {earlier:?}: silence rang the bell of the tab's terminal"
+        );
+        // Only a server a project tab started has the hook that writes notes.
+        let noted = |lab: &Lab| {
+            sessions
+                .lines()
+                .filter(|session| alert_file(lab, session).as_deref() == Some("silence"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        if let Some(earlier_from) = earlier_from {
+            lab.earlier_tab().listen(Duration::ZERO);
+            assert_eq!(
+                bells(lab.earlier_tab().heard_since(earlier_from)),
+                0,
+                "silence rang the bell of the project tab's terminal"
+            );
+            assert_eq!(
+                noted(&lab),
+                Vec::<String>::new(),
+                "tmux ran the silence hook for these sessions"
+            );
+        }
+        let flag = |lab: &Lab| {
+            lab.tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                "background",
+                "#{window_silence_flag}",
+            ])
+        };
+        assert!(
+            lab.wait_until(LIMIT, |lab| flag(lab).trim() == "1"),
+            "server before the tab {earlier:?}: the silence flag of a session in the background was never raised"
+        );
+        // The clock ran all that time: once silence may ring, it does.
+        lab.tmux(&["set", "-g", "silence-action", "any"]);
+        assert!(
+            lab.terminal().hears(from, LIMIT, |bytes| bells(bytes) > 0),
+            "server before the tab {earlier:?}: no bell even with silence-action any, so the quiet above proves nothing"
+        );
+        if earlier.is_some() {
+            assert!(
+                lab.wait_until(LIMIT, |lab| !noted(lab).is_empty()),
+                "no note even with silence-action any, so the missing note above proves nothing"
+            );
+        }
     }
 }

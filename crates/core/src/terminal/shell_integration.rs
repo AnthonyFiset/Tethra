@@ -310,17 +310,263 @@ esac"#,
     )
 }
 
+/// Integration generation stamped on every tmux session we create (from
+/// inside its first pane). Attaching to a session whose stamp is older, or
+/// missing entirely, replaces it: the shell inside predates the OSC
+/// passthrough emitter and can never produce block marks again.
+pub const TMUX_INTEGRATION_VERSION: &str = "4";
+
+/// How tmux is called on the server the app keeps for itself.
+const TMUX: &str = "tmux -L tethra";
+
+/// One setting of that server.
+struct TmuxOption {
+    /// The tmux command that makes it. tmux reads it in a configuration
+    /// file and `sh` reads it on a command line, so it is written to mean
+    /// the same to both: double quotes only, and nothing either expands.
+    /// Two commands are joined the way `sh` needs it, with `\;`.
+    set: &'static str,
+    /// What to run on a tmux that refuses `set`.
+    or_else: Option<&'static str>,
+    conf: InConf,
+    attach: OnAttach,
+}
+
+/// How the configuration file of a new server carries a setting.
+enum InConf {
+    /// As a line of the file. tmux reports a line it cannot run, such as an
+    /// option it does not know, and goes on with the next one. A line it
+    /// cannot read is another matter: tmux then drops the whole file. One
+    /// with `\;` in it is such a line, so only a single command goes here.
+    Line,
+    /// As a job the server runs in the background, errors dropped: for what
+    /// a tmux still in use may refuse, where the report of a failed line
+    /// would be the first thing shown in a new tab. The setting lands a
+    /// moment after the server starts.
+    Job,
+}
+
+/// How a server that is already running gets a setting before an attach.
+enum OnAttach {
+    /// In one tmux call with the others of the same number. A call stops at
+    /// the first command tmux refuses, so a number holds only options that
+    /// came with the same tmux: 0 for the ones every tmux in use knows, 1
+    /// for the ones of tmux 2.6.
+    Batch(u8),
+    /// In a call of its own, errors dropped.
+    Alone,
+    /// Appended to a list option unless a value containing `marker` is in
+    /// it: an append on every attach would grow the list without end.
+    AppendOnce {
+        list: &'static str,
+        marker: &'static str,
+    },
+}
+
+/// The settings of the hidden tmux server, whichever tab starts it.
+///
+/// Each one is applied twice: by the configuration file a new server starts
+/// with, and by commands that run before every attach, because a server
+/// lives as long as any session on it. One that an earlier build started,
+/// or that a project tab started, gets the same settings that way without
+/// any session on it being touched. A new setting therefore belongs here
+/// and nowhere else.
+///
+/// Not here: `monitor-silence`, which the app arms per session on the ones
+/// it watches.
+const TMUX_SERVER_OPTIONS: &[TmuxOption] = &[
+    // No status bar: the tab looks like a plain shell.
+    TmuxOption {
+        set: "set -g status off",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
+    // Without it tmux swallows the OSC 133 marks and OSC 52. A line of the
+    // file although tmux before 3.3 refuses it: the first prompt of a new
+    // server must already get its marks through.
+    TmuxOption {
+        set: "set -g allow-passthrough on",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Alone,
+    },
+    // Copy from a program in the pane reaches the system clipboard.
+    TmuxOption {
+        set: "set -g set-clipboard on",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
+    // No pause after Escape (editors, agents).
+    TmuxOption {
+        set: "set -sg escape-time 0",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
+    // Editors and agents ask for focus reports.
+    TmuxOption {
+        set: "set -g focus-events on",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
+    TmuxOption {
+        set: "setw -g aggressive-resize on",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
+    // Colours and keys inside the pane.
+    TmuxOption {
+        set: "set -g default-terminal \"tmux-256color\"",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
+    // Truecolor.
+    TmuxOption {
+        set: "set -ga terminal-overrides \",*256col*:Tc\"",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::AppendOnce {
+            list: "terminal-overrides",
+            marker: ":Tc",
+        },
+    },
+    // tmux draws inline and never takes the alternate screen of the app's
+    // terminal: the input box, the block chrome and the scrollback stay.
+    TmuxOption {
+        set: "set -ga terminal-overrides \",*:smcup@:rmcup@\"",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::AppendOnce {
+            list: "terminal-overrides",
+            marker: "smcup@",
+        },
+    },
+    // Scrollback inside tmux, for restoring a tab.
+    TmuxOption {
+        set: "set -g history-limit 100000",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
+    // Shift+Enter and CSI u keys for agents; tmux before 3.2 has no such
+    // option.
+    TmuxOption {
+        set: "set -s extended-keys on",
+        or_else: None,
+        conf: InConf::Job,
+        attach: OnAttach::Alone,
+    },
+    // A bell in any window reaches the app as a real bell: it is how a
+    // program asks for attention.
+    TmuxOption {
+        set: "setw -g monitor-bell on",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(1),
+    },
+    TmuxOption {
+        set: "set -g visual-bell off",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
+    TmuxOption {
+        set: "set -g bell-action any",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
+    // Silence is no request for attention: where the app watches for it,
+    // tmux raises the window's flag and neither rings nor runs a hook.
+    TmuxOption {
+        set: "set -g silence-action none",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(1),
+    },
+    // No prefix key: every key, Ctrl-b included, goes to the program in the
+    // tab, and nothing can open a window the app does not show. A tmux that
+    // does not take `None` for a key keeps its prefix; there every binding
+    // behind it goes but the one that passes Ctrl-b on when it is pressed
+    // twice, which is how a program got that key until now.
+    TmuxOption {
+        set: r"set -g prefix None \; set -g prefix2 None",
+        or_else: Some(r"unbind-key -a \; bind-key C-b send-prefix"),
+        conf: InConf::Job,
+        attach: OnAttach::Alone,
+    },
+];
+
+impl TmuxOption {
+    /// The `sh` line that makes the setting on a running server, and does
+    /// nothing, quietly, when tmux refuses or no server runs.
+    fn alone(&self) -> String {
+        let or_else = self
+            .or_else
+            .map(|other| format!(" || {TMUX} {other} 2>/dev/null"))
+            .unwrap_or_default();
+        format!("{TMUX} {} 2>/dev/null{or_else} || true", self.set)
+    }
+}
+
+/// The configuration file a new server starts with, line by line.
+fn tmux_conf_lines() -> Vec<String> {
+    TMUX_SERVER_OPTIONS
+        .iter()
+        .map(|option| match option.conf {
+            InConf::Line => option.set.to_owned(),
+            InConf::Job => format!("run-shell -b '{}'", option.alone()),
+        })
+        .collect()
+}
+
+/// The `sh` lines that give a running server every setting. They change
+/// nothing on a server that has them, and nothing happens when none runs:
+/// no command in them starts one.
+fn tmux_attach_lines() -> Vec<String> {
+    let mut batches: Vec<u8> = TMUX_SERVER_OPTIONS
+        .iter()
+        .filter_map(|option| match option.attach {
+            OnAttach::Batch(number) => Some(number),
+            _ => None,
+        })
+        .collect();
+    batches.sort_unstable();
+    batches.dedup();
+    let mut lines: Vec<String> = batches
+        .into_iter()
+        .map(|number| {
+            let commands: Vec<&str> = TMUX_SERVER_OPTIONS
+                .iter()
+                .filter(|option| matches!(option.attach, OnAttach::Batch(n) if n == number))
+                .map(|option| option.set)
+                .collect();
+            format!("{TMUX} {} 2>/dev/null || true", commands.join(r" \; "))
+        })
+        .collect();
+    for option in TMUX_SERVER_OPTIONS {
+        match option.attach {
+            OnAttach::Batch(_) => {}
+            OnAttach::Alone => lines.push(option.alone()),
+            OnAttach::AppendOnce { list, marker } => lines.push(format!(
+                "{TMUX} show -g {list} 2>/dev/null | grep -q '{marker}' || {}",
+                option.alone()
+            )),
+        }
+    }
+    lines
+}
+
 /// Persistent variant: run the default wrapper INSIDE a named tmux session
 /// (`tmux -L tethra new-session -A`), so the shell — and everything running
 /// in it — survives app restarts and disconnects. Falls back to the plain
 /// wrapper when tmux is missing. Shell integration still applies because the
 /// tmux session's initial command is the wrapper itself.
-/// Integration generation stamped on every tmux session we create (via the
-/// `session-created` hook). Attaching to a session whose stamp is older —
-/// or missing entirely — replaces it: the shell inside predates the OSC
-/// passthrough emitter and can never produce block marks again.
-pub const TMUX_INTEGRATION_VERSION: &str = "4";
-
 pub fn ssh_persistent_wrapper_command(mux_session: &str) -> String {
     let inner = ssh_default_wrapper_command();
     let inner_b64 = base64_encode(inner.as_bytes());
@@ -336,20 +582,7 @@ fi
 if command -v tmux >/dev/null 2>&1; then
   _tc=$(mktemp "${{TMPDIR:-/tmp}}/tethra-tmux.XXXXXX") || exit 1
   cat > "$_tc" <<'TETHRA_TMUX_EOF'
-set -g status off
-set -g allow-passthrough on
-set -g set-clipboard on
-set -sg escape-time 0
-set -g focus-events on
-setw -g aggressive-resize on
-set -g default-terminal "tmux-256color"
-set -ga terminal-overrides ",*256col*:Tc"
-set -ga terminal-overrides ",*:smcup@:rmcup@"
-set -g history-limit 100000
-run-shell -b 'tmux -L tethra set -s extended-keys on 2>/dev/null || true'
-setw -g monitor-bell on
-set -g visual-bell off
-set -g bell-action any
+{conf}
 TETHRA_TMUX_EOF
   # Session boot script: stamp the integration version from INSIDE the first
   # pane (deterministic on every tmux version — no hooks), then start the
@@ -359,14 +592,12 @@ TETHRA_TMUX_EOF
     printf '%s\n' 'tmux -L tethra set @tethra_iv {iv} 2>/dev/null || true'
     printf 'exec sh "%s"\n' "$_tw"
   }} > "$_ts"
-  # Server may predate this conf (agent sessions share the socket) — apply
-  # the invisibility settings idempotently on every attach: no status bar, no
-  # alternate screen (tmux draws inline like a plain shell), passthrough on
-  # so OSC 133/7 marks reach the app. Fails harmlessly when no server runs —
-  # then `new-session -f` below boots the server WITH this conf.
-  tmux -L tethra set -g status off \; set -g allow-passthrough on \; set -g set-clipboard on \; set -sg escape-time 0 \; set -g focus-events on \; setw -g aggressive-resize on \; set -g history-limit 100000 2>/dev/null || true
-  tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'smcup@' || tmux -L tethra set -ga terminal-overrides ',*:smcup@:rmcup@' 2>/dev/null || true
-  tmux -L tethra set -s extended-keys on 2>/dev/null || true
+  # The server may be running already, started by an earlier build or by a
+  # project tab, and then the file above is never read: give it the same
+  # settings before every attach. Each line changes nothing on a server that
+  # has them and fails quietly when none runs; `new-session -f` below then
+  # starts one with the file.
+{attach}
   # Sessions from builds that predate the OSC passthrough emitter can never
   # show block chrome again — replace them once; stamped sessions are kept.
   if tmux -L tethra has-session -t '{name}' 2>/dev/null; then
@@ -376,13 +607,21 @@ TETHRA_TMUX_EOF
       *) tmux -L tethra kill-session -t '{name}' 2>/dev/null || true ;;
     esac
   fi
-  exec tmux -L tethra -f "$_tc" new-session -A -s '{name}' -- sh "$_ts"
+  # -u: the app's terminal is UTF-8 whatever locale the host has. Without it
+  # a host with none makes tmux print `_` for every non-ASCII character.
+  exec tmux -u -L tethra -f "$_tc" new-session -A -s '{name}' -- sh "$_ts"
 fi
 exec sh "$_tw"
 "#,
         path_bootstrap = PATH_BOOTSTRAP,
         inner_b64 = inner_b64,
         inner_escaped = inner_escaped,
+        conf = tmux_conf_lines().join("\n"),
+        attach = tmux_attach_lines()
+            .iter()
+            .map(|line| format!("  {line}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
         name = mux_session,
         iv = TMUX_INTEGRATION_VERSION,
     )
@@ -552,6 +791,113 @@ mod tests {
         assert!(cmd.contains("-f \"$_tc\" new-session -A -s 'tethra-test1'"));
         // No tmux on host → plain wrapper fallback.
         assert!(cmd.contains("exec sh \"$_tw\""));
+    }
+
+    /// A host without a locale, the key tmux keeps for itself, and the bell
+    /// tmux rings for silence: all three reach the user, and all three are
+    /// settled by what the wrapper tells tmux.
+    #[test]
+    fn persistent_wrapper_attaches_as_utf8_with_no_prefix_and_no_silence_bell() {
+        let cmd = ssh_persistent_wrapper_command("tethra-test1");
+        // The client is UTF-8 whatever the host's locale.
+        assert!(cmd.contains(
+            "\n  exec tmux -u -L tethra -f \"$_tc\" new-session -A -s 'tethra-test1' -- sh \"$_ts\"\n"
+        ));
+        // No prefix key and no bell for silence, on a new server (the file)
+        // and on one that is running (before the attach).
+        let prefix = r"tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true";
+        assert!(cmd.contains(&format!("\nrun-shell -b '{prefix}'\n")));
+        assert!(cmd.contains(&format!("\n  {prefix}\n")));
+        assert!(cmd.contains("\nset -g silence-action none\n"));
+        assert!(cmd.contains(r" \; set -g silence-action none 2>/dev/null || true"));
+        assert!(!cmd.contains("silence-action any"));
+        // Silence is watched per session by the app, never server-wide.
+        assert!(!cmd.contains("monitor-silence"));
+    }
+
+    /// A setting that is only in the file reaches no server that is running,
+    /// and one that is only set before an attach misses the first prompt of
+    /// a new server.
+    #[test]
+    fn every_tmux_setting_is_in_the_conf_and_before_every_attach() {
+        let conf = tmux_conf_lines().join("\n");
+        let attach = tmux_attach_lines().join("\n");
+        for option in TMUX_SERVER_OPTIONS {
+            assert_eq!(conf.matches(option.set).count(), 1, "{}", option.set);
+            assert_eq!(attach.matches(option.set).count(), 1, "{}", option.set);
+        }
+        // What the commands may hold, so that tmux and `sh` read the same
+        // thing in them and the quotes put around them hold.
+        for option in TMUX_SERVER_OPTIONS {
+            let texts = [Some(option.set), option.or_else];
+            for text in texts.into_iter().flatten() {
+                assert!(
+                    !text.contains(['\'', '$', '`', '!', '#', '~', '|', '&', '<', '>', '\n']),
+                    "{text}"
+                );
+                // Outside double quotes the shell would expand a pattern.
+                for bare in text.split('"').step_by(2) {
+                    assert!(!bare.contains(['*', '?', '[']), "{text}");
+                }
+                if matches!(option.conf, InConf::Line) {
+                    assert!(!text.contains(['\\', ';']), "{text}");
+                }
+            }
+            if let OnAttach::AppendOnce { list, marker } = option.attach {
+                assert!(!marker.contains('\''), "{marker}");
+                assert!(option.set.contains(list) && option.set.contains(marker));
+            }
+        }
+        // Before an attach nothing may stop the tab from opening, write on
+        // its screen, or start or end anything.
+        for line in tmux_attach_lines() {
+            assert!(line.starts_with("tmux -L tethra "), "{line}");
+            assert!(line.ends_with(" 2>/dev/null || true"), "{line}");
+            for word in ["new-session", "start-server", "kill-", "source-file"] {
+                assert!(!line.contains(word), "{line}");
+            }
+        }
+        // Both texts sit in the wrapper as generated.
+        let cmd = ssh_persistent_wrapper_command("tethra-test1");
+        assert!(cmd.contains(&format!("<<'TETHRA_TMUX_EOF'\n{conf}\nTETHRA_TMUX_EOF\n")));
+        let indented: Vec<String> = attach.lines().map(|line| format!("  {line}")).collect();
+        assert!(cmd.contains(&format!("\n{}\n", indented.join("\n"))));
+        assert!(cmd.find(&indented[0]) < cmd.find("has-session"));
+    }
+
+    /// The two texts as tmux and the host's shell get them. The first
+    /// fourteen lines of the file are the ones release 0.5.1 wrote.
+    #[test]
+    fn tmux_settings_are_written_as_expected() {
+        assert_eq!(
+            tmux_conf_lines().join("\n"),
+            r#"set -g status off
+set -g allow-passthrough on
+set -g set-clipboard on
+set -sg escape-time 0
+set -g focus-events on
+setw -g aggressive-resize on
+set -g default-terminal "tmux-256color"
+set -ga terminal-overrides ",*256col*:Tc"
+set -ga terminal-overrides ",*:smcup@:rmcup@"
+set -g history-limit 100000
+run-shell -b 'tmux -L tethra set -s extended-keys on 2>/dev/null || true'
+setw -g monitor-bell on
+set -g visual-bell off
+set -g bell-action any
+set -g silence-action none
+run-shell -b 'tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true'"#
+        );
+        assert_eq!(
+            tmux_attach_lines().join("\n"),
+            r#"tmux -L tethra set -g status off \; set -g set-clipboard on \; set -sg escape-time 0 \; set -g focus-events on \; setw -g aggressive-resize on \; set -g default-terminal "tmux-256color" \; set -g history-limit 100000 \; set -g visual-bell off \; set -g bell-action any 2>/dev/null || true
+tmux -L tethra setw -g monitor-bell on \; set -g silence-action none 2>/dev/null || true
+tmux -L tethra set -g allow-passthrough on 2>/dev/null || true
+tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q ':Tc' || tmux -L tethra set -ga terminal-overrides ",*256col*:Tc" 2>/dev/null || true
+tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'smcup@' || tmux -L tethra set -ga terminal-overrides ",*:smcup@:rmcup@" 2>/dev/null || true
+tmux -L tethra set -s extended-keys on 2>/dev/null || true
+tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true"#
+        );
     }
 
     /// Sessions created by release 0.5.1 carry stamp 4 and keep running
