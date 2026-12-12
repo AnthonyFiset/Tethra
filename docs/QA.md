@@ -34,6 +34,11 @@ CI runs this script too, in the `terminal-qa` job of
 runners, a failure there does not fail the workflow: run the script locally
 before shipping a terminal change.
 
+It needs a running Docker, the ports 2222 to 2224 and the network: it pulls
+two images, installs packages into them and runs `apt`. No other run has
+bash 5, Ubuntu's own `apt` and `sudo` and a file system that is not this
+Mac's behind an ssh connection.
+
 The shell hooks have a suite of their own that needs no Docker:
 
 ```bash
@@ -46,6 +51,61 @@ output and the next prompt. **Required for any change to the hooks.**
 `scripts/ci-check.sh` and CI run it too (step `test-shells`); there a shell that
 is not installed is a failure, where the command above skips its tests and
 says so.
+
+### On a Mac without Docker
+
+```bash
+scripts/qa-rig.sh                   # everything, about a minute
+scripts/qa-rig.sh zsh:: password    # only the tests whose name contains one of these
+```
+
+The Mac is its own host here: `scripts/host-rig.sh` starts the `sshd` of
+macOS, as you, on two ports of 127.0.0.1, with zsh behind the first and the
+bash 3.2 of macOS behind the second. `crates/core/tests/rig_qa.rs` opens tabs
+on both through the app's SSH client and its tmux wrapper. It asks what the
+Docker suite asks of tmux, and also that
+
+- a tab without tmux has the same marks;
+- a session survives a connection that is cut, and the app learns of the cut;
+- nothing is typed into a session when it is attached again;
+- a tmux server that runs already gets the app's settings, and its other
+  sessions go on;
+- a password is not shown, and Ctrl-C ends a program, in tmux and without it;
+- a tab, a command beside it and the file browser are on the same host.
+
+Beyond what a build needs, it asks only for tmux (`brew install tmux`). It
+does not take the place of the Docker run, for what it cannot show:
+
+- Another machine. User, programs and disk are yours, so a file that the app
+  should have copied to the host is there already. No Linux, no `apt`, no
+  `sudo`.
+- A newer bash: the one of macOS has no `PS0` and no arrays in
+  `PROMPT_COMMAND`.
+- A slow or silent network. Nothing is further away than the next process,
+  and a connection that is cut is closed: the app hears of it at once, and
+  not only when an answer fails to come.
+- Any way in but a key: no password, no jump host, no forwarded agent.
+
+Because the host is your own Mac, the rig is kept apart from what is yours.
+It lets in one key, made for it. Its sessions have a `HOME`, a `TMPDIR` and
+tmux servers of their own, in one directory, and when one turns out not to,
+nothing is run in it. It reads and writes nothing in `~/.ssh`. At the end it
+stops what it started, by process and never by name, and deletes that
+directory. (A program that asks the system where your home is, instead of
+reading `$HOME`, gets the real one. `ssh` does: do not run it in the rig.)
+
+The rig is also a host to try the app on:
+
+```bash
+scripts/host-rig.sh up              # prints the ports, the user, the key and the host key's fingerprint
+eval "$(scripts/host-rig.sh env)"   # the same as variables: TETHRA_RIG_PORT, TETHRA_RIG_KEY, ...
+scripts/host-rig.sh status          # its connections and tmux sessions
+scripts/host-rig.sh drop [PID]      # cut all connections, or one
+scripts/host-rig.sh down
+```
+
+Every checkout has a rig and ports of its own. Ports that are taken are
+passed over; `--dir` and `--port` choose others.
 
 ## 1a. Real Mac app drive (WKWebView + tmux + PTY truth) — REQUIRED for TUI/agent work
 
