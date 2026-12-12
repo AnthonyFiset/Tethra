@@ -139,3 +139,23 @@ export function menuStep(action: KeyAction, row: number, rows: number): MenuStep
       return { kind: "pass", leaves: false };
   }
 }
+
+/**
+ * The Enter that has taken something from a menu, until it is let go. What was
+ * taken is on the line then, and a key that is held for a moment is no second
+ * Enter: it runs nothing and answers no question.
+ */
+export class TakingKey {
+  private down = false;
+
+  /** The key that is down now has taken something. */
+  took(): void {
+    this.down = true;
+  }
+
+  /** Whether `event`, the next one of the keyboard, is only that key being held. */
+  holds(event: Pick<KeyboardEvent, "type" | "key" | "repeat">): boolean {
+    this.down &&= event.type === "keydown" && event.key === "Enter" && event.repeat;
+    return this.down;
+  }
+}

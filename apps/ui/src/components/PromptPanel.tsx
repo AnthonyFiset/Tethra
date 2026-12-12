@@ -49,7 +49,7 @@ import { historyOf, type PastCommand } from "../terminal/input/history";
 import { InputMenu, menuRowId, type MenuRow } from "../terminal/input/InputMenu";
 import { clipboardKey, deletesSelection, resolveKey, type KeyAction } from "../terminal/input/keymap";
 import { matchLocal } from "../terminal/input/localCommands";
-import { menuStep, narrow, rowOf, type PastRow } from "../terminal/input/menuModel";
+import { menuStep, narrow, rowOf, TakingKey, type PastRow } from "../terminal/input/menuModel";
 import {
   readInputMetrics,
   sameMetrics,
@@ -201,6 +201,7 @@ export function PromptPanel({
   /** The same for the one with the app's own commands, which is open while one is typed. */
   const [chosenLocal, setChosenLocal] = useState<{ typed: string; row: number } | null>(null);
   const chosenLocalRef = useRef(chosenLocal);
+  const takingRef = useRef(new TakingKey());
   const menuId = useId();
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
@@ -451,6 +452,7 @@ export function PromptPanel({
     if (open) {
       const rows = narrow(open.past, open.line);
       const step = menuStep(action, open.row, rows.length);
+      if (step.kind === "take") takingRef.current.took();
       if (step.kind === "choose") openPast({ ...open, row: step.row });
       else if (step.kind === "take") takePast(rows[open.row]);
       else if (step.kind === "close" || step.leaves) openPast(null);
@@ -472,8 +474,10 @@ export function PromptPanel({
       line.insertText({ start: 0, end: typed.length }, commands[row].name, "api");
       return true;
     }
-    if (step.kind === "take") takeLocal(commands[row].name);
-    return step.kind === "take";
+    if (step.kind !== "take") return false;
+    takingRef.current.took();
+    takeLocal(commands[row].name);
+    return true;
   }
 
   const onPasteRef = useRef(onPaste);
@@ -767,7 +771,12 @@ export function PromptPanel({
   /** Which Option keys are down, for a setting that gives each of them its own job. */
   const optionRef = useRef<OptionState>({ left: false, right: false });
   useEffect(() => {
-    const track = (event: KeyboardEvent) => trackOption(optionRef.current, event);
+    const track = (event: KeyboardEvent) => {
+      trackOption(optionRef.current, event);
+      if (!takingRef.current.holds(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
     window.addEventListener("keydown", track, true);
     window.addEventListener("keyup", track, true);
     return () => {

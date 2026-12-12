@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PastCommand } from "../history";
 import type { KeyAction } from "../keymap";
-import { ageOf, findIn, menuStep, narrow, rowOf } from "../menuModel";
+import { ageOf, findIn, menuStep, narrow, rowOf, TakingKey } from "../menuModel";
 
 const past = (text: string, change: Partial<PastCommand> = {}): PastCommand => ({
   text,
@@ -76,4 +76,19 @@ test("the menu keeps the keys that are about the list, and no others", () => {
   for (const key of ["\x1b[D", "\x15", "\x7f"]) {
     assert.deepEqual(menuStep(send(key), 1, 5), { kind: "pass", leaves: false });
   }
+});
+
+test("the Enter that took a row does nothing more while it is held", () => {
+  const key = (type: string, repeat = false, name = "Enter") => ({ type, repeat, key: name });
+  const taking = new TakingKey();
+  assert.equal(taking.holds(key("keydown", true)), false, "it has taken nothing");
+  taking.took();
+  assert.equal(taking.holds(key("keydown", true)), true);
+  assert.equal(taking.holds(key("keydown", true)), true);
+  assert.equal(taking.holds(key("keyup")), false);
+  assert.equal(taking.holds(key("keydown")), false, "the second Enter is one");
+  assert.equal(taking.holds(key("keydown", true)), false);
+  taking.took();
+  assert.equal(taking.holds(key("keydown", false, "a")), false);
+  assert.equal(taking.holds(key("keydown", true)), false);
 });
