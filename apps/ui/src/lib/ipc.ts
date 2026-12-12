@@ -1198,6 +1198,16 @@ export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
 export function probeSession(sessionId: string): Promise<SessionProbe> {
   return invoke("probe_session", { sessionId });
 }
+
+/**
+ * A question about a host key is over: answered in this window or another, or
+ * nobody waits for the answer any more. The handler gets its `promptId`.
+ */
+export function onHostKeyPromptOver(
+  handler: (promptId: string) => void,
+): Promise<UnlistenFn> {
+  return listen<string>("host-key-prompt-over", (event) => handler(event.payload));
+}
 // endregion: sessions
 
 // region: term-core

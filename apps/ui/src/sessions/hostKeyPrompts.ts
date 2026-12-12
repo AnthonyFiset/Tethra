@@ -44,6 +44,16 @@ export class HostKeyPrompts {
     return answered;
   }
 
+  /**
+   * Nobody waits for the answer to this one. What is on show changes under the
+   * pointer then, so a click at that moment is none for the next question.
+   */
+  over(promptId: string, at: number): void {
+    if (this.#waiting[0]?.promptId === promptId) this.#answeredAt = at;
+    const left = this.#waiting.filter((prompt) => prompt.promptId !== promptId);
+    if (left.length !== this.#waiting.length) this.#now(left);
+  }
+
   /** Nobody is asked any more: the vault is locked. */
   clear(): void {
     this.#now([]);

@@ -6,14 +6,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use platform::AppPaths;
 use serde::{Deserialize, Serialize};
-use ssh_client_core::Result as CoreResult;
-use ssh_client_core::model::{KnownHostKey, ProjectLocation, PtySize, SecretString};
+use ssh_client_core::model::{ProjectLocation, PtySize, SecretString};
 use ssh_client_core::ssh::{
-    Action, AlwaysApprove, ApprovalGate, HostKeyDecision, HostKeyPolicy, PresentedHostKey,
-    PtyHandle, SessionManager,
+    Action, AlwaysApprove, ApprovalGate, HostKeyPolicy, PtyHandle, SessionManager,
 };
 use ssh_client_core::ssh_config::{
     SshConfigHost as CoreSshConfigHost, SshConfigPreview as CoreSshConfigPreview, parse_ssh_config,
@@ -37,6 +34,7 @@ mod assist;
 #[cfg(all(debug_assertions, feature = "dev-profile"))]
 mod dev_profile;
 mod fonts;
+mod host_key_prompts;
 mod local_fs;
 mod materials;
 mod mux;
@@ -73,7 +71,7 @@ pub(crate) struct AppState {
     active_transfers: sftp::ActiveTransfers,
     tunnels: tunnel::TunnelRuntimes,
     session_hosts: tunnel::SessionHosts,
-    prompts: Arc<PromptBroker>,
+    prompts: Arc<host_key_prompts::PromptBroker>,
     sync_settings: Arc<Mutex<sync::SyncSettings>>,
     sync_engine: Arc<Mutex<Option<Arc<ssh_client_core::sync::SyncEngine>>>>,
     http_backend: Arc<Mutex<Option<Arc<ssh_client_core::sync::HttpBackend>>>>,
@@ -464,68 +462,6 @@ struct ProjectMutation {
     default_agent: Option<String>,
     #[serde(default)]
     assist_key_id: Option<String>,
-}
-
-struct PromptBroker {
-    app: AppHandle,
-    pending: Mutex<HashMap<Uuid, oneshot::Sender<bool>>>,
-}
-
-impl PromptBroker {
-    async fn respond(&self, prompt_id: Uuid, accepted: bool) -> Result<(), String> {
-        let sender = self
-            .pending
-            .lock()
-            .await
-            .remove(&prompt_id)
-            .ok_or_else(|| "host-key prompt expired or was already answered".to_string())?;
-        sender
-            .send(accepted)
-            .map_err(|_| "connection no longer awaits this prompt".to_string())
-    }
-
-    async fn clear(&self) {
-        self.pending.lock().await.clear();
-    }
-}
-
-#[async_trait]
-impl HostKeyPolicy for PromptBroker {
-    async fn decide(
-        &self,
-        host_id: Uuid,
-        presented: &PresentedHostKey,
-        _known: Option<&KnownHostKey>,
-    ) -> CoreResult<HostKeyDecision> {
-        let prompt_id = Uuid::now_v7();
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(prompt_id, tx);
-
-        let payload = HostKeyPrompt {
-            prompt_id: prompt_id.to_string(),
-            host_id: host_id.to_string(),
-            algorithm: presented.algorithm.clone(),
-            fingerprint: format!("SHA256:{}", presented.fingerprint_sha256),
-        };
-
-        if self.app.emit("host-key-prompt", payload).is_err() {
-            self.pending.lock().await.remove(&prompt_id);
-            return Ok(HostKeyDecision::Reject);
-        }
-
-        let accepted = tokio::time::timeout(Duration::from_secs(60), rx)
-            .await
-            .ok()
-            .and_then(|result| result.ok())
-            .unwrap_or(false);
-        self.pending.lock().await.remove(&prompt_id);
-
-        Ok(if accepted {
-            HostKeyDecision::AcceptAndRemember
-        } else {
-            HostKeyDecision::Reject
-        })
-    }
 }
 
 #[tauri::command]
@@ -1437,7 +1373,7 @@ async fn respond_host_key(
     accepted: bool,
 ) -> Result<(), String> {
     let prompt_id = parse_uuid(&prompt_id, "prompt")?;
-    state.prompts.respond(prompt_id, accepted).await
+    state.prompts.respond(prompt_id, accepted)
 }
 
 /// Open a web page in the system browser (links, Help menu, release notes).
@@ -1490,7 +1426,7 @@ async fn close_behind_lock(state: &AppState) {
     sftp::close_all_sftp(state).await;
     tunnel::close_all_tunnels(state).await;
     state.manager.drain_pool(None).await;
-    state.prompts.clear().await;
+    state.prompts.clear();
 }
 
 pub(crate) fn parse_uuid(value: &str, kind: &str) -> Result<Uuid, String> {
@@ -1602,10 +1538,7 @@ pub fn run() {
                     }
                 });
             }
-            let prompts = Arc::new(PromptBroker {
-                app: app_handle.clone(),
-                pending: Mutex::new(HashMap::new()),
-            });
+            let prompts = Arc::new(host_key_prompts::PromptBroker::new(app_handle.clone()));
             let approval_gate: Arc<dyn ApprovalGate> = Arc::new(AlwaysApprove);
             let manager = Arc::new(SessionManager::new(
                 Arc::clone(&repo) as Arc<dyn ssh_client_core::ssh::HostStore>,

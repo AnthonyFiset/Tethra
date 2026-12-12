@@ -77,6 +77,7 @@ import {
   markProjectRunning,
   onCurrentWebviewCloseRequested,
   onHostKeyPrompt,
+  onHostKeyPromptOver,
   onMenuCommand,
   onSyncCompleted,
   onTerminalEvent,
@@ -501,10 +502,16 @@ function Workspace({
     onSyncCompleted(() => {
       void listHosts()
         .then(setHosts)
+    let unlistenPromptOver: (() => void) | undefined;
         .catch((reason: unknown) => setError(String(reason)));
       void listProjects()
         .then(setProjects)
         .catch((reason: unknown) => setError(String(reason)));
+    onHostKeyPromptOver((promptId) =>
+      hostKeyPrompts.over(promptId, performance.now()),
+    ).then((fn) => {
+      unlistenPromptOver = fn;
+    });
       void refreshRunningSessions().catch((reason: unknown) =>
         setError(String(reason)),
       );
@@ -520,6 +527,7 @@ function Workspace({
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+      unlistenPromptOver?.();
     void onTerminalEvent((sessionId, event) => {
       store.events.deliver(sessionId, event);
     }).then((fn) => {

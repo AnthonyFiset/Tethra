@@ -2065,6 +2065,17 @@ export function mockProbedSessions(): string[] {
   return [...probedSessions];
 }
 
+const hostKeyOverListeners = new Set<(promptId: string) => void>();
+
+export function onHostKeyPromptOver(
+  handler: (promptId: string) => void,
+): Promise<UnlistenFn> {
+  hostKeyOverListeners.add(handler);
+  return Promise.resolve(() => {
+    hostKeyOverListeners.delete(handler);
+  });
+}
+
 /**
  * For a test: the terminals on hosts, oldest first, and a way to end any
  * session as its host would. Without a reason the event has none, as from a
@@ -2083,6 +2094,9 @@ if (typeof window !== "undefined") {
   /** A connection meets a host key nobody has seen before. */
   w.__tethraAskHostKey = (prompt: HostKeyPrompt) => {
     for (const listener of hostKeyListeners) listener(prompt);
+  };
+  w.__tethraHostKeyOver = (promptId: string) => {
+    for (const listener of hostKeyOverListeners) listener(promptId);
   };
 }
 // endregion: sessions
