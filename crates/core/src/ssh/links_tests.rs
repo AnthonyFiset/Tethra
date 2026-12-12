@@ -596,6 +596,18 @@ async fn all_connections_end(server: &TestServer) {
     }
 }
 
+/// Wait until the server has no more connections than `n`, and see that it
+/// stays at that.
+async fn connections_settle_at(server: &TestServer, n: usize) {
+    let asked = Instant::now();
+    while server.seen().connections() > n {
+        assert!(asked.elapsed() < SOON, "a connection stays open");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(server.seen().connections(), n);
+}
+
 /// An open connection lets its user in without asking for the key again. With
 /// the vault locked it is nobody's, whoever has it.
 #[tokio::test]
@@ -741,6 +753,35 @@ async fn the_connections_to_one_host_can_be_ended() {
     assert!(links.drain(None).is_empty());
 }
 
+/// Terminals leave their connections behind, and of those two are kept for a
+/// host. One that has ended meanwhile does not take the place of one that
+/// works.
+#[tokio::test]
+async fn two_connections_are_kept_for_later() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let first = open(&manager, host_id).await;
+    let second = open(&manager, host_id).await;
+    let third = open(&manager, host_id).await;
+    let fourth = open(&manager, host_id).await;
+    assert_eq!(server.seen().logins(), 4);
+
+    first.handle.close().await.expect("close");
+    second.handle.close().await.expect("close");
+    connections_settle_at(&server, 4).await;
+    server.hang_up(1).await;
+    connections_settle_at(&server, 3).await;
+    third.handle.close().await.expect("close");
+    connections_settle_at(&server, 3).await;
+    fourth.handle.close().await.expect("close");
+    connections_settle_at(&server, 2).await;
+
+    // They serve the next two terminals.
+    let _fifth = open(&manager, host_id).await;
+    let _sixth = open(&manager, host_id).await;
+    assert_eq!(server.seen().logins(), 4);
+}
+
 #[tokio::test]
 async fn a_connection_that_works_passes_the_probe() {
     let server = TestServer::start().await;
@@ -803,6 +844,29 @@ async fn the_probe_leaves_a_terminal_alone_while_the_host_is_out_of_reach() {
     assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Unknown);
 
     server.set_line(0, Line::Up).await;
+    still_echoes(&mut pty, "still here").await;
+}
+
+/// After a sleep the connection that the last terminal has left behind is as
+/// dead as that of the one asked about. It is no sign that there is a way to
+/// the host.
+#[tokio::test]
+async fn the_probe_does_not_take_a_dead_connection_for_a_way_to_the_host() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let left = open(&manager, host_id).await;
+    let mut pty = open_named(&manager, host_id, NAME).await;
+    left.handle.close().await.expect("close");
+    connections_settle_at(&server, 2).await;
+    for which in 0..2 {
+        server.set_line(which, Line::Silent).await;
+    }
+    server.turn_everybody_away();
+
+    assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Unknown);
+
+    assert!(pty.handle.is_open());
+    server.set_line(1, Line::Up).await;
     still_echoes(&mut pty, "still here").await;
 }
 
