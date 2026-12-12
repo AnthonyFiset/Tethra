@@ -9,7 +9,7 @@ use platform::PtyEnd;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
-use super::links::{Door, Links, dial};
+use super::links::{Door, Links, SoFar, dial};
 use super::session_end_tests::{LIMIT, SOON, end_of};
 use super::test_server::{Line, TestServer, listen};
 use super::{
@@ -475,7 +475,7 @@ async fn only_a_terminal_that_forwards_the_agent_gets_a_connection_that_does() {
     for agent in [None, Some(an_agent)] {
         let host = hosts.get(host_id).await.expect("the host");
         let link = manager.connect(&host, agent).await.expect("connect");
-        links.add(host_id, &link);
+        links.add(host_id, &link, SoFar::default());
         assert!(links.keep(host_id, &link));
     }
     let host = hosts.get(host_id).await.expect("the host");
@@ -720,6 +720,40 @@ async fn a_terminal_of_a_deleted_host_leaves_no_connection_behind() {
     all_connections_end(&server).await;
 }
 
+/// A connection takes as long as a person takes to look at the key of the
+/// host, and somebody may delete the host in that time.
+#[tokio::test]
+async fn a_host_deleted_while_it_is_connected_to_keeps_no_connection() {
+    for terminal in [false, true] {
+        let server = TestServer::start().await;
+        let person = Arc::new(Person {
+            takes: Duration::from_millis(300),
+            ..Default::default()
+        });
+        let asking = Arc::clone(&person) as Arc<dyn HostKeyPolicy>;
+        let (manager, host_id, _) = server.client_that_asks(asking).await;
+        let use_it = async {
+            if terminal {
+                let pty = open(&manager, host_id).await;
+                pty.handle.close().await.expect("close");
+            } else {
+                assert_eq!(ask(&manager, host_id, "echo in").await, "in\n");
+            }
+        };
+        let delete = async {
+            while person.asked.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            manager.drain_pool(Some(host_id)).await;
+        };
+
+        tokio::join!(use_it, delete);
+
+        assert_eq!(server.seen().logins(), 1);
+        all_connections_end(&server).await;
+    }
+}
+
 #[tokio::test]
 async fn the_connections_to_one_host_can_be_ended() {
     let server = TestServer::start().await;
@@ -746,7 +780,7 @@ async fn the_connections_to_one_host_can_be_ended() {
     let links = Links::default();
     let host = hosts.get(host_id).await.expect("the host");
     let link = manager.connect(&host, None).await.expect("connect");
-    links.add(host_id, &link);
+    links.add(host_id, &link, SoFar::default());
     assert!(links.keep(host_id, &link));
     drop(link);
     assert_eq!(links.drain(None).len(), 1);

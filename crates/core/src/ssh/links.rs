@@ -330,13 +330,22 @@ pub(super) struct Links {
 struct HostLinks {
     /// Every connection there is, whoever uses it.
     open: Vec<Weak<Link>>,
-    /// How many there have been.
-    opened: usize,
+    so_far: SoFar,
     /// Those that nobody uses. The last one was used last.
     idle: Vec<Arc<Link>>,
     /// The server allows nothing beside a terminal.
     one_channel: bool,
     trying: Trying,
+}
+
+/// What has happened to the connections to a host so far, for whoever has to
+/// know later whether anything has happened since.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct SoFar {
+    /// How many there have been.
+    opened: usize,
+    /// How often all that there were have been given up.
+    drained: usize,
 }
 
 /// Held by whoever is connecting to a host for a command, or to find out
@@ -357,19 +366,27 @@ impl Links {
         self.hosts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Take note of a new connection.
-    pub(super) fn add(&self, host_id: Uuid, link: &Arc<Link>) {
+    /// Take note of a new connection. `before`: what [`Links::so_far`] said
+    /// just before the record of the host was read. If the connections to the
+    /// host have been given up since then, this one is for nothing new either.
+    pub(super) fn add(&self, host_id: Uuid, link: &Arc<Link>, before: SoFar) {
         let mut hosts = self.hosts();
         let host = hosts.entry(host_id).or_default();
-        host.opened += 1;
+        if host.so_far.drained != before.drained {
+            link.is_retired.store(true, Ordering::SeqCst);
+        }
+        host.so_far.opened += 1;
         host.open.retain(|other| other.strong_count() > 0);
         host.open.push(Arc::downgrade(link));
     }
 
-    /// How many connections to a host there have been, so that whoever finds
-    /// none that works can tell whether there is a new one by then.
-    pub(super) fn opened(&self, host_id: Uuid) -> usize {
-        self.hosts().get(&host_id).map_or(0, |host| host.opened)
+    /// Asked for before looking for a connection, it tells whoever finds none
+    /// that works whether there is a new one by then.
+    pub(super) fn so_far(&self, host_id: Uuid) -> SoFar {
+        let hosts = self.hosts();
+        hosts
+            .get(&host_id)
+            .map_or_else(SoFar::default, |host| host.so_far)
     }
 
     /// An idle connection, which stays where it is.
@@ -469,12 +486,18 @@ impl Links {
 
     /// Use the connections to one host, or to all of them, for nothing new.
     /// Those that have no terminal on them are given out for the caller to
-    /// end. The others end with their terminals.
+    /// end. The others end with their terminals, and one that is being made
+    /// right now ends with what it is made for.
     pub(super) fn drain(&self, host_id: Option<Uuid>) -> Vec<Arc<Link>> {
         let mut hosts = self.hosts();
+        if let Some(host_id) = host_id {
+            // The one that is being made may be the first.
+            hosts.entry(host_id).or_default();
+        }
         let mut drained = Vec::new();
         for (id, host) in hosts.iter_mut() {
             if host_id.is_none_or(|wanted| wanted == *id) {
+                host.so_far.drained += 1;
                 for link in host.open.iter().filter_map(Weak::upgrade) {
                     link.is_retired.store(true, Ordering::SeqCst);
                     if !link.has_terminal.load(Ordering::SeqCst) {

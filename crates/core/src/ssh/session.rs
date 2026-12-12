@@ -479,6 +479,7 @@ impl SessionManager {
     ) -> Result<PtyOpenResult> {
         self.gate.approve(&Action::OpenPty { host_id }).await?;
 
+        let before = self.links.so_far(host_id);
         let host = self.hosts.get(host_id).await?;
         let integrate = host.shell_integration != crate::model::ShellIntegration::Disabled;
 
@@ -506,7 +507,7 @@ impl SessionManager {
                 tracing::info!(%host_id, "terminal opens on a new connection");
                 let link = self.connect(&host, agent_endpoint).await?;
                 let channel = link.session.channel_open_session().await?;
-                self.links.add(host_id, &link);
+                self.links.add(host_id, &link, before);
                 (link, channel)
             }
         };
@@ -694,7 +695,7 @@ impl SessionManager {
             let mut clock = Clock::start(limit);
             let trying = self.links.trying(host_id);
             let mut turn = None;
-            let opened = self.links.opened(host_id);
+            let before = self.links.so_far(host_id);
             let mut host = self.hosts.get(host_id).await?;
             let open = self.exec_on_open(&host, cmd, clock.left(), &mut turn);
             if let Some(outcome) = open.await {
@@ -705,7 +706,7 @@ impl SessionManager {
             let free = trying.try_lock().ok();
             // Or they are done already: it took this one seconds to find out
             // that a connection is dead.
-            let look_again = free.is_none() || self.links.opened(host_id) != opened;
+            let look_again = free.is_none() || self.links.so_far(host_id) != before;
             let tried = match free {
                 Some(tried) => tried,
                 None => clock.while_connecting(&host, trying.lock()).await?,
@@ -729,7 +730,7 @@ impl SessionManager {
             }
             let link = link?;
             let place = link.next_place().await?;
-            self.links.add(host_id, &link);
+            self.links.add(host_id, &link, before);
             self.links.keep(host_id, &link);
             drop(turn);
             let left = clock.left();
@@ -868,6 +869,7 @@ impl SessionManager {
     }
 
     async fn reach_anew(&self, host_id: Uuid, agent: bool) -> Result<Arc<Link>> {
+        let before = self.links.so_far(host_id);
         let host = self.hosts.get(host_id).await?;
         if let Some(link) = self.links.idle(host_id, &Door::of(&host)) {
             if link.answers(ANSWER_LIMIT).await {
@@ -883,7 +885,7 @@ impl SessionManager {
         let agent = agent.then(LocalAgentEndpoint::detect).flatten();
         let link = tokio::time::timeout(REACH_LIMIT, self.connect(&host, agent)).await;
         let link = link.map_err(|_elapsed| timed_out())??;
-        self.links.add(host_id, &link);
+        self.links.add(host_id, &link, before);
         self.links.keep(host_id, &link);
         Ok(link)
     }
