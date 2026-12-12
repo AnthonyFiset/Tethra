@@ -38,6 +38,7 @@ mod materials;
 mod mux;
 mod native_terminal;
 mod output_pump;
+mod pty_input;
 mod session_cmds;
 mod sftp;
 mod shell_integration;
@@ -1351,17 +1352,7 @@ async fn terminal_input(
     data: Vec<u8>,
 ) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    {
-        let mut sessions = state.sessions.lock().await;
-        if let Some(handle) = sessions.get_mut(&session_id) {
-            return handle.write(&data).await.map_err(redacted_error);
-        }
-    }
-    let mut sessions = state.local_sessions.lock().await;
-    let handle = sessions
-        .get_mut(&session_id)
-        .ok_or_else(|| "terminal session not found".to_string())?;
-    handle.write(&data).map_err(|error| error.to_string())
+    pty_input::write(&state.sessions, &state.local_sessions, session_id, data).await
 }
 
 #[tauri::command]
@@ -1372,22 +1363,14 @@ async fn resize_terminal(
     rows: u32,
 ) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    {
-        let mut sessions = state.sessions.lock().await;
-        if let Some(handle) = sessions.get_mut(&session_id) {
-            return handle
-                .resize(PtySize::new(cols, rows))
-                .await
-                .map_err(redacted_error);
-        }
-    }
-    let mut sessions = state.local_sessions.lock().await;
-    let handle = sessions
-        .get_mut(&session_id)
-        .ok_or_else(|| "terminal session not found".to_string())?;
-    handle
-        .resize(platform::PtySize::new(cols, rows))
-        .map_err(|error| error.to_string())
+    pty_input::resize(
+        &state.sessions,
+        &state.local_sessions,
+        session_id,
+        cols,
+        rows,
+    )
+    .await
 }
 
 #[tauri::command]
