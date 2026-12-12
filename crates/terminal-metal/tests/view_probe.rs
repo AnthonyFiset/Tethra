@@ -1356,11 +1356,13 @@ mod probe {
 
             // Which key it is depends on the layout, and what counts is what
             // the key types with Command held. Alone the same key can type
-            // another letter, and another key a "v".
+            // another letter, and another key a "v". Its place says nothing.
             let mut layouts = Vec::new();
             for (layout, key, types, alone, pastes) in [
                 ("Russian", KEY_V, "v", "\u{43c}", true),
                 ("Greek", KEY_V, "v", "\u{3c9}", true),
+                ("Dvorak", KEY_V, "k", "k", false),
+                ("Dvorak", KEY_PERIOD, "v", "v", true),
                 ("Dvorak – QWERTY ⌘", KEY_V, "v", "k", true),
                 ("Dvorak – QWERTY ⌘", KEY_PERIOD, ".", "v", false),
             ] {
