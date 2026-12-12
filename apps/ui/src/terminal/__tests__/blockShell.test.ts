@@ -162,6 +162,11 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
     blocks: [ran("sleep 1.2; echo x >> ~/mbox", [0, 0], 0), ran("true", [2, 2], 0), ran("echo done", [3, 3], 0)],
     replaced: [["header", 0, 0], ["header", 2, 2], ["header", 3, 3], ["live", 5, 5]],
   },
+  // A right prompt beside a loop, an empty prompt and a line left by Ctrl+C.
+  z31_rprompt: {
+    blocks: [ran("for i in 1 2; do\necho $i\ndone", [0, 2], 0), left("", [5, 5]), left("half typed", [6, 6]), ran("true", [7, 7], 0)],
+    replaced: [["header", 0, 2], ["blank", 5, 5], ["header", 6, 6], ["header", 7, 7], ["live", 8, 8]],
+  },
   // bash runs nothing for a comment line.
   b01_comment: {
     blocks: [left("# hello", [0, 0]), ran("echo after", [1, 1], 0)],
@@ -307,6 +312,15 @@ test("the box mirrors the line the shell holds, read from the end of the prompt"
   await twoRows.playThrough("echo two-line");
   assert.equal(rowText(twoRows.terminal, cursorRow(twoRows.terminal)), "❯ echo two-line");
   assert.equal(readActiveShellInputLine(twoRows.sessionId), "echo two-line");
+
+  // What zsh draws at the right margin was not typed.
+  const right = await open(t, "z31_rprompt");
+  await right.play(1);
+  assert.ok(rowText(right.terminal, 0).endsWith("[right]"));
+  assert.equal(readActiveShellInputLine(right.sessionId), "");
+  await right.playThrough("half typed");
+  assert.ok(rowText(right.terminal, cursorRow(right.terminal)).endsWith("[right]"));
+  assert.equal(readActiveShellInputLine(right.sessionId), "half typed");
 });
 
 test("while a command of several lines is typed, the lines before the cursor's stay on screen", async (t) => {

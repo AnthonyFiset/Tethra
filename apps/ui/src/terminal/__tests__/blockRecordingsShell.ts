@@ -388,6 +388,22 @@ export const SHELL_RECORDINGS: Record<string, MarkedRecording> = {
       ["echo done\r", "e\x08echo done\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=echo done" + K + "done\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
     ],
   },
+  z31_rprompt: {
+    shell: "zsh",
+    cols: 100,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[77C[right]\x1b[84D\x1b[?2004h"],
+      ["for i in 1 2; do\r", "f\x08for i in 1 2; do\x1b[?2004l\r\r\n\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jfor> \x1b[K\x1b[?2004h"],
+      ["echo $i\r", "e\x08echo $i\x1b[?2004l\r\r\n\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jfor> \x1b[K\x1b[?2004h"],
+      ["done\r", "d\x08done\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=for i in 1 2%3B do%0Aecho $i%0Adone" + K + "1\r\n2\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[77C[right]\x1b[84D\x1b[?2004h"],
+      ["\r", "\x1b[?2004l\r\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[77C[right]\x1b[84D\x1b[?2004h"],
+      ["half typed", "h\x08half typed"],
+      ["\x03", "\x1b[?2004l\r\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[77C[right]\x1b[84D\x1b[?2004h"],
+      ["true\r", "t\x08true\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=true" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[77C[right]\x1b[84D\x1b[?2004h"],
+    ],
+  },
   b01_comment: {
     shell: "bash",
     cols: 100,

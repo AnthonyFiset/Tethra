@@ -13,12 +13,14 @@ import {
   planChrome,
   redrawnPromptTop,
   regionText,
+  rightPromptAt,
   screenInput,
   statusText,
   tailBlank,
   verifyRegion,
   type ChromeView,
   type GridReader,
+  type RightPrompt,
 } from "../blockModel";
 import type { BlockChromeEntry, BlockChromeSnapshot } from "../blocks";
 import { SHELL_RECORDINGS } from "./blockRecordingsShell";
@@ -36,7 +38,10 @@ async function gridAfter(t: TestContext, name: string): Promise<GridReader> {
 
 const place = (
   grid: GridReader,
-  input: { a: number; b?: [number, number]; c?: number; text?: string; aCol?: number; prompt?: string[]; cut?: boolean },
+  input: {
+    a: number; b?: [number, number]; c?: number; text?: string; aCol?: number;
+    prompt?: string[]; right?: RightPrompt | null; cut?: boolean;
+  },
 ) =>
   placeCommand(grid, {
     aRow: input.a,
@@ -45,6 +50,7 @@ const place = (
     cRow: input.c ?? null,
     lastRow: grid.rowCount - 1,
     prompt: input.prompt,
+    right: input.right,
     text: input.text ?? null,
     cut: input.cut,
   });
@@ -100,6 +106,25 @@ test("rows that show more than the prompt and the command are not replaced", () 
   assert.equal(at(["$ !e", "echo hi"]), 1);
   assert.equal(at(["> !e", "echo hi"]), 1);
   assert.equal(at(["$ !e", "copied one", "echo hi"]), null);
+});
+
+test("a right prompt is what stands apart from the prompt near the right margin", () => {
+  const right = "main 12:01";
+  const at = (text: string, end: number): string => text.padEnd(end - right.length) + right;
+  const grid = gridOfRows([at("~ $ ", 39), at("~ $ ls", 39), at("~ $ ", 36), "~ $ copied one"]);
+  const found = rightPromptAt(grid, 0, 4);
+  assert.deepEqual(found, { text: right, fromRight: 11 });
+  // Not near the margin, or right at the end of the prompt: something else.
+  assert.equal(rightPromptAt(grid, 2, 4), null);
+  assert.equal(rightPromptAt(grid, 3, 4), null);
+  assert.equal(rightPromptAt(gridOfRows(["~ $ " + "x".repeat(35)]), 0, 4), null);
+  // It is left out of what was typed while it stands there, and only then.
+  assert.deepEqual(screenInput(grid, 1, 4, 1, found), { text: "ls", end: 1 });
+  const typed = "x".repeat(28) + " " + right.slice(3);
+  assert.deepEqual(screenInput(gridOfRows(["~ $ " + typed]), 0, 4, 0, found), { text: typed, end: 0 });
+  // A correction: the row below asks, and the label has no right prompt.
+  const asked = gridOfRows([at("~ $ gti", 39), "zsh: correct 'gti' to 'git' [nyae]? y", ""]);
+  assert.equal(place(asked, { a: 0, b: [0, 4], c: 2, prompt: ["~$"], right: found, text: "git" }).label, "gti");
 });
 
 test("a prompt that fills its row has the command on the next one", () => {
@@ -244,7 +269,7 @@ function gridOfRows(rows: string[], wrapped: number[] = []): GridReader {
       return trimRight ? text.trimEnd() : text;
     },
     isWrapped: (row) => wrapped.includes(row),
-    cell: () => null,
+    cell: (row, col) => ({ chars: rows[row]?.[col] ?? "", inverse: false, bold: false }),
   };
 }
 

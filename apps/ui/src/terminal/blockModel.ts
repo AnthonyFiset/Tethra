@@ -126,6 +126,41 @@ export function rightPromptCol(grid: GridReader, row: number, fromCol: number): 
   return start;
 }
 
+/** A right prompt: its text, and how many cells from the right margin it
+ * starts (it stays there when the window's width changes). */
+export interface RightPrompt {
+  text: string;
+  fromRight: number;
+}
+
+/**
+ * The right prompt on the row a prompt ends on, read while nothing is typed
+ * at it: text near the right margin, apart from the prompt. What a program
+ * prints starts at the cursor, so it is not taken for one.
+ */
+export function rightPromptAt(grid: GridReader, row: number, endCol: number): RightPrompt | null {
+  const text = grid.rowText(row, endCol);
+  const start = endCol + (text.length - text.trimStart().length);
+  if (text === "" || start === endCol) return null;
+  // It ends at the margin, or a few cells before it.
+  if (grid.rowText(row, grid.cols - 4) === "") return null;
+  return { text: text.trimStart(), fromRight: grid.cols - start };
+}
+
+/** Where the typed text on a row has to end because `right` still stands
+ * there; undefined: it does not. */
+export function beforeRightPrompt(
+  grid: GridReader,
+  row: number,
+  fromCol: number,
+  right: RightPrompt | null | undefined,
+): number | undefined {
+  if (!right) return undefined;
+  const col = grid.cols - right.fromRight;
+  if (col <= fromCol || !isBlankCell(grid.cell(row, col - 1))) return undefined;
+  return grid.rowText(row, col) === right.text ? col : undefined;
+}
+
 /** The ways the text of a row may be read as part of a command line; none
  * for a blank row. */
 function readingsOf(grid: GridReader, row: number, fromCol: number): string[] {
@@ -207,16 +242,19 @@ export function flowMatch(
 
 /**
  * What the screen shows from (row, col) to the end of the typed line: that
- * row, joined with the rows the line goes on over.
+ * row, joined with the rows the line goes on over, without the right prompt.
  */
 export function screenInput(
   grid: GridReader,
   row: number,
   col: number,
   maxRow: number,
+  right?: RightPrompt | null,
 ): { text: string; end: number } {
   let end = row;
-  let text = grid.rowText(row, col, false);
+  const until = beforeRightPrompt(grid, row, col, right);
+  let text = grid.rowText(row, col, false, until);
+  if (until !== undefined) return { text: text.trimEnd(), end };
   while (end + 1 <= maxRow && lineContinues(grid, end + 1)) {
     end += 1;
     text += grid.rowText(end, 0, false);
@@ -237,6 +275,8 @@ export interface PlacementInput {
   /** What the prompt read when the shell had drawn it (`regionText`); null or
    * left out when that is not known. */
   prompt?: readonly string[] | null;
+  /** The right prompt that was drawn with it, when there was one. */
+  right?: RightPrompt | null;
   /** The command line the shell reported; null when it reported none. */
   text: string | null;
   /** The reported text was cut at the hook's length limit. */
@@ -332,7 +372,7 @@ export function placeCommand(grid: GridReader, input: PlacementInput): Placement
     if (end !== null) return placed(end, b ? "shell" : "prefix");
   }
 
-  const typed = b ? screenInput(grid, b.row, b.col, maxRow) : screenInput(grid, aRow, 0, maxRow);
+  const typed = screenInput(grid, b?.row ?? aRow, b?.col ?? 0, maxRow, input.right);
   // A history expansion is echoed below the typed line before it runs.
   if (
     reported !== null &&

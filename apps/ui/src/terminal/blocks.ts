@@ -11,6 +11,7 @@ import {
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
 import {
   PROMPT_MAX_ROWS,
+  beforeRightPrompt,
   chromeViewOf,
   gridOf,
   hasLineBreak,
@@ -20,12 +21,14 @@ import {
   planChrome,
   redrawnPromptTop,
   regionText,
+  rightPromptAt,
   screenInput,
   topOfLines,
   verifyRegion,
   type BlockChrome,
   type LabelSource,
   type Placement,
+  type RightPrompt,
 } from "./blockModel";
 
 // The block model. A block is one command of the shell: the rows of its
@@ -143,6 +146,7 @@ interface Block {
     b: { marker: IMarker; col: number } | null;
     c: IMarker | null;
     prompt: string[] | null;
+    right: RightPrompt | null;
     cut: boolean;
   } | null;
   rule: Placement["rule"];
@@ -172,6 +176,8 @@ interface LiveCycle {
   /** Lines from the prompt-start mark to the end of the prompt; 0 while the
    * end is not known. */
   promptLines: number;
+  /** The right prompt, read while nothing was typed. */
+  right: RightPrompt | null;
   redraws: number;
   startedAt: number;
   /** The command this cycle started, while it runs. */
@@ -796,6 +802,7 @@ export function readActiveShellInputLine(sessionId: string): string | null {
   const origin = mirrorOrigin(tracker, tracker.live);
   if (origin && cursorAbs >= origin.row) {
     const grid = gridOf(terminal);
+    const until = beforeRightPrompt(grid, origin.row, origin.col, tracker.live.right);
     let text = "";
     let before = 0;
     let oneLine = true;
@@ -805,7 +812,7 @@ export function readActiveShellInputLine(sessionId: string): string | null {
         break;
       }
       before = text.length;
-      text += grid.rowText(y, y === origin.row ? origin.col : 0, false);
+      text += grid.rowText(y, y === origin.row ? origin.col : 0, false, y === origin.row ? until : undefined);
     }
     if (oneLine) {
       const cursorAt = before + buf.cursorX - (cursorAbs === origin.row ? origin.col : 0);
@@ -1110,6 +1117,7 @@ function newCycle(
     inputSeqAtB: tracker.inputSeq,
     promptText: null,
     promptLines: 0,
+    right: null,
     redraws: 0,
     startedAt: item.at,
     block: null,
@@ -1189,7 +1197,7 @@ function endPromptWithoutCommand(
   if (!live.verified || live.aCol !== 0 || aRow === null || !live.b || bRow === null) return;
   if (bRow < aRow || bRow >= nextRow) return;
   const grid = gridOf(terminal);
-  const typed = screenInput(grid, bRow, live.b.col, nextRow - 1);
+  const typed = screenInput(grid, bRow, live.b.col, nextRow - 1, live.right);
   const end = typed.text === "" ? bRow : typed.end;
   live.aTaken = true;
   pushBlock(tracker, {
@@ -1365,6 +1373,11 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
         }
       }
     }
+    // The shell draws its right prompt after the end of the prompt.
+    const bRow = lineOf(live.b?.marker);
+    if (live.b && bRow !== null && !live.right && lineUntouched(tracker, live)) {
+      live.right = rightPromptAt(gridOf(terminal), bRow, live.b.col);
+    }
     return;
   }
   const block = live.block;
@@ -1470,6 +1483,7 @@ function commandStarted(
       b: live.b && bRow !== null ? { marker: markerAt(terminal, bRow), col: live.b.col } : null,
       c: cUsable ? markerAt(terminal, pos.row) : null,
       prompt: live.promptText,
+      right: live.right,
       cut: Boolean(report?.truncated),
     },
     rule: "none",
@@ -1527,6 +1541,7 @@ function place(terminal: Terminal, block: Block): void {
       cRow,
       lastRow: grid.rowCount - 1,
       prompt: block.anchors?.prompt,
+      right: block.anchors?.right,
       text: block.shellText,
       cut: block.anchors?.cut,
     });
