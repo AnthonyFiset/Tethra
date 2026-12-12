@@ -59,7 +59,11 @@ impl Host {
 
     /// A connection that runs `script`. Nothing has been waited for.
     fn connect(&self, script: &str) -> Terminal {
-        let line = stage0_encode(script).replace("__TETHRA_MARK_KEY__", SECRET);
+        self.connect_with(script, SECRET)
+    }
+
+    fn connect_with(&self, script: &str, secret: &str) -> Terminal {
+        let line = stage0_encode(script).replace("__TETHRA_MARK_KEY__", secret);
         let env = [
             ("HOME", self.home().display().to_string()),
             ("SHELL", self.shell.display().to_string()),
@@ -320,4 +324,30 @@ fn a_zsh_that_reads_other_start_up_files_gets_no_key() {
     let env = fs::read_to_string(host.home().join("env")).expect("environment");
     assert!(!env.contains("TETHRA_"), "{env}");
     assert_eq!(Host::files(&host.tmp), Vec::<String>::new());
+}
+
+/// Everybody on a host may read the arguments of every process. The command
+/// that brings the key is gone from them when the tab is open, also where
+/// something has to wait for tmux to end.
+#[test]
+fn the_key_is_in_no_argument_list_of_an_open_tab() {
+    if !Path::new("/bin/zsh").exists() {
+        return;
+    }
+    // Of this test alone: others bring theirs while this one looks.
+    let secret = "5ec2e7".repeat(10) + "5ec2";
+    for (place, script) in both_scripts() {
+        let host = Host::new("/bin/zsh");
+        let mut tab = host.connect_with(&script, &secret);
+        answers(&mut tab, "echo mar\"\"ker", "marker").expect(place);
+        let found = Command::new("ps")
+            .args(["-axww", "-o", "command="])
+            .output();
+        let found = String::from_utf8_lossy(&found.expect("ps").stdout).into_owned();
+        let with_key = found.lines().filter(|line| line.contains(&secret[..32]));
+        let with_key: Vec<String> = with_key
+            .map(|line| line.chars().take(80).collect())
+            .collect();
+        assert_eq!(with_key, Vec::<String>::new(), "{place}");
+    }
 }

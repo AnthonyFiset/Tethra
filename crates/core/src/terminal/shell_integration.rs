@@ -457,11 +457,33 @@ pub fn ssh_persistent_wrapper_script(mux_session: &str) -> String {
 fi
 # A host with no room for a file still gets a shell.
 _plain() {{
-  rm -f -- "${{_tw:-}}" 2>/dev/null
+  rm -f -- "${{_tw:-}}" "${{_tc:-}}" 2>/dev/null
   exec "${{SHELL:-/bin/sh}}" -l
 }}
+_tc=
+if command -v tmux >/dev/null 2>&1; then
+  _tc=$(mktemp "${{TMPDIR:-/tmp}}/tethra-tmux.XXXXXX") || _plain
+  cat > "$_tc" <<'TETHRA_TMUX_EOF'
+{conf}
+TETHRA_TMUX_EOF
+fi
 _tw=$(mktemp "${{TMPDIR:-/tmp}}/tethra-wrap.XXXXXX") || _plain
 cat > "$_tw" <<'TETHRA_EOF_WRAP' || _plain
+if [ "${{1:-}}" = wait ]; then
+  # Waits for tmux, which runs this file again in a new session.
+  _tw=$0 _tc=$2
+  tmux -u -L tethra -f "$_tc" new-session -A -s '{name}' -- sh "$_tw" "$_tc" "$(command -v tmux)"
+  _status=$?
+  # The session's first process removes its file before anything else. Where
+  # it is still there, tmux has said above why it starts none.
+  if [ "$_status" = 0 ] || [ ! -e "$_tw" ]; then
+    rm -f -- "$_tw" "$_tc"
+    exit "$_status"
+  fi
+  rm -f -- "$_tc"
+  echo 'Tethra: this tab runs without tmux, so it ends when the connection does.' >&2
+  set --
+fi
 # The first process of the session, or the whole tab without tmux. What it is
 # told: the file with the settings of a new server, and where tmux is.
 rm -f -- "$0" ${{1+"$1"}} 2>/dev/null
@@ -477,21 +499,10 @@ if [ -n "${{2:-}}" ]; then
   export TETHRA_TMUX
 fi
 {inner}TETHRA_EOF_WRAP
-if command -v tmux >/dev/null 2>&1; then
-  _tc=$(mktemp "${{TMPDIR:-/tmp}}/tethra-tmux.XXXXXX") || _plain
-  cat > "$_tc" <<'TETHRA_TMUX_EOF'
-{conf}
-TETHRA_TMUX_EOF
-  tmux -u -L tethra -f "$_tc" new-session -A -s '{name}' -- sh "$_tw" "$_tc" "$(command -v tmux)"
-  _status=$?
-  # The session's first process removes its file before anything else. Where
-  # it is still there, tmux has said above why it starts none.
-  if [ "$_status" = 0 ] || [ ! -e "$_tw" ]; then
-    rm -f -- "$_tw" "$_tc"
-    exit "$_status"
-  fi
-  rm -f -- "$_tc"
-  echo 'Tethra: this tab runs without tmux, so it ends when the connection does.' >&2
+if [ -n "$_tc" ]; then
+  # Not waited for here: this process has the key among its arguments, which
+  # everybody on the host can read for as long as it lives.
+  exec sh "$_tw" wait "$_tc"
 fi
 exec sh "$_tw"
 "#,
