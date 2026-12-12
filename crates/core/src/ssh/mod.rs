@@ -4,7 +4,14 @@ mod agent_forward;
 mod approval;
 mod fingerprint;
 mod handler;
+mod links;
+#[cfg(test)]
+mod links_tests;
+#[cfg(all(test, unix))]
+mod real_server_tests;
 mod session;
+#[cfg(test)]
+mod session_end_tests;
 mod sftp;
 #[cfg(test)]
 mod test_server;
@@ -13,10 +20,11 @@ mod tunnel;
 pub use agent_forward::AgentForwardStatus;
 pub use approval::{Action, AlwaysApprove, AlwaysDeny, ApprovalGate};
 pub use fingerprint::{PresentedHostKey, fingerprint_sha256, presented_from_public_key};
+pub use platform::PtyEnd;
 pub use session::{
     AuthProvider, ExecResult, HostKeyDecision, HostKeyPolicy, HostStore, InMemoryHostStore,
-    PtyExec, PtyHandle, PtyOpenResult, SessionManager, StaticAuthProvider, TofuHostKeyPolicy,
-    parse_private_key_bytes, private_key_appears_encrypted,
+    PATH_PRELUDE, ProbeAnswer, PtyExec, PtyHandle, PtyOpenResult, PtyProbe, SessionManager,
+    StaticAuthProvider, TofuHostKeyPolicy, parse_private_key_bytes, private_key_appears_encrypted,
 };
 pub use sftp::{
     RemoteDirEntry, RemoteFileStat, RemoteFileType, SftpSession, TransferControl, TransferProgress,
