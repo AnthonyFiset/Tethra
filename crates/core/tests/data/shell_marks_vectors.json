@@ -1534,6 +1534,40 @@
    ]
   },
   {
+   "name": "cwd_that_ends_with_the_key",
+   "note": "OSC 7 has no key field, so this is no keyed mark: it does not verify the session, and a verified session ignores it like any other.",
+   "keyed": true,
+   "bytes": "\u001b]7;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A\u0007\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "7;k=000102030405060708090a0b0c0d0e0f",
+    "133;A",
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 47,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 90,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
    "name": "keyed_prompt_start",
    "keyed": true,
    "bytes": "\u001b]133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f\u0007",
@@ -2861,12 +2895,12 @@
    "name": "keyed_branch_with_a_directory_and_other_fields",
    "note": "The fields after the name come in any order, and one nobody knows changes nothing. Outside a repository the name is empty.",
    "keyed": true,
-   "bytes": "\u001b]133;G;;cwd=file://web1/home/me;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;e30ff8b;d=1;cwd=file://web1/home/me;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;e30ff8b;cwd=file://web1/home/me;d=1;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;main;x=1;cwd=file://web1/home/me;later;y=file://x/evil;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;main;cwd=file:///;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "bytes": "\u001b]133;G;;cwd=file://web1/home/me;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;e30ff8b;d=1;cwd=file://web1/home/me;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;e30ff8b;cwd=file://web1/home/me;d=1;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;main;x=1;cwd=file://web1/home/me;later;y=cwd=file://x/evil;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;main;cwd=file:///;k=000102030405060708090a0b0c0d0e0f\u0007",
    "dispatch": [
     "133;G;;cwd=file://web1/home/me;k=000102030405060708090a0b0c0d0e0f",
     "133;G;e30ff8b;d=1;cwd=file://web1/home/me;k=000102030405060708090a0b0c0d0e0f",
     "133;G;e30ff8b;cwd=file://web1/home/me;d=1;k=000102030405060708090a0b0c0d0e0f",
-    "133;G;main;x=1;cwd=file://web1/home/me;later;y=file://x/evil;k=000102030405060708090a0b0c0d0e0f",
+    "133;G;main;x=1;cwd=file://web1/home/me;later;y=cwd=file://x/evil;k=000102030405060708090a0b0c0d0e0f",
     "133;G;main;cwd=file:///;k=000102030405060708090a0b0c0d0e0f"
    ],
    "events": [
@@ -2925,7 +2959,7 @@
      }
     },
     {
-     "at": 324,
+     "at": 328,
      "event": {
       "kind": "cwd",
       "host": "web1",
@@ -2934,7 +2968,7 @@
      }
     },
     {
-     "at": 324,
+     "at": 328,
      "event": {
       "kind": "branch",
       "name": "main",
@@ -2943,7 +2977,7 @@
      }
     },
     {
-     "at": 385,
+     "at": 389,
      "event": {
       "kind": "cwd",
       "host": "",
@@ -2952,7 +2986,7 @@
      }
     },
     {
-     "at": 385,
+     "at": 389,
      "event": {
       "kind": "branch",
       "name": "main",
