@@ -28,7 +28,7 @@ import {
   type PasteQuestionInput,
 } from "../paste";
 import { applyPromptEvent } from "../promptState";
-import { disposeTerminal, pasteTerminalText } from "../registry";
+import { disposeTerminal, getTerminalSelectionForCopy, pasteTerminalText } from "../registry";
 import {
   ESC,
   PASTE_END,
@@ -583,6 +583,36 @@ test("after a paste the keyboard goes back to the terminal, unless the prompt bo
   sayNo(sessionId);
   await pasted;
   assert.equal(log.length, 3);
+});
+
+test("a selection made before a paste is not what Copy takes after it", async (t) => {
+  const { sessionId, terminal } = await openSession(t);
+  // A terminal that is not on a page cannot select; it is told what it has.
+  let selected = "";
+  terminal.getSelection = () => selected;
+  const select = (text: string): void => {
+    selected = text;
+    const { _core } = terminal as unknown as { _core: { _onSelectionChange: { fire(): void } } };
+    _core._onSelectionChange.fire();
+  };
+  // Only whether the window has the keyboard is asked of the page here.
+  const copied = (): string => {
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: { hasFocus: () => true },
+    });
+    try {
+      return getTerminalSelectionForCopy(sessionId);
+    } finally {
+      Reflect.deleteProperty(globalThis, "document");
+    }
+  };
+
+  select("picked earlier");
+  select(""); // the click that opens a menu clears it
+  assert.equal(copied(), "picked earlier", "kept for a moment, for that menu's Copy");
+  await pasteTerminalText(sessionId, "one");
+  assert.equal(copied(), "", "the paste ended that moment");
 });
 
 test("a question goes with its terminal: nothing is written once the session is disposed", async (t) => {
