@@ -4,7 +4,7 @@
 
 ### Native macOS Terminal Engine
 
-- **Native Metal + CoreText + AppKit terminal:** new `crates/terminal-metal` provides a native macOS terminal engine using Metal GPU instanced rendering, CoreText glyph rasterization with dynamic texture atlas, and native AppKit keyboard/mouse/IME/pasteboard integration. **Verified on real macOS hardware (MacBook Pro).**
+- **Native Metal + CoreText + AppKit terminal:** new `crates/terminal-metal` provides a native macOS terminal engine using Metal GPU instanced rendering, CoreText glyph rasterization with dynamic texture atlas, and native AppKit keyboard/mouse/pasteboard integration (no input method support yet). **Verified on real macOS hardware (MacBook Pro).**
 - **Terminal engine selection:** Settings → Terminal → Engine picker with Auto / Native Metal / xterm.js options. On macOS with **blocks UI disabled**, Auto selects the native Metal engine; with blocks enabled (the default), Auto uses xterm.js. On other platforms, Auto always uses xterm.js. The native engine is macOS-only (stub elsewhere).
 - **New IPC commands:** 15 new `native_terminal_*` Tauri commands for attaching, resizing, input, clipboard, search, and disposal. These commands handle the bridge between the React UI and the Rust terminal manager.
 - **Copy/paste and shortcuts improvements:** overhauled macOS copy/paste handling, keyboard shortcuts, and agent rendering integration.
