@@ -1991,17 +1991,19 @@ function Workspace({
     if (!status.unlocked) return;
     // While a live terminal shows a session, its own BEL/OSC path owns the
     // signal. A tab that has lost its connection no longer does.
-    const isAttached = (runningId: string): boolean =>
+    const hasTab = (runningId: string, connected: boolean): boolean =>
       tabsRef.current.some(
         (tab) =>
-          tab.connected && ptyToRunning.current.get(tab.sessionId) === runningId,
+          tab.connected === connected &&
+          ptyToRunning.current.get(tab.sessionId) === runningId,
       );
     const poll = new WatchPoll({
       sessions: () =>
         runningSessionsRef.current.map(({ id, hostId, muxSession }) => ({
           hostId,
           muxSession,
-          attached: isAttached(id),
+          attached: hasTab(id, true),
+          lost: hasTab(id, false),
         })),
       report: (hostId, watches) => {
         setSessionAttention((current) => {

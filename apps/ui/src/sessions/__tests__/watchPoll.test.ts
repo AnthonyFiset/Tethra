@@ -87,6 +87,12 @@ const on = (hostId: string, muxSession: string, attached = false): WatchedSessio
   attached,
 });
 
+/** One whose tab is still there, without its connection. */
+const lost = (hostId: string, muxSession: string): WatchedSession => ({
+  ...on(hostId, muxSession),
+  lost: true,
+});
+
 test("a host that does not answer holds up no other, and is not asked twice at a time", async () => {
   const { poll, asked, askedAbout, tick, news } = polling(on("slow", "a"), on("quick", "b"));
   poll.round();
@@ -267,6 +273,40 @@ test("a host is asked once more about a session that gets a terminal", async () 
   assert.deepEqual(news(), [], "a terminal shows it");
   for (let round = 0; round < 10; round++) tick();
   assert.deepEqual(askedAbout(), []);
+});
+
+test("what rang behind a dead connection is news, unless the user has heard it before", async () => {
+  // The computer sleeps. Its connections are dead, which shows a moment after
+  // it has woken up, and the hosts have noted down what rang meanwhile.
+  const { state, poll, asked, news, tick } = polling(on("h", "a", true), on("h", "b", true));
+  poll.round();
+  await asked()[0].answer();
+  tick();
+  // This one had just rung, and there was no time to have its note cleared.
+  poll.rang("h", "b");
+  state.now += 1_000;
+  // Another device has recorded them too.
+  state.sessions = [on("h", "a"), lost("h", "a"), lost("h", "b"), on("h", "b")];
+  poll.round();
+  const [question] = asked();
+  assert.deepEqual(question.muxSessions, ["a", "b"]);
+  // The first is connected again before the answer is there. What rings now
+  // is heard, but nobody has heard what rang before.
+  state.sessions = [on("h", "a", true), lost("h", "b")];
+  await question.answer("a", "b");
+  assert.deepEqual(news(), ["h/a waiting"]);
+
+  // The second one rings for the first time since its connection is lost.
+  tick();
+  await asked()[0].answer("b");
+  assert.deepEqual(news(), ["h/b waiting"]);
+
+  // One terminal that shows a session is enough.
+  poll.rang("h", "a");
+  state.sessions = [on("h", "a", true), lost("h", "a")];
+  tick(10_000);
+  await asked()[0].answer("a");
+  assert.deepEqual(news(), []);
 });
 
 test("what a host tells after it was out of reach is news", async () => {

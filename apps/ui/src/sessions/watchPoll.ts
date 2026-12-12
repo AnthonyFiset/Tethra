@@ -24,7 +24,9 @@ const EARLY_MS = 250;
 /**
  * The first answer about a session that was seen attached this recently is
  * about then, and no news: the user has seen what rang. An answer that comes
- * later, from a host that was out of reach, is passed on.
+ * later, from a host that was out of reach, is passed on. If the connection
+ * was lost, nobody knows since when, and what counts is when the terminal has
+ * last rung.
  */
 const JUST_SEEN_MS = 8_000;
 
@@ -33,6 +35,11 @@ export interface WatchedSession {
   muxSession: string;
   /** A live terminal shows it now. */
   attached: boolean;
+  /**
+   * One did until its connection was lost: the user has heard nothing that
+   * rang after that.
+   */
+  lost?: boolean;
 }
 
 export interface WatchPollOptions {
@@ -55,6 +62,8 @@ interface Host {
   quiet: Set<string>;
   /** When a session was last seen attached, until it is asked about again. */
   attachedAt: Map<string, number>;
+  /** When its terminal has last rung, until then as well. */
+  rangAt: Map<string, number>;
 }
 
 export class WatchPoll {
@@ -81,12 +90,16 @@ export class WatchPoll {
    * when a session has just started, ended or been detached.
    */
   round(): void {
-    const byHost = new Map<string, Map<string, boolean>>();
-    for (const { hostId, muxSession, attached } of this.sessions()) {
-      const sessions = byHost.get(hostId) ?? new Map<string, boolean>();
+    const byHost = new Map<string, Map<string, WatchedSession>>();
+    for (const session of this.sessions()) {
+      const { hostId, muxSession } = session;
+      const sessions = byHost.get(hostId) ?? new Map<string, WatchedSession>();
       byHost.set(hostId, sessions);
       // Two devices that have each recorded the same session mean one session.
-      sessions.set(muxSession, attached || sessions.get(muxSession) === true);
+      const same = sessions.get(muxSession);
+      if (!same || session.attached || (session.lost && !same.attached)) {
+        sessions.set(muxSession, session);
+      }
     }
     for (const hostId of this.hosts.keys()) {
       if (!byHost.has(hostId)) this.hosts.delete(hostId);
@@ -95,17 +108,17 @@ export class WatchPoll {
     for (const [hostId, sessions] of byHost) {
       const host = this.hosts.get(hostId) ?? newHost();
       this.hosts.set(hostId, host);
-      const wanted: string[] = [];
-      for (const [muxSession, attached] of sessions) {
-        if (attached) host.attachedAt.set(muxSession, now);
+      const wanted: WatchedSession[] = [];
+      for (const [muxSession, session] of sessions) {
+        if (session.attached) host.attachedAt.set(muxSession, now);
         else host.quiet.delete(muxSession);
         // The first question is also what tells the host's tmux to take notes.
-        if (!host.quiet.has(muxSession)) wanted.push(muxSession);
+        if (!host.quiet.has(muxSession)) wanted.push(session);
       }
       if (wanted.length === 0 || host.asking || now < host.dueAt) continue;
       // From here on, as what rings before the answer may come after it.
-      for (const muxSession of wanted) {
-        if (sessions.get(muxSession)) host.quiet.add(muxSession);
+      for (const { muxSession, attached } of wanted) {
+        if (attached) host.quiet.add(muxSession);
       }
       void this.askHost(hostId, host, wanted);
     }
@@ -113,7 +126,9 @@ export class WatchPoll {
 
   /** The terminal of a session has rung, so the host has a note of it too. */
   rang(hostId: string, muxSession: string): void {
-    this.hosts.get(hostId)?.quiet.delete(muxSession);
+    const host = this.hosts.get(hostId);
+    host?.quiet.delete(muxSession);
+    host?.rangAt.set(muxSession, this.now());
   }
 
   /** Forget every host. Answers that are still under way go nowhere. */
@@ -121,7 +136,8 @@ export class WatchPoll {
     this.hosts.clear();
   }
 
-  private async askHost(hostId: string, host: Host, muxSessions: string[]): Promise<void> {
+  private async askHost(hostId: string, host: Host, wanted: WatchedSession[]): Promise<void> {
+    const muxSessions = wanted.map(({ muxSession }) => muxSession);
     host.asking = true;
     host.dueAt = this.now() + WATCH_INTERVAL_MS - EARLY_MS;
     let watches: SessionWatchDto[];
@@ -144,11 +160,16 @@ export class WatchPoll {
         .filter((session) => session.attached && session.hostId === hostId)
         .map((session) => session.muxSession),
     );
+    const lost = new Set(wanted.filter(({ lost }) => lost).map(({ muxSession }) => muxSession));
     const now = this.now();
     const news = watches.filter(({ muxSession }) => {
-      const attachedAt = host.attachedAt.get(muxSession) ?? Number.NEGATIVE_INFINITY;
+      const isLost = lost.has(muxSession);
+      const heardAt = (isLost ? host.rangAt : host.attachedAt).get(muxSession);
       host.attachedAt.delete(muxSession);
-      return !attached.has(muxSession) && now - attachedAt > JUST_SEEN_MS;
+      host.rangAt.delete(muxSession);
+      // A terminal that shows it again does not ring for what it has missed.
+      if (attached.has(muxSession) && !isLost) return false;
+      return now - (heardAt ?? Number.NEGATIVE_INFINITY) > JUST_SEEN_MS;
     });
     if (news.length > 0) this.report(hostId, news);
   }
@@ -161,5 +182,6 @@ function newHost(): Host {
     dueAt: Number.NEGATIVE_INFINITY,
     quiet: new Set(),
     attachedAt: new Map(),
+    rangAt: new Map(),
   };
 }
