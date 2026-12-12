@@ -61,3 +61,9 @@ test("nothing is sent to a session that is gone", () => {
   }
   assert.equal(app.match(/\binjectShellText\(/g)?.length, 1, "only insertToolCommand types a command");
 });
+
+test("Close Tab ends no shell that a dialog or another page hides", () => {
+  const menu = body("handleMenuCommand");
+  const close = menu.slice(menu.indexOf('case "file.close_tab"'), menu.indexOf('case "edit.copy"'));
+  assert.match(close, /if \(active && panesVisible && !dialogOpen\) closePane\(active\.id\);/);
+});

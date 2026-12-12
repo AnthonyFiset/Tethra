@@ -1196,6 +1196,18 @@ function Workspace({
     railNav !== "tunnels" &&
     railNav !== "files";
 
+  /** A dialog is in front of everything else. */
+  const dialogOpen =
+    paletteOpen ||
+    settingsOpen ||
+    aboutOpen ||
+    Boolean(prompt) ||
+    Boolean(editor) ||
+    Boolean(projectEditor) ||
+    Boolean(pendingDelete) ||
+    Boolean(pendingDeleteProject) ||
+    importOpen;
+
   function handleMenuCommand(commandId: string): void {
     if (!status.unlocked && !worksWhileLocked(commandId)) return;
     // Behind the lock screen no session is the one the user works in.
@@ -1245,9 +1257,9 @@ function Workspace({
         setImportOpen(true);
         break;
       case "file.close_tab":
-        // Only what can be seen: from the launcher or a settings page it
-        // would close a terminal nobody is looking at.
-        if (active && panesVisible) closePane(active.id);
+        // Only what can be seen: from the launcher, a settings page or a
+        // dialog it would end a shell nobody is looking at.
+        if (active && panesVisible && !dialogOpen) closePane(active.id);
         break;
       case "edit.copy": {
         const el = document.activeElement;
@@ -2271,15 +2283,7 @@ function Workspace({
   const nativeOccluded =
     !status.unlocked ||
     !panesVisible ||
-    paletteOpen ||
-    settingsOpen ||
-    aboutOpen ||
-    Boolean(prompt) ||
-    Boolean(editor) ||
-    Boolean(projectEditor) ||
-    Boolean(pendingDelete) ||
-    Boolean(pendingDeleteProject) ||
-    importOpen ||
+    dialogOpen ||
     Boolean(muxHint) ||
     activeTab?.kind === "sftp";
 
