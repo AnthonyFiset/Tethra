@@ -1263,7 +1263,7 @@ mod tests {
     use super::*;
     use crate::clipboard::{ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
     use crate::paste::{PasteReason, PasteTarget, sanitize_paste};
-    use ssh_client_core::terminal::{MarkKey, Segment, ShellMarkParser, segment};
+    use ssh_client_core::terminal::{Segment, ShellMarkParser, segment};
 
     #[test]
     fn a_grid_size_is_bounded_whatever_is_asked_for() {
@@ -1303,12 +1303,12 @@ mod tests {
     const MARK_KEY: &str = "00112233445566778899aabbccddeeff";
 
     /// What a shell writes at a prompt in a repository, with the session's
-    /// key where the shell puts it. Whoever has the key can write marks.
+    /// key in its marks. Whoever has the key can write marks.
     fn keyed_prompt() -> String {
         format!(
             "\x1b]133;D;0;k={MARK_KEY}\x07\
              \x1b]7;file://host/srv/a%20b\x07\
-             \x1b]133;G;main;cwd=%2Fsrv%2Fa%20b;k={MARK_KEY}\x07\
+             \x1b]133;G;main;cwd=file://host/srv/a%20b;k={MARK_KEY}\x07\
              \x1b]133;A;v=2;sh=zsh;bp=1;k={MARK_KEY}\x07$ \
              \x1b]133;B;k={MARK_KEY}\x07"
         )
@@ -1334,6 +1334,8 @@ mod tests {
     fn the_engine_reads_no_marks_from_the_output() {
         let mut eng = TerminalEngine::with_defaults(80, 24);
         let out = eng.feed(keyed_prompt().as_bytes());
+        let shown = format!("{out:?}");
+        assert!(!shown.contains(MARK_KEY), "{shown}");
         assert!(out.dirty);
         assert_eq!((out.cwd, out.git_branch), (None, None));
         assert_eq!((&eng.cwd, &eng.git_branch), (&None, &None));
@@ -1343,16 +1345,17 @@ mod tests {
     #[test]
     fn the_directory_and_the_branch_are_what_the_marks_say() {
         let mut eng = TerminalEngine::with_defaults(80, 24);
-        let mut marks = ShellMarkParser::with_key(MarkKey::from_hex(MARK_KEY));
+        // Without a key. Where a mark has one is between the shell and the
+        // parser, and the engine gets the same mark either way.
+        let mut marks = ShellMarkParser::default();
         let mut told = Vec::new();
         for output in [
-            keyed_prompt(),
+            "\x1b]133;D;0\x07\x1b]7;file://host/srv/a%20b\x07\x1b]133;G;main\x07\
+             \x1b]133;A;v=2;sh=zsh;bp=1\x07$ \x1b]133;B\x07",
             // Out of the repository.
-            format!("\x1b]7;file://host/srv\x07\x1b]133;G;;cwd=%2Fsrv;k={MARK_KEY}\x07"),
+            "\x1b]7;file://host/srv\x07\x1b]133;G;\x07",
         ] {
             for out in feed_as_the_pump_does(&mut eng, &mut marks, output.as_bytes()) {
-                let shown = format!("{out:?}");
-                assert!(!shown.contains(MARK_KEY), "{shown}");
                 told.extend(out.cwd.map(|cwd| format!("in {cwd}")));
                 told.extend(out.git_branch.map(|branch| format!("on {branch:?}")));
             }
