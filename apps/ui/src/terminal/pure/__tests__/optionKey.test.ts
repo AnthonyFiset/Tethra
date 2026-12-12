@@ -16,10 +16,10 @@ test("every chord of the shared table, under every setting and with either Optio
   for (const setting of OPTION_SETTINGS) {
     for (const side of ["left", "right"] as const) {
       for (const chord of OPTION_CHORDS) {
-        const sends = chord.always || isMeta(setting, side);
+        const sends = chord.always || isMeta(setting, side) ? chord.meta : chord.compose;
         assert.deepEqual(
           optionKeyAction(chordEvent(chord), setting, held(side)),
-          sends ? { send: chord.meta } : { compose: true },
+          sends === undefined ? { compose: true } : { send: sends },
           `${setting}, ${side}: ${chord.name}`,
         );
       }

@@ -61,7 +61,11 @@ export interface OptionEvent {
 export type OptionAction =
   /** Not an Option chord. */
   | { kind: "none" }
-  /** Let macOS type the layout's character, or begin an accent. */
+  /**
+   * Option is not Meta: macOS types the layout's character or begins an
+   * accent. With Ctrl held there is none, and the chord is the one without
+   * Option.
+   */
   | { kind: "compose" }
   /** Send ESC and the key without Option. */
   | { kind: "meta" }
@@ -83,15 +87,15 @@ export function optionAction(
   state: Readonly<OptionState>,
 ): OptionAction {
   if (!ev.altKey || ev.metaKey || ev.key === "Alt") return { kind: "none" };
-  // A key with a name types no character, and with Ctrl held no layout
-  // composes one: nothing is there to leave to macOS.
-  if (ev.ctrlKey || isNamedKey(ev.key)) return { kind: "meta" };
+  // A key with a name types no character: nothing is there to leave to macOS.
+  if (isNamedKey(ev.key)) return { kind: "meta" };
   if (!IS_META[pref][sideOf(state)]) return { kind: "compose" };
   // On many layouts Option is the only way to @ [ ] { } | \ ~ or #. A chord
   // that gives one printable ASCII character is that character, not Meta, or
   // it could not be typed at all. A US layout has one such chord, the
-  // backquote on Option+Shift+backquote.
-  if (ev.key.length === 1 && ev.key > " " && ev.key <= "~") {
+  // backquote on Option+Shift+backquote. With Ctrl held the event names the
+  // key and not what it types.
+  if (!ev.ctrlKey && ev.key.length === 1 && ev.key > " " && ev.key <= "~") {
     return { kind: "ascii", char: ev.key };
   }
   return { kind: "meta" };
@@ -172,8 +176,8 @@ export function optionKeyAction(
 ): OptionKeyAction | null {
   const action = optionAction(ev, pref, state);
   if (action.kind === "none") return null;
-  if (action.kind === "compose") return { compose: true };
   if (action.kind === "ascii") return { send: action.char };
+  if (action.kind === "compose" && !ev.ctrlKey) return { compose: true };
 
   const word = WORD_KEYS.get(ev.key);
   if (word !== undefined) {
@@ -185,8 +189,11 @@ export function optionKeyAction(
   const base = baseKey(ev.code, ev.keyCode);
   if (!base) return null;
   if (!ev.ctrlKey) return { send: ESC + base[ev.shiftKey ? 1 : 0] };
-  // Behind ESC, too, Ctrl makes a control character of a letter and of Space.
-  if (base[0] === " ") return { send: `${ESC}\u0000` };
-  if (/^[a-z]$/.test(base[0])) return { send: ESC + String.fromCharCode(base[0].charCodeAt(0) - 96) };
+  // Ctrl makes a control character of a letter and of Space, behind ESC too.
+  const before = action.kind === "meta" ? ESC : "";
+  if (base[0] === " ") return { send: `${before}\u0000` };
+  if (/^[a-z]$/.test(base[0])) {
+    return { send: before + String.fromCharCode(base[0].charCodeAt(0) - 96) };
+  }
   return null;
 }

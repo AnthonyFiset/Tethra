@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
 import { resetPref, setPref } from "../../lib/prefs";
-import { optionKeyFor } from "../keys";
 import { chordEvent, isMeta, OPTION_CHORDS, OPTION_SETTINGS } from "../pure/__tests__/optionVectors";
+import { optionKeyAction } from "../pure/optionKey";
 import { createTerminal, disposeTerminal, suppressTerminalUserInput } from "../registry";
 import { ESC, openSession, type Session } from "./ptySession";
 import { holdOption, openKeyboard, press, pressMouse, type KeyPress } from "./xtermKeys";
@@ -35,15 +35,16 @@ for (const setting of OPTION_SETTINGS) {
       setPref("optionKey", setting);
       for (const chord of OPTION_CHORDS) {
         const meta = chord.always || isMeta(setting, side);
-        // A dead key types nothing yet: the web view starts an accent.
-        const composes = !meta && chord.key === "Dead";
-        const expected = meta ? (chord.xterm ?? chord.meta) : composes ? "" : chord.key;
+        // Otherwise macOS types the character. A dead key has none yet: the web
+        // view starts an accent.
+        const character = chord.key === "Dead" ? "" : chord.key;
+        const sends = meta ? (chord.xterm ?? chord.meta) : chord.compose;
 
         holdOption(session.terminal, side, true);
         const { prevented } = press(session.terminal, chordEvent(chord));
         holdOption(session.terminal, side, false);
-        assert.equal(typed(session), expected, chord.name);
-        assert.equal(prevented, !composes && (meta || chord.key.length > 1), `${chord.name}: who handles the key`);
+        assert.equal(typed(session), sends ?? character, chord.name);
+        assert.equal(prevented, sends !== undefined, `${chord.name}: who handles the key`);
       }
     });
   }
@@ -61,6 +62,12 @@ test("an accent that has begun is dropped when the Option key is Meta, and stays
   assert.equal(press(terminal, optionE).prevented, true);
   assert.equal(field.value, "", "emptying the field is what ends an accent");
   assert.deepEqual(log.splice(0), [["user", `${ESC}e`]]);
+
+  // Any other chord leaves the field to xterm.
+  field.value = "ls ";
+  press(terminal, { key: "@", code: "KeyL", keyCode: 76, ...OPTION });
+  assert.equal(field.value, "ls ");
+  assert.deepEqual(log.splice(0), [["user", "@"]]);
 
   // Where the key has no letter xterm knows nothing to send.
   press(terminal, { ...optionE, code: "Backquote" });
@@ -114,9 +121,9 @@ test("an Option key that was down before the terminal had the keyboard counts as
   assert.equal(typed(session), `a${ESC}b`);
 });
 
-test("what is typed outside the terminal with Option is the same as in it, for every key of a US keyboard", async (t) => {
-  // optionKeyFor() answers for the parts of the app that write the bytes
-  // themselves; here it is held against what xterm does with the same event.
+test("optionKeyAction answers as the terminal does, for every key of a US keyboard", async (t) => {
+  // It is for the parts of the app that write the bytes themselves; here it is
+  // held against what xterm does with the same event.
   const session = await open(t);
   const keys: Array<[string, number]> = [
     ...Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (c): [string, number] => [`Key${c}`, c.charCodeAt(0)]),
@@ -142,22 +149,36 @@ test("what is typed outside the terminal with Option is the same as in it, for e
       const inTerminal = typed(session);
       assert.match(inTerminal, /^\u001b.$/s, code);
       assert.deepEqual(
-        optionKeyFor({ ...chord, isComposing: false } as KeyboardEvent),
+        optionKeyAction(chord, "meta"),
         { send: inTerminal },
         `${shiftKey ? "Shift+" : ""}${code}`,
       );
     }
   }
+});
+
+test("with Ctrl, an Option key that is not Meta changes nothing about a letter or Space", async (t) => {
+  // With Ctrl held the event names the key, whatever the layout has on Option.
+  const session = await open(t);
+  const keys = [...Array.from("abcdefghijklmnopqrstuvwxyz", (c) => c), " "];
+  const ctrl = (key: string): KeyPress => ({
+    key,
+    code: key === " " ? "Space" : `Key${key.toUpperCase()}`,
+    keyCode: key.toUpperCase().charCodeAt(0),
+    ctrlKey: true,
+  });
   setPref("optionKey", "compose");
-  const optionB = { key: "∫", code: "KeyB", keyCode: 66, ...OPTION, isComposing: false };
-  assert.deepEqual(optionKeyFor(optionB as KeyboardEvent), { compose: true });
-  assert.equal(optionKeyFor({ ...optionB, isComposing: true } as KeyboardEvent), null);
-  assert.equal(optionKeyFor({ ...optionB, keyCode: 229 } as KeyboardEvent), null);
-  // The start of an accent has that key code, too, and is a chord all the same.
-  const accent = { ...optionB, key: "Dead", code: "KeyN", keyCode: 229, isComposing: true } as KeyboardEvent;
-  assert.deepEqual(optionKeyFor(accent), { compose: true });
-  resetPref("optionKey");
-  assert.deepEqual(optionKeyFor(accent), { send: `${ESC}n` });
+  for (const key of keys) {
+    press(session.terminal, ctrl(key));
+    const without = typed(session);
+    assert.equal(without.length, 1, key);
+    assert.equal(press(session.terminal, { ...ctrl(key), ...OPTION }).prevented, true, key);
+    assert.equal(typed(session), without, key);
+  }
+  // The bracket of this key may be on Option, with another sign on the key
+  // itself. Which of the two was meant cannot be told.
+  press(session.terminal, { key: "5", code: "Digit5", keyCode: 53, ctrlKey: true, ...OPTION });
+  assert.equal(typed(session), "");
 });
 
 test("away from a Mac, Alt is Meta whatever the setting, though it arrives with the key's own letter", async (t) => {
@@ -174,7 +195,6 @@ test("away from a Mac, Alt is Meta whatever the setting, though it arrives with 
     setPref("optionKey", setting);
     press(session.terminal, altB);
     assert.equal(typed(session), `${ESC}b`, setting);
-    assert.equal(optionKeyFor(altB as KeyboardEvent), null, setting);
   }
 });
 

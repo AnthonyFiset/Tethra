@@ -5,6 +5,7 @@
     "chords: one key press each, named after the key's place on a US keyboard, as keyboard layouts of macOS and its web view report it. mac is the virtual key code, base what the key gives without Option (charactersIgnoringModifiers), key, code and keyCode are the fields of the web event. A layout that has no character there yet gives key \"Dead\", the start of an accent: the accent is then open already, and keyCode is 229, which says nothing about the key.",
     "meta: the characters sent while that Option key is Meta: one printable ASCII character that the layout has put on the chord, as it is; anything else as ESC and the key without Option.",
     "While that Option key is not Meta, the chord is left to macOS, which types key. Chords with always are sent as meta says under every value.",
+    "compose: what is sent in that case where it is not the character of key: with Ctrl held the chord gives the control character, as it does without Option.",
     "xterm: what the terminal sends where it differs from meta: its own form for the arrow keys, because full-screen programs bind it."
   ],
   "sides": {
@@ -68,8 +69,8 @@
     { "name": "Option+Left", "mac": 123, "base": "\uf702", "key": "ArrowLeft", "code": "ArrowLeft", "keyCode": 37, "shift": false, "ctrl": false, "meta": "\u001bb", "always": true, "xterm": "\u001b[1;3D" },
     { "name": "Option+Right", "mac": 124, "base": "\uf703", "key": "ArrowRight", "code": "ArrowRight", "keyCode": 39, "shift": false, "ctrl": false, "meta": "\u001bf", "always": true, "xterm": "\u001b[1;3C" },
     { "name": "Option+Backspace", "mac": 51, "base": "\u007f", "key": "Backspace", "code": "Backspace", "keyCode": 8, "shift": false, "ctrl": false, "meta": "\u001b\u007f", "always": true },
-    { "name": "US, Ctrl+Option+B", "mac": 11, "base": "b", "key": "b", "code": "KeyB", "keyCode": 66, "shift": false, "ctrl": true, "meta": "\u001b\u0002", "always": true },
-    { "name": "US, Ctrl+Option+F", "mac": 3, "base": "f", "key": "f", "code": "KeyF", "keyCode": 70, "shift": false, "ctrl": true, "meta": "\u001b\u0006", "always": true },
-    { "name": "US, Ctrl+Option+Space", "mac": 49, "base": " ", "key": " ", "code": "Space", "keyCode": 32, "shift": false, "ctrl": true, "meta": "\u001b\u0000", "always": true }
+    { "name": "US, Ctrl+Option+B", "mac": 11, "base": "b", "key": "b", "code": "KeyB", "keyCode": 66, "shift": false, "ctrl": true, "meta": "\u001b\u0002", "compose": "\u0002" },
+    { "name": "US, Ctrl+Option+F", "mac": 3, "base": "f", "key": "f", "code": "KeyF", "keyCode": 70, "shift": false, "ctrl": true, "meta": "\u001b\u0006", "compose": "\u0006" },
+    { "name": "US, Ctrl+Option+Space", "mac": 49, "base": " ", "key": " ", "code": "Space", "keyCode": 32, "shift": false, "ctrl": true, "meta": "\u001b\u0000", "compose": "\u0000" }
   ]
 }

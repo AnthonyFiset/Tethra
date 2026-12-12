@@ -3,17 +3,10 @@
  * chords that work wherever the keyboard is in the window.
  */
 
-import { getPref } from "../lib/prefs";
 import type { FeatureContext } from "./features";
 import { stopPasteInFlight } from "./paste";
 import { keyAction, zoomStep } from "./pure/keyTable";
-import {
-  optionAction,
-  optionKeyAction,
-  trackOption,
-  type OptionKeyAction,
-  type OptionState,
-} from "./pure/optionKey";
+import { optionAction, optionKeyAction, trackOption, type OptionState } from "./pure/optionKey";
 import { zoomTerminal } from "./zoom";
 
 function isMac(): boolean {
@@ -38,16 +31,6 @@ const heldOptions: OptionState = { left: false, right: false };
 function inputMethodHas(event: KeyboardEvent): boolean {
   if (event.key === "Dead" && event.altKey && isMac()) return false;
   return event.isComposing || event.keyCode === INPUT_METHOD;
-}
-
-/**
- * What an Option chord comes to under the user's setting, for a part of the
- * app that turns keys into bytes itself. Null when it is no Option chord, or
- * one the setting says nothing about, and always away from a Mac.
- */
-export function optionKeyFor(event: KeyboardEvent): OptionKeyAction | null {
-  if (!isMac() || inputMethodHas(event)) return null;
-  return optionKeyAction(event, getPref("optionKey"), heldOptions);
 }
 
 /** Handle the keys of one terminal. */
@@ -82,20 +65,20 @@ export function installKeys(ctx: FeatureContext): void {
     }
 
     if (mac && event.type === "keydown") {
-      const option = optionAction(event, ctx.pref("optionKey"), heldOptions);
-      if (option.kind === "ascii") {
-        event.preventDefault();
-        terminal.input(option.char);
-        return false;
-      }
-      if (option.kind === "meta" && event.key === "Dead") {
+      const setting = ctx.pref("optionKey");
+      const option = optionAction(event, setting, heldOptions);
+      const accent = option.kind === "meta" && event.key === "Dead";
+      // xterm encodes a Meta chord itself. It does not know of the characters
+      // that a layout has on Option, and it sends nothing for the start of an
+      // accent, nor for Ctrl with an Option key that is not Meta.
+      if (accent || option.kind === "ascii" || (option.kind === "compose" && event.ctrlKey)) {
         event.preventDefault();
         // WebKit has begun the accent before it tells of the key, so that
         // preventing the key is too late. An accent ends, for macOS too, when
         // the field it stands in is emptied; left there, it would go into the
         // next letter.
-        if (terminal.textarea) terminal.textarea.value = "";
-        const chord = optionKeyAction(event, ctx.pref("optionKey"), heldOptions);
+        if (accent && terminal.textarea) terminal.textarea.value = "";
+        const chord = optionKeyAction(event, setting, heldOptions);
         if (chord && "send" in chord) terminal.input(chord.send);
         return false;
       }

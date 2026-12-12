@@ -16,6 +16,8 @@ export interface OptionChord {
   meta: string;
   /** Sent as `meta` says whatever the setting. */
   always?: boolean;
+  /** What is sent while it is not Meta, where macOS types no character. */
+  compose?: string;
   /** What the terminal sends, where that is something else. */
   xterm?: string;
 }
