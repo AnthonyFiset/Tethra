@@ -113,6 +113,7 @@ declare module "*/scripts/glyph-rig/measure.mjs" {
     ok: boolean;
   }
   type Measure = (report: Report, pictures: Record<string, Picture>) => Measured[];
+  export function measureJoins(report: Report, pictures: Record<string, Picture>, lines: string[]): Measured[];
   export const measureCaps: Measure;
   export const measureColumns: Measure;
   export const measureBoxes: Measure;

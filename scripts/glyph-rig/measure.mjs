@@ -33,6 +33,9 @@ function grid(report, shot) {
   };
 }
 
+// Less ink than this is none: a stroke has 1 and more.
+const SOME_INK = 0.2;
+
 const least = (shot, what, value, limit) => ({ shot, what, value, limit: `at least ${limit}`, ok: value >= limit });
 const most = (shot, what, value, limit) => ({ shot, what, value, limit: `at most ${limit}`, ok: value <= limit });
 
@@ -56,6 +59,8 @@ export function measureJoins(report, pictures, lines) {
       image.rows(Math.floor(x(col)), Math.ceil(x(col + 1)), Math.round(y(fromRow, fromPart)), Math.round(y(toRow, toPart)));
     const gap = (line) => {
       const half = 0.5 * median(line);
+      // Where no line is drawn at all, all of it is a break.
+      if (half < SOME_INK) return line.length;
       let run = 0;
       let longest = 0;
       for (const ink of line) longest = Math.max(longest, (run = ink < half ? run + 1 : 0));
@@ -123,6 +128,8 @@ export function measureCaps(report, pictures) {
     const seam = (row, col, pureCol) => {
       const line = Math.round(y(row, 0.5));
       const pure = pixel(image, Math.round(x(pureCol + 0.5)), line);
+      // The background joins itself without a seam.
+      if (Math.max(...pure) - report.ink[0] < 20) return 255;
       let worst = 0;
       for (let at = Math.floor(x(col) - 1.5); at < Math.ceil(x(col) + 1.5); at += 1) {
         pixel(image, at, line).forEach((channel, i) => (worst = Math.max(worst, Math.abs(channel - pure[i]))));
@@ -163,6 +170,7 @@ export function measureColumns(report, pictures) {
     const { x, y } = grid(report, shot);
     let moved = 0;
     let seen = 0;
+    let missing = 0;
     let worst = 0;
     for (let k = 0; k < shot.count; k += 1) {
       const col = 2 * k + shot.first;
@@ -171,6 +179,7 @@ export function measureColumns(report, pictures) {
       if (to >= pictures[name].width) break;
       const places = shot.rows.map((_, row) => middle(image.columns(from, to, Math.round(y(row, 0.3)), Math.round(y(row, 0.62))), 0.5));
       if (k === 0 && places.includes(null)) throw new Error(`${name}: there is no line in the first column`);
+      if (places.every((place) => place === null)) missing += 1;
       // A line that has left the middle of its cell has moved by half of that.
       const at = places.map((place) => place ?? from - to);
       const shift = Math.max(...at) - Math.min(...at);
@@ -178,7 +187,8 @@ export function measureColumns(report, pictures) {
       seen += 1;
       if (shift > 0.12) moved += 1;
     }
-    return { ...most(name, `columns of ${seen} whose line moves from row to row (by ${worst.toFixed(2)} pixels at most)`, moved, 0), seen };
+    const gone = missing ? `; ${missing} have no line in any row` : "";
+    return { ...most(name, `columns of ${seen} whose line moves from row to row (by ${worst.toFixed(2)} pixels at most)${gone}`, moved + missing, 0), seen };
   });
 }
 

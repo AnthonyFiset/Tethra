@@ -2,10 +2,11 @@
 // a picture it would call right, spoil it, and see that it says so: a rig that
 // cannot fail would prove nothing when somebody runs it.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { deflateSync } from "node:zlib";
 
-import { measureCaps, measureColours, measureColumns, measureDirections } from "../../../../scripts/glyph-rig/measure.mjs";
+import { measureCaps, measureColours, measureColumns, measureDirections, measureJoins } from "../../../../scripts/glyph-rig/measure.mjs";
 import { readPng } from "../../../../scripts/glyph-rig/png.mjs";
 import type { Measured, Picture, Report } from "../../../../scripts/glyph-rig/measure.mjs";
 
@@ -44,8 +45,19 @@ describe("what the glyph rig measures", () => {
     assert.deepEqual(wrong(lines(true)).map((entry) => entry.value), [1]);
   });
 
-  test("a line beside its column's ink, or none at all, is never passed over", () => {
-    assert.throws(() => measureColumns(report({ count: 9, first: 0, rows: rowsOf(5) }), { one: blank(20, 5) }), /no line in the first column/);
+  test("a line that is in no row is never passed over", () => {
+    const columns = (picture: Picture) => measureColumns(report({ count: 9, first: 0, rows: rowsOf(5) }), { one: picture });
+    assert.throws(() => columns(blank(20, 5)), /no line in the first column/);
+    const first = blank(20, 5);
+    fill(first, 7, 0, 2, first.height, [238, 238, 238]);
+    assert.deepEqual(wrong(columns(first)).map((entry) => entry.value), [8]);
+  });
+
+  test("a sheet on which nothing is drawn has no joins and no seams that are right", () => {
+    const lines = readFileSync("apps/ui/tests/replay/fixtures/programs/home/glyphs.txt", "utf8").trimEnd().split("\n");
+    const sheet = { ...report({ cols: 120, rows: rowsOf(10), lineHeight: 1 }), loaded: true, separator: 7.5 };
+    const right = [...measureJoins(sheet, { one: blank(120, 10) }, lines), ...measureCaps(sheet, { one: blank(120, 10) })].filter((entry) => entry.ok && entry.shot === "one");
+    assert.deepEqual(right.map((entry) => entry.what), []);
   });
 
   test("a darker seam between a separator and its segment is an error of colour", () => {
