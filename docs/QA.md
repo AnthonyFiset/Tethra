@@ -221,7 +221,7 @@ path, a host name or a token ends up. Three things keep them out:
   two or three letters is replaced only where it stands as a word of its
   own, and the gate does not look for it. One of up to seven letters does
   not count where it starts a longer word (`mark` in `market`), and the
-  names in the examples here (`alice`, `bob`, `carol`) never count: the
+  example names the fixtures use (`alice`, `bob`, `carol`) never count: the
   gate must pass for whoever runs it. What was recorded before the scrub
   stays in `target/` and is deleted once the scenario is written.
   Bytes from elsewhere go through `node scripts/replay.mjs scrub <file>`;
@@ -239,19 +239,21 @@ path, a host name or a token ends up. Three things keep them out:
   escape sequences removed (a colour change in the middle of a path does
   not hide it), the bytes that were typed, and the file's own text. A file
   in the folder that is neither a scenario nor part of a fixture, and a
-  field of a recorded step that it does not know, are refused: nothing
-  would decode them. What it finds is not printed whole.
+  field that it does not know, of a scenario, its `expect` or a recorded
+  step, are refused: nothing would decode or judge them. What it finds is
+  not printed whole.
 
 To add a scenario, write `apps/ui/tests/replay/scenarios/<name>.json` with
 `format`, `name`, `covers`, `shell` (`zsh` or `bash`), `via` (`direct`,
 `ssh` or `tmux`), `fixture`, `cols`, `rows`, a `recipe` (the items are
-listed in `scripts/replay/scenario.mjs`) and `expect`, then run `capture`
-on it and read `show` before committing. `capture` names what is wrong with
-the file before it starts a shell. Prompts in fixtures spell `rig@rig` out:
-zsh and bash read the login name from the system, not from the environment.
-The size is free: a replay keeps the terminal at the recorded one, whatever
-the pane has, and lets a full-screen program have the rows of the input box
-on top, as the app does.
+listed in `scripts/replay/scenario.mjs`), `expect` and, where the shell
+needs variables of its own, `env`. Then run `capture` on it and read `show`
+before committing. `capture` names what is wrong with the file before it
+starts a shell. Prompts in fixtures spell `rig@rig` out: zsh and bash read
+the login name from the system, not from the environment. The size is free:
+a replay keeps the terminal at the recorded one, whatever the pane has, and
+lets a full-screen program have the rows of the input box on top, as the
+app does.
 
 **After a change to the shell hooks**, record everything again with the one
 command `node scripts/replay.mjs capture --all`, read the diff, and run the
