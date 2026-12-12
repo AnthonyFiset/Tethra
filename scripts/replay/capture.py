@@ -235,6 +235,30 @@ def local_bash(job, tmp, home):
     return ["/bin/bash", "--rcfile", rcfile, "-i"], {}
 
 
+TMUX_SHIM = """#!/bin/sh
+# Every tmux call of the recorded session goes to the recording's own server:
+# the socket it names is left out wherever it stands among the options before
+# the command, because tmux obeys the last one.
+left=$#
+options=1
+while [ "$left" -gt 0 ]; do
+  arg=$1; shift; left=$((left - 1))
+  if [ "$options" = 1 ]; then
+    case $arg in
+      -L) shift; left=$((left - 1)); continue ;;
+      -L*) continue ;;
+      -S*) echo "tmux: the recording cannot use a socket by its path" >&2; exit 1 ;;
+      -c|-f|-T) set -- "$@" "$arg" "$1"; shift; left=$((left - 1)); continue ;;
+      -*) ;;
+      *) options=0 ;;
+    esac
+  fi
+  set -- "$@" "$arg"
+done
+exec '%s' -L '%s' "$@"
+"""
+
+
 def tmux_rig(job, rig):
     """A tmux of the recording's own: a private socket directory and a `tmux`
     first on PATH that sends every call to the recording's socket name, so the
@@ -267,14 +291,7 @@ def tmux_rig(job, rig):
     if re.search(r"tmux\s+-S\b", job["scripts"]["wrapper"]):
         raise CaptureError("the wrapper names a socket path; the rig cannot redirect it")
     shim = os.path.join(rig, "bin", "tmux")
-    write_file(
-        shim,
-        "#!/bin/sh\n"
-        "# Every tmux call of the recorded session goes to the recording's own server.\n"
-        'if [ "$1" = "-L" ]; then shift 2; fi\n'
-        "exec '%s' -L '%s' \"$@\"\n" % (real, socket_name),
-        0o755,
-    )
+    write_file(shim, TMUX_SHIM % (real, socket_name), 0o755)
     return {
         "real": real,
         "socket": socket_name,
@@ -340,10 +357,21 @@ def stop_tmux(tmux):
         os.unlink(tmux["socketPath"])
     if pid is not None and alive(pid):
         problems.append("the tmux server (pid %d) is still running" % pid)
-    if os.path.isdir(tmux["socketDir"]):
-        for name in os.listdir(tmux["socketDir"]):
-            if name in FORBIDDEN_SOCKETS:
-                problems.append("a socket named %r was opened in the private directory" % name)
+    # A session that got past the rig's `tmux` has a server on another socket
+    # here. It is stopped by that socket's full path: a name would be looked up
+    # in the directory that the app uses if this one were gone.
+    for name in FORBIDDEN_SOCKETS:
+        path = os.path.join(tmux["socketDir"], name)
+        if not os.path.exists(path):
+            continue
+        try:
+            subprocess.run([tmux["real"], "-S", path, "kill-server"], env=tmux_env(tmux), capture_output=True, timeout=10)
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except (OSError, subprocess.SubprocessError) as error:
+            problems.append("the tmux server on %s was not stopped: %s" % (path, error))
+        problems.append("the recorded session opened a tmux socket of its own, named %r" % name)
     return problems
 
 
@@ -457,6 +485,8 @@ def record(job):
                     raise CaptureError("step %d (%s): %s" % (index, step.get("label"), error))
         finally:
             stop_child(pid, master)
+    except CaptureError as error:
+        problems.append(str(error))
     finally:
         if tmux is not None:
             problems.extend(stop_tmux(tmux))
