@@ -158,17 +158,20 @@ export function TerminalView({
     };
   }, [sessionId]);
 
+  // The pane may have gone, or changed again, before the page is laid out.
+  // Then the frame asked for here must not come any more: a pane that has left
+  // the page measures nothing, and its terminal may be on show in another one.
   useEffect(() => {
     if (isNativeMetalSession(sessionId)) {
       const container = containerRef.current;
       const topInset = findOpen ? 44 : 0;
-      requestAnimationFrame(() => {
+      const frame = window.requestAnimationFrame(() => {
         syncNativeMetalFrame(sessionId, container, visible, topInset);
         if (visible && active && !findOpen) {
           focusTerminal(sessionId);
         }
       });
-      return;
+      return () => window.cancelAnimationFrame(frame);
     }
     if (!visible) return;
     const overlay = overlayRef.current;
@@ -177,7 +180,7 @@ export function TerminalView({
       setBlockOverlayHost(sessionId, overlay, terminal);
       scheduleBlockOverlaySync(sessionId);
     }
-    requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       fitTerminal(sessionId);
       try {
         terminal?.refresh(0, (terminal.rows || 1) - 1);
@@ -186,6 +189,7 @@ export function TerminalView({
       }
       scheduleBlockOverlaySync(sessionId);
     });
+    return () => window.cancelAnimationFrame(frame);
   }, [visible, active, findOpen, sessionId]);
 
   async function pasteFromClipboard(): Promise<void> {
