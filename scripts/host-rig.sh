@@ -285,7 +285,16 @@ working_there() {
 
 # -------------------------------------------------------------------- a rig
 
-is_rig() { [[ -d "$dir" && ! -L "$dir" && -O "$dir" && -f "$dir/$MARKER" ]]; }
+is_rig() {
+  [[ -d "$dir" && ! -L "$dir" && -O "$dir" && -f "$dir/$MARKER" ]] || return 1
+  need_ps
+}
+
+# In a sandbox ps does not run. A rig that is up would pass for one that is down,
+# and `down` would delete its directory and leave its sshd.
+need_ps() {
+  ps -o pid= -p $$ >/dev/null 2>&1 || die "ps does not run here, and without it nothing can be said of a rig: is this a sandbox?"
+}
 
 # Whether another call is still at work on this rig. The number that it has left
 # may belong to anybody by now.
@@ -533,6 +542,7 @@ up() {
     die "$dir is too long for a tmux socket in it, by $((${#dir} + ${#TMUX_SOCKET} - SOCKET_PATH_LIMIT)) bytes: set TMPDIR to a shorter one, or use --dir"
   [[ "$(uname -s)" == Darwin ]] || die "this uses the sshd of macOS; elsewhere there is scripts/qa-terminal.sh, with Docker"
   [[ "$(id -u)" -ne 0 ]] || die "run it as yourself: an sshd of root could let in every account"
+  need_ps
   command -v tmux >/dev/null || die "tmux is not installed: brew install tmux"
 
   if is_rig; then
@@ -712,10 +722,6 @@ fi
 # The real path, as programs see it that ask where they are.
 parent="$(cd "$(dirname "$dir")" 2>/dev/null && pwd -P)" || die "there is no directory $(dirname "$dir")"
 dir="${parent%/}/$(basename "$dir")"
-
-# In a sandbox ps does not run. A rig that is up would pass for one that is down,
-# and `down` would delete its directory and leave its sshd.
-ps -o pid= -p $$ >/dev/null 2>&1 || die "ps does not run here, and without it nothing can be said of a rig: is this a sandbox?"
 
 case "$action" in
   env)

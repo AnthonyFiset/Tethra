@@ -18,6 +18,8 @@ import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
 
 const noBash = spawnSync("bash", ["-c", "true"]).status === 0 ? false : "there is no bash here";
+// As in a sandbox on a Mac. host-rig.sh touches no rig then, and starts none.
+const noPs = spawnSync("ps", ["-o", "pid=", "-p", String(process.pid)]).status === 0 ? false : "ps does not run here";
 
 /** Runs the script in a checkout in which `npm` is this, and stands for the
  * tests of the rig. They get a directory for their rigs in TETHRA_TEST_RIG. */
@@ -55,7 +57,7 @@ const isAlive = (pid: number): boolean => {
   }
 };
 
-describe("scripts/qa-rig.sh", { skip: noBash, concurrency: true }, () => {
+describe("scripts/qa-rig.sh", { skip: noBash || noPs, concurrency: true }, () => {
   for (const [signal, code] of [
     ["SIGINT", 130],
     ["SIGTERM", 143],

@@ -32,6 +32,8 @@ import { after, describe, test, type TestContext } from "node:test";
 const SCRIPT = path.resolve("scripts/host-rig.sh");
 const MARKER = ".tethra-host-rig";
 const noBash = spawnSync("bash", ["-c", "true"]).status === 0 ? false : "there is no bash here";
+// As in a sandbox on a Mac. The script touches no rig then.
+const noPs = spawnSync("ps", ["-o", "pid=", "-p", String(process.pid)]).status === 0 ? false : "ps does not run here";
 
 const given = process.env.TETHRA_TEST_RIG || undefined;
 // Short names: a tmux socket inside a rig has to fit into 103 bytes.
@@ -150,7 +152,7 @@ describe("scripts/host-rig.sh", { skip: noBash }, () => {
     assert.equal(existsSync(dir), false);
   });
 
-  test("status shows what a run that was killed has left", () => {
+  test("status shows what a run that was killed has left", { skip: noPs }, () => {
     // scripts/qa-rig.sh has one rig beside the others, and those of these
     // tests one level further down.
     const left = [path.join(scratch, "rig-qa-123"), path.join(scratch, "hr-a1B2c3", "r7")];
@@ -197,25 +199,32 @@ describe("scripts/host-rig.sh", { skip: noBash }, () => {
     assert.deepEqual(readdirSync(scratch).filter((name) => /^(x+|my rig|none)$/.test(name)), []);
   });
 
-  test("where ps does not run it says so, and leaves a rig as it is", () => {
-    // It does not in a sandbox on a Mac. A rig that is up would pass for one
-    // that is down: its directory would go and its sshd would stay.
+  test("where ps does not run it says so, and leaves a rig as it is", (t) => {
+    // A rig that is up would pass for one that is down: its directory would go
+    // and its sshd would stay.
     const dir = freshDir();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
     mkdirSync(dir);
     writeFileSync(path.join(dir, MARKER), "");
     const bin = freshDir();
     mkdirSync(bin);
     // Nor does ssh-keygen: should up go on, it gets to no sshd.
     for (const name of ["ps", "ssh-keygen"]) writeFileSync(path.join(bin, name), "#!/bin/sh\nexit 71\n", { mode: 0o755 });
+    const env = { PATH: `${bin}:${process.env.PATH}` };
+    const says = /^host-rig: ps does not run here/;
     for (const command of ["up", "env", "status", "drop", "down"]) {
-      const { code, out, err } = rig([command, "--dir", dir], { PATH: `${bin}:${process.env.PATH}` });
+      const { code, out, err } = rig([command, "--dir", dir], env);
       assert.deepEqual([code, out], [1, ""], command);
-      assert.match(err, /^host-rig: ps does not run here/, command);
+      assert.match(err, says, command);
     }
     assert.deepEqual(readdirSync(dir), [MARKER]);
+    // Where there is none, up starts none. (It never does on another system.)
+    const none = freshDir();
+    assert.match(rig(["up", "--dir", none], env).err, process.platform === "darwin" ? says : /the sshd of macOS/);
+    assert.equal(existsSync(none), false);
   });
 
-  test("down ends no process that only has a number the rig once had", (t) => {
+  test("down ends no process that only has a number the rig once had", { skip: noPs }, (t) => {
     const dir = freshDir();
     mkdirSync(path.join(dir, "sessions"), { recursive: true });
     writeFileSync(path.join(dir, MARKER), "");
