@@ -294,23 +294,38 @@ try {
   };
 
   /** Waits until queued block phases are applied and the page has stopped
-   * changing for `still` ms. Reports whether that happened within the limit. */
+   * changing for `still` ms and over two frames. The overlay follows the
+   * terminal in an animation frame: time alone says nothing on a machine that
+   * is too busy to give the page one. Reports whether the page came to rest
+   * within the limit. */
   async function quiet(still) {
     const start = performance.now();
     let last = look();
     let since = performance.now();
-    for (;;) {
-      await beat();
-      const now = performance.now();
-      const current = look();
-      if (current !== last) {
-        last = current;
-        since = now;
+    let frames = 0;
+    let waiting = true;
+    const count = () => {
+      frames += 1;
+      if (waiting) requestAnimationFrame(count);
+    };
+    requestAnimationFrame(count);
+    try {
+      for (;;) {
+        await beat();
+        const now = performance.now();
+        const current = look();
+        if (current !== last) {
+          last = current;
+          since = now;
+          frames = 0;
+        }
+        const state = hooks.state(sessionId);
+        const pending = state && state.model && typeof state.model.pending === "number" ? state.model.pending : 0;
+        if (pending === 0 && now - since >= still && frames >= 2) return true;
+        if (now - start > limits.quiet) return false;
       }
-      const state = hooks.state(sessionId);
-      const pending = state && state.model && typeof state.model.pending === "number" ? state.model.pending : 0;
-      if (pending === 0 && now - since >= still) return true;
-      if (now - start > limits.quiet) return false;
+    } finally {
+      waiting = false;
     }
   }
 
