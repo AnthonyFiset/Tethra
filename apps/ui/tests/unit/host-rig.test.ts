@@ -493,6 +493,26 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     assert.ok(isAlive(innocent));
   });
 
+  test("down goes on to its end when it is interrupted", async (t) => {
+    const host = up(t);
+    // A program that does not end when it is asked to, but takes note of it:
+    // down is halfway then.
+    const asked = path.join(host.dir, "home", "asked");
+    const command = `trap ': >${asked}' HUP TERM; echo $$; while :; do sleep 0.1; done`;
+    const held = connect(t, host, host.port, command, ["-tt"]);
+    await until("the program", () => /^\d+\r\n$/.test(held.out()));
+    const pids = [Number(held.out()), ...connectionsOf(host), listenerOf(host)];
+
+    // In a process group of its own: Ctrl-C reaches what down has called as well.
+    const down = spawn("bash", [SCRIPT, "down", "--dir", host.dir], { detached: true, stdio: "ignore" });
+    const ended = new Promise((resolve) => down.on("exit", (code, signal) => resolve(signal ?? code)));
+    await until("down to be halfway", () => existsSync(asked) || down.exitCode !== null);
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.kill(-down.pid!, signal);
+    assert.equal(await ended, 0);
+    assert.deepEqual(pids.filter(isAlive), []);
+    assert.equal(existsSync(host.dir), false);
+  });
+
   test("a tmux server that has stopped answering holds nothing up", (t) => {
     const host = up(t);
     const start = "tmux -L tethra new-session -d -s one 'sleep 300' && tmux -L tethra list-panes -F '#{pid} #{pane_pid}'";
