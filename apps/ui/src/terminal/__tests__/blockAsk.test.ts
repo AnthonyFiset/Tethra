@@ -9,7 +9,12 @@ import type { PaneStateDto } from "../../lib/ipc";
 import { mockSetPaneState } from "../../lib/ipc.mock";
 import { ANSWER_LIMIT_MS, askForPromptEnd, isAsked, noteAnswer, type Size } from "../blockAsk";
 import { deliverBlockEvent, type BlockEvent } from "../blockEvents";
-import { getBlockChromeSnapshot, readActiveShellInputLine, seedPromptState } from "../blocks";
+import {
+  getBlockChromeSnapshot,
+  noteUserInput,
+  readActiveShellInputLine,
+  seedPromptState,
+} from "../blocks";
 import { outputs, replacedRows } from "./blockInspect";
 import { RECORDING_KEY as K } from "./blockRecordingsShell";
 import { openMarkedReplay, type MarkedReplay } from "./blockReplay";
@@ -137,6 +142,26 @@ test("a mark that stands elsewhere, or nowhere, replaces no row", async (t) => {
   await empty.feed(`\r\n${mark("B")}\x1b[A\x1b[10C`);
   assert.equal(getBlockChromeSnapshot(empty.sessionId)?.blocks.length ?? 0, 0);
 });
+
+for (const [what, drawn] of [
+  // tmux draws its screen for the new width, then zsh its prompt.
+  ["the window changes its size", `\x1b[H\x1b[Jrun 1\r\n~/proj\r\n> echo half${again("echo half")}`],
+  ["the screen is cleared", `\x1b[H\x1b[J~/proj\r\n> ${mark("B")}echo half`],
+  ["a job in the background ends", `\r\x1b[A\x1b[J[1]  + done  sleep 9\r\n~/proj\r\n> ${mark("B")}echo half`],
+]) {
+  test(`a prompt that was found is found again when ${what}`, async (t) => {
+    const replay = await attached(t, "echo half");
+    await replay.feed(again("echo half"));
+    assert.equal(isAsked(replay.sessionId), false);
+    noteUserInput(replay.sessionId);
+    if (what.includes("size")) replay.terminal.resize(60, 24);
+    await replay.feed(drawn);
+    assert.equal(readActiveShellInputLine(replay.sessionId), "echo half");
+    await replay.feed(` of it\r\n${ran("echo half of it")}half of it\r\n${ended}`);
+    assert.deepEqual(replacedRows(replay.sessionId).map(([kind]) => kind), ["header", "live"]);
+    assert.deepEqual(outputs(replay.sessionId), ["half of it"]);
+  });
+}
 
 test("without the key in its report the first command has no header", async (t) => {
   const replay = await attached(t, "ls");

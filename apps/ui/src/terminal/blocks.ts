@@ -2553,7 +2553,10 @@ function applyPhase(
   tracker: BlockTracker,
   item: PendingPhase,
 ): void {
-  const attached = isAsked(sessionId) || tracker.seed?.state === "prompt";
+  // A prompt that was found is drawn again without its start each time: for
+  // the next size of the window, or by the shell itself.
+  const attached =
+    isAsked(sessionId) || tracker.seed?.state === "prompt" || tracker.live?.found === true;
   // The first real mark replaces whatever the app assumed about the pane.
   tracker.seed = null;
   tracker.marksSeen = true;
@@ -2867,12 +2870,6 @@ function afterPromptStart(live: LiveCycle, pos: { row: number; col: number }, st
 }
 
 /**
- * End of prompt. A version 2 hook sends it as the last thing of the prompt
- * string, so it is repeated whenever the prompt is drawn again (a cleared
- * screen, a resize, a history verification). An old hook sends it before the
- * prompt is drawn: its position says nothing and is not used.
- */
-/**
  * The end of a prompt that was there before this tab was: its start was not
  * seen, so the cycle begins with the line the typed text is on. The rows of a
  * taller prompt above it stay as they are.
@@ -2907,6 +2904,12 @@ function promptFound(
   return true;
 }
 
+/**
+ * End of prompt. A version 2 hook sends it as the last thing of the prompt
+ * string, so it is repeated whenever the prompt is drawn again (a cleared
+ * screen, a resize, a history verification). An old hook sends it before the
+ * prompt is drawn: its position says nothing and is not used.
+ */
 function promptEnded(
   sessionId: string,
   terminal: Terminal,
