@@ -4,32 +4,19 @@ import {
   createWebviewWindow,
   currentWebviewLabel,
 } from "../lib/ipc";
+import type { Pane, TabState } from "../sessions/tabState";
 
 const CHANNEL = "tethra-workspace";
-
-export type WorkspaceTab = {
-  sessionId: string;
-  hostId: string;
-  title: string;
-  kind: "terminal" | "local" | "sftp";
-  connected: boolean;
-  color?: string | null;
-  remotePath?: string;
-  localPath?: string;
-  cwd?: string;
-  projectId?: string;
-};
 
 export type WorkspaceTransfer = {
   type: "adopt" | "reclaim";
   fromLabel: string;
   /** For adopt: only this window should take the tabs. */
   toLabel?: string;
-  tabs: WorkspaceTab[];
-  /** Serialized layout tree JSON, or null. */
-  layoutJson: string | null;
-  activeId?: string;
-  zoomedId?: string;
+  /** The tabs with their layouts, and every pane in them. */
+  tabs: readonly TabState[];
+  panes: readonly Pane[];
+  active?: string;
 };
 
 export function currentWindowLabel(): string {
@@ -66,12 +53,9 @@ export async function openWorkspaceWindow(): Promise<string> {
 }
 
 /** Move tabs into a new window without closing Rust sessions. */
-export async function moveTabsToNewWindow(payload: {
-  tabs: WorkspaceTab[];
-  layoutJson: string | null;
-  activeId?: string;
-  zoomedId?: string;
-}): Promise<void> {
+export async function moveTabsToNewWindow(
+  payload: Pick<WorkspaceTransfer, "tabs" | "panes" | "active">,
+): Promise<void> {
   const fromLabel = currentWindowLabel();
   const label = await openWorkspaceWindow();
   // Give the new window a moment to mount listeners.
@@ -81,10 +65,7 @@ export async function moveTabsToNewWindow(payload: {
     type: "adopt",
     fromLabel,
     toLabel: label,
-    tabs: payload.tabs,
-    layoutJson: payload.layoutJson,
-    activeId: payload.activeId,
-    zoomedId: payload.zoomedId,
+    ...payload,
   };
   bus.postMessage(message);
   // Also stash for windows that race the broadcast.

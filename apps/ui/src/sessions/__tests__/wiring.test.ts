@@ -1,0 +1,63 @@
+// How the app component uses the store of its tabs. It cannot be run here, so
+// its text is read: each of these has been a way to lose tabs.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+
+const app = readFileSync(path.join("apps", "ui", "src", "App.tsx"), "utf8");
+
+/** The text of a function of the component, its name and its end included. */
+function body(name: string): string {
+  const start = app.search(new RegExp(`\\n  (async )?function ${name}\\(`));
+  assert.notEqual(start, -1, `${name}() not found: point this check at its new place`);
+  return app.slice(start, app.indexOf("\n  }\n", start));
+}
+
+test("the tabs, the layout and the active pane are kept in the store and nowhere else", () => {
+  // Two copies got out of step: a tab whose session ended was dropped from a
+  // list that was some renders old, and every later tab went with it.
+  assert.equal(app.match(/new WorkspaceStore/g)?.length, 1);
+  assert.doesNotMatch(app, /\[(tabs|activeId|layout|zoomedId), set\w+\] = useState/);
+  assert.doesNotMatch(app, /\b(tabsRef|activeIdRef|layoutRef|zoomedIdRef)\b/);
+});
+
+test("the shortcuts ask the handler of the last render, and do what the menu does", () => {
+  const listener = app.slice(app.indexOf("const onKeyDown = (event: KeyboardEvent) => {"));
+  assert.match(listener.slice(0, listener.indexOf("};")), /keyHandlerRef\.current\(event\);/);
+  assert.match(app, /\n  keyHandlerRef\.current = handleAppKey;\n/);
+  const keys = body("handleAppKey");
+  for (const command of ["file.close_tab", "view.split_right", "view.split_down", "view.zoom_pane"]) {
+    assert.match(keys, new RegExp(`runMenuShortcut\\([^)]*"${command.replace(".", "\\.")}"`));
+  }
+  assert.doesNotMatch(keys, /closePane\(|splitPane\(|toggleZoom\(/);
+  assert.match(body("runMenuShortcut"), /commandEcho[\s\S]*menuHandlerRef\.current\(commandId\)/);
+});
+
+test("the end of a session is told to the store, with its reason, and decided there", () => {
+  const handler = body("attachOutput");
+  const closed = handler.slice(handler.indexOf('event.kind === "closed"'));
+  assert.match(closed, /t: "ended",\s*sessionId,[\s\S]*end: event\.end,[\s\S]*closeOnExit: getPref\("closeTabOnExit"\)/);
+  assert.doesNotMatch(closed, /setTimeout|openTerminal\(|connect\(/);
+});
+
+test("an exit status is read from the field the backend sends", () => {
+  assert.doesNotMatch(app, /\bevent\.exitCode\b|exitRaw/);
+  assert.match(body("attachOutput"), /const exitCode = event\.exit_code;/);
+});
+
+test("nothing is sent to a session that is gone", () => {
+  const wire = body("wireTerminal");
+  for (const callback of ["onInput", "onResize"]) {
+    const text = wire.slice(wire.indexOf(`${callback}:`));
+    assert.match(text, /^[^]*?if \(!isLive\(sessionId\)\) return;/);
+    assert.ok(
+      text.indexOf("isLive(sessionId)") < text.search(/sendTerminalInput|saveLastPtySize/),
+      `${callback} asks first`,
+    );
+  }
+  for (const name of ["pasteIntoTerminal", "insertToolCommand"]) {
+    assert.match(body(name), /^[^]*?\{\n    if \(!isLive\(sessionId\)\) return;/);
+  }
+  assert.equal(app.match(/\binjectShellText\(/g)?.length, 1, "only insertToolCommand types a command");
+});

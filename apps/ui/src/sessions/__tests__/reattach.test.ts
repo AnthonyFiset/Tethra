@@ -352,24 +352,29 @@ test("the reattach code has no way to write to a PTY", () => {
 });
 
 test("opening or reattaching a terminal types nothing into it", () => {
-  // connect() cannot be run here: it lives inside the app component. Its text
-  // is read instead. It used to press Enter 600 ms after every reattach, which
-  // ran whatever was half typed in the pane.
+  // These functions cannot be run here: they live inside the app component.
+  // Their text is read instead. Opening used to press Enter 600 ms after every
+  // reattach, which ran whatever was half typed in the pane.
   const app = readFileSync(path.join("apps", "ui", "src", "App.tsx"), "utf8");
-  const start = app.indexOf("\n  async function connect(");
-  assert.notEqual(start, -1, "connect() not found: point this check at its new place");
-  const end = app.indexOf("\n  }\n", start);
-  assert.notEqual(end, -1);
-  const connect = app.slice(start, end);
-  assert.match(connect, /openTerminal\(/, "this is not the function that opens a terminal");
+  const body = (name: string): string => {
+    const start = app.search(new RegExp(`\\n  (async )?function ${name}\\(`));
+    assert.notEqual(start, -1, `${name}() not found: point this check at its new place`);
+    return app.slice(start, app.indexOf("\n  }\n", start));
+  };
+  const steps = { openSession: body("openSession"), showSession: body("showSession") };
+  assert.match(steps.openSession, /openTerminal\(/, "this is not the function that opens a terminal");
+  // Only a project's own launch types anything.
+  assert.match(body("sessionShown"), /if \(opened\.launch\) \{\n\s*void launchProject\(/);
 
-  assert.doesNotMatch(
-    connect,
-    /sendTerminalInput|sendNativeTerminalInput|0x0d|\\r|\\n/,
-    "connect() writes to the PTY. Nothing may be typed into a pane to find out what it is " +
-      "doing: ask the host with seedAfterReattach instead",
-  );
-  assert.match(connect, /seedAfterReattach\(/, "a reattached terminal no longer asks its host");
+  for (const [name, text] of Object.entries({ ...steps, connect: body("connect"), sessionShown: body("sessionShown") })) {
+    assert.doesNotMatch(
+      text,
+      /sendTerminalInput|sendNativeTerminalInput|0x0d|\\r|\\n/,
+      `${name}() writes to the PTY. Nothing may be typed into a pane to find out what it is ` +
+        "doing: ask the host with seedAfterReattach instead",
+    );
+  }
+  assert.match(steps.showSession, /seedAfterReattach\(/, "a reattached terminal no longer asks its host");
 });
 
 test("a reattached terminal is told about its output, its shell marks and its end", () => {
