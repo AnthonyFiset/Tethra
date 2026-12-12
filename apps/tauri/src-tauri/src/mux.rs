@@ -2074,7 +2074,15 @@ mod pane_state_tests {
     impl Drop for Lab {
         fn drop(&mut self) {
             let _ = self.try_tmux(&["kill-server"]);
-            let _ = fs::remove_dir_all(&self.root);
+            // A shell that is told to go writes its history before it does,
+            // into the directory being removed, and then that fails.
+            let started = Instant::now();
+            while fs::remove_dir_all(&self.root).is_err()
+                && self.root.exists()
+                && started.elapsed() < WAIT
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 
