@@ -334,6 +334,15 @@ describe("each check fails on what it exists to catch", () => {
     failsWith(["audit-end"], /the block model says a command is running, the recording says it is not/, (r) => {
       r.snaps[1].state.running = true;
     });
+    // A page that saw no mark, and a model without a block, agree on nothing.
+    for (const check of ["audit-mid", "audit-end"]) {
+      failsWith([check], /no look shows a prompt of the recording or a block of the model/, (r) =>
+        eachLook(r, (l) => {
+          l.prompts = [];
+          l.state.blocks = [];
+        }),
+      );
+    }
     // audit-mid looks at the looks before the end, audit-end at the last one.
     failsWith(["audit-mid"], /after ls: 1 block phases were still queued/, (r) => (r.snaps[0].state.model.pending = 1));
     assert.equal(verdictAfter(["audit-end"], (r) => (r.snaps[0].state.model.pending = 1)).verdict, "PASS");

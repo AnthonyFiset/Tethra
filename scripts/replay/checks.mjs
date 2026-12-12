@@ -300,6 +300,7 @@ function tuiOwnsScreen(_scenario, report) {
 function audit(report, kinds) {
   const reasons = [];
   const judged = looks(report, kinds);
+  let seen = 0;
   for (const look of judged) {
     const pending = look.state.model?.pending;
     if (typeof pending === "number" && pending !== 0) {
@@ -307,6 +308,7 @@ function audit(report, kinds) {
     }
     const finished = look.state.blocks.filter((block) => block.kind !== "active" && block.promptLine >= 0);
     const live = livePrompts(look);
+    seen += finished.length + live.length;
     let previous = -1;
     for (const block of finished) {
       if (block.promptLine <= previous) {
@@ -336,6 +338,7 @@ function audit(report, kinds) {
     }
   }
   if (judged.length === 0) reasons.push("no look was taken");
+  else if (seen === 0) reasons.push("no look shows a prompt of the recording or a block of the model");
   return reasons.slice(0, 4);
 }
 
