@@ -10,6 +10,7 @@
 import { labelOf } from "../blockModel";
 import type { PastCommand } from "./history";
 import type { KeyAction } from "./keymap";
+import { takenBy } from "./suggest";
 
 /** A part of a text, from the first number up to the second. */
 export type Span = readonly [number, number];
@@ -147,8 +148,23 @@ export type ChoiceStep =
   /** The chosen row is taken, and what is in it is shown next. */
   | { kind: "enter" };
 
-/** See `menuStep`. Any key that can change the line otherwise than by typing closes this list. */
-export function choiceStep(action: KeyAction, row: number, rows: number): ChoiceStep {
+/**
+ * See `menuStep`. Any key that can change the line otherwise than by typing
+ * closes this list. `unseen`: a suggestion behind the line, which is not shown
+ * while the list is open. A key that would take it only closes the list then.
+ */
+export function choiceStep(
+  action: KeyAction,
+  row: number,
+  rows: number,
+  unseen = "",
+): ChoiceStep {
+  const step = stepIn(action, row, rows);
+  const takes = step.kind === "pass" && step.leaves && takenBy(action, unseen) !== "";
+  return takes ? { kind: "close" } : step;
+}
+
+function stepIn(action: KeyAction, row: number, rows: number): ChoiceStep {
   if (action.kind === "goTo" && action.bytes !== null) {
     return { kind: "choose", row: action.end === "start" ? 0 : rows - 1 };
   }

@@ -120,6 +120,23 @@ test("the list of completions keeps Tab, the ends and the right arrow too", () =
   assert.deepEqual(choiceStep(send("\x1b[B"), 4, 5), { kind: "choose", row: 4 });
 });
 
+test("a key never takes the suggestion that an open list does not show", () => {
+  const right: KeyAction[] = [
+    send("\x1bf"),
+    send("\x06"),
+    { kind: "goTo", end: "end", bytes: null } as KeyAction,
+  ];
+  for (const action of right) {
+    const name = JSON.stringify(action);
+    assert.deepEqual(choiceStep(action, 1, 5, "ckout main"), { kind: "close" }, name);
+    assert.deepEqual(choiceStep(action, 1, 5, ""), { kind: "pass", leaves: true }, name);
+  }
+  // Every other key does what it does without one.
+  assert.deepEqual(choiceStep(send("\x03"), 1, 5, "ckout"), { kind: "pass", leaves: true });
+  assert.deepEqual(choiceStep(send("\x1b[C"), 1, 5, "ckout"), { kind: "enter" });
+  assert.deepEqual(choiceStep(send("\x7f"), 1, 5, "ckout"), { kind: "pass", leaves: false });
+});
+
 test("another key that took a row is held off in the same way, and only that one", () => {
   const key = (name: string) => ({ type: "keydown", repeat: true, key: name });
   const taking = new TakingKey();

@@ -118,11 +118,16 @@ export function narrowed(answer: Answer, line: LineAt): Match[] | null {
   const rest = line.text.slice(line.caret).trimEnd();
   if (line.caret < at.caret || !line.text.startsWith(front) || rest !== behind) return null;
   const typed = line.text.slice(at.caret, line.caret);
-  const { stem, fold } = stemOf(front.slice(start), candidates);
+  const { stem, fold, within } = stemOf(front.slice(start), candidates);
   const query = folded(stem + typed, fold);
   const matches: Match[] = [];
   candidates.forEach((candidate, index) => {
     const { shown, written } = candidate;
+    if (within) {
+      const has = [shown, written].some((name) => folded(name, fold).includes(query));
+      if (has) matches.push({ candidate, index, typed: 0 });
+      return;
+    }
     const plain = folded(shown, fold).startsWith(query) && !QUOTED.test(typed);
     if (plain) matches.push({ candidate, index, typed: query.length });
     else if (folded(written, fold).startsWith(query)) matches.push({ candidate, index, typed: 0 });
@@ -132,16 +137,22 @@ export function narrowed(answer: Answer, line: LineAt): Match[] | null {
 
 /** Longer than any name is. */
 const STEM_MAX = 255;
+/** The end of a word, up to what stands between the parts of a path or of an option. */
+const LAST_PART = /[^/=:,'"\s\\]*$/;
+
+interface Stem {
+  stem: string;
+  fold: boolean;
+  within: boolean;
+}
 
 /**
  * The end of `word` that the names begin with. In front of it may stand a path
  * or the name of an option, which the candidates are told without. `fold`: the
- * shell takes small letters for capital ones.
+ * shell takes small letters for capital ones. `within`: it was set up to look
+ * inside the names as well, and they do not all begin that way.
  */
-function stemOf(
-  word: string,
-  candidates: readonly Candidate[],
-): { stem: string; fold: boolean } {
+function stemOf(word: string, candidates: readonly Candidate[]): Stem {
   for (let from = Math.max(0, word.length - STEM_MAX); from < word.length; from += 1) {
     const stem = word.slice(from);
     const all = (fold: boolean) =>
@@ -150,10 +161,15 @@ function stemOf(
           folded(shown, fold).startsWith(folded(stem, fold)) ||
           folded(written, fold).startsWith(folded(stem, fold)),
       );
-    if (all(false)) return { stem, fold: false };
-    if (all(true)) return { stem, fold: true };
+    if (all(false)) return { stem, fold: false, within: false };
+    if (all(true)) return { stem, fold: true, within: false };
   }
-  return { stem: "", fold: false };
+  const part = LAST_PART.exec(word.slice(-STEM_MAX))?.[0] ?? "";
+  for (const fold of part === "" ? [] : [false, true]) {
+    const inside = ({ shown }: Candidate) => folded(shown, fold).includes(folded(part, fold));
+    if (candidates.every(inside)) return { stem: part, fold, within: true };
+  }
+  return { stem: "", fold: false, within: false };
 }
 
 /** Small letters, where that does not move what is behind them. */

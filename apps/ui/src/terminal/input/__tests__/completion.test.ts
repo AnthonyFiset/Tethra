@@ -101,6 +101,20 @@ test("the path in front of a name is no part of it", () => {
   assert.deepEqual(left(blank, line("cat two\\ d")), ["two dirs/"]);
 });
 
+test("a shell that looks inside the names is followed there", () => {
+  const inside = read("C;3;4;5;5;cat x;b!x;b\\\\!x;;;notes.txt;;;;readme.txt;;;");
+  assert.deepEqual(left(inside, line("cat x")), ["b!x", "notes.txt", "readme.txt"]);
+  assert.deepEqual(left(inside, line("cat xt")), ["notes.txt", "readme.txt"]);
+  assert.deepEqual(left(inside, line("cat xn")), []);
+  assert.deepEqual(left(read("C;2;3;4;4;ls X;axb;;;;bxa;;;"), line("ls Xb")), ["axb"]);
+  // What ends the part in front of the names is in all of them here, and is not looked for.
+  const folders = read("C;2;3;6;6;cd ../;one/;;;;two/;;;");
+  assert.deepEqual(left(folders, line("cd ../o")), ["one/"]);
+  // Other letters may follow on what is there, as behind that of a mode.
+  const modes = read("C;3;6;7;7;chmod u;a;;;;g;;;;u;;;");
+  assert.deepEqual(left(modes, line("chmod ug")), ["g"]);
+});
+
 test("small letters fit capital ones only where the shell takes them so", () => {
   const folds = read("C;2;3;4;4;cd d;Desktop/;;;;Downloads/;;;");
   assert.deepEqual(left(folds, line("cd do")), ["Downloads/"]);
