@@ -9,6 +9,7 @@
  * says becomes a provisional state that the shell's first real mark replaces.
  */
 import { muxPaneState, type PaneStateDto } from "../lib/ipc";
+import { seedPromptState } from "../terminal/blocks";
 
 /** The redraw is over once no output has arrived for this long. */
 export const REATTACH_QUIET_MS = 150;
@@ -126,12 +127,7 @@ export function seedAfterReattach(
   };
 }
 
-/**
- * Hands the provisional state to the block tracker.
- *
- * The tracker cannot take one yet, so this does nothing: a reattached tab
- * keeps the neutral look of a tab whose host could not answer, and its prompt
- * state begins with the shell's first mark. Replaying mark phases into the
- * tracker here would pass the host's best answer off as the shell's own word.
- */
-function applyPromptSeed(_sessionId: string, _seed: PromptSeed): void {}
+/** Hands the provisional state to the block tracker, which drops it once the shell has sent a mark. */
+function applyPromptSeed(sessionId: string, seed: PromptSeed): void {
+  seedPromptState(sessionId, seed);
+}
