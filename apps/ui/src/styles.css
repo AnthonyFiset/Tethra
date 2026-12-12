@@ -162,8 +162,15 @@
      Where a cell is a whole number of those wide, as it is at the default
      size, every cell starts exactly on one; the smallest error in adding up
      the widths takes it to the one before, and a vertical line jogs from row
-     to row. A tenth of a device pixel keeps the cells clear of that edge. It is
-     on the rows and not on .xterm, whose padding the fit addon subtracts
+     to row. A tenth of a device pixel keeps the cells clear of that edge.
+
+     It cannot where they are not that wide: at most other sizes, and at the
+     default size with an odd number of columns. xterm makes the grid a whole
+     number of pixels wide, which then leaves every cell a few thousandths of a
+     pixel short. Along a row those add up, and a line may still jog by half a
+     device pixel.
+
+     It is on the rows and not on .xterm, whose padding the fit addon subtracts
      before it counts columns. */
   [data-terminal-surface] .xterm .xterm-rows > div {
     padding-left: var(--term-row-bias);
