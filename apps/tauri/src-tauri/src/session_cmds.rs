@@ -119,7 +119,7 @@ pub(crate) fn host_error(error: ssh_client_core::Error) -> String {
 /// Fails while the vault is locked. Whatever reaches a host asks this before
 /// it looks at a connection: one that is open lets anybody in without the
 /// vault.
-async fn ensure_unlocked(vault: &Vault, manager: &SessionManager) -> Result<(), String> {
+pub(crate) async fn ensure_unlocked(vault: &Vault, manager: &SessionManager) -> Result<(), String> {
     let unlocked = vault.is_unlocked().await.map_err(host_error)?;
     if unlocked && !manager.is_locked() {
         Ok(())

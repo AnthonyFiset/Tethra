@@ -37,6 +37,7 @@ mod assist;
 #[cfg(all(debug_assertions, feature = "dev-profile"))]
 mod dev_profile;
 mod fonts;
+mod launch_files;
 mod local_fs;
 mod materials;
 mod mux;
@@ -1860,6 +1861,8 @@ pub fn run() {
             session_cmds::vault_note_activity,
             session_cmds::mux_pane_state,
             session_cmds::probe_session,
+            launch_files::write_launch_script,
+            launch_files::discard_launch_files,
             // endregion: sessions
 
             // region: term-core

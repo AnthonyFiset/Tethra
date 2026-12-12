@@ -16,7 +16,7 @@ mod session;
 mod session_end_tests;
 mod sftp;
 #[cfg(test)]
-mod test_server;
+pub(crate) mod test_server;
 mod tunnel;
 
 pub use agent_forward::AgentForwardStatus;

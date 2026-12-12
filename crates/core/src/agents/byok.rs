@@ -1,16 +1,13 @@
 //! Resolve agent BYOK env from a project's bound Assist key (v0.3.0).
 //!
-//! Secrets stay in Rust. Callers write a `0600` env file and source it before
-//! launching the agent — never put the key on a tmux command line.
-
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
+//! Secrets stay in Rust. They go into a `0600` file, which the launch script
+//! reads and removes: never onto a command line, tmux's included.
 
 use uuid::Uuid;
 
+use super::private_file::{Purpose, write_private_file};
 use crate::agents;
-use crate::model::{ApiKey, Project, ProjectLocation};
+use crate::model::{ApiKey, Project};
 use crate::ssh::SessionManager;
 use crate::vault::VaultRepository;
 use crate::{Error, Result};
@@ -84,26 +81,6 @@ fn format_env_file(pairs: &[(String, String)]) -> String {
     body
 }
 
-fn write_local_env_file(body: &str) -> Result<PathBuf> {
-    let dir = std::env::temp_dir();
-    let path = dir.join(format!("tethra-byok-{}.env", Uuid::now_v7()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts
-        .open(&path)
-        .map_err(|err| Error::Other(format!("byok env file: {err}")))?;
-    file.write_all(body.as_bytes())
-        .map_err(|err| Error::Other(format!("byok env write: {err}")))?;
-    file.sync_all()
-        .map_err(|err| Error::Other(format!("byok env sync: {err}")))?;
-    Ok(path)
-}
-
 /// Prepare a BYOK env file for a project launch.
 ///
 /// Returns `Ok(None)` when the project has no bound key or the agent declares
@@ -144,62 +121,13 @@ pub async fn prepare_byok_for_project(
     let body = format_env_file(&pairs);
     let key_label = key.label.clone();
 
-    let env_path = match &project.location {
-        ProjectLocation::Local { .. } => {
-            let path = write_local_env_file(&body)?.to_string_lossy().into_owned();
-            // The launch script takes the file within a second or two. Keys
-            // that no script takes must not stay on the disk.
-            let left = path.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                cleanup_local_byok_path(&left);
-            });
-            path
-        }
-        ProjectLocation::Remote { host_id, .. } => {
-            write_remote_env_file(sessions, *host_id, &body).await?
-        }
-    };
+    let file = write_private_file(sessions, &project.location, Purpose::Keys, &body).await?;
 
     Ok(Some(ByokEnvHandle {
-        env_path,
+        env_path: file.path,
         var_names,
         key_label,
     }))
-}
-
-async fn write_remote_env_file(
-    sessions: &SessionManager,
-    host_id: Uuid,
-    body: &str,
-) -> Result<String> {
-    // The keys go in as the command's input: what a command is called with can
-    // be read by every user of the host. The file is created 0600 (umask 077).
-    let cmd = "umask 077; f=$(mktemp \"${TMPDIR:-/tmp}/tethra-byok.XXXXXX\") || exit 1; \
-               cat > \"$f\" || { rm -f \"$f\"; exit 1; }; \
-               chmod 600 \"$f\"; printf '%s' \"$f\"";
-    let result = sessions
-        .exec_with_input(host_id, cmd, body.as_bytes())
-        .await?;
-    if result.exit_code != 0 {
-        let err = String::from_utf8_lossy(&result.stderr);
-        return Err(Error::Other(format!(
-            "remote byok env write failed (exit {}): {err}",
-            result.exit_code
-        )));
-    }
-    let path = String::from_utf8_lossy(&result.stdout).trim().to_string();
-    if path.is_empty() || !path.starts_with('/') {
-        return Err(Error::Other(
-            "remote byok env write returned an empty path".into(),
-        ));
-    }
-    Ok(path)
-}
-
-/// Best-effort local cleanup (remote files are unlinked by the launch script).
-pub fn cleanup_local_byok_path(path: &str) {
-    let _ = fs::remove_file(path);
 }
 
 #[cfg(test)]
