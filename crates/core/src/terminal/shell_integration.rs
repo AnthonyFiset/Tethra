@@ -10,7 +10,6 @@ pub const BASH_INTEGRATION: &str = r#"
 # Tethra shell integration (bash) — OSC 133 + OSC 7
 export COLORTERM="${COLORTERM:-truecolor}"
 __tethra_has_cmd=0
-__tethra_was_tui=0
 # Inside tmux, wrap OSC in the passthrough envelope so marks reach the
 # outer terminal (needs tmux allow-passthrough on — our conf sets it).
 __tethra_osc() {
@@ -36,24 +35,6 @@ __tethra_osc_batch() {
     done
   fi
 }
-__tethra_detect_tui() {
-  __tethra_was_tui=0
-  local _rest="$1" _w
-  while [ -n "$_rest" ]; do
-    _rest="${_rest#"${_rest%%[![:space:]]*}"}"
-    _w="${_rest%%[[:space:]]*}"
-    _rest="${_rest#"$_w"}"
-    case "$_w" in
-      ""|*=*|sudo|env|command|time|npx|bunx|pnpx|exec|-*) continue ;;
-      *)
-        case "${_w##*/}" in
-          claude|claude-code|codex|opencode|aider|goose|amp|gemini|vim|nvim|vi|nano|less|more|man|htop|btop|top|lazygit|k9s|tig|ranger|yazi|mc|fzf)
-            __tethra_was_tui=1 ;;
-        esac
-        return 0 ;;
-    esac
-  done
-}
 __tethra_at_prompt=0
 __tethra_ready=0
 __tethra_preexec() {
@@ -72,27 +53,44 @@ __tethra_preexec() {
   esac
   __tethra_at_prompt=0
   __tethra_has_cmd=1
-  __tethra_detect_tui "$BASH_COMMAND"
   __tethra_osc '133;C'
 }
 __tethra_precmd() {
   local __ec=$?
   local -a _oscs=()
   if [ "$__tethra_has_cmd" -eq 1 ]; then
-    # Restore terminal sanity after command exit so coding-agent TUIs
-    # (Claude Code, Codex, Ink/Ratatui apps) cannot leave stale TUI lines
-    # overlapping PS1 or leave mouse/focus/keyboard/sync modes stuck.
-    # For non-TUI commands, CSI J preserves partial output (e.g. `printf hi`)
-    # and triggers zero full-screen tmux redraws. For known TUIs, \r before
-    # CSI J clears mid-row cursor exits too and ?2026l unfreezes stuck sync.
-    if [ "$__tethra_was_tui" -eq 1 ]; then
-      printf '\033[?1049l\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u\0337\033[r\0338\r\033[J\033[?2026l'
+    # A program can exit with modes left on: mouse and focus reporting, a
+    # keyboard protocol, a hidden cursor, a colour. Only modes are reset
+    # here. Nothing moves the cursor and nothing is erased, because the
+    # shell cannot know what is on the screen around its prompt.
+    local _r=$'\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u'
+    if [ -n "${TMUX:-}" ]; then
+      # Only tmux knows whether the pane is in the alternate screen: leave it
+      # when tmux says so, and says that the pane is this shell's terminal.
+      # TMUX also reaches shells that are in no pane (an app started from a
+      # tmux pane hands it to every shell it starts), and a terminal told to
+      # leave an alternate screen it is not in puts the cursor back on an old
+      # position. tmux then redraws, and drops the marks sent below unless a
+      # second round trip lets it finish first.
+      [ -n "${__tethra_tty:-}" ] || __tethra_tty=$(command tty 2>/dev/null)
+      if [ "$(command tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_tty} #{alternate_on}' 2>/dev/null)" = "$__tethra_tty 1" ]; then
+        printf '\033[?1049l'
+        command tmux display-message -p -t "${TMUX_PANE:-}" '' >/dev/null 2>&1
+      fi
     else
-      printf '\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u\0337\033[r\0338\033[J'
+      # Outside tmux the terminal leaves a stuck alternate screen itself when
+      # the prompt arrives. Synchronized output off belongs here only: inside
+      # tmux it makes tmux drop the marks that follow.
+      _r+=$'\033[?2026l'
     fi
+    # readline never clears below its prompt. After a command that died from
+    # a signal, and only then, erase from the cursor down: a program killed
+    # while drawing leaves rows there that later output would land in.
+    [ "$__ec" -gt 128 ] && _r+=$'\033[J'
+    # Scroll region reset, with the cursor saved around it.
+    printf '%s\0337\033[r\0338' "$_r"
     _oscs+=("133;D;${__ec}")
     __tethra_has_cmd=0
-    __tethra_was_tui=0
   fi
   local _host="${HOSTNAME:-}"
   _oscs+=("133;A" "133;B" "7;file://${_host}${PWD}")
@@ -143,7 +141,6 @@ pub const ZSH_INTEGRATION: &str = r#"
 # Tethra shell integration (zsh) — OSC 133 + OSC 7
 export COLORTERM="${COLORTERM:-truecolor}"
 typeset -g __tethra_has_cmd=0
-typeset -g __tethra_was_tui=0
 __tethra_osc() {
   if [[ -n "${TMUX:-}" ]]; then
     printf '\033Ptmux;\033\033]%s\007\033\\' "$1"
@@ -165,28 +162,8 @@ __tethra_osc_batch() {
     done
   fi
 }
-__tethra_detect_tui() {
-  __tethra_was_tui=0
-  local _w _expect=1
-  for _w in ${(z)1}; do
-    case "$_w" in
-      ';'|'&&'|'||'|'|'|'&') _expect=1; continue ;;
-    esac
-    (( _expect )) || continue
-    case "$_w" in
-      ""|*=*|sudo|env|command|time|npx|bunx|pnpx|exec|-*) continue ;;
-      *)
-        case "${_w:t}" in
-          claude|claude-code|codex|opencode|aider|goose|amp|gemini|vim|nvim|vi|nano|less|more|man|htop|btop|top|lazygit|k9s|tig|ranger|yazi|mc|fzf)
-            __tethra_was_tui=1; return 0 ;;
-        esac
-        _expect=0 ;;
-    esac
-  done
-}
 __tethra_preexec() {
   __tethra_has_cmd=1
-  __tethra_detect_tui "$1"
   __tethra_osc '133;C'
 }
 __tethra_precmd() {
@@ -194,14 +171,38 @@ __tethra_precmd() {
   local -a _oscs
   _oscs=()
   if (( __tethra_has_cmd )); then
-    if (( __tethra_was_tui )); then
-      printf '\033[?1049l\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u\0337\033[r\0338\r\033[J\033[?2026l'
+    # A program can exit with modes left on: mouse and focus reporting, a
+    # keyboard protocol, a hidden cursor, a colour. Only modes are reset
+    # here. Nothing moves the cursor and nothing is erased, because the
+    # shell cannot know what is on the screen around its prompt (zsh clears
+    # below its prompt by itself).
+    local _r=$'\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u'
+    if [[ -n ${TMUX-} ]]; then
+      # Only tmux knows whether the pane is in the alternate screen: leave it
+      # when tmux says so, and says that the pane is this shell's terminal.
+      # TMUX also reaches shells that are in no pane (an app started from a
+      # tmux pane hands it to every shell it starts), and a terminal told to
+      # leave an alternate screen it is not in puts the cursor back on an old
+      # position. tmux then redraws, and drops the marks sent below unless a
+      # second round trip lets it finish first.
+      if [[ $(command tmux display-message -p -t "${TMUX_PANE-}" '#{pane_tty} #{alternate_on}' 2>/dev/null) == "${TTY-} 1" ]]; then
+        printf '\033[?1049l'
+        command tmux display-message -p -t "${TMUX_PANE-}" '' >/dev/null 2>&1
+      fi
     else
-      printf '\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u\0337\033[r\0338\033[J'
+      # Outside tmux the terminal leaves a stuck alternate screen itself when
+      # the prompt arrives. Synchronized output off belongs here only: inside
+      # tmux it makes tmux drop the marks that follow.
+      _r+=$'\033[?2026l'
     fi
+    # Scroll region reset, with the cursor saved around it. Restoring the
+    # cursor drops a pending wrap: a prompt drawn right behind a line that
+    # fills its row would then land on the line's last cell. zsh draws its
+    # prompt from column 0 when prompt_cr is on, so only then is it safe.
+    [[ -o prompt_cr ]] && _r+=$'\0337\033[r\0338'
+    printf '%s' "$_r"
     _oscs+=("133;D;${__ec}")
     __tethra_has_cmd=0
-    __tethra_was_tui=0
   fi
   _oscs+=("133;A" "133;B" "7;file://${HOST:-}${PWD}")
   local _branch
@@ -469,11 +470,58 @@ mod tests {
         assert!(ZSH_INTEGRATION.contains("Ptmux;"));
         assert!(BASH_INTEGRATION.contains("__tethra_osc_batch"));
         assert!(ZSH_INTEGRATION.contains("__tethra_osc_batch"));
-        // Post-command TUI cleanup prevents stale lines overlapping PS1.
-        assert!(BASH_INTEGRATION.contains(r"\033[J"));
-        assert!(BASH_INTEGRATION.contains(r"\r\033[J"));
-        assert!(ZSH_INTEGRATION.contains(r"\033[J"));
-        assert!(ZSH_INTEGRATION.contains(r"\r\033[J"));
+    }
+
+    /// What a hook prints at a prompt may reset modes. It must never erase
+    /// what a command printed: release 0.5.1 did, for every program on a
+    /// list of names, by leaving the alternate screen and erasing from a
+    /// carriage return.
+    #[test]
+    fn exit_cleanup_resets_modes_and_cannot_erase_output() {
+        const RESETS: &str = r"\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u";
+        for hook in [BASH_INTEGRATION, ZSH_INTEGRATION] {
+            assert_eq!(hook.matches(RESETS).count(), 1);
+            // No erase from the start of the line, no screen clear.
+            assert!(!hook.contains(r"\r\033[J"));
+            assert!(!hook.contains(r"\033[2J"));
+            // No cleanup chosen by the name of the program that ran.
+            assert!(!hook.contains("__tethra_detect_tui"));
+            assert!(!hook.contains("__tethra_was_tui"));
+            for name in ["claude", "nvim", "htop", "lazygit", "fzf"] {
+                assert!(!hook.contains(name), "{name} is named in a hook");
+            }
+            // The alternate screen is left in one place, and synchronized
+            // output is ended in one place: the two sides of the tmux test.
+            assert_eq!(hook.matches("1049l").count(), 1);
+            assert_eq!(hook.matches("2026l").count(), 1);
+            let asks_tmux = hook
+                .find("'#{pane_tty} #{alternate_on}'")
+                .expect("asks tmux");
+            let leaves = hook.find(r"printf '\033[?1049l'").expect("leaves it");
+            let outside_tmux = hook.find(r"_r+=$'\033[?2026l'").expect("outside tmux");
+            assert!(asks_tmux < leaves && leaves < outside_tmux);
+        }
+        // The alternate screen is left only when tmux says that the pane is
+        // in it and that the pane is the terminal the shell runs on.
+        assert!(BASH_INTEGRATION.contains(
+            r#"'#{pane_tty} #{alternate_on}' 2>/dev/null)" = "$__tethra_tty 1" ]; then
+        printf '\033[?1049l'
+"#
+        ));
+        assert!(ZSH_INTEGRATION.contains(
+            r#"'#{pane_tty} #{alternate_on}' 2>/dev/null) == "${TTY-} 1" ]]; then
+        printf '\033[?1049l'
+"#
+        ));
+        // bash erases below the cursor after a signal death and never
+        // otherwise; zsh never does.
+        assert_eq!(BASH_INTEGRATION.matches(r"\033[J").count(), 1);
+        assert!(BASH_INTEGRATION.contains(r#"[ "$__ec" -gt 128 ] && _r+=$'\033[J'"#));
+        assert!(!ZSH_INTEGRATION.contains(r"\033[J"));
+        // zsh resets the scroll region only where restoring the cursor
+        // cannot drop a pending wrap.
+        assert_eq!(ZSH_INTEGRATION.matches(r"\0337\033[r\0338").count(), 1);
+        assert!(ZSH_INTEGRATION.contains(r"[[ -o prompt_cr ]] && _r+=$'\0337\033[r\0338'"));
     }
 
     #[test]
@@ -494,5 +542,26 @@ mod tests {
         assert!(cmd.contains("-f \"$_tc\" new-session -A -s 'tethra-test1'"));
         // No tmux on host → plain wrapper fallback.
         assert!(cmd.contains("exec sh \"$_tw\""));
+    }
+
+    /// Sessions created by release 0.5.1 carry stamp 4 and keep running
+    /// across an update, with everything the user has running in them. A
+    /// different stamp, or a different check, makes the wrapper kill them on
+    /// the next attach.
+    #[test]
+    fn persistent_wrapper_keeps_the_sessions_of_release_0_5_1() {
+        assert_eq!(TMUX_INTEGRATION_VERSION, "4");
+        let cmd = ssh_persistent_wrapper_command("tethra-test1");
+        assert!(cmd.contains(
+            r#"
+  if tmux -L tethra has-session -t 'tethra-test1' 2>/dev/null; then
+    _iv=$(tmux -L tethra show-options -qv -t 'tethra-test1' @tethra_iv 2>/dev/null)
+    case "$_iv" in
+      4) ;;
+      *) tmux -L tethra kill-session -t 'tethra-test1' 2>/dev/null || true ;;
+    esac
+  fi
+"#
+        ));
     }
 }

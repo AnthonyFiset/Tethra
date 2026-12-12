@@ -156,12 +156,16 @@ export function projectLaunchScript(options: {
 export const WIPE_SCREEN = "printf '\\033[2J\\033[3J\\033[H'";
 
 /**
- * Restore SGR, cursor visibility, mouse/focus/keyboard/sync modes, scroll
- * region, and clear any leftover TUI rows at/below the cursor after a project
- * agent exits back to the host shell.
+ * Typed into the host shell after a project agent exits. Turns off what the
+ * agent may have left on: colours, a hidden cursor, mouse and focus
+ * reporting, keyboard protocols, synchronized output. Modes only: it must
+ * not move the cursor, erase, or leave the alternate screen, because that
+ * shell may have no hooks and nothing knows what is on the screen around the
+ * cursor at that moment. The list is the one the shell hooks send at a
+ * prompt (crates/core/src/terminal/shell_integration.rs).
  */
 export const RESET_AFTER_TUI =
-  "printf '\\033[?1049l\\033[0m\\033[?25h\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?1015l\\033[?1004l\\033[>4m\\033[<u\\0337\\033[r\\0338\\r\\033[J\\033[?2026l'";
+  "printf '\\033[0m\\033[?25h\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?1015l\\033[?1004l\\033[>4m\\033[<u\\033[?2026l'";
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
