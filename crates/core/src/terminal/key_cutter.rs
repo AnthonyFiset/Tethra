@@ -180,8 +180,7 @@ mod tests {
     }
 
     /// `bytes` without the key, the slow way.
-    fn without_key(bytes: &[u8]) -> Vec<u8> {
-        let field = field();
+    fn without_key(bytes: &[u8], field: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut rest = bytes;
         while !rest.is_empty() {
@@ -323,9 +322,16 @@ mod tests {
             state ^= state << 17;
             (state % n as u64) as usize
         };
-        let field = field();
         let (mut keys, mut releases) = (0, 0);
         for round in 0..20_000 {
+            // Another key each time. One of few different digits overlaps
+            // with itself.
+            let digits = [2, 3, 16][below(3)];
+            let key: String = (0..32)
+                .map(|_| char::from_digit(below(digits) as u32, 16).unwrap())
+                .collect();
+            let field = format!(";k={key}").into_bytes();
+            let key = MarkKey::from_hex(&key).unwrap();
             let mut bytes = Vec::new();
             for _ in 0..below(12) {
                 match below(8) {
@@ -340,11 +346,11 @@ mod tests {
             }
             // So that nothing is held back at the end.
             bytes.push(b'.');
-            let want = without_key(&bytes);
+            let want = without_key(&bytes, &field);
             keys += (bytes.len() - want.len()) / HALF;
 
             for with_releases in [false, true] {
-                let mut cutter = cutter();
+                let mut cutter = KeyCutter::new(&key);
                 let mut got = Vec::new();
                 let mut released = 0;
                 let mut rest = &bytes[..];
