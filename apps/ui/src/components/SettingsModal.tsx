@@ -1027,6 +1027,7 @@ function KeyboardSection({
     ["Launcher ↔ Workspace", chrome === "mac" ? "⌘Esc" : "Ctrl+Esc"],
     ["Clear terminal", `${shiftMod}K`],
     ["Find in terminal", chrome === "mac" ? "⌘F" : "Ctrl+Shift+F"],
+    ["Commands of this session", chrome === "mac" ? "⌘R" : "Ctrl+Shift+R"],
     ["Close tab", `${mod}W`],
     ["New tab", `${mod}T`],
     ["Split right", chrome === "mac" ? "⌘\\" : "Ctrl+\\"],

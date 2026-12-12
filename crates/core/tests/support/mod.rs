@@ -963,6 +963,23 @@ impl Lab {
         from
     }
 
+    /// Types `text` and leaves it with Ctrl-C. Returns what
+    /// [`Lab::type_keys`] does, for [`Lab::prompt_after`].
+    ///
+    /// zsh looks whether it was interrupted, and only then waits for a key: a
+    /// signal between the two does nothing until the next key. Right behind a
+    /// prompt, where nobody but a test types, that is one press of a hundred.
+    /// It is pressed again then, as a person would.
+    pub fn leave_line(&mut self, text: &str) -> usize {
+        const ANSWER: Duration = Duration::from_secs(5);
+        let from = self.type_keys(format!("{text}\x03").as_bytes());
+        let answered = |heard: &[u8]| scan_marks(heard).iter().any(|mark| mark.is("133;A"));
+        if !self.terminal().hears(from, ANSWER, answered) {
+            self.terminal().type_keys(b"\x03");
+        }
+        from
+    }
+
     /// Wait for the next prompt after keys sent with [`Lab::type_keys`],
     /// which returned `from`.
     pub fn prompt_after(&mut self, from: usize) -> Turn {

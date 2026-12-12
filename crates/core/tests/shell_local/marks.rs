@@ -392,12 +392,10 @@ fn typed_problems(shell: Shell, rc: &'static str, lines: &[Typed]) -> Vec<String
         };
         for case in lines {
             let before = heard(&mut lab, SECRET).len();
-            let enter = if case.keys.ends_with('\x03') {
-                ""
-            } else {
-                "\r"
+            let from = match case.keys.strip_suffix('\x03') {
+                Some(left) => lab.leave_line(left),
+                None => lab.type_keys(format!("{}\r", case.keys).as_bytes()),
             };
-            let from = lab.type_keys(format!("{}{enter}", case.keys).as_bytes());
             lab.prompt_after(from);
             let marks = heard(&mut lab, SECRET).split_off(before);
             let text = commands(&marks);
@@ -789,7 +787,7 @@ fn the_options_of_the_user_stay_and_do_no_harm() {
             // the line editor has the terminal: until then it is a signal to
             // the functions of the prompt, and zsh ends when one fails.
             lab.terminal().listen(std::time::Duration::from_millis(50));
-            let from = lab.type_keys(b"echo left\x03");
+            let from = lab.leave_line("echo left");
             lab.prompt_after(from);
             let before = heard(&mut lab, SECRET).len();
             lab.run_line("env > ~/env");

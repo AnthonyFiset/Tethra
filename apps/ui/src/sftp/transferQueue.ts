@@ -3,6 +3,7 @@ import {
   sftpTransfer,
   type TransferEvent,
 } from "../lib/ipc";
+import { refusedByLock } from "../sessions/connectError";
 
 export type TransferDirection = "upload" | "download";
 export type TransferStatus =
@@ -29,16 +30,35 @@ export interface TransferItem {
   currentFile?: string;
 }
 
+/** There was no connection for it: the vault is locked, or has been. */
+const neverBegan = (reason: unknown): boolean =>
+  refusedByLock(reason) || String(reason).includes("SFTP session not found");
+
 export class TransferQueueRunner {
   private items: TransferItem[] = [];
   private running = false;
   private activeId: string | null = null;
+  /** The connection is gone: what is queued waits for the next one. */
+  private waits = false;
   private sessionId: string;
   private onChange: () => void;
+  private readonly transfer: typeof sftpTransfer;
 
-  constructor(sessionId: string, onChange: () => void) {
+  constructor(sessionId: string, onChange: () => void, transfer = sftpTransfer) {
     this.sessionId = sessionId;
     this.onChange = onChange;
+    this.transfer = transfer;
+  }
+
+  /**
+   * The browser has a new connection. The list stays: what the old one has not
+   * finished says so and can be taken up again, and what was queued goes on.
+   */
+  goOnWith(sessionId: string) {
+    if (sessionId === this.sessionId) return;
+    this.sessionId = sessionId;
+    this.waits = false;
+    void this.pump();
   }
 
   snapshot(): TransferItem[] {
@@ -99,7 +119,7 @@ export class TransferQueueRunner {
   }
 
   private async pump() {
-    if (this.running) return;
+    if (this.running || this.waits) return;
     const next = this.items.find((item) => item.status === "queued");
     if (!next) return;
 
@@ -108,9 +128,10 @@ export class TransferQueueRunner {
     next.status = "running";
     this.onChange();
 
+    const { sessionId } = this;
     try {
-      await sftpTransfer(
-        this.sessionId,
+      await this.transfer(
+        sessionId,
         next.id,
         next.direction,
         next.localPath,
@@ -126,7 +147,10 @@ export class TransferQueueRunner {
       const item = this.items.find((entry) => entry.id === next.id);
       if (!item) return;
       const message = String(reason);
-      if (message.includes("cancelled")) {
+      if (neverBegan(reason)) {
+        item.status = "queued";
+        this.waits = sessionId === this.sessionId;
+      } else if (message.includes("cancelled")) {
         item.status = "paused";
         item.error = "Paused";
       } else {

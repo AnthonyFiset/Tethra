@@ -1,0 +1,94 @@
+// terminal/input/menuModel.ts: what the menu lists, and what a key does in it.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { PastCommand } from "../history";
+import type { KeyAction } from "../keymap";
+import { ageOf, findIn, menuStep, narrow, rowOf, TakingKey } from "../menuModel";
+
+const past = (text: string, change: Partial<PastCommand> = {}): PastCommand => ({
+  text,
+  status: "ok",
+  exitCode: 0,
+  at: 0,
+  ...change,
+});
+const send = (bytes: string): KeyAction => ({ kind: "send", bytes }) as KeyAction;
+
+test("the whole of what is typed comes before its letters one by one", () => {
+  const list = ["git push", "docker ps", "cd apps", "ls"].map((text) => past(text));
+  const texts = narrow(list, "ps").map(({ text }) => text);
+  assert.deepEqual(texts, ["docker ps", "cd apps", "git push"]);
+  assert.equal(narrow(list, "  "), list);
+  assert.deepEqual(narrow(list, "zz"), []);
+});
+
+test("a small letter stands for a capital one, and not the other way round", () => {
+  assert.deepEqual(findIn("make README", "readme")?.spans, [[5, 11]]);
+  assert.equal(findIn("make readme", "README"), null);
+  // A letter that gets longer as a small one must not move what is behind it.
+  assert.deepEqual(findIn("echo İ one", "one")?.spans, [[7, 10]]);
+});
+
+test("the letters that were found one by one are marked as they stand", () => {
+  assert.deepEqual(findIn("git push", "gi ph"), { spans: [[0, 2], [4, 5], [7, 8]], spread: true });
+});
+
+test("a row says in words what its signs say", () => {
+  const now = 10 * 60_000;
+  assert.equal(rowOf(past("ls"), "", now).spoken, "ls, succeeded, 10m ago");
+  const failed = rowOf(past("for x\ndo\ndone", { status: "failed", exitCode: 2 }), "x", now);
+  assert.equal(failed.spoken, "for x, 2 more lines, failed with exit status 2, 10m ago");
+  assert.deepEqual([failed.text, failed.exit, failed.more], ["for x", "exit 2", "2 more lines"]);
+  assert.deepEqual(failed.spans, [[4, 5]]);
+  const unknown = rowOf(past("ls", { status: "unknown", exitCode: null, at: null }), "", now);
+  assert.equal(unknown.spoken, "ls, ended, exit status not known");
+});
+
+test("a row is drawn without the characters that turn text around", () => {
+  const row = rowOf(past("echo ‮gnp.exe"), "", 0);
+  assert.ok(!row.text.includes("‮"));
+  assert.ok(!row.spoken.includes("‮"));
+});
+
+test("an age has one unit", () => {
+  const MINUTE = 60_000;
+  const ages = [-5, 59_000, MINUTE, 59 * MINUTE, 60 * MINUTE, 47 * 60 * MINUTE, 48 * 60 * MINUTE];
+  assert.deepEqual(ages.map(ageOf), ["just now", "just now", "1m ago", "59m ago", "1h ago", "1d ago", "2d ago"]);
+});
+
+test("the menu keeps the keys that are about the list, and no others", () => {
+  for (const up of ["\x1b[A", "\x1bOA", "\x10"]) {
+    assert.deepEqual(menuStep(send(up), 2, 5), { kind: "choose", row: 1 });
+    assert.deepEqual(menuStep(send(up), 0, 5), { kind: "choose", row: 0 });
+  }
+  for (const down of ["\x1b[B", "\x1bOB", "\x0e"]) {
+    assert.deepEqual(menuStep(send(down), 4, 5), { kind: "choose", row: 4 });
+    assert.deepEqual(menuStep(send(down), -1, 5), { kind: "choose", row: 0 });
+    assert.deepEqual(menuStep(send(down), -1, 0), { kind: "choose", row: -1 });
+  }
+  assert.deepEqual(menuStep({ kind: "submit", bytes: "\r" }, 1, 5), { kind: "take" });
+  assert.deepEqual(menuStep(send("\x1b"), 1, 5), { kind: "close" });
+  assert.deepEqual(menuStep({ kind: "history" }, 1, 5), { kind: "close" });
+  for (const key of ["\x03", "\x12", "\x13"]) {
+    assert.deepEqual(menuStep(send(key), 1, 5), { kind: "pass", leaves: true });
+  }
+  for (const key of ["\x1b[D", "\x15", "\x7f"]) {
+    assert.deepEqual(menuStep(send(key), 1, 5), { kind: "pass", leaves: false });
+  }
+});
+
+test("the Enter that took a row does nothing more while it is held", () => {
+  const key = (type: string, repeat = false, name = "Enter") => ({ type, repeat, key: name });
+  const taking = new TakingKey();
+  assert.equal(taking.holds(key("keydown", true)), false, "it has taken nothing");
+  taking.took();
+  assert.equal(taking.holds(key("keydown", true)), true);
+  assert.equal(taking.holds(key("keydown", true)), true);
+  assert.equal(taking.holds(key("keyup")), false);
+  assert.equal(taking.holds(key("keydown")), false, "the second Enter is one");
+  assert.equal(taking.holds(key("keydown", true)), false);
+  taking.took();
+  assert.equal(taking.holds(key("keydown", false, "a")), false);
+  assert.equal(taking.holds(key("keydown", true)), false);
+});

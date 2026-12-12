@@ -23,6 +23,8 @@
 - **Selected text in the prompt box can be edited:** typing, Delete, Cmd+X and Cmd+V act on it, and Cmd+C copies it.
 - **Text dropped into the prompt box runs nothing:** text with several lines, tabs or hidden characters asks first, as a paste does.
 - **The prompt box suggests what you ran before:** the rest of a command from the same tab stands dimmed behind the cursor. The Right arrow, End or Ctrl+E takes it, Option+Right takes a word of it, and Enter never does. The commands are kept in memory until the tab closes and nowhere else; one that begins with a space is not kept. It can be switched off, and stays out of the way where the shell suggests something itself.
+- **A list of the commands of this session:** Cmd+R, or Ctrl+Shift+R on Windows and Linux, opens it above the prompt box, the latest first, each with a sign for how it ended and its age. Typing narrows it, Enter puts a command on the line, and another Enter runs it. It needs a shell that tells Tethra which commands it runs, and is kept in memory only.
+- **The shell's own history search is readable:** Ctrl+R still belongs to zsh and bash. The prompt box now shows what is looked for, what was found and when nothing was, instead of the shell's raw `reverse-i-search` text.
 - **The parts of a command are told apart:** command, options, strings, paths, variables and operators have colours from the terminal's theme, and a quote or bracket that is still open is underlined.
 - **A space and a click could freeze the app:** when the shell had not shown the space yet, the prompt box pressed an arrow key for ever.
 - **What is typed ahead stays hidden:** on a slow connection a password typed right after Enter could appear in the prompt box.
@@ -85,6 +87,8 @@
 - **Tunnels that start with a host** start once, with its first terminal, and stop with its last. Each further tab on the host tried to start them again.
 - **A tab can be closed while its program floods the screen** or does not read what was pasted into it.
 - **Fewer logins:** the commands the app runs on a host share one connection instead of logging in each time.
+- **A paused upload arrives whole:** "Resume" took the length of the file on this computer for what the host had. Nothing more was sent, and the part that was there was called complete. Uploads and downloads now go on behind what has arrived.
+- **Folders in the file browser:** one that was paused can be sent or fetched again from the list, which used to fail every time. An upload without a fault no longer ends with "1 of 3 failed".
 
 ### Tabs
 
@@ -121,11 +125,13 @@
 
 ### Vault
 
+- **A lock leaves every tab where it is:** it used to close the tabs of every host, with their splits, their scrollback and what stood on the line. The connections still end with the lock. After the unlock each tab connects again by itself and goes on in the same tmux session, the agents of projects too. A file browser is in the same folders and keeps its list of transfers: one that the lock cut off can be taken up again, and what was queued goes on.
 - **Typing keeps the vault open:** a key press, click, scroll or paste in any window now restarts the idle lock. Nothing done in a terminal used to count, so a long session ended with the vault locked and every SSH session, file browser and tunnel closed.
 - **An idle lock closes its connections within seconds:** SSH sessions, file browsers and tunnels could stay open for half a minute after it.
 - **Locking does not wait for a host:** the vault is locked first and its connections are closed after that. A host that took nothing in could keep the vault open, on sleep and screen lock too.
 - **A local tab comes back after an unlock:** its shell lived on, but the pane was black and the prompt box typed into a shell nobody could see.
 - **Nothing behind the lock screen can be reached:** from the master password, Tab led to the terminal behind it, and a shell of this Mac took what was typed there. The app's shortcuts and menu commands worked as well, among them Settings, the command palette and new terminals, and a form that was open when the vault locked by itself stayed in front.
+- **Programs cannot reach past the lock screen either:** what runs in a local terminal goes on, but it can neither read nor fill the clipboard until the vault is unlocked, and no window can type into a terminal or open one.
 - **The lock button** locks at once, whatever the hosts do, and leaves local terminals running, as the idle lock always did. It used to end their shells.
 - **The app locks when the vault does:** with only local terminals open, an idle lock closed the vault but showed no lock screen.
 - **The lock screen comes with the lock:** up to five seconds could pass between an idle lock and its screen, and what was typed meanwhile reached a local shell.

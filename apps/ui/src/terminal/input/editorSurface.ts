@@ -66,6 +66,7 @@ export class EditorSurface {
   private caret = 0;
   private suggestion = "";
   private command = false;
+  private found: readonly [number, number] | null = null;
   private active = false;
   /** What the composition takes the place of. */
   private replaced = { start: 0, end: 0 };
@@ -153,13 +154,21 @@ export class EditorSurface {
 
   /**
    * Shows `text` with the caret at `caret`, once nothing is being composed.
-   * `command`: it is a command line, and its parts are told apart.
+   * `command`: it is a command line, and its parts are told apart. `found`: the
+   * part of it that a search has found.
    */
-  render(text: string, caret: number, suggestion = "", command = false): void {
+  render(
+    text: string,
+    caret: number,
+    suggestion = "",
+    command = false,
+    found: readonly [number, number] | null = null,
+  ): void {
     this.text = text;
     this.caret = caret;
     this.suggestion = suggestion;
     this.command = command;
+    this.found = found;
     this.paint();
   }
 
@@ -174,8 +183,8 @@ export class EditorSurface {
     if (this.active) return;
     const { area, caret: at } = this;
     const focused = this.focused;
-    const { text, suggestion, command } = this;
-    this.layer?.draw({ text, caret: at, suggestion, command });
+    const { text, suggestion, command, found } = this;
+    this.layer?.draw({ text, caret: at, suggestion, command, found });
     if (area.value !== this.text) {
       area.value = this.text;
       if (focused) area.setSelectionRange(at, at);

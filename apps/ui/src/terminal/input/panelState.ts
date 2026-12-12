@@ -13,6 +13,8 @@ export type PanelState =
   | "local"
   /** The editor cannot mirror the shell's line, so the shell's own prompt is shown above. */
   | "shellUi"
+  /** The shell searches its history, and what is typed is what it looks for. */
+  | "search"
   /** A program is running; keys belong to it. */
   | "running"
   /** The running program is asking for a password or another secret. */
@@ -31,6 +33,8 @@ export interface PanelInputs {
   interactive: boolean;
   /** The shell's line cannot be mirrored; its own prompt is left uncovered. */
   uncover: boolean;
+  /** The shell's search in its history can be read. */
+  search?: boolean;
   /** The local slash command being typed, or null. */
   localCmd: string | null;
   /** State of the link to the host. Not passed means the caller does not track it. */
@@ -62,9 +66,11 @@ export function panelView(inputs: PanelInputs): PanelView {
   } else if (busy) state = inputs.secret ? "secret" : "running";
   else if (inputs.localCmd !== null) state = "local";
   else if (inputs.uncover) state = "shellUi";
+  else if (inputs.search) state = "search";
   else state = "idle";
 
-  const typedHere = state === "idle" || state === "local" || state === "shellUi";
+  const typedHere =
+    state === "idle" || state === "local" || state === "shellUi" || state === "search";
   return {
     state,
     editorShown: typedHere,

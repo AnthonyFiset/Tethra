@@ -18,8 +18,11 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use ssh_client_core::Error;
 use ssh_client_core::model::{Host, KnownHostKey};
-use ssh_client_core::ssh::{PtyEnd, SessionManager, StaticAuthProvider};
+use ssh_client_core::ssh::{
+    PtyEnd, SessionManager, StaticAuthProvider, TransferControl, TransferProgress,
+};
 use ssh_client_core::terminal::{BlockEvent, TMUX_INTEGRATION_VERSION};
 use tab::{ALT_SCREEN_ENTER, KILLED_IN_ALT_SCREEN, ROWS, TOP_AND_PAGER, Tab, client_for, rows_of};
 use tokio::time::{Instant, sleep, timeout};
@@ -621,6 +624,130 @@ async fn tab_command_and_files_are_on_the_same_host(shell: Shell) {
     .await;
 }
 
+/// A transfer that was broken off goes on behind what has arrived, whatever
+/// the earlier try counted, and the file is whole at the end. The app took the
+/// length of the file at its source for what the host had: nothing more was
+/// sent, and half a file was called complete.
+async fn a_transfer_goes_on_behind_what_has_arrived(shell: Shell) {
+    const PART: u64 = 300_000;
+    let rig = Rig::behind(shell).await;
+    let dir = tempfile::tempdir().expect("a directory of this machine");
+    // No two pieces of it are the same.
+    let whole: Vec<u8> = (0..250_000u32).flat_map(u32::to_le_bytes).collect();
+    let (here, back) = (dir.path().join("here"), dir.path().join("back"));
+    std::fs::write(&here, &whole).expect("the file");
+    let there = "goes-on.bin";
+
+    in_time(PATIENCE, "the transfers", async {
+        let sftp = rig.mgr.sftp(rig.host_id).await.expect("the file browser");
+        for counted in [PART, PART + 70_000, whole.len() as u64] {
+            for up in [true, false] {
+                // The first try ends in the middle.
+                let control = TransferControl::new();
+                let cancel = control.clone();
+                let stop = move |now: TransferProgress| {
+                    if now.bytes_transferred >= PART {
+                        cancel.cancel();
+                    }
+                    Ok(())
+                };
+                let first = if up {
+                    sftp.put_with(&here, there, 0, &control, stop).await
+                } else {
+                    sftp.get_with(there, &back, 0, &control, stop).await
+                };
+                assert!(matches!(first, Err(Error::TransferCancelled)), "{first:?}");
+
+                let on = TransferControl::new();
+                let mut from = None;
+                let count = |now: TransferProgress| {
+                    from.get_or_insert(now.bytes_transferred);
+                    Ok(())
+                };
+                let sent = if up {
+                    sftp.put_with(&here, there, counted, &on, count).await
+                } else {
+                    sftp.get_with(there, &back, counted, &on, count).await
+                };
+                assert_eq!(sent.expect("the second try"), whole.len() as u64);
+                assert!(
+                    from.is_some_and(|from| from > 65_536),
+                    "it began again: {from:?}"
+                );
+                if up {
+                    sftp.get(there, &back).await.expect("read it back");
+                }
+                let got = std::fs::read(&back).expect("what arrived");
+                assert!(
+                    got == whole,
+                    "up: {up}, counted {counted}: {} bytes",
+                    got.len()
+                );
+            }
+        }
+
+        // A file that has become shorter is another one, and so is one that
+        // is gone on the host.
+        std::fs::write(&here, &whole[..1000]).expect("a shorter file");
+        for counted in [PART, 500] {
+            let on = TransferControl::new();
+            sftp.put_with(&here, there, counted, &on, |_| Ok(()))
+                .await
+                .expect("the other file");
+            sftp.get(there, &back).await.expect("read it back");
+            assert_eq!(std::fs::read(&back).expect("what arrived"), &whole[..1000]);
+            sftp.remove_file(there).await.expect("take it away");
+        }
+        sftp.close().await.expect("close the file browser");
+    })
+    .await;
+}
+
+/// A folder that was broken off is sent, or fetched, once more from the start.
+/// What has arrived is in the way of nothing: the server says only "Failure"
+/// for a directory that is there.
+async fn a_folder_can_be_sent_once_more(shell: Shell) {
+    let rig = Rig::behind(shell).await;
+    let dir = tempfile::tempdir().expect("a directory of this machine");
+    let (here, back) = (dir.path().join("here"), dir.path().join("back"));
+    std::fs::create_dir_all(here.join("inner/empty")).expect("its folders");
+    for name in ["a", "inner/b", "inner/c"] {
+        std::fs::write(here.join(name), name.repeat(50_000)).expect("its files");
+    }
+    let there = "sent-again";
+
+    in_time(PATIENCE, "the folder", async {
+        let sftp = rig.mgr.sftp(rig.host_id).await.expect("the file browser");
+        for up in [true, false] {
+            for time in ["first", "second"] {
+                let control = TransferControl::new();
+                let sent = if up {
+                    sftp.put_tree(&here, there, &control, |_| Ok(())).await
+                } else {
+                    sftp.get_tree(there, &back, &control, |_| Ok(())).await
+                };
+                let sent = sent.expect("the folder");
+                assert_eq!(
+                    sent.failures,
+                    Vec::<String>::new(),
+                    "up: {up}, the {time} time"
+                );
+                assert_eq!((sent.files_done, sent.files_total), (3, 3));
+            }
+        }
+        for name in ["a", "inner/b", "inner/c"] {
+            let got = std::fs::read(back.join(name)).expect("what arrived");
+            assert!(
+                got == name.repeat(50_000).as_bytes(),
+                "{name} is another file"
+            );
+        }
+        assert!(back.join("inner/empty").is_dir());
+        sftp.close().await.expect("close the file browser");
+    })
+    .await;
+}
+
 /// A host that hangs fails the test that waits for it, and says what for.
 async fn a_host_that_gives_no_answer_is_not_waited_for(shell: Shell) {
     let mut rig = Rig::behind(shell).await;
@@ -674,5 +801,7 @@ on_both_hosts![
     utf8_arrives_on_a_host_without_a_locale,
     the_app_is_told_why_a_tab_ended,
     tab_command_and_files_are_on_the_same_host,
+    a_transfer_goes_on_behind_what_has_arrived,
+    a_folder_can_be_sent_once_more,
     a_host_that_gives_no_answer_is_not_waited_for,
 ];

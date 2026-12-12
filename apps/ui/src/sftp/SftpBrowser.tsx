@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, UploadCloud } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/Button";
 import { cn } from "../lib/cn";
 import type { FileEntryDto } from "../lib/generated/FileEntryDto";
@@ -55,13 +55,13 @@ export function SftpBrowser({
   activeRef.current = active || pane;
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const queue = useMemo(
+  const [queue] = useState(
     () =>
       new TransferQueueRunner(sessionId, () => {
         setQueueTick((value) => value + 1);
       }),
-    [sessionId],
   );
+  useEffect(() => queue.goOnWith(sessionId), [queue, sessionId]);
 
   const refreshLocal = useCallback(async () => {
     setLocalLoading(true);
