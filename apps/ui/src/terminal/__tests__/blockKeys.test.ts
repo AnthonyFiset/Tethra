@@ -51,6 +51,15 @@ test("a button that has the focus has it again after the overlay was drawn anew"
   assert.equal(p.focused(), undefined);
 });
 
+test("output in one pane leaves the focus on a button of another", () => {
+  // Blocks are counted per session: both panes have buttons of these names.
+  const p = page(["block-1 rail", "block-2 rail"]);
+  focusButton(p.root, "block-1 rail");
+  const otherPane = { contains: () => false } as unknown as HTMLElement;
+  assert.equal(focusedButton(otherPane), undefined);
+  assert.equal(focusedButton(p.root), "block-1 rail");
+});
+
 /** Sends one key-down and says what became of it. */
 function keyDown(key: string, on: "button" | "elsewhere", over: Partial<KeyboardEvent> = {}): string {
   const seen: string[] = [];
