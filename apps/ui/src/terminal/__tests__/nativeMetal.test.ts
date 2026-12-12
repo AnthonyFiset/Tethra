@@ -361,6 +361,13 @@ test("a paste that needs no question is one call, and no session is no call", as
   assert.equal(mockNativePaste.calls.length, 0);
 });
 
+test("an empty text pastes nothing, and never the clipboard instead", async () => {
+  const id = pasteSession("paste-empty");
+  mockNativePaste.answers.push(SENT);
+  assert.deepEqual(await pasteNativeMetalText(id, ""), { kind: "empty" });
+  assert.deepEqual(mockNativePaste.calls, []);
+});
+
 test("a paste the view held back from its context menu is asked about here", async () => {
   const id = pasteSession("paste-menu");
   const forwarded: string[] = [];

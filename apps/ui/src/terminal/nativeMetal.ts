@@ -464,8 +464,11 @@ export async function pasteNativeMetalText(
   text?: string,
 ): Promise<NativePasteOutcome> {
   if (!nativeSessions.has(sessionId)) return { kind: "noSession" };
+  // Without a text the engine pastes the clipboard, and it takes an empty one
+  // for none. Whoever hands over an empty text did not ask for that.
+  if (text === "") return { kind: "empty" };
   const agreed: NativePasteReason[] = [];
-  let outcome = await nativeTerminalPasteChecked(sessionId, text || null, agreed);
+  let outcome = await nativeTerminalPasteChecked(sessionId, text ?? null, agreed);
   for (
     let asked = 0;
     outcome.kind === "needsConfirm" && asked < PASTE_QUESTIONS_MAX;
