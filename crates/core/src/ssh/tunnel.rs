@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use russh::client::{ChannelOpenHandle, Handle, Msg, Session};
 use russh::keys::PrivateKeyWithHashAlg;
@@ -54,6 +55,14 @@ impl Drop for TunnelHandle {
             join.abort();
         }
     }
+}
+
+/// How long a host may take to let a tunnel go. Whoever stops one waits for it,
+/// and a host that cannot be reached any more never answers.
+const GOODBYE_LIMIT: Duration = Duration::from_secs(1);
+
+async fn say_goodbye(goodbye: impl Future<Output = std::result::Result<(), russh::Error>>) {
+    let _ = tokio::time::timeout(GOODBYE_LIMIT, goodbye).await;
 }
 
 /// Opens a dedicated SSH connection and starts one tunnel.
@@ -130,8 +139,8 @@ impl TunnelOpener {
                     }
                 }
             }
-            let _ = session
-                .disconnect(Disconnect::ByApplication, "tunnel stopped", "en")
+            drop(listener);
+            say_goodbye(session.disconnect(Disconnect::ByApplication, "tunnel stopped", "en"))
                 .await;
         });
 
@@ -186,10 +195,13 @@ impl TunnelOpener {
                     }
                 }
             }
-            let _ = session.cancel_tcpip_forward(cancel_addr, cancel_port).await;
-            let _ = session
-                .disconnect(Disconnect::ByApplication, "tunnel stopped", "en")
-                .await;
+            say_goodbye(async {
+                let _ = session.cancel_tcpip_forward(cancel_addr, cancel_port).await;
+                session
+                    .disconnect(Disconnect::ByApplication, "tunnel stopped", "en")
+                    .await
+            })
+            .await;
         });
 
         Ok(TunnelHandle {
@@ -359,7 +371,41 @@ async fn pipe_remote_connection(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use super::super::test_server::{Line, TestServer, listen};
     use super::*;
+
+    /// Whoever opens the next terminal on the host waits for this.
+    #[tokio::test]
+    async fn a_tunnel_stops_soon_when_its_host_has_gone_silent() {
+        let server = TestServer::start().await;
+        let (opener, host_id) = server.tunnels().await;
+        let free = listen().await.local_addr().expect("its address").port();
+        let tunnels = [
+            TunnelDefinition::new_local(free, 80),
+            TunnelDefinition {
+                direction: TunnelDirection::Remote,
+                ..TunnelDefinition::new_local(8080, 80)
+            },
+        ];
+        for (which, def) in tunnels.iter().enumerate() {
+            let tunnel = opener.start(host_id, def).await.expect("it starts");
+            server.set_line(which, Line::Silent).await;
+
+            let begun = Instant::now();
+            let stopped = tokio::time::timeout(Duration::from_secs(10), tunnel.stop()).await;
+            assert!(stopped.is_ok(), "{:?} held up its end", def.direction);
+            assert!(
+                begun.elapsed() < Duration::from_secs(3),
+                "{:?}",
+                begun.elapsed()
+            );
+        }
+        TcpListener::bind(("127.0.0.1", free))
+            .await
+            .expect("the port is free again");
+    }
 
     #[test]
     fn bind_addr_respects_allow_lan() {

@@ -163,8 +163,15 @@ pub async fn stop_session_tunnels(state: &AppState, session_id: Uuid) {
             .collect()
     };
     // The next terminal there waits for the map, and finds the ports free.
-    for live in stopped {
-        live.handle.stop().await;
+    stop_all(stopped).await;
+}
+
+/// Stops them side by side: every new terminal waits until that is done.
+async fn stop_all(tunnels: Vec<LiveTunnel>) {
+    let stops = tunnels.into_iter().map(|live| live.handle.stop());
+    let stops: Vec<_> = stops.map(tauri::async_runtime::spawn).collect();
+    for stop in stops {
+        let _ = stop.await;
     }
 }
 
@@ -197,9 +204,7 @@ pub async fn close_all_tunnels(state: &AppState) {
         let mut guard = state.tunnels.lock().await;
         guard.drain().map(|(_, live)| live).collect()
     };
-    for live in drained {
-        live.handle.stop().await;
-    }
+    stop_all(drained).await;
 }
 
 /// Notes that a terminal has opened on a host. `true`: it is the first one, and
