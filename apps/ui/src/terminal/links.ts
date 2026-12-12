@@ -277,7 +277,10 @@ export function findNearbyLink(sessionId: string): NearbyLink | undefined {
 
 /** Whether a key press asks for the link nearest to the cursor: Cmd+Shift+O, or Ctrl+Shift+O elsewhere. */
 export function isLinkKey(event: KeyboardEvent): boolean {
-  if (event.code !== "KeyO" || !event.shiftKey || event.altKey) return false;
+  // The letter is the one the layout puts there, as for the app's other keys;
+  // the place of the key stands in where a layout has no Latin letters.
+  const isO = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() === "o" : event.code === "KeyO";
+  if (!isO || !event.shiftKey || event.altKey) return false;
   return detectChromeStyle() === "mac"
     ? event.metaKey && !event.ctrlKey
     : event.ctrlKey && !event.metaKey;

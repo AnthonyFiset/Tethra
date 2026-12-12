@@ -12,6 +12,7 @@ import {
   findNearbyLink,
   getHoveredLink,
   getLinkQuestion,
+  isLinkKey,
   linkActions,
   openTerminalLink,
   subscribeLinkQuestions,
@@ -596,4 +597,19 @@ test("a hyperlink found without a pointer says where it leads, and follows the s
   const file = findNearbyLink(session.sessionId);
   assert.ok(file);
   assert.equal(linkActions(file.link, session.sessionId).openLink, undefined, "copied, never opened");
+});
+
+test("the key for a link is the letter O of the layout, with Shift and one modifier", () => {
+  const mac = /mac/i.test(navigator.platform);
+  const press = (key: string, code: string, more = {}): boolean =>
+    isLinkKey({ key, code, shiftKey: true, altKey: false, metaKey: mac, ctrlKey: !mac, ...more } as KeyboardEvent);
+  assert.equal(press("O", "KeyO"), true);
+  assert.equal(press("o", "KeyO"), true);
+  // On a Dvorak keyboard O is where S is, and R is where O is.
+  assert.equal(press("O", "KeyS"), true);
+  assert.equal(press("R", "KeyO"), false);
+  assert.equal(press("\u0429", "KeyO"), true, "a Cyrillic layout");
+  assert.equal(press("O", "KeyO", { shiftKey: false }), false);
+  assert.equal(press("O", "KeyO", { altKey: true }), false);
+  assert.equal(press("O", "KeyO", { metaKey: true, ctrlKey: true }), false);
 });
