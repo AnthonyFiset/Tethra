@@ -203,7 +203,7 @@ function install(
     user: (bytes) => {
       sent.push(decoder.decode(bytes));
     },
-    forced: () => Promise.resolve(),
+    send: () => Promise.resolve(),
   });
   const disposables: Array<{ dispose(): void }> = [lane];
   const held = { text: "what the user copied", reads: 0, writes: [] as string[] };
@@ -482,7 +482,7 @@ test("a clipboard request stops here: no other handler of the terminal sees it",
   });
   const lane = createInputLane("osc52-older-handler", {
     user: () => undefined,
-    forced: () => Promise.resolve(),
+    send: () => Promise.resolve(),
   });
   const disposables: Array<{ dispose(): void }> = [lane];
   installFeatures({

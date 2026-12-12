@@ -22,7 +22,7 @@ function install(t: TestContext): { ctx: FeatureContext; sent: string[]; dispose
     user: (bytes) => {
       sent.push(decoder.decode(bytes));
     },
-    forced: () => Promise.resolve(),
+    send: () => Promise.resolve(),
   });
   const disposables: Array<{ dispose(): void }> = [lane];
   const ctx = installFeatures({

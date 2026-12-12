@@ -4,12 +4,20 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { createInputLane, getInputLane, type InputLane, type LaneSink } from "../inputLane";
+import type { sendTerminalInput } from "../../lib/ipc";
+import {
+  createInputLane,
+  getInputLane,
+  sendBody,
+  type InputLane,
+  type LaneSink,
+} from "../inputLane";
 
 const ESC = "\u001b";
 const DA1 = `${ESC}[?1;2c`;
 
-type Write = ["user" | "forced", number[]];
+/** "forced" is a body marked as the app's own; "unmarked" would be dropped. */
+type Write = ["user" | "forced" | "unmarked", number[]];
 
 const encoder = new TextEncoder();
 const bytesOf = (text: string): number[] => [...encoder.encode(text)];
@@ -31,8 +39,9 @@ function rig(t: TestContext, sessionId = `lane-${++created}`): Rig {
     user: (bytes) => {
       writes.push(["user", [...bytes]]);
     },
-    forced: (bytes) => {
-      writes.push(["forced", [...bytes]]);
+    send: (to, bytes, options) => {
+      assert.equal(to, sessionId);
+      writes.push([options?.force ? "forced" : "unmarked", [...bytes]]);
       return new Promise<void>((resolve, reject) => pending.push({ resolve, reject }));
     },
   };
@@ -195,4 +204,16 @@ test("a new lane for the same session replaces the old one", (t) => {
 
   old.lane.dispose(); // disposing the old one again must not unregister the new one
   assert.equal(getInputLane("lane-replaced"), next.lane);
+});
+
+test("a body the app sends is marked as its own, so it is written while typing is held off", async () => {
+  // What lib/ipc.ts does while an insert is in flight; the mock backend the
+  // other tests run against takes every write.
+  const written: string[] = [];
+  const holdingOff: typeof sendTerminalInput = (sessionId, bytes, options) => {
+    if (options?.force) written.push(`${sessionId}: ${new TextDecoder().decode(bytes)}`);
+    return Promise.resolve();
+  };
+  await sendBody("body-1", encoder.encode("echo hi"), holdingOff);
+  assert.deepEqual(written, ["body-1: echo hi"]);
 });

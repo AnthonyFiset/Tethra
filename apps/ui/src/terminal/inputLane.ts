@@ -9,6 +9,22 @@
  * has finished, and replies are dropped while an insert window is open.
  */
 
+import { sendTerminalInput } from "../lib/ipc";
+
+/**
+ * Write a body the app sends itself, a paste or an insert, to a session's
+ * PTY. While an insert is in flight the app drops every write that is not
+ * marked as its own; the mark is made here and nowhere else. A test passes
+ * its own `send`.
+ */
+export function sendBody(
+  sessionId: string,
+  bytes: Uint8Array,
+  send: typeof sendTerminalInput = sendTerminalInput,
+): Promise<void> {
+  return send(sessionId, bytes, { force: true });
+}
+
 /** Where a lane's writes go. Both routes end in the session's PTY. */
 export interface LaneSink {
   /**
@@ -16,8 +32,11 @@ export interface LaneSink {
    * flight.
    */
   user(bytes: Uint8Array): void;
-  /** Bodies the app sends itself; they are written whatever is suppressed. */
-  forced(bytes: Uint8Array): Promise<void>;
+  /**
+   * How a body the app sends itself reaches the PTY. Left out, it is the
+   * app's own write; a test passes one that records.
+   */
+  send?: typeof sendTerminalInput;
 }
 
 export interface InputLane {
@@ -79,7 +98,7 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
       if (Date.now() < dropRepliesBefore) return;
       send(encoder.encode(data));
     },
-    payload: (bytes) => sink.forced(bytes),
+    payload: (bytes) => sendBody(sessionId, bytes, sink.send),
     whenIdle: () => Promise.resolve(),
     beginExclusive: () => {
       holders += 1;

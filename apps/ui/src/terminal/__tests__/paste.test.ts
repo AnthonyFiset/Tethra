@@ -681,7 +681,7 @@ interface Bare {
   sessionId: string;
   terminal: Terminal;
   /** Every write, with its route, in order. */
-  log: Array<[route: "forced" | "user", text: string]>;
+  log: Array<[route: "forced" | "unmarked" | "user", text: string]>;
   /** How many times the keyboard was handed back after a paste. */
   handedBack: () => number;
   /** From now on a body write is not finished until `release` is called. */
@@ -705,8 +705,8 @@ function bare(t: TestContext): Bare {
   let handedBack = 0;
   const lane = createInputLane(sessionId, {
     user: (bytes) => log.push(["user", decoder.decode(bytes)]),
-    forced: (bytes) => {
-      log.push(["forced", decoder.decode(bytes)]);
+    send: (_sessionId, bytes, options) => {
+      log.push([options?.force ? "forced" : "unmarked", decoder.decode(bytes)]);
       return holding ? new Promise((resolve) => held.push(resolve)) : Promise.resolve();
     },
   });
@@ -907,7 +907,7 @@ test("a write that fails ends the paste without an unhandled error", async (t) =
   const terminal = new Terminal({ allowProposedApi: true });
   const lane = createInputLane(sessionId, {
     user: () => undefined,
-    forced: () => Promise.reject(new Error("session closed")),
+    send: () => Promise.reject(new Error("session closed")),
   });
   const disposables: Array<{ dispose(): void }> = [lane];
   installFeatures({ sessionId, terminal, lane, onDispose: (d) => disposables.push(d) });

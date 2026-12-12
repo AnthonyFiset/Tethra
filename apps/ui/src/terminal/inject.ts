@@ -20,8 +20,8 @@
  * with all of the text on show.
  */
 
-import { sendTerminalInput, suppressPtyUserInput } from "../lib/ipc";
-import { getInputLane } from "./inputLane";
+import { suppressPtyUserInput } from "../lib/ipc";
+import { getInputLane, sendBody } from "./inputLane";
 import { isNativeMetalSession, pasteNativeMetalText } from "./nativeMetal";
 import {
   CONFIRM_DELAY_MS,
@@ -161,8 +161,7 @@ function armGates(suppressMs: number): void {
 function forceInput(sessionId: string, payload: string): Promise<void> {
   const bytes = encoder.encode(payload);
   const lane = getInputLane(sessionId);
-  if (lane) return lane.payload(bytes);
-  return sendTerminalInput(sessionId, bytes, { force: true });
+  return lane ? lane.payload(bytes) : sendBody(sessionId, bytes);
 }
 
 export interface InjectShellOptions {

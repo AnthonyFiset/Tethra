@@ -5,7 +5,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { sendTerminalInput, writeClipboardText } from "../lib/ipc";
+import { writeClipboardText } from "../lib/ipc";
 import {
   DEFAULTS,
   getTerminalBlocksUi,
@@ -375,11 +375,10 @@ export function createTerminal(
   const search = new SearchAddon();
   terminal.loadAddon(search);
 
-  // Keys and xterm's replies go to the session's input callback; paste and
-  // insert bodies are written even while that callback's input is suppressed.
+  // Keys and xterm's replies go to the session's input callback; the lane
+  // itself writes paste and insert bodies, which no suppression may stop.
   const lane = createInputLane(sessionId, {
     user: (bytes) => inputHandlers.get(sessionId)?.onInput(bytes),
-    forced: (bytes) => sendTerminalInput(sessionId, bytes, { force: true }),
   });
 
   // macOS native terminal keybindings + coding-agent Shift+Enter support.

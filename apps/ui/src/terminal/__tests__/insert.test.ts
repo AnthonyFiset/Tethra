@@ -420,7 +420,7 @@ test("an insert into a session that has gone ends quietly", async (t) => {
   const { sessionId, log } = await openSession(t);
   const gone = createInputLane(sessionId, {
     user: () => undefined,
-    forced: () => Promise.reject(new Error("session closed")),
+    send: () => Promise.reject(new Error("session closed")),
   });
   t.after(() => gone.dispose());
   const results: Array<InsertResult | undefined> = [];

@@ -9,8 +9,9 @@
 // recorded with the route it took:
 //   "user"   the session's onInput callback (keys and xterm's own replies);
 //            the app drops these at the IPC layer while an insert is in flight
-//   "forced" sendTerminalInput(..., { force: true }) (paste and insert bodies),
-//            seen as the echo of the mock backend
+//   "forced" a body the app sends itself (paste, insert), seen as the echo of
+//            the mock backend. That it carries the mark which gets it past the
+//            held-off input is checked in inputLane.test.ts.
 //   "focus"  the terminal was given keyboard focus back
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
@@ -390,7 +391,7 @@ test("an insert is written through the lane registered for its session", async (
   const viaLane: string[] = [];
   const lane = createInputLane(sessionId, {
     user: () => undefined,
-    forced: (bytes) => {
+    send: (_sessionId, bytes) => {
       viaLane.push(decoder.decode(bytes));
       return Promise.resolve();
     },
@@ -410,17 +411,17 @@ test("a terminal's lane goes when the terminal is disposed", async (t) => {
   assert.equal(getInputLane(sessionId), undefined);
 });
 
-test("an insert into a session without an xterm terminal is still written, forced", async (t) => {
+test("an insert into a session without an xterm terminal is still written", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: (clock += 100_000) });
   const sessionId = "pty-writes-no-xterm";
-  const forced: string[] = [];
+  const bodies: string[] = [];
   const unlisten = await ipc.onTerminalEvent((id, event) => {
-    if (id === sessionId && event.kind === "data") forced.push(atob(event.data));
+    if (id === sessionId && event.kind === "data") bodies.push(atob(event.data));
   });
   t.after(unlisten);
   assert.equal(getInputLane(sessionId), undefined);
 
   injectShellText(sessionId, "echo hi", { clearLine: false });
   await settled();
-  assert.deepEqual(forced, ["echo hi"]);
+  assert.deepEqual(bodies, ["echo hi"]);
 });
