@@ -1047,3 +1047,25 @@ test("the text is a command line unless it is a part of one, or something else",
   local.type("/cl");
   assert.equal(local.line.view.command, false);
 });
+
+test("a key that does nothing on the line is not pressed again and again", async (t) => {
+  for (const edit of [{ start: 0, end: 1 }, { start: 1, end: 1 }]) {
+    const box = await Box.open(t);
+    const take = box.shell.take.bind(box.shell);
+    box.shell.take = (bytes) => {
+      assert.ok(box.shell.received.length < 100, "keys without an end");
+      take(bytes);
+    };
+    // The shell never shows the blank, so the line turns out to be empty.
+    box.type(" ");
+    assert.equal(box.line.insertText(edit, "", "api"), true);
+    for (let i = 0; i < 40; i += 1) {
+      await box.write("\x1b[K");
+      box.wait(200);
+    }
+    assert.equal(box.line.view.text, "");
+    assert.equal(box.shell.received, " \x1b[C");
+    box.type("a");
+    assert.equal(box.shell.received, " \x1b[Ca", "nothing is held back behind it");
+  }
+});

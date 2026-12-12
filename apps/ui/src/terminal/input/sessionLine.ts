@@ -625,7 +625,12 @@ export class SessionLine {
     if (key === BACKSPACE) this.place?.typed();
     else this.place?.keySent();
     this.host.send(key.repeat(way.least));
-    if (!way.exact || !line.known) change.before = before;
+    // What comes of it is waited for where that is not certain, and where the
+    // key has no use that is known: on an empty line an arrow has none, and
+    // without a wait it would be pressed for ever.
+    const { shown } = line;
+    const same = shown.caret === before.caret && shown.text === before.text;
+    if (same || !way.exact || !line.known) change.before = before;
     change.since = this.now();
   }
 
