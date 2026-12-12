@@ -52,7 +52,7 @@ test("nothing is sent to a session that is gone", () => {
     const text = wire.slice(wire.indexOf(`${callback}:`));
     assert.match(text, /^[^]*?if \(!isLive\(sessionId\)\) return;/);
     assert.ok(
-      text.indexOf("isLive(sessionId)") < text.search(/sendTerminalInput|saveLastPtySize/),
+      text.indexOf("isLive(sessionId)") < text.search(/sendTerminalInput|tellSize/),
       `${callback} asks first`,
     );
   }
@@ -103,13 +103,19 @@ test("every tab of another window comes with a terminal, and one from before a l
   // It may get its session back here, and that comes to the terminal there is.
   assert.match(
     adopting,
-    /wireTerminal\([^]*if \(pane\.status\.s === "connected"\) void attachOutput\([^;]*;\s*else neverDrawn\.current\.add\(pane\.sessionId\);/,
+    /wireTerminal\([^]*beginHere\([^]*if \(pane\.status\.s !== "connected"\) \{\s*neverDrawn\.current\.add\(sessionId\);/,
   );
+  // What it showed before comes first, and its program hears of no size until
+  // then: it would draw for this window in the terminal of the other one.
+  assert.match(adopting, /store\.events\.hold\(sessionId\);\s*onTheirWay\.current\.set\(sessionId, undefined\);\s*\}\s*store\.dispatch\(/);
+  assert.match(body("wireTerminal"), /if \(onTheirWay\.current\.has\(sessionId\)\) onTheirWay\.current\.set\([^;]*;\s*else tellSize\(/);
+  const shows = body("showTransferred");
+  assert.ok(shows.indexOf("tellSize(") < shows.indexOf("store.events.handOver(sessionId)"));
+  assert.match(app, /void hearsTerminals\.current\?\.then\([^]*receiveTransfers\(\{\s*take: adoptTransfer,/);
   assert.match(body("showSession"), /const blank = neverDrawn\.current\.delete\(sessionId\);/);
   // The window is there before its workspace, which needs the unlock.
   const component = app.slice(app.indexOf("export default function App("));
   assert.match(component.slice(0, component.indexOf("\n}\n")), /openTransferInbox\(\);/);
-  assert.match(app, /return receiveTransfers\(adoptTransfer\);/);
 });
 
 test("the tabs hear of a lock before the ends of the connections that it closes", () => {
@@ -121,7 +127,7 @@ test("the tabs hear of a lock before the ends of the connections that it closes"
 });
 
 test("a shell behind the lock screen is told of its size after the unlock", () => {
-  const wire = body("wireTerminal");
+  const wire = body("tellSize");
   assert.match(wire, /if \(lockedRef\.current\) sizesAtLock\.current\.set\(sessionId, \{ cols, rows \}\);\s*else void resizeTerminal\(/);
   const unlocked = app.slice(app.indexOf('store.dispatch({ t: "unlock" });'));
   assert.match(unlocked.slice(0, 400), /of sizesAtLock\.current\)[^]*resizeTerminal\(sessionId, cols, rows\)/);
@@ -235,7 +241,7 @@ test("what is opened again within the ten seconds is the tab that was closed", (
   assert.match(body("reattachHostSession"), /if \(returnToClosed\(\(pane\) => pane\.muxName === name\)\) return;/);
   assert.match(body("returnToClosed"), /t: "reopen", pane: held\.id/, "and none that was closed with it");
   // The app may be quit before the ten seconds are over.
-  assert.match(app, /\n    hidden: \(\{ projectId, sessionId \}\) => \{\s*if \(projectId && sessionId\) void persistProjectScrollback\(sessionId, projectId\);/);
+  assert.match(app, /\n    hidden: \(\{ kind, projectId, sessionId \}\) => \{\s*if \(kind === "local" && projectId && sessionId\) void persistProjectScrollback\(sessionId, projectId\);/);
 });
 
 test("an unlock leads back to the tab that the lock came down on, if that is still there", () => {
@@ -290,7 +296,7 @@ test("a pane that gets its session back keeps its terminal, and nothing is typed
 
 test("a connection that is being caught up with ends with its pane, and hears of its size", () => {
   assert.match(body("forgetSession"), /reconnects\.current\.get\(sessionId\)\?\.cancel\(\);/);
-  const resize = body("wireTerminal");
+  const resize = body("tellSize");
   const told = resize.indexOf("reconnects.current.get(sessionId)?.resized({ cols, rows });");
   assert.ok(told > 0 && told < resize.indexOf("resizeTerminal("), "before tmux draws for it");
   const lock = app.slice(app.indexOf('store.dispatch({ t: "lock" })'));
@@ -305,4 +311,33 @@ test("missed output is asked for by the dialog alone, and is never written to a 
   assert.doesNotMatch(dialog, /writeTerminal|dangerouslySetInnerHTML|getTerminalInstance/);
   // The user asks for it: it is not fetched with the notice.
   assert.match(body("offerMissedOutput"), /run: \(\) => setMissedOutput\(/);
+});
+
+test("a window notes its tabs only while the vault is open, and says whose sessions it shows", () => {
+  assert.match(app, /if \(!status\.unlocked \|\| !note\) return;\s*writeRecord\(currentWindowLabel\(\), note\);\s*dropRecords\(/);
+  // Before its tabs are back it has none, and must not say so.
+  assert.match(app, /const note =\s*run !== undefined &&/);
+  assert.match(app, /const shownHere =\s*run !== undefined &&/);
+  assert.match(app, /directoryOf: actionCwd,/);
+  const begin = body("beginTabs");
+  assert.ok(begin.indexOf('t: "adopt"') < begin.indexOf("setRun(open.run)"));
+  assert.match(begin, /for \(const \{ id, kind \} of unclaimed\) ports\.current\?\.close\(kind, id\);/);
+  assert.doesNotMatch(begin, /sendTerminalInput|insertToolCommand|endShell/);
+});
+
+test("what a host has printed is never stored by the app", () => {
+  for (const [at] of app.matchAll(/^.*persistProjectScrollback\(.*$/gm)) {
+    const before = app.slice(0, app.indexOf(at) + at.length).split("\n").slice(-3).join("\n");
+    assert.match(before, /kind === "local"/, at.trim());
+  }
+  assert.match(body("showSession"), /attachOutput\(sessionId, pane\.kind === "local" \? pane\.projectId : undefined\);/);
+});
+
+test("a tab leaves its window only when the other one has it", () => {
+  const move = body("moveActiveToNewWindow");
+  const refused = move.indexOf("if (!moved) {");
+  assert.ok(refused > 0 && refused < move.indexOf('t: "handOver"'));
+  const closing = app.slice(app.indexOf("onCurrentWebviewCloseRequested("));
+  assert.ok(closing.indexOf("await sendTabs(") < closing.indexOf("disposeTerminal("));
+  assert.ok(closing.indexOf("disposeTerminal(") < closing.indexOf("await destroy()"));
 });

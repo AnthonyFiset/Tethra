@@ -40,6 +40,7 @@ mod local_fs;
 mod materials;
 mod mux;
 mod native_terminal;
+mod open_sessions;
 mod open_url;
 mod output_pump;
 mod pty_input;
@@ -1789,6 +1790,9 @@ pub fn run() {
             session_cmds::attach_terminal,
             session_cmds::open_kept_terminal,
             session_cmds::end_other_clients,
+            open_sessions::note_shown_sessions,
+            open_sessions::open_sessions,
+            open_sessions::redraw_terminal,
             launch_files::write_launch_script,
             launch_files::discard_launch_files,
             mux::list_mux_sessions,
@@ -1942,6 +1946,7 @@ mod tests {
         AgentAttentionState::export_all(&cfg).unwrap();
         assist::export_bindings(&cfg);
         mux::export_bindings(&cfg);
+        open_sessions::export_bindings(&cfg);
         native_terminal::export_bindings(&cfg);
         tunnel::export_bindings(&cfg);
         VaultStatusDto::export_all(&cfg).unwrap();

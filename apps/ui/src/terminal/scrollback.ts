@@ -1,7 +1,7 @@
 /**
- * Persist xterm serialize snapshots per project (M12.4).
- * Same-device detach → reattach restores history above the live mux screen.
- * Cross-device sync of these blobs is deferred (would ride vault/sync later).
+ * Persist xterm serialize snapshots per project (M12.4), for projects on this
+ * computer only: what a host has printed is never written down here. Its
+ * terminal gets the history from the host.
  */
 
 const DB_NAME = "tethra-scrollback";
@@ -72,6 +72,15 @@ export async function loadScrollbackSnapshot(
     return row?.data;
   } catch {
     return undefined;
+  }
+}
+
+/** Removes everything that is stored, for a user who wants nothing to come back. */
+export function clearAllScrollback(): void {
+  try {
+    indexedDB.deleteDatabase(DB_NAME);
+  } catch {
+    // There is nothing stored without it either.
   }
 }
 

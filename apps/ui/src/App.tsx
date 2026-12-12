@@ -98,8 +98,12 @@ import {
   openTerminal,
   attachTerminal,
   muxPaneState,
+  noteShownSessions,
+  openSessions,
+  type OpenSessionsDto,
   type PaneStateDto,
   probeSession,
+  redrawTerminal,
   reopenTerminal,
   probeHostTools,
   prepareProjectByok,
@@ -161,11 +165,20 @@ import { Elsewhere } from "./sessions/elsewhere";
 import { HostKeyPrompts } from "./sessions/hostKeyPrompts";
 import { type PaneActionId, paneDot } from "./sessions/paneStatus";
 import { type PaneView, paneViews, viewOf } from "./sessions/paneView";
+import { terminalTexts } from "./sessions/terminalTexts";
+import {
+  dropRecords,
+  readRecords,
+  revive,
+  workspaceRecord,
+  writeRecord,
+} from "./sessions/workspaceRecord";
 import { KEPT_ROWS_MAX, seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
 import { type MissedOutput, type Reconnecting, reconnectInPlace } from "./sessions/reconnect";
 import {
   type NewPane,
   type Pane,
+  type TabState,
   activeTabOf,
   closedPanes,
   focusedPane,
@@ -220,7 +233,8 @@ import { pushNotice } from "./terminal/notices";
 import { injectShellText } from "./terminal/inject";
 import { promptEditorCommand } from "./terminal/input/commands";
 import { wireNativeEngine } from "./terminal/nativeWiring";
-import { clearScrollbackSnapshot } from "./terminal/scrollback";
+import { clearAllScrollback, clearScrollbackSnapshot } from "./terminal/scrollback";
+import { actionCwd } from "./terminal/sessionPlace";
 import { copyChosen, rerunLastBlock } from "./terminal/blockMenuBridge";
 import {
   hasChoice,
@@ -239,14 +253,17 @@ import { setSessionMultiplexed } from "./terminal/paste";
 import { homesOf } from "./terminal/pure/homePath";
 import { placeToShow, setSessionHome, setSessionLocal } from "./terminal/sessionPlace";
 import {
+  ADOPTED_LIMIT_MS,
   currentWindowLabel,
+  heldByLock,
   isMainWindow,
   moveTabsToNewWindow,
-  openWorkspaceWindow,
-  heldByLock,
   openTransferInbox,
+  openWorkspaceWindow,
   receiveTransfers,
-  workspaceBus,
+  sendTabs,
+  type TabSource,
+  type TerminalText,
   type WorkspaceTransfer,
 } from "./terminal/windows";
 import { CommandEcho } from "./sessions/commandEcho";
@@ -444,6 +461,8 @@ function Workspace({
   /** This computer's home directory, once it has been asked for. */
   const localHomes = useRef<string[]>([]);
   const [projects, setProjects] = useState<ProjectSummaryDto[]>([]);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   // Session restore must not race the vault lists: a project tab restored
   // before `projects` arrived came back as a bare host shell.
   const [hostsLoaded, setHostsLoaded] = useState(false);
@@ -548,6 +567,13 @@ function Workspace({
   const shellsSince = useRef(new Map<string, number>());
   /** Sessions whose terminal has not shown anything yet: it was made for a pane without a connection. */
   const neverDrawn = useRef(new Set<string>());
+  /** Fulfilled once this window gets the events of terminals. */
+  const hearsTerminals = useRef<Promise<void>>(undefined);
+  /**
+   * Terminals that have come from another window, and what they showed there is
+   * still to come. The size that each has in this window by now.
+   */
+  const onTheirWay = useRef(new Map<string, { cols: number; rows: number } | undefined>());
   /** Says which sessions are open in windows of another size as well. */
   const [elsewhere] = useState(
     () =>
@@ -682,7 +708,7 @@ function Workspace({
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void onTerminalEvent((sessionId, event) => {
+    hearsTerminals.current = onTerminalEvent((sessionId, event) => {
       store.events.deliver(sessionId, event);
     }).then((fn) => {
       if (cancelled) {
@@ -701,16 +727,7 @@ function Workspace({
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     void onTunnelChanged((status) => {
-      void tunnelList(status.sessionId)
-        .then((list) => {
-          if (cancelled) return;
-          const active = list.filter((t) => t.state === "active").map((t) => t.tunnelId);
-          setTunnelActiveBySession((current) => ({
-            ...current,
-            [status.sessionId]: active,
-          }));
-        })
-        .catch(() => undefined);
+      void showTunnels(status.sessionId);
     }).then((fn) => {
       if (cancelled) {
         fn();
@@ -885,67 +902,99 @@ function Workspace({
     }
   }
 
-  // --- Session restore across app restarts -------------------------------
-  // tmux keeps the remote side alive; persist which tabs were open so a
-  // relaunch reattaches them automatically after unlock.
-  const restoredTabs = useRef(false);
+  // --- The tabs of the last run, and of a page that is gone ----------------
+  /** `asked`: what is open in the backend is on its way. */
+  const tabsBegin = useRef<"not yet" | "asked" | "done">("not yet");
+  /** The run of the app that the notes of this window are from. Unset before its tabs are back. */
+  const [run, setRun] = useState<string>();
+  /** Windows that are gone, whose tabs are here now. */
+  const goneWindows = useRef<string[]>([]);
 
-  // A shell that is gone has nothing to come back to.
-  const savedTabs = JSON.stringify(
-    tabs
-      .filter((t) => (t.kind === "terminal" || t.kind === "local") && t.status.s !== "ended")
-      .map((t) => ({
-        hostId: t.hostId,
-        muxName: t.muxName ?? null,
-        projectId: t.projectId ?? null,
-      })),
-  );
+  const note =
+    run !== undefined &&
+    workspaceRecord(workspace, run, {
+      directoryOf: actionCwd,
+      sizeOf: (paneId) => paneSizes.current.get(paneId),
+    });
   useEffect(() => {
-    if (!status.unlocked || !restoredTabs.current) return;
-    localStorage.setItem("tethra.openTabs", savedTabs);
-  }, [savedTabs, status.unlocked]);
+    if (!status.unlocked || !note) return;
+    writeRecord(currentWindowLabel(), note);
+    dropRecords(goneWindows.current.splice(0));
+  }, [note, status.unlocked]);
+
+  const shownHere =
+    run !== undefined &&
+    [...Object.values(workspace.panes), ...closedPanes(workspace)]
+      .flatMap((pane) => pane.sessionId ?? [])
+      .join(" ");
+  useEffect(() => {
+    if (shownHere === false) return;
+    void noteShownSessions(shownHere ? shownHere.split(" ") : []).catch(() => undefined);
+  }, [shownHere]);
 
   useEffect(() => {
-    if (restoredTabs.current) return;
+    if (tabsBegin.current !== "not yet") return;
     if (!status.unlocked || !hostsLoaded || !projectsLoaded) return;
-    if (store.getState().tabs.length > 0) {
-      restoredTabs.current = true;
-      return;
-    }
-    restoredTabs.current = true;
-    type SavedTab = {
-      hostId: string;
-      muxName?: string | null;
-      projectId?: string | null;
-    };
-    let saved: SavedTab[] = [];
-    try {
-      saved = JSON.parse(
-        localStorage.getItem("tethra.openTabs") ?? "[]",
-      ) as SavedTab[];
-    } catch {
-      return;
-    }
-    if (saved.length === 0) return;
-    // All of them at once and in order: each connects by itself, and one that
-    // cannot says so in its own tab.
-    for (const entry of saved) {
-      if (entry.projectId) {
-        // Project tabs have no per-tab muxName — the project's own
-        // tmux session is the anchor. Relaunch reattaches (`-A`) and
-        // keeps the tab bound to the project (title, agent chrome,
-        // running-session dedupe) instead of opening a bare host shell.
-        const project = projects.find((p) => p.id === entry.projectId);
-        if (project) openProject(project);
-      } else if (entry.hostId === "local") {
-        openLocal();
-      } else {
-        const host = hosts.find((h) => h.id === entry.hostId);
-        if (host) connect(host, { forceNew: true, muxName: entry.muxName ?? undefined });
-      }
-    }
+    tabsBegin.current = "asked";
+    void beginTabs();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status.unlocked, hostsLoaded, projectsLoaded]);
+
+  /**
+   * The tabs that this window had. After a relaunch each asks for its session
+   * again. When only the page has begun anew, as after its process was ended
+   * for want of memory, the sessions are still open: each tab takes its own
+   * back, and what no tab has is closed as by closing its tab.
+   */
+  async function beginTabs(): Promise<void> {
+    const label = currentWindowLabel();
+    let open: OpenSessionsDto;
+    try {
+      open = await openSessions();
+    } catch {
+      if (lockedRef.current) {
+        // After the unlock.
+        tabsBegin.current = "not yet";
+        return;
+      }
+      open = { run: "", windows: [label], sessions: [] };
+    }
+    const restore = getPref("restoreWorkspace");
+    if (!restore) clearAllScrollback();
+    // An earlier version has stored what hosts had printed as well.
+    for (const { id, location } of projectsRef.current) {
+      if (location.kind === "remote") void clearScrollbackSnapshot(id);
+    }
+    const { records, gone } = readRecords(label, open.windows);
+    const { tabs, panes, active, taken, unclaimed } = revive(records, {
+      open,
+      hosts: hostsRef.current,
+      projects: projectsRef.current,
+      restore,
+      home: localHomes.current[0],
+      localColor: LOCAL_COLOR,
+      now: Date.now(),
+    });
+    for (const { id, kind } of unclaimed) ports.current?.close(kind, id);
+    const drawAgain: (() => void)[] = [];
+    for (const { paneId, sessionId, native, size } of taken) {
+      const pane = panes.find(({ id }) => id === paneId);
+      if (!pane || pane.kind === "sftp") continue;
+      wireTerminal(paneId, sessionId, native);
+      beginHere(pane, sessionId);
+      if (native) continue;
+      const { cols, rows } = size ?? readLastPtySize();
+      getTerminalInstance(sessionId)?.resize(cols, rows);
+      paneSizes.current.set(paneId, { cols, rows });
+      seedSoon(sessionId);
+      drawAgain.push(() => void redrawTerminal(sessionId, cols, rows).catch(() => undefined));
+    }
+    store.dispatch({ t: "adopt", tabs, panes, active });
+    for (const draw of drawAgain) draw();
+    goneWindows.current = gone;
+    tabsBegin.current = "done";
+    setRun(open.run);
+  }
 
   /** Say on which computer a session's shell runs, and as whom. */
   function noteWhere(sessionId: string, hostId: string, local: boolean): void {
@@ -954,24 +1003,125 @@ function Workspace({
     setSessionHome(sessionId, local ? localHomes.current : homesOf(user));
   }
 
+  /** A session that is open already comes to a terminal of this window. */
+  function beginHere(pane: Pane, sessionId: string): void {
+    noteWhere(sessionId, pane.hostId, pane.kind === "local");
+    if (pane.muxName || pane.projectId) setSessionMultiplexed(sessionId, true);
+    shellsSince.current.set(sessionId, Date.now());
+    void attachOutput(sessionId);
+    void showTunnels(sessionId);
+  }
+
   function adoptTransfer(transfer: WorkspaceTransfer): void {
     const { tabs: moved, active } = transfer;
     const panes = heldByLock(transfer);
     for (const pane of panes) {
-      if (pane.kind === "sftp" || !pane.sessionId) continue;
+      const { sessionId } = pane;
+      if (pane.kind === "sftp" || !sessionId) continue;
       // Also one without a connection: it may get its session back here.
-      wireTerminal(pane.id, pane.sessionId);
-      noteWhere(pane.sessionId, pane.hostId, pane.kind === "local");
-      if (pane.muxName || pane.projectId) setSessionMultiplexed(pane.sessionId, true);
-      if (pane.status.s === "connected") void attachOutput(pane.sessionId, pane.projectId);
-      else neverDrawn.current.add(pane.sessionId);
+      wireTerminal(pane.id, sessionId);
+      beginHere(pane, sessionId);
+      if (pane.status.s !== "connected") {
+        neverDrawn.current.add(sessionId);
+        continue;
+      }
+      // First what it showed before, then what comes from now on.
+      store.events.hold(sessionId);
+      onTheirWay.current.set(sessionId, undefined);
     }
     store.dispatch({ t: "adopt", tabs: moved, panes, active });
   }
 
+  /** The other window has written down what its terminals showed. It goes first. */
+  function showTransferred({ panes }: WorkspaceTransfer, texts: Record<string, TerminalText>): void {
+    for (const { id: paneId, sessionId } of panes) {
+      if (!sessionId) continue;
+      const terminal = getTerminalInstance(sessionId);
+      const { text, ...before } = texts[sessionId] ?? { text: "", ...readLastPtySize() };
+      let wanted = onTheirWay.current.get(sessionId);
+      if (!onTheirWay.current.has(sessionId)) {
+        // It has no connection. One that has come meanwhile has drawn already.
+        if (!terminal || !text || isLive(sessionId) || !neverDrawn.current.delete(sessionId)) continue;
+        wanted = { cols: terminal.cols, rows: terminal.rows };
+      }
+      const goOn = (): void => {
+        const size = onTheirWay.current.get(sessionId) ?? wanted ?? before;
+        const held = onTheirWay.current.delete(sessionId);
+        terminal?.resize(size.cols, size.rows);
+        if (!held) return;
+        // Only now its program hears of the size that it has in this window.
+        tellSize(paneId, sessionId, size);
+        seedSoon(sessionId);
+        store.events.handOver(sessionId);
+      };
+      if (!terminal) {
+        goOn();
+        continue;
+      }
+      if (text) {
+        // At the width it was written for, or its lines would break elsewhere.
+        terminal.resize(before.cols, before.rows);
+        if (onTheirWay.current.has(sessionId)) onTheirWay.current.set(sessionId, wanted);
+        writeTerminal(sessionId, new TextEncoder().encode(text));
+      }
+      terminal.write("", goOn);
+    }
+  }
+
   useEffect(() => {
-    return receiveTransfers(adoptTransfer);
+    let stop: (() => void) | undefined;
+    let over = false;
+    void hearsTerminals.current?.then(() => {
+      if (over) return;
+      stop = receiveTransfers({
+        take: adoptTransfer,
+        marked: ({ panes }) => {
+          for (const { sessionId } of panes) if (sessionId) store.events.dropHeld(sessionId);
+        },
+        content: showTransferred,
+      });
+    });
+    return () => {
+      over = true;
+      stop?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A tab that has come back to the agent of a project goes by what that says.
+  useEffect(() => {
+    for (const { projectId, sessionId } of Object.values(workspace.panes)) {
+      if (!projectId || !sessionId || ptyToRunning.current.has(sessionId)) continue;
+      const running = runningSessions.find((session) => session.projectId === projectId);
+      if (running) ptyToRunning.current.set(sessionId, running.id);
+    }
+  }, [runningSessions, workspace.panes]);
+
+  /** Asks which tunnels of a session are up. */
+  async function showTunnels(sessionId: string): Promise<void> {
+    const list = await tunnelList(sessionId).catch(() => undefined);
+    if (!list) return;
+    const active = list.filter((t) => t.state === "active").map((t) => t.tunnelId);
+    setTunnelActiveBySession((current) => ({ ...current, [sessionId]: active }));
+  }
+
+  /** Gives tabs of this window to another one: how they are now, and what they show. */
+  function tabsToGive(pick: () => readonly TabState[]): TabSource {
+    let given: readonly Pane[] = [];
+    return {
+      tabs: () => {
+        const tabs = pick();
+        const { panes, active } = store.getState();
+        given = tabs.flatMap((tab) => tabPaneIds(tab).map((id) => panes[id]));
+        return tabs.length > 0 ? { tabs, panes: given, active } : undefined;
+      },
+      content: () => {
+        const ids = given.flatMap((pane) => (pane.kind === "sftp" ? [] : (pane.sessionId ?? [])));
+        for (const id of ids) store.events.hold(id);
+        return terminalTexts(ids);
+      },
+    };
+  }
 
   useEffect(() => {
     if (isMainWindow()) return;
@@ -981,23 +1131,18 @@ function Workspace({
     void onCurrentWebviewCloseRequested(async ({ preventDefault, destroy }) => {
       preventDefault();
 
-      const { tabs: moved, panes, active } = store.getState();
-      const bus = workspaceBus();
-      bus.postMessage({
-        type: "reclaim",
-        fromLabel: currentWindowLabel(),
-        sentAt: Date.now(),
-        tabs: moved,
-        panes: Object.values(panes),
-        active,
-      } satisfies WorkspaceTransfer);
-      bus.close();
-
+      const { panes } = store.getState();
+      const given =
+        Object.keys(panes).length === 0 ||
+        (await sendTabs({ type: "reclaim" }, tabsToGive(() => store.getState().tabs), ADOPTED_LIMIT_MS));
+      // From here on its tabs are noted by the main window. If that did not
+      // answer, the note of this one brings them back with the next launch.
+      setRun(undefined);
+      if (given) dropRecords([currentWindowLabel()]);
       for (const pane of Object.values(panes)) {
-        if (pane.kind === "sftp" || !pane.sessionId) continue;
-        if (pane.projectId) {
-          await persistProjectScrollback(pane.sessionId, pane.projectId);
-        }
+        if (!pane.sessionId) continue;
+        if (!given) ports.current?.close(pane.kind, pane.sessionId);
+        if (pane.kind === "sftp") continue;
         disposeTerminal(pane.sessionId);
         store.events.forget(pane.sessionId);
       }
@@ -1269,12 +1414,8 @@ function Workspace({
         // The notice of a lost connection takes another height than what it
         // stands for. The next session gets the size the last one had.
         if (!isLive(sessionId)) return;
-        paneSizes.current.set(paneId, { cols, rows });
-        saveLastPtySize(cols, rows);
-        reconnects.current.get(sessionId)?.resized({ cols, rows });
-        if (useNative) return;
-        if (lockedRef.current) sizesAtLock.current.set(sessionId, { cols, rows });
-        else void resizeTerminal(sessionId, cols, rows).catch(() => undefined);
+        if (onTheirWay.current.has(sessionId)) onTheirWay.current.set(sessionId, { cols, rows });
+        else tellSize(paneId, sessionId, { cols, rows }, useNative);
       },
       onCwd: (cwd: string) => {
         store.dispatch({ t: "noteSession", sessionId, facts: { cwd } });
@@ -1291,6 +1432,21 @@ function Workspace({
     setBlockRerunHandler(sessionId, (command) => {
       insertToolCommand(sessionId, command, false);
     });
+  }
+
+  /** The terminal has another size, and the program in it is told. */
+  function tellSize(
+    paneId: string,
+    sessionId: string,
+    { cols, rows }: { cols: number; rows: number },
+    native = false,
+  ): void {
+    paneSizes.current.set(paneId, { cols, rows });
+    saveLastPtySize(cols, rows);
+    reconnects.current.get(sessionId)?.resized({ cols, rows });
+    if (native) return;
+    if (lockedRef.current) sizesAtLock.current.set(sessionId, { cols, rows });
+    else void resizeTerminal(sessionId, cols, rows).catch(() => undefined);
   }
 
   /** Brings a pane and its tab to the front. A split stays as it is. */
@@ -1905,12 +2061,12 @@ function Workspace({
     }
     if (pane.projectId) {
       return (
-        (await reattachProject(pane, size, nativeOpts.nativeConfig)) ??
+        (await reattachProject(pane, size, nativeOpts)) ??
         openProjectSession(pane, size, nativeOpts)
       );
     }
     if (pane.kind === "local") {
-      const sessionId = await openLocalTerminal(size.cols, size.rows, undefined, nativeOpts);
+      const sessionId = await openLocalTerminal(size.cols, size.rows, pane.startIn, nativeOpts);
       noteWhere(sessionId, pane.hostId, true);
       return { sessionId, native, multiplexed: false, size };
     }
@@ -1969,21 +2125,23 @@ function Workspace({
 
   /**
    * The session that the agent of a project runs in, for a pane that has shown
-   * it and has lost its connection. Nothing is typed for that. Undefined: there
+   * it, in this run or an earlier one, or that comes to one which is running. Nothing is typed for that. Undefined: there
    * is none to go back to, and the agent has to be started.
    */
   async function reattachProject(
     pane: Pane,
     size: { cols: number; rows: number },
-    config: NativeTerminalConfig | undefined,
+    nativeOpts: { nativeEngine: boolean; nativeConfig?: NativeTerminalConfig },
   ): Promise<Opened | undefined> {
     const { sessionId: last, projectId } = pane;
-    if (!last || !projectId || !survivesLoss(pane)) return undefined;
-    const native = isNativeMetalSession(last);
+    if (!projectId || !survivesLoss(pane) || !(last || pane.restored)) return undefined;
+    const native = last ? isNativeMetalSession(last) : nativeOpts.nativeEngine;
     try {
       const opened = await attachTerminal(last, pane.hostId, size, muxSessionName(projectId), {
         nativeEngine: native,
-        nativeConfig: native ? (config ?? currentNativeTerminalConfig()) : undefined,
+        nativeConfig: native
+          ? (nativeOpts.nativeConfig ?? currentNativeTerminalConfig())
+          : undefined,
         historyRows: historyWanted(last),
         former: pane.client,
       });
@@ -2047,19 +2205,26 @@ function Workspace({
     // The native engine keeps its history by itself, under the same id. tmux
     // draws over the screen it shows, or below it: nothing is lost, and one
     // screen may stand there twice. Its rows cannot be compared from here.
-    if (pane.muxName && (pane.restored || pane.everConnected) && getTerminalBlocksUi()) {
+    if ((pane.muxName || pane.keepsSession) && (pane.restored || pane.everConnected)) {
       // Reattach (restore/reconnect): tmux redraws the screen and replays no
       // shell mark, so the host is asked what the pane is doing. Nothing is
       // typed into the pane to find out: a key would run a half-typed
       // command or answer the question a program is asking.
-      const seeding = seedAfterReattach(sessionId, {
-        isLive: () => store.events.knows(sessionId),
-        query: askPane,
-        onSettled: () => reattachSeeds.current.delete(sessionId),
-      });
-      reattachSeeds.current.set(sessionId, seeding);
+      seedSoon(sessionId);
     }
-    void attachOutput(sessionId, pane.projectId);
+    // What a host has printed is not stored here: it comes from the host.
+    void attachOutput(sessionId, pane.kind === "local" ? pane.projectId : undefined);
+  }
+
+  /** Asks what runs in a terminal that has come to a session, once its screen is drawn. */
+  function seedSoon(sessionId: string): void {
+    if (!getTerminalBlocksUi()) return;
+    const seeding = seedAfterReattach(sessionId, {
+      isLive: () => store.events.knows(sessionId),
+      query: askPane,
+      onSettled: () => reattachSeeds.current.delete(sessionId),
+    });
+    reattachSeeds.current.set(sessionId, seeding);
   }
 
   /** Says what its divider says, where tmux has drawn a new screen over that. */
@@ -2143,7 +2308,7 @@ function Workspace({
     setPtyAttention((current) => without(current, sessionId));
     if (pane.kind === "sftp") return;
     void (async () => {
-      if (projectId && !goneProjects.current.has(projectId)) {
+      if (pane.kind === "local" && projectId && !goneProjects.current.has(projectId)) {
         await persistProjectScrollback(sessionId, projectId);
       }
       disposeTerminal(sessionId);
@@ -2191,8 +2356,8 @@ function Workspace({
       );
     },
     // The app may be gone before the tab cannot come back any more.
-    hidden: ({ projectId, sessionId }) => {
-      if (projectId && sessionId) void persistProjectScrollback(sessionId, projectId);
+    hidden: ({ kind, projectId, sessionId }) => {
+      if (kind === "local" && projectId && sessionId) void persistProjectScrollback(sessionId, projectId);
     },
     shellOver: (pane) => {
       if (pane.muxName) forgetKnown(pane.muxName);
@@ -2259,6 +2424,10 @@ function Workspace({
       title: project.name,
       color: host ? host.color : LOCAL_COLOR,
       projectId: project.id,
+      // Its agent runs at the host already: this tab goes to it.
+      ...(host && runningSessionsRef.current.some((session) => session.projectId === project.id)
+        ? { restored: true, keepsSession: true }
+        : {}),
     });
   }
 
@@ -2300,7 +2469,9 @@ function Workspace({
     let sessionId: string;
     let facts: Opened["facts"];
     // What the last terminal of this pane showed, for the one that follows it.
-    if (pane.sessionId) await persistProjectScrollback(pane.sessionId, project.id);
+    if (pane.kind === "local" && pane.sessionId) {
+      await persistProjectScrollback(pane.sessionId, project.id);
+    }
     if (location.kind === "local") {
       sessionId = await openLocalTerminal(size.cols, size.rows, location.path, nativeOpts);
     } else {
@@ -2704,18 +2875,36 @@ function Workspace({
 
   /** Moves the tab in front, with all its panes, to a window of its own. */
   async function moveActiveToNewWindow(): Promise<void> {
-    const before = store.getState();
-    const tab = activeTabOf(before);
-    if (!tab) return;
-    const moved = tabPaneIds(tab).map((id) => before.panes[id]);
-    await moveTabsToNewWindow({ tabs: [tab], panes: moved, active: tab.id });
+    const tabId = activeTabOf(store.getState())?.id;
+    const tab = (): TabState | undefined => store.getState().tabs.find(({ id }) => id === tabId);
+    if (!tabId) return;
+    setTabNote(undefined);
+    const native = (): boolean =>
+      tabPaneIds(tab()!).some((id) => isNativeMetalSession(store.getState().panes[id].sessionId ?? ""));
+    if (native()) {
+      setTabNote({ text: "A tab that the Metal engine draws stays in its window.", tone: "quiet" });
+      return;
+    }
+    const before = new Map<string, string | undefined>();
+    const moved = await moveTabsToNewWindow(
+      tabsToGive(() => {
+        const now = tab();
+        if (!now) return [];
+        for (const id of tabPaneIds(now)) before.set(id, store.getState().panes[id].sessionId);
+        return [now];
+      }),
+    ).catch(() => false);
+    if (!moved) {
+      if (tab()) setTabNote({ text: "The new window did not answer. The tab has stayed here.", tone: "danger" });
+      return;
+    }
     const after = store.getState();
-    store.dispatch({ t: "handOver", tabId: tab.id });
-    for (const { id, kind, sessionId } of moved) {
-      // It connected while the window opened, which knows nothing of that and
-      // connects by itself.
-      const late = after.panes[id]?.sessionId;
-      if (late && late !== sessionId) ports.current?.close(kind, late);
+    store.dispatch({ t: "handOver", tabId });
+    for (const [id, sessionId] of before) {
+      // It connected while the other window took it, which knows nothing of
+      // that and connects by itself.
+      const late = after.panes[id];
+      if (late?.sessionId && late.sessionId !== sessionId) ports.current?.close(late.kind, late.sessionId);
     }
   }
 

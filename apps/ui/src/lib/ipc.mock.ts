@@ -1887,10 +1887,19 @@ export function onCurrentWebviewCloseRequested(
   return Promise.resolve(() => undefined);
 }
 
+const openedWindows: string[] = [];
+
 export async function createWebviewWindow(
-  _label: string,
+  label: string,
   _options: CreateWebviewWindowOptions,
-): Promise<void> {}
+): Promise<void> {
+  openedWindows.push(label);
+}
+
+/** Mock only: the labels of the windows that the app has opened, in order. */
+export function mockOpenedWindows(): string[] {
+  return [...openedWindows];
+}
 
 export async function activateWindowChrome(): Promise<void> {}
 
@@ -2027,6 +2036,51 @@ export function mockSetPaneState(
 const redraws = new Map<string, string[]>();
 
 export type KeptSessionOpts = import("./ipc").KeptSessionOpts;
+
+export type OpenSessionDto = import("./generated/OpenSessionDto").OpenSessionDto;
+export type OpenSessionsDto = import("./generated/OpenSessionsDto").OpenSessionsDto;
+
+/** Mock only: the page is the whole app, so each load of it is a new run. */
+const run = crypto.randomUUID();
+let openNow: OpenSessionsDto | undefined;
+const shownNow: string[][] = [];
+const redrawn: string[] = [];
+
+export function openSessions(): Promise<OpenSessionsDto> {
+  return Promise.resolve(openNow ?? { run, windows: [currentWebviewLabel()], sessions: [] });
+}
+
+/** Mock only: what a page that is loaded anew finds in the backend. */
+export function mockSetOpenSessions(answer: OpenSessionsDto | undefined): void {
+  openNow = answer;
+}
+
+export function noteShownSessions(sessionIds: string[]): Promise<void> {
+  shownNow.push(sessionIds);
+  return Promise.resolve();
+}
+
+export function redrawTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+  redrawn.push(`${sessionId} ${cols}x${rows}`);
+  return Promise.resolve();
+}
+
+/** Mock only: the terminals that were to draw again, and what the window has said it shows. */
+export function mockRedrawn(): { redrawn: string[]; shown: string[][] } {
+  return { redrawn: [...redrawn], shown: [...shownNow] };
+}
+
+const eventMarkListeners = new Set<(mark: string) => void>();
+
+export function markTerminalEvents(mark: string): Promise<void> {
+  for (const listener of [...eventMarkListeners]) listener(mark);
+  return Promise.resolve();
+}
+
+export function onTerminalEventsMark(handler: (mark: string) => void): Promise<UnlistenFn> {
+  eventMarkListeners.add(handler);
+  return Promise.resolve(() => void eventMarkListeners.delete(handler));
+}
 
 const keptOpens: ({ sessionId?: string; muxSession: string } & KeptSessionOpts)[] = [];
 

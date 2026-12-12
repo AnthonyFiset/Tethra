@@ -1,6 +1,6 @@
 import { getVersion, setTheme } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { listen as listenInPage, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen as listenInPage, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   WebviewWindow,
@@ -1222,6 +1222,42 @@ export function reopenTerminal(
     historyRows: opts?.historyRows ?? 0,
     former: opts?.former ?? null,
   });
+}
+
+export type OpenSessionDto = import("./generated/OpenSessionDto").OpenSessionDto;
+export type OpenSessionsDto = import("./generated/OpenSessionsDto").OpenSessionsDto;
+
+/**
+ * The shells, connections and file browsers that are open in the backend. A
+ * page that is loaded anew finds there what it had before.
+ */
+export function openSessions(): Promise<OpenSessionsDto> {
+  return invoke<OpenSessionsDto>("open_sessions");
+}
+
+/** This window shows these sessions now, and no others. */
+export function noteShownSessions(sessionIds: string[]): Promise<void> {
+  return invoke("note_shown_sessions", { sessionIds });
+}
+
+/**
+ * Has what runs in a terminal draw its screen again, by a change of size and
+ * back. Nothing is typed into it.
+ */
+export function redrawTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+  return invoke("redraw_terminal", { sessionId, cols, rows });
+}
+
+/**
+ * Puts a mark between the events of every terminal. All windows get it at the
+ * same place: what comes before it is the same in each of them.
+ */
+export function markTerminalEvents(mark: string): Promise<void> {
+  return emit("terminal-events-mark", mark);
+}
+
+export function onTerminalEventsMark(handler: (mark: string) => void): Promise<UnlistenFn> {
+  return listen<string>("terminal-events-mark", (event) => handler(event.payload));
 }
 
 /**

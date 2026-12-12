@@ -3,6 +3,8 @@
 import {
   createWebviewWindow,
   currentWebviewLabel,
+  markTerminalEvents,
+  onTerminalEventsMark,
 } from "../lib/ipc";
 import { SOLID } from "../lib/materials";
 import { lockedSince } from "../sessions/lockState";
@@ -13,6 +15,8 @@ const CHANNEL = "tethra-workspace";
 
 export type WorkspaceTransfer = {
   type: "adopt" | "reclaim";
+  /** Names this move in what the two windows say to each other. */
+  id: string;
   fromLabel: string;
   /** When it left, by the wall clock. */
   sentAt: number;
@@ -23,6 +27,38 @@ export type WorkspaceTransfer = {
   panes: readonly Pane[];
   active?: string;
 };
+
+/** What a terminal shows and what is above it, as text with its colours. */
+export interface TerminalText {
+  text: string;
+  cols: number;
+  rows: number;
+}
+
+/**
+ * How the windows talk. A tab is in its old window until the new one has it:
+ *
+ *     new window   ready      its workspace is there
+ *     old window   adopt      the tabs
+ *     new window   adopted    each has a terminal, which keeps what comes for it
+ *     both         the mark   in the events of the terminals, see `markTerminalEvents`
+ *     old window   content    what the terminals showed up to the mark
+ *
+ * Nothing is stored for that. What one of the two does not say, the tab stays
+ * for where it is.
+ */
+type Message =
+  | { type: "ready"; fromLabel: string }
+  | WorkspaceTransfer
+  | { type: "adopted"; id: string }
+  /** The window that sent them has closed them. Whoever has not begun with them leaves them. */
+  | { type: "withdrawn"; id: string }
+  | { type: "content"; id: string; toLabel: string; texts: Record<string, TerminalText> };
+
+/** A window that has not begun by then is not waited for. */
+export const READY_LIMIT_MS = 30_000;
+/** A window that closes waits no longer than this for another to take its tabs. */
+export const ADOPTED_LIMIT_MS = 10_000;
 
 export function currentWindowLabel(): string {
   try {
@@ -57,31 +93,106 @@ export async function openWorkspaceWindow(): Promise<string> {
   return label;
 }
 
-/** Move tabs into a new window without closing Rust sessions. */
-export async function moveTabsToNewWindow(
-  payload: Pick<WorkspaceTransfer, "tabs" | "panes" | "active">,
-): Promise<void> {
-  const fromLabel = currentWindowLabel();
-  const label = await openWorkspaceWindow();
-  // Give the new window a moment to mount listeners.
-  await new Promise((r) => setTimeout(r, 250));
-  const bus = workspaceBus();
-  const message: WorkspaceTransfer = {
-    type: "adopt",
-    fromLabel,
-    sentAt: Date.now(),
-    toLabel: label,
-    ...payload,
-  };
-  bus.postMessage(message);
-  // Also stash for windows that race the broadcast.
-  sessionStorage.setItem(`tethra.transfer.${label}`, JSON.stringify(message));
-  bus.close();
+/** What a window gives away, and what it does about that. */
+export interface TabSource {
+  /** The tabs as they are now; nothing when they are gone meanwhile. */
+  tabs(): Pick<WorkspaceTransfer, "tabs" | "panes" | "active"> | undefined;
+  /**
+   * The mark has come: from here on the events are the other window's. The
+   * answer is what the terminals showed until now.
+   */
+  content(): Promise<Record<string, TerminalText>>;
 }
 
+type Waiting = { settle: (came: boolean) => void };
+
+/** Windows that have begun, and those that somebody waits for. */
+const begun = new Set<string>();
+const readyWaits = new Map<string, Waiting>();
+const adoptedWaits = new Map<string, Waiting>();
+const marks = new Map<string, () => void>();
+
+function wait(on: Map<string, Waiting>, key: string, limitMs?: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const giveUp = (): void => on.get(key)?.settle(false);
+    const limit = limitMs === undefined ? undefined : setTimeout(giveUp, limitMs);
+    on.set(key, {
+      settle: (came) => {
+        clearTimeout(limit);
+        on.delete(key);
+        resolve(came);
+      },
+    });
+  });
+}
+
+/**
+ * Moves tabs into a new window without closing their sessions. True: it has
+ * them, and they may go here. False: nothing has changed.
+ */
+export async function moveTabsToNewWindow(source: TabSource): Promise<boolean> {
+  openTransferInbox();
+  const label = await openWorkspaceWindow();
+  if (!begun.has(label) && !(await wait(readyWaits, label, READY_LIMIT_MS))) return false;
+  return sendTabs({ type: "adopt", toLabel: label }, source);
+}
+
+/**
+ * Gives the tabs to a window that is there. See `moveTabsToNewWindow`. Without
+ * a limit the tabs simply stay where they are until the other window has them.
+ */
+export async function sendTabs(
+  to: Pick<WorkspaceTransfer, "type" | "toLabel">,
+  source: TabSource,
+  limitMs?: number,
+): Promise<boolean> {
+  openTransferInbox();
+  const given = source.tabs();
+  if (!given) return false;
+  const id = crypto.randomUUID();
+  const adopted = wait(adoptedWaits, id, limitMs);
+  post({ ...to, id, fromLabel: currentWindowLabel(), sentAt: Date.now(), ...given });
+  if (!(await adopted)) {
+    post({ type: "withdrawn", id });
+    return false;
+  }
+  let texts: Record<string, TerminalText> = {};
+  try {
+    const content = new Promise<typeof texts>((resolve) => {
+      marks.set(id, () => resolve(source.content()));
+    });
+    await markTerminalEvents(id);
+    texts = await content;
+  } catch (reason) {
+    // The other window has the tabs. Their terminals begin empty there.
+    console.warn("[tethra] a tab has moved without what it showed", reason);
+  }
+  marks.delete(id);
+  post({ type: "content", id, toLabel: to.toLabel ?? "main", texts });
+  return true;
+}
+
+/** What a window does with the tabs that come to it. */
+export interface TabTarget {
+  take(transfer: WorkspaceTransfer): void;
+  /** What has come until now for these tabs is in the content that follows. */
+  marked(transfer: WorkspaceTransfer): void;
+  /** What they showed before. Without any when it has not come. */
+  content(transfer: WorkspaceTransfer, texts: Record<string, TerminalText>): void;
+}
+
+/** How long a tab waits for what it showed before. */
+const CONTENT_LIMIT_MS = 10_000;
+
 let inbox: BroadcastChannel | undefined;
+let hearsMarks: Promise<void> | undefined;
 let arrived: WorkspaceTransfer[] = [];
-let receiver: ((transfer: WorkspaceTransfer) => void) | undefined;
+let receiver: TabTarget | undefined;
+const taken = new Map<string, { transfer: WorkspaceTransfer; limit: ReturnType<typeof setTimeout> }>();
+
+function post(message: Message): void {
+  inbox?.postMessage(message);
+}
 
 /**
  * Takes in the tabs that are sent to this window, for whoever asks for them
@@ -90,30 +201,73 @@ let receiver: ((transfer: WorkspaceTransfer) => void) | undefined;
  */
 export function openTransferInbox(): void {
   if (inbox) return;
-  const label = currentWindowLabel();
   inbox = workspaceBus();
-  inbox.onmessage = (event) => {
-    const transfer = event.data as WorkspaceTransfer;
-    const mine =
-      transfer.type === "adopt" ? transfer.toLabel === label : isMainWindow();
-    if (!mine || transfer.fromLabel === label) return;
-    if (receiver) receiver(transfer);
-    else arrived.push(transfer);
-  };
+  inbox.onmessage = (event) => heard(event.data as Message);
+  hearsMarks = onTerminalEventsMark((id) => {
+    const entry = taken.get(id);
+    if (entry) receiver?.marked(entry.transfer);
+    // Called now, not later: the next event is the other window's.
+    marks.get(id)?.();
+  }).then(
+    () => undefined,
+    () => undefined,
+  );
 }
 
-/** From now on `take` gets the tabs, beginning with those that are here. */
-export function receiveTransfers(take: (transfer: WorkspaceTransfer) => void): () => void {
+function heard(message: Message): void {
+  const label = currentWindowLabel();
+  switch (message.type) {
+    case "ready":
+      begun.add(message.fromLabel);
+      readyWaits.get(message.fromLabel)?.settle(true);
+      return;
+    case "adopted":
+      adoptedWaits.get(message.id)?.settle(true);
+      return;
+    case "withdrawn":
+      arrived = arrived.filter(({ id }) => id !== message.id);
+      return;
+    case "content":
+      if (message.toLabel === label) contentOf(message.id, message.texts);
+      return;
+    default: {
+      const mine = message.type === "adopt" ? message.toLabel === label : isMainWindow();
+      if (!mine || message.fromLabel === label) return;
+      if (receiver) takeIn(message);
+      else arrived.push(message);
+    }
+  }
+}
+
+function contentOf(id: string, texts: Record<string, TerminalText>): void {
+  const entry = taken.get(id);
+  if (!entry) return;
+  clearTimeout(entry.limit);
+  taken.delete(id);
+  receiver?.content(entry.transfer, texts);
+}
+
+function takeIn(transfer: WorkspaceTransfer): void {
+  const limit = setTimeout(() => contentOf(transfer.id, {}), CONTENT_LIMIT_MS);
+  taken.set(transfer.id, { transfer, limit });
+  receiver?.take(transfer);
+  post({ type: "adopted", id: transfer.id });
+}
+
+/**
+ * From now on `target` gets the tabs, beginning with those that are here. The
+ * window has to listen to its terminals' events by then.
+ */
+export function receiveTransfers(target: TabTarget): () => void {
   openTransferInbox();
-  receiver = take;
-  const pending = takePendingTransfer(currentWindowLabel());
+  receiver = target;
   const waiting = arrived;
   arrived = [];
-  // Both ways may have brought the same.
-  const heard = waiting.some((transfer) => transfer.type === "adopt");
-  for (const transfer of pending && !heard ? [pending, ...waiting] : waiting) take(transfer);
+  for (const transfer of waiting) takeIn(transfer);
+  // Without the marks it could not tell what it has seen from what is new.
+  void hearsMarks?.then(() => post({ type: "ready", fromLabel: currentWindowLabel() }));
   return () => {
-    if (receiver === take) receiver = undefined;
+    if (receiver === target) receiver = undefined;
   };
 }
 
@@ -129,16 +283,4 @@ export function heldByLock({ panes, sentAt }: WorkspaceTransfer): readonly Pane[
       ? { ...pane, status: { s: "paused" } }
       : pane,
   );
-}
-
-function takePendingTransfer(label: string): WorkspaceTransfer | null {
-  const key = `tethra.transfer.${label}`;
-  const raw = sessionStorage.getItem(key);
-  if (!raw) return null;
-  sessionStorage.removeItem(key);
-  try {
-    return JSON.parse(raw) as WorkspaceTransfer;
-  } catch {
-    return null;
-  }
 }

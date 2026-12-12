@@ -75,6 +75,8 @@ export interface Pane {
   /** File browser: where it starts. */
   readonly remotePath?: string;
   readonly localPath?: string;
+  /** A shell on this computer: the directory it begins in, if that is still one. */
+  readonly startIn?: string;
 
   /** The backend's id of the session shown, also after that session has ended. */
   readonly sessionId?: string;
@@ -161,6 +163,8 @@ export type NewPane = Pick<Pane, "id" | "kind" | "hostId" | "title"> &
       | "remotePath"
       | "localPath"
       | "restored"
+      | "keepsSession"
+      | "startIn"
       /** Set: the session is open already and nothing has to be connected. */
       | "sessionId"
     >
