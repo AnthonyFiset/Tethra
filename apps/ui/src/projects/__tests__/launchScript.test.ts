@@ -1,9 +1,12 @@
-// The script a project tab types to start its agent in the hidden tmux
-// (../launch.ts) and the settings it gives that tmux (../tmuxConf.ts).
+// The script that starts a project's agent in the hidden tmux (../launch.ts)
+// and the settings it gives that tmux (../tmuxConf.ts).
 //
-// The script is run for real, by each shell this machine has, with a shell
-// function in place of every program it looks for. Functions win over PATH,
-// so whatever is installed here, no tmux, zellij or brew is ever started.
+// The script is run for real, by each shell this machine has, from a file made
+// as the app makes it and by the line the app types. There is a shell function
+// in place of every program the script looks for. Functions win over PATH, so
+// whatever is installed here, no tmux, zellij or brew is ever started.
+//
+// How the app makes the file is tested in crates/core/src/agents/private_file.rs.
 //
 // What tmux does with the settings is checked against a real tmux in
 // crates/core/tests/shell_local.rs, and that they are the ones host tabs use
@@ -16,7 +19,15 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import type { AgentSpecDto } from "../../lib/ipc";
-import { RESET_AFTER_TUI, WIPE_SCREEN, muxSessionName, projectLaunchScript } from "../launch";
+import {
+  RESET_AFTER_TUI,
+  WIPE_SCREEN,
+  launchLine,
+  muxSessionName,
+  projectLaunchScript,
+  shellSingleQuote,
+  wantsFile,
+} from "../launch";
 import { TETHRA_TMUX_ATTACH, TETHRA_TMUX_CONF, TETHRA_TMUX_CONF_NEW, TETHRA_TMUX_SOCKET } from "../tmuxConf";
 
 const SHELLS = ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash"].filter((shell) => existsSync(shell));
@@ -135,6 +146,10 @@ interface Setup {
   keys?: string | null;
   /** The name of the project's directory. */
   name?: string;
+  /** The script is typed, as on a host where no file can be made. */
+  typed?: boolean;
+  /** The directory for temporary files takes none. */
+  noRoom?: boolean;
 }
 
 interface Run {
@@ -178,10 +193,16 @@ function launch(t: TestContext, setup: Setup): Run {
     remote: setup.remote ?? false,
     byokEnvPath: setup.keys === undefined ? undefined : keyFile,
   });
-  const file = path.join(root, "script");
+  // Its first line removes it, whatever the shell's own `rm` does. It is in the
+  // directory that has to be empty when the script has run.
+  const scriptFile = path.join(temporary, "it's a script");
+  const typed = setup.typed === true || !wantsFile(script);
+  if (!typed) writeFileSync(scriptFile, `command rm -f ${shellSingleQuote(scriptFile)}\n${script}`);
+  const line = typed ? script : launchLine({ path: scriptFile, shell: path.basename(setup.shell) });
+  const file = path.join(root, "input");
   // Afterwards the shell is the user's again.
   const after = 'key shell-key\ncommand printf %s "$_te" > "$SEEN/shell-variable"\n';
-  writeFileSync(file, `${STAND_INS}${setup.before ?? ""}${script}${after}`);
+  writeFileSync(file, `${STAND_INS}${setup.before ?? ""}${line}${after}`);
   const result = spawnSync(setup.shell, [file], {
     cwd: root,
     encoding: "utf8",
@@ -189,7 +210,7 @@ function launch(t: TestContext, setup: Setup): Run {
     env: {
       PATH: "/usr/bin:/bin",
       HOME: root,
-      TMPDIR: temporary,
+      TMPDIR: setup.noRoom ? path.join(temporary, "none") : temporary,
       HAVE: setup.have,
       OVERRIDES: setup.overrides ?? "",
       SESSION: setup.session ?? "",
@@ -365,7 +386,58 @@ for (const shell of SHELLS) {
   });
 }
 
-test("the script arrives whole although it is typed", () => {
+for (const shell of SHELLS) {
+  test(`${shell}: a script that is typed does what the one in a file does`, (t) => {
+    for (const remote of [false, true]) {
+      const setup = { shell, remote, have: "tmux", keys: KEYS };
+      const [typed, read] = [true, false].map((typed) => launch(t, { ...setup, typed }));
+      assert.deepEqual(typed.calls, [...SETTLE, IS_THERE, attach(typed.directory, "KEYS")]);
+      assert.deepEqual(
+        typed.calls.map((call) => call.replace(typed.directory, "")),
+        read.calls.map((call) => call.replace(read.directory, "")),
+      );
+      for (const name of ["key", "client-key", "shell-key", "key-files", "words"]) {
+        assert.equal(typed.seen(name), read.seen(name), name);
+      }
+      assert.deepEqual(typed.left, []);
+    }
+  });
+}
+
+for (const shell of SHELLS) {
+  test(`${shell}: without room for a file the agent starts on its own and the shell stays`, (t) => {
+    const run = launch(t, { shell, have: "tmux", typed: true, noRoom: true });
+    assert.deepEqual(run.calls, ["agent|--resume|two words|then"]);
+    assert.equal(run.seen("directory"), `${run.directory}\n`);
+    // What follows the script has run: the shell has not ended.
+    assert.equal(run.seen("shell-variable"), "");
+  });
+}
+
+test("a shell that cannot read a POSIX script leaves it to sh", () => {
+  const path = "/tmp/tethra-launch.a1B2c3";
+  for (const shell of ["zsh", "bash", "ksh", "dash", "sh", null, "unheard-of"]) {
+    assert.equal(launchLine({ path, shell }), ` . '${path}'\n`);
+  }
+  for (const shell of ["fish", "csh", "tcsh", "nu"]) {
+    assert.equal(launchLine({ path, shell }), ` sh '${path}'\n`);
+  }
+  // It is typed into a line editor: see the characters of the script below.
+  assert.match(launchLine({ path: "/tmp/d\u00e9j\u00e0/x", shell: "bash" }), /^ \. "\$\(printf '[ -~]*'\)"\n$/);
+});
+
+test("a script of one line is typed, a longer one goes into a file", () => {
+  assert.equal(wantsFile("cd '/work' && agent\n"), false);
+  assert.equal(wantsFile("agent\r\n"), false);
+  assert.equal(wantsFile("_tk='/tmp/x'\nagent\n"), true);
+  for (const remote of [false, true]) {
+    assert.equal(wantsFile(projectLaunchScript({ projectId: PROJECT, path: "/work", agent: AGENT, remote })), true);
+  }
+});
+
+// A host with no room for a file, or that lets the app do nothing beside the
+// terminal, gets the script typed.
+test("the script arrives whole where it has to be typed", () => {
   const directories = [
     "/work/app",
     `/Users/someone/Documents/Code/${"a-rather-long-directory-name/".repeat(4)}app`,
