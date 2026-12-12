@@ -3,7 +3,7 @@ import test from "node:test";
 import type { ReactElement } from "react";
 
 import { LeftRail, type RailRunningItem } from "../LeftRail";
-import { RailDrawer } from "../RailDrawer";
+import { RailDrawer, staysInDrawer } from "../RailDrawer";
 
 type RailProps = Parameters<typeof LeftRail>[0];
 
@@ -75,4 +75,22 @@ test("ending a session leaves the drawer open for the next one", () => {
   const { props } = (element.props as { children: ReactElement<RailProps> }).children;
   props.onCloseSession?.("s1");
   assert.deepEqual(acts, ["end s1"]);
+});
+
+test("a command whose result is under the drawer closes it", () => {
+  for (const id of ["edit.copy", "edit.paste", "view.text_bigger", "view.toggle_sidebar"]) {
+    assert.ok(staysInDrawer(id), id);
+  }
+  for (const id of [
+    "file.new_local",
+    "file.new_terminal",
+    "file.close_tab",
+    "terminal.find",
+    "terminal.assist",
+    "view.split_right",
+    "view.launcher",
+    "go.next_tab",
+  ]) {
+    assert.ok(!staysInDrawer(id), id);
+  }
 });

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { AssistBar } from "./components/AssistBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { FilesView } from "./components/FilesView";
@@ -12,6 +13,7 @@ import {
   type RailNavId,
   type RailRunningItem,
 } from "./components/LeftRail";
+import { staysInDrawer } from "./components/RailDrawer";
 import { HostAvatar, DEFAULT_HOST_COLOR } from "./components/HostAvatar";
 import { Logo } from "./components/Logo";
 import {
@@ -183,7 +185,7 @@ import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
 import { bindSettingsOpener } from "./terminal/features";
 import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
-import { focusSessionInputAfterEvent } from "./terminal/input/focus";
+import { focusSessionInput, focusSessionInputAfterEvent } from "./terminal/input/focus";
 import { noteUserBytes } from "./terminal/inputLane";
 import { setSessionMultiplexed } from "./terminal/paste";
 import { setSessionLocal } from "./terminal/sessionPlace";
@@ -1247,13 +1249,28 @@ function Workspace({
     drawerWasOpen.current = drawerOpen;
     if (!closed || pageDialogOpen || !status.unlocked) return;
     const pane = appMode === "workspace" ? currentPane() : undefined;
-    if (pane && pane.kind !== "sftp") focusSessionInputAfterEvent(pane.sessionId);
-    else if (drawerFrom.current?.isConnected) drawerFrom.current.focus();
+    if (pane && pane.kind !== "sftp") {
+      // Once the click or key is over, and not from a field that has opened
+      // meanwhile: Find and Assist take the keyboard for themselves.
+      setTimeout(() => {
+        if (!isEditableField(document.activeElement)) focusSessionInput(pane.sessionId);
+      }, 0);
+    } else if (drawerFrom.current?.isConnected) drawerFrom.current.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawerOpen]);
 
+  /**
+   * For a command that opens a field under the drawer. The drawer closes at
+   * once, not with the next rendering: as long as it is open it takes the
+   * keyboard back from a field that asks for it.
+   */
+  function leaveDrawer(): void {
+    if (drawerOpen) flushSync(() => setDrawerOpen(false));
+  }
+
   function handleMenuCommand(commandId: string): void {
     if (!status.unlocked && !worksWhileLocked(commandId)) return;
+    if (!staysInDrawer(commandId)) setDrawerOpen(false);
     // Behind the lock screen no session is the one the user works in.
     const active = status.unlocked ? currentPane() : undefined;
     const terminalActive =
@@ -1413,12 +1430,14 @@ function Workspace({
         if (terminalActive && active) clearTerminal(active.sessionId);
         break;
       case "terminal.find":
+        leaveDrawer();
         if (terminalActive && active) setFindSessionId(active.sessionId);
         break;
       case "terminal.reset":
         if (terminalActive && active) resetTerminal(active.sessionId);
         break;
       case "terminal.assist":
+        leaveDrawer();
         if (terminalActive) setAssistOpen(true);
         break;
       case "terminal.rerun_last":
@@ -2461,6 +2480,7 @@ function Workspace({
       const wantFind = isMac ? !event.shiftKey : event.shiftKey;
       if (wantFind) {
         event.preventDefault();
+        leaveDrawer();
         setFindSessionId(terminal.sessionId);
         return;
       }
@@ -2508,6 +2528,7 @@ function Workspace({
     if (event.key.toLowerCase() === "i") {
       if (terminal) {
         event.preventDefault();
+        leaveDrawer();
         setAssistOpen(true);
       }
     }

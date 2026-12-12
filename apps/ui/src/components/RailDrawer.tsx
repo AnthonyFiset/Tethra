@@ -2,6 +2,16 @@ import * as RadixDialog from "@radix-ui/react-dialog";
 import type { ReactNode } from "react";
 import { cn } from "../lib/cn";
 
+/**
+ * Whether the drawer stays open when a command of the menu bar is chosen, by
+ * hand or by its keys. What the others open or change is under the drawer,
+ * where it would be neither seen nor typed into. The sidebar's own command
+ * opens and closes it.
+ */
+export function staysInDrawer(commandId: string): boolean {
+  return /^(edit\.|view\.(toggle_sidebar$|text_))/.test(commandId);
+}
+
 interface RailDrawerProps {
   open: boolean;
   onClose: () => void;
