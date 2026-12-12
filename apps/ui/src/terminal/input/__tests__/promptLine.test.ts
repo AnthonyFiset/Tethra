@@ -1,0 +1,718 @@
+// terminal/input/promptLine.ts: what the prompt box shows of the line being
+// typed, which line it names a command by, and when it must do neither.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { PromptLine, type AfterEnter } from "../promptLine";
+
+const CTRL_A = "\x01";
+const CTRL_C = "\x03";
+const CTRL_G = "\x07";
+const CTRL_R = "\x12";
+const CTRL_U = "\x15";
+const CTRL_W = "\x17";
+const UP = "\x1b[A";
+const LEFT = "\x1b[D";
+const WORD_LEFT = "\x1bb";
+const TAB = "\t";
+const ESCAPE = "\x1b";
+const LINE_BREAK = "\x16\n";
+
+/** The terminal after an Enter that nothing has answered yet. */
+const STILL: AfterEnter = {
+  ran: false,
+  prompted: false,
+  wrote: false,
+  rowsBelow: 0,
+  column: 10,
+  line: "",
+};
+
+/** The prompt box's line, with a clock of its own. */
+class Box {
+  now = 1000;
+  readonly line = new PromptLine(() => this.now);
+  /** The names given to the commands' blocks. */
+  readonly names: string[] = [];
+  private marks = true;
+
+  constructor(shown: string | null = "", behind = "") {
+    this.line.read(shown, behind);
+  }
+
+  /** A session whose shell reports neither prompts nor commands. */
+  static withoutMarks(): Box {
+    const box = new Box(null);
+    box.marks = false;
+    return box;
+  }
+
+  get text(): string {
+    return this.line.text;
+  }
+
+  /** Types the characters one by one. */
+  type(text: string): this {
+    for (const ch of text) this.line.type(ch);
+    return this;
+  }
+
+  erase(times = 1): this {
+    for (let i = 0; i < times; i++) this.line.erase();
+    return this;
+  }
+
+  key(bytes: string): this {
+    this.line.key(bytes);
+    return this;
+  }
+
+  /** `whole`: the line is known in full, with nothing drawn below it. */
+  enter(whole = true): this {
+    const name = this.line.enter(this.marks, whole);
+    if (name !== null) this.names.push(name);
+    return this;
+  }
+
+  /** The terminal shows this behind the prompt, the cursor in front of `behind`. */
+  shows(line: string | null, behind = "", times = 1): this {
+    for (let i = 0; i < times; i++) this.line.read(line, behind);
+    return this;
+  }
+
+  /** The terminal is looked at again, and nothing has come in since. */
+  showsStill(line: string): this {
+    this.line.read(line, "", false);
+    return this;
+  }
+
+  wait(ms: number): this {
+    this.now += ms;
+    return this;
+  }
+
+  look(after: Partial<AfterEnter>): number | null {
+    return this.line.look({ ...STILL, ...after });
+  }
+
+  /** The terminal looks like this for `ms`, and the line is asked when it wants to be. */
+  stays(after: Partial<AfterEnter>, ms: number): this {
+    const end = this.now + ms;
+    for (;;) {
+      const next = this.look(after);
+      if (next === null || this.now + next > end) break;
+      this.now += Math.max(1, next);
+    }
+    this.now = end;
+    return this;
+  }
+
+  /** The command's start mark. Returns the name the status line gets. */
+  starts(): string {
+    const { name } = this.line;
+    this.line.program(true);
+    return name;
+  }
+
+  ends(): this {
+    this.line.program(false);
+    return this;
+  }
+}
+
+// ---------------------------------------------------------- what is shown
+
+test("typed characters are shown before the shell has echoed them", () => {
+  const box = new Box().type("ls");
+  assert.equal(box.text, "ls");
+  assert.equal(box.shows("l").text, "ls");
+  assert.equal(box.shows("ls").text, "ls");
+  assert.equal(box.type(" -a").text, "ls -a");
+  assert.equal(box.erase().text, "ls -");
+});
+
+test("a correction is shown at once, and its echo changes nothing", () => {
+  const box = new Box().type("teh").erase(2).type("he ");
+  assert.equal(box.text, "the ");
+  for (const line of ["t", "te", "teh", "te", "t", "th", "the", "the "]) {
+    assert.equal(box.shows(line).text, "the ", line);
+  }
+  // The echo can also arrive in one piece.
+  assert.equal(new Box("sudo").erase(4).type("ls").shows("ls").text, "ls");
+  assert.equal(new Box("a").erase(5).text, "");
+});
+
+test("what was typed and deleted again may come up late or not at all", () => {
+  // The line looks as it did before, and the echo is still on its way.
+  const late = new Box("ls").type("x").erase().shows("ls");
+  for (const line of ["lsx", "ls"]) assert.equal(late.shows(line).text, "ls", line);
+  // It came in one piece and is not waited for, so Enter names the line.
+  const never = new Box("ls").type("x").erase().wait(300).shows("ls").wait(2000);
+  assert.deepEqual(never.enter().names, ["ls"]);
+
+  // A key that deletes a word can leave the line as it was, too.
+  const word = new Box("cd ").type("pro").key(CTRL_W);
+  assert.equal(word.shows("cd ").text, "cd pro");
+  assert.equal(word.wait(300).text, "cd ");
+  assert.equal(word.type("x").text, "cd x");
+  // While nothing has come in at all, the echo is still on its way.
+  assert.equal(word.key(CTRL_W).wait(1999).showsStill("cd ").text, "cd x");
+  // Any part of the echo shows that the rest is still to come.
+  const slow = new Box("cd ").type("pro").key(CTRL_W).shows("cd ").shows("cd p").wait(300);
+  assert.equal(slow.text, "cd pro");
+  assert.equal(slow.shows("cd pro").shows("cd ").text, "cd ");
+});
+
+test("a deletion that does not happen is taken back", () => {
+  // The user's shell has another use for the key.
+  const box = new Box("ls -a").key(CTRL_U);
+  assert.equal(box.wait(1999).showsStill("ls -a").text, "");
+  assert.equal(box.wait(1).showsStill("ls -a").text, "ls -a");
+  // Typed text stays in view for as long as the way to the host takes.
+  assert.equal(new Box("ls").type(" -a").wait(5000).showsStill("ls").text, "ls -a");
+});
+
+test("Backspace waits for the shell where one key may delete more or less than a character", () => {
+  // An accent of its own, a skin tone, a flag.
+  for (const line of ["é", "👍🏽", "🇸🇪", "👍"]) {
+    const box = new Box(line).erase();
+    assert.equal(box.text, line);
+    assert.deepEqual(box.enter().names, []);
+  }
+  assert.equal(new Box("é").erase().text, "");
+});
+
+test("one contradicting read changes nothing, the second lets go of the guess", () => {
+  // A redraw that is half done shows the row without its end for a moment.
+  const box = new Box().type("update").shows("apt");
+  assert.equal(box.text, "update");
+  assert.equal(box.shows("upd").text, "update");
+  assert.equal(box.shows("apt").text, "update");
+  assert.equal(box.shows("apt").text, "apt");
+});
+
+test("echoed characters are never shown twice", () => {
+  const box = new Box("sudo apt ").type("update");
+  for (const line of ["sudo apt ", "sudo apt up", "sudo a", "sudo apt upda", "sudo apt update"]) {
+    assert.equal(box.shows(line).text, "sudo apt update", line);
+  }
+});
+
+test("typed text stays in view when another key follows before its echo", () => {
+  for (const key of [TAB, UP, CTRL_A, WORD_LEFT, LINE_BREAK]) {
+    const box = new Box("cd ").type("pro").key(key);
+    for (const line of ["cd ", "cd p", "cd pr", "cd pro"]) {
+      assert.equal(box.shows(line).text, "cd pro", `${JSON.stringify(key)} ${line}`);
+    }
+    // The answer to the key, and the same when it comes together with the echo.
+    assert.equal(box.shows("make test").text, "make test");
+    assert.equal(new Box("cd ").type("pro").key(key).shows("make test").text, "make test");
+    // Text that never comes was not typed into the line.
+    assert.equal(new Box("cd ").type("pro").key(key).wait(2000).text, "cd ");
+    assert.equal(new Box("cd ").type("pro").key(key).wait(2000).key(LEFT).text, "cd ");
+  }
+});
+
+test("deleting the whole line is shown at once", () => {
+  const box = new Box("ls").type(" -a").key(CTRL_U);
+  assert.equal(box.text, "");
+  assert.equal(box.line.empty, true);
+  assert.equal(box.type("pwd").text, "pwd");
+  for (const line of ["ls ", "ls -a", "", "p", "pwd"]) {
+    assert.equal(box.shows(line).text, "pwd", line);
+  }
+  assert.deepEqual(box.enter().names, ["pwd"]);
+  // From inside the line, shells delete one part of it or all.
+  assert.equal(new Box("a b", "b").key(CTRL_U).text, "a b");
+});
+
+test("nothing is guessed behind a key that is still on its way", () => {
+  const box = new Box("cd pro").key(TAB).type("s");
+  assert.equal(box.text, "cd pro");
+  assert.equal(box.shows("cd projects/").text, "cd projects/");
+  assert.equal(box.shows("cd projects/s").text, "cd projects/s");
+  // Both are answered: typing is shown at once again.
+  assert.equal(box.type("r").text, "cd projects/sr");
+  // So it is when the key had nothing to change.
+  assert.equal(new Box("ls").key(LEFT).wait(300).type("x").text, "lsx");
+});
+
+test("nothing is guessed while the cursor stands inside the line", () => {
+  const box = new Box("echo one two").key(WORD_LEFT).shows("echo one two", "two").type("X");
+  assert.equal(box.text, "echo one two");
+  assert.equal(box.shows("echo one Xtwo", "two").text, "echo one Xtwo");
+  assert.equal(box.erase().text, "echo one Xtwo");
+});
+
+test("without marks nothing typed is shown, not even for a moment", () => {
+  const box = Box.withoutMarks();
+  for (const ch of "hunter2") {
+    assert.equal(box.type(ch).text, "");
+    assert.equal(box.shows(null).text, "");
+  }
+});
+
+test("a line that never shows up is found unreadable", () => {
+  const box = new Box();
+  for (let i = 0; i < 3; i++) {
+    assert.equal(box.line.unreadable, false);
+    box.type("ab").shows("");
+  }
+  assert.equal(box.line.unreadable, true);
+
+  // An empty line is no proof when it is empty for a reason.
+  const deleted = new Box();
+  const cut = new Box();
+  const searched = new Box().key(CTRL_R);
+  // Nor is it when only the last character has not come up yet: something
+  // else may have been written meanwhile.
+  const behind = new Box();
+  for (let i = 0; i < 9; i++) {
+    deleted.type("ab").erase(4).shows("");
+    cut.type("ab").key(CTRL_W).shows("");
+    searched.type("zz").shows("");
+    behind.type("a").shows("");
+  }
+  for (const box of [deleted, cut, searched, behind]) assert.equal(box.line.unreadable, false);
+});
+
+test("an echo that is slow to come is not one that stays away", () => {
+  const box = new Box();
+  for (const word of ["ech", "o o", "ne ", "two", " th", "ree"]) box.type(word).showsStill("");
+  assert.equal(box.line.unreadable, false);
+  assert.equal(box.text, "echo one two three");
+  assert.equal(box.shows("e").shows("echo one two three").text, "echo one two three");
+  // A look in between at which nothing was new does not start the count again.
+  const silent = new Box();
+  for (let i = 0; i < 3; i++) silent.type("a").showsStill("").type("b").shows("");
+  assert.equal(silent.line.unreadable, true);
+});
+
+test("a line that comes into view after all is read again", () => {
+  const unreadable = (): Box => {
+    const box = new Box().type("ab").shows("").type("cd").shows("").type("ef").shows("");
+    assert.equal(box.line.unreadable, true);
+    // The shell's own prompt is in view now, and the box holds nothing.
+    assert.equal(box.text, "");
+    assert.equal(box.type("gh").text, "");
+    assert.equal(box.shows("").line.unreadable, true);
+    return box;
+  };
+  const late = unreadable().shows("abcdefgh");
+  assert.equal(late.line.unreadable, false);
+  assert.equal(late.text, "abcdefgh");
+  assert.equal(late.type("i").text, "abcdefghi");
+  // The next command's line is a new chance.
+  const next = unreadable().enter();
+  next.starts();
+  assert.equal(next.ends().shows("").line.unreadable, false);
+  assert.equal(next.type("l").text, "l");
+});
+
+// ------------------------------------------------------- history search
+
+test("during a history search only the shell's line is shown", () => {
+  // zsh: the line shows the match.
+  const zsh = new Box().key(CTRL_R);
+  zsh.type("f").shows("echo fixed", "fixed");
+  assert.equal(zsh.type("i").text, "echo fixed");
+  assert.equal(zsh.type("x").shows("echo fixed", "fixed").text, "echo fixed");
+  assert.equal(zsh.erase().text, "echo fixed");
+  // bash: the line is the search.
+  const bash = new Box().key(CTRL_R).shows("(reverse-i-search)`': ");
+  assert.equal(bash.type("f").text, "(reverse-i-search)`': ");
+});
+
+test("a search goes on through its own keys and ends with any other", () => {
+  for (const key of [CTRL_R, "\x13", "\x17", "\x16", "\x0c", "\b", "\x19", "\x1b\x7f"]) {
+    const box = new Box().key(CTRL_R).key(key).wait(300).type("x");
+    assert.equal(box.text, "", JSON.stringify(key));
+  }
+  for (const key of [CTRL_G, "\x1b[C", UP, "\x05", TAB, CTRL_C]) {
+    const box = new Box("ls").key(CTRL_R).key(key).wait(300).type("x");
+    assert.equal(box.text, "lsx", JSON.stringify(key));
+  }
+});
+
+test("after a bare Escape nothing is guessed until the next prompt", () => {
+  // In vi mode the letters after it are commands.
+  const box = new Box("echo a").key(ESCAPE).wait(5000).type("i");
+  assert.equal(box.text, "echo a");
+  box.enter();
+  box.starts();
+  box.ends().shows("");
+  assert.equal(box.type("l").text, "l");
+  // Enter on an empty line brings a new prompt as well, and so does Control+C.
+  assert.equal(new Box("").key(ESCAPE).enter().type("l").text, "l");
+  assert.equal(new Box("").key(ESCAPE).key(CTRL_C).type("l").text, "l");
+});
+
+// --------------------------------------------------- naming the command
+
+test("the line is the command's name as soon as Enter is pressed", () => {
+  assert.deepEqual(new Box().type("ls -la").enter().names, ["ls -la"]);
+  assert.deepEqual(new Box("ls -la").enter().names, ["ls -la"]);
+  assert.deepEqual(new Box().type("ls").shows("l").type(" /").enter().names, ["ls /"]);
+  assert.deepEqual(new Box("lsx").erase().enter().names, ["ls"]);
+  assert.deepEqual(new Box("").enter().names, []);
+  assert.deepEqual(new Box("").type("  ").enter().names, []);
+});
+
+test("a line the box does not know for certain names nothing", () => {
+  // A key is on its way to the shell, or its answer on the way back.
+  assert.deepEqual(new Box("ls").key(TAB).enter().names, []);
+  assert.deepEqual(new Box("").key(UP).enter().names, []);
+  assert.deepEqual(new Box("").key(UP).key(UP).shows("make test").enter().names, []);
+  assert.deepEqual(new Box("a b", "b").type("X").enter().names, []);
+  // It has been answered, with another line or with another place for the cursor.
+  assert.deepEqual(new Box("ls").key(TAB).shows("ls notes").enter().names, ["ls notes"]);
+  assert.deepEqual(new Box("").key(UP).shows("make test").enter().names, ["make test"]);
+  assert.deepEqual(new Box("a b").key(WORD_LEFT).shows("a b", "b").enter().names, ["a b"]);
+  // The echo of what was typed before the key is not the answer to it.
+  const late = new Box("cd ").type("pro").key(TAB).shows("cd pr").shows("cd pro");
+  assert.deepEqual(late.enter().names, []);
+  // A key that changes nothing is not waited for forever.
+  assert.deepEqual(new Box("ls").key(LEFT).wait(1999).enter().names, []);
+  assert.deepEqual(new Box("ls").key(LEFT).wait(2000).enter().names, ["ls"]);
+  // The terminal shows something else, or shows nothing of what was typed.
+  assert.deepEqual(new Box("ls").type(" -a").shows("cat").enter().names, []);
+  assert.deepEqual(new Box("").type("hunter2").wait(2000).shows("").enter().names, []);
+});
+
+test("a line of which only a part is in view names nothing", () => {
+  // It wraps or has several rows, or a menu is drawn below it.
+  assert.deepEqual(new Box("cd projects/").enter(false).names, []);
+});
+
+test("what stands behind the cursor is the user's only if the cursor was moved", () => {
+  // A suggestion, or a prompt on the right.
+  const typed = new Box().type("l").shows("ls -la /srv", "s -la /srv");
+  assert.deepEqual(typed.enter().names, ["l"]);
+  assert.equal(new Box("        12:30", "        12:30").line.empty, true);
+  assert.equal(new Box("ls      12:30", "      12:30").line.empty, false);
+  const moved = new Box("ls -la").key(CTRL_A).shows("ls -la", "ls -la");
+  assert.deepEqual(moved.enter().names, ["ls -la"]);
+  // On an empty line a key has nowhere to move it.
+  const empty = new Box().key(ESCAPE).key(LEFT).type("l").shows("l       main", "       main");
+  assert.deepEqual(empty.enter().names, ["l"]);
+});
+
+test("a search names nothing: its line is not the command", () => {
+  const bash = new Box().key(CTRL_R).type("fix").shows("(reverse-i-search)`fix': echo fixed", "echo fixed");
+  assert.deepEqual(bash.wait(5000).enter().names, []);
+  const zsh = new Box().key(CTRL_R).type("ech").shows("echo fixed", "echo fixed");
+  assert.deepEqual(zsh.wait(5000).enter().names, []);
+});
+
+test("a search that Enter only answers names nothing, and the line it found does", () => {
+  // bash asks for the text of the search on Option+P, on the line itself.
+  for (const key of ["\x1bp", "\x1bn"]) {
+    const bash = new Box("ec").key(key).shows(":").type("one").shows(":one").wait(5000).enter();
+    assert.deepEqual(bash.names, []);
+    bash.stays({ wrote: true, line: "echo one" }, 151).shows("echo one").enter();
+    assert.deepEqual(bash.names, ["echo one"]);
+    assert.equal(bash.starts(), "echo one");
+  }
+  // In vi mode a slash or a question mark behind Escape asks for it.
+  for (const asked of ["/one", "?one"]) {
+    const vi = new Box("ec").key(ESCAPE).type(asked).shows(asked).wait(5000).enter();
+    assert.deepEqual(vi.names, []);
+    vi.stays({ wrote: true, line: "echo one" }, 151).shows("echo one").enter();
+    assert.deepEqual(vi.names, ["echo one"]);
+  }
+  // Without Escape it is a path.
+  assert.deepEqual(new Box("/bin/ls").enter().names, ["/bin/ls"]);
+});
+
+test("one prompt gives one name, however many lines the command has", () => {
+  const box = new Box().type("for i in 1 2; do").enter();
+  box.stays({ wrote: true, rowsBelow: 1, column: 5 }, 150).shows("");
+  assert.equal(box.type("echo $i").text, "echo $i");
+  box.enter().stays({ wrote: true, rowsBelow: 1, column: 5 }, 150).shows("");
+  // An empty line in between is part of the command too.
+  box.enter().stays({ wrote: true, rowsBelow: 1, column: 5 }, 150).shows("");
+  box.type("done").enter();
+  assert.deepEqual(box.names, ["for i in 1 2; do"]);
+  assert.equal(box.starts(), "for i in 1 2; do");
+  box.ends().shows("").type("echo after").enter();
+  assert.deepEqual(box.names, ["for i in 1 2; do", "echo after"]);
+});
+
+test("a further line of a command never names it", () => {
+  // The first line was not certain when it was sent.
+  const box = new Box("for i in on").key(TAB).enter();
+  box.stays({ wrote: true, rowsBelow: 1, column: 5 }, 150).shows("").type("echo $i").enter();
+  assert.deepEqual(box.names, []);
+  assert.equal(box.starts(), "");
+});
+
+test("Control+C gives the line up as soon as the shell has", () => {
+  const box = new Box("ls").key(CTRL_C).type("p");
+  assert.equal(box.text, "ls");
+  assert.equal(box.shows("").shows("p").text, "p");
+  // An Enter that overtakes the answer names nothing.
+  assert.deepEqual(new Box("ls").key(CTRL_C).enter().names, []);
+});
+
+test("Control+C gives the line up, and the next one has a name of its own", () => {
+  const box = new Box().type("for i in 1 2; do").enter();
+  box.stays({ wrote: true, rowsBelow: 1, column: 5 }, 150).shows("");
+  box.key(CTRL_C).shows("").type("ls").enter();
+  assert.deepEqual(box.names, ["for i in 1 2; do", "ls"]);
+  assert.equal(box.starts(), "ls");
+});
+
+test("the running command takes the name once", () => {
+  const box = new Box().type("sleep 5").enter();
+  assert.equal(box.starts(), "sleep 5");
+  assert.equal(box.line.name, "");
+  // Started by something else than an Enter in the box.
+  box.ends().shows("ls");
+  assert.equal(box.starts(), "");
+});
+
+test("a command that did not run leaves its name to no other", () => {
+  // The shell would not run the line.
+  const refused = new Box("echo )").enter().stays({ wrote: true, prompted: true }, 101);
+  assert.equal(refused.starts(), "");
+  // It only expanded the line.
+  const kept = new Box("sudo !!").enter().stays({ wrote: true, line: "sudo apt update" }, 151);
+  assert.equal(kept.starts(), "");
+  // One whose start is very late has its name.
+  const late = new Box("sleep 1").enter().stays({ line: "sleep 1" }, 2001);
+  assert.equal(late.line.waiting, false);
+  assert.equal(late.starts(), "sleep 1");
+});
+
+// ------------------------------------------------------------ after Enter
+
+test("what is typed after Enter is not shown and names nothing, a password above all", () => {
+  const box = new Box("read -s x").type("; cat").enter();
+  box.type("hunter2").erase().key(TAB).key(CTRL_C);
+  assert.equal(box.line.waiting, true);
+  assert.equal(box.text, "read -s x; cat");
+  // What was typed before the Enter is still being echoed.
+  for (const line of ["read -s x;", "read -s x; c", "read -s x; ca", "read -s x; cat"]) {
+    box.stays({ wrote: true, line }, 400);
+    assert.equal(box.line.waiting, true, line);
+    assert.equal(box.text, "read -s x; cat", line);
+  }
+  box.type("hunter2").enter();
+  assert.deepEqual(box.names, ["read -s x; cat"]);
+  assert.equal(box.starts(), "read -s x; cat");
+  assert.equal(box.text, "");
+  assert.equal(box.ends().text, "");
+  assert.equal(box.shows("").text, "");
+});
+
+test("a program that has started leaves nothing behind in the box", () => {
+  const box = new Box("vim").type(" x");
+  box.starts();
+  assert.equal(box.text, "");
+  box.type("secret").shows("secret");
+  assert.equal(box.text, "");
+  box.enter();
+  assert.deepEqual(box.names, []);
+  assert.equal(box.ends().text, "");
+});
+
+test("a report that changes nothing leaves the line alone", () => {
+  // The tracker reports every change to a block, not only starts and ends.
+  const box = new Box("ls").type(" -a");
+  box.line.program(false);
+  assert.equal(box.text, "ls -a");
+  box.enter();
+  box.line.program(false);
+  assert.equal(box.line.waiting, true);
+  assert.deepEqual(box.names, ["ls -a"]);
+  assert.equal(box.starts(), "ls -a");
+});
+
+test("a command whose start mark is late is taken to run, under its name", () => {
+  const box = new Box("sleep 1").enter();
+  assert.equal(box.look({}), 250);
+  assert.equal(box.stays({}, 249).line.presumed, "");
+  box.wait(1);
+  assert.equal(box.line.presumed, "sleep 1");
+  assert.equal(box.look({}), 1750);
+  box.stays({}, 1000);
+  assert.equal(box.line.waiting, true);
+  assert.equal(box.line.presumed, "sleep 1");
+  assert.equal(box.starts(), "sleep 1");
+  assert.equal(box.line.presumed, "");
+  // Nor is there one while the terminal looks as if the line had not run.
+  const second = new Box("echo 'a").enter().stays({}, 200);
+  second.stays({ wrote: true, rowsBelow: 1, column: 7 }, 60);
+  assert.equal(second.line.waiting, true);
+  assert.equal(second.line.presumed, "");
+  // A line that is not certain is not called a running command.
+  assert.equal(new Box("cd pro").key(TAB).enter().stays({}, 1000).line.presumed, "");
+  // Nor is a further line of a command, which seldom is the last one.
+  const loop = new Box("for i in 1 2; do").enter();
+  loop.stays({ wrote: true, rowsBelow: 1, column: 5 }, 150).shows("").type("echo $i").enter();
+  assert.equal(loop.stays({}, 1000).line.presumed, "");
+  assert.equal(loop.text, "echo $i");
+});
+
+test("a command that was over at once has run", () => {
+  // The panel sees the marks of its start and its end together.
+  const box = new Box("true").enter();
+  assert.equal(box.look({ ran: true, prompted: true, wrote: true, rowsBelow: 1 }), null);
+  assert.equal(box.line.waiting, false);
+  assert.equal(box.shows("").type("l").text, "l");
+});
+
+test("the next line of a command is typed like the first", () => {
+  const box = new Box("echo 'a").enter();
+  // The line break alone proves nothing: the command's start mark follows it.
+  box.stays({ wrote: true, rowsBelow: 1, column: 0 }, 500);
+  assert.equal(box.line.waiting, true);
+  box.stays({ wrote: true, rowsBelow: 1, column: 7 }, 99);
+  assert.equal(box.line.waiting, true);
+  box.stays({ wrote: true, rowsBelow: 1, column: 8 }, 2);
+  assert.equal(box.line.waiting, false);
+  assert.equal(box.shows("").type("b'").text, "b'");
+});
+
+test("a line the shell will not run brings a new prompt", () => {
+  const box = new Box("echo )").enter();
+  box.stays({ wrote: true, prompted: true, rowsBelow: 2 }, 101);
+  assert.equal(box.line.waiting, false);
+  box.shows("").type("echo ok").enter();
+  assert.deepEqual(box.names, ["echo )", "echo ok"]);
+});
+
+test("a prompt that is drawn again before its command starts is not a new one", () => {
+  const box = new Box("make").enter();
+  box.stays({ wrote: true, prompted: true }, 40);
+  assert.equal(box.line.waiting, true);
+  assert.equal(box.type("x").text, "make");
+  assert.equal(box.starts(), "make");
+});
+
+test("an Enter that a menu took leaves the line where it is", () => {
+  const box = new Box("cd pro").key(TAB).shows("cd projects/").key(TAB).shows("cd prose/");
+  // The menu is drawn below the line.
+  box.enter(false);
+  assert.equal(box.text, "cd prose/");
+  box.stays({ wrote: true, line: "cd prose/" }, 149);
+  assert.equal(box.line.waiting, true);
+  box.stays({ wrote: true, line: "cd prose/" }, 2);
+  assert.equal(box.line.waiting, false);
+  assert.equal(box.text, "cd prose/");
+  assert.equal(box.shows("cd prose/").text, "cd prose/");
+  // The Enter that runs it names it.
+  box.type("x").shows("cd prose/x").enter();
+  assert.deepEqual(box.names, ["cd prose/x"]);
+});
+
+test("an Enter after which the shell has rewritten the line did not run it", () => {
+  const box = new Box("sudo !!").enter();
+  box.stays({ wrote: true, line: "sudo apt update" }, 151);
+  assert.equal(box.line.waiting, false);
+  assert.equal(box.text, "sudo apt update");
+  // A program could have the keyboard after all, so nothing is guessed.
+  assert.equal(box.shows("sudo apt update").type("x").text, "sudo apt update");
+  box.shows("sudo apt updatex").erase().shows("sudo apt update").enter();
+  assert.equal(box.starts(), "sudo apt update");
+});
+
+test("a picker that ends above its own row has put its choice on the line", () => {
+  const box = new Box().key("\x14").type("upd").shows("> upd").enter(false);
+  box.stays({ wrote: true, rowsBelow: -3, line: "sudo apt update" }, 151);
+  assert.equal(box.line.waiting, false);
+  assert.equal(box.text, "sudo apt update");
+});
+
+test("an Enter that nothing answers gives the line back", () => {
+  const box = new Box("ls").enter().type("hunter2").erase();
+  box.stays({ line: "ls" }, 1999);
+  assert.equal(box.line.waiting, true);
+  box.stays({ line: "ls" }, 2);
+  assert.equal(box.line.waiting, false);
+  // What was typed meanwhile is not shown now either.
+  assert.equal(box.text, "ls");
+  assert.equal(box.shows("ls").type("x").text, "ls");
+});
+
+test("a shell whose marks have stopped is not waited for again", () => {
+  const box = new Box("ls");
+  for (let i = 0; i < 2; i++) box.enter().stays({ line: "ls" }, 2001).shows("ls");
+  box.shows("").type("hunter2");
+  assert.equal(box.text, "");
+  box.enter();
+  assert.equal(box.line.waiting, false);
+  assert.deepEqual(box.names, ["ls"]);
+  // A program that takes over the screen can be seen without any mark.
+  box.starts();
+  box.ends().shows("ls").enter();
+  assert.equal(box.line.waiting, false);
+  // The marks are back.
+  box.line.marked();
+  box.starts();
+  box.ends().shows("").type("pwd").enter();
+  assert.equal(box.line.waiting, true);
+  assert.deepEqual(box.names, ["ls", "ls", "pwd"]);
+
+  // Any answer in between starts the count again.
+  const some = new Box("ls").enter().stays({ line: "ls" }, 2001).shows("ls");
+  some.enter().stays({ wrote: true, line: "ls" }, 151).shows("ls");
+  some.enter().stays({ line: "ls" }, 2001).shows("ls");
+  assert.equal(some.enter().line.waiting, true);
+});
+
+test("without marks an Enter is a key like any other", () => {
+  const box = Box.withoutMarks().type("sudo ls").enter();
+  assert.equal(box.line.waiting, false);
+  box.type("hunter2").enter();
+  assert.deepEqual(box.names, []);
+  // Where the line can be read all the same, nobody says who has the
+  // keyboard after it, so what is typed then is not shown.
+  const readable = Box.withoutMarks().shows("sudo ls").enter();
+  assert.equal(readable.line.waiting, false);
+  assert.equal(readable.shows("Password:").wait(5000).type("hunter2").text, "Password:");
+  // The line is gone before its echo was seen.
+  const gone = Box.withoutMarks().shows("").type("ls").enter().shows("");
+  assert.equal(gone.wait(300).text, "");
+});
+
+test("an Enter on an empty line is waited for only if the line may have filled meanwhile", () => {
+  assert.equal(new Box("").enter().line.waiting, false);
+  assert.equal(new Box("").erase(3).key(LEFT).enter().line.waiting, false);
+  assert.equal(new Box("").key(UP).enter().line.waiting, true);
+});
+
+// -------------------------------------------------- where a command begins
+
+test("a slash begins one of the app's commands only on an empty line", () => {
+  const starts = (box: Box): boolean => box.line.empty;
+  assert.equal(starts(new Box("")), true);
+  assert.equal(starts(new Box("ls ")), false);
+  assert.equal(starts(new Box("").type("l")), false);
+  assert.equal(starts(new Box("").type("l").erase()), true);
+  // Keys that leave an empty line empty.
+  assert.equal(starts(new Box("").erase()), true);
+  for (const key of [ESCAPE, LEFT, CTRL_A, CTRL_U, CTRL_C]) {
+    assert.equal(starts(new Box("").key(key)), true, JSON.stringify(key));
+  }
+  // A line from the history is on its way.
+  assert.equal(starts(new Box("").key(UP)), false);
+  // The pattern of a search, the keys of a command that is starting, and a
+  // further line of a command are no place for one.
+  assert.equal(starts(new Box("").key(CTRL_R).wait(5000)), false);
+  assert.equal(starts(new Box("less notes").enter()), false);
+  assert.equal(starts(new Box("").type("ls").enter()), false);
+  const second = new Box("ls \\").enter();
+  second.stays({ wrote: true, rowsBelow: 1, column: 2 }, 150);
+  assert.equal(starts(second.shows("")), false);
+});
+
+test("where the line cannot be read, it is empty until something was sent", () => {
+  const box = Box.withoutMarks();
+  assert.equal(box.line.empty, true);
+  assert.equal(box.type("ls ").shows(null).line.empty, false);
+  assert.equal(box.enter().shows(null).line.empty, true);
+  assert.equal(box.key(UP).line.empty, false);
+  assert.equal(box.key(CTRL_C).line.empty, true);
+  assert.equal(box.key(LEFT).line.empty, true);
+});
