@@ -1356,14 +1356,15 @@ function Workspace({
     }
   }
 
-  function pasteIntoTerminal(sessionId: string, text: string): void {
+  /** Comes back when the text is at the shell, or when it is not going there. */
+  async function pasteIntoTerminal(sessionId: string, text: string): Promise<void> {
     if (!isLive(sessionId)) return;
     // Debounce: macOS may deliver both Edit→Paste and DOM paste / keydown.
     const now = Date.now();
     if (now - lastTerminalPasteAt < 80) return;
     lastTerminalPasteAt = now;
     // A native terminal says itself why a paste did not go through.
-    void pasteTerminalText(sessionId, text).catch(() => undefined);
+    await pasteTerminalText(sessionId, text).catch(() => undefined);
   }
 
   function isEditableField(el: Element | null): boolean {
@@ -1597,7 +1598,7 @@ function Workspace({
         if (terminal) {
           void readClipboardText().then((text) => {
             if (!text) return;
-            pasteIntoTerminal(terminal.sessionId, text);
+            void pasteIntoTerminal(terminal.sessionId, text);
           });
         }
         break;
@@ -2977,7 +2978,7 @@ function Workspace({
       if (inTerminal && wantPaste) {
         event.preventDefault();
         void readClipboardText().then((text) => {
-          if (text) pasteIntoTerminal(inView.sessionId, text);
+          if (text) void pasteIntoTerminal(inView.sessionId, text);
         });
         return;
       }

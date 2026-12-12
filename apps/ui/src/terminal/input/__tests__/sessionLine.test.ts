@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 import type { PasteSource } from "../../paste";
 import type { PromptState } from "../../promptState";
+import type { Answer } from "../completion";
 import { historyOf } from "../history";
 import type { LineEdit } from "../lineText";
 import { insertText, registerLine, SessionLine, type LineAction } from "../sessionLine";
@@ -14,6 +15,7 @@ const PROMPT = "dev:~% ";
 const LEFT = "\x1b[D";
 const RIGHT = "\x1b[C";
 const BACKSPACE = "\x7f";
+const TAB = "\t";
 const COLS = 40;
 
 /**
@@ -98,6 +100,22 @@ function column(text: string): number {
   return x;
 }
 
+/** Until everything that is due at once has run. */
+const tick = (): Promise<void> => new Promise((done) => setTimeout(done));
+
+function answerOf(text: string, shown: string[], total = shown.length): Answer {
+  const start = text.lastIndexOf(" ") + 1;
+  const candidates = shown.map((name) => ({
+    shown: name,
+    written: name.replaceAll(" ", "\\ "),
+    about: "",
+    tag: "",
+  }));
+  return { total, at: { text, caret: text.length }, start, candidates };
+}
+
+const names = ({ candidates }: Answer): string[] => candidates.map(({ shown }) => shown);
+
 class Box {
   readonly shell = new Shell();
   readonly line: SessionLine;
@@ -109,6 +127,16 @@ class Box {
   runs = false;
   /** The app may suggest commands. */
   suggests = true;
+  /** The shell can be asked what there is to complete. */
+  offers = false;
+  /** What it was asked: to complete the line, or to take the candidate of this number. */
+  readonly asked: ("line" | number)[] = [];
+  /** What it had been sent each time before that. */
+  readonly before: string[] = [];
+  /** Whether a question gets to the shell. */
+  reach: () => Promise<boolean> = () => Promise.resolve(true);
+  /** The lists that were opened. */
+  readonly lists: { names: string[]; row: number }[] = [];
   /** The user says yes to the paste that waits. */
   agree: () => Promise<void> = () => Promise.resolve();
   now = 1000;
@@ -122,6 +150,13 @@ class Box {
         reported: () => this.reported,
         runs: () => this.runs,
         send: (bytes) => this.shell.take(bytes),
+        offers: () => this.offers,
+        complete: (choice) => {
+          this.asked.push(choice ?? "line");
+          this.before.push(this.shell.received);
+          return this.reach();
+        },
+        choices: (answer, row) => this.lists.push({ names: names(answer), row }),
         paste: (text, source, prepare) => {
           this.pasted.push({ text, source });
           this.agree = async () => {
@@ -206,6 +241,28 @@ class Box {
   type(text: string): this {
     for (const ch of text) this.do({ kind: "text", text: ch });
     return this;
+  }
+
+  /** A shell that can be asked has `line` at its prompt. */
+  static async asking(t: TestContext, line: string): Promise<Box> {
+    const box = await Box.open(t, line);
+    box.offers = true;
+    return box;
+  }
+
+  /**
+   * The shell reads everything up to the question and answers it: its line is
+   * now `text`, with the cursor at the end, and these are the candidates for
+   * the last word of it.
+   */
+  async says(text: string, shown: string[] = [], total = shown.length): Promise<Answer> {
+    this.shell.answer();
+    this.shell.becomes(text);
+    await this.answer();
+    const answer = answerOf(text, shown, total);
+    this.line.answered(answer);
+    await tick();
+    return answer;
   }
 
   key(bytes: string): this {
@@ -1262,4 +1319,250 @@ test("on a slow way the command that was put on the line is the one that Enter r
   box.shows("echo two", 8);
   await box.settle();
   assert.deepEqual(box.shell.ran, ["echo two"]);
+});
+
+// ---- what the shell has to complete
+
+const CH = ["checkout", "cherry", "cherry-pick"];
+
+test("Tab has the shell complete its line, and opens a list when there is a choice", async (t) => {
+  const box = await Box.asking(t, "git ");
+  box.type("ch").key(TAB);
+  assert.deepEqual([box.asked, box.before], [["line"], ["ch"]], "behind what was typed before");
+  assert.equal(box.line.asks, true);
+  await box.says("git che", CH);
+  box.has("git che", 7);
+  assert.deepEqual(box.lists, [{ names: CH, row: 0 }]);
+  assert.equal(box.line.asks, false);
+  assert.equal(box.shell.received, "ch", "Tab itself is not sent");
+
+  // One candidate, or none: the line is all there is to see.
+  for (const [line, shown] of [["git checkout ", ["checkout"]], ["git ch", []]] as const) {
+    const plain = await Box.asking(t, "git ch");
+    plain.key(TAB);
+    await plain.says(line, [...shown]);
+    plain.has(line, line.length);
+    assert.deepEqual([plain.lists, plain.asked, plain.shell.received], [[], ["line"], ""]);
+  }
+});
+
+test("nothing but Tab asks the shell: no paste, no other key, no text and no report", async (t) => {
+  const box = await Box.asking(t, "git ch");
+  const keys = ["\x1b[Z", "\x1b[A", "\x1b[B", LEFT, RIGHT, BACKSPACE, "\x15", "\x17", "\x0c", "\x03"];
+  for (const key of keys) {
+    box.key(key);
+    await box.settle();
+  }
+  box.type("git ch");
+  await box.settle();
+  for (const text of ["\t", "git ch\t", "\x1b[7701~0;m\x07", "a\nb\t"]) {
+    box.put(0, 0, text);
+    void box.agree();
+    await box.settle();
+  }
+  assert.ok(box.pasted.length >= 4, "and all of them were pasted");
+  // An answer that nobody asked for, and the end of a prompt.
+  for (const names of [CH, ["checkout"], []]) await box.says("git ch", names);
+  box.line.answered(null);
+  box.line.answered(answerOf("rm -rf ", CH));
+  await box.settle();
+  assert.deepEqual([box.asked, box.lists], [[], []]);
+});
+
+test("where the shell cannot be asked, Tab is its own", async (t) => {
+  const not = await Box.open(t, "git ch");
+  not.key(TAB).key(TAB);
+  assert.deepEqual([not.asked, not.shell.received], [[], "\t\t"]);
+
+  // The app finds that out only as it asks.
+  const late = await Box.asking(t, "git ch");
+  late.reach = () => Promise.resolve(false);
+  late.key(TAB).type("x");
+  await late.settle();
+  assert.deepEqual([late.asked, late.lists], [["line"], []]);
+  assert.equal(late.shell.received, "\tx", "in the order of the keys");
+});
+
+test("the question is for the line editor only, and nothing else gets to read it", async (t) => {
+  // The first half of a key, one that quotes the next, and two that open a picker.
+  for (const key of ["\x1b", "\x18", "\x16", "\x14", "\x12"]) {
+    const box = await Box.asking(t, "git ch");
+    box.key(key).key(TAB);
+    assert.deepEqual(box.asked, [], JSON.stringify(key));
+    assert.equal(box.shell.received, `${key}\t`);
+  }
+  const below = await Box.asking(t, "git ch");
+  await below.write("\x1b7\r\n  1/3\r\n> one\x1b8");
+  below.key(TAB);
+  assert.deepEqual([below.asked, below.shell.received], [[], TAB], "something stands below");
+
+  const runs = await Box.asking(t, "cat");
+  runs.do({ kind: "submit", bytes: "\r" });
+  runs.reports("running");
+  runs.shell.received = "";
+  runs.key(TAB);
+  assert.deepEqual([runs.asked, runs.shell.received], [[], TAB], "a command runs");
+});
+
+test("what was typed meanwhile wins over an answer that is late", async (t) => {
+  const box = await Box.asking(t, "git ch");
+  box.key(TAB).type("e");
+  assert.equal(box.shell.received, "", "not in front of the question");
+  await tick();
+  box.type("ck");
+  assert.equal(box.shell.received, "eck", "and not behind the answer");
+  box.line.answered(answerOf("git che", CH));
+  await box.settle();
+  box.has("git check", 9);
+  assert.deepEqual([box.lists, box.asked], [[], ["line"]]);
+
+  // Escape: the list is not wanted any more. The shell gets no key.
+  const gone = await Box.asking(t, "git ch");
+  gone.key(TAB);
+  assert.equal(gone.line.stopAsking(), true);
+  assert.equal(gone.line.stopAsking(), false);
+  await gone.says("git che", CH);
+  gone.has("git che", 7);
+  assert.deepEqual([gone.lists, gone.shell.received], [[], ""]);
+  const refused = await Box.asking(t, "git ch");
+  refused.reach = () => Promise.resolve(false);
+  refused.key(TAB).line.stopAsking();
+  await refused.settle();
+  assert.equal(refused.shell.received, "");
+
+  // A new prompt came instead.
+  const other = await Box.asking(t, "git ch");
+  other.key(TAB);
+  other.line.answered(null);
+  assert.equal(other.line.asks, false);
+  other.line.answered(answerOf("git che", CH));
+  assert.deepEqual(other.lists, []);
+});
+
+test("one question at a time: Tab again is for the list that is to come", async (t) => {
+  const box = await Box.asking(t, "git ch");
+  box.key(TAB).key(TAB).key(TAB);
+  assert.deepEqual(box.asked, ["line"]);
+  await box.says("git che", CH);
+  assert.deepEqual(box.lists, [{ names: CH, row: 2 }]);
+
+  // Nothing to choose the first time: the second Tab completes what came of it.
+  const path = await Box.asking(t, "cat on");
+  path.key(TAB).key(TAB);
+  await path.says("cat one/", ["one/"]);
+  assert.deepEqual(path.asked, ["line", "line"]);
+  await path.says("cat one/", ["aa", "two dirs/"]);
+  assert.deepEqual(path.lists, [{ names: ["aa", "two dirs/"], row: 0 }]);
+});
+
+test("a candidate is put on the line by the shell, and the app types none of it", async (t) => {
+  const box = await Box.asking(t, "git ch");
+  box.key(TAB);
+  const list = await box.says("git che", CH);
+  box.line.pick(list, 1);
+  assert.deepEqual(box.asked, ["line", 2]);
+  await box.says("git cherry ", ["cherry"]);
+  (await box.settle()).has("git cherry ", 11);
+  assert.deepEqual([box.shell.received, box.gaveUp], ["", []]);
+
+  // Something was typed into the word since: the shell is asked again first.
+  const more = await Box.asking(t, "git ch");
+  more.key(TAB);
+  const first = await more.says("git che", CH);
+  more.type("r");
+  more.line.pick(first, 2);
+  assert.deepEqual(more.asked, ["line", "line"]);
+  await more.says("git cherry", ["cherry", "cherry-pick"]);
+  assert.deepEqual(more.asked, ["line", "line", 2], "the number it has in the new list");
+  await more.says("git cherry-pick ", ["cherry-pick"]);
+  (await more.settle()).has("git cherry-pick ", 16);
+  assert.equal(more.lists.length, 1, "no list opens on the way");
+});
+
+test("a directory is taken, and what is in it is asked for", async (t) => {
+  const box = await Box.asking(t, "cat one/");
+  box.key(TAB);
+  const list = await box.says("cat one/", ["aa", "two dirs/"]);
+  box.line.pick(list, 1, true);
+  await box.says("cat one/two\\ dirs/", ["two dirs/"]);
+  assert.deepEqual(box.asked, ["line", 2, "line"]);
+  box.line.answered({ ...answerOf("", ["ab", "three/"]), at: { text: "cat one/two\\ dirs/", caret: 18 } });
+  assert.deepEqual(box.lists.at(-1), { names: ["ab", "three/"], row: 0 });
+
+  // A file has nothing in it.
+  const file = await Box.asking(t, "cat one/");
+  file.key(TAB);
+  file.line.pick(await file.says("cat one/", ["aa", "two dirs/"]), 0, true);
+  await file.says("cat one/aa ", ["aa"]);
+  await file.settle();
+  assert.deepEqual(file.asked, ["line", 1]);
+});
+
+test("a candidate that the shell refuses changes nothing, and an Enter behind it runs nothing", async (t) => {
+  const box = await Box.asking(t, "git ch");
+  box.key(TAB);
+  const list = await box.says("git che", CH);
+  box.line.pick(list, 1);
+  box.type("x").do({ kind: "submit", bytes: "\r" });
+  assert.equal(box.shell.received, "", "what is typed behind it waits");
+  await box.says("git che", []);
+  await box.settle();
+  box.has("git chex", 8);
+  assert.deepEqual([box.shell.ran, box.gaveUp], [[], [true]]);
+
+  // Without one there is nothing to say.
+  const quiet = await Box.asking(t, "git ch");
+  quiet.key(TAB);
+  quiet.line.pick(await quiet.says("git che", CH), 0);
+  await quiet.says("git che", []);
+  (await quiet.settle()).has("git che", 7);
+  assert.deepEqual(quiet.gaveUp, []);
+});
+
+test("an Enter behind a candidate runs the line with it", async (t) => {
+  const box = await Box.asking(t, "git ch");
+  box.key(TAB);
+  box.line.pick(await box.says("git che", CH), 1);
+  box.type("x").do({ kind: "submit", bytes: "\r" });
+  await box.says("git cherry ", ["cherry"]);
+  await box.settle();
+  assert.deepEqual(box.shell.ran, ["git cherry x"]);
+});
+
+test("Control+C reaches the shell while it is asked, and not in front of the question", async (t) => {
+  const box = await Box.asking(t, "git ch");
+  box.key(TAB);
+  await tick();
+  box.key("\x03");
+  assert.equal(box.shell.received, "\x03");
+  assert.equal(box.line.asks, false);
+  box.line.answered(answerOf("git che", CH));
+  assert.deepEqual(box.lists, []);
+
+  const early = await Box.asking(t, "git ch");
+  let arrives = (_: boolean): void => undefined;
+  early.reach = () => new Promise((done) => (arrives = done));
+  early.key(TAB).key("\x03");
+  assert.equal(early.shell.received, "");
+  arrives(true);
+  await tick();
+  assert.equal(early.shell.received, "\x03");
+});
+
+test("a line that the shell does not tell is completed by its own Tab", async (t) => {
+  const box = await Box.asking(t, "git ch");
+  box.key(TAB);
+  box.line.answered({ ...answerOf("", []), total: 0 });
+  assert.deepEqual([box.shell.received, box.lists], [TAB, []]);
+  box.shows("git ch", 6);
+});
+
+test("a shell that never answers has Tab again after a while", async (t) => {
+  const box = await Box.asking(t, "git ch");
+  box.key(TAB);
+  await tick();
+  box.wait(9000).key(TAB);
+  assert.equal(box.shell.received, "");
+  box.wait(1001).key(TAB);
+  assert.deepEqual([box.shell.received, box.asked], [TAB, ["line"]]);
 });

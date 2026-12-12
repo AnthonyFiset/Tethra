@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PastCommand } from "../history";
 import type { KeyAction } from "../keymap";
-import { ageOf, findIn, menuStep, narrow, rowOf, TakingKey } from "../menuModel";
+import { ageOf, choiceStep, findIn, menuStep, narrow, rowOf, TakingKey } from "../menuModel";
 
 const past = (text: string, change: Partial<PastCommand> = {}): PastCommand => ({
   text,
@@ -91,4 +91,40 @@ test("the Enter that took a row does nothing more while it is held", () => {
   taking.took();
   assert.equal(taking.holds(key("keydown", false, "a")), false);
   assert.equal(taking.holds(key("keydown", true)), false);
+});
+
+test("the list of completions keeps Tab, the ends and the right arrow too", () => {
+  const steps: [KeyAction, ReturnType<typeof choiceStep>][] = [
+    [send("\t"), { kind: "choose", row: 2 }],
+    [send("\x1b[Z"), { kind: "choose", row: 0 }],
+    [send("\x1b[B"), { kind: "choose", row: 2 }],
+    [{ kind: "goTo", end: "start", bytes: "\x01" } as KeyAction, { kind: "choose", row: 0 }],
+    [{ kind: "goTo", end: "end", bytes: "\x05" } as KeyAction, { kind: "choose", row: 4 }],
+    [send("\x1b[C"), { kind: "enter" }],
+    [send("\x1bOC"), { kind: "enter" }],
+    [{ kind: "submit", bytes: "\r" }, { kind: "take" }],
+    [send("\x1b"), { kind: "close" }],
+    // It follows what is typed and what is deleted behind the word. Nothing else.
+    [send("\x7f"), { kind: "pass", leaves: false }],
+    [send("\x03"), { kind: "pass", leaves: true }],
+    [send("\x1b[D"), { kind: "pass", leaves: true }],
+    [send("\x15"), { kind: "pass", leaves: true }],
+    [{ kind: "goTo", end: "end", bytes: null } as KeyAction, { kind: "pass", leaves: true }],
+  ];
+  for (const [action, step] of steps) {
+    assert.deepEqual(choiceStep(action, 1, 5), step, JSON.stringify(action));
+  }
+  // Tab goes round, and the arrows stop.
+  assert.deepEqual(choiceStep(send("\t"), 4, 5), { kind: "choose", row: 0 });
+  assert.deepEqual(choiceStep(send("\x1b[Z"), 0, 5), { kind: "choose", row: 4 });
+  assert.deepEqual(choiceStep(send("\x1b[B"), 4, 5), { kind: "choose", row: 4 });
+});
+
+test("another key that took a row is held off in the same way, and only that one", () => {
+  const key = (name: string) => ({ type: "keydown", repeat: true, key: name });
+  const taking = new TakingKey();
+  taking.took("ArrowRight");
+  assert.equal(taking.holds(key("ArrowRight")), true);
+  assert.equal(taking.holds(key("Enter")), false);
+  assert.equal(taking.holds(key("ArrowRight")), false);
 });

@@ -57,7 +57,7 @@ interface TerminalViewProps {
   findOpen?: boolean;
   onFindOpen?: () => void;
   onFindClose?: () => void;
-  onPaste?: (text: string) => void;
+  onPaste?: (text: string) => void | Promise<void>;
   onSplitRight?: () => void;
   onSplitDown?: () => void;
   onClose?: () => void;

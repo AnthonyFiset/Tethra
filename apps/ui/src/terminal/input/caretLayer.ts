@@ -199,6 +199,22 @@ export class CaretLayer {
     else if (top + row > scroller.scrollTop + rows) scroller.scrollTop = top + row - rows;
   }
 
+  /** How far from the left edge of the page the character at `offset` stands. Null when it has no place. */
+  leftOf(offset: number): number | null {
+    let begins = 0;
+    for (const [i, { text }] of this.pieces.entries()) {
+      const at = offset - begins;
+      begins += text.length;
+      const node = this.elements[i]?.firstChild;
+      if (at >= text.length || !node) continue;
+      const character = this.layer.ownerDocument.createRange();
+      character.setStart(node, at);
+      character.setEnd(node, at + 1);
+      return character.getBoundingClientRect().left;
+    }
+    return null;
+  }
+
   /** Something in the line is selected: there is no cursor to see then. */
   selecting(on: boolean): void {
     this.layer.toggleAttribute("data-selecting", on);

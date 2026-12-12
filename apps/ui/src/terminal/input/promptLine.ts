@@ -618,6 +618,18 @@ export class PromptLine {
     return null;
   }
 
+  /**
+   * The shell has said what its line is, and that all keys so far are done. The
+   * terminal may come to show it a moment later.
+   */
+  told(at: LineAt): void {
+    if (!this.editing) return;
+    this.forgetKeys();
+    this.moved = at.caret < at.text.length;
+    if (shows(this.seen, at)) this.seen = { text: at.text, caret: at.caret };
+    else this.guess(at);
+  }
+
   /** The shell has reported something: it does answer. */
   marked(): void {
     this.unansweredEnters = 0;
