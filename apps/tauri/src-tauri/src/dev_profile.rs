@@ -152,14 +152,26 @@ pub fn start(app: &tauri::App, vault: &Vault, manager: &SessionManager) -> Resul
     replace_plugins(app.handle()).map_err(|error| error.to_string())?;
     let window = app.get_webview_window("main").ok_or("no main window")?;
     window
-        .with_webview(|webview| {
-            let hidden =
-                dev_harness::keep_painting(webview.inner() as usize, webview.ns_window() as usize);
-            if let Err(reason) = hidden {
-                refuse(&reason);
+        .with_webview(draw_unseen)
+        .map_err(|error| error.to_string())?;
+    // `stay_unseen` is for every window there will be. This is for each one.
+    let later = tauri::plugin::Builder::<tauri::Wry, Option<serde_json::Value>>::new("dev-windows")
+        .on_webview_ready(|webview| {
+            if let Err(error) = webview.with_webview(draw_unseen) {
+                refuse(&error.to_string());
             }
         })
+        .build();
+    app.handle()
+        .plugin(later)
         .map_err(|error| error.to_string())
+}
+
+fn draw_unseen(webview: tauri::webview::PlatformWebview) {
+    let hidden = dev_harness::keep_painting(webview.inner() as usize, webview.ns_window() as usize);
+    if let Err(reason) = hidden {
+        refuse(&reason);
+    }
 }
 
 /// `localhost` would be answered by whoever listens on `[::1]`, and the page
