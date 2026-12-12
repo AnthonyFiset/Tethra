@@ -52,6 +52,9 @@
 - **Files dropped on a terminal** or on its prompt box become their paths, quoted for the shell. Nothing runs, and on a host the app says that they are paths of this computer.
 - **A link can be opened without the pointer:** Shift+Cmd+O, or Ctrl+Shift+O on Windows and Linux, opens the menu at the link nearest to the cursor.
 - **Several full colors in one sequence** came out wrong: a digit in the middle of it was doubled.
+- **Emoji keep their row in order:** a family, a flag or a skin tone, which is several characters drawn as one, pushed the rest of its line aside. In persistent tabs every emoji now takes the cells that tmux gives it.
+- **No character is lost between two pieces of output:** a dash, a bullet or a quotation mark could be missing where the output happened to be cut in the middle of it.
+- **A screen reader can read the terminal:** VoiceOver and others get its rows and hear new output. Settings has the switch, under Terminal.
 
 ### Hosts
 
@@ -76,6 +79,7 @@
 - **Cmd+W closes one tab,** and none behind an open dialog.
 - **A closed tab can be taken back:** Shift+Cmd+T, or "Reopen" in the notice, brings it back for ten seconds, with the same shell, place and scrollback. New Local Tab, which had that key, is now Shift+Cmd+N.
 - **Closing a tab asks when something runs in it.** On a host with tmux the program can go on without the tab, and the host's card lists what is kept there, to come back to or to end. A shell at its prompt is ended with its tab: it used to stay on the host for good. Settings can answer the question once for all.
+- **Tabs of one computer can be told apart:** beside its name the list shows what runs in a tab, in the words of the program if it has a title, and at the prompt the directory it is in.
 
 ### Splits
 
@@ -88,12 +92,15 @@
 - **Fonts:** Settings lists the fixed-width fonts of this computer, and any other can be typed by its name; size, line height and weight are beside it. A font that is not installed, or whose letters differ in width, is refused with the reason.
 - **Text that cannot be read is corrected:** the terminal's own sixteen colors keep a minimum contrast, also in front of each other, as in a black `FAIL` on red. Settings has the strength.
 - **Italic text** has the italic letters of JetBrains Mono. It was drawn slanted.
+- **A caret that can be seen:** the bar is two pixels wide instead of one, and the scrollbar widens under the pointer.
+- **SF Mono,** the Mac's own terminal font, can be chosen by its name.
 
 ### Settings
 
 - **Font size 13 and line height 1.25 can be chosen again:** both were turned into 12.5 and 1 every time they were read. Settings also shows the values in use, after a zoom with the keyboard too, and line height moves in steps of 0.05.
 - **Changes reach every open terminal, in every window:** a terminal in another window kept its old font, line height, cursor and scrollback until something there applied the settings again.
 - **Settings keeps the keyboard while it works:** checking for updates or changing the window material used to drop the focus, and the next key could land in the terminal behind the dialog.
+- **Narrow windows give the terminal their whole width:** the list of sessions lies over it when it is asked for, with Cmd+B or its button, and goes again with a choice, Esc or a click beside it. The window goes down to 420 pixels.
 
 ### Vault
 
