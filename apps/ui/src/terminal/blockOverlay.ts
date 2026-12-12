@@ -33,9 +33,11 @@ document.addEventListener("focusin", (event) => {
 let lastUsed: OverlayHost | null = null;
 
 function onKeyDown(event: KeyboardEvent): void {
+  const found = keyboardIn(event.target);
+  // The key is not for a session the user does not look at.
+  if (found?.host.layer.letGoUnseen()) return;
   pressFocusedButton(event);
   if (event.defaultPrevented) return;
-  const found = keyboardIn(event.target);
   if (found) pressBlockKey(event, keyPlace(found.host, found.at));
 }
 

@@ -265,6 +265,10 @@ export class FakeElement extends Target {
     return [`<${tag}>`, this.attributes.get("data-button")].filter(Boolean).join(" ");
   }
 
+  blur(): void {
+    if (this.page.activeElement === this) this.page.focus(null);
+  }
+
   focus(): void {
     this.page.focus(this);
   }

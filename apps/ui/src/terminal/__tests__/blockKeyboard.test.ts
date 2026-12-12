@@ -75,6 +75,8 @@ interface Desk {
   typed: string[];
   inserted: string[];
   selection: boolean;
+  /** Whether the pane can be seen, and is not behind another one. */
+  seen: boolean;
   /** Presses keys where the keyboard is. Says whether the last was used. */
   press(...names: string[]): boolean;
   /** The commands that are chosen, and the one the keyboard is at. */
@@ -132,12 +134,11 @@ async function open(t: TestContext, stream = SEVEN, recording = EMPTY): Promise<
     snapshot: (first, last) => getBlockChromeView(sessionId, first, last),
     fullScreen: () => sessionFullScreen(sessionId),
     request: () => {},
-    shown: () => true,
+    shown: () => desk.seen,
     sticky: () => true,
     measure: () => rowsAt(replay.terminal.rows, ROW),
     leave: () => box.focus(),
   });
-  layer.draw();
   box.focus();
   t.after(() => {
     free();
@@ -152,6 +153,7 @@ async function open(t: TestContext, stream = SEVEN, recording = EMPTY): Promise<
     typed,
     inserted,
     selection: false,
+    seen: true,
     press(...names) {
       let used = false;
       for (const name of names) {
@@ -182,6 +184,7 @@ async function open(t: TestContext, stream = SEVEN, recording = EMPTY): Promise<
     },
     options: () => page.all(".tethra-block-option").map((el) => el.getAttribute("aria-label") ?? ""),
   };
+  layer.draw();
   return desk;
 }
 
@@ -578,4 +581,20 @@ test("a command of which nothing is known can be chosen, and only its output cop
   await settled();
   assert.deepEqual(copied, []);
   endChoice(replay.sessionId);
+});
+
+test("blocks behind the home view or another tab do not keep the keyboard", async (t) => {
+  const desk = await open(t);
+  const { press, layer, page } = desk;
+  assert.equal(layer.letGoUnseen(), false);
+  for (const way of [["Meta+ArrowUp"], ["Meta+ArrowUp", "Tab"]]) {
+    press(...way);
+    assert.equal(layer.letGoUnseen(), false);
+    desk.seen = false;
+    assert.ok(layer.letGoUnseen(), way.join());
+    sameElement(page.activeElement, page.body);
+    assert.equal(layer.letGoUnseen(), false);
+    desk.seen = true;
+    desk.box.focus();
+  }
 });

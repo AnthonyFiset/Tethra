@@ -631,6 +631,9 @@ export interface BlockLayer extends BlockSurface {
   seen(): boolean;
   /** The terminal's rows may read differently than they did. */
   forget(): void;
+  /** Takes the keyboard away from blocks that nobody sees any more: their pane
+   * went behind the home view or another tab. Returns whether it did. */
+  letGoUnseen(): boolean;
   clear(): void;
   dispose(): void;
 }
@@ -1109,6 +1112,12 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     seen: shown,
     forget: () => grid.forget(),
     clear,
+    letGoUnseen() {
+      const active = document.activeElement as HTMLElement | null;
+      if (!root.el.contains(active) || shown()) return false;
+      active?.blur();
+      return true;
+    },
     dispose() {
       for (const stop of stopListening) stop();
       stopClock();
