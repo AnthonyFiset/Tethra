@@ -140,6 +140,9 @@ export type CreateWebviewWindowOptions = {
   backgroundColor?: string;
   visible?: boolean;
   transparent?: boolean;
+  titleBarStyle?: "visible" | "transparent" | "overlay";
+  hiddenTitle?: boolean;
+  trafficLightPosition?: { x: number; y: number };
 };
 
 export type MaterialCapabilities = {
@@ -1891,18 +1894,23 @@ export function onCurrentWebviewCloseRequested(
   return Promise.resolve(() => undefined);
 }
 
-const openedWindows: string[] = [];
+const openedWindows: { label: string; options: CreateWebviewWindowOptions }[] = [];
 
 export async function createWebviewWindow(
   label: string,
-  _options: CreateWebviewWindowOptions,
+  options: CreateWebviewWindowOptions,
 ): Promise<void> {
-  openedWindows.push(label);
+  openedWindows.push({ label, options });
 }
 
 /** Mock only: the labels of the windows that the app has opened, in order. */
 export function mockOpenedWindows(): string[] {
-  return [...openedWindows];
+  return openedWindows.map(({ label }) => label);
+}
+
+/** Mock only: what the app has asked for the last window it opened. */
+export function mockWindowOptions(): CreateWebviewWindowOptions | undefined {
+  return openedWindows.at(-1)?.options;
 }
 
 export async function activateWindowChrome(): Promise<void> {}

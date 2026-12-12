@@ -1,6 +1,7 @@
 import { getVersion, setTheme } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen as listenInPage, type UnlistenFn } from "@tauri-apps/api/event";
+import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   WebviewWindow,
@@ -994,6 +995,10 @@ export type CreateWebviewWindowOptions = {
   visible?: boolean;
   /** Required for opt-in materials (Track B); opaque CSS is the default look. */
   transparent?: boolean;
+  /** Mac only: the page reaches up to the top of the window, behind its three buttons. */
+  titleBarStyle?: "visible" | "transparent" | "overlay";
+  hiddenTitle?: boolean;
+  trafficLightPosition?: { x: number; y: number };
 };
 
 /** Create a secondary webview window and wait until it is ready. */
@@ -1001,8 +1006,10 @@ export async function createWebviewWindow(
   label: string,
   options: CreateWebviewWindowOptions,
 ): Promise<void> {
+  const { trafficLightPosition: lights, ...rest } = options;
   const window = new WebviewWindow(label, {
-    ...options,
+    ...rest,
+    ...(lights && { trafficLightPosition: new LogicalPosition(lights.x, lights.y) }),
     visible: options.visible ?? false,
   });
   await new Promise<void>((resolve, reject) => {

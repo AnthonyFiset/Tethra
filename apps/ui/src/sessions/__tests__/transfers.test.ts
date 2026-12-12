@@ -1,9 +1,10 @@
 // How a tab gets from one window to another (../../terminal/windows.ts) when a
 // lock comes in between, and what the code outside React knows of a lock.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { markTerminalEvents, mockOpenedWindows } from "../../lib/ipc.mock";
+import { markTerminalEvents, mockOpenedWindows, mockWindowOptions } from "../../lib/ipc.mock";
 import {
   type TabSource,
   type TabTarget,
@@ -12,6 +13,7 @@ import {
   heldByLock,
   moveTabsToNewWindow,
   openTransferInbox,
+  openWorkspaceWindow,
   receiveTransfers,
   sendTabs,
   workspaceBus,
@@ -167,6 +169,16 @@ test("a tab is in its window until the new one has it, however long that takes",
   assert.equal(over, false);
   assert.deepEqual(other.heard, []);
   other.close();
+});
+
+test("a further window has the title bar of the first one", async () => {
+  const [first] = JSON.parse(readFileSync("apps/tauri/src-tauri/tauri.conf.json", "utf8")).app.windows;
+  await openWorkspaceWindow();
+  const further = mockWindowOptions()!;
+  assert.equal(further.titleBarStyle, first.titleBarStyle.toLowerCase());
+  for (const key of ["hiddenTitle", "trafficLightPosition", "minWidth", "minHeight", "transparent"] as const) {
+    assert.deepEqual(further[key], first[key], key);
+  }
 });
 
 test("a window that closes does not wait for ever, and what it keeps nobody else takes", async () => {

@@ -91,6 +91,11 @@ export async function openWorkspaceWindow(): Promise<string> {
     focus: true,
     backgroundColor: SOLID[currentTheme().def.appearance].base,
     transparent: true,
+    // As the first window has it in tauri.conf.json. Without it a Mac puts a
+    // title bar of its own above the one of the app.
+    titleBarStyle: "overlay",
+    hiddenTitle: true,
+    trafficLightPosition: { x: 18, y: 20 },
   });
   return label;
 }
