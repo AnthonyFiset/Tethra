@@ -237,6 +237,26 @@ async fn a_host_that_cannot_be_asked_leaves_the_question_open() {
     assert!(told.elapsed() < SOON, "{:?}", told.elapsed());
 }
 
+/// Where `MaxSessions` is 1 there is no room for the question until the server
+/// has noticed that the terminal's channel is closed.
+#[tokio::test]
+async fn a_host_that_has_no_room_yet_is_asked_again() {
+    let (server, _manager, mut pty) = one_terminal(Some(NAME)).await;
+    server.stand_in("has-session", "exit 0").await;
+    server.refuse_channels();
+    server.terminal().await.exit(0).await;
+    let make_room = async {
+        while server.seen().refused_channels() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        server.allow_channels();
+    };
+
+    let (end, ()) = tokio::join!(end_of(&mut pty), make_room);
+
+    assert_eq!(end, exited(Some(0), None, Some(true)));
+}
+
 /// The app may be slower than the host. Whatever was printed before the end
 /// is still delivered, all of it, and only then the reason.
 #[tokio::test]

@@ -308,6 +308,11 @@ impl TestServer {
         self.reach.full.store(true, Ordering::SeqCst);
     }
 
+    /// Further channels are taken again.
+    pub(crate) fn allow_channels(&self) {
+        self.reach.full.store(false, Ordering::SeqCst);
+    }
+
     /// From now on every command is turned down, as by a host that only
     /// carries files.
     pub(crate) fn refuse_commands(&self) {
