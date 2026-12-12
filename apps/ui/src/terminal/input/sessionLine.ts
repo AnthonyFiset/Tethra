@@ -23,6 +23,7 @@ import type { IMarker, Terminal } from "@xterm/xterm";
 import type { PasteSource } from "../paste";
 import type { PromptState } from "../promptState";
 import { PASTE_START_MARKER } from "../pure/ptyText";
+import { historyOf } from "./history";
 import type { KeyAction } from "./keymap";
 import {
   editedAt,
@@ -38,6 +39,7 @@ import { LinePlace, type SeenLine } from "./linePlace";
 import { asTyped, edited, type LineEdit } from "./lineText";
 import { localStep, matchLocal, type LocalCommand } from "./localCommands";
 import { outcomeOfKey, PromptLine } from "./promptLine";
+import { suggest, takenBy } from "./suggest";
 
 const BACKSPACE = "\x7f";
 const TO_START = "\x15";
@@ -102,6 +104,8 @@ export interface LineHost {
   paste(text: string, source: PasteSource, prepare?: () => Promise<void>): void;
   /** The command that is about to run. */
   named(command: string): void;
+  /** The user wants to be shown how a command they ran before goes on. */
+  suggests(): boolean;
   /** Puts the shell's own prompt in view, or covers it again. */
   uncover(uncovered: boolean): void;
   /** One of the app's own commands was entered. */
@@ -114,7 +118,7 @@ export interface LineHost {
 
 /** What the box shows. */
 export interface LineView extends LineAt {
-  /** What the shell suggests behind the line. */
+  /** What the shell suggests behind the line, or the app. No part of the line. */
   suggestion: string;
   /**
    * The shell shows something below the line, a menu as a rule. Nothing may
@@ -188,6 +192,12 @@ export class SessionLine {
   /** What was typed of one of the app's own commands ("/clear"). The shell has none of it. */
   private typedLocal: string | null = null;
   private waiting: Waiting[] = [];
+  /** What the app suggests behind `line`. */
+  private offered: { line: string; rest: string } | null = null;
+  /** Takes the last command out of what may be suggested. */
+  private takeBack: () => void = () => undefined;
+  /** The app types one of its own commands. */
+  private byApp = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -210,7 +220,7 @@ export class SessionLine {
     const { typedLocal: local, line } = this;
     if (local !== null) return { text: local, caret: local.length, suggestion: "", below: false };
     const { at } = this.ahead;
-    const suggestion = this.waiting.length > 0 ? "" : line.suggestion;
+    const suggestion = (this.waiting.length > 0 ? "" : line.suggestion) || this.offerAt(at);
     const columns = this.host.terminal()?.cols ?? 0;
     const tall = 2 * (at.text.length + suggestion.length) >= columns;
     return { ...at, suggestion, below: tall && this.place?.nothingBelow() === false };
@@ -266,7 +276,7 @@ export class SessionLine {
     this.uncover(line.unreadable || this.lost(LOST_MS));
     this.advance();
     if (line.doubted || this.lostSince !== null || this.waiting.length > 0) this.lookAgain(LOOK_MS);
-    this.host.changed();
+    this.show();
   }
 
   /** Carries out a key pressed at the prompt. */
@@ -281,7 +291,11 @@ export class SessionLine {
     if (typed !== null) {
       const step = localStep(typed, action);
       this.typedLocal = step.kind === "keep" ? step.typed : null;
-      if (step.kind === "run") this.host.runLocal(step.command);
+      if (step.kind === "run") {
+        this.byApp = true;
+        this.host.runLocal(step.command);
+        this.byApp = false;
+      }
       if (step.kind === "shell") {
         this.act({ kind: "text", text: step.typed });
         if (step.key) this.act(step.key as LineAction);
@@ -293,10 +307,10 @@ export class SessionLine {
       matchLocal(action.text).commands.length > 0
     ) {
       this.typedLocal = action.text;
-    } else {
+    } else if (!this.take(action)) {
       this.act(action);
     }
-    this.host.changed();
+    this.show();
   }
 
   /**
@@ -322,7 +336,7 @@ export class SessionLine {
       const next = edited(local, { ...range, text });
       this.typedLocal = null;
       if (next !== "") this.perform({ kind: "text", text: next });
-      this.host.changed();
+      this.show();
       return true;
     }
     return this.change({ ...range, text });
@@ -333,6 +347,58 @@ export class SessionLine {
     if (this.typedLocal !== null) return false;
     const { at } = this.ahead;
     return at.caret === offset || this.change({ start: offset, end: offset, text: "" });
+  }
+
+  /** Tells the box to show the line, and looks for something to suggest behind it. */
+  private show(): void {
+    this.offered = this.offer();
+    this.host.changed();
+  }
+
+  /**
+   * How a command that was run from here before goes on. Null unless all of
+   * the line is known, the cursor is at its end and the keyboard is on it.
+   */
+  private offer(): { line: string; rest: string } | null {
+    const { line, place, seen, host } = this;
+    const terminal = host.terminal();
+    if (!terminal || !place) return null;
+    const history = historyOf(terminal);
+    if (line.suggestion !== "" && seen.faint > 0) history.shellSuggests = true;
+    if (history.shellSuggests || line.suggestion !== "" || !host.suggests()) return null;
+    if (this.typedLocal !== null || !this.atPrompt || !this.sees || !line.certain) return null;
+    const { at, certain } = this.ahead;
+    const rest = certain ? suggest(at.text, history.commands) : "";
+    // What stands below the line is a menu, and the keys go through that.
+    return rest !== "" && place.nothingBelow() ? { line: at.text, rest } : null;
+  }
+
+  /** The app's suggestion, if the line is still the one it was made for. */
+  private offerAt(at: LineAt): string {
+    const { offered } = this;
+    return offered?.line === at.text && at.caret === at.text.length ? offered.rest : "";
+  }
+
+  /**
+   * Takes over the app's suggestion, or a word of it, if that is what the key
+   * is for and the suggestion is shown.
+   */
+  private take(action: LineAction): boolean {
+    const { at } = this.ahead;
+    const end = at.text.length;
+    const text = takenBy(action, this.offerAt(at));
+    return text !== "" && this.insertText({ start: end, end }, text, "api");
+  }
+
+  /** The shell has reported a prompt, and no command since. */
+  private get atPrompt(): boolean {
+    return this.host.reported().phase === "prompt" && !this.host.runs();
+  }
+
+  /** The terminal shows the line, all of it, and nothing of it is in doubt. */
+  private get sees(): boolean {
+    const { whole, sure, gaps } = this.seen;
+    return whole && sure && gaps.length === 0 && this.lostSince === null && !this.isUncovered;
   }
 
   /** Text that does not go as typed characters. */
@@ -424,7 +490,7 @@ export class SessionLine {
       settle,
     });
     this.advance();
-    this.host.changed();
+    this.show();
     return true;
   }
 
@@ -579,6 +645,11 @@ export class SessionLine {
     const { at, certain } = this.ahead;
     const end = action.end === "start" ? 0 : at.text.length;
     if (action.kind === "goTo") {
+      // Every shell that suggests something takes it over with the arrow.
+      if (action.bytes === null && at.caret === end && this.view.suggestion !== "") {
+        this.act({ kind: "send", bytes: this.arrow("C") });
+        return true;
+      }
       // At the end the key may have a use: taking over what the shell suggests.
       return (at.caret !== end || end === 0) && this.moveTo(end);
     }
@@ -635,8 +706,15 @@ export class SessionLine {
     const watched = line.waiting;
     const whole =
       place !== null && place.see(this.host.readLine()).whole && place.nothingBelow();
+    const { text } = line.shown;
+    const { sees } = this;
     const name = line.enter(reported.phase === "prompt", whole);
     if (name !== null) this.host.named(name);
+    this.takeBack = () => undefined;
+    if (name !== null && terminal && sees && this.atPrompt && !this.byApp && this.host.suggests()) {
+      // With a blank in front of it, it is not to be kept.
+      this.takeBack = historyOf(terminal).note(text.startsWith(name) ? name : text);
+    }
     if (terminal && line.waiting && !watched) {
       this.entered?.row?.dispose();
       this.entered = { row: terminal.registerMarker(0), reported, writes: this.writes };
@@ -707,7 +785,12 @@ export class SessionLine {
     });
     if (again !== null) {
       this.lookAgain(again);
-    } else if (line.goesOn) {
+      return;
+    }
+    // It has not run, or not yet: what was entered is not a whole command.
+    if (line.goesOn || (line.mayObey && line.name === "")) this.takeBack();
+    this.takeBack = () => undefined;
+    if (line.goesOn) {
       // The command goes on in a line of its own, with a prompt of its own.
       place.prompted();
       this.look(place);

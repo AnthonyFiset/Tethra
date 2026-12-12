@@ -255,6 +255,7 @@ export function PromptPanel({
         else void pasteTerminalText(sessionId, text, { source, prepare }).catch(() => undefined);
       },
       named: (command) => noteSubmittedCommand(sessionId, command),
+      suggests: () => getPref("inputSuggestions"),
       uncover: (uncovered) => {
         setUncover(uncovered);
         setUncoverLivePrompt(sessionId, uncovered);
