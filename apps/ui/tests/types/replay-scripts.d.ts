@@ -42,6 +42,11 @@ declare module "*/scripts/replay/scrub.mjs" {
 
 declare module "*/scripts/replay/scenario.mjs" {
   export interface RecipeStep {
+    paste?: string;
+    asks?: boolean;
+    resize?: [number, number];
+    reattach?: boolean;
+    flood?: number;
     label: string;
     key: { key: string; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean } | null;
     sent: string;

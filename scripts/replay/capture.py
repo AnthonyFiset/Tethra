@@ -418,6 +418,11 @@ def stop_child(pid, master):
             time.sleep(0.02)
 
 
+def set_size(fd, size):
+    cols, rows = size
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
 def record(job):
     shell = job["shell"]
     via = job["via"]
@@ -463,16 +468,21 @@ def record(job):
         else:
             env[key] = str(value)
 
-    cols, rows = int(job["cols"]), int(job["rows"])
-    pid, master = pty.fork()
-    if pid == 0:
-        try:
-            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-            os.chdir(home)
-            os.execve(argv[0], argv, env)
-        finally:
-            os._exit(127)
-    os.set_blocking(master, False)
+    size = int(job["cols"]), int(job["rows"])
+
+    def start():
+        pid, master = pty.fork()
+        if pid == 0:
+            try:
+                set_size(0, size)
+                os.chdir(home)
+                os.execve(argv[0], argv, env)
+            finally:
+                os._exit(127)
+        os.set_blocking(master, False)
+        return pid, master
+
+    pid, master = start()
 
     outs = []
     problems = []
@@ -483,7 +493,14 @@ def record(job):
             for index, step in enumerate(job["steps"], 1):
                 data = base64.b64decode(step.get("sent") or "")
                 wait = step.get("wait") or {}
-                if not data and not wait.get("until") and "pause" not in wait:
+                if step.get("resize"):
+                    size = tuple(step["resize"])
+                    set_size(master, size)
+                elif step.get("reattach"):
+                    # tmux keeps the session; the tab is a new client of it.
+                    stop_child(pid, master)
+                    pid, master = start()
+                elif not data and not wait.get("until") and "pause" not in wait:
                     # Nothing was sent and nothing is awaited: the step is a
                     # check point of the replay, the shell is not involved.
                     outs.append(b"")

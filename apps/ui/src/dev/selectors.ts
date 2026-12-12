@@ -9,10 +9,14 @@
 export const SELECTORS = {
   /** A saved host on the launcher; a click opens a session on it. */
   hostCard: "[data-tethra-host-card]",
+  /** On the launcher: opens a terminal on this machine. */
+  localTerminal: 'button[title="Open a terminal on this machine"]',
   /** The command input below the terminal. */
   promptInput: "textarea[data-tethra-prompt-input]",
   /** The element a terminal is drawn into. */
   terminalSurface: "[data-terminal-surface]",
+  /** A question in front of the page, such as the one a paste can ask. */
+  dialog: '[role="dialog"]',
   /** xterm.js: the box that is exactly the rows of the terminal. */
   xtermScreen: ".xterm-screen",
   /** The layer block chrome is drawn into, over the terminal. */

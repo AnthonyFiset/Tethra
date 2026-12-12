@@ -332,7 +332,28 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
     `screen-text`, `tui-owns-screen`; scenarios
     `qa10-killed-in-alternate-screen-*`.
 
-Three more checks came out of building the corpus. `keys-sent`: what the UI
+11. **A flood of output**: while a program prints 500,000 lines as fast as the
+    page takes them, every press of Ctrl+C reaches the shell within 250 ms,
+    and the rows after the flood are the right ones. Checks `answers-keys`,
+    `screen-text`; scenario `flood-zsh`.
+12. **The window changes its width while a command runs**: the rows are broken
+    anew and every header is still on its own prompt. Scenarios
+    `resize-running-*` (alone and inside tmux).
+13. **A tab comes back to its tmux session** after its connection was lost:
+    the app types nothing into the pane, knows whether a command is running
+    there, and the next command has its header. Scenarios `reattach-*`.
+14. **Pastes**: several lines for a shell that would run them one by one are
+    shown and asked about first, and nothing is sent before the answer; a
+    shell or a program that takes a paste as one block gets it without a
+    question, between the bracketed-paste markers. Checks `paste-asks`,
+    `keys-sent`; scenarios `paste-*`.
+15. **Wide characters, combining marks and emoji**, in the prompt and in the
+    command: the input box, the header and the rows show the same text.
+    Scenarios `wide-text-*`. (zsh draws the joiner inside an emoji such as a
+    woman at a computer as `<200d>`. Such a command gets no header, because its
+    rows show another text than the shell reports.)
+
+More checks came out of building the corpus. `keys-sent`: what the UI
 sends to the shell for each key is what the recording was made with (Enter
 is a carriage return, not a line feed), nothing goes there without a key
 except the terminal's own answers to a program, and the UI writes nothing
@@ -371,7 +392,9 @@ passes again the run fails and says so: the fix lands together with the
 edit that turns its scenario into a guard (take the check out of
 `expect.fails`; when none is left, set `expect.status` to `required`).
 
-There is none at the moment.
+| Id | Defect | Scenario |
+|---|---|---|
+| `tmux-resize` | After the window changed its width, tmux draws its screen anew, and the headers of the commands on it are gone: their rows show as the shell drew them | `resize-running-tmux-zsh` |
 
 ### Recording
 

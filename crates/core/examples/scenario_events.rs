@@ -90,13 +90,18 @@ fn wire_event(mark: &ShellMark) -> Value {
 /// The production parser over one recorded stream. The single place that names
 /// the parser, so replacing it is one edit. The terminal gets the bytes
 /// without the key, and that is where a place in the stream counts.
-fn parse_marks(chunks: &[Vec<u8>], mark_key: Option<&str>) -> Vec<Placed> {
+fn parse_marks(chunks: &[Chunk], mark_key: Option<&str>) -> Vec<Placed> {
     let key = mark_key.and_then(MarkKey::from_hex);
     let mut cutter = key.as_ref().map(KeyCutter::new);
-    let mut parser = ShellMarkParser::with_key(key);
+    let mut parser = ShellMarkParser::with_key(key.clone());
     let mut delivered: u64 = 0;
     let mut events = Vec::new();
-    for chunk in chunks {
+    for Chunk { bytes: chunk, anew } in chunks {
+        // A tab that comes back to its tmux session is a new stream.
+        if *anew {
+            cutter = key.as_ref().map(KeyCutter::new);
+            parser = ShellMarkParser::with_key(key.clone());
+        }
         for part in segment(&mut parser, chunk) {
             match part {
                 Segment::Data(range) => match &mut cutter {
@@ -115,9 +120,16 @@ fn parse_marks(chunks: &[Vec<u8>], mark_key: Option<&str>) -> Vec<Placed> {
     events
 }
 
+/// What the shell wrote after one step.
+struct Chunk {
+    bytes: Vec<u8>,
+    /// The tab was opened again before it.
+    anew: bool,
+}
+
 struct Scenario {
     name: String,
-    chunks: Vec<Vec<u8>>,
+    chunks: Vec<Chunk>,
     mark_key: Option<String>,
     recorded: Option<Vec<Placed>>,
 }
@@ -140,7 +152,8 @@ fn load(path: &Path) -> Result<Scenario, String> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(out)
             .map_err(|e| format!("step {index}: \"out\" is not base64: {e}"))?;
-        chunks.push(bytes);
+        let anew = step.get("reattach").and_then(Value::as_bool) == Some(true);
+        chunks.push(Chunk { bytes, anew });
     }
     let mark_key = doc
         .get("markKey")

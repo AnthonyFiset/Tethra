@@ -474,16 +474,13 @@ function pageArgument(scenario) {
   return JSON.stringify({
     scenario: {
       name: scenario.name,
+      shell: scenario.shell,
+      via: scenario.via,
       cols: scenario.cols,
       rows: scenario.rows,
-      steps: scenario.steps.map((step) => ({
-        label: step.label,
-        key: step.key ?? null,
-        local: Boolean(step.local),
-        out: step.out ?? "",
-        box: step.box ?? null,
-        snap: step.snap ?? null,
-      })),
+      // What the shell was sent and how long the recorder waited is not the
+      // page's business; every other field is, also one this file has not heard of.
+      steps: scenario.steps.map(({ sent: _sent, wait: _wait, ...step }) => step),
     },
   });
 }

@@ -30,7 +30,7 @@
 // scripts/replay/scenario.mjs.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -254,7 +254,8 @@ function record(files) {
   }
   // The homes of the recorded shells stand outside this checkout: the hook
   // reports the repository a directory is in, and would report this one.
-  const rigs = mkdtempSync(path.join(os.tmpdir(), "tr-home-"));
+  // Its real path: bash shortens a directory to a tilde only under that one.
+  const rigs = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tr-home-")));
   const python = process.env.PYTHON || "python3";
   let failed = 0;
   try {
@@ -277,7 +278,7 @@ function record(files) {
         // On a host the key is in the command, as the app puts it there.
         markKeyEnv: scenario.via === "direct" ? TEST_MARK_KEY + TEST_OP_TOKEN : null,
         startup: { until: PROMPT_READY, quiet: 300, max: 15000 },
-        steps: steps.map((step) => ({ label: step.label, sent: step.sent, wait: step.wait })),
+        steps: steps.map(({ label, sent, wait, resize, reattach }) => ({ label, sent, wait, resize, reattach })),
       };
       const jobFile = path.join(jobDir, `${scenario.name}.json`);
       const rawFile = path.join(rawDir, `${scenario.name}.json`);
@@ -328,7 +329,7 @@ const isBase64 = (text) => typeof text === "string" && Buffer.from(text, "base64
 
 // What a recorded step holds. "sent" and "out" are decoded and read for private
 // data; bytes in a field this gate has not heard of would go unread.
-const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out"]);
+const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out", "paste", "asks", "resize", "reattach", "flood"]);
 
 // What a scenario holds around its steps (scripts/replay/scenario.mjs says what
 // each field is for). A mistyped one would be skipped without a word, and
@@ -359,7 +360,8 @@ function headProblems(scenario, base, fixtures) {
     if (!["direct", "ssh", "tmux"].includes(scenario.via)) problems.push(`unknown "via" ${JSON.stringify(scenario.via)}`);
     if (!scenario.fixture || !existsSync(path.join(fixtures, String(scenario.fixture)))) problems.push(`no fixture named ${JSON.stringify(scenario.fixture)}`);
     try {
-      expandRecipe(scenario.recipe);
+      const steps = expandRecipe(scenario.recipe);
+      if (scenario.via !== "tmux" && steps.some((step) => step.reattach)) problems.push('only a session "via" tmux is there to come back to');
     } catch (error) {
       problems.push(error.message);
     }
@@ -421,6 +423,7 @@ function scenarioProblems(file, identity, fixtures) {
       problems.push(`step ${index}: "${field}" is not base64`);
       readable = false;
     }
+    if (step.flood && Buffer.from(step.out ?? "", "base64").includes("\x1b]133;")) problems.push(`step ${index}: a flood is a program's output over and over, and this one holds a mark of the shell`);
     for (const field of Object.keys(step)) {
       if (!STEP_FIELDS.has(field)) problems.push(`step ${index}: unknown field ${JSON.stringify(field)}; only "sent" and "out" are decoded and read`);
     }

@@ -34,6 +34,11 @@ interface Step {
   key: { key: string; shiftKey?: boolean } | null;
   out: string;
   box?: string | null;
+  resize?: [number, number];
+  /** The tab was opened again, at its tmux session. */
+  reattach?: boolean;
+  /** How often the output of a program was printed. */
+  flood?: number;
 }
 
 interface PlacedEvent {
@@ -79,6 +84,8 @@ async function settled(terminal: { write(data: string, done: () => void): void }
 
 interface Replayed {
   marks: PlacedEvent[];
+  /** Where in the stream the tab was opened again. */
+  anew: number[];
   finished: BlockChromeEntry[];
 }
 
@@ -89,6 +96,7 @@ async function replay(t: TestContext, scenario: Scenario): Promise<Replayed> {
   assert.ok(feed, "the mock backend offers its feed hook");
 
   const marks: PlacedEvent[] = [];
+  const anew: number[] = [];
   let delivered = 0;
   let sessionId = "";
   const unlisten = await ipc.onTerminalEvent((id, event) => {
@@ -99,19 +107,37 @@ async function replay(t: TestContext, scenario: Scenario): Promise<Replayed> {
   });
   t.after(unlisten);
 
-  ({ sessionId } = await ipc.openTerminal("host-mini", scenario.cols, scenario.rows));
-  const { terminal } = createTerminal(sessionId, { onInput: () => {}, onResize: () => {} });
-  t.after(() => {
+  let [cols, rows] = [scenario.cols, scenario.rows];
+  const close = (): void => {
     disposeBlockTracker(sessionId);
     disposeTerminal(sessionId);
-  });
-  terminal.resize(scenario.cols, scenario.rows);
+  };
+  const open = async () => {
+    if (sessionId) close();
+    ({ sessionId } = await ipc.openTerminal("host-mini", cols, rows));
+    const { terminal } = createTerminal(sessionId, { onInput: () => {}, onResize: () => {} });
+    terminal.resize(cols, rows);
+    return terminal;
+  };
+  let terminal = await open();
+  t.after(close);
 
   let box: string | null = "";
   for (const step of scenario.steps) {
     // The input box reports a command to the block model when Enter is pressed.
     if (step.key?.key === "Enter" && !step.key.shiftKey && box) noteSubmittedCommand(sessionId, box);
     if ("box" in step) box = step.box ?? null;
+    if (step.resize) {
+      [cols, rows] = step.resize;
+      terminal.resize(cols, rows);
+    }
+    if (step.reattach) {
+      terminal = await open();
+      anew.push(delivered);
+    }
+    // More lines than the terminal keeps. They hold no mark, so the places of
+    // those that follow are counted without them.
+    for (let turn = 0; step.flood && turn < 40; turn++) writeTerminal(sessionId, decodeBase64(step.out));
     if (step.out) {
       assert.equal(feed(step.out), true, "the feed hook has a session to write to");
       await settled(terminal);
@@ -121,7 +147,7 @@ async function replay(t: TestContext, scenario: Scenario): Promise<Replayed> {
 
   const snapshot = getBlockChromeSnapshot(sessionId);
   const finished = (snapshot?.blocks ?? []).filter((block) => block.kind !== "active");
-  return { marks, finished };
+  return { marks, anew, finished };
 }
 
 /**
@@ -150,12 +176,16 @@ interface Ran {
   branch: string | null;
 }
 
-/** What the recorded events say of each command that ran, in order. */
-function commandsOf(events: PlacedEvent[]): Ran[] {
+/** What the recorded events say of each command that ran, in order. A tab that
+ * was opened again knows no directory before the shell reports the next one. */
+function commandsOf(events: PlacedEvent[], anew: number[]): Ran[] {
   const ran: Ran[] = [];
   let cwd: string | null = null;
   let branch: string | null = null;
-  for (const { event } of events) {
+  let before = 0;
+  for (const { at, event } of events) {
+    if (anew.some((place) => before <= place && place < at)) cwd = branch = null;
+    before = at;
     if (event.kind === "cwd") cwd = event.path;
     else if (event.kind === "branch") branch = event.name;
     else if (event.kind !== "block") continue;
@@ -165,8 +195,8 @@ function commandsOf(events: PlacedEvent[]): Ran[] {
   return ran;
 }
 
-function checkBlocks(scenario: Scenario, finished: BlockChromeEntry[]): void {
-  const ran = commandsOf(scenario.events);
+function checkBlocks(scenario: Scenario, { finished, anew }: Replayed): void {
+  const ran = commandsOf(scenario.events, anew);
   assert.equal(scenario.expect.commands.length, ran.length, "the scenario lists one command per command that ran");
   // A block whose rows were erased (clear) keeps no line; it is not counted.
   const kept = finished.filter((block) => block.promptLine >= 0);
@@ -215,18 +245,18 @@ test("there are scenarios to replay", () => {
 for (const scenario of scenarios) {
   test(`replay ${scenario.name}`, async (t) => {
     assert.ok(scenario.steps?.length, `nothing is recorded yet; run: node scripts/replay.mjs capture ${scenario.name}`);
-    const { marks, finished } = await replay(t, scenario);
+    const replayed = await replay(t, scenario);
 
-    assert.deepEqual(marks, scenario.events, "the mock backend reads the marks the production parser reads");
+    assert.deepEqual(replayed.marks, scenario.events, "the mock backend reads the marks the production parser reads");
 
     const model = scenario.expect.model ?? "required";
     if (model === "required") {
-      checkBlocks(scenario, finished);
+      checkBlocks(scenario, replayed);
       return;
     }
     let failure: unknown = null;
     try {
-      checkBlocks(scenario, finished);
+      checkBlocks(scenario, replayed);
     } catch (error) {
       failure = error;
     }

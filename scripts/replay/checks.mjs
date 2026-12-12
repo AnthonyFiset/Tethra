@@ -110,12 +110,22 @@ function boxMirror(scenario, report) {
   let judged = 0;
   for (const record of report.steps) {
     const step = scenario.steps[record.step];
-    if (!step.key || typeof step.box !== "string") continue;
+    if (!(step.key || step.paste) || typeof step.box !== "string") continue;
     judged += 1;
     if (record.noBox) reasons.push(`step ${record.step} (${step.label}): there was no input box to type into`);
     else if (!record.boxOk) {
       reasons.push(`step ${record.step} (${step.label}): the input box shows ${text(record.box)}, typed ${text(step.box)}`);
     }
+  }
+  // The box may show a key before the shell has answered it. At a named look it
+  // has come to rest, and what it reads from the terminal says the same.
+  for (const look of looks(report, ["snap"])) {
+    const want = scenario.steps[look.step]?.box;
+    if (typeof want !== "string" || look.state.alternate || !look.box.present) continue;
+    if (look.box.value !== want) reasons.push(`${look.label}: the input box came to rest on ${text(look.box.value)}, typed ${text(want)}`);
+    const { mirror } = look.state;
+    // What may be a command of the app is in the box alone.
+    if (typeof mirror === "string" && !scenario.steps[look.step].local && mirror !== want) reasons.push(`${look.label}: the line read from the terminal is ${text(mirror)}, typed ${text(want)}`);
   }
   if (judged === 0) reasons.push("no key step says what the input box must show");
   return reasons.slice(0, 4);
@@ -142,7 +152,7 @@ function keysSent(scenario, report) {
   let judged = 0;
   for (const record of report.steps) {
     const step = scenario.steps[record.step];
-    if (!step.key || step.local || record.noBox) continue;
+    if (!(step.key || step.paste) || step.local || record.noBox) continue;
     judged += 1;
     if (record.sent !== step.sent) {
       reasons.push(
@@ -152,6 +162,49 @@ function keysSent(scenario, report) {
   }
   if (judged === 0) reasons.push("no key step reached the input box");
   return [...reasons, ...unaskedInput(report)].slice(0, 4);
+}
+
+function pasteAsks(scenario, report) {
+  const reasons = [];
+  let judged = 0;
+  for (const record of report.steps) {
+    const step = scenario.steps[record.step];
+    if (!step.paste) continue;
+    judged += 1;
+    const where = `step ${record.step} (${step.label})`;
+    if (Boolean(record.asked) !== step.asks) {
+      reasons.push(`${where}: the app ${record.asked ? `asked ${text(record.question)}` : "did not ask"} before it pasted, it ${step.asks ? "has to" : "need not"}`);
+    } else if (record.asked) {
+      if (record.sentUnasked !== "") reasons.push(`${where}: ${text(decode(record.sentUnasked))} went to the shell before the question was answered`);
+      for (const line of step.paste.split("\n").filter((each) => each.trim() !== "")) {
+        if (!record.question.includes(line.trim())) reasons.push(`${where}: the question does not show the line ${text(line)}`);
+      }
+    }
+  }
+  if (judged === 0) reasons.push("the scenario pastes nothing");
+  return reasons.slice(0, 4);
+}
+
+// The longest a key may take from the moment it is pressed until it is sent,
+// while a program prints as fast as the page can take it. Above a quarter of a
+// second a person notices.
+const ANSWER_MS = 250;
+
+function answersKeys(scenario, report) {
+  const reasons = [];
+  let judged = 0;
+  for (const record of report.steps) {
+    const step = scenario.steps[record.step];
+    if (!step.flood) continue;
+    const answers = record.answers ?? [];
+    judged += answers.length;
+    const slowest = Math.max(0, ...answers.map((answer) => answer.ms));
+    if (slowest > ANSWER_MS) reasons.push(`step ${record.step} (${step.label}): a key took ${slowest} ms to reach the shell, ${ANSWER_MS} ms is the limit`);
+    const lost = answers.filter((answer) => decode(answer.sent) !== "\x03");
+    if (lost.length > 0) reasons.push(`step ${record.step} (${step.label}): ${lost.length} of ${answers.length} presses of Ctrl+C sent ${text(decode(lost[0].sent))}`);
+  }
+  if (judged === 0) reasons.push("no key was pressed during a flood of output");
+  return reasons;
 }
 
 function slashCommands(scenario, report) {
@@ -453,7 +506,12 @@ function audit(report, kinds) {
       reasons.push(`${look.label}: ${pending} block phases were still queued`);
     }
     const finished = look.state.blocks.filter((block) => block.kind !== "active" && block.promptLine >= 0);
+    // The prompt of a tab that has come back was drawn by tmux, which keeps the
+    // shell's marks to itself: what ran there begins where its output does.
     const live = livePrompts(look);
+    for (const prompt of look.prompts) {
+      if (prompt.a === null && prompt.c !== null) live.push({ prompt, idle: false, first: prompt.c, last: prompt.c });
+    }
     seen += finished.length + live.length;
     let previous = -1;
     for (const block of finished) {
@@ -479,8 +537,12 @@ function audit(report, kinds) {
     }
     const last = look.prompts[look.prompts.length - 1];
     const running = Boolean(last && last.ran && !last.ended);
-    if (look.state.running !== running) {
-      reasons.push(`${look.label}: the block model says a command is ${look.state.running ? "" : "not "}running, the recording says it is ${running ? "" : "not "}`);
+    // After a tab has come back, the model has only the host's word for it until
+    // the shell sends its next mark, and draws no block.
+    const seeded = ["running", "tui"].includes(look.state.model?.seed?.state);
+    const says = look.state.running || seeded;
+    if (says !== running) {
+      reasons.push(`${look.label}: the block model says a command is ${says ? "" : "not "}running, the recording says it is ${running ? "" : "not "}`);
     }
   }
   if (judged.length === 0) reasons.push("no look was taken");
@@ -543,6 +605,8 @@ const CHECKS = {
   "box-mirror": boxMirror,
   "keys-sent": keysSent,
   "slash-commands": slashCommands,
+  "paste-asks": pasteAsks,
+  "answers-keys": answersKeys,
   "no-raw-prompt": noRawPrompt,
   "no-output-cover": noOutputCover,
   "cursor-row": cursorRow,
@@ -580,6 +644,15 @@ export function judge(scenario, report) {
   const named = report.snaps.filter((look) => look.settled === false && look.kind !== "mid");
   if (named.length > 0) {
     return { verdict: "ERROR", reasons: named.map((look) => `the page was still changing at "${look.label}" when the wait ran out`) };
+  }
+
+  // A replay at another width than the recording's says nothing about the UI.
+  for (const look of report.snaps) {
+    const resized = scenario.steps.slice(0, look.step + 1).findLast((step) => step.resize);
+    const cols = resized ? resized.resize[0] : scenario.cols;
+    if (cols !== undefined && look.state.cols !== undefined && look.state.cols !== cols) {
+      return { verdict: "ERROR", reasons: [`the terminal had ${look.state.cols} columns at "${look.label}", the recording ${cols}`] };
+    }
   }
 
   const names = scenario.expect.checks ?? [];

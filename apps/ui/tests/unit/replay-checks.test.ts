@@ -421,6 +421,62 @@ describe("each check fails on what it exists to catch", () => {
   });
 });
 
+test("box-mirror: at a named look the box has come to rest on the line, and so has what it reads", () => {
+  const typed = (value: string, mirror: string | null) => (r: Loose, s: Loose) => {
+    s.steps[3].box = "ls";
+    r.steps[3].box = "ls";
+    eachLook(r, (l) => {
+      l.box.value = value;
+      l.state.mirror = mirror;
+    });
+  };
+  assert.equal(verdictAfter(["box-mirror"], typed("ls", "ls")).verdict, "PASS");
+  assert.equal(verdictAfter(["box-mirror"], typed("ls", null)).verdict, "PASS", "nothing is read from this terminal");
+  failsWith(["box-mirror"], /after ls: the input box came to rest on "s", typed "ls"/, typed("s", null));
+  failsWith(["box-mirror"], /after ls: the line read from the terminal is "s", typed "ls"/, typed("ls", "s"));
+});
+
+describe("what a page is asked besides its keys", () => {
+  const pasted = (record: Loose, asks = true) => (r: Loose, s: Loose) => {
+    s.steps[3] = { label: "paste", key: null, paste: "one\ntwo", asks, sent: b64("one\rtwo"), box: null };
+    r.steps[3] = { step: 3, label: "paste", sent: b64("one\rtwo"), sentUnasked: "", ...record };
+  };
+  const question = { asked: true, question: "Paste 2 lines? 1 one 2 two" };
+
+  test("paste-asks", () => {
+    assert.equal(verdictAfter(["paste-asks"], pasted(question)).verdict, "PASS");
+    assert.equal(verdictAfter(["paste-asks"], pasted({ asked: false }, false)).verdict, "PASS");
+    failsWith(["paste-asks"], /did not ask before it pasted, it has to/, pasted({ asked: false }));
+    failsWith(["paste-asks"], /the app asked "Paste 2 lines\? 1 one 2 two" before it pasted, it need not/, pasted(question, false));
+    failsWith(["paste-asks"], /"one" went to the shell before the question was answered/, pasted({ ...question, sentUnasked: b64("one") }));
+    failsWith(["paste-asks"], /the question does not show the line "two"/, pasted({ asked: true, question: "Paste one?" }));
+    failsWith(["paste-asks"], /the scenario pastes nothing/, () => {});
+    failsWith(["keys-sent"], /the UI sent "one" to the shell/, pasted({ ...question, sent: b64("one") }));
+  });
+
+  test("answers-keys", () => {
+    const flooded = (answers: Loose[]) => (r: Loose, s: Loose) => {
+      s.steps[3].flood = 10;
+      r.steps[3].answers = answers;
+    };
+    const prompt = { ms: 12, sent: b64("\x03") };
+    assert.equal(verdictAfter(["answers-keys"], flooded([prompt, prompt])).verdict, "PASS");
+    failsWith(["answers-keys"], /a key took 400 ms to reach the shell, 250 ms is the limit/, flooded([prompt, { ...prompt, ms: 400 }]));
+    failsWith(["answers-keys"], /1 of 2 presses of Ctrl\+C sent ""/, flooded([prompt, { ms: 1, sent: "" }]));
+    failsWith(["answers-keys"], /no key was pressed during a flood/, flooded([]));
+  });
+
+  test("a replay at another width than the recording's is an ERROR", () => {
+    const narrow = verdictAfter(EVERYDAY, (r, s) => {
+      s.cols = 100;
+      s.steps[2].resize = [60, 20];
+      eachLook(r, (l) => (l.state.cols = 100));
+    });
+    assert.equal(narrow.verdict, "ERROR");
+    assert.match(narrow.reasons[0], /the terminal had 100 columns at "after ls", the recording 60/);
+  });
+});
+
 test("headers-match: the directory and the branch beside a command are the ones its shell reported", () => {
   const says = (meta: string) => (r: Loose) => eachLook(r, (l) => (l.headers[0].meta = meta));
   failsWith(["headers-match"], /says "~ \u00b7 main", the command ran in \/home\/rig\/proj/, says("~ \u00b7 main"));
