@@ -112,8 +112,9 @@ interface Place {
   line: IMarker;
   cells: number;
   /** Its own row and column in a terminal of that width: where the place is
-   * once the start of its line has left the scrollback. */
-  own: { row: IMarker; col: number; cols: number };
+   * once the start of its line has left the scrollback. null: the line starts
+   * on that row. */
+  own: { row: IMarker; col: number; cols: number } | null;
 }
 
 interface Block {
@@ -142,7 +143,9 @@ interface Block {
   regionLogical: string[] | null;
   /** The prompt region may be replaced by one element. */
   coverable: boolean;
-  /** The row above the screen the command started on; null when there was none. */
+  /** The row above the screen the command started on, to tell a start that was
+   * cleared from one that left the scrollback. null when there was none, and
+   * once the command ended with its start in place. */
   above: IMarker | null;
   /** First row of the output. */
   out: IMarker | null;
@@ -445,13 +448,16 @@ function placeAt(terminal: Terminal, pos: { row: number; col: number }): Place {
   return {
     line: markerAt(terminal, row),
     cells: (pos.row - row) * terminal.cols + pos.col,
-    own: { row: markerAt(terminal, pos.row), col: pos.col, cols: terminal.cols },
+    own:
+      row === pos.row
+        ? null
+        : { row: markerAt(terminal, pos.row), col: pos.col, cols: terminal.cols },
   };
 }
 
 function disposePlace(place: Place | null): void {
   place?.line.dispose();
-  place?.own.row.dispose();
+  place?.own?.row.dispose();
 }
 
 function whereIs(
@@ -461,8 +467,9 @@ function whereIs(
   if (!terminal || !place) return null;
   const row = lineOf(place.line);
   if (row === null) {
-    const own = terminal.cols === place.own.cols ? lineOf(place.own.row) : null;
-    return own === null ? null : { row: own, col: place.own.col };
+    const { own } = place;
+    const ownRow = own?.cols === terminal.cols ? lineOf(own.row) : null;
+    return own && ownRow !== null ? { row: ownRow, col: own.col } : null;
   }
   return { row: row + Math.floor(place.cells / terminal.cols), col: place.cells % terminal.cols };
 }
@@ -1123,6 +1130,8 @@ function outputNow(
   const end = block.running
     ? { row: cursorOf(terminal).row, col: terminal.cols }
     : whereIs(terminal, block.d);
+  // With both ends gone nothing tells what is left of it from what is older.
+  if (!end && a === null && out === null) return null;
   const until = end ?? startBelow(tracker, index);
   return until && { from, endRow: until.row, endCol: until.col, startGone, endGone: !end };
 }
@@ -2029,6 +2038,10 @@ function closeBlock(
   block.exitCode = exitCode;
   block.endedAt = at;
   block.d = placeAt(terminal, pos);
+  if (lineOf(block.a) !== null || lineOf(block.out) !== null) {
+    block.above?.dispose();
+    block.above = null;
+  }
   block.anchors?.b?.marker.dispose();
   block.anchors?.c?.dispose();
   block.anchors = null;

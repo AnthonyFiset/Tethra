@@ -223,8 +223,24 @@ test("what stood in the terminal before a command is never taken for its output"
       await replay.feed(ends());
       assert.equal(textOf(replay, "output"), null);
       assert.deepEqual(offered(replay), ["unreadable"]);
+
+      // Cleared after it ended: Ctrl+L.
+      await replay.feed(runs("ls", "file\r\n") + ends());
+      assert.equal(textOf(replay, "output", 1)?.text, "file");
+      await replay.feed("\x1b[H\x1b[2J$ ");
+      assert.equal(textOf(replay, "output", 1), null);
     }
   }
+});
+
+test("a command that ended in place leaves three markers", async (t) => {
+  const replay = await atPrompt(t);
+  await replay.feed(printed(lines(1, 30)) + ASK);
+  const markers = (): number => replay.terminal.markers.length;
+  await replay.feed(runs("ls", "file\r\n") + ends());
+  const before = markers();
+  for (let i = 0; i < 10; i++) await replay.feed(runs("ls", "file\r\n") + ends());
+  assert.equal(markers() - before, 30);
 });
 
 test("a command whose output was cleared away has none to copy", async (t) => {
