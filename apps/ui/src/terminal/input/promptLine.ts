@@ -279,6 +279,14 @@ export class PromptLine {
       : "";
   }
 
+  /** What the line may look like on the terminal by now, the latest first. */
+  get candidates(): readonly string[] {
+    const { entered, guesses, echoes, seen, whole } = this;
+    const sent = entered ? [...entered.echoes, entered.shown.text] : [];
+    const texts = [...sent, ...echoes.map((at) => at.text), ...guesses.map((at) => at.text)];
+    return [...texts.filter((text) => text !== null).reverse(), seen.text, whole];
+  }
+
   /** An Enter was sent, and what it did is not clear yet. */
   get waiting(): boolean {
     return this.entered !== null;

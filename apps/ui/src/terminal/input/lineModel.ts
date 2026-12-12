@@ -22,6 +22,18 @@ export interface LineAt {
   readonly caret: number;
 }
 
+/**
+ * A column at the end of a row that is not known to belong to the line. The
+ * terminal leaves it empty when a character that is two columns wide does not
+ * fit there, and a blank that was typed looks no different.
+ */
+export interface Gap {
+  /** Where in the line that blank would stand. */
+  at: number;
+  /** It would be behind the cursor. */
+  behind: boolean;
+}
+
 export const EMPTY_LINE: LineAt = { text: "", caret: 0 };
 
 /** `at` after `text` was typed at the cursor. */
@@ -105,4 +117,49 @@ export function steps(text: string, start: number, end: number): Steps {
     least -= to - from - (drawn[0] === " " ? Math.ceil((to - from) / 8) : 1);
   }
   return { least: Math.max(1, least), exact };
+}
+
+/**
+ * What the terminal shows of the line, with the blanks that one of the `known`
+ * lines has at its gaps: the one that accounts for most of the text, and the
+ * first of those.
+ */
+export function withBlanks<T extends { text: string; behind: string; gaps: readonly Gap[] }>(
+  seen: T,
+  known: readonly string[],
+): T {
+  let most = 0;
+  let blanks: Gap[] = [];
+  for (const line of seen.gaps.length > 0 ? known : []) {
+    const fits = fit(line, seen);
+    if (!fits || fits.length <= most) continue;
+    most = fits.length;
+    blanks = fits.blanks;
+  }
+  let { text, behind } = seen;
+  const front = text.length - behind.length;
+  for (const { at, behind: isBehind } of blanks.reverse()) {
+    text = edited(text, { start: at, end: at, text: " " });
+    if (isBehind) behind = edited(behind, { start: at - front, end: at - front, text: " " });
+  }
+  return { ...seen, text, behind };
+}
+
+/** How much of the text that is shown `line` is, and at which gaps it has a blank. */
+function fit(
+  line: string,
+  { text, gaps }: { text: string; gaps: readonly Gap[] },
+): { length: number; blanks: Gap[] } | null {
+  const blanks: Gap[] = [];
+  let length = 0;
+  for (const ch of line.trimEnd()) {
+    if (text.startsWith(ch, length)) {
+      length += ch.length;
+      continue;
+    }
+    const gap = ch === " " && gaps.find((one) => one.at === length && !blanks.includes(one));
+    if (!gap) return null;
+    blanks.push(gap);
+  }
+  return { length, blanks };
 }

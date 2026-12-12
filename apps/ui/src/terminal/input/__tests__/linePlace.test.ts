@@ -237,15 +237,15 @@ test("a long line that came up all at once is known by its prompt", async (t) =>
   grid.is(LONG, "aa");
   // Its first row is above, and nothing tells which one that is.
   const late = new LinePlace(grid.terminal);
-  assert.deepEqual(late.see("aa"), { text: "aa", behind: "", faint: 0, whole: false, sure: false });
+  assert.deepEqual(late.see("aa"), { text: "aa", behind: "", faint: 0, whole: false, sure: false, gaps: [] });
   // Nor does it when more comes up below.
   late.keySent();
   await grid.write("\r\nquote> b");
-  assert.deepEqual(late.see("b"), { text: "b", behind: "", faint: 0, whole: false, sure: false });
+  assert.deepEqual(late.see("b"), { text: "b", behind: "", faint: 0, whole: false, sure: false, gaps: [] });
   // The next prompt is a new beginning.
   late.prompted();
   await grid.write(`\r\n${ONE_ROW}`);
-  assert.deepEqual(late.see(""), { text: "", behind: "", faint: 0, whole: true, sure: true });
+  assert.deepEqual(late.see(""), { text: "", behind: "", faint: 0, whole: true, sure: true, gaps: [] });
 });
 
 test("a line that wraps right where a suggestion begins", async (t) => {
@@ -594,17 +594,18 @@ test("the prompts at the right edge of two lines, in the last column", async (t)
   // A box that is new does not know the one above.
   const late = new LinePlace(grid.terminal);
   await grid.write(`\r\n${prompt(ONE_ROW, "12:09")}`);
-  assert.deepEqual(late.see("12:09"), { text: "", behind: "", faint: 0, whole: true, sure: true });
+  assert.deepEqual(late.see("12:09"), { text: "", behind: "", faint: 0, whole: true, sure: true, gaps: [] });
   late.typed();
   await grid.write("ls");
   const read = `ls${"12:09".padStart(21)}`;
-  assert.deepEqual(late.see(read), { text: "ls", behind: "", faint: 0, whole: true, sure: true });
+  assert.deepEqual(late.see(read), { text: "ls", behind: "", faint: 0, whole: true, sure: true, gaps: [] });
   // Text that was typed ahead may have begun up there.
   const ahead = new LinePlace(grid.terminal);
   assert.deepEqual(ahead.see(read), {
     text: read,
     behind: read.slice(2),
     faint: 0,
+    gaps: [],
     whole: false,
     sure: false,
   });

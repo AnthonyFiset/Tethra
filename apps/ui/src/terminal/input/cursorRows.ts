@@ -4,6 +4,7 @@
 // `line`. A line that is longer than the grid is wide takes several of them.
 
 import type { IBufferCell, Terminal } from "@xterm/xterm";
+import type { Gap } from "./lineModel";
 
 /** How many rows of a program's last line are looked at. */
 const OUTPUT_ROWS = 4;
@@ -87,6 +88,8 @@ export interface CursorLine {
   behind: string;
   /** How much of `behind`, at its end, is drawn fainter than the rest of the line. */
   faint: number;
+  /** Where a blank may have been typed at the end of a row, and is not in `text`. */
+  gaps: readonly Gap[];
 }
 
 /**
@@ -106,6 +109,7 @@ export function cursorLine(
   let behind = "";
   let y = from;
   let end = terminal.cols;
+  const gaps: Gap[] = [];
   for (;;) {
     const line = buffer.getLine(y);
     if (!line) return null;
@@ -113,13 +117,16 @@ export function cursorLine(
     const split = y < cursor ? end : y > cursor ? 0 : Math.min(buffer.cursorX, end);
     before += line.translateToString(false, 0, split);
     behind += line.translateToString(false, split, end);
+    if (leavesLastColumn(terminal, y)) {
+      gaps.push({ at: before.length + behind.length, behind: y >= cursor });
+    }
     if (!goesOn(terminal, y, y < cursor, edges)) break;
     y += 1;
   }
   if (y < cursor) return null;
   behind = behind.trimEnd();
   const faint = faintAtEnd(terminal, y, end, behind);
-  return { rows: y - from + 1, text: before + behind, behind, faint };
+  return { rows: y - from + 1, text: before + behind, behind, faint, gaps };
 }
 
 /**

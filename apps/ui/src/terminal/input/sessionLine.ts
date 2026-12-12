@@ -24,7 +24,16 @@ import type { PasteSource } from "../paste";
 import type { PromptState } from "../promptState";
 import { PASTE_START_MARKER } from "../pure/ptyText";
 import type { KeyAction } from "./keymap";
-import { editedAt, plainBefore, shows, steps, typedAt, type LineAt, type Steps } from "./lineModel";
+import {
+  editedAt,
+  plainBefore,
+  shows,
+  steps,
+  typedAt,
+  withBlanks,
+  type LineAt,
+  type Steps,
+} from "./lineModel";
 import { LinePlace, type SeenLine } from "./linePlace";
 import { asTyped, edited, type LineEdit } from "./lineText";
 import { localStep, matchLocal, type LocalCommand } from "./localCommands";
@@ -121,12 +130,21 @@ interface Change extends LineEdit {
   stops: number[];
   /** The way it is going to the next of them. */
   forward: boolean | null;
+  /** Blanks of the line may have come into view, or gone out of it, on the way. */
+  loose: boolean;
   settle(made: boolean): void;
 }
 
 type Waiting = Change | { kind: "action"; action: LineAction };
 
-const NOWHERE: SeenLine = { text: null, behind: "", whole: false, sure: false, faint: 0 };
+const NOWHERE: SeenLine = {
+  text: null,
+  behind: "",
+  whole: false,
+  sure: false,
+  faint: 0,
+  gaps: [],
+};
 
 export class SessionLine {
   private readonly line: PromptLine;
@@ -224,7 +242,7 @@ export class SessionLine {
       line.marked();
       place.prompted();
     }
-    this.seen = place.see(this.host.readLine());
+    this.look(place);
     if (line.waiting) this.lookAfterEnter(terminal, place, reported);
     if (!line.waiting) this.read(place);
     this.uncover(line.unreadable || this.lost(LOST_MS));
@@ -362,8 +380,9 @@ export class SessionLine {
       before: null,
       // Where one key may delete more than is wanted, the cursor is first seen
       // to stand where the deleted part begins. Arrows do no harm.
-      stops: steps(at.text, edit.start, edit.end).exact ? [edit.end] : [edit.start, edit.end],
+      stops: this.steps(at.text, edit.start, edit.end).exact ? [edit.end] : [edit.start, edit.end],
       forward: null,
+      loose: false,
       settle,
     });
     this.advance();
@@ -438,8 +457,9 @@ export class SessionLine {
         change.before = null;
       }
       const at = line.shown;
+      change.loose ||= this.seen.gaps.length > 0;
       if (change.stops.length > 0) {
-        if (!shows({ text: change.from, caret: at.caret }, at)) return false;
+        if (!isStill(change.from, at, change.loose)) return false;
         const [stop] = change.stops;
         if (at.caret === stop) {
           change.stops.shift();
@@ -450,20 +470,25 @@ export class SessionLine {
         // Past it, and no nearer from the other side: no cursor can stand there.
         if (change.forward === !forward) return moves;
         change.forward = forward;
-        const way = forward ? steps(at.text, at.caret, stop) : steps(at.text, stop, at.caret);
+        const way = this.steps(at.text, Math.min(at.caret, stop), Math.max(at.caret, stop));
         this.press(this.arrow(forward ? "C" : "D"), way, change);
         continue;
       }
-      const left = change.from.slice(0, change.start);
       if (at.caret > change.start) {
-        this.press(BACKSPACE, steps(at.text, change.start, at.caret), change);
+        this.press(BACKSPACE, this.steps(at.text, change.start, at.caret), change);
         continue;
       }
-      const tail = change.from.slice(change.end);
-      if (!shows({ text: left + tail, caret: at.caret }, at) || at.caret < change.start) return false;
+      const rest = edited(change.from, { ...change, text: "" });
+      if (!isStill(rest, at, change.loose) || at.caret < change.start) return false;
       if (change.text !== "") this.carryOut({ kind: "text", text: change.text });
       return true;
     }
+  }
+
+  /** See lineModel. No number is certain in a line that may have a blank more than is seen. */
+  private steps(text: string, start: number, end: number): Steps {
+    const way = steps(text, start, end);
+    return { ...way, exact: way.exact && this.seen.gaps.length === 0 };
   }
 
   /** Presses `key` as often as is certain not to be too much. */
@@ -562,6 +587,12 @@ export class SessionLine {
     this.host.send(bytes);
   }
 
+  private look(place: LinePlace): void {
+    const seen = place.see(this.host.readLine());
+    const { text } = seen;
+    this.seen = text === null ? seen : withBlanks({ ...seen, text }, this.line.candidates);
+  }
+
   private read(place: LinePlace): void {
     const { seen, line } = this;
     // Only the row of the cursor can be told, and the line does not reach it:
@@ -616,7 +647,7 @@ export class SessionLine {
     } else if (line.goesOn) {
       // The command goes on in a line of its own, with a prompt of its own.
       place.prompted();
-      this.seen = place.see(this.host.readLine());
+      this.look(place);
     }
   }
 
@@ -625,6 +656,13 @@ export class SessionLine {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.refresh(), ms);
   }
+}
+
+/** The line is `text`, as far as can be seen. `loose`: but for its blanks. */
+function isStill(text: string, at: LineAt, loose: boolean): boolean {
+  const solid = (line: string) => line.replaceAll(" ", "");
+  if (loose) return solid(text) === solid(at.text);
+  return shows({ text, caret: at.caret }, at);
 }
 
 function inFrontOf({ text, behind }: SeenLine): string | null {

@@ -55,7 +55,9 @@ class Shell {
 
   draw(): string {
     const front = this.text.slice(0, this.caret).join("");
-    return `\r${PROMPT}${front}\x1b7${this.line.slice(front.length)}\x1b[J\x1b8`;
+    // A cursor behind the last column goes to the next row.
+    const turn = column(PROMPT + front) === COLS ? " \r" : "";
+    return `\r${PROMPT}${front}${turn}\x1b7${this.line.slice(front.length)}\x1b[J\x1b8`;
   }
 
   private press(key: string): string {
@@ -83,6 +85,16 @@ class Shell {
     this.text.splice(this.caret, 0, ...text);
     this.caret += [...text].length;
   }
+}
+
+/** The column behind `text`. Characters of two columns do not stand across the edge. */
+function column(text: string): number {
+  let x = 0;
+  for (const ch of text) {
+    const width = /\p{M}/u.test(ch) ? 0 : /\p{Script=Han}/u.test(ch) ? 2 : 1;
+    x = x + width > COLS ? width : x + width;
+  }
+  return x;
 }
 
 class Box {
@@ -338,6 +350,47 @@ test("a tab takes one key, and the terminal shows blanks", async (t) => {
   const typed = await Box.open(t, "a  b");
   assert.equal(typed.put(2, 3, ""), true);
   (await typed.settle()).has("a b", 2);
+});
+
+test("a blank at the end of a row in front of a wide character is not lost", async (t) => {
+  const front = "x".repeat(COLS - PROMPT.length - 1);
+  // Typed there, or none was and the terminal leaves the column empty.
+  for (const blank of [" ", ""]) {
+    const box = await Box.open(t);
+    box.type(`${front}${blank}漢字`);
+    for (let i = 0; i < 4; i += 1) {
+      await box.answer();
+      box.wait(1000);
+      assert.equal(box.line.view.text, `${front}${blank}漢字`);
+    }
+    // It can be deleted and typed again, with the cursor behind it.
+    assert.equal(box.line.moveTo(front.length + blank.length), true);
+    await box.settle();
+    assert.equal(box.shell.caret, front.length + blank.length);
+    if (blank) box.do({ kind: "send", bytes: BACKSPACE });
+    else box.type(" ");
+    await box.settle();
+    const other = `${front}${blank ? "" : " "}漢字`;
+    assert.deepEqual([box.line.view.text, box.shell.line], [other, other]);
+    // And what stands behind it is found.
+    assert.equal(box.line.insertText({ start: other.length - 1, end: other.length }, "語", "api"), true);
+    await box.settle();
+    assert.equal(box.shell.line, `${other.slice(0, -1)}語`);
+    assert.equal(box.line.view.text, box.shell.line);
+  }
+});
+
+test("a change in front of such a blank is made where it was asked for", async (t) => {
+  // It came up from the history: nothing tells whether the blank is there.
+  const box = await Box.open(t);
+  const front = "abcdefgh".repeat(4);
+  box.shell.last = `${front} 漢字 ls`;
+  box.key("\x1b[A");
+  await box.settle();
+  assert.equal(box.line.insertText({ start: 3, end: 5 }, "XY", "api"), true);
+  await box.settle();
+  assert.equal(box.shell.line, `abcXYfgh${front.slice(8)} 漢字 ls`);
+  assert.deepEqual([box.shell.caret, box.line.view.caret], [5, 5]);
 });
 
 test("the ends of the line, with keys that every shell has", async (t) => {

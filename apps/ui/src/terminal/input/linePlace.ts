@@ -27,6 +27,7 @@ import {
   type CursorLine,
   type EdgePrompt,
 } from "./cursorRows";
+import type { Gap } from "./lineModel";
 
 export interface SeenLine {
   /** Null when the line cannot be told from the rest of the screen. */
@@ -42,6 +43,8 @@ export interface SeenLine {
   sure: boolean;
   /** How much of `behind`, at its end, looks like a suggestion of the shell. */
   faint: number;
+  /** Where `text` may be short of a blank. See CursorLine. */
+  gaps: readonly Gap[];
 }
 
 export class LinePlace {
@@ -97,15 +100,18 @@ export class LinePlace {
         if (line.text !== "" && !this.untouched) this.settled = true;
         const from = this.row?.line ?? -1;
         const whole = !mayBreak(this.terminal, from, here.rows);
-        return { ...line, whole, sure: true, faint: Math.min(here.faint, line.behind.length) };
+        const faint = Math.min(here.faint, line.behind.length);
+        const prompt = here.text.length - line.text.length;
+        const gaps = here.gaps.map((gap) => ({ ...gap, at: gap.at - prompt }));
+        return { ...line, whole, sure: true, faint, gaps };
       }
       // No prompt can be told from the line. On a single row, what was read is
       // all there is to know, once something of it was typed.
       if (here?.rows === 1 && !this.untouched) {
-        return { text: read, whole: true, sure: false, ...this.behindCursor() };
+        return { text: read, whole: true, sure: false, gaps: [], ...this.behindCursor() };
       }
     }
-    return { text: read, whole: false, sure: false, ...this.behindCursor() };
+    return { text: read, whole: false, sure: false, gaps: [], ...this.behindCursor() };
   }
 
   /** Something was sent since the shell's report, so the line has had its chance to be found. */
