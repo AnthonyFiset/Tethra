@@ -168,7 +168,7 @@ interface LiveCycle {
   unanchored: boolean;
   b: EndOfPrompt | null;
   /** The end-of-prompt mark came but its position could not be used; the
-   * cursor is sampled until the user types. */
+   * cursor is sampled while the prompt is drawn, until the user types. */
   bPending: boolean;
   bAt: number;
   /** The first of those marks came where the prompt's text had yet to come. */
@@ -1421,13 +1421,12 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
     reanchorIfLost(terminal, tracker, live);
     if (live.bPending && tracker.state === "input") {
       const pos = cursorOf(terminal);
-      if (!lineUntouched(tracker, live)) {
+      if (!lineUntouched(tracker, live) || Date.now() - live.bAt > SETTLE_MS) {
         live.bPending = false;
       } else if (!live.verified) {
         // An old hook's mark never says where its prompt ends, and nothing
         // else here is told from where the cursor is.
-        if (Date.now() - live.bAt > SETTLE_MS) live.bPending = false;
-        else if (pos.col > 0 && afterPromptStart(live, pos, true)) {
+        if (pos.col > 0 && afterPromptStart(live, pos, true)) {
           readPrompt(terminal, tracker, live, pos, false);
         }
       } else if (afterPromptStart(live, pos, false) && (live.b?.quality !== "exact" || pos.col > 0)) {

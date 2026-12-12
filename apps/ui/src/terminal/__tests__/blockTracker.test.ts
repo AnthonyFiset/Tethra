@@ -302,6 +302,22 @@ test("an end of prompt that arrives at the start of a row is looked at again", a
   assert.deepEqual(live(ahead.sessionId), []);
 });
 
+test("where the end of a prompt is announced ahead of it, what is printed at the prompt later is not a part of it", async (t) => {
+  const K = RECORDING_KEY;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const replay = await open(t, K);
+  const id = replay.sessionId;
+  const ask = mark("A;v=2;sh=zsh", K) + mark("B", K) + "$ ";
+  await replay.feed(ask);
+  noteUserInput(id);
+  await replay.feed(started(K, "( sleep 1; printf 'loading ' ) &") + mark("D;0", K) + ask);
+  t.mock.timers.tick(1_000);
+  await replay.feed("loading ");
+  // The row is replaced by the box, so the box has to show it.
+  assert.deepEqual(replacedRows(id).at(-1), ["live", 1, 1]);
+  assert.equal(readActiveShellInputLine(id), "loading ");
+});
+
 test("where the end of a prompt is announced ahead of it, a prompt drawn again hides nothing of what is typed", async (t) => {
   const K = RECORDING_KEY;
   const end = mark("B", K);
