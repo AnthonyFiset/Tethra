@@ -1183,20 +1183,34 @@ export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
   return invoke("mux_pane_state", { sessionId });
 }
 
+/** How a terminal comes to a tmux session that may have been there before it. */
+export interface KeptSessionOpts {
+  nativeEngine?: boolean;
+  nativeConfig?: NativeTerminalConfig;
+  /**
+   * For a terminal that has nothing yet: how many of the lines that the host
+   * keeps above the screen come first in its output, as text and colours.
+   */
+  historyRows?: number;
+  /** The client that this tab had there in an earlier run (`PaneStateDto.client`). It is ended. */
+  former?: string;
+}
+
 /**
- * Connects a terminal to its tmux session again after its connection was lost.
- * It keeps the id it had (`sessionId`), so everything that goes by the id
- * stays as it is. An answer with another id is possible as well: then nothing
- * of the old session is taken over, as with `openTerminal`.
+ * Connects a terminal to its tmux session again: after its connection was lost,
+ * after a relaunch, or because a kept session was opened. It keeps the id it had
+ * (`sessionId`), so everything that goes by the id stays as it is. An answer
+ * with another id is possible as well: then nothing of the old session is taken
+ * over, as with `openTerminal`.
  */
 export function reopenTerminal(
-  sessionId: string,
+  sessionId: string | undefined,
   hostId: string,
   size: { cols: number; rows: number },
   muxSession: string,
-  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+  opts?: KeptSessionOpts,
 ): Promise<OpenTerminalResultDto> {
-  return invoke<OpenTerminalResultDto>("open_terminal", {
+  return invoke<OpenTerminalResultDto>("open_kept_terminal", {
     hostId,
     cols: size.cols,
     rows: size.rows,
@@ -1204,8 +1218,18 @@ export function reopenTerminal(
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
     promptRow: getPromptRow(),
-    sessionId,
+    sessionId: sessionId ?? null,
+    historyRows: opts?.historyRows ?? 0,
+    former: opts?.former ?? null,
   });
+}
+
+/**
+ * Ends the other clients of the tmux session behind a terminal, on other
+ * computers and in other tabs. They say then that they are detached.
+ */
+export function endOtherClients(sessionId: string): Promise<void> {
+  return invoke("end_other_clients", { sessionId });
 }
 
 /**
@@ -1215,11 +1239,11 @@ export function reopenTerminal(
  * session. The answer names another session if the old id was not free yet.
  */
 export function attachTerminal(
-  sessionId: string,
+  sessionId: string | undefined,
   hostId: string,
   size: { cols: number; rows: number },
   muxSession: string,
-  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+  opts?: KeptSessionOpts,
 ): Promise<OpenTerminalResultDto> {
   return invoke<OpenTerminalResultDto>("attach_terminal", {
     hostId,
@@ -1228,7 +1252,9 @@ export function attachTerminal(
     muxSession,
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
-    sessionId,
+    sessionId: sessionId ?? null,
+    historyRows: opts?.historyRows ?? 0,
+    former: opts?.former ?? null,
   });
 }
 

@@ -185,7 +185,7 @@ test("the tunnels of a session that has ended by itself give their ports back at
   const rust = (file: string): string => readFileSync(`apps/tauri/src-tauri/src/${file}`, "utf8");
   const bodies = [
     ["lib.rs", "async fn open_terminal("],
-    ["session_cmds.rs", "async fn serve_terminal("],
+    ["session_cmds.rs", "async fn serve_with_history("],
   ].map(([file, name]) => {
     const source = rust(file);
     assert.ok(source.includes(name), name);
@@ -268,7 +268,8 @@ test("a host is asked for its sessions only by the dialog the user opens", () =>
 test("a pane that gets its session back keeps its terminal, and nothing is typed into it", () => {
   const open = body("openSession");
   assert.match(open, /const last = pane\.everConnected \? pane\.sessionId : undefined;/);
-  assert.match(open, /\? await reopenTerminal\(last, pane\.hostId, size, pane\.muxName, nativeOpts\)/);
+  assert.match(open, /pane\.muxName && \(last \|\| pane\.restored\)\s*\? await reopenTerminal\(last, pane\.hostId, size, pane\.muxName, \{\s*\.\.\.nativeOpts,\s*historyRows: historyWanted\(last\),\s*former: pane\.client,/);
+  assert.match(body("historyWanted"), /if \(last !== undefined && !neverDrawn\.current\.has\(last\)\) return 0;/);
   assert.match(open, /native = isNativeMetalSession\(last\);/, "with the engine it has");
   const show = body("showSession");
   assert.match(show, /const kept = sessionId === pane\.sessionId;/);

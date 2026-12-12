@@ -90,6 +90,8 @@ export interface Pane {
   /** What the program in the session last said about itself. Show it through displaySafe. */
   readonly cwd?: string;
   readonly gitBranch?: string;
+  /** The client that this pane has at its tmux session, in the backend's words. */
+  readonly client?: string;
   /** `off`, `active` or `unavailable`: SSH agent forwarding for this session. */
   readonly agentForward?: string;
   readonly agentForwardHint?: string;
@@ -254,7 +256,7 @@ export type WorkspaceAction =
   | {
       t: "noteSession";
       sessionId: string;
-      facts: Partial<Pick<Pane, "cwd" | "gitBranch">>;
+      facts: Partial<Pick<Pane, "cwd" | "gitBranch" | "client">>;
     };
 
 // --- Reading the state ------------------------------------------------------

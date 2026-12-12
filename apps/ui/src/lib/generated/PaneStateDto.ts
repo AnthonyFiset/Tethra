@@ -37,4 +37,15 @@ bracketedPaste: boolean | null,
  * reports its next prompt and its next command itself. Without them
  * nothing will, and what is said here goes out of date unnoticed.
  */
-shellMarks: boolean, };
+shellMarks: boolean, 
+/**
+ * The sizes, columns and rows, of the other clients of the session that
+ * have another one than this terminal. tmux redraws the pane for all of
+ * them then where it would scroll it, and lines are lost on the way.
+ */
+elsewhere: Array<[number, number]>, 
+/**
+ * The terminal's own client at the host, to name when the terminal attaches
+ * again. Means nothing to anybody else.
+ */
+client: string | null, };

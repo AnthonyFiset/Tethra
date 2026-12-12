@@ -1787,6 +1787,8 @@ pub fn run() {
             session_cmds::mux_kept_output,
             session_cmds::probe_session,
             session_cmds::attach_terminal,
+            session_cmds::open_kept_terminal,
+            session_cmds::end_other_clients,
             launch_files::write_launch_script,
             launch_files::discard_launch_files,
             mux::list_mux_sessions,

@@ -1996,6 +1996,8 @@ const UNKNOWN_PANE: PaneStateDto = {
   sessionAge: null,
   bracketedPaste: null,
   shellMarks: false,
+  elsewhere: [],
+  client: null,
 };
 
 const paneAnswers = new Map<string, Partial<PaneStateDto> | Error>();
@@ -2024,14 +2026,32 @@ export function mockSetPaneState(
 /** What the next connection of a session draws first, as bytes in base64. */
 const redraws = new Map<string, string[]>();
 
+export type KeptSessionOpts = import("./ipc").KeptSessionOpts;
+
+const keptOpens: ({ sessionId?: string; muxSession: string } & KeptSessionOpts)[] = [];
+
+/** Mock only: how the app has come to sessions that were there before, in order. */
+export function mockKeptOpens(): typeof keptOpens {
+  return [...keptOpens];
+}
+
+export function endOtherClients(sessionId: string): Promise<void> {
+  muxCalls.push(`only ${sessionId}`);
+  const pane = paneAnswers.get(sessionId);
+  if (pane && !(pane instanceof Error)) paneAnswers.set(sessionId, { ...pane, elsewhere: [] });
+  return Promise.resolve();
+}
+
 /** The mock host keeps every session, and draws what a test has given it. */
 export async function reopenTerminal(
-  sessionId: string,
+  sessionId: string | undefined,
   hostId: string,
   size: { cols: number; rows: number },
   muxSession: string,
+  opts?: KeptSessionOpts,
 ): Promise<OpenTerminalResultDto> {
-  if (!redraws.has(sessionId)) return openTerminal(hostId, size.cols, size.rows, muxSession);
+  keptOpens.push({ sessionId, muxSession, ...opts });
+  if (!sessionId || !redraws.has(sessionId)) return openTerminal(hostId, size.cols, size.rows, muxSession);
   const drawn = redraws.get(sessionId) ?? [];
   redraws.delete(sessionId);
   hostSessions.add(sessionId);

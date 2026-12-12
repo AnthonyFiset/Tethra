@@ -31,6 +31,8 @@ const AT_PROMPT: Pane = {
   sessionCreated: 1796936561,
   bracketedPaste: false,
   shellMarks: true,
+  elsewhere: [],
+  client: null,
 };
 
 function pane(patch: Partial<Pane>): Pane {

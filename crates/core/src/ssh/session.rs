@@ -195,7 +195,6 @@ pub struct PtyHandle {
     /// Set while the app has no room for more output.
     behind: Arc<AtomicBool>,
     mux_session: Option<String>,
-    client: Arc<OnceLock<MuxClient>>,
 }
 
 /// Runs commands beside a live PTY on the connection the PTY already uses: a
@@ -216,9 +215,16 @@ pub struct PtyExec {
     /// Weak: a clone of the sender would keep the PTY's command queue open
     /// after its handle is dropped, and the PTY would never be closed.
     pty: mpsc::WeakSender<PtyCommand>,
+    client: Arc<OnceLock<MuxClient>>,
 }
 
 impl PtyExec {
+    /// The tmux client at the host that the terminal is, or was. The host says it
+    /// before anything else; until then, and without tmux, there is none.
+    pub fn client(&self) -> Option<MuxClient> {
+        self.client.get().copied()
+    }
+
     /// Run `command` without a terminal and collect what it prints. Gives up
     /// after `limit`, and before that on a command that has printed more than
     /// 16 MB. Only the channel this call opened is ever closed; the PTY and the
@@ -332,10 +338,9 @@ impl PtyHandle {
         self.mux_session.as_deref()
     }
 
-    /// The tmux client at the host that this terminal is, once the host has said
-    /// so, which it does before anything else.
+    /// See [`PtyExec::client`].
     pub fn client(&self) -> Option<MuxClient> {
-        self.client.get().copied()
+        self.side.client()
     }
 
     /// Something that runs commands beside this PTY and can be used after a
@@ -766,19 +771,20 @@ impl SessionManager {
         let (out_tx, out_rx) = mpsc::channel::<Bytes>(256);
         let (end_tx, end_rx) = oneshot::channel();
         let behind = Arc::new(AtomicBool::new(false));
+        let client = Arc::new(OnceLock::new());
         let side = PtyExec {
             host_id,
             gate: Arc::clone(&self.gate),
             vault: self.links.vault.clone(),
             link: Arc::downgrade(&link),
             pty: cmd_tx.downgrade(),
+            client: Arc::clone(&client),
         };
 
         let gate = Arc::clone(&self.gate);
         let links = Arc::clone(&self.links);
         let app_is_behind = Arc::clone(&behind);
         let mux_name = mux_session.map(str::to_owned);
-        let client = Arc::new(OnceLock::new());
         let told = mux_name.is_some().then(|| Arc::clone(&client));
         let reader = tokio::spawn(async move {
             let (seen, rest) =
@@ -811,7 +817,6 @@ impl SessionManager {
                 side,
                 behind,
                 mux_session: mux_session.map(str::to_owned),
-                client,
             },
             output: out_rx,
             agent_forward: agent_status,

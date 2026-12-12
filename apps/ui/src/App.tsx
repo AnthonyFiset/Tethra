@@ -97,6 +97,9 @@ import {
   openSftp,
   openTerminal,
   attachTerminal,
+  muxPaneState,
+  type PaneStateDto,
+  probeSession,
   reopenTerminal,
   probeHostTools,
   prepareProjectByok,
@@ -154,10 +157,11 @@ import type { Place } from "./terminal/sessionQuestion";
 import { displaySafe } from "./terminal/pure/displaySafe";
 import { personActed, startActivityHeartbeat } from "./sessions/activityHeartbeat";
 import { startConnectionNudge } from "./sessions/connectionNudge";
+import { Elsewhere } from "./sessions/elsewhere";
 import { HostKeyPrompts } from "./sessions/hostKeyPrompts";
 import { type PaneActionId, paneDot } from "./sessions/paneStatus";
 import { type PaneView, paneViews, viewOf } from "./sessions/paneView";
-import { seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
+import { KEPT_ROWS_MAX, seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
 import { type MissedOutput, type Reconnecting, reconnectInPlace } from "./sessions/reconnect";
 import {
   type NewPane,
@@ -544,6 +548,15 @@ function Workspace({
   const shellsSince = useRef(new Map<string, number>());
   /** Sessions whose terminal has not shown anything yet: it was made for a pane without a connection. */
   const neverDrawn = useRef(new Set<string>());
+  /** Says which sessions are open in windows of another size as well. */
+  const [elsewhere] = useState(
+    () =>
+      new Elsewhere({
+        isLive: (sessionId) => isLive(sessionId),
+        inView: (sessionId) =>
+          !lockedRef.current && document.hasFocus() && currentPane()?.sessionId === sessionId,
+      }),
+  );
   const [missedOutput, setMissedOutput] = useState<MissedOutput & { sessionId: string }>();
   const transcripts = useRef(new Map<string, string>());
   const lastExitCodes = useRef(new Map<string, number>());
@@ -1910,8 +1923,12 @@ function Workspace({
       if (native) nativeOpts.nativeConfig ??= currentNativeTerminalConfig();
     }
     const opened =
-      last && pane.muxName
-        ? await reopenTerminal(last, pane.hostId, size, pane.muxName, nativeOpts)
+      pane.muxName && (last || pane.restored)
+        ? await reopenTerminal(last, pane.hostId, size, pane.muxName, {
+            ...nativeOpts,
+            historyRows: historyWanted(last),
+            former: pane.client,
+          })
         : await openTerminal(pane.hostId, size.cols, size.rows, pane.muxName, nativeOpts);
     noteWhere(opened.sessionId, pane.hostId, false);
     console.info(
@@ -1931,6 +1948,26 @@ function Workspace({
   }
 
   /**
+   * How many of the lines that a host keeps above the screen a terminal wants
+   * that comes to its session. One that has shown the session has them.
+   */
+  function historyWanted(last: string | undefined): number {
+    if (last !== undefined && !neverDrawn.current.has(last)) return 0;
+    return Math.min(getPref("scrollback"), KEPT_ROWS_MAX);
+  }
+
+  /** What a host says about a pane, and what follows from it for its tab. */
+  async function askPane(sessionId: string): Promise<PaneStateDto> {
+    const said = await muxPaneState(sessionId);
+    if (!isLive(sessionId)) return said;
+    elsewhere.heard(sessionId, said);
+    if (said.client) {
+      store.dispatch({ t: "noteSession", sessionId, facts: { client: said.client } });
+    }
+    return said;
+  }
+
+  /**
    * The session that the agent of a project runs in, for a pane that has shown
    * it and has lost its connection. Nothing is typed for that. Undefined: there
    * is none to go back to, and the agent has to be started.
@@ -1947,6 +1984,8 @@ function Workspace({
       const opened = await attachTerminal(last, pane.hostId, size, muxSessionName(projectId), {
         nativeEngine: native,
         nativeConfig: native ? (config ?? currentNativeTerminalConfig()) : undefined,
+        historyRows: historyWanted(last),
+        former: pane.client,
       });
       noteWhere(opened.sessionId, pane.hostId, false);
       return {
@@ -1993,6 +2032,7 @@ function Workspace({
           atBottom: atBottomAtLock.current.delete(sessionId),
           deliver,
           isLive: () => isLive(sessionId),
+          query: askPane,
           onNewShell: (inView) => {
             shellsSince.current.set(sessionId, Date.now());
             if (!inView) sayNewShell(sessionId);
@@ -2014,6 +2054,7 @@ function Workspace({
       // command or answer the question a program is asking.
       const seeding = seedAfterReattach(sessionId, {
         isLive: () => store.events.knows(sessionId),
+        query: askPane,
         onSettled: () => reattachSeeds.current.delete(sessionId),
       });
       reattachSeeds.current.set(sessionId, seeding);
@@ -2056,6 +2097,8 @@ function Workspace({
         entry.id === pane.hostId ? { ...entry, lastConnectedAt: connectedAt } : entry,
       ),
     );
+    const hears = [reattachSeeds, reconnects].some((asks) => asks.current.has(opened.sessionId));
+    if (pane.muxName && pane.restored && !hears) void askPane(opened.sessionId).catch(() => undefined);
     if (opened.launch) {
       void launchProject(opened.sessionId, pane, opened.launch);
     } else if (pane.gen === 1 && isFirstOfTab(pane.id)) {
@@ -2087,6 +2130,7 @@ function Workspace({
     reattachSeeds.current.get(sessionId)?.cancel();
     reconnects.current.get(sessionId)?.cancel();
     reconnects.current.delete(sessionId);
+    elsewhere.forget(sessionId);
     shellsSince.current.delete(sessionId);
     neverDrawn.current.delete(sessionId);
     sizesAtLock.current.delete(sessionId);
@@ -2113,6 +2157,7 @@ function Workspace({
       const view = getTerminalInstance(sessionId)?.buffer.active;
       if (s === "paused" && view && view.viewportY === view.baseY) atBottomAtLock.current.add(sessionId);
       forgetTunnels(sessionId);
+      elsewhere.forget(sessionId);
       // A lock can come before the old screen has made room for the new one.
       reconnects.current.get(sessionId)?.cancel();
     },
@@ -2543,7 +2588,17 @@ function Workspace({
           currentPanes()
             .filter((tab) => tab.kind === "terminal" && tab.connected)
             .map((tab) => tab.sessionId),
+        probe: async (sessionId) => {
+          const answer = await probeSession(sessionId);
+          // Somebody may have opened the session elsewhere meanwhile.
+          const front = currentPane();
+          if (answer === "alive" && front?.sessionId === sessionId && front.muxName) {
+            void askPane(sessionId).catch(() => undefined);
+          }
+          return answer;
+        },
       }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
