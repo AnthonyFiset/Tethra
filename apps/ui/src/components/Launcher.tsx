@@ -215,7 +215,7 @@ export function Launcher({
               "flex h-[46px] min-w-0 flex-1 items-center gap-3 rounded-[11px] border border-line-strong bg-surface px-[18px]",
               // A line of its own, with the buttons under it.
               "max-md:basis-full",
-              "shadow-[0_8px_24px] shadow-shade/55",
+              "shadow-[0_8px_24px] shadow-shade/55 transition-colors focus-within:border-accent",
             )}
           >
             <span className="font-mono text-sm font-semibold text-accent">❯</span>
@@ -226,7 +226,7 @@ export function Launcher({
               spellCheck={false}
               autoCapitalize="off"
               autoCorrect="off"
-              className="min-w-0 flex-1 border-0 bg-transparent font-mono text-[13px] text-ellipsis text-fg-subtle outline-none placeholder:text-fg-subtle"
+              className="min-w-0 flex-1 border-0 bg-transparent font-mono text-[13px] text-ellipsis text-fg outline-none placeholder:text-fg-subtle"
             />
           </div>
           <button
@@ -241,7 +241,7 @@ export function Launcher({
               type="button"
               onClick={onOpenLocal}
               title="Open a terminal on this machine"
-              className="flex h-[46px] shrink-0 cursor-pointer items-center gap-2 rounded-[11px] border border-line-strong bg-surface px-4 max-md:h-9 max-md:flex-1 max-md:justify-center text-[13px] font-medium text-fg-muted transition-colors hover:border-fg-subtle hover:bg-hover hover:text-fg"
+              className="flex h-[46px] shrink-0 cursor-pointer items-center gap-2 rounded-[11px] border border-line-strong bg-surface px-4 max-md:h-9 max-md:flex-1 max-md:justify-center text-[13px] font-medium text-fg-muted transition-colors hover:border-fg-subtle hover:bg-hover active:bg-active hover:text-fg"
             >
               <TerminalSquare size={14} strokeWidth={2} />
               Local terminal
@@ -264,7 +264,7 @@ export function Launcher({
               key={tag}
               type="button"
               onClick={() => toggleTag(tag)}
-              className="flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-accent/35 bg-accent/12 px-[11px] text-[11.5px] text-accent-soft"
+              className="flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-accent/35 bg-accent/12 px-[11px] text-[11.5px] text-accent-soft transition-colors hover:bg-accent/20"
             >
               {tag}
               <X size={9} strokeWidth={3} />
@@ -277,7 +277,7 @@ export function Launcher({
                 key={tag}
                 type="button"
                 onClick={() => toggleTag(tag)}
-                className="h-6 cursor-pointer rounded-full border border-line px-[11px] text-[11.5px] text-fg-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-fg"
+                className="h-6 cursor-pointer rounded-full border border-line px-[11px] text-[11.5px] text-fg-muted transition-colors hover:border-line-strong hover:bg-hover active:bg-active hover:text-fg"
               >
                 {tag}
               </button>
@@ -288,7 +288,7 @@ export function Launcher({
               aria-haspopup="menu"
               aria-expanded={sortMenuOpen}
               onClick={() => setSortMenuOpen((open) => !open)}
-              className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-subtle transition-colors hover:bg-hover hover:text-fg-muted"
+              className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg-muted"
             >
               Arrange by: {sortMode === "recent" ? "Recent" : "Name"}
               <ChevronDown size={11} strokeWidth={2} />
@@ -317,7 +317,7 @@ export function Launcher({
                       "flex w-full cursor-pointer items-center rounded px-2.5 py-1.5 text-left text-[12px] transition-colors",
                       sortMode === option.id
                         ? "bg-hover text-fg"
-                        : "text-fg-muted hover:bg-hover hover:text-fg",
+                        : "text-fg-muted hover:bg-hover active:bg-active hover:text-fg",
                     )}
                   >
                     {option.label}
@@ -351,7 +351,7 @@ export function Launcher({
               <button
                 type="button"
                 onClick={onAddHost}
-                className="cursor-pointer rounded-md border border-line bg-elevated px-3 py-1.5 text-ui text-fg hover:bg-hover"
+                className="cursor-pointer rounded-md border border-line bg-elevated px-3 py-1.5 text-ui text-fg hover:bg-hover active:bg-active"
               >
                 Add host manually
               </button>
@@ -380,7 +380,7 @@ export function Launcher({
                 <button
                   type="button"
                   onClick={onAddProject}
-                  className="flex cursor-pointer items-center justify-center gap-2 rounded-panel border border-dashed border-line-strong px-4 py-[14px] text-[12px] text-fg-subtle transition-colors hover:border-fg-subtle hover:text-fg-muted"
+                  className="flex cursor-pointer items-center justify-center gap-2 rounded-panel border border-dashed border-line-strong px-4 py-[14px] text-[12px] text-fg-subtle transition-colors hover:border-fg-subtle hover:text-fg-muted active:bg-hover"
                 >
                   <Plus size={12} strokeWidth={2} />
                   New project
@@ -404,8 +404,8 @@ export function Launcher({
                       className={cn(
                         "flex cursor-pointer items-center gap-[11px] rounded-panel border px-[15px] py-[13px] text-left transition-colors",
                         activeTags.includes(tag)
-                          ? "border-accent/50 bg-accent/8"
-                          : "border-line bg-surface hover:border-line-strong hover:bg-hover",
+                          ? "border-accent/50 bg-accent/8 hover:bg-accent/14"
+                          : "border-line bg-surface hover:border-line-strong hover:bg-hover active:border-fg-subtle",
                       )}
                     >
                       <span
@@ -427,7 +427,7 @@ export function Launcher({
                   <button
                     type="button"
                     onClick={() => setGroupDialogOpen(true)}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-panel border border-dashed border-line-strong px-[15px] py-[13px] text-[12px] text-fg-subtle transition-colors hover:border-fg-subtle hover:text-fg-muted"
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-panel border border-dashed border-line-strong px-[15px] py-[13px] text-[12px] text-fg-subtle transition-colors hover:border-fg-subtle hover:text-fg-muted active:bg-hover"
                   >
                     <Plus size={12} strokeWidth={2} />
                     New group
@@ -472,7 +472,7 @@ export function Launcher({
                 <button
                   type="button"
                   onClick={onAddHost}
-                  className="flex cursor-pointer items-center justify-center gap-2 rounded-panel border border-dashed border-line-strong px-4 py-[14px] text-[12px] text-fg-subtle transition-colors hover:border-fg-subtle hover:text-fg-muted"
+                  className="flex cursor-pointer items-center justify-center gap-2 rounded-panel border border-dashed border-line-strong px-4 py-[14px] text-[12px] text-fg-subtle transition-colors hover:border-fg-subtle hover:text-fg-muted active:bg-hover"
                 >
                   <Plus size={12} strokeWidth={2} />
                   New host
@@ -593,7 +593,7 @@ function NewGroupDialog({
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-md border border-line bg-elevated px-3 py-1.5 text-ui text-fg hover:bg-hover"
+            className="cursor-pointer rounded-md border border-line bg-elevated px-3 py-1.5 text-ui text-fg hover:bg-hover active:bg-active"
           >
             Cancel
           </button>
@@ -640,7 +640,7 @@ function HostTile({
 
   return (
     <div
-      className="group relative flex min-w-0 cursor-pointer items-center gap-3 rounded-panel border border-line bg-surface px-4 py-[14px] transition-colors hover:border-line-strong hover:bg-hover"
+      className="group relative flex min-w-0 cursor-pointer items-center gap-3 rounded-panel border border-line bg-surface px-4 py-[14px] transition-colors hover:border-line-strong hover:bg-hover active:border-fg-subtle"
       onClick={(event) => {
         if (!connecting) onConnect(event.metaKey || event.ctrlKey);
       }}
@@ -691,7 +691,7 @@ function HostTile({
               event.stopPropagation();
               onFiles();
             }}
-            className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-fg-subtle hover:bg-hover hover:text-fg"
+            className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-fg-subtle hover:bg-hover active:bg-active hover:text-fg"
           >
             Files
           </button>
@@ -702,7 +702,7 @@ function HostTile({
               event.stopPropagation();
               onEdit();
             }}
-            className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-fg-subtle hover:bg-hover hover:text-fg"
+            className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-fg-subtle hover:bg-hover active:bg-active hover:text-fg"
           >
             Edit
           </button>
@@ -713,7 +713,7 @@ function HostTile({
               event.stopPropagation();
               onDelete();
             }}
-            className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-fg-subtle hover:bg-hover hover:text-danger"
+            className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-fg-subtle hover:bg-hover active:bg-active hover:text-danger"
           >
             Delete
           </button>
@@ -751,7 +751,7 @@ function ProjectTile({
 }): React.JSX.Element {
   return (
     <div
-      className="group relative flex min-w-0 cursor-pointer items-center gap-3 rounded-panel border border-line bg-surface px-4 py-[14px] transition-colors hover:border-line-strong hover:bg-hover"
+      className="group relative flex min-w-0 cursor-pointer items-center gap-3 rounded-panel border border-line bg-surface px-4 py-[14px] transition-colors hover:border-line-strong hover:bg-hover active:border-fg-subtle"
       onClick={() => {
         if (!opening) onOpen();
       }}
@@ -790,7 +790,7 @@ function ProjectTile({
             event.stopPropagation();
             onEdit();
           }}
-          className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-fg-subtle hover:bg-hover hover:text-fg"
+          className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-fg-subtle hover:bg-hover active:bg-active hover:text-fg"
         >
           Edit
         </button>
@@ -801,7 +801,7 @@ function ProjectTile({
             event.stopPropagation();
             onDelete();
           }}
-          className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-fg-subtle hover:bg-hover hover:text-danger"
+          className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-fg-subtle hover:bg-hover active:bg-active hover:text-danger"
         >
           Delete
         </button>

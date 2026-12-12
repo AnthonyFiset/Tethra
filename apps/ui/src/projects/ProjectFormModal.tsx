@@ -402,7 +402,7 @@ export function ProjectFormModal({
                     className={
                       selectedRow
                         ? "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-ui text-fg bg-hover"
-                        : "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-ui text-fg-muted hover:bg-hover/60"
+                        : "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-ui text-fg-muted hover:bg-hover/60 active:bg-active"
                     }
                   >
                     <span

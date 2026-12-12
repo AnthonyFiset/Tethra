@@ -270,7 +270,7 @@ export function SettingsModal({
             type="button"
             aria-label="Close settings"
             onClick={onClose}
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg"
           >
             <X size={16} />
           </button>
@@ -354,7 +354,7 @@ function SettingsBody({
               "flex shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
               section === entry.id
                 ? "bg-active text-fg"
-                : "text-fg-muted hover:bg-hover/60 hover:text-fg",
+                : "text-fg-muted hover:bg-hover/60 active:bg-active hover:text-fg",
             )}
           >
             <span
@@ -440,7 +440,7 @@ function GeneralSection({
           <button
             key={id}
             type="button"
-            className="flex w-full cursor-pointer items-center justify-between border-b border-line px-4 py-2.5 text-left text-ui text-fg transition-colors last:border-b-0 hover:bg-hover"
+            className="flex w-full cursor-pointer items-center justify-between border-b border-line px-4 py-2.5 text-left text-ui text-fg transition-colors last:border-b-0 focus-visible:-outline-offset-2 hover:bg-hover active:bg-active"
             onClick={() => onOpenSurface(id)}
           >
             {label}

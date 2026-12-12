@@ -147,7 +147,9 @@ export function ToggleRow({
         onClick={() => onChange(!checked)}
         className={cn(
           "relative h-6 w-10 cursor-pointer rounded-full border transition-colors",
-          checked ? "border-accent bg-accent" : "border-line-strong bg-active",
+          checked
+            ? "border-accent bg-accent hover:border-accent-hover hover:bg-accent-hover active:bg-accent"
+            : "border-line-strong bg-active hover:border-fg-subtle",
         )}
       >
         <span

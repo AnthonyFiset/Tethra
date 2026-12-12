@@ -144,7 +144,7 @@ export function Dialog({
           {dismissible && (
             <RadixDialog.Close
               aria-label="Close"
-              className="absolute top-4 right-4 z-10 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+              className="absolute top-4 right-4 z-10 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg"
             >
               <X size={14} />
             </RadixDialog.Close>

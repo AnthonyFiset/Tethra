@@ -335,7 +335,7 @@ export function PathBrowser({
                   onClick={() => void navigate(entry.path)}
                   className={cn(
                     "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui text-fg",
-                    "hover:bg-hover",
+                    "hover:bg-hover active:bg-active",
                   )}
                 >
                   <Folder size={14} className="shrink-0 text-fg-muted" />

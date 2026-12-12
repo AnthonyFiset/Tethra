@@ -223,7 +223,7 @@ function Rail({
                   "group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors",
                   isActive
                     ? "bg-hover text-fg"
-                    : "text-fg-muted hover:bg-hover hover:text-fg",
+                    : "text-fg-muted hover:bg-hover active:bg-active hover:text-fg",
                 )}
               >
                 <button
@@ -231,7 +231,7 @@ function Rail({
                   aria-label={item.label}
                   aria-current={isActive || undefined}
                   onClick={() => onOpenRunning(item)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[12px]"
+                  className="flex min-w-0 flex-1 cursor-pointer focus-visible:-outline-offset-2 items-center gap-2 text-left text-[12px]"
                 >
                   <span className="grid size-5 shrink-0 place-items-center rounded-md bg-elevated">
                     {item.kind === "files" ? (
@@ -271,7 +271,7 @@ function Rail({
             <button
               type="button"
               onClick={onNewSession}
-              className="mt-1 flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+              className="mt-1 flex w-full cursor-pointer focus-visible:-outline-offset-2 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg"
             >
               <span className="grid size-5 shrink-0 place-items-center rounded-md border border-dashed border-line-strong">
                 <Plus size={11} strokeWidth={2.4} />
@@ -285,7 +285,7 @@ function Rail({
             type="button"
             aria-label="Settings"
             onClick={onSettings}
-            className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+            className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg"
           >
             <Settings size={15} strokeWidth={2} />
             <span>Settings</span>
@@ -313,7 +313,7 @@ function Rail({
               type="button"
               aria-label="Home"
               onClick={onGoHome}
-              className="grid size-9 cursor-pointer place-items-center rounded-[9px] border border-line bg-surface text-fg transition-colors hover:border-line-strong hover:bg-hover"
+              className="grid size-9 cursor-pointer place-items-center rounded-[9px] border border-line bg-surface text-fg transition-colors hover:border-line-strong hover:bg-hover active:bg-active"
             >
               <Logo size={18} />
             </button>
@@ -323,7 +323,7 @@ function Rail({
               type="button"
               aria-label="Vault"
               onClick={onOpenVault}
-              className="grid size-9 cursor-pointer place-items-center rounded-lg text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+              className="grid size-9 cursor-pointer place-items-center rounded-lg text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg"
             >
               <Lock size={15} strokeWidth={2} />
             </button>
@@ -335,7 +335,7 @@ function Rail({
             type="button"
             aria-label="Vault"
             onClick={onOpenVault}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-line-strong hover:bg-hover"
+            className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-line-strong hover:bg-hover active:bg-active"
           >
             <Logo size={18} className="shrink-0" />
             <span className="flex min-w-0 flex-1 flex-col">
@@ -381,7 +381,7 @@ function Rail({
                 collapsed && "w-9 justify-center px-0",
                 active
                   ? "bg-hover font-medium text-fg"
-                  : "text-fg-muted hover:bg-hover hover:text-fg",
+                  : "text-fg-muted hover:bg-hover active:bg-active hover:text-fg",
               )}
             >
               <span
@@ -439,7 +439,7 @@ function Rail({
                   type="button"
                   aria-label={item.label}
                   onClick={() => onOpenRunning(item)}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+                  className="flex w-full cursor-pointer focus-visible:-outline-offset-2 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-fg-muted transition-colors hover:bg-hover active:bg-active hover:text-fg"
                 >
                   <span className="grid size-5 shrink-0 place-items-center rounded-md bg-elevated">
                     {item.kind === "files" ? (
@@ -484,7 +484,7 @@ function Rail({
             aria-label="Settings"
             onClick={onSettings}
             className={cn(
-              "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-fg-subtle transition-colors hover:bg-hover hover:text-fg",
+              "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg",
               collapsed && "w-9 justify-center px-0",
             )}
           >
