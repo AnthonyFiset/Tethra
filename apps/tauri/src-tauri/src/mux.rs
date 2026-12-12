@@ -1083,6 +1083,10 @@ pub struct PaneStateDto {
     /// When the session was created, in seconds since the epoch.
     #[ts(type = "number")]
     session_created: u64,
+    /// How many seconds ago that was, by the host's own clock. Null when the
+    /// host does not say what time it has.
+    #[ts(type = "number | null")]
+    session_age: Option<u64>,
     /// Whether the program in the pane has bracketed paste switched on. Null
     /// when the host's tmux does not report it.
     bracketed_paste: Option<bool>,
@@ -1104,6 +1108,7 @@ pub(crate) struct PaneReport {
     size: [u32; 2],
     history_size: u32,
     session_created: u64,
+    session_age: Option<u64>,
     bracketed_paste: Option<bool>,
     shell_marks: bool,
     /// What the shell in the pane was given to sign its marks with. It never
@@ -1122,6 +1127,7 @@ impl PaneReport {
             size: [0, 0],
             history_size: 0,
             session_created: 0,
+            session_age: None,
             bracketed_paste: None,
             shell_marks: false,
             secret: None,
@@ -1137,6 +1143,7 @@ impl PaneReport {
             size: self.size,
             history_size: self.history_size,
             session_created: self.session_created,
+            session_age: self.session_age,
             bracketed_paste: self.bracketed_paste,
             shell_marks: self.shell_marks,
         }
@@ -1195,7 +1202,8 @@ fn is_shell(command: &str) -> bool {
 /// A script that reports what the active pane of the tmux session `name` is
 /// doing. It reads; it types nothing into the pane and changes nothing.
 ///
-/// It prints a status line, the [`PANE_FACTS`], the name of the foreground
+/// It prints a status line, the [`PANE_FACTS`] and behind them what time it is
+/// (`%s`, which tmux replaces as `date` does), the name of the foreground
 /// program, the working directory and an end line. The two texts a program
 /// can choose come last, so nothing in them can pass for a fact. The target
 /// `=name:` matches the session name exactly: without the `=` tmux would
@@ -1251,7 +1259,7 @@ pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
     Ok(format!(
         r#"{PATH_PRELUDE}command -v tmux >/dev/null 2>&1 || {{ echo '{PANE_ANSWER}notmux'; echo '{PANE_ANSWER_END}'; exit 0; }}
 _t='={name}:'
-_o=$(tmux -u -L tethra has-session -t "$_t" \; display-message -p -t "$_t" '{facts}' \; display-message -p -t "$_t" '#{{pane_current_command}}' \; display-message -p -t "$_t" '#{{pane_current_path}}' 2>/dev/null) || {{ echo '{PANE_ANSWER}gone'; echo '{PANE_ANSWER_END}'; exit 0; }}
+_o=$(tmux -u -L tethra has-session -t "$_t" \; display-message -p -t "$_t" '{facts}|%s' \; display-message -p -t "$_t" '#{{pane_current_command}}' \; display-message -p -t "$_t" '#{{pane_current_path}}' 2>/dev/null) || {{ echo '{PANE_ANSWER}gone'; echo '{PANE_ANSWER_END}'; exit 0; }}
 IFS='|' read -r {fields} _x <<TETHRA_PANE_EOF
 $_o
 TETHRA_PANE_EOF
@@ -1287,6 +1295,48 @@ printf '%s\n' "$_o"
 echo '{PANE_ANSWER_END}'
 "#
     ))
+}
+
+/// How many lines above the screen a window gets to see of what a session has
+/// kept.
+const KEPT_LINES: u32 = 5000;
+
+const KEPT_ANSWER: &str = "tethra-kept|";
+const KEPT_ANSWER_END: &str = "tethra-kept|end";
+
+/// A script that prints the screen of a session and the newest of the lines
+/// above it. They are printed as text, without colours.
+pub(crate) fn mux_kept_script(name: &str) -> Result<String, String> {
+    let name = mux_name(name)?;
+    Ok(format!(
+        "{PATH_PRELUDE}echo '{KEPT_ANSWER}'
+tmux -u -L tethra capture-pane -p -S -{KEPT_LINES} -t '={name}:' 2>/dev/null && echo '{KEPT_ANSWER_END}'
+"
+    ))
+}
+
+/// The lines that [`mux_kept_script`] printed, oldest first. `None` when tmux
+/// had nothing to show.
+///
+/// What a program prints may hold control characters that tmux keeps as they
+/// are: those of one byte are gone, but a sequence can also begin with one that
+/// has two bytes in UTF-8 (U+009B, U+009D). A terminal that such a line is
+/// shown in again would take orders from it. So no control character gets
+/// past here.
+pub(crate) fn parse_kept(stdout: &str) -> Option<Vec<String>> {
+    let lines: Vec<&str> = stdout.split('\n').collect();
+    let start = lines.iter().position(|line| *line == KEPT_ANSWER)?;
+    let end = lines.iter().rposition(|line| *line == KEPT_ANSWER_END)?;
+    let kept = lines.get(start + 1..end)?;
+    let plain = |line: &&str| {
+        line.chars()
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    };
+    Some(kept.iter().map(plain).collect())
 }
 
 /// A script that asks this machine what the terminal `tty` is doing whose shell
@@ -1422,6 +1472,7 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
         size: [width, height],
         history_size,
         session_created,
+        session_age: number(PANE_FACTS.len()).map(|now| now.saturating_sub(session_created)),
         bracketed_paste: match facts.get(11).copied() {
             Some("1") => Some(true),
             Some("0") => Some(false),
@@ -1505,7 +1556,7 @@ mod pane_state_tests {
         let script = script();
         let asked = "'#{pane_pid}|#{alternate_on}|#{cursor_x}|#{cursor_y}|#{pane_width}|\
 #{pane_height}|#{history_size}|#{session_created}|#{pane_dead}|#{pane_in_mode}|\
-#{session_attached}|#{bracket_paste_flag}|#{pane_tty}'";
+#{session_attached}|#{bracket_paste_flag}|#{pane_tty}|%s'";
         assert!(script.contains(asked), "{script}");
         // What a program in the pane can choose comes after the facts.
         let facts = script.find(asked).expect("checked above");
@@ -1597,6 +1648,7 @@ mod pane_state_tests {
             size: [80, 24],
             history_size: 0,
             session_created: 1_796_936_561,
+            session_age: None,
             bracketed_paste: Some(false),
             shell_marks: false,
             secret: None,
@@ -1635,6 +1687,7 @@ mod pane_state_tests {
                 command: "zsh".into(),
                 history_size: 1,
                 session_created: 1_796_936_580,
+                session_age: None,
                 bracketed_paste: Some(true),
                 ..report(PaneState::Prompt)
             }
@@ -1931,6 +1984,7 @@ mod pane_state_tests {
                 "size": [80, 24],
                 "historySize": 0,
                 "sessionCreated": 1_796_936_561u64,
+                "sessionAge": null,
                 "bracketedPaste": false,
                 "shellMarks": false,
             })
@@ -2509,6 +2563,8 @@ mod pane_state_tests {
                 assert_eq!(report.secret, secret, "{shell}: {kept:?}");
                 let others = PaneReport {
                     secret: None,
+                    // Asked later, it is older.
+                    session_age: before.session_age,
                     ..report
                 };
                 assert_eq!(others, before, "{shell}: {kept:?}");

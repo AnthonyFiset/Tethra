@@ -1792,6 +1792,7 @@ pub fn run() {
             // region: sessions
             session_cmds::vault_note_activity,
             session_cmds::mux_pane_state,
+            session_cmds::mux_kept_output,
             session_cmds::probe_session,
             mux::list_mux_sessions,
             mux::end_idle_mux_session,

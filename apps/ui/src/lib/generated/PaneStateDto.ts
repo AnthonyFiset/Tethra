@@ -23,6 +23,11 @@ size: [number, number], historySize: number,
  */
 sessionCreated: number, 
 /**
+ * How many seconds ago that was, by the host's own clock. Null when the
+ * host does not say what time it has.
+ */
+sessionAge: number | null, 
+/**
  * Whether the program in the pane has bracketed paste switched on. Null
  * when the host's tmux does not report it.
  */
