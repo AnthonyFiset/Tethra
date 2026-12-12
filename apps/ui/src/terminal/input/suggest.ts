@@ -10,6 +10,9 @@ import type { KeyAction } from "./keymap";
 /** One character begins too much to be a beginning. */
 const LEAST = 2;
 
+/** This belongs to the character in front of it: an accent, the colour of a hand, a joiner. */
+const CONTINUES = /^[\p{M}\p{Emoji_Modifier}\u200c\u200d]/u;
+
 /**
  * What is left of the latest of `commands` that begins with `line`. Empty when
  * there is none. `commands`: the latest comes last.
@@ -18,7 +21,9 @@ export function suggest(line: string, commands: readonly string[]): string {
   if (line.length < LEAST || line.trim() === "") return "";
   for (let i = commands.length - 1; i >= 0; i -= 1) {
     const command = commands[i];
-    if (command.length > line.length && command.startsWith(line)) return command.slice(line.length);
+    if (command.length <= line.length || !command.startsWith(line)) continue;
+    const rest = command.slice(line.length);
+    if (!CONTINUES.test(rest)) return rest;
   }
   return "";
 }

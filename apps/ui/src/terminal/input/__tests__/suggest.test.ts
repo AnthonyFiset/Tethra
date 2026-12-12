@@ -26,6 +26,19 @@ test("the latest command that goes on from the line is suggested", () => {
   assert.equal(suggest("   ", ["   x"]), "");
 });
 
+test("a command that has another character where the line ends does not go on from it", () => {
+  for (const [line, command] of [
+    ["open cafe", "open cafe\u0301.txt"],
+    ["echo \u{1f44d}", "echo \u{1f44d}\u{1f3fd} yes"],
+    ["echo \u{1f469}", "echo \u{1f469}\u200d\u{1f4bb} x"],
+    ["echo \u2764", "echo \u2764\ufe0f x"],
+  ]) {
+    assert.equal(suggest(line, [command]), "", JSON.stringify(command));
+    assert.equal(suggest(line, [`${line} one`, command]), " one");
+  }
+  assert.equal(suggest("open caf", ["open cafe\u0301.txt"]), "e\u0301.txt");
+});
+
 test("a command is kept once, at its latest, and only so many", () => {
   assert.deepEqual(ran("a1", "b1", "a1", "c1  "), ["b1", "a1", "c1"]);
   const many = ran(...Array.from({ length: 620 }, (_, i) => `n${i}`));
