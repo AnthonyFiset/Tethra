@@ -4,11 +4,13 @@ mod agent_forward;
 mod approval;
 mod fingerprint;
 mod handler;
+mod kept_history;
 mod links;
 #[cfg(test)]
 mod links_tests;
 #[cfg(all(test, unix))]
 mod mark_key_tests;
+mod mux_client;
 #[cfg(all(test, unix))]
 mod real_server_tests;
 mod session;
@@ -22,7 +24,9 @@ mod tunnel;
 pub use agent_forward::AgentForwardStatus;
 pub use approval::{Action, AlwaysApprove, AlwaysDeny, ApprovalGate};
 pub use fingerprint::{PresentedHostKey, fingerprint_sha256, presented_from_public_key};
+pub use kept_history::{HISTORY_MAX, KeptHistory};
 pub use links::UnlockedTime;
+pub use mux_client::{MuxClient, PARENT_OF};
 pub use platform::PtyEnd;
 pub use session::{
     AuthProvider, ExecResult, HostKeyDecision, HostKeyPolicy, HostStore, InMemoryHostStore,
