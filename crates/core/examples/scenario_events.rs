@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use base64::Engine;
 use serde_json::{Value, json};
-use ssh_client_core::terminal::{BlockEvent, Osc133Parser};
+use ssh_client_core::terminal::{KeyCutter, MarkKey, Segment, ShellMark, ShellMarkParser, segment};
 
 /// One event and the number of stream bytes delivered to the terminal before
 /// it. The app delivers the bytes up to and including a mark, then the event.
@@ -34,32 +34,43 @@ impl Placed {
     }
 }
 
-/// The event as the app serializes it for the UI.
-fn wire_event(event: BlockEvent) -> Value {
-    let (phase, exit_code) = match event {
-        BlockEvent::PromptStart => ("promptStart", None),
-        BlockEvent::CommandStart => ("commandStart", None),
-        BlockEvent::OutputStart => ("outputStart", None),
-        BlockEvent::CommandEnd { exit_code } => ("commandEnd", exit_code),
+/// The event as the app serializes it for the UI, if the mark is one of a
+/// block. A scenario does not list directories and branches.
+fn wire_event(mark: &ShellMark) -> Option<Value> {
+    let (phase, exit_code) = match mark {
+        ShellMark::PromptStart { .. } => ("promptStart", None),
+        ShellMark::CommandStart => ("commandStart", None),
+        ShellMark::OutputStart { .. } => ("outputStart", None),
+        ShellMark::CommandEnd { exit_code } => ("commandEnd", *exit_code),
+        _ => return None,
     };
-    json!({ "kind": "block", "phase": phase, "exit_code": exit_code })
+    Some(json!({ "kind": "block", "phase": phase, "exit_code": exit_code }))
 }
 
 /// The production parser over one recorded stream. The single place that names
-/// the parser, so replacing it is one edit. The parser in use reads marks
-/// without a key, so the scenario's mark key is not consulted.
-fn parse_marks(chunks: &[Vec<u8>], _mark_key: Option<&str>) -> Vec<Placed> {
-    let mut parser = Osc133Parser::new();
+/// the parser, so replacing it is one edit. The terminal gets the bytes
+/// without the key, and that is where a place in the stream counts.
+fn parse_marks(chunks: &[Vec<u8>], mark_key: Option<&str>) -> Vec<Placed> {
+    let key = mark_key.and_then(MarkKey::from_hex);
+    let mut cutter = key.as_ref().map(KeyCutter::new);
+    let mut parser = ShellMarkParser::with_key(key);
     let mut delivered: u64 = 0;
     let mut events = Vec::new();
     for chunk in chunks {
-        for (end, event) in parser.push_indexed(chunk) {
-            events.push(Placed {
-                at: delivered + end as u64,
-                event: wire_event(event),
-            });
+        for part in segment(&mut parser, chunk) {
+            match part {
+                Segment::Data(range) => match &mut cutter {
+                    Some(cutter) => {
+                        cutter.push(&chunk[range], |bytes| delivered += bytes.len() as u64);
+                    }
+                    None => delivered += range.len() as u64,
+                },
+                Segment::Mark(mark) => events.extend(wire_event(&mark).map(|event| Placed {
+                    at: delivered,
+                    event,
+                })),
+            }
         }
-        delivered += chunk.len() as u64;
     }
     events
 }
