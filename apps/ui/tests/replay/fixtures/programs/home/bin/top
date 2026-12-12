@@ -1,0 +1,4 @@
+#!/bin/sh
+# Has the name of a full-screen program, and prints line by line in the normal
+# screen, as "top -l 1" does.
+for n in 1 2 3 4 5 6; do echo "row $n of top"; done

@@ -11,7 +11,6 @@ import {
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
   getTerminalCursorStyle,
-  getTerminalFontFamily,
   getTerminalFontSize,
   getTerminalLigatures,
   getTerminalLineHeight,
@@ -23,6 +22,7 @@ import {
   disposeBlockTracker,
   getPhaseLog,
   noteSubmittedCommand,
+  noteUserInput,
   recordOpLog,
   flushBlockPhases,
   forgetFinishedBlocks,
@@ -35,8 +35,13 @@ import {
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
-import { createInputLane } from "./inputLane";
-import { pasteText, type PasteSource } from "./paste";
+import { currentTerminalFont } from "./font";
+import { bindUserInputListener, createInputLane } from "./inputLane";
+import {
+  cancelPasteQuestion,
+  pasteText,
+  type PasteSource,
+} from "./paste";
 import {
   applyNativeMetalPrefs,
   clearNativeMetalSearch,
@@ -215,6 +220,13 @@ function flattenModes(params: (number | number[])[]): number[] {
 
 const terminals = new Map<string, TerminalRecord>();
 
+// The block model reads the end of a prompt from where the cursor comes to
+// rest, and has to stop as soon as the user types. A native terminal keeps no
+// block state, and neither does a session whose terminal has gone.
+bindUserInputListener((sessionId) => {
+  if (terminals.has(sessionId)) noteUserInput(sessionId);
+});
+
 // QA harness hook: read the live buffer state so Playwright can assert what
 // the renderer actually shows (viewport rows, cursor, scroll position).
 if (import.meta.env.DEV && typeof window !== "undefined") {
@@ -343,8 +355,8 @@ export function createTerminal(
   const existing = terminals.get(sessionId);
   if (existing) return existing;
 
-  // Font metrics must come from Terminal options (not CSS). lineHeight stays
-  // 1.0 — above that, block/box glyphs band (see prefs DEFAULTS.lineHeight).
+  // Font metrics must come from Terminal options (not CSS). Lines and blocks
+  // join at every line height; prefs DEFAULTS.lineHeight says why it is 1.0.
   // Re-assert after open/fit — xterm 6's TextMetrics path can measure a
   // fallback face before JetBrains loads.
   const fontSize = getTerminalFontSize();
@@ -415,11 +427,11 @@ export function createTerminal(
     terminal.parser.registerOscHandler(133, (data) => {
       if (!data.startsWith("G;")) return false;
       // What follows the name (a detached head, the directory, the key the
-      // shell signs with) is not part of it.
+      // shell signs with) is not part of it. An empty name says that the
+      // directory is in no repository.
       const branch = data.slice(2).split(";")[0].trim();
-      if (!branch) return true;
       const record = terminals.get(sessionId);
-      if (record) record.gitBranch = branch;
+      if (record) record.gitBranch = branch || undefined;
       inputHandlers.get(sessionId)?.onGitBranch?.(branch);
       return true;
     }),
@@ -434,8 +446,9 @@ export function createTerminal(
     let changed = false;
     for (const mode of flattenModes(params)) {
       if (mode === 2026) {
-        // Begin OR end of a synchronized frame — either proves a TUI.
-        if (!t.sync) {
+        // Only the begin of a synchronized frame proves a full-screen
+        // program: the shell's own mode reset at each prompt sends the end.
+        if (set && !t.sync) {
           t.sync = true;
           changed = true;
         }
@@ -670,6 +683,13 @@ export function attachTerminal(
     record.disposables.push({
       dispose: attachTerminalAppearance(record.terminal),
     });
+    // xterm's DOM renderer remembers the last selection it has drawn, and draws
+    // it again after a resize although it was cleared in between.
+    record.disposables.push(
+      record.terminal.onResize(() => {
+        if (!record.terminal.hasSelection()) record.terminal.clearSelection();
+      }),
+    );
     // WKWebView (Tauri on macOS) often returns a WebGL context that never
     // paints — black terminal with chrome still drawing. Prefer DOM there;
     // Chromium keeps WebGL when the probe succeeds.
@@ -1018,16 +1038,19 @@ function hasUsableCellMetrics(terminal: Terminal): boolean {
 }
 
 /**
- * "Tethra Blocks" leads the stack: a generated face (scripts/
- * gen-blocks-font.py) mapping ONLY block elements U+2580–259F, inked across
- * the full ascent..descent cell. The renderer takes those 32 glyphs from it
- * and everything else from the user's font — without it, block glyphs cover
- * only the em and TUI art gets background stripes between rows (xterm 6's
- * core renderer has no custom-glyph drawing; the WebGL addon that does never
- * paints reliably in WKWebView).
+ * "Tethra Blocks" leads the stack: the generated glyph font (scripts/
+ * gen-blocks-font.py). It maps only box drawing, block elements and powerline
+ * shapes (U+2500–259F, U+E0A0–E0A3, U+E0B0–E0B7), drawn so that they join at
+ * every cell edge; the renderer takes everything else from the user's font.
+ * xterm 6's core renderer draws no such glyphs itself, and the WebGL addon
+ * that does never paints reliably in WKWebView.
+ *
+ * This stack is for the grid alone, whose rows cut off what the glyph font
+ * draws past them. Other text in the terminal's face leaves that family out,
+ * or a block on one line covers the lines above and below.
  */
 function terminalFontStack(): string {
-  return `"Tethra Blocks", "${getTerminalFontFamily()}", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace`;
+  return currentTerminalFont().gridFamilies;
 }
 
 const FONT_WAIT_MS = 900;
@@ -1177,6 +1200,8 @@ export function disposeTerminal(sessionId: string): void {
     // The app sets a rerun handler and a block context for every session,
     // and either one makes it block state.
     disposeBlockTracker(sessionId);
+    // It has no features of its own to take its question away with it.
+    cancelPasteQuestion(sessionId);
     return;
   }
   const record = terminals.get(sessionId);

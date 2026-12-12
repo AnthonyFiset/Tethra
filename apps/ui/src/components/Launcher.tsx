@@ -213,7 +213,7 @@ export function Launcher({
           <div
             className={cn(
               "flex h-[46px] min-w-0 flex-1 items-center gap-3 rounded-[11px] border border-line-strong bg-surface px-[18px]",
-              "shadow-[inset_0_1px_0_rgba(255,255,255,0.02),0_8px_24px_rgba(0,0,0,0.35)]",
+              "shadow-[0_8px_24px] shadow-shade/55",
             )}
           >
             <span className="font-mono text-sm font-semibold text-accent">❯</span>
@@ -230,7 +230,7 @@ export function Launcher({
           <button
             type="submit"
             disabled={!quick.trim()}
-            className="h-[46px] shrink-0 cursor-pointer rounded-[11px] bg-accent px-6 text-[13.5px] font-semibold text-base transition-opacity hover:bg-accent-hover disabled:opacity-40"
+            className="h-[46px] shrink-0 cursor-pointer rounded-[11px] bg-accent px-6 text-[13.5px] font-semibold text-on-accent transition-opacity hover:bg-accent-hover disabled:opacity-40"
           >
             Connect
           </button>
@@ -262,7 +262,7 @@ export function Launcher({
               key={tag}
               type="button"
               onClick={() => toggleTag(tag)}
-              className="flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-accent/35 bg-accent/12 px-[11px] text-[11.5px] text-[#8bb8ff]"
+              className="flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-accent/35 bg-accent/12 px-[11px] text-[11.5px] text-accent-soft"
             >
               {tag}
               <X size={9} strokeWidth={3} />
@@ -295,7 +295,7 @@ export function Launcher({
             {sortMenuOpen && (
               <div
                 role="menu"
-                className="absolute top-full right-0 z-20 mt-1 min-w-[7.5rem] rounded-md border border-line-strong bg-elevated p-1 shadow-lg shadow-black/40"
+                className="absolute top-full right-0 z-20 mt-1 min-w-[7.5rem] rounded-md border border-line-strong bg-elevated p-1 shadow-lg shadow-shade/65"
               >
                 {(
                   [
@@ -343,7 +343,7 @@ export function Launcher({
               <button
                 type="button"
                 onClick={onImport}
-                className="cursor-pointer rounded-md bg-accent px-3 py-1.5 text-ui font-medium text-base hover:bg-accent-hover"
+                className="cursor-pointer rounded-md bg-accent px-3 py-1.5 text-ui font-medium text-on-accent hover:bg-accent-hover"
               >
                 Import ~/.ssh/config
               </button>
@@ -600,7 +600,7 @@ function NewGroupDialog({
             type="button"
             disabled={!canCreate}
             onClick={() => onCreate(trimmed, [...selected])}
-            className="cursor-pointer rounded-md bg-accent px-3 py-1.5 text-ui font-medium text-base hover:bg-accent-hover disabled:opacity-40"
+            className="cursor-pointer rounded-md bg-accent px-3 py-1.5 text-ui font-medium text-on-accent hover:bg-accent-hover disabled:opacity-40"
           >
             Create group
           </button>

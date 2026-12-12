@@ -9,7 +9,9 @@ import { createElement } from "react";
 // The build of the renderer that needs no Node built-in, as in the app.
 import { renderToString } from "react-dom/server.browser";
 
-import { resetPref, setMaterialPref, type MaterialPref } from "../../lib/prefs";
+import { PREFS, resetPref, setMaterialPref, setPref, type MaterialPref } from "../../lib/prefs";
+import { TERMINAL_CAPS, type TerminalCaps } from "../../terminal/capabilities";
+import { BUILT_IN_THEMES } from "../../terminal/theme/themes";
 import {
   missingRow,
   settingsTarget,
@@ -17,11 +19,27 @@ import {
   type SettingsSectionId,
 } from "../settings/openSettings";
 
+/** Rows that are shown once the app does what they say, and what says that it does. */
+const WITH_CODE: ReadonlyArray<readonly [keyof TerminalCaps, string]> = [
+  ["blockStickyHeader", "terminal.stickyHeader"],
+  ["optionKey", "terminal.optionKey"],
+  ["linkOpen", "terminal.links"],
+  ["bell", "terminal.bell"],
+];
+
 /** The addresses of the rows Settings shows in `section`, top to bottom. */
 async function rowsOf(
   section: SettingsSectionId,
   material: MaterialPref = "opaque",
 ): Promise<string[]> {
+  const html = await render(section, material);
+  return [...html.matchAll(/data-settings-row="([^"]*)"/g)].map((match) => match[1]);
+}
+
+async function render(
+  section: SettingsSectionId,
+  material: MaterialPref = "opaque",
+): Promise<string> {
   // On macOS Settings is a dialog in a portal, which a render to a string
   // leaves out. Elsewhere it is a page of the window: render that. The chrome
   // style is read when the modules load, so they are loaded after the switch.
@@ -42,7 +60,7 @@ async function rowsOf(
       }),
     );
     assert.match(html, /aria-label="Settings"/, "Settings was rendered");
-    return [...html.matchAll(/data-settings-row="([^"]*)"/g)].map((match) => match[1]);
+    return html;
   } finally {
     resetPref("material");
     if (platform) Object.defineProperty(navigator, "platform", platform);
@@ -52,7 +70,7 @@ async function rowsOf(
 test("every row has an address in its own section, and no two rows share one", async () => {
   const all: string[] = [];
   for (const section of SETTINGS_SECTIONS) {
-    // A translucent material adds the two opacity rows to Appearance.
+    // A translucent material adds a row to Appearance.
     const rows = await rowsOf(section, "custom");
     for (const row of rows) {
       assert.match(row, new RegExp(`^${section}\\.[A-Za-z][A-Za-z0-9]*$`), `${row} in ${section}`);
@@ -60,36 +78,44 @@ test("every row has an address in its own section, and no two rows share one", a
     all.push(...rows);
   }
   assert.deepEqual([...new Set(all)], all, "no address twice");
-  assert.ok(all.includes("appearance.terminalOpacity"), "the opacity rows were looked at");
+  assert.ok(all.includes("appearance.chromeOpacity"), "the opacity row was looked at");
 });
 
 test("the rows Settings shows, by address", async () => {
   assert.deepEqual(await rowsOf("general"), ["general.landing", "general.updates"]);
   assert.deepEqual(await rowsOf("appearance"), [
+    "appearance.mode",
+    "appearance.theme",
+    "appearance.contrast",
     "appearance.sidebar",
     "appearance.chrome",
     "appearance.material",
   ]);
   assert.deepEqual(await rowsOf("appearance", "custom"), [
+    "appearance.mode",
+    "appearance.theme",
+    "appearance.contrast",
     "appearance.sidebar",
     "appearance.chrome",
     "appearance.material",
     "appearance.chromeOpacity",
-    "appearance.terminalOpacity",
   ]);
   // The engine row (terminal.renderer) is shown only where the native engine
   // answers, which it does not outside the app.
   assert.deepEqual(await rowsOf("terminal"), [
     "terminal.font",
+    "terminal.fontWeight",
     "terminal.fontSize",
     "terminal.lineHeight",
     "terminal.ligatures",
     "terminal.cursor",
     "terminal.cursorBlink",
     "terminal.scrollback",
+    "terminal.copyOnSelect",
+    "terminal.confirmPaste",
     "terminal.clipboard",
     "terminal.blocks",
-    "terminal.bell",
+    ...WITH_CODE.filter(([cap]) => TERMINAL_CAPS[cap]).map(([, row]) => row),
   ]);
   assert.deepEqual(await rowsOf("shell"), ["shell.default", "shell.login"]);
   assert.deepEqual(await rowsOf("keyboard"), []);
@@ -122,5 +148,108 @@ test("no control of Settings is disabled for the time its action runs", () => {
       (match) => `${source}: ${match[1]}`,
     ),
   );
-  assert.deepEqual(conditions, [`${folder}/SettingsModal.tsx: !onReset`]);
+  assert.deepEqual(conditions, [`${folder}/settings/rows.tsx: !onReset`]);
+});
+
+/** The opening tag of the first element in `html` that has `attribute`. */
+function tag(html: string, attribute: string): string {
+  const found = html.match(/<[a-z]+\b[^>]*>/g)?.find((each) => each.includes(attribute));
+  assert.ok(found, `${attribute} is in Settings`);
+  return found;
+}
+
+test("a slider has the range and the step its preference is stored with", async () => {
+  setPref("fontSize", 13);
+  setPref("lineHeight", 1.25);
+  try {
+    const html = await render("terminal");
+    const size = tag(html, 'aria-label="Font size"');
+    for (const part of ['min="10"', 'max="24"', 'step="0.5"', 'value="13"']) {
+      assert.ok(size.includes(part), `${part} in ${size}`);
+    }
+    const height = tag(html, 'aria-label="Line height"');
+    for (const part of ['min="100"', 'max="200"', 'step="5"', 'value="125"']) {
+      assert.ok(height.includes(part), `${part} in ${height}`);
+    }
+  } finally {
+    resetPref("fontSize");
+    resetPref("lineHeight");
+  }
+});
+
+/** The theme cards of Settings, group by group: what each is called and whether it is chosen. */
+async function themeGroups(): Promise<Array<{ label: string; names: string[]; chosen: string[]; stops: string[] }>> {
+  const html = await render("appearance");
+  return html
+    .split('role="radiogroup"')
+    .slice(1)
+    .map((part) => {
+      const cards = part.match(/<button[^>]*role="radio"[^>]*>/g) ?? [];
+      const name = (card: string) => card.match(/aria-label="([^"]*)"/)?.[1] ?? "";
+      return {
+        label: part.match(/aria-label="([^"]*)"/)?.[1] ?? "",
+        names: cards.map(name),
+        chosen: cards.filter((card) => card.includes('aria-checked="true"')).map(name),
+        stops: cards.filter((card) => /tabindex="0"/i.test(card)).map(name),
+      };
+    })
+    .filter(({ label }) => label.startsWith("Terminal theme"));
+}
+
+const namesOf = (side: "light" | "dark") =>
+  BUILT_IN_THEMES.filter((def) => def.appearance === side).map((def) => def.name);
+
+test("the theme picker offers the themes of the side in use, and Tab stops at the chosen one only", async () => {
+  setPref("terminalTheme", "tethra-light");
+  try {
+    assert.deepEqual(await themeGroups(), [
+      { label: "Terminal theme", names: namesOf("light"), chosen: ["Tethra Light"], stops: ["Tethra Light"] },
+    ]);
+  } finally {
+    resetPref("terminalTheme");
+  }
+});
+
+test("while the system decides there is a theme to choose for each side", async () => {
+  setPref("followSystemTheme", true);
+  setPref("terminalThemeLight", "gruvbox-light");
+  try {
+    // Nothing says whether the system is light here, which counts as dark.
+    assert.deepEqual(await themeGroups(), [
+      { label: "Terminal theme while dark", names: namesOf("dark"), chosen: ["Tethra Dark"], stops: ["Tethra Dark"] },
+      { label: "Terminal theme while light", names: namesOf("light"), chosen: ["Gruvbox Light"], stops: ["Gruvbox Light"] },
+    ]);
+  } finally {
+    resetPref("followSystemTheme");
+    resetPref("terminalThemeLight");
+  }
+});
+
+test("a stored theme that does not exist shows as the one that is used for it", async () => {
+  setPref("terminalTheme", "no-such-theme");
+  try {
+    const [group] = await themeGroups();
+    assert.deepEqual(group.chosen, [BUILT_IN_THEMES.find((def) => def.id === PREFS.terminalTheme.def)?.name]);
+  } finally {
+    resetPref("terminalTheme");
+  }
+});
+
+test("every control of Settings has a name", async () => {
+  for (const section of SETTINGS_SECTIONS) {
+    const html = await render(section, "custom");
+    for (const control of html.match(/<(?:select|input)\b[^>]*>|<button[^>]*role="switch"[^>]*>/g) ?? []) {
+      assert.match(control, /aria-label="[^"]+"/, `${section}: ${control}`);
+    }
+  }
+});
+
+test("the palette finds a section by what people call its settings", async () => {
+  const { settingsSectionForQuery } = await import("../SettingsModal");
+  for (const word of ["light", "dark mode", "theme", "contrast", "material"]) {
+    assert.equal(settingsSectionForQuery(word), "appearance", word);
+  }
+  for (const word of ["font", "font family", "weight", "line height"]) {
+    assert.equal(settingsSectionForQuery(word), "terminal", word);
+  }
 });

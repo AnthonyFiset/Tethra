@@ -87,7 +87,7 @@ describe("node scripts/replay.mjs run", () => {
     const names = ["one", "two"];
 
     /** Two scenarios of one key each, replayed in the stand-in for Chrome. */
-    function replay(t: TestContext, fake: Record<string, unknown>): Run & { pid: number } {
+    function replay(t: TestContext, fake: Record<string, unknown>): Run & { pid: number; pidFile: string } {
       const root = mkdtempSync(path.join(os.tmpdir(), "tethra-replay-root-"));
       t.after(() => rmSync(root, { recursive: true, force: true }));
       mkdirSync(path.join(root, "scenarios"));
@@ -110,7 +110,7 @@ describe("node scripts/replay.mjs run", () => {
       };
       // The address is never opened: no page is.
       const done = runWith(t, env, "--engine", "chrome", "--root", root, "--url", "http://127.0.0.1:9/");
-      return { ...done, pid: Number(readFileSync(pidFile, "utf8")) };
+      return { ...done, pid: Number(readFileSync(pidFile, "utf8")), pidFile };
     }
 
     const report = (framesAtStart: number, sent = "l") => ({
@@ -162,6 +162,15 @@ describe("node scripts/replay.mjs run", () => {
       assert.equal(status, 0, output);
       // Three seconds is what the browser is given to close; this one closes at once.
       assert.ok(performance.now() - before < 3000, "the run outlived its browser");
+    });
+
+    test("a run does not wait for a program that its browser has left behind", (t) => {
+      const { status, output, pid, pidFile } = replay(t, { reports: [report(18)], leaves: 20 });
+      const left = Number(readFileSync(`${pidFile}.left`, "utf8"));
+      t.after(() => isGone(left) || process.kill(left));
+      assert.equal(status, 0, output);
+      assert.ok(isGone(pid), "the browser is gone");
+      assert.equal(isGone(left), false, "the run lasted as long as that program");
     });
 
     test("a browser that stops answering is ended, and the run comes to its end", (t) => {

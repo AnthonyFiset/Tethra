@@ -107,7 +107,7 @@ function NoticeRow({ notice, leaving }: DrawnNotice): React.JSX.Element {
         // As wide as its text needs, up to 420px or the whole strip in a
         // narrow terminal. A notice that is cut short says the wrong thing,
         // so in a strip too narrow for both the button goes below the text.
-        "pointer-events-auto flex max-w-[min(420px,100%)] items-start gap-x-2 gap-y-1.75 @max-[14.5rem]:flex-wrap rounded-md border border-line-strong bg-elevated px-2.5 py-1.5 text-micro text-fg-muted shadow-lg shadow-black/50 select-none",
+        "pointer-events-auto flex max-w-[min(420px,100%)] items-start gap-x-2 gap-y-1.75 @max-[14.5rem]:flex-wrap rounded-md border border-line-strong bg-elevated px-2.5 py-1.5 text-micro text-fg-muted shadow-lg shadow-shade/85 select-none",
         "transition-opacity duration-120 starting:opacity-0",
         leaving && "pointer-events-none opacity-0",
       )}

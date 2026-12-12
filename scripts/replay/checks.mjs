@@ -17,10 +17,26 @@
 // prompt has taken is dropped; any other repaint needs "screen-text".
 
 const text = (value) => JSON.stringify(value);
-const decode = (b64) => Buffer.from(b64 ?? "", "base64").toString("latin1");
+// Bytes as a person reads them: as UTF-8 where they are that, else one by one.
+const decode = (b64) => {
+  const bytes = Buffer.from(b64 ?? "", "base64");
+  const read = bytes.toString("utf8");
+  return Buffer.from(read, "utf8").equals(bytes) ? read : bytes.toString("latin1");
+};
 
 const looks = (report, kinds) => report.snaps.filter((look) => kinds.includes(look.kind));
 const lastLook = (report) => report.snaps[report.snaps.length - 1];
+
+/**
+ * Whether the recorded shell signed its marks. Any program can print a mark,
+ * so one that is not signed proves nothing: the UI then puts nothing over the
+ * rows it names and does not say which command ran there. It shows beside the
+ * rows how each command ended. The checks on block chrome ask that of such a
+ * recording; made again with hooks that sign, the same scenario is asked for
+ * headers.
+ */
+const signed = (scenario) =>
+  Boolean(scenario.markKey) && scenario.steps.some((step) => decode(step.out).includes(`;k=${scenario.markKey}`));
 
 const visibleRow = (look, line) => {
   if (line === null || line === undefined) return null;
@@ -110,11 +126,15 @@ function boxMirror(scenario, report) {
 // and changes of focus. An answer that hands over the clipboard is not one.
 const TERMINAL_REPORT = /^(?:\x1b\[[?>=]?[\d;]*\$?[cnRtyIO]|\x1bP[^\x1b]*\x1b\\|\x1b\](?:4|1\d);[^\x07\x1b]*(?:\x07|\x1b\\))+$/;
 
-/** What the UI sent to the shell while no key was pressed. */
+/** What the UI did to the session by itself: what it sent to the shell while no
+ * key was pressed, and what it wrote into the terminal. */
 function unaskedInput(report) {
-  return [...new Set(report.stray)]
-    .filter((sent) => !TERMINAL_REPORT.test(sent))
-    .map((sent) => `the UI sent ${text(sent)} to the shell, or wrote it to the terminal, with no key pressed`);
+  return [
+    ...[...new Set(report.stray)]
+      .filter((sent) => !TERMINAL_REPORT.test(sent))
+      .map((sent) => `the UI sent ${text(sent)} to the shell with no key pressed`),
+    ...[...new Set(report.drawn)].map((drawn) => `the UI wrote ${text(drawn)} into the terminal, which the shell did not print`),
+  ];
 }
 
 function keysSent(scenario, report) {
@@ -150,7 +170,23 @@ function slashCommands(scenario, report) {
   return [...reasons, ...unaskedInput(report)].slice(0, 4);
 }
 
-function noRawPrompt(_scenario, report) {
+/** The rule for every row of a session whose marks are not signed. */
+function nothingReplaced(report) {
+  const reasons = [];
+  let judged = 0;
+  for (const look of report.snaps) {
+    if (look.state.alternate) continue;
+    judged += 1;
+    for (const element of [...look.headers, ...look.blanks, ...look.groups]) {
+      if (element.shown) reasons.push(`${look.label}: rows ${element.rows.join("-")} are replaced on the word of marks that are not signed`);
+    }
+  }
+  if (judged === 0) reasons.push("no look was taken at the normal screen");
+  return [...new Set(reasons)].slice(0, 4);
+}
+
+function noRawPrompt(scenario, report) {
+  if (!signed(scenario)) return nothingReplaced(report);
   const reasons = [];
   let judged = 0;
   for (const look of report.snaps) {
@@ -173,7 +209,8 @@ function noRawPrompt(_scenario, report) {
   return [...new Set(reasons)].slice(0, 4);
 }
 
-function noOutputCover(_scenario, report) {
+function noOutputCover(scenario, report) {
+  if (!signed(scenario)) return nothingReplaced(report);
   const reasons = [];
   let judged = 0;
   for (const look of report.snaps) {
@@ -193,7 +230,8 @@ function noOutputCover(_scenario, report) {
   return [...new Set(reasons)].slice(0, 4);
 }
 
-function cursorRow(_scenario, report) {
+function cursorRow(scenario, report) {
+  if (!signed(scenario)) return nothingReplaced(report);
   const reasons = [];
   let judged = 0;
   for (const look of report.snaps) {
@@ -221,6 +259,16 @@ function expectedBlocks(scenario) {
   return scenario.expect.blocks ?? scenario.expect.commands;
 }
 
+/**
+ * Whether a header's label is the command's own. The whole text is; so is the
+ * start of a long one that ends in an ellipsis, which is how the app shows a
+ * text that does not fit (apps/ui/src/terminal/pure/displaySafe.ts). A label
+ * that was cut although it is shorter than LABEL_ROOM is not.
+ */
+const LABEL_ROOM = 100;
+const labels = (label, command) =>
+  label === command || (label.endsWith("\u2026") && [...label].length >= LABEL_ROOM && command.startsWith(label.slice(0, -1)));
+
 function headersMatch(scenario, report) {
   const reasons = [];
   const look = lastLook(report);
@@ -228,7 +276,8 @@ function headersMatch(scenario, report) {
   const kept = look.state.blocks
     .filter((block) => block.kind !== "active" && block.promptLine >= 0)
     .map((block) => block.commandText);
-  const want = expectedBlocks(scenario);
+  const named = signed(scenario);
+  const want = named ? expectedBlocks(scenario) : expectedBlocks(scenario).map(() => "");
   if (text(kept) !== text(want)) {
     reasons.push(`finished blocks with rows in the terminal are ${text(kept)}, expected ${text(want)}`);
   }
@@ -238,6 +287,7 @@ function headersMatch(scenario, report) {
     reasons.push(`the scenario lists ${scenario.expect.commands.length} commands, the recording ran ${ran.length}`);
     return reasons;
   }
+  if (!named) return [...reasons, ...railsMatch(scenario, report)].slice(0, 4);
   // The finished commands whose rows are on screen, top to bottom.
   const expected = [];
   for (const entry of livePrompts(look)) {
@@ -259,7 +309,7 @@ function headersMatch(scenario, report) {
     .sort((a, b) => a.rows[0] - b.rows[0]);
   const got = headers.map((header) => (header.label ?? "").trim());
   const wantLabels = expected.map((item) => item.label);
-  if (text(got) !== text(wantLabels)) {
+  if (got.length !== wantLabels.length || !got.every((label, index) => labels(label, wantLabels[index]))) {
     reasons.push(`headers on screen are ${text(got)}, the commands on screen are ${text(wantLabels)}`);
   } else {
     expected.forEach((item, index) => {
@@ -280,6 +330,56 @@ function headersMatch(scenario, report) {
   return reasons.slice(0, 4);
 }
 
+// Cells at the end of a command's first row that must be blank for its exit
+// status to be written over them.
+const TAG_CELLS = 12;
+
+/**
+ * The finished commands of a session whose marks are not signed: one rail each,
+ * beside the command's own rows, in the state the command ended in, and for one
+ * that failed its exit status in words where there is room.
+ */
+function railsMatch(scenario, report) {
+  const reasons = [];
+  const look = lastLook(report);
+  const rails = (look.rails ?? []).filter((rail) => rail.shown).sort((a, b) => a.rows[0] - b.rows[0]);
+  const expected = [];
+  const live = livePrompts(look);
+  live.forEach((entry, index) => {
+    if (!entry.prompt.ended) return;
+    const rows = regionRows(look, entry);
+    if (rows.length === 0 || rows.every((row) => shownText(look, row).trim() === "")) return;
+    const next = live[index + 1];
+    expected.push({
+      label: scenario.expect.commands[entry.order],
+      rows,
+      before: next ? visibleRow(look, next.first) : null,
+      exit: entry.prompt.exit,
+      state: entry.prompt.exit ? "failed" : "ok",
+    });
+  });
+  if (rails.length !== expected.length) {
+    return [`${rails.length} rails are on screen, ${text(expected.map((item) => item.label))} ran there`];
+  }
+  expected.forEach((item, index) => {
+    const rail = rails[index];
+    if (rail.rows[0] < item.rows[0] || rail.rows[0] > item.rows[item.rows.length - 1] || (item.before !== null && rail.rows[1] >= item.before)) {
+      const end = item.before === null ? "" : `, the next prompt on row ${item.before}`;
+      reasons.push(`the rail of ${text(item.label)} is on rows ${rail.rows.join("-")}, its prompt and command are on rows ${item.rows[0]}-${item.rows[item.rows.length - 1]}${end}`);
+    }
+    if (rail.state !== item.state) {
+      reasons.push(`the rail of ${text(item.label)} shows ${rail.state}, the command ${item.state === "failed" ? "failed" : "succeeded"}`);
+    }
+    if (item.state !== "failed" || shownText(look, rail.rows[0]).length > look.state.cols - TAG_CELLS) return;
+    const tag = (look.tags ?? []).find((candidate) => candidate.shown && covers(candidate, rail.rows[0]));
+    if (tag?.label !== `exit ${item.exit}`) {
+      reasons.push(`the exit status beside ${text(item.label)} reads ${text(tag?.label ?? null)}, the command ended with ${item.exit}`);
+    }
+  });
+  if (expected.length === 0 && expectedBlocks(scenario).length > 0) reasons.push("no finished command was on screen at the end");
+  return reasons;
+}
+
 function tuiOwnsScreen(_scenario, report) {
   const reasons = [];
   let judged = 0;
@@ -291,6 +391,7 @@ function tuiOwnsScreen(_scenario, report) {
     if (chrome.headers + chrome.blanks + chrome.groups > 0) {
       reasons.push(`${look.label}: block chrome over a full-screen program: ${text(chrome)}`);
     }
+    if (count(look.rails ?? []) > 0) reasons.push(`${look.label}: ${count(look.rails)} rails beside a full-screen program`);
     if (look.box.present && look.box.shown) reasons.push(`${look.label}: the input box is shown over a full-screen program`);
   }
   if (judged === 0) reasons.push("no look was taken while a full-screen program owned the screen");
@@ -300,6 +401,7 @@ function tuiOwnsScreen(_scenario, report) {
 function audit(report, kinds) {
   const reasons = [];
   const judged = looks(report, kinds);
+  let seen = 0;
   for (const look of judged) {
     const pending = look.state.model?.pending;
     if (typeof pending === "number" && pending !== 0) {
@@ -307,6 +409,7 @@ function audit(report, kinds) {
     }
     const finished = look.state.blocks.filter((block) => block.kind !== "active" && block.promptLine >= 0);
     const live = livePrompts(look);
+    seen += finished.length + live.length;
     let previous = -1;
     for (const block of finished) {
       if (block.promptLine <= previous) {
@@ -336,6 +439,7 @@ function audit(report, kinds) {
     }
   }
   if (judged.length === 0) reasons.push("no look was taken");
+  else if (seen === 0) reasons.push("no look shows a prompt of the recording or a block of the model");
   return reasons.slice(0, 4);
 }
 

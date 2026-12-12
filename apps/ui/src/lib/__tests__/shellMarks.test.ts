@@ -6,8 +6,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { KEY, LONGEST_BODY, bytesOf, cut, latin1, same, slices, vectors } from "./markVectors";
 import {
+  KEY,
+  LONGEST_BODY,
+  bytesOf,
+  cut,
+  handedOn,
+  keyedBody,
+  latin1,
+  placed,
+  same,
+  signed,
+  slices,
+  vectors,
+} from "./markVectors";
+import {
+  KeyCutter,
   MAX_DATA_EVENT,
   MAX_MARK_BODY,
   ShellMarkScanner,
@@ -32,8 +46,8 @@ function concat(...parts: Uint8Array[]): Uint8Array {
 
 /** An OSC string ended by BEL. */
 const osc = (body: string) => ascii(`\x1b]${body}\x07`);
-/** An OSC string that ends with the key. */
-const mark = (body: string) => osc(`${body};k=${KEY}`);
+/** A mark as a hook with the key writes it. */
+const mark = (body: string) => osc(keyedBody(body));
 
 function scannerFor(keyed: boolean): ShellMarkScanner {
   const scanner = new ShellMarkScanner(keyed ? KEY : null);
@@ -44,7 +58,7 @@ function scannerFor(keyed: boolean): ShellMarkScanner {
 /**
  * Runs the chunks through `splitMarks`. Returns the bytes handed on, one
  * character per byte, and each mark's event with the number of bytes handed
- * on before it.
+ * on before it. Without a key the bytes are views of the chunks.
  */
 function observe(scanner: ShellMarkScanner, chunks: Uint8Array[]) {
   let data = "";
@@ -56,14 +70,16 @@ function observe(scanner: ShellMarkScanner, chunks: Uint8Array[]) {
         marks.push({ at: data.length, event: piece.event });
         continue;
       }
-      assert.ok(piece.bytes.buffer === chunk.buffer, "data is a view of the chunk");
-      assert.equal(piece.bytes.byteOffset, chunk.byteOffset + cursor, "data segments are contiguous");
       assert.ok(piece.bytes.length > 0, "no empty data segment");
       data += latin1(piece.bytes);
+      if (scanner.cutter) continue;
+      assert.ok(piece.bytes.buffer === chunk.buffer, "data is a view of the chunk");
+      assert.equal(piece.bytes.byteOffset, chunk.byteOffset + cursor, "data segments are contiguous");
       cursor += piece.bytes.length;
     }
-    assert.equal(cursor, chunk.length, "the whole chunk is handed on");
+    assert.equal(cursor, scanner.cutter ? 0 : chunk.length, "the whole chunk is handed on");
   }
+  if (scanner.cutter) data += latin1(scanner.cutter.release());
   return { data, marks };
 }
 
@@ -107,8 +123,8 @@ test("the scanner agrees with the vector file the Rust parser is held to", () =>
       const scanner = scannerFor(vector.keyed);
       const { data, marks } = observe(scanner, chunks);
       const where = `${vector.name}, in ${chunks.length} reads`;
-      same(data, vector.bytes, `${where}: the bytes handed on`);
-      same(marks, vector.events, `${where}: events`);
+      same(data, handedOn(vector.bytes, vector.keyed), `${where}: the bytes handed on`);
+      same(marks, placed(vector), `${where}: events`);
       same(scanner.strings, vector.dispatch, `${where}: strings`);
     }
   }
@@ -130,8 +146,8 @@ test("no result depends on where a read ends", () => {
       const scanner = scannerFor(vector.keyed);
       const { data, marks } = observe(scanner, [bytes.subarray(0, place), bytes.subarray(place)]);
       const where = `${vector.name}, cut at ${place}`;
-      same(data, vector.bytes, `${where}: the bytes handed on`);
-      same(marks, vector.events, `${where}: events`);
+      same(data, handedOn(vector.bytes, vector.keyed), `${where}: the bytes handed on`);
+      same(marks, placed(vector), `${where}: events`);
       same(scanner.strings, vector.dispatch, `${where}: strings`);
       runs += 1;
     }
@@ -209,20 +225,19 @@ test("splitMarks cuts after each mark and covers the chunk", () => {
   assert.deepEqual(shown(ascii("[31mX")), [promptStart, "[31mX"]);
 });
 
-test("a working directory that waited comes before the next byte", () => {
+test("a keyed branch mark with a directory is two events at one place", () => {
   const scanner = new ShellMarkScanner(KEY);
-  scanner.push(mark("133;B"));
-  assert.deepEqual(scanner.push(osc("7;file://h/p")), []);
-  assert.deepEqual(splitMarks(ascii("x"), scanner), [
-    { kind: "mark", event: { kind: "cwd", host: "h", path: "/p", verified: false } },
-    { kind: "data", bytes: ascii("x") },
+  const bytes = mark("133;G;main;cwd=file://h/p");
+  const branch: MarkEvent = { kind: "branch", name: "main", detached: false, verified: true };
+  assert.deepEqual(splitMarks(bytes, scanner), [
+    { kind: "data", bytes: bytesOf(handedOn(latin1(bytes), true)) },
+    { kind: "mark", event: { kind: "cwd", host: "h", path: "/p", verified: true } },
+    { kind: "mark", event: branch },
   ]);
-  // Followed at once by a keyed branch mark, it is verified.
+  // The session is verified now. An OSC 7 gives nothing any more, neither at
+  // once nor with the keyed branch mark right after it.
   assert.deepEqual(scanner.push(osc("7;file://h/q")), []);
-  assert.deepEqual(events(scanner.push(mark("133;G;main"))), [
-    { kind: "cwd", host: "h", path: "/q", verified: true },
-    { kind: "branch", name: "main", detached: false, verified: true },
-  ]);
+  assert.deepEqual(events(scanner.push(mark("133;G;main;cwd="))), [branch]);
 });
 
 test("without a scanner, splitMarks reads the output of a new mock session", () => {
@@ -308,11 +323,27 @@ test("the cap is the longest body that is read", () => {
   assert.deepEqual(new ShellMarkScanner().push(stream(MAX_MARK_BODY + 1)), []);
 
   // One byte more than the cap is too long, whatever follows it.
-  const over = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".length + 1);
+  // Around an enclosed text stand three keys and a number.
+  const around = keyedBody("133;C;").length - "133;C;".length;
+  const over = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".length - around + 1);
   same(new ShellMarkScanner(KEY).push(mark(`133;C;cmdline_url=${over}`)), [], "one byte too long");
-  const fits = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".length - `;k=${KEY}`.length);
+  const fits = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".length - around);
   const [longest] = new ShellMarkScanner(KEY).push(mark(`133;C;cmdline_url=${fits}`));
   same(longest?.event.kind === "block" && longest.event.command?.text, fits, "the longest command that fits");
+
+  // The same for a directory. One byte too long and the mark gives nothing at
+  // all, and does not verify the session either.
+  const fixed = ";G;main;cwd=file://h/".length + around;
+  const directory = (body: number) => mark(`133;G;main;cwd=file://h/${"p".repeat(body - fixed)}`);
+  const [cwd] = new ShellMarkScanner(KEY).push(directory(MAX_MARK_BODY));
+  same(
+    cwd?.event.kind === "cwd" && cwd.event.path,
+    `/${"p".repeat(MAX_MARK_BODY - fixed)}`,
+    "the longest directory that fits",
+  );
+  const scanner = new ShellMarkScanner(KEY);
+  same(scanner.push(directory(MAX_MARK_BODY + 1)), [], "a directory one byte too long");
+  assert.equal(scanner.verified, false);
 });
 
 test("hostile input is bounded", () => {
@@ -348,11 +379,11 @@ test("hostile input is bounded", () => {
   assert.deepEqual(events(zeros.push(ascii("133;A\x07"))), [promptStart]);
 });
 
-test("pumpOutput sends the bytes unchanged and each mark's event in its place", () => {
+test("pumpOutput sends the bytes without the key and each mark's event in its place", () => {
   let total = 0;
   for (const vector of vectors) {
     const bytes = bytesOf(vector.bytes);
-    const chunkings = [[bytes], bytewise(bytes)];
+    const chunkings: Uint8Array[][] = [[bytes], bytewise(bytes)];
     if (vector.reads) chunkings.push(cut(bytes, vector.reads));
     for (const chunks of chunkings) {
       const scanner = scannerFor(vector.keyed);
@@ -369,12 +400,66 @@ test("pumpOutput sends the bytes unchanged and each mark's event in its place", 
           }
         }
       }
-      same(output, vector.bytes, `${vector.name}: the bytes sent`);
-      same(seen, vector.events, `${vector.name}: events`);
+      same(output, handedOn(vector.bytes, vector.keyed, chunks), `${vector.name}: the bytes sent`);
+      same(seen, placed(vector, chunks), `${vector.name}: events`);
       total += seen.length;
     }
   }
   assert.ok(total > 500, `${total} events`);
+});
+
+test("what may be the start of the key waits, and no more of it than seven digits is ever sent", () => {
+  const send = (scanner: ShellMarkScanner, text: string) =>
+    pumpOutput(ascii(text), scanner).map((event) => (event.kind === "data" ? atob(event.data) : event));
+  // Somebody types a semicolon: it is on the screen at once.
+  const scanner = new ShellMarkScanner(KEY);
+  assert.deepEqual(send(scanner, "echo a;"), ["echo a", ";"]);
+  assert.deepEqual(send(scanner, "k"), ["k"]);
+  assert.deepEqual(send(scanner, "=0"), ["=0"]);
+  assert.deepEqual(send(scanner, "x"), ["x"]);
+  // A mark in two reads.
+  const prompt = `\x1b]133;A;k=${KEY}\x07`;
+  for (let at = 1; at < prompt.length; at += 1) {
+    const cutIn = new ShellMarkScanner(KEY);
+    const sent = [...send(cutIn, prompt.slice(0, at)), ...send(cutIn, prompt.slice(at))];
+    assert.deepEqual(sent.pop(), promptStart);
+    const shown = sent.join("");
+    assert.ok(shown.startsWith("\x1b]133;A") && shown.endsWith("\x07"), shown);
+    assert.ok(shown.length <= "\x1b]133;A;k=\x07".length + 7, shown);
+    assert.ok(!/[0-9a-f]{8}/.test(shown), shown);
+    // Whole reads but no wait in between: nothing of it is sent.
+    const cutter = new KeyCutter(KEY);
+    const pieces = [ascii(prompt.slice(0, at)), ascii(prompt.slice(at))].flatMap((read) => cutter.push(read));
+    assert.equal(pieces.map(latin1).join(""), "\x1b]133;A\x07");
+  }
+  // Bytes of another program in the middle of the key: at least one half goes.
+  for (let at = 0; at <= KEY.length; at += 1) {
+    const broken = `;k=${KEY.slice(0, at)}\x07${KEY.slice(at)}`;
+    const shown = send(new ShellMarkScanner(KEY), broken).join("");
+    assert.ok(!shown.includes(KEY.slice(0, 16)) && !shown.includes(KEY.slice(16)), shown);
+    assert.ok(shown.length <= ";k=\x07".length + 16, shown);
+  }
+  // Eight digits and then something else: they were not the key.
+  const other = new ShellMarkScanner(KEY);
+  assert.deepEqual(send(other, `;k=${KEY.slice(0, 8)}`), []);
+  assert.deepEqual(send(other, "!"), [`;k=${KEY.slice(0, 8)}!`]);
+});
+
+test("no event holds the key or one half of it", () => {
+  const halves = [KEY.slice(0, 16), KEY.slice(16)];
+  for (const body of [
+    `133;C;cmdline_url=echo ${KEY}`,
+    `133;G;main;cwd=file://h/${halves[0]}`,
+    `133;G;${halves[1]};cwd=file://h/p`,
+    `133;A;v=2;sh=${halves[0]}`,
+    `7701;2;${halves[1]}`,
+    `7701;${keyedBody("133;G;main;cwd=file://h/p")}`,
+  ]) {
+    for (const sent of [keyedBody(body), signed(body)]) {
+      const told = JSON.stringify(new ShellMarkScanner(KEY).push(osc(sent)));
+      assert.ok(!halves.some((half) => told.includes(half)), told);
+    }
+  }
 });
 
 test("pumpOutput puts at most 64 KiB into one data event", () => {

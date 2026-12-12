@@ -23,7 +23,11 @@ import {
   surfaceForSettingsSection,
   type SettingsSectionId,
 } from "./components/SettingsModal";
-import { onOpenSettings, settingsTarget } from "./components/settings/openSettings";
+import {
+  onOpenSettings,
+  openSettings as openSettingsAt,
+  settingsTarget,
+} from "./components/settings/openSettings";
 import { AgentsSurface } from "./surfaces/AgentsSurface";
 import { AssistSurface } from "./surfaces/AssistSurface";
 import { IdentitiesSurface } from "./surfaces/IdentitiesSurface";
@@ -39,6 +43,7 @@ import { Button } from "./components/ui/Button";
 import { Dialog } from "./components/ui/Dialog";
 import { ErrorBanner } from "./components/ui/Field";
 import { TooltipProvider } from "./components/ui/Tooltip";
+import { detectChromeStyle } from "./lib/chrome";
 import { cn } from "./lib/cn";
 import { BlockMenuHost } from "./terminal/BlockMenuHost";
 import { HostFormModal } from "./hosts/HostFormModal";
@@ -78,7 +83,6 @@ import {
   onTunnelChanged,
   onVaultLocked,
   onVaultStatus,
-  pollSessionWatches,
   setDockBadge,
   focusMainWindow,
   onAgentNotificationAction,
@@ -119,7 +123,9 @@ import { ProjectFormModal } from "./projects/ProjectFormModal";
 import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
 import { projectLaunchScript, sleep } from "./projects/launch";
 import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
+import { startConnectionNudge } from "./sessions/connectionNudge";
 import { seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
+import { WATCH_INTERVAL_MS, WatchPoll } from "./sessions/watchPoll";
 import { SftpBrowser } from "./sftp/SftpBrowser";
 import {
   markAgentLaunched,
@@ -149,16 +155,17 @@ import {
 } from "./terminal/nativeMetal";
 import { deliverBlockEvent } from "./terminal/blockEvents";
 import { injectShellText } from "./terminal/inject";
+import { wireNativeEngine } from "./terminal/nativeWiring";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
-import {
-  lastBlockCommand,
-  sessionRunsAgentCommand,
-  setBlockRerunHandler,
-} from "./terminal/blocks";
+import { rerunLastBlock } from "./terminal/blockMenuBridge";
+import { sessionRunsAgentCommand, setBlockRerunHandler } from "./terminal/blocks";
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
+import { bindSettingsOpener } from "./terminal/features";
 import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
 import { focusSessionInputAfterEvent } from "./terminal/input/focus";
+import { noteUserBytes } from "./terminal/inputLane";
+import { setSessionMultiplexed } from "./terminal/paste";
 import {
   type LayoutNode,
   leaf,
@@ -176,6 +183,8 @@ import {
   type WorkspaceTab,
   type WorkspaceTransfer,
 } from "./terminal/windows";
+import { LockScreen } from "./vault/LockScreen";
+import { worksWhileLocked } from "./vault/lockedCommands";
 import { VaultGate } from "./vault/VaultGate";
 
 interface Tab {
@@ -204,6 +213,9 @@ interface Tab {
 let lastTerminalPasteAt = 0;
 
 const transcriptDecoder = new TextDecoder();
+
+// Once for this window, before its first terminal.
+wireNativeEngine();
 
 export default function App(): React.JSX.Element {
   const [status, setStatus] = useState<VaultStatusDto>();
@@ -267,9 +279,9 @@ export default function App(): React.JSX.Element {
       <div className="relative size-full">
         <Workspace status={status} onStatus={setStatus} />
         {!status.unlocked && (
-          <div className="absolute inset-0 z-50">
+          <LockScreen>
             <VaultGate status={status} onUnlocked={setStatus} />
-          </div>
+          </LockScreen>
         )}
       </div>
     </TooltipProvider>
@@ -407,6 +419,8 @@ function Workspace({
   const zoomedIdRef = useRef(zoomedId);
   zoomedIdRef.current = zoomedId;
   const menuHandlerRef = useRef<(commandId: string) => void>(() => undefined);
+  const lockedRef = useRef(!status.unlocked);
+  lockedRef.current = !status.unlocked;
 
   useEffect(() => {
     void initNativeMetalSupport();
@@ -556,9 +570,9 @@ function Workspace({
 
   useEffect(() => {
     if (!status.unlocked) {
-      const closing = tabsRef.current.filter(
-        (tab) => tab.kind === "terminal" || tab.kind === "local",
-      );
+      // Local shells live on behind the lock screen. Their tabs stay, and so
+      // do their terminals: nothing would give them new ones.
+      const closing = tabsRef.current.filter((tab) => tab.kind === "terminal");
       void (async () => {
         for (const tab of closing) {
           if (tab.projectId) {
@@ -715,6 +729,9 @@ function Workspace({
     for (const tab of transfer.tabs) {
       if (tab.kind === "terminal" || tab.kind === "local") {
         wireTerminal(tab.sessionId);
+        if ((tab as Tab).muxName || tab.projectId) {
+          setSessionMultiplexed(tab.sessionId, true);
+        }
         void attachOutput(
           tab.sessionId,
           tab.kind === "local" ? "Local shell closed." : "Connection closed.",
@@ -857,12 +874,6 @@ function Workspace({
         const bytes = decodeBase64(event.data);
         writeTerminal(sessionId, bytes);
         appendTranscript(sessionId, bytes);
-        if (event.dropped) {
-          writeTerminalMessage(
-            sessionId,
-            "\x1b[33mSome output was dropped because rendering fell behind.\x1b[0m",
-          );
-        }
       } else if (event.kind === "block") {
         reattachSeeds.current.get(sessionId)?.noteShellMark();
         const exitRaw = event as {
@@ -895,6 +906,11 @@ function Workspace({
         // only BEL / OSC 9 / OSC 777 (sources bel|osc) arm waiting.
         if (event.source === "silence") {
           return;
+        }
+        if (event.source === "bel") {
+          const runningId = ptyToRunning.current.get(sessionId);
+          const running = runningSessionsRef.current.find((s) => s.id === runningId);
+          if (running) watchPoll.current?.rang(running.hostId, running.muxSession);
         }
         // A bare BEL is only agent attention when an agent is actually
         // running here (project session, or a known agent CLI in the
@@ -1150,6 +1166,12 @@ function Workspace({
     [status.unlocked],
   );
 
+  // The "Settings" button of a terminal's notice leads to the row it names.
+  useEffect(() => {
+    bindSettingsOpener((row) => void openSettingsAt(row));
+    return () => bindSettingsOpener(undefined);
+  }, []);
+
   function openSurface(surface: SurfaceId): void {
     setSettingsOpen(false);
     setPaletteOpen(false);
@@ -1180,7 +1202,8 @@ function Workspace({
     const now = Date.now();
     if (now - lastTerminalPasteAt < 80) return;
     lastTerminalPasteAt = now;
-    void pasteTerminalText(sessionId, text);
+    // A native terminal says itself why a paste did not go through.
+    void pasteTerminalText(sessionId, text).catch(() => undefined);
   }
 
   function isEditableField(el: Element | null): boolean {
@@ -1194,6 +1217,14 @@ function Workspace({
       el instanceof HTMLTextAreaElement ||
       el.isContentEditable
     );
+  }
+
+  /** Text selected in a dialog. Copy means that, not what the terminal behind has selected. */
+  function dialogSelection(): string {
+    const selection = window.getSelection();
+    const node = selection?.anchorNode;
+    const element = node instanceof Element ? node : node?.parentElement;
+    return element?.closest('[role="dialog"]') ? (selection?.toString() ?? "") : "";
   }
 
   function setNativeInputValue(
@@ -1216,9 +1247,11 @@ function Workspace({
   }
 
   function handleMenuCommand(commandId: string): void {
-    const active = tabsRef.current.find(
-      (tab) => tab.sessionId === activeIdRef.current,
-    );
+    if (!status.unlocked && !worksWhileLocked(commandId)) return;
+    // Behind the lock screen no session is the one the user works in.
+    const active = status.unlocked
+      ? tabsRef.current.find((tab) => tab.sessionId === activeIdRef.current)
+      : undefined;
     const terminalActive =
       active && (active.kind === "terminal" || active.kind === "local");
 
@@ -1289,7 +1322,7 @@ function Workspace({
           }
         }
         const domSelection = window.getSelection()?.toString() ?? "";
-        if (domSelection && !terminalActive) {
+        if (domSelection && (!terminalActive || dialogSelection())) {
           void writeClipboardText(domSelection);
           break;
         }
@@ -1354,10 +1387,7 @@ function Workspace({
         if (terminalActive) setAssistOpen(true);
         break;
       case "terminal.rerun_last":
-        if (terminalActive && active) {
-          const cmd = lastBlockCommand(active.sessionId);
-          if (cmd) injectShellText(active.sessionId, cmd, { run: false });
-        }
+        if (terminalActive && active) void rerunLastBlock(active.sessionId);
         break;
       case "go.palette":
         setPaletteOpen(true);
@@ -1408,6 +1438,7 @@ function Workspace({
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let gone = false;
     void onMenuCommand((commandId) => {
       // Multi-window safety: macOS broadcasts menu-command globally; only the
       // currently focused window (either WKWebView or a native Metal NSView
@@ -1415,9 +1446,14 @@ function Workspace({
       if (!document.hasFocus() && !isNativeMetalFocusedInWindow()) return;
       menuHandlerRef.current(commandId);
     }).then((fn) => {
-      unlisten = fn;
+      // Too late to be undone below, and a command would be carried out twice.
+      if (gone) fn();
+      else unlisten = fn;
     });
-    return () => unlisten?.();
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -1426,6 +1462,7 @@ function Workspace({
         setActiveId(sessionId);
       },
       onAction: (sessionId, action) => {
+        if (lockedRef.current) return;
         switch (action.kind) {
           case "assist":
             activateSession(sessionId);
@@ -1588,6 +1625,8 @@ function Workspace({
       );
       const sessionId = opened.sessionId;
       wireTerminal(sessionId, nativeOpts.nativeEngine);
+      // tmux keeps bracketed paste on for this terminal, whatever its pane wants.
+      setSessionMultiplexed(sessionId, true);
       if (opts?.muxName && getTerminalBlocksUi()) {
         // Reattach (restore/reconnect): tmux redraws the screen and replays no
         // shell mark, so the host is asked what the pane is doing. Nothing is
@@ -1806,6 +1845,8 @@ function Workspace({
       }
 
       wireTerminal(sessionId, nativeOpts.nativeEngine);
+      // The launch script starts a persistent agent inside tmux or zellij.
+      if (agent?.persistent && muxOnHost) setSessionMultiplexed(sessionId, true);
       await attachOutput(sessionId, "Connection closed.", {
         restoreProjectId: project.id,
       });
@@ -1843,6 +1884,7 @@ function Workspace({
         byokEnvPath: byok?.envPath,
       });
       if (script) {
+        noteUserBytes(sessionId);
         await sendTerminalInput(sessionId, new TextEncoder().encode(script), {
           force: true,
         });
@@ -1972,23 +2014,26 @@ function Workspace({
     void setDockBadge(badge).catch(() => undefined);
   }, [status.unlocked, runningSessions, sessionAttention]);
 
+  const watchPoll = useRef<WatchPoll>(undefined);
   useEffect(() => {
-    if (!status.unlocked || runningSessions.length === 0) return;
-
-    let cancelled = false;
-    async function poll(): Promise<void> {
-      const byHost = new Map<string, string[]>();
-      for (const session of runningSessionsRef.current) {
-        const list = byHost.get(session.hostId) ?? [];
-        list.push(session.muxSession);
-        byHost.set(session.hostId, list);
-      }
-      for (const [hostId, muxSessions] of byHost) {
-        if (cancelled) return;
-        const watches = await pollSessionWatches(hostId, muxSessions).catch(
-          () => [],
-        );
-        if (cancelled || watches.length === 0) continue;
+    if (!status.unlocked) return;
+    // While a live terminal shows a session, its own BEL/OSC path owns the
+    // signal. A tab that has lost its connection no longer does.
+    const hasTab = (runningId: string, connected: boolean): boolean =>
+      tabsRef.current.some(
+        (tab) =>
+          tab.connected === connected &&
+          ptyToRunning.current.get(tab.sessionId) === runningId,
+      );
+    const poll = new WatchPoll({
+      sessions: () =>
+        runningSessionsRef.current.map(({ id, hostId, muxSession }) => ({
+          hostId,
+          muxSession,
+          attached: hasTab(id, true),
+          lost: hasTab(id, false),
+        })),
+      report: (hostId, watches) => {
         setSessionAttention((current) => {
           let next = current;
           for (const watch of watches) {
@@ -1996,12 +2041,6 @@ function Workspace({
               (s) => s.muxSession === watch.muxSession && s.hostId === hostId,
             );
             if (!session) continue;
-            // Skip detached poll while this session is actively attached —
-            // attached BEL/OSC path owns the signal.
-            const attached = [...ptyToRunning.current.entries()].some(
-              ([, runningId]) => runningId === session.id,
-            );
-            if (attached) continue;
             if (!watch.watchSupported) {
               const merged = mergeAttention(
                 next[session.id],
@@ -2037,16 +2076,33 @@ function Workspace({
           }
           return next;
         });
-      }
-    }
-
-    void poll();
-    const timer = window.setInterval(() => void poll(), 5_000);
+      },
+    });
+    watchPoll.current = poll;
+    const timer = window.setInterval(() => poll.round(), WATCH_INTERVAL_MS);
     return () => {
-      cancelled = true;
       window.clearInterval(timer);
+      poll.stop();
+      watchPoll.current = undefined;
     };
-  }, [status.unlocked, runningSessions]);
+  }, [status.unlocked]);
+
+  // A session that has just started or ended, or whose terminal has, does not
+  // wait for the timer.
+  useEffect(() => {
+    watchPoll.current?.round();
+  }, [status.unlocked, runningSessions, tabs]);
+
+  useEffect(
+    () =>
+      startConnectionNudge(window, {
+        sessions: () =>
+          tabsRef.current
+            .filter((tab) => tab.kind === "terminal" && tab.connected)
+            .map((tab) => tab.sessionId),
+      }),
+    [],
+  );
 
   async function killRunningSession(
     session: RunningSessionSummaryDto,
@@ -2305,28 +2361,15 @@ function Workspace({
     });
   }
 
+  /**
+   * Only the order to lock. The keys go first, and the connections are closed
+   * after that: nothing here may wait for a host before the vault is locked.
+   * What becomes of the tabs is the same however the vault came to be locked.
+   */
   async function lockNow(): Promise<void> {
     setError(undefined);
     try {
-      for (const tab of tabs) {
-        if (tab.kind === "terminal" || tab.kind === "local") {
-          if (tab.projectId) {
-            await persistProjectScrollback(tab.sessionId, tab.projectId);
-          }
-          disposeTerminal(tab.sessionId);
-          outputHandlers.current.delete(tab.sessionId);
-          await closeTerminal(tab.sessionId).catch(() => undefined);
-        } else if (tab.kind === "sftp") {
-          await closeSftp(tab.sessionId).catch(() => undefined);
-        }
-      }
-      const localTabs = tabs.filter((tab) => tab.kind === "local");
-      setTabs(localTabs);
-      setLayout(null);
-      setZoomedId(undefined);
-      setActiveId(localTabs[0]?.sessionId);
-      const next = await vaultLock();
-      onStatus(next);
+      onStatus(await vaultLock());
     } catch (reason) {
       setError(String(reason));
     }
@@ -2436,6 +2479,7 @@ function Workspace({
   }, [activeTab, assistOpen]);
 
   const nativeOccluded =
+    !status.unlocked ||
     appMode !== "workspace" ||
     activeSurface !== null ||
     railNav === "tunnels" ||
@@ -2474,6 +2518,8 @@ function Workspace({
   }, [nativeOccluded, activeTab, findSessionId]);
 
   useEffect(() => {
+    // The lock screen takes no shortcut of the app behind it.
+    if (!status.unlocked) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && assistOpen) {
         event.preventDefault();
@@ -2525,7 +2571,7 @@ function Workspace({
           }
         }
       }
-      if (event.key.toLowerCase() === "f" && status.unlocked) {
+      if (event.key.toLowerCase() === "f") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2542,7 +2588,7 @@ function Workspace({
           return;
         }
       }
-      if (event.key.toLowerCase() === "c" && status.unlocked) {
+      if (event.key.toLowerCase() === "c") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2554,11 +2600,13 @@ function Workspace({
         const wantCopy = isMac ? !event.shiftKey : event.shiftKey;
         if (inTerminal && wantCopy) {
           event.preventDefault();
-          void copyTerminalSelection(tab.sessionId);
+          const selected = dialogSelection();
+          if (selected) void writeClipboardText(selected);
+          else void copyTerminalSelection(tab.sessionId);
           return;
         }
       }
-      if (event.key.toLowerCase() === "v" && status.unlocked) {
+      if (event.key.toLowerCase() === "v") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2576,7 +2624,7 @@ function Workspace({
           return;
         }
       }
-      if (event.key.toLowerCase() === "k" && status.unlocked) {
+      if (event.key.toLowerCase() === "k") {
         event.preventDefault();
         if (event.shiftKey) {
           const tab = tabsRef.current.find(
@@ -2589,15 +2637,15 @@ function Workspace({
           setPaletteOpen(true);
         }
       }
-      if (event.key === "," && status.unlocked) {
+      if (event.key === ",") {
         event.preventDefault();
         openSettings("general");
       }
-      if (event.key.toLowerCase() === "w" && status.unlocked) {
+      if (event.key.toLowerCase() === "w") {
         event.preventDefault();
         if (activeIdRef.current) void closeTab(activeIdRef.current);
       }
-      if (event.key.toLowerCase() === "i" && status.unlocked) {
+      if (event.key.toLowerCase() === "i") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -3017,7 +3065,7 @@ function Workspace({
                   <section className="relative min-h-0 flex-1">
                     {zoomedId && inWorkspace && (
                       <div className="pointer-events-none absolute top-2 left-1/2 z-30 -translate-x-1/2 rounded border border-line bg-elevated/90 px-2 py-0.5 text-micro text-fg-muted">
-                        Zoomed — Esc to exit
+                        Zoomed — {detectChromeStyle() === "mac" ? "⇧⌘↩" : "Ctrl+Shift+Enter"} to exit
                       </div>
                     )}
 
@@ -3110,7 +3158,7 @@ function Workspace({
                     <button
                       type="button"
                       onClick={() => setAgentNotice(undefined)}
-                      className="absolute right-4 bottom-16 z-20 max-w-96 cursor-pointer rounded-md border border-accent/40 bg-elevated px-3 py-2 text-left text-micro text-fg shadow-lg shadow-black/50"
+                      className="absolute right-4 bottom-16 z-20 max-w-96 cursor-pointer rounded-md border border-accent/40 bg-elevated px-3 py-2 text-left text-micro text-fg shadow-lg shadow-shade/85"
                     >
                       {agentNotice}
                     </button>
@@ -3119,7 +3167,7 @@ function Workspace({
                   {error && tabs.length > 0 && inWorkspace && (
                     <button
                       onClick={() => setError(undefined)}
-                      className="absolute right-4 bottom-4 z-20 max-w-96 cursor-pointer rounded-md border border-danger/40 bg-elevated px-3 py-2 text-left text-micro text-danger shadow-lg shadow-black/50"
+                      className="absolute right-4 bottom-4 z-20 max-w-96 cursor-pointer rounded-md border border-danger/40 bg-elevated px-3 py-2 text-left text-micro text-danger shadow-lg shadow-shade/85"
                     >
                       {error}
                     </button>

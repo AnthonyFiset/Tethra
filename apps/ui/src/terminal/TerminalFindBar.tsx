@@ -86,7 +86,7 @@ export function TerminalFindBar({
 
   return (
     <div
-      className="absolute top-2 right-2 z-40 flex items-center gap-1 rounded-md border border-line-strong bg-elevated px-1.5 py-1 shadow-lg shadow-black/40"
+      className="absolute top-2 right-2 z-40 flex items-center gap-1 rounded-md border border-line-strong bg-elevated px-1.5 py-1 shadow-lg shadow-shade/65"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();

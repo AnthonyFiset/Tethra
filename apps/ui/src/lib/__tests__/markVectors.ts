@@ -16,7 +16,7 @@ export interface Vector {
   dispatch: string[];
   /** The lengths of the reads the stream arrives in, where that matters. */
   reads?: number[];
-  /** What the pump emits, each after exactly `at` bytes have gone out. */
+  /** What the pump emits, each when exactly the first `at` bytes were dealt with. */
   events: { at: number; event: unknown }[];
 }
 
@@ -40,6 +40,48 @@ reportWhole();
 
 /** The key of the keyed sessions of the file. */
 export const KEY: string = file.key;
+
+/** A string body with the key at its end and nowhere else. */
+export const signed = (body: string) => `${body};k=${KEY}`;
+
+/**
+ * A mark's body as a hook with the key writes it: the text of a `C` and a `G`
+ * between two keys, with its length in front.
+ */
+export function keyedBody(body: string): string {
+  const text = /^(133;[CG]);([^]*)$/.exec(body);
+  if (!text) return signed(body);
+  const length = String(new TextEncoder().encode(text[2]).length).padStart(6, "0");
+  return signed(`${text[1]};k=${KEY};n=${length};k=${KEY};${text[2]}`);
+}
+
+/**
+ * What goes out of a session for a stream, one character per byte: the stream,
+ * without the key if the session has one.
+ *
+ * `reads`: the reads the stream comes in, with a wait after each of them. What
+ * may be the start of one half of the key is sent when no more output comes, up
+ * to the seventh digit. So a half that a read ends in leaves that much of
+ * itself.
+ */
+export function handedOn(text: string, keyed: boolean, reads: Uint8Array[] = []): string {
+  if (!keyed) return text;
+  const halves = [KEY.slice(0, KEY.length / 2), KEY.slice(KEY.length / 2)];
+  let end = 0;
+  const ends = reads.map((read) => (end += read.length));
+  return text.replace(new RegExp(`(;k=)?${halves[0]}|${halves[1]}`, "g"), (piece, prefix: string | undefined, at: number) => {
+    const most = (prefix?.length ?? 0) + 7;
+    const shown = ends.map((place) => place - at).filter((length) => length > 0 && length <= most);
+    return piece.slice(0, Math.max(0, ...shown));
+  });
+}
+
+/** The vector's events, each with the number of bytes that went out before it. */
+export const placed = (vector: Vector, reads: Uint8Array[] = []) =>
+  vector.events.map(({ at, event }) => ({
+    at: handedOn(vector.bytes.slice(0, at), vector.keyed, reads).length,
+    event,
+  }));
 
 /** The most bytes of a string after its number that are read. */
 export const LONGEST_BODY: number = file.longest_body;

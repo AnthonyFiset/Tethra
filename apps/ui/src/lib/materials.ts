@@ -1,9 +1,9 @@
 /** Apply window material prefs (Track B). Chrome translucency; terminal stays opaque. */
 
+import { currentTheme } from "../terminal/theme";
 import {
   getChromeOpacity,
   getMaterialPref,
-  getTerminalOpacity,
   type MaterialPref,
 } from "./prefs";
 import {
@@ -14,16 +14,53 @@ import {
 } from "./ipc";
 
 /**
- * The chrome's surface steps as an opaque window shows them: the values of
- * the stylesheet's `--color-<step>` tokens (a test holds the two together).
+ * The chrome's surface steps as an opaque window shows them, light and dark:
+ * the values of the stylesheet's `--color-<step>` tokens (a test holds the
+ * lists together).
  */
-const SOLID = {
-  base: "#0d0d0d",
-  surface: "#141414",
-  elevated: "#1b1b1b",
-  hover: "#222222",
-  active: "#2a2a2a",
+export const SOLID = {
+  dark: {
+    base: "#0d0d0d",
+    surface: "#141414",
+    elevated: "#1b1b1b",
+    hover: "#222222",
+    active: "#2a2a2a",
+  },
+  light: {
+    base: "#f3f4f6",
+    surface: "#fafafb",
+    elevated: "#ffffff",
+    hover: "#e3e6eb",
+    active: "#d8dce3",
+  },
 } as const;
+
+type Appearance = keyof typeof SOLID;
+
+const STEPS = ["base", "surface", "elevated", "hover", "active"] as const;
+
+/**
+ * How solid each step is at a chrome opacity of 0 to 1. The lowest lets the
+ * most through. On the light side less comes through: dark text on a light
+ * surface loses its contrast to a dark window behind it sooner than light text
+ * loses it to a light one, and whatever is behind, text has to be readable.
+ */
+const ALPHA: Record<Appearance, Record<(typeof STEPS)[number], (opacity: number) => number>> = {
+  dark: {
+    base: (opacity) => opacity * 0.88,
+    surface: (opacity) => opacity,
+    elevated: (opacity) => Math.min(1, opacity + 0.04),
+    hover: (opacity) => Math.min(1, opacity + 0.06),
+    active: (opacity) => Math.min(1, opacity + 0.08),
+  },
+  light: {
+    base: (opacity) => opacity * 0.96,
+    surface: (opacity) => opacity,
+    elevated: (opacity) => Math.min(1, opacity + 0.04),
+    hover: (opacity) => Math.min(1, opacity + 0.06),
+    active: (opacity) => Math.min(1, opacity + 0.1),
+  },
+};
 
 function rgba(hex: string, alpha: number): string {
   const raw = hex.replace("#", "");
@@ -35,9 +72,9 @@ function rgba(hex: string, alpha: number): string {
 }
 
 /**
- * The custom properties a window material sets on the root element, by name:
- * the chrome's surface steps, solid for an opaque window and see-through at
- * `chromeOpacity` percent for the others.
+ * The custom properties a see-through window material sets on the root
+ * element, by name: the chrome's surface steps at `chromeOpacity` percent.
+ * None for an opaque window, whose colours are the stylesheet's.
  *
  * Only the chrome's. A value set on the root element beats every stylesheet,
  * so the terminal's background is left to the terminal theme, which is
@@ -46,45 +83,32 @@ function rgba(hex: string, alpha: number): string {
 export function materialTokens(
   kind: MaterialPref,
   chromeOpacity: number,
+  appearance: Appearance = "dark",
 ): Record<string, string> {
-  if (kind === "opaque") {
-    return {
-      "--color-base": SOLID.base,
-      "--color-surface": SOLID.surface,
-      "--color-elevated": SOLID.elevated,
-      "--color-hover": SOLID.hover,
-      "--color-active": SOLID.active,
-    };
-  }
-  const chromeA = chromeOpacity / 100;
-  return {
-    "--color-base": rgba(SOLID.base, chromeA * 0.88),
-    "--color-surface": rgba(SOLID.surface, chromeA),
-    "--color-elevated": rgba(SOLID.elevated, Math.min(1, chromeA + 0.04)),
-    "--color-hover": rgba(SOLID.hover, Math.min(1, chromeA + 0.06)),
-    "--color-active": rgba(SOLID.active, Math.min(1, chromeA + 0.08)),
-  };
+  if (kind === "opaque") return {};
+  return Object.fromEntries(
+    STEPS.map((step) => [
+      `--color-${step}`,
+      rgba(SOLID[appearance][step], ALPHA[appearance][step](chromeOpacity / 100)),
+    ]),
+  );
 }
 
 /** Sync CSS tokens for chrome translucency. The terminal keeps its theme's solid background. */
 export function applyMaterialCss(
   kind: MaterialPref = getMaterialPref(),
   chromeOpacity: number = getChromeOpacity(),
-  terminalOpacity: number = getTerminalOpacity(),
 ): void {
   const root = document.documentElement;
   root.dataset.material = kind;
 
-  const translucent = kind !== "opaque";
-  const chromeA = translucent ? chromeOpacity / 100 : 1;
-  // Terminal stays fully opaque by default (WebGL-safe); slider reserved for later.
-  const termA = translucent ? Math.max(chromeA, terminalOpacity / 100) : 1;
-  void termA;
-
-  for (const [name, value] of Object.entries(materialTokens(kind, chromeOpacity))) {
-    root.style.setProperty(name, value);
+  const tokens = materialTokens(kind, chromeOpacity, currentTheme().def.appearance);
+  for (const step of STEPS) {
+    const name = `--color-${step}`;
+    if (name in tokens) root.style.setProperty(name, tokens[name]);
+    else root.style.removeProperty(name);
   }
-  document.body.style.backgroundColor = translucent ? "transparent" : SOLID.base;
+  document.body.style.backgroundColor = kind === "opaque" ? "" : "transparent";
 }
 
 export async function applyWindowMaterial(

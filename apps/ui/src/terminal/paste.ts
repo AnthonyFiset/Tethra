@@ -14,6 +14,7 @@
 
 import type { FeatureContext } from "./features";
 import { isNativeMetalSession, pasteNativeMetalText } from "./nativeMetal";
+import { pushNotice } from "./notices";
 import type { PasteQuestionFacts, Receiver } from "./pure/pasteQuestion";
 import {
   PASTE_CONFIRM_BYTES,
@@ -400,7 +401,7 @@ async function sendInWindows(
       ctx.notify({
         key: PROGRESS_KEY,
         tone: "info",
-        text: `Pasting ${sizeText(done)} of ${sizeText(total)}. Esc in the terminal stops it.`,
+        text: `Pasting ${sizeText(done)} of ${sizeText(total)}. Esc stops it.`,
         action: { label: "Cancel", run: () => port.stopSending?.() },
         progress: { done, total },
       });
@@ -541,22 +542,43 @@ export async function pasteText(
 }
 
 /**
- * Paste into a session drawn by the native engine. That engine reads its own
- * terminal's mode and wraps the text itself; it is handed text that holds no
- * control character, so nothing in the text can end the paste early. The
- * mode cannot be read from here, so no question is asked.
+ * Paste into a session drawn by the native engine. That engine knows its own
+ * terminal's mode, so it cleans the text, decides whether the user has to
+ * agree, and writes it; what it holds back is asked about through
+ * `askBeforeWriting`. It is handed the text as it was copied: what has to be
+ * taken out of it is one of the reasons to ask.
  */
 async function pasteNative(
   sessionId: string,
   text: string,
   opts: PasteOptions,
 ): Promise<PasteResult> {
-  if (text.length > PASTE_MAX_BYTES) return "rejected";
-  const clean = sanitizePtyText(text).text;
-  if (clean.length === 0) return "rejected";
+  // One at a time, as into any other terminal.
+  if (text.length === 0 || pasteBusy(sessionId)) return "rejected";
+  const refuseSize = (bytes: number): PasteResult => {
+    pushNotice({
+      sessionId,
+      key: "paste-too-large",
+      tone: "warning",
+      text: `That is ${sizeText(bytes)}. Tethra pastes at most 64 MB.`,
+    });
+    return "rejected";
+  };
+  if (text.length > PASTE_MAX_BYTES) return refuseSize(utf8Length(text));
+  // Nothing is left of it, so there is nothing to make room for either.
+  if (sanitizePtyText(text).text.length === 0) return "rejected";
   await opts.prepare?.();
-  await pasteNativeMetalText(sessionId, clean);
-  return "sent";
+  const outcome = await pasteNativeMetalText(sessionId, text);
+  switch (outcome.kind) {
+    case "sent":
+      return "sent";
+    case "needsConfirm":
+      return "cancelled";
+    case "tooLarge":
+      return refuseSize(outcome.bytes);
+    default:
+      return "rejected";
+  }
 }
 
 async function write(

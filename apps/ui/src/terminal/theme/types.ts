@@ -105,6 +105,17 @@ export interface TerminalThemeDef {
   /** The colour of focus and of the active block. Default: ANSI blue. */
   readonly accent?: Hex;
   /**
+   * The colour to write text in that asks for an ANSI colour, by index, where
+   * the colour itself is a fill: black on a dark theme, white on a light one.
+   */
+  readonly textSubstitutes?: Readonly<Partial<Record<number, Hex>>>;
+  /**
+   * The share of its colour that dim text keeps on its background. Default:
+   * half on a dark theme, a little more on a light one, where the same share
+   * looks fainter.
+   */
+  readonly dim?: number;
+  /**
    * Derived colours the theme states instead of leaving them to be worked
    * out. Tethra's own themes use it to stay on the app's design tokens.
    */
@@ -132,4 +143,6 @@ export interface ResolvedTheme {
   /** The text of the document's theme style element. */
   readonly css: string;
   readonly search: SearchColors;
+  /** The share of its colour that dim text keeps. */
+  readonly dim: number;
 }

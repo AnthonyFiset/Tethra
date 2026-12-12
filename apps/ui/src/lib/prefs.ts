@@ -140,10 +140,9 @@ export const DEFAULTS = {
   fontWeightBold: 700 as FontWeightBoldPref,
   fontSmoothing: "thin" as FontSmoothingPref,
   /**
-   * 1.0: xterm 6's core renderer draws block/box glyphs from the font, whose
-   * ink covers the em — not the lineHeight-padded cell. Any value above 1
-   * slices TUI art (agent logos, btop bars) with background stripes, and the
-   * WebGL addon's full-cell custom glyphs never paint reliably in WKWebView.
+   * 1.0: full-screen programs draw for rows without extra space. The glyph
+   * font joins lines and blocks from row to row at any value, but prompt
+   * separators, diagonals and eighth blocks are as tall as the row only at 1.0.
    */
   lineHeight: 1,
   ligatures: false,
@@ -346,10 +345,21 @@ function text(key: string, def: string): PrefSpec<string> {
 const FONT_NAME_MAX = 80;
 
 /**
- * A font family name. Written trimmed and cut to 80 characters; an empty
- * name means the default. What is stored is read back as it is: whether the
- * font exists is decided where it is used, so a choice starts working when
- * the font is installed.
+ * `name` without what could end a quoted string: quotes, backslashes and
+ * control characters. Font names go into lists of names in quotes, and one
+ * that breaks out of its quotes takes the whole list with it, the app's own
+ * fonts behind it included.
+ */
+export function plainFontName(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  return name.replace(/["\\\u0000-\u001f\u007f]/g, "").trim();
+}
+
+/**
+ * A font family name. Written plain and cut to 80 characters; an empty name
+ * means the default. What is stored is read back as it is: whether the font
+ * exists is decided where it is used, so a choice starts working when the
+ * font is installed.
  */
 function fontName(key: string, def: string): PrefSpec<string> {
   return {
@@ -358,7 +368,7 @@ function fontName(key: string, def: string): PrefSpec<string> {
     decode: (raw) => (raw === "" ? undefined : raw),
     encode(value) {
       if (typeof value !== "string") return undefined;
-      const name = Array.from(value.trim()).slice(0, FONT_NAME_MAX).join("").trim();
+      const name = Array.from(plainFontName(value)).slice(0, FONT_NAME_MAX).join("").trim();
       return name === "" ? def : name;
     },
   };
@@ -1031,9 +1041,11 @@ export function setTerminalOpacity(value: number): void {
   setPref("terminalOpacity", value);
 }
 
+/** Every preference of the terminal that Settings has a control for, back to what it ships with. */
 export function resetTerminalPrefs(): void {
   setTerminalFontSize(DEFAULTS.fontSize);
   setTerminalFontFamily(DEFAULTS.fontFamily);
+  resetPref("fontWeight");
   setTerminalLineHeight(DEFAULTS.lineHeight);
   setTerminalLigatures(DEFAULTS.ligatures);
   setTerminalCursorBlink(DEFAULTS.cursorBlink);
@@ -1043,4 +1055,9 @@ export function resetTerminalPrefs(): void {
   setTerminalBlocksUi(DEFAULTS.blocksUi);
   setTerminalEnginePref(DEFAULTS.terminalEngine);
   setTerminalBell(DEFAULTS.bell);
+  resetPref("confirmMultilinePaste");
+  resetPref("osc52");
+  resetPref("optionKey");
+  resetPref("linkOpen");
+  resetPref("blockStickyHeader");
 }

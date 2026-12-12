@@ -16,6 +16,7 @@ import {
   nativeTerminalDispose,
   nativeTerminalFocus,
   nativeTerminalGetSelection,
+  nativeTerminalInputWritten,
   nativeTerminalPasteChecked,
   nativeTerminalRecentText,
   nativeTerminalReset,
@@ -25,8 +26,10 @@ import {
   nativeTerminalSetVisible,
   nativeTerminalUpdateConfig,
   onNativeTerminalEvent,
+  onTerminalEvent,
   type NativeClipboardEvent,
   type NativeClipboardNotice,
+  type NativeInputErrorEvent,
   type NativeOsc52Policy,
   type NativePasteOutcome,
   type NativePasteReason,
@@ -34,6 +37,7 @@ import {
   type NativeTerminalConfig,
   type NativeTerminalRect,
   type NativeTerminalUiEvent,
+  type TerminalEvent,
 } from "../lib/ipc";
 import {
   getTerminalBlocksUi,
@@ -161,6 +165,41 @@ function noteNativeClipboardUse(
     clipboardNoticeHandler?.(sessionId, notice);
   } catch {
     // A notice that cannot be shown must not stop the events behind it.
+  }
+}
+
+/** Tells the user why what they typed or pasted did not reach the program. */
+export type NativeInputErrorHandler = (
+  sessionId: string,
+  message: string,
+) => void;
+
+let inputErrorHandler: NativeInputErrorHandler | null = null;
+
+/**
+ * Names what tells the user that input for a native terminal was lost. While
+ * the PTY takes nothing it is called once, and again only when input has got
+ * through in between. Null takes it away again.
+ */
+export function setNativeInputErrorHandler(
+  handler: NativeInputErrorHandler | null,
+): void {
+  inputErrorHandler = handler;
+}
+
+/**
+ * The one place the loss of input is passed on to be shown. While nothing is
+ * named to show it, it goes to the log.
+ */
+function noteNativeInputError(sessionId: string, message: string): void {
+  if (!inputErrorHandler) {
+    console.warn("[tethra:metal] terminal input was lost", message);
+    return;
+  }
+  try {
+    inputErrorHandler(sessionId, message);
+  } catch {
+    // A message that cannot be shown must not stop the events behind it.
   }
 }
 
@@ -440,6 +479,12 @@ export function focusNativeMetalSession(sessionId: string): void {
   void nativeTerminalFocus(sessionId).catch(() => undefined);
 }
 
+/**
+ * Tells the native engine the settings as they are now. Every change of one
+ * that `currentNativeTerminalConfig` reads has to come through here: from the
+ * first call on, a new terminal gets what was told last and not what it was
+ * opened with, which is out of date when its host took long to answer.
+ */
 export function applyNativeMetalPrefs(): void {
   if (!metalAvailable) return;
   void nativeTerminalUpdateConfig(currentNativeTerminalConfig()).catch(
@@ -460,8 +505,11 @@ const PASTE_QUESTIONS_MAX = 3;
  * they do not agree nothing is written, and the answer is the held paste.
  *
  * `agreedTo` is for a caller who has shown the user this very text and has
- * had their yes: they are not asked for those reasons again. Whoever sends an
- * Enter after the text sends it only once the answer is `sent`.
+ * had their yes: they are not asked for those reasons again.
+ *
+ * Whoever sends an Enter after the text sends it only once the answer is
+ * `sent`: by then the PTY has taken the text, and the Enter lands behind it
+ * whichever way it goes. When the PTY did not take it the promise rejects.
  */
 export async function pasteNativeMetalText(
   sessionId: string,
@@ -495,6 +543,8 @@ export async function pasteNativeMetalText(
     }
     outcome = await nativeTerminalPasteChecked(sessionId, cleaned, agreed);
   }
+  // The engine answers as soon as the paste has its place among the input.
+  if (outcome.kind === "sent") await nativeTerminalInputWritten(sessionId);
   return outcome;
 }
 
@@ -630,9 +680,24 @@ function measureRect(
   };
 }
 
+/**
+ * Takes up a paste that the view held back from its context menu. The user is
+ * asked here, or told, and the engine reads the clipboard again itself.
+ */
+async function pasteFromContextMenu(sessionId: string): Promise<void> {
+  try {
+    const outcome = await pasteNativeMetalText(sessionId);
+    if (outcome.kind === "tooLarge") {
+      noteNativeInputError(sessionId, "the text on the clipboard is too large to paste");
+    }
+  } catch {
+    // The engine says itself when input did not reach the PTY.
+  }
+}
+
 /** Acts on one event from the native engine. */
 export function handleNativeTerminalEvent(
-  event: NativeTerminalUiEvent | NativeClipboardEvent,
+  event: NativeTerminalUiEvent | NativeClipboardEvent | NativeInputErrorEvent,
 ): void {
   const rec = nativeSessions.get(event.sessionId);
   switch (event.kind) {
@@ -673,9 +738,7 @@ export function handleNativeTerminalEvent(
       // is in front: only the window that shows the session takes it up.
       if (!rec) break;
       if (event.action.kind === "paste") {
-        // The view held back a paste from its context menu. The user is
-        // asked here, and the engine reads the clipboard again itself.
-        void pasteNativeMetalText(event.sessionId).catch(() => undefined);
+        void pasteFromContextMenu(event.sessionId);
         break;
       }
       globalHandlers.onAction?.(event.sessionId, event.action);
@@ -685,6 +748,24 @@ export function handleNativeTerminalEvent(
       // tells the user.
       if (rec) noteNativeClipboardUse(event.sessionId, event.notice);
       break;
+    case "inputError":
+      if (rec) noteNativeInputError(event.sessionId, event.message);
+      break;
+  }
+}
+
+/**
+ * The directory and the branch a native session's shell reports, from the
+ * output pump, which reads them for every session and tells every window.
+ * The engine says the same for each mark the pump hands on to it.
+ */
+function notePlaceFromPump(sessionId: string, event: TerminalEvent): void {
+  if (event.kind === "cwd") {
+    handleNativeTerminalEvent({ kind: "cwd", sessionId, cwd: event.path });
+  } else if (event.kind === "branch") {
+    // Outside a repository there is no name, and no label to show.
+    const branch = event.name ?? "";
+    handleNativeTerminalEvent({ kind: "gitBranch", sessionId, branch });
   }
 }
 
@@ -694,6 +775,7 @@ function ensureGlobalEventListener(): void {
   void onNativeTerminalEvent(handleNativeTerminalEvent).catch(() => {
     eventListenerWired = false;
   });
+  void onTerminalEvent(notePlaceFromPump).catch(() => undefined);
 }
 
 // Exclude tooltips (`[data-radix-popper-content-wrapper]` + `[role="tooltip"]`)

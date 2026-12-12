@@ -3,6 +3,7 @@
 //!
 //! Variant names are camelCase on the wire and field names stay snake_case.
 
+use platform::PtyEnd;
 use serde::Serialize;
 use ssh_client_core::terminal::{CommandLine, Integration, ShellMark};
 use ts_rs::TS;
@@ -15,7 +16,8 @@ use crate::AgentAttentionState;
 pub(crate) enum TerminalEvent {
     /// PTY bytes as standard base64 (JSON number arrays are too slow for PTY).
     /// The shell's marks stay in these bytes; the events below are read from
-    /// them and sent beside them, never instead of them.
+    /// them and sent beside them, never instead of them. `dropped` is always
+    /// `false`: no output is thrown away on this side.
     Data { data: String, dropped: bool },
     /// OSC 133 A, B, C or D. It is sent after every byte up to the end of its
     /// mark and before any byte after it.
@@ -30,8 +32,10 @@ pub(crate) enum TerminalEvent {
         /// version. `null`: an older or foreign shell integration.
         integration: Option<TerminalIntegration>,
     },
-    /// OSC 7, percent-decoded. `verified`: the shell integration of this
-    /// session wrote it, not a program's output.
+    /// The working directory, percent-decoded. `verified`: it came in an OSC
+    /// 133 G that carried the session's key, and that mark's `branch` follows.
+    /// Otherwise it came in an OSC 7, which any program can send. None of
+    /// those is reported once a mark has carried the key.
     Cwd {
         host: String,
         path: String,
@@ -107,7 +111,6 @@ pub(crate) struct TerminalIntegration {
 #[derive(Clone, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[ts(export, export_to = "../../../ui/src/lib/generated/")]
-#[allow(dead_code)] // The output pump is not told the reason, so it only sends `Closed`.
 pub(crate) enum TerminalEnd {
     /// The connection went away under the session.
     Lost,
@@ -121,6 +124,24 @@ pub(crate) enum TerminalEnd {
     },
     /// The app closed the session.
     Closed,
+}
+
+impl From<PtyEnd> for TerminalEnd {
+    fn from(end: PtyEnd) -> Self {
+        match end {
+            PtyEnd::Lost => Self::Lost,
+            PtyEnd::Exited {
+                status,
+                signal,
+                mux_alive,
+            } => Self::Exited {
+                status,
+                signal,
+                mux_alive,
+            },
+            PtyEnd::Closed => Self::Closed,
+        }
+    }
 }
 
 impl From<ShellMark> for TerminalEvent {

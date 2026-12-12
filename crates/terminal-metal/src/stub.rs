@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use ssh_client_core::terminal::ShellMark;
 use uuid::Uuid;
 
 use crate::clipboard::{Clipboard, ClipboardNotice};
@@ -76,6 +77,7 @@ pub enum NativeTerminalEvent {
         cols: u32,
         rows: u32,
     },
+    UserActivity,
     Focused {
         session_id: Uuid,
     },
@@ -99,6 +101,9 @@ pub enum NativeTerminalEvent {
         action: NativeTerminalAction,
     },
     RenderFault {
+        session_id: Uuid,
+    },
+    Disposed {
         session_id: Uuid,
     },
 }
@@ -140,6 +145,8 @@ impl NativeTerminalManager {
     pub fn feed_output(&self, _session_id: Uuid, _bytes: &[u8]) -> bool {
         false
     }
+
+    pub fn on_shell_mark(&self, _session_id: Uuid, _mark: &ShellMark) {}
 
     pub fn recover_at_prompt_boundary(&self, _session_id: Uuid) {}
 

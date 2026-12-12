@@ -1,0 +1,6 @@
+#!/bin/sh
+# A full-screen program that dies at the first line it is sent. It took the
+# alternate screen and never gives it back.
+printf '\033[?1049h\033[H\033[2Jthe last picture of a program'
+read -r _
+kill -9 $$

@@ -73,7 +73,7 @@ export function Dialog({
           }}
           className={cn(
             "fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-32px)] max-h-[85vh] min-h-0 -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden",
-            "rounded-panel border border-line-strong bg-elevated shadow-2xl shadow-black/60",
+            "rounded-panel border border-line-strong bg-elevated shadow-2xl shadow-shade",
             WIDTHS[width],
             contentClassName,
           )}

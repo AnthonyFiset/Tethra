@@ -27,6 +27,10 @@ export function deliverBlockEvent(sessionId: string, event: BlockEvent): void {
   if (event.phase === "commandEnd" || event.phase === "promptStart") {
     recoverAtPromptBoundary(sessionId);
   }
-  queueBlockPhase(sessionId, event.phase, event.exit_code);
+  queueBlockPhase(sessionId, event.phase, event.exit_code, {
+    command: event.command,
+    integration: event.integration,
+    at: Date.now(),
+  });
   scheduleFlushBlockPhases(sessionId, event);
 }

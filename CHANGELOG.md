@@ -10,14 +10,53 @@
 - **Lines that look like a prompt are no longer painted over:** text such as `root@web1:~# apt update` in a file, or the prompts of a shell inside `sudo -i`, `docker exec` or a further `ssh`, vanished as soon as the tab's own shell was back at its prompt.
 - **Fewer false "Waiting for you":** an agent that copied more than a few lines of text to the clipboard could be marked as waiting for an answer.
 - **Tethra started inside tmux:** its local tabs show command blocks, and a `tmux` command typed in one no longer acts on the tmux that Tethra was started from.
+- **A paste of several lines asks first:** when the program in the terminal would run each line as it arrives, the app shows the text, marks what cannot be seen in it and says what it took out. Inside tmux it always asks. The question can be switched off in Settings.
+- **Programs cannot read the clipboard unasked:** a program in a terminal may still copy to the clipboard, and the app says so; reading it is refused unless Settings allows it.
+- **Pasted text cannot end the paste by itself:** a text could hide the marker that ends a paste and have the rest of it typed.
+- **Commands that start with a slash run:** `/usr/bin/true` was taken for a command of the app and never reached the shell.
+- **Keys at the prompt do what they do in a terminal:** Ctrl+Left and Ctrl+Right move by words, Option with a letter no longer leaves stray characters in the line, Shift+Enter adds a line in bash too, Cmd+Z undoes, Page Up and Page Down scroll, and Cmd with plus, minus and zero changes the size of the text.
+- **The prompt box has the shell's line and nothing else:** the line a search has found instead of a mix of both, the whole of a command that wraps, and no longer the clock that some prompts have at the right edge.
+- **What is typed ahead stays hidden:** on a slow connection a password typed right after Enter could appear in the prompt box.
+- **Running a command scrolls down to it.**
+- **Insert and Re-run leave a command as it was:** `echo hi >copy.txt` arrived as `echo hi opy.txt`.
+- **Re-run cannot run several lines by itself:** in a shell that does not tell a paste from typing, such as the Mac's own bash, each line of the command ran as it arrived. The app now shows every line and asks first.
+- **Copy output takes all of it:** it stopped at the last 20,000 rows and did not say so. It also works while the command runs, and the app says how many lines it copied and whether older ones had already left the scrollback.
+- **"Share block" is called "Copy block":** it goes to the clipboard and nowhere else.
+- **Commands keep their status and buttons while `ssh` or `mosh` runs:** the ones before it lost them for as long as it did.
+- **The wheel over a command's header scrolls the terminal,** and the header's tooltip shows every line of a long command.
+- **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window. Keys typed meanwhile wait until it is over; from the prompt box they used to land in the middle of it.
+- **A paste no longer stops the other tabs:** while a program did not read what was pasted into it, other tabs could take no input, and tabs could not be opened or closed.
+- **Links on Windows no longer pass through a command shell:** an address is checked again before it is opened and goes to the browser as it is.
+- **Ctrl-b works in persistent tabs:** the hidden tmux kept the key for itself, so vim, less and the shell never got it, and Ctrl-b followed by c opened a second window that nothing in the app shows.
+- **zsh prompts on hosts:** options that start-up files such as oh-my-zsh set were undone, so a prompt could show the text `$(git_prompt_info)` and `auto_cd` did nothing.
+- **Accents on hosts without a locale:** persistent tabs showed `_` for every letter outside ASCII.
+- **A quiet agent is not waiting for you:** thirty seconds without output rang the bell of a project's tab.
+- **Boxes and prompt symbols join:** boxes, trees and bars are closed from row to row and have straight sides at every font size and line height, in bold and italic text too. Powerline separators, the branch mark and the padlock appear without a Nerd Font.
 
 ### Hosts
 
 - **Coming back to a persistent session types nothing:** reattaching used to press Enter in it, which could run a half-typed command or answer a waiting question. The app now asks the host what the session is doing, beside the terminal and on the same connection.
+- **Starting a project on a Mac:** the typed launch script could arrive damaged, and the agent did not start: in zsh every time the project had a key, in bash often. In zsh that is over, in bash it is rare. Agents draw inline now, as host tabs do, so what they printed stays in the scrollback.
+- **Keys per project:** an agent could work with the key of another project, or with none, depending on what had been opened before. Each project's agent now gets its own key, and no other session gets it. A tmux server that 0.5.1 started keeps the key it has until it ends. On their way to a host the keys no longer stand on a command line, where other users of that host could read them.
+- **Hosts where the login shell is dash:** the terminal closed as soon as it opened.
+- **Hosts with a tmux older than 3.3:** the first tab opened on a page with a tmux error, and what was typed went nowhere until that page was closed.
+- **A dead connection is noticed within seconds** after the computer wakes up or the network changes.
+- **Ending a tmux session cannot end another one** whose name begins the same.
+- **One host out of reach no longer silences the others:** sessions on every other host can ask for attention again, and an agent that began to wait while the computer slept is reported after it wakes up.
+- **A tab can be closed while its program floods the screen** or does not read what was pasted into it.
+- **Fewer logins:** the commands the app runs on a host share one connection instead of logging in each time.
 
 ### Splits
 
-- **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its "Zoomed — Esc to exit" label has moved to the top centre.
+- **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its label, now at the top centre, names the keys that end the zoom.
+
+### Light mode, themes and fonts
+
+- **Light mode:** Settings has Light, Dark and Match system. The window, its menus and the terminal change together, and each side keeps the theme chosen for it.
+- **Themes for the terminal:** eleven, four of them light: Tethra, Catppuccin, Gruvbox and Solarized in dark and light, Dracula, Nord and Tokyo Night.
+- **Fonts:** Settings lists the fixed-width fonts of this computer, and any other can be typed by its name; size, line height and weight are beside it. A font that is not installed, or whose letters differ in width, is refused with the reason.
+- **Text that cannot be read is corrected:** the terminal's own sixteen colors keep a minimum contrast, also in front of each other, as in a black `FAIL` on red. Settings has the strength.
+- **Italic text** has the italic letters of JetBrains Mono. It was drawn slanted.
 
 ### Settings
 
@@ -27,14 +66,26 @@
 
 ### Vault
 
-- **Typing keeps the vault open:** a key press, click, scroll or paste in any window now restarts the idle lock. Nothing done in a terminal used to count, so a long session ended with the vault locked and every SSH session, file browser and tunnel closed. Keys typed into the native Metal terminal do not count yet.
+- **Typing keeps the vault open:** a key press, click, scroll or paste in any window now restarts the idle lock. Nothing done in a terminal used to count, so a long session ended with the vault locked and every SSH session, file browser and tunnel closed.
 - **An idle lock closes its connections within seconds:** SSH sessions, file browsers and tunnels could stay open for half a minute after it.
+- **Locking does not wait for a host:** the vault is locked first and its connections are closed after that. A host that took nothing in could keep the vault open, on sleep and screen lock too.
+- **A local tab comes back after an unlock:** its shell lived on, but the pane was black and the prompt box typed into a shell nobody could see.
+- **Nothing behind the lock screen can be reached:** from the master password, Tab led to the terminal behind it, and a shell of this Mac took what was typed there. The app's shortcuts and menu commands worked as well, among them Settings, the command palette and new terminals, and a form that was open when the vault locked by itself stayed in front.
+- **The lock button** locks at once, whatever the hosts do, and leaves local terminals running, as the idle lock always did. It used to end their shells.
+- **The app locks when the vault does:** with only local terminals open, an idle lock closed the vault but showed no lock screen.
+- **A locked vault reaches no host:** a connection that was still open could serve the app's own commands for a while after the lock.
 
 ### Native macOS Terminal Engine
 
 - **A drawing fault no longer closes the app:** a native terminal that cannot draw stops after three failed frames and tries again when its size or font changes, while its session goes on. One such fault is gone: jumping to a search result in a pane less than 40 points tall.
 - **History survives a split:** splitting, unsplitting or moving a tab cut a native terminal's scrollback to a few hundred lines and cleared a full-screen program.
 - **A new terminal starts at its real size:** on a display that is not Retina it was told a wrong one first.
+- **The same rules for pastes and the clipboard as in the other engine,** and a notice when input did not reach the program.
+- **Cmd+V on every keyboard layout:** it was recognised by the letter the key types, so it did nothing on Cyrillic, Greek, Arabic, Hebrew, Thai and other layouts.
+- **An Enter behind a paste cannot run half of it:** when the paste was cut short, what was typed after it is dropped too, with a notice.
+- **Right characters on a full screen:** a screen with many different Chinese or Japanese characters or emoji showed blanks and wrong ones, and stalled while scrolling.
+- **Reading back stays in place:** text in the scrollback moved away by itself while a program scrolled or deleted lines in part of the screen, above all in persistent tabs, and what was selected there could turn into other lines.
+- **Full-screen programs behave as in other terminals:** the older alternate screens (modes 47 and 1047), a soft reset and redraws in one piece work, and a program that dies in the middle of a redraw no longer leaves the pane frozen until its next output.
 
 ## v0.5.1 — 2026-12-08
 

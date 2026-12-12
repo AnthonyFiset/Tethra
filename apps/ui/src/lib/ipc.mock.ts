@@ -456,6 +456,8 @@ const state: {
 
 const vaultListeners = new Set<(s: VaultStatusDto) => void>();
 const vaultLockedListeners = new Set<() => void>();
+/** The terminals on hosts, which do not outlive a lock. */
+const hostSessions = new Set<string>();
 const syncListeners = new Set<(r: SyncReportDto) => void>();
 const terminalListeners = new Set<
   (sessionId: string, event: TerminalEvent) => void
@@ -499,8 +501,8 @@ function claimReplayHooks(): void {
   w.__tethraFeedB64 = (b64: string) => {
     if (!lastTerminalSession) return false;
     // What the Rust backend (output_pump.rs) does with a read: the bytes go
-    // on unchanged, marks included, and each mark's event follows the last
-    // byte of its mark.
+    // on, marks included and the session's key left out, and each mark's event
+    // follows the last byte of its mark.
     const text = atob(b64);
     const chunk = new Uint8Array(text.length);
     for (let i = 0; i < text.length; i += 1) chunk[i] = text.charCodeAt(i);
@@ -767,11 +769,13 @@ export function vaultChangePassword(
   return Promise.resolve();
 }
 
-export function vaultLock(): Promise<VaultStatusDto> {
+/** As in the backend, where the app hears of the lock before the hosts are gone. */
+export async function vaultLock(): Promise<VaultStatusDto> {
   state.vault = { ...state.vault, unlocked: false };
   emitVault();
   for (const listener of vaultLockedListeners) listener();
-  return Promise.resolve({ ...state.vault });
+  for (const sessionId of [...hostSessions]) await closeTerminal(sessionId);
+  return { ...state.vault };
 }
 
 export function vaultGetIdleLockSecs(): Promise<number> {
@@ -1276,7 +1280,9 @@ export type NativeTerminalUiEvent =
   | { kind: "gitBranch"; sessionId: string; branch: string }
   | { kind: "action"; sessionId: string; action: NativeTerminalAction }
   /** The session's view stopped drawing; its terminal state is intact. */
-  | { kind: "renderFault"; sessionId: string };
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -1286,6 +1292,7 @@ export function openTerminal(
   _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<OpenTerminalResultDto> {
   const sessionId = uid("term");
+  hostSessions.add(sessionId);
   lastTerminalSession = sessionId;
   feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
   claimReplayHooks();
@@ -1419,13 +1426,6 @@ export function nativeTerminalUpdateConfig(
   return Promise.resolve();
 }
 
-export function nativeTerminalPaste(
-  _sessionId: string,
-  _text?: string,
-): Promise<void> {
-  return Promise.resolve();
-}
-
 export function nativeTerminalGetSelection(
   _sessionId: string,
 ): Promise<string> {
@@ -1532,6 +1532,7 @@ export function resizeTerminal(
 }
 
 export function closeTerminal(sessionId: string): Promise<void> {
+  hostSessions.delete(sessionId);
   emitTerminal(sessionId, { kind: "closed", end: { kind: "closed" } });
   for (const key of [...state.tunnelRuntime.keys()]) {
     if (key.startsWith(`${sessionId}:`)) state.tunnelRuntime.delete(key);
@@ -1960,6 +1961,36 @@ export async function readClipboardText(): Promise<string> {
 // line, so parallel branches merge cleanly. Removed before the PR.
 
 // region: pump
+/**
+ * How much output each session has sent that was not acknowledged, counted as
+ * the app's output pump counts it. Nothing is held back here however much it
+ * is: the mock's output comes from a test or a fixed script.
+ */
+const unacknowledged = new Map<string, number>();
+terminalListeners.add((sessionId, event) => {
+  if (event.kind !== "data") return;
+  const bytes = atob(event.data).length;
+  unacknowledged.set(sessionId, mockUnacknowledged(sessionId) + bytes);
+});
+
+export function terminalAck(sessionId: string, bytes: number): Promise<void> {
+  // The app's command takes a whole number and nothing else.
+  if (!Number.isSafeInteger(bytes) || bytes < 0) {
+    return Promise.reject(new Error(`invalid args \`bytes\`: ${bytes}`));
+  }
+  const left = Math.max(0, mockUnacknowledged(sessionId) - bytes);
+  if (unacknowledged.has(sessionId)) unacknowledged.set(sessionId, left);
+  return Promise.resolve();
+}
+
+export function terminalAckAll(sessionId: string): Promise<void> {
+  return terminalAck(sessionId, Number.MAX_SAFE_INTEGER);
+}
+
+/** Mock only: how many bytes of a session's output wait to be acknowledged. */
+export function mockUnacknowledged(sessionId: string): number {
+  return unacknowledged.get(sessionId) ?? 0;
+}
 // endregion: pump
 
 // region: sessions
@@ -2018,12 +2049,48 @@ export function mockSetPaneState(
 export function mockPaneStateQueries(): string[] {
   return [...paneStateQueries];
 }
+
+export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
+
+const probedSessions: string[] = [];
+
+/** Every connection of the mock works. */
+export function probeSession(sessionId: string): Promise<SessionProbe> {
+  probedSessions.push(sessionId);
+  return Promise.resolve("alive");
+}
+
+/** Mock only: the sessions whose connection the app has asked about, in order. */
+export function mockProbedSessions(): string[] {
+  return [...probedSessions];
+}
 // endregion: sessions
 
 // region: term-core
 // endregion: term-core
 
 // region: appearance
+/** What a Mac as it comes has. A font that is missing is left out by the picker. */
+export async function listFixedWidthFonts(): Promise<import("./ipc").FontFamily[]> {
+  return [
+    { family: "Andale Mono", weights: [400], italic: false },
+    { family: "Courier New", weights: [400, 700], italic: true },
+    { family: "Menlo", weights: [400, 700], italic: true },
+    { family: "Monaco", weights: [400], italic: false },
+    { family: "PT Mono", weights: [400, 700], italic: false },
+  ];
+}
+
+/** What the window frame was last given; undefined until it is. */
+export const mockWindowFrame: { appearance?: "light" | "dark" | null; background?: string } = {};
+
+export async function setAppAppearance(appearance: "light" | "dark" | null): Promise<void> {
+  mockWindowFrame.appearance = appearance;
+}
+
+export async function setWindowBackground(colour: string): Promise<void> {
+  mockWindowFrame.background = colour;
+}
 // endregion: appearance
 
 // region: metal
@@ -2093,6 +2160,32 @@ export function nativeTerminalPasteChecked(
   );
 }
 
+/**
+ * Which sessions `nativeTerminalInputWritten` was asked about, and what a
+ * test has lined up for it to wait for. With nothing lined up the input has
+ * been taken.
+ */
+export const mockNativeInputWritten: {
+  calls: string[];
+  answers: Array<() => Promise<void>>;
+} = { calls: [], answers: [] };
+
+export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
+  mockNativeInputWritten.calls.push(sessionId);
+  return mockNativeInputWritten.answers.shift()?.() ?? Promise.resolve();
+}
+
+/** Sends `event` to the window as the output pump does. */
+export function mockPumpEvent(sessionId: string, event: TerminalEvent): void {
+  emitTerminal(sessionId, event);
+}
+
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
+
 export type NativeOsc52Policy = "off" | "write" | "readWrite";
 export type NativeClipboardNotice =
   import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
@@ -2120,4 +2213,10 @@ if (typeof window !== "undefined") {
 // endregion: verification
 
 // region: other
+/** For a test: the menu bar is the system's, so nothing on the page can choose a command of it. */
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__tethraMenuCommand = (commandId: string) => {
+    for (const listener of menuListeners) listener(commandId);
+  };
+}
 // endregion: other

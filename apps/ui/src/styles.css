@@ -8,29 +8,67 @@
 @source not "../tests";
 
 /*
- * Generated block-element face (scripts/gen-blocks-font.py) — leads the
- * terminal font stack so U+2580–259F fill the whole cell; every other glyph
- * falls through to the user's font. See terminalFontStack() in registry.ts.
+ * The generated glyph font (scripts/gen-blocks-font.py): box drawing, block
+ * elements and powerline shapes that join at every cell edge. It leads the
+ * grid's font list (gridFamilies() in terminal/font/family.ts); every other
+ * character falls through to the user's font.
+ *
+ * It is for the terminal's rows alone, which are cut off at their top and
+ * bottom. Lines and blocks are drawn far past both, so that they join at every
+ * line height; in any other text they cover the lines above and below. Text
+ * set like the terminal's has to leave this family out of its font list.
+ *
+ * Two faces, each for every weight: where a family has no face for bold or
+ * italic text, WebKit thickens or slants the glyphs itself, and lines no
+ * longer join. Both name the same file, so they load together. xterm measures
+ * a character where it first appears and keeps the width; an italic face that
+ * loads later would have the first italic text measured in another font.
+ *
+ * Neither may get a unicode-range. The first font of a stack whose range
+ * includes the space gives a row its height. Limited to its own characters,
+ * this font would leave that to the user's font, and the height of the cell
+ * would change with it.
  */
 @font-face {
   font-family: "Tethra Blocks";
   src: url("./assets/fonts/TethraBlocks.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 1 1000;
   font-display: block;
 }
 
+@font-face {
+  font-family: "Tethra Blocks";
+  src: url("./assets/fonts/TethraBlocks.ttf") format("truetype");
+  font-style: italic;
+  font-weight: 1 1000;
+  font-display: block;
+}
+
+/* How far in a row of the terminal begins: see .xterm-rows below. */
+:root {
+  --term-row-bias: 0.08px;
+}
+
+@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
+  :root {
+    --term-row-bias: 0.05px;
+  }
+}
+
 /*
- * Neutral, opaque dark surface ramp. Depth is expressed with 1px borders and
- * small surface steps rather than shadows, which is what keeps a dense tool
- * UI legible instead of looking like a stack of floating web cards.
+ * Neutral, opaque surface ramp: dark here, light in the block after it. Depth
+ * is expressed with 1px borders and small surface steps rather than shadows,
+ * which is what keeps a dense tool UI legible instead of looking like a stack
+ * of floating web cards.
  */
 /* `static`: every token is written to :root whether or not a class uses it,
    so code and later rules can rely on var(--color-...) for all of them. */
 @theme static {
   /* Contrast pass (Aug 2026): lines and text brightened so cards and labels
      read clearly on #0d0d0d without losing the dark modern look. The five
-     surface steps are also written on the root element by window materials
-     (lib/materials.ts), where they win over this block; a test holds the two
-     lists together. */
+     surface steps are also in lib/materials.ts, which writes them on the root
+     element for a see-through window; a test holds the lists together. */
   --color-base: #0d0d0d;
   --color-rail: #111113;
   --color-surface: #141414;
@@ -49,9 +87,15 @@
   --color-accent-hover: #5aa0f5;
   /* Accent as text on dark surfaces: branch names, the active rail icon. */
   --color-accent-soft: #8bb8ff;
+  /* Text and signs on an accent fill: a primary button. */
+  --color-on-accent: #0d0d0d;
   --color-danger: #e5544b;
   --color-success: #3fb950;
   --color-warning: #d29922;
+
+  --color-scrollbar-thumb-hover: #4a4a4a;
+  /* Cast by what floats: menus, dialogs, the lock screen's card. */
+  --color-shade: rgb(0 0 0 / 60%);
 
   --radius-panel: 10px;
 
@@ -77,6 +121,44 @@
   :root {
     color-scheme: dark;
     --terminal-bg: #0d0d0d;
+    /* How much of a host's own colour is in a letter or glyph drawn in it; the
+       rest is the text colour (lib/tagColors.ts). */
+    --tint-share: 100%;
+  }
+
+  /*
+   * The light set: every colour of the block above, for a window whose
+   * terminal theme is light. terminal/theme writes the attribute. Surfaces go
+   * the other way: what is nearer is lighter, and what is pressed is darker.
+   */
+  :root[data-appearance="light"] {
+    color-scheme: light;
+    --tint-share: 50%;
+
+    --color-base: #f3f4f6;
+    --color-rail: #eceef1;
+    --color-surface: #fafafb;
+    --color-elevated: #ffffff;
+    --color-hover: #e3e6eb;
+    --color-active: #d8dce3;
+
+    --color-line: #dcdfe4;
+    --color-line-strong: #bfc3cc;
+
+    --color-fg: #1c1d21;
+    --color-fg-muted: #4f5259;
+    --color-fg-subtle: #5b5e65;
+
+    --color-accent: #175ebd;
+    --color-accent-hover: #0c4a9c;
+    --color-accent-soft: #0f55b3;
+    --color-on-accent: #ffffff;
+    --color-danger: #b62b24;
+    --color-success: #146b35;
+    --color-warning: #7a5500;
+
+    --color-scrollbar-thumb-hover: #a4a9b3;
+    --color-shade: rgb(28 29 33 / 20%);
   }
 
   /* Native controls (checkboxes, radios, selects, progress) carry the brand
@@ -119,15 +201,32 @@
        (on the parent it overcounted and the last row/col overflowed). */
     padding: 8px 14px;
     /* Reinforce Terminal options so CharSizeService / helper textarea match
-       the JetBrains Mono face (xterm 6 WebGL otherwise inherits body sans). */
-    font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
-    font-size: 12.5px;
-    line-height: 1;
+       the chosen font (xterm 6 WebGL otherwise inherits body sans). The
+       properties come from terminal/font. */
+    font-family: var(--term-font-family, "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace);
+    font-size: var(--term-font-size, 12.5px);
+    line-height: var(--term-line-height, 1);
+  }
+
+  /* WebKit draws a glyph at a half of a device pixel, or at a third where that
+     is a whole CSS pixel, and rounds down to it. A cell that begins exactly on
+     one goes to the one before with the smallest error in adding up the widths,
+     and a vertical line jogs from row to row.
+
+     Cells are whole sixteenths of a CSS pixel wide (terminal/font/widths.ts).
+     WebKit makes this padding five 64ths of one, or three on a Retina display,
+     and every cell then begins at least a 64th past such a place. The errors
+     reach that far only at the end of a very long row.
+
+     It is on the rows and not on .xterm, whose padding the fit addon subtracts
+     before it counts columns. */
+  [data-terminal-surface] .xterm .xterm-rows > div {
+    padding-left: var(--term-row-bias);
   }
 
   [data-terminal-surface] .xterm-helper-textarea {
-    font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace !important;
-    font-size: 12.5px !important;
+    font-family: var(--term-font-family, "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace) !important;
+    font-size: var(--term-font-size, 12.5px) !important;
   }
 
   [data-terminal-surface] .xterm-viewport {
@@ -172,6 +271,12 @@
     user-select: text;
   }
 
+  /* Half the strength of the text, which is the default, is too faint on the
+     light side. */
+  ::placeholder {
+    color: var(--color-fg-subtle);
+  }
+
   :focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;
@@ -195,7 +300,7 @@
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background-color: #4a4a4a;
+    background-color: var(--color-scrollbar-thumb-hover);
   }
 }
 
@@ -264,6 +369,52 @@
   }
 }
 
+/*
+ * The character under a block cursor. The cursor's blinking gives it its
+ * colour; without the animation a colour the cell states for itself (a 24-bit
+ * one, or one of terminal/theme/drawText.ts) would win over the cursor's, and
+ * the character could vanish in it.
+ */
+@media (prefers-reduced-motion: reduce) {
+  [data-terminal-surface] .xterm .xterm-rows .xterm-cursor.xterm-cursor-block {
+    color: var(--term-cursor-accent) !important;
+  }
+}
+
+/*
+ * What is drawn for a command block stands on the terminal's background, so
+ * its colours are the terminal theme's and not the window's. The rules below
+ * and those of terminal/blocks.css name the window's; here those names stand
+ * for the theme's. A rule that names a --term-* colour itself is not affected.
+ */
+.tethra-block-overlay-root {
+  --color-base: var(--term-bg);
+  --color-hover: var(--term-surface-hover);
+  --color-line: var(--term-line);
+  --color-line-strong: var(--term-line-strong);
+  --color-fg: var(--term-fg);
+  --color-fg-muted: var(--term-fg-muted);
+  --color-fg-subtle: var(--term-fg-subtle);
+  --color-accent: var(--term-accent);
+  --color-success: var(--term-success);
+  --color-warning: var(--term-warning);
+  --color-danger: var(--term-danger);
+}
+
+.tethra-block-overlay-root .tethra-block-header-prompt.is-ok {
+  color: var(--term-success);
+}
+
+.tethra-block-overlay-root .tethra-block-header-prompt.is-active {
+  color: var(--term-accent);
+}
+
+.tethra-block-overlay-root .tethra-block-waiting {
+  background: color-mix(in srgb, var(--term-warning) 12%, var(--term-bg));
+  border-color: color-mix(in srgb, var(--term-warning) 45%, var(--term-bg));
+  box-shadow: none;
+}
+
 /* M12 — OSC 133 block chrome via viewport overlay (Warp anatomy) */
 .tethra-block-overlay-root {
   z-index: 2;
@@ -272,8 +423,6 @@
 
 .tethra-block-overlay-header,
 .tethra-block-overlay-waiting,
-.tethra-block-overlay-tint,
-.tethra-block-actions-cluster,
 .tethra-block-chrome-group {
   position: absolute;
   box-sizing: border-box;
@@ -282,12 +431,6 @@
 .tethra-block-chrome-group {
   pointer-events: auto;
   z-index: 2;
-}
-
-.tethra-block-chrome-group:hover .tethra-block-actions-cluster,
-.tethra-block-actions-cluster:focus-within {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 /* Opaque blank over raw PS1 rows (live prompt while composing in the input
@@ -298,14 +441,6 @@
   background: var(--color-base, #0d0d0d);
   pointer-events: none;
   z-index: 1;
-}
-
-/* Active block: elevated tint only — no border / outline. */
-.tethra-block-overlay-tint {
-  pointer-events: none;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.035);
-  z-index: 0;
 }
 
 .tethra-block-overlay-waiting {
@@ -381,30 +516,6 @@
   min-width: 0;
 }
 
-/* Warp-style hover action cluster — top-right of block header. */
-.tethra-block-actions-cluster {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 1px;
-  border-radius: 6px;
-  background: #0d0d0d;
-  opacity: 0;
-  pointer-events: auto;
-  z-index: 4;
-  transition: opacity 120ms ease;
-}
-
-.tethra-block-actions-cluster.is-active {
-  opacity: 0.55;
-}
-
-.tethra-block-chrome-group:hover .tethra-block-actions-cluster,
-.tethra-block-actions-cluster.is-active:hover,
-.tethra-block-actions-cluster:focus-within {
-  opacity: 1;
-}
-
 .tethra-block-action-btn {
   appearance: none;
   display: grid;
@@ -466,40 +577,6 @@
   cursor: pointer;
 }
 
-.tethra-block-actions {
-  position: absolute;
-  top: 2px;
-  right: 8px;
-  display: flex;
-  gap: 4px;
-  opacity: 0;
-  transition: opacity 120ms ease;
-  pointer-events: none;
-}
-
-.tethra-block-failed:hover .tethra-block-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.tethra-block-actions button {
-  appearance: none;
-  border: 1px solid var(--color-line-strong);
-  background: var(--color-elevated);
-  color: var(--color-fg-muted);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  line-height: 1.2;
-  padding: 2px 6px;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.tethra-block-actions button:hover {
-  color: var(--color-fg);
-  border-color: var(--color-accent);
-}
-
 .tethra-block-menu {
   position: fixed;
   z-index: 10000;
@@ -509,15 +586,6 @@
   border-radius: 6px;
   background: var(--color-elevated);
   box-shadow: 0 12px 40px rgb(0 0 0 / 50%);
-}
-
-.tethra-block-menu-panel {
-  width: 190px;
-  padding: 5px;
-  border-radius: 10px;
-  font-family: var(--font-sans);
-  font-size: 12px;
-  box-shadow: 0 16px 40px rgb(0 0 0 / 55%);
 }
 
 .tethra-block-menu button {

@@ -1,14 +1,22 @@
 //! Detect / install multiplexers and probe host tools (tmux, agent CLIs).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use serde::Serialize;
-use ssh_client_core::ssh::Action;
+use ssh_client_core::ssh::{Action, PATH_PRELUDE};
 use tauri::State;
 use ts_rs::TS;
 
 use crate::{AppState, parse_uuid, redacted_error};
+
+#[cfg(test)]
+#[path = "mux_script_tests.rs"]
+mod script_tests;
+
+use crate::session_cmds::{SessionProbe, host_error, run_on_host};
 
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -239,13 +247,7 @@ fn probe_script(extra_commands: &[String]) -> String {
         ));
     }
     format!(
-        r#"
-for _p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/sbin "$HOME/.local/bin"; do
-  [ -d "$_p" ] || continue
-  case ":$PATH:" in *":$_p:"*) ;; *) PATH="$_p:$PATH" ;; esac
-done
-export PATH
-# Load login PATH when possible (Homebrew shellenv lives in zprofile).
+        r#"{PATH_PRELUDE}# Load login PATH when possible (Homebrew shellenv lives in zprofile).
 [ -f "$HOME/.zprofile" ] && . "$HOME/.zprofile" >/dev/null 2>&1 || true
 [ -f "$HOME/.bash_profile" ] && . "$HOME/.bash_profile" >/dev/null 2>&1 || true
 echo TETHRA_PROBE_BEGIN
@@ -379,6 +381,14 @@ fn run_local_probe(script: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// How long a host may take to say which tools it has. It reads the user's
+/// start-up files first, and some of those take their time.
+const TOOLS_PROBE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a host may take to answer a question about its tmux sessions, or
+/// to end one, including the login if there is no connection to it.
+const MUX_LIMIT: Duration = Duration::from_secs(15);
+
 /// Probe local or remote host for tmux / agent CLIs. Only reports what is missing.
 /// `commands` are extra binaries to require (e.g. `claude`, `codex`); empty entries skipped.
 #[tauri::command]
@@ -395,21 +405,15 @@ pub async fn probe_host_tools(
     let script = probe_script(&want);
 
     let stdout = if let Some(id) = host_id {
-        let host_uuid = parse_uuid(&id, "host")?;
-        state
-            .approval_gate
-            .approve(&Action::Exec {
-                host_id: host_uuid,
-                command: "probe_host_tools".into(),
-            })
-            .await
-            .map_err(redacted_error)?;
-        let result = state
-            .manager
-            .exec(host_uuid, &script)
-            .await
-            .map_err(redacted_error)?;
-        String::from_utf8_lossy(&result.stdout).into_owned()
+        let host_id = parse_uuid(&id, "host")?;
+        run_on_host(
+            &state,
+            host_id,
+            "probe_host_tools",
+            &script,
+            TOOLS_PROBE_LIMIT,
+        )
+        .await?
     } else {
         tokio::task::spawn_blocking(move || run_local_probe(&script))
             .await
@@ -580,10 +584,11 @@ pub async fn terminal_session_alive(
     session_id: String,
 ) -> Result<bool, String> {
     let id = parse_uuid(&session_id, "session")?;
-    if state.local_sessions.lock().await.contains_key(&id) {
-        return Ok(true);
+    if let Some(handle) = state.local_sessions.lock().await.get(&id) {
+        return Ok(handle.is_open());
     }
-    Ok(state.sessions.lock().await.contains_key(&id))
+    let sessions = state.sessions.lock().await;
+    Ok(sessions.get(&id).is_some_and(|handle| handle.is_open()))
 }
 
 /// Kill a tmux/zellij session by name on a remote host (or locally when `host_id` is None).
@@ -593,43 +598,26 @@ pub async fn kill_mux_session(
     host_id: Option<String>,
     mux_session: String,
 ) -> Result<(), String> {
-    let name = mux_session.trim();
-    if name.is_empty() || name.contains('\'') || name.contains('\n') {
-        return Err("invalid mux session name".into());
-    }
+    let name = mux_name(&mux_session)?;
     let script = mux_kill_script(name);
-
     if let Some(id) = host_id {
-        let host_uuid = parse_uuid(&id, "host")?;
-        state
-            .approval_gate
-            .approve(&Action::Exec {
-                host_id: host_uuid,
-                command: format!("kill_mux:{name}"),
-            })
-            .await
-            .map_err(redacted_error)?;
-        let _ = state
-            .manager
-            .exec(host_uuid, &script)
-            .await
-            .map_err(redacted_error)?;
-        Ok(())
+        let host_id = parse_uuid(&id, "host")?;
+        let what = format!("kill_mux:{name}");
+        run_on_host(&state, host_id, &what, &script, MUX_LIMIT).await?;
     } else {
-        run_local_script(&script).await.map(|_| ())
+        run_local_script(&script).await?;
     }
+    Ok(())
 }
 
+/// A script that ends the session `name` and no other.
+///
+/// `=` makes tmux go by the whole name. Without it a name that is not there
+/// stands for a session whose name starts with it.
 fn mux_kill_script(name: &str) -> String {
     format!(
-        r#"
-for _p in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do
-  [ -d "$_p" ] || continue
-  case ":$PATH:" in *":$_p:"*) ;; *) PATH="$_p:$PATH" ;; esac
-done
-export PATH
-if command -v tmux >/dev/null 2>&1; then
-  tmux -L tethra kill-session -t '{name}' 2>/dev/null || true
+        r#"{PATH_PRELUDE}if command -v tmux >/dev/null 2>&1; then
+  tmux -L tethra kill-session -t '={name}' 2>/dev/null || true
 fi
 if command -v zellij >/dev/null 2>&1; then
   zellij kill-session '{name}' 2>/dev/null || zellij delete-session -f '{name}' 2>/dev/null || true
@@ -638,16 +626,12 @@ fi
     )
 }
 
+/// A script that says whether the host has a session of that name. `=`: see
+/// [`mux_kill_script`].
 fn mux_alive_script(name: &str) -> String {
     format!(
-        r#"
-for _p in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do
-  [ -d "$_p" ] || continue
-  case ":$PATH:" in *":$_p:"*) ;; *) PATH="$_p:$PATH" ;; esac
-done
-export PATH
-echo TETHRA_MUX_BEGIN
-if command -v tmux >/dev/null 2>&1 && tmux -L tethra has-session -t '{name}' 2>/dev/null; then
+        r#"{PATH_PRELUDE}echo TETHRA_MUX_BEGIN
+if command -v tmux >/dev/null 2>&1 && tmux -L tethra has-session -t '={name}' 2>/dev/null; then
   echo alive=1
 elif command -v zellij >/dev/null 2>&1 && zellij list-sessions 2>/dev/null | grep -F '{name}' >/dev/null; then
   echo alive=1
@@ -659,22 +643,16 @@ echo TETHRA_MUX_END
     )
 }
 
-fn parse_mux_alive(stdout: &str) -> bool {
-    let mut in_block = false;
-    for line in stdout.lines() {
-        let line = line.trim();
-        if line == "TETHRA_MUX_BEGIN" {
-            in_block = true;
-            continue;
-        }
-        if line == "TETHRA_MUX_END" {
-            break;
-        }
-        if in_block && line == "alive=1" {
-            return true;
-        }
+/// Read the answer of [`mux_alive_script`]. `None`: that was no answer, and
+/// nothing may be concluded from it.
+fn parse_mux_alive(stdout: &str) -> Option<bool> {
+    let mut lines = stdout.lines().map(str::trim);
+    lines.find(|line| *line == "TETHRA_MUX_BEGIN")?;
+    match lines.next()? {
+        "alive=1" => Some(true),
+        "alive=0" => Some(false),
+        _ => None,
     }
-    false
 }
 
 async fn run_local_script(script: &str) -> Result<String, String> {
@@ -692,6 +670,7 @@ async fn run_local_script(script: &str) -> Result<String, String> {
 }
 
 /// Drop vault Running markers whose mux session is already gone on the host.
+/// A host that does not answer keeps all of its own.
 #[tauri::command]
 pub async fn prune_stale_running_sessions(
     app: tauri::AppHandle,
@@ -701,30 +680,29 @@ pub async fn prune_stale_running_sessions(
         .repo
         .list_running_sessions()
         .await
-        .map_err(redacted_error)?;
+        .map_err(host_error)?;
     let mut removed = 0usize;
+    let mut silent = HashSet::new();
     for session in sessions {
-        let script = mux_alive_script(&session.mux_session);
-        let alive = match state
-            .approval_gate
-            .approve(&Action::Exec {
-                host_id: session.host_id,
-                command: format!("probe_mux:{}", session.mux_session),
-            })
-            .await
-        {
-            Ok(()) => match state.manager.exec(session.host_id, &script).await {
-                Ok(result) => parse_mux_alive(&String::from_utf8_lossy(&result.stdout)),
-                Err(_) => true, // don't prune if we can't reach the host
-            },
-            Err(_) => true,
+        let Ok(name) = mux_name(&session.mux_session) else {
+            continue;
         };
-        if !alive {
+        if silent.contains(&session.host_id) {
+            continue;
+        }
+        let what = format!("probe_mux:{name}");
+        let script = mux_alive_script(name);
+        let answer = run_on_host(&state, session.host_id, &what, &script, MUX_LIMIT).await;
+        let Ok(stdout) = answer else {
+            silent.insert(session.host_id);
+            continue;
+        };
+        if parse_mux_alive(&stdout) == Some(false) {
             state
                 .repo
                 .end_running_session(session.id)
                 .await
-                .map_err(redacted_error)?;
+                .map_err(host_error)?;
             removed += 1;
         }
     }
@@ -746,27 +724,30 @@ pub struct SessionWatchDto {
     message: Option<String>,
 }
 
-fn sanitize_mux_name(name: &str) -> Result<&str, String> {
+/// A session name that can go into a script and a target as it is. It is the
+/// rule a name passes when its terminal is opened, so every session has one
+/// that does. It keeps `:` out, which ends the session part of a target, and
+/// `/`, because a session's alert is kept in a file of that name.
+fn mux_name(name: &str) -> Result<&str, String> {
     let name = name.trim();
-    if name.is_empty() || name.contains('\'') || name.contains('\n') || name.contains('"') {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    if name.is_empty() || name.len() > 64 || !name.chars().all(plain) {
         return Err("invalid mux session name".into());
     }
     Ok(name)
 }
 
+/// A script that asks tmux to watch the windows of these sessions, and says
+/// for which of them an alert has come since it was last asked. `=`: see
+/// [`mux_kill_script`]. For a command that takes a window it needs the `:`,
+/// or tmux goes by the start of the name after all.
 fn mux_watch_script(sessions: &[String]) -> String {
     let mut names = String::new();
     for s in sessions {
         names.push_str(&format!(" '{s}'"));
     }
     format!(
-        r#"
-for _p in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do
-  [ -d "$_p" ] || continue
-  case ":$PATH:" in *":$_p:"*) ;; *) PATH="$_p:$PATH" ;; esac
-done
-export PATH
-echo TETHRA_WATCH_BEGIN
+        r#"{PATH_PRELUDE}echo TETHRA_WATCH_BEGIN
 if ! command -v tmux >/dev/null 2>&1; then
   echo tmux=0
   echo TETHRA_WATCH_END
@@ -791,11 +772,11 @@ for _s in{names}; do
     _alert=$(tr -d '\n' < "$HOME/.tethra/alerts/$_s" 2>/dev/null || echo bell)
     rm -f "$HOME/.tethra/alerts/$_s"
   fi
-  if tmux -L tethra has-session -t "$_s" 2>/dev/null; then
-    tmux -L tethra set-option -t "$_s" monitor-bell on 2>/dev/null || true
-    tmux -L tethra set-window-option -t "$_s" monitor-silence 30 2>/dev/null || true
-    _bell=$(tmux -L tethra list-windows -t "$_s" -F '#{{window_bell_flag}}' 2>/dev/null | grep -c '^1$' || true)
-    _sil=$(tmux -L tethra list-windows -t "$_s" -F '#{{window_silence_flag}}' 2>/dev/null | grep -c '^1$' || true)
+  if tmux -L tethra has-session -t "=$_s" 2>/dev/null; then
+    tmux -L tethra set-option -t "=$_s:" monitor-bell on 2>/dev/null || true
+    tmux -L tethra set-window-option -t "=$_s:" monitor-silence 30 2>/dev/null || true
+    _bell=$(tmux -L tethra list-windows -t "=$_s" -F '#{{window_bell_flag}}' 2>/dev/null | grep -c '^1$' || true)
+    _sil=$(tmux -L tethra list-windows -t "=$_s" -F '#{{window_silence_flag}}' 2>/dev/null | grep -c '^1$' || true)
     if [ "$_bell" != "0" ] && [ -n "$_bell" ]; then _alert=bell; fi
     if [ "$_sil" != "0" ] && [ -n "$_sil" ] && [ "$_alert" = "none" ]; then _alert=silence; fi
     echo "session=$_s alive=1 alert=$_alert"
@@ -888,27 +869,14 @@ pub async fn poll_session_watches(
 ) -> Result<Vec<SessionWatchDto>, String> {
     let mut clean = Vec::new();
     for s in &mux_sessions {
-        clean.push(sanitize_mux_name(s)?.to_string());
+        clean.push(mux_name(s)?.to_string());
     }
     if clean.is_empty() {
         return Ok(vec![]);
     }
     let script = mux_watch_script(&clean);
-    let host_uuid = parse_uuid(&host_id, "host")?;
-    state
-        .approval_gate
-        .approve(&Action::Exec {
-            host_id: host_uuid,
-            command: "poll_session_watches".into(),
-        })
-        .await
-        .map_err(redacted_error)?;
-    let result = state
-        .manager
-        .exec(host_uuid, &script)
-        .await
-        .map_err(redacted_error)?;
-    let stdout = String::from_utf8_lossy(&result.stdout);
+    let host_id = parse_uuid(&host_id, "host")?;
+    let stdout = run_on_host(&state, host_id, "poll_session_watches", &script, MUX_LIMIT).await?;
     Ok(parse_watch(&stdout, &clean))
 }
 
@@ -1034,15 +1002,6 @@ impl PaneReport {
     }
 }
 
-/// Puts the directories tmux is usually installed in on PATH. A command run
-/// over SSH without a terminal gets the system's bare PATH, where Homebrew and
-/// `~/.local/bin` are missing.
-const PATH_PRELUDE: &str = r#"for _p in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do
-  [ -d "$_p" ] || continue
-  case ":$PATH:" in *":$_p:"*) ;; *) PATH="$_p:$PATH" ;; esac
-done
-export PATH"#;
-
 /// The facts tmux states about a pane, in the order the script prints them on
 /// one line, `|` between them. None of them is text a program in the pane can
 /// choose. A new fact goes at the end: [`parse_pane_state`] reads by position.
@@ -1114,13 +1073,7 @@ fn is_shell(command: &str) -> bool {
 /// of the first, and one that tmux started by itself, in a second window or on
 /// a host whose shell integration is switched off.
 pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
-    let name = sanitize_mux_name(name)?;
-    // The rule a name passes when its terminal is opened. It also keeps `:`
-    // out, which would end the session part of the target early.
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-    if name.len() > 64 || !name.chars().all(plain) {
-        return Err("invalid mux session name".into());
-    }
+    let name = mux_name(name)?;
     let facts = PANE_FACTS
         .iter()
         .map(|fact| format!("#{{{fact}}}"))
@@ -1141,8 +1094,7 @@ pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
     // as "or". So every line is taken apart by `read`, which all of them do
     // the same way.
     Ok(format!(
-        r#"{PATH_PRELUDE}
-command -v tmux >/dev/null 2>&1 || {{ echo '{PANE_ANSWER}notmux'; echo '{PANE_ANSWER_END}'; exit 0; }}
+        r#"{PATH_PRELUDE}command -v tmux >/dev/null 2>&1 || {{ echo '{PANE_ANSWER}notmux'; echo '{PANE_ANSWER_END}'; exit 0; }}
 _t='={name}:'
 _o=$(tmux -u -L tethra has-session -t "$_t" \; display-message -p -t "$_t" '{facts}' \; display-message -p -t "$_t" '#{{pane_current_command}}' \; display-message -p -t "$_t" '#{{pane_current_path}}' 2>/dev/null) || {{ echo '{PANE_ANSWER}gone'; echo '{PANE_ANSWER_END}'; exit 0; }}
 IFS='|' read -r {fields} _x <<TETHRA_PANE_EOF
@@ -1275,6 +1227,7 @@ pub fn export_bindings(cfg: &ts_rs::Config) {
     ToolsProbeDto::export_all(cfg).unwrap();
     SessionWatchDto::export_all(cfg).unwrap();
     PaneStateDto::export_all(cfg).unwrap();
+    SessionProbe::export_all(cfg).unwrap();
 }
 
 #[cfg(test)]
@@ -1301,9 +1254,6 @@ mod pane_state_tests {
     fn the_script_finds_tmux_and_names_the_session_exactly() {
         let script = script();
         assert!(script.starts_with(PATH_PRELUDE));
-        assert!(
-            script.contains(r#"for _p in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin""#)
-        );
         assert!(script.contains("_t='=tethra-ab12cd34:'"));
         // tmux runs once, and every command it is given reads that one target.
         assert_eq!(script.matches("tmux -").count(), 1);
@@ -1735,13 +1685,13 @@ mod pane_state_tests {
     // ---------------------------------------------------------------------
 
     /// Label of the lab's tmux socket: never the app's own `tethra`.
-    const LAB_LABEL: &str = "lab";
-    const WAIT: Duration = Duration::from_secs(10);
+    pub(super) const LAB_LABEL: &str = "lab";
+    pub(super) const WAIT: Duration = Duration::from_secs(10);
 
     /// A tmux server of the test's own, in a directory the test made, with
     /// shells that see nothing of the machine they run on. It ends with the
     /// lab, and by itself after two minutes if the test run is killed.
-    struct Lab {
+    pub(super) struct Lab {
         root: PathBuf,
         tmux: PathBuf,
     }
@@ -1777,7 +1727,7 @@ mod pane_state_tests {
     }
 
     /// A program of the base system, or `None` (said out loud) without it.
-    fn installed(name: &str) -> Option<PathBuf> {
+    pub(super) fn installed(name: &str) -> Option<PathBuf> {
         let found = base_program(name);
         if found.is_none() {
             assert!(
@@ -1790,7 +1740,7 @@ mod pane_state_tests {
     }
 
     impl Lab {
-        fn start() -> Option<Lab> {
+        pub(super) fn start() -> Option<Lab> {
             static COUNT: AtomicUsize = AtomicUsize::new(0);
             let Some(tmux) = look_up("tmux") else {
                 assert!(
@@ -1822,7 +1772,7 @@ mod pane_state_tests {
             Some(lab)
         }
 
-        fn home(&self) -> PathBuf {
+        pub(super) fn home(&self) -> PathBuf {
             self.root.join("home")
         }
 
@@ -1849,14 +1799,14 @@ mod pane_state_tests {
                 .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
         }
 
-        fn tmux(&self, args: &[&str]) -> String {
+        pub(super) fn tmux(&self, args: &[&str]) -> String {
             self.try_tmux(args)
                 .unwrap_or_else(|| panic!("tmux {args:?} failed"))
         }
 
         /// Start a session whose pane runs `shell` (bash or zsh) with no
         /// start-up file, in `dir`, and wait for its prompt.
-        fn session(&self, name: &str, shell: &Path, dir: &Path) {
+        pub(super) fn session(&self, name: &str, shell: &Path, dir: &Path) {
             let flags = if shell.ends_with("zsh") {
                 "-f -i"
             } else {
@@ -1964,11 +1914,11 @@ mod pane_state_tests {
         }
 
         /// Type `text` into the pane of `name`, as a person at the keyboard.
-        fn type_text(&self, name: &str, text: &str) {
+        pub(super) fn type_text(&self, name: &str, text: &str) {
             self.tmux(&["send-keys", "-t", &format!("={name}:"), "-l", text]);
         }
 
-        fn press(&self, name: &str, key: &str) {
+        pub(super) fn press(&self, name: &str, key: &str) {
             self.tmux(&["send-keys", "-t", &format!("={name}:"), key]);
         }
 
@@ -2017,7 +1967,7 @@ mod pane_state_tests {
         /// terminal, for at most `limit`. Whether it ended well by itself, and
         /// what it printed: into files, so that a program that never stops
         /// printing cannot hold the test up.
-        fn printed(
+        pub(super) fn printed(
             &self,
             command: &mut std::process::Command,
             limit: Duration,
@@ -2085,7 +2035,7 @@ mod pane_state_tests {
     /// The shells an SSH server may run the script with: the three almost
     /// every host has, and dash and ksh where this machine has them, because
     /// each reads a script a little differently.
-    fn login_shells() -> Vec<PathBuf> {
+    pub(super) fn login_shells() -> Vec<PathBuf> {
         let mut shells: Vec<PathBuf> = ["sh", "bash", "zsh"]
             .into_iter()
             .filter_map(installed)
@@ -2740,7 +2690,8 @@ mod pane_state_tests {
         // The same script, looking where there is no tmux.
         let script = mux_pane_state_script(NAME)
             .expect("a plain name")
-            .replace("/opt/homebrew/bin /usr/local/bin", "/nowhere/a /nowhere/b");
+            .replace("/opt/homebrew/", "/nowhere/")
+            .replace("/usr/local/", "/nowhere/");
         for login in login_shells() {
             assert_eq!(
                 lab.run(&login, &script),

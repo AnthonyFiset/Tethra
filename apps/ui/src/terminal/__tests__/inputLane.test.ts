@@ -6,8 +6,10 @@ import { test, type TestContext } from "node:test";
 
 import type { sendTerminalInput } from "../../lib/ipc";
 import {
+  bindUserInputListener,
   createInputLane,
   getInputLane,
+  isTerminalReport,
   sendBody,
   type InputLane,
   type LaneSink,
@@ -136,6 +138,34 @@ test("while the lane is held, keys and replies queue behind the payloads and lea
   assert.deepEqual(writes.slice(5), [["user", bytesOf("b")]]);
 });
 
+test("what is typed in the prompt box waits for a paste, between the keys around it", async (t) => {
+  const { lane, writes, finishForced } = rig(t);
+  const release = lane.beginExclusive();
+  lane.user("a");
+  let settled = false;
+  const typed = lane.typed(encoder.encode("b")).then(() => (settled = true));
+  lane.user("c");
+  void lane.payload(encoder.encode("P1"));
+  assert.deepEqual(writes, [["forced", bytesOf("P1")]], "only the paste is sent");
+  finishForced();
+
+  release();
+  assert.deepEqual(writes.slice(1), [
+    ["user", bytesOf("a")],
+    ["forced", bytesOf("b")],
+    ["user", bytesOf("c")],
+  ]);
+  await Promise.resolve();
+  assert.equal(settled, false, "not before the write itself has finished");
+  finishForced();
+  await typed;
+
+  const late = lane.typed(encoder.encode("d"));
+  assert.deepEqual(writes.slice(4), [["forced", bytesOf("d")]], "nothing to wait for: at once");
+  finishForced(new Error("the PTY is gone"));
+  await assert.rejects(late, /the PTY is gone/);
+});
+
 test("the lane stays held until every holder has released it", (t) => {
   const { lane, writes } = rig(t);
   const first = lane.beginExclusive();
@@ -177,6 +207,17 @@ test("replies are dropped until the deadline an insert sets; keys never are", (t
   assert.deepEqual(writes.slice(1), [["user", bytesOf(DA1)]]);
 });
 
+test("what waits for a paste when its session goes is dropped, and its sender is told", async (t) => {
+  const { lane, writes } = rig(t);
+  const release = lane.beginExclusive();
+  const typed = lane.typed(encoder.encode("x"));
+  lane.dispose();
+  await typed;
+  release();
+  await lane.typed(encoder.encode("y"));
+  assert.deepEqual(writes, []);
+});
+
 test("a session's lane is found by its id until it is disposed", (t) => {
   const { sessionId, lane, writes } = rig(t);
   assert.equal(getInputLane(sessionId), lane);
@@ -216,4 +257,53 @@ test("a body the app sends is marked as its own, so it is written while typing i
   };
   await sendBody("body-1", encoder.encode("echo hi"), holdingOff);
   assert.deepEqual(written, ["body-1: echo hi"]);
+});
+
+test("what the user types, pastes or inserts is reported before it is sent", async (t) => {
+  const { sessionId, lane, writes, finishForced } = rig(t);
+  const seen: Array<[string, number]> = [];
+  bindUserInputListener((id) => seen.push([id, writes.length]));
+  t.after(() => bindUserInputListener(() => undefined));
+
+  lane.user("l");
+  lane.userBytes(new Uint8Array([0x15]));
+  const body = lane.payload(encoder.encode("pasted"));
+  finishForced();
+  await body;
+  assert.deepEqual(seen, [[sessionId, 0], [sessionId, 1], [sessionId, 2]]);
+
+  const boxed = lane.typed(encoder.encode("k"));
+  finishForced();
+  await boxed;
+  assert.deepEqual(seen[3], [sessionId, 3]);
+});
+
+test("what the terminal says by itself is sent but is not reported as typing", (t) => {
+  const { lane, writes } = rig(t);
+  let reported = 0;
+  bindUserInputListener(() => (reported += 1));
+  t.after(() => bindUserInputListener(() => undefined));
+  const own = [
+    `${ESC}[24;80R`, // where the cursor is
+    `${ESC}[0n`,
+    `${ESC}[8;40;120t`,
+    `${ESC}[?2026;2$y`,
+    `${ESC}[I`,
+    `${ESC}[O`,
+    `${ESC}[<0;10;5M`,
+    `${ESC}[<0;10;5m`,
+    `${ESC}P1$r0m${ESC}\\`,
+    `${ESC}]10;rgb:ffff/ffff/ffff${ESC}\\`,
+    `${ESC}[<35;1;1M${ESC}[<35;2;1M`,
+  ];
+  for (const data of own) lane.user(data);
+  lane.reply(DA1);
+  assert.equal(reported, 0);
+  assert.equal(writes.length, own.length + 1);
+});
+
+test("keys are typing, also the ones that look much like a report", () => {
+  for (const key of ["a", "\r", "\t", "\u0003", ESC, `${ESC}[A`, `${ESC}OP`, `${ESC}[3~`, `${ESC}[200~`, `${ESC}b`, "1;2c", "[I", `${ESC}[I x`]) {
+    assert.equal(isTerminalReport(key), false, JSON.stringify(key));
+  }
 });

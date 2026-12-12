@@ -6,7 +6,7 @@ import {
   subscribeTerminalBlocksUi,
 } from "../lib/prefs";
 import {
-  sessionScreenApp,
+  sessionWantsRawInput,
   setBlockSessionContext,
   subscribeBlockChanges,
 } from "../terminal/blocks";
@@ -79,11 +79,11 @@ export function SessionView({
   // Full-screen app (Claude Code, Codex, vim…) owns the session: drop the
   // prompt panel entirely so the terminal gets the rows and keys go straight
   // to xterm. The panel returns on the next shell prompt.
-  const [screenApp, setScreenApp] = useState(() => sessionScreenApp(sessionId));
+  const [screenApp, setScreenApp] = useState(() => sessionWantsRawInput(sessionId));
   useEffect(() => {
-    setScreenApp(sessionScreenApp(sessionId));
+    setScreenApp(sessionWantsRawInput(sessionId));
     return subscribeBlockChanges(sessionId, () => {
-      setScreenApp(sessionScreenApp(sessionId));
+      setScreenApp(sessionWantsRawInput(sessionId));
     });
   }, [sessionId]);
   useEffect(() => {
@@ -129,8 +129,11 @@ export function SessionView({
           chrome="session"
         />
         {!connected ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-base/70">
-            <p className="font-mono text-[13px] text-fg-muted">
+          <div
+            className="pointer-events-none absolute inset-0 flex items-center justify-center"
+            style={{ background: "color-mix(in srgb, var(--term-bg) 70%, transparent)" }}
+          >
+            <p className="font-mono text-[13px]" style={{ color: "var(--term-fg-muted)" }}>
               Connecting to {host?.label ?? host?.hostname ?? "host"}…
             </p>
           </div>

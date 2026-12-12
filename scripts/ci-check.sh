@@ -13,9 +13,9 @@
 #
 # CI (.github/workflows/ci.yml) runs these steps and has no check of its own:
 # its lint-test job has one `--step` line per step, and its macOS job runs
-# again the steps that reach code only macOS compiles and the one that needs
-# WebKit. To add a check, write its function here, give it a line in STEPS and
-# a line in lint-test.
+# again the steps that reach code only macOS compiles and those that need
+# WebKit or the Mac's sshd. To add a check, write its function here, give it a
+# line in STEPS and a line in lint-test.
 # apps/ui/tests/unit/ci-check.test.ts fails while the two lists differ.
 #
 # The checks that need a Docker daemon are not here: scripts/qa-terminal.sh.
@@ -34,13 +34,16 @@ STEPS=(
   "tailwind          the built stylesheet has its utility classes"
   "css-no-tests      the built stylesheet has no class that only a test names"
   "ui-test           frontend unit tests"
+  "glyph-font        the terminal's glyph font is the one its script writes"
   "replay-hygiene    recorded terminal sessions hold nothing private and carry the scrub's stamp"
   "test-tethra       tests of the desktop app crate"
   "test-core         tests of the portable core that need no server"
   "mark-parity       the events stored with each recording are what the production parser reads"
+  "test-platform     tests of the platform adapters: local terminals, key files"
   "test-sync-server  tests of the sync server"
   "test-metal        tests of the native terminal engine"
   "test-shells       the shell hooks in real zsh and bash, on their own and in tmux"
+  "rig-qa            terminal tabs over ssh and tmux, against the Mac's own sshd"
   "core-no-tauri     core does not depend on the Tauri stack"
   "replay-ui         recorded sessions replayed into the UI in WebKit and Chrome"
 )
@@ -162,6 +165,20 @@ step_ui_test() {
   npm --prefix apps/ui test
 }
 
+step_glyph_font() {
+  local status=0
+  python3 scripts/gen-blocks-font.py --check || status=$?
+  # 3: the Python package fonttools is not installed. CI installs it, so a CI
+  # run without it is broken. Another machine may do without, and is told that
+  # nothing was compared.
+  if [[ $status -eq 3 && -z "${CI:-}" ]]; then
+    echo "note: the glyph font was NOT compared with the script that writes it."
+    echo "      CI compares them in its lint-test job."
+    return 0
+  fi
+  return "$status"
+}
+
 step_replay_hygiene() {
   # The repository is public: every committed recording and fixture is
   # decoded and read for home paths, host names, addresses and secrets, and a
@@ -188,6 +205,10 @@ step_mark_parity() {
   cargo run -q -p core --example scenario_events --locked -- --check apps/ui/tests/replay/scenarios
 }
 
+step_test_platform() {
+  cargo test -p platform-desktop --locked
+}
+
 step_test_sync_server() {
   cargo test -p tethra-sync-server --locked
 }
@@ -206,6 +227,16 @@ step_test_shells() {
   # No other step runs the hooks in a shell. Without the variable a machine
   # that lacks zsh, bash or tmux skips the tests that need it, and passes.
   TETHRA_REQUIRE_SHELLS=1 cargo test -p core --test shell_local --locked
+}
+
+step_rig_qa() {
+  if [[ "$(uname -s)" != Darwin ]]; then
+    echo "note: this host is not macOS, so no terminal tab was opened over ssh here:"
+    echo "      the hosts for it are made with the sshd of macOS (scripts/host-rig.sh)."
+    echo "      CI does it in its macos-terminal job."
+    return 0
+  fi
+  scripts/qa-rig.sh
 }
 
 step_core_no_tauri() {

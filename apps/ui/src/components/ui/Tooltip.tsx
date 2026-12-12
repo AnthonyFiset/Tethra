@@ -31,7 +31,7 @@ export function Tooltip({
         <RadixTooltip.Content
           side={side}
           sideOffset={8}
-          className="z-100 max-w-64 rounded-md border border-line-strong bg-elevated px-2 py-1.5 text-micro text-fg shadow-lg shadow-black/50 select-none"
+          className="z-100 max-w-64 rounded-md border border-line-strong bg-elevated px-2 py-1.5 text-micro text-fg shadow-lg shadow-shade/85 select-none"
         >
           {content}
         </RadixTooltip.Content>

@@ -2,7 +2,6 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use russh::client::{ChannelOpenHandle, Handle, Msg, Session};
 use russh::keys::PrivateKeyWithHashAlg;
@@ -13,6 +12,7 @@ use uuid::Uuid;
 
 use super::approval::{Action, ApprovalGate};
 use super::fingerprint::presented_from_public_key;
+use super::links::client_config;
 use super::session::{AuthProvider, HostKeyDecision, HostKeyPolicy, HostStore, load_private_key};
 use crate::model::{AuthMaterial, KnownHostKey, TunnelDefinition, TunnelDirection};
 use crate::{Error, Result};
@@ -216,18 +216,8 @@ impl TunnelOpener {
             forward_tx,
         };
 
-        let config = russh::client::Config {
-            inactivity_timeout: Some(Duration::from_secs(300)),
-            keepalive_interval: Some(Duration::from_secs(30)),
-            ..Default::default()
-        };
-
-        let mut session = russh::client::connect(
-            Arc::new(config),
-            (host.hostname.as_str(), host.port),
-            handler,
-        )
-        .await?;
+        let address = (host.hostname.as_str(), host.port);
+        let mut session = russh::client::connect(client_config(), address, handler).await?;
 
         if let Some(key) = accepted.lock().await.take() {
             self.hosts.set_known_host_key(host_id, key).await?;

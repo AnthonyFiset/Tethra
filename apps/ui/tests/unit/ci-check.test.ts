@@ -4,7 +4,17 @@
 // request. Nothing is compiled, so a run of the whole gate takes milliseconds.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -40,6 +50,7 @@ npm() { stand_in npm "$@"; }
 # The real git when a test asks for it: what git reports is then the point.
 git() { if [ -n "\${STAND_IN_REAL_GIT:-}" ]; then command git "$@"; else stand_in git "$@"; fi; }
 node() { stand_in node "$@"; }
+python3() { stand_in python3 "$@"; }
 # The host is the one a test names in $STAND_IN_HOST, or else the real one.
 uname() { if [ -n "\${STAND_IN_HOST:-}" ]; then echo "$STAND_IN_HOST"; else command uname "$@"; fi; }
 `;
@@ -66,6 +77,9 @@ function sandbox(t: TestContext): string {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   write(root, SCRIPT, readFileSync(SCRIPT, "utf8"));
   write(root, "stand-ins.sh", STAND_INS);
+  // A script that a step starts is a stand-in as well, and records its call.
+  write(root, "scripts/qa-rig.sh", `#!/bin/bash\nstand_in scripts/qa-rig.sh "$@"\n`);
+  chmodSync(path.join(root, "scripts/qa-rig.sh"), 0o755);
   write(root, "apps/ui/src/lib/ipc.ts", `import { invoke } from "@tauri-apps/api/core";\n`);
   write(root, "apps/ui/src/lib/ipc.mock.ts", `export const mock = true;\n`);
   write(root, "apps/ui/src/App.tsx", `import { ping } from "./lib/ipc";\n`);
@@ -180,6 +194,21 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     // would skip its tests and pass.
     assert.ok(calls.includes("cargo test -p core --test shell_local --locked [TETHRA_REQUIRE_SHELLS=1]"));
     assert.equal(calls.includes("npm ci --prefix apps/ui"), false, "dependencies on disk are left alone");
+  });
+
+  test("the gate runs the tests of every crate in the workspace that has some", async (t) => {
+    const { calls } = await gate(sandbox(t));
+    const list = /^members = \[([^\]]*)\]/m.exec(readFileSync("Cargo.toml", "utf8"))?.[1] ?? "";
+    const members: string[] = list.match(/[^\s",]+/g) ?? [];
+    assert.ok(members.includes("crates/core"), "the members of the workspace were read");
+    const untested = members.filter((member) => {
+      const hasTests = readdirSync(member, { recursive: true, encoding: "utf8" })
+        .filter((file) => file.endsWith(".rs"))
+        .some((file) => /^\s*#\[(tokio::)?test\b/m.test(readFileSync(path.join(member, file), "utf8")));
+      const name = /^name = "(.+)"$/m.exec(readFileSync(path.join(member, "Cargo.toml"), "utf8"))?.[1];
+      return hasTests && !calls.some((call) => call.startsWith("cargo test ") && call.split(" ").includes(name ?? ""));
+    });
+    assert.deepEqual(untested, []);
   });
 
   test("the frontend build installs the dependencies first when there are none", async (t) => {
@@ -393,6 +422,24 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.match(lastLine(red.stdout), /^FAIL: replay-ui /);
   });
 
+  test("the terminal tests on the Mac's own sshd run on macOS, and off it the step says that they did not", async (t) => {
+    const root = sandbox(t);
+    const [linux, mac] = await Promise.all([
+      gate(root, ["--step", "rig-qa"], { STAND_IN_HOST: "Linux" }),
+      gate(root, ["--step", "rig-qa"], { STAND_IN_HOST: "Darwin" }),
+    ]);
+    assert.equal(linux.status, 0, linux.output);
+    assert.deepEqual(linux.calls, [], "no host is made off macOS");
+    assert.match(linux.stdout, /^note: this host is not macOS\b.*\n.*\n.*macos-terminal job/m);
+    assert.equal(mac.status, 0, mac.output);
+    assert.deepEqual(mac.calls, ["scripts/qa-rig.sh"]);
+    assert.doesNotMatch(mac.stdout, /note:/);
+    // What fails there, fails the step.
+    const red = await gate(root, ["--step", "rig-qa"], { STAND_IN_HOST: "Darwin", STAND_IN_FAIL: "scripts/qa-rig.sh" });
+    assert.equal(red.status, 1, red.output);
+    assert.match(lastLine(red.stdout), /^FAIL: rig-qa /);
+  });
+
   test("--step runs the named steps only, in the order given", async (t) => {
     const root = sandbox(t);
     const [one, both, joined] = await Promise.all([
@@ -555,10 +602,21 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
     const job = workflowJobs(readFileSync(WORKFLOW, "utf8")).get("macos-terminal");
     assert.ok(job, "ci.yml has a job macos-terminal");
     assert.ok(job.lines.some((line) => /^\s+runs-on:\s+macos-/.test(line)));
-    // clippy compiles every macOS-only module; the two test steps run the
-    // tests in them: the renderer's, and those of the app crate that drives
-    // it. The replay needs WebKit, and off macOS its step only prints a note.
-    assert.deepEqual(job.steps, ["clippy", "test-metal", "test-tethra", "replay-ui"]);
+    // clippy compiles every macOS-only module; the test steps run the tests
+    // in them: the renderer's, those of the app crate that drives it, and
+    // those of local terminals. The replay needs WebKit and the rig the Mac's
+    // sshd: off macOS the steps of both only print a note.
+    const steps = [
+      "clippy",
+      "test-metal",
+      "test-tethra",
+      "test-platform",
+      "replay-ui",
+      "rig-qa",
+    ];
+    assert.deepEqual(job.steps, steps);
+    // A hosted Mac has no tmux, and the rig starts nothing without one.
+    assert.ok(job.lines.some((line) => /^\s+run: brew install tmux$/.test(line)));
     // It builds the mock UI, so the job installs the frontend's packages.
     assert.ok(job.lines.some((line) => /^\s+run: npm ci --prefix apps\/ui$/.test(line)));
   });

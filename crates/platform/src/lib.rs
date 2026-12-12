@@ -10,8 +10,10 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use thiserror::Error;
 
+pub use local_pty::LocalPtyInput;
+
 mod local_pty;
-pub use local_pty::{LocalPty, LocalPtySession, PtySize, ShellSpec};
+pub use local_pty::{LocalPty, LocalPtySession, PtyEnd, PtySize, ShellSpec};
 
 /// Errors originating from platform adapters.
 #[derive(Debug, Error)]

@@ -1,17 +1,22 @@
 //! Commands for the session as a whole rather than one terminal's bytes:
-//! telling the vault that a person is using the app, and asking a host what
-//! the pane behind a terminal is doing.
+//! telling the vault that a person is using the app, asking a host what the
+//! pane behind a terminal is doing, and finding out whether a terminal's
+//! connection still works. The rest of the app's own commands on hosts run
+//! through [`run_on_host`].
 
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use ssh_client_core::ssh::ExecResult;
+use serde::Serialize;
+use ssh_client_core::ssh::{Action, ExecResult, ProbeAnswer, SessionManager};
 use ssh_client_core::vault::Vault;
 use tauri::State;
+use ts_rs::TS;
+use uuid::Uuid;
 
 use crate::mux::{PaneReport, PaneState, PaneStateDto, mux_pane_state_script, parse_pane_state};
-use crate::{AppState, parse_uuid};
+use crate::{AppState, parse_uuid, redacted_error};
 
 /// How often, at most, user activity is passed on to the vault. The shortest
 /// idle lock a user can set is 60 s, so a report this stale never locks the
@@ -92,6 +97,52 @@ pub async fn vault_note_activity(state: State<'_, AppState>) -> Result<(), Strin
     Ok(())
 }
 
+/// What a window is told when a command would have to reach a host while the
+/// vault is locked. The word in front tells it from every other error.
+const LOCKED: &str = "E_LOCKED: vault is locked";
+
+/// The text of an error, as a window gets it.
+pub(crate) fn host_error(error: ssh_client_core::Error) -> String {
+    match error {
+        ssh_client_core::Error::VaultLocked => LOCKED.into(),
+        other => redacted_error(other),
+    }
+}
+
+/// Fails while the vault is locked. Whatever reaches a host asks this before
+/// it looks at a connection: one that is open lets anybody in without the
+/// vault.
+async fn ensure_unlocked(vault: &Vault, manager: &SessionManager) -> Result<(), String> {
+    let unlocked = vault.is_unlocked().await.map_err(host_error)?;
+    if unlocked && !manager.is_locked() {
+        Ok(())
+    } else {
+        Err(LOCKED.into())
+    }
+}
+
+/// Run a script of the app's own on a host and return what it printed. `what`
+/// is its short name, for whoever approves it. The host has `limit` to answer,
+/// including the login if there is no connection to it.
+pub(crate) async fn run_on_host(
+    state: &AppState,
+    host_id: Uuid,
+    what: &str,
+    script: &str,
+    limit: Duration,
+) -> Result<String, String> {
+    ensure_unlocked(state.repo.vault(), &state.manager).await?;
+    let action = Action::Exec {
+        host_id,
+        command: what.to_owned(),
+    };
+    let approved = state.approval_gate.approve(&action).await;
+    approved.map_err(host_error)?;
+    let done = state.manager.exec_within(host_id, script, limit).await;
+    let done = done.map_err(host_error)?;
+    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+}
+
 /// How long a host gets to say what a pane is doing. One that is there at all
 /// answers in a few hundredths of a second.
 const PANE_STATE_LIMIT: Duration = Duration::from_secs(2);
@@ -109,8 +160,7 @@ pub async fn mux_pane_state(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<PaneStateDto, String> {
-    // First of all: once the vault is locked nothing may reach a host.
-    crate::ensure_vault_unlocked(&state).await?;
+    ensure_unlocked(state.repo.vault(), &state.manager).await?;
     let id = parse_uuid(&session_id, "session")?;
     // Take what the question needs and let go of the map: every keystroke of
     // every terminal waits for the same lock.
@@ -154,6 +204,57 @@ where
     }
 }
 
+/// What became of a terminal whose connection was asked for a sign of life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub enum SessionProbe {
+    /// It works.
+    Alive,
+    /// There was no sign of life, but the host cannot be reached anew either.
+    /// The terminal was left as it is: ask again later.
+    Unknown,
+    /// The terminal has ended, now or before. Its window hears of that the way
+    /// it always does.
+    Ended,
+}
+
+impl From<ProbeAnswer> for SessionProbe {
+    fn from(answer: ProbeAnswer) -> Self {
+        match answer {
+            ProbeAnswer::Alive => Self::Alive,
+            ProbeAnswer::Unknown => Self::Unknown,
+            ProbeAnswer::Ended => Self::Ended,
+        }
+    }
+}
+
+/// Find out whether a terminal's connection still works, and end the terminal
+/// if it does not and the host can be reached.
+///
+/// Asked after something that takes connections away without a word: the
+/// computer has slept, or the network has changed. A local terminal has no
+/// connection, and is alive for as long as it is open.
+#[tauri::command]
+pub async fn probe_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionProbe, String> {
+    ensure_unlocked(state.repo.vault(), &state.manager).await?;
+    let id = parse_uuid(&session_id, "session")?;
+    // This can take many seconds, and every key waits for the map.
+    let probe = state.sessions.lock().await.get(&id).map(|h| h.probe());
+    if let Some(probe) = probe {
+        let answer = state.manager.probe(&probe).await;
+        return answer.map(SessionProbe::from).map_err(host_error);
+    }
+    let local = state.local_sessions.lock().await;
+    Ok(match local.get(&id) {
+        Some(handle) if handle.is_open() => SessionProbe::Alive,
+        _ => SessionProbe::Ended,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -162,6 +263,7 @@ mod tests {
 
     use platform_desktop::{FixedAppPaths, MemorySecretStore};
     use ssh_client_core::model::SecretString;
+    use ssh_client_core::vault::VaultRepository;
     use uuid::Uuid;
 
     use super::*;
@@ -240,6 +342,19 @@ mod tests {
         }
     }
 
+    /// A vault that nobody has created yet.
+    fn new_vault(scratch: &ScratchDir, idle: Duration) -> Vault {
+        Vault::open_with_idle(
+            Arc::new(FixedAppPaths {
+                data: scratch.0.join("data"),
+                cache: scratch.0.join("cache"),
+            }),
+            Arc::new(MemorySecretStore::default()),
+            idle,
+        )
+        .unwrap()
+    }
+
     /// The whole path a reported key press takes on this side of the IPC
     /// boundary, against a real vault and its real clock: while reports keep
     /// coming the vault outlives its idle timeout several times over, and
@@ -250,15 +365,7 @@ mod tests {
         const PACE: Duration = Duration::from_millis(100);
 
         let scratch = ScratchDir::new();
-        let vault = Vault::open_with_idle(
-            Arc::new(FixedAppPaths {
-                data: scratch.0.join("data"),
-                cache: scratch.0.join("cache"),
-            }),
-            Arc::new(MemorySecretStore::default()),
-            IDLE,
-        )
-        .unwrap();
+        let vault = new_vault(&scratch, IDLE);
         let password = SecretString::new("activity");
         vault.create(&password, false).await.unwrap();
         let clock = ActivityClock::new(Duration::from_millis(10));
@@ -303,30 +410,81 @@ mod tests {
         );
     }
 
-    /// Once the vault is locked nothing may reach a host: the pane-state
-    /// command looks at the vault before it looks at a session or builds
-    /// anything to run.
+    /// A connection that is open lets anybody in without the vault. So a
+    /// locked vault is an error of its own, and the vault counts as locked
+    /// from the moment the app says that it is about to be.
+    #[tokio::test]
+    async fn a_locked_vault_is_an_error_of_its_own() {
+        let scratch = ScratchDir::new();
+        let vault = Arc::new(new_vault(&scratch, Duration::from_secs(600)));
+        let repo = Arc::new(VaultRepository::new(Arc::clone(&vault)));
+        let manager = SessionManager::with_defaults(Arc::clone(&repo) as _, repo);
+        let locked = || Err("E_LOCKED: vault is locked".to_owned());
+
+        assert_eq!(ensure_unlocked(&vault, &manager).await, locked());
+        let password = SecretString::new("lock");
+        vault.create(&password, false).await.unwrap();
+        assert_eq!(ensure_unlocked(&vault, &manager).await, Ok(()));
+
+        manager.set_locked(true);
+        assert_eq!(ensure_unlocked(&vault, &manager).await, locked());
+        manager.set_locked(false);
+        assert_eq!(ensure_unlocked(&vault, &manager).await, Ok(()));
+
+        vault.lock().await.unwrap();
+        assert_eq!(ensure_unlocked(&vault, &manager).await, locked());
+        let failed = manager.exec(Uuid::now_v7(), "true").await;
+        assert_eq!(failed.map(|_| ()).map_err(host_error), locked());
+
+        vault.unlock(&password).await.unwrap();
+        assert_eq!(ensure_unlocked(&vault, &manager).await, Ok(()));
+        // Every other error keeps the text it has everywhere.
+        let failed = manager.exec(Uuid::now_v7(), "true").await;
+        let failed = failed.map(|_| ()).expect_err("there is no such host");
+        assert!(!host_error(failed).contains("E_LOCKED"));
+    }
+
+    /// Once the vault is locked nothing may reach a host: whatever could looks
+    /// at the vault before it looks at a session or runs anything.
     #[test]
-    fn the_pane_state_command_checks_the_lock_before_anything_else() {
-        let body = between(
-            include_str!("session_cmds.rs"),
-            "pub async fn mux_pane_state(",
-            "\n}\n",
-        );
-        let checked = body
-            .find("crate::ensure_vault_unlocked(&state).await?;")
-            .expect("the command no longer checks that the vault is unlocked");
-        for step in [
-            "parse_uuid(",
-            "state.sessions",
-            "state.local_sessions",
-            "side_exec()",
-            "pane_report(",
-        ] {
-            let at = body
-                .find(step)
-                .unwrap_or_else(|| panic!("`{step}` not found: point this check at its new place"));
-            assert!(checked < at, "`{step}` comes before the vault is checked");
+    fn whatever_reaches_a_host_checks_the_lock_before_anything_else() {
+        let source = include_str!("session_cmds.rs");
+        let steps: [(&str, &[&str]); 3] = [
+            (
+                "pub async fn mux_pane_state(",
+                &[
+                    "parse_uuid(",
+                    "state.sessions",
+                    "state.local_sessions",
+                    "side_exec()",
+                    "pane_report(",
+                ],
+            ),
+            (
+                "pub async fn probe_session(",
+                &[
+                    "parse_uuid(",
+                    "state.sessions",
+                    "state.local_sessions",
+                    ".probe(",
+                ],
+            ),
+            (
+                "pub(crate) async fn run_on_host(",
+                &["approval_gate", "exec_within("],
+            ),
+        ];
+        for (command, steps) in steps {
+            let body = between(source, command, "\n}\n");
+            let checked = body
+                .find("ensure_unlocked(state.repo.vault(), &state.manager).await?;")
+                .unwrap_or_else(|| panic!("{command} no longer checks that the vault is unlocked"));
+            for step in steps {
+                let at = body.find(step).unwrap_or_else(|| {
+                    panic!("`{step}` not found: point this check at its new place")
+                });
+                assert!(checked < at, "`{step}` comes before the vault is checked");
+            }
         }
     }
 
@@ -469,11 +627,10 @@ mod tests {
     /// all run with nobody there, so no other source file names a reporter.
     /// The glue for the native view may, in one place: the arm for the event
     /// the view sends on the person's own input, calling the reporter by its
-    /// full path. The view sends no such event yet, and `UserActivity` is the
-    /// name accepted for it. No other arm may: bytes for the PTY, a change of
-    /// size or focus and what a program printed come without a key being
-    /// pressed, and an action the person picks comes with a key or a click
-    /// that `UserActivity` has reported already.
+    /// full path. That event is `UserActivity`. No other arm may: bytes for
+    /// the PTY, a change of size or focus and what a program printed come
+    /// without a key being pressed, and an action the person picks comes with
+    /// a key or a click that `UserActivity` has reported already.
     #[test]
     fn only_the_handler_of_a_persons_input_reports_activity() {
         const PERSONS_INPUT: [&str; 1] = ["UserActivity"];

@@ -104,8 +104,9 @@ test("the terminal's scrollbar thumb lights up on hover like every other scrollb
   const hover = ruleDeclarations("::-webkit-scrollbar-thumb:hover");
   assert.equal(
     resolveTheme(TETHRA_DARK).vars["--term-scrollbar-thumb-hover"],
-    hover?.["background-color"],
+    tokens["--color-scrollbar-thumb-hover"],
   );
+  assert.equal(hover?.["background-color"], "var(--color-scrollbar-thumb-hover)");
 });
 
 test("the terminal's backgrounds follow the theme, with today's colour until it is written", () => {
