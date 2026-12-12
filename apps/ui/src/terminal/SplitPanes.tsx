@@ -1,10 +1,6 @@
 import { useCallback, useRef } from "react";
 import { cn } from "../lib/cn";
-import {
-  type LayoutNode,
-  type SplitOrientation,
-  setSplitRatio,
-} from "./layout";
+import { type LayoutNode, type SplitOrientation } from "./layout";
 
 interface SplitPanesProps {
   layout: LayoutNode;
@@ -12,17 +8,22 @@ interface SplitPanesProps {
   zoomedId?: string;
   narrow: boolean;
   onFocus: (sessionId: string) => void;
-  onLayoutChange: (layout: LayoutNode) => void;
+  /**
+   * The bar of one split is being dragged. Only its ratio is reported: a pane
+   * may come or go while the pointer is down.
+   */
+  onRatioChange: (splitId: string, ratio: number) => void;
   renderPane: (sessionId: string, focused: boolean) => React.ReactNode;
 }
 
+/** Draws a layout tree. Its leaves are whatever ids the caller put there. */
 export function SplitPanes({
   layout,
   focusedId,
   zoomedId,
   narrow,
   onFocus,
-  onLayoutChange,
+  onRatioChange,
   renderPane,
 }: SplitPanesProps): React.JSX.Element {
   // Below 768px or zoomed: only the focused / zoomed leaf.
@@ -48,7 +49,7 @@ export function SplitPanes({
       root={layout}
       focusedId={focusedId}
       onFocus={onFocus}
-      onLayoutChange={onLayoutChange}
+      onRatioChange={onRatioChange}
       renderPane={renderPane}
     />
   );
@@ -102,14 +103,14 @@ function PaneNode({
   root,
   focusedId,
   onFocus,
-  onLayoutChange,
+  onRatioChange,
   renderPane,
 }: {
   node: LayoutNode;
   root: LayoutNode;
   focusedId?: string;
   onFocus: (sessionId: string) => void;
-  onLayoutChange: (layout: LayoutNode) => void;
+  onRatioChange: (splitId: string, ratio: number) => void;
   renderPane: (sessionId: string, focused: boolean) => React.ReactNode;
 }): React.JSX.Element {
   if (node.type === "leaf") {
@@ -149,13 +150,13 @@ function PaneNode({
           root={root}
           focusedId={focusedId}
           onFocus={onFocus}
-          onLayoutChange={onLayoutChange}
+          onRatioChange={onRatioChange}
           renderPane={renderPane}
         />
       </div>
       <SplitSash
         orientation={node.orientation}
-        onDrag={(ratio) => onLayoutChange(setSplitRatio(root, node.id, ratio))}
+        onDrag={(ratio) => onRatioChange(node.id, ratio)}
         startRatio={node.ratio}
       />
       <div className="min-h-0 min-w-0 flex-1">
@@ -164,7 +165,7 @@ function PaneNode({
           root={root}
           focusedId={focusedId}
           onFocus={onFocus}
-          onLayoutChange={onLayoutChange}
+          onRatioChange={onRatioChange}
           renderPane={renderPane}
         />
       </div>

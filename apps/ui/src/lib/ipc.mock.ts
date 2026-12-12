@@ -2064,6 +2064,27 @@ export function probeSession(sessionId: string): Promise<SessionProbe> {
 export function mockProbedSessions(): string[] {
   return [...probedSessions];
 }
+
+/**
+ * For a test: the terminals on hosts, oldest first, and a way to end any
+ * session as its host would. Without a reason the event has none, as from a
+ * backend that cannot say why.
+ */
+if (typeof window !== "undefined") {
+  const w = window as unknown as Record<string, unknown>;
+  w.__tethraHostSessions = () => [...hostSessions];
+  w.__tethraEndSession = (
+    sessionId: string,
+    end?: import("./generated/TerminalEnd").TerminalEnd,
+  ) => {
+    hostSessions.delete(sessionId);
+    emitTerminal(sessionId, (end ? { kind: "closed", end } : { kind: "closed" }) as TerminalEvent);
+  };
+  /** A connection meets a host key nobody has seen before. */
+  w.__tethraAskHostKey = (prompt: HostKeyPrompt) => {
+    for (const listener of hostKeyListeners) listener(prompt);
+  };
+}
 // endregion: sessions
 
 // region: term-core

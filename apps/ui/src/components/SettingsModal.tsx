@@ -120,7 +120,7 @@ const SECTIONS: Array<{
     id: "terminal",
     label: "Terminal",
     icon: <TerminalSquare size={14} />,
-    keywords: "font family size weight line height ligature cursor scrollback copy paste clipboard links option alt meta key",
+    keywords: "font family size weight line height ligature cursor scrollback copy paste clipboard links option alt meta key close tab exit",
   },
   {
     id: "shell",
@@ -891,6 +891,15 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
             cmdClick: chrome === "mac" ? "Command-click" : "Ctrl-click",
             click: "Click",
           }}
+        />
+      )}
+      {TERMINAL_CAPS.closeTabOnExit && (
+        <ChoiceRow
+          row="terminal.closeTabOnExit"
+          title="Close a tab when its shell exits"
+          detail="After a clean exit, a tab whose shell reports an error stays, so its last lines can be read. A lost connection never closes a tab."
+          pref="closeTabOnExit"
+          labels={{ clean: "After a clean exit", always: "Always", never: "Never" }}
         />
       )}
       {TERMINAL_CAPS.bell && (

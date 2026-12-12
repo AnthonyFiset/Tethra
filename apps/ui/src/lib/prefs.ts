@@ -1059,5 +1059,6 @@ export function resetTerminalPrefs(): void {
   resetPref("osc52");
   resetPref("optionKey");
   resetPref("linkOpen");
+  resetPref("closeTabOnExit");
   resetPref("blockStickyHeader");
 }

@@ -713,6 +713,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
   setPref("osc52", "off");
   setPref("optionKey", "compose");
   setPref("linkOpen", "click");
+  setPref("closeTabOnExit", "never");
   setPref("blockStickyHeader", false);
   setPref("closeRunning", "end");
   const told = recorder();
@@ -735,6 +736,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
     "osc52",
     "optionKey",
     "linkOpen",
+    "closeTabOnExit",
     "blockStickyHeader",
   ];
   assert.deepEqual(told.names, reset);

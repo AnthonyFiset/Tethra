@@ -45,6 +45,8 @@ export type RailRunningItem = {
   /** Vault running-session id when this row is agent-registered. */
   runningId?: string;
   attentionState?: AgentAttentionState;
+  /** There is no connection and none is on its way: the dot is grey. */
+  offline?: boolean;
 };
 
 const NAV: {
@@ -209,7 +211,7 @@ export function LeftRail({
                 <span
                   className={cn(
                     "size-[7px] shrink-0 rounded-full group-hover:hidden",
-                    attentionDotClass(state),
+                    item.offline ? "bg-line-strong" : attentionDotClass(state),
                   )}
                 />
                 {item.openSessionId && onCloseSession ? (
@@ -409,7 +411,10 @@ export function LeftRail({
                   </span>
                   <span className="min-w-0 flex-1 truncate">{item.label}</span>
                   <span
-                    className={cn("size-[7px] shrink-0 rounded-full", attentionDotClass(state))}
+                    className={cn(
+                      "size-[7px] shrink-0 rounded-full",
+                      item.offline ? "bg-line-strong" : attentionDotClass(state),
+                    )}
                   />
                 </button>
               );

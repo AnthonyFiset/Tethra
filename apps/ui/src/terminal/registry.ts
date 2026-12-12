@@ -759,7 +759,6 @@ export function attachTerminal(
   } catch {
     // ignore
   }
-  record.terminal.focus();
 }
 
 export function fitTerminal(sessionId: string): void {
