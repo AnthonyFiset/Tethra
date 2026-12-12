@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use platform::{AppPaths, SecretStore};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 // The idle timer reads tokio's clock: the same monotonic clock as
 // `std::time::Instant`, except in a test that pauses time and moves it by hand.
 use tokio::time::Instant;
@@ -71,6 +71,7 @@ pub struct Vault {
     db: Mutex<VaultDb>,
     state: Mutex<LockState>,
     idle_timeout: StdMutex<Duration>,
+    locked_itself: Notify,
 }
 
 impl Vault {
@@ -91,6 +92,7 @@ impl Vault {
             db: Mutex::new(db),
             state: Mutex::new(LockState::Locked),
             idle_timeout: StdMutex::new(idle_timeout),
+            locked_itself: Notify::new(),
         })
     }
 
@@ -368,6 +370,7 @@ impl Vault {
         };
         if expired {
             *state = LockState::Locked;
+            self.locked_itself.notify_one();
             return Ok(false);
         }
         if let LockState::Unlocked { last_activity, .. } = &mut *state {
@@ -451,8 +454,17 @@ impl Vault {
         };
         if expired {
             *state = LockState::Locked;
+            self.locked_itself.notify_one();
         }
         Ok(())
+    }
+
+    /// Waits until the vault has locked itself because nobody was there. That
+    /// happens when anything asks it for something after its time has run out,
+    /// so whoever shows that it is locked cannot rely on asking in time. It is
+    /// told once, also when nobody waited at that moment.
+    pub async fn locked_itself(&self) {
+        self.locked_itself.notified().await;
     }
 }
 
@@ -674,6 +686,35 @@ mod tests {
         assert!(matches!(vault.require_key().await, Err(Error::VaultLocked)));
         assert!(!vault.note_activity().await.unwrap(), "still locked");
         assert!(!vault.is_unlocked().await.unwrap());
+    }
+
+    /// Anything may be the first to ask a vault whose time has run out. The
+    /// app hears of it then, and not at its next look.
+    #[tokio::test(start_paused = true)]
+    async fn a_vault_that_locks_itself_says_so_at_once() {
+        const MINUTE: Duration = Duration::from_secs(60);
+        let told = async |vault: &Vault| {
+            let soon = Duration::from_millis(1);
+            tokio::time::timeout(soon, vault.locked_itself())
+                .await
+                .is_ok()
+        };
+
+        let (_dir, vault) = unlocked_vault(MINUTE).await;
+        assert!(!told(&vault).await, "it is open");
+        tokio::time::advance(MINUTE).await;
+        assert!(!vault.status().await.unwrap().unlocked);
+        assert!(told(&vault).await, "a window asked how it stands");
+        assert!(!told(&vault).await, "once is enough");
+
+        let (_dir, vault) = unlocked_vault(MINUTE).await;
+        tokio::time::advance(MINUTE).await;
+        assert!(!vault.note_activity().await.unwrap());
+        assert!(told(&vault).await, "a key was pressed too late");
+
+        let (_dir, vault) = unlocked_vault(MINUTE).await;
+        vault.lock().await.unwrap();
+        assert!(!told(&vault).await, "whoever locks it knows");
     }
 
     #[tokio::test]

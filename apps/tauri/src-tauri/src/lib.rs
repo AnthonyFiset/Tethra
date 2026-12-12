@@ -52,8 +52,8 @@ mod tunnel;
 mod updater;
 mod webview_chrome;
 
-/// How often the app looks whether the vault has locked by itself, and so how
-/// long sessions can stay open after it did.
+/// How often the app looks whether the vault's time has run out, and so how
+/// much later than that it can lock. Once it has locked, the app knows at once.
 const IDLE_CHECK: Duration = Duration::from_secs(5);
 
 type Sessions = Arc<Mutex<HashMap<Uuid, PtyHandle>>>;
@@ -1626,7 +1626,10 @@ pub fn run() {
                 let mut ticker = tokio::time::interval(IDLE_CHECK);
                 let mut was_unlocked = false;
                 loop {
-                    ticker.tick().await;
+                    tokio::select! {
+                        _ = ticker.tick() => {}
+                        () = vault.locked_itself() => {}
+                    }
                     // Asking is what locks a vault that has been idle.
                     if vault.is_unlocked().await.unwrap_or(false) {
                         was_unlocked = true;
@@ -1893,6 +1896,7 @@ mod tests {
         assert!(found.is_sorted(), "{found:?}");
         assert!(body("async fn vault_lock(").contains("lock_vault(&app, &state).await"));
         let watchers = &source[source.find("// Periodic idle-lock watcher.").unwrap()..];
+        assert!(watchers.contains("vault.locked_itself()"));
         assert!(watchers.contains("tell_vault_status(&idle_app, &state).await"));
         assert!(watchers.contains("close_behind_lock(&state).await"));
         assert!(watchers.contains("block_on(lock_vault(&power_app, &state))"));
