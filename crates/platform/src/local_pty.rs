@@ -73,6 +73,11 @@ pub trait LocalPtySession: Send {
     fn resize(&mut self, size: PtySize) -> Result<()>;
     fn close(self: Box<Self>) -> Result<()>;
 
+    /// Whether the shell is still there. Where the platform cannot tell, it is.
+    fn is_open(&self) -> bool {
+        true
+    }
+
     /// Why the session ended: sent once, when the shell has ended or the app
     /// has closed it. `None` after the first call, and where the platform
     /// cannot tell.

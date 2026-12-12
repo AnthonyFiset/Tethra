@@ -581,10 +581,11 @@ pub async fn terminal_session_alive(
     session_id: String,
 ) -> Result<bool, String> {
     let id = parse_uuid(&session_id, "session")?;
-    if state.local_sessions.lock().await.contains_key(&id) {
-        return Ok(true);
+    if let Some(handle) = state.local_sessions.lock().await.get(&id) {
+        return Ok(handle.is_open());
     }
-    Ok(state.sessions.lock().await.contains_key(&id))
+    let sessions = state.sessions.lock().await;
+    Ok(sessions.get(&id).is_some_and(|handle| handle.is_open()))
 }
 
 /// Kill a tmux/zellij session by name on a remote host (or locally when `host_id` is None).

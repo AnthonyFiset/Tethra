@@ -230,8 +230,13 @@ fn closing_a_session_enters_nothing() {
 
 #[test]
 fn a_session_that_has_ended_takes_no_input_and_can_be_closed() {
-    let mut running = run("exit 0");
+    let mut running = run("read line");
+    assert!(running.session.is_open());
+    running.session.write(b"\n").expect("it reads a line");
     reason(&mut running.end);
+    wait_for("the end of the session", || {
+        (!running.session.is_open()).then_some(())
+    });
     assert!(running.session.write(b"late").is_err());
     running
         .session

@@ -239,6 +239,12 @@ impl LocalPtySession for DesktopLocalPtySession {
         self.end.take()
     }
 
+    fn is_open(&self) -> bool {
+        // The worker is done once the shell is.
+        let worker = self.worker.as_ref();
+        worker.is_some_and(|worker| !worker.is_finished())
+    }
+
     fn close(mut self: Box<Self>) -> Result<()> {
         self.open = None;
         let (reply, closed) = std_mpsc::channel();

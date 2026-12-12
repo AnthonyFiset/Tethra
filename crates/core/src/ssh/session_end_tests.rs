@@ -42,13 +42,16 @@ async fn read_to_the_end(pty: &mut PtyOpenResult) {
     ended.expect("the output ends");
 }
 
-/// Why the terminal ended. The reason comes once the output has ended.
+/// Why the terminal ended. The reason comes once the output has ended, and
+/// nobody takes the terminal for an open one then.
 pub(super) async fn end_of(pty: &mut PtyOpenResult) -> PtyEnd {
     read_to_the_end(pty).await;
-    tokio::time::timeout(LIMIT, &mut pty.end)
+    let end = tokio::time::timeout(LIMIT, &mut pty.end)
         .await
         .expect("the reason comes in time")
-        .expect("there is a reason")
+        .expect("there is a reason");
+    assert!(!pty.handle.is_open());
+    end
 }
 
 pub(super) fn exited(status: Option<u32>, signal: Option<&str>, mux_alive: Option<bool>) -> PtyEnd {
