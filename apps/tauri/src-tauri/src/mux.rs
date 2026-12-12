@@ -1115,7 +1115,8 @@ fn is_shell(command: &str) -> bool {
 /// `none` otherwise. The process table tells them from every other shell a
 /// pane can hold: one the wrapper has no hooks for, a `sh` (bash reads no
 /// `--rcfile` under that name), a shell that a start-up file put in the place
-/// of the first, and the shell of a second tmux window.
+/// of the first, and one that tmux started by itself, in a second window or on
+/// a host whose shell integration is switched off.
 pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
     let name = sanitize_mux_name(name)?;
     // The rule a name passes when its terminal is opened. It also keeps `:`

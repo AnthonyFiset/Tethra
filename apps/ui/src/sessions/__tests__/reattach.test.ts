@@ -108,8 +108,9 @@ test("the answer of the host becomes a provisional state, or none", () => {
 });
 
 test("a shell that will never send a mark gives no provisional state", async (t) => {
-  // fish, a plain sh, a shell that an rc file put in the login shell's place:
-  // nothing would ever replace what the host said a moment after attaching.
+  // Shell integration switched off for the host, fish, a plain sh, a shell that
+  // an rc file put in the login shell's place: nothing would ever replace what
+  // the host said a moment after attaching.
   for (const answer of [
     pane({ shellMarks: false }),
     pane({ shellMarks: false, state: "running", command: "make" }),
