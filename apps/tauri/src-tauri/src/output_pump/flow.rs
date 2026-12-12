@@ -150,6 +150,7 @@ impl Flow {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use base64::Engine;
@@ -190,7 +191,7 @@ mod tests {
         remote: Sessions,
         local: LocalSessions,
         windows: Arc<Mutex<Vec<&'static str>>>,
-        events: mpsc::UnboundedSender<TerminalEvent>,
+        events: mpsc::UnboundedSender<(Instant, TerminalEvent)>,
     }
 
     impl Sink for App {
@@ -207,7 +208,7 @@ mod tests {
         }
 
         fn emit(&mut self, event: TerminalEvent) {
-            let _ = self.events.send(event);
+            let _ = self.events.send((Instant::now(), event));
         }
 
         fn is_shown_in(&self, window: &str) -> bool {
@@ -239,11 +240,16 @@ mod tests {
         session: Uuid,
         local: LocalSessions,
         windows: Arc<Mutex<Vec<&'static str>>>,
-        events: mpsc::UnboundedReceiver<TerminalEvent>,
-        /// The output the window was sent so far.
-        output: Vec<u8>,
-        /// In how many events it came.
-        chunks: usize,
+        /// Each event with the time at which it was sent. The test may get to
+        /// it later, because the pump runs on the same thread.
+        events: mpsc::UnboundedReceiver<(Instant, TerminalEvent)>,
+        /// When the last event the test took was sent.
+        last: Instant,
+        /// The data events the window was sent so far. They are decoded at the
+        /// end: while the test works, the pump waits for it and its clock runs.
+        data: Vec<String>,
+        /// How many bytes of output that is.
+        sent: usize,
         /// Every other event, with how much output was sent before it.
         others: Vec<(usize, TerminalEvent)>,
     }
@@ -268,25 +274,28 @@ mod tests {
                 local,
                 windows,
                 events,
-                output: Vec::new(),
-                chunks: 0,
+                last: Instant::now(),
+                data: Vec::new(),
+                sent: 0,
                 others: Vec::new(),
             }
         }
 
-        /// A session that prints `output` as fast as the pump takes it and
+        /// A session that prints the [`flood`] as fast as the pump takes it and
         /// then nothing more, and how many reads have found room so far.
-        fn printing(output: Vec<u8>) -> (Self, Arc<AtomicUsize>) {
-            Self::printing_in_reads(output, READ)
+        fn flooding() -> (Self, Arc<AtomicUsize>) {
+            Self::printing(Bytes::from_static(flood()), READ)
         }
 
-        fn printing_in_reads(output: Vec<u8>, size: usize) -> (Self, Arc<AtomicUsize>) {
+        /// The same with any output, in reads of `size` bytes.
+        fn printing(mut output: Bytes, size: usize) -> (Self, Arc<AtomicUsize>) {
             let (reader, receiver) = mpsc::channel(CHANNEL);
             let reads = Arc::<AtomicUsize>::default();
             let counter = Arc::clone(&reads);
             tokio::spawn(async move {
-                for read in output.chunks(size) {
-                    if reader.send(Bytes::copy_from_slice(read)).await.is_err() {
+                while !output.is_empty() {
+                    let read = output.split_to(size.min(output.len()));
+                    if reader.send(read).await.is_err() {
                         break;
                     }
                     counter.fetch_add(1, Ordering::SeqCst);
@@ -322,38 +331,52 @@ mod tests {
             let Ok(event) = tokio::time::timeout(limit, self.events.recv()).await else {
                 return false;
             };
-            match event.expect("the session goes on") {
+            let (at, event) = event.expect("the session goes on");
+            self.last = at;
+            match event {
                 TerminalEvent::Data { data, .. } => {
-                    let data = base64::engine::general_purpose::STANDARD.decode(data);
-                    self.output.extend_from_slice(&data.unwrap());
-                    self.chunks += 1;
+                    let padding = data.bytes().rev().take_while(|byte| *byte == b'=');
+                    self.sent += data.len() / 4 * 3 - padding.count();
+                    self.data.push(data);
                 }
-                event => self.others.push((self.output.len(), event)),
+                event => self.others.push((self.sent, event)),
             }
-            assert!(self.output.len() <= 2 * FLOOD, "the pump does not stop");
+            assert!(self.sent <= 2 * FLOOD, "the pump does not stop");
             true
+        }
+
+        /// The output the window was sent so far.
+        fn output(&self) -> Vec<u8> {
+            let mut output = Vec::with_capacity(self.sent);
+            for data in &self.data {
+                let data = base64::engine::general_purpose::STANDARD.decode(data);
+                output.extend_from_slice(&data.unwrap());
+            }
+            assert_eq!(output.len(), self.sent);
+            output
         }
 
         /// Waits until the window has been sent more than `bytes` in all.
         async fn receive_more_than(&mut self, bytes: usize) {
-            while self.output.len() <= bytes {
-                assert!(self.next(PATIENCE).await, "only {}", self.output.len());
+            while self.sent <= bytes {
+                assert!(self.next(PATIENCE).await, "only {}", self.sent);
             }
         }
 
-        /// Output that was held after `held` bytes goes on, and not only
-        /// because the pump gives up on the window.
-        async fn goes_on_soon(&mut self, held: usize) {
-            let since = Instant::now();
-            self.receive_more_than(held + HOLD_ABOVE as usize).await;
-            let took = since.elapsed();
+        /// Output that was held goes on, at least as far as a window may be
+        /// behind, and it starts sooner than for a window that says nothing.
+        async fn goes_on_soon(&mut self) {
+            let (held, since) = (self.sent, Instant::now());
+            assert!(self.next(PATIENCE).await, "the session stands still");
+            let took = self.last - since;
             assert!(took < SILENCE_LIMIT / 2, "it took {took:?}");
+            self.receive_more_than(held + HOLD_ABOVE as usize).await;
         }
 
         /// Takes everything that still comes, and says how much it is in all.
         async fn settle(&mut self) -> usize {
             while self.next(QUIET).await {}
-            self.output.len()
+            self.sent
         }
 
         /// Closes the session as the app does: out of its table first.
@@ -375,22 +398,18 @@ mod tests {
         }
     }
 
-    /// `bytes` of output in which every place looks different.
-    fn numbered(bytes: usize) -> Vec<u8> {
-        let mut output = Vec::with_capacity(bytes + 16);
-        let mut line = 0;
-        while output.len() < bytes {
-            output.extend_from_slice(format!("{line:015}\n").as_bytes());
-            line += 1;
-        }
-        output.truncate(bytes);
-        output
+    /// Output in which every place looks different, [`FLOOD`] bytes of it.
+    fn flood() -> &'static [u8] {
+        static OUTPUT: OnceLock<Vec<u8>> = OnceLock::new();
+        OUTPUT.get_or_init(|| {
+            let lines = (0..FLOOD / 16).map(|line| format!("{line:015}\n"));
+            lines.collect::<String>().into_bytes()
+        })
     }
 
     #[tokio::test]
     async fn output_is_held_above_four_mebibytes_and_goes_on_below_one() {
-        let output = numbered(FLOOD);
-        let (mut bench, reads) = Bench::printing(output.clone());
+        let (mut bench, reads) = Bench::flooding();
         let held = bench.fill_up().await;
         // The window has all that the pump took, the channel is full, and the
         // reader behind it waits.
@@ -410,28 +429,26 @@ mod tests {
             .await;
         let held = bench.settle().await;
         assert!(held - acknowledged <= MOST, "{held}");
-        assert!(bench.output == output[..held], "the output changed");
+        assert!(bench.output() == flood()[..held], "the output changed");
     }
 
     #[tokio::test]
     async fn a_session_nobody_acknowledges_is_never_held() {
-        let output = numbered(FLOOD);
-        let (mut bench, _) = Bench::printing(output.clone());
+        let (mut bench, _) = Bench::flooding();
         bench.receive_more_than(FLOOD - 1).await;
-        assert!(bench.output == output, "the output changed");
+        assert!(bench.output() == flood(), "the output changed");
     }
 
     #[tokio::test]
     async fn a_session_nobody_acknowledges_is_still_sent_in_large_chunks() {
         let small = 1024;
         let sent = 2 * HOLD_ABOVE as usize;
-        let (mut bench, _) = Bench::printing_in_reads(numbered(sent), small);
+        let (mut bench, _) = Bench::printing(Bytes::from_static(&flood()[..sent]), small);
         bench.receive_more_than(sent - 1).await;
-        let reads = sent / small;
+        let (events, reads) = (bench.data.len(), sent / small);
         assert!(
-            bench.chunks < reads / CHANNEL,
-            "{} events for {reads} reads",
-            bench.chunks
+            events < reads / CHANNEL,
+            "{events} events for {reads} reads"
         );
     }
 
@@ -442,19 +459,20 @@ mod tests {
         let mark = b"\x1b]133;D;0\x07";
         let mut output = Vec::new();
         let mut places = Vec::new();
-        for part in numbered(FLOOD).chunks(700_001) {
+        for part in flood().chunks(700_001) {
             output.extend_from_slice(part);
             output.extend_from_slice(mark);
             places.push(output.len());
         }
-        let (mut bench, _) = Bench::printing(output.clone());
+        let output = Bytes::from(output);
+        let (mut bench, _) = Bench::printing(output.clone(), READ);
         bench.acknowledge(0);
         // It deals with 256 KiB at a time, and whenever nothing more comes.
         let mut acknowledged = 0;
         let mut holds = 0;
-        while bench.output.len() < output.len() {
+        while bench.sent < output.len() {
             let more = bench.next(Duration::from_millis(1)).await;
-            let waiting = bench.output.len() - acknowledged;
+            let waiting = bench.sent - acknowledged;
             assert!(waiting <= MOST, "{waiting} bytes are on their way");
             if !more {
                 holds += usize::from(waiting > HOLD_ABOVE as usize);
@@ -465,7 +483,7 @@ mod tests {
         }
         bench.settle().await;
         assert!(holds > 3, "the pump waited {holds} times");
-        assert!(bench.output == output, "the output changed");
+        assert!(bench.output() == output, "the output changed");
         let told: Vec<usize> = bench.others.iter().map(|(at, _)| *at).collect();
         assert_eq!(told, places);
     }
@@ -483,15 +501,15 @@ mod tests {
         bench.fill_up().await;
         assert!(!got_through.exists(), "the program did not wait");
 
-        while bench.output.len() < FLOOD {
-            let waiting = bench.output.len() - acknowledged;
+        while bench.sent < FLOOD {
+            let waiting = bench.sent - acknowledged;
             assert!(waiting <= MOST, "{waiting} bytes are on their way");
             bench.acknowledge(waiting);
             acknowledged += waiting;
-            assert!(bench.next(PATIENCE).await, "only {}", bench.output.len());
+            assert!(bench.next(PATIENCE).await, "only {}", bench.sent);
         }
         let expected = b"0123456789abcde\n".repeat(FLOOD / 16);
-        assert!(bench.output == expected, "the output changed");
+        assert!(bench.output() == expected, "the output changed");
         bench.settle().await;
         assert!(got_through.exists(), "the program is not through");
         std::fs::remove_file(got_through).unwrap();
@@ -515,38 +533,38 @@ mod tests {
             }
         }
         let (at, _) = bench.others.last().expect("the end of the session");
-        assert_eq!(*at, bench.output.len());
+        assert_eq!(*at, bench.sent);
     }
 
     #[tokio::test]
     async fn a_session_that_was_closed_is_not_held() {
-        let (mut bench, _) = Bench::printing(numbered(FLOOD));
-        let held = bench.fill_up().await;
+        let (mut bench, _) = Bench::flooding();
+        bench.fill_up().await;
         bench.close().await;
-        bench.goes_on_soon(held).await;
+        bench.goes_on_soon().await;
     }
 
     #[tokio::test]
     async fn a_window_that_is_gone_holds_nothing() {
-        let (mut bench, _) = Bench::printing(numbered(FLOOD));
-        let held = bench.fill_up().await;
+        let (mut bench, _) = Bench::flooding();
+        bench.fill_up().await;
         bench
             .windows
             .lock()
             .unwrap()
             .retain(|window| *window != WINDOW);
         // Nobody acknowledges from here on.
-        bench.goes_on_soon(held).await;
+        bench.goes_on_soon().await;
         bench.receive_more_than(FLOOD - 1).await;
     }
 
     #[tokio::test]
     async fn another_window_takes_the_session_over() {
-        let (mut bench, _) = Bench::printing(numbered(FLOOD));
+        let (mut bench, _) = Bench::flooding();
         let held = bench.fill_up().await;
         // The first window never finishes what it was sent.
         acknowledge(bench.session, OTHER_WINDOW, 0);
-        bench.goes_on_soon(held).await;
+        bench.goes_on_soon().await;
         // What is sent to the second one is counted from here.
         let sent = bench.settle().await - held;
         assert!(sent <= MOST, "{sent} bytes are on their way");
@@ -554,11 +572,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_window_that_says_nothing_is_not_waited_for_for_ever() {
-        let (mut bench, _) = Bench::printing(numbered(FLOOD));
+        let (mut bench, _) = Bench::flooding();
         let held = bench.fill_up().await;
         let since = Instant::now();
         assert!(bench.next(PATIENCE).await, "the session stands still");
-        let waited = since.elapsed();
+        let waited = bench.last - since;
         assert!(waited > SILENCE_LIMIT / 2, "it was waited for {waited:?}");
         // It has been silent, and it is there: the next output is held too.
         let sent = bench.settle().await - held;
@@ -568,7 +586,7 @@ mod tests {
     /// The page of a window that is out of sight is slow, but it is heard of.
     #[tokio::test]
     async fn a_slow_window_is_waited_for_longer_than_a_silent_one() {
-        let (mut bench, _) = Bench::printing(numbered(FLOOD));
+        let (mut bench, _) = Bench::flooding();
         let held = bench.fill_up().await;
         let since = Instant::now();
         while since.elapsed() < SILENCE_LIMIT + SILENCE_LIMIT / 4 {
@@ -579,7 +597,7 @@ mod tests {
 
     #[tokio::test]
     async fn more_than_was_sent_stands_for_all_of_it() {
-        let (mut bench, _) = Bench::printing(numbered(FLOOD));
+        let (mut bench, _) = Bench::flooding();
         let mut held = bench.fill_up().await;
         for _ in 0..3 {
             acknowledge(bench.session, WINDOW, u64::MAX);
