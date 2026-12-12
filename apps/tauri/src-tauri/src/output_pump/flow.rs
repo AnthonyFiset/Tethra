@@ -37,6 +37,12 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(50);
 /// sends no keepalives while nobody takes what it has received.
 const SILENCE_LIMIT: Duration = Duration::from_secs(5);
 
+/// How long it waits while nobody can say whether the session is open, because
+/// the tables of the sessions are in use. Whoever closes an SSH session may
+/// keep its table until the session has ended, and what keeps the session from
+/// ending may be that its output is held here.
+const IN_USE_LIMIT: Duration = Duration::from_millis(200);
+
 /// The sessions whose output is being forwarded.
 static SESSIONS: Mutex<BTreeMap<Uuid, Arc<Flow>>> = Mutex::new(BTreeMap::new());
 
@@ -115,14 +121,19 @@ impl Flow {
 
     /// Waits until the window has caught up, or until there is no window to
     /// wait for. `is_shown_in`: whether the session is still open and that
-    /// window still there.
-    pub(super) async fn room(&self, is_shown_in: impl Fn(&str) -> bool) {
+    /// window still there, if that can be said.
+    pub(super) async fn room(&self, is_shown_in: impl Fn(&str) -> Option<bool>) {
         let mut heard = Instant::now();
+        let mut seen = heard;
         while let Some(window) = self.behind() {
-            if !is_shown_in(&window) {
+            let shown = is_shown_in(&window);
+            if shown == Some(true) {
+                seen = Instant::now();
+            }
+            if shown == Some(false) {
                 // Nothing is held any more until a window acknowledges again.
                 *self.state() = State::default();
-            } else if heard.elapsed() >= SILENCE_LIMIT {
+            } else if heard.elapsed() >= SILENCE_LIMIT || seen.elapsed() >= IN_USE_LIMIT {
                 self.state().waiting = 0;
             } else {
                 let acknowledged = self.acknowledged.notified();
@@ -150,6 +161,7 @@ impl Flow {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -211,9 +223,11 @@ mod tests {
             let _ = self.events.send((Instant::now(), event));
         }
 
-        fn is_shown_in(&self, window: &str) -> bool {
+        fn is_shown_in(&self, window: &str) -> Option<bool> {
+            if !self.windows.lock().unwrap().contains(&window) {
+                return Some(false);
+            }
             is_open(self.session, &self.remote, &self.local)
-                && self.windows.lock().unwrap().contains(&window)
         }
     }
 
@@ -238,6 +252,7 @@ mod tests {
     /// shows it.
     struct Bench {
         session: Uuid,
+        remote: Sessions,
         local: LocalSessions,
         windows: Arc<Mutex<Vec<&'static str>>>,
         /// Each event with the time at which it was sent. The test may get to
@@ -257,13 +272,13 @@ mod tests {
     impl Bench {
         fn new(handle: Box<dyn LocalPtySession>, output: mpsc::Receiver<Bytes>) -> Self {
             let session = Uuid::now_v7();
-            let local = LocalSessions::default();
+            let (remote, local) = (Sessions::default(), LocalSessions::default());
             local.try_lock().unwrap().insert(session, handle);
             let windows = Arc::new(Mutex::new(vec![WINDOW, OTHER_WINDOW]));
             let (sender, events) = mpsc::unbounded_channel();
             let app = App {
                 session,
-                remote: Sessions::default(),
+                remote: Arc::clone(&remote),
                 local: Arc::clone(&local),
                 windows: Arc::clone(&windows),
                 events: sender,
@@ -271,6 +286,7 @@ mod tests {
             tokio::spawn(forward(session, output, None, app));
             Self {
                 session,
+                remote,
                 local,
                 windows,
                 events,
@@ -544,6 +560,18 @@ mod tests {
         bench.goes_on_soon().await;
     }
 
+    /// The app takes an SSH session out of its table and keeps the table until
+    /// the session has ended. That one ends when its output has gone on.
+    #[tokio::test]
+    async fn a_session_whose_table_is_kept_while_it_closes_is_not_held() {
+        let (mut bench, _) = Bench::flooding();
+        bench.fill_up().await;
+        let remote = Arc::clone(&bench.remote);
+        let _closing = remote.lock().await;
+        bench.close().await;
+        bench.goes_on_soon().await;
+    }
+
     #[tokio::test]
     async fn a_window_that_is_gone_holds_nothing() {
         let (mut bench, _) = Bench::flooding();
@@ -630,17 +658,38 @@ mod tests {
     fn a_session_is_open_while_it_is_in_a_table() {
         let (remote, local) = (Sessions::default(), LocalSessions::default());
         let session = Uuid::now_v7();
-        assert!(!is_open(session, &remote, &local));
+        assert_eq!(is_open(session, &remote, &local), Some(false));
         local.try_lock().unwrap().insert(session, Box::new(NoPty));
-        assert!(is_open(session, &remote, &local));
-        local.try_lock().unwrap().remove(&session);
-        assert!(!is_open(session, &remote, &local));
+        assert_eq!(is_open(session, &remote, &local), Some(true));
         // Somebody works with a table: that does not make the session closed.
-        let in_use = local.try_lock().unwrap();
-        assert!(is_open(session, &remote, &local));
+        let in_use = remote.try_lock().unwrap();
+        assert_eq!(is_open(session, &remote, &local), Some(true));
+        local.try_lock().unwrap().remove(&session);
+        assert_eq!(is_open(session, &remote, &local), None);
         drop(in_use);
-        let _in_use = remote.try_lock().unwrap();
-        assert!(is_open(session, &remote, &local));
+        let in_use = local.try_lock().unwrap();
+        assert_eq!(is_open(session, &remote, &local), None);
+        drop(in_use);
+        assert_eq!(is_open(session, &remote, &local), Some(false));
+    }
+
+    /// Every key typed into any session uses a table for a moment.
+    #[tokio::test]
+    async fn a_table_in_use_now_and_then_does_not_end_the_wait() {
+        let flow = Flow::default();
+        flow.acknowledge(WINDOW, 0);
+        flow.sending(HOLD_ABOVE as usize + 1);
+        // The session is seen again and again, with gaps that are not long.
+        let seen = Cell::new(Instant::now());
+        let is_shown_in = |_: &str| {
+            if seen.get().elapsed() < IN_USE_LIMIT / 2 {
+                return None;
+            }
+            seen.set(Instant::now());
+            Some(true)
+        };
+        let waited = tokio::time::timeout(5 * IN_USE_LIMIT, flow.room(is_shown_in)).await;
+        assert!(waited.is_err(), "the pump did not wait");
     }
 
     #[test]

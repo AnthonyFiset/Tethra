@@ -125,8 +125,9 @@ trait Sink {
     /// One event for the UI.
     fn emit(&mut self, event: TerminalEvent);
     /// Whether the session is still open and `window` there to show it.
-    /// Without either nobody acknowledges its output.
-    fn is_shown_in(&self, window: &str) -> bool;
+    /// Without either nobody acknowledges its output. `None`: nobody can say
+    /// now.
+    fn is_shown_in(&self, window: &str) -> Option<bool>;
 }
 
 /// The app's event bus and the native engine.
@@ -160,10 +161,12 @@ impl Sink for AppSink {
         );
     }
 
-    fn is_shown_in(&self, window: &str) -> bool {
+    fn is_shown_in(&self, window: &str) -> Option<bool> {
+        if self.app.get_webview_window(window).is_none() {
+            return Some(false);
+        }
         let state = self.app.state::<AppState>();
         is_open(self.session, &state.sessions, &state.local_sessions)
-            && self.app.get_webview_window(window).is_some()
     }
 }
 
@@ -191,12 +194,16 @@ fn on_shell_mark(native: &NativeTerminalManager, session: Uuid, mark: &ShellMark
 }
 
 /// Whether the app still has the session. Whoever closes one takes it out of
-/// its table first and waits for its end after that. A table that is in use
-/// tells nothing, and is asked again soon.
-fn is_open(session: Uuid, remote: &Sessions, local: &LocalSessions) -> bool {
+/// its table first and waits for its end after that. `None`: the session may
+/// be in a table that is in use.
+fn is_open(session: Uuid, remote: &Sessions, local: &LocalSessions) -> Option<bool> {
     let remote = remote.try_lock().map(|table| table.contains_key(&session));
     let local = local.try_lock().map(|table| table.contains_key(&session));
-    remote.unwrap_or(true) || local.unwrap_or(true)
+    match (remote, local) {
+        (Ok(true), _) | (_, Ok(true)) => Some(true),
+        (Ok(false), Ok(false)) => Some(false),
+        _ => None,
+    }
 }
 
 /// One session's output on its way to the UI: what was read and not yet
@@ -403,8 +410,8 @@ mod tests {
             }
         }
 
-        fn is_shown_in(&self, _window: &str) -> bool {
-            true
+        fn is_shown_in(&self, _window: &str) -> Option<bool> {
+            Some(true)
         }
     }
 
@@ -685,8 +692,8 @@ mod tests {
             );
         }
 
-        fn is_shown_in(&self, _window: &str) -> bool {
-            true
+        fn is_shown_in(&self, _window: &str) -> Option<bool> {
+            Some(true)
         }
     }
 
@@ -1055,8 +1062,8 @@ mod tests {
             let _ = self.0.send((Instant::now(), event));
         }
 
-        fn is_shown_in(&self, _window: &str) -> bool {
-            true
+        fn is_shown_in(&self, _window: &str) -> Option<bool> {
+            Some(true)
         }
     }
 
