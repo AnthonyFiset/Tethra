@@ -330,6 +330,8 @@ pub(super) struct Links {
 struct HostLinks {
     /// Every connection there is, whoever uses it.
     open: Vec<Weak<Link>>,
+    /// How many there have been.
+    opened: usize,
     /// Those that nobody uses. The last one was used last.
     idle: Vec<Arc<Link>>,
     /// The server allows nothing beside a terminal.
@@ -358,9 +360,16 @@ impl Links {
     /// Take note of a new connection.
     pub(super) fn add(&self, host_id: Uuid, link: &Arc<Link>) {
         let mut hosts = self.hosts();
-        let open = &mut hosts.entry(host_id).or_default().open;
-        open.retain(|other| other.strong_count() > 0);
-        open.push(Arc::downgrade(link));
+        let host = hosts.entry(host_id).or_default();
+        host.opened += 1;
+        host.open.retain(|other| other.strong_count() > 0);
+        host.open.push(Arc::downgrade(link));
+    }
+
+    /// How many connections to a host there have been, so that whoever finds
+    /// none that works can tell whether there is a new one by then.
+    pub(super) fn opened(&self, host_id: Uuid) -> usize {
+        self.hosts().get(&host_id).map_or(0, |host| host.opened)
     }
 
     /// An idle connection, which stays where it is.

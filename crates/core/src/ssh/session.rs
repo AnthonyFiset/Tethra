@@ -693,20 +693,27 @@ impl SessionManager {
             let mut clock = Clock::start(limit);
             let trying = self.links.trying(host_id);
             let mut turn = None;
+            let opened = self.links.opened(host_id);
             let mut host = self.hosts.get(host_id).await?;
             let open = self.exec_on_open(&host, cmd, clock.left(), &mut turn);
             if let Some(outcome) = open.await {
                 return outcome;
             }
-            turn = trying.try_lock().ok();
-            if turn.is_none() {
-                // Somebody else is connecting to the host right now, and that
-                // connection will do. If nothing comes of it, this is next.
-                let tried = clock.while_connecting(&host, trying.lock()).await?;
-                if tried.refused.is_some_and(|refused| refused > asked) {
-                    return Err(Error::HostKeyRejected);
-                }
-                turn = Some(tried);
+            // Somebody else may be connecting to the host right now, and that
+            // connection will do. If nothing comes of it, this is next.
+            let free = trying.try_lock().ok();
+            // Or they are done already: it took this one seconds to find out
+            // that a connection is dead.
+            let look_again = free.is_none() || self.links.opened(host_id) != opened;
+            let tried = match free {
+                Some(tried) => tried,
+                None => clock.while_connecting(&host, trying.lock()).await?,
+            };
+            if tried.refused.is_some_and(|refused| refused > asked) {
+                return Err(Error::HostKeyRejected);
+            }
+            turn = Some(tried);
+            if look_again {
                 host = self.hosts.get(host_id).await?;
                 let open = self.exec_on_open(&host, cmd, clock.left(), &mut turn);
                 if let Some(outcome) = open.await {

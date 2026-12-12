@@ -317,6 +317,46 @@ async fn a_connection_that_has_gone_silent_holds_a_command_up_for_seconds() {
     assert_eq!(server.seen().logins(), 2);
 }
 
+/// Each of them finds out by itself that the connection is dead, one after the
+/// other. All but the first find a new one when they have.
+#[tokio::test]
+async fn commands_that_find_a_connection_silent_make_one_new_one() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    ask(&manager, host_id, "true").await;
+    server.set_line(0, Line::Silent).await;
+    let after = async |wait: u64| {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        ask(&manager, host_id, "echo new").await
+    };
+
+    let said = tokio::join!(after(0), after(700), after(1400), after(2100));
+
+    let new = || "new\n".to_owned();
+    assert_eq!(said, (new(), new(), new(), new()));
+    assert_eq!(server.seen().logins(), 2);
+}
+
+/// The new one may also be that of a terminal.
+#[tokio::test]
+async fn a_command_that_gives_a_connection_up_finds_one_made_meanwhile() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    ask(&manager, host_id, "true").await;
+    // A terminal has it now, so the next one needs another.
+    let _first = open(&manager, host_id).await;
+    server.set_line(0, Line::Silent).await;
+    let terminal = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        open(&manager, host_id).await
+    };
+
+    let (said, _second) = tokio::join!(ask(&manager, host_id, "echo new"), terminal);
+
+    assert_eq!(said, "new\n");
+    assert_eq!(server.seen().logins(), 2);
+}
+
 /// A line that moves nothing for some seconds may come back. A terminal does
 /// not wait for that. What runs on the connection already does.
 #[tokio::test]
