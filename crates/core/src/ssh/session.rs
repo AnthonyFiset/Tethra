@@ -526,7 +526,7 @@ impl SessionManager {
         let session = self.connect(host_id, None).await?;
         let mut channel = session.channel_open_session().await?;
         channel.exec(true, cmd).await?;
-        let result = collect_exec(&mut channel).await;
+        let result = collect_exec(&mut channel, usize::MAX).await;
 
         let _ = session
             .disconnect(Disconnect::ByApplication, "", "en")
@@ -666,13 +666,25 @@ fn pty_modes() -> [(Pty, u32); 7] {
     ]
 }
 
-/// Read what a remote command prints until its channel ends.
-async fn collect_exec(channel: &mut Channel<russh::client::Msg>) -> Result<ExecResult> {
+/// The most a command beside a terminal may print. It answers a question of
+/// the app's, a few thousand rows of history at the longest, and the answer is
+/// held in memory, so a host that never stops printing is cut off.
+const SIDE_ANSWER_MAX: usize = 16 << 20;
+
+/// Read what a remote command prints until its channel ends, or until it has
+/// printed more than `most` bytes, which is an error.
+async fn collect_exec(
+    channel: &mut Channel<russh::client::Msg>,
+    most: usize,
+) -> Result<ExecResult> {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut exit_code = None;
 
     loop {
+        if stdout.len() + stderr.len() > most {
+            return Err(Error::Ssh("remote command printed too much".into()));
+        }
         match channel.wait().await {
             Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
             Some(ChannelMsg::ExtendedData { data, .. }) => stderr.extend_from_slice(&data),
@@ -696,6 +708,7 @@ async fn collect_exec(channel: &mut Channel<russh::client::Msg>) -> Result<ExecR
 }
 
 /// Run `command` on a channel of its own on `session`, for at most `limit`.
+/// One that prints more than [`SIDE_ANSWER_MAX`] fails before that.
 ///
 /// A server allows only so many channels on a connection, so each one opened
 /// here has to be closed, also one the server grants only after the caller has
@@ -722,7 +735,7 @@ async fn exec_on(
             () = caller.closed() => None,
             outcome = async {
                 channel.exec(true, command).await?;
-                collect_exec(&mut channel).await
+                collect_exec(&mut channel, SIDE_ANSWER_MAX).await
             } => Some(outcome),
         };
         if let Some(outcome) = outcome {
@@ -971,6 +984,38 @@ mod tests {
         terminal_still_echoes(&mut pty, b"after the limit").await;
         let again = pty.handle.exec("echo again", LIMIT).await.expect("runs");
         assert_eq!(again.stdout, b"again\n");
+        assert_eq!(server.seen().logins(), 1);
+    }
+
+    /// A host whose start-up file prints in a loop, or one that means harm,
+    /// sends as much as the link carries until the limit is up. The answer is
+    /// held in memory, so there is an end to how much of it is taken.
+    #[tokio::test]
+    async fn a_command_that_never_stops_printing_is_dropped_before_its_limit() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+        let mut pty = open(&manager, host_id, None).await;
+
+        for endless in ["yes out", "yes err >&2"] {
+            let dropped = server.seen().cut_short();
+            let outcome = pty.handle.exec(endless, LIMIT).await;
+
+            let Err(Error::Ssh(message)) = outcome else {
+                panic!("`{endless}` has no end, got an answer");
+            };
+            assert_eq!(message, "remote command printed too much", "{endless}");
+            let told = Instant::now();
+            while server.seen().cut_short() == dropped {
+                assert!(told.elapsed() < LIMIT, "the channel was never closed");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        terminal_still_echoes(&mut pty, b"after the flood").await;
+
+        // A long answer that does end comes back whole.
+        let long = "head -c 8388608 /dev/zero";
+        let answer = pty.handle.exec(long, LIMIT).await.expect("runs");
+        assert_eq!(answer.stdout.len(), 8 << 20);
         assert_eq!(server.seen().logins(), 1);
     }
 
