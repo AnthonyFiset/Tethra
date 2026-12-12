@@ -304,6 +304,34 @@ test("a full-screen program before only: the shell's screen comes back with its 
   back.replay.close();
 });
 
+test("what an agent has written stays, also when it has ended meanwhile", async () => {
+  // The same command under the name of an agent, which draws below the prompt.
+  const agent = JSON.parse(JSON.stringify(cut.MUCH).replaceAll("late60", "claude")) as CutRecording;
+  const back = await reconnected(agent);
+  assert.equal(back.before[12], "rig@rig proj % claude");
+  assert.deepEqual(back.now.slice(0, 14), back.before.slice(0, 14));
+  assert.match(back.now[14], DIVIDER);
+  assert.deepEqual(paneBusy(back.id), { state: "idle" });
+  await goOn(back, agent);
+  assertOnTheirRows(back);
+  back.replay.close();
+});
+
+test("a frame that was cut off takes no row and no header with it", async () => {
+  for (const recording of [cut.BY3, cut.TYPED]) {
+    const whole = await reconnected(recording);
+    const back = await cutOff(recording);
+    writeTerminal(back.id, encoder.encode("\x1b[?2026h"));
+    for (const event of eventsOf(recording.drawn, recording.key)) back.connection.take(event);
+    await back.done;
+    await back.parsed();
+    assert.deepEqual(back.rows(), whole.now);
+    assert.deepEqual(back.headed(), whole.headed());
+    whole.replay.close();
+    back.replay.close();
+  }
+});
+
 test("a full-screen program after only: the shell's screen is above it", async () => {
   const back = await reconnected(cut.TUIAFTER);
   assert.deepEqual(back.now.slice(0, 14), back.before.slice(0, 14));
@@ -358,6 +386,25 @@ test("a connection that is lost again before the screen is there leaves the old 
   assert.deepEqual(back.said, ["closed"]);
   assert.deepEqual(back.rows(), back.before);
   back.replay.close();
+});
+
+test("a screen that is drawn right before the shell ends does not take the place of the old one", async () => {
+  // Before the host was asked, and while it does not answer.
+  for (const wait of [0, 250]) {
+    const back = await cutOff(cut.MUCH, { query: () => new Promise(() => undefined) });
+    for (const event of eventsOf(cut.MUCH.drawn, cut.MUCH.key)) back.connection.take(event);
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    const end = { kind: "exited", status: 0, signal: null, mux_alive: null };
+    back.connection.take({ kind: "closed", end } as TerminalEvent);
+    await back.done;
+    await back.parsed();
+    const now = back.rows();
+    assert.deepEqual(now.slice(0, 14), back.before.slice(0, 14));
+    assert.match(now[14], DIVIDER);
+    assert.ok(now.includes("line 60"));
+    assert.deepEqual(back.said, ["closed"], "nobody is left to ask for what is missing");
+    back.replay.close();
+  }
 });
 
 test("a shell that ends at once is heard out", async () => {

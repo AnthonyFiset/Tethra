@@ -16,8 +16,15 @@ import { Terminal } from "@xterm/xterm";
 import type { TerminalEvent } from "../lib/generated/TerminalEvent";
 import { muxPaneState, type PaneStateDto, terminalAck, terminalAckAll } from "../lib/ipc";
 import { deliverBlockEvent, type BlockEvent } from "../terminal/blockEvents";
-import { paneBusy, seedPromptState, sessionFullScreen, sessionScreenApp } from "../terminal/blocks";
-import { getTerminalInstance, writeTerminal } from "../terminal/registry";
+import {
+  paneBusy,
+  seedPromptState,
+  sessionFullScreen,
+  sessionHasRunningCommand,
+  sessionRunsAgentCommand,
+  sessionRunsScreenCommand,
+} from "../terminal/blocks";
+import { getTerminalInstance, resetTuiState, writeTerminal } from "../terminal/registry";
 import { REATTACH_LIMIT_MS, REATTACH_QUIET_MS, seedFromPaneState } from "./reattach";
 import {
   type PaneActivity,
@@ -80,6 +87,12 @@ function decode(base64: string): Uint8Array {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 }
 
+/** Whether a screen is drawn in `events`: tmux clears it before it does. */
+function clears(events: readonly TerminalEvent[]): boolean {
+  const output = events.map((event) => (event.kind === "data" ? atob(event.data) : "")).join("");
+  return output.includes(`${ESC}[2J`) || output.includes(`${ESC}[J`);
+}
+
 /** The rows from `top` on, and the cursor as it stands in them. */
 function screenOf(terminal: Terminal, top: number): Screen {
   const { normal } = terminal.buffer;
@@ -123,11 +136,23 @@ function shellMark(phase: BlockEvent["phase"]): BlockEvent {
   return { kind: "block", phase, exit_code: null, command: null, integration: null };
 }
 
-/** What the pane knows of its shell, from its marks or from what it was told. */
-function activityOf(sessionId: string): PaneActivity {
-  if (sessionFullScreen(sessionId) || sessionScreenApp(sessionId)) return "tui";
+/**
+ * What the pane knows of its shell, from its marks or from what it was told.
+ * `is` is what the host says it does now.
+ */
+function activityOf(sessionId: string, is: PaneActivity): PaneActivity {
   const { state } = paneBusy(sessionId);
-  return state === "idle" ? "prompt" : state;
+  if (state !== "tui" && !sessionFullScreen(sessionId)) return state === "idle" ? "prompt" : state;
+  // Where it has ended meanwhile, the picture of a pager goes with it. An agent
+  // writes below the prompt like any other command, and a frame or the mouse
+  // left on tells nothing about the rows: those are output, and output stays.
+  const picture =
+    is !== "prompt" ||
+    getTerminalInstance(sessionId)?.buffer.active.type === "alternate" ||
+    (sessionRunsScreenCommand(sessionId) && !sessionRunsAgentCommand(sessionId));
+  if (picture) return "tui";
+  if (sessionHasRunningCommand(sessionId)) return "running";
+  return state === "idle" ? "prompt" : "unknown";
 }
 
 /**
@@ -155,6 +180,8 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
   /** Counts the drawings that were waited for: only the last one is used. */
   let drawing = 0;
   let asked = false;
+  /** The new connection is over as well, and not by accident. */
+  let ended = false;
   let over = false;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
@@ -212,6 +239,8 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     // Line feeds, and no scroll sequence: only they fill the scrollback.
     if (scroll > 0) room += at(bottom) + "\n".repeat(scroll);
     write(room + at(end?.at === "row" ? end.row : 0));
+    // A frame that was cut off is over, or it would count as a full screen.
+    terminal.write("", () => resetTuiState(sessionId));
     if (end && end.at !== "cursor") deliverBlockEvent(sessionId, shellMark("commandEnd"));
     if (divider !== null) {
       const { cols } = terminal;
@@ -243,8 +272,10 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     if (!terminal) return handOn();
     // A host without tmux draws no screen, it starts one.
     const newShell = isNewShell(pane);
+    const host = pane?.state ?? "unknown";
+    const is = host === "prompt" || host === "running" || host === "tui" ? host : "unknown";
+    const was = activityOf(sessionId, is);
     if (terminal.buffer.active.type === "alternate") write(`${ESC}[?1049l`);
-    const was = activityOf(sessionId);
     const now = await drawnScreen(held, size);
     // Behind everything that the old connection brought.
     await new Promise<void>((done) => terminal.write("", done));
@@ -253,8 +284,6 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
 
     const before = screenOf(terminal, terminal.buffer.normal.baseY);
     const mark = held.find((event): event is BlockEvent => event.kind === "block")?.phase ?? null;
-    const host = pane?.state ?? "unknown";
-    const is = host === "prompt" || host === "running" || host === "tui" ? host : "unknown";
     const resized = terminal.cols !== size.cols || terminal.rows !== size.rows;
     const plan = planResync({ before, now, was, is, newShell, resized, mark });
 
@@ -272,7 +301,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     // For a pane whose shell had not said anything yet.
     const seed = pane && seedFromPaneState(pane);
     if (seed) seedPromptState(sessionId, seed);
-    if (plan.divider === "missed") options.onMissed?.({ before, now });
+    if (plan.divider === "missed" && !ended) options.onMissed?.({ before, now });
   }
 
   async function ask(): Promise<void> {
@@ -282,12 +311,16 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     const mine = drawing;
     const pane = isLive() ? await answer() : null;
     if (over || mine !== drawing) return;
+    await compare(pane, mine);
+  }
+
+  async function compare(pane: PaneStateDto | null, mine: number): Promise<void> {
     try {
       await finish(pane, mine);
     } catch (reason) {
       // Whatever went wrong with the old screen, the new one has to come.
       console.error("[tethra] the old screen could not be kept apart", reason);
-      if (!over) handOn();
+      if (!over && mine === drawing) handOn();
     }
   }
 
@@ -297,12 +330,21 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
       held.push(event);
       if (event.kind === "closed") {
         // It was gone again before the screen was whole. The old one stays as
-        // it is, and the next connection draws it anew. An end that is the
-        // shell's own may have said why.
+        // it is, and the next connection draws it anew.
         if (event.end?.kind === "lost") {
           letGo(({ kind }) => kind !== "data" && kind !== "block");
+          handOn();
+          return;
         }
-        handOn();
+        // An end that is the shell's own may have said why. Where the screen
+        // was drawn before that, it needs its room all the same. Nobody is
+        // left to be asked.
+        if (!clears(held)) return handOn();
+        ended = true;
+        asked = true;
+        drawing += 1;
+        stopWaiting();
+        void compare(null, drawing);
         return;
       }
       if (asked || event.kind !== "data") return;
