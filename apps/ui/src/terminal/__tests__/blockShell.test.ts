@@ -173,6 +173,11 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
     blocks: [ran("( sleep 0.5; echo copied one; echo copied two ) &", [0, 0], 0), ran("true", [6, 6], 0)],
     replaced: [["header", 0, 0], ["header", 6, 6], ["live", 7, 7]],
   },
+  // A right prompt that ends in a space stops two cells before the margin.
+  z35_rightspace: {
+    blocks: [ran("echo one", [0, 0], 0), left("", [2, 2]), left("ls", [3, 3]), ran("false", [4, 4], 1)],
+    replaced: [["header", 0, 0], ["blank", 2, 2], ["header", 3, 3], ["header", 4, 4], ["live", 5, 5]],
+  },
   // bash runs nothing for a comment line.
   b01_comment: {
     blocks: [left("# hello", [0, 0]), ran("echo after", [1, 1], 0)],

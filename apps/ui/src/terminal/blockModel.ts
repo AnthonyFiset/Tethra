@@ -163,12 +163,17 @@ function beforeRightPrompt(
 
 /** The ways the text of a row may be read as part of a command line; none
  * for a blank row. */
-function readingsOf(grid: GridReader, row: number, fromCol: number): string[] {
+function readingsOf(
+  grid: GridReader,
+  row: number,
+  fromCol: number,
+  right: RightPrompt | null | undefined,
+): string[] {
   const all = squeeze(grid.rowText(row, fromCol));
   if (all === "") return [];
   const readings = [all];
-  const right = rightPromptCol(grid, row, fromCol);
-  if (right !== null) readings.push(squeeze(grid.rowText(row, fromCol, true, right)));
+  const end = beforeRightPrompt(grid, row, fromCol, right) ?? rightPromptCol(grid, row, fromCol);
+  if (end !== null) readings.push(squeeze(grid.rowText(row, fromCol, true, end)));
   // bash joins lines that end in a backslash and reports them without it.
   if (all.endsWith("\\")) readings.push(all.slice(0, -1));
   return readings;
@@ -209,6 +214,7 @@ export function flowMatch(
   text: string,
   before: ((prefix: string) => boolean) | null,
   cut = false,
+  right?: RightPrompt | null,
 ): number | null {
   const gaps = gapsOf(text);
   const total = squeeze(text).length;
@@ -216,7 +222,7 @@ export function flowMatch(
   let mayBreak = true;
   for (let row = startRow; row <= maxRow; row++) {
     const first = row === startRow;
-    const readings = readingsOf(grid, row, first ? startCol : 0);
+    const readings = readingsOf(grid, row, first ? startCol : 0, right);
     if (readings.length === 0) {
       if (first && !before) return null;
       continue;
@@ -391,7 +397,7 @@ export function placeCommand(grid: GridReader, input: PlacementInput): Placement
     // drawn again in another form, or its end is not known, the line is on
     // the prompt's first row, behind what is there of a prompt.
     const end = b
-      ? flowMatch(grid, b.row, b.col, maxRow, reported, null, cut)
+      ? flowMatch(grid, b.row, b.col, maxRow, reported, null, cut, input.right)
       : flowMatch(
           grid,
           aRow,
@@ -400,6 +406,7 @@ export function placeCommand(grid: GridReader, input: PlacementInput): Placement
           reported,
           (prefix) => prompt === null || prefix.length <= SHORT_PROMPT,
           cut,
+          input.right,
         );
     if (end !== null) return placed(end, b ? "shell" : "prefix");
   }

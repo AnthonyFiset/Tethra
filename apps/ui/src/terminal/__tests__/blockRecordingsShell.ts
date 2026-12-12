@@ -441,6 +441,20 @@ export const SHELL_RECORDINGS: Record<string, MarkedRecording> = {
       ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=true" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
     ],
   },
+  z35_rightspace: {
+    shell: "zsh",
+    cols: 100,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[75Cat 12:01 \x1b[84D\x1b[?2004h"],
+      ["echo one\r", "e\x08echo one\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=echo one" + K + "one\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[75Cat 12:01 \x1b[84D\x1b[?2004h"],
+      ["\r", "\x1b[?2004l\r\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[75Cat 12:01 \x1b[84D\x1b[?2004h"],
+      ["ls", "l\x08ls"],
+      ["\x03", "\x1b[?2004l\r\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[75Cat 12:01 \x1b[84D\x1b[?2004h"],
+      ["false\r", "f\x08false\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=false" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;1" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[75Cat 12:01 \x1b[84D\x1b[?2004h"],
+    ],
+  },
   b01_comment: {
     shell: "bash",
     cols: 100,
