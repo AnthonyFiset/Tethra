@@ -20,7 +20,7 @@ export const TETHRA_TMUX_CONF = [
   // Idempotent: same command each load; does not stack duplicates.
   "set-hook -g alert-bell 'run-shell \"mkdir -p \\\"$HOME/.tethra/alerts\\\"; printf bell > \\\"$HOME/.tethra/alerts/#{session_name}\\\"\"'",
   "set-hook -g alert-silence 'run-shell \"mkdir -p \\\"$HOME/.tethra/alerts\\\"; printf silence > \\\"$HOME/.tethra/alerts/#{session_name}\\\"\"'",
-].join("\n");
+];
 
 /** Dedicated socket so we never fight the user's default tmux server. */
 export const TETHRA_TMUX_SOCKET = "tethra";

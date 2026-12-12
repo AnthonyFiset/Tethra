@@ -23,6 +23,72 @@ export function muxSessionName(projectId: string): string {
 }
 
 /**
+ * Longest line the launcher types, in bytes. A shell that is still starting
+ * has its terminal collect whole lines; macOS keeps 1024 bytes of one there
+ * and drops the rest.
+ */
+const TYPED_LINE_MAX = 900;
+
+/**
+ * Longest list of lines that one statement adds to the configuration file, in
+ * bytes: small statements fill the typed lines better.
+ */
+const CONF_PIECE_MAX = 220;
+
+function byteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/**
+ * Joins shell statements into as few lines as {@link TYPED_LINE_MAX} allows.
+ * A statement that ends in a space opens a compound: the next one follows it
+ * without a `;`.
+ *
+ * Why few lines: typed text waits in the terminal's input queue, 1024 bytes
+ * at a time on macOS. At every line end bash switches the terminal from
+ * reading keys to reading lines and back, and text that arrives in between
+ * can overwrite what is still waiting, so bash runs a damaged script. That
+ * takes more text behind the line end than the queue holds. Short lines give
+ * a script of this size dozens of such line ends; long ones, filled from the
+ * last line up, give it one or two.
+ */
+function typedLines(statements: string[]): string {
+  const lines: string[] = [];
+  for (const statement of [...statements].reverse()) {
+    const joined = `${statement}${statement.endsWith(" ") ? "" : "; "}${lines[0]}`;
+    if (lines.length > 0 && byteLength(joined) <= TYPED_LINE_MAX) lines[0] = joined;
+    else lines.unshift(statement);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Quotes a path for a line that is typed. Where the locale is not UTF-8, bash
+ * takes the bytes of every character outside ASCII for keys of its line
+ * editor, so a path that has one is written in octal and read by printf.
+ */
+function typedPath(path: string): string {
+  if (/^[ -~]*$/.test(path)) return shellSingleQuote(path);
+  const codes = Array.from(new TextEncoder().encode(path), (byte) => {
+    const char = String.fromCharCode(byte);
+    return /[\w./]/.test(char) ? char : `\\${byte.toString(8).padStart(3, "0")}`;
+  });
+  return `"$(printf '${codes.join("")}')"`;
+}
+
+/** Statements that add `lines` to the file named by `$_tethra_tmux_conf`. */
+function addToConf(lines: string[]): string[] {
+  const pieces: string[] = [];
+  for (const line of lines.map(shellSingleQuote)) {
+    const last = pieces.length - 1;
+    const longer = `${pieces[last]} ${line}`;
+    if (last >= 0 && byteLength(longer) <= CONF_PIECE_MAX) pieces[last] = longer;
+    else pieces.push(line);
+  }
+  return pieces.map((piece) => `printf '%s\\n' ${piece} >> "$_tethra_tmux_conf"`);
+}
+
+/**
  * Build the lines to send into a PTY after connect.
  * Persistent agents prefer `tmux new-session -A`, then zellij, else a plain
  * launch with a stderr warning. Windows local skips POSIX mux (in-app detach
@@ -57,11 +123,13 @@ export function projectLaunchScript(options: {
     !localWindows &&
     options.muxAvailable !== false;
 
+  // The test is for dash: there a `.` that finds no file ends the typed line,
+  // and the launch may follow on the same one.
   const byokPreamble =
     options.byokEnvPath && !localWindows
       ? [
           `set -a`,
-          `. ${shellSingleQuote(options.byokEnvPath)}`,
+          `[ -f ${shellSingleQuote(options.byokEnvPath)} ] && . ${shellSingleQuote(options.byokEnvPath)}`,
           `set +a`,
           `rm -f ${shellSingleQuote(options.byokEnvPath)}`,
         ]
@@ -87,15 +155,13 @@ export function projectLaunchScript(options: {
 
   const sessionQ = shellSingleQuote(muxSessionName(options.projectId));
   const inner = argv ?? "$SHELL";
-  const socketQ = shellSingleQuote(TETHRA_TMUX_SOCKET);
-  // Heredoc body — conf has no expansions.
-  const confHeredoc = TETHRA_TMUX_CONF;
+  const tmux = `tmux -L ${TETHRA_TMUX_SOCKET}`;
 
   // Prefer a login-like PATH before probing / installing (Homebrew on macOS).
   const pathBootstrap = [
-    `for _p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/sbin "$HOME/.local/bin"; do`,
-    `  [ -d "$_p" ] || continue`,
-    `  case ":$PATH:" in *":$_p:"*) ;; *) PATH="$_p:$PATH" ;; esac`,
+    `for _p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/sbin "$HOME/.local/bin"; do `,
+    `[ -d "$_p" ] || continue`,
+    `case ":$PATH:" in *":$_p:"*) ;; *) PATH="$_p:$PATH" ;; esac`,
     `done`,
     `export PATH`,
   ];
@@ -103,48 +169,40 @@ export function projectLaunchScript(options: {
   // On remote hosts, try user-level installers before falling back (no sudo prompts).
   const ensureRemote = options.remote
     ? [
-        `if ! command -v tmux >/dev/null 2>&1 && ! command -v zellij >/dev/null 2>&1; then`,
-        `  if command -v brew >/dev/null 2>&1; then`,
-        `    echo "tethra: installing tmux via Homebrew on this host…" >&2`,
-        `    brew install tmux || true`,
-        `  fi`,
+        `if ! command -v tmux >/dev/null 2>&1 && ! command -v zellij >/dev/null 2>&1 && command -v brew >/dev/null 2>&1; then `,
+        `echo "tethra: installing tmux via Homebrew on this host..." >&2`,
+        `brew install tmux || true`,
         `fi`,
       ]
     : [];
 
-  // The script is TYPED into the shell, so every line above echoes with a
-  // PS1/PS2 in front of it. Wipe screen + scrollback right before the mux
-  // takes over — inside each branch, because the shell reads and echoes
-  // the whole compound before running any of it. Without this the echoed
-  // heredoc sat in scrollback under the agent's inline redraw and the
-  // block parser turned `done` / `export PATH` / `fi` into blocks.
-  const wipe = `  ${WIPE_SCREEN}`;
-  const cleanup = `  ${RESET_AFTER_TUI}`;
-  return [
+  // ASCII only, for the same reason as in `typedPath`: the messages too.
+  return typedLines([
     ...byokPreamble,
     ...pathBootstrap,
     ...ensureRemote,
-    `if command -v tmux >/dev/null 2>&1; then`,
-    wipe,
-    `  _tethra_tmux_conf=$(mktemp "\${TMPDIR:-/tmp}/tethra-tmux.XXXXXX") || exit 1`,
-    `  cat > "\$_tethra_tmux_conf" <<'TETHRA_TMUX_EOF'`,
-    confHeredoc,
-    `TETHRA_TMUX_EOF`,
-    `  tmux -L ${socketQ} -f "\$_tethra_tmux_conf" new-session -A -s ${sessionQ} -c ${pathQ} -- ${inner}`,
-    `  rm -f "\$_tethra_tmux_conf"`,
-    cleanup,
-    `elif command -v zellij >/dev/null 2>&1; then`,
-    wipe,
-    `  cd ${pathQ} && zellij attach -c ${sessionQ} -- ${inner}`,
-    cleanup,
-    `else`,
-    wipe,
-    `  echo "tethra: no tmux/zellij — session will not persist across disconnects" >&2`,
-    `  cd ${pathQ} && ${inner}`,
-    cleanup,
+    `_tethra_dir=${typedPath(options.path)}`,
+    // The script is TYPED into the shell, so every line of it echoes with a
+    // PS1/PS2 in front of it. The shell reads and echoes a whole compound
+    // before it runs any of it, so the wipe, as the first thing inside this
+    // one, leaves nothing of the script in the scrollback under the agent's
+    // inline redraw, and nothing the block parser could make a block of.
+    `{ `,
+    WIPE_SCREEN,
+    `if command -v tmux >/dev/null 2>&1; then `,
+    `_tethra_tmux_conf=$(mktemp "\${TMPDIR:-/tmp}/tethra-tmux.XXXXXX") || exit 1`,
+    ...addToConf(TETHRA_TMUX_CONF),
+    `${tmux} -f "$_tethra_tmux_conf" new-session -A -s ${sessionQ} -c "$_tethra_dir" -- ${inner}`,
+    `rm -f "$_tethra_tmux_conf"`,
+    `elif command -v zellij >/dev/null 2>&1; then `,
+    `cd "$_tethra_dir" && zellij attach -c ${sessionQ} -- ${inner}`,
+    `else `,
+    `echo "tethra: no tmux/zellij - session will not persist across disconnects" >&2`,
+    `cd "$_tethra_dir" && ${inner}`,
     `fi`,
-    "",
-  ].join("\n");
+    RESET_AFTER_TUI,
+    `}`,
+  ]);
 }
 
 /**
