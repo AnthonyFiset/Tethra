@@ -4,7 +4,17 @@
 // request. Nothing is compiled, so a run of the whole gate takes milliseconds.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -180,6 +190,21 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     // would skip its tests and pass.
     assert.ok(calls.includes("cargo test -p core --test shell_local --locked [TETHRA_REQUIRE_SHELLS=1]"));
     assert.equal(calls.includes("npm ci --prefix apps/ui"), false, "dependencies on disk are left alone");
+  });
+
+  test("the gate runs the tests of every crate in the workspace that has some", async (t) => {
+    const { calls } = await gate(sandbox(t));
+    const list = /^members = \[([^\]]*)\]/m.exec(readFileSync("Cargo.toml", "utf8"))?.[1] ?? "";
+    const members: string[] = list.match(/[^\s",]+/g) ?? [];
+    assert.ok(members.includes("crates/core"), "the members of the workspace were read");
+    const untested = members.filter((member) => {
+      const hasTests = readdirSync(member, { recursive: true, encoding: "utf8" })
+        .filter((file) => file.endsWith(".rs"))
+        .some((file) => /^\s*#\[(tokio::)?test\b/m.test(readFileSync(path.join(member, file), "utf8")));
+      const name = /^name = "(.+)"$/m.exec(readFileSync(path.join(member, "Cargo.toml"), "utf8"))?.[1];
+      return hasTests && !calls.some((call) => call.startsWith("cargo test ") && call.split(" ").includes(name ?? ""));
+    });
+    assert.deepEqual(untested, []);
   });
 
   test("the frontend build installs the dependencies first when there are none", async (t) => {

@@ -35,7 +35,7 @@ STEPS=(
   "css-no-tests      the built stylesheet has no class that only a test names"
   "ui-test           frontend unit tests"
   "replay-hygiene    recorded terminal sessions hold nothing private and carry the scrub's stamp"
-  "test-tethra       tests of the desktop app crate"
+  "test-tethra       tests of the desktop app crate and of the local terminal under it"
   "test-core         tests of the portable core that need no server"
   "mark-parity       the events stored with each recording are what the production parser reads"
   "test-sync-server  tests of the sync server"
@@ -171,6 +171,7 @@ step_replay_hygiene() {
 
 step_test_tethra() {
   cargo test -p tethra --locked
+  cargo test -p platform-desktop --locked
 }
 
 step_test_core() {
