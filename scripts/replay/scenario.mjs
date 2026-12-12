@@ -27,6 +27,11 @@
 //                      with "row" and "text", "includes" or "excludes"
 // Written by the recording: markKey, captured (shell and tmux versions, the
 // blob id of the hook source), scrub (the stamp), events, steps.
+//
+// Bytes that were recorded elsewhere come without a recipe: the person writes
+// the steps as well, each with "label" and "out" (base64), and where a key was
+// pressed "key" ({"key": "Enter"}), "sent" (base64) and "box". Then
+// `node scripts/replay.mjs scrub <file>` writes the rest.
 
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -93,12 +98,23 @@ export function placeBlocks(commands, blocks) {
 }
 
 export function readScenario(file) {
-  const scenario = JSON.parse(readFileSync(file, "utf8"));
+  let scenario;
+  try {
+    scenario = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(`${path.basename(file)}: not JSON: ${error.message}`);
+  }
   if (scenario.format !== FORMAT) {
     throw new Error(`${path.basename(file)}: format ${scenario.format}, this tool reads ${FORMAT}`);
   }
   return scenario;
 }
+
+/** True once the recipe was recorded: a new scenario is a head without steps. */
+export const isRecorded = (scenario) => Array.isArray(scenario.steps) && scenario.steps.length > 0;
+
+/** What to tell whoever asks for the recording of a scenario that has none. */
+export const notRecorded = (name) => `${name}: nothing is recorded yet; run: node scripts/replay.mjs capture ${name}`;
 
 const b64 = (text) => Buffer.from(text, "utf8").toString("base64");
 
@@ -141,6 +157,28 @@ function waitOf(item, defaults) {
   return wait;
 }
 
+// What an item of a recipe does, one thing each, with the fields that only
+// this kind of item has; and the fields any item may carry.
+const ITEM_KINDS = { type: [], local: [], enter: ["shift", "send"], key: ["ctrl", "alt", "shift", "send"], pty: [] };
+const ITEM_FIELDS = ["snap", "label", "box", "action", "until", "quiet", "first", "max", "pause"];
+
+/** Refuses an item of which a part would be left out of the recording unsaid. */
+function checkItem(item) {
+  const said = JSON.stringify(item);
+  const fields = item && typeof item === "object" && !Array.isArray(item) ? Object.keys(item) : [];
+  const kinds = fields.filter((field) => field in ITEM_KINDS);
+  if (kinds.length === 0 && !fields.some((field) => ["snap", "action", "pause"].includes(field))) {
+    throw new Error(`recipe: unknown item ${said}`);
+  }
+  if (kinds.length > 1) {
+    throw new Error(`recipe: item ${said} holds ${kinds.map((kind) => `"${kind}"`).join(" and ")}; one item does one thing, write them as two`);
+  }
+  const known = [...kinds, ...(ITEM_KINDS[kinds[0]] ?? []), ...ITEM_FIELDS];
+  const strange = fields.filter((field) => !known.includes(field));
+  if (strange.length > 0) throw new Error(`recipe: item ${said}: unknown field ${strange.map((field) => `"${field}"`).join(", ")}`);
+  if (item.type === "" || item.local === "") throw new Error(`recipe: item ${said} types nothing`);
+}
+
 /**
  * The steps a recipe stands for, without recorded output.
  *
@@ -177,6 +215,7 @@ export function expandRecipe(recipe) {
     });
   };
   for (const item of recipe) {
+    checkItem(item);
     if (typeof item.type === "string" || typeof item.local === "string") {
       const local = typeof item.local === "string";
       const chars = [...(local ? item.local : item.type)];

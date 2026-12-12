@@ -238,9 +238,9 @@ To add a scenario, write `apps/ui/tests/replay/scenarios/<name>.json` with
 `format`, `name`, `covers`, `shell` (`zsh` or `bash`), `via` (`direct`,
 `ssh` or `tmux`), `fixture`, `cols`, `rows`, a `recipe` (the items are
 listed in `scripts/replay/scenario.mjs`) and `expect`, then run `capture`
-on it and read `show` before committing. Prompts in fixtures spell `rig@rig`
-out: zsh and bash read the login name from the system, not from the
-environment.
+on it and read `show` before committing. `capture` names what is wrong with
+the file before it starts a shell. Prompts in fixtures spell `rig@rig` out:
+zsh and bash read the login name from the system, not from the environment.
 
 **After a change to the shell hooks**, record everything again with the one
 command `node scripts/replay.mjs capture --all`, read the diff, and run the

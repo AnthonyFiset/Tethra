@@ -4,7 +4,7 @@
 // browser: the one engine asked for is named at a path that does not exist.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -55,6 +55,26 @@ describe("node scripts/replay.mjs run", () => {
       assert.match(output, /^replay: --url must be a page on this machine: /m);
       assert.deepEqual(left, []);
     }
+  });
+
+  test("a scenario that is not recorded yet, or is not JSON, is named with what to do", (t) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "tethra-replay-root-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const dir = path.join(root, "scenarios");
+    mkdirSync(dir);
+    copyFileSync(path.join("apps", "ui", "tests", "replay", "scenarios", "plain-commands-zsh.json"), path.join(dir, "plain-commands-zsh.json"));
+    // What a person writes before the first recording: a head without steps.
+    writeFileSync(path.join(dir, "new-one.json"), JSON.stringify({ format: 1, name: "new-one", recipe: [{ type: "ls" }], expect: {} }));
+    const head = run(t, "--engine", "chrome", "--root", root, "new-one");
+    assert.equal(head.status, 1, head.output);
+    assert.match(head.output, /^replay: new-one: nothing is recorded yet; run: node scripts\/replay\.mjs capture new-one$/m);
+    writeFileSync(path.join(dir, "broken.json"), '{ "format": 1, }');
+    const broken = run(t, "--engine", "chrome", "--root", root, "broken");
+    assert.equal(broken.status, 1, broken.output);
+    assert.match(broken.output, /^replay: broken\.json: not JSON: /m);
+    // Neither is in the way of a scenario that is in order.
+    const other = run(t, "--engine", "chrome", "--root", root, "plain-commands-zsh");
+    assert.equal(other.status, 0, other.output);
   });
 
   test("a mistyped engine, option or scenario name is an error, not a run of something else", (t) => {

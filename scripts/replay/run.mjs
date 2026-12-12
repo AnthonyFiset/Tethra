@@ -26,7 +26,7 @@ import net from "node:net";
 import path from "node:path";
 
 import { judge } from "./checks.mjs";
-import { REPO, listScenarioFiles, readScenario, replayDirs, workDir } from "./scenario.mjs";
+import { REPO, isRecorded, listScenarioFiles, notRecorded, readScenario, replayDirs, workDir } from "./scenario.mjs";
 
 const PAGE_SCRIPT = path.join(REPO, "scripts", "replay", "page.js");
 const PROBE_SOURCE = path.join(REPO, "scripts", "replay", "webkit-probe.swift");
@@ -455,13 +455,16 @@ function pageArgument(scenario) {
 export async function commandRun(args) {
   const options = parseArgs(args);
   const files = listScenarioFiles(replayDirs(options.root).scenarios);
-  const scenarios = files
-    .map(readScenario)
-    .filter((scenario) => options.names.length === 0 || options.names.includes(scenario.name));
+  const nameOf = (file) => path.basename(file, ".json");
   for (const name of options.names) {
-    if (!scenarios.some((scenario) => scenario.name === name)) throw new Error(`no scenario named ${name}`);
+    if (!files.some((file) => nameOf(file) === name)) throw new Error(`no scenario named ${name}`);
   }
-  if (scenarios.length === 0) throw new Error("no scenarios to run");
+  const asked = files.filter((file) => options.names.length === 0 || options.names.includes(nameOf(file)));
+  if (asked.length === 0) throw new Error("no scenarios to run");
+  const scenarios = asked.map(readScenario);
+  scenarios.forEach((scenario, index) => {
+    if (!isRecorded(scenario)) throw new Error(notRecorded(nameOf(asked[index])));
+  });
 
   const outDir = options.out ?? path.join(workDir(), "run");
   mkdirSync(outDir, { recursive: true });

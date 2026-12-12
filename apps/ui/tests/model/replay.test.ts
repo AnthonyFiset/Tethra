@@ -201,6 +201,7 @@ test("there are scenarios to replay", () => {
 
 for (const scenario of scenarios) {
   test(`replay ${scenario.name}`, async (t) => {
+    assert.ok(scenario.steps?.length, `nothing is recorded yet; run: node scripts/replay.mjs capture ${scenario.name}`);
     const { marks, finished } = await replay(t, scenario);
 
     assert.deepEqual(marks, scenario.events, "the mock backend reads the marks the production parser reads");

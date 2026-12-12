@@ -202,6 +202,27 @@ describe("recipes and expectations", () => {
     assert.throws(() => expandRecipe([{ dance: true }]), /unknown item/);
   });
 
+  test("an item of which a part would be left out of the recording is refused", () => {
+    // The Enter of this one was never pressed, and nothing said so.
+    assert.throws(() => expandRecipe([{ type: "ls", enter: true }]), /item \{"type":"ls","enter":true\} holds "type" and "enter"; one item does one thing/);
+    assert.throws(() => expandRecipe([{ type: "ls" }, { enter: true, snaps: "after ls" }]), /unknown field "snaps"/);
+    assert.throws(() => expandRecipe([{ type: "x", ctrl: true }]), /unknown field "ctrl"/, "a field of another kind of item");
+    assert.throws(() => expandRecipe([{ type: "", snap: "nothing typed" }]), /types nothing/);
+    for (const item of ["ls", null, ["ls"]]) assert.throws(() => expandRecipe([item]), /unknown item/);
+    // Every field the format has is still taken.
+    assert.equal(
+      expandRecipe([
+        { type: "ls", quiet: 80, first: 500, max: 5000, snap: "typed", label: "the s", box: "ls" },
+        { enter: true, shift: true, send: "\n", until: "none", box: null },
+        { key: "c", ctrl: true, alt: false, shift: false, send: "\x03", until: "prompt" },
+        { pty: "q", until: "prompt" },
+        { pause: 10 },
+        { snap: "the end" },
+      ]).length,
+      7,
+    );
+  });
+
   test("\"expect.blocks\" is matched to the commands from the end", () => {
     assert.deepEqual(placeBlocks(["echo hi", "clear", "echo hi"], ["echo hi"]), [2]);
     assert.deepEqual(placeBlocks(["a", "b", "c"], ["a", "c"]), [0, 2]);
@@ -227,6 +248,7 @@ function check(root: string | null, ...more: string[]): Gate {
 
 interface Stored {
   covers: string[];
+  recipe: Record<string, unknown>[];
   markKey?: string | null;
   captured: { integration: string };
   expect: { status: string; checks: string[]; fails?: string[]; screen?: Record<string, unknown>[] };
@@ -282,6 +304,7 @@ describe("node scripts/replay.mjs check", () => {
       [/the recorded bytes changed after the scrub/, tree(t, written("one more harmless line\r\n"), false)],
       [/not scrubbed: scenario bytes are written by/, tree(t, (scenario) => delete scenario.scrub)],
       [/no "markKey"/, tree(t, (scenario) => delete scenario.markKey)],
+      [/recipe: item \{"type":"ls","enter":true\} holds "type" and "enter"/, tree(t, (scenario) => scenario.recipe.push({ type: "ls", enter: true }))],
       [/names an unknown check "looks-fine"/, tree(t, (scenario) => scenario.expect.checks.push("looks-fine"))],
       [/"expect\.checks" must name the checks to judge/, tree(t, (scenario) => (scenario.expect.checks = []))],
       [

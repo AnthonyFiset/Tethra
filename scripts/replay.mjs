@@ -43,7 +43,9 @@ import {
   TEST_MARK_KEY,
   TEST_OP_TOKEN,
   expandRecipe,
+  isRecorded,
   listScenarioFiles,
+  notRecorded,
   placeBlocks,
   readScenario,
   recordedDigest,
@@ -160,6 +162,9 @@ function commandScrub(files) {
   const identity = machineIdentity();
   for (const file of files) {
     const scenario = readScenario(file);
+    if (!isRecorded(scenario)) throw new Error(notRecorded(path.basename(file, ".json")));
+    // Bytes from elsewhere carry no mark key of the rig unless the file says so.
+    scenario.markKey ??= null;
     const counts = scrubInto(scenario, stepBytes(scenario), identity);
     writeScenario(file, scenario);
     console.log(`scrubbed ${scenario.name}: ${describeCounts(counts)}`);
@@ -196,14 +201,31 @@ function commandCapture(args) {
   const all = args.includes("--all");
   const names = args.filter((arg) => !arg.startsWith("--"));
   if (!all && names.length === 0) fail("capture needs scenario names or --all");
-  const files = selectScenarios(all ? [] : names).filter((file) => {
-    const scenario = readScenario(file);
-    if (scenario.recipe) return true;
-    console.log(`skipped ${scenario.name}: fixed bytes, no recipe to record`);
+  let failed = 0;
+  const asked = selectScenarios(all ? [] : names).filter((file) => {
+    const name = path.basename(file, ".json");
+    if (readScenario(file).recipe) return true;
+    console.log(`skipped ${name}: fixed bytes, no recipe to record`);
     return false;
   });
-  if (files.length === 0) return;
+  // What a person wrote is checked before a shell is started for it.
+  const files = asked.filter((file) => {
+    const name = path.basename(file, ".json");
+    const problems = headProblems(readScenario(file), name, FIXTURE_DIR);
+    if (problems.length === 0) return true;
+    console.error(`FAIL ${name}\n  ${problems.join("\n  ")}`);
+    failed += 1;
+    return false;
+  });
+  if (files.length > 0) failed += record(files);
+  if (failed > 0) {
+    console.error(`replay: ${failed} of ${asked.length} scenarios were not recorded`);
+    process.exit(1);
+  }
+}
 
+/** Records each of these scenarios again. Returns how many could not be recorded. */
+function record(files) {
   const work = workDir();
   const rawDir = path.join(work, "raw");
   const jobDir = path.join(work, "jobs");
@@ -251,7 +273,6 @@ function commandCapture(args) {
         startup: { until: "\\]133;B\\x07", quiet: 300, max: 15000 },
         steps: steps.map((step) => ({ label: step.label, sent: step.sent, wait: step.wait })),
       };
-      if (!existsSync(job.fixtureDir)) fail(`${scenario.name}: no fixture named ${scenario.fixture}`);
       const jobFile = path.join(jobDir, `${scenario.name}.json`);
       const rawFile = path.join(rawDir, `${scenario.name}.json`);
       writeFileSync(jobFile, JSON.stringify(job));
@@ -291,10 +312,7 @@ function commandCapture(args) {
   }
   const written = files.filter((file) => readScenario(file).scrub);
   if (written.length > 0) writeEvents(written);
-  if (failed > 0) {
-    console.error(`replay: ${failed} of ${files.length} scenarios were not recorded`);
-    process.exit(1);
-  }
+  return failed;
 }
 
 // ---------------------------------------------------------------- check
@@ -305,47 +323,28 @@ const isBase64 = (text) => typeof text === "string" && Buffer.from(text, "base64
 // data; bytes in a field this gate has not heard of would go unread.
 const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out"]);
 
-/** Problems with one scenario file; an empty list means it may be committed. */
-function scenarioProblems(file, identity, fixtures) {
+const STATUS = /^(required|known-defect:[A-Za-z0-9._-]+)$/;
+
+/** What is wrong with the part of a scenario that a person writes. */
+function headProblems(scenario, base, fixtures) {
   const problems = [];
-  let scenario;
-  try {
-    scenario = JSON.parse(readFileSync(file, "utf8"));
-  } catch (error) {
-    return [`not JSON: ${error.message}`];
-  }
-  const base = path.basename(file, ".json");
   if (scenario.format !== FORMAT) problems.push(`"format" is ${scenario.format}, expected ${FORMAT}`);
   if (scenario.name !== base) problems.push(`"name" is ${JSON.stringify(scenario.name)}, the file is ${base}.json`);
   if (!/^[a-z0-9][a-z0-9-]*$/.test(base)) problems.push("the name must be lower-case letters, digits and dashes");
-  if (!Array.isArray(scenario.steps) || scenario.steps.length === 0) {
-    problems.push('no recorded "steps": record it with `node scripts/replay.mjs capture`');
-    return problems;
-  }
-  scenario.steps.forEach((step, index) => {
-    if (!isBase64(step.out ?? "")) problems.push(`step ${index}: "out" is not base64`);
-    if (!isBase64(step.sent ?? "")) problems.push(`step ${index}: "sent" is not base64`);
-    for (const field of Object.keys(step)) {
-      if (!STEP_FIELDS.has(field)) problems.push(`step ${index}: unknown field ${JSON.stringify(field)}; only "sent" and "out" are decoded and read`);
-    }
-  });
-  if (problems.length > 0) return problems;
-  if (!Number.isInteger(scenario.cols) || !Number.isInteger(scenario.rows)) problems.push('"cols" and "rows" must be whole numbers');
+  if (![scenario.cols, scenario.rows].every((size) => Number.isInteger(size) && size > 0)) problems.push('"cols" and "rows" must be whole numbers');
   if (scenario.recipe) {
     if (!["zsh", "bash"].includes(scenario.shell)) problems.push(`unknown "shell" ${JSON.stringify(scenario.shell)}`);
     if (!["direct", "ssh", "tmux"].includes(scenario.via)) problems.push(`unknown "via" ${JSON.stringify(scenario.via)}`);
-    if (!existsSync(path.join(fixtures, String(scenario.fixture)))) problems.push(`no fixture named ${JSON.stringify(scenario.fixture)}`);
-    if (!/^[0-9a-f]{40}$/.test(scenario.captured?.integration ?? "")) problems.push('"captured.integration" is not a git blob id');
+    if (!scenario.fixture || !existsSync(path.join(fixtures, String(scenario.fixture)))) problems.push(`no fixture named ${JSON.stringify(scenario.fixture)}`);
+    try {
+      expandRecipe(scenario.recipe);
+    } catch (error) {
+      problems.push(error.message);
+    }
   }
-  if (!("markKey" in scenario)) problems.push('no "markKey" (the fixed test key, or null for bytes recorded without one)');
-  else if (scenario.markKey !== null && scenario.markKey !== TEST_MARK_KEY) problems.push('"markKey" is not the fixed test key');
   const expect = scenario.expect ?? {};
-  if (!/^(required|known-defect:[A-Za-z0-9._-]+)$/.test(expect.status ?? "")) {
-    problems.push('"expect.status" must be "required" or "known-defect:<id>"');
-  }
-  if ("model" in expect && !/^(required|known-defect:[A-Za-z0-9._-]+)$/.test(expect.model)) {
-    problems.push('"expect.model" must be "required" or "known-defect:<id>"');
-  }
+  if (!STATUS.test(expect.status ?? "")) problems.push('"expect.status" must be "required" or "known-defect:<id>"');
+  if ("model" in expect && !STATUS.test(expect.model)) problems.push('"expect.model" must be "required" or "known-defect:<id>"');
   const commands = expect.commands;
   if (!Array.isArray(commands) || commands.some((command) => typeof command !== "string")) {
     problems.push('"expect.commands" must list the commands that ran');
@@ -377,6 +376,37 @@ function scenarioProblems(file, identity, fixtures) {
   } else if (!Array.isArray(fails) || fails.length === 0 || fails.some((name) => !checks.includes(name))) {
     problems.push('a known defect must name in "expect.fails" the checks of "expect.checks" that fail because of it');
   }
+  return problems;
+}
+
+/** Problems with one scenario file; an empty list means it may be committed. */
+function scenarioProblems(file, identity, fixtures) {
+  let scenario;
+  try {
+    scenario = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    return [`not JSON: ${error.message}`];
+  }
+  const problems = headProblems(scenario, path.basename(file, ".json"), fixtures);
+  if (!isRecorded(scenario)) {
+    problems.push('no recorded "steps": record it with `node scripts/replay.mjs capture`');
+    return problems;
+  }
+  let readable = true;
+  scenario.steps.forEach((step, index) => {
+    for (const field of ["out", "sent"]) {
+      if (isBase64(step[field] ?? "")) continue;
+      problems.push(`step ${index}: "${field}" is not base64`);
+      readable = false;
+    }
+    for (const field of Object.keys(step)) {
+      if (!STEP_FIELDS.has(field)) problems.push(`step ${index}: unknown field ${JSON.stringify(field)}; only "sent" and "out" are decoded and read`);
+    }
+  });
+  if (!readable) return problems;
+  if (scenario.recipe && !/^[0-9a-f]{40}$/.test(scenario.captured?.integration ?? "")) problems.push('"captured.integration" is not a git blob id');
+  if (!("markKey" in scenario)) problems.push('no "markKey" (the fixed test key, or null for bytes recorded without one)');
+  else if (scenario.markKey !== null && scenario.markKey !== TEST_MARK_KEY) problems.push('"markKey" is not the fixed test key');
   if (!Array.isArray(scenario.events)) problems.push('no "events" list: write it with `node scripts/replay.mjs events`');
   const stamp = scenario.scrub;
   if (!stamp || stamp.version !== SCRUB_VERSION) {
@@ -477,7 +507,8 @@ function commandShow(names) {
     const scenario = readScenario(file);
     const { steps: _steps, events, ...header } = scenario;
     console.log(JSON.stringify({ ...header, events: `${(events ?? []).length} events` }, null, 2));
-    scenario.steps.forEach((step, index) => {
+    if (!isRecorded(scenario)) console.log(notRecorded(path.basename(file, ".json")));
+    (scenario.steps ?? []).forEach((step, index) => {
       const sent = Buffer.from(step.sent ?? "", "base64");
       console.log(`--- ${index} ${step.label}${step.snap ? `  [snap: ${step.snap}]` : ""}  sent ${JSON.stringify(visible(sent))}`);
       const out = Buffer.from(step.out ?? "", "base64");
