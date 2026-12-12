@@ -38,6 +38,7 @@ mod materials;
 mod mux;
 mod native_terminal;
 mod output_pump;
+mod session_cmds;
 mod sftp;
 mod shell_integration;
 mod sync;
@@ -46,7 +47,9 @@ mod tunnel;
 mod updater;
 mod webview_chrome;
 
-const IDLE_CHECK: Duration = Duration::from_secs(30);
+/// How often the app looks whether the vault has locked by itself, and so how
+/// long sessions can stay open after it did.
+const IDLE_CHECK: Duration = Duration::from_secs(5);
 
 type Sessions = Arc<Mutex<HashMap<Uuid, PtyHandle>>>;
 type LocalSessions = Arc<Mutex<HashMap<Uuid, Box<dyn platform::LocalPtySession>>>>;
@@ -1900,7 +1903,7 @@ pub fn run() {
             // endregion: pump
 
             // region: sessions
-            mux::session_cmds::vault_note_activity,
+            session_cmds::vault_note_activity,
             // endregion: sessions
 
             // region: term-core

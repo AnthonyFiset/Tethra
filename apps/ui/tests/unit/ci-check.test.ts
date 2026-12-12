@@ -18,12 +18,15 @@ const SCRIPT = "scripts/ci-check.sh";
  * `cargo tree` prints $STAND_IN_TREE, the others print nothing of interest.
  * (Functions, not programs on PATH: macOS takes about 70 ms to vet a program
  * file the first time it runs, and every sandbox would bring four new ones.)
+ * A call made with $TETHRA_REQUIRE_SHELLS set says so at the end of its line.
  */
 const STAND_INS = `
 stand_in() {
-  printf '%s\\n' "$*" >> "$STAND_IN_LOG"
-  if [ "$*" = "\${STAND_IN_FAIL:-}" ]; then
-    echo "stand-in: failing as asked: $*" >&2
+  local call="$*"
+  [ -z "\${TETHRA_REQUIRE_SHELLS:-}" ] || call="$call [TETHRA_REQUIRE_SHELLS=$TETHRA_REQUIRE_SHELLS]"
+  printf '%s\\n' "$call" >> "$STAND_IN_LOG"
+  if [ "$call" = "\${STAND_IN_FAIL:-}" ]; then
+    echo "stand-in: failing as asked: $call" >&2
     return 1
   fi
   case "$*" in
@@ -47,6 +50,16 @@ function write(root: string, file: string, content: string): void {
   writeFileSync(target, content);
 }
 
+/**
+ * A class that only tests name: one beside the code (styles.test.ts) and this
+ * one. Tailwind is told to read neither folder, so a build that holds it has
+ * read a test.
+ */
+const CLASS_ONLY_TESTS_NAME = "bg-[#c0ffee]";
+
+/** The two tests that name it, one in each folder Tailwind may not read. */
+const TESTS_NAMING_IT = ["apps/ui/src/__tests__/styles.test.ts", "apps/ui/tests/unit/ci-check.test.ts"];
+
 /** A directory laid out like the repository, in a state where every step passes. */
 function sandbox(t: TestContext): string {
   const root = mkdtempSync(path.join(os.tmpdir(), "tethra-ci-check-"));
@@ -57,6 +70,7 @@ function sandbox(t: TestContext): string {
   write(root, "apps/ui/src/lib/ipc.mock.ts", `export const mock = true;\n`);
   write(root, "apps/ui/src/App.tsx", `import { ping } from "./lib/ipc";\n`);
   write(root, "apps/ui/dist/assets/index.css", `.flex{display:flex}\n`);
+  for (const file of TESTS_NAMING_IT) write(root, file, `const CLASS = "${CLASS_ONLY_TESTS_NAME}";\n`);
   mkdirSync(path.join(root, "apps/ui/node_modules"));
   return root;
 }
@@ -160,6 +174,9 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.ok(calls.includes("cargo test -p core --test ssh_integration --locked"));
     assert.ok(calls.includes("cargo test -p tethra-sync-server --locked"));
     assert.ok(calls.includes("cargo test -p terminal-metal --locked"));
+    // A shell that is not installed fails this one, where `cargo test` alone
+    // would skip its tests and pass.
+    assert.ok(calls.includes("cargo test -p core --test shell_local --locked [TETHRA_REQUIRE_SHELLS=1]"));
     assert.equal(calls.includes("npm ci --prefix apps/ui"), false, "dependencies on disk are left alone");
   });
 
@@ -287,6 +304,35 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.equal(noBuild.status, 1, noBuild.output);
     assert.match(noBuild.stdout, /^FAIL: no stylesheet in apps\/ui\/dist\/assets: run the frontend-build step first$/m);
     assert.doesNotMatch(noBuild.output, /Tailwind plugin|No such file/);
+  });
+
+  test("a class that only a test names may not be in the stylesheet, and some test has to name it", async (t) => {
+    const step = (root: string) => gate(root, ["--step", "css-no-tests"]);
+    const clean = await step(sandbox(t));
+    assert.equal(clean.status, 0, clean.output);
+
+    // What Tailwind writes once it has read a test.
+    const shipped = sandbox(t);
+    write(shipped, "apps/ui/dist/assets/late.css", ".bg-\\[\\#c0ffee\\]{background-color:#c0ffee}\n");
+    const found = await step(shipped);
+    assert.equal(found.status, 1, `a test's class is in the stylesheet and the step passed:\n${found.output}`);
+    assert.match(found.stdout, /^FAIL: a class that only a test names is in the built stylesheet\b.*@source not/m);
+
+    const unbuilt = sandbox(t);
+    rmSync(path.join(unbuilt, "apps/ui/dist"), { recursive: true });
+    const noBuild = await step(unbuilt);
+    assert.equal(noBuild.status, 1, noBuild.output);
+    assert.match(noBuild.stdout, /^FAIL: no stylesheet in apps\/ui\/dist\/assets: run the frontend-build step first$/m);
+
+    // With the class gone from one of the folders, the step could not fail
+    // any more whatever Tailwind read there.
+    for (const file of TESTS_NAMING_IT) {
+      const blind = sandbox(t);
+      write(blind, file, "// nothing\n");
+      const run = await step(blind);
+      assert.equal(run.status, 1, `no test beside ${file} names the class and the step passed:\n${run.output}`);
+      assert.ok(run.stdout.includes(`FAIL: no test in ${path.dirname(file)} names `), run.output);
+    }
   });
 
   test("core-no-tauri fails when the dependency tree of core lists tauri, wry or tao", async (t) => {
@@ -471,6 +517,15 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
   test("the lint-test job runs every step of the gate, in order, and no check of its own", async (t) => {
     const steps = await listedSteps(sandbox(t));
     assert.deepEqual(workflowProblems(readFileSync(WORKFLOW, "utf8"), steps), []);
+  });
+
+  test("the lint-test job installs the shells that the gate does not let a machine skip", () => {
+    const job = workflowJobs(readFileSync(WORKFLOW, "utf8")).get("check");
+    assert.ok(job, "ci.yml has a job check");
+    assert.ok(job.steps.includes("test-shells"));
+    const installed = job.lines.join(" ").match(/apt-get install -y ([^:]*)/)?.[1].split(/[\s\\]+/) ?? [];
+    // bash is part of the runner's system: its every `run` is bash.
+    for (const shell of ["zsh", "tmux"]) assert.ok(installed.includes(shell), `${shell} is not in: ${installed.join(" ")}`);
   });
 
   test("the macos-terminal job runs, on macOS, the steps that reach code only macOS compiles", () => {

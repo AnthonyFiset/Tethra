@@ -13,6 +13,7 @@ import {
 } from "./registry";
 import {
   attachNativeMetalSession,
+  hideNativeMetalSession,
   isNativeMetalSession,
   syncNativeMetalFrame,
 } from "./nativeMetal";
@@ -117,7 +118,7 @@ export function TerminalView({
         observer.disconnect();
         window.removeEventListener("resize", syncFrame);
         if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
-        syncNativeMetalFrame(sessionId, container, false, 0);
+        hideNativeMetalSession(sessionId);
       };
     }
 

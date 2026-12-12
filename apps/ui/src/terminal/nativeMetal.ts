@@ -416,12 +416,24 @@ function measureRect(
   topInsetPx: number,
 ): NativeTerminalRect {
   const box = container.getBoundingClientRect();
-  const inset = Math.max(0, topInsetPx);
+  let { left, right, bottom } = box;
+  let top = box.top + Math.max(0, topInsetPx);
+  // The view lies over the page and hides what is under it. The line around
+  // the focused pane of a split is drawn on the pane's outermost pixel, so
+  // the view stays inside it.
+  const pane = container.closest("[data-split-pane]");
+  if (pane) {
+    const edge = pane.getBoundingClientRect();
+    left = Math.max(left, edge.left + 1);
+    top = Math.max(top, edge.top + 1);
+    right = Math.min(right, edge.right - 1);
+    bottom = Math.min(bottom, edge.bottom - 1);
+  }
   return {
-    x: Math.max(0, box.left),
-    y: Math.max(0, box.top + inset),
-    width: Math.max(0, box.width),
-    height: Math.max(0, box.height - inset),
+    x: Math.max(0, left),
+    y: Math.max(0, top),
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
   };
 }
 

@@ -38,7 +38,7 @@ interface PaneMarkup {
   pane: string;
   /** The cue drawn right after the pane's content, if any. */
   cue: string | undefined;
-  /** Whether the pane's box is marked as carrying the cue on its outermost pixel. */
+  /** Whether the pane's box is marked as keeping its outermost pixel for the cue. */
   marked: boolean;
 }
 
@@ -99,8 +99,18 @@ test("a zoomed pane keeps its cue; a narrow window shows one pane without one", 
     { pane: "b", cue: "focused", marked: true },
   ]);
   assert.deepEqual(panes(render(layout, { focusedId: "b", narrow: true })), [
-    { pane: "b", cue: undefined, marked: false },
+    { pane: "b", cue: undefined, marked: true },
   ]);
+});
+
+test("zooming in a narrow window changes nothing about the pane's box", () => {
+  // The box is the same size before and after, so nothing measures it again:
+  // a native view that had not left the line its pixel would stay over it.
+  const layout = split("horizontal", leaf("a"), leaf("b"));
+  const box = (zoomedId?: string) =>
+    render(layout, { focusedId: "b", narrow: true, zoomedId }).match(/^<div[^>]*>/)?.[0];
+  assert.match(box() ?? "", /\bdata-split-pane=""/);
+  assert.equal(box("b"), box());
 });
 
 test("nothing is drawn on the pane's own box, where the terminal would cover it", () => {

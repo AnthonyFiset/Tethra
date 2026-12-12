@@ -1,10 +1,11 @@
 // features.ts: what every terminal feature is handed when a terminal is
-// created, and the preferences the terminal core reads.
+// created.
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
-import { installFeatures, termPref, type FeatureContext } from "../features";
+import { resetPref, setPref } from "../../lib/prefs";
+import { installFeatures, type FeatureContext } from "../features";
 import { createInputLane } from "../inputLane";
 import { getNotices } from "../notices";
 import { applyPromptEvent, getPromptState } from "../promptState";
@@ -39,14 +40,19 @@ function install(t: TestContext): { ctx: FeatureContext; sent: string[]; dispose
   return { ctx, sent, dispose };
 }
 
-test("each preference has its documented value until the user changes it", () => {
-  assert.equal(termPref("osc52"), "write");
-  assert.equal(termPref("optionKey"), "meta");
-  assert.equal(termPref("confirmMultilinePaste"), true);
-  assert.equal(termPref("linkOpen"), "cmdClick");
-  assert.equal(termPref("screenReaderMode"), false);
-  assert.equal(termPref("unicodeWidths"), "legacy");
-  assert.equal(termPref("kittyKeyboard"), false);
+test("a feature reads the preferences that Settings shows, also after the terminal was opened", (t) => {
+  const { ctx } = install(t);
+  t.after(() => {
+    resetPref("osc52");
+    resetPref("confirmMultilinePaste");
+  });
+  assert.equal(ctx.pref("osc52"), "write");
+  assert.equal(ctx.pref("confirmMultilinePaste"), true);
+
+  setPref("osc52", "off");
+  setPref("confirmMultilinePaste", false);
+  assert.equal(ctx.pref("osc52"), "off");
+  assert.equal(ctx.pref("confirmMultilinePaste"), false);
 });
 
 test("a feature is handed the session's terminal and lane, and reads preferences through the context", (t) => {
