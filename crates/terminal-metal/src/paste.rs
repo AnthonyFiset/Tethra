@@ -29,8 +29,7 @@ const BEL: u8 = 0x07;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PasteText {
     pub text: String,
-    /// Lines the receiver gets. A trailing line end closes the last line; it
-    /// does not start another.
+    /// Lines in the text; see [`count_lines`].
     pub lines: usize,
     pub ends_with_newline: bool,
     /// How many control codes and control sequences were taken out.
@@ -44,6 +43,27 @@ impl PasteText {
     pub fn bytes(&self) -> usize {
         self.text.len()
     }
+
+    /// The part of the text that is written. A receiver that takes a paste as
+    /// one block gets all of it. One that does not never gets the line ends
+    /// at the end, so the last line waits for the user's own Enter.
+    pub fn body(&self, line_safe: bool) -> &str {
+        if line_safe {
+            &self.text
+        } else {
+            self.text.trim_end_matches('\n')
+        }
+    }
+}
+
+/// How many lines `text` holds. A line end at the very end closes the last
+/// line; it does not start another.
+pub fn count_lines(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    text.bytes().filter(|&b| b == b'\n').count() + 1
 }
 
 /// Cleans `input` for writing to a PTY.
@@ -90,16 +110,10 @@ pub fn sanitize_paste(input: &str) -> PasteText {
         removed += before - text.chars().count();
     }
 
-    let ends_with_newline = text.ends_with('\n');
-    let lines = if text.is_empty() {
-        0
-    } else {
-        text.strip_suffix('\n').unwrap_or(&text).split('\n').count()
-    };
     PasteText {
+        lines: count_lines(&text),
+        ends_with_newline: text.ends_with('\n'),
         text,
-        lines,
-        ends_with_newline,
         removed,
         had_paste_marker,
     }
@@ -226,6 +240,9 @@ pub enum PasteReason {
     Multiline,
     /// Control codes were taken out of text bound for such a receiver.
     ControlsRemoved,
+    /// Such a receiver takes a TAB in the text as the Tab key, and completion
+    /// can change what runs.
+    Tab,
     /// The text is larger than [`PASTE_CONFIRM_BYTES`].
     Large,
 }
@@ -257,10 +274,12 @@ pub struct PasteTarget {
 /// A receiver that is not line-safe treats every line end inside the text as
 /// the Enter key. More than one line is asked about unless `confirm_multiline`
 /// is off. Control codes removed from text for such a receiver are always
-/// asked about: they are the mark of a source that meant harm. So is a paste
-/// over [`PASTE_CONFIRM_BYTES`], for any receiver.
+/// asked about, because they are the mark of a source that meant harm, and so
+/// is a TAB, which it takes as the Tab key. A paste over
+/// [`PASTE_CONFIRM_BYTES`] is asked about for any receiver.
 pub fn decide_paste(paste: &PasteText, line_safe: bool, confirm_multiline: bool) -> PasteDecision {
-    if paste.bytes() == 0 {
+    let body = paste.body(line_safe);
+    if body.is_empty() {
         return PasteDecision::Empty;
     }
     if paste.bytes() > PASTE_MAX_BYTES {
@@ -268,11 +287,14 @@ pub fn decide_paste(paste: &PasteText, line_safe: bool, confirm_multiline: bool)
     }
     let mut reasons = Vec::new();
     if !line_safe {
-        if paste.lines > 1 && confirm_multiline {
+        if confirm_multiline && count_lines(body) > 1 {
             reasons.push(PasteReason::Multiline);
         }
         if paste.removed > 0 {
             reasons.push(PasteReason::ControlsRemoved);
+        }
+        if body.contains('\t') {
+            reasons.push(PasteReason::Tab);
         }
     }
     if paste.bytes() > PASTE_CONFIRM_BYTES {
@@ -288,20 +310,13 @@ pub fn decide_paste(paste: &PasteText, line_safe: bool, confirm_multiline: bool)
 /// The bytes a paste writes. Line ends become CR, which is what the Enter key
 /// sends. The markers follow `wrap` alone: a multiplexer has the mode on for
 /// its own sake and removes the markers for a pane that did not ask for them.
-///
-/// For a receiver that is not line-safe the text never ends with a line end,
-/// so the last line waits for the user's own Enter.
 pub fn encode_paste(paste: &PasteText, target: PasteTarget) -> Vec<u8> {
-    let text = if target.line_safe {
-        paste.text.as_str()
-    } else {
-        paste.text.trim_end_matches('\n')
-    };
-    let mut out = Vec::with_capacity(text.len() + 12);
+    let body = paste.body(target.line_safe);
+    let mut out = Vec::with_capacity(body.len() + 12);
     if target.wrap {
         out.extend_from_slice(b"\x1b[200~");
     }
-    out.extend(text.bytes().map(|b| if b == b'\n' { b'\r' } else { b }));
+    out.extend(body.bytes().map(|b| if b == b'\n' { b'\r' } else { b }));
     if target.wrap {
         out.extend_from_slice(b"\x1b[201~");
     }
@@ -313,8 +328,8 @@ pub fn encode_paste(paste: &PasteText, target: PasteTarget) -> Vec<u8> {
 pub enum PasteOutcome {
     /// Written to the PTY.
     Sent { bytes: usize },
-    /// Held: nothing was written. `text` is the cleaned text, which is what
-    /// the user is shown and what is pasted when they agree.
+    /// Held: nothing was written. `text` is what would be written, with LF
+    /// line ends: what the user is shown and what is pasted when they agree.
     NeedsConfirm {
         text: String,
         lines: usize,
@@ -583,6 +598,7 @@ mod tests {
                     .map(|reason| match reason {
                         PasteReason::Multiline => "multiline",
                         PasteReason::ControlsRemoved => "controlsRemoved",
+                        PasteReason::Tab => "tab",
                         PasteReason::Large => "large",
                     })
                     .collect();
@@ -708,6 +724,54 @@ mod tests {
         assert_eq!(
             decide_paste(&too_large, true, true),
             PasteDecision::TooLarge
+        );
+    }
+
+    #[test]
+    fn a_receiver_that_runs_lines_gets_no_line_end_at_the_end() {
+        use PasteDecision::{Empty, Send};
+        let body = |text: &str, line_safe| sanitize_paste(text).body(line_safe).to_owned();
+        assert_eq!(body("ls\n\n\n", false), "ls");
+        assert_eq!(body("ls\n\n\n", true), "ls\n\n\n");
+        assert_eq!(body("a\n\nb\n", false), "a\n\nb");
+        assert_eq!(body("\n\n", false), "");
+
+        let decide = |text: &str, line_safe| decide_paste(&sanitize_paste(text), line_safe, true);
+        // Nothing but line ends is nothing to such a receiver. In a block the
+        // same line ends are text.
+        assert_eq!(decide("\r\n\n", false), Empty);
+        assert_eq!(decide("\r\n\n", true), Send);
+        // The lines asked about are those that would be written.
+        assert_eq!(decide("ls\n\n\n", false), Send);
+    }
+
+    #[test]
+    fn a_tab_is_asked_about_where_it_would_be_the_tab_key() {
+        let tabbed = sanitize_paste("echo $(id)\t");
+        let asked = PasteDecision::Confirm(vec![PasteReason::Tab]);
+        assert_eq!(decide_paste(&tabbed, false, true), asked);
+        // The question about several lines being off does not switch it off.
+        assert_eq!(decide_paste(&tabbed, false, false), asked);
+        assert_eq!(decide_paste(&tabbed, true, true), PasteDecision::Send);
+        // It is asked about, not taken out.
+        assert_eq!(encode_paste(&tabbed, PLAIN), b"echo $(id)\t");
+    }
+
+    #[test]
+    fn several_reasons_to_ask_come_in_one_order() {
+        use PasteReason::{ControlsRemoved, Large, Multiline, Tab};
+        let all = sanitize_paste(&format!("a\tb\x03\n{}\n", "x".repeat(PASTE_CONFIRM_BYTES)));
+        assert_eq!(
+            decide_paste(&all, false, true),
+            PasteDecision::Confirm(vec![Multiline, ControlsRemoved, Tab, Large])
+        );
+        assert_eq!(
+            decide_paste(&all, false, false),
+            PasteDecision::Confirm(vec![ControlsRemoved, Tab, Large])
+        );
+        assert_eq!(
+            decide_paste(&all, true, true),
+            PasteDecision::Confirm(vec![Large])
         );
     }
 

@@ -1031,7 +1031,7 @@ mod probe {
             self.check(
                 "paste/held-after-hostile-output",
                 held == PasteOutcome::NeedsConfirm {
-                    text: two_lines.to_string(),
+                    text: "id\nwhoami".to_string(),
                     lines: 2,
                     removed: 0,
                     reasons: vec![PasteReason::Multiline],
@@ -1062,7 +1062,7 @@ mod probe {
                 "paste/clipboard-is-cleaned",
                 from_clipboard
                     == PasteOutcome::NeedsConfirm {
-                        text: "a \nid\n".to_string(),
+                        text: "a \nid".to_string(),
                         lines: 2,
                         removed: 3,
                         reasons: vec![PasteReason::Multiline, PasteReason::ControlsRemoved],

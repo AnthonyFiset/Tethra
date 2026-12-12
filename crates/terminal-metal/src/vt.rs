@@ -31,7 +31,8 @@ use parking_lot::Mutex;
 use crate::clipboard::{ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
 use crate::geometry::{MAX_GRID_COLS, MAX_GRID_ROWS};
 use crate::paste::{
-    PasteDecision, PasteReason, PasteTarget, PasteText, decide_paste, encode_paste, sanitize_paste,
+    PasteDecision, PasteReason, PasteTarget, count_lines, decide_paste, encode_paste,
+    sanitize_paste,
 };
 use crate::theme::{Rgba, TerminalPalette};
 
@@ -513,9 +514,12 @@ pub struct TerminalEngine {
 pub enum PastePlan {
     /// Write these bytes.
     Send(Vec<u8>),
-    /// Ask the user first, for these reasons.
+    /// Ask the user first, for these reasons. The text and its lines are
+    /// those that would be written.
     Confirm {
-        paste: PasteText,
+        text: String,
+        lines: usize,
+        removed: usize,
         reasons: Vec<PasteReason>,
     },
     /// Nothing is left to write.
@@ -907,15 +911,18 @@ impl TerminalEngine {
             PasteDecision::Confirm(reasons)
                 if reasons.iter().any(|reason| !confirmed.contains(reason)) =>
             {
-                PastePlan::Confirm { paste, reasons }
+                let length = paste.body(target.line_safe).len();
+                let mut text = paste.text;
+                text.truncate(length);
+                PastePlan::Confirm {
+                    lines: count_lines(&text),
+                    text,
+                    removed: paste.removed,
+                    reasons,
+                }
             }
             PasteDecision::Confirm(_) | PasteDecision::Send => {
-                let bytes = encode_paste(&paste, target);
-                if bytes.is_empty() {
-                    PastePlan::Empty
-                } else {
-                    PastePlan::Send(bytes)
-                }
+                PastePlan::Send(encode_paste(&paste, target))
             }
         }
     }
@@ -924,10 +931,11 @@ impl TerminalEngine {
     /// CR line ends, and inside markers when bracketed paste is on.
     pub fn format_paste(&self, text: &str) -> Vec<u8> {
         let paste = sanitize_paste(text);
-        if paste.bytes() == 0 {
+        let target = self.paste_target();
+        if paste.body(target.line_safe).is_empty() {
             return Vec::new();
         }
-        encode_paste(&paste, self.paste_target())
+        encode_paste(&paste, target)
     }
 
     // ── Search ─────────────────────────────────────────────────────────────
@@ -1573,14 +1581,15 @@ mod tests {
         // Bracketed paste off: each line would run as it arrives.
         let eng = TerminalEngine::with_defaults(80, 24);
         let text = "id\x03\nwhoami\n";
-        let PastePlan::Confirm { paste, reasons } = eng.plan_paste(text, true, &[]) else {
-            panic!("a paste of two lines with a control code was not held");
-        };
-        assert_eq!(reasons, [Multiline, ControlsRemoved]);
-        // What the user is shown is what would be sent.
         assert_eq!(
-            (paste.text.as_str(), paste.lines, paste.removed),
-            ("id\nwhoami\n", 2, 1)
+            eng.plan_paste(text, true, &[]),
+            PastePlan::Confirm {
+                // What the user is shown is what would be sent.
+                text: "id\nwhoami".into(),
+                lines: 2,
+                removed: 1,
+                reasons: vec![Multiline, ControlsRemoved],
+            }
         );
 
         assert!(matches!(
@@ -1591,9 +1600,9 @@ mod tests {
             eng.plan_paste(text, true, &[Multiline, ControlsRemoved]),
             PastePlan::Send(b"id\rwhoami".to_vec())
         );
-        // Pasting the cleaned text again asks only about what still holds.
+        // Pasting the text they were shown asks only about what still holds.
         assert!(matches!(
-            eng.plan_paste(&paste.text, true, &[]),
+            eng.plan_paste("id\nwhoami", true, &[]),
             PastePlan::Confirm { reasons, .. } if reasons == [Multiline]
         ));
         // With the question turned off, removed control codes still ask.
@@ -1614,6 +1623,27 @@ mod tests {
         assert_eq!(eng.plan_paste("\n", true, &[]), PastePlan::Empty);
         assert_eq!(eng.plan_paste("\x1b[201~", true, &[]), PastePlan::Empty);
         assert_eq!(eng.format_paste("\x1b[201~\x03"), b"");
+    }
+
+    #[test]
+    fn a_paste_with_nothing_in_it_sends_no_markers() {
+        // The terminal brackets pastes, but the receiver would run lines: it
+        // gets no line end at the end, and here that leaves nothing at all.
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.set_multiplexed(true);
+        eng.feed(b"\x1b[?2004h");
+        for text in ["", "\n", "\r\n\r\n", "\x1b[201~", "\x03\n"] {
+            assert_eq!(
+                eng.plan_paste(text, true, &[]),
+                PastePlan::Empty,
+                "{text:?}"
+            );
+            assert_eq!(eng.format_paste(text), b"", "{text:?}");
+        }
+        // A receiver that takes it as one block gets the line end.
+        eng.set_multiplexed(false);
+        assert_eq!(eng.format_paste("\n"), b"\x1b[200~\r\x1b[201~");
+        assert_eq!(eng.format_paste(""), b"");
     }
 
     /// An OSC 52 request as a program writes it: the selection it names and

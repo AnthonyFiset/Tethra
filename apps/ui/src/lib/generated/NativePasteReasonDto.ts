@@ -3,4 +3,4 @@
 /**
  * Why a paste is held until the user has agreed to it.
  */
-export type NativePasteReasonDto = "multiline" | "controlsRemoved" | "large";
+export type NativePasteReasonDto = "multiline" | "controlsRemoved" | "tab" | "large";

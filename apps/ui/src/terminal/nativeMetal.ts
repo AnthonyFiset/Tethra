@@ -85,7 +85,10 @@ let globalHandlers: NativeGlobalHandlers = {};
 /** A paste that waits for the user's word. */
 export interface NativePasteQuestion {
   sessionId: string;
-  /** The cleaned text: what is sent when the user agrees. */
+  /**
+   * The text as it is written when the user agrees: cleaned, with LF line
+   * ends. `lines` and `bytes` are its own.
+   */
   text: string;
   lines: number;
   bytes: number;
@@ -104,8 +107,8 @@ let pasteConfirm: NativePasteConfirm | null = null;
 /**
  * Names what asks the user about a paste the native engine holds back:
  * several lines bound for a shell that would run each as it arrives, text
- * that control codes were taken out of, or a very large text. Null takes it
- * away again.
+ * that control codes were taken out of or that has a TAB in it bound for the
+ * same, or a very large text. Null takes it away again.
  */
 export function setNativePasteConfirm(confirm: NativePasteConfirm | null): void {
   pasteConfirm = confirm;

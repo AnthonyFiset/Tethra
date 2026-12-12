@@ -101,10 +101,15 @@ impl SessionShared {
                 }
                 PasteOutcome::Sent { bytes: bytes.len() }
             }
-            PastePlan::Confirm { paste, reasons } => PasteOutcome::NeedsConfirm {
-                lines: paste.lines,
-                removed: paste.removed,
-                text: paste.text,
+            PastePlan::Confirm {
+                text,
+                lines,
+                removed,
+                reasons,
+            } => PasteOutcome::NeedsConfirm {
+                text,
+                lines,
+                removed,
                 reasons,
             },
             PastePlan::Empty => PasteOutcome::Empty,

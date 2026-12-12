@@ -227,11 +227,12 @@ test("the frame sync of a laid-out pane does not hide its view", () => {
 
 // ---------------------------------------------------------------- pasting
 
+/** Held: the text is what would be written, without the last line end. */
 const HELD: NativePasteOutcome = {
   kind: "needsConfirm",
-  text: "id\nwhoami\n",
+  text: "id\nwhoami",
   lines: 2,
-  bytes: 10,
+  bytes: 9,
   removed: 0,
   reasons: ["multiline"],
 };
@@ -262,12 +263,12 @@ test("a paste the engine holds back is put to the user and sent when they agree"
 
   assert.deepEqual(outcome, SENT);
   assert.deepEqual(asked, [
-    { sessionId: id, text: "id\nwhoami\n", lines: 2, bytes: 10, removed: 0, reasons: ["multiline"] },
+    { sessionId: id, text: "id\nwhoami", lines: 2, bytes: 9, removed: 0, reasons: ["multiline"] },
   ]);
-  // The second call carries the cleaned text and what the user agreed to.
+  // The second call carries the text they were shown and what they agreed to.
   assert.deepEqual(mockNativePaste.calls, [
     { sessionId: id, text: "id\x03\nwhoami\n", confirmed: [] },
-    { sessionId: id, text: "id\nwhoami\n", confirmed: ["multiline"] },
+    { sessionId: id, text: "id\nwhoami", confirmed: ["multiline"] },
   ]);
 });
 
@@ -302,14 +303,14 @@ test("a reason that turns up while the user reads is asked about too", async () 
     return true;
   });
   const large: NativePasteOutcome = { ...HELD, reasons: ["large"] };
-  const controls: NativePasteOutcome = { ...HELD, reasons: ["multiline", "controlsRemoved"] };
+  const controls: NativePasteOutcome = { ...HELD, reasons: ["multiline", "controlsRemoved", "tab"] };
   mockNativePaste.answers.push(large, controls, SENT);
 
   assert.deepEqual(await pasteNativeMetalText(id, "text"), SENT);
-  assert.deepEqual(asked, [["large"], ["multiline", "controlsRemoved"]]);
+  assert.deepEqual(asked, [["large"], ["multiline", "controlsRemoved", "tab"]]);
   assert.deepEqual(
     mockNativePaste.calls.map((call) => call.confirmed),
-    [[], ["large"], ["large", "multiline", "controlsRemoved"]],
+    [[], ["large"], ["large", "multiline", "controlsRemoved", "tab"]],
   );
 
   // An engine that never stops asking is given up on.
@@ -332,7 +333,7 @@ test("with nothing named to ask, a held paste goes ahead with its reasons", asyn
   assert.deepEqual(await pasteNativeMetalText(id, "id\nwhoami\n"), SENT);
   assert.deepEqual(mockNativePaste.calls[1], {
     sessionId: id,
-    text: "id\nwhoami\n",
+    text: "id\nwhoami",
     confirmed: ["multiline"],
   });
 });
@@ -379,7 +380,7 @@ test("a paste the view held back from its context menu is asked about here", asy
   assert.equal(asked.length, 1);
   assert.deepEqual(mockNativePaste.calls, [
     { sessionId: id, text: null, confirmed: [] },
-    { sessionId: id, text: "id\nwhoami\n", confirmed: ["multiline"] },
+    { sessionId: id, text: "id\nwhoami", confirmed: ["multiline"] },
   ]);
   bindNativeGlobalHandlers({});
 });

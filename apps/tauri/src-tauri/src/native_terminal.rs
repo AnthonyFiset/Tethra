@@ -40,6 +40,8 @@ pub enum NativePasteReasonDto {
     Multiline,
     /// Control codes were taken out of text bound for such a receiver.
     ControlsRemoved,
+    /// Such a receiver would take a TAB in the text as the Tab key.
+    Tab,
     /// The text is larger than a paste goes through unasked.
     Large,
 }
@@ -49,6 +51,7 @@ impl From<PasteReason> for NativePasteReasonDto {
         match reason {
             PasteReason::Multiline => Self::Multiline,
             PasteReason::ControlsRemoved => Self::ControlsRemoved,
+            PasteReason::Tab => Self::Tab,
             PasteReason::Large => Self::Large,
         }
     }
@@ -59,6 +62,7 @@ impl From<NativePasteReasonDto> for PasteReason {
         match reason {
             NativePasteReasonDto::Multiline => Self::Multiline,
             NativePasteReasonDto::ControlsRemoved => Self::ControlsRemoved,
+            NativePasteReasonDto::Tab => Self::Tab,
             NativePasteReasonDto::Large => Self::Large,
         }
     }
@@ -71,9 +75,9 @@ impl From<NativePasteReasonDto> for PasteReason {
 pub enum NativePasteOutcomeDto {
     /// Written to the terminal.
     Sent { bytes: usize },
-    /// Nothing was written: the user has to agree first. `text` is the
-    /// cleaned text, which is what they are shown and what is pasted when
-    /// they agree.
+    /// Nothing was written: the user has to agree first. `text` is what
+    /// would be written, with LF line ends: what they are shown and what is
+    /// pasted when they agree. `lines` and `bytes` are its own.
     NeedsConfirm {
         text: String,
         lines: usize,
@@ -544,20 +548,24 @@ mod tests {
     #[test]
     fn a_held_paste_tells_the_ui_what_to_ask() {
         let held = NativePasteOutcomeDto::from(PasteOutcome::NeedsConfirm {
-            text: "id\nwhoami\n".into(),
+            text: "id\t\nwhoami".into(),
             lines: 2,
             removed: 1,
-            reasons: vec![PasteReason::Multiline, PasteReason::ControlsRemoved],
+            reasons: vec![
+                PasteReason::Multiline,
+                PasteReason::ControlsRemoved,
+                PasteReason::Tab,
+            ],
         });
         assert_eq!(
             serde_json::to_value(&held).unwrap(),
             serde_json::json!({
                 "kind": "needsConfirm",
-                "text": "id\nwhoami\n",
+                "text": "id\t\nwhoami",
                 "lines": 2,
                 "bytes": 10,
                 "removed": 1,
-                "reasons": ["multiline", "controlsRemoved"],
+                "reasons": ["multiline", "controlsRemoved", "tab"],
             })
         );
         assert_eq!(
@@ -572,13 +580,14 @@ mod tests {
 
         // The reasons come back in the same words when the user has agreed.
         let agreed: Vec<NativePasteReasonDto> =
-            serde_json::from_str(r#"["multiline","controlsRemoved","large"]"#).unwrap();
+            serde_json::from_str(r#"["multiline","controlsRemoved","tab","large"]"#).unwrap();
         let agreed: Vec<PasteReason> = agreed.into_iter().map(Into::into).collect();
         assert_eq!(
             agreed,
             [
                 PasteReason::Multiline,
                 PasteReason::ControlsRemoved,
+                PasteReason::Tab,
                 PasteReason::Large
             ]
         );
