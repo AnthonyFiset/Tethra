@@ -201,3 +201,14 @@ fn a_name_goes_into_a_script_only_if_it_could_have_been_opened() {
         assert!(mux_name(name).is_err(), "{name:?} was accepted");
     }
 }
+
+/// The lock of the vault is checked in one place, so everything has to go past
+/// it.
+#[test]
+fn no_command_here_reaches_a_host_by_itself() {
+    let source = include_str!("mux.rs");
+    for way in [".manager", "side_exec(", ".exec(", ".exec_within("] {
+        assert!(!source.contains(way), "mux.rs uses `{way}`");
+    }
+    assert_eq!(source.matches("run_on_host(").count(), 4);
+}

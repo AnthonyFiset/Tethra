@@ -1,7 +1,9 @@
 //! Detect / install multiplexers and probe host tools (tmux, agent CLIs).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use serde::Serialize;
 use ssh_client_core::ssh::{Action, PATH_PRELUDE};
@@ -16,6 +18,8 @@ use crate::{AppState, parse_uuid, redacted_error};
 mod script_tests;
 #[path = "session_cmds.rs"]
 pub(crate) mod session_cmds;
+
+use session_cmds::{host_error, run_on_host};
 
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -380,6 +384,14 @@ fn run_local_probe(script: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// How long a host may take to say which tools it has. It reads the user's
+/// start-up files first, and some of those take their time.
+const TOOLS_PROBE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a host may take to answer a question about its tmux sessions, or
+/// to end one, including the login if there is no connection to it.
+const MUX_LIMIT: Duration = Duration::from_secs(15);
+
 /// Probe local or remote host for tmux / agent CLIs. Only reports what is missing.
 /// `commands` are extra binaries to require (e.g. `claude`, `codex`); empty entries skipped.
 #[tauri::command]
@@ -396,21 +408,15 @@ pub async fn probe_host_tools(
     let script = probe_script(&want);
 
     let stdout = if let Some(id) = host_id {
-        let host_uuid = parse_uuid(&id, "host")?;
-        state
-            .approval_gate
-            .approve(&Action::Exec {
-                host_id: host_uuid,
-                command: "probe_host_tools".into(),
-            })
-            .await
-            .map_err(redacted_error)?;
-        let result = state
-            .manager
-            .exec(host_uuid, &script)
-            .await
-            .map_err(redacted_error)?;
-        String::from_utf8_lossy(&result.stdout).into_owned()
+        let host_id = parse_uuid(&id, "host")?;
+        run_on_host(
+            &state,
+            host_id,
+            "probe_host_tools",
+            &script,
+            TOOLS_PROBE_LIMIT,
+        )
+        .await?
     } else {
         tokio::task::spawn_blocking(move || run_local_probe(&script))
             .await
@@ -597,26 +603,14 @@ pub async fn kill_mux_session(
 ) -> Result<(), String> {
     let name = mux_name(&mux_session)?;
     let script = mux_kill_script(name);
-
     if let Some(id) = host_id {
-        let host_uuid = parse_uuid(&id, "host")?;
-        state
-            .approval_gate
-            .approve(&Action::Exec {
-                host_id: host_uuid,
-                command: format!("kill_mux:{name}"),
-            })
-            .await
-            .map_err(redacted_error)?;
-        let _ = state
-            .manager
-            .exec(host_uuid, &script)
-            .await
-            .map_err(redacted_error)?;
-        Ok(())
+        let host_id = parse_uuid(&id, "host")?;
+        let what = format!("kill_mux:{name}");
+        run_on_host(&state, host_id, &what, &script, MUX_LIMIT).await?;
     } else {
-        run_local_script(&script).await.map(|_| ())
+        run_local_script(&script).await?;
     }
+    Ok(())
 }
 
 /// A script that ends the session `name` and no other.
@@ -679,6 +673,7 @@ async fn run_local_script(script: &str) -> Result<String, String> {
 }
 
 /// Drop vault Running markers whose mux session is already gone on the host.
+/// A host that does not answer keeps all of its own.
 #[tauri::command]
 pub async fn prune_stale_running_sessions(
     app: tauri::AppHandle,
@@ -688,33 +683,29 @@ pub async fn prune_stale_running_sessions(
         .repo
         .list_running_sessions()
         .await
-        .map_err(redacted_error)?;
+        .map_err(host_error)?;
     let mut removed = 0usize;
+    let mut silent = HashSet::new();
     for session in sessions {
         let Ok(name) = mux_name(&session.mux_session) else {
             continue;
         };
+        if silent.contains(&session.host_id) {
+            continue;
+        }
+        let what = format!("probe_mux:{name}");
         let script = mux_alive_script(name);
-        let answer = match state
-            .approval_gate
-            .approve(&Action::Exec {
-                host_id: session.host_id,
-                command: format!("probe_mux:{}", session.mux_session),
-            })
-            .await
-        {
-            Ok(()) => match state.manager.exec(session.host_id, &script).await {
-                Ok(result) => parse_mux_alive(&String::from_utf8_lossy(&result.stdout)),
-                Err(_) => None, // don't prune if we can't reach the host
-            },
-            Err(_) => None,
+        let answer = run_on_host(&state, session.host_id, &what, &script, MUX_LIMIT).await;
+        let Ok(stdout) = answer else {
+            silent.insert(session.host_id);
+            continue;
         };
-        if answer == Some(false) {
+        if parse_mux_alive(&stdout) == Some(false) {
             state
                 .repo
                 .end_running_session(session.id)
                 .await
-                .map_err(redacted_error)?;
+                .map_err(host_error)?;
             removed += 1;
         }
     }
@@ -886,21 +877,8 @@ pub async fn poll_session_watches(
         return Ok(vec![]);
     }
     let script = mux_watch_script(&clean);
-    let host_uuid = parse_uuid(&host_id, "host")?;
-    state
-        .approval_gate
-        .approve(&Action::Exec {
-            host_id: host_uuid,
-            command: "poll_session_watches".into(),
-        })
-        .await
-        .map_err(redacted_error)?;
-    let result = state
-        .manager
-        .exec(host_uuid, &script)
-        .await
-        .map_err(redacted_error)?;
-    let stdout = String::from_utf8_lossy(&result.stdout);
+    let host_id = parse_uuid(&host_id, "host")?;
+    let stdout = run_on_host(&state, host_id, "poll_session_watches", &script, MUX_LIMIT).await?;
     Ok(parse_watch(&stdout, &clean))
 }
 
