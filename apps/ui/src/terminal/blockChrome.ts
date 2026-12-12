@@ -236,8 +236,9 @@ const RAIL_INSET = 2;
  * Writes what a block shows now.
  *
  * The rail is a line in the left padding along a command's rows, in the colour
- * of how it ended. It covers no cell. It is a button: it names the status in
- * words and opens the block's menu, with the pointer or the keyboard.
+ * of how it ended; a line that was typed and left has a grey one. It covers no
+ * cell. It is a button: it names the status in words and opens the block's
+ * menu, with the pointer or the keyboard.
  *
  * The header is the one element that replaces the rows of a prompt and what was
  * typed at it: dim meta, then the command. Everything in it that a program

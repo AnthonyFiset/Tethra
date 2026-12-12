@@ -583,7 +583,8 @@ test("a command's status in words, for its rail", () => {
     "Failed with exit status 130 after 5s",
   );
   assert.equal(at("unknown", { exitCode: null }), "Ended. The shell did not report an exit status.");
-  assert.equal(at("none"), "");
+  assert.equal(at("none", { entry: "promptOnly" }), "Not run");
+  assert.equal(at("none", { entry: "live" }), "");
 
   assert.equal(exitTag(entry({ status: "failed", exitCode: 3 })), "exit 3");
   assert.equal(exitTag(entry({ status: "ok", exitCode: 0 })), "");

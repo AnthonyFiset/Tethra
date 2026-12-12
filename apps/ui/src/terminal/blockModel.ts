@@ -728,7 +728,7 @@ export function labelOf(
 }
 
 /** How a command ended, in words: what its status rail is called and what
- * its tooltip says. "" for an entry that ran nothing. */
+ * its tooltip says. "" for the prompt being typed at. */
 export function statusText(block: BlockChromeEntry, now: number): string {
   const { startedAt, endedAt } = block.meta;
   // A command that took no time to speak of is not timed.
@@ -750,7 +750,7 @@ export function statusText(block: BlockChromeEntry, now: number): string {
     case "unknown":
       return "Ended. The shell did not report an exit status.";
     default:
-      return "";
+      return block.entry === "promptOnly" ? "Not run" : "";
   }
 }
 
@@ -1030,6 +1030,10 @@ function planBlock(
     if (railEnd >= first && !(block.running && cursorInside(railEnd))) {
       rail = { firstRow: first, lastRow: railEnd };
     }
+  } else if (cover?.kind === "header") {
+    // A line that was typed and left: there is something to do with it, and
+    // the rail is how the keyboard gets there.
+    rail = { firstRow: first, lastRow: cover.lastRow };
   }
   if (!cover && !rail) return null;
   return { blockId: block.id, cover, rail };

@@ -413,6 +413,21 @@ test("the toolbar follows the keyboard from block to block, and what came last c
   assert.equal(toolbarOn(page), null);
 });
 
+test("a line that was typed and left is within reach of the keyboard", async (t) => {
+  const { page, replay, changed } = await open(t, "z09_empty_ctrlc");
+  await replay.play();
+  changed();
+  const [rail] = page.all(".tethra-block-rail");
+  assert.equal(rail.getAttribute("aria-label"), "Not run. Block actions");
+  assert.ok(rail.matches(".is-none"));
+  rail.focus();
+  assert.equal(toolbarOn(page), "half typed");
+  assert.deepEqual(
+    page.one(".tethra-block-tools").children.map((button) => button.getAttribute("aria-label")),
+    ["Copy command", "More"],
+  );
+});
+
 test("a button acts on the block it was pressed for, whatever moves under it meanwhile", async (t) => {
   const copied: string[] = [];
   Object.defineProperty(navigator, "clipboard", {

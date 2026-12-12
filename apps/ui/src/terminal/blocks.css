@@ -172,6 +172,12 @@
   opacity: 1;
 }
 
+/* Nothing ran. */
+.tethra-block-rail.is-none {
+  color: var(--color-line-strong);
+  opacity: 1;
+}
+
 .tethra-block-rail.is-unknown::before {
   width: 0;
   border-radius: 0;

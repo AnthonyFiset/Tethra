@@ -487,6 +487,18 @@ test("the row the cursor is on belongs to the live prompt only", async (t) => {
   }
 });
 
+test("a line that was typed and left has a rail of its own, a prompt that was left empty has none", async (t) => {
+  // Without the rail no key would reach what can be done with the line.
+  for (const [name, rails] of [
+    ["z09_empty_ctrlc", [["none", 1, 1], ["ok", 2, 3]]],
+    ["z06_histverify", [["ok", 0, 1], ["none", 2, 2], ["ok", 3, 4], ["ok", 5, 6]]],
+  ] as const) {
+    const replay = await open(t, name);
+    await replay.play();
+    assert.deepEqual(statusRails(replay.sessionId), rails, name);
+  }
+});
+
 test("Ctrl+L: the prompt is found again where it was redrawn, and cleared rows lose their header", async (t) => {
   const replay = await open(t, "z14_ctrl_l");
   await replay.playThrough("\x0c");
