@@ -147,12 +147,7 @@ impl Sink for AppSink {
     }
 
     fn native_mark(&mut self, mark: &ShellMark) {
-        // The engine still reads working directory and branch from the bytes
-        // it is fed. All it takes from a mark is that the shell is back at a
-        // prompt.
-        if back_at_a_prompt(mark) {
-            self.native.recover_at_prompt_boundary(self.session);
-        }
+        on_shell_mark(&self.native, self.session, mark);
     }
 
     fn emit(&mut self, event: TerminalEvent) {
@@ -169,6 +164,29 @@ impl Sink for AppSink {
         let state = self.app.state::<AppState>();
         is_open(self.session, &state.sessions, &state.local_sessions)
             && self.app.get_webview_window(window).is_some()
+    }
+}
+
+/// What the native engine does at a mark of the shell. This is the one place
+/// to tell it, so it needs no parser of its own for marks.
+///
+/// It is called for every mark of a session the engine draws, in the order of
+/// the output:
+///
+/// - right after [`NativeTerminalManager::feed_output`] got the bytes up to
+///   the end of the mark, and before it gets any byte after them. The cursor
+///   and the modes are those the shell printed the mark with, unless the
+///   engine holds a synchronized frame back;
+/// - before the UI hears of the mark;
+/// - with nothing but verified marks from the first one on that carries the
+///   session's key (see [`ShellMarkParser`]).
+///
+/// All the engine can be told today is that the shell is back at a prompt. It
+/// reads the working directory and the branch from the bytes itself, for
+/// display only: any program can print those.
+fn on_shell_mark(native: &NativeTerminalManager, session: Uuid, mark: &ShellMark) {
+    if back_at_a_prompt(mark) {
+        native.recover_at_prompt_boundary(session);
     }
 }
 
@@ -313,6 +331,8 @@ mod tests {
         /// Every mark the native engine was given, with how much output it
         /// had been fed before.
         native_marks: Vec<(usize, ShellMark)>,
+        /// How many marks the UI was told of.
+        ui_marks: usize,
     }
 
     impl Recorder {
@@ -369,6 +389,16 @@ mod tests {
                 self.data_events.push(data.len());
                 self.output.extend_from_slice(&data);
             } else {
+                if !["attention", "closed"].contains(&event["kind"].as_str().unwrap()) {
+                    self.ui_marks += 1;
+                    if self.native {
+                        assert_eq!(
+                            self.native_marks.len(),
+                            self.ui_marks,
+                            "the engine is told of a mark before the UI"
+                        );
+                    }
+                }
                 self.events.push((self.output.len(), event));
             }
         }
@@ -607,6 +637,101 @@ mod tests {
             ShellMark::LineReport { body: "L".into() },
         ] {
             assert!(!back_at_a_prompt(&mark), "{mark:?}");
+        }
+    }
+
+    /// A session of the native engine itself, with no window to draw in.
+    #[cfg(target_os = "macos")]
+    struct Engine {
+        native: Arc<NativeTerminalManager>,
+        session: Uuid,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Engine {
+        fn open(native: &Arc<NativeTerminalManager>) -> Self {
+            let session = Uuid::now_v7();
+            native.create_session(session, 40, 10, Default::default());
+            Self {
+                native: Arc::clone(native),
+                session,
+            }
+        }
+
+        /// What its screen shows.
+        fn text(&self) -> String {
+            self.native.recent_text(self.session, 10)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Sink for Engine {
+        fn is_native(&self) -> bool {
+            self.native.has_session(self.session)
+        }
+
+        fn feed_native(&mut self, data: &[u8]) {
+            self.native.feed_output(self.session, data);
+        }
+
+        fn native_mark(&mut self, mark: &ShellMark) {
+            on_shell_mark(&self.native, self.session, mark);
+        }
+
+        fn emit(&mut self, event: TerminalEvent) {
+            assert!(
+                !matches!(event, TerminalEvent::Data { .. }),
+                "the engine draws this session"
+            );
+        }
+
+        fn is_shown_in(&self, _window: &str) -> bool {
+            true
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_engine_is_ready_for_the_prompt_before_it_gets_it() {
+        // What programs that were stopped leave behind: the alternate screen,
+        // or a frame that says it goes on. The prompt comes in the same read.
+        let native = NativeTerminalManager::new(|_| {});
+        for (left, shown) in [
+            ("\x1b[?1049h\x1b[?25lgone", "one\n$ two"),
+            ("\x1b[?2026hlast\r\n", "one\nlast\n$ two"),
+        ] {
+            let stream = format!("one\r\n{left}\x1b]133;D;0\x07\x1b]133;A\x1b\\$ two");
+            for cut in 0..=stream.len() {
+                let mut pump = Pump::new(None);
+                let mut engine = Engine::open(&native);
+                let (first, second) = stream.as_bytes().split_at(cut);
+                pump.push(first, &mut engine);
+                pump.push(second, &mut engine);
+                assert_eq!(engine.text(), shown, "{stream:?}, cut at {cut}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_other_mark_ends_what_is_on_the_engines_screen() {
+        let native = NativeTerminalManager::new(|_| {});
+        for (mark, shown) in [
+            ("133;A", "normal"),
+            ("133;D;0", "normal"),
+            ("133;D", "normal"),
+            ("133;B", "full screen"),
+            ("133;C", "full screen"),
+            ("133;G;main", "full screen"),
+            ("7;file://h/srv", "full screen"),
+            ("7701;L", "full screen"),
+            ("0;a title", "full screen"),
+        ] {
+            let mut pump = Pump::new(None);
+            let mut engine = Engine::open(&native);
+            let stream = format!("normal\x1b[?1049h\x1b[Hfull screen\x1b]{mark}\x07");
+            pump.push(stream.as_bytes(), &mut engine);
+            assert_eq!(engine.text(), shown, "{mark}");
         }
     }
 
