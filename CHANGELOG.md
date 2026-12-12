@@ -14,6 +14,11 @@
 - **Programs cannot read the clipboard unasked:** a program in a terminal may still copy to the clipboard, and the app says so; reading it is refused unless Settings allows it.
 - **Pasted text cannot end the paste by itself:** a text could hide the marker that ends a paste and have the rest of it typed.
 - **Insert and Re-run leave a command as it was:** `echo hi >copy.txt` arrived as `echo hi opy.txt`.
+- **Re-run cannot run several lines by itself:** in a shell that does not tell a paste from typing, such as the Mac's own bash, each line of the command ran as it arrived. The app now shows every line and asks first.
+- **Copy output takes all of it:** it stopped at the last 20,000 rows and did not say so. It also works while the command runs, and the app says how many lines it copied and whether older ones had already left the scrollback.
+- **"Share block" is called "Copy block":** it goes to the clipboard and nowhere else.
+- **Commands keep their status and buttons while `ssh` or `mosh` runs:** the ones before it lost them for as long as it did.
+- **The wheel over a command's header scrolls the terminal,** and the header's tooltip shows every line of a long command.
 - **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window.
 - **Ctrl-b works in persistent tabs:** the hidden tmux kept the key for itself, so vim, less and the shell never got it, and Ctrl-b followed by c opened a second window that nothing in the app shows.
 - **zsh prompts on hosts:** options that start-up files such as oh-my-zsh set were undone, so a prompt could show the text `$(git_prompt_info)` and `auto_cd` did nothing.

@@ -222,9 +222,10 @@ nothing over a row and names no command: `no-raw-prompt`, `no-output-cover`
 and `cursor-row` fail on any header or cover, and `headers-match` asks for one
 status rail per finished command, beside its own rows and in the colour of how
 it ended, and for the exit status in words where a failed command's row has
-room. The judge reads from the recorded bytes whether the marks carry the
-scenario's key (`markKey`). Recorded again with hooks that sign, the same
-files are judged by the list above.
+room. (The duration and the time follow it where there is more room, as plain
+text over cells that are blank.) The judge reads from the recorded bytes
+whether the marks carry the scenario's key (`markKey`). Recorded again with
+hooks that sign, the same files are judged by the list above.
 
 A check that had nothing to look at fails: no check passes by not looking.
 A scenario that names no check is an `ERROR`, and an item of
@@ -362,3 +363,14 @@ and NOT WKWebView rendering (see layer 3).
 `npm run tauri dev`, then on at least one local shell AND two remote hosts:
 Warp block chrome renders, input box routes keys, quit → relaunch restores
 sessions **with content**, no raw-terminal flashes, drag/⌘K/⌘B work.
+
+What a block's buttons do, in each of those sessions:
+
+- `seq 1 300`, Copy output: 300 lines are on the clipboard, and the strip over
+  the terminal says "Copied 300 lines". While `sleep 60` runs after some
+  output, "Copy output so far" copies what is there.
+- `echo hi >copy.txt`, `sleep 1;cat README.md`, `ls -la 2>cmd.err` and a URL
+  that ends in `/cb?code=42`, then Re-run: the same text stands at the prompt,
+  and nothing runs before Enter.
+- Three lines pasted as one command, then Re-run: nothing runs. Every line can
+  be read or copied before any of it reaches the shell.
