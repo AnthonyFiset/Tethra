@@ -6,9 +6,11 @@
 import type { IMarker, Terminal } from "@xterm/xterm";
 
 import type { TerminalBlockPhase } from "../../lib/generated/TerminalBlockPhase";
+import type { TerminalEvent } from "../../lib/generated/TerminalEvent";
 import { noteSubmittedCommand, noteUserInput, queueBlockPhase } from "../blocks";
 import {
   createTerminal,
+  deliverPlace,
   disposeTerminal,
   recoverAtPromptBoundary,
   scheduleFlushBlockPhases,
@@ -218,6 +220,43 @@ export function createMarkReader(
   };
 }
 
+type PlaceEvent = Extract<TerminalEvent, { kind: "cwd" | "branch" }>;
+
+/**
+ * The same for the reports of where the shell is, `133;G` and OSC 7. A signed
+ * report names the branch, and the directory too where it has a `cwd=` field.
+ * OSC 7 is heard until a session is verified, and after that it is not.
+ */
+export function createPlaceReader(
+  key: string | null,
+): (body: string) => PlaceEvent[] {
+  let verified = false;
+  const directory = (url: string): PlaceEvent[] => {
+    const parts = /^file:\/\/([^/]*)(\/.*)$/s.exec(url);
+    if (!parts) return [];
+    const [host, path] = parts.slice(1).map(decodeCommandLine);
+    return [{ kind: "cwd", host, path, verified }];
+  };
+  return (body) => {
+    const signed = key !== null && body.endsWith(`;k=${key}`);
+    if (signed) verified = true;
+    else if (verified) return [];
+    if (body.startsWith("7;")) return directory(body.slice(2));
+    if (!body.startsWith("133;G;")) return [];
+    const [name, ...fields] = body.slice("133;G;".length).split(";");
+    const url = signed ? fields.find((field) => field.startsWith("cwd=")) : undefined;
+    return [
+      ...(url ? directory(url.slice("cwd=".length)) : []),
+      {
+        kind: "branch",
+        name: decodeCommandLine(name) || null,
+        detached: fields.includes("d=1"),
+        verified,
+      },
+    ];
+  };
+}
+
 export interface MarkedReplay {
   sessionId: string;
   terminal: Terminal;
@@ -255,19 +294,22 @@ export async function openMarkedReplay(
     onResize: () => {},
   });
   terminal.resize(recording.cols, recording.rows);
-  const read = createMarkReader(options.key === undefined ? recording.key : options.key);
+  const key = options.key === undefined ? recording.key : options.key;
+  const read = createMarkReader(key);
+  const readPlace = createPlaceReader(key);
   const clock = options.clock ?? Date.now;
   const settled = () =>
     new Promise<void>((resolve) => terminal.write("", () => resolve()));
 
   const deliver = async (stream: string): Promise<void> => {
-    const marks = /\x1b\]133;([A-D])((?:;[^\x07\x1b]*)?)(?:\x07|\x1b\\)/g;
+    const marks = /\x1b\]((?:133;([A-DG])|7(?=;))((?:;[^\x07\x1b]*)?))(?:\x07|\x1b\\)/g;
     let from = 0;
     for (const mark of stream.matchAll(marks)) {
       const upTo = mark.index + mark[0].length;
       writeTerminal(sessionId, encoder.encode(stream.slice(from, upTo)));
       from = upTo;
-      const reported = read(mark[1], mark[2]);
+      for (const event of readPlace(mark[1])) deliverPlace(sessionId, event);
+      const reported = mark[2] in PHASES ? read(mark[2], mark[3]) : null;
       if (!reported) continue;
       const event = options.amend ? options.amend(reported) : reported;
       if (event.phase === "commandEnd" || event.phase === "promptStart") {

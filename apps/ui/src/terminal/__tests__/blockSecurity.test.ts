@@ -194,12 +194,11 @@ test("a branch is named as git names it, not as a hook encodes it for the wire",
   // A `%` that encodes nothing stays, and a name is decoded once.
   assert.equal(await shown(keyed, "G;50%-off", RECORDING_KEY), "50%-off");
   assert.equal(await shown(keyed, "G;100%2525", RECORDING_KEY), "100%25");
-  // The same where the name is all that is kept of the report.
-  assert.equal(await shown(keyed, "G;feature/%E6%97%A5%E6%9C%AC%E8%AA%9E"), "feature/日本語");
-  // The first hooks send the name as it is: nothing in it is an encoding.
+  // Without the key it is not the shell that speaks.
+  assert.equal(await shown(keyed, "G;evil"), "100%25");
   const first = await open(t, "z01_tabdir", null);
   await first.play();
-  assert.equal(await shown(first, "G;100%25"), "100%25");
+  assert.equal(await shown(first, "G;feature/x"), "feature/x");
 });
 
 test("a block's buttons and menu offer nothing that needs a command the shell did not prove", async (t) => {

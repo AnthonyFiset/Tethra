@@ -5,7 +5,8 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { writeClipboardText } from "../lib/ipc";
+import { onTerminalEvent, writeClipboardText } from "../lib/ipc";
+import type { TerminalEvent } from "../lib/generated/TerminalEvent";
 import {
   getTerminalBlocksUi,
   getTerminalCopyOnSelect,
@@ -65,6 +66,13 @@ import {
   loadScrollbackSnapshot,
   saveScrollbackSnapshot,
 } from "./scrollback";
+import {
+  branchIsSigned,
+  forgetPlace,
+  notePlace,
+  shownBranch,
+  shownCwd,
+} from "./sessionPlace";
 import { createSizeHold, type Handover, type SizeHold } from "./sizeHold";
 import { SyncClearFilter } from "./syncFilter";
 import {
@@ -98,10 +106,6 @@ interface TerminalRecord {
   fitDue?: boolean;
   /** Where the cursor was when a full-screen program started inside tmux. */
   startRow?: number;
-  /** Last OSC 7 working directory, when the shell reports one. */
-  cwd?: string;
-  /** Last git branch from shell integration (OSC 133;G), when reported. */
-  gitBranch?: string;
   /** Strips ED3 inside DEC 2026 sync blocks. */
   syncFilter: SyncClearFilter;
   /** Full-screen-app signals parsed from the output stream. */
@@ -277,9 +281,9 @@ const inputHandlers = new Map<string, TerminalCallbacks>();
 export interface TerminalCallbacks {
   onInput: (data: Uint8Array) => void;
   onResize: (cols: number, rows: number) => void;
-  /** Fired when OSC 7 reports a working directory. */
+  /** The shell reports its working directory. It is for display only. */
   onCwd?: (cwd: string) => void;
-  /** Fired when shell integration reports the current git branch. */
+  /** The shell reports its git branch: empty outside a repository. */
   onGitBranch?: (branch: string) => void;
 }
 
@@ -413,29 +417,6 @@ export function createTerminal(
   });
 
   const disposables: { dispose(): void }[] = [lane];
-  disposables.push(
-    terminal.parser.registerOscHandler(7, (data) => {
-      const cwd = parseOsc7(data);
-      if (!cwd) return false;
-      const record = terminals.get(sessionId);
-      if (record) record.cwd = cwd;
-      inputHandlers.get(sessionId)?.onCwd?.(cwd);
-      return false;
-    }),
-  );
-  disposables.push(
-    terminal.parser.registerOscHandler(133, (data) => {
-      if (!data.startsWith("G;")) return false;
-      // What follows the name (a detached head, the directory, the key the
-      // shell signs with) is not part of it. An empty name says that the
-      // directory is in no repository.
-      const branch = data.slice(2).split(";")[0].trim();
-      const record = terminals.get(sessionId);
-      if (record) record.gitBranch = branch || undefined;
-      inputHandlers.get(sessionId)?.onGitBranch?.(branch);
-      return true;
-    }),
-  );
 
   // DECSET / DECRST: full-screen-app signals. Handlers return false so
   // xterm still applies the mode itself.
@@ -595,6 +576,31 @@ export function createTerminal(
   terminals.set(sessionId, record);
   return record;
 }
+
+/**
+ * The directory and the branch a session's shell reports, from the output
+ * pump, which reads them from every session's output and checks who wrote
+ * them. They change once the terminal has parsed the output before the
+ * report, like the blocks of the prompt that follows.
+ */
+export function deliverPlace(sessionId: string, event: TerminalEvent): void {
+  if (event.kind !== "cwd" && event.kind !== "branch") return;
+  if (isNativeMetalSession(sessionId)) {
+    // That engine tells the session's owner itself.
+    notePlace(sessionId, event);
+    return;
+  }
+  const terminal = getTerminalInstance(sessionId);
+  terminal?.write("", () => {
+    if (getTerminalInstance(sessionId) !== terminal) return;
+    const told = notePlace(sessionId, event);
+    const owner = inputHandlers.get(sessionId);
+    if (event.kind === "cwd") owner?.onCwd?.(told);
+    else owner?.onGitBranch?.(told);
+  });
+}
+
+void onTerminalEvent(deliverPlace).catch(() => undefined);
 
 /** Tell the PTY the size the terminal has now. */
 function sendSize(sessionId: string, record: TerminalRecord): void {
@@ -1115,18 +1121,29 @@ bindInjectGates({
   focus: focusTerminal,
 });
 
+/** The directory to show for a session. To act on one, ask `actionCwd`. */
 export function getTerminalCwd(sessionId: string): string | undefined {
   if (isNativeMetalSession(sessionId)) {
     return getNativeMetalCwd(sessionId);
   }
-  return terminals.get(sessionId)?.cwd;
+  return shownCwd(sessionId);
 }
 
 export function getTerminalGitBranch(sessionId: string): string | undefined {
   if (isNativeMetalSession(sessionId)) {
     return getNativeMetalGitBranch(sessionId);
   }
-  return terminals.get(sessionId)?.gitBranch;
+  const branch = shownBranch(sessionId);
+  return branch && encodedBranch(branch, sessionId);
+}
+
+/**
+ * The only reader, the block model, takes the name for what the shell sent
+ * and decodes it where the prompt was signed. The pump has decoded it by
+ * now, and a second decoding would turn the branch `50%25` into `50%`.
+ */
+function encodedBranch(name: string, sessionId: string): string {
+  return branchIsSigned(sessionId) ? name.replace(/[%;]/g, encodeURIComponent) : name;
 }
 
 export function getTerminalInstance(sessionId: string): Terminal | undefined {
@@ -1195,6 +1212,7 @@ export async function copyTerminalSelection(
 }
 
 export function disposeTerminal(sessionId: string): void {
+  forgetPlace(sessionId);
   if (isNativeMetalSession(sessionId)) {
     disposeNativeMetalSession(sessionId);
     // The app sets a rerun handler and a block context for every session,
@@ -1379,30 +1397,4 @@ export function onTerminalSearchResults(
     handler(event.resultIndex, event.resultCount);
   });
   return () => d.dispose();
-}
-
-/** Parse OSC 7 bodies like `file://hostname/path` or plain paths. */
-function parseOsc7(data: string): string | undefined {
-  const trimmed = data.trim();
-  if (!trimmed) return undefined;
-  if (trimmed.startsWith("file://")) {
-    try {
-      const url = new URL(trimmed);
-      let path = decodeURIComponent(url.pathname);
-      // Windows file URLs may look like /C:/Users/...
-      if (/^\/[A-Za-z]:\//.test(path)) {
-        path = path.slice(1);
-      }
-      return path || undefined;
-    } catch {
-      const slash = trimmed.indexOf("/", "file://".length);
-      if (slash === -1) return undefined;
-      try {
-        return decodeURIComponent(trimmed.slice(slash)) || undefined;
-      } catch {
-        return trimmed.slice(slash) || undefined;
-      }
-    }
-  }
-  return trimmed;
 }

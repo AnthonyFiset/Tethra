@@ -1,0 +1,90 @@
+/**
+ * Where each session is: the directory and the git branch its shell reports.
+ *
+ * Both come from the output pump's `cwd` and `branch` events, which the
+ * registry hands over here. Nothing else may set them: the bytes of a report
+ * also pass through the terminal, and any program can print them there.
+ *
+ * What is kept is what a program said, as it said it. Whoever draws it puts
+ * it through `displaySafe` first, and whoever acts on a directory asks
+ * `actionCwd`.
+ */
+
+import type { TerminalEvent } from "../lib/generated/TerminalEvent";
+
+export type PlaceEvent = Extract<TerminalEvent, { kind: "cwd" | "branch" }>;
+
+interface Place {
+  /** The last directory reported, for display. */
+  cwd?: string;
+  /** The last directory that came in a report signed with the session's key. */
+  signedCwd?: string;
+  branch?: string;
+  branchSigned?: boolean;
+}
+
+const places = new Map<string, Place>();
+
+/** The sessions whose shell the app started on this machine. */
+const local = new Set<string>();
+
+/** Keep what a report says. Returns the text its session's owner is told. */
+export function notePlace(sessionId: string, event: PlaceEvent): string {
+  let place = places.get(sessionId);
+  if (!place) places.set(sessionId, (place = {}));
+  if (event.kind === "branch") {
+    // No name: the directory is in no repository, and no label is shown.
+    place.branch = event.name || undefined;
+    place.branchSigned = event.verified;
+    return place.branch ?? "";
+  }
+  // A Windows path stands in a file URL as /C:/Users/…
+  const path = /^\/[A-Za-z]:\//.test(event.path) ? event.path.slice(1) : event.path;
+  place.cwd = path;
+  if (event.verified) place.signedCwd = path;
+  return path;
+}
+
+/** The directory a session last reported, to be shown and for nothing else. */
+export function shownCwd(sessionId: string): string | undefined {
+  return places.get(sessionId)?.cwd;
+}
+
+/** The branch a session last reported, to be shown. */
+export function shownBranch(sessionId: string): string | undefined {
+  return places.get(sessionId)?.branch;
+}
+
+/** Whether the report that named the branch was signed with the session's key. */
+export function branchIsSigned(sessionId: string): boolean {
+  return places.get(sessionId)?.branchSigned === true;
+}
+
+/**
+ * Say that a session's shell runs on this machine. Only the code that opened
+ * the session knows. Until it has said so, the session counts as a remote
+ * one, whose paths mean nothing here.
+ */
+export function setSessionLocal(sessionId: string, on: boolean): void {
+  if (on) local.add(sessionId);
+  else local.delete(sessionId);
+}
+
+/**
+ * The directory a new local shell may start in, or a path may be resolved
+ * against, because this session is in it; undefined when there is none.
+ *
+ * This is the one place that decides it. A prompt that runs `git status` in a
+ * directory runs what the repository there configures, so a directory that a
+ * printed file or a server has named must never get this far. It has to be a
+ * local session, and its own shell has to have signed the report.
+ */
+export function actionCwd(sessionId: string): string | undefined {
+  return local.has(sessionId) ? places.get(sessionId)?.signedCwd : undefined;
+}
+
+/** The session's terminal has gone. */
+export function forgetPlace(sessionId: string): void {
+  places.delete(sessionId);
+  local.delete(sessionId);
+}
