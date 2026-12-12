@@ -349,6 +349,10 @@ test("what a host has printed is never stored by the app", () => {
   assert.match(body("showSession"), /attachOutput\(sessionId, pane\.kind === "local" \? pane\.projectId : undefined\);/);
 });
 
+test("a tab that moves takes the directory of its shell with it", () => {
+  assert.match(body("tabsToGive"), /startIn: startsIn\(panes\[id\], actionCwd\)/);
+});
+
 test("a tab leaves its window only when the other one has it", () => {
   const move = body("moveActiveToNewWindow");
   const refused = move.indexOf("if (!moved) {");

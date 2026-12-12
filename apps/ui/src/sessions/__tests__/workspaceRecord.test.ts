@@ -13,6 +13,7 @@ import {
   parseRecord,
   readRecords,
   revive,
+  startsIn,
   workspaceRecord,
   writeRecord,
 } from "../workspaceRecord";
@@ -254,4 +255,13 @@ test("a tab that was opened before the notes were read keeps its session", () =>
   const closed = tabsReducer(open("mine"), { t: "closePanes", ids: ["new"], undo: { id: "u", until: 9, verdicts: {} } });
   assert.equal(closed.closed?.length, 1);
   assert.deepEqual(left(closed), ["old"]);
+});
+
+test("only a shell on this computer begins where it was", () => {
+  const { a, b, c, d } = workspace().panes;
+  const told = (): string => "/told";
+  assert.deepEqual([a, b, c, d].map((pane) => startsIn(pane, told)), [undefined, "/told", undefined, undefined]);
+  const before = { ...b, startIn: "/before" };
+  assert.equal(startsIn(before, () => undefined), "/before", "its shell has not said anything in this window yet");
+  assert.equal(startsIn({ ...before, projectId: "p1" }, told), undefined);
 });

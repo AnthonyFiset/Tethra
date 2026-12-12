@@ -172,6 +172,7 @@ import {
   leftOver,
   readRecords,
   revive,
+  startsIn,
   workspaceRecord,
   writeRecord,
 } from "./sessions/workspaceRecord";
@@ -1142,7 +1143,10 @@ function Workspace({
       tabs: () => {
         const tabs = pick();
         const { panes, active } = store.getState();
-        given = tabs.flatMap((tab) => tabPaneIds(tab).map((id) => panes[id]));
+        // The other window hears of a directory only with the next prompt.
+        given = tabs.flatMap((tab) =>
+          tabPaneIds(tab).map((id) => ({ ...panes[id], startIn: startsIn(panes[id], actionCwd) })),
+        );
         return tabs.length > 0 ? { tabs, panes: given, active } : undefined;
       },
       content: () => {

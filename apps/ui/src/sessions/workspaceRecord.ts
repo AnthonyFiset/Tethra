@@ -82,14 +82,23 @@ export function workspaceRecord(
         sessionId,
         client,
         size: facts.sizeOf(id),
-        startIn:
-          kind === "local" && !projectId
-            ? ((sessionId && facts.directoryOf(sessionId)) ?? pane.startIn)
-            : undefined,
+        startIn: startsIn(pane, facts.directoryOf),
       });
     }
   }
   return JSON.stringify({ run, tabs, panes, active: ws.active } satisfies WindowRecord);
+}
+
+/**
+ * Where a pane begins when it is opened again: the directory that its own shell
+ * on this computer has vouched for, or what is known of that from before.
+ */
+export function startsIn(
+  { kind, projectId, sessionId, startIn }: Pane,
+  directoryOf: (sessionId: string) => string | undefined,
+): string | undefined {
+  if (kind !== "local" || projectId) return undefined;
+  return (sessionId && directoryOf(sessionId)) || startIn;
 }
 
 export function writeRecord(label: string, text: string, store: Store = localStorage): void {
