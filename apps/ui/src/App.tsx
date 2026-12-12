@@ -158,6 +158,7 @@ import {
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
 import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
+import { focusSessionInputAfterEvent } from "./terminal/input/focus";
 import {
   type LayoutNode,
   leaf,
@@ -2477,6 +2478,7 @@ function Workspace({
       if (event.key === "Escape" && assistOpen) {
         event.preventDefault();
         setAssistOpen(false);
+        if (activeIdRef.current) focusSessionInputAfterEvent(activeIdRef.current);
         return;
       }
       if (event.key === "Escape" && zoomedIdRef.current) {
@@ -2992,7 +2994,10 @@ function Workspace({
                           reloadToken={assistKeysEpoch}
                           onInsert={insertAssistCommand}
                           onOpenSettings={() => openSurface("assist")}
-                          onClose={() => setAssistOpen(false)}
+                          onClose={() => {
+                            setAssistOpen(false);
+                            if (activeIdRef.current) focusSessionInputAfterEvent(activeIdRef.current);
+                          }}
                         />
                       );
                     })()}

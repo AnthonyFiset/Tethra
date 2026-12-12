@@ -5,9 +5,9 @@ import {
   clearTerminalSearch,
   findTerminalNext,
   findTerminalPrevious,
-  focusTerminal,
   onTerminalSearchResults,
 } from "./registry";
+import { focusSessionInput } from "./input/focus";
 
 interface TerminalFindBarProps {
   sessionId: string;
@@ -66,7 +66,7 @@ export function TerminalFindBar({
   function close(): void {
     clearTerminalSearch(sessionId);
     onClose();
-    focusTerminal(sessionId);
+    focusSessionInput(sessionId);
   }
 
   function next(): void {
@@ -94,7 +94,8 @@ export function TerminalFindBar({
           close();
           return;
         }
-        if (event.key === "Enter") {
+        // On a button of the bar, Enter presses that button.
+        if (event.key === "Enter" && event.target === inputRef.current) {
           event.preventDefault();
           event.stopPropagation();
           if (event.shiftKey) prev();
