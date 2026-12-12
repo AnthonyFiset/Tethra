@@ -631,96 +631,71 @@ function b64Terminal(text: string): string {
   return btoa(binary);
 }
 
+/** What the shell integration sends for a mark of a session with a key. */
+function signedMark(body: string): string {
+  return `\x1b]133;${body};k=${TEST_MARK_KEY}\x07`;
+}
+
+/** The same for a mark whose text is used for more than display: the key stands
+ * on both sides of that text, which is as long as the mark says. */
+function enclosedMark(letter: "C" | "G", text: string): string {
+  const key = `k=${TEST_MARK_KEY}`;
+  return signedMark(`${letter};${key};n=${String(text.length).padStart(6, "0")};${key};${text}`);
+}
+
+/**
+ * What a session shows when it opens: a shell that proves who it is ran a
+ * command that worked, one that failed and one with a lot of output, and a
+ * script that asked an agent waits for an answer. The marks are in the bytes, as the shell
+ * integration sends them, and are read from there as the output pump reads
+ * them: without the key there would be no block headers to look at.
+ */
 function emitMockSessionFixture(sessionId: string): void {
-  const cwdOsc = "\x1b]7;file://tethra-vm/home/anthony/srv/tethra\x07";
-  const branchOsc = "\x1b]133;G;main\x07";
-  // No leading \r\n — promptStart binds to this same line before the command.
+  const url = "file://tethra-vm/home/dev/srv/tethra";
+  // The branch once more as the first hooks send it: where the terminal reads
+  // the branch from its own stream, it takes the first field for the name.
+  const branch = `${enclosedMark("G", `main;cwd=${url}`)}\x1b]133;G;main\x07`;
   const prompt =
-    "\x1b[32manthony@tethra-vm\x1b[0m:\x1b[34m~/srv/tethra\x1b[0m$ ";
+    `\x1b]7;${url}\x07${branch}${signedMark("A;v=2;sh=bash;bp=1")}` +
+    `\x1b[32mdev@tethra-vm\x1b[0m:\x1b[34m~/srv/tethra\x1b[0m$ ${signedMark("B")}`;
 
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const scanner = new ShellMarkScanner(TEST_MARK_KEY);
-  const data = (text: string) => {
+  const send = (text: string) => {
     for (const event of pumpOutput(new TextEncoder().encode(text), scanner)) {
       emitTerminal(sessionId, event);
     }
   };
-  const block = (
-    phase: "promptStart" | "commandStart" | "outputStart" | "commandEnd",
-    exit_code: number | null = null,
-  ) => {
-    emitTerminal(sessionId, {
-      kind: "block",
-      phase,
-      exit_code,
-      command: null,
-      integration: null,
-    });
+  /** Types a command at the prompt, runs it and shows what it prints. */
+  const run = async (command: string, output: string) => {
+    await sleep(60);
+    send(command);
+    await sleep(60);
+    send(`\r\n${enclosedMark("C", `cmdline_url=${encodeURIComponent(command)}`)}${output}`);
+  };
+  /** The command ends and the shell asks for the next one. */
+  const end = async (exitCode: number, after: number) => {
+    await sleep(after);
+    send(`${signedMark(`D;${exitCode}`)}${prompt}`);
   };
 
   void (async () => {
-    await sleep(80);
-    data(`${cwdOsc}${branchOsc}`);
-    await sleep(40);
-
-    // Finished ok — A+B at prompt (matches bash integration), then command, then C/D.
-    data(`\r\n${prompt}`);
     await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("git status\r\n");
-    await sleep(80);
-    block("outputStart");
-    data("On branch main\r\nnothing to commit, working tree clean\r\n");
-    await sleep(80);
-    block("commandEnd", 0);
-
-    // Finished failed
-    await sleep(60);
-    data(`\r\n${prompt}`);
-    await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("npm test\r\n");
-    await sleep(80);
-    block("outputStart");
-    data("FAIL src/app.test.ts\r\nTests: 0 passed, 1 failed\r\n");
-    await sleep(80);
-    block("commandEnd", 1);
-
-    // Long finished block (full output visible — no collapse in v0.5)
-    await sleep(60);
-    data(`\r\n${prompt}`);
-    await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("npm install\r\n");
-    await sleep(80);
-    block("outputStart");
-    data(
-      Array.from(
-        { length: 85 },
-        (_, i) => `added package-${i + 1}@1.0.0\r\n`,
-      ).join(""),
+    send(prompt);
+    await run("git status", "On branch main\r\nnothing to commit, working tree clean\r\n");
+    await end(0, 80);
+    await run("npm test", "FAIL src/app.test.ts\r\nTests: 0 passed, 1 failed\r\n");
+    await end(1, 80);
+    await run(
+      "npm install",
+      Array.from({ length: 85 }, (_, i) => `added package-${i + 1}@1.0.0\r\n`).join(""),
     );
-    await sleep(150);
-    block("commandEnd", 0);
-
-    // Active block + agent waiting
-    await sleep(60);
-    data(`\r\n${prompt}`);
-    await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("claude\r\n");
-    await sleep(80);
-    block("outputStart");
+    // Long enough for its header to say how long it took.
+    await end(0, 1100);
+    // A script, not `claude` itself: an agent draws the whole session, and
+    // none of the blocks before it would be in view.
     // Keep buffer free of the banner copy — chrome owns that string.
-    data("Agent running — waiting for approval…\r\n");
+    await run("npm run agent", "Agent running — waiting for approval…\r\n");
     await sleep(100);
     emitTerminal(sessionId, {
       kind: "attention",

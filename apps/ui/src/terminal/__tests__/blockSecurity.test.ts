@@ -176,6 +176,12 @@ test("the fields a hook appends to its branch report never reach chrome, the mar
   assert.equal(shown(), "main");
   await replay.feed(mark("G;e30ff8b;d=1;cwd=file://rig/home/rig/a%3Bb", RECORDING_KEY));
   assert.equal(shown(), "e30ff8b");
+  // A key on both sides of the text comes before the branch: it is not one.
+  const enclosed = `main;cwd=file://rig/home/rig`;
+  await replay.feed(
+    mark(`G;k=${RECORDING_KEY};n=${String(enclosed.length).padStart(6, "0")};k=${RECORDING_KEY};${enclosed}`, RECORDING_KEY),
+  );
+  assert.ok(!JSON.stringify(getBlockChromeSnapshot(replay.sessionId)).includes(RECORDING_KEY));
   // Outside a repository there is no branch, whatever else is said.
   await replay.feed(mark("G;;cwd=file://rig/home/rig", RECORDING_KEY));
   assert.equal(shown(), undefined);

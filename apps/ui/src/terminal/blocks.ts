@@ -681,6 +681,9 @@ function lineUntouched(tracker: BlockTracker, live: LiveCycle): boolean {
 function reportedBranch(sessionId: string, verified: boolean): string | undefined {
   const raw = getTerminalGitBranch(sessionId);
   if (!raw) return undefined;
+  // A report that a key encloses starts with the key and a length. Where only
+  // its first field was kept, that is no branch.
+  if (/^(?:k=[0-9a-f]{32}|n=[0-9]{6})(?:;|$)/.test(raw)) return undefined;
   const fields = /(?:;(?:d=1|cwd=[^;]*|k=[0-9a-fA-F]*))+$/.exec(raw);
   const name = fields ? raw.slice(0, fields.index) : raw;
   return (fields || verified ? percentDecoded(name) : name) || undefined;
