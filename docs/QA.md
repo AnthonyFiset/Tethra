@@ -36,6 +36,11 @@ CI runs this script too, in the `terminal-qa` job of
 runners, a failure there does not fail the workflow: run the script locally
 before shipping a terminal change.
 
+It needs a running Docker, the ports 2222 to 2224 and the network: it pulls
+two images, installs packages into them and runs `apt`. No other run has
+bash 5, Ubuntu's own `apt` and `sudo` and a file system that is not this
+Mac's behind an ssh connection.
+
 The shell hooks have a suite of their own that needs no Docker:
 
 ```bash
@@ -54,6 +59,67 @@ to the tmux settings.**
 `scripts/ci-check.sh` and CI run it too (step `test-shells`); there a shell that
 is not installed is a failure, where the command above skips its tests and
 says so.
+
+### On a Mac without Docker
+
+```bash
+scripts/qa-rig.sh                   # everything, about a minute and a half
+scripts/qa-rig.sh zsh:: password    # only the tests whose name contains one of these
+```
+
+The Mac is its own host here: `scripts/host-rig.sh` starts the `sshd` of
+macOS, as you, on two ports of 127.0.0.1, with zsh behind the first and the
+bash 3.2 of macOS behind the second. `crates/core/tests/rig_qa.rs` opens tabs
+on both through the app's SSH client and its tmux wrapper. It asks what the
+Docker suite asks of tmux, and also that
+
+- a tab without tmux has the same marks;
+- a session survives a connection that is cut, and the app learns of the cut;
+- nothing is typed into a session when it is attached again;
+- a tmux server that runs already gets the app's settings, and its other
+  sessions go on;
+- a password is not shown, and Ctrl-C ends a program, in tmux and without it;
+- a tab, a command beside it and the file browser are on the same host.
+
+Beyond what a build needs, it asks only for tmux (`brew install tmux`). It
+does not run in a sandbox, such as coding tools run their commands in:
+neither `ps` nor `sshd` does. `scripts/ci-check.sh` runs it on macOS (step
+`rig-qa`), and so does the `macos-terminal` job. It does not take the place of
+the Docker run, for what it cannot show:
+
+- Another machine. User, programs and disk are yours, so a file that the app
+  should have copied to the host is there already. No Linux, no `apt`, no
+  `sudo`.
+- A newer bash: the one of macOS has no `PS0` and no arrays in
+  `PROMPT_COMMAND`.
+- A slow or silent network. Nothing is further away than the next process,
+  and a connection that is cut is closed: the app hears of it at once, and
+  not only when an answer fails to come.
+- Any way in but a key: no password, no jump host, no forwarded agent.
+
+Because the host is your own Mac, the rig is kept apart from what is yours.
+It lets in one key, made for it. Its sessions have a `HOME`, a `TMPDIR` and
+tmux servers of their own, in one directory, and when one turns out not to,
+nothing is run in it. It reads and writes nothing in `~/.ssh`. At the end, and
+also when you press Ctrl-C, it stops what it started, by process and never by
+name, and deletes that directory. (A program that asks the system where your
+home is, instead of reading `$HOME`, gets the real one. `ssh` does: do not run
+it in the rig.)
+
+The rig is also a host to try the app on:
+
+```bash
+scripts/host-rig.sh up              # prints the ports, the user, the key and the host key's fingerprint
+eval "$(scripts/host-rig.sh env)"   # the same as variables: TETHRA_RIG_PORT, TETHRA_RIG_KEY, ...
+scripts/host-rig.sh status          # each rig, with its connections and tmux sessions
+scripts/host-rig.sh drop [PID]      # cut all connections, or one
+scripts/host-rig.sh down
+```
+
+Every checkout has a rig and ports of its own. Ports that are taken are
+passed over; `--dir` and `--port` choose others. A run of the tests that was
+killed outright could not clean up: `status` shows what it has left, and the
+command that takes it down.
 
 ## 1a. Real Mac app drive (WKWebView + tmux + PTY truth) — REQUIRED for TUI/agent work
 
@@ -89,7 +155,7 @@ Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
 1. **Launch `claude` in a local shell**: after the first frame `screenApp` is
    true, `layout().promptPanel` is null (panel hidden), `snapshot().overlay`
    is empty, and the viewport holds ONLY the app's frame — no PS1 row, no
-   previous output bleeding through (`syncFilter` ED2 rewrite).
+   previous output bleeding through.
 2. **Project launch on a remote host**: the scrollback must NOT contain the
    typed launch script (`for _p in …`, `set -g status off`, `tethra-tmux.`)
    — `launch.ts` wipes screen + scrollback before the mux starts. Block
@@ -182,8 +248,9 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    command is running" agrees with the recording. Checks `audit-mid` (after
    every fifth step and at every named look) and `audit-end`.
 4. **Header consistency**: every finished command that is still on screen
-   shows a header with its own text and its own exit colour, on its own
-   prompt. Check `headers-match`; scenarios `plain-commands-*` (local,
+   shows a header with its own text (a long one may be cut if it ends in an
+   ellipsis) and its own exit colour, on its own prompt. Check
+   `headers-match`; scenarios `plain-commands-*` (local,
    through the SSH wrapper and inside tmux). The recorded Ubuntu `apt`
    session is not converted yet: replay it by hand, see below.
 5. **Torture replay**: not converted yet; by hand, see below.
@@ -200,19 +267,20 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    text and never a finished block's header. Check `cursor-row`; scenarios
    `qa8-retype-*`.
 9. **Output stays, whatever the program is called**: a program whose name
-   sounds full-screen but which prints inline keeps its rows. Not recorded
-   yet: feed A+B+PS1, the echo of `top -l 1`, C, six plain rows, D;0 and a
-   fresh A+B+PS1. The command row and all six rows are in the buffer after
-   the second prompt. (0.5.1 went by the name and erased them.)
-10. **A program killed in the alternate screen**: not recorded yet: feed C,
-    `ESC[?1049h` and a frame, then, with no `ESC[?1049l`, D;137 and a fresh
-    prompt. `__tethraDev.term(sid).buffer.active.type` is `normal` after that
-    prompt, and the output from before the program is still there.
+   sounds full-screen but which prints inline keeps its rows, and so does
+   the command that started it. (0.5.1 went by the name and erased them.)
+   Check `screen-text`; scenarios `qa9-inline-top-*`.
+10. **A program killed in the alternate screen**: it never sent the end of
+    that screen, and the next prompt is on the normal one all the same, with
+    the output from before the program and without its last picture. Checks
+    `screen-text`, `tui-owns-screen`; scenarios
+    `qa10-killed-in-alternate-screen-*`.
 
 Three more checks came out of building the corpus. `keys-sent`: what the UI
 sends to the shell for each key is what the recording was made with (Enter
-is a carriage return, not a line feed), and nothing goes there without a key
-except the terminal's own answers to a program. `no-output-cover`: no opaque
+is a carriage return, not a line feed), nothing goes there without a key
+except the terminal's own answers to a program, and the UI writes nothing
+into the terminal that the shell did not print. `no-output-cover`: no opaque
 chrome sits on a row that holds output. `fresh-frames` is judged for every
 replay whether the scenario names it or not.
 
@@ -275,8 +343,11 @@ path, a host name or a token ends up. Three things keep them out:
   the machine in its settings), refuses to write a recording in which a
   leak rule still fires, and stamps what it wrote. A login or host name of
   two or three letters is replaced only where it stands as a word of its
-  own, and the gate does not look for it. What was recorded before the
-  scrub stays in `target/` and is deleted once the scenario is written.
+  own, and the gate does not look for it. One of up to seven letters does
+  not count where it starts a longer word (`mark` in `market`), and the
+  example names the fixtures use (`alice`, `bob`, `carol`) never count: the
+  gate must pass for whoever runs it. What was recorded before the scrub
+  stays in `target/` and is deleted once the scenario is written.
   Bytes from elsewhere go through `node scripts/replay.mjs scrub <file>`;
   it knows the names of the machine it runs on, not of the one they came
   from, so read those with `show`.
@@ -292,19 +363,21 @@ path, a host name or a token ends up. Three things keep them out:
   escape sequences removed (a colour change in the middle of a path does
   not hide it), the bytes that were typed, and the file's own text. A file
   in the folder that is neither a scenario nor part of a fixture, and a
-  field of a recorded step that it does not know, are refused: nothing
-  would decode them. What it finds is not printed whole.
+  field that it does not know, of a scenario, its `expect` or a recorded
+  step, are refused: nothing would decode or judge them. What it finds is
+  not printed whole.
 
 To add a scenario, write `apps/ui/tests/replay/scenarios/<name>.json` with
 `format`, `name`, `covers`, `shell` (`zsh` or `bash`), `via` (`direct`,
 `ssh` or `tmux`), `fixture`, `cols`, `rows`, a `recipe` (the items are
-listed in `scripts/replay/scenario.mjs`) and `expect`, then run `capture`
-on it and read `show` before committing. `capture` names what is wrong with
-the file before it starts a shell. Prompts in fixtures spell `rig@rig` out:
-zsh and bash read the login name from the system, not from the environment.
-The size is free: a replay keeps the terminal at the recorded one, whatever
-the pane has, and lets a full-screen program have the rows of the input box
-on top, as the app does.
+listed in `scripts/replay/scenario.mjs`), `expect` and, where the shell
+needs variables of its own, `env`. Then run `capture` on it and read `show`
+before committing. `capture` names what is wrong with the file before it
+starts a shell. Prompts in fixtures spell `rig@rig` out: zsh and bash read
+the login name from the system, not from the environment. The size is free:
+a replay keeps the terminal at the recorded one, whatever the pane has, and
+lets a full-screen program have the rows of the input box on top, as the
+app does.
 
 **After a change to the shell hooks**, record everything again with the one
 command `node scripts/replay.mjs capture --all`, read the diff, and run the
