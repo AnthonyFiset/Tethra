@@ -141,29 +141,64 @@ The mock harness fakes IPC. It cannot show WKWebView paint, tmux inline
 redraws, the typed launch script echo, or the prompt panel's real focus
 routing — Claude Code "warped, lines everywhere" shipped through it. Every
 change touching agent sessions, TUI handling, the prompt panel, or block
-chrome is verified in the REAL app before it is called done:
+chrome is verified in the REAL app before it is called done.
 
 ```bash
-# terminal 1 — the app (dev build; the UI bridge is compiled in only for DEV)
-cd apps/tauri/src-tauri && npx --prefix ../../ui tauri dev
-# terminal 2 — the driver (keep it running)
-node scripts/app-drive.mjs serve
-# then, from anywhere:
-node scripts/app-drive.mjs status                      # app connected?
+node scripts/app-qa.mjs           # start the app, check it, stop it
+node scripts/app-qa.mjs --final   # and take what it cannot do yet for a failure
+```
+
+Ten checks with a real zsh, the real IPC and the real WebKit: the app unlocks
+a vault of its own, a local shell draws its first prompt, a command gets a
+block with its exact text, status and output, a failing one is marked, vim
+gives the screen back, a paste of two lines does not run unasked, Cmd+click
+opens an address, a lock and an unlock keep the tab, `exit` closes it. Each
+line is `PASS`, `FAIL` (with a picture in `target/dev/app-qa/`) or `MISSING`:
+the app says itself that it does not do this yet. A `MISSING` is never a pass.
+
+To look at anything else, start the app and drive it:
+
+```bash
+node scripts/dev-app.mjs up                            # build, start, unlock; --visible to see it
+node scripts/app-drive.mjs status                      # does the page answer?
 node scripts/app-drive.mjs eval 'return dev.sessions()'
 node scripts/app-drive.mjs snapshot <sessionId> 80     # viewport + 80 scrollback rows,
                                                        #   overlay DOM, block state
-node scripts/app-drive.mjs eval 'dev.clickText("Local terminal"); await new Promise(r=>setTimeout(r,2000)); dev.type("claude"); dev.key("Enter"); return dev.layout()'
-node scripts/app-drive.mjs shot out.png                # window pixels (needs Screen Recording
-                                                       #   permission for the terminal app)
-node scripts/app-drive.mjs keys 'text'                 # native keystrokes (Accessibility)
+node scripts/app-drive.mjs eval 'dev.clickText("Local terminal"); await new Promise(r=>setTimeout(r,2000)); dev.type("vim"); dev.key("Enter"); return dev.layout()'
+node scripts/app-drive.mjs shot out.png                # the page as WebKit draws it
+node scripts/app-qa.mjs --running                      # the ten checks on this app; closes its tabs
+node scripts/dev-app.mjs down                          # stop it, delete all it had
 ```
+
+This app is not your Tethra, and meets nothing of it:
+
+- It has its data, its vault and the home of its shells in a directory of its
+  own in `$TMPDIR`, and its secrets in memory. It does not touch the keychain,
+  your dotfiles or `~/.ssh`. So no agent is signed in there, and a program is
+  found only in the system's directories and those of Homebrew.
+- Without `--visible` nobody sees it: no Dock icon, never the active app, a
+  window that is transparent and lets clicks through. It needs no permission
+  of macOS. The clipboard, dialogs, notifications and the updater are
+  stand-ins, and an address that is opened goes into the file `opened` of the
+  directory, not to a browser. With `--visible` the window, the clipboard and
+  the dialogs are real.
+- Only the driver reaches it. The two prove to each other that they hold a
+  token from a file that only you can read, and all of it is on 127.0.0.1.
+- It ends with its launcher, and after two hours at the latest.
+- Every checkout has ports and a directory of its own (`--port`, `--dir`).
+
+A plain `tauri dev` cannot be driven any more: it has no token, so its page
+asks nobody for work. `scripts/app-drive.mjs serve` and `keys` are gone.
+
+For a host to connect to, `scripts/host-rig.sh up` makes one on this Mac.
 
 `dev` inside `eval` (see `apps/ui/src/dev/bridge.ts`): `sessions()`,
 `snapshot(id, {scrollback})`, `screenApp(id)`, `blocks(id)`, `chrome(id)`,
-`layout()`, `key(k)` / `type(text)` (dispatched to the focused element with
-keyCode, so xterm and the prompt panel both accept them), `click(sel)`,
-`clickText(text)`, `console()`.
+`blockText(id, blockId, "command" | "output")`, `caps()`, `layout()`,
+`key(k)` / `type(text)` (dispatched to the focused element with keyCode, so
+xterm and the prompt panel both accept them), `paste(text)`, `click(sel)`,
+`clickText(text)`, `clickCell(id, col, row, {metaKey})`, `lock()`, `unlock()`,
+`picture()`, `console()`.
 
 Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
 1. **Launch `claude` in a local shell**: after the first frame `screenApp` is
@@ -179,8 +214,8 @@ Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
    different keys, check that each agent has its own.
 3. **Exit the app** (`/exit`, Ctrl+C): the next shell prompt brings the
    prompt panel and block chrome back; `screenApp` false.
-4. Vault stays locked → the driver can only reach the lock screen. Never
-   use "Recover with keyring" from automation: it sets a NEW master password.
+4. Never use "Recover with keyring" from automation: it sets a NEW master
+   password.
 
 After a change to how local shells start, compare a local tab with a window of
 the system's own terminal. The prompt is the same, and so is `echo "$ZDOTDIR"`.

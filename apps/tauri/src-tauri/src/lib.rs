@@ -34,6 +34,8 @@ use uuid::Uuid;
 mod accent;
 mod app_menu;
 mod assist;
+#[cfg(all(debug_assertions, feature = "dev-profile"))]
+mod dev_profile;
 mod fonts;
 mod local_fs;
 mod materials;
@@ -1534,6 +1536,10 @@ pub(crate) fn redacted_error(error: ssh_client_core::Error) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything uses AppKit or looks for the data of a person.
+    #[cfg(all(debug_assertions, feature = "dev-profile"))]
+    dev_profile::prepare();
+
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_target(false)
@@ -1551,11 +1557,17 @@ pub fn run() {
             app.set_menu(app_menu::build(app)?)?;
             app_menu::wire_menu_events(app.handle());
             webview_chrome::harden_all_webviews(app.handle());
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            let paths = dev_profile::paths();
+            #[cfg(not(all(debug_assertions, feature = "dev-profile")))]
             let paths = Arc::new(
                 platform_desktop::DesktopAppPaths::new()
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
             let sync_settings = sync::load_settings(&paths.data_dir());
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            let secrets = dev_profile::secrets();
+            #[cfg(not(all(debug_assertions, feature = "dev-profile")))]
             let secrets: Arc<dyn platform::SecretStore> =
                 Arc::new(platform_desktop::KeyringSecretStore::new());
             let vault = Arc::new(
@@ -1712,6 +1724,9 @@ pub fn run() {
                 });
             }
 
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::start(app, &vault)?;
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1860,6 +1875,14 @@ pub fn run() {
             // endregion: metal
 
             // region: verification
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_bridge,
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_unlock,
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_picture,
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_presence,
             // endregion: verification
 
             // region: other

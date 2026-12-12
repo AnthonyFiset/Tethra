@@ -33,6 +33,7 @@ STEPS=(
   "frontend-build    the frontend type-checks and builds"
   "tailwind          the built stylesheet has its utility classes"
   "css-no-tests      the built stylesheet has no class that only a test names"
+  "release-guard     the built frontend has nothing of the test harness"
   "ui-test           frontend unit tests"
   "glyph-font        the terminal's glyph font is the one its script writes"
   "replay-hygiene    recorded terminal sessions hold nothing private and carry the scrub's stamp"
@@ -42,6 +43,7 @@ STEPS=(
   "test-platform     tests of the platform adapters: local terminals, key files"
   "test-sync-server  tests of the sync server"
   "test-metal        tests of the native terminal engine"
+  "dev-profile       the build of the app that only tests run compiles and keeps to itself"
   "test-shells       the shell hooks in real zsh and bash, on their own and in tmux"
   "rig-qa            terminal tabs over ssh and tmux, against the Mac's own sshd"
   "core-no-tauri     core does not depend on the Tauri stack"
@@ -58,9 +60,22 @@ step_clippy() {
   cargo clippy --workspace --all-targets --locked -- -D warnings
 }
 
+# `cargo test` with these arguments, for a step that picks its tests by name.
+# Cargo is content when no test has the name; this is not.
+run_named_tests() {
+  local report status=0
+  report="$(cargo test "$@")" || status=$?
+  echo "$report"
+  [[ $status -eq 0 ]] || return "$status"
+  if ! grep -qE '[1-9][0-9]* passed' <<<"$report"; then
+    echo "FAIL: no test ran: none has a name that matches in: cargo test $*"
+    return 1
+  fi
+}
+
 step_bindings() {
   local generated=apps/ui/src/lib/generated stale
-  cargo test -p tethra --locked export_bindings
+  run_named_tests -p tethra --locked export_bindings
   # git status, not git diff: a binding that was generated and never
   # committed differs from nothing, and the frontend build after this step
   # would find it on this disk and on no other.
@@ -161,6 +176,12 @@ step_css_no_tests() {
   fi
 }
 
+step_release_guard() {
+  # The frontend only. The app itself is searched where it is built, in
+  # .github/workflows/release.yml.
+  node scripts/check-release.mjs
+}
+
 step_ui_test() {
   npm --prefix apps/ui test
 }
@@ -193,8 +214,10 @@ step_test_tethra() {
 }
 
 step_test_core() {
-  # The tests of a shell that signs what it says need zsh, bash and tmux.
-  TETHRA_REQUIRE_SHELLS=1 cargo test -p core --lib --bins --locked
+  # With the feature that the app turns on: without it the tests behind it
+  # would run nowhere. And with the variable: the tests of a shell that signs
+  # what it says need zsh, bash and tmux.
+  TETHRA_REQUIRE_SHELLS=1 cargo test -p core --lib --bins --features sync-http --locked
   # Without --ignored: the tests of this target that need a real sshd are
   # part of scripts/qa-terminal.sh.
   cargo test -p core --test ssh_integration --locked
@@ -224,6 +247,20 @@ step_test_metal() {
     echo "      AppKit view of the native terminal engine were not compiled and their"
     echo "      tests did not run. CI builds and tests them in its macos-terminal job."
   fi
+}
+
+step_dev_profile() {
+  if [[ "$(uname -s)" != Darwin ]]; then
+    echo "note: this host is not macOS, so the build of the app that scripts/dev-app.mjs"
+    echo "      starts was not compiled. CI does it in its macos-terminal job."
+    return 0
+  fi
+  cargo clippy -p tethra -p terminal-metal --features tethra/dev-profile --all-targets --locked -- -D warnings
+  run_named_tests -p tethra --features dev-profile --locked dev_profile
+  run_named_tests -p terminal-metal --features dev-harness --lib --locked dev_harness
+  # The search of a release has to find in this build what it looks for there.
+  cargo build -p tethra --bin tethra --features dev-profile --locked
+  node scripts/check-release.mjs --harness "${CARGO_TARGET_DIR:-target}/debug"
 }
 
 step_test_shells() {

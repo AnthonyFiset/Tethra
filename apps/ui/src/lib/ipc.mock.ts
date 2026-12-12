@@ -2218,6 +2218,11 @@ export type NativeClipboardEvent = {
 // endregion: metal
 
 // region: verification
+/** The mock is no app that scripts/dev-app.mjs has started. */
+export function devInvoke<T = unknown>(command: string): Promise<T> {
+  return Promise.reject(new Error(`${command}: not in the mock`));
+}
+
 /**
  * What the app sent to each shell, and a switch for a test that feeds the
  * shell's own output: while it is off, input is neither echoed nor answered.

@@ -12,8 +12,9 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 
 > **v0.5.0 hard-won terminal facts** (don't relearn these):
 > - Real-app verification is mandatory for terminal/TUI work — the mock
->   harness shipped invisible regressions twice. Use `scripts/app-drive.mjs`
->   with `tauri dev` (docs/QA.md §1a); zoom pixel crops when judging glyphs.
+>   harness shipped invisible regressions twice. Use `node scripts/app-qa.mjs`,
+>   or `node scripts/dev-app.mjs up` and `scripts/app-drive.mjs` (docs/QA.md
+>   §1a); zoom pixel crops when judging glyphs.
 > - xterm 6's core renderer has NO custom-glyph drawing; box drawing, block
 >   elements and powerline shapes come from the font. `Tethra Blocks` (leads the
 >   stack in `terminalFontStack()`) draws U+2500–259F, U+E0A0–E0A3 and

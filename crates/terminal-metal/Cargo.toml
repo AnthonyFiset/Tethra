@@ -6,6 +6,10 @@ license.workspace = true
 description = "Native macOS Metal GPU + CoreText + AppKit terminal engine for Tethra"
 publish = false
 
+[features]
+# For the app's dev-profile build, and for nothing else: see src/dev_harness.rs.
+dev-harness = []
+
 [dependencies]
 alacritty_terminal = "0.26"
 base64 = { workspace = true }

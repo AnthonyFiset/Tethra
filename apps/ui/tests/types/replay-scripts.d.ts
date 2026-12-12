@@ -56,3 +56,23 @@ declare module "*/scripts/replay/scenario.mjs" {
   export function placeBlocks(commands: string[], blocks: string[]): number[] | null;
   export function recordedDigest(steps: { sent?: string; out?: string }[]): string;
 }
+
+declare module "*/scripts/lib/app-driver.mjs" {
+  export interface Answer {
+    ok: boolean;
+    value: string;
+  }
+  export function proof(token: string, ...parts: unknown[]): string;
+  export function startDriver(options: {
+    port: number;
+    token: string;
+    origin: string;
+    answerTime?: number;
+  }): Promise<{
+    port: number;
+    connected(): boolean;
+    run(js: string): Promise<Answer>;
+    close(): Promise<void>;
+  }>;
+  export function callApp(options: { port: number; token: string; name: string; js?: string }): Promise<Answer>;
+}

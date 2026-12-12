@@ -105,6 +105,11 @@
 - **Reading back stays in place:** text in the scrollback moved away by itself while a program scrolled or deleted lines in part of the screen, above all in persistent tabs, and what was selected there could turn into other lines.
 - **Full-screen programs behave as in other terminals:** the older alternate screens (modes 47 and 1047), a soft reset and redraws in one piece work, and a program that dies in the middle of a redraw no longer leaves the pane frozen until its next output.
 
+### Development
+
+- **The real app is tested with `scripts/dev-app.mjs` and `scripts/app-qa.mjs`,** on data, a vault and a home of its own, without a window on the screen. `scripts/app-drive.mjs` drives that copy; a plain `tauri dev` can no longer be driven.
+- **A development build keeps to itself:** it ran the JavaScript that any program on the computer sent to port 47811, its dev server answered the whole network, and it served every variable that starts with `TAURI_`, where the key that signs updates is kept.
+
 ## v0.5.1 — 2026-12-08
 
 ### Native macOS Terminal Engine
