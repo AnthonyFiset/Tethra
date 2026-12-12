@@ -133,12 +133,21 @@ test("the tunnels of a session that has ended by itself give their ports back at
   // Their connection is their own and outlives the terminal's. The session
   // that followed found the ports taken, and after `exit` they stayed open.
   // Which of them have to stop is known where all windows meet.
-  const backend = readFileSync("apps/tauri/src-tauri/src/lib.rs", "utf8");
-  const open = backend.slice(backend.indexOf("async fn open_terminal("));
-  assert.match(
-    open.slice(0, open.indexOf("\n}\n")),
-    /pump\.await;[\s\S]*tunnel::stop_session_tunnels\([^;]*session_id\)\.await;/,
-  );
+  const rust = (file: string): string => readFileSync(`apps/tauri/src-tauri/src/${file}`, "utf8");
+  const bodies = [
+    ["lib.rs", "async fn open_terminal("],
+    ["session_cmds.rs", "async fn serve_terminal("],
+  ].map(([file, name]) => {
+    const source = rust(file);
+    assert.ok(source.includes(name), name);
+    const from = source.slice(source.indexOf(name));
+    return from.slice(0, from.indexOf("\n}\n"));
+  });
+  const [open, serve] = bodies;
+  const stops = /pump\.await;[\s\S]*tunnel::stop_session_tunnels\([^;]*session_id\)\.await;/;
+  assert.match(serve, stops);
+  // A terminal is served there, whichever way it was opened.
+  assert.ok(open.includes("session_cmds::serve_terminal(") || stops.test(open));
   // And this window counts them no longer.
   assert.match(app, /\n    over: \(\{ sessionId \}\) => sessionId && forgetTunnels\(sessionId\)/);
 });
