@@ -637,12 +637,11 @@ function emitMockSessionFixture(sessionId: string): void {
     "\x1b[32manthony@tethra-vm\x1b[0m:\x1b[34m~/srv/tethra\x1b[0m$ ";
 
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const scanner = new ShellMarkScanner(TEST_MARK_KEY);
   const data = (text: string) => {
-    emitTerminal(sessionId, {
-      kind: "data",
-      data: b64Terminal(text),
-      dropped: false,
-    });
+    for (const event of pumpOutput(new TextEncoder().encode(text), scanner)) {
+      emitTerminal(sessionId, event);
+    }
   };
   const block = (
     phase: "promptStart" | "commandStart" | "outputStart" | "commandEnd",
@@ -1372,13 +1371,14 @@ export function openLocalTerminal(
   _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<string> {
   const sessionId = uid("local");
-  queueMicrotask(() => {
+  // The app has to know the session before its first output arrives.
+  setTimeout(() => {
     emitTerminal(sessionId, {
       kind: "data",
-      data: "\r\n\x1b[36mmock-local\x1b[0m$ ",
+      data: b64Terminal("\r\n\x1b[36mmock-local\x1b[0m$ "),
       dropped: false,
     });
-  });
+  }, 80);
   return Promise.resolve(sessionId);
 }
 
@@ -1504,6 +1504,8 @@ export function sendTerminalInput(
   if (!options?.force && Date.now() < ptyUserInputSuppressedUntil) {
     return Promise.resolve();
   }
+  ptyWrites.push({ sessionId, data: btoa(String.fromCharCode(...data)) });
+  if (!answerInput) return Promise.resolve();
   const text = new TextDecoder().decode(data);
   // Terminal data events carry base64 (matches the Tauri backend).
   emitTerminal(sessionId, {
@@ -2102,6 +2104,19 @@ export type NativeClipboardEvent = {
 // endregion: metal
 
 // region: verification
+/**
+ * What the app sent to each shell, and a switch for a test that feeds the
+ * shell's own output: while it is off, input is neither echoed nor answered.
+ */
+const ptyWrites: { sessionId: string; data: string }[] = [];
+let answerInput = true;
+if (typeof window !== "undefined") {
+  const w = window as unknown as Record<string, unknown>;
+  w.__tethraPtyWrites = () => ptyWrites.slice();
+  w.__tethraAnswerInput = (on: boolean) => {
+    answerInput = on;
+  };
+}
 // endregion: verification
 
 // region: other
