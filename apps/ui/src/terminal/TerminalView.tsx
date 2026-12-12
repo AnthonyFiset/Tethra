@@ -406,7 +406,7 @@ export function TerminalView({
           It stands beside the surface because React hands every event in a
           dialog to the elements that hold it. Inside, a right-click on the
           text of the question opened the terminal's menu over it. */}
-      <PasteConfirmDialog sessionId={sessionId} visible={visible} />
+      <PasteConfirmDialog sessionId={sessionId} visible={visible} active={active} />
     </>
   );
 }

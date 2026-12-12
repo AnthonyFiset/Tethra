@@ -92,9 +92,9 @@ function elementsIn(node: ReactNode): AnyElement[] {
 }
 
 test("the question about a paste stands beside the surface, so a click in it is not one on the terminal", (t) => {
-  const view = { active: true, color: "transparent" };
-  for (const visible of [true, false]) {
-    const all = elementsIn(tree(TerminalView, { sessionId: xtermSession(t), ...view, visible }));
+  for (const [visible, active] of [[true, true], [true, false], [false, false]]) {
+    const view = { color: "transparent", visible, active };
+    const all = elementsIn(tree(TerminalView, { sessionId: xtermSession(t), ...view }));
     const surface = all.find((element) => "data-terminal-surface" in element.props);
     assert.ok(surface?.props.onContextMenu, "the surface opens the terminal's menu");
 
@@ -104,6 +104,7 @@ test("the question about a paste stands beside the surface, so a click in it is 
     assert.equal(questions.length, 1);
     assert.ok(!elementsIn(surface).includes(questions[0]), "the surface does not hold the question");
     assert.equal(questions[0].props.visible, visible, "and the question knows whether its terminal is on screen");
+    assert.equal(questions[0].props.active, active, "and whether it is the one in use");
   }
 });
 
@@ -122,10 +123,11 @@ test("a question is drawn only while the terminal it is about is on screen", asy
     canStopAsking: true,
   });
   // A yes given over another session's terminal would run the lines in this one.
-  assert.equal(tree(PasteConfirmDialog, { sessionId, visible: false }), null);
-  assert.ok(isValidElement(tree(PasteConfirmDialog, { sessionId, visible: true })));
+  assert.equal(tree(PasteConfirmDialog, { sessionId, visible: false, active: false }), null);
+  assert.ok(isValidElement(tree(PasteConfirmDialog, { sessionId, visible: true, active: true })));
+  assert.ok(isValidElement(tree(PasteConfirmDialog, { sessionId, visible: true, active: false })));
 
   cancelPasteQuestion(sessionId);
   assert.deepEqual(await answer, { go: false });
-  assert.equal(tree(PasteConfirmDialog, { sessionId, visible: true }), null);
+  assert.equal(tree(PasteConfirmDialog, { sessionId, visible: true, active: true }), null);
 });

@@ -62,10 +62,25 @@ export function usePendingPaste(sessionId: string): PasteQuestion | undefined {
   return useSyncExternalStore(subscribePasteQuestions, read, read);
 }
 
-interface PasteConfirmDialogProps {
-  sessionId: string;
-  /** Whether the session's terminal is on screen. */
+/** Where a session's terminal stands for the user. */
+interface Place {
+  /** It is on screen. */
   visible: boolean;
+  /** It is the one in use: of the panes of a split, one is. */
+  active: boolean;
+}
+
+/**
+ * Whether the keyboard goes back to where it was before a question, which
+ * came up when the terminal stood at `then`. Once the user has gone to
+ * another terminal it does not: what they type next is for that one.
+ */
+export function takesKeyboardBack(then: Place, now: Place): boolean {
+  return now.visible && (now.active || !then.active);
+}
+
+interface PasteConfirmDialogProps extends Place {
+  sessionId: string;
 }
 
 /**
@@ -75,17 +90,24 @@ interface PasteConfirmDialogProps {
 export function PasteConfirmDialog({
   sessionId,
   visible,
+  active,
 }: PasteConfirmDialogProps): React.JSX.Element | null {
   const question = usePendingPaste(sessionId);
-  const onScreen = useRef(visible);
-  onScreen.current = visible;
-  // The user agrees to a text for the terminal they are looking at. Once that
-  // is another one, the home screen, or this view is gone, the answer is no.
+  const place = useRef<Place>({ visible, active });
+  place.current = { visible, active };
+  // The user agrees to a text for the terminal they work in. Once that is
+  // another one, the home screen, or this view is gone, the answer is no.
   useEffect(() => {
     if (question && !visible) cancelPasteQuestion(sessionId);
   }, [question, visible, sessionId]);
+  // Two panes are on screen at once, and nothing in the question says which
+  // one it is about.
+  useEffect(() => {
+    if (!active) return undefined;
+    return () => cancelPasteQuestion(sessionId);
+  }, [active, sessionId]);
   useEffect(() => () => cancelPasteQuestion(sessionId), [sessionId]);
-  return question && visible ? <QuestionDialog question={question} onScreen={onScreen} /> : null;
+  return question && visible ? <QuestionDialog question={question} place={place} /> : null;
 }
 
 /** What the user has opened or ticked in one question. */
@@ -103,11 +125,11 @@ function nothingOpened(id: number): Opened {
 
 interface QuestionDialogProps {
   question: PasteQuestion;
-  /** Whether the session's terminal is on screen, also after this dialog is gone. */
-  onScreen: RefObject<boolean>;
+  /** Where the session's terminal stands, also after this dialog is gone. */
+  place: RefObject<Place>;
 }
 
-function QuestionDialog({ question, onScreen }: QuestionDialogProps): React.JSX.Element {
+function QuestionDialog({ question, place }: QuestionDialogProps): React.JSX.Element {
   const { sessionId, id, text } = question;
   const copy = pasteQuestionCopy(question);
   const [stored, setOpened] = useState(() => nothingOpened(id));
@@ -117,12 +139,11 @@ function QuestionDialog({ question, onScreen }: QuestionDialogProps): React.JSX.
 
   // The keyboard goes back to where it was when the question appeared. That
   // may be gone by now, a menu or a panel that closed as the question came
-  // up; then the terminal takes it, or the next key would go nowhere. A
-  // terminal that has left the screen takes nothing back: what is typed next
-  // is for what took its place.
+  // up; then the terminal takes it, or the next key would go nowhere.
   const [returnTo] = useState(() =>
     typeof document === "undefined" ? null : document.activeElement,
   );
+  const [placeThen] = useState(() => place.current);
   const shown = useRef(false);
   useEffect(() => {
     shown.current = true;
@@ -131,7 +152,7 @@ function QuestionDialog({ question, onScreen }: QuestionDialogProps): React.JSX.
       // After the dialog has let go of the keyboard. A development build
       // mounts twice; then the dialog is still up and keeps the keyboard.
       window.setTimeout(() => {
-        if (shown.current || !onScreen.current) return;
+        if (shown.current || !takesKeyboardBack(placeThen, place.current)) return;
         if (returnTo instanceof HTMLElement && returnTo !== document.body && returnTo.isConnected) {
           returnTo.focus({ preventScroll: true });
         } else if (document.activeElement === document.body) {
@@ -139,7 +160,7 @@ function QuestionDialog({ question, onScreen }: QuestionDialogProps): React.JSX.
         }
       }, 0);
     };
-  }, [returnTo, sessionId, onScreen]);
+  }, [returnTo, sessionId, placeThen, place]);
 
   // When the question was on show, which is not when it was put: a busy window
   // draws it late, and the Enter it must not take for a yes is waiting by then.
