@@ -442,8 +442,14 @@ test("Command", () => {
   }
 });
 
+test("the list of commands opens by itself, and the shell keeps its own search", () => {
+  const opens: KeyAction = { kind: "history" };
+  check([["cmd+r", opens], ["cmd+R", opens], ["ctrl+r", send("\x12")], ["shift+cmd+R", none]], MAC);
+  check([["ctrl+shift+R", opens], ["ctrl+r", send("\x12")]], PC);
+});
+
 test("no other Command chord is taken from the app", () => {
-  const taken = new Set(["Backspace", "Left", "Right", "Delete", "z", "Z", "=", "+", "-", "0"]);
+  const taken = new Set(["Backspace", "Left", "Right", "Delete", "z", "Z", "=", "+", "-", "0", "r", "R"]);
   for (const name of Object.keys(KEYS)) {
     for (const held of ["cmd+", "shift+cmd+", "ctrl+cmd+", "opt+cmd+", "ctrl+opt+cmd+", "ctrl+shift+cmd+"]) {
       if (held === "cmd+" && taken.has(name)) continue;
@@ -560,8 +566,9 @@ test("Windows and Linux: the app's own shortcuts are on Control and stay there",
   for (const letter of "abcdefghijklmnopqrstuvwxyz") {
     const byte = String.fromCharCode(letter.charCodeAt(0) - 96);
     const expected = byte === "\r" || byte === "\n" ? submit(byte) : send(byte);
-    // Find, copy, paste and clear.
-    check([[`ctrl+${letter}`, expected], [`ctrl+shift+${letter.toUpperCase()}`, none]], PC);
+    // Find, copy, paste and clear. One of them is the box's own.
+    const shifted: KeyAction = letter === "r" ? { kind: "history" } : none;
+    check([[`ctrl+${letter}`, expected], [`ctrl+shift+${letter.toUpperCase()}`, shifted]], PC);
   }
   // The first to the ninth tab.
   for (let digit = 0; digit <= 9; digit++) check([[`ctrl+${digit}`, none]], PC);

@@ -1,5 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Lock } from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { Check, CircleDashed, Lock, Search, X } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
 import { readClipboardText, writeClipboardText } from "../lib/ipc";
 import { adjustFontSize, getPref, usePref } from "../lib/prefs";
@@ -37,8 +45,11 @@ import {
   releaseSessionFocus,
   settleSessionFocus,
 } from "../terminal/input/focus";
+import { historyOf, type PastCommand } from "../terminal/input/history";
+import { InputMenu, menuRowId, type MenuRow } from "../terminal/input/InputMenu";
 import { clipboardKey, deletesSelection, resolveKey, type KeyAction } from "../terminal/input/keymap";
 import { matchLocal } from "../terminal/input/localCommands";
+import { menuStep, narrow, rowOf, type PastRow } from "../terminal/input/menuModel";
 import {
   readInputMetrics,
   sameMetrics,
@@ -56,6 +67,7 @@ import {
   runEnded,
   runStartedAt,
 } from "../terminal/input/runClock";
+import { foundIn, type SearchState } from "../terminal/input/searchState";
 import { registerLine, SessionLine, type LineHost } from "../terminal/input/sessionLine";
 import { syntaxColours } from "../terminal/input/syntaxColours";
 import { trackOption, type OptionState } from "../terminal/pure/optionKey";
@@ -111,6 +123,33 @@ function runningCommand(sessionId: string): { text: string; key: number | undefi
   return active ? { text: active.commandText, key: active.meta.startedAt ?? undefined } : null;
 }
 
+/** The menu with the commands of this session, as long as it is open. */
+interface PastMenu {
+  past: readonly PastCommand[];
+  /** The line they are narrowed to, and the chosen one of those that are left. */
+  line: string;
+  row: number;
+  /** When it was opened. Ages are told as of then, so that they do not move. */
+  at: number;
+}
+
+/**
+ * The row that is chosen among the app's own commands. A slash by itself is as
+ * likely the beginning of a path, so nothing is chosen then until an arrow does.
+ */
+function localRow(typed: string, chosen: { typed: string; row: number } | null): number {
+  if (chosen?.typed === typed) return chosen.row;
+  return typed.length > 1 ? 0 : -1;
+}
+
+/** What the label of a search says has not changed. What was found is in the line. */
+function sameSearch(one: SearchState | null, other: SearchState | null): boolean {
+  if (!one || !other) return one === other;
+  return (
+    one.query === other.query && one.failing === other.failing && one.forward === other.forward
+  );
+}
+
 /**
  * Whether the shell's line editor has a use for function keys and modified
  * arrows. No shell tells the app about its key bindings, and one that does not
@@ -154,6 +193,15 @@ export function PromptPanel({
   const [localCmd, setLocalCmd] = useState<string | null>(null);
   /** The shell shows a menu below its line, so the box does not grow over it. */
   const [below, setBelow] = useState(false);
+  /** The shell searches its history, as far as that can be read off the terminal. */
+  const [search, setSearch] = useState<SearchState | null>(null);
+  /** The menu. A key is answered by what it is now, not by what was drawn last. */
+  const [past, setPast] = useState<PastMenu | null>(null);
+  const pastRef = useRef<PastMenu | null>(null);
+  /** The same for the one with the app's own commands, which is open while one is typed. */
+  const [chosenLocal, setChosenLocal] = useState<{ typed: string; row: number } | null>(null);
+  const chosenLocalRef = useRef(chosenLocal);
+  const menuId = useId();
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -189,8 +237,16 @@ export function PromptPanel({
       const sent = line.name;
       return { key: seen?.key, text: seen?.text || sent };
     });
+    let ended = -1;
+    const keepEnded = () => {
+      const { commandEpoch } = getPromptState(sessionId);
+      if (commandEpoch !== ended) takeInPast();
+      ended = commandEpoch;
+    };
+    keepEnded();
     const unsubscribe = subscribeBlockChanges(sessionId, () => {
       const runs = sessionHasRunningCommand(sessionId);
+      if (!runs) keepEnded();
       // In this order: the command takes its name from the line, then the line
       // is given up for it.
       if (follow(runs)) setRunStarts((count) => count + 1);
@@ -202,6 +258,7 @@ export function PromptPanel({
       unregister();
       line.dispose();
       lineRef.current = null;
+      openPast(null);
     };
     // lineHost reads nothing but sessionId.
   }, [sessionId]);
@@ -233,6 +290,7 @@ export function PromptPanel({
     if (!line) return;
     const runs = programRuns();
     line.program(runs);
+    if (runs) openPast(null);
     setPresumed(line.presumed);
     // The line goes together with the panel's change to the status line: an
     // empty box in between would be a flicker at every command.
@@ -318,8 +376,104 @@ export function PromptPanel({
   function paint(): void {
     const view = lineRef.current?.view;
     if (!view) return;
+    const { text, search } = view;
     setBelow(view.below);
-    surfaceRef.current?.render(view.text, view.caret, view.suggestion, view.command);
+    setSearch((current) => (sameSearch(current, search) ? current : search));
+    const open = pastRef.current;
+    if (open && open.line !== text) openPast({ ...open, line: text, row: 0 });
+    const found = search && foundIn(search);
+    surfaceRef.current?.render(text, view.caret, view.suggestion, view.command, found);
+  }
+
+  // ---- the menus
+
+  function openPast(menu: PastMenu | null): void {
+    pastRef.current = menu;
+    setPast(menu);
+  }
+
+  /** Keeps what has ended, before its block can go. False when the shell has proven nothing. */
+  function takeInPast(): boolean {
+    const terminal = getTerminalInstance(sessionId);
+    const blocks = getBlockChromeSnapshot(sessionId)?.blocks;
+    if (!terminal || !blocks) return false;
+    historyOf(terminal).follow(blocks);
+    const now = blocks.find((block) => block.kind === "active");
+    return now ? now.verified : historyOf(terminal).past.length > 0;
+  }
+
+  /** Opens the list of the commands of this session, or closes it. False when there is none. */
+  function togglePast(): boolean {
+    if (pastRef.current) {
+      openPast(null);
+      return true;
+    }
+    const line = lineRef.current;
+    const terminal = getTerminalInstance(sessionId);
+    if (!line || !terminal) return false;
+    const notice = { sessionId, key: "prompt-history", tone: "info" } as const;
+    if (!takeInPast()) {
+      pushNotice({
+        ...notice,
+        text: "There is no command list here: this shell does not tell Tethra which commands it runs.",
+      });
+      return false;
+    }
+    if (line.uncovered || line.view.search) {
+      pushNotice({
+        ...notice,
+        text: "The command list opens once the shell's own prompt is done.",
+      });
+      return true;
+    }
+    const { past } = historyOf(terminal);
+    openPast({ past, line: line.view.text, row: 0, at: Date.now() });
+    return true;
+  }
+
+  /** Puts a command of the list on the line. The user runs it, with another Enter. */
+  function takePast(command: PastCommand | undefined): void {
+    openPast(null);
+    if (command && lineRef.current?.replaceLine(command.text) === false) leftAsItIs();
+  }
+
+  function takeLocal(name: string): void {
+    const line = lineRef.current;
+    const typed = line?.local;
+    if (!line || typed == null) return;
+    line.insertText({ start: 0, end: typed.length }, name, "api");
+    line.perform({ kind: "submit", bytes: "\r" });
+  }
+
+  /** Does what `action` is for in an open menu. False when the key is not about that. */
+  function menuKey(action: KeyAction): boolean {
+    const open = pastRef.current;
+    if (open) {
+      const rows = narrow(open.past, open.line);
+      const step = menuStep(action, open.row, rows.length);
+      if (step.kind === "choose") openPast({ ...open, row: step.row });
+      else if (step.kind === "take") takePast(rows[open.row]);
+      else if (step.kind === "close" || step.leaves) openPast(null);
+      return step.kind !== "pass";
+    }
+    const line = lineRef.current;
+    const typed = line?.local;
+    if (!line || typed == null || action.kind === "scroll") return false;
+    const { commands } = matchLocal(typed);
+    const row = localRow(typed, chosenLocalRef.current);
+    const step = menuStep(action, row, commands.length);
+    if (step.kind === "choose") {
+      chosenLocalRef.current = { typed, row: step.row };
+      setChosenLocal(chosenLocalRef.current);
+      return true;
+    }
+    if (!commands[row]) return false;
+    if (action.kind === "send" && action.bytes === "\t") {
+      line.insertText({ start: 0, end: typed.length }, commands[row].name, "api");
+      return true;
+    }
+    if (step.kind === "take") takeLocal(commands[row].name);
+    return step.kind === "take";
   }
 
   const onPasteRef = useRef(onPaste);
@@ -409,6 +563,7 @@ export function PromptPanel({
     runningCmd: runningCmd || presumed !== "",
     interactive,
     uncover,
+    search: search !== null,
     localCmd,
     connection,
     secret,
@@ -470,6 +625,7 @@ export function PromptPanel({
         break;
       case "none":
       case "swallow":
+      case "history":
         break;
       default:
         lineRef.current?.perform(action);
@@ -635,6 +791,12 @@ export function PromptPanel({
       optionKey: getPref("optionKey"),
       option: optionRef.current,
     });
+    if (action.kind === "history") {
+      if (!event.repeat && !togglePast()) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    }
     const echoed = command !== null && !acceptEditorKey(command);
     if (command ? !echoed && !editCommand(command) : action.kind === "none") return false;
     event.preventDefault();
@@ -643,6 +805,7 @@ export function PromptPanel({
     // Where Option is Meta, the accent that an input method has begun over the
     // same key is not wanted, nor is the letter it would go on.
     surface?.discard();
+    if (menuKey(action)) return true;
 
     // While a large paste is going out, Esc stops it, as it does in the
     // terminal. The shell does not get the key.
@@ -734,6 +897,35 @@ export function PromptPanel({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [active, view.editorShown, sessionId]);
 
+  // The list belongs to the line. It goes when the box shows something else.
+  const lineShown = active && (view.state === "idle" || view.state === "local");
+  useEffect(() => {
+    if (!lineShown) openPast(null);
+  }, [lineShown]);
+
+  const pastRows = useMemo<PastRow[]>(
+    () => (past ? narrow(past.past, past.line).map((one) => rowOf(one, past.line, past.at)) : []),
+    [past?.past, past?.line, past?.at],
+  );
+  const pastMenuRows = useMemo<MenuRow[]>(() => pastRows.map(drawnPast), [pastRows]);
+  const local = view.state === "local" && !past ? matchLocal(localCmd ?? "").commands : null;
+  const localRows = useMemo<MenuRow[]>(
+    () =>
+      (local ?? []).map(({ name, summary }) => ({
+        key: name,
+        spoken: `${name}, ${summary}`,
+        content: (
+          <>
+            <span className="tin-menu-command">{name}</span>
+            <span className="tin-menu-note">{summary}</span>
+          </>
+        ),
+      })),
+    [local?.map(({ name }) => name).join()],
+  );
+  const row = past ? Math.min(past.row, pastRows.length - 1) : localRow(localCmd ?? "", chosenLocal);
+  const menuOpen = past !== null || (local !== null && local.length > 0);
+
   const host = hostLabel ? displaySafe(hostLabel, HOST_LABEL_MAX) : "";
 
   return (
@@ -780,11 +972,19 @@ export function PromptPanel({
                 autoCapitalize="off"
                 placeholder={PLACEHOLDER}
                 aria-label={PLACEHOLDER}
+                aria-autocomplete="list"
+                aria-haspopup="listbox"
+                aria-controls={menuOpen ? menuId : undefined}
+                aria-activedescendant={menuOpen && row >= 0 ? menuRowId(menuId, row) : undefined}
                 onFocus={() => {
                   setFocused(true);
                   syncMetrics();
                 }}
-                onBlur={() => setFocused(false)}
+                onBlur={() => {
+                  setFocused(false);
+                  // The app's window can lose the keyboard and give it back here.
+                  if (document.activeElement !== areaRef.current) openPast(null);
+                }}
                 onPaste={(event) => {
                   const text = event.clipboardData?.getData("text/plain");
                   if (!text) return;
@@ -851,18 +1051,79 @@ export function PromptPanel({
               <span className="tin-status-note">Session ended</span>
             </div>
           ) : null}
-          {view.state === "local" ? (
-            <div className="tin-aside" role="status">
-              {matchLocal(localCmd ?? "").commands.map((command) => (
-                <span key={command.name}>
-                  <span className="tin-aside-command">{command.name}</span> {command.summary}
-                </span>
-              ))}
-              <span>Esc cancels</span>
+          {view.state === "search" && search ? (
+            <div className="tin-search" role="status" data-failing={search.failing || undefined}>
+              <Search size={12} strokeWidth={2} aria-hidden="true" />
+              <span className="tin-search-label">
+                {search.failing
+                  ? "Not found in the history"
+                  : search.forward
+                    ? "History search, towards newer"
+                    : "History search"}
+              </span>
+              {search.query === "" ? (
+                <span className="tin-status-note">Type a part of the command</span>
+              ) : (
+                <span className="tin-search-query">{displaySafe(search.query)}</span>
+              )}
             </div>
+          ) : null}
+          {past ? (
+            <InputMenu
+              key="past"
+              id={menuId}
+              label="Commands of this session"
+              rows={pastMenuRows}
+              row={row}
+              empty={
+                past.past.length === 0
+                  ? "No commands yet in this session"
+                  : "No command of this session has this in it"
+              }
+              onTake={(index) => takePast(pastRows[index]?.command)}
+            />
+          ) : local && local.length > 0 ? (
+            <InputMenu
+              key="local"
+              id={menuId}
+              label="Commands of the app"
+              rows={localRows}
+              row={row}
+              empty=""
+              onTake={(index) => takeLocal(local[index].name)}
+            />
           ) : null}
         </div>
       </div>
     </div>
   );
+}
+
+const STATUS_SIGNS = { ok: Check, failed: X, unknown: CircleDashed } as const;
+
+/** A command of the list: how it ended, what it was, and when. */
+function drawnPast({ command, text, spans, more, exit, age, spoken }: PastRow): MenuRow {
+  const Sign = STATUS_SIGNS[command.status];
+  const parts: React.ReactNode[] = [];
+  let from = 0;
+  for (const [start, end] of spans) {
+    parts.push(text.slice(from, start), <mark key={start}>{text.slice(start, end)}</mark>);
+    from = end;
+  }
+  parts.push(text.slice(from));
+  return {
+    key: command.text,
+    spoken,
+    content: (
+      <>
+        <Sign className="tin-menu-sign" data-status={command.status} strokeWidth={2.25} />
+        <span className="tin-menu-command">{parts}</span>
+        <span className="tin-menu-note">
+          {[more, exit, age].filter(Boolean).map((note) => (
+            <span key={note}>{note}</span>
+          ))}
+        </span>
+      </>
+    ),
+  };
 }
