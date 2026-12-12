@@ -495,6 +495,19 @@ test("a report that comes behind an unfinished line of output leaves that line t
   assert.deepEqual(replacedRows(replay.sessionId), []);
 });
 
+test("an end of prompt that is announced again moves nothing in a session that cannot prove its marks", async (t) => {
+  const replay = await open(t, null);
+  const id = replay.sessionId;
+  const ask = mark("A;v=2;sh=bash", null) + "$ " + mark("B", null);
+  await replay.feed(ask + "ls s");
+  // A list of completions, and the prompt with its mark again below it.
+  await replay.feed("\r\nsend  src\r\n$ " + mark("B", null) + "ls s");
+  await replay.feed(`rc\r\n${mark("C", null)}a.txt\r\n${mark("D;0", null)}${ask}`);
+  const entries = getBlockChromeSnapshot(id)?.blocks ?? [];
+  assert.deepEqual(entries.map((b) => [b.entry, b.promptLine]), [["command", 0], ["live", 4]]);
+  assert.deepEqual(statusRails(id), [["ok", 0, 3]]);
+});
+
 test("a command that starts with no prompt before it is believed only with the shell's report", async (t) => {
   // The view was opened while the shell was at its prompt already.
   const legacy = await open(t, null);
