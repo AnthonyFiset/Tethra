@@ -283,6 +283,26 @@ function gapsOf(text: string): Set<number> {
 }
 
 /**
+ * `text` as the row `shown` has it. zsh writes the code of a character it
+ * cannot draw between angle brackets, `<200d>` inside many an emoji, with eight
+ * digits above ffff. Which ones those are depends on the zsh, so only what the
+ * row shows in that way is taken for it, and only in the place of that very
+ * character. The row can end in the middle of it.
+ */
+function asSpelled(text: string, shown: string): string {
+  for (let at = 0; at < shown.length && at < text.length; at++) {
+    if (text[at] === shown[at]) continue;
+    const code = text.codePointAt(at) ?? 0;
+    const word = `<${code.toString(16).padStart(code > 0xffff ? 8 : 4, "0")}>`;
+    const there = shown.slice(at, at + word.length);
+    if (code < 0x80 || !word.startsWith(there)) return text;
+    text = text.slice(0, at) + word + text.slice(at + String.fromCodePoint(code).length);
+    at += word.length - 1;
+  }
+  return text;
+}
+
+/**
  * Whether the rows from (startRow, startCol) down to maxRow show the command
  * line `text` and nothing else. Returns the last row holding part of it, or
  * null.
@@ -322,6 +342,8 @@ export function flowMatch(
       for (let skip = 0; skip <= maxSkip && matched === null; skip++) {
         if (first && before && skip > 0 && !before(shown.slice(0, skip))) continue;
         const tail = shown.slice(skip);
+        const spelled = asSpelled(rest, tail);
+        if (spelled !== rest && (spelled.startsWith(tail) || tail.startsWith(spelled))) rest = spelled;
         if (tail === rest || (cut && tail.startsWith(rest))) return row;
         if (rest.startsWith(tail)) matched = tail;
       }
