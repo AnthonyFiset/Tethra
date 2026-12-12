@@ -9,6 +9,7 @@
 // Every check is seen to pass on that session and to fail on one changed in
 // the way the check exists to catch.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
 import { CHECK_NAMES, judge } from "../../../../scripts/replay/checks.mjs";
@@ -225,6 +226,19 @@ describe("each check fails on what it exists to catch", () => {
     const answers = ["\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[0n", "\x1b[3;1R", "\x1b[?2026;2$y", "\x1b[8;42;156t", "\x1b[I", "\x1b[O"];
     const strings = ["\x1bP1$r0m\x1b\\", "\x1bP>|xterm.js(5.5.0)\x1b\\", "\x1b]11;rgb:0000/0000/0000\x1b\\", "\x1b]4;1;rgb:ff/00/00\x07"];
     assert.equal(verdictAfter(["keys-sent"], (r) => r.stray.push(...answers, ...strings, answers.join(""))).verdict, "PASS");
+  });
+
+  test("keys-sent: what the UI sent as it opened the tab counts as well", () => {
+    // The page begins to look when the terminal has come to rest, some time
+    // after that. This part of it runs without a page.
+    const source = /^function watchShellInput\(sessionId\) \{\n[^]*?\n\}$/m.exec(readFileSync("scripts/replay/page.js", "utf8"));
+    assert.ok(source);
+    const writes = [{ sessionId: "another", data: b64("x") }, { sessionId: "this one", data: b64("\x15") }];
+    const page = { __tethraPtyWrites: () => writes.slice(), __tethraAnswerInput: () => undefined };
+    const sentToShell = new Function("window", `${source[0]}\nreturn watchShellInput("this one");`)(page);
+    assert.deepEqual(sentToShell(), ["\x15"]);
+    writes.push({ sessionId: "this one", data: b64("l") });
+    assert.deepEqual([sentToShell(), sentToShell()], [["l"], []]);
   });
 
   test("keys-sent: the UI wrote something into the terminal that the shell did not print", () => {

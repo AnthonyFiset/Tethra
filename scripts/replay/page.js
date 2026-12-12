@@ -76,6 +76,9 @@ const bytesOf = (data) => {
  * the terminal as if echoed, and a prompt of its own after a line end. A
  * replay brings the real shell's echo with it, so the mock keeps the record
  * and stays silent.
+ *
+ * The record is read from its beginning: a tab that nobody has typed in yet
+ * has sent nothing.
  */
 function watchShellInput(sessionId) {
   const writes = window.__tethraPtyWrites;
@@ -84,7 +87,7 @@ function watchShellInput(sessionId) {
     throw new Error("the page keeps no record of what is sent to the shell: not a mock UI");
   }
   answerInput(false);
-  let seen = writes().length;
+  let seen = 0;
   /** What was sent since the last call, one string of bytes per write. */
   return () => {
     const all = writes();
