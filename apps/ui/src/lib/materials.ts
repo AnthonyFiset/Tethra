@@ -13,6 +13,10 @@ import {
   type MaterialCapabilities,
 } from "./ipc";
 
+/**
+ * The chrome's surface steps as an opaque window shows them: the values of
+ * the stylesheet's `--color-<step>` tokens (a test holds the two together).
+ */
 const SOLID = {
   base: "#0d0d0d",
   surface: "#141414",
@@ -30,7 +34,39 @@ function rgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-/** Sync CSS tokens for chrome translucency. Terminal uses --terminal-bg (always solid). */
+/**
+ * The custom properties a window material sets on the root element, by name:
+ * the chrome's surface steps, solid for an opaque window and see-through at
+ * `chromeOpacity` percent for the others.
+ *
+ * Only the chrome's. A value set on the root element beats every stylesheet,
+ * so the terminal's background is left to the terminal theme, which is
+ * always opaque.
+ */
+export function materialTokens(
+  kind: MaterialPref,
+  chromeOpacity: number,
+): Record<string, string> {
+  if (kind === "opaque") {
+    return {
+      "--color-base": SOLID.base,
+      "--color-surface": SOLID.surface,
+      "--color-elevated": SOLID.elevated,
+      "--color-hover": SOLID.hover,
+      "--color-active": SOLID.active,
+    };
+  }
+  const chromeA = chromeOpacity / 100;
+  return {
+    "--color-base": rgba(SOLID.base, chromeA * 0.88),
+    "--color-surface": rgba(SOLID.surface, chromeA),
+    "--color-elevated": rgba(SOLID.elevated, Math.min(1, chromeA + 0.04)),
+    "--color-hover": rgba(SOLID.hover, Math.min(1, chromeA + 0.06)),
+    "--color-active": rgba(SOLID.active, Math.min(1, chromeA + 0.08)),
+  };
+}
+
+/** Sync CSS tokens for chrome translucency. The terminal keeps its theme's solid background. */
 export function applyMaterialCss(
   kind: MaterialPref = getMaterialPref(),
   chromeOpacity: number = getChromeOpacity(),
@@ -45,24 +81,10 @@ export function applyMaterialCss(
   const termA = translucent ? Math.max(chromeA, terminalOpacity / 100) : 1;
   void termA;
 
-  root.style.setProperty("--terminal-bg", SOLID.base);
-
-  if (!translucent) {
-    root.style.setProperty("--color-base", SOLID.base);
-    root.style.setProperty("--color-surface", SOLID.surface);
-    root.style.setProperty("--color-elevated", SOLID.elevated);
-    root.style.setProperty("--color-hover", SOLID.hover);
-    root.style.setProperty("--color-active", SOLID.active);
-    document.body.style.backgroundColor = SOLID.base;
-    return;
+  for (const [name, value] of Object.entries(materialTokens(kind, chromeOpacity))) {
+    root.style.setProperty(name, value);
   }
-
-  root.style.setProperty("--color-base", rgba(SOLID.base, chromeA * 0.88));
-  root.style.setProperty("--color-surface", rgba(SOLID.surface, chromeA));
-  root.style.setProperty("--color-elevated", rgba(SOLID.elevated, Math.min(1, chromeA + 0.04)));
-  root.style.setProperty("--color-hover", rgba(SOLID.hover, Math.min(1, chromeA + 0.06)));
-  root.style.setProperty("--color-active", rgba(SOLID.active, Math.min(1, chromeA + 0.08)));
-  document.body.style.backgroundColor = "transparent";
+  document.body.style.backgroundColor = translucent ? "transparent" : SOLID.base;
 }
 
 export async function applyWindowMaterial(

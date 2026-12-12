@@ -111,7 +111,6 @@ Tab × = **detach**. Sidebar Kill = **kill mux**.
 
 ```bash
 scripts/ci-check.sh
-cargo test -p tethra-sync-server
 cargo test -p core --lib agents::
 cargo check -p tethra
 npm run typecheck --prefix apps/ui

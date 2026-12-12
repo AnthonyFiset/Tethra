@@ -1,0 +1,9 @@
+Deploy notes
+root@web1:~# apt update
+root@web1:~# systemctl restart nginx
+deploy@app-2:/srv/app$ git pull
+alice@example.com,95%
+bob@example.com paid 30$ in March
+carol@example.com has 3 open tickets
+~/proj
+end of notes

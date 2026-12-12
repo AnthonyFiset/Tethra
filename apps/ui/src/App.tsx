@@ -23,6 +23,7 @@ import {
   surfaceForSettingsSection,
   type SettingsSectionId,
 } from "./components/SettingsModal";
+import { onOpenSettings, settingsTarget } from "./components/settings/openSettings";
 import { AgentsSurface } from "./surfaces/AgentsSurface";
 import { AssistSurface } from "./surfaces/AssistSurface";
 import { IdentitiesSurface } from "./surfaces/IdentitiesSurface";
@@ -44,12 +45,10 @@ import { HostFormModal } from "./hosts/HostFormModal";
 import { SshConfigImportModal } from "./hosts/SshConfigImportModal";
 import { SURFACE_NAV_EXPAND_MIN_PX } from "./lib/breakpoints";
 import {
-  DEFAULTS,
+  adjustFontSize,
   getIdleLockSecs,
   getLandingPref,
   getTerminalBlocksUi,
-  getTerminalFontSize,
-  setTerminalFontSize,
 } from "./lib/prefs";
 import {
   mergeAttention,
@@ -119,9 +118,10 @@ import {
 import { ProjectFormModal } from "./projects/ProjectFormModal";
 import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
 import { projectLaunchScript, sleep } from "./projects/launch";
+import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
+import { seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
 import { SftpBrowser } from "./sftp/SftpBrowser";
 import {
-  applyTerminalPrefs,
   markAgentLaunched,
   clearTerminal,
   copyTerminalSelection,
@@ -131,10 +131,8 @@ import {
   getTerminalInstance,
   pasteTerminalText,
   persistProjectScrollback,
-  recoverAtPromptBoundary,
   resetTerminal,
   restoreProjectScrollback,
-  scheduleFlushBlockPhases,
   writeTerminal,
   writeTerminalMessage,
 } from "./terminal/registry";
@@ -149,17 +147,18 @@ import {
   setNativeOverlayOccluded,
   shouldUseNativeMetal,
 } from "./terminal/nativeMetal";
+import { deliverBlockEvent } from "./terminal/blockEvents";
 import { injectShellText } from "./terminal/inject";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
 import {
   lastBlockCommand,
-  queueBlockPhase,
   sessionRunsAgentCommand,
   setBlockRerunHandler,
 } from "./terminal/blocks";
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
 import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
+import { focusSessionInputAfterEvent } from "./terminal/input/focus";
 import {
   type LayoutNode,
   leaf,
@@ -242,6 +241,10 @@ export default function App(): React.JSX.Element {
       setWorkspaceOpened(true);
     }
   }, [status?.unlocked]);
+
+  // The vault's idle lock counts from the last key press, click, scroll or
+  // paste in any window, typing in a terminal included.
+  useEffect(() => startActivityHeartbeat(window), []);
 
   if (bootError) {
     return (
@@ -341,6 +344,9 @@ function Workspace({
     window.matchMedia("(max-width: 767px)").matches,
   );
   const outputHandlers = useRef(new Map<string, (event: TerminalEvent) => void>());
+  // Terminals that have just reattached to a tmux session and do not know yet
+  // what their pane is doing.
+  const reattachSeeds = useRef(new Map<string, ReattachSeeding>());
   const transcripts = useRef(new Map<string, string>());
   const lastExitCodes = useRef(new Map<string, number>());
   const [connectingHostId, setConnectingHostId] = useState<string>();
@@ -847,6 +853,7 @@ function Workspace({
 
     const handle = (event: TerminalEvent) => {
       if (event.kind === "data") {
+        reattachSeeds.current.get(sessionId)?.noteOutput();
         const bytes = decodeBase64(event.data);
         writeTerminal(sessionId, bytes);
         appendTranscript(sessionId, bytes);
@@ -857,6 +864,7 @@ function Workspace({
           );
         }
       } else if (event.kind === "block") {
+        reattachSeeds.current.get(sessionId)?.noteShellMark();
         const exitRaw = event as {
           exit_code?: number | null;
           exitCode?: number | null;
@@ -867,13 +875,7 @@ function Workspace({
             : typeof exitRaw.exit_code === "number"
               ? exitRaw.exit_code
               : null;
-        if (event.phase === "commandEnd" || event.phase === "promptStart") {
-          recoverAtPromptBoundary(sessionId);
-        }
-        queueBlockPhase(sessionId, event.phase, exitCode);
-        // Flush only after preceding PTY writes for this session have landed.
-        // Immediate flush raced terminal.write and parked markers on output rows.
-        scheduleFlushBlockPhases(sessionId);
+        deliverBlockEvent(sessionId, event);
         if (typeof exitCode === "number") {
           lastExitCodes.current.set(sessionId, exitCode);
         }
@@ -914,6 +916,7 @@ function Workspace({
           event.source,
         );
       } else if (event.kind === "closed") {
+        reattachSeeds.current.get(sessionId)?.cancel();
         setTabs((current) =>
           current.map((tab) =>
             tab.sessionId === sessionId ? { ...tab, connected: false } : tab,
@@ -1127,22 +1130,25 @@ function Workspace({
       openSurface(surface);
       return;
     }
-    const prefSections: SettingsSectionId[] = [
-      "general",
-      "appearance",
-      "terminal",
-      "shell",
-      "keyboard",
-      "advanced",
-    ];
-    setSettingsSection(
-      prefSections.includes(section as SettingsSectionId)
-        ? (section as SettingsSectionId)
-        : "general",
-    );
+    showSettings(settingsTarget(section).section);
+  }
+
+  function showSettings(section: SettingsSectionId): void {
+    setSettingsSection(section);
     setActiveSurface(null);
     setSettingsOpen(true);
   }
+
+  // Something in the app asked for a row of Settings while it was closed, a
+  // notice for example. The dialog goes to the row by itself once it is open.
+  useEffect(
+    () =>
+      onOpenSettings((target) => {
+        if (!status.unlocked) return false;
+        showSettings(target.section);
+      }),
+    [status.unlocked],
+  );
 
   function openSurface(surface: SurfaceId): void {
     setSettingsOpen(false);
@@ -1441,12 +1447,10 @@ function Workspace({
             menuHandlerRef.current("file.close_tab");
             break;
           case "zoomDelta":
-            setTerminalFontSize(getTerminalFontSize() + action.delta);
-            applyTerminalPrefs();
+            adjustFontSize(action.delta);
             break;
           case "zoomReset":
-            setTerminalFontSize(DEFAULTS.fontSize);
-            applyTerminalPrefs();
+            adjustFontSize("reset");
             break;
           case "switchTab": {
             const target = tabsRef.current[action.index];
@@ -1584,6 +1588,17 @@ function Workspace({
       );
       const sessionId = opened.sessionId;
       wireTerminal(sessionId, nativeOpts.nativeEngine);
+      if (opts?.muxName && getTerminalBlocksUi()) {
+        // Reattach (restore/reconnect): tmux redraws the screen and replays no
+        // shell mark, so the host is asked what the pane is doing. Nothing is
+        // typed into the pane to find out: a key would run a half-typed
+        // command or answer the question a program is asking.
+        const seeding = seedAfterReattach(sessionId, {
+          isLive: () => outputHandlers.current.has(sessionId),
+          onSettled: () => reattachSeeds.current.delete(sessionId),
+        });
+        reattachSeeds.current.set(sessionId, seeding);
+      }
       void attachOutput(sessionId, "Connection closed.");
       const connectedAt = new Date().toISOString();
       setHosts((current) =>
@@ -1611,16 +1626,6 @@ function Workspace({
         ),
       );
       activateSession(sessionId);
-      // Reattach (restore/reconnect): only nudge a fresh prompt when Warp block
-      // chrome is enabled — never send an unsolicited Enter into a live coding
-      // agent or half-typed command.
-      if (opts?.muxName && getTerminalBlocksUi()) {
-        window.setTimeout(() => {
-          void sendTerminalInput(sessionId, new Uint8Array([0x0d]), {
-            force: true,
-          }).catch(() => undefined);
-        }, 600);
-      }
       // Probes stay off the critical path.
       void maybeShowToolsHint(sessionId, host.id, []);
       console.info(
@@ -2473,6 +2478,7 @@ function Workspace({
       if (event.key === "Escape" && assistOpen) {
         event.preventDefault();
         setAssistOpen(false);
+        if (activeIdRef.current) focusSessionInputAfterEvent(activeIdRef.current);
         return;
       }
       if (event.key === "Escape" && zoomedIdRef.current) {
@@ -2988,7 +2994,10 @@ function Workspace({
                           reloadToken={assistKeysEpoch}
                           onInsert={insertAssistCommand}
                           onOpenSettings={() => openSurface("assist")}
-                          onClose={() => setAssistOpen(false)}
+                          onClose={() => {
+                            setAssistOpen(false);
+                            if (activeIdRef.current) focusSessionInputAfterEvent(activeIdRef.current);
+                          }}
                         />
                       );
                     })()}
@@ -3007,7 +3016,7 @@ function Workspace({
 
                   <section className="relative min-h-0 flex-1">
                     {zoomedId && inWorkspace && (
-                      <div className="pointer-events-none absolute top-2 right-2 z-30 rounded border border-line bg-elevated/90 px-2 py-0.5 text-micro text-fg-muted">
+                      <div className="pointer-events-none absolute top-2 left-1/2 z-30 -translate-x-1/2 rounded border border-line bg-elevated/90 px-2 py-0.5 text-micro text-fg-muted">
                         Zoomed — Esc to exit
                       </div>
                     )}

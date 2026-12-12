@@ -1,0 +1,416 @@
+/*
+ * The prompt panel under a session's terminal: a context row (host, working
+ * directory, branch) and the editor line.
+ *
+ * The editor line is drawn as the terminal's own last line: the grid's face,
+ * size and row height, the grid's left edge and background, no box. A rail at
+ * the left edge marks it as the place to type and is its focus indicator.
+ *
+ * Every colour and size used below is a custom property declared in this
+ * first rule. A colour takes the terminal theme's variable when the theme
+ * publishes one, and the app token otherwise.
+ */
+.tin-panel,
+.tin-ctx {
+  --tin-bg: var(--term-bg, var(--terminal-bg, var(--color-base)));
+  --tin-fg: var(--term-fg, var(--color-fg));
+  --tin-fg-muted: var(--term-fg-muted, var(--color-fg-muted));
+  --tin-fg-subtle: var(--term-fg-subtle, var(--color-fg-subtle));
+  --tin-line: var(--term-line, var(--color-line));
+  --tin-line-strong: var(--term-line-strong, var(--color-line-strong));
+  --tin-accent: var(--term-accent, var(--color-accent));
+  --tin-accent-soft: var(--term-accent-soft, var(--color-accent-hover));
+  --tin-success: var(--term-success, var(--color-success));
+  --tin-warning: var(--term-warning, var(--color-warning));
+  --tin-caret: var(--term-cursor, var(--tin-fg));
+
+  --tin-ui-font: var(--font-sans);
+  --tin-ui-size: var(--text-micro);
+  --tin-ui-leading: var(--text-micro--line-height);
+  /* Height of the context row. */
+  --tin-row: 28px;
+  /* The grid's text column: its distance from the pane's left edge. */
+  --tin-pad-x: 14px;
+  /* Room above and below the editor line. */
+  --tin-pad-y: 5px;
+  /* Between the items of a row. */
+  --tin-gap: 14px;
+  /* Between an icon or dot and its text. */
+  --tin-gap-tight: 6px;
+  --tin-icon: 12px;
+  --tin-dot: 6px;
+  --tin-rail: 2px;
+}
+
+.tin-panel {
+  /*
+   * The grid's metrics. The component overwrites these four with the values
+   * read from the session's terminal; what stands here is used only until
+   * then. The row height is relative to the font size where it is applied.
+   */
+  --tin-font: var(--term-font-family, var(--font-mono));
+  --tin-size: var(--term-font-size, 12.5px);
+  --tin-cell: 1.36em;
+  --tin-liga: none;
+
+  position: relative;
+  flex: none;
+  border-top: 1px solid var(--tin-line);
+  background: var(--tin-bg);
+  color: var(--tin-fg);
+}
+
+/* The rail. */
+.tin-panel::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--tin-rail);
+  background: var(--tin-line-strong);
+  pointer-events: none;
+  transition: background-color 120ms ease-out;
+}
+
+.tin-panel[data-rail="accent"]::before {
+  background: var(--tin-accent);
+}
+
+/* ---------------------------------------------------------- context row */
+
+.tin-ctx {
+  /* Contains the measuring copy of the path, so that the row clips it. */
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--tin-gap);
+  height: var(--tin-row);
+  min-width: 0;
+  padding: 0 var(--tin-pad-x);
+  overflow: hidden;
+  font-family: var(--tin-ui-font);
+  font-size: var(--tin-ui-size);
+  line-height: var(--tin-ui-leading);
+  white-space: nowrap;
+  color: var(--tin-fg-muted);
+}
+
+/* A pane that is not the active one. */
+.tin-panel[data-dim="true"] .tin-ctx {
+  opacity: 0.7;
+}
+
+.tin-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--tin-gap-tight);
+  min-width: 0;
+  max-width: 40%;
+}
+
+.tin-chip > svg {
+  flex: none;
+  width: var(--tin-icon);
+  height: var(--tin-icon);
+  color: var(--tin-fg-subtle);
+}
+
+.tin-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tin-host-dot {
+  flex: none;
+  width: var(--tin-dot);
+  height: var(--tin-dot);
+  border-radius: 50%;
+  background: var(--tin-fg-subtle);
+}
+
+.tin-host-dot[data-connection="connected"] {
+  background: var(--tin-success);
+}
+
+.tin-host-dot[data-connection="connecting"],
+.tin-host-dot[data-connection="reconnecting"] {
+  background: var(--tin-warning);
+}
+
+/*
+ * Directory and branch share what is left of the row. The directory is the
+ * part that gives way: the component shortens its text to the room it has.
+ */
+.tin-where {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--tin-gap);
+  min-width: 0;
+}
+
+.tin-cwd {
+  flex: 0 1 auto;
+  max-width: none;
+  color: var(--tin-fg);
+}
+
+.tin-branch {
+  max-width: 60%;
+  color: var(--tin-accent-soft);
+}
+
+.tin-branch > svg {
+  color: inherit;
+}
+
+/* The whole path, laid out but never shown: its width gives the width of a character. */
+.tin-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.tin-meta {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--tin-fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ----------------------------------------------------------- editor line */
+
+/* One grid row, with room above and below. Its height never depends on the state. */
+.tin-line {
+  position: relative;
+  height: calc(var(--tin-cell) + 2 * var(--tin-pad-y));
+  font-family: var(--tin-font);
+  font-size: var(--tin-size);
+}
+
+/*
+ * The editor's text box. The textarea has these rules, and so must any layer
+ * that repeats its text over it: with the same face, padding and wrapping the
+ * two break lines at the same places.
+ *
+ * The text is laid out left to right in the order it is stored, as the grid
+ * lays it out. A command line must not be able to rearrange itself on screen.
+ */
+.tin-text {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--tin-pad-y) var(--tin-pad-x);
+  font-family: var(--tin-font);
+  font-size: var(--tin-size);
+  font-weight: 400;
+  line-height: var(--tin-cell);
+  letter-spacing: 0;
+  font-kerning: none;
+  font-variant-ligatures: var(--tin-liga);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 8;
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+
+/* Anchored to the bottom of its one-line slot. */
+.tin-input {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  /* The rail shows focus. */
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--tin-fg);
+  caret-color: var(--tin-caret);
+  resize: none;
+  overflow: hidden;
+  appearance: none;
+}
+
+.tin-input::placeholder {
+  color: var(--tin-fg-subtle);
+  opacity: 1;
+}
+
+.tin-input:read-only {
+  cursor: default;
+}
+
+/*
+ * A status line has the editor line: the textarea stays in the tree, keeps
+ * its box, and can be neither seen nor focused.
+ */
+.tin-panel[data-editor="hidden"] .tin-input {
+  visibility: hidden;
+}
+
+/* The status line says it; the empty textarea under it still takes the keys. */
+.tin-panel[data-state="shellUi"] .tin-input::placeholder {
+  color: transparent;
+}
+
+/* A local command is not the shell's text. */
+.tin-panel[data-state="local"] .tin-input {
+  color: var(--tin-accent-soft);
+}
+
+/* ----------------------------------------------------------- status line */
+
+/* Takes the place of the editor's text, on the same baseline. */
+.tin-status,
+.tin-aside {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  font-family: var(--tin-ui-font);
+  font-size: var(--tin-size);
+  line-height: var(--tin-cell);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.tin-status {
+  position: absolute;
+  inset: 0;
+  gap: 8px;
+  padding: var(--tin-pad-y) var(--tin-pad-x);
+  color: var(--tin-fg-muted);
+}
+
+.tin-status > svg,
+.tin-status-dot {
+  flex: none;
+  align-self: center;
+}
+
+.tin-status > svg {
+  width: var(--tin-icon);
+  height: var(--tin-icon);
+  color: var(--tin-fg-subtle);
+}
+
+.tin-status-dot {
+  width: var(--tin-dot);
+  height: var(--tin-dot);
+  border-radius: 50%;
+  background: var(--tin-fg-subtle);
+}
+
+.tin-status-dot[data-tone="running"] {
+  background: var(--tin-accent);
+  animation: tin-pulse 2.4s ease-in-out infinite;
+}
+
+.tin-status-dot[data-tone="warning"] {
+  background: var(--tin-warning);
+}
+
+.tin-status-label {
+  flex: none;
+}
+
+.tin-status-command {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--tin-font);
+  font-kerning: none;
+  font-variant-ligatures: var(--tin-liga);
+}
+
+.tin-status-time {
+  flex: none;
+  color: var(--tin-fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.tin-status-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--tin-fg-subtle);
+}
+
+.tin-status-end {
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--tin-gap);
+  color: var(--tin-fg-subtle);
+}
+
+/* A short message at the right end of the editor line, over the editor. */
+.tin-aside {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  gap: var(--tin-gap);
+  max-width: 70%;
+  padding: var(--tin-pad-y) var(--tin-pad-x);
+  overflow: hidden;
+  background: var(--tin-bg);
+  color: var(--tin-fg-subtle);
+}
+
+.tin-aside > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tin-aside-command {
+  font-family: var(--tin-font);
+  color: var(--tin-fg-muted);
+}
+
+@keyframes tin-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tin-status-dot[data-tone="running"] {
+    animation: none;
+  }
+
+  .tin-panel::before {
+    transition: none;
+  }
+}
+
+/* -------------------------------------------------------- narrow windows */
+
+@media (max-width: 767.98px) {
+  .tin-panel,
+  .tin-ctx {
+    --tin-pad-x: 10px;
+  }
+
+  .tin-panel {
+    --tin-pad-y: 8px;
+  }
+
+  /* The status dot stays; the host's name and the transport give their room to the path. */
+  .tin-host-label,
+  .tin-meta {
+    display: none;
+  }
+}

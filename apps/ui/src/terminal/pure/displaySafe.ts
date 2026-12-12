@@ -69,13 +69,21 @@ function joinerShapes(before: number | undefined, after: number | undefined): bo
 
 export function displaySafe(text: string, max = 200): string {
   const limit = Math.max(1, Math.floor(max));
-  const source = Array.from(text, (ch) => ch.codePointAt(0) as number);
   const out: string[] = [];
   let lastWasBreak = false;
   let inFlag = false;
+  /** The code point before the one being read, and where the next one starts. */
+  let before: number | undefined;
+  let next = 0;
 
-  for (let i = 0; i < source.length; i++) {
-    const cp = source[i];
+  // One piece more than the limit shows that the text is cut, and nothing
+  // after that piece is read: a program chooses how long its text is, and a
+  // label made from many megabytes must cost what a short one costs.
+  while (next < text.length && out.length <= limit) {
+    const cp = text.codePointAt(next) as number;
+    const previous = before;
+    before = cp;
+    next += cp > 0xffff ? 2 : 1;
 
     if (isLineBreakOrTab(cp)) {
       if (!lastWasBreak) out.push(" ");
@@ -104,7 +112,8 @@ export function displaySafe(text: string, max = 200): string {
     inFlag = cp === BLACK_FLAG;
 
     if (cp === ZWJ || cp === ZWNJ) {
-      out.push(joinerShapes(source[i - 1], source[i + 1]) ? String.fromCodePoint(cp) : DISPLAY_MARK);
+      const shapes = joinerShapes(previous, text.codePointAt(next));
+      out.push(shapes ? String.fromCodePoint(cp) : DISPLAY_MARK);
       continue;
     }
 

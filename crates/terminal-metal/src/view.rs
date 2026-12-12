@@ -9,6 +9,16 @@
 //! - Smooth trackpad scrollback & alt-screen wheel forwarding
 //! - Native `NSPasteboard` copy/paste & native `NSMenu` right-click context menu
 
+// This code runs under AppKit callbacks and inside frames, where a panic is a
+// crash in someone's terminal. The lints keep panicking shortcuts out of it;
+// test modules opt out.
+#![deny(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,18 +31,27 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{DeclaredClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSCursor, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem, NSPasteboard,
-    NSPasteboardTypeString, NSView,
+    NSPasteboardTypeString, NSView, NSWindowDidBecomeKeyNotification,
+    NSWindowDidResignKeyNotification,
 };
 use objc2_core_foundation::CGSize;
-use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString,
+};
 use objc2_metal::MTLPixelFormat;
 use objc2_quartz_core::{CALayer, CAMetalLayer};
 use parking_lot::Mutex;
 use uuid::Uuid;
 
+use crate::clipboard::{Clipboard, ClipboardQueue, Osc52Policy, RefusalLimit};
 use crate::macos::{EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent};
+use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
+use crate::paste::{
+    PASTE_PIECE_BYTES, PasteOutcome, PasteReason, is_oversized, paste_pieces, sanitize_paste,
+};
 use crate::renderer::MetalRenderer;
-use crate::vt::TerminalEngine;
+use crate::vt::{PastePlan, TerminalEngine};
 
 /// Shared per-session state accessed by both the main-thread `NSView` and
 /// background Tokio PTY reader tasks.
@@ -40,6 +59,11 @@ pub struct SessionShared {
     pub session_id: Uuid,
     pub engine: Mutex<TerminalEngine>,
     pub config: Mutex<NativeTerminalConfig>,
+    pub clipboard: Arc<dyn Clipboard>,
+    /// What programs asked of the clipboard and is not done yet.
+    pub clipboard_queue: Mutex<ClipboardQueue>,
+    /// Which refusals the user was told of lately.
+    pub refusals: Mutex<RefusalLimit>,
     pub dirty: AtomicBool,
     pub render_scheduled: AtomicBool,
     pub focused: AtomicBool,
@@ -59,6 +83,73 @@ impl SessionShared {
             });
         }
     }
+
+    /// Sends replies to what a program asked the terminal for. Behind a read
+    /// of the clipboard that is not answered yet they wait for its answer.
+    pub fn send_replies(&self, replies: Vec<Vec<u8>>) {
+        // The lock is kept: the main thread sends those that waited under it
+        // as well, so none of these overtakes them.
+        let mut queue = self.clipboard_queue.lock();
+        match queue.behind_last_read() {
+            Some(waiting) => waiting.extend(replies),
+            None => {
+                for reply in replies {
+                    self.send_input(reply);
+                }
+            }
+        }
+    }
+
+    /// Sets what programs may do with the clipboard. After a change the user
+    /// is told of the next refusal, however recent the last one is.
+    pub fn set_osc52_policy(&self, policy: Osc52Policy) {
+        let mut engine = self.engine.lock();
+        if engine.osc52_policy() != policy {
+            *self.refusals.lock() = RefusalLimit::default();
+        }
+        engine.set_osc52_policy(policy);
+    }
+
+    /// Pastes `text` into the session: cleans it, then writes it to the PTY,
+    /// or holds it when the user has to agree first. `confirmed` are the
+    /// reasons the user has already agreed to.
+    pub fn paste(&self, text: &str, confirmed: &[PasteReason]) -> PasteOutcome {
+        if is_oversized(text) {
+            return PasteOutcome::TooLarge { bytes: text.len() };
+        }
+        let paste = sanitize_paste(text);
+        let confirm_multiline = self.config.lock().confirm_multiline_paste;
+        let plan = self
+            .engine
+            .lock()
+            .plan_paste(paste, confirm_multiline, confirmed);
+        match plan {
+            PastePlan::Send(bytes) => {
+                {
+                    let mut eng = self.engine.lock();
+                    eng.clear_selection();
+                    eng.scroll_to_bottom();
+                }
+                for piece in paste_pieces(&bytes, PASTE_PIECE_BYTES) {
+                    self.send_input(piece.to_vec());
+                }
+                PasteOutcome::Sent { bytes: bytes.len() }
+            }
+            PastePlan::Confirm {
+                text,
+                lines,
+                removed,
+                reasons,
+            } => PasteOutcome::NeedsConfirm {
+                text,
+                lines,
+                removed,
+                reasons,
+            },
+            PastePlan::Empty => PasteOutcome::Empty,
+            PastePlan::TooLarge { bytes } => PasteOutcome::TooLarge { bytes },
+        }
+    }
 }
 
 pub struct ViewIvars {
@@ -72,8 +163,13 @@ pub struct ViewIvars {
     pub cursor_blink_on: Cell<bool>,
     pub last_activity: Cell<Instant>,
     pub last_sent_size: Cell<(usize, usize)>,
+    /// The backing scale of the window this view was made for or was last in.
+    pub last_scale: Cell<f32>,
+    pub render_faults: RenderFaultGate,
 }
 
+// AppKit calls the methods below. A panic must not unwind into it, so every
+// body that does more than return a constant runs under `contained`.
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
@@ -100,63 +196,68 @@ define_class!(
 
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> Bool {
-            let ivars = self.ivars();
-            ivars.shared.focused.store(true, Ordering::Relaxed);
-            ivars.cursor_blink_on.set(true);
-            ivars.last_activity.set(Instant::now());
-            ivars.shared.emit(NativeTerminalEvent::Focused {
-                session_id: ivars.shared.session_id,
-            });
-            // Report focus-in if the running TUI requested DEC 1004 focus events.
-            if ivars
-                .shared
-                .engine
-                .lock()
-                .mode()
-                .contains(TermMode::FOCUS_IN_OUT)
-            {
-                ivars.shared.send_input(b"\x1b[I".to_vec());
-            }
-            self.render_now();
-            Bool::YES
+            contained("becomeFirstResponder", Bool::YES, || {
+                // In a window the user is not working in, the view waits for
+                // that window to get the keyboard.
+                self.set_has_keyboard(self.is_in_key_window());
+                Bool::YES
+            })
         }
 
         #[unsafe(method(resignFirstResponder))]
         fn resign_first_responder(&self) -> Bool {
-            let ivars = self.ivars();
-            ivars.shared.focused.store(false, Ordering::Relaxed);
-            ivars.shared.emit(NativeTerminalEvent::Blurred {
-                session_id: ivars.shared.session_id,
-            });
-            if ivars
-                .shared
-                .engine
-                .lock()
-                .mode()
-                .contains(TermMode::FOCUS_IN_OUT)
-            {
-                ivars.shared.send_input(b"\x1b[O".to_vec());
+            contained("resignFirstResponder", Bool::YES, || {
+                self.set_has_keyboard(false);
+                Bool::YES
+            })
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn view_did_move_to_window(&self) {
+            unsafe {
+                let _: () = msg_send![super(self), viewDidMoveToWindow];
             }
-            self.render_now();
-            Bool::YES
+            contained("viewDidMoveToWindow", (), || {
+                self.watch_window();
+                self.set_has_keyboard(self.is_in_key_window() && self.is_focused_responder());
+            });
+        }
+
+        // AppKit says nothing to the first responder when its window stops
+        // or starts being the one that gets the keys; the view listens for it.
+
+        #[unsafe(method(tethraWindowDidBecomeKey:))]
+        fn window_did_become_key(&self, _about: &NSNotification) {
+            contained("window became key", (), || {
+                self.set_has_keyboard(self.is_focused_responder());
+            });
+        }
+
+        #[unsafe(method(tethraWindowDidResignKey:))]
+        fn window_did_resign_key(&self, _about: &NSNotification) {
+            contained("window resigned key", (), || self.set_has_keyboard(false));
         }
 
         #[unsafe(method(resetCursorRects))]
         fn reset_cursor_rects(&self) {
-            let bounds = self.bounds();
-            let mouse_active = self.ivars().shared.engine.lock().mouse_mode_active();
-            let cursor = if mouse_active {
-                NSCursor::arrowCursor()
-            } else {
-                NSCursor::IBeamCursor()
-            };
-            self.addCursorRect_cursor(bounds, &cursor);
+            contained("resetCursorRects", (), || {
+                let bounds = self.bounds();
+                let mouse_active = self.ivars().shared.engine.lock().mouse_mode_active();
+                let cursor = if mouse_active {
+                    NSCursor::arrowCursor()
+                } else {
+                    NSCursor::IBeamCursor()
+                };
+                self.addCursorRect_cursor(bounds, &cursor);
+            });
         }
 
         #[unsafe(method(viewDidChangeBackingProperties))]
         fn view_did_change_backing_properties(&self) {
-            self.sync_backing_scale_and_size();
-            self.render_now();
+            contained("viewDidChangeBackingProperties", (), || {
+                self.sync_backing_scale_and_size();
+                self.render_now();
+            });
         }
 
         #[unsafe(method(setFrameSize:))]
@@ -164,341 +265,392 @@ define_class!(
             unsafe {
                 let _: () = msg_send![super(self), setFrameSize: new_size];
             }
-            self.sync_backing_scale_and_size();
-            self.render_now();
+            contained("setFrameSize:", (), || {
+                self.sync_backing_scale_and_size();
+                self.render_now();
+            });
         }
 
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> Bool {
-            // Only intercept when THIS view actually owns keyboard focus.
-            if !self.is_focused_responder() {
-                return Bool::NO;
-            }
-            let flags = event.modifierFlags();
-            let cmd = flags.contains(NSEventModifierFlags::Command);
-            let ctrl = flags.contains(NSEventModifierFlags::Control);
-            let alt = flags.contains(NSEventModifierFlags::Option);
-            let shift = flags.contains(NSEventModifierFlags::Shift);
-
-            // Ctrl+key must NEVER be hijacked as a menu key equivalent (except Ctrl+Tab
-            // which switches tabs in Tethra's Go menu).
-            if ctrl && !cmd {
-                if event.keyCode() == 48 {
-                    return Bool::NO; // Ctrl+Tab / Ctrl+Shift+Tab → Go menu
+            contained("performKeyEquivalent:", Bool::NO, || {
+                // Only intercept when THIS view actually owns keyboard focus.
+                if !self.is_focused_responder() {
+                    return Bool::NO;
                 }
-                self.handle_key_down(event);
-                return Bool::YES;
-            }
+                let flags = event.modifierFlags();
+                let cmd = flags.contains(NSEventModifierFlags::Command);
+                let ctrl = flags.contains(NSEventModifierFlags::Control);
+                let alt = flags.contains(NSEventModifierFlags::Option);
+                let shift = flags.contains(NSEventModifierFlags::Shift);
 
-            if !cmd || ctrl || alt {
-                return Bool::NO;
-            }
+                // Ctrl+key must NEVER be hijacked as a menu key equivalent (except Ctrl+Tab
+                // which switches tabs in Tethra's Go menu).
+                if ctrl && !cmd {
+                    if event.keyCode() == 48 {
+                        return Bool::NO; // Ctrl+Tab / Ctrl+Shift+Tab → Go menu
+                    }
+                    self.handle_key_down(event);
+                    return Bool::YES;
+                }
 
-            let chars = event
-                .charactersIgnoringModifiers()
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            let lower = chars.to_lowercase();
-            let key_code = event.keyCode();
+                if !cmd || ctrl || alt {
+                    return Bool::NO;
+                }
 
-            // macOS native terminal editing & zoom chords.
-            if !shift && key_code == 51 {
-                // ⌘Backspace → kill line (Ctrl+U)
-                self.send_user_input(vec![0x15]);
-                return Bool::YES;
-            }
-            if !shift && key_code == 123 {
-                // ⌘← → start of line (Ctrl+A)
-                self.send_user_input(vec![0x01]);
-                return Bool::YES;
-            }
-            if !shift && key_code == 124 {
-                // ⌘→ → end of line (Ctrl+E)
-                self.send_user_input(vec![0x05]);
-                return Bool::YES;
-            }
-            if chars == "=" || chars == "+" {
-                self.ivars().shared.emit(NativeTerminalEvent::Action {
-                    session_id: self.ivars().shared.session_id,
-                    action: NativeTerminalAction::ZoomDelta { delta: 1 },
-                });
-                return Bool::YES;
-            }
-            if chars == "-" && !shift {
-                self.ivars().shared.emit(NativeTerminalEvent::Action {
-                    session_id: self.ivars().shared.session_id,
-                    action: NativeTerminalAction::ZoomDelta { delta: -1 },
-                });
-                return Bool::YES;
-            }
-            if lower == "0" && !shift {
-                self.ivars().shared.emit(NativeTerminalEvent::Action {
-                    session_id: self.ivars().shared.session_id,
-                    action: NativeTerminalAction::ZoomReset,
-                });
-                return Bool::YES;
-            }
-            if lower == "a" && !shift {
-                self.ivars().shared.engine.lock().select_all();
-                self.render_now();
-                return Bool::YES;
-            }
-            // ⌘1..9 tab switching (App.tsx handles these via window keydown when
-            // WKWebView is focused; emit action when Metal view is focused).
-            if !shift
-                && lower.len() == 1
-                && let Some(d) = lower.chars().next()
-                && ('1'..='9').contains(&d)
-            {
-                let index = (d as u8 - b'1') as usize;
-                self.ivars().shared.emit(NativeTerminalEvent::Action {
-                    session_id: self.ivars().shared.session_id,
-                    action: NativeTerminalAction::SwitchTab { index },
-                });
-                return Bool::YES;
-            }
+                let chars = event
+                    .charactersIgnoringModifiers()
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let lower = chars.to_lowercase();
+                let key_code = event.keyCode();
 
-            // Let all other ⌘ chords (⌘C, ⌘V, ⌘K, ⌘T, ⌘W, ⌘F, ⌘B, ⌘I, ⌘\, ⇧⌘K,
-            // ⌘,, ⌘Esc, ⌘Q, ⌘N, …) flow straight to Tethra's native macOS menu bar!
-            Bool::NO
+                // macOS native terminal editing & zoom chords.
+                if !shift && key_code == 51 {
+                    // ⌘Backspace → kill line (Ctrl+U)
+                    self.send_user_input(vec![0x15]);
+                    return Bool::YES;
+                }
+                if !shift && key_code == 123 {
+                    // ⌘← → start of line (Ctrl+A)
+                    self.send_user_input(vec![0x01]);
+                    return Bool::YES;
+                }
+                if !shift && key_code == 124 {
+                    // ⌘→ → end of line (Ctrl+E)
+                    self.send_user_input(vec![0x05]);
+                    return Bool::YES;
+                }
+                if chars == "=" || chars == "+" {
+                    self.ivars().shared.emit(NativeTerminalEvent::Action {
+                        session_id: self.ivars().shared.session_id,
+                        action: NativeTerminalAction::ZoomDelta { delta: 1 },
+                    });
+                    return Bool::YES;
+                }
+                if chars == "-" && !shift {
+                    self.ivars().shared.emit(NativeTerminalEvent::Action {
+                        session_id: self.ivars().shared.session_id,
+                        action: NativeTerminalAction::ZoomDelta { delta: -1 },
+                    });
+                    return Bool::YES;
+                }
+                if lower == "0" && !shift {
+                    self.ivars().shared.emit(NativeTerminalEvent::Action {
+                        session_id: self.ivars().shared.session_id,
+                        action: NativeTerminalAction::ZoomReset,
+                    });
+                    return Bool::YES;
+                }
+                if lower == "a" && !shift {
+                    self.ivars().shared.engine.lock().select_all();
+                    self.render_now();
+                    return Bool::YES;
+                }
+                // ⌘1..9 tab switching (App.tsx handles these via window keydown when
+                // WKWebView is focused; emit action when Metal view is focused).
+                if !shift
+                    && lower.len() == 1
+                    && let Some(d) = lower.chars().next()
+                    && ('1'..='9').contains(&d)
+                {
+                    let index = (d as u8 - b'1') as usize;
+                    self.ivars().shared.emit(NativeTerminalEvent::Action {
+                        session_id: self.ivars().shared.session_id,
+                        action: NativeTerminalAction::SwitchTab { index },
+                    });
+                    return Bool::YES;
+                }
+
+                // Let all other ⌘ chords (⌘C, ⌘V, ⌘K, ⌘T, ⌘W, ⌘F, ⌘B, ⌘I, ⌘\, ⇧⌘K,
+                // ⌘,, ⌘Esc, ⌘Q, ⌘N, …) flow straight to Tethra's native macOS menu bar!
+                Bool::NO
+            })
         }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            self.handle_key_down(event);
+            contained("keyDown:", (), || {
+                self.handle_key_down(event);
+            });
         }
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            if let Some(window) = self.window() {
-                window.makeFirstResponder(Some(self));
-            }
-            let (col, row, right_half) = self.event_to_cell(event);
-            let flags = event.modifierFlags();
-            let option_held = flags.contains(NSEventModifierFlags::Option);
-            let mode = self.ivars().shared.engine.lock().mode();
-
-            if !option_held && mode.intersects(TermMode::MOUSE_MODE) {
-                self.ivars().mouse_pressed_button.set(Some(0));
-                self.ivars().last_mouse_cell.set((col, row));
-                if let Some(seq) = encode_mouse(mode, 0, col, row, true, flags) {
-                    self.ivars().shared.send_input(seq);
+            contained("mouseDown:", (), || {
+                if let Some(window) = self.window() {
+                    window.makeFirstResponder(Some(self));
                 }
-                return;
-            }
+                let (col, row, right_half) = self.event_to_cell(event);
+                let flags = event.modifierFlags();
+                let option_held = flags.contains(NSEventModifierFlags::Option);
+                let mode = self.ivars().shared.engine.lock().mode();
 
-            let click_count = event.clickCount().max(1) as usize;
-            let side = if right_half { Side::Right } else { Side::Left };
-            self.ivars().selecting.set(true);
-            {
-                let mut eng = self.ivars().shared.engine.lock();
-                if click_count == 1 {
-                    eng.clear_selection();
+                if !option_held && mode.intersects(TermMode::MOUSE_MODE) {
+                    self.ivars().mouse_pressed_button.set(Some(0));
+                    self.ivars().last_mouse_cell.set((col, row));
+                    if let Some(seq) = encode_mouse(mode, 0, col, row, true, flags) {
+                        self.ivars().shared.send_input(seq);
+                    }
+                    return;
                 }
-                eng.start_selection(col, row, click_count, side);
-            }
-            self.render_now();
+
+                let click_count = event.clickCount().max(1) as usize;
+                let side = if right_half { Side::Right } else { Side::Left };
+                self.ivars().selecting.set(true);
+                {
+                    let mut eng = self.ivars().shared.engine.lock();
+                    if click_count == 1 {
+                        eng.clear_selection();
+                    }
+                    eng.start_selection(col, row, click_count, side);
+                }
+                self.render_now();
+            });
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
-            let (col, row, right_half) = self.event_to_cell(event);
-            let flags = event.modifierFlags();
-            if let Some(btn) = self.ivars().mouse_pressed_button.get() {
-                let mode = self.ivars().shared.engine.lock().mode();
-                if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
-                    && self.ivars().last_mouse_cell.get() != (col, row)
-                {
-                    self.ivars().last_mouse_cell.set((col, row));
-                    if let Some(seq) = encode_mouse(mode, btn + 32, col, row, true, flags) {
-                        self.ivars().shared.send_input(seq);
+            contained("mouseDragged:", (), || {
+                let (col, row, right_half) = self.event_to_cell(event);
+                let flags = event.modifierFlags();
+                if let Some(btn) = self.ivars().mouse_pressed_button.get() {
+                    let mode = self.ivars().shared.engine.lock().mode();
+                    if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+                        && self.ivars().last_mouse_cell.get() != (col, row)
+                    {
+                        self.ivars().last_mouse_cell.set((col, row));
+                        if let Some(seq) = encode_mouse(mode, btn + 32, col, row, true, flags) {
+                            self.ivars().shared.send_input(seq);
+                        }
                     }
+                    return;
                 }
-                return;
-            }
-            if self.ivars().selecting.get() {
-                let side = if right_half { Side::Right } else { Side::Left };
-                self.ivars()
-                    .shared
-                    .engine
-                    .lock()
-                    .update_selection(col, row, side);
-                self.render_now();
-            }
+                if self.ivars().selecting.get() {
+                    let side = if right_half { Side::Right } else { Side::Left };
+                    self.ivars()
+                        .shared
+                        .engine
+                        .lock()
+                        .update_selection(col, row, side);
+                    self.render_now();
+                }
+            });
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
-            let (col, row, _) = self.event_to_cell(event);
-            let flags = event.modifierFlags();
-            if let Some(btn) = self.ivars().mouse_pressed_button.take() {
-                let mode = self.ivars().shared.engine.lock().mode();
-                if mode.intersects(TermMode::MOUSE_MODE)
-                    && let Some(seq) = encode_mouse(mode, btn, col, row, false, flags)
-                {
-                    self.ivars().shared.send_input(seq);
+            contained("mouseUp:", (), || {
+                let (col, row, _) = self.event_to_cell(event);
+                let flags = event.modifierFlags();
+                if let Some(btn) = self.ivars().mouse_pressed_button.take() {
+                    let mode = self.ivars().shared.engine.lock().mode();
+                    if mode.intersects(TermMode::MOUSE_MODE)
+                        && let Some(seq) = encode_mouse(mode, btn, col, row, false, flags)
+                    {
+                        self.ivars().shared.send_input(seq);
+                    }
+                    return;
                 }
-                return;
-            }
-            if self.ivars().selecting.replace(false) {
-                let copy_on_select = self.ivars().shared.config.lock().copy_on_select;
-                if copy_on_select
-                    && let Some(text) = self.ivars().shared.engine.lock().selected_text()
-                {
-                    write_pasteboard(&text);
+                if self.ivars().selecting.replace(false) {
+                    let copy_on_select = self.ivars().shared.config.lock().copy_on_select;
+                    if copy_on_select
+                        && let Some(text) = self.ivars().shared.engine.lock().selected_text()
+                    {
+                        self.ivars().shared.clipboard.write(&text);
+                    }
                 }
-            }
+            });
         }
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
-            if let Some(window) = self.window() {
-                window.makeFirstResponder(Some(self));
-            }
-            let flags = event.modifierFlags();
-            let option_held = flags.contains(NSEventModifierFlags::Option);
-            let mode = self.ivars().shared.engine.lock().mode();
-            if !option_held && mode.intersects(TermMode::MOUSE_MODE) {
-                let (col, row, _) = self.event_to_cell(event);
-                if let Some(seq) = encode_mouse(mode, 2, col, row, true, flags) {
-                    self.ivars().shared.send_input(seq);
+            contained("rightMouseDown:", (), || {
+                if let Some(window) = self.window() {
+                    window.makeFirstResponder(Some(self));
                 }
-                if let Some(seq) = encode_mouse(mode, 2, col, row, false, flags) {
-                    self.ivars().shared.send_input(seq);
+                let flags = event.modifierFlags();
+                let option_held = flags.contains(NSEventModifierFlags::Option);
+                let mode = self.ivars().shared.engine.lock().mode();
+                if !option_held && mode.intersects(TermMode::MOUSE_MODE) {
+                    let (col, row, _) = self.event_to_cell(event);
+                    if let Some(seq) = encode_mouse(mode, 2, col, row, true, flags) {
+                        self.ivars().shared.send_input(seq);
+                    }
+                    if let Some(seq) = encode_mouse(mode, 2, col, row, false, flags) {
+                        self.ivars().shared.send_input(seq);
+                    }
+                    return;
                 }
-                return;
-            }
-            self.show_context_menu(event);
+                self.show_context_menu(event);
+            });
         }
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
-            let delta_y = event.scrollingDeltaY();
-            if delta_y.abs() < 0.001 {
-                return;
-            }
-            let precise = event.hasPreciseScrollingDeltas();
-            let line_step = if precise {
-                let cell_h = self.ivars().renderer.borrow().metrics().height_pt as f64;
-                let accum = self.ivars().scroll_accum.get() + delta_y;
-                let lines = (accum / cell_h.max(10.0)).trunc() as i32;
-                self.ivars()
-                    .scroll_accum
-                    .set(accum - (lines as f64) * cell_h.max(10.0));
-                lines
-            } else {
-                (delta_y.signum() * delta_y.abs().ceil().max(1.0) * 3.0) as i32
-            };
-
-            if line_step == 0 {
-                return;
-            }
-
-            let flags = event.modifierFlags();
-            let option_held = flags.contains(NSEventModifierFlags::Option);
-            let (mode, alt_screen) = {
-                let eng = self.ivars().shared.engine.lock();
-                (eng.mode(), eng.in_alt_screen())
-            };
-
-            if !option_held && mode.intersects(TermMode::MOUSE_MODE) {
-                let (col, row, _) = self.event_to_cell(event);
-                // Mouse wheel button: 64 = scroll up, 65 = scroll down.
-                let btn = if line_step > 0 { 64 } else { 65 };
-                let count = line_step.unsigned_abs().min(8);
-                let mut payload = Vec::new();
-                for _ in 0..count {
-                    if let Some(seq) = encode_mouse(mode, btn, col, row, true, flags) {
-                        payload.extend_from_slice(&seq);
-                    }
+            contained("scrollWheel:", (), || {
+                let delta_y = event.scrollingDeltaY();
+                if delta_y.abs() < 0.001 {
+                    return;
                 }
-                self.ivars().shared.send_input(payload);
-                return;
-            }
-
-            if alt_screen && mode.contains(TermMode::ALT_SCREEN) {
-                // Alternate scroll mode (less, man, vim, claude fullscreen): send arrow keys.
-                let app_cursor = mode.contains(TermMode::APP_CURSOR);
-                let seq: &[u8] = match (line_step > 0, app_cursor) {
-                    (true, true) => b"\x1bOA",
-                    (true, false) => b"\x1b[A",
-                    (false, true) => b"\x1bOB",
-                    (false, false) => b"\x1b[B",
+                let precise = event.hasPreciseScrollingDeltas();
+                let line_step = if precise {
+                    let cell_h = self.ivars().renderer.borrow().metrics().height_pt as f64;
+                    let accum = self.ivars().scroll_accum.get() + delta_y;
+                    let lines = (accum / cell_h.max(10.0)).trunc() as i32;
+                    self.ivars()
+                        .scroll_accum
+                        .set(accum - (lines as f64) * cell_h.max(10.0));
+                    lines
+                } else {
+                    (delta_y.signum() * delta_y.abs().ceil().max(1.0) * 3.0) as i32
                 };
-                let count = line_step.unsigned_abs().min(6);
-                let mut payload = Vec::with_capacity(seq.len() * count as usize);
-                for _ in 0..count {
-                    payload.extend_from_slice(seq);
-                }
-                self.ivars().shared.send_input(payload);
-                return;
-            }
 
-            self.ivars().shared.engine.lock().scroll_display(line_step);
-            self.render_now();
+                if line_step == 0 {
+                    return;
+                }
+
+                let flags = event.modifierFlags();
+                let option_held = flags.contains(NSEventModifierFlags::Option);
+                let (mode, alt_screen) = {
+                    let eng = self.ivars().shared.engine.lock();
+                    (eng.mode(), eng.in_alt_screen())
+                };
+
+                if !option_held && mode.intersects(TermMode::MOUSE_MODE) {
+                    let (col, row, _) = self.event_to_cell(event);
+                    // Mouse wheel button: 64 = scroll up, 65 = scroll down.
+                    let btn = if line_step > 0 { 64 } else { 65 };
+                    let count = line_step.unsigned_abs().min(8);
+                    let mut payload = Vec::new();
+                    for _ in 0..count {
+                        if let Some(seq) = encode_mouse(mode, btn, col, row, true, flags) {
+                            payload.extend_from_slice(&seq);
+                        }
+                    }
+                    self.ivars().shared.send_input(payload);
+                    return;
+                }
+
+                if alt_screen && mode.contains(TermMode::ALT_SCREEN) {
+                    // Alternate scroll mode (less, man, vim, claude fullscreen): send arrow keys.
+                    let app_cursor = mode.contains(TermMode::APP_CURSOR);
+                    let seq: &[u8] = match (line_step > 0, app_cursor) {
+                        (true, true) => b"\x1bOA",
+                        (true, false) => b"\x1b[A",
+                        (false, true) => b"\x1bOB",
+                        (false, false) => b"\x1b[B",
+                    };
+                    let count = line_step.unsigned_abs().min(6);
+                    let mut payload = Vec::with_capacity(seq.len() * count as usize);
+                    for _ in 0..count {
+                        payload.extend_from_slice(seq);
+                    }
+                    self.ivars().shared.send_input(payload);
+                    return;
+                }
+
+                self.ivars().shared.engine.lock().scroll_display(line_step);
+                self.render_now();
+            });
         }
 
         // ── Native NSMenu action targets ───────────────────────────────────
 
         #[unsafe(method(tethraMenuCopy:))]
         fn menu_copy(&self, _sender: Option<&AnyObject>) {
-            if let Some(text) = self.ivars().shared.engine.lock().selected_text() {
-                write_pasteboard(&text);
-            }
+            contained("tethraMenuCopy:", (), || {
+                if let Some(text) = self.ivars().shared.engine.lock().selected_text() {
+                    self.ivars().shared.clipboard.write(&text);
+                }
+            });
         }
 
         #[unsafe(method(tethraMenuPaste:))]
         fn menu_paste(&self, _sender: Option<&AnyObject>) {
-            if let Some(text) = read_pasteboard() {
-                let bytes = self.ivars().shared.engine.lock().format_paste(&text);
-                self.send_user_input(bytes);
-            }
+            contained("tethraMenuPaste:", (), || {
+                let ivars = self.ivars();
+                let Some(text) = ivars.shared.clipboard.read() else {
+                    return;
+                };
+                match ivars.shared.paste(&text, &[]) {
+                    PasteOutcome::Sent { .. } => {
+                        ivars.last_activity.set(Instant::now());
+                        ivars.cursor_blink_on.set(true);
+                        self.render_now();
+                    }
+                    // The user has to agree first, and the app's window is
+                    // where they are asked: the paste is handed over to it.
+                    PasteOutcome::NeedsConfirm { .. } => {
+                        ivars.shared.emit(NativeTerminalEvent::Action {
+                            session_id: ivars.shared.session_id,
+                            action: NativeTerminalAction::Paste,
+                        });
+                    }
+                    PasteOutcome::TooLarge { bytes } => {
+                        tracing::warn!(bytes, "a paste from the context menu was too large");
+                    }
+                    PasteOutcome::Empty | PasteOutcome::NoSession => {}
+                }
+            });
         }
 
         #[unsafe(method(tethraMenuAssist:))]
         fn menu_assist(&self, _sender: Option<&AnyObject>) {
-            let selection = self.ivars().shared.engine.lock().selected_text();
-            self.ivars().shared.emit(NativeTerminalEvent::Action {
-                session_id: self.ivars().shared.session_id,
-                action: NativeTerminalAction::Assist { selection },
+            contained("tethraMenuAssist:", (), || {
+                let selection = self.ivars().shared.engine.lock().selected_text();
+                self.ivars().shared.emit(NativeTerminalEvent::Action {
+                    session_id: self.ivars().shared.session_id,
+                    action: NativeTerminalAction::Assist { selection },
+                });
             });
         }
 
         #[unsafe(method(tethraMenuClear:))]
         fn menu_clear(&self, _sender: Option<&AnyObject>) {
-            self.ivars().shared.engine.lock().clear_scrollback();
-            self.render_now();
+            contained("tethraMenuClear:", (), || {
+                self.ivars().shared.engine.lock().clear_scrollback();
+                self.render_now();
+            });
         }
 
         #[unsafe(method(tethraMenuFind:))]
         fn menu_find(&self, _sender: Option<&AnyObject>) {
-            self.ivars().shared.emit(NativeTerminalEvent::Action {
-                session_id: self.ivars().shared.session_id,
-                action: NativeTerminalAction::Find,
+            contained("tethraMenuFind:", (), || {
+                self.ivars().shared.emit(NativeTerminalEvent::Action {
+                    session_id: self.ivars().shared.session_id,
+                    action: NativeTerminalAction::Find,
+                });
             });
         }
 
         #[unsafe(method(tethraMenuSplitRight:))]
         fn menu_split_right(&self, _sender: Option<&AnyObject>) {
-            self.ivars().shared.emit(NativeTerminalEvent::Action {
-                session_id: self.ivars().shared.session_id,
-                action: NativeTerminalAction::SplitRight,
+            contained("tethraMenuSplitRight:", (), || {
+                self.ivars().shared.emit(NativeTerminalEvent::Action {
+                    session_id: self.ivars().shared.session_id,
+                    action: NativeTerminalAction::SplitRight,
+                });
             });
         }
 
         #[unsafe(method(tethraMenuSplitDown:))]
         fn menu_split_down(&self, _sender: Option<&AnyObject>) {
-            self.ivars().shared.emit(NativeTerminalEvent::Action {
-                session_id: self.ivars().shared.session_id,
-                action: NativeTerminalAction::SplitDown,
+            contained("tethraMenuSplitDown:", (), || {
+                self.ivars().shared.emit(NativeTerminalEvent::Action {
+                    session_id: self.ivars().shared.session_id,
+                    action: NativeTerminalAction::SplitDown,
+                });
             });
         }
 
         #[unsafe(method(tethraMenuCloseTab:))]
         fn menu_close_tab(&self, _sender: Option<&AnyObject>) {
-            self.ivars().shared.emit(NativeTerminalEvent::Action {
-                session_id: self.ivars().shared.session_id,
-                action: NativeTerminalAction::CloseTab,
+            contained("tethraMenuCloseTab:", (), || {
+                self.ivars().shared.emit(NativeTerminalEvent::Action {
+                    session_id: self.ivars().shared.session_id,
+                    action: NativeTerminalAction::CloseTab,
+                });
             });
         }
     }
@@ -524,8 +676,12 @@ impl TethraMetalTerminalView {
         let drawable_h = (frame.size.height * scale as f64).round().max(1.0);
         metal_layer.setDrawableSize(CGSize::new(drawable_w, drawable_h));
 
-        let initial_size = renderer.grid_size_for_points(frame.size.width, frame.size.height);
-        shared.engine.lock().resize(initial_size.0, initial_size.1);
+        // A frame that is not a pane size leaves the grid the session has.
+        if let Some((cols, rows)) =
+            renderer.grid_size_for_points(frame.size.width, frame.size.height)
+        {
+            shared.engine.lock().resize(cols, rows);
+        }
 
         let this = mtm.alloc::<Self>().set_ivars(ViewIvars {
             shared,
@@ -538,6 +694,8 @@ impl TethraMetalTerminalView {
             cursor_blink_on: Cell::new(true),
             last_activity: Cell::new(Instant::now()),
             last_sent_size: Cell::new((0, 0)),
+            last_scale: Cell::new(scale.max(1.0)),
+            render_faults: RenderFaultGate::new(),
         });
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         view.setWantsLayer(true);
@@ -545,6 +703,63 @@ impl TethraMetalTerminalView {
         view.setLayer(Some(base_layer));
         view.sync_backing_scale_and_size();
         Ok(view)
+    }
+
+    /// Records whether this view has the keyboard: it does while it is the
+    /// first responder of the key window. The app hears of a change once, and
+    /// so does the program in the terminal if it asked to (DEC 1004).
+    fn set_has_keyboard(&self, has: bool) {
+        let ivars = self.ivars();
+        let shared = &ivars.shared;
+        if shared.focused.swap(has, Ordering::Relaxed) == has {
+            return;
+        }
+        let session_id = shared.session_id;
+        let report: &[u8] = if has {
+            ivars.cursor_blink_on.set(true);
+            ivars.last_activity.set(Instant::now());
+            shared.emit(NativeTerminalEvent::Focused { session_id });
+            b"\x1b[I"
+        } else {
+            shared.emit(NativeTerminalEvent::Blurred { session_id });
+            b"\x1b[O"
+        };
+        let wanted = shared.engine.lock().mode().contains(TermMode::FOCUS_IN_OUT);
+        if wanted {
+            shared.send_input(report.to_vec());
+        }
+        self.render_now();
+    }
+
+    /// Listens to the window the view is in now, and to no other.
+    fn watch_window(&self) {
+        let center = NSNotificationCenter::defaultCenter();
+        unsafe {
+            for (name, action) in [
+                (
+                    NSWindowDidBecomeKeyNotification,
+                    sel!(tethraWindowDidBecomeKey:),
+                ),
+                (
+                    NSWindowDidResignKeyNotification,
+                    sel!(tethraWindowDidResignKey:),
+                ),
+            ] {
+                center.removeObserver_name_object(self, Some(name), None);
+                if let Some(window) = self.window() {
+                    center.addObserver_selector_name_object(
+                        self,
+                        action,
+                        Some(name),
+                        Some(&window),
+                    );
+                }
+            }
+        }
+    }
+
+    fn is_in_key_window(&self) -> bool {
+        self.window().is_some_and(|window| window.isKeyWindow())
     }
 
     pub fn is_focused_responder(&self) -> bool {
@@ -572,30 +787,72 @@ impl TethraMetalTerminalView {
             eng.set_cursor_style(crate::vt::CursorStylePref::from_str_pref(&cfg.cursor_style));
         }
         if font_changed {
+            // A view that stopped drawing gets another try with the new font.
+            // The sync cannot tell: by then the font is already in place.
+            self.ivars().render_faults.rearm();
             self.sync_backing_scale_and_size();
         }
         self.render_now();
     }
 
+    /// The backing scale of the window this view is in.
+    ///
+    /// A view that is in no window has none of its own: it is being created,
+    /// or moved from one window to another. It keeps the scale it was made
+    /// for or last had. Assuming one instead would rebuild the font for a
+    /// scale no display asked for and tell the PTY a grid the pane never had.
     pub fn backing_scale(&self) -> f32 {
-        self.window()
-            .map(|w| w.backingScaleFactor() as f32)
-            .unwrap_or(2.0)
-            .max(1.0)
+        let last = &self.ivars().last_scale;
+        if let Some(window) = self.window() {
+            last.set((window.backingScaleFactor() as f32).max(1.0));
+        }
+        last.get()
     }
 
+    /// True when a frame of this size, in points, can hold a grid.
+    pub fn holds_a_grid(&self, width_pt: f64, height_pt: f64) -> bool {
+        self.ivars()
+            .renderer
+            .borrow()
+            .grid_size_for_points(width_pt, height_pt)
+            .is_some()
+    }
+
+    /// Brings the font, the drawable and the grid in line with the view's
+    /// bounds and returns the grid as `(cols, rows)`.
+    ///
+    /// Bounds that cannot hold a grid are not a pane size: the pane is being
+    /// removed, hidden or laid out. Resizing to them would reflow the
+    /// scrollback into a couple of columns and throw most of it away, so the
+    /// grid and the size the PTY was last told stay as they are and the kept
+    /// grid is returned. A view that is still visible draws that grid clipped
+    /// to its bounds.
     pub fn sync_backing_scale_and_size(&self) -> (u32, u32) {
         let scale = self.backing_scale();
         let bounds = self.bounds();
         let ivars = self.ivars();
 
         let cfg = ivars.shared.config.lock().clone();
-        ivars.renderer.borrow_mut().update_font(
+        let font_changed = ivars.renderer.borrow_mut().update_font(
             &cfg.font_family,
             cfg.font_size,
             cfg.line_height,
             scale,
         );
+
+        if font_changed {
+            // A view that stopped drawing gets another try with the new font.
+            ivars.render_faults.rearm();
+        }
+
+        let fitted = ivars
+            .renderer
+            .borrow()
+            .grid_size_for_points(bounds.size.width, bounds.size.height);
+        let Some((cols, rows)) = fitted else {
+            let engine = ivars.shared.engine.lock();
+            return (engine.cols() as u32, engine.rows() as u32);
+        };
 
         ivars.metal_layer.setContentsScale(scale as f64);
         let cur_size = ivars.metal_layer.drawableSize();
@@ -603,43 +860,47 @@ impl TethraMetalTerminalView {
         let dh = (bounds.size.height * scale as f64).round().max(1.0);
         if (cur_size.width - dw).abs() > 0.5 || (cur_size.height - dh).abs() > 0.5 {
             ivars.metal_layer.setDrawableSize(CGSize::new(dw, dh));
+            // A view that stopped drawing gets another try on new geometry.
+            ivars.render_faults.rearm();
         }
 
-        let (cols, rows) = ivars
-            .renderer
-            .borrow()
-            .grid_size_for_points(bounds.size.width, bounds.size.height);
         ivars.shared.engine.lock().resize(cols, rows);
-        if ivars.last_sent_size.get() != (cols, rows)
-            && bounds.size.width > 16.0
-            && bounds.size.height > 16.0
-        {
-            ivars.last_sent_size.set((cols, rows));
+        if ivars.last_sent_size.get() != (cols, rows) {
             ivars.shared.emit(NativeTerminalEvent::Resize {
                 session_id: ivars.shared.session_id,
                 cols: cols as u32,
                 rows: rows as u32,
             });
+            // Recorded only once the sink has taken it. A sink that fails
+            // unwinds past this line, so the next sync reports the size
+            // again instead of leaving the PTY at the old one.
+            ivars.last_sent_size.set((cols, rows));
         }
         (cols as u32, rows as u32)
     }
 
     pub fn tick_blink(&self) {
         let ivars = self.ivars();
-        if self.isHidden() || !ivars.shared.focused.load(Ordering::Relaxed) {
+        if self.isHidden() {
             return;
         }
-        // Also flush any timed-out DEC 2026 sync frame.
+        // A DEC 2026 frame whose time is up is drawn wherever the keyboard
+        // is: the user may be looking on from another window.
         let flushed = ivars.shared.engine.lock().flush_stale_sync();
-        let blink_enabled = ivars.shared.config.lock().cursor_blink;
-        if blink_enabled && ivars.last_activity.get().elapsed() >= Duration::from_millis(530) {
+        let blinks = ivars.shared.focused.load(Ordering::Relaxed)
+            && ivars.shared.config.lock().cursor_blink
+            && ivars.last_activity.get().elapsed() >= Duration::from_millis(530);
+        if blinks {
             ivars.cursor_blink_on.set(!ivars.cursor_blink_on.get());
-            self.render_now();
-        } else if flushed {
+        }
+        if blinks || flushed {
             self.render_now();
         }
     }
 
+    /// Draws one frame. This never panics: a renderer fault costs that frame,
+    /// and after several failed frames in a row the view stops drawing and
+    /// says so once through `RenderFault`.
     pub fn render_now(&self) {
         if self.isHidden() {
             return;
@@ -648,6 +909,27 @@ impl TethraMetalTerminalView {
         if bounds.size.width < 2.0 || bounds.size.height < 2.0 {
             return;
         }
+        let ivars = self.ivars();
+        let outcome = ivars
+            .render_faults
+            .run("render", || self.draw_frame(bounds));
+        if outcome == FrameOutcome::Tripped {
+            contained("render fault report", (), || {
+                ivars.shared.emit(NativeTerminalEvent::RenderFault {
+                    session_id: ivars.shared.session_id,
+                });
+            });
+        }
+    }
+
+    /// Makes this view's next `frames` frames fail; see
+    /// [`RenderFaultGate::fail_next`].
+    #[cfg(debug_assertions)]
+    pub fn fail_next_frames(&self, frames: u32) {
+        self.ivars().render_faults.fail_next(frames);
+    }
+
+    fn draw_frame(&self, bounds: NSRect) {
         let ivars = self.ivars();
         ivars.shared.dirty.store(false, Ordering::Relaxed);
         let scale = self.backing_scale();
@@ -780,19 +1062,22 @@ impl TethraMetalTerminalView {
     }
 }
 
-/// Read UTF-8 string from macOS `NSPasteboard.generalPasteboard`.
-pub fn read_pasteboard() -> Option<String> {
-    let pb = NSPasteboard::generalPasteboard();
-    let ns_type = unsafe { NSPasteboardTypeString };
-    pb.stringForType(ns_type).map(|s| s.to_string())
-}
+/// The clipboard of the Mac: `NSPasteboard.generalPasteboard`.
+pub struct SystemClipboard;
 
-/// Write UTF-8 string to macOS `NSPasteboard.generalPasteboard`.
-pub fn write_pasteboard(text: &str) -> bool {
-    let pb = NSPasteboard::generalPasteboard();
-    pb.clearContents();
-    let ns_type = unsafe { NSPasteboardTypeString };
-    pb.setString_forType(&NSString::from_str(text), ns_type)
+impl Clipboard for SystemClipboard {
+    fn read(&self) -> Option<String> {
+        let pb = NSPasteboard::generalPasteboard();
+        let ns_type = unsafe { NSPasteboardTypeString };
+        pb.stringForType(ns_type).map(|s| s.to_string())
+    }
+
+    fn write(&self, text: &str) -> bool {
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        let ns_type = unsafe { NSPasteboardTypeString };
+        pb.setString_forType(&NSString::from_str(text), ns_type)
+    }
 }
 
 /// Encode macOS AppKit `NSEvent` into VT100/xterm terminal input bytes.
