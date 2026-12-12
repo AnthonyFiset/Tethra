@@ -726,8 +726,15 @@ test("a header's text: how it ended, where and when, the command and what is lef
   assert.equal(text.tone, "ok");
   assert.equal(text.meta, `~/proj · 5s · ${formatBlockTime(65_000)}`);
   assert.deepEqual([text.label?.text, text.label?.title, text.more], ["cat <<E", "cat <<E\none\nE", "+2 lines"]);
-  assert.equal(headerText(entry({ commandText: "a\nb" }), 1, 100, 0).more, "+1 line");
-  assert.equal(headerText(entry({ commandText: "ls" }), 1, 100, 0).more, "");
+  // Lines that have a row of their own are there to read: only the others count.
+  const more = (commandText: string, rows: number) => headerText(entry({ commandText }), rows, 100, 0).more;
+  assert.deepEqual([1, 2, 3, 4, 9].map((rows) => more("a\nb\nc\nd", rows)), ["+3 lines", "+2 lines", "+1 line", "", ""]);
+  assert.equal(more("ls", 1), "");
+  assert.equal(more("\n\nls", 3), "+2 lines", "blank lines ahead of the command are lines of it");
+  // A line that may wrap in the header can take the row of another: all count.
+  for (const wraps of ["x".repeat(60), "\u6c49".repeat(40)]) {
+    assert.deepEqual([more(`${wraps}\nb\nc`, 3), more(`a\n${wraps}\nc`, 3)], ["+2 lines", "+2 lines"]);
+  }
 
   // A tooltip has the whole command where the header may not.
   const title = (commandText: string, cols: number, over: Partial<BlockChromeEntry> = {}) =>

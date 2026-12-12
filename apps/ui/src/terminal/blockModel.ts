@@ -813,10 +813,17 @@ export interface HeaderText {
   meta: string;
   /** null: the glyph stands alone. */
   label: BlockLabel | null;
-  /** In words, how many lines of the command the label leaves out. */
+  /** In words, how many lines of the command the header may not show. */
   more: string;
   /** Every line of the command, where the header may not show all of it. */
   title: string;
+}
+
+/** Cells a text takes, or fewer than this: what may be wide counts as two. */
+function cellsAtMost(text: string): number {
+  let cells = 0;
+  for (const ch of text) cells += ch > "\u00ff" ? 2 : 1;
+  return cells;
 }
 
 /** The text of a header over `rows` rows of a terminal `cols` wide. */
@@ -836,14 +843,15 @@ export function headerText(
   let tone: HeaderText["tone"] = "none";
   if (live || block.running) tone = "active";
   else if (block.status === "ok" || block.status === "failed") tone = block.status;
-  let more = "";
-  if (label && label.moreLines > 0) {
-    more = label.moreLines === 1 ? "+1 line" : `+${label.moreLines} lines`;
-  }
   const meta = headerMeta(block, cols < NARROW_COLS, now).join(" · ");
-  // What takes less than half of a row is shown whole.
-  const long = label !== null && meta.length + label.text.length > cols / 2;
-  const title = label && (long || label.title !== label.text) ? label.title : "";
+  // What takes less than half of a row is shown whole, on one row.
+  const long = (line: string): boolean => cellsAtMost(meta) + cellsAtMost(line) > cols / 2;
+  const title = label && (long(label.text) || label.title !== label.text) ? label.title : "";
+  let left = label?.moreLines ?? 0;
+  // Lines with a row of their own are there to read, unless one of them may
+  // take the row of another.
+  if (label && ![label.text, ...label.rest].some(long)) left -= label.rest.length;
+  const more = left === 0 ? "" : left === 1 ? "+1 line" : `+${left} lines`;
   return { tone, meta, label, more, title };
 }
 
@@ -1168,12 +1176,7 @@ export function drawingAt(drawings: readonly BlockDrawing[], row: number): Block
  * high in a fixed-width font, and none of those has wider characters. */
 const ROW_END = { character: 7, dot: 12, button: 24, gap: 10, padding: 12 };
 
-function textWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) width += ch > "\u00ff" ? 2 * ROW_END.character : ROW_END.character;
-  return width;
-}
-
+const textWidth = (text: string): number => cellsAtMost(text) * ROW_END.character;
 const statusWidth = (text: string): number => (text === "" ? 0 : textWidth(text) + ROW_END.dot);
 const toolsWidth = (count: number): number =>
   count === 0 ? 0 : count * ROW_END.button + ROW_END.gap;

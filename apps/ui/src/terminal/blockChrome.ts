@@ -256,9 +256,9 @@ const RAIL_INSET = 2;
  *
  * The header is the one element that replaces the rows of a prompt and what was
  * typed at it: dim meta, then the command. Everything in it that a program
- * chose passes the display filter first. A command of several lines shows its
- * first line and says how many more there are; the later lines take the rows
- * below where the region has them, and the tooltip lists them.
+ * chose passes the display filter first. The lines of a command have a row
+ * each as far as the region goes; the header says how many it may not show, and
+ * the tooltip lists them all.
  *
  * Where the rows stay, because nothing proves what is on them, what the header
  * would say about how the command ended stands at the end of its first row,

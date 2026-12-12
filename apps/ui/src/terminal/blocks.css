@@ -66,8 +66,8 @@
   line-height: var(--block-row-h);
 }
 
-/* How many lines of the command the header does not show. Plain text: it is
-   a fact about the command, not a state. */
+/* How many lines of the command the header may not show. Plain text: it is a
+   fact about the command, not a state. */
 .tethra-block-header-more {
   flex-shrink: 0;
   color: var(--color-fg-subtle);
