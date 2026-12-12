@@ -125,6 +125,16 @@ pub struct SessionSecret {
     op_token: MarkKey,
 }
 
+/// What the app can ask the line editor of a shell to do, behind a prompt of
+/// which the shell has said that it can (`hooks/tethra.zsh`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineOp {
+    /// Do what Tab does, and name the candidates instead of listing them.
+    Complete,
+    /// Put this candidate of the last answer on the line. The first is 1.
+    Choose(u32),
+}
+
 impl SessionSecret {
     /// Number of hex digits in a secret.
     pub const LEN: usize = 2 * MarkKey::LEN;
@@ -150,6 +160,22 @@ impl SessionSecret {
     /// The key that the shell's marks carry.
     pub fn mark_key(&self) -> &MarkKey {
         &self.mark_key
+    }
+
+    /// What to type at the shell's prompt to have it do `op`. A program that
+    /// reads the terminal in the shell's place gets to see the token.
+    pub fn line_op(&self, op: LineOp) -> Zeroizing<Vec<u8>> {
+        let mut typed = Zeroizing::new(Vec::with_capacity(2 * MarkKey::LEN));
+        typed.extend_from_slice(b"\x1b[7701~");
+        typed.extend_from_slice(&self.op_token.0);
+        match op {
+            LineOp::Complete => typed.extend_from_slice(b";m"),
+            LineOp::Choose(number) => {
+                typed.extend_from_slice(format!(";p;{number}").as_bytes());
+            }
+        }
+        typed.push(0x07);
+        typed
     }
 
     /// The 64 digits, for the one place that hands them to the shell.
