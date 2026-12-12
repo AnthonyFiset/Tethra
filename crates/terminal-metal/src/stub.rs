@@ -77,6 +77,7 @@ pub enum NativeTerminalEvent {
         cols: u32,
         rows: u32,
     },
+    UserActivity,
     Focused {
         session_id: Uuid,
     },

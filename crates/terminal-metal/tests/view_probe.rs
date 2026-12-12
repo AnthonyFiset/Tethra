@@ -23,9 +23,10 @@ fn main() {
 mod probe {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
+    use objc2::encode::{Encoding, RefEncode};
     use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
     use objc2::{class, msg_send, sel};
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -50,6 +51,22 @@ mod probe {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
+        fn CGEventCreateScrollWheelEvent(
+            source: *const std::ffi::c_void,
+            unit: u32,
+            wheels: u32,
+            first_wheel: i32,
+            ...
+        ) -> *const std::ffi::c_void;
+    }
+
+    /// What a `CGEventRef` points to.
+    #[repr(C)]
+    struct CGEvent([u8; 0]);
+
+    // SAFETY: this is how AppKit's `eventWithCGEvent:` declares it.
+    unsafe impl RefEncode for CGEvent {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));
     }
 
     /// The mark of a prompt whose shell says nothing about itself.
@@ -106,10 +123,13 @@ mod probe {
             let this = std::ptr::from_ref(this) as usize;
             Bool::new(KEY_WINDOW.load(Ordering::SeqCst) == this)
         }
-        let mut kind = ClassBuilder::new(c"TethraProbeWindow", class!(NSWindow))
-            .expect("the class is made once");
-        unsafe { kind.add_method(sel!(isKeyWindow), is_key as extern "C" fn(_, _) -> _) };
-        let kind = kind.register();
+        static KIND: OnceLock<&AnyClass> = OnceLock::new();
+        let kind = KIND.get_or_init(|| {
+            let mut kind = ClassBuilder::new(c"TethraProbeWindow", class!(NSWindow))
+                .expect("the class is made once");
+            unsafe { kind.add_method(sel!(isKeyWindow), is_key as extern "C" fn(_, _) -> _) };
+            kind.register()
+        });
         (hidden_window_of(kind), hidden_window_of(kind))
     }
 
@@ -145,7 +165,12 @@ mod probe {
     const NS_EVENT_TYPE_KEY_DOWN: usize = 10;
     const SHIFT: usize = 1 << 17;
     const COMMAND: usize = 1 << 20;
+    const NS_EVENT_TYPE_LEFT_MOUSE_DOWN: usize = 1;
+    const NS_EVENT_TYPE_LEFT_MOUSE_UP: usize = 2;
+    const NS_EVENT_TYPE_RIGHT_MOUSE_DOWN: usize = 3;
+    const CG_SCROLL_EVENT_UNIT_LINE: u32 = 1;
     /// Key codes: the place of a key on the keyboard.
+    const KEY_T: u16 = 17;
     const KEY_V: u16 = 9;
     const KEY_X: u16 = 7;
     const KEY_PERIOD: u16 = 47;
@@ -183,6 +208,43 @@ mod probe {
             let view: *mut AnyObject = msg_send![window, firstResponder];
             let _: () = msg_send![view, keyDown: event];
             true
+        }
+    }
+
+    /// An event of the mouse in the middle of `window`.
+    fn mouse_event(window: usize, kind: usize) -> *mut AnyObject {
+        unsafe {
+            let number: isize = msg_send![window as *mut AnyObject, windowNumber];
+            msg_send![
+                class!(NSEvent),
+                mouseEventWithType: kind,
+                location: NSPoint::new(300.0, 500.0),
+                modifierFlags: 0usize,
+                timestamp: 0.0f64,
+                windowNumber: number,
+                context: std::ptr::null_mut::<AnyObject>(),
+                eventNumber: 0isize,
+                clickCount: 1isize,
+                pressure: 1.0f32
+            ]
+        }
+    }
+
+    /// Turns the mouse wheel by `lines` over `view`.
+    fn scroll(view: *mut AnyObject, lines: i32) {
+        unsafe {
+            let turned = CGEventCreateScrollWheelEvent(
+                std::ptr::null(),
+                CG_SCROLL_EVENT_UNIT_LINE,
+                1,
+                lines,
+            );
+            let event: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                eventWithCGEvent: turned.cast::<CGEvent>()
+            ];
+            let _: () = msg_send![view, scrollWheel: event];
+            CFRelease(turned);
         }
     }
 
@@ -291,6 +353,8 @@ mod probe {
         notices: Arc<Mutex<Vec<ClipboardNotice>>>,
         /// Every time a view said it gained or lost the keyboard.
         keyboard: Arc<Mutex<Vec<&'static str>>>,
+        /// How often a view said that somebody used it.
+        activity: Arc<AtomicUsize>,
         /// The sessions that were said to be gone.
         gone: Arc<Mutex<Vec<Uuid>>>,
     }
@@ -303,9 +367,10 @@ mod probe {
             let notices = Arc::new(Mutex::new(Vec::new()));
             let keyboard = Arc::new(Mutex::new(Vec::new()));
             let gone = Arc::new(Mutex::new(Vec::new()));
+            let activity = Arc::new(AtomicUsize::new(0));
             let (sent, asked) = (Arc::clone(&input), Arc::clone(&actions));
             let (told, moved) = (Arc::clone(&notices), Arc::clone(&keyboard));
-            let ended = Arc::clone(&gone);
+            let (ended, used) = (Arc::clone(&gone), Arc::clone(&activity));
             let manager = NativeTerminalManager::with_clipboard(
                 move |event| match event {
                     NativeTerminalEvent::Input { data, .. } => sent.lock().unwrap().push(data),
@@ -318,6 +383,9 @@ mod probe {
                     }
                     NativeTerminalEvent::Clipboard { notice, .. } => {
                         told.lock().unwrap().push(notice);
+                    }
+                    NativeTerminalEvent::UserActivity => {
+                        used.fetch_add(1, Ordering::SeqCst);
                     }
                     NativeTerminalEvent::Focused { .. } => {
                         moved.lock().unwrap().push("gained");
@@ -339,6 +407,7 @@ mod probe {
                 actions,
                 notices,
                 keyboard,
+                activity,
                 gone,
             }
         }
@@ -351,6 +420,12 @@ mod probe {
                 std::mem::take(&mut *self.keyboard.lock().unwrap()),
                 String::from_utf8_lossy(&reports).replace('\x1b', "^"),
             )
+        }
+
+        /// How often a view said since the last call that it was used.
+        fn take_activity(&self) -> usize {
+            pump();
+            self.activity.swap(0, Ordering::SeqCst)
         }
 
         fn take_notices(&self) -> Vec<ClipboardNotice> {
@@ -1545,6 +1620,125 @@ mod probe {
             );
         }
 
+        /// What says that somebody is there: the app keeps the vault open
+        /// for it. A person's keys, clicks, scrolls and pastes do. Nothing
+        /// that a program can bring about does, however much it makes the
+        /// terminal write, and nothing that the app or the system does.
+        fn activity(&mut self) {
+            let desk = Desk::new();
+            let (here, elsewhere) = two_windows_that_can_be_key();
+            let id = desk.session();
+            let pane = rect(40.0, 40.0, 640.0, 480.0);
+            let attached = desk.manager.attach_to_window(id, here, pane, true);
+            pump();
+            make_key(here);
+            desk.manager.focus(id);
+            let view: *mut AnyObject = unsafe {
+                let content: *mut AnyObject = msg_send![here as *mut AnyObject, contentView];
+                let subviews: *mut AnyObject = msg_send![content, subviews];
+                msg_send![subviews, lastObject]
+            };
+            let on_the_view = |action: Sel, event: usize| {
+                let event = mouse_event(here, event);
+                let _: *mut AnyObject =
+                    unsafe { msg_send![view, performSelector: action, withObject: event] };
+            };
+            let left_click = || {
+                on_the_view(sel!(mouseDown:), NS_EVENT_TYPE_LEFT_MOUSE_DOWN);
+                on_the_view(sel!(mouseUp:), NS_EVENT_TYPE_LEFT_MOUSE_UP);
+            };
+            desk.clipboard.set("pasted");
+            desk.take_input();
+            desk.take_activity();
+
+            // With what the program in the terminal got of it.
+            let mut used = Vec::new();
+            let mut note = |what: &'static str| {
+                let typed =
+                    String::from_utf8_lossy(&desk.take_input().concat()).replace('\x1b', "^");
+                used.push((what, desk.take_activity(), typed));
+            };
+            press(here, 0, KEY_X, "x");
+            note("a key");
+            press(here, COMMAND, KEY_V, "v");
+            note("Command-V");
+            // For the menu bar. The app's window does not see this key either.
+            press(here, COMMAND, KEY_T, "t");
+            note("Command-T");
+            left_click();
+            note("a click");
+            scroll(view, 2);
+            note("a scroll");
+            let nobody = std::ptr::null_mut::<AnyObject>();
+            let _: () = unsafe { msg_send![view, tethraMenuPaste: nobody] };
+            note("Paste in the menu");
+            // The program hears of the mouse now.
+            desk.manager.feed_output(id, b"\x1b[?1000h\x1b[?1006h");
+            left_click();
+            note("a click for the program");
+            on_the_view(sel!(rightMouseDown:), NS_EVENT_TYPE_RIGHT_MOUSE_DOWN);
+            note("a right click for the program");
+            scroll(view, -1);
+            note("a scroll for the program");
+            self.check(
+                "activity/a-person",
+                attached.is_ok()
+                    && used.len() == 9
+                    && used.iter().all(|(_, times, _)| *times == 1)
+                    && used.iter().filter(|(.., typed)| !typed.is_empty()).count() == 6,
+                format!("what was done, how often it was told, what was typed: {used:?}"),
+            );
+
+            // Nobody is there. A program asks whatever it can think of, over
+            // and over, and gets answers.
+            desk.set_osc52("read-write");
+            desk.take_activity();
+            for _ in 0..20 {
+                desk.feed_off_main(
+                    id,
+                    b"\x1b[6n\x1b[5n\x1b[c\x1b[>c\x1b[?2004$p\x1b]52;c;?\x07\x1b[?2026h\x1b[6n",
+                    true,
+                );
+            }
+            let answers = desk.take_input().concat().len();
+            let asked = desk.take_activity();
+            // The program hears of focus, and the windows change places.
+            desk.manager.feed_output(id, b"\x1b[?1004h");
+            for window in [elsewhere, here, 0, here] {
+                make_key(window);
+            }
+            let reports = desk.take_input().concat().len();
+            let windows = desk.take_activity();
+            // What the app does with a terminal. It has seen for itself who
+            // asked for it.
+            let _ = desk.manager.paste_text(id, "by the app", &[]);
+            desk.manager.focus(id);
+            desk.manager.set_visible(id, false);
+            desk.manager.set_visible(id, true);
+            let resized = desk
+                .manager
+                .set_frame(id, rect(40.0, 40.0, 500.0, 300.0), true);
+            desk.manager.clear(id);
+            desk.manager.reset(id);
+            let by_the_app = desk.take_input().concat().len();
+            let app = desk.take_activity();
+            self.check(
+                "activity/nobody",
+                answers > 400
+                    && reports > 0
+                    && by_the_app > 0
+                    && resized.is_ok()
+                    && (asked, windows, app) == (0, 0, 0),
+                format!(
+                    "{answers} bytes of answers: told {asked} times; {reports} of focus \
+                     reports: {windows}; {by_the_app} by the app: {app}"
+                ),
+            );
+            make_key(0);
+            desk.manager.dispose_all();
+            pump();
+        }
+
         /// What a program gets for the questions it asks the terminal.
         fn replies(&mut self) {
             let desk = Desk::new();
@@ -2192,6 +2386,10 @@ mod probe {
         }
         if selected("keyboard") {
             probe.keyboard();
+            groups += 1;
+        }
+        if selected("activity") {
+            probe.activity();
             groups += 1;
         }
 

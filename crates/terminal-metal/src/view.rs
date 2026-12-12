@@ -299,6 +299,8 @@ define_class!(
                 if !self.is_focused_responder() {
                     return Bool::NO;
                 }
+                // A chord for the menu bar is seen here and nowhere else.
+                self.report_activity();
                 let flags = event.modifierFlags();
                 let cmd = flags.contains(NSEventModifierFlags::Command);
                 let ctrl = flags.contains(NSEventModifierFlags::Control);
@@ -406,6 +408,7 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             contained("keyDown:", (), || {
+                self.report_activity();
                 self.handle_key_down(event);
             });
         }
@@ -413,6 +416,7 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             contained("mouseDown:", (), || {
+                self.report_activity();
                 if let Some(window) = self.window() {
                     window.makeFirstResponder(Some(self));
                 }
@@ -501,6 +505,7 @@ define_class!(
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
             contained("rightMouseDown:", (), || {
+                self.report_activity();
                 if let Some(window) = self.window() {
                     window.makeFirstResponder(Some(self));
                 }
@@ -524,6 +529,7 @@ define_class!(
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
             contained("scrollWheel:", (), || {
+                self.report_activity();
                 let delta_y = event.scrollingDeltaY();
                 if delta_y.abs() < 0.001 {
                     return;
@@ -603,18 +609,21 @@ define_class!(
 
         #[unsafe(method(tethraMenuPaste:))]
         fn menu_paste(&self, _sender: Option<&AnyObject>) {
-            contained("tethraMenuPaste:", (), || match self.paste_clipboard() {
-                // The user has to agree first, or to hear that it is too
-                // large. The app's window is where that happens: the paste is
-                // handed over to it.
-                PasteOutcome::NeedsConfirm { .. } | PasteOutcome::TooLarge { .. } => {
-                    let shared = &self.ivars().shared;
-                    shared.emit(NativeTerminalEvent::Action {
-                        session_id: shared.session_id,
-                        action: NativeTerminalAction::Paste,
-                    });
+            contained("tethraMenuPaste:", (), || {
+                self.report_activity();
+                match self.paste_clipboard() {
+                    // The user has to agree first, or to hear that it is too
+                    // large. The app's window is where that happens: the paste
+                    // is handed over to it.
+                    PasteOutcome::NeedsConfirm { .. } | PasteOutcome::TooLarge { .. } => {
+                        let shared = &self.ivars().shared;
+                        shared.emit(NativeTerminalEvent::Action {
+                            session_id: shared.session_id,
+                            action: NativeTerminalAction::Paste,
+                        });
+                    }
+                    PasteOutcome::Sent { .. } | PasteOutcome::Empty | PasteOutcome::NoSession => {}
                 }
-                PasteOutcome::Sent { .. } | PasteOutcome::Empty | PasteOutcome::NoSession => {}
             });
         }
 
@@ -972,6 +981,18 @@ impl TethraMetalTerminalView {
             .renderer
             .borrow_mut()
             .render(&ivars.metal_layer, &snapshot, dw, dh);
+    }
+
+    /// Tells the app that somebody is using this terminal, which keeps the
+    /// vault from locking under them.
+    ///
+    /// For the handlers of a person's own keys, clicks, scrolls and pastes
+    /// only, as the first thing they do. Nothing that is on the way to the
+    /// PTY may call this: the replies to programs go there too, and a program
+    /// that asks something every few seconds would keep the vault open with
+    /// nobody there.
+    fn report_activity(&self) {
+        self.ivars().shared.emit(NativeTerminalEvent::UserActivity);
     }
 
     fn send_user_input(&self, bytes: Vec<u8>) {

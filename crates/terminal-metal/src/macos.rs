@@ -111,6 +111,13 @@ pub enum NativeTerminalEvent {
         cols: u32,
         rows: u32,
     },
+    /// A person used the terminal: a key, a click, a scroll or a paste. One
+    /// for each, beside whatever else it leads to.
+    ///
+    /// Only the view's handlers of those emit it. Nothing else says that
+    /// somebody is there: `Input` carries the replies to programs and the
+    /// reports of focus as well, and those come without anyone.
+    UserActivity,
     Focused {
         session_id: Uuid,
     },
