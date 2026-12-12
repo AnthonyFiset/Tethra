@@ -23,36 +23,35 @@ const CANDIDATE = new RegExp(`https?://${ADDRESS}`, "gi");
 /** What a reader takes for an address although the scheme is missing. */
 const WITHOUT_SCHEME = new RegExp(`(^|[\\s([<"'])(www\\.${ADDRESS})`, "gi");
 const TRAILING = new Set([
-  ".", ",", ";", ":", "!", "?", "'", '"', "*", "_", "~", "…", "。", "，",
+  ".", ",", ";", ":", "!", "?", "'", '"', "*", "_", "~", "…",
+  "。", "，", "、", "；", "：", "！", "？",
 ]);
-const PAIRS: Record<string, string> = { ")": "(", "]": "[", "}": "{", ">": "<" };
+const PAIRS: Record<string, string> = {
+  ")": "(", "]": "[", "}": "{", ">": "<",
+  "）": "（", "」": "「", "』": "『", "】": "【", "》": "《", "〉": "〈",
+};
 export const MAX_URL_LENGTH = 4096;
 /** A name in the DNS cannot be longer. So a host can always be shown whole. */
 const MAX_HOST_LENGTH = 255;
 
-function count(s: string, ch: string): number {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) if (s[i] === ch) n += 1;
-  return n;
-}
-
-/** Trim sentence punctuation and closing brackets that do not belong to the address. */
+/**
+ * Trim sentence punctuation and closing brackets that do not belong to the
+ * address. The brackets are counted once: a program can print a line of them.
+ */
 export function trimUrl(candidate: string): string {
-  let s = candidate;
-  for (;;) {
-    const last = s[s.length - 1];
-    if (last === undefined) return s;
-    if (TRAILING.has(last)) {
-      s = s.slice(0, -1);
-      continue;
-    }
+  const counts = new Map<string, number>();
+  for (const ch of candidate) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  const count = (ch: string): number => counts.get(ch) ?? 0;
+  let end = candidate.length;
+  while (end > 0) {
+    const last = candidate[end - 1];
     const open = PAIRS[last];
-    if (open !== undefined && count(s, last) > count(s, open)) {
-      s = s.slice(0, -1);
-      continue;
-    }
-    return s;
+    const unpaired = open !== undefined && count(last) > count(open);
+    if (!unpaired && !TRAILING.has(last)) break;
+    counts.set(last, count(last) - 1);
+    end -= 1;
   }
+  return candidate.slice(0, end);
 }
 
 /** The address as a URL if it is one to open: http or https, with a host, not too long. */

@@ -245,3 +245,35 @@ test("activating a link hands the address to the callback", async (t) => {
   links?.[0].activate({} as MouseEvent, links[0].text);
   assert.deepEqual(opened, ["https://a.test/x"]);
 });
+
+test("closing signs of Chinese and Japanese text do not become part of an address", () => {
+  for (const [text, want] of [
+    ["（https://example.com）", "https://example.com"],
+    ["「https://example.com/x」", "https://example.com/x"],
+    ["『【https://example.com/x】』。", "https://example.com/x"],
+    ["https://example.com/x、", "https://example.com/x"],
+    ["https://example.com/x！", "https://example.com/x"],
+    ["https://example.com/x？", "https://example.com/x"],
+    ["https://example.com/x：", "https://example.com/x"],
+    ["https://example.com/wiki/日本（東京）", "https://example.com/wiki/日本（東京）"],
+  ]) {
+    assert.deepEqual(
+      findLinks(text).map((link) => link.url),
+      [want],
+      text,
+    );
+  }
+});
+
+test("a row full of closing brackets costs no more than other text", () => {
+  // Each bracket was counted anew for every one before it: seconds, in which
+  // the window stood still, for a pointer that crossed such a line.
+  const brackets = `see https://x.test/a${")]".repeat(20_000)}`;
+  const started = performance.now();
+  assert.deepEqual(
+    findLinks(brackets).map((link) => link.url),
+    ["https://x.test/a"],
+  );
+  const took = performance.now() - started;
+  assert.ok(took < 200, `${took.toFixed(0)} ms`);
+});
