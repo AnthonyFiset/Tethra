@@ -224,7 +224,8 @@ function tag(part: Part, block: BlockChromeEntry): void {
 interface BlockParts {
   box: Part;
   option: Part;
-  /** The lines of its output, counted for so many rows of that width. */
+  /** The lines of its output, counted for so many rows of that width. A command
+   * that runs has no count yet. */
   counted: { rows: number; cols: number; lines: number | null } | null;
   rail: Part<HTMLButtonElement>;
   blank: Part;
@@ -569,10 +570,11 @@ function writeOption(
   option.set("aria-posinset", block.place ? String(block.place.at) : null);
   option.set("aria-setsize", block.place ? String(block.place.of) : null);
   const rows = block.endLine - block.commandLine;
-  if (parts.counted?.rows !== rows || parts.counted.cols !== grid.cols) {
-    parts.counted = { rows, cols: grid.cols, lines: block.running ? null : outputLines(grid, block) };
+  if (block.running) parts.counted = null;
+  else if (parts.counted?.rows !== rows || parts.counted.cols !== grid.cols) {
+    parts.counted = { rows, cols: grid.cols, lines: outputLines(grid, block) };
   }
-  option.set("aria-label", describeBlock(block, parts.counted.lines));
+  option.set("aria-label", describeBlock(block, parts.counted?.lines ?? null));
   option.style("top", px(frame.edges[firstRow]));
   option.style("height", px(frame.edges[lastRow + 1] - frame.edges[firstRow]));
 }
@@ -629,11 +631,11 @@ export interface BlockLayer extends BlockSurface {
   draw(): void;
   /** Whether the terminal can be seen. */
   seen(): boolean;
-  /** The terminal's rows may read differently than they did. */
-  forget(): void;
   /** Takes the keyboard away from blocks that nobody sees any more: their pane
    * went behind the home view or another tab. Returns whether it did. */
   letGoUnseen(): boolean;
+  /** The terminal's rows may read differently than they did. */
+  forget(): void;
   clear(): void;
   dispose(): void;
 }
@@ -1110,14 +1112,14 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     ...surfaceOfKeys,
     draw,
     seen: shown,
-    forget: () => grid.forget(),
-    clear,
     letGoUnseen() {
       const active = document.activeElement as HTMLElement | null;
       if (!root.el.contains(active) || shown()) return false;
       active?.blur();
       return true;
     },
+    forget: () => grid.forget(),
+    clear,
     dispose() {
       for (const stop of stopListening) stop();
       stopClock();

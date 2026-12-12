@@ -610,6 +610,21 @@ test("blocks that are turned off take no key", async (t) => {
   sameElement(page.activeElement, box);
 });
 
+test("a command that was drawn while it ran says what it printed once it ended", async (t) => {
+  const { options, replay, layer } = await open(t, prompt);
+  for (const [line, output, said] of [
+    ["sleep 1", "", "no output"],
+    ["printf foo", "foo", "1 line of output"],
+  ]) {
+    await replay.feed(start(line) + output);
+    layer.draw();
+    assert.equal(options().at(-1), `${line}, running`);
+    await replay.feed(`${mark("D", ";0")}\r\n${prompt}`);
+    layer.draw();
+    assert.equal(options().at(-1), `${line}, finished, ${said}`);
+  }
+});
+
 test("blocks behind the home view or another tab do not keep the keyboard", async (t) => {
   const desk = await open(t);
   const { press, layer, page } = desk;
