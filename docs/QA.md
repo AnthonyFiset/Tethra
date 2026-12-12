@@ -55,7 +55,7 @@ says so.
 ### On a Mac without Docker
 
 ```bash
-scripts/qa-rig.sh                   # everything, about a minute
+scripts/qa-rig.sh                   # everything, about a minute and a half
 scripts/qa-rig.sh zsh:: password    # only the tests whose name contains one of these
 ```
 
@@ -102,13 +102,15 @@ The rig is also a host to try the app on:
 ```bash
 scripts/host-rig.sh up              # prints the ports, the user, the key and the host key's fingerprint
 eval "$(scripts/host-rig.sh env)"   # the same as variables: TETHRA_RIG_PORT, TETHRA_RIG_KEY, ...
-scripts/host-rig.sh status          # its connections and tmux sessions
+scripts/host-rig.sh status          # each rig, with its connections and tmux sessions
 scripts/host-rig.sh drop [PID]      # cut all connections, or one
 scripts/host-rig.sh down
 ```
 
 Every checkout has a rig and ports of its own. Ports that are taken are
-passed over; `--dir` and `--port` choose others.
+passed over; `--dir` and `--port` choose others. A run of the tests that was
+killed outright could not clean up: `status` shows what it has left, and the
+command that takes it down.
 
 ## 1a. Real Mac app drive (WKWebView + tmux + PTY truth) — REQUIRED for TUI/agent work
 
@@ -144,7 +146,7 @@ Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
 1. **Launch `claude` in a local shell**: after the first frame `screenApp` is
    true, `layout().promptPanel` is null (panel hidden), `snapshot().overlay`
    is empty, and the viewport holds ONLY the app's frame — no PS1 row, no
-   previous output bleeding through (`syncFilter` ED2 rewrite).
+   previous output bleeding through.
 2. **Project launch on a remote host**: the scrollback must NOT contain the
    typed launch script (`for _p in …`, `set -g status off`, `TETHRA_TMUX_EOF`)
    — `launch.ts` wipes screen + scrollback before the mux starts. Block
