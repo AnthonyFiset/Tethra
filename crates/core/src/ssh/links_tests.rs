@@ -1,0 +1,459 @@
+//! What connects to a host, and what uses a connection that is there already.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use uuid::Uuid;
+
+use super::links::{Door, Links, dial};
+use super::session_end_tests::{LIMIT, SOON};
+use super::test_server::{Line, TestServer, listen};
+use super::{HostStore, PtyOpenResult, SessionManager};
+use crate::Error;
+use crate::model::{Host, PtySize};
+
+async fn open(manager: &SessionManager, host_id: Uuid) -> PtyOpenResult {
+    let opened = manager.open_pty(host_id, PtySize::new(80, 24));
+    let opened = tokio::time::timeout(LIMIT, opened).await;
+    opened.expect("it opens in time").expect("open a terminal")
+}
+
+/// Run a command and give back what it printed.
+async fn ask(manager: &SessionManager, host_id: Uuid, command: &str) -> String {
+    let asked = tokio::time::timeout(LIMIT, manager.exec(host_id, command)).await;
+    let done = asked.expect("it ends in time").expect("the command runs");
+    String::from_utf8(done.stdout).expect("text")
+}
+
+async fn still_echoes(pty: &mut PtyOpenResult, text: &str) {
+    pty.handle.write(text.as_bytes()).await.expect("type");
+    let mut seen = Vec::new();
+    while seen.len() < text.len() {
+        let more = tokio::time::timeout(LIMIT, pty.output.recv()).await;
+        seen.extend_from_slice(&more.expect("it echoes").expect("it is open"));
+    }
+    assert_eq!(seen, text.as_bytes());
+}
+
+#[tokio::test]
+async fn twenty_commands_take_one_login() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    for n in 0..20 {
+        let said = ask(&manager, host_id, &format!("echo {n}")).await;
+        assert_eq!(said, format!("{n}\n"));
+    }
+    assert_eq!(server.seen().logins(), 1);
+}
+
+#[tokio::test]
+async fn a_command_runs_beside_the_terminal_of_its_host() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let mut pty = open(&manager, host_id).await;
+
+    assert_eq!(ask(&manager, host_id, "echo beside").await, "beside\n");
+
+    assert_eq!(server.seen().logins(), 1);
+    still_echoes(&mut pty, "still here").await;
+}
+
+#[tokio::test]
+async fn a_command_leaves_its_connection_to_the_next_terminal() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    ask(&manager, host_id, "true").await;
+    let mut pty = open(&manager, host_id).await;
+    still_echoes(&mut pty, "here").await;
+    assert_eq!(server.seen().logins(), 1);
+}
+
+/// `MaxSessions 1`: whatever runs beside a terminal needs a connection of its
+/// own. That the host is like this is found out once.
+#[tokio::test]
+async fn a_host_that_allows_one_channel_is_asked_on_another_connection() {
+    let server = TestServer::start_limited(1).await;
+    let (manager, host_id) = server.client().await;
+    let mut pty = open(&manager, host_id).await;
+
+    for _ in 0..3 {
+        assert_eq!(ask(&manager, host_id, "echo asked").await, "asked\n");
+    }
+
+    assert_eq!(server.seen().logins(), 2);
+    assert_eq!(server.seen().refused_channels(), 1);
+    manager.drain_pool(None).await;
+    assert_eq!(ask(&manager, host_id, "echo asked").await, "asked\n");
+    assert_eq!(server.seen().logins(), 3);
+    assert_eq!(server.seen().refused_channels(), 1);
+    still_echoes(&mut pty, "still here").await;
+}
+
+/// Servers allow ten channels on a connection unless told otherwise, and a
+/// terminal may come to need one.
+#[tokio::test]
+async fn four_commands_at_once_share_a_connection_and_no_more() {
+    let server = TestServer::start_limited(4).await;
+    let (manager, host_id) = server.client().await;
+    let manager = Arc::new(manager);
+    ask(&manager, host_id, "true").await;
+
+    let started = Instant::now();
+    let mut asked = Vec::new();
+    for n in 0..5 {
+        let manager = Arc::clone(&manager);
+        let command =
+            format!("touch \"$HOME/{n}\"; until [ -e \"$HOME/go\" ]; do sleep 0.05; done");
+        asked.push(tokio::spawn(async move {
+            manager
+                .exec(host_id, &command)
+                .await
+                .map(|done| done.exit_code)
+        }));
+    }
+    while server.seen().commands().await.len() < 6 {
+        assert!(started.elapsed() < LIMIT, "the commands never ran");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    ask(&manager, host_id, "touch \"$HOME/go\"").await;
+    for one in asked {
+        assert_eq!(one.await.expect("no panic").expect("it runs"), 0);
+    }
+
+    // Four on the first connection, and the rest together on another.
+    assert_eq!(server.seen().refused_channels(), 0);
+    assert_eq!(server.seen().logins(), 2);
+}
+
+#[tokio::test]
+async fn a_connection_that_has_gone_silent_holds_a_command_up_for_seconds() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    ask(&manager, host_id, "true").await;
+    server.set_line(0, Line::Silent).await;
+
+    let asked = Instant::now();
+    assert_eq!(ask(&manager, host_id, "echo new").await, "new\n");
+    assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
+    assert_eq!(server.seen().logins(), 2);
+
+    // And only once: nobody tries the silent one again, not even when a
+    // terminal has taken the new one.
+    let _pty = open(&manager, host_id).await;
+    let asked = Instant::now();
+    assert_eq!(ask(&manager, host_id, "echo again").await, "again\n");
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(server.seen().logins(), 2);
+}
+
+#[tokio::test]
+async fn a_connection_that_has_ended_is_not_tried() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    for n in 0..3 {
+        assert_eq!(ask(&manager, host_id, "echo new").await, "new\n");
+        assert_eq!(server.seen().logins(), n + 1);
+        server.hang_up(n).await;
+        all_connections_end(&server).await;
+    }
+}
+
+/// The record of a host says how to reach it and whom to expect there. A
+/// connection that was opened by another record proves nothing about this one.
+#[tokio::test]
+async fn a_host_whose_record_has_changed_is_connected_to_anew() {
+    let server = TestServer::start().await;
+    let (manager, host_id, hosts) = server.client_and_hosts().await;
+    ask(&manager, host_id, "true").await;
+    let pty = open(&manager, host_id).await;
+    assert_eq!(server.seen().logins(), 1);
+
+    let mut host = hosts.get(host_id).await.expect("the host");
+    host.username = "somebody".into();
+    hosts.insert(host).await;
+
+    assert_eq!(ask(&manager, host_id, "echo new").await, "new\n");
+    assert_eq!(server.seen().logins(), 2);
+    drop(pty);
+
+    // Another key than the one on record is refused, however well the host
+    // was known a moment ago.
+    let mut host = hosts.get(host_id).await.expect("the host");
+    let key = host.known_host_key.as_mut().expect("a key on record");
+    key.fingerprint_sha256 = "somebody else's".into();
+    hosts.insert(host).await;
+
+    let refused = manager.exec(host_id, "echo refused").await;
+    assert!(
+        matches!(refused, Err(Error::HostKeyMismatch { .. })),
+        "{refused:?}"
+    );
+    let refused = manager.open_pty(host_id, PtySize::new(80, 24)).await;
+    assert!(matches!(refused, Err(Error::HostKeyMismatch { .. })));
+    assert_eq!(server.seen().logins(), 2);
+}
+
+/// With agent forwarding on, the host can have the user's keys sign for it, and
+/// what it can reach is settled when the connection is opened.
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_terminal_that_forwards_the_agent_gets_a_connection_that_does() {
+    use super::agent_forward::LocalAgentEndpoint;
+
+    let server = TestServer::start().await;
+    let (manager, host_id, hosts) = server.client_and_hosts().await;
+    let links = Links::default();
+    let an_agent = LocalAgentEndpoint::UnixSocket("/nowhere".into());
+    for agent in [None, Some(an_agent)] {
+        let host = hosts.get(host_id).await.expect("the host");
+        let link = manager.connect(&host, agent).await.expect("connect");
+        links.add(host_id, &link);
+        assert!(links.keep(host_id, &link));
+    }
+    let host = hosts.get(host_id).await.expect("the host");
+    let door = Door::of(&host);
+    // Commands open nothing that a host could reach the agent by.
+    assert_eq!(links.for_commands(host_id, &door).len(), 2);
+    for agent in [false, true] {
+        let link = links.take(host_id, &door, agent).expect("one of each");
+        assert_eq!(link.agent, agent);
+        assert!(links.take(host_id, &door, agent).is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_command_ends_at_its_limit_and_its_connection_does_not() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let limit = Duration::from_millis(500);
+
+    let asked = Instant::now();
+    let late = manager.exec_within(host_id, "sleep 120", limit).await;
+    assert!(matches!(late, Err(Error::Ssh(_))), "{late:?}");
+    assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
+
+    assert_eq!(ask(&manager, host_id, "echo next").await, "next\n");
+    assert_eq!(server.seen().logins(), 1);
+}
+
+#[tokio::test]
+async fn a_host_that_turns_commands_down_is_not_waited_for() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    server.refuse_commands();
+
+    let asked = Instant::now();
+    let refused = manager.exec(host_id, "echo in").await;
+    let Err(Error::Ssh(message)) = refused else {
+        panic!("the host ran nothing, got {refused:?}");
+    };
+    assert_eq!(message, "the host did not run the command");
+    assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
+}
+
+/// Some commands write files. When a connection ends under one, nobody can
+/// tell how far it got, so it is reported and not repeated.
+#[tokio::test]
+async fn a_command_that_has_started_is_not_run_again() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    ask(&manager, host_id, "true").await;
+
+    let command = "echo once; sleep 120";
+    let cut = async {
+        let asked = Instant::now();
+        while server.seen().commands().await.len() < 2 {
+            assert!(asked.elapsed() < LIMIT, "the command never ran");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        server.set_line(0, Line::Cut).await;
+    };
+    let ran = tokio::time::timeout(LIMIT, manager.exec(host_id, command));
+    let (ran, ()) = tokio::join!(ran, cut);
+
+    assert!(ran.expect("it ends in time").is_err());
+    let commands = server.seen().commands().await;
+    let times = commands.iter().filter(|seen| *seen == command).count();
+    assert_eq!(times, 1);
+}
+
+/// Wait until the server has no connection left.
+async fn all_connections_end(server: &TestServer) {
+    let asked = Instant::now();
+    while server.seen().connections() > 0 {
+        assert!(asked.elapsed() < SOON, "a connection stays open");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// An open connection lets its user in without asking for the key again. With
+/// the vault locked it is nobody's, whoever has it.
+#[tokio::test]
+async fn nobody_reaches_a_host_while_the_vault_is_locked() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let mut pty = open(&manager, host_id).await;
+    let other = open(&manager, host_id).await;
+    let side = pty.handle.side_exec();
+    // One connection is idle now and the other has a terminal on it.
+    other.handle.close().await.expect("close");
+    ask(&manager, host_id, "true").await;
+    let reached = || (server.seen().logins(), server.seen().channels());
+    let before = reached();
+    assert_eq!(before, (2, 3));
+
+    manager.set_locked(true);
+    assert!(manager.is_locked());
+
+    let refused = [
+        ("a command", manager.exec(host_id, "echo in").await.err()),
+        (
+            "a command beside a terminal",
+            side.exec("echo in", LIMIT).await.err(),
+        ),
+        (
+            "a terminal",
+            manager.open_pty(host_id, PtySize::new(80, 24)).await.err(),
+        ),
+        ("a file transfer", manager.sftp(host_id).await.err()),
+    ];
+    for (what, err) in refused {
+        assert!(matches!(err, Some(Error::VaultLocked)), "{what}: {err:?}");
+    }
+    assert_eq!(reached(), before);
+    assert_eq!(server.seen().commands().await.len(), 3);
+
+    // Closing the terminals is for whoever locks the vault to do.
+    still_echoes(&mut pty, "still here").await;
+    manager.set_locked(false);
+    assert_eq!(ask(&manager, host_id, "echo in").await, "in\n");
+    assert_eq!(server.seen().logins(), 2);
+}
+
+#[tokio::test]
+async fn locking_the_vault_ends_what_is_under_way() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let pty = open(&manager, host_id).await;
+    let side = pty.handle.side_exec();
+    let lock = async {
+        let asked = Instant::now();
+        while server.seen().commands().await.len() < 3 {
+            assert!(asked.elapsed() < LIMIT, "the commands never ran");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        manager.set_locked(true);
+        Instant::now()
+    };
+
+    let (first, second, locked) = tokio::join!(
+        manager.exec(host_id, "sleep 120"),
+        side.exec("sleep 120", LIMIT * 2),
+        lock
+    );
+
+    assert!(matches!(first, Err(Error::VaultLocked)), "{first:?}");
+    assert!(matches!(second, Err(Error::VaultLocked)), "{second:?}");
+    assert!(locked.elapsed() < SOON, "{:?}", locked.elapsed());
+    while server.seen().cut_short() < 2 {
+        assert!(locked.elapsed() < SOON, "the commands run on");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A terminal that is closed leaves its connection to the next one, and the
+/// vault may be locked by then.
+#[tokio::test]
+async fn no_connection_outlives_the_lock() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let pty = open(&manager, host_id).await;
+    let other = open(&manager, host_id).await;
+    other.handle.close().await.expect("close");
+    assert_eq!(server.seen().connections(), 2);
+
+    manager.set_locked(true);
+    manager.drain_pool(None).await;
+    pty.handle.close().await.expect("close");
+
+    all_connections_end(&server).await;
+    manager.set_locked(false);
+    assert_eq!(ask(&manager, host_id, "echo new").await, "new\n");
+    assert_eq!(server.seen().logins(), 3);
+}
+
+#[tokio::test]
+async fn the_connections_to_one_host_can_be_ended() {
+    let server = TestServer::start().await;
+    let (manager, host_id, hosts) = server.client_and_hosts().await;
+    let end = async {
+        let asked = Instant::now();
+        while server.seen().commands().await.is_empty() {
+            assert!(asked.elapsed() < LIMIT, "the command never ran");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        manager.drain_pool(Some(Uuid::now_v7())).await;
+        assert_eq!(server.seen().connections(), 1);
+        manager.drain_pool(Some(host_id)).await;
+    };
+
+    // Also one that is in use.
+    let ran = tokio::time::timeout(LIMIT, manager.exec(host_id, "sleep 120"));
+    let (ran, ()) = tokio::join!(ran, end);
+
+    assert!(ran.expect("it ends in time").is_err());
+    all_connections_end(&server).await;
+
+    // Whoever ends them gets to say goodbye to those that nobody uses, too.
+    let links = Links::default();
+    let host = hosts.get(host_id).await.expect("the host");
+    let link = manager.connect(&host, None).await.expect("connect");
+    links.add(host_id, &link);
+    assert!(links.keep(host_id, &link));
+    drop(link);
+    assert_eq!(links.drain(None).len(), 1);
+    assert!(links.drain(None).is_empty());
+}
+
+/// The SSH library does not get round to ending a connection while input waits
+/// for a host that takes none in. Its socket has to see to that by itself.
+#[tokio::test]
+async fn a_socket_closes_when_told_to_and_soon_after_nobody_holds_it() {
+    let listener = listen().await;
+    let port = listener.local_addr().expect("an address").port();
+    let host = Host::new("a host", "127.0.0.1", "tester").with_port(port);
+    for told in [true, false] {
+        let (dialled, accepted) = tokio::join!(dial(&host), listener.accept());
+        let (mut wire, end) = dialled.expect("connect");
+        let (mut far, _) = accepted.expect("accept");
+        // It waits for something to read, as the library does all the time.
+        let library = tokio::spawn(async move {
+            let mut buffer = [0; 16];
+            while wire.read(&mut buffer).await.is_ok_and(|count| count > 0) {}
+            let write = wire.write(b"more").await;
+            assert!(write.is_err(), "the library can still write");
+        });
+        far.write_all(b"hello").await.expect("write");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!library.is_finished());
+
+        let asked = Instant::now();
+        if told {
+            end.cut();
+        }
+        drop(end);
+        let mut rest = [0; 16];
+        let closed = tokio::time::timeout(LIMIT, far.read(&mut rest)).await;
+        assert_eq!(closed.expect("in time").expect("in good order"), 0);
+        library.await.expect("no panic");
+        let took = asked.elapsed();
+        assert!(took < SOON, "{took:?}");
+        // What was on its way when the last one let go has had its time.
+        assert_eq!(took < Duration::from_millis(900), told, "{took:?}");
+    }
+}

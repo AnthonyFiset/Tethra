@@ -43,6 +43,24 @@ fn run(command: &mut Command) -> (bool, String) {
     (done.status.success(), printed)
 }
 
+/// Type a line into a terminal and read on until `answer` has come.
+async fn type_line(pty: &mut PtyOpenResult, line: &str, answer: &str) {
+    let line = format!("{line}\n");
+    pty.handle.write(line.as_bytes()).await.expect("type");
+    let mut seen = String::new();
+    while !seen.contains(answer) {
+        let more = tokio::time::timeout(LIMIT, pty.output.recv()).await;
+        let more = more.expect("the shell answers").expect("it is open");
+        seen.push_str(&String::from_utf8_lossy(&more));
+    }
+}
+
+/// The processes that a process has started.
+fn children(parent: &str) -> Vec<String> {
+    let (_, found) = run(Command::new("/usr/bin/pgrep").args(["-P", parent]));
+    found.lines().map(str::to_owned).collect()
+}
+
 fn new_key() -> PrivateKey {
     let mut seed = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut seed);
@@ -156,13 +174,7 @@ impl RealServer {
             .open_pty_named(*host_id, PtySize::new(80, 24), name)
             .await
             .expect("open a terminal");
-        pty.handle.write(b"echo up-$((1+1))\n").await.expect("type");
-        let mut seen = String::new();
-        while !seen.contains("up-2") {
-            let more = tokio::time::timeout(LIMIT, pty.output.recv()).await;
-            let more = more.expect("the shell answers").expect("it is open");
-            seen.push_str(&String::from_utf8_lossy(&more));
-        }
+        type_line(&mut pty, "echo up-$((1+1))", "up-2").await;
         pty
     }
 
@@ -188,16 +200,36 @@ impl RealServer {
         self.log().matches("Accepted publickey").count()
     }
 
-    /// Send a signal to every process that serves a connection: the one that
-    /// the server starts for it, and the one that this starts for the user.
+    /// The processes that the server has started: one for each connection.
+    fn connections(&self) -> Vec<String> {
+        children(&self.sshd.id().to_string())
+    }
+
+    /// Wait until the server has no connection left. How long that took.
+    async fn all_connections_end(&self) -> Duration {
+        let asked = Instant::now();
+        while !self.connections().is_empty() {
+            assert!(asked.elapsed() < LIMIT, "a connection stays open");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        asked.elapsed()
+    }
+
+    /// The processes that serve the users of the connections: each is started
+    /// by that of the connection, once somebody has logged in.
+    fn users(&self) -> Vec<String> {
+        let connections = self.connections();
+        connections.iter().flat_map(|one| children(one)).collect()
+    }
+
+    /// What the users run.
+    fn programs(&self) -> Vec<String> {
+        self.users().iter().flat_map(|one| children(one)).collect()
+    }
+
+    /// Send a signal to every process that serves a connection or its user.
     fn signal(&self, signal: &str) {
-        let children = |parent: &String| -> Vec<String> {
-            let (_, found) = run(Command::new("/usr/bin/pgrep").args(["-P", parent]));
-            found.lines().map(str::to_owned).collect()
-        };
-        let mut serving = children(&self.sshd.id().to_string());
-        serving.extend(serving.iter().flat_map(children).collect::<Vec<_>>());
-        for process in serving {
+        for process in [self.connections(), self.users()].concat() {
             run(Command::new("/bin/kill").args([signal, &process]));
         }
     }
@@ -323,4 +355,99 @@ async fn a_host_that_allows_one_channel_is_asked_too() {
     server.tmux(&["detach-client", "-s", &format!("={name}")]);
     let end = told("detach with MaxSessions 1", &mut pty, asked).await;
     assert_eq!(end, exited(Some(0), None, Some(true)));
+}
+
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn twenty_commands_take_one_login() {
+    let server = RealServer::start("").await;
+    let (manager, host_id) = server.client().await;
+    for n in 0..20 {
+        let done = manager.exec(host_id, &format!("echo {n}")).await;
+        assert_eq!(done.expect("run").stdout, format!("{n}\n").as_bytes());
+    }
+    println!("20 commands: {} login", server.logins());
+    assert_eq!(server.logins(), 1, "{}", server.log());
+}
+
+/// The answer to a command that was cut short fills the connection, and the
+/// next command runs on it all the same.
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_command_runs_after_one_that_never_stopped_printing() {
+    let server = RealServer::start("").await;
+    let (manager, host_id) = server.client().await;
+    for _ in 0..10 {
+        let endless = manager.exec(host_id, "yes out").await;
+        assert!(endless.is_err(), "it has no end");
+        let long = manager.exec(host_id, "head -c 8388608 /dev/zero").await;
+        assert_eq!(long.expect("run").stdout.len(), 8 << 20);
+    }
+    assert_eq!(server.logins(), 1, "{}", server.log());
+}
+
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn no_connection_outlives_the_lock() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    let first = server.shell(&client, None).await;
+    let second = server.shell(&client, Some("tethra-ab12")).await;
+    let (manager, host_id) = &client;
+    first.handle.close().await.expect("close");
+    manager.exec(*host_id, "true").await.expect("run");
+    assert_eq!(server.connections().len(), 2);
+
+    manager.set_locked(true);
+    second.handle.close().await.expect("close");
+    manager.drain_pool(None).await;
+
+    let took = server.all_connections_end().await;
+    println!("after the lock: no connection left after {took:?}");
+    assert!(took < Duration::from_secs(2));
+    let refused = manager.exec(*host_id, "true").await;
+    assert!(
+        matches!(refused, Err(crate::Error::VaultLocked)),
+        "{refused:?}"
+    );
+    assert_eq!(server.logins(), 2, "{}", server.log());
+}
+
+/// The server passes on to a program all that was typed before it hangs up on
+/// it, and waits for as long as the program does not read. Closing the terminal
+/// ends such a program all the same, and what comes next does not wait for it.
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_terminal_can_be_closed_in_the_middle_of_a_paste() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    let mut pty = server.shell(&client, None).await;
+    let reads_some =
+        "stty raw -echo; echo in-$((1+1)); head -c 5000000 >/dev/null; exec sleep 1000";
+    type_line(&mut pty, reads_some, "in-2").await;
+    let paste = vec![b'x'; 64 * 1024];
+    let mut taken = 0;
+    while let Ok(typed) =
+        tokio::time::timeout(Duration::from_secs(1), pty.handle.write(&paste)).await
+    {
+        typed.expect("type");
+        taken += paste.len();
+    }
+    assert!(
+        taken > 5_000_000,
+        "the program read {taken} bytes at the most"
+    );
+
+    let asked = Instant::now();
+    pty.handle.close().await.expect("close");
+    println!("closing took {:?}", asked.elapsed());
+    let (manager, host_id) = &client;
+    let next = manager.exec(*host_id, "echo next").await.expect("run");
+    assert_eq!(next.stdout, b"next\n");
+    println!("the next command was done after {:?}", asked.elapsed());
+    while !server.programs().is_empty() {
+        assert!(asked.elapsed() < LIMIT, "the program runs on");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    println!("the program was gone after {:?}", asked.elapsed());
 }

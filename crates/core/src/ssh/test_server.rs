@@ -161,6 +161,7 @@ impl ServerTerminal {
 #[derive(Default)]
 struct Reach {
     full: AtomicBool,
+    runs_nothing: AtomicBool,
     lines: Mutex<Vec<watch::Sender<Line>>>,
     /// Every connection that got as far as a login.
     calls: Mutex<Vec<Handle>>,
@@ -185,7 +186,8 @@ impl TestServer {
     }
 
     /// A server that accepts at most `max_channels` session channels on one
-    /// connection, the way `MaxSessions` does.
+    /// connection, the way `MaxSessions` does. It leaves it to the client to
+    /// close the channel of a command that is over, and counts it until then.
     pub(crate) async fn start_limited(max_channels: usize) -> Self {
         Self::start_with(max_channels, None).await
     }
@@ -276,6 +278,12 @@ impl TestServer {
         self.reach.full.store(true, Ordering::SeqCst);
     }
 
+    /// From now on every command is turned down, as by a host that only
+    /// carries files.
+    pub(crate) fn refuse_commands(&self) {
+        self.reach.runs_nothing.store(true, Ordering::SeqCst);
+    }
+
     /// From now on a plain command that contains `needle` runs `script` in its
     /// place. A later stand-in wins over an earlier one.
     pub(crate) async fn stand_in(&self, needle: &str, script: &str) {
@@ -302,30 +310,40 @@ impl TestServer {
         &self,
         gate: Arc<dyn super::ApprovalGate>,
     ) -> (SessionManager, uuid::Uuid) {
-        self.client_with(&self.password, gate).await
+        let (manager, host_id, _) = self.client_with(&self.password, gate).await;
+        (manager, host_id)
+    }
+
+    /// A client whose record of the host can be changed under it.
+    pub(crate) async fn client_and_hosts(
+        &self,
+    ) -> (SessionManager, uuid::Uuid, Arc<InMemoryHostStore>) {
+        self.client_with(&self.password, Arc::new(super::AlwaysApprove))
+            .await
     }
 
     /// A client that does not know the server's password.
     pub(crate) async fn stranger(&self) -> (SessionManager, uuid::Uuid) {
-        self.client_with("guessed", Arc::new(super::AlwaysApprove))
-            .await
+        let gate = Arc::new(super::AlwaysApprove);
+        let (manager, host_id, _) = self.client_with("guessed", gate).await;
+        (manager, host_id)
     }
 
     async fn client_with(
         &self,
         password: &str,
         gate: Arc<dyn super::ApprovalGate>,
-    ) -> (SessionManager, uuid::Uuid) {
+    ) -> (SessionManager, uuid::Uuid, Arc<InMemoryHostStore>) {
         let hosts = Arc::new(InMemoryHostStore::new());
         let host = Host::new("test server", "127.0.0.1", "tester").with_port(self.port);
         let host_id = hosts.insert(host).await;
         let manager = SessionManager::new(
-            hosts as Arc<dyn HostStore>,
+            Arc::clone(&hosts) as Arc<dyn HostStore>,
             Arc::new(StaticAuthProvider::password(password)),
             Arc::new(super::TofuHostKeyPolicy),
             gate,
         );
-        (manager, host_id)
+        (manager, host_id, hosts)
     }
 }
 
@@ -587,6 +605,9 @@ impl Handler for Connection {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.reach.runs_nothing.load(Ordering::SeqCst) {
+            return session.channel_failure(channel);
+        }
         let command = String::from_utf8_lossy(data).into_owned();
         self.seen.commands.lock().await.push(command.clone());
         session.channel_success(channel)?;
@@ -600,6 +621,7 @@ impl Handler for Connection {
             return Ok(());
         };
         let handle = session.handle();
+        let closes = self.max_channels == usize::MAX;
         let seen = Arc::clone(&self.seen);
         let home = self.home.clone();
         let stand_ins = self.reach.stand_ins.lock().await;
@@ -636,7 +658,9 @@ impl Handler for Connection {
                     let code = status.code().unwrap_or(255);
                     let _ = handle.exit_status_request(channel, code as u32).await;
                     let _ = handle.eof(channel).await;
-                    let _ = handle.close(channel).await;
+                    if closes {
+                        let _ = handle.close(channel).await;
+                    }
                 }
                 // The client closed the channel first. Leaving this block
                 // drops `run`, which kills the command.

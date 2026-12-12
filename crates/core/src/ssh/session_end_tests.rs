@@ -16,7 +16,7 @@ use crate::model::PtySize;
 pub(super) const LIMIT: Duration = Duration::from_secs(60);
 
 /// What has a limit of its own, of a few seconds at most, is done by then.
-const SOON: Duration = Duration::from_secs(15);
+pub(super) const SOON: Duration = Duration::from_secs(15);
 
 const NAME: &str = "tethra-ab12cd34";
 

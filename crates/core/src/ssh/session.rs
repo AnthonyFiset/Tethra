@@ -1,24 +1,27 @@
 //! Session manager: connect, authenticate, open PTY / exec / SFTP.
 
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Weak};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use platform::PtyEnd;
-use russh::client::Handle;
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
-use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, Pty, Sig};
+use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Pty, Sig};
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, mpsc, oneshot};
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::agent_forward::{AgentForwardStatus, LocalAgentEndpoint};
 use super::approval::{Action, AlwaysApprove, ApprovalGate};
 use super::fingerprint::PresentedHostKey;
 use super::handler::ClientHandler;
+use super::links::{ANSWER_LIMIT, Door, Link, Links, VaultLock, client_config, dial};
 use super::sftp::SftpSession;
 use crate::model::{AuthMaterial, Host, KnownHostKey, PtySize, SecretBytes, SecretString};
 use crate::{Error, Result};
@@ -168,7 +171,7 @@ enum PtyCommand {
 
 /// The app wants a terminal to end. It does not wait in line behind the
 /// commands: those may be stuck behind a host that takes nothing in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 struct Stop;
 
 /// Interactive PTY session handle.
@@ -192,9 +195,10 @@ pub struct PtyHandle {
 pub struct PtyExec {
     host_id: Uuid,
     gate: Arc<dyn ApprovalGate>,
-    /// Weak: the PTY's reader task owns the connection and hands it to the
-    /// pool when the PTY ends.
-    session: Weak<Handle<ClientHandler>>,
+    vault: VaultLock,
+    /// Weak: the PTY's reader task owns the connection and leaves it to the
+    /// next one when the PTY ends.
+    link: Weak<Link>,
     /// Weak: a clone of the sender would keep the PTY's command queue open
     /// after its handle is dropped, and the PTY would never be closed.
     pty: mpsc::WeakSender<PtyCommand>,
@@ -205,23 +209,33 @@ impl PtyExec {
     /// after `limit`, and before that on a command that has printed more than
     /// 16 MB. Only the channel this call opened is ever closed; the PTY and the
     /// connection are left as they are, whatever happens.
+    ///
+    /// While the vault is locked every call fails, and so does one that is
+    /// under way when it gets locked.
     pub async fn exec(&self, command: &str, limit: Duration) -> Result<ExecResult> {
-        self.gate
-            .approve(&Action::Exec {
-                host_id: self.host_id,
-                command: command.to_string(),
-            })
-            .await?;
-        let pty_is_live = self.pty.upgrade().is_some_and(|pty| !pty.is_closed());
-        if !pty_is_live {
-            return Err(Error::ChannelClosed);
-        }
-        let Some(session) = self.session.upgrade() else {
-            return Err(Error::SessionClosed);
+        let run = async {
+            self.gate
+                .approve(&Action::Exec {
+                    host_id: self.host_id,
+                    command: command.to_string(),
+                })
+                .await?;
+            let started = Instant::now();
+            let pty_is_live = self.pty.upgrade().is_some_and(|pty| !pty.is_closed());
+            if !pty_is_live {
+                return Err(Error::ChannelClosed);
+            }
+            let Some(link) = self.link.upgrade() else {
+                return Err(Error::SessionClosed);
+            };
+            let place = tokio::time::timeout(limit, link.next_place()).await;
+            let place = place.map_err(|_elapsed| timed_out())??;
+            let left = limit.saturating_sub(started.elapsed());
+            exec_on(link, place, command, left, left)
+                .await
+                .map_err(Error::from)?
         };
-        exec_on(session, command, limit, limit)
-            .await
-            .map_err(Error::from)?
+        self.vault.unless_set(run).await
     }
 }
 
@@ -261,6 +275,11 @@ impl PtyHandle {
         Ok(())
     }
 
+    /// Whether there is still a terminal at the other end.
+    pub fn is_open(&self) -> bool {
+        !self.cmds.is_closed()
+    }
+
     /// The tmux session this PTY was asked to run in, when it was opened by
     /// name. A host without tmux runs a plain shell under the same name.
     pub fn mux_session(&self) -> Option<&str> {
@@ -280,23 +299,20 @@ impl PtyHandle {
     }
 }
 
+/// How long a command may take when the caller does not say.
+const EXEC_LIMIT: Duration = Duration::from_secs(120);
+
 /// Owns host/auth/policy/gate and opens SSH sessions.
 ///
-/// Authenticated connections are pooled per host so a second tab / split
-/// reuses the TCP+auth handshake (channel-open only).
+/// Connections are used more than once: a terminal that ends leaves its own to
+/// the next one, and commands run on whatever connection to the host is open.
 pub struct SessionManager {
     hosts: Arc<dyn HostStore>,
     auth: Arc<dyn AuthProvider>,
     policy: Arc<dyn HostKeyPolicy>,
     gate: Arc<dyn ApprovalGate>,
-    /// Idle authenticated sessions available for a new channel.
-    pool: SessionPool,
+    links: Arc<Links>,
 }
-
-/// Idle authenticated sessions per host, ready for a new channel.
-type SessionPool = Arc<Mutex<HashMap<Uuid, Vec<Arc<Handle<ClientHandler>>>>>>;
-
-const POOL_MAX_PER_HOST: usize = 2;
 
 impl SessionManager {
     pub fn new(
@@ -310,8 +326,21 @@ impl SessionManager {
             auth,
             policy,
             gate,
-            pool: Arc::new(Mutex::new(HashMap::new())),
+            links: Arc::default(),
         }
+    }
+
+    /// Tell the manager that the vault was locked or unlocked. While it is
+    /// locked nothing here reaches a host, not even on a connection that is
+    /// open: every call fails with [`Error::VaultLocked`], and so does what is
+    /// under way. Terminals that are open stay so until they are closed, and
+    /// what they leave behind is not kept.
+    pub fn set_locked(&self, locked: bool) {
+        self.links.vault.set(locked);
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.links.vault.is_set()
     }
 
     /// Convenience constructor with TOFU + always-approve.
@@ -345,6 +374,16 @@ impl SessionManager {
         size: PtySize,
         mux_session: Option<&str>,
     ) -> Result<PtyOpenResult> {
+        let open = self.open_unlocked(host_id, size, mux_session);
+        self.links.vault.unless_set(open).await
+    }
+
+    async fn open_unlocked(
+        &self,
+        host_id: Uuid,
+        size: PtySize,
+        mux_session: Option<&str>,
+    ) -> Result<PtyOpenResult> {
         self.gate.approve(&Action::OpenPty { host_id }).await?;
 
         let host = self.hosts.get(host_id).await?;
@@ -364,46 +403,63 @@ impl SessionManager {
             (None, AgentForwardStatus::Off)
         };
 
-        let session = self.checkout(host_id, agent_endpoint.clone()).await?;
-        let channel = match session.channel_open_session().await {
-            Ok(ch) => ch,
-            Err(err) => {
-                tracing::warn!(%err, "pooled SSH channel_open failed; reconnecting");
-                let session = Arc::new(self.connect(host_id, agent_endpoint.clone()).await?);
-                let ch = session.channel_open_session().await?;
-                return self
-                    .finish_pty(
-                        host_id,
-                        session,
-                        ch,
-                        size,
-                        integrate,
-                        agent_endpoint.is_some(),
-                        agent_status,
-                        mux_session,
-                    )
-                    .await;
+        let want_agent = agent_endpoint.is_some();
+        let (link, channel) = match self.warm_channel(&host, want_agent).await {
+            Some(warm) => {
+                tracing::info!(%host_id, "terminal opens on a connection that was there");
+                warm
+            }
+            None => {
+                tracing::info!(%host_id, "terminal opens on a new connection");
+                let link = self.connect(&host, agent_endpoint).await?;
+                let channel = link.session.channel_open_session().await?;
+                self.links.add(host_id, &link);
+                (link, channel)
             }
         };
+        self.links.lend(&link);
 
         self.finish_pty(
             host_id,
-            session,
+            link,
             channel,
             size,
             integrate,
-            agent_endpoint.is_some(),
+            want_agent,
             agent_status,
             mux_session,
         )
         .await
     }
 
+    /// A channel for a terminal on a connection that nobody uses, if there is
+    /// one that works.
+    async fn warm_channel(
+        &self,
+        host: &Host,
+        want_agent: bool,
+    ) -> Option<(Arc<Link>, Channel<russh::client::Msg>)> {
+        let link = self.links.take(host.id, &Door::of(host), want_agent)?;
+        let opened = link.session.channel_open_session();
+        match tokio::time::timeout(ANSWER_LIMIT, opened).await {
+            Ok(Ok(channel)) => Some((link, channel)),
+            Ok(Err(russh::Error::ChannelOpenFailure(_))) => {
+                // It works. Commands are using all the room there is on it.
+                self.links.keep(host.id, &link);
+                None
+            }
+            _dead => {
+                link.cut();
+                None
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn finish_pty(
         &self,
         host_id: Uuid,
-        session: Arc<Handle<ClientHandler>>,
+        link: Arc<Link>,
         channel: Channel<russh::client::Msg>,
         size: PtySize,
         integrate: bool,
@@ -446,32 +502,33 @@ impl SessionManager {
         let (stop_tx, mut stop_rx) = mpsc::channel::<Stop>(1);
         let (out_tx, out_rx) = mpsc::channel::<Bytes>(256);
         let (end_tx, end_rx) = oneshot::channel();
-        let pool = Arc::clone(&self.pool);
         let side = PtyExec {
             host_id,
             gate: Arc::clone(&self.gate),
-            session: Arc::downgrade(&session),
+            vault: self.links.vault.clone(),
+            link: Arc::downgrade(&link),
             pty: cmd_tx.downgrade(),
         };
 
         let gate = Arc::clone(&self.gate);
+        let links = Arc::clone(&self.links);
         let mux_name = mux_session.map(str::to_owned);
         let reader = tokio::spawn(async move {
-            // Handle stays alive (Arc) while the channel runs — do not disconnect
-            // on PTY end so the next tab can open another channel (warm reuse).
-            let seen = run_pty_loop(channel, cmd_rx, &mut stop_rx, out_tx).await;
+            let (seen, rest) = run_pty_loop(channel, cmd_rx, &mut stop_rx, out_tx).await;
             let end = tokio::select! {
                 biased;
                 // The app closes the terminal while the host is being asked:
                 // nobody waits for the answer.
                 _ = stop_rx.recv(), if !seen.stopped => PtyEnd::Closed,
-                end = how_it_ended(&seen, host_id, gate.as_ref(), &session, mux_name.as_deref()) => end,
+                end = how_it_ended(&seen, host_id, gate.as_ref(), &links.vault, &link, mux_name.as_deref()) => end,
             };
-            tracing::info!(%host_id, closed = session.is_closed(), stuck = seen.stuck, ?end, "PTY channel ended");
+            tracing::info!(%host_id, up = link.is_up(), dead = seen.dead, ?end, "PTY channel ended");
             let _ = end_tx.send(end);
-            // Letting go of a stuck connection ends it as soon as it moves.
-            if !seen.stuck {
-                SessionManager::checkin(pool.as_ref(), host_id, session).await;
+            if seen.dead {
+                link.cut();
+            } else if links.keep(host_id, &link) {
+                let terminal_is_over = is_really_over(seen, rest, Arc::clone(&link));
+                links.check(host_id, &link, terminal_is_over);
             }
         });
 
@@ -489,125 +546,115 @@ impl SessionManager {
         })
     }
 
-    /// Take an idle pooled connection or open a new one.
-    async fn checkout(
-        &self,
-        host_id: Uuid,
-        agent: Option<LocalAgentEndpoint>,
-    ) -> Result<Arc<Handle<ClientHandler>>> {
-        {
-            let mut guard = self.pool.lock().await;
-            if let Some(list) = guard.get_mut(&host_id) {
-                while let Some(handle) = list.pop() {
-                    if !handle.is_closed() {
-                        tracing::info!(%host_id, "SSH pool hit (warm channel)");
-                        return Ok(handle);
-                    }
-                }
-            }
-        }
-        tracing::info!(%host_id, "SSH pool miss — fresh connect");
-        Ok(Arc::new(self.connect(host_id, agent).await?))
-    }
-
-    async fn checkin(
-        pool: &Mutex<HashMap<Uuid, Vec<Arc<Handle<ClientHandler>>>>>,
-        host_id: Uuid,
-        session: Arc<Handle<ClientHandler>>,
-    ) {
-        if session.is_closed() {
-            tracing::info!(%host_id, "SSH pool checkin skipped (session closed)");
-            return;
-        }
-        let mut guard = pool.lock().await;
-        let list = guard.entry(host_id).or_default();
-        if list.len() >= POOL_MAX_PER_HOST {
-            // Dropping the Arc may disconnect when last ref goes away.
-            return;
-        }
-        tracing::info!(%host_id, "SSH pool checkin");
-        list.push(session);
-    }
-
-    /// Drop pooled connections for a host (vault lock / host delete).
+    /// End the connections that are kept for later, to one host or to all of
+    /// them: the vault was locked, or the host was deleted.
     pub async fn drain_pool(&self, host_id: Option<Uuid>) {
-        let mut guard = self.pool.lock().await;
-        let drain: Vec<(Uuid, Vec<Arc<Handle<ClientHandler>>>)> = if let Some(id) = host_id {
-            guard.remove(&id).map(|v| vec![(id, v)]).unwrap_or_default()
-        } else {
-            guard.drain().collect()
-        };
-        drop(guard);
-        for (_, handles) in drain {
-            for session in handles {
-                let _ = session
-                    .disconnect(Disconnect::ByApplication, "", "en")
-                    .await;
-            }
+        let mut ending = JoinSet::new();
+        for link in self.links.drain(host_id) {
+            ending.spawn(async move { link.end().await });
         }
+        while ending.join_next().await.is_some() {}
     }
 
     /// Structured path. No PTY, parseable stdout/stderr/exit.
+    ///
+    /// Gives up after two minutes; see [`SessionManager::exec_within`].
     pub async fn exec(&self, host_id: Uuid, cmd: &str) -> Result<ExecResult> {
-        self.gate
-            .approve(&Action::Exec {
-                host_id,
-                command: cmd.to_string(),
-            })
-            .await?;
+        self.exec_within(host_id, cmd, EXEC_LIMIT).await
+    }
 
-        let session = self.connect(host_id, None).await?;
-        let mut channel = session.channel_open_session().await?;
-        channel.exec(true, cmd).await?;
-        let result = collect_exec(&mut channel, usize::MAX).await;
+    /// Run a command on a host and collect what it prints. Gives up after
+    /// `limit`, and before that on a command that has printed more than 16 MB.
+    ///
+    /// It runs on a connection that is open already: one that nobody uses, or
+    /// else that of a terminal. If there is none, or none that answers, the
+    /// host is connected to, and that connection is kept for the next time.
+    ///
+    /// A command is tried again elsewhere only if it cannot have started. If
+    /// its connection ends while it runs, nobody knows how far it got.
+    pub async fn exec_within(
+        &self,
+        host_id: Uuid,
+        cmd: &str,
+        limit: Duration,
+    ) -> Result<ExecResult> {
+        let run = async {
+            self.gate
+                .approve(&Action::Exec {
+                    host_id,
+                    command: cmd.to_string(),
+                })
+                .await?;
+            let started = Instant::now();
+            let left = || limit.saturating_sub(started.elapsed());
 
-        let _ = session
-            .disconnect(Disconnect::ByApplication, "", "en")
-            .await;
+            let host = self.hosts.get(host_id).await?;
+            for (link, beside_terminal) in self.links.for_commands(host_id, &Door::of(&host)) {
+                let Some(link) = link.upgrade() else { continue };
+                let Some(place) = link.place() else { continue };
+                let open_limit = ANSWER_LIMIT.min(left());
+                match exec_on(Arc::clone(&link), place, cmd, open_limit, left()).await {
+                    Ok(outcome) => return outcome,
+                    Err(NotStarted::Refused(_)) if beside_terminal => {
+                        self.links.allows_one_channel(host_id);
+                    }
+                    Err(NotStarted::Refused(_)) => {}
+                    Err(NotStarted::Unreachable(_)) => {
+                        // Another may be as dead, and as slow to tell.
+                        self.links.retire(host_id, &link);
+                        break;
+                    }
+                }
+            }
 
-        result
+            let link = tokio::time::timeout(left(), self.connect(&host, None)).await;
+            let link = link.map_err(|_elapsed| timed_out())??;
+            let place = link.next_place().await?;
+            self.links.add(host_id, &link);
+            self.links.keep(host_id, &link);
+            exec_on(link, place, cmd, left(), left())
+                .await
+                .map_err(Error::from)?
+        };
+        self.links.vault.unless_set(run).await
     }
 
     pub async fn sftp(&self, host_id: Uuid) -> Result<SftpSession> {
-        self.gate.approve(&Action::Sftp { host_id }).await?;
-        let session = self.connect(host_id, None).await?;
-        let channel = session.channel_open_session().await?;
-        channel.request_subsystem(true, "sftp").await?;
-        SftpSession::new(session, channel).await
+        let open = async {
+            self.gate.approve(&Action::Sftp { host_id }).await?;
+            let host = self.hosts.get(host_id).await?;
+            let link = self.connect(&host, None).await?;
+            let channel = link.session.channel_open_session().await?;
+            channel.request_subsystem(true, "sftp").await?;
+            SftpSession::new(link, channel).await
+        };
+        self.links.vault.unless_set(open).await
     }
 
-    async fn connect(
+    pub(super) async fn connect(
         &self,
-        host_id: Uuid,
+        host: &Host,
         agent: Option<LocalAgentEndpoint>,
-    ) -> Result<Handle<ClientHandler>> {
-        let host = self.hosts.get(host_id).await?;
-        let auth = self.auth.credentials_for(&host).await?;
+    ) -> Result<Arc<Link>> {
+        let auth = self.auth.credentials_for(host).await?;
 
+        let mut door = Door::of(host);
+        let has_agent = agent.is_some();
         let accepted = Arc::new(Mutex::new(None));
         let handler = ClientHandler {
-            host_id,
+            host_id: host.id,
             known: host.known_host_key.clone(),
             policy: Arc::clone(&self.policy),
             accepted: Arc::clone(&accepted),
             agent,
         };
 
-        let config = russh::client::Config {
-            inactivity_timeout: Some(Duration::from_secs(300)),
-            keepalive_interval: Some(Duration::from_secs(30)),
-            ..Default::default()
-        };
-
-        let mut session = russh::client::connect(
-            Arc::new(config),
-            (host.hostname.as_str(), host.port),
-            handler,
-        )
-        .await?;
+        let (wire, wire_end) = dial(host).await.map_err(russh::Error::IO)?;
+        let mut session = russh::client::connect_stream(client_config(), wire, handler).await?;
 
         if let Some(key) = accepted.lock().await.take() {
-            self.hosts.set_known_host_key(host_id, key).await?;
+            self.hosts.set_known_host_key(host.id, key.clone()).await?;
+            door.known_host_key = Some(key);
         }
 
         let ok = match &auth {
@@ -635,7 +682,7 @@ impl SessionManager {
             return Err(Error::AuthenticationFailed);
         }
 
-        Ok(session)
+        Ok(Arc::new(Link::new(session, wire_end, door, has_agent)))
     }
 }
 
@@ -699,23 +746,20 @@ fn pty_modes() -> [(Pty, u32); 7] {
     ]
 }
 
-/// The most a command beside a terminal may print. It answers a question of
-/// the app's, a few thousand rows of history at the longest, and the answer is
-/// held in memory, so a host that never stops printing is cut off.
-const SIDE_ANSWER_MAX: usize = 16 << 20;
+/// The most a command may print. It answers a question of the app's, a few
+/// thousand rows of history at the longest, and the answer is held in memory,
+/// so a host that never stops printing is cut off.
+const ANSWER_MAX: usize = 16 << 20;
 
 /// Read what a remote command prints until its channel ends, or until it has
-/// printed more than `most` bytes, which is an error.
-async fn collect_exec(
-    channel: &mut Channel<russh::client::Msg>,
-    most: usize,
-) -> Result<ExecResult> {
+/// printed more than [`ANSWER_MAX`] bytes, which is an error.
+async fn collect_exec(channel: &mut Channel<russh::client::Msg>) -> Result<ExecResult> {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut exit_code = None;
 
     loop {
-        if stdout.len() + stderr.len() > most {
+        if stdout.len() + stderr.len() > ANSWER_MAX {
             return Err(Error::Ssh("remote command printed too much".into()));
         }
         match channel.wait().await {
@@ -727,6 +771,9 @@ async fn collect_exec(
             }
             Some(ChannelMsg::Eof) if exit_code.is_some() => break,
             Some(ChannelMsg::Eof) => {}
+            Some(ChannelMsg::Failure) => {
+                return Err(Error::Ssh("the host did not run the command".into()));
+            }
             None => break,
             _ => {}
         }
@@ -762,17 +809,18 @@ fn timed_out() -> Error {
     Error::Ssh("remote command timed out".into())
 }
 
-/// Run `command` on a channel of its own on `session`, for at most `limit`, of
+/// Run `command` on a channel of its own on `link`, for at most `limit`, of
 /// which opening the channel may take `open_limit`. A command that prints more
-/// than [`SIDE_ANSWER_MAX`] fails before that.
+/// than [`ANSWER_MAX`] fails before that.
 ///
 /// A server allows only so many channels on a connection, so each one opened
 /// here has to be closed, also one the server grants only after the caller has
 /// given up. That can take as long as the server and the connection please.
-/// The channel therefore belongs to a task of its own, and the caller waits
-/// for the task's answer and for nothing else.
+/// The channel therefore belongs to a task of its own, with its `place` on the
+/// connection, and the caller waits for the task's answer and for nothing else.
 async fn exec_on(
-    session: Arc<Handle<ClientHandler>>,
+    link: Arc<Link>,
+    place: OwnedSemaphorePermit,
     command: &str,
     open_limit: Duration,
     limit: Duration,
@@ -786,7 +834,7 @@ async fn exec_on(
     let (go, told_to_go) = oneshot::channel::<()>();
     let (mut caller, answer) = oneshot::channel();
     tokio::spawn(async move {
-        let mut channel = match session.channel_open_session().await {
+        let mut channel = match link.session.channel_open_session().await {
             Ok(channel) => channel,
             Err(err) => {
                 let _ = opened.send(Err(err));
@@ -794,25 +842,35 @@ async fn exec_on(
             }
         };
         let _ = opened.send(Ok(()));
+        let mut outcome = None;
         if told_to_go.await.is_ok() {
-            let outcome = tokio::select! {
+            outcome = tokio::select! {
                 biased;
                 () = caller.closed() => None,
                 outcome = async {
                     channel.exec(true, command).await?;
-                    collect_exec(&mut channel, SIDE_ANSWER_MAX).await
+                    collect_exec(&mut channel).await
                 } => Some(outcome),
             };
-            if let Some(outcome) = outcome {
-                let _ = caller.send(outcome);
-            }
         }
         // Nobody reads the output any more. Should the server go on sending,
         // the connection must not wait for a reader. Closing a channel the
         // server has closed already does nothing.
         let (output, channel) = channel.split();
         drop(output);
-        let _ = channel.close().await;
+        // The close gets in line before the answer is out: whoever has that
+        // may ask the next thing at once, of a server that has no room for it
+        // until then. The answer does not wait for the line to move.
+        let mut close = pin!(channel.close());
+        let closed = poll_fn(|cx| Poll::Ready(close.as_mut().poll(cx).is_ready())).await;
+        let place = (!closed).then_some(place);
+        if let Some(outcome) = outcome {
+            let _ = caller.send(outcome);
+        }
+        if !closed {
+            let _ = close.await;
+        }
+        drop(place);
     });
 
     match tokio::time::timeout(open_limit, open).await {
@@ -857,9 +915,9 @@ struct ChannelEnd {
     closed: bool,
     /// The connection ended before the server had closed the channel.
     cut: bool,
-    /// The connection takes nothing, not even word that the terminal is done
-    /// with. Whatever is tried on it next would wait behind what it has.
-    stuck: bool,
+    /// The connection is of no use to anybody: it takes nothing, not even word
+    /// that the terminal is done with.
+    dead: bool,
 }
 
 impl ChannelEnd {
@@ -885,7 +943,8 @@ impl ChannelEnd {
 }
 
 /// Carry input and output between the app and a terminal's channel until
-/// either side ends it, and report what was seen of the end.
+/// either side ends it, and report what was seen of the end. The channel comes
+/// back with that: the host may have more to say on it.
 ///
 /// The two directions do not wait for each other. A host may take no input
 /// until its output has been taken in, which is how any echo of a long paste
@@ -896,7 +955,7 @@ async fn run_pty_loop(
     cmds: mpsc::Receiver<PtyCommand>,
     stop: &mut mpsc::Receiver<Stop>,
     output: mpsc::Sender<Bytes>,
-) -> ChannelEnd {
+) -> (ChannelEnd, ChannelReadHalf) {
     let (mut incoming, outgoing) = channel.split();
     let mut end = ChannelEnd::default();
     {
@@ -949,7 +1008,7 @@ async fn run_pty_loop(
         }
         if end.stopped {
             let input = (!all_sent).then_some(input);
-            end.stuck = !close_channel(&outgoing, input, &mut incoming).await;
+            end.dead = !close_channel(&outgoing, input, &mut incoming).await;
         }
     }
     // The command queue went with the input: a write to the handle fails from
@@ -976,10 +1035,32 @@ async fn run_pty_loop(
         if !(end.closed || end.cut) {
             // The server may never close it. It is done with either way.
             let told = tokio::time::timeout(CLOSE_LIMIT, outgoing.close()).await;
-            end.stuck = told.is_err();
+            end.dead = told.is_err();
         }
     }
-    end
+    (end, incoming)
+}
+
+/// Whether a terminal that has ended on this side has done so on the host, and
+/// its connection still works. Never returns while that is open.
+///
+/// The host closes its end of the channel once it has hung up on the program.
+/// OpenSSH does that only after the program has read everything that was typed,
+/// so one that does not read runs on, and only the end of the connection ends
+/// it.
+async fn is_really_over(seen: ChannelEnd, mut rest: ChannelReadHalf, link: Arc<Link>) -> bool {
+    if seen.closed {
+        // The host is done with it. This side may not be: with input that is
+        // still waiting to leave, nothing else leaves on the connection.
+        return link.answers(ANSWER_LIMIT).await;
+    }
+    loop {
+        match rest.wait().await {
+            Some(ChannelMsg::Close) => return true,
+            Some(_unwanted) => {}
+            None => return false,
+        }
+    }
 }
 
 /// Send the app's commands to the host, in order. Ends when there can be no
@@ -1038,16 +1119,17 @@ async fn how_it_ended(
     seen: &ChannelEnd,
     host_id: Uuid,
     gate: &dyn ApprovalGate,
-    session: &Arc<Handle<ClientHandler>>,
+    vault: &VaultLock,
+    link: &Arc<Link>,
     mux_session: Option<&str>,
 ) -> PtyEnd {
-    let mut connected = !(seen.cut || seen.stuck || session.is_closed());
+    let mut connected = !(seen.cut || seen.dead) && link.is_up();
     let mut mux_alive = None;
     if !seen.stopped
         && connected
         && let Some(name) = mux_session
     {
-        let asked = mux_has_session(host_id, gate, session, name);
+        let asked = mux_has_session(host_id, gate, vault, link, name);
         match tokio::time::timeout(MUX_ANSWER_LIMIT, asked).await {
             Ok(Ok(answer)) => mux_alive = answer,
             Ok(Err(_unreachable)) => connected = false,
@@ -1073,12 +1155,13 @@ fn classify_pty_end(seen: &ChannelEnd, connected: bool, mux_alive: Option<bool>)
     }
 }
 
-/// Ask a host whether it still has a tmux session. `None`: it has no tmux, or
-/// it takes no channel to ask on.
+/// Ask a host whether it still has a tmux session. `None`: it has no tmux, it
+/// takes no channel to ask on, or it may not be asked.
 async fn mux_has_session(
     host_id: Uuid,
     gate: &dyn ApprovalGate,
-    session: &Arc<Handle<ClientHandler>>,
+    vault: &VaultLock,
+    link: &Arc<Link>,
     name: &str,
 ) -> Result<Option<bool>> {
     // `=`: the whole name. Without it tmux takes the start of one for the rest.
@@ -1086,29 +1169,36 @@ async fn mux_has_session(
         "{PATH_PRELUDE}command -v tmux >/dev/null 2>&1 || exit 127\n\
          exec tmux -L tethra has-session -t '={name}' 2>/dev/null"
     );
-    let ask = Action::Exec {
+    let action = Action::Exec {
         host_id,
         command: command.clone(),
     };
-    if gate.approve(&ask).await.is_err() {
-        return Ok(None);
-    }
-    loop {
-        let limit = MUX_ANSWER_LIMIT;
-        match exec_on(Arc::clone(session), &command, limit, limit).await {
-            Ok(Ok(result)) => {
-                return Ok(match result.exit_code {
-                    0 => Some(true),
-                    1 => Some(false),
-                    _ => None,
-                });
-            }
-            Ok(Err(_)) => return Ok(None),
-            Err(NotStarted::Unreachable(err)) => return Err(err),
-            // A server that allows one channel needs a moment to notice that
-            // the terminal's has gone.
-            Err(NotStarted::Refused(_)) => tokio::time::sleep(REFUSED_PAUSE).await,
+    let ask = async {
+        if gate.approve(&action).await.is_err() {
+            return Ok(None);
         }
+        loop {
+            let place = link.next_place().await?;
+            let limit = MUX_ANSWER_LIMIT;
+            match exec_on(Arc::clone(link), place, &command, limit, limit).await {
+                Ok(Ok(result)) => {
+                    return Ok(match result.exit_code {
+                        0 => Some(true),
+                        1 => Some(false),
+                        _ => None,
+                    });
+                }
+                Ok(Err(_)) => return Ok(None),
+                Err(NotStarted::Unreachable(err)) => return Err(err),
+                // A server that allows one channel needs a moment to notice
+                // that the terminal's has gone.
+                Err(NotStarted::Refused(_)) => tokio::time::sleep(REFUSED_PAUSE).await,
+            }
+        }
+    };
+    match vault.unless_set(ask).await {
+        Err(Error::VaultLocked) => Ok(None),
+        answer => answer,
     }
 }
 
