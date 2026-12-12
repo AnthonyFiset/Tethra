@@ -3,12 +3,13 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { formatBlockTime, headerPath } from "../blockChrome";
 import {
   exitTag,
   flowMatch,
+  formatBlockTime,
   gridOf,
   headerMeta,
+  headerPath,
   joinOutput,
   labelOf,
   placeCommand,
