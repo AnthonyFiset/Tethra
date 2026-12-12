@@ -321,6 +321,8 @@ function expectedBlocks(scenario) {
 const LABEL_ROOM = 100;
 // apps/ui/src/terminal/blockModel.ts
 const NARROW_COLS = 40;
+// Cells that a directory, a duration and the time may need beside a command.
+const PLACE_COLS = 40;
 const labels = (label, command) =>
   label === command || (label.endsWith("\u2026") && [...label].length >= LABEL_ROOM && command.startsWith(label.slice(0, -1)));
 
@@ -355,7 +357,7 @@ function headersMatch(scenario, report) {
   const places = placesOf(scenario);
   // A block whose rows were erased (clear) keeps no line; it is not counted.
   const kept = look.state.blocks
-    .filter((block) => block.kind !== "active" && block.promptLine >= 0)
+    .filter((block) => block.kind !== "active" && block.promptLine >= 0 && !block.startGone)
     .map((block) => block.commandText);
   const named = signed(scenario);
   const want = named ? expectedBlocks(scenario) : expectedBlocks(scenario).map(() => "");
@@ -410,9 +412,12 @@ function headersMatch(scenario, report) {
       if (header.state !== item.state) {
         reasons.push(`the header of ${text(item.label)} shows ${header.state}, the command ${item.state === "failed" ? "failed" : "succeeded"}`);
       }
-      // A terminal of few columns has no room for the place beside a command.
+      // A terminal of few columns has no room for the place beside a command,
+      // and a command that fills its row leaves none: then it is left out whole.
       const meta = header.meta ?? "";
       if (look.state.cols < NARROW_COLS) return;
+      const free = look.state.cols - [...item.label.split("\n")[0]].length;
+      if (free < PLACE_COLS && !/[~/]/.test(meta)) return;
       if (!item.place?.cwd) reasons.push(`the recording does not say in which directory ${text(item.label)} ran`);
       else if (!showsPath(meta, item.place.cwd)) reasons.push(`the header of ${text(item.label)} says ${text(meta)}, the command ran in ${item.place.cwd}`);
       const branches = new Set((scenario.events ?? []).map(({ event }) => event.kind === "branch" && event.name).filter(Boolean));
@@ -505,7 +510,8 @@ function audit(report, kinds) {
     if (typeof pending === "number" && pending !== 0) {
       reasons.push(`${look.label}: ${pending} block phases were still queued`);
     }
-    const finished = look.state.blocks.filter((block) => block.kind !== "active" && block.promptLine >= 0);
+    // A block whose prompt has left the scrollback has no place to compare.
+    const finished = look.state.blocks.filter((block) => block.kind !== "active" && block.promptLine >= 0 && !block.startGone);
     // The prompt of a tab that has come back was drawn by tmux, which keeps the
     // shell's marks to itself: what ran there begins where its output does.
     const live = livePrompts(look);

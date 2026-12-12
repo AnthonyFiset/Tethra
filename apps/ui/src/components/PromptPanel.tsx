@@ -13,7 +13,7 @@ import {
 } from "../terminal/blocks";
 import { getInputLane, sendBody } from "../terminal/inputLane";
 import { pushNotice } from "../terminal/notices";
-import { stopPasteInFlight } from "../terminal/paste";
+import { stopPasteInFlight, type PasteSource } from "../terminal/paste";
 import { getPromptState } from "../terminal/promptState";
 import {
   clearTerminalViewport,
@@ -246,6 +246,29 @@ export function PromptPanel({
     );
   }
 
+  function pasteIntoSession(
+    text: string,
+    source: PasteSource,
+    prepare?: () => Promise<void>,
+  ): void {
+    if (source === "shortcut" && !prepare && onPasteRef.current) onPasteRef.current(text);
+    else void pasteTerminalText(sessionId, text, { source, prepare }).catch(() => undefined);
+  }
+
+  /**
+   * Puts text into the line. A program that has just started has none, and the
+   * box keeps the keyboard until the terminal takes it: what comes in that
+   * moment is meant for the program.
+   */
+  function enterText(
+    range: { start: number; end: number } | null,
+    text: string,
+    source: PasteSource,
+  ): void {
+    if (lineRef.current?.insertText(range, text, source)) return;
+    if (text !== "" && programRuns()) pasteIntoSession(text, source);
+  }
+
   /** What the line has of the session, and what it tells the box. */
   function lineHost(): LineHost {
     return {
@@ -254,10 +277,7 @@ export function PromptPanel({
       reported: () => getPromptState(sessionId),
       runs: programRuns,
       send: (bytes) => void send(bytes),
-      paste: (text, source, prepare) => {
-        if (source === "shortcut" && !prepare && onPasteRef.current) onPasteRef.current(text);
-        else void pasteTerminalText(sessionId, text, { source, prepare }).catch(() => undefined);
-      },
+      paste: pasteIntoSession,
       named: (command) => noteSubmittedCommand(sessionId, command),
       uncover: (uncovered) => {
         setUncover(uncovered);
@@ -453,8 +473,7 @@ export function PromptPanel({
 
   /** What the text field reports. See SurfaceHost. */
   const surfaceHost: SurfaceHost = {
-    insert: (text, dropped) =>
-      void lineRef.current?.insertText(null, text, dropped ? "drop" : "api"),
+    insert: (text, dropped) => enterText(null, text, dropped ? "drop" : "api"),
     replace: (edit, chosen) => {
       const line = lineRef.current;
       if (!line) return;
@@ -516,7 +535,7 @@ export function PromptPanel({
 
   /** The user pastes: into the line, or in the place of the text selected in it. */
   function pasteClipboard(text: string): void {
-    lineRef.current?.insertText(surfaceRef.current?.selection ?? null, text, "shortcut");
+    enterText(surfaceRef.current?.selection ?? null, text, "shortcut");
   }
 
   /** An edit command on the line in the box. False when the box has no use for it. */

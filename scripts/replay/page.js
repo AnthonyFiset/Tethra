@@ -318,7 +318,13 @@ try {
         ...describe(element, screen, cell),
         state: stateName,
         label: command ? command.textContent : null,
-        meta: meta ? meta.textContent : null,
+        // Directory, branch, time: each stands in a column of its own.
+        meta: meta
+          ? [...meta.querySelectorAll("*")]
+              .filter((part) => part.childElementCount === 0 && part.textContent !== "")
+              .map((part) => part.textContent)
+              .join(" ")
+          : null,
       };
     });
     const blanks = [...document.querySelectorAll(sel.blockBlank)].map((element) => describe(element, screen, cell));

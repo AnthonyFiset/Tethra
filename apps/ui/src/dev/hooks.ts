@@ -24,6 +24,8 @@ export interface ReplayBlock {
   promptLine: number;
   commandLine: number;
   endLine: number;
+  /** Its prompt has left the scrollback: promptLine is where the rest begins. */
+  startGone: boolean;
   commandText: string;
   exitCode: number | null;
   /** The shell proved who it is. */
@@ -91,6 +93,7 @@ function readState(sessionId: string): ReplayState | null {
       promptLine: block.promptLine,
       commandLine: block.commandLine,
       endLine: block.endLine,
+      startGone: block.startGone,
       commandText: block.commandText,
       exitCode: block.exitCode,
       verified: block.verified,

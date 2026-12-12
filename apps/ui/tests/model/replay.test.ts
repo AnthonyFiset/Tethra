@@ -25,7 +25,7 @@ import { test, type TestContext } from "node:test";
 import * as ipc from "@ui/lib/ipc";
 import { disposeBlockTracker, getBlockChromeSnapshot, noteSubmittedCommand, type BlockChromeEntry } from "@ui/terminal/blocks";
 import { deliverBlockEvent } from "@ui/terminal/blockEvents";
-import { createTerminal, disposeTerminal, noteShellPlace, writeTerminal } from "@ui/terminal/registry";
+import { createTerminal, deliverPlace, disposeTerminal, writeTerminal } from "@ui/terminal/registry";
 
 const SCENARIO_DIR = path.join("apps", "ui", "tests", "replay", "scenarios");
 
@@ -70,7 +70,7 @@ function decodeBase64(text: string): Uint8Array {
 function deliver(sessionId: string, event: ipc.TerminalEvent): void {
   if (event.kind === "data") writeTerminal(sessionId, decodeBase64(event.data));
   else if (event.kind === "block") deliverBlockEvent(sessionId, event);
-  else if (event.kind === "cwd" || event.kind === "branch") noteShellPlace(sessionId, event);
+  else if (event.kind === "cwd" || event.kind === "branch") deliverPlace(sessionId, event);
 }
 
 /** Resolves when xterm has parsed everything written so far and the block
@@ -198,8 +198,9 @@ function commandsOf(events: PlacedEvent[], anew: number[]): Ran[] {
 function checkBlocks(scenario: Scenario, { finished, anew }: Replayed): void {
   const ran = commandsOf(scenario.events, anew);
   assert.equal(scenario.expect.commands.length, ran.length, "the scenario lists one command per command that ran");
-  // A block whose rows were erased (clear) keeps no line; it is not counted.
-  const kept = finished.filter((block) => block.promptLine >= 0);
+  // A block whose rows were erased (clear) keeps no line, and one whose prompt
+  // has left the scrollback has no place to compare; neither is counted.
+  const kept = finished.filter((block) => block.promptLine >= 0 && !block.startGone);
   const want = scenario.expect.blocks ?? scenario.expect.commands;
   // A shell whose marks carry no key cannot prove what ran: its blocks say
   // how a command ended, never which one it was. A shell that has the key has

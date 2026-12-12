@@ -410,7 +410,7 @@ edit that turns its scenario into a guard (take the check out of
 | Id | Defect | Scenario |
 |---|---|---|
 | `reattach-box` | After a tab came back to its tmux session, the input box stays empty until the next prompt: it shows neither the command that was half typed nor what is typed to it. The terminal shows both, and the shell gets every key | `reattach-typed-tmux-zsh` |
-| `tmux-resize` | After the window changed its width, tmux draws its screen anew, and the headers of the commands on it are gone: their rows show as the shell drew them | `resize-running-tmux-zsh` |
+| `tmux-resize` | After the window changed its width, tmux draws its screen anew. A command whose first row left the screen on the way has no header afterwards: its rows show as the shell drew them | `resize-running-tmux-zsh` |
 
 ### Recording
 
