@@ -3,7 +3,12 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
-import { installFocusNet, registerEditor, setTerminalAccess } from "../focus";
+import {
+  installFocusNet,
+  registerEditor,
+  setTerminalAccess,
+  settleSessionFocus,
+} from "../focus";
 import { StandInPage, type StandInElement } from "./pageStandIn";
 
 /** One session in the workspace: its terminal, its panel, and what the app draws around them. */
@@ -124,4 +129,89 @@ test("a menu item that opens a dialog leaves the keyboard in the dialog", async 
   field.focus();
   await page.frame();
   assert.equal(ws.focus(), "field");
+});
+
+/** A bar with a field and a button: Find inside the terminal's area, Assist above the panes. */
+function openBar(where: StandInElement): {
+  bar: StandInElement;
+  field: StandInElement;
+  button: StandInElement;
+} {
+  const bar = where.add("div");
+  const field = bar.add("div").add("input", { "aria-label": "bar" });
+  const button = bar.add("div").add("button", { "aria-label": "bar button" });
+  field.focus();
+  return { bar, field, button };
+}
+
+/** Presses and releases a key, and lets the next frame pass. */
+async function press(key: string): Promise<void> {
+  page.key("keydown", key);
+  page.key("keyup", key);
+  await page.frame();
+}
+
+test("a click on a button of an open bar leaves the keyboard in the bar's field", async () => {
+  for (const running of [true, false]) {
+    for (const where of ["surface", "column"] as const) {
+      ws.running = running;
+      const { bar, button } = openBar(ws[where]);
+      await page.click(button);
+      assert.equal(ws.focus(), "bar", `${where}, running: ${running}`);
+      // The bar closes: now the keyboard is the session's again.
+      bar.remove();
+      await press("Escape");
+      assert.equal(ws.focus(), running ? "terminal" : "editor", `${where}, running: ${running}`);
+    }
+  }
+});
+
+test("a click outside an open bar takes the keyboard from it", async () => {
+  ws.running = true;
+  const { field } = openBar(ws.column);
+  await page.click(ws.more);
+  assert.equal(ws.focus(), "terminal");
+  // The grid, too: a click in it focuses the terminal.
+  field.focus();
+  await page.click(ws.surface, () => ws.terminal.focus());
+  assert.equal(ws.focus(), "terminal");
+});
+
+test("a bar whose field is switched off while it waits keeps the keyboard from the session", async () => {
+  ws.running = true;
+  const { bar, field } = openBar(ws.column);
+  page.key("keydown", "Enter");
+  field.setDisabled(true);
+  page.key("keyup", "Enter");
+  await page.frame();
+  assert.equal(ws.focus(), "nobody");
+  await press("y");
+  assert.equal(ws.focus(), "nobody");
+  // The command ends meanwhile, and its pane is chosen again.
+  ws.running = false;
+  assert.equal(settleSessionFocus("s1"), "none");
+  assert.equal(settleSessionFocus("s1", true), "none");
+  assert.equal(ws.focus(), "nobody");
+  // The answer is there: the next key brings the keyboard back to the field.
+  field.setDisabled(false);
+  page.key("keydown", "a");
+  assert.equal(ws.focus(), "bar");
+  // Closed while it waits: the session has the keyboard when the key comes up.
+  field.setDisabled(true);
+  page.key("keydown", "Escape");
+  bar.remove();
+  page.key("keyup", "Escape");
+  assert.equal(ws.focus(), "editor");
+});
+
+test("the palette opened from a bar gives the keyboard back to the bar", async () => {
+  ws.running = true;
+  openBar(ws.surface);
+  const palette = page.body.add("div", { role: "dialog" });
+  palette.add("input", { "aria-label": "palette" }).focus();
+  assert.equal(ws.focus(), "palette");
+  page.key("keydown", "Escape");
+  palette.remove();
+  page.key("keyup", "Escape");
+  assert.equal(ws.focus(), "bar");
 });

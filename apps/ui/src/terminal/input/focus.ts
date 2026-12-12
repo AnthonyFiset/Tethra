@@ -73,6 +73,9 @@ const SECRET_FIELD = "input[type='password']";
  */
 const HIDDEN_PANE = "[aria-hidden='true']";
 
+/** What a session has on the page: its terminal's area and its panel's editor. */
+const SESSION_PART = "[data-terminal-surface], [data-tethra-prompt-input]";
+
 /**
  * True for a field the user types text into and for anything inside an
  * overlay. A key aimed at one of these belongs to it, never to the session.
@@ -227,15 +230,16 @@ export function settleSessionFocus(sessionId: string, activated = false): InputF
   const entry = editors.get(sessionId);
   if (!entry || typeof document === "undefined") return "none";
   const active = document.activeElement;
+  const bar = openBarField();
   const decision = settleDecision({
     active: entry.isActive(),
     focusIsOwn:
       active !== null && (active === entry.el || active === terminals.textarea(sessionId)),
-    focusIsNowhere: nobodyHasFocus(),
+    focusIsNowhere: bar === null && nobodyHasFocus(),
     overlayOpen: overlayOpen(),
     pageSelection: pageSelection(),
     activated,
-    focusInOtherField: isTextEntryTarget(active) && !isTerminalTarget(active),
+    focusInOtherField: bar !== null || (isTextEntryTarget(active) && !isTerminalTarget(active)),
   });
   return decision === "take" ? focusSessionInput(sessionId) : "none";
 }
@@ -283,6 +287,33 @@ let remembered: HTMLElement | null = null;
 let overlayHadFocus = false;
 /** What had focus last outside every overlay. */
 let focusedOutside: EventTarget | null = null;
+
+/**
+ * The field of a bar above the session, Find or Assist, that the user was
+ * typing in last. While the bar is open the keyboard stays with it, also when
+ * nothing has focus: WebKit takes focus from a field when a button of its bar
+ * is clicked, and a field that is switched off while the bar waits for an
+ * answer loses it too. Giving it to the session then would type the answer to
+ * the bar, or the Escape meant to close it, into the running program. A click
+ * outside the bar and focus on anything else end that.
+ */
+let barField: HTMLElement | null = null;
+
+/** The bar's field, while the user can see it. */
+function openBarField(): HTMLElement | null {
+  if (barField !== null && !canTakeFocus(barField)) barField = null;
+  return barField;
+}
+
+/** Whether a node is in the field's bar, which ends below the first ancestor that has part of a session in it. */
+function inBarOf(field: HTMLElement, node: Node): boolean {
+  let bar = field;
+  for (let up = bar.parentElement; up !== null; up = up.parentElement) {
+    if (up.matches(SESSION_PART) || up.querySelector(SESSION_PART) !== null) break;
+    bar = up;
+  }
+  return bar.contains(node);
+}
 
 function isTerminalTarget(node: EventTarget | null): node is HTMLElement {
   return (
@@ -348,7 +379,12 @@ function onFocusIn(event: FocusEvent): void {
     return;
   }
   focusedOutside = target;
-  if (!isTerminalTarget(target)) return;
+  if (!isTerminalTarget(target)) {
+    if (isTextEntryTarget(target)) barField = target as HTMLElement;
+    else if (barField !== null && !inBarOf(barField, target as Node)) barField = null;
+    return;
+  }
+  barField = null;
   remembered = target;
   if (!target.classList.contains("xterm-helper-textarea")) return;
   // A click in the grid focuses the terminal's own textarea. While its
@@ -367,13 +403,15 @@ function onFocusIn(event: FocusEvent): void {
  */
 function runNet(metaKey: boolean, heldKey = false, opener: EventTarget | null = null): void {
   if (!nobodyHasFocus() && document.activeElement !== opener) return;
-  const panel = activePanelSession();
+  // An open bar comes first. A field that is switched off does not take
+  // focus, and then nobody has it until the bar's answer is there.
+  let direct = openBarField();
+  const panel = direct === null ? activePanelSession() : null;
   // Without a panel in the active pane (a full-screen program, the panel
   // turned off) the terminal that had focus last gets it back, if it is still
   // on screen. One that belongs to another pane's panel is not used: that
   // pane is not the active one.
-  let direct: HTMLElement | null = null;
-  if (panel === null && remembered !== null) {
+  if (direct === null && panel === null && remembered !== null) {
     if (!remembered.isConnected) remembered = null;
     else if (canTakeFocus(remembered) && !belongsToPanel(remembered)) direct = remembered;
   }
@@ -395,6 +433,12 @@ function onKey(event: KeyboardEvent): void {
   // The key-up that follows an Escape which closed a bar is what restores
   // focus, so the key after it is not lost.
   runNet(event.metaKey || event.key === "Meta", event.type === "keydown" && event.repeat);
+}
+
+function onPress(event: PointerEvent): void {
+  const target = event.target;
+  if (barField === null || !(target instanceof Element)) return;
+  if (target.closest(OVERLAY) === null && !inBarOf(barField, target)) barField = null;
 }
 
 function onPointer(): void {
@@ -423,6 +467,7 @@ export function installFocusNet(): void {
   document.addEventListener("focusin", onFocusIn, true);
   window.addEventListener("keydown", onKey, true);
   window.addEventListener("keyup", onKey, true);
+  window.addEventListener("pointerdown", onPress, true);
   window.addEventListener("pointerup", onPointer, true);
   window.addEventListener("click", onPointer, true);
   slot[NET_SLOT] = removeNet;
@@ -432,6 +477,7 @@ function removeNet(): void {
   document.removeEventListener("focusin", onFocusIn, true);
   window.removeEventListener("keydown", onKey, true);
   window.removeEventListener("keyup", onKey, true);
+  window.removeEventListener("pointerdown", onPress, true);
   window.removeEventListener("pointerup", onPointer, true);
   window.removeEventListener("click", onPointer, true);
 }
