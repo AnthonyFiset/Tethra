@@ -47,6 +47,14 @@ test("one answer is enough for several connections to a host, and only for the s
   assert.equal(shown(), "3");
 });
 
+test("a question that arrives twice is answered once", () => {
+  const { prompts, shown } = asked();
+  prompts.ask(prompt("1", "a"));
+  prompts.ask(prompt("1", "a"));
+  assert.deepEqual(ids(prompts.answer(true, 1_000)), ["1"]);
+  assert.equal(shown(), undefined);
+});
+
 test("a lock takes all of them away", () => {
   const { prompts, shown } = asked();
   prompts.ask(prompt("1", "a"));

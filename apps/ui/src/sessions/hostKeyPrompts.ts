@@ -22,6 +22,7 @@ export class HostKeyPrompts {
   }
 
   ask = (prompt: HostKeyPrompt): void => {
+    if (this.#waiting.some(({ promptId }) => promptId === prompt.promptId)) return;
     this.#now([...this.#waiting, prompt]);
   };
 

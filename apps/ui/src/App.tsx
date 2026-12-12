@@ -586,18 +586,17 @@ function Workspace({
     void refreshRunningSessions().catch((reason: unknown) =>
       setError(String(reason)),
     );
-    let unlistenPrompt: (() => void) | undefined;
-    let unlistenPromptOver: (() => void) | undefined;
-    let unlistenSync: (() => void) | undefined;
-    onHostKeyPrompt(hostKeyPrompts.ask).then((fn) => {
-      unlistenPrompt = fn;
-    });
-    onHostKeyPromptOver((promptId) =>
+    let cancelled = false;
+    const unlisten: (() => void)[] = [];
+    const keep = (fn: () => void): void => {
+      if (cancelled) fn();
+      else unlisten.push(fn);
+    };
+    void onHostKeyPrompt(hostKeyPrompts.ask).then(keep);
+    void onHostKeyPromptOver((promptId) =>
       hostKeyPrompts.over(promptId, performance.now()),
-    ).then((fn) => {
-      unlistenPromptOver = fn;
-    });
-    onSyncCompleted(() => {
+    ).then(keep);
+    void onSyncCompleted(() => {
       void listHosts()
         .then(setHosts)
         .catch((reason: unknown) => setError(String(reason)));
@@ -607,13 +606,10 @@ function Workspace({
       void refreshRunningSessions().catch((reason: unknown) =>
         setError(String(reason)),
       );
-    }).then((fn) => {
-      unlistenSync = fn;
-    });
+    }).then(keep);
     return () => {
-      unlistenPrompt?.();
-      unlistenPromptOver?.();
-      unlistenSync?.();
+      cancelled = true;
+      for (const stop of unlisten) stop();
     };
   }, []);
 
@@ -3169,14 +3165,6 @@ function Workspace({
                     ) : null}
                   </section>
 
-                  {error && tabs.length > 0 && inWorkspace && (
-                    <button
-                      onClick={() => setError(undefined)}
-                      className="absolute right-4 bottom-4 z-20 max-w-96 cursor-pointer rounded-md border border-danger/40 bg-elevated px-3 py-2 text-left text-micro text-danger shadow-lg shadow-shade/85"
-                    >
-                      {error}
-                    </button>
-                  )}
                 </div>
               ) : null}
 
@@ -3263,6 +3251,16 @@ function Workspace({
               onEnd={(id) => store.dispatch({ t: "letGo", id, shells: "end" })}
               onDismissNote={() => setTabNote(undefined)}
             />
+            {error && tabs.length > 0 && inWorkspace && (
+              <button
+                type="button"
+                title="Dismiss"
+                onClick={() => setError(undefined)}
+                className="pointer-events-auto max-w-full cursor-pointer rounded-md border border-danger/40 bg-elevated px-3 py-2 text-left text-micro wrap-anywhere text-danger shadow-lg shadow-shade/85"
+              >
+                {error}
+              </button>
+            )}
           </div>
         </main>
       </div>
