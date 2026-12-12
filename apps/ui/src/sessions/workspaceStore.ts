@@ -53,6 +53,8 @@ export interface WorkspacePorts<Opened extends OpenedSession = OpenedSession> {
    * was not asked, so it goes on if the host sees something else in it.
    */
   endShell: (pane: Pane, onlyIdle: boolean) => void;
+  /** The pane was closed, and can still come back. */
+  hidden?: (pane: Pane) => void;
   /** The shell of the pane has ended by itself, and no host keeps it. */
   shellOver?: (pane: Pane) => void;
   /** Whether a program is known to run in the pane's session at this moment. */
@@ -156,6 +158,7 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
         return;
       case "hidden":
         this.#stopWaiting(effect.pane.id);
+        this.#ports.hidden?.(effect.pane);
         return;
       case "hold":
         this.#holds.set(

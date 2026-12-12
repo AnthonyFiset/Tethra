@@ -218,8 +218,11 @@ export type WorkspaceAction =
       ids: readonly string[];
       undo?: { id: string; until: number; verdicts: Readonly<Record<string, CloseVerdict>> };
     }
-  /** The latest of what was closed comes back, or what `id` names. */
-  | { t: "reopen"; id?: string }
+  /**
+   * The latest of what was closed comes back, or what `id` names, or of
+   * several tabs closed in one go the only one that has the pane `pane`.
+   */
+  | { t: "reopen"; id?: string; pane?: string }
   /**
    * What was closed cannot come back any more. `shells`: as decided when it was
    * closed, unless this says that they all end, or that they all go on.
@@ -452,13 +455,15 @@ function comesBack(pane: Pane): Pane {
     : pane;
 }
 
-function reopen(ws: WorkspaceState, wanted: string | undefined): WorkspaceState {
+function reopen(ws: WorkspaceState, wanted: string | undefined, pane?: string): WorkspaceState {
   const id = wanted ?? ws.closed?.at(-1)?.id;
-  const back = ws.closed?.filter((entry) => entry.id === id) ?? [];
+  const comes = (entry: ClosedTab): boolean =>
+    pane === undefined ? entry.id === id : entry.panes.some((held) => held.id === pane);
+  const back = ws.closed?.filter(comes) ?? [];
   if (back.length === 0) return ws;
   let next = withClosed(
     ws,
-    (ws.closed ?? []).filter((entry) => entry.id !== id),
+    (ws.closed ?? []).filter((entry) => !comes(entry)),
   );
   // From left to right, so that each finds its place as it was.
   for (const entry of back) {
@@ -494,9 +499,17 @@ function reopen(ws: WorkspaceState, wanted: string | undefined): WorkspaceState 
         ...(zoomed && own.has(zoomed) && own.size > 1 ? { zoomed } : {}),
       };
     }
+    // Those closed with it that stay closed leave no place free.
+    const missing = (next.closed ?? []).filter(
+      (other) =>
+        other.id === entry.id &&
+        other.index < entry.index &&
+        !next.tabs.some((open) => open.id === other.tab.id),
+    ).length;
+    const index = entry.index - missing;
     const tabs = there
       ? next.tabs.map((other) => (other.id === tab.id ? tab : other))
-      : [...next.tabs.slice(0, entry.index), tab, ...next.tabs.slice(entry.index)];
+      : [...next.tabs.slice(0, index), tab, ...next.tabs.slice(index)];
     next = arranged(
       next.closed,
       { ...next.panes, ...Object.fromEntries(panes.map((pane) => [pane.id, pane])) },
@@ -777,7 +790,7 @@ export function tabsReducer(ws: WorkspaceState, action: WorkspaceAction): Worksp
     case "closePanes":
       return closePanes(ws, action.ids, action.undo);
     case "reopen":
-      return reopen(ws, action.id);
+      return reopen(ws, action.id, action.pane);
     case "letGo": {
       const left = ws.closed?.filter((entry) => entry.id !== action.id);
       return left && left.length !== ws.closed?.length ? withClosed(ws, left) : ws;

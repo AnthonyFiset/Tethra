@@ -122,6 +122,18 @@ test("a session that the user was not asked about ends only if its host sees not
   assert.match(text, /if \(ended\) forgetKnown\(muxName\);\s*else \{[\s\S]*Session kept on/, "and it says so");
 });
 
+test("what is opened again within the ten seconds is the tab that was closed", () => {
+  // A second terminal on the same project showed the scrollback of the time
+  // before, and reopening the tab then put two of them side by side.
+  const opens = body("openProject");
+  const held = opens.indexOf("if (returnToClosed((pane) => pane.projectId === project.id)) return;");
+  assert.ok(held > 0 && held < opens.indexOf("openTab({"));
+  assert.match(body("reattachHostSession"), /if \(returnToClosed\(\(pane\) => pane\.muxName === name\)\) return;/);
+  assert.match(body("returnToClosed"), /t: "reopen", pane: held\.id/, "and none that was closed with it");
+  // The app may be quit before the ten seconds are over.
+  assert.match(app, /\n    hidden: \(\{ projectId, sessionId \}\) => \{\s*if \(projectId && sessionId\) void persistProjectScrollback\(sessionId, projectId\);/);
+});
+
 test("a question about a tab goes away with a lock and with its window, unanswered", () => {
   const lock = app.slice(app.indexOf('store.dispatch({ t: "lock" })'));
   assert.match(lock.slice(0, lock.indexOf("} else {")), /closer\.cancel\(\);\s*setSessionsHost\(undefined\);/);

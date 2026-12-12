@@ -427,6 +427,7 @@ function Workspace({
         endShell: (pane) => ports.current!.endShell(pane),
         shellOver: (pane) => ports.current!.shellOver?.(pane),
         runs: seemsToRun,
+        hidden: (pane) => ports.current!.hidden?.(pane),
       }),
   );
   const workspace = useSyncExternalStore(store.subscribe, store.getState);
@@ -1846,6 +1847,10 @@ function Workspace({
         }),
       );
     },
+    // The app may be gone before the tab cannot come back any more.
+    hidden: ({ projectId, sessionId }) => {
+      if (projectId && sessionId) void persistProjectScrollback(sessionId, projectId);
+    },
     shellOver: (pane) => {
       if (pane.muxName) forgetKnown(pane.muxName);
     },
@@ -1893,6 +1898,7 @@ function Workspace({
       returnToPane(existing.id);
       return;
     }
+    if (returnToClosed((pane) => pane.projectId === project.id)) return;
     const { location } = project;
     const host =
       location.kind === "remote"
@@ -2365,6 +2371,20 @@ function Workspace({
     if (pane) selectPane(pane.id);
   }
 
+  /**
+   * Brings back the tab of a pane that was closed a moment ago, for somebody
+   * who opens the same thing again: a second terminal beside the hidden one
+   * would show an older scrollback, and both could end up in view.
+   */
+  function returnToClosed(isIt: (pane: Pane) => boolean): boolean {
+    const held = closedPanes(store.getState()).find(isIt);
+    if (!held) return false;
+    setTabNote(undefined);
+    store.dispatch({ t: "reopen", pane: held.id });
+    returnToPane(held.id);
+    return true;
+  }
+
   /** What the notice of a pane without a session offers. */
   function noticeAction(pane: PaneView, action: PaneActionId): void {
     switch (action) {
@@ -2509,11 +2529,8 @@ function Workspace({
 
   /** A tab for a session that its host has kept. */
   function reattachHostSession(host: HostSummaryDto, name: string): void {
-    const held = store
-      .getState()
-      .closed?.find((entry) => entry.panes.some((pane) => pane.muxName === name));
-    if (held) reopenClosed(held.id);
-    else connect(host, { forceNew: true, muxName: name });
+    if (returnToClosed((pane) => pane.muxName === name)) return;
+    connect(host, { forceNew: true, muxName: name });
   }
 
   const nativeOccluded =

@@ -40,6 +40,7 @@ function aWindow(t: TestContext) {
   /** Sessions in which a program is known to run. */
   const running = new Set<string>();
   const shellsOver: string[] = [];
+  const hidden: string[] = [];
   let sessions = 0;
   const store: WorkspaceStore = new WorkspaceStore({
     open: (pane) =>
@@ -83,6 +84,7 @@ function aWindow(t: TestContext) {
     endShell: (pane, onlyIdle) =>
       log.push(`end ${pane.muxName}${onlyIdle ? " if nothing runs in it" : ""}`),
     shellOver: (pane) => shellsOver.push(pane.id),
+    hidden: (pane) => hidden.push(pane.id),
     runs: (pane) => running.has(pane.sessionId ?? ""),
   });
   const openTab = (id: string, more: Partial<NewPane> = {}): void =>
@@ -99,6 +101,7 @@ function aWindow(t: TestContext) {
     alive,
     running,
     shellsOver,
+    hidden,
     terminals,
     openTab,
     /** The last request of a pane for a session. */
@@ -235,6 +238,7 @@ test("closing an idle tab ends its session and the shell its host keeps, once it
   const project = await win.last("project").answer();
   win.since();
   close(win, { a: "end", project: "end" });
+  assert.deepEqual(win.hidden, ["a", "project"], "what they show can be kept at once");
   await win.pass(9_999);
   assert.deepEqual(win.since(), [], "for ten seconds nothing is touched");
   await win.pass(1);

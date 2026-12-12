@@ -508,6 +508,18 @@ test("the last one closed comes back first, and several closed in one go come ba
   assert.equal(run(ws, { t: "reopen" }), ws);
 });
 
+test("one of several tabs closed in one go comes back without the others", () => {
+  let ws = emptyWorkspace;
+  for (const id of ["a", "b", "c"]) ws = opened(run(ws, open(id)), id);
+  const all = ws;
+  ws = run(ws, { t: "closePanes", ids: ["a", "b"], undo: undo("others") }, { t: "reopen", pane: "b" });
+  assert.deepEqual(order(ws), ["b", "c"]);
+  assert.equal(ws.active, "tab-b");
+  assert.deepEqual(closedPanes(ws).map((pane) => pane.id), ["a"]);
+  assert.equal(run(ws, { t: "reopen", pane: "b" }), ws, "that one is open");
+  assert.deepEqual(order(run(ws, { t: "reopen" })), order(all));
+});
+
 test("a closed tab whose connection is lost keeps its shell, and connects when it comes back", () => {
   const before = opened(run(emptyWorkspace, open("a"), open("b", LOCAL)), "a");
   const ws = opened(before, "b");
@@ -579,6 +591,7 @@ function anyAction(ws: WorkspaceState, pick: (below: number) => number, n: numbe
       undo: { id: `u${n}`, until: n * 1_000, verdicts: pick(2) === 0 ? {} : { [some]: "end" } },
     }),
     () => ({ t: "reopen", id: ws.closed?.[pick(ws.closed.length * 2)]?.id }),
+    () => ({ t: "reopen", pane: closedPanes(ws)[pick(Math.max(1, closedPanes(ws).length))]?.id ?? "none" }),
     () => ({ t: "letGo", id: ws.closed?.[pick(ws.closed.length)]?.id ?? "none" }),
     () => ({ t: "ended", sessionId: closedPanes(ws)[pick(Math.max(1, closedPanes(ws).length))]?.sessionId ?? "", at: n * 1_000, end: anEnd[pick(anEnd.length)] }),
     () => ({ t: "noteSession", sessionId: pane?.sessionId ?? "", facts: { cwd: `/${n}` } }),
