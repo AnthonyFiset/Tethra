@@ -48,6 +48,15 @@
   --tin-icon: 12px;
   --tin-dot: 6px;
   --tin-rail: 2px;
+  /* A row of the menu, the room around the rows, and the room in one. */
+  --tin-menu-row: 28px;
+  --tin-menu-edge: 4px;
+  --tin-menu-pad: 8px;
+  /* What stands in a row begins where the line does, as far as there is room. */
+  --tin-menu-x: max(
+    4px,
+    var(--tin-pad-x) - var(--tin-menu-edge) - var(--tin-menu-pad) - 1px
+  );
 }
 
 .tin-panel {
@@ -368,6 +377,19 @@
   --tin-ink: var(--tin-fg-muted);
 }
 
+/* What a search of the shell has found, with the part that was looked for. */
+.tin-panel[data-state="search"] .tin-layer > span {
+  --tin-ink: var(--tin-fg-muted);
+}
+
+.tin-panel[data-state="search"] .tin-layer > [data-kind="found"] {
+  --tin-ink: var(--tin-fg);
+
+  text-decoration: underline var(--tin-accent);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
+
 .tin-layer > :is([data-kind="comment"], [data-kind="suggestion"]) {
   --tin-ink: var(--tin-fg-subtle);
 }
@@ -455,12 +477,12 @@
 }
 
 /* The status line says it; the empty textarea under it still takes the keys. */
-.tin-panel[data-state="shellUi"] .tin-input::placeholder {
+.tin-panel:is([data-state="shellUi"], [data-state="search"]) .tin-input::placeholder {
   color: transparent;
 }
 
 /* What is being composed stands where these are. */
-.tin-panel[data-composing] :is(.tin-status, .tin-aside) {
+.tin-panel[data-composing] .tin-status {
   visibility: hidden;
 }
 
@@ -472,8 +494,7 @@
 /* ----------------------------------------------------------- status line */
 
 /* Takes the place of the editor's text, on the same baseline. */
-.tin-status,
-.tin-aside {
+.tin-status {
   display: flex;
   align-items: baseline;
   min-width: 0;
@@ -553,34 +574,168 @@
   color: var(--tin-fg-subtle);
 }
 
-/* A short message at the right end of the editor line, over the editor. */
-.tin-aside {
+/* ------------------------------------------------- above the editor line */
+
+/*
+ * The menu stands on the line, over the context row and the terminal. It never
+ * covers the line, and the terminal keeps its rows. What the shell searches
+ * for takes the place of the context row.
+ */
+.tin-menu,
+.tin-search {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  gap: var(--tin-gap);
-  max-width: 70%;
-  padding: var(--tin-pad-y) var(--tin-pad-x);
-  overflow: hidden;
-  background: var(--tin-bg);
-  color: var(--tin-fg-subtle);
+  bottom: 100%;
+  font-family: var(--tin-ui-font);
+  font-size: var(--tin-ui-size);
+  white-space: nowrap;
 }
 
-.tin-aside > span {
+.tin-menu {
+  left: var(--tin-menu-x);
+  box-sizing: border-box;
+  width: min(560px, 100% - 2 * var(--tin-menu-x));
+  /* Eight rows, or what there is up to the top of the pane. */
+  max-height: min(
+    8 * var(--tin-menu-row) + 2 * var(--tin-menu-edge) + 2px,
+    max(var(--tin-menu-row), var(--tin-menu-room, 100vh))
+  );
+  padding: var(--tin-menu-edge);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 8px;
+  background: var(--color-elevated);
+  line-height: var(--tin-menu-row);
+  color: var(--color-fg-subtle);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+}
+
+.tin-menu-row,
+.tin-menu-empty {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--tin-menu-row);
+  padding: 0 var(--tin-menu-pad);
+  border-radius: 4px;
+}
+
+.tin-menu-row {
+  cursor: pointer;
+}
+
+.tin-menu-row:hover {
+  background: var(--color-hover);
+}
+
+.tin-menu-row[aria-selected="true"] {
+  background: var(--color-active);
+}
+
+.tin-menu-row[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 0;
+  width: var(--tin-rail);
+  background: var(--color-accent);
+}
+
+.tin-menu-sign {
+  flex: none;
+  width: var(--tin-icon);
+  height: var(--tin-icon);
+}
+
+.tin-menu-sign[data-status="ok"] {
+  color: var(--color-success);
+}
+
+.tin-menu-sign[data-status="failed"] {
+  color: var(--color-danger);
+}
+
+.tin-menu-command {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-family: var(--tin-font);
+  font-size: var(--tin-size);
+  font-kerning: none;
+  font-variant-ligatures: var(--tin-liga);
+  white-space: pre;
+  color: var(--color-fg-muted);
 }
 
-/* How to leave is always readable. The description gives way. */
-.tin-aside > span:last-child {
+/* One of the app's own commands. What it does stands right behind its name. */
+.tin-menu-command:first-child {
   flex: none;
 }
 
-.tin-aside-command {
-  font-family: var(--tin-font);
+.tin-menu-row[aria-selected="true"] .tin-menu-command {
+  color: var(--color-fg);
+}
+
+.tin-menu-command > mark {
+  background: none;
+  color: var(--color-fg);
+  text-decoration: underline var(--color-accent);
+  text-underline-offset: 3px;
+}
+
+.tin-menu-note {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  max-width: 60%;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.tin-menu-row[aria-selected="true"] .tin-menu-note {
+  color: var(--color-fg-muted);
+}
+
+.tin-search {
+  right: 0;
+  left: var(--tin-rail);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: var(--tin-row);
+  padding: 0 var(--tin-pad-x) 0 calc(var(--tin-pad-x) - var(--tin-rail));
+  overflow: hidden;
+  background: var(--tin-bg);
   color: var(--tin-fg-muted);
+  pointer-events: none;
+}
+
+.tin-search > svg {
+  flex: none;
+}
+
+.tin-search-label {
+  flex: none;
+}
+
+.tin-search-query {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--tin-font);
+  font-size: var(--tin-size);
+  white-space: pre;
+  color: var(--tin-fg);
+}
+
+.tin-search[data-failing],
+.tin-search[data-failing] .tin-search-query {
+  color: var(--tin-warning);
 }
 
 @keyframes tin-pulse {

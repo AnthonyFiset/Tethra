@@ -16,6 +16,8 @@ export interface LayerText {
   suggestion: string;
   /** It is a command line, and its parts are told apart. */
   command?: boolean;
+  /** The part of it that the shell's search has found. */
+  found?: readonly [number, number] | null;
 }
 
 export interface LayerParts {
@@ -61,13 +63,27 @@ export function layerParts({ text, caret, suggestion }: LayerText): LayerParts {
 
 /** A run of characters that are drawn alike. */
 export interface LayerPiece {
-  kind: TokenKind | "suggestion";
+  kind: TokenKind | "suggestion" | "found";
   caret: boolean;
   text: string;
 }
 
+type Part = Omit<Token, "kind"> & { kind: TokenKind | "found" };
+
+/** The parts of the line. Together they are all of it. */
+function partsOf({ text, command, found }: LayerText): readonly Part[] {
+  if (command) return tokenize(text);
+  const [start, end] = found ?? [0, 0];
+  const parts: Part[] = [
+    { start: 0, end: start, kind: "text" },
+    { start, end, kind: "found" },
+    { start: end, end: text.length, kind: "text" },
+  ];
+  return parts.filter((part) => part.end > part.start);
+}
+
 /** Everything the layer draws, in order. `tokens` are those of the line. */
-export function layerPieces(shown: LayerText, tokens: readonly Token[]): LayerPiece[] {
+export function layerPieces(shown: LayerText, tokens: readonly Part[]): LayerPiece[] {
   const { before, at, atSuggested, after, suggestion } = layerParts(shown);
   const pieces: LayerPiece[] = [];
   const add = (kind: LayerPiece["kind"], text: string, caret = false) => {
@@ -95,7 +111,7 @@ const sameAs = (a: LayerPiece) => (b: LayerPiece | undefined) =>
 
 export class CaretLayer {
   private shown: LayerText = { text: "", caret: null, suggestion: "" };
-  private tokens: readonly Token[] = [];
+  private tokens: readonly Part[] = [];
   /** What is drawn, each piece with its element at the same place. */
   private pieces: LayerPiece[] = [];
   private elements: HTMLElement[] = [];
@@ -116,13 +132,17 @@ export class CaretLayer {
       next.text === shown.text &&
       next.caret === shown.caret &&
       next.suggestion === shown.suggestion &&
-      next.command === shown.command
+      next.command === shown.command &&
+      next.found?.join() === shown.found?.join()
     ) {
       return;
     }
-    if (next.text !== shown.text || next.command !== shown.command) {
-      const { text } = next;
-      this.tokens = next.command ? tokenize(text) : [{ start: 0, end: text.length, kind: "text" }];
+    if (
+      next.text !== shown.text ||
+      next.command !== shown.command ||
+      next.found?.join() !== shown.found?.join()
+    ) {
+      this.tokens = partsOf(next);
     }
     this.shown = { ...next };
     this.put(layerPieces(next, this.tokens));

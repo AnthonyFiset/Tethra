@@ -18,6 +18,8 @@
 // - Shift with an arrow, Home or End selects text in the box.
 // - Page Up and Page Down scroll the terminal, and Command with plus, minus or
 //   zero changes the size of its text.
+// - Command with R, on Windows and Linux Control with Shift and R, opens the
+//   list of the commands that were run in this session.
 // - Control with Tab, Escape, Page Up or Page Down is left to the app. On
 //   Windows and Linux its own shortcuts are on Control too: with a digit, and
 //   with Shift and a letter or Enter.
@@ -71,7 +73,9 @@ export type KeyAction =
   /** Enter: the shell takes the line. */
   | { kind: "submit"; bytes: "\r" | "\n" }
   | { kind: "scroll"; pages: 1 | -1 }
-  | { kind: "zoom"; step: 1 | -1 | "reset" };
+  | { kind: "zoom"; step: 1 | -1 | "reset" }
+  /** The list of the commands that were run in this session opens, or closes. */
+  | { kind: "history" };
 
 const NONE: KeyAction = { kind: "none" };
 const SWALLOW: KeyAction = { kind: "swallow" };
@@ -242,7 +246,10 @@ export function deletesSelection(action: KeyAction): boolean {
   return action.kind === "deleteTo" || (action.kind === "send" && DELETES.has(action.bytes));
 }
 
-/** The few Command chords that edit the line or change the text's size, as in the terminal. */
+/**
+ * The few Command chords that edit the line, change the text's size, as in the
+ * terminal, or open the list of commands.
+ */
 function commandKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   if (!ctx.mac || event.ctrlKey || event.altKey) return NONE;
   switch (event.key) {
@@ -264,6 +271,9 @@ function commandKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
       return { kind: "goTo", end: "start", bytes: null };
     case "ArrowRight":
       return { kind: "goTo", end: "end", bytes: null };
+    case "r":
+    case "R":
+      return { kind: "history" };
     case "z":
     case "Z":
       return send("\x1f");
@@ -375,6 +385,7 @@ function typedKey(event: KeyEventLike): KeyAction {
 }
 
 function controlKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
+  if (!ctx.mac && event.shiftKey && event.key.toLowerCase() === "r") return { kind: "history" };
   if (!ctx.mac && (event.shiftKey ? /^[a-z]$/i : /^[0-9]$/).test(event.key)) return NONE;
   const byte = controlByte(event);
   if (byte === undefined) return NONE;

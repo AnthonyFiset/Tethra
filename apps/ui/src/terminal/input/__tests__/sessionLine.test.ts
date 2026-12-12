@@ -680,15 +680,14 @@ test("a command of several lines is none of one, though the cursor is in its fir
   assert.deepEqual([box.uncovered, box.line.view.text], [true, ""]);
   assert.equal(box.put(0, 3, "x"), false);
 
-  // An arrow ends a search, and the command that was found is the line.
+  // A search has found it: the box cannot show that either. An arrow ends the
+  // search, and the command that was found is the line.
   const other = await Box.open(t);
   other.key("\x12").type("ech");
   await other.write(`${several}\x1b7\r\n\nbck-i-search: ech_\x1b8`);
   other.wait(200);
-  assert.equal(other.uncovered, false);
+  assert.deepEqual([other.uncovered, other.line.view.search], [true, null]);
   other.key(RIGHT).key(RIGHT);
-  other.wait(200).wait(200);
-  assert.equal(other.uncovered, false);
   await other.write(several);
   other.wait(200);
   assert.deepEqual([other.uncovered, other.line.view.text], [true, ""]);
@@ -1089,4 +1088,178 @@ test("a key that does nothing on the line is not pressed again and again", async
     box.type("a");
     assert.equal(box.shell.received, " \x1b[Ca", "nothing is held back behind it");
   }
+});
+
+/** What zsh shows for a search: the line it has found, and the row below that. */
+const zshSearch = (line: string, below: string): string =>
+  `\r${PROMPT}${line}\x1b[J\x1b7\r\n${below}\x1b8\x1b[${line.length}D`;
+const bashSearch = (query: string, line: string): string =>
+  `\r(reverse-i-search)\`${query}': ${line}\x1b[J\x1b[${line.length}D`;
+
+test("the shell's search is shown as a search, and an arrow leaves what it found", async (t) => {
+  for (const drawn of [zshSearch("echo one", "bck-i-search: ec_"), bashSearch("ec", "echo one")]) {
+    const box = await Box.open(t, "abc");
+    box.key("\x12").type("ec");
+    assert.equal(box.shell.received, "\x12ec");
+    await box.write(drawn);
+    box.wait(200);
+    const { view } = box.line;
+    assert.deepEqual([view.text, view.caret, view.command], ["echo one", 0, false]);
+    assert.deepEqual([view.search?.query, view.search?.failing], ["ec", false]);
+    assert.equal(box.uncovered, false);
+
+    box.key(RIGHT);
+    // Until the shell has answered, the terminal goes on showing the search.
+    assert.deepEqual([box.line.view.text, box.line.view.command], ["echo one", false]);
+    assert.ok(box.line.view.search);
+    box.shell.becomes("echo one");
+    await box.write(box.shell.draw());
+    box.wait(200);
+    assert.deepEqual([box.line.view.search, box.line.view.text], [null, "echo one"]);
+    assert.equal(box.line.view.command, true);
+  }
+});
+
+test("the text of a search is never the line", async (t) => {
+  // Two ways to read it, and one that no shell here writes.
+  const shown = ["(reverse-i-search)`a': a': a': a", "(reverse-i-search)`ec': git log"];
+  for (const raw of shown) {
+    const box = await Box.open(t);
+    box.key("\x12").type("a");
+    await box.write(`\r${raw}\x1b[J`);
+    for (let i = 0; i < 4; i += 1) {
+      assert.ok(!/i-search/.test(box.line.view.text), box.line.view.text);
+      box.wait(100);
+    }
+    assert.deepEqual([box.uncovered, box.line.view.search], [true, null]);
+  }
+});
+
+test("a search that is drawn when it has ended is not the line either", async (t) => {
+  const box = await Box.open(t);
+  box.key("\x12").type("a");
+  await box.write(bashSearch("a", "a"));
+  box.key(RIGHT);
+  await box.write("\r(reverse-i-search)`a': a': a': a\x1b[J");
+  for (let i = 0; i < 4; i += 1) {
+    assert.ok(!/i-search/.test(box.line.view.text), box.line.view.text);
+    box.wait(100);
+  }
+  assert.equal(box.uncovered, true);
+});
+
+test("a change waits until the line stands where the search was", async (t) => {
+  const box = await Box.open(t);
+  box.key("\x12").type("ec");
+  await box.write(zshSearch("echo one", "bck-i-search: ec_"));
+  box.wait(50).key(RIGHT);
+  box.shell.received = "";
+  box.shell.becomes("echo one");
+  assert.equal(box.line.replaceLine("git log"), true);
+  for (let i = 0; i < 8; i += 1) box.wait(100);
+  assert.equal(box.shell.received, "");
+  await box.write(box.shell.draw());
+  (await box.settle()).has("git log", 7);
+});
+
+test("a picker on the key of the search has the terminal until it is gone", async (t) => {
+  const box = await Box.open(t, "ec");
+  box.key("\x12");
+  await box.write("\r\n> \r\n  2/2\r\n> echo one\r\n  echo two\x1b[3A\r\x1b[2C");
+  box.wait(200);
+  assert.equal(box.uncovered, true);
+  assert.equal(box.line.view.search, null);
+  assert.equal(box.line.replaceLine("rm x"), false, "its keys are not the line's");
+  box.shell.received = "";
+  // Enter chooses. It takes the list away and puts what was chosen on the line.
+  box.key("e").do({ kind: "submit", bytes: "\r" });
+  assert.equal(box.shell.received, "e\r");
+  await box.write("\r\x1b[J\x1b[A");
+  box.shell.becomes("echo two");
+  await box.write(box.shell.draw());
+  box.wait(200).wait(200);
+  assert.deepEqual([box.uncovered, box.line.view.text], [false, "echo two"]);
+});
+
+test("another command takes the place of the line, and nothing of it runs", async (t) => {
+  // Only what is not there yet is sent.
+  const longer = await Box.open(t, "ec");
+  assert.equal(longer.line.replaceLine("echo two"), true);
+  assert.equal(longer.shell.received, "ho two");
+  (await longer.settle()).has("echo two", 8);
+
+  const other = await Box.open(t, "git log");
+  other.line.moveTo(3);
+  await other.settle();
+  assert.equal(other.line.replaceLine("echo two"), true);
+  (await other.settle()).has("echo two", 8);
+
+  const same = await Box.open(t, "echo two");
+  same.line.moveTo(0);
+  await same.settle();
+  assert.equal(same.line.replaceLine("echo two"), true);
+  (await same.settle()).has("echo two", 8);
+
+  const empty = await Box.open(t);
+  assert.equal(empty.line.replaceLine("echo two"), true);
+  (await empty.settle()).has("echo two", 8);
+  for (const { shell } of [longer, other, same, empty]) assert.deepEqual(shell.ran, []);
+});
+
+test("another command takes the place of what was typed after a slash", async (t) => {
+  for (const typed of ["/", "/c"]) {
+    const box = await Box.open(t);
+    box.type(typed);
+    assert.equal(box.line.local, typed);
+    assert.equal(box.line.replaceLine("ls /tmp"), true);
+    (await box.settle()).has("ls /tmp", 7);
+    assert.equal(box.shell.received, "ls /tmp");
+
+    const several = await Box.open(t);
+    several.type(typed);
+    several.line.replaceLine("ls /tmp\nls /etc");
+    await several.settle();
+    assert.equal(several.shell.received, "", "nothing of the slash is in front of it");
+    assert.deepEqual(several.pasted.map(({ text }) => text), ["ls /tmp\nls /etc"]);
+  }
+});
+
+test("behind an Escape no command is put on the line, also when that is empty", async (t) => {
+  for (const line of ["", "ec"]) {
+    for (const text of ["echo two", "ls /tmp\nls /etc"]) {
+      const box = await Box.open(t, line);
+      box.key("\x1b");
+      box.shell.received = "";
+      assert.equal(box.line.replaceLine(text), false);
+      assert.equal(box.line.lettersObey, true);
+      assert.equal(box.shell.received, "");
+      assert.deepEqual(box.pasted, []);
+      if (line !== "") continue;
+      box.type("/c");
+      assert.deepEqual([box.line.replaceLine(text), box.line.local], [false, "/c"]);
+      assert.equal(box.shell.received, "");
+    }
+  }
+});
+
+test("a command of several lines goes the way of a paste", async (t) => {
+  const script = "for x in 1 2\ndo echo $x\ndone";
+  for (const line of ["", "git log"]) {
+    const box = await Box.open(t, line);
+    box.line.replaceLine(script);
+    await box.settle();
+    assert.deepEqual(box.pasted.map(({ text }) => text), [script]);
+    assert.ok(!/[\r\n]/.test(box.shell.received), "no line end is sent by itself");
+    assert.deepEqual(box.shell.ran, []);
+  }
+});
+
+test("on a slow way the command that was put on the line is the one that Enter runs", async (t) => {
+  const box = await Box.open(t);
+  box.type("two");
+  assert.equal(box.line.replaceLine("echo two"), true);
+  box.do({ kind: "submit", bytes: "\r" });
+  box.shows("echo two", 8);
+  await box.settle();
+  assert.deepEqual(box.shell.ran, ["echo two"]);
 });

@@ -23,6 +23,8 @@
 - **Selected text in the prompt box can be edited:** typing, Delete, Cmd+X and Cmd+V act on it, and Cmd+C copies it.
 - **Text dropped into the prompt box runs nothing:** text with several lines, tabs or hidden characters asks first, as a paste does.
 - **The prompt box suggests what you ran before:** the rest of a command from the same tab stands dimmed behind the cursor. The Right arrow, End or Ctrl+E takes it, Option+Right takes a word of it, and Enter never does. The commands are kept in memory until the tab closes and nowhere else; one that begins with a space is not kept. It can be switched off, and stays out of the way where the shell suggests something itself.
+- **A list of the commands of this session:** Cmd+R, or Ctrl+Shift+R on Windows and Linux, opens it above the prompt box, the latest first, each with a sign for how it ended and its age. Typing narrows it, Enter puts a command on the line, and another Enter runs it. It needs a shell that tells Tethra which commands it runs, and is kept in memory only.
+- **The shell's own history search is readable:** Ctrl+R still belongs to zsh and bash. The prompt box now shows what is looked for, what was found and when nothing was, instead of the shell's raw `reverse-i-search` text.
 - **The parts of a command are told apart:** command, options, strings, paths, variables and operators have colours from the terminal's theme, and a quote or bracket that is still open is underlined.
 - **A space and a click could freeze the app:** when the shell had not shown the space yet, the prompt box pressed an arrow key for ever.
 - **What is typed ahead stays hidden:** on a slow connection a password typed right after Enter could appear in the prompt box.

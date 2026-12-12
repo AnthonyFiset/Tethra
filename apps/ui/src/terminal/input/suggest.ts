@@ -20,12 +20,17 @@ const CONTINUES = /^[\p{M}\p{Emoji_Modifier}\u200c\u200d]/u;
 export function suggest(line: string, commands: readonly string[]): string {
   if (line.length < LEAST || line.trim() === "") return "";
   for (let i = commands.length - 1; i >= 0; i -= 1) {
-    const command = commands[i];
-    if (command.length <= line.length || !command.startsWith(line)) continue;
-    const rest = command.slice(line.length);
-    if (!CONTINUES.test(rest)) return rest;
+    const rest = restOf(commands[i], line);
+    if (rest) return rest;
   }
   return "";
+}
+
+/** What `command` has behind `line`. Null when it does not go on from there. */
+export function restOf(command: string, line: string): string | null {
+  if (!command.startsWith(line)) return null;
+  const rest = command.slice(line.length);
+  return CONTINUES.test(rest) ? null : rest;
 }
 
 /**
