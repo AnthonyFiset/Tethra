@@ -119,7 +119,11 @@ const RULES = [
     re: /\/home\/(?!rig(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+[^\s"'\x00-\x1f]*/g,
   },
   { id: "temp-path", why: "a per-user temp path", re: /\/(?:private\/)?var\/folders\/[^\s"'\x00-\x1f]*/g },
-  { id: "private-key", why: "a private key", re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g },
+  {
+    id: "private-key",
+    why: "a private key",
+    re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:/g,
+  },
   {
     id: "ssh-public-key",
     why: "an SSH public key",
@@ -130,7 +134,13 @@ const RULES = [
   { id: "api-key", why: "an API key", re: /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g },
   { id: "slack-token", why: "a Slack token", re: /xox[abeprs]-[A-Za-z0-9-]{10,}/g },
   { id: "jwt", why: "a signed web token", re: /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
+  {
+    id: "service-token",
+    why: "a token of a hosting, package, payment or network service",
+    re: /AIza[A-Za-z0-9_-]{35}|[rs]k_live_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{36}|glpat-[A-Za-z0-9_-]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{16,}/g,
+  },
   { id: "bearer", why: "a bearer token", re: /[Bb]earer\s+[A-Za-z0-9._~+/-]{20,}/g },
+  { id: "basic-auth", why: "a login in an HTTP header", re: /authorization["']?\s*[:=]\s*["']?basic\s+[A-Za-z0-9+/=]{6,}/gi },
   { id: "url-credentials", why: "a URL with credentials", re: /[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/:@]+@/g },
   {
     id: "connection-secret",
@@ -140,7 +150,9 @@ const RULES = [
   {
     id: "secret-assignment",
     why: "a value assigned to a password, secret or token name",
-    re: /[A-Za-z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY)[A-Za-z0-9_]*\s*[=:]\s*[^\s'"]{8,}/gi,
+    // As a shell, a .env file, YAML, JSON or a script spells it: the name may
+    // be quoted, and so may the value, which then runs to the next quote.
+    re: /[A-Za-z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY)[A-Za-z0-9_-]*["']?\s*(?:=>?|:)\s*(?:"[^"\r\n]{8,}|'[^'\r\n]{8,}|[^\s'"]{8,})/gi,
   },
   {
     id: "private-address",

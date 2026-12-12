@@ -220,8 +220,9 @@ path, a host name or a token ends up. Three things keep them out:
 - **The gate.** `check` decodes every committed scenario and reads every
   fixture file. It fails on a path under `/Users/` or under another `/home/`
   than the rig's, a per-user temp path, a working-directory report from
-  another host than `rig`, a key, token, password assignment, credential in
-  a URL, private network address, mail address outside the example domains
+  another host than `rig`, a key, token, password assignment (quoted or
+  not, eight characters or more), credential in a URL or an HTTP header,
+  private network address, mail address outside the example domains
   or UUID, a mark that carries another key than the fixed test key, the
   names of the machine it runs on and of its user, bytes that changed after
   the scrub, and a missing stamp. It reads the bytes as recorded and with their escape

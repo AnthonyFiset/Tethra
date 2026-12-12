@@ -58,6 +58,39 @@ describe("the leak list", () => {
     assert.deepEqual(rulesIn("id 123e4567-e89b-12d3-a456-426614174000\r\n"), ["uuid"]);
   });
 
+  test("a secret is found however its assignment is written", () => {
+    const name = "DB_PASS" + "WORD";
+    const value = "correct-horse-battery";
+    for (const line of [
+      `${name}=${value}`,
+      `export ${name}="${value}"`,
+      `${name}='${value}'`,
+      `${name} = "correct horse battery"`,
+      `${name.toLowerCase()}: "${value}"`,
+      `{"${name.toLowerCase()}": "${value}"}`,
+      `{"${name.toLowerCase()}":"${value}"}`,
+      `'api-${"key"}' => '${value}'`,
+      // The closing quote is on a row that was never printed.
+      `${name}="correct horse battery st`,
+    ]) {
+      assert.deepEqual(rulesIn(`${line}\r\n`), ["secret-assignment"], line.replace(value, "..."));
+    }
+    // Names without a value, and values that say nothing.
+    for (const line of ["Password: ", `${name}=`, `${name}=""`, "token: none", "3 tokens, 2 secrets", '"password": null']) {
+      assert.deepEqual(rulesIn(`${line}\r\n`), [], line);
+    }
+  });
+
+  test("keys and tokens by the form their issuers give them", () => {
+    const run = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+    assert.deepEqual(rulesIn("-----BEGIN PGP PRIV" + "ATE KEY BLOCK-----\r\n"), ["private-key"]);
+    assert.deepEqual(rulesIn("PuTTY-User-" + "Key-File-3: ssh-ed25519\r\n"), ["private-key"]);
+    for (const token of ["AI" + "za" + run.slice(1), "sk" + "_live_" + run, "npm" + "_" + run, "gl" + "pat-" + run, "ts" + "key-auth-" + run]) {
+      assert.deepEqual(rulesIn(`e${token}\r\n`), ["service-token"], token.slice(0, 5));
+    }
+    assert.deepEqual(rulesIn("Authoriz" + "ation: Basic c29tZW9uZTpodW50ZXIy\r\n"), ["basic-auth"]);
+  });
+
   test("a secret is found wherever it sits in the stream", () => {
     // Straight after the echo of a key, with no space between.
     assert.deepEqual(rulesIn(`h${KEY_ID}`), ["aws-key"]);
