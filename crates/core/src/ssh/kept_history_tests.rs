@@ -108,7 +108,7 @@ async fn woven(output: &[&[u8]], kept: Option<Kept>) -> String {
 async fn the_history_goes_before_the_drawing_of_the_same_moment() {
     let begin = b"\x1b[?1h\x1b[H\x1b[2J\x1b[1;3r".as_slice();
     let block = "\x1b7\x1b(B\x1b[0m\x1b[r\x1b[H";
-    let lines = "h0\r\nh1\r\n\x1b[3;1H\n\n\x1b[1;3r\x1b8";
+    let lines = "h0\r\nh1\r\n\n\n\x1b[1;3r\x1b8";
     let drawn = String::from_utf8(drawing()).unwrap();
 
     let idle = woven(&[begin, &drawing()], Some(kept(2))).await;
@@ -145,4 +145,107 @@ fn rows_are_read_however_tmux_gets_from_one_to_the_next() {
     assert!(whole);
     assert_eq!(rows, ["a   b", "", "   c─"]);
     assert!(!drawn_rows(b"\x1b[Ha\r\nb", 3).1);
+}
+
+/// What a terminal of `cols` by `rows` has shown after `output`: the rows that
+/// have gone up and the ones on the screen.
+fn shown(output: &[u8], cols: usize, rows: usize) -> (Vec<String>, Vec<String>) {
+    let (mut gone, mut screen) = (Vec::new(), vec![String::new(); rows]);
+    let (mut row, mut kept) = (0, 0);
+    let mut chars = std::str::from_utf8(output).expect("text").chars();
+    while let Some(c) = chars.next() {
+        let mut down = false;
+        match c {
+            '\x1b' => match chars.next() {
+                Some('7') => kept = row,
+                Some('8') => row = kept,
+                Some('(') => drop(chars.next()),
+                _ => {
+                    let mut text = String::new();
+                    let last = chars.by_ref().find(|c| {
+                        let is_last = c.is_ascii_alphabetic();
+                        if !is_last {
+                            text.push(*c);
+                        }
+                        is_last
+                    });
+                    if last == Some('H') {
+                        let to = text.split(';').next().unwrap_or_default();
+                        row = to.parse().unwrap_or(1) - 1;
+                    }
+                }
+            },
+            '\r' => {}
+            '\n' => down = true,
+            c => {
+                if screen[row].len() == cols {
+                    down = true;
+                }
+                if down && row + 1 < rows {
+                    row += 1;
+                } else if down {
+                    gone.push(screen.remove(0));
+                    screen.push(String::new());
+                }
+                down = false;
+                screen[row].push(c);
+            }
+        }
+        if down && row + 1 < rows {
+            row += 1;
+        } else if down {
+            gone.push(screen.remove(0));
+            screen.push(String::new());
+        }
+    }
+    (gone, screen)
+}
+
+/// tmux counts the rows at the width of its window. Where another client decides
+/// that width, a line can take more rows here, or fewer.
+#[test]
+fn all_of_the_history_is_above_the_screen_whatever_the_width() {
+    let lines = b"aaaaaaaaaaaa\r\nb\r\n".as_slice();
+    for (counted, cols, rows) in [
+        (2, 12, ["aaaaaaaaaaaa", "b"].as_slice()),
+        (2, 5, &["aaaaa", "aaaaa", "aa", "b"]),
+        (4, 12, &["aaaaaaaaaaaa", "b"]),
+    ] {
+        for height in [1, 2, 3, 6, 10] {
+            let kept = Kept {
+                rows: counted,
+                lines: lines.to_vec(),
+                screen: Vec::new(),
+            };
+            let (gone, screen) = shown(&kept.as_output(height, b""), cols, height);
+            if height > 1 {
+                assert_eq!(gone, rows, "{counted} rows, {cols} x {height}");
+            }
+            assert!(
+                screen.iter().all(String::is_empty) || height == 1,
+                "{screen:?}"
+            );
+        }
+    }
+}
+
+/// A host that is slow to answer while a program draws all the time.
+#[test]
+fn the_place_is_found_at_once_in_much_output() {
+    let one = [
+        b"\x1b[H".as_slice(),
+        &b"other text \x1b[K\r\n".repeat(40),
+        b"$",
+    ]
+    .concat();
+    let much = one.repeat((4 << 20) / one.len());
+    let screen: Vec<String> = (0..40).map(|row| format!("row {row}")).collect();
+    let began = std::time::Instant::now();
+    assert_eq!(last_drawing(&much, &screen), None);
+    let took = began.elapsed();
+    assert!(
+        took < Duration::from_secs(2),
+        "{} bytes took {took:?}",
+        much.len()
+    );
 }

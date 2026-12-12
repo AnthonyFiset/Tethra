@@ -373,8 +373,10 @@ impl Kept {
             out.extend_from_slice(b"\x1b[2J\x1b[3J");
         }
         out.extend_from_slice(&self.lines);
-        let room = self.rows.min(height.saturating_sub(1));
-        out.extend_from_slice(format!("\x1b[{height};1H{}", "\n".repeat(room)).as_bytes());
+        // From the row below the last line down to the bottom, and once more for
+        // each row above it. How many that are need not be known: another client
+        // can decide the width that tmux counts its rows at.
+        out.extend(std::iter::repeat_n(b'\n', height.saturating_sub(1)));
         out.extend_from_slice(margins(before));
         out.extend_from_slice(b"\x1b8");
         out
@@ -398,12 +400,15 @@ fn drawings(output: &[u8]) -> impl Iterator<Item = usize> {
 /// The last place where the rows of `screen` are drawn. A row that has changed
 /// in between, such as that of a clock, is no reason to look elsewhere.
 fn last_drawing(output: &[u8], screen: &[String]) -> Option<usize> {
-    let places: Vec<usize> = drawings(output).collect();
-    places.into_iter().rev().find(|at| {
-        let (rows, whole) = drawn_rows(&output[*at..], screen.len());
+    // Each one ends where the next begins, however much comes behind it.
+    let places: Vec<usize> = drawings(output).chain([output.len()]).collect();
+    let mut each = places.windows(2).rev().map(|ends| (ends[0], ends[1]));
+    let is_it = |&(at, end): &(usize, usize)| {
+        let (rows, whole) = drawn_rows(&output[at..end], screen.len());
         let other = rows.iter().zip(screen).filter(|(a, b)| a != b).count();
         whole && other * 4 <= screen.len()
-    })
+    };
+    each.find(is_it).map(|(at, _)| at)
 }
 
 /// The text of the rows that are drawn from the first one down, as far as they
