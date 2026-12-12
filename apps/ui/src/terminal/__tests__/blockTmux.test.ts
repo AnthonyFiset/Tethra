@@ -290,6 +290,13 @@ async function checkHeaders(
       if (!blocks) continue;
       for (const { blockId, cover } of planChrome({ ...at, viewportStart: top, viewportEnd: last }, blocks)) {
         const block: BlockChromeEntry | undefined = blocks.blocks.find((b) => b.id === blockId);
+        if (cover?.kind === "live") {
+          // The row of a run, which tmux passes with the cursor, reads like
+          // the prompt as well.
+          const typed = rowText(terminal, cover.lastRow).slice("rig@rig proj %".length).trim();
+          const below = rowText(terminal, cover.lastRow + 1);
+          assert.ok(typed === "" || !/^run \d+$/.test(below), `${where}: the prompt on row ${cover.lastRow}`);
+        }
         if (cover?.kind !== "header" || !block || seen.has(blockId)) continue;
         seen.add(blockId);
         assert.equal(rowText(terminal, cover.firstRow), `rig@rig proj % ${block.commandText}`, where);

@@ -1938,9 +1938,14 @@ function snapshotOf(
       source: "none",
       incomplete: false,
       // Its rows are replaced because the box shows what is typed there, so
-      // the box must know where the typed line starts.
+      // the box must know where the typed line starts. While tmux draws, the
+      // cursor can be further up, on a command whose row reads like a prompt.
       coverable:
-        a !== null && live.aCol === 0 && live.promptText !== null && mirrorOrigin(tracker, live) !== null,
+        a !== null &&
+        a <= cursorRow &&
+        live.aCol === 0 &&
+        live.promptText !== null &&
+        mirrorOrigin(tracker, live) !== null,
       regionLogical: live.verified ? live.promptText : null,
       startGone: false,
       rerunBlocked: "Nothing ran here.",
