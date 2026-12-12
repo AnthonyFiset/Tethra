@@ -16,6 +16,7 @@ import {
   nativeTerminalDispose,
   nativeTerminalFocus,
   nativeTerminalGetSelection,
+  nativeTerminalInputWritten,
   nativeTerminalPasteChecked,
   nativeTerminalRecentText,
   nativeTerminalReset,
@@ -460,8 +461,11 @@ const PASTE_QUESTIONS_MAX = 3;
  * they do not agree nothing is written, and the answer is the held paste.
  *
  * `agreedTo` is for a caller who has shown the user this very text and has
- * had their yes: they are not asked for those reasons again. Whoever sends an
- * Enter after the text sends it only once the answer is `sent`.
+ * had their yes: they are not asked for those reasons again.
+ *
+ * Whoever sends an Enter after the text sends it only once the answer is
+ * `sent`: by then the PTY has taken the text, and the Enter lands behind it
+ * whichever way it goes. When the PTY did not take it the promise rejects.
  */
 export async function pasteNativeMetalText(
   sessionId: string,
@@ -495,6 +499,8 @@ export async function pasteNativeMetalText(
     }
     outcome = await nativeTerminalPasteChecked(sessionId, cleaned, agreed);
   }
+  // The engine answers as soon as the paste has its place among the input.
+  if (outcome.kind === "sent") await nativeTerminalInputWritten(sessionId);
   return outcome;
 }
 

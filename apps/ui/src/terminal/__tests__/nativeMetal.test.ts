@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  mockNativeInputWritten,
   mockNativePaste,
   mockNativeTerminalVisibility,
   type NativeClipboardNotice,
@@ -246,6 +247,8 @@ function pasteSession(sessionId: string): string {
   });
   mockNativePaste.calls.length = 0;
   mockNativePaste.answers.length = 0;
+  mockNativeInputWritten.calls.length = 0;
+  mockNativeInputWritten.answers.length = 0;
   setNativePasteConfirm(null);
   return sessionId;
 }
@@ -391,6 +394,49 @@ test("a paste that needs no question is one call, and no session is no call", as
   mockNativePaste.calls.length = 0;
   assert.deepEqual(await pasteNativeMetalText("paste-unknown", "ls"), { kind: "noSession" });
   assert.equal(mockNativePaste.calls.length, 0);
+});
+
+test("a paste is over when the PTY has taken it", async () => {
+  const id = pasteSession("paste-taken");
+  let taken = (): void => undefined;
+  mockNativeInputWritten.answers.push(
+    () => new Promise<void>((resolve) => (taken = resolve)),
+  );
+  mockNativePaste.answers.push(SENT);
+  let over = false;
+  const paste = pasteNativeMetalText(id, "make").then((outcome) => {
+    over = true;
+    return outcome;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // The engine has sent it, but an Enter that goes straight to the PTY now
+  // would get there first.
+  assert.equal(mockNativePaste.calls.length, 1);
+  assert.equal(over, false);
+  taken();
+  assert.deepEqual(await paste, SENT);
+  assert.deepEqual(mockNativeInputWritten.calls, [id]);
+
+  // A paste the PTY did not take is not `sent`: no Enter may follow it.
+  mockNativePaste.answers.push(SENT);
+  mockNativeInputWritten.answers.push(() => Promise.reject(new Error("the PTY is gone")));
+  await assert.rejects(pasteNativeMetalText(id, "make"), /the PTY is gone/);
+});
+
+test("only a paste that was sent is waited for", async () => {
+  const id = pasteSession("paste-unsent");
+  setNativePasteConfirm(() => false);
+  const unsent: NativePasteOutcome[] = [
+    HELD,
+    { kind: "empty" },
+    { kind: "noSession" },
+    { kind: "tooLarge", bytes: 67_108_865 },
+  ];
+  for (const outcome of unsent) {
+    mockNativePaste.answers.push(outcome);
+    assert.deepEqual(await pasteNativeMetalText(id, "make"), outcome);
+  }
+  assert.deepEqual(mockNativeInputWritten.calls, []);
 });
 
 test("an empty text pastes nothing, and never the clipboard instead", async () => {

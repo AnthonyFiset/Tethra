@@ -750,6 +750,11 @@ pub fn native_terminal_update_config(
 /// terminal. A paste the user has to agree to is not written: the answer
 /// carries the cleaned text and the reasons, and the caller asks and then
 /// calls again with that text and the reasons agreed to in `confirmed`.
+///
+/// It answers as soon as the paste has its place in the session's queue and
+/// does not wait for the PTY: it runs on the main thread, where pastes get
+/// their places in the order they were asked for. To wait is what
+/// [`native_terminal_input_written`] is there for.
 #[tauri::command]
 pub fn native_terminal_paste(
     state: State<'_, AppState>,
@@ -771,7 +776,8 @@ pub fn native_terminal_paste(
 
 /// Waits until the PTY has taken everything that was sent to it from a native
 /// terminal so far, a paste included. Whoever types after a paste by another
-/// way waits for this, or the two can change places.
+/// way waits for this, or the two can change places. The error says why the
+/// PTY did not take the last of it.
 #[tauri::command]
 pub async fn native_terminal_input_written(
     input: State<'_, InputRouter>,
