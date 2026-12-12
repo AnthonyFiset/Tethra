@@ -490,7 +490,9 @@ export function createTerminal(
   disposables.push(
     terminal.parser.registerOscHandler(133, (data) => {
       if (!data.startsWith("G;")) return false;
-      const branch = data.slice(2).trim();
+      // What follows the name (a detached head, the directory, the key the
+      // shell signs with) is not part of it.
+      const branch = data.slice(2).split(";")[0].trim();
       if (!branch) return true;
       const record = terminals.get(sessionId);
       if (record) record.gitBranch = branch;
