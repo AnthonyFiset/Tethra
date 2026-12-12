@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Copy, MoreHorizontal, Play } from "lucide-react";
+import { MoreHorizontal } from "lucide-react";
+import { BLOCK_ICON_BOX, BLOCK_ICONS, blockIconWidth } from "./blockIcons";
 import {
   blockMenuClosed,
   dismissBlockMenu,
@@ -14,12 +15,24 @@ import {
   DropdownMenuItem,
 } from "../components/ui/DropdownMenu";
 
-const ICONS: Record<BlockActionId, React.JSX.Element> = {
-  copyCommand: <Copy size={14} />,
-  copyOutput: <Copy size={14} />,
-  copyBlock: <Copy size={14} />,
-  rerun: <Play size={14} />,
-};
+/** The sign an action has on the block's own toolbar. */
+function ActionIcon({ id }: { id: BlockActionId }): React.JSX.Element {
+  return (
+    <svg
+      viewBox={`0 0 ${BLOCK_ICON_BOX} ${BLOCK_ICON_BOX}`}
+      width={14}
+      height={14}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={blockIconWidth(id)}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d={BLOCK_ICONS[id]} />
+    </svg>
+  );
+}
 
 /**
  * App-level Radix dropdown for block actions. Collision-aware (flip/shift)
@@ -96,7 +109,7 @@ export function BlockMenuHost(): React.JSX.Element {
               {actions.items.map((action) => (
                 <DropdownMenuItem
                   key={action.id}
-                  icon={ICONS[action.id]}
+                  icon={<ActionIcon id={action.id} />}
                   disabled={action.blocked !== null}
                   className="data-[disabled]:cursor-default data-[disabled]:text-fg-subtle"
                   onSelect={() =>

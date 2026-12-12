@@ -1,141 +1,387 @@
 /*
- * Block chrome the overlay draws beside and over terminal rows.
+ * Block chrome: what the overlay draws beside and over the terminal's rows.
  *
- * Colours are theme tokens. Sizes that must match the terminal's cells are
- * measured by the overlay and arrive as --block-row-h (one row's height) and
- * --block-rows (rows a header replaces).
+ * Colours are the terminal theme's (--term-*), so chrome follows the theme the
+ * text is in. Sizes that must match the terminal's cells are measured by the
+ * overlay and stand on its root:
+ *
+ *   --block-row-h, --block-cell-w      one cell
+ *   --block-font, --block-font-size    the terminal's text
+ *   --block-meta-size, --block-meta-ch what is said beside a command, and the
+ *                                      width of one character of it
+ *   --block-inset, --block-cells-w,    from the overlay's edge to the first
+ *   --block-root-w                     cell, all cells, and the whole overlay
+ *   --block-rows                       rows a command has in its header
+ *   --block-after                      characters to the right of the toolbar
+ *
+ * Columns counted in --block-meta-ch have the numbers blockModel.ts works with.
  */
+
+.tethra-block-overlay-root {
+  z-index: 2;
+  pointer-events: none;
+}
 
 /* One for each block on screen: a box without height on the first of the
    block's rows there. The block's elements stand on it and move with it. */
-.tethra-block-item {
+.tethra-block-overlay-root .tethra-block-item {
   position: absolute;
   top: 0;
   height: 0;
 }
 
-.tethra-block-item > .tethra-block-chrome-group,
-.tethra-block-item > .tethra-block-overlay-blank {
+/* Where a block starts: a line from edge to edge on the top pixel of its first
+   row. There is no room between rows to put it in. */
+.tethra-block-overlay-root .tethra-block-item.is-divided::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: calc(-1 * var(--block-inset));
+  width: var(--block-root-w);
+  height: 1px;
+  background: var(--term-line);
+  z-index: 3;
+}
+
+.tethra-block-overlay-root .tethra-block-chrome-group {
+  position: absolute;
   top: 0;
   left: 0;
+  box-sizing: border-box;
   width: 100%;
-}
-
-.tethra-block-item > .tethra-block-chrome-group {
   overflow: hidden;
+  pointer-events: auto;
+  z-index: 2;
 }
 
-.tethra-block-item > .tethra-block-overlay-blank {
-  background: var(--terminal-bg);
+.tethra-block-overlay-root .tethra-block-overlay-blank {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  width: 100%;
+  background: var(--term-bg);
+  pointer-events: none;
+  z-index: 1;
 }
 
-/* A header over a prompt region. Its first line sits on the region's first
-   row; a command of several lines continues on the rows below. */
-.tethra-block-overlay-header.is-region {
+/*
+ * A header: the command where the terminal's own text starts and in its font,
+ * what is said about it at the end of the row.
+ */
+.tethra-block-overlay-root :is(.tethra-block-overlay-header, .tethra-block-sticky-header) {
+  position: absolute;
   inset: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: row;
   align-items: flex-start;
+  justify-content: space-between;
+  gap: calc(2 * var(--block-cell-w));
+  padding: 0;
+  overflow: hidden;
+  font-family: var(--block-font);
+  font-size: var(--block-meta-size);
   line-height: var(--block-row-h);
-  background: var(--terminal-bg);
+  color: var(--term-fg-muted);
+  /* Opaque: what is typed on the rows below must not show through. */
+  background: var(--term-bg);
+  pointer-events: none;
 }
 
-/* In a narrow terminal the command has the whole row: its buttons are drawn
-   over the end of it while the pointer or the focus is there. */
-.tethra-block-overlay-header.is-region.is-narrow {
-  padding-right: 4px;
+/* The command leaves a row free, as it does below a prompt of two lines. What
+   is said about it has the first one, and the command the last. */
+.tethra-block-overlay-root .is-own-row:is(.tethra-block-overlay-header) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
 }
 
-.tethra-block-overlay-header.is-region .tethra-block-header-meta-line {
-  line-height: var(--block-row-h);
-}
-
-.tethra-block-overlay-header.is-region .tethra-block-header-cmd {
+.tethra-block-overlay-root .tethra-block-header-cmd {
+  flex: 1 1 auto;
+  display: flex;
   align-items: flex-start;
-}
-
-.tethra-block-overlay-header.is-region .tethra-block-header-prompt {
+  gap: 0;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--block-font-size);
   line-height: var(--block-row-h);
 }
 
-.tethra-block-overlay-header.is-region .tethra-block-header-cmd-text {
+.tethra-block-overlay-root .is-own-row .tethra-block-header-cmd {
+  flex: 0 0 auto;
+  margin-top: auto;
+}
+
+/* Two cells, so that the command starts on the third. */
+.tethra-block-overlay-root .tethra-block-header-prompt {
+  flex: none;
+  width: calc(2 * var(--block-cell-w));
+  overflow: hidden;
+  font-size: var(--block-font-size);
+  font-weight: 600;
+  line-height: var(--block-row-h);
+  color: var(--term-fg-subtle);
+}
+
+.tethra-block-overlay-root .tethra-block-header-prompt.is-active {
+  color: var(--term-accent);
+}
+
+.tethra-block-overlay-root .tethra-block-header-prompt.is-ok {
+  color: var(--term-fg-subtle);
+}
+
+.tethra-block-overlay-root .tethra-block-header-prompt.is-failed {
+  color: var(--term-danger);
+}
+
+/* Broken at any character, as the terminal breaks a line: the model counts the
+   rows a command takes that way. */
+.tethra-block-overlay-root .tethra-block-header-cmd-text {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--block-rows, 1);
   line-clamp: var(--block-rows, 1);
+  min-width: 0;
+  overflow: hidden;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  word-break: break-all;
+  font-size: var(--block-font-size);
+  font-weight: 600;
   line-height: var(--block-row-h);
+  color: var(--term-fg);
+}
+
+/* A line that was typed and left without running it. */
+.tethra-block-overlay-root .is-idle .tethra-block-header-cmd-text {
+  color: var(--term-fg-muted);
+  font-weight: 400;
 }
 
 /* How many lines of the command the header may not show. Plain text: it is a
    fact about the command, not a state. */
-.tethra-block-header-more {
-  flex-shrink: 0;
-  color: var(--color-fg-subtle);
-  font-size: 10.5px;
+.tethra-block-overlay-root .tethra-block-header-more {
+  flex: none;
+  padding-left: calc(2 * var(--block-cell-w));
+  font-size: var(--block-meta-size);
   font-weight: 400;
+  color: var(--term-fg-subtle);
   white-space: nowrap;
 }
 
-/* A prompt that was left without running anything. */
-.tethra-block-header-prompt.is-none {
-  color: var(--color-fg-subtle);
+/* Beside the command. It is never cut short: the model leaves out what there is
+   no room for. */
+.tethra-block-overlay-root .tethra-block-header-meta-line {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--block-meta-ch));
+  max-width: none;
+  height: var(--block-row-h);
+  overflow: visible;
+  font-size: var(--block-meta-size);
+  line-height: var(--block-row-h);
+  color: var(--term-fg-muted);
+  white-space: pre;
 }
 
-.tethra-block-overlay-header.is-idle .tethra-block-header-cmd-text {
-  color: var(--color-fg-muted);
-  font-weight: 400;
+.tethra-block-overlay-root .tethra-block-header-meta-line > * {
+  flex: none;
+}
+
+.tethra-block-overlay-root .tethra-block-header-place {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(2 * var(--block-meta-ch));
+  min-width: calc(16 * var(--block-meta-ch));
+}
+
+.tethra-block-overlay-root .is-own-row .tethra-block-header-place {
+  order: -1;
+  min-width: 0;
+}
+
+/* The buttons stand where the directory does. In a row of its own there is
+   room for both. */
+.tethra-block-overlay-root .has-tools:not(.is-own-row) .tethra-block-header-place {
+  visibility: hidden;
+}
+
+/* Times stand under each other. */
+.tethra-block-overlay-root :is(.tethra-block-header-took, .tethra-block-header-at) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.tethra-block-overlay-root .tethra-block-header-took {
+  width: calc(7 * var(--block-meta-ch));
+}
+
+.tethra-block-overlay-root .tethra-block-header-at {
+  width: calc(8 * var(--block-meta-ch));
+}
+
+.tethra-block-overlay-root .is-own-row .tethra-block-header-took {
+  margin-left: auto;
+}
+
+/* A failed command's exit status: a dot and plain text, brighter than what is
+   beside it. The same wherever it is said. */
+.tethra-block-overlay-root .tethra-block-status-tag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--term-fg);
+}
+
+.tethra-block-overlay-root .tethra-block-status-tag::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--term-danger);
+}
+
+/*
+ * The header of a long command at the top of the screen, while the rows it was
+ * typed on are above it: the first row, and the padding over it. All of it
+ * goes back there.
+ */
+.tethra-block-overlay-root .tethra-block-sticky {
+  position: absolute;
+  left: calc(-1 * var(--block-inset));
+  width: var(--block-root-w);
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--term-surface-hover);
+  border-bottom: 1px solid var(--term-line-strong);
+  pointer-events: auto;
+  z-index: 4;
+}
+
+.tethra-block-overlay-root .tethra-block-sticky-header {
+  inset: var(--block-sticky-inset) auto auto var(--block-inset);
+  width: var(--block-cells-w);
+  background: transparent;
+}
+
+.tethra-block-overlay-root .tethra-block-sticky-start {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  /* Its sign stands to the right of the cells, where no text is. */
+  padding: 0 0 0 calc(var(--block-inset) + var(--block-cells-w));
+  justify-content: center;
+  margin: 0;
+  border: 0;
+  appearance: none;
+  background: transparent;
+  color: var(--term-fg-muted);
+  cursor: pointer;
+}
+
+.tethra-block-overlay-root .tethra-block-sticky-start:is(:hover, :focus-visible) {
+  color: var(--term-fg);
+}
+
+.tethra-block-overlay-root .tethra-block-sticky .tethra-block-tools {
+  --block-tools-bg: var(--term-surface-hover);
+  top: var(--block-sticky-inset);
+  right: calc(
+    var(--block-root-w) - var(--block-inset) - var(--block-cells-w) + var(--block-after, 0) *
+      var(--block-meta-ch)
+  );
 }
 
 /* What can be done with a block. One for a terminal: it stands at the end of
    the header, or of the first row, of the block that the pointer or the
    keyboard is at. What reaches past the row is cut off, so a button is no
    taller than the row and its focus ring lies inside it. */
-.tethra-block-tools {
+.tethra-block-overlay-root .tethra-block-tools {
   position: absolute;
   top: 0;
-  right: 4px;
+  right: calc(var(--block-after, 0) * var(--block-meta-ch));
   box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 2px;
   height: var(--block-row-h);
   padding: 0 1px;
-  background: var(--terminal-bg);
+  background: var(--block-tools-bg, var(--term-bg));
   pointer-events: auto;
   z-index: 4;
 }
 
+/* A command that goes on under the buttons fades out in front of them. */
+.tethra-block-overlay-root :is(.tethra-block-chrome-group, .tethra-block-sticky)
+  > .tethra-block-tools::before {
+  content: "";
+  position: absolute;
+  inset: 0 100% 0 auto;
+  width: calc(2 * var(--block-cell-w));
+  background: linear-gradient(to right, transparent, var(--block-tools-bg, var(--term-bg)));
+  pointer-events: none;
+}
+
 /* Nobody is at the block, but there is always something to do with it. */
-.tethra-block-tools.is-resting {
-  opacity: 0.55;
+.tethra-block-overlay-root .tethra-block-tools.is-resting {
+  opacity: 0.7;
 }
 
-.tethra-block-action-btn {
+.tethra-block-overlay-root .tethra-block-action-btn {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
   max-height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--term-fg-muted);
+  cursor: pointer;
 }
 
-.tethra-block-action-btn:focus-visible {
+.tethra-block-overlay-root .tethra-block-action-btn:hover {
+  color: var(--term-fg);
+  background: var(--term-line);
+}
+
+.tethra-block-overlay-root :is(.tethra-block-action-btn, .tethra-block-sticky-start):focus-visible {
+  outline: 2px solid var(--term-focus-ring);
   outline-offset: -2px;
 }
 
 /* An action that cannot be used now stays in reach so its reason can be read. */
-.tethra-block-action-btn.is-blocked {
-  color: var(--color-fg-subtle);
+.tethra-block-overlay-root .tethra-block-action-btn.is-blocked {
+  color: var(--term-fg-subtle);
   opacity: 0.55;
+  background: transparent;
   cursor: default;
 }
 
-.tethra-block-action-btn.is-blocked:hover {
-  color: var(--color-fg-subtle);
-  background: transparent;
+.tethra-block-overlay-root .tethra-block-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+  max-height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /*
  * The status rail: a line in the terminal's left padding along a command's
- * rows. Its colour says how the command ended and its shape says it again
- * (dotted: the shell did not say). It is a button: it opens the block's menu.
+ * rows. It is grey while all is well and gets heavier with what there is to
+ * know: thick where the command failed, dotted where the shell did not say how
+ * it ended. It is a button: it opens the block's menu.
  */
-.tethra-block-rail {
+.tethra-block-overlay-root .tethra-block-rail {
   position: absolute;
   box-sizing: border-box;
   appearance: none;
@@ -143,15 +389,14 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--color-fg-subtle);
-  opacity: 0.6;
+  color: var(--term-line-strong);
   cursor: pointer;
   pointer-events: auto;
   z-index: 3;
-  transition: opacity 120ms ease;
+  transition: color 120ms ease;
 }
 
-.tethra-block-rail::before {
+.tethra-block-overlay-root .tethra-block-rail::before {
   content: "";
   position: absolute;
   top: 0;
@@ -162,55 +407,59 @@
   background: currentColor;
 }
 
-.tethra-block-rail.is-ok {
-  color: var(--color-success);
+.tethra-block-overlay-root .tethra-block-rail.is-failed {
+  color: var(--term-danger);
 }
 
-.tethra-block-rail.is-failed {
-  color: var(--color-danger);
-  opacity: 1;
+.tethra-block-overlay-root .tethra-block-rail.is-failed::before {
+  left: 3px;
+  width: 4px;
+  border-radius: 2px;
 }
 
-.tethra-block-rail.is-running {
-  color: var(--color-accent);
-  opacity: 1;
+.tethra-block-overlay-root .tethra-block-rail.is-running {
+  color: var(--term-accent);
 }
 
 /* Nothing ran. */
-.tethra-block-rail.is-none {
-  color: var(--color-line-strong);
-  opacity: 1;
+.tethra-block-overlay-root .tethra-block-rail.is-none {
+  color: var(--term-line);
 }
 
-.tethra-block-rail.is-unknown::before {
+.tethra-block-overlay-root .tethra-block-rail.is-unknown::before {
   width: 0;
   border-radius: 0;
   background: none;
   border-left: 2px dotted currentColor;
 }
 
-.tethra-block-rail:hover,
-.tethra-block-rail:focus-visible {
-  opacity: 1;
+.tethra-block-overlay-root .tethra-block-item.is-at .tethra-block-rail:not(.is-failed, .is-running),
+.tethra-block-overlay-root .tethra-block-rail:not(.is-failed, .is-running):is(:hover, :focus-visible) {
+  color: var(--term-fg-subtle);
 }
 
-.tethra-block-rail:hover::before,
-.tethra-block-rail:focus-visible::before {
-  left: 3px;
-  width: 4px;
+.tethra-block-overlay-root .tethra-block-rail:is(:hover, :focus-visible)::before {
+  left: 2px;
+  width: 6px;
+  border-radius: 2px;
 }
 
-.tethra-block-rail.is-unknown:hover::before,
-.tethra-block-rail.is-unknown:focus-visible::before {
+.tethra-block-overlay-root .tethra-block-rail.is-unknown:is(:hover, :focus-visible)::before {
   left: 3px;
   width: 0;
+  border-radius: 0;
   border-left-width: 4px;
+}
+
+.tethra-block-overlay-root .tethra-block-rail:focus-visible {
+  outline: 2px solid var(--term-focus-ring);
+  outline-offset: -1px;
 }
 
 /* What is said about a command, and can be done with it, where its rows stay:
    at the end of the row it was typed on, over cells that are blank. The
    overlay gives it no more width than those have. */
-.tethra-block-row-end {
+.tethra-block-overlay-root .tethra-block-row-end {
   position: absolute;
   top: 0;
   right: 0;
@@ -221,33 +470,43 @@
   gap: 10px;
   padding: 0 6px;
   overflow: hidden;
-  font-family: var(--font-mono);
-  font-size: var(--text-micro);
-  color: var(--color-fg-muted);
+  font-family: var(--block-font);
+  font-size: var(--block-meta-size);
+  color: var(--term-fg-muted);
   white-space: nowrap;
   pointer-events: none;
   z-index: 1;
 }
 
-.tethra-block-row-end > * {
+.tethra-block-overlay-root .tethra-block-row-end > * {
   flex-shrink: 0;
 }
 
-.tethra-block-row-end > .tethra-block-tools {
+.tethra-block-overlay-root .tethra-block-row-end > .tethra-block-tools {
   position: static;
 }
 
-/* A failed command's exit status: a dot and plain text. */
-.tethra-block-status-tag {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+/* An agent waits for an answer. The one element with a tint of its own. */
+.tethra-block-overlay-root .tethra-block-waiting {
+  background: color-mix(in srgb, var(--term-warning) 12%, var(--term-bg));
+  border: 1px solid color-mix(in srgb, var(--term-warning) 45%, var(--term-bg));
+  box-shadow: none;
+  color: var(--term-fg);
+  pointer-events: auto;
+  z-index: 5;
 }
 
-.tethra-block-status-tag::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--color-danger);
+.tethra-block-overlay-root .tethra-block-waiting-dot {
+  background: var(--term-warning);
+}
+
+.tethra-block-overlay-root .tethra-block-review-btn {
+  color: var(--term-bg);
+  background: var(--term-warning);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tethra-block-overlay-root .tethra-block-rail {
+    transition: none;
+  }
 }

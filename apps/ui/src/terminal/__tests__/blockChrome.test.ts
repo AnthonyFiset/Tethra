@@ -25,6 +25,8 @@ const TOP = 8;
 let sessions = 0;
 
 interface Open {
+  /** Whether the header of a long command stays in view. */
+  prefs: { sticky: boolean };
   page: Page;
   replay: MarkedReplay;
   layer: BlockLayer;
@@ -48,6 +50,7 @@ async function open(
   const page = new Page().enter();
   let asks = 0;
   const seen = { shown: true };
+  const prefs = { sticky: true };
   const layer = createBlockLayer({
     root: page.host,
     terminal: element
@@ -59,6 +62,7 @@ async function open(
       asks += 1;
     },
     shown: () => seen.shown,
+    sticky: () => prefs.sticky,
     measure: () => rowsAt(replay.terminal.rows, ROW, TOP),
   });
   t.after(() => {
@@ -66,6 +70,7 @@ async function open(
     replay.close();
   });
   return {
+    prefs,
     page,
     replay,
     layer,
@@ -711,4 +716,69 @@ test("a layer that is taken away leaves nothing behind", async (t) => {
   layer.dispose();
   assert.deepEqual([page.root.heard, page.surface.heard, page.window.heard], [0, 0, 0]);
   assert.equal(page.root.childElementCount, 0);
+});
+
+test("the time in a running command's header goes on while nothing is printed", async (t) => {
+  const { page, replay, changed, layer, asked, seen } = await open(t);
+  await replay.play(1);
+  await replay.feed(run("sleep 60"));
+  const startedAt = getBlockChromeSnapshot(replay.sessionId)?.blocks.at(-1)?.meta.startedAt;
+  assert.ok(startedAt);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startedAt });
+  changed();
+  const time = (): string => page.all(".tethra-block-header-took")[0]?.textContent ?? "no header";
+  assert.equal(time(), "", "nothing before the first second is over");
+  asked();
+  const times: string[] = [];
+  for (let second = 0; second < 3; second++) {
+    t.mock.timers.tick(980);
+    assert.equal(asked(), false);
+    t.mock.timers.tick(25);
+    assert.equal(asked(), true);
+    page.take();
+    layer.draw();
+    times.push(time());
+    // The text and the rail's name for it, and nothing else on the page.
+    assert.deepEqual([...new Set(page.take())].sort(), ["aria-label", "text", "title"]);
+  }
+  assert.deepEqual(times, ["1s", "2s", "3s"]);
+
+  // Nobody sees a session behind another one: its clock stands still.
+  seen.shown = false;
+  layer.draw();
+  t.mock.timers.tick(5000);
+  assert.equal(asked(), false);
+  seen.shown = true;
+  layer.draw();
+  assert.equal(time(), "8s");
+
+  // A command that ended has no clock, and neither has a prompt.
+  t.mock.timers.reset();
+  await replay.feed(prompt(0));
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startedAt + 9000 });
+  changed();
+  asked();
+  t.mock.timers.tick(5000);
+  assert.equal(asked(), false);
+});
+
+test("a line stands between blocks, and a failed one has another sign, not just another colour", async (t) => {
+  const { page, replay, changed } = await open(t);
+  await replay.play();
+  changed();
+  const items = page.all(".tethra-block-item");
+  const look = items.map((item) => [
+    item.querySelectorAll(".tethra-block-header-cmd-text")[0]?.textContent ?? "",
+    item.matches(".is-divided"),
+    item.querySelectorAll(".tethra-block-header-prompt")[0]?.textContent ?? "",
+    item.querySelectorAll(".tethra-block-status-tag")[0]?.textContent ?? "",
+  ]);
+  assert.deepEqual(look, [
+    // Nothing is above the first row of the screen.
+    ["false", false, "✕", "exit 1"],
+    ["true", true, "❯", ""],
+    ["sh -c 'exit 3'", true, "✕", "exit 3"],
+    // The prompt being typed at.
+    ["", true, "❯", ""],
+  ]);
 });
