@@ -33,6 +33,7 @@ use uuid::Uuid;
 mod accent;
 mod app_menu;
 mod assist;
+mod fonts;
 mod local_fs;
 mod materials;
 mod mux;
@@ -1887,6 +1888,7 @@ pub fn run() {
             // endregion: term-core
 
             // region: appearance
+            fonts::list_fixed_width_fonts,
             // endregion: appearance
 
             // region: metal
