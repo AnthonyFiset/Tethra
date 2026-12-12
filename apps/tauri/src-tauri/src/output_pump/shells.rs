@@ -474,25 +474,28 @@ async fn a_tab_that_comes_back(shell: &str) {
         };
         let cwd = &events[events.len() - 1];
         assert_eq!(directory(cwd), (there, given.is_some()));
-        let Tab { shell, window } = tab;
-        tokio::task::spawn_blocking(move || shell.close().expect("close"))
+        secrets.extend(given);
+        // Everybody on the host can read the command lines of all processes,
+        // and one that waits for the tab to end would show its own all along.
+        let processes = home.run(&shell, "ps -A -ww -o args=");
+        let processes = String::from_utf8_lossy(&processes);
+        assert!(processes.contains(NAME), "{processes}");
+        for secret in &secrets {
+            let key = secret.mark_key().expose();
+            assert_holds_no_key(&processes, key, "a command line");
+            assert_holds_no_key(&tab.output(), key, "the output");
+        }
+        tokio::task::spawn_blocking(move || tab.shell.close().expect("close"))
             .await
             .expect("closed");
-        secrets.extend(given);
-        for secret in &secrets {
-            let shown = window.0.lock().expect("the window");
-            let shown = String::from_utf8_lossy(&shown.output);
-            assert_holds_no_key(&shown, secret.mark_key().expose(), "the output");
-        }
     }
     // It was one session all the time.
     let sessions = home.run(&shell, "tmux -L tethra list-sessions -F '#{session_name}'");
     assert_eq!(String::from_utf8_lossy(&sessions).trim(), NAME);
     let Some(first) = secrets.first() else { return };
     let first = first.mark_key().expose();
-    // What outlives the command that brought the key: the environment that the
-    // shell's programs get, the one that tmux gives to the next pane, and the
-    // command lines that everybody on the host can read.
+    // Nor is the key in the environment that the shell's programs get, or in
+    // the one that tmux gives to the next pane.
     let env = home.read("env-of-start-up-file");
     assert!(!env.contains("MARK_KEY"), "{env}");
     assert_holds_no_key(&env, first, "a start-up file");
@@ -501,14 +504,6 @@ async fn a_tab_that_comes_back(shell: &str) {
         let env = String::from_utf8_lossy(&env);
         assert!(!env.is_empty() && !env.contains("MARK_KEY"), "{env}");
         assert_holds_no_key(&env, first, "tmux");
-    }
-    let (tab, given) = tab_on_host(&home, &shell).await;
-    tab.pane().await;
-    let processes = home.run(&shell, "ps -A -ww -o args=");
-    let processes = String::from_utf8_lossy(&processes);
-    assert!(processes.contains("tmux"), "{processes}");
-    for secret in secrets.iter().chain(&given) {
-        assert_holds_no_key(&processes, secret.mark_key().expose(), "a command line");
     }
 }
 
