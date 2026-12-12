@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState } from "react";
 import { readClipboardText } from "../lib/ipc";
 import { cn } from "../lib/cn";
 import {
@@ -10,6 +9,7 @@ import {
   focusTerminal,
   getTerminalInstance,
   getTerminalSelectionForCopy,
+  selectAllInTerminal,
 } from "./registry";
 import {
   attachNativeMetalSession,
@@ -21,10 +21,13 @@ import {
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
 } from "./blockOverlay";
+import { LinkConfirmDialog } from "./LinkConfirmDialog";
 import { PasteConfirmDialog } from "./PasteConfirmDialog";
 import { withholdKeyboard } from "./inject";
+import { getHoveredLink, linkActions, type HoveredLink } from "./links";
 import { middleClickPastes, pasteText } from "./paste";
 import { TerminalFindBar } from "./TerminalFindBar";
+import { TerminalMenu, terminalMenuGroups } from "./TerminalMenu";
 import { TerminalNotices } from "./TerminalNotices";
 
 interface TerminalViewProps {
@@ -53,6 +56,8 @@ interface MenuState {
   x: number;
   y: number;
   selection: string;
+  /** The link the menu was opened on. */
+  link?: HoveredLink;
 }
 
 /** Whether a mouse event landed on the terminal's own text area. */
@@ -60,13 +65,7 @@ function onTerminalText(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(".xterm") !== null;
 }
 
-/**
- * Terminal surface + right-click menu.
- *
- * Plain portal menu (not Radix): WKWebView contextmenu suppress races Radix,
- * and xterm mutates the host DOM. Actions run on pointerdown so a document
- * dismiss listener cannot eat the click.
- */
+/** Terminal surface + right-click menu. */
 export function TerminalView({
   sessionId,
   active,
@@ -85,7 +84,6 @@ export function TerminalView({
 }: TerminalViewProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const findOpenRef = useRef(findOpen);
@@ -160,17 +158,20 @@ export function TerminalView({
     };
   }, [sessionId]);
 
+  // The pane may have gone, or changed again, before the page is laid out.
+  // Then the frame asked for here must not come any more: a pane that has left
+  // the page measures nothing, and its terminal may be on show in another one.
   useEffect(() => {
     if (isNativeMetalSession(sessionId)) {
       const container = containerRef.current;
       const topInset = findOpen ? 44 : 0;
-      requestAnimationFrame(() => {
+      const frame = window.requestAnimationFrame(() => {
         syncNativeMetalFrame(sessionId, container, visible, topInset);
         if (visible && active && !findOpen) {
           focusTerminal(sessionId);
         }
       });
-      return;
+      return () => window.cancelAnimationFrame(frame);
     }
     if (!visible) return;
     const overlay = overlayRef.current;
@@ -179,7 +180,7 @@ export function TerminalView({
       setBlockOverlayHost(sessionId, overlay, terminal);
       scheduleBlockOverlaySync(sessionId);
     }
-    requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       fitTerminal(sessionId);
       try {
         terminal?.refresh(0, (terminal.rows || 1) - 1);
@@ -188,33 +189,8 @@ export function TerminalView({
       }
       scheduleBlockOverlaySync(sessionId);
     });
+    return () => window.cancelAnimationFrame(frame);
   }, [visible, active, findOpen, sessionId]);
-
-  useEffect(() => {
-    if (!menu) return;
-    const dismiss = () => setMenu(null);
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (target && menuRef.current?.contains(target)) return;
-      dismiss();
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      // This Escape is for the menu, not for the shell or the program.
-      event.preventDefault();
-      event.stopPropagation();
-      dismiss();
-    };
-    // Bubble phase — menu item pointerdown runs first on the button.
-    window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("blur", dismiss);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("blur", dismiss);
-    };
-  }, [menu]);
 
   async function pasteFromClipboard(): Promise<void> {
     const text = await readClipboardText();
@@ -224,27 +200,6 @@ export function TerminalView({
   async function pasteFromMiddleClick(): Promise<void> {
     const text = await readClipboardText();
     if (text) await pasteText(sessionId, text, { source: "middleClick" });
-  }
-
-  function run(action: () => void): void {
-    setMenu(null);
-    // Defer so unmount doesn't cancel the paste/copy promise path.
-    queueMicrotask(action);
-  }
-
-  function itemProps(action: () => void, disabled = false) {
-    return {
-      type: "button" as const,
-      role: "menuitem" as const,
-      disabled,
-      // pointerdown: fires before outside-dismiss; click alone was eaten.
-      onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
-        if (disabled) return;
-        event.preventDefault();
-        event.stopPropagation();
-        run(action);
-      },
-    };
   }
 
   const surface = (
@@ -297,6 +252,7 @@ export function TerminalView({
           x: event.clientX,
           y: event.clientY,
           selection: getTerminalSelectionForCopy(sessionId),
+          link: getHoveredLink(sessionId),
         });
       }}
     >
@@ -333,89 +289,38 @@ export function TerminalView({
         />
       )}
 
-      {menu &&
-        createPortal(
-          <div
-            ref={menuRef}
-            role="menu"
-            className="tethra-block-menu"
-            style={{
-              left: Math.min(menu.x, window.innerWidth - 200),
-              top: Math.min(menu.y, window.innerHeight - 220),
-              zIndex: 2147483001,
-            }}
-          >
-            <button
-              {...itemProps(() => {
-                void copyTerminalSelection(sessionId, menu.selection);
-              }, !menu.selection)}
-            >
-              Copy
-              <span className="tethra-menu-shortcut">⌘C</span>
-            </button>
-            <button
-              {...itemProps(() => {
-                void pasteFromClipboard();
-              })}
-            >
-              Paste
-              <span className="tethra-menu-shortcut">⌘V</span>
-            </button>
-            {onAssist && (
-              <button
-                {...itemProps(() => {
-                  onAssist(menu.selection || undefined);
-                })}
-              >
-                {menu.selection ? "Send selection to Assist" : "Assist"}
-              </button>
-            )}
-            <div className="tethra-menu-sep" />
-            <button {...itemProps(() => clearTerminal(sessionId))}>
-              Clear
-              <span className="tethra-menu-shortcut">⇧⌘K</span>
-            </button>
-            {onFindOpen && (
-              <button {...itemProps(onFindOpen)}>
-                Find
-                <span className="tethra-menu-shortcut">⌘F</span>
-              </button>
-            )}
-            {onSplitRight && (
-              <button {...itemProps(onSplitRight)}>
-                Split right
-                <span className="tethra-menu-shortcut">⌘\</span>
-              </button>
-            )}
-            {onSplitDown && (
-              <button {...itemProps(onSplitDown)}>
-                Split down
-                <span className="tethra-menu-shortcut">⇧⌘\</span>
-              </button>
-            )}
-            {onClose && (
-              <>
-                <div className="tethra-menu-sep" />
-                <button {...itemProps(onClose)}>
-                  Close tab
-                  <span className="tethra-menu-shortcut">⌘W</span>
-                </button>
-              </>
-            )}
-          </div>,
-          document.body,
-        )}
+      {menu && (
+        <TerminalMenu
+          x={menu.x}
+          y={menu.y}
+          groups={terminalMenuGroups({
+            ...(menu.link && linkActions(menu.link, sessionId)),
+            selection: menu.selection,
+            copy: () => void copyTerminalSelection(sessionId, menu.selection),
+            paste: () => void pasteFromClipboard(),
+            selectAll: nativeMetal ? undefined : () => selectAllInTerminal(sessionId),
+            assist: onAssist && (() => onAssist(menu.selection || undefined)),
+            clear: () => clearTerminal(sessionId),
+            find: onFindOpen,
+            splitRight: onSplitRight,
+            splitDown: onSplitDown,
+            close: onClose,
+          })}
+          onDismiss={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 
   return (
     <>
       {surface}
-      {/* A dialog of the app's own, above everything: both engines ask here.
-          It stands beside the surface because React hands every event in a
+      {/* Dialogs of the app's own, above everything: both engines ask here.
+          They stand beside the surface because React hands every event in a
           dialog to the elements that hold it. Inside, a right-click on the
           text of the question opened the terminal's menu over it. */}
       <PasteConfirmDialog sessionId={sessionId} visible={visible} active={active} />
+      <LinkConfirmDialog sessionId={sessionId} visible={visible} active={active} />
     </>
   );
 }

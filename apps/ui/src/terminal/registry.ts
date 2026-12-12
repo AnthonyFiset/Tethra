@@ -7,7 +7,6 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { writeClipboardText } from "../lib/ipc";
 import {
-  adjustFontSize,
   getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
@@ -30,6 +29,8 @@ import {
   readActiveShellInputLine,
   refreshActiveBlock,
   notifyTuiChange,
+  sessionRunsAgentCommand,
+  sessionScreenApp,
 } from "./blocks";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
@@ -39,7 +40,6 @@ import { bindUserInputListener, createInputLane } from "./inputLane";
 import {
   cancelPasteQuestion,
   pasteText,
-  stopPasteInFlight,
   type PasteSource,
 } from "./paste";
 import {
@@ -59,11 +59,13 @@ import {
   syncNativeMetalFrame,
 } from "./nativeMetal";
 import { applyPromptEvent, type PromptEvent } from "./promptState";
+import { cleanCopiedText } from "./pure/copyText";
 import {
   SCROLLBACK_LINE_CAP,
   loadScrollbackSnapshot,
   saveScrollbackSnapshot,
 } from "./scrollback";
+import { createSizeHold, type Handover, type SizeHold } from "./sizeHold";
 import { SyncClearFilter } from "./syncFilter";
 import {
   attachTerminalAppearance,
@@ -86,7 +88,16 @@ interface TerminalRecord {
   serialize: SerializeAddon;
   webgl?: WebglAddon;
   unicode11?: Unicode11Addon;
+  /** Runs while the PTY has yet to hear of the terminal's new size. */
   resizeTimer?: number;
+  /** The rows the PTY has heard of. */
+  toldRows?: number;
+  /** Keeps the number of rows while a full-screen program starts or ends. */
+  sizeHold: SizeHold;
+  /** A fit was asked for while the rows had to stay. */
+  fitDue?: boolean;
+  /** Where the cursor was when a full-screen program started inside tmux. */
+  startRow?: number;
   /** Last OSC 7 working directory, when the shell reports one. */
   cwd?: string;
   /** Last git branch from shell integration (OSC 133;G), when reported. */
@@ -171,11 +182,14 @@ export function recoverAtPromptBoundary(sessionId: string): void {
  * land after the launch script was sent (slow SSH shell start), which
  * would drop the flag while the agent is still running. The launch
  * compound's OSC 133;D (block tracker `commandEnd`) is the exit signal.
+ *
+ * This runs when xterm has parsed the output before the mark. The filter has
+ * read on by then, and what it knows may belong to the next program, so its
+ * stuck modes are left to `recoverAtPromptBoundary`.
  */
 export function resetTuiState(sessionId: string): void {
   const record = terminals.get(sessionId);
   if (!record) return;
-  record.syncFilter.consumeStuckModes();
   const t = record.tui;
   if (!t.sync && !t.mouse && !t.cursorHidden) return;
   t.sync = false;
@@ -253,10 +267,6 @@ const lastSelections = new Map<
   { text: string; at: number; clearedAt?: number }
 >();
 
-function isMacPlatform(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /mac/i.test(navigator.platform || navigator.userAgent);
-}
 /** Drop xterm onData until this timestamp (ms) — blocks dialog click-through junk. */
 const inputSuppressedUntil = new Map<string, number>();
 /** Global gate — covers every session, including stale onData closures. */
@@ -360,10 +370,13 @@ export function createTerminal(
     convertEol: false,
     // Bracketed paste stays enabled so shells & agents that request it get it.
     ignoreBracketedPasteMode: false,
-    // macOS Option sends meta for readline / agent keybindings, while
-    // Option+click/drag forces selection even in mouse-tracking coding agents.
+    // Whether Option is Meta is decided key by key (keys.ts).
     macOptionIsMeta: true,
+    // Option+drag selects text, also while an agent or editor has the mouse.
     macOptionClickForcesSelection: true,
+    // xterm would turn an Option+click into as many arrow keys as it takes to
+    // get there, which at a prompt walk through the history.
+    altClickMovesCursor: false,
     fontFamily,
     fontSize,
     lineHeight,
@@ -397,93 +410,6 @@ export function createTerminal(
   // itself writes paste and insert bodies, which no suppression may stop.
   const lane = createInputLane(sessionId, {
     user: (bytes) => inputHandlers.get(sessionId)?.onInput(bytes),
-  });
-
-  // macOS native terminal keybindings + coding-agent Shift+Enter support.
-  terminal.attachCustomKeyEventHandler((event) => {
-    // While a large paste is going out, Esc stops it. The key is then not
-    // the program's to see: it would arrive in the middle of the pasted text.
-    if (
-      event.key === "Escape" &&
-      !event.shiftKey &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      stopPasteInFlight(sessionId)
-    ) {
-      event.preventDefault();
-      return false;
-    }
-
-    // Shift+Enter → ESC+CR (standard multi-line newline in Claude Code, Codex,
-    // OpenCode, zsh, bash — matches Warp/Ghostty/iTerm2).
-    if (
-      event.key === "Enter" &&
-      event.shiftKey &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey
-    ) {
-      if (event.type === "keydown") {
-        event.preventDefault();
-        lastSelections.delete(sessionId);
-        lane.user("\x1b\r");
-      }
-      return false;
-    }
-
-    if (isMacPlatform() && event.metaKey && !event.ctrlKey && !event.altKey) {
-      const k = event.key.toLowerCase();
-      // Standard macOS terminal line-editing chords (Warp / iTerm2 / Terminal.app).
-      if (event.key === "Backspace" && !event.shiftKey) {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          lane.userBytes(new Uint8Array([0x15]));
-        }
-        return false;
-      }
-      if (event.key === "ArrowLeft" && !event.shiftKey) {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          lane.userBytes(new Uint8Array([0x01]));
-        }
-        return false;
-      }
-      if (event.key === "ArrowRight" && !event.shiftKey) {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          lane.userBytes(new Uint8Array([0x05]));
-        }
-        return false;
-      }
-      // ⌘+ / ⌘- / ⌘0 font zoom.
-      if (event.key === "=" || event.key === "+") {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          adjustFontSize(1);
-        }
-        return false;
-      }
-      if (event.key === "-") {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          adjustFontSize(-1);
-        }
-        return false;
-      }
-      if (k === "0") {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          adjustFontSize("reset");
-        }
-        return false;
-      }
-      // Let all other macOS ⌘ chords (⌘C, ⌘V, ⌘F, ⌘K, ⌘W, ⌘B, ⌘1–9, ⌘\, …)
-      // bubble cleanly to the app/menu without xterm emitting stray bytes.
-      return false;
-    }
-
-    return true;
   });
 
   const disposables: { dispose(): void }[] = [lane];
@@ -587,11 +513,19 @@ export function createTerminal(
     lastSelections.delete(sessionId);
     lane.user(payload);
   });
+  // Mouse reports in the encoding of mode 1000 without 1006. Beyond column 95
+  // they hold bytes that are not text, so xterm delivers them apart from the
+  // rest, one character per byte.
+  terminal.onBinary((data) => {
+    if (inputIsSuppressed(sessionId)) return;
+    lane.userBytes(Uint8Array.from(data, (char) => char.charCodeAt(0) & 0xff));
+  });
   terminal.onSelectionChange(() => {
     const text = terminal.getSelection();
     if (text) {
       lastSelections.set(sessionId, { text, at: Date.now() });
-      if (getTerminalCopyOnSelect()) void writeClipboardText(text);
+      const copied = getTerminalCopyOnSelect() ? cleanCopiedText(text) : "";
+      if (copied) void writeClipboardText(copied);
     } else {
       const prev = lastSelections.get(sessionId);
       if (prev && !prev.clearedAt) {
@@ -599,28 +533,49 @@ export function createTerminal(
       }
     }
   });
-  terminal.onResize(({ cols, rows }) => {
+  terminal.onResize(() => {
     const record = terminals.get(sessionId);
     if (!record) return;
     window.clearTimeout(record.resizeTimer);
     if (!record.initialResizeSent) {
       record.initialResizeSent = true;
-      inputHandlers.get(sessionId)?.onResize(cols, rows);
+      sendSize(sessionId, record);
       return;
     }
-    record.resizeTimer = window.setTimeout(() => {
-      inputHandlers.get(sessionId)?.onResize(cols, rows);
-    }, 60);
+    record.resizeTimer = window.setTimeout(() => sendSize(sessionId, record), 60);
   });
 
+  const sizeHold = createSizeHold(terminal, () => {
+    const record = terminals.get(sessionId);
+    if (!record?.fitDue) return;
+    record.fitDue = false;
+    const leave = enterStartRow(record);
+    fitTerminal(sessionId);
+    leave();
+    // The program hears of it at once. Until then it draws for the old size.
+    if (record.resizeTimer !== undefined) sendSize(sessionId, record);
+  });
+  disposables.push(
+    sizeHold,
+    terminal.buffer.onBufferChange((buffer) => {
+      const record = terminals.get(sessionId);
+      if (record) holdSize(record, buffer.type === "alternate" ? "taken" : "givenBack");
+    }),
+  );
+
+  // After anything the user has typed, a selection kept for Copy is no longer
+  // the current one.
+  const afterInput = (): void => {
+    lastSelections.delete(sessionId);
+  };
   installFeatures({
     sessionId,
     terminal,
     lane,
     onDispose: (disposable) => disposables.push(disposable),
+    afterInput,
     afterPaste: () => {
-      // As after a key press: a selection kept for Copy is no longer current.
-      lastSelections.delete(sessionId);
+      afterInput();
       // With the prompt box in use, the keyboard stays where it is.
       if (!getTerminalBlocksUi()) terminal.focus();
     },
@@ -634,10 +589,75 @@ export function createTerminal(
     unicode11,
     syncFilter: new SyncClearFilter(),
     tui: freshTuiState(),
+    sizeHold,
     disposables,
   };
   terminals.set(sessionId, record);
   return record;
+}
+
+/** Tell the PTY the size the terminal has now. */
+function sendSize(sessionId: string, record: TerminalRecord): void {
+  window.clearTimeout(record.resizeTimer);
+  record.resizeTimer = undefined;
+  record.toldRows = record.terminal.rows;
+  inputHandlers.get(sessionId)?.onResize(record.terminal.cols, record.terminal.rows);
+}
+
+/**
+ * A full-screen program takes the screen or gives it back, and the app is
+ * about to take the input box away or bring it back.
+ */
+function holdSize(record: TerminalRecord, handover: Handover): void {
+  // The first size of a session is sent as soon as it is known.
+  if (record.initialResizeSent) record.sizeHold.begin(handover);
+}
+
+/**
+ * The shell has started or ended a program that the app knows by its name.
+ * Such a one has the screen from its command's start on, before it has sent
+ * anything. An agent is the exception: it draws below the prompt and prints
+ * all of that again when the size changes, so it has to get its size before
+ * it draws.
+ */
+function noteNamedProgram(sessionId: string, started: boolean): void {
+  const record = terminals.get(sessionId);
+  if (!record || (started && sessionRunsAgentCommand(sessionId))) return;
+  record.startRow =
+    started && tmuxDraws(record.terminal) ? record.terminal.buffer.normal.cursorY : undefined;
+  holdSize(record, started ? "taken" : "givenBack");
+}
+
+/**
+ * Whether tmux draws the normal screen, as it does on a host tab: it keeps
+ * the application keys on, which a shell alone turns off before it starts a
+ * command.
+ */
+function tmuxDraws(terminal: Terminal): boolean {
+  const { applicationCursorKeysMode, applicationKeypadMode } = terminal.modes;
+  return (
+    applicationCursorKeysMode && applicationKeypadMode && terminal.buffer.active.type === "normal"
+  );
+}
+
+/**
+ * Put the cursor where it was when the program started inside tmux, for the
+ * time of a fit; the result puts it back. When the screen gets more rows, tmux
+ * fills them at the top with the lines that have scrolled off. xterm does the
+ * same, but only while the cursor is in the last row, where the prompt is
+ * once lines have scrolled off; a program has moved it since. If xterm kept
+ * them in its scrollback, they would be there twice when the program ends.
+ */
+function enterStartRow({ terminal, startRow }: TerminalRecord): () => void {
+  const buffer = (
+    terminal as unknown as { _core?: { buffers?: { normal: { y: number } } } }
+  )._core?.buffers?.normal;
+  if (!buffer || startRow === undefined) return () => undefined;
+  const moved = Math.min(startRow, terminal.rows - 1) - buffer.y;
+  buffer.y += moved;
+  return () => {
+    buffer.y = Math.max(0, Math.min(buffer.y - moved, terminal.rows - 1));
+  };
 }
 
 export function attachTerminal(
@@ -749,12 +769,32 @@ export function fitTerminal(sessionId: string): void {
   }
   const record = terminals.get(sessionId);
   if (!record?.terminal.element) return;
+  fitToContainer(record);
+  scheduleBlockOverlaySync(sessionId);
+}
+
+/**
+ * Give the terminal the rows and columns its container has room for. While
+ * the rows have to stay, two things still change them: another width, which
+ * comes from the window or a split and not from the input box, and the rows
+ * the program knows of. The box may go and be back before the PTY has heard
+ * of it, and then it should not hear of it at all.
+ */
+function fitToContainer(record: TerminalRecord): void {
   try {
+    const room = record.fit.proposeDimensions();
+    if (
+      record.sizeHold.active() &&
+      room?.cols === record.terminal.cols &&
+      room.rows !== record.toldRows
+    ) {
+      record.fitDue = true;
+      return;
+    }
     record.fit.fit();
   } catch {
     // The tab may be hidden or between layout passes.
   }
-  scheduleBlockOverlaySync(sessionId);
 }
 
 export function writeTerminal(
@@ -804,7 +844,10 @@ export function scheduleFlushBlockPhases(
     const live = getTerminalInstance(sessionId);
     if (!live) return;
     if (event) applyPromptEvent(sessionId, event);
+    const hadScreen = sessionScreenApp(sessionId);
     flushBlockPhases(sessionId, live);
+    const hasScreen = sessionScreenApp(sessionId);
+    if (hasScreen !== hadScreen) noteNamedProgram(sessionId, hasScreen);
     if (getTerminalBlocksUi()) {
       refreshActiveBlock(sessionId, live);
       scheduleBlockOverlaySync(sessionId);
@@ -831,6 +874,8 @@ export async function pasteTerminalText(
   return result === "sent";
 }
 
+export { zoomTerminal } from "./zoom";
+
 /** A setting has changed and the terminals do not show it yet. */
 let prefsDue = false;
 
@@ -850,11 +895,7 @@ export function applyTerminalPrefs(): void {
     record.terminal.options.cursorStyle = cursorStyle;
     record.terminal.options.scrollback = scrollback;
     if (record.terminal.element) {
-      try {
-        record.fit.fit();
-      } catch {
-        // hidden
-      }
+      fitToContainer(record);
       logTerminalMetrics(sessionId, record.terminal);
     }
     scheduleBlockOverlaySync(sessionId);
@@ -1117,7 +1158,7 @@ export function getTerminalSelection(sessionId: string): string {
  * menu focus loss cleared xterm right before Copy ran. Never returns stale
  * selections from earlier in the session.
  */
-export function getTerminalSelectionForCopy(sessionId: string): string {
+function currentSelection(sessionId: string): string {
   const live = getTerminalSelection(sessionId);
   if (live) return live;
   const cached = lastSelections.get(sessionId);
@@ -1127,6 +1168,17 @@ export function getTerminalSelectionForCopy(sessionId: string): string {
     return cached.text;
   }
   return "";
+}
+
+/** The selection as Copy takes it: without the blanks that only fill up rows. */
+export function getTerminalSelectionForCopy(sessionId: string): string {
+  return cleanCopiedText(currentSelection(sessionId));
+}
+
+/** Select everything in a session's terminal, scrollback included. */
+export function selectAllInTerminal(sessionId: string): void {
+  if (isNativeMetalSession(sessionId)) return;
+  terminals.get(sessionId)?.terminal.selectAll();
 }
 
 export async function copyTerminalSelection(
