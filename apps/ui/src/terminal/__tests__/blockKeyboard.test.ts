@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test, type TestContext } from "node:test";
 
+import { setTerminalBlocksUi } from "../../lib/prefs";
 import { createBlockLayer, type BlockLayer } from "../blockChrome";
 import { listKey, pressBlockKey, promptKey, toolKey, type BlockKeyPlace } from "../blockKeys";
 import { setBlockMenuListener, type BlockMenuRequest } from "../blockMenuBridge";
@@ -581,6 +582,32 @@ test("a command of which nothing is known can be chosen, and only its output cop
   await settled();
   assert.deepEqual(copied, []);
   endChoice(replay.sessionId);
+});
+
+test("a step goes past a block that is drawn nowhere", async (t) => {
+  // `clear` wiped the row its own command was typed on.
+  const wiped = command("clear; ls", "\x1b[H\x1b[2Ja\r\nb\r\n");
+  const { press, chosen } = await open(t, prompt + command("echo one", "one\r\n") + wiped);
+  assert.equal(press("Meta+ArrowUp"), false);
+  assert.equal(chosen(), null);
+  const { press: next, chosen: now, replay, layer } = await open(t, prompt + wiped + command("seq 2", "1\r\n2\r\n"));
+  next("Meta+ArrowUp");
+  assert.equal(now()?.at, "seq 2");
+  next("ArrowUp");
+  assert.equal(now()?.at, "seq 2");
+  // One that clears the screen while it runs keeps the keyboard where it is.
+  await replay.feed(start("clear; make") + "\x1b[H\x1b[2Jbuilding\r\n");
+  layer.draw();
+  assert.equal(next("Meta+ArrowUp"), false);
+});
+
+test("blocks that are turned off take no key", async (t) => {
+  const { press, chosen, box, page } = await open(t);
+  setTerminalBlocksUi(false);
+  t.after(() => setTerminalBlocksUi(true));
+  assert.equal(press("Meta+ArrowUp"), false);
+  assert.equal(chosen(), null);
+  sameElement(page.activeElement, box);
 });
 
 test("blocks behind the home view or another tab do not keep the keyboard", async (t) => {

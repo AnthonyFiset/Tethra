@@ -1554,6 +1554,17 @@ function canChoose(block: Block): boolean {
   return block.kind === "command" || block.command.trim() !== "";
 }
 
+/** Whether a block has rows that show it: one whose first rows were wiped by
+ * the command itself, like `clear; ls`, is drawn nowhere. */
+function isDrawn(tracker: BlockTracker, terminal: Terminal | undefined, index: number): boolean {
+  const block = tracker.blocks[index] ?? tracker.live?.block;
+  if (!block) return false;
+  if (lineOf(block.a) !== null) return true;
+  // Its output is what is left of it, when a row of that is.
+  const end = outputEnd(terminal, block, Number.POSITIVE_INFINITY) ?? -1;
+  return end >= 0 && startLeft(terminal, tracker, block, index);
+}
+
 /** The finished blocks and the command that runs. */
 function listOf(tracker: BlockTracker, over?: Set<Block>): BlockList {
   const { blocks } = tracker;
@@ -1600,9 +1611,14 @@ export function stepChoice(
   extend = false,
 ): BlockChromeEntry | "end" | null {
   const tracker = trackers.get(sessionId);
-  if (!tracker || sessionFullScreen(sessionId)) return null;
+  // Turned off, the blocks are nowhere to be seen.
+  if (!tracker || !getTerminalBlocksUi() || sessionFullScreen(sessionId)) return null;
   const list = listOf(tracker, drawnOver(tracker));
-  const next = stepFrom(list, choiceOf(tracker), step, extend);
+  const terminal = getTerminalInstance(sessionId);
+  // It goes to what can be seen. What is chosen already stays while its rows
+  // are looked for, which is why only a step asks this.
+  const seen = { ...list, stands: (at: number) => list.stands(at) && isDrawn(tracker, terminal, at) };
+  const next = stepFrom(seen, choiceOf(tracker), step, extend);
   if (next === null) return null;
   tracker.choice = next === "end" ? null : next;
   scheduleBlockOverlaySync(sessionId);
