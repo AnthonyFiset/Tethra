@@ -19,6 +19,7 @@ import {
   cursorRowText,
   edgePrompt,
   lastRowStarting,
+  mayBreak,
   mayGoOn,
   nothingBelow,
   rowsBelow,
@@ -86,9 +87,10 @@ export class LinePlace {
       if (this.untouched) this.learnEdge(2);
       const here = this.find();
       const line = here && this.behindPrompt(here, read);
-      if (line) {
+      if (here && line) {
         if (line.text !== "" && !this.untouched) this.settled = true;
-        return { ...line, whole: true };
+        const from = this.row?.line ?? -1;
+        return { ...line, whole: !mayBreak(this.terminal, from, here.rows) };
       }
       // No prompt can be told from the line. On a single row, what was read is
       // all there is to know, once something of it was typed.

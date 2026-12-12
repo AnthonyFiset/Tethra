@@ -286,6 +286,22 @@ test("a further row of the command is not the line", async (t) => {
   fast.isPart("");
 });
 
+test("a line break put into a line that was wrapped", async (t) => {
+  const grid = await Grid.open(t, ONE_ROW);
+  await grid.type(`echo one twot${BASH_WRAP}hree`);
+  grid.is("echo one twothree", "hree");
+  await grid.key("\x1b[A\x1b[17G");
+  grid.is("echo one twothree", "echo one twot", "twothree");
+  // bash writes blanks up to the edge, and the rest of the line behind them.
+  // That is a row that wraps, like any other: nothing tells of the break.
+  await grid.key("    twothree\r");
+  assert.equal(grid.sees("twothree").whole, false);
+  // Blanks inside a row are just blanks.
+  await grid.key("\x1b[A\x1b[8G\x1b[J");
+  await grid.type("echo    one t");
+  grid.is("echo    one t");
+});
+
 test("the screen was cleared and the line drawn again at the top", async (t) => {
   for (const prompt of [ONE_ROW, TWO_ROWS]) {
     const empty = await Grid.open(t, prompt);

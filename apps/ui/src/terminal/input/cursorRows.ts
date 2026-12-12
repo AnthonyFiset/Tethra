@@ -165,6 +165,20 @@ export function mayGoOn(
 }
 
 /**
+ * One of the `rows` rows from `from` on ends in blanks, and the next is taken to
+ * carry it on. The command may as well have a line break there: where one is
+ * put into a line that was wrapped, the shell writes blanks over the rest of
+ * the row, and the next keeps the mark of a wrapped one.
+ */
+export function mayBreak(terminal: Terminal, from: number, rows: number): boolean {
+  const buffer = terminal.buffer.active;
+  for (let y = from; y < from + rows - 1; y++) {
+    if (buffer.getLine(y)?.translateToString(false).endsWith("  ")) return true;
+  }
+  return false;
+}
+
+/**
  * A character that is two columns wide did not fit into the last one of the row.
  * The terminal leaves that column empty, and the shells fill it with a blank.
  * When the blank was typed there, zsh takes the mark of a wrapped row off.
