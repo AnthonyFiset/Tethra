@@ -271,9 +271,11 @@ test("the script arrives whole although it is typed", () => {
           const length = end - (i === 0 ? 0 : ends[i - 1] + 1);
           assert.ok(length < TYPED_AHEAD, `a line of ${length} bytes: ${which}`);
         }
-        // Text that is more than this behind a line end can be damaged.
+        // Text that is more than this behind a line end can be damaged, so
+        // every such line end is one more chance of it.
         const exposed = ends.filter((end) => bytes.length - (end + 1) > TYPED_AHEAD);
-        assert.ok(exposed.length <= 2, `${exposed.length} line ends with that much text behind them: ${which}`);
+        const most = remote || byokEnvPath ? 2 : 1;
+        assert.ok(exposed.length <= most, `${exposed.length} line ends with that much text behind them: ${which}`);
         // A line editor reads it. Without a UTF-8 locale bash takes the
         // bytes of any other character for editing keys; a tab completes;
         // `!` before anything but a space recalls a line of the history.

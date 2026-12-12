@@ -35,8 +35,8 @@ export function muxSessionName(projectId: string): string {
 const TYPED_LINE_MAX = 900;
 
 /**
- * Longest list of lines that one statement adds to the configuration file, in
- * bytes: small statements fill the typed lines better.
+ * Longest list of configuration lines that one statement prints, in bytes:
+ * small statements fill the typed lines better.
  */
 const CONF_PIECE_MAX = 220;
 
@@ -55,7 +55,8 @@ function byteLength(text: string): number {
  * can overwrite what is still waiting, so bash runs a damaged script. That
  * takes more text behind the line end than the queue holds. Short lines give
  * a script of this size dozens of such line ends; long ones, filled from the
- * last line up, give it one or two.
+ * last line up, give it one or two. Every further line adds one, so the
+ * script is written to be short, its variable names included.
  */
 function typedLines(statements: string[]): string {
   const lines: string[] = [];
@@ -81,7 +82,7 @@ function typedPath(path: string): string {
   return `"$(printf '${codes.join("")}')"`;
 }
 
-/** Statements that add `lines` to the file named by `$_tethra_tmux_conf`. */
+/** Statements that add `lines` to the configuration file, `$_tc`. */
 function addToConf(lines: string[]): string[] {
   const pieces: string[] = [];
   for (const line of lines.map(shellSingleQuote)) {
@@ -90,7 +91,7 @@ function addToConf(lines: string[]): string[] {
     if (last >= 0 && byteLength(longer) <= CONF_PIECE_MAX) pieces[last] = longer;
     else pieces.push(line);
   }
-  return pieces.map((piece) => `printf '%s\\n' ${piece} >> "$_tethra_tmux_conf"`);
+  return ["{ ", ...pieces.map((piece) => `printf '%s\\n' ${piece}`), `} >> "$_tc"`];
 }
 
 /**
@@ -133,10 +134,11 @@ export function projectLaunchScript(options: {
   const byokPreamble =
     options.byokEnvPath && !localWindows
       ? [
+          `_tk=${shellSingleQuote(options.byokEnvPath)}`,
           `set -a`,
-          `[ -f ${shellSingleQuote(options.byokEnvPath)} ] && . ${shellSingleQuote(options.byokEnvPath)}`,
+          `[ -f "$_tk" ] && . "$_tk"`,
           `set +a`,
-          `rm -f ${shellSingleQuote(options.byokEnvPath)}`,
+          `rm -f "$_tk"`,
         ]
       : [];
 
@@ -186,7 +188,7 @@ export function projectLaunchScript(options: {
     ...byokPreamble,
     ...pathBootstrap,
     ...ensureRemote,
-    `_tethra_dir=${typedPath(options.path)}`,
+    `_td=${typedPath(options.path)}`,
     // The script is TYPED into the shell, so every line of it echoes with a
     // PS1/PS2 in front of it. The shell reads and echoes a whole compound
     // before it runs any of it, so the wipe, as the first thing inside this
@@ -195,23 +197,23 @@ export function projectLaunchScript(options: {
     `{ `,
     WIPE_SCREEN,
     `if command -v tmux >/dev/null 2>&1; then `,
-    `_tethra_tmux_conf=$(mktemp "\${TMPDIR:-/tmp}/tethra-tmux.XXXXXX") || exit 1`,
+    `_tc=$(mktemp "\${TMPDIR:-/tmp}/tethra-tmux.XXXXXX") || exit 1`,
     ...addToConf(TETHRA_TMUX_CONF),
     // A host tab or an earlier release may have started the server, and a
     // server reads its file once: load the same settings into the one that
     // runs. Without a running server this does nothing.
-    `${tmux} source-file "$_tethra_tmux_conf" >/dev/null 2>&1 || true`,
+    `${tmux} source-file "$_tc" >/dev/null 2>&1 || true`,
     ...TETHRA_TMUX_ATTACH,
     ...addToConf(TETHRA_TMUX_CONF_NEW),
     // -u: the app's terminal is UTF-8 whatever locale the shell has. Without
     // it a host with none makes tmux print `_` for every other character.
-    `${tmux} -u -f "$_tethra_tmux_conf" new-session -A -s ${sessionQ} -c "$_tethra_dir" -- ${inner}`,
-    `rm -f "$_tethra_tmux_conf"`,
+    `${tmux} -u -f "$_tc" new-session -A -s ${sessionQ} -c "$_td" -- ${inner}`,
+    `rm -f "$_tc"`,
     `elif command -v zellij >/dev/null 2>&1; then `,
-    `cd "$_tethra_dir" && zellij attach -c ${sessionQ} -- ${inner}`,
+    `cd "$_td" && zellij attach -c ${sessionQ} -- ${inner}`,
     `else `,
     `echo "tethra: no tmux/zellij - session will not persist across disconnects" >&2`,
-    `cd "$_tethra_dir" && ${inner}`,
+    `cd "$_td" && ${inner}`,
     `fi`,
     RESET_AFTER_TUI,
     `}`,
