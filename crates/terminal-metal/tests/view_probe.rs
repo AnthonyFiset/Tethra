@@ -1127,6 +1127,21 @@ mod probe {
                 ),
             );
 
+            // Text over the limit is refused before it is looked at. Cleaned,
+            // this one would be a single line.
+            let oversized = format!("{}ls", "\x1b[0m".repeat(16 * 1024 * 1024));
+            let refused = desk.manager.paste_text(editor, &oversized, &[]);
+            let written = desk.take_input();
+            self.check(
+                "paste/oversized",
+                refused
+                    == PasteOutcome::TooLarge {
+                        bytes: 64 * 1024 * 1024 + 2,
+                    }
+                    && written.is_empty(),
+                format!("64 MiB of colour codes and `ls` -> {refused:?}; written {written:?}"),
+            );
+
             // The same program inside a terminal multiplexer: the mode being
             // on says nothing about the pane.
             let pane = desk.session();

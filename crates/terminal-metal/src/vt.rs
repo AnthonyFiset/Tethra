@@ -31,7 +31,7 @@ use parking_lot::Mutex;
 use crate::clipboard::{ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
 use crate::geometry::{MAX_GRID_COLS, MAX_GRID_ROWS};
 use crate::paste::{
-    PasteDecision, PasteReason, PasteTarget, count_lines, decide_paste, encode_paste,
+    PasteDecision, PasteReason, PasteTarget, PasteText, count_lines, decide_paste, encode_paste,
     sanitize_paste,
 };
 use crate::theme::{Rgba, TerminalPalette};
@@ -889,7 +889,9 @@ impl TerminalEngine {
         }
     }
 
-    /// Decides what pasting `text` does, without writing anything.
+    /// Decides what pasting `paste` does, without writing anything. It comes
+    /// cleaned, because cleaning a large text takes a while and the output of
+    /// the session waits for its engine.
     ///
     /// `confirmed` holds the reasons the user has already agreed to. The
     /// paste goes ahead only if every reason that holds now is among them, so
@@ -897,11 +899,10 @@ impl TerminalEngine {
     /// about again if that changed in the meantime.
     pub fn plan_paste(
         &self,
-        text: &str,
+        paste: PasteText,
         confirm_multiline: bool,
         confirmed: &[PasteReason],
     ) -> PastePlan {
-        let paste = sanitize_paste(text);
         let target = self.paste_target();
         match decide_paste(&paste, target.line_safe, confirm_multiline) {
             PasteDecision::Empty => PastePlan::Empty,
@@ -1262,7 +1263,7 @@ fn brighten_named(
 mod tests {
     use super::*;
     use crate::clipboard::{ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
-    use crate::paste::{PasteReason, PasteTarget};
+    use crate::paste::{PasteReason, PasteTarget, sanitize_paste};
 
     #[test]
     fn a_grid_size_is_bounded_whatever_is_asked_for() {
@@ -1413,7 +1414,7 @@ mod tests {
         assert_eq!(bash.paste_target(), UNBRACKETED);
         // So two lines are asked about, as they are with the mode off.
         assert!(matches!(
-            bash.plan_paste("id\nwhoami\n", true, &[]),
+            bash.plan_paste(sanitize_paste("id\nwhoami\n"), true, &[]),
             PastePlan::Confirm { reasons, .. } if reasons == [PasteReason::Multiline]
         ));
         // It stays that way over the prompts that follow.
@@ -1437,7 +1438,7 @@ mod tests {
             }
         );
         assert_eq!(
-            zsh.plan_paste("id\nwhoami\n", true, &[]),
+            zsh.plan_paste(sanitize_paste("id\nwhoami\n"), true, &[]),
             PastePlan::Send(b"\x1b[200~id\rwhoami\r\x1b[201~".to_vec())
         );
     }
@@ -1458,7 +1459,7 @@ mod tests {
             assert!(!eng.paste_target().line_safe, "{when}");
             assert!(
                 matches!(
-                    eng.plan_paste("id\nwhoami\n", true, &[]),
+                    eng.plan_paste(sanitize_paste("id\nwhoami\n"), true, &[]),
                     PastePlan::Confirm { reasons, .. } if reasons == [PasteReason::Multiline]
                 ),
                 "{when}"
@@ -1564,7 +1565,11 @@ mod tests {
         // The markers still go out: the multiplexer strips them for a pane
         // that did not ask. The last line waits for the user's Enter.
         assert_eq!(
-            eng.plan_paste("id\nwhoami\n", true, &[PasteReason::Multiline]),
+            eng.plan_paste(
+                sanitize_paste("id\nwhoami\n"),
+                true,
+                &[PasteReason::Multiline]
+            ),
             PastePlan::Send(b"\x1b[200~id\rwhoami\x1b[201~".to_vec())
         );
 
@@ -1582,7 +1587,7 @@ mod tests {
         let eng = TerminalEngine::with_defaults(80, 24);
         let text = "id\x03\nwhoami\n";
         assert_eq!(
-            eng.plan_paste(text, true, &[]),
+            eng.plan_paste(sanitize_paste(text), true, &[]),
             PastePlan::Confirm {
                 // What the user is shown is what would be sent.
                 text: "id\nwhoami".into(),
@@ -1593,35 +1598,41 @@ mod tests {
         );
 
         assert!(matches!(
-            eng.plan_paste(text, true, &[Multiline]),
+            eng.plan_paste(sanitize_paste(text), true, &[Multiline]),
             PastePlan::Confirm { .. }
         ));
         assert_eq!(
-            eng.plan_paste(text, true, &[Multiline, ControlsRemoved]),
+            eng.plan_paste(sanitize_paste(text), true, &[Multiline, ControlsRemoved]),
             PastePlan::Send(b"id\rwhoami".to_vec())
         );
         // Pasting the text they were shown asks only about what still holds.
         assert!(matches!(
-            eng.plan_paste("id\nwhoami", true, &[]),
+            eng.plan_paste(sanitize_paste("id\nwhoami"), true, &[]),
             PastePlan::Confirm { reasons, .. } if reasons == [Multiline]
         ));
         // With the question turned off, removed control codes still ask.
         assert!(matches!(
-            eng.plan_paste(text, false, &[]),
+            eng.plan_paste(sanitize_paste(text), false, &[]),
             PastePlan::Confirm { reasons, .. } if reasons == [ControlsRemoved]
         ));
         assert_eq!(
-            eng.plan_paste("id\nwhoami\n", false, &[]),
+            eng.plan_paste(sanitize_paste("id\nwhoami\n"), false, &[]),
             PastePlan::Send(b"id\rwhoami".to_vec())
         );
 
         // One line never runs by itself, and nothing is nothing.
         assert_eq!(
-            eng.plan_paste("ls\n", true, &[]),
+            eng.plan_paste(sanitize_paste("ls\n"), true, &[]),
             PastePlan::Send(b"ls".to_vec())
         );
-        assert_eq!(eng.plan_paste("\n", true, &[]), PastePlan::Empty);
-        assert_eq!(eng.plan_paste("\x1b[201~", true, &[]), PastePlan::Empty);
+        assert_eq!(
+            eng.plan_paste(sanitize_paste("\n"), true, &[]),
+            PastePlan::Empty
+        );
+        assert_eq!(
+            eng.plan_paste(sanitize_paste("\x1b[201~"), true, &[]),
+            PastePlan::Empty
+        );
         assert_eq!(eng.format_paste("\x1b[201~\x03"), b"");
     }
 
@@ -1634,7 +1645,7 @@ mod tests {
         eng.feed(b"\x1b[?2004h");
         for text in ["", "\n", "\r\n\r\n", "\x1b[201~", "\x03\n"] {
             assert_eq!(
-                eng.plan_paste(text, true, &[]),
+                eng.plan_paste(sanitize_paste(text), true, &[]),
                 PastePlan::Empty,
                 "{text:?}"
             );

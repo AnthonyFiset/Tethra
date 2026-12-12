@@ -47,7 +47,7 @@ use uuid::Uuid;
 use crate::clipboard::Clipboard;
 use crate::macos::{EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent};
 use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
-use crate::paste::{PasteOutcome, PasteReason};
+use crate::paste::{PasteOutcome, PasteReason, is_oversized, sanitize_paste};
 use crate::renderer::MetalRenderer;
 use crate::vt::{PastePlan, TerminalEngine};
 
@@ -82,11 +82,15 @@ impl SessionShared {
     /// or holds it when the user has to agree first. `confirmed` are the
     /// reasons the user has already agreed to.
     pub fn paste(&self, text: &str, confirmed: &[PasteReason]) -> PasteOutcome {
+        if is_oversized(text) {
+            return PasteOutcome::TooLarge { bytes: text.len() };
+        }
+        let paste = sanitize_paste(text);
         let confirm_multiline = self.config.lock().confirm_multiline_paste;
         let plan = self
             .engine
             .lock()
-            .plan_paste(text, confirm_multiline, confirmed);
+            .plan_paste(paste, confirm_multiline, confirmed);
         match plan {
             PastePlan::Send(bytes) => {
                 {

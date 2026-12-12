@@ -13,14 +13,48 @@ pub const PASTE_CONFIRM_BYTES: usize = 1024 * 1024;
 /// A paste larger than this is refused.
 pub const PASTE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// How many rounds of sequence removal a text gets. Removing one sequence can
-/// join the text around it into another, so the removal is repeated until
-/// nothing changes; a text built to need more rounds than this is finished by
-/// the final sweep, which leaves no ESC behind in any case.
-const REMOVAL_ROUNDS: usize = 256;
+/// How much text the rounds of sequence removal may read in all, for one
+/// paste.
+const SCAN_BUDGET: usize = 64 * 1024 * 1024;
+/// The fewest and the most rounds a text gets.
+const MIN_ROUNDS: usize = 8;
+const MAX_ROUNDS: usize = 256;
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
+
+/// How many rounds of sequence removal a text gets.
+///
+/// Removing one sequence can join the text around it into another, so the
+/// removal is repeated until nothing changes: once for every sequence that is
+/// nested inside another, which ordinary text never has. Each round reads all
+/// of the text. One built to need many rounds gets fewer the larger it is, so
+/// that cleaning the largest paste stays a matter of moments; what the rounds
+/// leave is finished by the final sweep, which leaves no ESC in any case.
+///
+/// The size is counted in UTF-16 units, as it is on the xterm.js path, so
+/// that both give a text the same number of rounds.
+fn removal_rounds(text: &str) -> usize {
+    // A text this short gets all of them however its size is counted.
+    if text.len() <= SCAN_BUDGET / MAX_ROUNDS {
+        return MAX_ROUNDS;
+    }
+    (SCAN_BUDGET / utf16_len(text)).clamp(MIN_ROUNDS, MAX_ROUNDS)
+}
+
+/// The length of `text` in UTF-16: one unit for each character, and a second
+/// one for those that take four bytes in UTF-8.
+fn utf16_len(text: &str) -> usize {
+    text.bytes()
+        .map(|b| usize::from(b & 0xc0 != 0x80) + usize::from(b >= 0xf0))
+        .sum()
+}
+
+/// Whether `text` is too large to paste before any of it has been looked at:
+/// every UTF-16 unit of it is at least one byte on the way to the PTY.
+pub fn is_oversized(text: &str) -> bool {
+    text.len() > PASTE_MAX_BYTES && utf16_len(text) > PASTE_MAX_BYTES
+}
 
 /// Clipboard text made safe to write to a PTY, and what was found on the way.
 ///
@@ -83,7 +117,7 @@ pub fn sanitize_paste(input: &str) -> PasteText {
     let mut had_paste_marker = false;
 
     if text.as_bytes().contains(&ESC) {
-        for _ in 0..REMOVAL_ROUNDS {
+        for _ in 0..removal_rounds(&text) {
             let markers = remove_sequences(&mut text, paste_marker_end);
             had_paste_marker |= markers > 0;
             let units = markers
@@ -476,6 +510,55 @@ mod tests {
         // Text that was nothing but control codes is empty.
         let only_controls = sanitize_paste("\x1b[201~\x03\x1b[0m");
         assert_eq!((only_controls.bytes(), only_controls.lines), (0, 0));
+    }
+
+    #[test]
+    fn text_nested_deeper_than_its_rounds_is_still_left_without_an_escape() {
+        let nested = format!("{}\x1b[201~{}", "\x1b[20".repeat(100), "1~".repeat(100));
+        // Small, it is unwound layer by layer until nothing of it is left.
+        assert_eq!(clean(&format!("x{nested}y")), "xy");
+
+        // In front of megabytes of text it has more layers than it gets
+        // rounds. What is left loses its ESC characters one by one, which
+        // leaves printable pieces of the markers behind.
+        let filler = "0123456789abcdef".repeat(2 * 1024 * 1024 / 16);
+        let paste = sanitize_paste(&format!("{nested}{filler}"));
+        let left = paste.text.strip_suffix(&filler).expect("the text stays");
+        let layers = left.len() / "[201~".len();
+        assert!(layers > 0, "nothing was left to the final sweep");
+        assert_eq!(left, "[20".repeat(layers) + &"1~".repeat(layers));
+    }
+
+    #[test]
+    fn a_larger_text_gets_fewer_rounds() {
+        const KIB: usize = 1024;
+        let rounds = |ch: &str, count: usize| removal_rounds(&ch.repeat(count));
+        assert_eq!(removal_rounds(""), 256);
+        assert_eq!(rounds("x", 256 * KIB), 256);
+        assert_eq!(rounds("x", 512 * KIB), 128);
+        assert_eq!(rounds("x", 1024 * KIB), 64);
+        assert_eq!(rounds("x", 8 * 1024 * KIB), 8);
+        assert_eq!(rounds("x", 16 * 1024 * KIB), 8);
+        // Size is counted in UTF-16 units: one for a character of three
+        // bytes, two for one of four.
+        assert_eq!(rounds("中", 256 * KIB), 256);
+        assert_eq!(rounds("😀", 256 * KIB), 128);
+    }
+
+    #[test]
+    fn text_over_the_limit_is_known_before_it_is_cleaned() {
+        let at_the_limit = "x".repeat(PASTE_MAX_BYTES);
+        assert!(!is_oversized(&at_the_limit));
+        assert!(is_oversized(&format!("{at_the_limit}x")));
+        assert!(!is_oversized(""));
+        // Fewer characters than that may still be too many bytes; that is
+        // for the decision to say, after the cleaning.
+        let wide = "中".repeat(PASTE_MAX_BYTES / 3 + 1);
+        assert!(!is_oversized(&wide));
+        assert_eq!(
+            decide_paste(&sanitize_paste(&wide), true, true),
+            PasteDecision::TooLarge
+        );
     }
 
     /// A small deterministic generator, so a failure can be run again.
