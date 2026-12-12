@@ -27,6 +27,7 @@ import {
   placeBanner,
   rowEnd,
   statusText,
+  toolsInHeader,
   toolsPlace,
   type BlockActionId,
   type BlockActions,
@@ -738,9 +739,13 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       size,
     );
     toolsOn = place?.drawing.block ?? null;
-    if (place) writeToolbar(toolbar, place);
-
     const cell = frame.width / terminal.cols;
+    const now = Date.now();
+    if (place) {
+      place.tools = toolsInHeader(place, terminal.cols, cell, (cell * size) / fontSize, now);
+      writeToolbar(toolbar, place);
+    }
+
     root.style("--block-row-h", px(frame.rowHeight));
     root.style("--block-cell-w", px(cell));
     root.style("--block-font", terminal.options.fontFamily ?? "var(--font-mono)");
@@ -752,7 +757,6 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     root.style("--block-inset", px(frame.left));
     root.style("--block-cells-w", px(frame.width));
     root.style("--block-root-w", px(frame.rootWidth));
-    const now = Date.now();
     const boxes = drawings.map((drawing) => {
       const { id } = drawing.block;
       let parts = pool.get(id);

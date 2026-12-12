@@ -28,10 +28,12 @@ import {
   rowEnd,
   screenInput,
   statusText,
+  toolsInHeader,
   toolsPlace,
   topOfLines,
   typedLine,
   verifyRegion,
+  type BlockDrawing,
   type ChromeView,
   type GridReader,
   type RightPrompt,
@@ -688,6 +690,42 @@ test("the toolbar stands where the pointer or the keyboard is, and stays where i
   const running = entry({ running: true, status: "running", rerunBlocked: "Not now." });
   assert.deepEqual(blockTools(running, {}).map((tool) => tool.blocked), [null, "This command has printed nothing yet.", "Not now.", null]);
   assert.deepEqual(blockTools(entry({ entry: "promptOnly", status: "none", commandText: "" }), {}), []);
+});
+
+test("the buttons never stand over how a command ended, at any width and size of text", () => {
+  const context = {};
+  const lefts = new Set<number>();
+  for (const [cell, character] of [[7.5, 6.6], [4.8, 4.8]]) {
+    for (let cols = 14; cols <= 120; cols++) {
+      for (const [commandText, rows] of [["ls", 1], ["ls", 2], ["sleep 1; cargo test --workspace", 2]] as const) {
+        const block = entry({
+          commandText, status: "failed", kind: "failed", exitCode: 101, output: "some",
+          meta: { startedAt: 0, endedAt: 95_000, cwd: "/home/rig/proj" },
+        });
+        const drawing: BlockDrawing = {
+          block, top: 0, bottom: rows, divided: false, firstRow: 0, row: 0, lastRow: rows - 1,
+          cut: { above: false, below: false }, cover: { kind: "header", lastRow: rows - 1 }, sticky: false, rail: null, room: 0,
+        };
+        const place = toolsPlace([drawing], context, block.id, []);
+        assert.equal(place?.tools.length, 4);
+        const tools = toolsInHeader(place!, cols, cell, character, 0);
+        assert.equal(tools.at(-1)?.id, "more");
+        lefts.add(tools.length);
+        if (cols >= 40 && cell > 7) assert.equal(tools.length, 4, `${cols} columns`);
+        // From the right: the times, where it ran, the exit status.
+        const { meta, ownRow, afterTools } = headerText(block, rows, cols, 0);
+        const width = cols * cell;
+        const toolsFrom = width - afterTools * character - tools.length * 24;
+        const status = 12 * character;
+        const inPlace = Math.max(18, meta.cwd.length + 2);
+        const beside = (meta.at === "" ? 0 : 19) + (meta.cwd === "" ? 0 : inPlace);
+        const statusFrom = ownRow ? 0 : width - beside * character - status;
+        const apart = toolsFrom >= statusFrom + status || toolsFrom + tools.length * 24 <= statusFrom + 0.01;
+        assert.ok(apart || tools.length === 1, `${cols} columns, ${rows} rows, ${commandText}`);
+      }
+    }
+  }
+  assert.ok(lefts.size > 1);
 });
 
 test("the banner stands under the text, moves up over blank rows only, and else reaches below the terminal", () => {

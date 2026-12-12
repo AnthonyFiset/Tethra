@@ -1639,6 +1639,33 @@ export function toolsPlace(
   return on(drawings.find((drawing) => drawing.block.entry === "live"), true);
 }
 
+/**
+ * Those of `tools` that have room in the header of a drawing without standing
+ * over how the command ended. The last one, the menu, has what all of them do:
+ * it always stays, and the ones farthest from it go first. `cell` is the width
+ * of a cell and `character` that of one character beside the command.
+ */
+export function toolsInHeader(
+  { drawing, tools }: ToolsPlace,
+  cols: number,
+  cell: number,
+  character: number,
+  now: number,
+): BlockTool[] {
+  const { block, cover, row, sticky } = drawing;
+  if (!cover && !sticky) return tools;
+  const { meta, ownRow, afterTools } = headerText(block, sticky ? 1 : cover!.lastRow - row + 1, cols, now);
+  let room = cols * cell - afterTools * character;
+  // On a row of its own the exit status is at the start of it, and beside a
+  // command in front of where it ran and of the times.
+  if (ownRow) room -= statusCells(meta) * character;
+  else if (meta.status !== "" && meta.at !== "") {
+    room = (metaWidth(meta) - statusCells(meta) - afterTools) * character;
+  }
+  const fit = Math.floor(room / ROW_END.button);
+  return tools.slice(-Math.max(1, fit));
+}
+
 /** Room between the text and the banner, and between the banner and the end
  * of the terminal. */
 const BANNER_GAP = 4;
