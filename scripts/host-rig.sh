@@ -213,6 +213,21 @@ still_there() {
     $0 in now'
 }
 
+# Holds the given processes still, with all that came from them, and prints them
+# as `families` does. What is held still starts nothing, so the list is complete
+# when a look finds nothing that was not there before.
+hold_still() {
+  local found held="" looks
+  found="$(families "$@")"
+  for ((looks = 0; looks < 20; looks++)); do
+    [[ "$found" != "$held" ]] || break
+    held="$found"
+    signal STOP <<<"$held"
+    found="$(families $(cut -d' ' -f1 <<<"$held"))"
+  done
+  echo "$found"
+}
+
 # Ends the processes in the lines of `families`: asks first, then insists.
 # Fails when one is there after that.
 end_processes() {
@@ -224,7 +239,10 @@ end_processes() {
       # What a shell gets when its terminal closes, and what ends a program
       # that has no terminal. A stopped one takes neither before it goes on.
       0) signal HUP TERM CONT <<<"$left" ;;
-      25) signal KILL <<<"$left" ;;
+      25)
+        left="$(hold_still $(cut -d' ' -f1 <<<"$left"))"
+        signal KILL <<<"$left"
+        ;;
     esac
     sleep 0.05
     # With what they have started since: a loop starts a program each time
@@ -283,9 +301,7 @@ take_down() {
   cd /
   # One that `up` has only just started may not have written its number down.
   pid="$(listener)" || pid="$(jobs -p)"
-  # Held still, sshd lets nobody in while its connections are looked up.
-  [[ -z "$pid" ]] || kill -STOP $pid 2>/dev/null || true
-  programs="$(families $pid $(connections) $(session_programs) $(tmux_servers))"
+  programs="$(hold_still $pid $(connections) $(session_programs) $(tmux_servers))"
   if [[ -n "$pid" ]]; then
     kill -KILL $pid 2>/dev/null || true
     # When it was started from here, bash would report its end otherwise.

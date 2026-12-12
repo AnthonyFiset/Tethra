@@ -528,6 +528,23 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     assert.ok(isAlive(innocent));
   });
 
+  test("down ends what is started while it is at work", async (t) => {
+    // Twenty programs a second, from a loop that ends when it is asked to and
+    // from one that has to be killed. None of them ends by itself in time.
+    const loop = "echo $$; while :; do sleep 97.31 & sleep 0.05; done";
+    const started = (): number[] =>
+      spawnSync("pgrep", ["-f", "^sleep 97\\.31$"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
+    t.after(() => started().forEach((pid) => process.kill(pid, "SIGKILL")));
+    for (const command of [loop, `trap '' HUP TERM; ${loop}`]) {
+      const host = up(t);
+      for (const port of [host.port, host.bashPort]) connect(t, host, port, command);
+      await until("the first programs", () => started().length > 4);
+      const down = rig(["down", "--dir", host.dir]);
+      assert.deepEqual([down.err, down.code], ["", 0], command);
+      assert.deepEqual(started(), [], command);
+    }
+  });
+
   test("down does not end the session that it is called in", (t) => {
     const host = up(t);
     const down = `bash ${SCRIPT} down --dir ${host.dir} 2>&1; echo "code $?"`;
