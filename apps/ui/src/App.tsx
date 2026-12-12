@@ -92,6 +92,7 @@ import {
   openLocalTerminal,
   openSftp,
   openTerminal,
+  reopenTerminal,
   probeHostTools,
   prepareProjectByok,
   pruneStaleRunningSessions,
@@ -127,6 +128,7 @@ import { muxSessionName, projectLaunchScript, sleep } from "./projects/launch";
 import { CloseQuestionDialog } from "./sessions/CloseQuestionDialog";
 import { ClosedTabToast, type TabNote } from "./sessions/ClosedTabToast";
 import { HostSessionsDialog } from "./sessions/HostSessionsDialog";
+import { MissedOutputDialog } from "./sessions/MissedOutputDialog";
 import type { CloseWish, Seen } from "./sessions/closeDecision";
 import { type OpenQuestion, TabCloser, UNDO_MS } from "./sessions/closeTabs";
 import {
@@ -147,6 +149,7 @@ import { HostKeyPrompts } from "./sessions/hostKeyPrompts";
 import { type PaneActionId, paneDot } from "./sessions/paneStatus";
 import { type PaneView, paneViews, viewOf } from "./sessions/paneView";
 import { seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
+import { type MissedOutput, type Reconnecting, reconnectInPlace } from "./sessions/reconnect";
 import {
   type NewPane,
   type Pane,
@@ -194,6 +197,7 @@ import {
   shouldUseNativeMetal,
 } from "./terminal/nativeMetal";
 import { deliverBlockEvent } from "./terminal/blockEvents";
+import { pushNotice } from "./terminal/notices";
 import { injectShellText } from "./terminal/inject";
 import { wireNativeEngine } from "./terminal/nativeWiring";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
@@ -242,6 +246,9 @@ interface ProjectLaunch {
 }
 
 const LOCAL_COLOR = "#8B8B8B";
+
+/** How long "Load missed output" is offered, counted while the terminal is seen. */
+const MISSED_OFFER_MS = 5 * 60_000;
 
 /**
  * A tmux session of its own for a new terminal on a host: the shell lives
@@ -488,6 +495,11 @@ function Workspace({
   // Terminals that have just reattached to a tmux session and do not know yet
   // what their pane is doing.
   const reattachSeeds = useRef(new Map<string, ReattachSeeding>());
+  /** Terminals that go on with a new connection and are being brought up to date. */
+  const reconnects = useRef(new Map<string, Reconnecting>());
+  /** When each session's shell was first seen. Another one is younger than that. */
+  const shellsSince = useRef(new Map<string, number>());
+  const [missedOutput, setMissedOutput] = useState<MissedOutput & { sessionId: string }>();
   const transcripts = useRef(new Map<string, string>());
   const lastExitCodes = useRef(new Map<string, number>());
   const [openingFilesHostId, setOpeningFilesHostId] = useState<string>();
@@ -714,6 +726,7 @@ function Workspace({
       hostKeyPrompts.clear();
       closer.cancel();
       setSessionsHost(undefined);
+      setMissedOutput(undefined);
       setTabNote(undefined);
       setEditor(undefined);
       setImportOpen(false);
@@ -925,9 +938,15 @@ function Workspace({
 
   /**
    * Starts to listen to a session. With a project, what its last terminal
-   * showed is written first, and the new output after it.
+   * showed is written first, and the new output after it. With `inPlace` the
+   * terminal has what its last connection brought, and that decides when it
+   * gets what the new one brings.
    */
-  async function attachOutput(sessionId: string, projectId?: string): Promise<void> {
+  async function attachOutput(
+    sessionId: string,
+    projectId?: string,
+    inPlace?: (deliver: (event: TerminalEvent) => void) => Reconnecting,
+  ): Promise<void> {
     const pending: TerminalEvent[] = [];
     let ready = !projectId;
 
@@ -1036,12 +1055,15 @@ function Workspace({
       }
     };
 
+    if (inPlace) reconnects.current.set(sessionId, inPlace(handle));
     store.events.listen(sessionId, (event) => {
       if (!ready) {
         pending.push(event);
         return;
       }
-      handle(event);
+      const reconnecting = reconnects.current.get(sessionId);
+      if (reconnecting) reconnecting.take(event);
+      else handle(event);
     });
 
     if (projectId) {
@@ -1148,6 +1170,7 @@ function Workspace({
         if (!isLive(sessionId)) return;
         paneSizes.current.set(paneId, { cols, rows });
         saveLastPtySize(cols, rows);
+        reconnects.current.get(sessionId)?.resized({ cols, rows });
         if (!useNative) {
           void resizeTerminal(sessionId, cols, rows);
         }
@@ -1716,15 +1739,26 @@ function Workspace({
   async function openSession(pane: Pane): Promise<Opened> {
     const t0 = performance.now();
     const size = paneSizes.current.get(pane.id) ?? readLastPtySize();
-    const nativeOpts = await resolveNativeOpenOpts();
-    const native = nativeOpts.nativeEngine;
+    let nativeOpts = await resolveNativeOpenOpts();
+    let native = nativeOpts.nativeEngine;
     if (pane.projectId) return openProjectSession(pane, size, nativeOpts);
     if (pane.kind === "local") {
       const sessionId = await openLocalTerminal(size.cols, size.rows, undefined, nativeOpts);
       setSessionLocal(sessionId, true);
       return { sessionId, native, multiplexed: false, size };
     }
-    const opened = await openTerminal(pane.hostId, size.cols, size.rows, pane.muxName, nativeOpts);
+    // A pane whose connection was lost asks for the session it shows, and for
+    // the engine that draws it.
+    const last = pane.everConnected ? pane.sessionId : undefined;
+    if (last && pane.muxName) {
+      native = isNativeMetalSession(last);
+      nativeOpts = { nativeEngine: native, nativeConfig: nativeOpts.nativeConfig };
+      if (native) nativeOpts.nativeConfig ??= currentNativeTerminalConfig();
+    }
+    const opened =
+      last && pane.muxName
+        ? await reopenTerminal(last, pane.hostId, size, pane.muxName, nativeOpts)
+        : await openTerminal(pane.hostId, size.cols, size.rows, pane.muxName, nativeOpts);
     setSessionLocal(opened.sessionId, false);
     console.info(
       `[tethra-open] ${pane.title} open_terminal ${(performance.now() - t0).toFixed(0)}ms`,
@@ -1744,12 +1778,33 @@ function Workspace({
 
   function showSession(pane: Pane, opened: Opened): void {
     const { sessionId, size } = opened;
-    wireTerminal(pane.id, sessionId, opened.native);
+    const kept = sessionId === pane.sessionId;
+    if (!kept) {
+      wireTerminal(pane.id, sessionId, opened.native);
+      shellsSince.current.set(sessionId, Date.now());
+    }
     // What it prints is drawn for this size. A pane that is not on the page,
     // behind a zoomed one for instance, is not measured before it is seen.
     getTerminalInstance(sessionId)?.resize(size.cols, size.rows);
     paneSizes.current.set(pane.id, size);
     if (opened.multiplexed) setSessionMultiplexed(sessionId, true);
+    if (kept && !opened.native) {
+      void attachOutput(sessionId, undefined, (deliver) =>
+        reconnectInPlace(sessionId, {
+          shellSince: shellsSince.current.get(sessionId) ?? Date.now(),
+          size,
+          deliver,
+          isLive: () => isLive(sessionId),
+          onNewShell: () => shellsSince.current.set(sessionId, Date.now()),
+          onMissed: (missed) => offerMissedOutput(sessionId, missed),
+          onSettled: () => reconnects.current.delete(sessionId),
+        }),
+      );
+      return;
+    }
+    // The native engine keeps its history by itself, under the same id. tmux
+    // draws over the screen it shows, or below it: nothing is lost, and one
+    // screen may stand there twice. Its rows cannot be compared from here.
     if (pane.muxName && (pane.restored || pane.everConnected) && getTerminalBlocksUi()) {
       // Reattach (restore/reconnect): tmux redraws the screen and replays no
       // shell mark, so the host is asked what the pane is doing. Nothing is
@@ -1762,6 +1817,21 @@ function Workspace({
       reattachSeeds.current.set(sessionId, seeding);
     }
     void attachOutput(sessionId, pane.projectId);
+  }
+
+  /** Says above the terminal what its divider says, and offers to make up for it. */
+  function offerMissedOutput(sessionId: string, missed: MissedOutput): void {
+    pushNotice({
+      sessionId,
+      key: "missed-output",
+      tone: "info",
+      text: "Output may be missing from the time without a connection.",
+      action: {
+        label: "Load missed output",
+        run: () => setMissedOutput({ sessionId, ...missed }),
+      },
+      ttlMs: MISSED_OFFER_MS,
+    });
   }
 
   function sessionShown(pane: Pane, opened: Opened): void {
@@ -1802,6 +1872,9 @@ function Workspace({
     if (!sessionId) return;
     if (!store.getState().panes[pane.id]) paneSizes.current.delete(pane.id);
     reattachSeeds.current.get(sessionId)?.cancel();
+    reconnects.current.get(sessionId)?.cancel();
+    shellsSince.current.delete(sessionId);
+    setMissedOutput((current) => (current?.sessionId === sessionId ? undefined : current));
     transcripts.current.delete(sessionId);
     lastExitCodes.current.delete(sessionId);
     ptyToRunning.current.delete(sessionId);
@@ -3246,6 +3319,10 @@ function Workspace({
           onEnd={(name) => endHostSession(sessionsHost.id, name)}
           onClose={() => setSessionsHost(undefined)}
         />
+      )}
+
+      {missedOutput && (
+        <MissedOutputDialog missed={missedOutput} onClose={() => setMissedOutput(undefined)} />
       )}
 
       <CommandPalette

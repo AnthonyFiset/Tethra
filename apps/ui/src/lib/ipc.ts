@@ -1162,6 +1162,40 @@ export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
   return invoke("mux_pane_state", { sessionId });
 }
 
+/**
+ * Connects a terminal to its tmux session again after its connection was lost.
+ * It keeps the id it had (`sessionId`), so everything that goes by the id
+ * stays as it is. An answer with another id is possible as well: then nothing
+ * of the old session is taken over, as with `openTerminal`.
+ */
+export function reopenTerminal(
+  sessionId: string,
+  hostId: string,
+  size: { cols: number; rows: number },
+  muxSession: string,
+  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+): Promise<OpenTerminalResultDto> {
+  return invoke<OpenTerminalResultDto>("open_terminal", {
+    hostId,
+    cols: size.cols,
+    rows: size.rows,
+    muxSession,
+    nativeEngine: opts?.nativeEngine ?? false,
+    nativeConfig: opts?.nativeConfig ?? null,
+    sessionId,
+  });
+}
+
+/**
+ * The newest lines that the tmux session behind a terminal has kept, down to
+ * the bottom of its screen, oldest first. They are text: the backend lets no
+ * control character through. Asked beside the PTY, and only for a user who
+ * wants to see them. Rejects when the host has nothing to show.
+ */
+export function muxKeptOutput(sessionId: string): Promise<string[]> {
+  return invoke<string[]>("mux_kept_output", { sessionId });
+}
+
 export type MuxSessionDto = import("./generated/MuxSessionDto").MuxSessionDto;
 
 /**

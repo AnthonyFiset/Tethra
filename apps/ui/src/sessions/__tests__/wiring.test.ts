@@ -80,6 +80,7 @@ test("a terminal has the size its session was opened with before anything is wri
   const show = body("showSession");
   const sized = show.indexOf("getTerminalInstance(sessionId)?.resize(size.cols, size.rows);");
   assert.ok(sized > show.indexOf("wireTerminal("), "once it is there");
+  assert.equal(show.lastIndexOf("getTerminalInstance("), show.indexOf("getTerminalInstance("));
   assert.ok(sized < show.indexOf("attachOutput("), "and before its output");
   assert.match(show, /paneSizes\.current\.set\(pane\.id, size\);/);
 });
@@ -148,4 +149,39 @@ test("a host is asked for its sessions only by the dialog the user opens", () =>
   const dialog = readFileSync(path.join("apps", "ui", "src", "sessions", "HostSessionsDialog.tsx"), "utf8");
   assert.equal(dialog.match(/listMuxSessions\(/g)?.length, 1);
   assert.doesNotMatch(dialog, /setInterval|setTimeout|addEventListener/);
+});
+
+test("a pane that gets its session back keeps its terminal, and nothing is typed into it", () => {
+  const open = body("openSession");
+  assert.match(open, /const last = pane\.everConnected \? pane\.sessionId : undefined;/);
+  assert.match(open, /\? await reopenTerminal\(last, pane\.hostId, size, pane\.muxName, nativeOpts\)/);
+  assert.match(open, /native = isNativeMetalSession\(last\);/, "with the engine it has");
+  const show = body("showSession");
+  assert.match(show, /const kept = sessionId === pane\.sessionId;\s*if \(!kept\) \{\s*wireTerminal\(/);
+  // The native engine draws by itself: its output never comes here to be held.
+  assert.match(show, /if \(kept && !opened\.native\) \{\s*void attachOutput\(sessionId, undefined, \(deliver\) =>/);
+  assert.match(show, /onMissed: \(missed\) => offerMissedOutput\(sessionId, missed\)/);
+  const reconnect = readFileSync(path.join("apps", "ui", "src", "sessions", "reconnect.ts"), "utf8");
+  for (const text of [show, reconnect]) {
+    assert.doesNotMatch(text, /sendTerminalInput|terminalInput|\.input\(|\.paste\(|onData/);
+  }
+});
+
+test("a connection that is being caught up with ends with its pane, and hears of its size", () => {
+  assert.match(body("forgetSession"), /reconnects\.current\.get\(sessionId\)\?\.cancel\(\);/);
+  const resize = body("wireTerminal");
+  const told = resize.indexOf("reconnects.current.get(sessionId)?.resized({ cols, rows });");
+  assert.ok(told > 0 && told < resize.indexOf("resizeTerminal("), "before tmux draws for it");
+  const lock = app.slice(app.indexOf('store.dispatch({ t: "lock" })'));
+  assert.match(lock.slice(0, lock.indexOf("} else {")), /setMissedOutput\(undefined\);/);
+});
+
+test("missed output is asked for by the dialog alone, and is never written to a terminal", () => {
+  assert.doesNotMatch(app, /muxKeptOutput/);
+  const dialog = readFileSync(path.join("apps", "ui", "src", "sessions", "MissedOutputDialog.tsx"), "utf8");
+  assert.equal(dialog.match(/muxKeptOutput\(/g)?.length, 1);
+  assert.match(dialog, /lines\.map\(\(line\) => displaySafe\(line, LINE_MAX\)\)/);
+  assert.doesNotMatch(dialog, /writeTerminal|dangerouslySetInnerHTML|getTerminalInstance/);
+  // The user asks for it: it is not fetched with the notice.
+  assert.match(body("offerMissedOutput"), /run: \(\) => setMissedOutput\(/);
 });

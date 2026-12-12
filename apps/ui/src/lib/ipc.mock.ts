@@ -1981,6 +1981,7 @@ const UNKNOWN_PANE: PaneStateDto = {
   size: [0, 0],
   historySize: 0,
   sessionCreated: 0,
+  sessionAge: null,
   bracketedPaste: null,
   shellMarks: false,
 };
@@ -2006,6 +2007,34 @@ export function mockSetPaneState(
 ): void {
   if (answer === null) paneAnswers.delete(sessionId);
   else paneAnswers.set(sessionId, answer);
+}
+
+/** What the next connection of a session draws first, as bytes in base64. */
+const redraws = new Map<string, string[]>();
+
+/** The mock host keeps every session, and draws what a test has given it. */
+export async function reopenTerminal(
+  sessionId: string,
+  hostId: string,
+  size: { cols: number; rows: number },
+  muxSession: string,
+): Promise<OpenTerminalResultDto> {
+  if (!redraws.has(sessionId)) return openTerminal(hostId, size.cols, size.rows, muxSession);
+  const drawn = redraws.get(sessionId) ?? [];
+  redraws.delete(sessionId);
+  hostSessions.add(sessionId);
+  lastTerminalSession = sessionId;
+  // Marks and all, as a read of the backend.
+  const feed = (window as unknown as { __tethraFeedB64: (b64: string) => boolean }).__tethraFeedB64;
+  queueMicrotask(() => drawn.forEach(feed));
+  return { sessionId, agentForward: "off", agentForwardHint: null };
+}
+
+const keptOutput = new Map<string, string[]>();
+
+export function muxKeptOutput(sessionId: string): Promise<string[]> {
+  const kept = keptOutput.get(sessionId);
+  return kept ? Promise.resolve([...kept]) : Promise.reject(new Error("the host has nothing to show"));
 }
 
 export type MuxSessionDto = import("./generated/MuxSessionDto").MuxSessionDto;
@@ -2091,6 +2120,11 @@ if (typeof window !== "undefined") {
   };
   /** What a terminal's machine says runs in it, and the sessions of a host. */
   w.__tethraPaneState = mockSetPaneState;
+  /** What tmux draws when the session gets its next connection, and what it has kept. */
+  w.__tethraRedraw = (sessionId: string, drawn: string[], kept?: string[]) => {
+    redraws.set(sessionId, drawn);
+    if (kept) keptOutput.set(sessionId, kept);
+  };
   w.__tethraMuxSessions = (hostId: string, answer: MuxSessionDto[] | string) =>
     muxSessions.set(hostId, typeof answer === "string" ? new Error(answer) : answer);
   /** Every list the app asked a host for and every session it ended, in order. */
