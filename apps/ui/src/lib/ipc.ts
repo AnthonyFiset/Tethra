@@ -512,7 +512,9 @@ export type NativeTerminalUiEvent =
   | { kind: "gitBranch"; sessionId: string; branch: string }
   | { kind: "action"; sessionId: string; action: NativeTerminalAction }
   /** The session's view stopped drawing; its terminal state is intact. */
-  | { kind: "renderFault"; sessionId: string };
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -614,16 +616,6 @@ export function nativeTerminalUpdateConfig(
   config: NativeTerminalConfig,
 ): Promise<void> {
   return invoke<void>("native_terminal_update_config", { config });
-}
-
-export function nativeTerminalPaste(
-  sessionId: string,
-  text?: string,
-): Promise<void> {
-  return invoke<void>("native_terminal_paste", {
-    sessionId,
-    text: text ?? null,
-  });
 }
 
 export function nativeTerminalGetSelection(sessionId: string): Promise<string> {
@@ -1233,6 +1225,25 @@ export function nativeTerminalPasteChecked(
     confirmed,
   });
 }
+
+/**
+ * Waits until the PTY has taken all that was sent to it from a native
+ * terminal so far: keys, and pastes that were answered with `sent`. It
+ * rejects with the reason when the PTY did not take the last of it.
+ */
+export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
+  return invoke<void>("native_terminal_input_written", { sessionId });
+}
+
+/**
+ * The native terminal event that says why input did not reach the PTY. It
+ * comes once, and again only when input has got through in between.
+ */
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
 
 /** What programs in a terminal may do with the clipboard through OSC 52. */
 export type NativeOsc52Policy = "off" | "write" | "readWrite";

@@ -92,7 +92,12 @@ impl Dimensions for GridSize {
     }
 }
 
-/// Side-effect events collected while feeding PTY bytes into the VT engine.
+/// What came of a step of the VT engine, such as feeding it PTY bytes: what
+/// programs asked for, and whether the screen is another one.
+///
+/// Every step that lets the parser read on hands out all that the parser
+/// came across. Nothing stays behind for the next one, which can be a long
+/// time off while a program waits for its reply.
 #[derive(Debug, Default)]
 pub struct VtFeedOutcome {
     pub dirty: bool,
@@ -116,7 +121,7 @@ type ClipboardReply = std::sync::Arc<dyn Fn(&str) -> String + Sync + Send>;
 /// clipboard is not the engine's to read: whoever holds it makes the reply.
 #[derive(Clone)]
 pub struct ClipboardRead {
-    /// How many of the feed's replies to the PTY were asked for before it.
+    /// How many of the replies it comes with were asked for before it.
     pub after: usize,
     /// What the program put on the clipboard before it asked, in the same
     /// output. The answer is made after it is there.
@@ -681,50 +686,51 @@ impl TerminalEngine {
             outcome.dirty = true;
         }
 
-        // Collect side effects from alacritty_terminal EventListener.
-        {
-            let mut st = self.proxy.inner.lock();
-            if !st.pty_writes.is_empty() {
-                outcome.pty_writes = std::mem::take(&mut st.pty_writes);
-            }
-            if st.clipboard_store.is_some() {
-                outcome.clipboard_store = st.clipboard_store.take();
-            }
-            outcome.clipboard_notices = std::mem::take(&mut st.clipboard_notices);
-            if let Some(read) = st.clipboard_read.take() {
-                outcome.clipboard_read = Some(ClipboardRead {
-                    after: read.after.min(outcome.pty_writes.len()),
-                    copied_before: read.copied_before,
-                    prompt_epoch: self.prompt_epoch,
-                    reply: read.reply,
-                });
-            }
-            if st.title.is_some() {
-                outcome.title = st.title.take();
-            }
-            if st.bell {
-                outcome.bell = true;
-                st.bell = false;
-            }
-        }
-
+        self.hand_out(&mut outcome);
         if outcome.dirty && !self.search_query.is_empty() {
             self.recompute_search();
         }
         outcome
     }
 
-    /// Flush buffered DEC 2026 sync output if the safety deadline expired.
-    pub fn flush_stale_sync(&mut self) -> bool {
-        if self.in_sync
+    /// Puts into `outcome` what the parser came across since the last time:
+    /// replies, requests to the clipboard, a title, a bell.
+    fn hand_out(&mut self, outcome: &mut VtFeedOutcome) {
+        let mut st = self.proxy.inner.lock();
+        outcome.pty_writes = std::mem::take(&mut st.pty_writes);
+        outcome.clipboard_store = st.clipboard_store.take();
+        outcome.clipboard_notices = std::mem::take(&mut st.clipboard_notices);
+        outcome.clipboard_read = st.clipboard_read.take().map(|read| ClipboardRead {
+            after: read.after.min(outcome.pty_writes.len()),
+            copied_before: read.copied_before,
+            prompt_epoch: self.prompt_epoch,
+            reply: read.reply,
+        });
+        outcome.title = st.title.take();
+        outcome.bell = std::mem::take(&mut st.bell);
+    }
+
+    /// What came of a step that fed nothing.
+    fn outcome(&mut self, dirty: bool) -> VtFeedOutcome {
+        let mut outcome = VtFeedOutcome {
+            dirty,
+            ..VtFeedOutcome::default()
+        };
+        self.hand_out(&mut outcome);
+        outcome
+    }
+
+    /// Lets go of a DEC 2026 frame whose time is up.
+    #[must_use = "programs wait for the replies in it"]
+    pub fn flush_stale_sync(&mut self) -> VtFeedOutcome {
+        let due = self.in_sync
             && self
                 .sync_started_at
-                .is_some_and(|t| t.elapsed() >= SYNC_UPDATE_TIMEOUT)
-        {
+                .is_some_and(|t| t.elapsed() >= SYNC_UPDATE_TIMEOUT);
+        if due {
             self.flush_sync_buffer(true);
-            return true;
         }
-        false
+        self.outcome(due)
     }
 
     fn flush_sync_buffer(&mut self, force_close: bool) {
@@ -746,7 +752,11 @@ impl TerminalEngine {
     /// bracketed paste is on, or comes on later without being asked for
     /// again, it was that program's output that switched it on, and the shell
     /// now reading may not know the mode at all.
-    pub fn recover_at_prompt_boundary(&mut self) -> bool {
+    ///
+    /// What a frame held back until now gets no reply: the program that asked
+    /// is gone, and the reply would be typed at the prompt.
+    #[must_use = "what a program copied is in it"]
+    pub fn recover_at_prompt_boundary(&mut self) -> VtFeedOutcome {
         let mut changed = false;
         if self.in_sync {
             self.flush_sync_buffer(true);
@@ -771,17 +781,14 @@ impl TerminalEngine {
         // began gives the trust back.
         self.paste_mode_unvouched = true;
         self.prompt_epoch = self.prompt_epoch.wrapping_add(1);
-        // A read that was asked for before this prompt and has not been
-        // handed out yet is not answered: the program that asked is gone.
-        // What it had copied before it asked is still copied.
-        {
-            let mut st = self.proxy.inner.lock();
-            let dropped = st.clipboard_read.take();
-            if st.clipboard_store.is_none() {
-                st.clipboard_store = dropped.and_then(|read| read.copied_before);
-            }
+        let mut outcome = self.outcome(changed);
+        outcome.pty_writes.clear();
+        // What was copied before a read that is not answered is still copied.
+        let unanswered = outcome.clipboard_read.take();
+        if outcome.clipboard_store.is_none() {
+            outcome.clipboard_store = unanswered.and_then(|read| read.copied_before);
         }
-        changed
+        outcome
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) -> bool {
@@ -806,7 +813,8 @@ impl TerminalEngine {
         self.term.scroll_display(Scroll::Bottom);
     }
 
-    pub fn clear_scrollback(&mut self) {
+    #[must_use = "programs wait for the replies in it"]
+    pub fn clear_scrollback(&mut self) -> VtFeedOutcome {
         self.flush_sync_buffer(true);
         if !self.in_alt_screen() {
             let cur_row = self.term.grid().cursor.point.line.0;
@@ -827,9 +835,11 @@ impl TerminalEngine {
         self.term.selection = None;
         self.search_matches.clear();
         self.search_active = None;
+        self.outcome(true)
     }
 
-    pub fn reset(&mut self) {
+    #[must_use = "programs wait for the replies in it"]
+    pub fn reset(&mut self) -> VtFeedOutcome {
         self.flush_sync_buffer(true);
         self.inspector.reset();
         self.processor.advance(&mut self.term, b"\x1bc");
@@ -837,6 +847,7 @@ impl TerminalEngine {
         self.term.selection = None;
         self.search_matches.clear();
         self.search_active = None;
+        self.outcome(true)
     }
 
     // ── Selection ──────────────────────────────────────────────────────────
@@ -1404,7 +1415,7 @@ mod tests {
             if is_boundary(at) {
                 let end = at + stream[at..].iter().position(|&b| b == 0x07).expect("BEL") + 1;
                 eng.feed(&stream[fed..end]);
-                eng.recover_at_prompt_boundary();
+                let _ = eng.recover_at_prompt_boundary();
                 fed = end;
                 at = end;
             } else {
@@ -1499,7 +1510,7 @@ mod tests {
             feed_with_prompt_boundaries(&mut cleared, PROMPT_MARKS);
             cleared.feed(b"$ ");
             two_lines_are_asked_about(&cleared, "at the prompt");
-            cleared.clear_scrollback();
+            let _ = cleared.clear_scrollback();
             assert_eq!(cleared.paste_target(), UNBRACKETED, "after a clear");
             two_lines_are_asked_about(&cleared, "after a clear");
 
@@ -1521,7 +1532,7 @@ mod tests {
         split.feed(b"done\r\n");
         feed_with_prompt_boundaries(&mut split, PROMPT_MARKS);
         split.feed(b"$ ");
-        split.clear_scrollback();
+        let _ = split.clear_scrollback();
         assert_eq!(split.paste_target(), UNBRACKETED, "split over reads");
         two_lines_are_asked_about(&split, "split over reads");
 
@@ -1531,7 +1542,7 @@ mod tests {
         feed_with_prompt_boundaries(&mut zsh, held_back[0]);
         feed_with_prompt_boundaries(&mut zsh, PROMPT_MARKS);
         zsh.feed(b"% \x1b[?2004h");
-        zsh.clear_scrollback();
+        let _ = zsh.clear_scrollback();
         assert_eq!(
             zsh.paste_target(),
             PasteTarget {
@@ -1564,7 +1575,7 @@ mod tests {
         // A reset clears the mode and what was held against it.
         feed_with_prompt_boundaries(&mut unmarked, PROMPT_MARKS);
         assert_eq!(unmarked.paste_target(), UNBRACKETED);
-        unmarked.reset();
+        let _ = unmarked.reset();
         assert_eq!(
             unmarked.paste_target(),
             PasteTarget {
@@ -1786,7 +1797,7 @@ mod tests {
         }
         // A reset of the terminal is not a change of the setting.
         eng.set_osc52_policy(Osc52Policy::Off);
-        eng.reset();
+        let _ = eng.reset();
         assert_eq!(eng.osc52_policy(), Osc52Policy::Off);
     }
 
@@ -1834,7 +1845,7 @@ mod tests {
 
         // A request counts for the prompt it was collected under.
         assert_eq!(eng.prompt_epoch(), 0);
-        eng.recover_at_prompt_boundary();
+        let _ = eng.recover_at_prompt_boundary();
         assert_eq!(eng.prompt_epoch(), 1);
         let out = eng.feed(b"\x1b]52;c;?\x07");
         assert_eq!(out.clipboard_read.map(|read| read.prompt_epoch), Some(1));
@@ -1843,10 +1854,10 @@ mod tests {
         // here it sits in a synchronized update that the prompt cuts short.
         let held = eng.feed(b"\x1b[?2026h\x1b]52;c;?\x07");
         assert!(held.clipboard_read.is_none());
-        eng.recover_at_prompt_boundary();
-        let out = eng.feed(b"$ ");
-        assert!(out.clipboard_read.is_none());
-        assert!(out.pty_writes.is_empty());
+        for out in [eng.recover_at_prompt_boundary(), eng.feed(b"$ ")] {
+            assert!(out.clipboard_read.is_none());
+            assert!(out.pty_writes.is_empty());
+        }
     }
 
     #[test]
@@ -1871,10 +1882,11 @@ mod tests {
             ([&copy("f"), READ, &copy("g")].concat(), "g"),
         ] {
             eng.feed(&[b"\x1b[?2026h", held.as_slice()].concat());
-            eng.recover_at_prompt_boundary();
-            let out = eng.feed(b"$ ");
+            let out = eng.recover_at_prompt_boundary();
             assert!(out.clipboard_read.is_none());
             assert_eq!(out.clipboard_store.as_deref(), Some(copied));
+            let next = eng.feed(b"$ ");
+            assert!(next.clipboard_read.is_none() && next.clipboard_store.is_none());
         }
 
         // A refused read takes nothing with it.
@@ -1898,25 +1910,25 @@ mod tests {
             eng.set_osc52_policy(Osc52Policy::ReadWrite);
             // The prompt count of every read that is handed out.
             let mut owed = Vec::new();
-            let mut feed = |eng: &mut TerminalEngine, bytes: &[u8]| {
-                owed.extend(eng.feed(bytes).clipboard_read.map(|read| read.prompt_epoch));
+            let mut note = |out: VtFeedOutcome| {
+                owed.extend(out.clipboard_read.map(|read| read.prompt_epoch));
             };
-            feed(&mut eng, output);
-            feed(&mut eng, b"\x1b]133;D;0\x07");
-            eng.recover_at_prompt_boundary();
-            feed(&mut eng, b"\x1b]133;A\x07");
-            eng.recover_at_prompt_boundary();
+            note(eng.feed(output));
+            note(eng.feed(b"\x1b]133;D;0\x07"));
+            note(eng.recover_at_prompt_boundary());
+            note(eng.feed(b"\x1b]133;A\x07"));
+            note(eng.recover_at_prompt_boundary());
             // The prompt is drawn under the output, not held with it.
-            feed(&mut eng, b"$ ");
+            note(eng.feed(b"$ "));
             assert!(
                 eng.recent_text(24).contains("shown"),
                 "the screen is behind"
             );
             // Nothing is left for a clear, or a flood of output, to let go.
-            eng.clear_scrollback();
-            feed(&mut eng, b"x");
+            note(eng.clear_scrollback());
+            note(eng.feed(b"x"));
             for _ in 0..3 {
-                feed(&mut eng, &vec![b'x'; 1024 * 1024]);
+                note(eng.feed(&vec![b'x'; 1024 * 1024]));
             }
             // A read asked for before the prompt is not answered at it: the
             // reply would be typed into the shell.
@@ -1924,6 +1936,73 @@ mod tests {
                 owed.iter().all(|&epoch| epoch != eng.prompt_epoch()),
                 "a read from before the prompt is owed at it: {owed:?}"
             );
+        }
+    }
+
+    #[test]
+    fn letting_go_of_a_frame_hands_out_what_was_asked_in_it() {
+        // Two questions with a copy and a read of the clipboard in between.
+        let asks = [
+            b"\x1b[?2026h\x1b[5n".as_slice(),
+            &osc52("c", b"new"),
+            b"\x1b]52;c;?\x07\x1b[c",
+        ]
+        .concat();
+        type LetGo = fn(&mut TerminalEngine) -> VtFeedOutcome;
+        let ways: [(&str, LetGo); 3] = [
+            ("its time is up", |eng| {
+                eng.sync_started_at = Some(Instant::now() - SYNC_UPDATE_TIMEOUT);
+                eng.flush_stale_sync()
+            }),
+            ("a clear", TerminalEngine::clear_scrollback),
+            ("a reset", TerminalEngine::reset),
+        ];
+        for (way, let_go) in ways {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.set_osc52_policy(Osc52Policy::ReadWrite);
+            let held = eng.feed(&asks);
+            assert!(held.pty_writes.is_empty() && !held.dirty, "{way}");
+
+            let out = let_go(&mut eng);
+            assert!(out.dirty, "{way}");
+            assert_eq!(
+                out.pty_writes,
+                [b"\x1b[0n".to_vec(), b"\x1b[?6c".to_vec()],
+                "{way}"
+            );
+            let read = out.clipboard_read.expect("the read is allowed");
+            assert_eq!(read.after, 1, "{way}: it was asked after one question");
+            assert_eq!(read.copied_before.as_deref(), Some("new"), "{way}");
+
+            // Nothing of it is left for the output that comes next.
+            let next = eng.feed(b"x");
+            assert!(next.pty_writes.is_empty(), "{way}");
+            assert!(next.clipboard_read.is_none(), "{way}");
+        }
+
+        // A frame whose time is not up yet stays held.
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(&asks);
+        let early = eng.flush_stale_sync();
+        assert!(!early.dirty && early.pty_writes.is_empty());
+    }
+
+    #[test]
+    fn a_prompt_drops_the_replies_to_what_a_frame_held_back() {
+        // Held by this engine, and held by the parser alone.
+        let held_back: [&[u8]; 2] = [
+            b"\x1b[?2026h\x1b[5n\x1b[c",
+            b"\x1b[?2026h\x1b[?25;2026l\x1b[5n\x1b[c",
+        ];
+        for output in held_back {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            assert!(eng.feed(output).pty_writes.is_empty());
+            assert!(eng.feed(b"\x1b]133;D;0\x07").pty_writes.is_empty());
+            for out in [eng.recover_at_prompt_boundary(), eng.feed(b"$ ")] {
+                assert!(out.pty_writes.is_empty(), "a reply is typed at the prompt");
+            }
+            // The next program's questions are answered as ever.
+            assert_eq!(eng.feed(b"\x1b[5n").pty_writes, [b"\x1b[0n".to_vec()]);
         }
     }
 
@@ -1940,7 +2019,7 @@ mod tests {
         eng.feed(b"\x1b[?1049h");
         assert!(eng.in_alt_screen());
         eng.feed(b"\x1b[?2026hstuck");
-        assert!(eng.recover_at_prompt_boundary());
+        assert!(eng.recover_at_prompt_boundary().dirty);
         assert!(!eng.in_alt_screen());
     }
 
@@ -1948,7 +2027,7 @@ mod tests {
     fn clear_scrollback_keeps_active_prompt_row_at_top() {
         let mut eng = TerminalEngine::with_defaults(80, 24);
         eng.feed(b"line1\r\nline2\r\nroot@ubuntu:~# typed");
-        eng.clear_scrollback();
+        let _ = eng.clear_scrollback();
         assert_eq!(eng.recent_text(24), "root@ubuntu:~# typed");
         let snap = eng.snapshot(true, true);
         assert_eq!(snap.history_size, 0);

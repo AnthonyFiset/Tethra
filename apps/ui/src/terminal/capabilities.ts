@@ -48,8 +48,8 @@ export interface TerminalCaps {
 export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
   // The terminal itself
   optionKey: false,
-  osc52: false,
-  confirmPaste: false,
+  osc52: true,
+  confirmPaste: true,
   linkOpen: false,
   bell: false,
   screenReaderMode: false,

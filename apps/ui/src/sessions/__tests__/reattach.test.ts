@@ -344,7 +344,10 @@ test("reattaching writes nothing to the PTY, whatever the pane is doing", async 
 test("the reattach code has no way to write to a PTY", () => {
   const source = readFileSync(path.join("apps", "ui", "src", "sessions", "reattach.ts"), "utf8");
   const imports = source.match(/^import .*$/gm) ?? [];
-  assert.deepEqual(imports, ['import { muxPaneState, type PaneStateDto } from "../lib/ipc";']);
+  assert.deepEqual(imports, [
+    'import { muxPaneState, type PaneStateDto } from "../lib/ipc";',
+    'import { seedPromptState } from "../terminal/blocks";',
+  ]);
   assert.doesNotMatch(source, /sendTerminalInput|sendNativeTerminalInput|invoke\(/);
 });
 

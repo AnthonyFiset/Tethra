@@ -28,7 +28,7 @@ mod probe {
 
     use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
     use objc2::{class, msg_send, sel};
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use terminal_metal::{
         Clipboard, ClipboardNotice, NativeTerminalAction, NativeTerminalConfig,
         NativeTerminalEvent, NativeTerminalManager, PasteOutcome, PasteReason, TerminalRect,
@@ -138,6 +138,50 @@ mod probe {
         }
     }
 
+    const NS_EVENT_TYPE_KEY_DOWN: usize = 10;
+    const SHIFT: usize = 1 << 17;
+    const COMMAND: usize = 1 << 20;
+    /// Key codes: the place of a key on the keyboard.
+    const KEY_V: u16 = 9;
+    const KEY_X: u16 = 7;
+    const KEY_PERIOD: u16 = 47;
+
+    /// Presses a key in `window` and hands it out as AppKit does: with
+    /// Command held it is offered to the window's views, and goes on to the
+    /// menu bar when none of them takes it. Any other key goes to the first
+    /// responder. True when a view took it.
+    fn press(window: usize, held: usize, key: u16, types: &str) -> bool {
+        press_on_layout(window, held, key, types, types)
+    }
+
+    /// The same for a key that types `alone` when nothing is held with it.
+    fn press_on_layout(window: usize, held: usize, key: u16, types: &str, alone: &str) -> bool {
+        let window = window as *mut AnyObject;
+        let (types, alone) = (NSString::from_str(types), NSString::from_str(alone));
+        unsafe {
+            let number: isize = msg_send![window, windowNumber];
+            let event: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                keyEventWithType: NS_EVENT_TYPE_KEY_DOWN,
+                location: NSPoint::new(0.0, 0.0),
+                modifierFlags: held,
+                timestamp: 0.0f64,
+                windowNumber: number,
+                context: std::ptr::null_mut::<AnyObject>(),
+                characters: &*types,
+                charactersIgnoringModifiers: &*alone,
+                isARepeat: false,
+                keyCode: key
+            ];
+            if held & COMMAND != 0 {
+                return msg_send![window, performKeyEquivalent: event];
+            }
+            let view: *mut AnyObject = msg_send![window, firstResponder];
+            let _: () = msg_send![view, keyDown: event];
+            true
+        }
+    }
+
     /// One such window on each attached screen, with the backing scale it
     /// has there. `hidden_window` always gets the scale of the main display.
     fn hidden_window_per_screen() -> Vec<(usize, f64)> {
@@ -243,6 +287,8 @@ mod probe {
         notices: Arc<Mutex<Vec<ClipboardNotice>>>,
         /// Every time a view said it gained or lost the keyboard.
         keyboard: Arc<Mutex<Vec<&'static str>>>,
+        /// The sessions that were said to be gone.
+        gone: Arc<Mutex<Vec<Uuid>>>,
     }
 
     impl Desk {
@@ -252,8 +298,10 @@ mod probe {
             let actions = Arc::new(Mutex::new(Vec::new()));
             let notices = Arc::new(Mutex::new(Vec::new()));
             let keyboard = Arc::new(Mutex::new(Vec::new()));
+            let gone = Arc::new(Mutex::new(Vec::new()));
             let (sent, asked) = (Arc::clone(&input), Arc::clone(&actions));
             let (told, moved) = (Arc::clone(&notices), Arc::clone(&keyboard));
+            let ended = Arc::clone(&gone);
             let manager = NativeTerminalManager::with_clipboard(
                 move |event| match event {
                     NativeTerminalEvent::Input { data, .. } => sent.lock().unwrap().push(data),
@@ -273,6 +321,9 @@ mod probe {
                     NativeTerminalEvent::Blurred { .. } => {
                         moved.lock().unwrap().push("lost");
                     }
+                    NativeTerminalEvent::Disposed { session_id } => {
+                        ended.lock().unwrap().push(session_id);
+                    }
                     _ => {}
                 },
                 Arc::clone(&clipboard) as Arc<dyn Clipboard>,
@@ -284,6 +335,7 @@ mod probe {
                 actions,
                 notices,
                 keyboard,
+                gone,
             }
         }
 
@@ -348,7 +400,25 @@ mod probe {
         /// The Input events since the last call, each as its bytes.
         fn take_input(&self) -> Vec<Vec<u8>> {
             pump();
+            self.take_input_so_far()
+        }
+
+        /// What was sent up to now. The main thread gets no chance to do what
+        /// it was asked to do later, or what it does every now and then.
+        fn take_input_so_far(&self) -> Vec<Vec<u8>> {
             std::mem::take(&mut *self.input.lock().unwrap())
+        }
+
+        /// The replies among them, each on its own: one Input event can carry
+        /// several. Every reply these checks ask for has one ESC, its first
+        /// byte.
+        fn take_replies(&self) -> Vec<Vec<u8>> {
+            self.take_input()
+                .concat()
+                .split(|byte| *byte == 0x1b)
+                .skip(1)
+                .map(|rest| [b"\x1b", rest].concat())
+                .collect()
         }
 
         fn take_actions(&self) -> Vec<String> {
@@ -448,18 +518,25 @@ mod probe {
             }
         }
 
-        /// The view added to the window last: its frame as `[x, y, width,
-        /// height]` in the content view's coordinates, whose origin is the
-        /// bottom-left corner, and whether it is hidden.
-        fn newest_view(&self) -> Option<([f64; 4], bool)> {
+        /// The view added to the window last, or null.
+        fn last_view(&self) -> *mut AnyObject {
             unsafe {
                 let window = self.window as *mut AnyObject;
                 let content: *mut AnyObject = msg_send![window, contentView];
                 let subviews: *mut AnyObject = msg_send![content, subviews];
-                let view: *mut AnyObject = msg_send![subviews, lastObject];
-                if view.is_null() {
-                    return None;
-                }
+                msg_send![subviews, lastObject]
+            }
+        }
+
+        /// The view added to the window last: its frame as `[x, y, width,
+        /// height]` in the content view's coordinates, whose origin is the
+        /// bottom-left corner, and whether it is hidden.
+        fn newest_view(&self) -> Option<([f64; 4], bool)> {
+            let view = self.last_view();
+            if view.is_null() {
+                return None;
+            }
+            unsafe {
                 let frame: NSRect = msg_send![view, frame];
                 let hidden: bool = msg_send![view, isHidden];
                 Some((
@@ -1128,30 +1205,25 @@ mod probe {
             desk.manager.update_config(NativeTerminalConfig::default());
 
             // A program that asked for bracketed paste itself gets the block
-            // unasked, in pieces of at most 4096 bytes and in order.
+            // unasked. It travels as one message, so nothing that is typed
+            // meanwhile can get into the middle of it.
             let editor = desk.session();
             desk.manager.feed_output(editor, b"\x1b[?2004h");
             let long = format!("{}\n{}\n", "中".repeat(2000), "y".repeat(6000));
             let sent = desk.manager.paste_text(editor, &long, &[]);
-            let pieces = desk.take_input();
-            let joined: Vec<u8> = pieces.concat();
+            let messages = desk.take_input();
             let mut expected = b"\x1b[200~".to_vec();
             expected.extend_from_slice(long.replace('\n', "\r").as_bytes());
             expected.extend_from_slice(b"\x1b[201~");
             self.check(
-                "paste/chunks",
+                "paste/one-message",
                 sent == PasteOutcome::Sent {
                     bytes: expected.len(),
-                } && joined == expected
-                    && pieces.len() == 3
-                    && pieces.iter().all(|piece| piece.len() <= 4096)
-                    && pieces
-                        .iter()
-                        .all(|piece| std::str::from_utf8(piece).is_ok()),
+                } && messages == [expected],
                 format!(
                     "12002 bytes into a program that asked for bracketed paste -> {sent:?} in \
-                     pieces of {:?} bytes, each of them whole characters",
-                    pieces.iter().map(Vec::len).collect::<Vec<_>>()
+                     messages of {:?} bytes",
+                    messages.iter().map(Vec::len).collect::<Vec<_>>()
                 ),
             );
 
@@ -1249,6 +1321,93 @@ mod probe {
                      {no_action:?}"
                 ),
             );
+            desk.clipboard.set(&oversized);
+            self.menu_paste();
+            let (written, actions) = (desk.take_input(), desk.take_actions());
+            self.check(
+                "paste/oversized-context-menu",
+                written.is_empty() && actions == ["paste"],
+                format!(
+                    "menu Paste of a text over the limit wrote {written:?} and asked the app, \
+                     which tells the user, for {actions:?}"
+                ),
+            );
+            desk.clipboard.set("ls -la");
+
+            // Command-V with a key typed right behind it. What can go out at
+            // once has its place before the key. By way of the menu bar and
+            // the app it would come after it.
+            desk.manager.focus(id);
+            pump();
+            desk.take_input();
+            let taken = press(self.window, COMMAND, KEY_V, "v");
+            press(self.window, 0, KEY_X, "x");
+            let (in_turn, no_action) = (desk.take_input(), desk.take_actions());
+            self.check(
+                "paste/from-the-keyboard",
+                taken
+                    && in_turn == [b"\x1b[200~ls -la\x1b[201~".to_vec(), b"x".to_vec()]
+                    && no_action.is_empty(),
+                format!(
+                    "Command-V was taken by the view: {taken}; with a key right behind it, what \
+                     was written: {in_turn:?}; the app was asked for {no_action:?}"
+                ),
+            );
+
+            // Which key it is depends on the layout, and what counts is what
+            // the key types with Command held. Alone the same key can type
+            // another letter, and another key a "v". Its place says nothing.
+            let mut layouts = Vec::new();
+            for (layout, key, types, alone, pastes) in [
+                ("Russian", KEY_V, "v", "\u{43c}", true),
+                ("Greek", KEY_V, "v", "\u{3c9}", true),
+                ("Dvorak", KEY_V, "k", "k", false),
+                ("Dvorak", KEY_PERIOD, "v", "v", true),
+                ("Dvorak – QWERTY ⌘", KEY_V, "v", "k", true),
+                ("Dvorak – QWERTY ⌘", KEY_PERIOD, ".", "v", false),
+            ] {
+                let taken = press_on_layout(self.window, COMMAND, key, types, alone);
+                let written = desk.take_input();
+                let right = taken == pastes && written.len() == usize::from(pastes);
+                layouts.push((right, layout, types, alone, taken, written));
+            }
+            self.check(
+                "paste/on-other-layouts",
+                layouts.iter().all(|(right, ..)| *right),
+                format!(
+                    "right, layout, what the key types with Command and alone, taken, what was \
+                     written: {layouts:?}"
+                ),
+            );
+
+            // Everything else about Command-V stays with the menu bar: the
+            // app asks about the paste, or says what is wrong with it.
+            let mut left = Vec::new();
+            for (what, held, text) in [
+                ("two lines", COMMAND, Some(two_lines)),
+                ("an empty text", COMMAND, Some("")),
+                ("no text", COMMAND, None),
+                ("with Shift", COMMAND | SHIFT, Some("ls -la")),
+            ] {
+                *desk.clipboard.text.lock().unwrap() = text.map(str::to_string);
+                let taken = press(self.window, held, KEY_V, "v");
+                left.push((what, taken, desk.take_input(), desk.take_actions()));
+            }
+            // The keyboard is elsewhere in the window.
+            unsafe {
+                let nobody = std::ptr::null_mut::<AnyObject>();
+                let _: bool = msg_send![self.window as *mut AnyObject, makeFirstResponder: nobody];
+            }
+            desk.take_input();
+            let taken = press(self.window, COMMAND, KEY_V, "v");
+            left.push(("elsewhere", taken, desk.take_input(), desk.take_actions()));
+            self.check(
+                "paste/left-to-the-menu-bar",
+                left.iter().all(|(_, taken, written, actions)| {
+                    !taken && written.is_empty() && actions.is_empty()
+                }),
+                format!("Command-V: taken, what was written, what the app was asked for: {left:?}"),
+            );
             desk.manager.dispose_all();
             pump();
         }
@@ -1338,16 +1497,185 @@ mod probe {
                 format!("an open frame shows {held:?} at once and {drawn:?} a second later"),
             );
 
+            // The pane with the keyboard is closed. Taking its view away
+            // takes the keyboard from it, but its program is sent nothing:
+            // the session is gone by then.
+            make_key(here);
+            desk.manager.focus(beside);
+            let before = desk.take_keyboard();
+            desk.manager.dispose_session(beside);
+            let closed = desk.take_keyboard();
+            let gone = std::mem::take(&mut *desk.gone.lock().unwrap());
+            desk.manager.dispose_session(beside);
+            let again = std::mem::take(&mut *desk.gone.lock().unwrap());
+            self.check(
+                "keyboard/closing-a-pane",
+                told(&before, &["gained"], "^[I")
+                    && told(&closed, &["lost"], "")
+                    && gone == [beside]
+                    && again.is_empty(),
+                format!(
+                    "a pane with the keyboard: {before:?}; it is closed: {closed:?}; sessions \
+                     said to be gone: {}, and {} when it is closed again",
+                    gone.len(),
+                    again.len()
+                ),
+            );
+
             desk.manager.dispose_all();
             pump();
             make_key(here);
             make_key(0);
             let after = desk.take_keyboard();
+            let gone = std::mem::take(&mut *desk.gone.lock().unwrap());
             self.check(
                 "keyboard/disposed",
-                told(&after, &[], ""),
-                format!("windows come and go after the view is gone: {after:?}"),
+                told(&after, &[], "") && gone == [id],
+                format!(
+                    "windows come and go after the view is gone: {after:?}; sessions said to be \
+                     gone: {}",
+                    gone.len()
+                ),
             );
+        }
+
+        /// What a program gets for the questions it asks the terminal.
+        fn replies(&mut self) {
+            let desk = Desk::new();
+            let id = desk.session();
+            let shown = |messages: &[Vec<u8>]| -> Vec<String> {
+                let text =
+                    |message: &Vec<u8>| String::from_utf8_lossy(message).replace('\x1b', "^");
+                messages.iter().map(text).collect()
+            };
+
+            // One write asks four things: what the terminal is, how it does,
+            // where the cursor is, and whether bracketed paste is on.
+            desk.feed_off_main(id, b"ab\x1b[c\x1b[5n\x1b[6n\x1b[?2004$p", false);
+            let messages = shown(&desk.take_input());
+            self.check(
+                "replies/one-message",
+                messages == ["^[?6c^[0n^[1;3R^[?2004;2$y"],
+                format!("four questions in one piece of output: {messages:?}"),
+            );
+
+            // A program asks inside a frame of synchronized output and does
+            // not close it: it waits for the reply. The frame's time is up
+            // soon, and its questions are answered then and not with the
+            // output that comes next.
+            let pane = rect(40.0, 40.0, 640.0, 480.0);
+            let attached = desk.manager.attach_to_window(id, self.window, pane, true);
+            desk.clipboard.set("secret");
+            desk.set_osc52("readWrite");
+            let _ = desk.take_input();
+            const ASKS: &[u8] = b"\x1b[?2026h\x1b[5n\x1b]52;c;?\x07\x1b[c";
+            desk.feed_off_main(id, ASKS, false);
+            let at_once = shown(&desk.take_input_so_far());
+            for _ in 0..20 {
+                pump();
+            }
+            let when_due = shown(&desk.take_input()).concat();
+            desk.feed_off_main(id, b"x", false);
+            let later = shown(&desk.take_input());
+            self.check(
+                "replies/open-frame",
+                attached.is_ok()
+                    && at_once.is_empty()
+                    && when_due == "^[0n^]52;c;c2VjcmV0\u{7}^[?6c"
+                    && later.is_empty(),
+                format!(
+                    "questions in a frame that stays open: answered at once {at_once:?}, a \
+                     second later {when_due:?}, with the next output {later:?}"
+                ),
+            );
+
+            // So are those in a frame that is cut short by a clear or a
+            // reset. The program copied something before it read the
+            // clipboard, and that is what it reads.
+            const COPIES_AND_ASKS: &[u8] =
+                b"\x1b[?2026h\x1b[5n\x1b]52;c;bWluZQ==\x07\x1b]52;c;?\x07\x1b[c";
+            let mut cut_short = Vec::new();
+            for way in ["clear", "reset", "the menu's clear"] {
+                desk.clipboard.set("secret");
+                desk.feed_off_main(id, COPIES_AND_ASKS, false);
+                match way {
+                    "clear" => desk.manager.clear(id),
+                    "reset" => desk.manager.reset(id),
+                    _ => self.menu_clear(),
+                }
+                let answered = shown(&desk.take_input_so_far()).concat();
+                desk.feed_off_main(id, b"x", false);
+                cut_short.push((way, answered, shown(&desk.take_input())));
+            }
+            self.check(
+                "replies/frame-cut-short",
+                cut_short.iter().all(|(_, answered, later)| {
+                    answered == "^[0n^]52;c;bWluZQ==\u{7}^[?6c" && later.is_empty()
+                }),
+                format!(
+                    "what cut the frame short, its answers, with the next output: {cut_short:?}"
+                ),
+            );
+
+            // A prompt cuts it short as well, but the program that asked is
+            // gone by then: a reply would be typed at the prompt.
+            desk.feed_off_main(id, b"\x1b[?2026h\x1b[5n\x1b[c\x1b]133;D;0\x07", true);
+            desk.feed_off_main(id, b"$ ", false);
+            let typed = shown(&desk.take_input());
+            let screen = desk.manager.recent_text(id, 200);
+            self.check(
+                "replies/frame-ended-by-a-prompt",
+                typed.is_empty() && screen.ends_with("$"),
+                format!("typed at the prompt: {typed:?}; the screen ends with {screen:?}"),
+            );
+
+            // The main thread lets go of frames while the output pump feeds
+            // more: every reply keeps its turn. The column of each cursor
+            // report tells which question it answers.
+            let column_of = |n: usize| n % 61 + 1;
+            let manager = Arc::clone(&desk.manager);
+            let feeding = Arc::new(AtomicBool::new(true));
+            let fed = Arc::clone(&feeding);
+            let pump_thread = std::thread::spawn(move || {
+                for n in 0..20_000usize {
+                    let asks = format!("\x1b[?2026h\x1b[{}G\x1b[6n", column_of(n));
+                    manager.feed_output(id, asks.as_bytes());
+                    if n % 2 == 0 {
+                        manager.feed_output(id, b"\x1b[?2026l");
+                    }
+                }
+                fed.store(false, Ordering::SeqCst);
+            });
+            while feeding.load(Ordering::SeqCst) {
+                desk.manager.clear(id);
+            }
+            pump_thread.join().expect("the feeding thread");
+            desk.manager.clear(id);
+            let columns: Vec<usize> = desk
+                .take_replies()
+                .iter()
+                .filter_map(|reply| {
+                    let text = String::from_utf8_lossy(reply);
+                    let column = text.strip_suffix('R')?.rsplit(';').next()?;
+                    column.parse().ok()
+                })
+                .collect();
+            let swapped = columns
+                .iter()
+                .enumerate()
+                .filter(|(n, column)| **column != column_of(*n))
+                .count();
+            self.check(
+                "replies/two-threads",
+                columns.len() == 20_000 && swapped == 0,
+                format!(
+                    "20000 questions, in frames that two threads let go of: {} replies, \
+                     {swapped} out of their turn",
+                    columns.len()
+                ),
+            );
+            desk.manager.dispose_all();
+            pump();
         }
 
         /// What a program may do with the clipboard through OSC 52: from the
@@ -1426,9 +1754,9 @@ mod probe {
             );
 
             desk.clipboard.set("secret");
-            let (reads_before, _) = (reads(&desk), desk.take_input());
+            let (reads_before, _) = (reads(&desk), desk.take_replies());
             desk.feed_off_main(id, QUERY, false);
-            let (written, told) = (desk.take_input(), desk.take_notices());
+            let (written, told) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/read-refused",
                 written.len() == 2
@@ -1447,7 +1775,7 @@ mod probe {
             desk.set_osc52("off");
             desk.manager.feed_output(id, &write("c", b"nope!"));
             desk.manager.feed_output(id, b"\x1b]52;c;?\x07");
-            let (written, told) = (desk.take_input(), desk.take_notices());
+            let (written, told) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/off",
                 written.is_empty()
@@ -1468,7 +1796,7 @@ mod probe {
             // A value that is not one of the three is `write`.
             desk.set_osc52("everything");
             desk.manager.feed_output(id, b"\x1b]52;c;?\x07");
-            let (written, told) = (desk.take_input(), desk.take_notices());
+            let (written, told) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/unknown-setting",
                 written.is_empty()
@@ -1479,7 +1807,7 @@ mod probe {
 
             desk.set_osc52("readWrite");
             desk.feed_off_main(id, QUERY, false);
-            let (written, told) = (desk.take_input(), desk.take_notices());
+            let (written, told) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/read-allowed",
                 written.len() == 3
@@ -1501,7 +1829,7 @@ mod probe {
 
             desk.clipboard.set(&"z".repeat(1024 * 1024 + 1));
             desk.manager.feed_output(id, b"\x1b]52;c;?\x07");
-            let (written, told) = (desk.take_input(), desk.take_notices());
+            let (written, told) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/read-too-large",
                 written == [b"\x1b]52;c;\x07".to_vec()]
@@ -1523,10 +1851,10 @@ mod probe {
             desk.clipboard.set("secret");
             let reads_before = reads(&desk);
             desk.feed_off_main(id, b"\x1b]52;c;?\x07\x1b]133;D;0\x07", true);
-            let (after_prompt, told_prompt) = (desk.take_input(), desk.take_notices());
+            let (after_prompt, told_prompt) = (desk.take_replies(), desk.take_notices());
             desk.feed_off_main(id, b"\x1b]52;c;?\x07", false);
             desk.set_osc52("write");
-            let (after_change, told_change) = (desk.take_input(), desk.take_notices());
+            let (after_change, told_change) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/read-overtaken",
                 after_prompt.is_empty()
@@ -1584,9 +1912,9 @@ mod probe {
             // few wait at a time. The replies around them all go out.
             desk.set_osc52("readWrite");
             let reads_before = reads(&desk);
-            let _ = desk.take_input();
+            let _ = desk.take_replies();
             desk.feed_all_off_main(busy, vec![QUERY.to_vec(); 2000]);
-            let written = desk.take_input();
+            let written = desk.take_replies();
             let reports = written.iter().filter(|w| is_cursor_report(w)).count();
             let answered = written.len() - reports;
             let _ = desk.take_notices();
@@ -1609,7 +1937,7 @@ mod probe {
                     write("c", b"second"),
                 ],
             );
-            let written = desk.take_input();
+            let written = desk.take_replies();
             let told = desk.take_notices();
             self.check(
                 "osc52/copy-read-copy",
@@ -1634,7 +1962,7 @@ mod probe {
             in_one.extend_from_slice(b"\x1b]52;c;?\x07");
             in_one.extend_from_slice(&write("c", b"fourth"));
             desk.feed_all_off_main(busy, vec![in_one]);
-            let written = desk.take_input();
+            let written = desk.take_replies();
             let _ = desk.take_notices();
             self.check(
                 "osc52/copy-read-copy-in-one-write",
@@ -1655,7 +1983,7 @@ mod probe {
             // for the clipboard, then for a report every terminal answers, to
             // know that there is nothing more to wait for.
             desk.feed_all_off_main(busy, vec![b"\x1b]52;c;?\x07".to_vec(), b"\x1b[6n".to_vec()]);
-            let written = desk.take_input();
+            let written = desk.take_replies();
             let _ = desk.take_notices();
             self.check(
                 "osc52/report-after-read",
@@ -1688,10 +2016,10 @@ mod probe {
             // wait for it nor those that come later.
             desk.clipboard.read_fails.store(true, Ordering::SeqCst);
             desk.feed_all_off_main(busy, vec![QUERY.to_vec(), b"\x1b[6n".to_vec()]);
-            let waited = desk.take_input();
+            let waited = desk.take_replies();
             desk.clipboard.read_fails.store(false, Ordering::SeqCst);
             desk.manager.feed_output(busy, b"\x1b[6n");
-            let later = desk.take_input();
+            let later = desk.take_replies();
             let _ = desk.take_notices();
             self.check(
                 "osc52/answer-fails",
@@ -1707,7 +2035,12 @@ mod probe {
                 ),
             );
 
-            // A session takes the setting it is created with.
+            desk.manager.dispose_all();
+
+            // A session takes the setting it is created with, at a desk where
+            // none has been changed yet.
+            let desk = Desk::new();
+            desk.clipboard.set("secret");
             let closed = Uuid::now_v7();
             desk.manager.create_session(
                 closed,
@@ -1736,15 +2069,17 @@ mod probe {
 
         /// Chooses Paste in the context menu of the view added last.
         fn menu_paste(&self) {
-            unsafe {
-                let window = self.window as *mut AnyObject;
-                let content: *mut AnyObject = msg_send![window, contentView];
-                let subviews: *mut AnyObject = msg_send![content, subviews];
-                let view: *mut AnyObject = msg_send![subviews, lastObject];
-                if !view.is_null() {
-                    let nobody: *mut AnyObject = std::ptr::null_mut();
-                    let _: () = msg_send![view, tethraMenuPaste: nobody];
-                }
+            let (view, nobody) = (self.last_view(), std::ptr::null_mut::<AnyObject>());
+            if !view.is_null() {
+                let _: () = unsafe { msg_send![view, tethraMenuPaste: nobody] };
+            }
+        }
+
+        /// Chooses Clear there.
+        fn menu_clear(&self) {
+            let (view, nobody) = (self.last_view(), std::ptr::null_mut::<AnyObject>());
+            if !view.is_null() {
+                let _: () = unsafe { msg_send![view, tethraMenuClear: nobody] };
             }
         }
     }
@@ -1798,6 +2133,10 @@ mod probe {
         }
         if selected("paste") {
             probe.paste();
+            groups += 1;
+        }
+        if selected("replies") {
+            probe.replies();
             groups += 1;
         }
         if selected("osc52") {

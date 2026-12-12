@@ -10,6 +10,7 @@ import {
   setUncoverLivePrompt,
   subscribeBlockChanges,
 } from "../terminal/blocks";
+import { noteUserBytes } from "../terminal/inputLane";
 import { clearTerminalViewport, getTerminalInstance } from "../terminal/registry";
 import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
 import {
@@ -477,6 +478,7 @@ export function PromptPanel({
       // Shell clear empties the tmux pane (so redraws stay clean); the
       // viewport clear also wipes local scrollback once the redraw lands.
       noteSubmittedCommand(sessionId, "clear");
+      noteUserBytes(sessionId);
       void sendTerminalInput(sessionId, encoder.encode("clear\n"), {
         force: true,
       });
@@ -573,6 +575,7 @@ export function PromptPanel({
   ): Promise<void> {
     forwardedSinceMirror.current += 1;
     lastForwardWasEdit.current = Boolean(opts?.edit);
+    noteUserBytes(sessionId);
     try {
       await sendTerminalInput(sessionId, data, { force: true });
     } catch {

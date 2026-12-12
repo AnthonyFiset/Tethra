@@ -1,22 +1,4 @@
-/** DOM helpers for OSC 133 block chrome (session-reference.html values). */
-
-export const BLOCK_COLORS = {
-  ok: "#3fb950",
-  fail: "#e5544b",
-  accent: "#3d8ef0",
-  branch: "#8bb8ff",
-  subtle: "#6b6b6b",
-  fgMuted: "#a1a1a1",
-  waiting: "#d29922",
-  activeBorder: "rgba(61,142,240,0.5)",
-  activeBg: "rgba(61,142,240,0.05)",
-  activeShadow: "0 0 0 3px rgba(61,142,240,0.06)",
-  waitingBg: "rgba(210,153,34,0.09)",
-  waitingBorder: "rgba(210,153,34,0.3)",
-  menuBg: "#1b1b1b",
-  menuBorder: "#363636",
-  menuWidth: "190px",
-} as const;
+/** How block chrome words times and paths. */
 
 export function formatBlockTime(ms: number): string {
   return new Date(ms).toLocaleTimeString(undefined, {
@@ -40,4 +22,22 @@ export function shortenPath(cwd: string | undefined): string {
   if (!cwd) return "";
   const home = cwd.replace(/^\/Users\/[^/]+/, "~");
   return home.replace(/^\/home\/[^/]+/, "~");
+}
+
+/** Room a path gets in a block header, in characters. */
+const HEADER_PATH_MAX = 32;
+
+/**
+ * A directory for a block header. A long path loses its start, not its end:
+ * the directory the shell is in is named last, and what follows the path on
+ * the line (branch, exit status, times) must stay in view. The cut is made
+ * at a separator where there is one.
+ */
+export function headerPath(cwd: string | undefined): string {
+  const chars = Array.from(shortenPath(cwd));
+  if (chars.length <= HEADER_PATH_MAX) return chars.join("");
+  let tail = chars.slice(chars.length - (HEADER_PATH_MAX - 1));
+  const separator = tail.indexOf("/");
+  if (separator > 0 && separator < tail.length - 1) tail = tail.slice(separator);
+  return `…${tail.join("")}`;
 }

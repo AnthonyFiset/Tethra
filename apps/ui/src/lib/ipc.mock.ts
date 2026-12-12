@@ -1276,7 +1276,9 @@ export type NativeTerminalUiEvent =
   | { kind: "gitBranch"; sessionId: string; branch: string }
   | { kind: "action"; sessionId: string; action: NativeTerminalAction }
   /** The session's view stopped drawing; its terminal state is intact. */
-  | { kind: "renderFault"; sessionId: string };
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -1416,13 +1418,6 @@ export function nativeTerminalUpdateConfig(
   config: NativeTerminalConfig,
 ): Promise<void> {
   mockNativeTerminalConfigs.push(config);
-  return Promise.resolve();
-}
-
-export function nativeTerminalPaste(
-  _sessionId: string,
-  _text?: string,
-): Promise<void> {
   return Promise.resolve();
 }
 
@@ -2122,6 +2117,27 @@ export function nativeTerminalPasteChecked(
     mockNativePaste.answers.shift() ?? { kind: "noSession" },
   );
 }
+
+/**
+ * Which sessions `nativeTerminalInputWritten` was asked about, and what a
+ * test has lined up for it to wait for. With nothing lined up the input has
+ * been taken.
+ */
+export const mockNativeInputWritten: {
+  calls: string[];
+  answers: Array<() => Promise<void>>;
+} = { calls: [], answers: [] };
+
+export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
+  mockNativeInputWritten.calls.push(sessionId);
+  return mockNativeInputWritten.answers.shift()?.() ?? Promise.resolve();
+}
+
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
 
 export type NativeOsc52Policy = "off" | "write" | "readWrite";
 export type NativeClipboardNotice =

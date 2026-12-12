@@ -1348,10 +1348,17 @@ async fn open_local_terminal(
 #[tauri::command]
 async fn terminal_input(
     state: State<'_, AppState>,
+    input: State<'_, native_terminal::InputRouter>,
     session_id: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
+    // A native terminal's PTY has one queue. What the window types takes
+    // its place in it.
+    if state.native_terminal.has_session(session_id) {
+        input.send(session_id, native_terminal::PtyMsg::Data(data));
+        return input.written(session_id).await;
+    }
     pty_input::write(&state.sessions, &state.local_sessions, session_id, data).await
 }
 
@@ -1434,7 +1441,9 @@ fn open_external(url: String) -> Result<(), String> {
 }
 
 async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto, String> {
-    // Close all SSH sessions before zeroizing vault keys.
+    // The keys go first. To close a session is to wait for its host, and a
+    // host that takes nothing in would keep the vault open.
+    let locked = state.repo.vault().lock().await;
     let sessions = {
         let mut guard = state.sessions.lock().await;
         std::mem::take(&mut *guard)
@@ -1446,7 +1455,7 @@ async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto,
     sftp::close_all_sftp(state).await;
     tunnel::close_all_tunnels(state).await;
     state.prompts.clear().await;
-    state.repo.vault().lock().await.map_err(redacted_error)?;
+    locked.map_err(redacted_error)?;
     let status = state.repo.vault().status().await.map_err(redacted_error)?;
     let dto = VaultStatusDto::from(&status);
     let _ = app.emit("vault-status", dto.clone());
@@ -1721,6 +1730,8 @@ pub fn run() {
                             let session_hosts = Arc::clone(&power_session_hosts);
                             let prompts = Arc::clone(&power_prompts);
                             tauri::async_runtime::block_on(async move {
+                                // The keys go first, as in `lock_vault`.
+                                let _ = vault.lock().await;
                                 let taken = {
                                     let mut guard = sessions.lock().await;
                                     std::mem::take(&mut *guard)
@@ -1751,7 +1762,6 @@ pub fn run() {
                                 }
                                 session_hosts.lock().await.clear();
                                 prompts.clear().await;
-                                let _ = vault.lock().await;
                                 if let Ok(status) = vault.status().await {
                                     let _ = app.emit("vault-status", VaultStatusDto::from(&status));
                                     let _ = app.emit("vault-locked", ());
@@ -1904,6 +1914,7 @@ pub fn run() {
 
             // region: metal
             native_terminal::native_terminal_set_visible,
+            native_terminal::native_terminal_input_written,
             // endregion: metal
 
             // region: verification

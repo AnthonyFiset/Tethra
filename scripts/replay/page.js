@@ -261,6 +261,16 @@ try {
     });
     const blanks = [...document.querySelectorAll(sel.blockBlank)].map((element) => describe(element, screen, cell));
     const groups = [...document.querySelectorAll(sel.blockGroup)].map((element) => describe(element, screen, cell));
+    const rails = [...document.querySelectorAll(sel.blockRail)].map((element) => {
+      let stateName = null;
+      if (element.classList.contains(sel.markFailedClass)) stateName = "failed";
+      else if (element.classList.contains(sel.markOkClass)) stateName = "ok";
+      return { ...describe(element, screen, cell), state: stateName };
+    });
+    const tags = [...document.querySelectorAll(sel.blockStatusTag)].map((element) => ({
+      ...describe(element, screen, cell),
+      label: element.textContent,
+    }));
     const input = box();
     let inputState = { present: false };
     if (input) {
@@ -282,6 +292,8 @@ try {
       headers,
       blanks,
       groups,
+      rails,
+      tags,
       box: inputState,
       prompts: prompts.map((p) => ({
         a: lineOf(p.a),
