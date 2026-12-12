@@ -62,6 +62,9 @@ impl LocalPty for DesktopLocalPty {
         // parent process; nvm refuses to load if those leak into an interactive
         // shell. Strip them so Local feels like Terminal.app.
         scrub_npm_env(&mut command);
+        // A local tab is never in the tmux pane the app was started from.
+        command.env_remove("TMUX");
+        command.env_remove("TMUX_PANE");
 
         let child = pair.slave.spawn_command(command).map_err(local_error)?;
         drop(pair.slave);
@@ -277,7 +280,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn local_shell_roundtrip() {
-        let local = DesktopLocalPty;
         let spec = ShellSpec {
             program: PathBuf::from("/bin/sh"),
             args: Vec::new(),
@@ -289,32 +291,78 @@ mod tests {
                 ("ENV".to_string(), String::new()),
             ],
         };
-        let (mut session, mut output) = local.spawn(spec, PtySize::new(80, 24)).expect("spawn");
+        let (mut session, output) = DesktopLocalPty
+            .spawn(spec, PtySize::new(80, 24))
+            .expect("spawn");
         session
             .write(b"printf 'tethra-pty-ok\\n'; exit\n")
             .expect("write");
+        let received = read_until(output, "tethra-pty-ok");
+        assert!(received.contains("tethra-pty-ok"), "{received}");
+    }
 
+    /// The app can be started from a pane of tmux (`tauri dev`, `open`), and
+    /// then has the two variables that say "this terminal is that pane". A
+    /// shell that inherits them sends its marks to a tmux that is not there,
+    /// and a tmux command typed in it acts on the other terminal.
+    #[cfg(unix)]
+    #[test]
+    fn a_local_shell_is_not_in_the_tmux_pane_the_app_was_started_from() {
+        const PANE: &str = "%tethra-test";
+        // All tests share this process and its environment, so the variables
+        // are given to a second run of this one test.
+        if std::env::var("TMUX_PANE").as_deref() != Ok(PANE) {
+            let run = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "local_pty::tests::a_local_shell_is_not_in_the_tmux_pane_the_app_was_started_from",
+                ])
+                .env("TMUX", "/nonexistent/tethra-test,1,0")
+                .env("TMUX_PANE", PANE)
+                .output()
+                .expect("run this test again");
+            let report = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success() && report.contains(" 1 passed"),
+                "{report}{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            return;
+        }
+        let spec = ShellSpec {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                "echo \"in tmux: <${TMUX-}${TMUX_PANE-}>\"".into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        };
+        let (_session, output) = DesktopLocalPty
+            .spawn(spec, PtySize::new(80, 24))
+            .expect("spawn");
+        let received = read_until(output, ">");
+        assert!(received.contains("in tmux: <>"), "{received}");
+    }
+
+    /// What a session writes, up to and including the read that holds `text`;
+    /// what there is when it ends, or after five seconds.
+    #[cfg(unix)]
+    fn read_until(mut output: mpsc::Receiver<Bytes>, text: &str) -> String {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut received = Vec::new();
         while std::time::Instant::now() < deadline {
             match output.try_recv() {
                 Ok(chunk) => received.extend_from_slice(&chunk),
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                Err(mpsc::error::TryRecvError::Empty) => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => break,
             }
-            if received
-                .windows(b"tethra-pty-ok".len())
-                .any(|window| window == b"tethra-pty-ok")
-            {
+            if String::from_utf8_lossy(&received).contains(text) {
                 break;
             }
         }
-        assert!(
-            received
-                .windows(b"tethra-pty-ok".len())
-                .any(|window| window == b"tethra-pty-ok")
-        );
+        String::from_utf8_lossy(&received).into_owned()
     }
 }
