@@ -6,7 +6,8 @@
 //! PTY with a table locked: it would stop the input of every other session,
 //! and the vault, which closes its sessions before it locks.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use ssh_client_core::model::PtySize;
@@ -95,14 +96,34 @@ impl Remote for PtyHandle {
     }
 }
 
-/// Asks an SSH session as soon as it has room for the request, and leaves the
-/// table alone in between. `None`: the session is not in the table, or not any
-/// more.
+/// Where requests for an SSH session wait for each other, as long as there are
+/// any for it.
+static LINES: std::sync::Mutex<BTreeMap<Uuid, Weak<Mutex<()>>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The line for a session. Whoever locks it is next, and the others follow in
+/// the order they came.
+fn line(session: Uuid) -> Arc<Mutex<()>> {
+    let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
+    lines.retain(|_, line| line.strong_count() > 0);
+    if let Some(line) = lines.get(&session).and_then(Weak::upgrade) {
+        return line;
+    }
+    let line = Arc::default();
+    lines.insert(session, Arc::downgrade(&line));
+    line
+}
+
+/// Asks an SSH session as soon as it has room for the request and for those
+/// that came before it, and leaves the table alone in between. `None`: the
+/// session is not in the table, or not any more.
 async fn ask<S: Remote>(
     table: &Mutex<HashMap<Uuid, S>>,
     session: Uuid,
     request: Request<'_>,
 ) -> Option<ssh_client_core::Result<()>> {
+    let line = line(session);
+    let _next = line.lock().await;
     loop {
         {
             let mut table = table.lock().await;
@@ -178,6 +199,40 @@ mod tests {
         assert!(asked.try_recv().is_err(), "it was asked twice");
     }
 
+    /// A window that is dragged sends one size after the other, and the last
+    /// to arrive is the one the program gets to see.
+    #[tokio::test]
+    async fn requests_that_wait_for_room_arrive_in_the_order_they_came() {
+        let (sender, mut asked) = mpsc::channel(1);
+        let session = Uuid::now_v7();
+        let table = Mutex::new(HashMap::from([(session, Busy(sender))]));
+        let _ = ask(&table, session, Request::Write(b"key")).await;
+
+        let size = |cols| ask(&table, session, Request::Resize(PtySize::new(cols, 24)));
+        let moment = Duration::from_millis(50);
+        let mut first = Box::pin(size(100));
+        let mut given_up = Box::pin(size(110));
+        let mut last = Box::pin(size(120));
+        for waiting in [&mut first, &mut given_up, &mut last] {
+            assert!(timeout(moment, waiting).await.is_err(), "it has room");
+        }
+        assert_eq!(asked.recv().await.as_deref(), Some("key"));
+        // There is room now, and whoever came first has not seen it yet.
+        assert!(timeout(moment, &mut last).await.is_err(), "it went first");
+        drop(given_up);
+
+        let told = timeout(PATIENCE, first).await;
+        assert!(matches!(told, Ok(Some(Ok(())))));
+        assert_eq!(asked.recv().await.as_deref(), Some("100x24"));
+        let told = timeout(PATIENCE, last).await;
+        assert!(matches!(told, Ok(Some(Ok(())))));
+        assert_eq!(asked.recv().await.as_deref(), Some("120x24"));
+
+        // Nobody stands in the line any more. The next request clears it away.
+        drop(line(Uuid::now_v7()));
+        assert!(!LINES.lock().unwrap().contains_key(&session));
+    }
+
     #[tokio::test]
     async fn closing_a_remote_session_ends_the_wait_for_its_room() {
         let (sender, asked) = mpsc::channel(1);
@@ -185,7 +240,8 @@ mod tests {
         let table = Mutex::new(HashMap::from([(session, Busy(sender))]));
         let _ = ask(&table, session, Request::Write(b"one")).await;
 
-        let mut waiting = Box::pin(ask(&table, session, Request::Write(b"two")));
+        let write = |data| ask(&table, session, Request::Write(data));
+        let mut waiting = Box::pin(async { tokio::join!(write(b"two"), write(b"too")) });
         assert!(
             timeout(Duration::from_millis(50), &mut waiting)
                 .await
@@ -196,7 +252,7 @@ mod tests {
         let gone = timeout(PATIENCE, waiting)
             .await
             .expect("it goes on waiting");
-        assert!(gone.is_none());
+        assert!(matches!(gone, (None, None)));
         drop(asked);
 
         // A task that has ended takes nothing more, and that is an error.
