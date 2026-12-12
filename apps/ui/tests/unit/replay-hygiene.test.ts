@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
 
-import { TEST_MARK_KEY, expandRecipe, placeBlocks, recordedDigest } from "../../../../scripts/replay/scenario.mjs";
+import { PROMPT_READY, TEST_MARK_KEY, expandRecipe, placeBlocks, recordedDigest } from "../../../../scripts/replay/scenario.mjs";
 import { findLeaksInStream, machineIdentity, replacementsFor, scrubBytes } from "../../../../scripts/replay/scrub.mjs";
 
 const REPLAY_DIR = path.join("apps", "ui", "tests", "replay");
@@ -200,6 +200,20 @@ describe("recipes and expectations", () => {
     );
     assert.deepEqual(steps.map((step) => Boolean(step.local)), [false, false, false, true, true, false, false]);
     assert.throws(() => expandRecipe([{ dance: true }]), /unknown item/);
+  });
+
+  test("Enter waits for the prompt mark, signed or not, and for nothing less", () => {
+    const [enter] = expandRecipe([{ enter: true }]);
+    assert.equal(enter.wait.until, PROMPT_READY);
+    const prompt = new RegExp(PROMPT_READY);
+    const signed = `\x1b]133;B;k=${TEST_MARK_KEY}`;
+    for (const mark of ["\x1b]133;B\x07", "\x1b]133;B\x1b\\", `${signed}\x07`, `${signed}\x1b\\`]) {
+      assert.match(`$ \r\n${mark}$ `, prompt);
+    }
+    // The other marks, a longer letter, and a mark of which the end is still to come.
+    for (const bytes of ["\x1b]133;A\x07", `\x1b]133;C;k=${TEST_MARK_KEY}\x07`, "\x1b]133;BB\x07", signed, `${signed}\x1b`]) {
+      assert.doesNotMatch(bytes, prompt);
+    }
   });
 
   test("an item of which a part would be left out of the recording is refused", () => {

@@ -7,7 +7,7 @@ declare module "*/scripts/replay/checks.mjs" {
   export function judge(
     scenario: unknown,
     report: unknown,
-  ): { verdict: "PASS" | "FAIL" | "KNOWN" | "ERROR"; reasons: string[] };
+  ): { verdict: "PASS" | "FAIL" | "KNOWN" | "ERROR"; starved?: boolean; reasons: string[] };
 }
 
 declare module "*/scripts/replay/scrub.mjs" {
@@ -46,9 +46,11 @@ declare module "*/scripts/replay/scenario.mjs" {
     key: { key: string; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean } | null;
     sent: string;
     local?: boolean;
+    wait: { until?: string };
     box: string | null;
     snap: string | null;
   }
+  export const PROMPT_READY: string;
   export const TEST_MARK_KEY: string;
   export function expandRecipe(recipe: unknown[]): RecipeStep[];
   export function placeBlocks(commands: string[], blocks: string[]): number[] | null;

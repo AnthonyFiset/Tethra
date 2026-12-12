@@ -118,8 +118,11 @@ export const notRecorded = (name) => `${name}: nothing is recorded yet; run: nod
 
 const b64 = (text) => Buffer.from(text, "utf8").toString("base64");
 
-// A mark that ends in BEL, plain or inside tmux's passthrough envelope.
-const PROMPT_READY = "\\]133;B\\x07";
+// The mark of a prompt that takes input, as a pattern over the recorded bytes:
+// with or without fields after its letter (hooks that sign their marks add
+// one), ended by BEL or by ESC and a backslash, plain or inside tmux's
+// passthrough envelope.
+export const PROMPT_READY = "\\]133;B(?:;[^\\x07\\x1b]*)?(?:\\x07|\\x1b\\\\)";
 
 const KEY_BYTES = {
   Enter: "\r",

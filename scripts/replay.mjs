@@ -38,6 +38,7 @@ import {
   FIXTURE_DIR,
   FORMAT,
   HOOKS_SOURCE,
+  PROMPT_READY,
   REPO,
   SCENARIO_DIR,
   TEST_MARK_KEY,
@@ -270,7 +271,7 @@ function record(files) {
         },
         tmux: { tmpdir: tmuxTmp, socket: process.env.TETHRA_REPLAY_TMUX_SOCKET || "tethra-replay" },
         markKeyEnv: TEST_MARK_KEY + TEST_OP_TOKEN,
-        startup: { until: "\\]133;B\\x07", quiet: 300, max: 15000 },
+        startup: { until: PROMPT_READY, quiet: 300, max: 15000 },
         steps: steps.map((step) => ({ label: step.label, sent: step.sent, wait: step.wait })),
       };
       const jobFile = path.join(jobDir, `${scenario.name}.json`);
