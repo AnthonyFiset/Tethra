@@ -555,7 +555,10 @@ fn any_amount_of_output_can_follow_the_drawing() {
     let mut tab = Tab::of(&it);
     tab.connect(it.size);
     let (text, more) = output(3_000);
-    tab.feed(&[it.after.concat(), text.into_bytes()].concat());
+    tab.feed(&it.after.concat());
+    for piece in text.as_bytes().chunks(500) {
+        tab.feed(piece);
+    }
     tab.wait();
     let rows = tab.rows();
     let old = it.kept.len() - 1;
