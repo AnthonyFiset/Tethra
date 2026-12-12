@@ -1038,3 +1038,23 @@ test("a row tmux draws below a full one begins a line of its own", async (t) => 
   await replay.feed(`\x1b[1;1H\x1b[1;23r\x1b[?25l\x1b[H$ one\x1b[K\r\n${full}\x1b[3;1Hrun 1\x1b[K\r\n$ \x1b[J\x1b[?25h\x1b[4;3H`);
   assert.equal(wrapped(2), false);
 });
+
+test("a cursor that tmux sends ahead of its rows finds no prompt on those of another command", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  replay.terminal.resize(100, 24);
+  await replay.feed(prompt(K) + ran(K, "zero", "run 0\r\n", 0) + ran(K, LONG, "run 1\r\n", 0) + ran(K, "two", "run 2\r\n", 0));
+  replay.terminal.resize(60, 24);
+  // The rows are still the terminal's own, with one more for the long command:
+  // where the prompt will be stands "$ two".
+  const drawn = allRows([...`$ ${LONG}`.match(/.{1,60}/g)!, "run 1", "$ two", "run 2", "$ "], 24, 3);
+  const ahead = "\x1b[1;1H\x1b[1;24r\x1b[6;3H";
+  await replay.feed(ahead);
+  await replay.feed(drawn);
+  const rows = replacedRows(replay.sessionId);
+  assert.deepEqual(rows, [["header", 0, 1], ["header", 3, 3], ["live", 5, 5]]);
+  replay.terminal.resize(100, 24);
+  await replay.feed("\x1b[1;1H\x1b[1;24r\x1b[7;3H");
+  await replay.feed(allRows(["$ zero", "run 0", `$ ${LONG}`, "run 1", "$ two", "run 2", "$ "], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 2, 2], ["header", 4, 4], ["live", 6, 6]]);
+});

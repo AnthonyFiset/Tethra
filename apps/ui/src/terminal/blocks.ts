@@ -303,6 +303,8 @@ interface BlockTracker {
   /** It started to draw all of the screen again since the blocks were last put
    * on their rows. */
   drawnAgain: boolean;
+  /** It has drawn them since the window changed its size. */
+  drawnForSize: boolean;
   /** The size changed, and nothing says yet that the shell has drawn its
    * prompt for the new one. */
   resized: boolean;
@@ -446,6 +448,7 @@ function ensure(sessionId: string): BlockTracker {
       redrawn: false,
       redraws: false,
       drawnAgain: false,
+      drawnForSize: true,
       resized: false,
       resizedAtInput: 0,
       adrift: false,
@@ -796,7 +799,7 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
       homed = Number(row) <= 1 && tracker.live !== null;
       if (homed && tracker.live) tracker.live.homes += 1;
       const hidden = getTuiState(sessionId)?.cursorHidden;
-      if (home && tracker.redrawn && hidden) tracker.drawnAgain = true;
+      if (home && tracker.redrawn && hidden) tracker.drawnAgain = tracker.drawnForSize = true;
       // Where it goes to the start of a row it begins a line there. A row that
       // is full, with the next one drawn after it, is not a line of both.
       if (Number(row) > 1 && Number(col) <= 1 && tracker.drawnAgain && hidden) {
@@ -806,6 +809,7 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
     }),
     terminal.onResize(() => {
       tracker.resized = true;
+      tracker.drawnForSize = false;
       tracker.resizedAtInput = tracker.inputSeq;
       tracker.stirred = true;
       putRight(tracker);
@@ -899,6 +903,10 @@ function followPrompt(
   let end = endOf(at, true);
   if (end === null) {
     if (drawing) return lost;
+    // tmux sends the cursor to its new place before it draws the rows for a new
+    // size. What is there until then can be another command, with the same
+    // prompt before it.
+    if (!tracker.drawnForSize && tracker.resized && tracker.inputSeq === tracker.resizedAtInput) return lost;
     row = topOfLines(grid, cursor.row, text.length, 0);
     end = endOf(row, true);
     if (end === null && live.toCursor !== null) {
