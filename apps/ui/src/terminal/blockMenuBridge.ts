@@ -16,22 +16,41 @@ export type BlockMenuRequest = {
   snapshot: BlockChromeSnapshot;
   /** Gives the keyboard focus back to the button the menu was opened from. */
   returnFocus?: () => void;
+  /** The menu is gone and the focus was given back, or the menu of another
+   * block took its place. */
+  onClosed?: () => void;
 };
 
 type Listener = (request: BlockMenuRequest | null) => void;
 
 let listener: Listener | null = null;
+/** The request whose menu is open. */
+let open: BlockMenuRequest | null = null;
 
 export function setBlockMenuListener(next: Listener | null): void {
   listener = next;
+  if (!next) blockMenuClosed();
 }
 
-export function requestBlockMenu(request: BlockMenuRequest): void {
-  listener?.(request);
+/** Opens the menu for a block. Returns whether there is anything to show it. */
+export function requestBlockMenu(request: BlockMenuRequest): boolean {
+  if (!listener) return false;
+  const before = open;
+  open = request;
+  listener(request);
+  before?.onClosed?.();
+  return true;
 }
 
 export function dismissBlockMenu(): void {
   listener?.(null);
+}
+
+/** What shows the menu says here that it is gone, after it gave the focus back. */
+export function blockMenuClosed(): void {
+  const closed = open;
+  open = null;
+  closed?.onClosed?.();
 }
 
 /**

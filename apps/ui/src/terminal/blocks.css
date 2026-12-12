@@ -6,9 +6,29 @@
  * --block-rows (rows a header replaces).
  */
 
+/* One for each block on screen: a box without height on the first of the
+   block's rows there. The block's elements stand on it and move with it. */
+.tethra-block-item {
+  position: absolute;
+  top: 0;
+  height: 0;
+}
+
+.tethra-block-item > .tethra-block-chrome-group,
+.tethra-block-item > .tethra-block-overlay-blank {
+  top: 0;
+  left: 0;
+  width: 100%;
+}
+
+.tethra-block-item > .tethra-block-chrome-group {
+  overflow: hidden;
+}
+
 /* A header over a prompt region. Its first line sits on the region's first
    row; a command of several lines continues on the rows below. */
 .tethra-block-overlay-header.is-region {
+  inset: 0;
   align-items: flex-start;
   line-height: var(--block-row-h);
   background: var(--terminal-bg);
@@ -62,6 +82,38 @@
   font-weight: 400;
 }
 
+/* What can be done with a block. One for a terminal: it stands at the end of
+   the header of the block that the pointer or the keyboard is at. The header
+   cuts off what reaches past its rows, so a button is no taller than the row
+   and its focus ring lies inside it. */
+.tethra-block-tools {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--block-row-h);
+  padding: 0 1px;
+  background: var(--terminal-bg);
+  pointer-events: auto;
+  z-index: 4;
+}
+
+/* Nobody is at the block, but there is always something to do with it. */
+.tethra-block-tools.is-resting {
+  opacity: 0.55;
+}
+
+.tethra-block-action-btn {
+  max-height: 100%;
+}
+
+.tethra-block-action-btn:focus-visible {
+  outline-offset: -2px;
+}
+
 /* An action that cannot be used now stays in reach so its reason can be read. */
 .tethra-block-action-btn.is-blocked {
   color: var(--color-fg-subtle);
@@ -72,25 +124,6 @@
 .tethra-block-action-btn.is-blocked:hover {
   color: var(--color-fg-subtle);
   background: transparent;
-}
-
-/* The header's buttons are found with the keyboard too, not only on hover.
-   The header cuts off what reaches past its rows: a button is no taller than
-   the row, and its focus ring lies inside it. */
-.tethra-block-chrome-group:focus-within .tethra-block-actions-cluster {
-  opacity: 1;
-}
-
-.tethra-block-actions-cluster {
-  height: var(--block-row-h);
-}
-
-.tethra-block-action-btn {
-  max-height: 100%;
-}
-
-.tethra-block-action-btn:focus-visible {
-  outline-offset: -2px;
 }
 
 /*
@@ -168,6 +201,8 @@
    text at the end of the command's row, over cells that are blank. */
 .tethra-block-status-tag {
   position: absolute;
+  top: 0;
+  right: 0;
   box-sizing: border-box;
   display: flex;
   align-items: center;

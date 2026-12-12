@@ -1,19 +1,12 @@
 /**
  * The block overlay's buttons and the keyboard.
  *
- * The overlay is drawn anew whenever the screen changes, and the prompt box
- * takes every key that is pressed outside a text field. Either would make a
- * focused button useless: the next byte of output would take the focus from
- * it, and Enter would go to the shell instead of pressing it. So a button has
- * a name (`data-button`) by which it is found again after it was drawn anew,
- * and Enter and Space press it here, before anything else sees the key.
+ * The prompt box takes every key that is pressed outside a text field, so Enter
+ * on a focused button would go to the shell instead of pressing it. Enter and
+ * Space press it here, before anything else sees the key. A button has a name
+ * (`data-button`) by which it is found again when the menu it opened closes: the
+ * element may have been made anew meanwhile.
  */
-
-/** The name of the button under `root` that has the focus, if one has it. */
-export function focusedButton(root: HTMLElement): string | undefined {
-  const active = document.activeElement as HTMLElement | null;
-  return active && root.contains(active) ? active.dataset.button : undefined;
-}
 
 /** Puts the focus on the button of that name, when it is still there. */
 export function focusButton(root: HTMLElement, name: string): void {

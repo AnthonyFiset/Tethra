@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, MoreHorizontal, Play, Share2 } from "lucide-react";
 import {
+  blockMenuClosed,
   dismissBlockMenu,
   runBlockAction,
   setBlockMenuListener,
@@ -87,6 +88,7 @@ export function BlockMenuHost(): React.JSX.Element {
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             returnFocus.current?.();
+            blockMenuClosed();
           }}
         >
           {block && snapshot && actions ? (

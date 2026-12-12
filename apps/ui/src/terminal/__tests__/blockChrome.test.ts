@@ -1,0 +1,557 @@
+// The overlay of one terminal (../blockChrome.ts), over sessions recorded from
+// real shells and played into a real terminal. The page is a stand-in that
+// counts every write (./blockPage.ts).
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+
+import { createBlockLayer, measureRows, type BlockLayer } from "../blockChrome";
+import { requestBlockMenu, setBlockMenuListener, type BlockMenuRequest } from "../blockMenuBridge";
+import { getBlockChromeSnapshot, sessionFullScreen, setBlockSessionContext } from "../blocks";
+import { cursorRow, replacedRows, rowText, statusRails } from "./blockInspect";
+import { FakeElement, Page, rowsAt } from "./blockPage";
+import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
+import { openMarkedReplay, type MarkedRecording, type MarkedReplay } from "./blockReplay";
+
+const ROW = 17;
+const TOP = 8;
+
+let sessions = 0;
+
+interface Open {
+  page: Page;
+  replay: MarkedReplay;
+  layer: BlockLayer;
+  /** Whether the overlay asked for a frame since the last time. */
+  asked(): boolean;
+  /** Output came: what the overlay module does with it. */
+  changed(): void;
+  seen: { shown: boolean };
+}
+
+async function open(t: TestContext, recording: string | MarkedRecording = "z24_failed_then_ok"): Promise<Open> {
+  const sessionId = `chrome-${++sessions}`;
+  const from = typeof recording === "string" ? SHELL_RECORDINGS[recording] : recording;
+  const replay = await openMarkedReplay(from, sessionId);
+  const page = new Page().enter();
+  let asks = 0;
+  const seen = { shown: true };
+  const layer = createBlockLayer({
+    root: page.host,
+    terminal: replay.terminal,
+    snapshot: () => getBlockChromeSnapshot(sessionId),
+    fullScreen: () => sessionFullScreen(sessionId),
+    request: () => {
+      asks += 1;
+    },
+    shown: () => seen.shown,
+    measure: () => rowsAt(replay.terminal.rows, ROW, TOP),
+  });
+  t.after(() => {
+    layer.dispose();
+    replay.close();
+  });
+  return {
+    page,
+    replay,
+    layer,
+    asked: () => asks !== (asks = 0),
+    changed: () => {
+      layer.forget();
+      layer.draw();
+    },
+    seen,
+  };
+}
+
+/** First and last screen row an element is over. */
+function rowsOf(el: FakeElement): [number, number] {
+  const [top, bottom] = el.edges;
+  return [(top - TOP) / ROW, (bottom - TOP) / ROW - 1];
+}
+
+/** Everything a person would see, in order. */
+function picture(page: Page): string[] {
+  const lines: string[] = [];
+  const walk = (el: FakeElement): void => {
+    const what = el.getAttribute("class") ?? "";
+    if (el.children.length === 0 || what.includes("group") || what.includes("rail")) {
+      lines.push(`${what} ${rowsOf(el).join("-")} ${el.getAttribute("aria-label") ?? ""} ${el.textContent}`);
+    }
+    for (const child of el.children) walk(child);
+  };
+  for (const child of page.root.children) walk(child);
+  return lines;
+}
+
+const mark = (letter: string, rest = ""): string => `\x1b]133;${letter}${rest};k=${RECORDING_KEY}\x07`;
+const prompt = (status?: number): string =>
+  `${status === undefined ? "" : mark("D", `;${status}`)}${mark("A", ";v=2;sh=zsh")}rig@rig proj % ${mark("B")}`;
+const run = (line: string, output = ""): string =>
+  `${line}\r\n${mark("C", `;cmdline_url=${encodeURIComponent(line)}`)}${output}`;
+
+/** Covers stand over the rows the plan replaces and over no other, each row
+ * under one element. */
+function checkCovers(page: Page, replay: MarkedReplay, at: string): void {
+  const top = replay.terminal.buffer.active.viewportY;
+  const screen = replay.terminal.rows;
+  const covers = page.all(".tethra-block-chrome-group").concat(page.all(".tethra-block-overlay-blank"));
+  const planned = replacedRows(replay.sessionId)
+    .map(([, first, last]) => [Math.max(0, first - top), Math.min(screen - 1, last - top)])
+    .filter(([first, last]) => last >= first);
+  const drawn = covers.map(rowsOf).sort((a, b) => a[0] - b[0]);
+  assert.deepEqual(drawn, planned, at);
+  const rails = statusRails(replay.sessionId).filter(([, , last]) => last >= top).length;
+  assert.equal(page.all(".tethra-block-rail").length, rails, at);
+}
+
+test("the rows' edges are whole device pixels from the overlay's own corner", (t) => {
+  Object.defineProperty(globalThis, "devicePixelRatio", { value: 2, configurable: true });
+  t.after(() => Reflect.deleteProperty(globalThis, "devicePixelRatio"));
+  const box = (top: number, height: number) => ({
+    getBoundingClientRect: () => ({ top, bottom: top + height, left: 238, width: 1000, height }),
+  });
+  /** A terminal with its rows below each other, as laid out by a browser. */
+  const measured = (rootTop: number, firstTop: number, rowHeight: number, cell = rowHeight) => {
+    const rows = {
+      childElementCount: 40,
+      firstElementChild: box(firstTop, rowHeight),
+      lastElementChild: box(firstTop + 39 * rowHeight, rowHeight),
+    };
+    const screen = box(firstTop, 40 * cell);
+    const terminal = {
+      rows: 40,
+      element: { querySelector: (selector: string) => (selector === ".xterm-rows" ? rows : screen) },
+    } as unknown as Parameters<typeof measureRows>[1];
+    return measureRows(box(rootTop, 800) as unknown as HTMLElement, terminal)!.edges;
+  };
+  // A tab bar of an odd height puts the overlay and the rows between two
+  // pixels, both at the same part of one.
+  assert.deepEqual(measured(68.390625, 76.390625, 17).slice(0, 3), [8, 25, 42]);
+  for (const [rootTop, firstTop, rowHeight] of [
+    [68.984375, 76.984375, 17],
+    [69.2, 77.45, 15.328125],
+    [12.75, 20.1, 21.640625],
+  ]) {
+    const edges = measured(rootTop, firstTop, rowHeight);
+    for (const [row, edge] of edges.entries()) {
+      assert.equal(edge * 2, Math.round(edge * 2), `row ${row}`);
+      const drawn = Math.round(rootTop * 2) + edge * 2;
+      assert.equal(drawn, Math.round((firstTop + row * rowHeight) * 2), `row ${row}`);
+    }
+  }
+  // The rows are where the browser laid them out, not where the renderer's own
+  // number adds up to: over a screen the difference is seen.
+  assert.equal(measured(0, 8, 17, 17.2)[40], 8 + 40 * 17);
+});
+
+test("every replaced row is under one element and no other row is under any, step by step", async (t) => {
+  for (const name of Object.keys(SHELL_RECORDINGS)) {
+    const { page, replay, changed, layer } = await open(t, name);
+    while (replay.left() > 0) {
+      await replay.play(1);
+      changed();
+      checkCovers(page, replay, name);
+      // Scrolled up: what is above the screen or below it is not drawn.
+      replay.terminal.scrollLines(-3);
+      layer.draw();
+      checkCovers(page, replay, `${name}, scrolled`);
+      replay.terminal.scrollToBottom();
+    }
+  }
+});
+
+test("output writes only to what it changes", async (t) => {
+  const { page, replay, changed } = await open(t);
+  await replay.play();
+  changed();
+  assert.equal(page.all(".tethra-block-rail").length, 3);
+  page.take();
+
+  // Drawn again, typed at, written to without a mark: nothing to write.
+  changed();
+  for (const key of "echo hi") {
+    await replay.feed(key);
+    changed();
+  }
+  assert.deepEqual(page.take(), []);
+
+  // A command starts, prints and ends. The elements of the commands before it
+  // stay what they are; the rows did not move, so they are not touched.
+  const before = page.all(".tethra-block-item").slice(0, 3);
+  await replay.feed(run("echo hi").slice("echo hi".length));
+  changed();
+  await replay.feed(`hi\r\n${prompt(0)}`);
+  changed();
+  assert.deepEqual(page.all(".tethra-block-item").slice(0, 3), before);
+  assert.ok(page.take().length > 0);
+  assert.equal(page.all(".tethra-block-rail").length, 4);
+
+  // The screen scrolls: the same elements are moved, and nothing else is
+  // written to those that stay in view.
+  await replay.feed(run("seq 40", Array.from({ length: 40 }, (_, i) => `${i}\r\n`).join("")));
+  await replay.feed(prompt(0));
+  changed();
+  replay.terminal.scrollLines(-10);
+  changed();
+  const stay = page.all(".tethra-block-item");
+  page.take();
+  replay.terminal.scrollLines(1);
+  changed();
+  assert.deepEqual(page.all(".tethra-block-item"), stay);
+  const kinds = new Set(page.take());
+  assert.deepEqual([...kinds].filter((kind) => !kind.startsWith("style ")), []);
+});
+
+test("rows are read once while they stay the same, however often they are drawn", async (t) => {
+  const { replay, layer } = await open(t);
+  await replay.play();
+  await replay.feed(run("seq 60", Array.from({ length: 60 }, (_, i) => `${i}\r\n`).join("")) + prompt(0));
+  const read = t.mock.method(replay.terminal.buffer.normal, "getLine");
+  layer.forget();
+  layer.draw();
+  assert.ok(read.mock.callCount() > 0);
+
+  const reads = (): number => {
+    const count = read.mock.callCount();
+    read.mock.resetCalls();
+    return count;
+  };
+  reads();
+  for (let i = 0; i < 5; i++) layer.draw();
+  assert.equal(reads(), 0);
+  // Up over rows that hold no prompt, and back.
+  for (const lines of [-5, -5, 5, 5]) {
+    replay.terminal.scrollLines(lines);
+    layer.draw();
+  }
+  assert.equal(reads(), 0);
+});
+
+test("the terminal's own clear, which nobody reports, is seen when the overlay is drawn next", async (t) => {
+  // The prompt names the directory: after `cd` it reads otherwise than the
+  // first row did.
+  const { page, replay, changed, layer } = await open(t, "z01_tabdir");
+  await replay.play();
+  changed();
+  assert.ok(cursorRow(replay.terminal) > 0);
+  assert.notEqual(rowText(replay.terminal, 0).slice(0, 14), rowText(replay.terminal, cursorRow(replay.terminal)).slice(0, 14));
+  replay.terminal.clear();
+  layer.draw();
+  assert.deepEqual(page.all(".tethra-block-chrome-group").map(rowsOf), [[0, 0]]);
+});
+
+test("a session that cannot be seen is left alone, and is right when it is shown", async (t) => {
+  const { page, replay, changed, seen } = await open(t);
+  await replay.play();
+  changed();
+  page.take();
+
+  seen.shown = false;
+  const lines = Array.from({ length: 100 }, (_, i) => `${i}\r\n`).join("");
+  await replay.feed(run("seq 5000"));
+  for (let i = 0; i < 50; i++) {
+    await replay.feed(lines);
+    changed();
+  }
+  await replay.feed(prompt(0));
+  for (let i = 0; i < 40; i++) {
+    await replay.feed(run(`echo ${i}`, `${i}\r\n`) + prompt(i % 3));
+    changed();
+  }
+  assert.deepEqual(page.take(), []);
+
+  seen.shown = true;
+  changed();
+  checkCovers(page, replay, "shown again");
+  const shown = picture(page);
+  // What a new overlay would draw from nothing.
+  const fresh = new Page().enter();
+  const layer = createBlockLayer({
+    root: fresh.host,
+    terminal: replay.terminal,
+    snapshot: () => getBlockChromeSnapshot(replay.sessionId),
+    fullScreen: () => sessionFullScreen(replay.sessionId),
+    request: () => undefined,
+    shown: () => true,
+    measure: () => rowsAt(replay.terminal.rows, ROW, TOP),
+  });
+  layer.draw();
+  assert.deepEqual(shown, picture(fresh));
+  layer.dispose();
+});
+
+test("the overlay is empty for as long as a full-screen program owns the session", async (t) => {
+  for (const [line, enters, leaves] of [
+    ["vim notes.txt", "\x1b[?1049h\x1b[H", "\x1b[?1049l"],
+    // Without the alternate screen, as inside tmux: it draws over the rows.
+    ["htop", "\x1b[H", "\r\n"],
+  ]) {
+    const { page, replay, changed } = await open(t);
+    await replay.play();
+    changed();
+    assert.ok(page.root.childElementCount > 0);
+    await replay.feed(run(line, enters));
+    changed();
+    assert.equal(page.root.childElementCount, 0, line);
+    page.take();
+    for (let row = 1; row < 20; row++) {
+      await replay.feed(`\x1b[${row};1Hrow ${row}`);
+      changed();
+    }
+    assert.equal(page.root.childElementCount, 0, line);
+    assert.deepEqual(page.take(), [], line);
+    await replay.feed(leaves + prompt(0));
+    changed();
+    checkCovers(page, replay, `after ${line}`);
+    assert.ok(page.root.childElementCount > 0, line);
+  }
+});
+
+test("a button keeps the focus while output arrives and its block moves", async (t) => {
+  const { page, replay, changed } = await open(t);
+  await replay.play();
+  changed();
+  const rail = page.all(".tethra-block-rail")[1];
+  rail.focus();
+  for (let i = 0; i < 3; i++) {
+    await replay.feed(run(`echo ${i}`, `${i}\r\n`) + prompt(i));
+    changed();
+    assert.equal(page.activeElement, rail);
+  }
+  // So does one in the toolbar, which stays with its block.
+  const more = page.one('[data-tool="more"]');
+  more.focus();
+  page.fire(page.surface, "pointermove", { clientY: 100 + TOP });
+  await replay.feed(run("echo last", "last\r\n") + prompt(0));
+  changed();
+  assert.equal(page.activeElement, more);
+  assert.equal(page.one(".tethra-block-tools").closest("[data-block-id]"), rail.parentElement!.children[1]);
+});
+
+/** The block a test finds the toolbar on: its command, "" for the live prompt. */
+function toolbarOn(page: Page): string | null {
+  const [tools] = page.all(".tethra-block-tools");
+  if (!tools) return null;
+  const header = tools.closest("[data-block-id]");
+  return header?.querySelectorAll(".tethra-block-header-cmd-text")[0]?.textContent ?? "";
+}
+
+test("one toolbar: it comes to the block the pointer is over, on any of its rows", async (t) => {
+  const { page, replay, changed, layer, asked } = await open(t);
+  await replay.play();
+  changed();
+  assert.equal(toolbarOn(page), null);
+  const move = (row: number, over: Record<string, unknown> = {}): void => {
+    page.fire(page.surface, "pointermove", { clientY: 100 + TOP + row * ROW + 3, ...over });
+  };
+  // The recording ran `false`, `false; true` and `ls`; row 3 is the prompt.
+  const commands = page.all(".tethra-block-header-cmd-text").map((el) => el.textContent);
+  asked();
+  for (const row of [0, 1, 2]) {
+    move(row);
+    assert.equal(asked(), true);
+    layer.draw();
+    assert.equal(toolbarOn(page), commands[row]);
+    // Another pixel of the same row asks for nothing.
+    move(row, { clientX: 300 });
+    assert.equal(asked(), false);
+  }
+  // The live prompt offers nothing here, and outside the terminal nothing is.
+  move(3);
+  layer.draw();
+  assert.equal(toolbarOn(page), null);
+  move(1);
+  layer.draw();
+  page.fire(page.surface, "pointerleave");
+  layer.draw();
+  assert.equal(toolbarOn(page), null);
+
+  // Output rows belong to the command above them, until the next one starts.
+  await replay.feed(run("seq 3", "1\r\n2\r\n3\r\n") + prompt(0));
+  changed();
+  const first = cursorRow(replay.terminal) - 4;
+  assert.equal(rowText(replay.terminal, first + 3), "3");
+  move(first + 3);
+  layer.draw();
+  assert.equal(toolbarOn(page), "seq 3");
+  // While text is being selected nothing pops up.
+  move(0, { buttons: 1 });
+  layer.draw();
+  assert.equal(toolbarOn(page), "seq 3");
+});
+
+test("the toolbar follows the keyboard from block to block, and what came last counts", async (t) => {
+  const { page, replay, changed, layer } = await open(t);
+  await replay.play();
+  changed();
+  const commands = page.all(".tethra-block-header-cmd-text").map((el) => el.textContent);
+  const rails = page.all(".tethra-block-rail");
+  rails[0].focus();
+  // At once: the next Tab looks for it.
+  assert.equal(toolbarOn(page), commands[0]);
+  const order = page.all("button[data-button]").map((button) => button.getAttribute("data-button"));
+  assert.deepEqual(order.slice(0, 6), [
+    rails[0].getAttribute("data-button"),
+    "tool copyCommand",
+    "tool copyOutput",
+    "tool rerun",
+    "tool more",
+    rails[1].getAttribute("data-button"),
+  ]);
+  rails[1].focus();
+  assert.equal(toolbarOn(page), commands[1]);
+  // The pointer goes to another block, then the keyboard again.
+  page.fire(page.surface, "pointermove", { clientY: 100 + TOP + 2 * ROW });
+  layer.draw();
+  assert.equal(toolbarOn(page), commands[2]);
+  rails[0].focus();
+  assert.equal(toolbarOn(page), commands[0]);
+  // Focus that a press of the pointer left behind asks for nothing.
+  page.fire(page.surface, "pointerleave");
+  page.focusVisible = false;
+  layer.draw();
+  assert.equal(toolbarOn(page), null);
+});
+
+test("a button acts on the block it was pressed for, whatever moves under it meanwhile", async (t) => {
+  const copied: string[] = [];
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: async (text: string) => void copied.push(text) },
+    configurable: true,
+  });
+  const { page, replay, changed, asked } = await open(t);
+  await replay.play();
+  for (let i = 0; i < 20; i++) await replay.feed(run(`echo ${i}`, `${i}\r\n`) + prompt(0));
+  changed();
+  const row = cursorRow(replay.terminal) - replay.terminal.buffer.active.viewportY - 1;
+  const over = { clientY: 100 + TOP + row * ROW };
+  page.fire(page.surface, "pointermove", over);
+  changed();
+  assert.equal(toolbarOn(page), "echo 19");
+  const copy = page.one('[data-tool="copyCommand"]');
+  page.fire(copy, "pointerdown", { ...over, buttons: 1 });
+
+  // Another command's rows come under the pointer before the button is let go.
+  await replay.feed(run("echo newer", "newer\r\n") + prompt(0));
+  changed();
+  assert.equal(toolbarOn(page), "echo 19");
+  page.fire(copy, "pointerup", over);
+  page.fire(copy, "click", { ...over, detail: 1 });
+  assert.deepEqual(copied, ["echo 19"]);
+  // Now it is the pointer's again.
+  assert.equal(asked(), true);
+  changed();
+  assert.equal(toolbarOn(page), "echo newer");
+
+  // An action that is blocked says why and does nothing.
+  await replay.feed(run("sleep 9"));
+  changed();
+  const rerun = page.one('[data-tool="rerun"]');
+  assert.equal(rerun.getAttribute("aria-disabled"), "true");
+  assert.equal(rerun.getAttribute("title"), "Re-run. The shell is not at a prompt.");
+  page.fire(rerun, "click", { detail: 1 });
+  assert.equal(copied.length, 1);
+});
+
+test("a rail opens its block's menu, and the toolbar stays with the block until it is closed", async (t) => {
+  const requests: BlockMenuRequest[] = [];
+  setBlockMenuListener((request) => {
+    if (request) requests.push(request);
+  });
+  t.after(() => setBlockMenuListener(null));
+  const { page, replay, changed, layer, asked } = await open(t);
+  await replay.play();
+  changed();
+  const rails = page.all(".tethra-block-rail");
+  const commands = page.all(".tethra-block-header-cmd-text").map((el) => el.textContent);
+
+  const press = page.fire(rails[0], "pointerdown", { clientX: 5, clientY: 111 });
+  assert.equal(press.prevented, true);
+  assert.deepEqual([requests[0].anchorX, requests[0].anchorY, requests[0].align], [11, 111, "start"]);
+  assert.equal(requests[0].block.commandText, commands[0]);
+  assert.equal(requests[0].returnFocus, undefined, "the pointer opened it");
+  page.fire(rails[0], "click", { detail: 1 });
+  assert.equal(requests.length, 1, "the click that ends the press opens nothing again");
+  layer.draw();
+  assert.equal(toolbarOn(page), commands[0]);
+  // On its way to the menu the pointer passes other blocks.
+  page.fire(page.surface, "pointermove", { clientY: 100 + TOP + 2 * ROW });
+  layer.draw();
+  assert.equal(toolbarOn(page), commands[0]);
+
+  // Another block's menu takes its place: the first one's end is not its end.
+  page.fire(rails[1], "pointerdown", { clientX: 5, clientY: 130 });
+  layer.draw();
+  assert.equal(toolbarOn(page), commands[1]);
+
+  // The keyboard opens it from the button that has the focus and gets it back.
+  rails[2].focus();
+  page.fire(rails[2], "click");
+  assert.equal(requests.length, 3);
+  page.focus(null);
+  requests[2].returnFocus?.();
+  assert.equal(page.activeElement, rails[2]);
+  asked();
+  requests[2].onClosed?.();
+  assert.equal(asked(), true);
+  page.focus(null);
+  layer.draw();
+  assert.equal(toolbarOn(page), commands[2], "the pointer is still there");
+});
+
+test("the menu of one block ends when another one opens, and when nothing shows menus any more", () => {
+  const ended: string[] = [];
+  const shown: (string | undefined)[] = [];
+  const ask = (name: string) =>
+    requestBlockMenu({ onClosed: () => ended.push(name), anchorX: 0 } as unknown as BlockMenuRequest);
+  assert.equal(ask("nobody listens"), false);
+  setBlockMenuListener((request) => shown.push(request ? "open" : "gone"));
+  assert.equal(ask("first"), true);
+  assert.deepEqual(ended, []);
+  assert.equal(ask("second"), true);
+  assert.deepEqual(ended, ["first"]);
+  setBlockMenuListener(null);
+  assert.deepEqual(ended, ["first", "second"]);
+  assert.deepEqual(shown, ["open", "open"]);
+});
+
+test("an agent's session always offers its menu on the live prompt, and says when the agent waits", async (t) => {
+  const { page, replay, changed } = await open(t);
+  const asked: string[] = [];
+  setBlockSessionContext(replay.sessionId, {
+    isAgentSession: true,
+    onJumpToAgent: () => asked.push("jump"),
+    onReview: () => asked.push("review"),
+    waiting: true,
+    waitingMessage: "Allow ‮git push?",
+  });
+  await replay.play();
+  changed();
+  assert.equal(toolbarOn(page), "");
+  assert.ok(page.one(".tethra-block-tools").matches(".is-resting"));
+  assert.deepEqual(page.one(".tethra-block-tools").children.map((el) => el.getAttribute("data-tool")), ["more"]);
+
+  const banner = page.one(".tethra-block-waiting");
+  assert.equal(banner.children[1].textContent, "Allow �git push?");
+  const under = TOP + (cursorRow(replay.terminal) + 1) * ROW;
+  assert.equal(banner.style.getPropertyValue("top"), `${under + 4}px`);
+  page.fire(page.one(".tethra-block-review-btn"), "click", { detail: 1 });
+  assert.deepEqual(asked, ["review"]);
+  // It is the same element while the session goes on, and gone with the wait.
+  await replay.feed(run("echo x", "x\r\n") + prompt(0));
+  changed();
+  assert.equal(page.one(".tethra-block-waiting"), banner);
+  setBlockSessionContext(replay.sessionId, { waiting: false });
+  changed();
+  assert.equal(page.all(".tethra-block-waiting").length, 0);
+});
+
+test("a layer that is taken away leaves nothing behind", async (t) => {
+  const { page, replay, changed, layer } = await open(t);
+  await replay.play();
+  changed();
+  assert.ok(page.root.heard > 0 && page.surface.heard > 0 && page.window.heard > 0);
+  layer.dispose();
+  assert.deepEqual([page.root.heard, page.surface.heard, page.window.heard], [0, 0, 0]);
+  assert.equal(page.root.childElementCount, 0);
+});
