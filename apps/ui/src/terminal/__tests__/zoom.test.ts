@@ -147,6 +147,8 @@ test("behind the lock screen a zoom key does nothing, and the screen gets it", a
 test("a menu command changes the size only in the window in use, and not again for the same key press", async (t) => {
   open(t);
   // The app's menu speaks to every window, and the size is one for all.
+  // A moment after the test before, or this would count as its key press.
+  await apart();
   windowInUse = false;
   registry.zoomTerminal(1);
   assert.equal(getPref("fontSize"), 12.5);
