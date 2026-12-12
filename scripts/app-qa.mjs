@@ -54,8 +54,11 @@ function inPage() {
       if (Date.now() > end) throw new Error(`waited ${ms} ms for ${what}`);
     }
   };
-  // Every tab has a box; the one in front shows.
-  const box = () => [...document.querySelectorAll("textarea[data-tethra-prompt-input]")].find((box) => box.checkVisibility());
+  // Every tab has a box; the one in front shows, and the others are inert.
+  const box = () =>
+    [...document.querySelectorAll("textarea[data-tethra-prompt-input]")].find(
+      (box) => box.checkVisibility() && box.closest("[inert]") === null,
+    );
   const rows = (id) => {
     const all = dev.snapshot(id, { scrollback: 1000 });
     const text = [...all.scrollback, ...all.viewport].map((row) => row.trimEnd());
@@ -331,6 +334,56 @@ const CHECKS = [
       }
       expect("what was opened", opened(), `${before}${address}\n`);
       expect("the screen after the clicks", withCmd.rows, plain.rows);
+    },
+  ],
+  [
+    "only the tab in front has the keys",
+    async (app) => {
+      const overview = () => app.eval(`document.querySelector('button[aria-label="Home"]').click()`);
+      await overview();
+      const second = await openTab(app);
+      const seen = await onPage(
+        app,
+        async ({ rows, until, box }, { first, second }) => {
+          const last = () => [first, second].map((id) => rows(id).at(-1).replace(/^.*% ?/, ""));
+          const typed = async (text, at) => {
+            dev.type(text);
+            await until(`the shell to show ${text}`, () => last()[at] === text);
+            const seen = last();
+            dev.key("c", { ctrlKey: true });
+            await until("an empty line", () => last()[at] === "");
+            return seen;
+          };
+          const inFront = await typed("echo second", 1);
+          // Nothing but a click or a key of the app may lead to the other one.
+          const behind = [...document.querySelectorAll("textarea, button, a, input, [tabindex]")].filter((e) => e.closest("[inert]"));
+          const reached = behind.filter((e) => (e.focus(), document.activeElement === e)).length;
+          dev.key("1", { metaKey: true });
+          await until("the first tab's box to have the keys", () => document.activeElement === box());
+          const back = await typed("echo first", 0);
+          return { inFront, behind: behind.length > 0, reached, back };
+        },
+        { first: tab, second },
+      );
+      expect("what was typed, and where", seen, {
+        inFront: ["", "echo second"],
+        behind: true,
+        reached: 0,
+        back: ["echo first", ""],
+      });
+      await onPage(
+        app,
+        async ({ until, enter }, { first, second }) => {
+          dev.key("2", { metaKey: true });
+          // A young tab, and the status is that of the Ctrl-C: the user left
+          // the shell all the same.
+          await enter(second, "exit");
+          await until("the second tab to close", () => dev.sessions().length === 1);
+          if (dev.layout().terminal === null) dev.clickText("Local");
+          await until("the first tab", () => dev.layout().terminal !== null && dev.sessions()[0] === first);
+        },
+        { first: tab, second },
+      );
     },
   ],
   [

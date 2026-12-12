@@ -148,12 +148,12 @@ node scripts/app-qa.mjs           # start the app, check it, stop it
 node scripts/app-qa.mjs --final   # and take what it cannot do yet for a failure
 ```
 
-Ten checks with a real zsh, the real IPC and the real WebKit: the app unlocks
-a vault of its own, a local shell draws its first prompt, a command gets a
-block with its exact text, status and output, a failing one is marked, vim
-gives the screen back, a paste of two lines does not run unasked, Cmd+click
-opens an address, a lock and an unlock keep the tab, `exit` closes it. Each
-line is `PASS`, `FAIL` (with a picture in `target/dev/app-qa/`) or `MISSING`:
+Checks with a real zsh, the real IPC and the real WebKit: the app unlocks a
+vault of its own, a local shell draws its first prompt, a command gets a block
+with its exact text, status and output, a failing one is marked, vim gives the
+screen back, a paste of two lines does not run unasked, Cmd+click opens an
+address, of two tabs only the one in front has the keys, a lock and an unlock
+keep the tab, `exit` closes it. Each line is `PASS`, `FAIL` (with a picture in `target/dev/app-qa/`) or `MISSING`:
 the app says itself that it does not do this yet. A `MISSING` is never a pass.
 
 To look at anything else, start the app and drive it:
@@ -166,7 +166,7 @@ node scripts/app-drive.mjs snapshot <sessionId> 80     # viewport + 80 scrollbac
                                                        #   overlay DOM, block state
 node scripts/app-drive.mjs eval 'dev.clickText("Local terminal"); await new Promise(r=>setTimeout(r,2000)); dev.type("vim"); dev.key("Enter"); return dev.layout()'
 node scripts/app-drive.mjs shot out.png                # the page as WebKit draws it
-node scripts/app-qa.mjs --running                      # the ten checks on this app; closes its tabs
+node scripts/app-qa.mjs --running                      # the checks on this app; closes its tabs
 node scripts/dev-app.mjs down                          # stop it, delete all it had
 ```
 

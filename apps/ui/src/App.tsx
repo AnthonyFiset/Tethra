@@ -2830,7 +2830,8 @@ function Workspace({
           ) : (
             <>
               {/* Keep session panes mounted across home round-trips so xterm
-                  scrollback survives. Hide with invisible — never unmount. */}
+                  scrollback survives. Out of sight they are inert: Tab must not
+                  lead into a shell that nobody sees. */}
               {tabs.length > 0 ? (
                 <div
                   className={cn(
@@ -2838,7 +2839,7 @@ function Workspace({
                     !inWorkspace &&
                       "pointer-events-none absolute inset-0 z-0 opacity-0",
                   )}
-                  aria-hidden={!inWorkspace}
+                  inert={!inWorkspace}
                 >
                   {assistOpen &&
                     inWorkspace &&
@@ -2880,8 +2881,9 @@ function Workspace({
                     )}
 
                     {/* Every tab with a terminal stays mounted, across home and
-                        other tabs. Hidden with opacity: visibility:hidden
-                        stops xterm from painting on WKWebView. */}
+                        other tabs. Hidden with opacity, because
+                        visibility:hidden stops xterm from painting on
+                        WKWebView, and inert, so nothing in it has the keys. */}
                     {workspace.tabs.map((tab) => {
                       if (workspace.panes[tab.focus]?.kind === "sftp") return null;
                       const show = inWorkspace && tab.id === frontTab?.id;
@@ -2892,7 +2894,7 @@ function Workspace({
                             "absolute inset-0",
                             show ? "z-10" : "pointer-events-none -z-10 opacity-0",
                           )}
-                          aria-hidden={!show}
+                          inert={!show}
                         >
                           <SplitPanes
                             layout={tab.layout}
