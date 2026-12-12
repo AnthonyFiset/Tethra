@@ -166,6 +166,9 @@ interface Block {
   regionRows: number;
   /** Text of the prompt region, to recognise its rows later. */
   regionLogical: string[] | null;
+  /** How many of its lines are the prompt's alone, above the one the command
+   * was typed on. */
+  headLines: number;
   /** The prompt region may be replaced by one element. */
   coverable: boolean;
   /** The row above the screen the command started on, to tell a start that was
@@ -284,8 +287,11 @@ interface BlockTracker {
   /** It started to draw all of the screen again since the blocks were last put
    * on their rows. */
   drawnAgain: boolean;
-  /** The size changed since the last command started. */
+  /** The size changed, and nothing says yet that the shell has drawn its
+   * prompt for the new one. */
   resized: boolean;
+  /** `inputSeq` at that moment. */
+  resizedAtInput: number;
   /** Where the rows on screen are is not known: see `align`. */
   adrift: boolean;
   /** Something came since the command that runs was looked for. */
@@ -350,10 +356,14 @@ export type BlockChromeEntry = {
   source: LabelSource;
   /** The label is not the whole command. */
   incomplete: boolean;
-  /** Rows promptLine..commandLine may be replaced by one element. */
+  /** What was typed on rows promptLine..commandLine, and the line of the prompt
+   * before it, may be replaced by one element. */
   coverable: boolean;
   /** Text of those rows when they were placed (see `regionText`). */
   regionLogical: string[] | null;
+  /** How many of these lines, from the first on, are the prompt's alone. They
+   * stay as the shell drew them. */
+  headLines: number;
   /** The rows of its prompt and typed line have left the scrollback, and rows
    * of its output have not: those are 0..endLine. */
   startGone: boolean;
@@ -415,6 +425,7 @@ function ensure(sessionId: string): BlockTracker {
       redraws: false,
       drawnAgain: false,
       resized: false,
+      resizedAtInput: 0,
       adrift: false,
       stirred: false,
       pending: [],
@@ -765,6 +776,7 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
     }),
     terminal.onResize(() => {
       tracker.resized = true;
+      tracker.resizedAtInput = tracker.inputSeq;
       tracker.stirred = true;
       putRight(tracker);
       takeBack(terminal, tracker);
@@ -912,8 +924,17 @@ function align(terminal: Terminal, tracker: BlockTracker, next: number): void {
     const known: Distance | undefined = block.below?.a;
     const want: number | null = below !== null && known ? rowAbove(grid, below, known) : null;
     let row: number | null = want;
-    let end = want !== null && (want >= baseY || want === at) ? readsAt(grid, block, want) : null;
-    if (end === null) {
+    let end: number | null =
+      want !== null && (want >= baseY || want === at) ? readsAt(grid, block, want) : null;
+    const eaten: number =
+      end === null && want !== null && i === tracker.blocks.length - 1
+        ? rowsEaten(terminal, grid, tracker, want, next)
+        : 0;
+    if (want !== null && eaten > 0) {
+      row = want + eaten;
+      end = readsAt(grid, block, row);
+      comeNearer(block, eaten);
+    } else if (end === null) {
       row = at;
       end = readsAt(grid, block, at);
       const trusted =
@@ -945,6 +966,54 @@ function align(terminal: Terminal, tracker: BlockTracker, next: number): void {
     below = row;
   }
   tracker.drawnAgain = false;
+}
+
+/**
+ * How many rows nearer the prompt on row `next` is to the last block than it
+ * was, which then should start on row `want`. In a wider window a prompt can
+ * take fewer rows. zsh goes up as many as it had to draw it again, and by then
+ * they were joined: the prompt starts further up, over the empty row above it
+ * or over the end of the output. Nothing else moves, so one row between the two
+ * reads like the block, and the block before it is where it is then. 0 when
+ * that is not so.
+ */
+function rowsEaten(
+  terminal: Terminal,
+  grid: GridReader,
+  tracker: BlockTracker,
+  want: number,
+  next: number,
+): number {
+  const { blocks, live, cold } = tracker;
+  const block = blocks[blocks.length - 1];
+  const known = block.below?.a;
+  if (!live?.verified || !known || known.cols === 0 || known.cols >= grid.cols) return 0;
+  const { baseY } = terminal.buffer.normal;
+  let found: number | null = null;
+  for (let row = Math.max(want + 1, baseY); row < next && row < want + PROMPT_MAX_ROWS; row++) {
+    const end = readsAt(grid, block, row);
+    if (end === null || end >= next) continue;
+    if (found !== null) return 0;
+    found = row;
+  }
+  if (found === null) return 0;
+  const before = blocks.length - 2 >= cold ? blocks[blocks.length - 2] : undefined;
+  if (before?.below && before.regionLogical) {
+    const row = rowAbove(grid, found, before.below.a);
+    if (row !== null && row >= baseY && readsAt(grid, before, row) === null) return 0;
+  }
+  return found - want;
+}
+
+/** What comes after the block is `rows` nearer to it. An end of the output
+ * that is not there any more is not known. */
+function comeNearer(block: Block, rows: number): void {
+  const { below } = block;
+  if (!below) return;
+  const less = (one: Distance): Distance => ({ ...one, rows: one.rows - rows, lines: one.lines - rows });
+  const gone = below.d !== null && below.d.lines < rows;
+  if (gone) disposePlace(block.d);
+  block.below = { ...below, a: less(below.a), d: below.d && !gone ? less(below.d) : null };
 }
 
 /** Puts the markers of a block's output between its typed line, which ends on
@@ -2021,6 +2090,7 @@ function entryOf(
     incomplete: block.incomplete,
     coverable: block.coverable,
     regionLogical: block.regionLogical,
+    headLines: block.headLines,
     startGone,
     rerunBlocked: rerunBlockedBy(tracker, block),
     output: outputOf(terminal, tracker, block, index),
@@ -2146,6 +2216,7 @@ function snapshotOf(
         live.promptText !== null &&
         mirrorOrigin(tracker, live) !== null,
       regionLogical: live.verified ? live.promptText : null,
+      headLines: (live.promptText?.length ?? 1) - 1,
       startGone: false,
       rerunBlocked: "Nothing ran here.",
       output: "none",
@@ -2360,8 +2431,13 @@ function promptStarted(
       return;
     }
     // The prompt before this one ended without running anything: Enter on
-    // an empty line, Ctrl+C, the first Enter of a history verification.
-    endPromptWithoutCommand(terminal, tracker, live, pos.row, item.at);
+    // an empty line, Ctrl+C, the first Enter of a history verification. Where
+    // all of the screen was drawn again in between, other text can be on its
+    // rows: bash draws its prompt once more when the window changes, and that
+    // is still the same one.
+    if (!tracker.drawnAgain || standsThere(terminal, live)) {
+      endPromptWithoutCommand(terminal, tracker, live, pos.row, item.at);
+    }
   }
   dropLive(tracker);
 
@@ -2382,6 +2458,14 @@ function promptStarted(
   tracker.state = "prompt";
   // Nothing has been drawn since the block before it was seen on its rows.
   if (tracker.blocks.at(-1)?.below === null) measureLast(terminal, tracker, at.row);
+}
+
+/** Whether the prompt is still on its rows with nothing typed at it. Text
+ * behind it can be a command that another prompt ran. */
+function standsThere(terminal: Terminal, live: LiveCycle): boolean {
+  const row = lineOf(live.a);
+  const text = live.promptText;
+  return row !== null && text !== null && verifyRegion(gridOf(terminal), row, text) !== null;
 }
 
 /**
@@ -2426,6 +2510,7 @@ function endPromptWithoutCommand(
     aCol: 0,
     regionRows: end - aRow + 1,
     regionLogical: regionText(grid, aRow, end),
+    headLines: regionText(grid, aRow, bRow).length - 1,
     coverable: true,
     above: null,
     out: null,
@@ -2444,14 +2529,22 @@ function endPromptWithoutCommand(
 /**
  * How many of the lines between the prompt-start mark and the end of the
  * prompt are the prompt. Both hooks send the mark after everything that runs
- * or is said before a prompt, bash's as the first thing of the prompt
- * itself, so the first prompt is believed as it is, unless it has more rows
- * than a prompt takes: then only its last line. A hook of an older release
- * sends it earlier, and the shell prints between the two: a finished job,
- * new mail, what the user's own PROMPT_COMMAND says. A prompt is as tall as
- * the prompts before it, so the lowest of the last few is believed.
+ * or is said before a prompt, bash's as the first thing of the prompt itself,
+ * so where both marks are in their place in the output (`inPlace`) all of them
+ * are, unless they are more than a prompt takes: then only its last line. A
+ * hook of an older release sends the first one earlier, and the shell prints
+ * between the two: a finished job, new mail, what the user's own
+ * PROMPT_COMMAND says. And what tmux draws can come behind a mark. A prompt is
+ * as tall as the prompts before it, so the lowest of the last few is believed
+ * there.
  */
-function promptHeight(tracker: BlockTracker, live: LiveCycle, far: boolean): number {
+function promptHeight(
+  tracker: BlockTracker,
+  live: LiveCycle,
+  far: boolean,
+  inPlace: boolean,
+): number {
+  if (inPlace && !far && live.verified && !tracker.drawnAgain) return Number.POSITIVE_INFINITY;
   const shell = live.integration?.shell ?? "";
   const { shell: seen, counts } = tracker.promptLines;
   if (seen === shell && counts.length > 0) return Math.min(...counts);
@@ -2473,12 +2566,18 @@ function readPrompt(
   pos: { row: number; col: number },
   inPlace: boolean,
 ): string[] | null {
-  const aRow = lineOf(live.a);
+  let aRow = lineOf(live.a);
   if (aRow === null) return null;
   const grid = gridOf(terminal);
+  // The prompt starts with a line end, and that ended the output's last line.
+  const broken = live.aCol > 0 && pos.row > aRow && grid.rowText(aRow, live.aCol) === "";
+  if (inPlace && live.verified && broken && !grid.isWrapped(aRow + 1)) {
+    aRow += 1;
+    movePrompt(terminal, tracker, live, aRow);
+  }
   const text = regionText(grid, aRow, pos.row, pos.col);
   const far = live.passed + pos.row - aRow > PROMPT_MAX_ROWS;
-  const height = promptHeight(tracker, live, far);
+  const height = promptHeight(tracker, live, far, inPlace);
   if (text.length > height && !live.verified) {
     // An old hook does not say where its prompt ends. Where one stands at the
     // mark, what is below it was typed ahead or pasted there.
@@ -2709,6 +2808,10 @@ function alignPrompt(
     align(terminal, tracker, row);
   }
   live.refound = false;
+  // The prompt was found where the cursor is after something was typed at it:
+  // the shell has drawn it for the new size. When rows move after that, tmux
+  // draws all of them, and that is seen.
+  if (tracker.inputSeq !== tracker.resizedAtInput) tracker.resized = false;
 }
 
 /**
@@ -2805,6 +2908,7 @@ function commandStarted(
     aCol: live.aCol,
     regionRows: ahead ? below + 1 : 1,
     regionLogical: null,
+    headLines: 0,
     coverable: false,
     above: rowAboveScreen(terminal),
     out: null,
@@ -2901,7 +3005,25 @@ function place(terminal: Terminal, block: Block): void {
   }
   block.regionRows = end - aRow + 1;
   block.regionLogical = regionText(grid, aRow, end);
+  block.headLines = headLinesOf(grid, block, aRow, end);
   setOut(out);
+}
+
+/**
+ * How many lines of a prompt region on rows `first` to `end` are above the one
+ * the command was typed on: the one the prompt ends on, as long as the prompt
+ * stands there as it was drawn. One that was drawn again in a short form when
+ * the line was entered has the line on its first row, or below an empty one
+ * (see `placeCommand`).
+ */
+function headLinesOf(grid: GridReader, block: Block, first: number, end: number): number {
+  const region = block.regionLogical ?? [];
+  const ends = lineOf(block.anchors?.b?.marker);
+  const prompt = block.anchors?.prompt;
+  const inside = ends !== null && first <= ends && ends <= end;
+  const stands = inside && (!prompt || verifyRegion(grid, first, prompt, true) === ends);
+  if (stands) return regionText(grid, first, ends).length - 1;
+  return Math.max(0, region.findIndex((line) => line !== ""));
 }
 
 /**

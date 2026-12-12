@@ -356,6 +356,60 @@ function toolbarOn(page: Page): string | null {
   return header?.querySelectorAll(".tethra-block-header-cmd-text")[0]?.textContent ?? "";
 }
 
+test("the line stands in the middle of an empty row, and each half of the row is the block beside it", async (t) => {
+  const { page, replay, changed, layer } = await open(t);
+  const tall = `\r\n${mark("A", ";v=2;sh=zsh")}~/proj on main\r\n> ${mark("B")}`;
+  await replay.feed(`\x1b[H\x1b[2J\x1b[3J${tall}`);
+  await replay.feed(run("seq 2", "1\r\n2\r\n") + mark("D", ";0") + tall);
+  await replay.feed(run("true") + mark("D", ";0") + tall);
+  changed();
+  const top = replay.terminal.buffer.active.viewportY;
+  const row = (text: string): number => {
+    for (let y = 0; y < replay.terminal.rows; y++) if (rowText(replay.terminal, top + y) === text) return y;
+    throw new Error(`no row ${text}`);
+  };
+  const item = page.all(".tethra-block-item").find((el) => el.textContent.includes("true")) as FakeElement;
+  // The header is on the row of the command; the line is above the prompt's
+  // first row, in the middle of the empty one.
+  const command = row("> true");
+  assert.equal(rowText(replay.terminal, top + command - 2), "");
+  assert.deepEqual(rowsOf(item.querySelectorAll(".tethra-block-chrome-group")[0]), [command, command]);
+  const line = Number.parseFloat(item.style.getPropertyValue("--block-line-top"));
+  assert.equal(line, Math.round(-1.5 * ROW));
+
+  const at = (clientY: number): string | null => {
+    page.fire(page.surface, "pointermove", { clientY: 100 + TOP + clientY });
+    layer.draw();
+    return toolbarOn(page);
+  };
+  const empty = (command - 2) * ROW;
+  assert.equal(at(empty + 3), "seq 2");
+  assert.equal(at(empty + ROW - 3), "true");
+  // The rows of the prompt belong to the command typed at it.
+  assert.equal(at(empty + ROW + 3), "true");
+
+  // What is chosen reaches from line to line: the frames of two meet.
+  const px = (el: FakeElement, name: string): number => Number.parseFloat(el.style.getPropertyValue(name));
+  const [first, second] = page.all(".tethra-block-option") as FakeElement[];
+  assert.equal(px(first, "top") + px(first, "height"), px(second, "top"));
+  assert.equal(px(second, "top") - px(first, "top"), Math.round(5 * ROW));
+});
+
+test("the rail of a command ends above the line of the next one, also where its output ends on an empty row", async (t) => {
+  const { page, replay, changed } = await open(t);
+  const ask = `${mark("A", ";v=2;sh=zsh")}$ ${mark("B")}`;
+  await replay.feed(`\x1b[H\x1b[2J\x1b[3J${ask}${run("seq 1", "1\r\n\r\n")}${mark("D", ";0")}${ask}`);
+  changed();
+  const px = (el: FakeElement, name: string): number => Number.parseFloat(el.style.getPropertyValue(name));
+  const top = (el: FakeElement): number => Number.parseFloat(/translateY\((.*)px\)/.exec(el.style.getPropertyValue("transform"))![1]);
+  const [one, live] = page.all(".tethra-block-item") as FakeElement[];
+  const line = top(live) + px(live, "--block-line-top");
+  assert.equal(line - top(one), Math.round(2.5 * ROW));
+  const rail = one.querySelectorAll(".tethra-block-rail")[0];
+  const end = top(one) + px(rail, "top") + px(rail, "height");
+  assert.ok(end < line && end > line - ROW / 2, `${end} of ${line}`);
+});
+
 test("one toolbar: it comes to the block the pointer is over, on any of its rows", async (t) => {
   const { page, replay, changed, layer, asked } = await open(t);
   await replay.play();

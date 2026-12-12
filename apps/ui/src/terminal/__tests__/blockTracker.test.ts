@@ -9,6 +9,7 @@ import {
   debugBlockState,
   getBlockChromeSnapshot,
   getBlockChromeView,
+  getBlockText,
   lastBlockCommand,
   noteUserInput,
   readActiveShellInputLine,
@@ -393,48 +394,46 @@ test("what empties the terminal takes the blocks with it, and the next ones star
   }
 });
 
-test("a prompt is as tall as the prompts before it; what the shell prints above it stays", async (t) => {
+test("a prompt starts where the shell says, however tall the prompts before it were", async (t) => {
   const K = RECORDING_KEY;
   const drawn = (shell: string, lines: string): string =>
     mark(`A;v=2;sh=${shell}`, K) + lines + mark("B", K);
   const enter = "\r\n" + mark("C;cmdline_url=true", K) + mark("D;0", K);
-  const live = (id: string) => replacedRows(id).at(-1);
+  /** The first row of the prompt, the row of it that is replaced, the last. */
+  const live = (id: string) => {
+    const block = getBlockChromeSnapshot(id)?.blocks.at(-1);
+    const [kind, first, last] = replacedRows(id).at(-1) ?? [];
+    return block?.entry === "live" && kind === "live" ? [block.promptLine, first, last] : null;
+  };
 
-  // zsh's hook runs last before a prompt, so its first prompt is whole.
-  const zsh = await open(t, K);
-  await zsh.feed(drawn("zsh", "~/proj\r\n$ "));
-  assert.deepEqual(live(zsh.sessionId), ["live", 0, 1]);
-  // Two lines from then on; a third one above them is not the prompt.
-  await zsh.feed("true" + enter + drawn("zsh", "You have mail\r\n~/proj\r\n$ "));
-  assert.deepEqual(live(zsh.sessionId), ["live", 3, 4]);
-
-  // bash's mark is the first thing of the prompt itself: its first prompt is
-  // whole too.
-  const bash = await open(t, K);
-  await bash.feed(drawn("bash", "~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 0, 1]);
-  await bash.feed("true" + enter + drawn("bash", "~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 2, 3]);
-  await bash.feed("true" + enter + drawn("bash", "[1]+  Done   sleep 1\r\n~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 5, 6]);
-
-  // Another shell's prompt, started at this one: what it is like is not known
-  // from the prompts before it.
-  const inner = await open(t, K);
-  await inner.feed(drawn("zsh", "~/proj\r\n$ "));
-  await inner.feed("bash\r\n" + mark("C;cmdline_url=bash", K));
-  await inner.feed("direnv: loading\r\n" + drawn("bash", "bash$ "));
-  assert.deepEqual(live(inner.sessionId), ["live", 3, 3]);
+  for (const shell of ["zsh", "bash"]) {
+    const replay = await open(t, K);
+    await replay.feed(drawn(shell, "$ "));
+    assert.deepEqual(live(replay.sessionId), [0, 0, 0]);
+    await replay.feed("true" + enter + drawn(shell, "$ "));
+    assert.deepEqual(live(replay.sessionId), [1, 1, 1]);
+    // Another theme: the next prompt already starts on the first row of it, and
+    // only the line the command is typed on is replaced.
+    await replay.feed("true" + enter + drawn(shell, "\r\n~/proj\r\n$ "));
+    assert.deepEqual(live(replay.sessionId), [2, 4, 4]);
+    await replay.feed("true" + enter + drawn(shell, "~/proj\r\n$ "));
+    assert.deepEqual(live(replay.sessionId), [5, 6, 6]);
+    await replay.feed("true" + enter + drawn(shell, "$ "));
+    assert.deepEqual(live(replay.sessionId), [7, 7, 7]);
+    const typed = seenBlocks(replay.sessionId).map((block) => block.rows);
+    assert.deepEqual(typed, [[0, 0], [1, 1], [2, 4], [5, 6]]);
+    assert.deepEqual(outputs(replay.sessionId), ["", "", "", ""]);
+  }
 
   // More rows than a prompt is believed to take: only its last line is sure.
   const tall = await open(t, K);
   await tall.feed(drawn("zsh", "x\r\n".repeat(9) + "$ "));
-  assert.deepEqual(replacedRows(tall.sessionId), [["live", 9, 9]]);
+  assert.deepEqual(live(tall.sessionId), [9, 9, 9]);
   // Nor does it say how tall the next one is.
   const notices = await open(t, K);
   await notices.feed(drawn("bash", "x\r\n".repeat(9) + "$ "));
   await notices.feed("true" + enter + drawn("bash", "~/proj\r\n$ "));
-  assert.deepEqual(live(notices.sessionId), ["live", 10, 11]);
+  assert.deepEqual(live(notices.sessionId), [10, 11, 11]);
 
   // Drawn again on a cleared screen, in one line this time: what scrolled out
   // above the screen is not a part of it.
@@ -444,13 +443,18 @@ test("a prompt is as tall as the prompts before it; what the shell prints above 
   const top = cleared.terminal.buffer.normal.baseY;
   assert.ok(top > 0);
   await cleared.feed("\x1b[H\x1b[2J$ " + mark("B", K));
-  assert.deepEqual(live(cleared.sessionId), ["live", top, top]);
+  assert.deepEqual(live(cleared.sessionId), [top, top, top]);
+});
 
-  // A prompt that stays taller (another theme) is whole after five of them.
-  for (let i = 0; i < 4; i++) await bash.feed("true" + enter + drawn("bash", "\r\n~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 17, 18]);
-  await bash.feed("true" + enter + drawn("bash", "\r\n~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 19, 21]);
+test("a prompt that starts with the line end of the output before it starts on the next row", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  const ask = mark("A;v=2;sh=bash", K) + "\r\n~/proj\r\n$ " + mark("B", K);
+  await replay.feed(ask + started(K, "printf abc") + "abc" + mark("D;0", K) + ask);
+  await replay.feed(ran(K, "false", "", 1) + ask);
+  assert.deepEqual(outputs(replay.sessionId), ["abc", ""]);
+  assert.deepEqual(statusRails(replay.sessionId), [["ok", 1, 3], ["failed", 4, 5]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 5, 5], ["live", 8, 8]]);
 });
 
 test("a prompt does not start above the end of the command before it, wherever its mark came to stand", async (t) => {
@@ -612,11 +616,11 @@ test("an end of prompt that arrives at the start of a row is looked at again", a
   const below = await open(t, K);
   await below.feed(ask + "~/proj\r\n" + mark("B", K));
   await type(below, "ls");
-  assert.deepEqual(live(below.sessionId), [["live", 0, 1]]);
+  assert.deepEqual(live(below.sessionId), [["live", 1, 1]]);
   assert.equal(readActiveShellInputLine(below.sessionId), "ls");
   for (const text of ["~/proj", "~/proj *"]) {
     await below.feed(`\x1b[H\x1b[2J${text}\r\n` + mark("B", K) + "ls");
-    assert.deepEqual(live(below.sessionId), [["live", 0, 1]]);
+    assert.deepEqual(live(below.sessionId), [["live", 1, 1]]);
     assert.equal(readActiveShellInputLine(below.sessionId), "ls");
   }
 
@@ -703,7 +707,7 @@ test("a command start that arrives on the typed row, or before the line is there
     await replay.feed(ask + line);
     assert.equal(commands(replay.sessionId)[0].commandText, "echo hi", how);
     assert.deepEqual(outputs(replay.sessionId), ["hi"], how);
-    assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 1], ["live", 3, 4]], how);
+    assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["live", 4, 4]], how);
     assert.deepEqual(statusRails(replay.sessionId), [["ok", 0, 2]], how);
 
     // On the last row of the window there is no row below the line yet.
@@ -825,4 +829,153 @@ test("a command is inserted only at a prompt the shell opened as version 2 or la
   assert.equal(rerunBlock(id, one.id), "refused");
   assert.equal(lastBlockCommand(id), undefined);
   assert.deepEqual(inserted, []);
+});
+
+/** What tmux sends when it draws all rows: it hides the cursor, writes them
+ * from the first cell on, and puts the cursor on the last one. */
+const allRows = (rows: string[], height: number, col: number): string =>
+  `\x1b[1;1H\x1b[1;${height}r\x1b[?25l\x1b[H${rows.map((row) => `${row}\x1b[K`).join("\r\n")}\x1b[J\x1b[?25h\x1b[${rows.length};${col}H`;
+
+test("a prompt drawn again after the rows moved is no prompt that was left", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  await replay.feed(prompt(K) + ran(K, "one", "run 1\r\n", 0) + ran(K, "two", "run 2\r\n", 0));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]]);
+  // A taller window: tmux has two more rows above, and bash, told of the new
+  // size, sends the marks of its prompt once more.
+  replay.terminal.resize(80, 30);
+  const rows = ["$ zero", "run 0", "$ one", "run 1", "$ two", "run 2", "$ "];
+  await replay.feed(`${allRows(rows, 30, 3)}\r\x1b[K${prompt(K)}`);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 4, 4], ["live", 6, 6]]);
+  assert.deepEqual(getBlockChromeSnapshot(replay.sessionId)?.blocks.map((b) => b.entry), ["command", "command", "live"]);
+  // One that was left with nothing typed at it still counts.
+  await replay.feed(`\r\n${prompt(K)}\x1b[1;1H\x1b[1;30r\x1b[8;3H`);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 4, 4], ["blank", 6, 6], ["live", 7, 7]]);
+});
+
+test("after a change of the window a command of several lines hides no header while it is typed", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  await replay.feed(prompt(K) + ran(K, "one", "run 1\r\n", 0) + ran(K, "two", "run 2\r\n", 0));
+  const placed = [["header", 0, 0], ["header", 2, 2]];
+  const margins = (row: number, col: number): string => `\x1b[1;1H\x1b[1;24r\x1b[${row};${col}H`;
+  replay.terminal.resize(70, 24);
+  await replay.feed(allRows(["$ one", "run 1", "$ two", "run 2", "$ "], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [...placed, ["live", 4, 4]]);
+  // Before a key is pressed the shell may still draw its prompt elsewhere,
+  // and rows the prompt cannot be told by say nothing about the others.
+  await replay.feed(`\r\n${margins(6, 1)}`);
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+  await replay.feed(margins(5, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [...placed, ["live", 4, 4]]);
+
+  noteUserInput(replay.sessionId);
+  await replay.feed("echo 'a");
+  noteUserInput(replay.sessionId);
+  await replay.feed(`\r\n${margins(6, 1)}> `);
+  assert.deepEqual(replacedRows(replay.sessionId).slice(0, 2), placed);
+  noteUserInput(replay.sessionId);
+  await replay.feed("b'");
+  assert.deepEqual(replacedRows(replay.sessionId).slice(0, 2), placed);
+});
+
+/** A session whose prompt takes two rows at 60 columns and one at 100, as it
+ * is after the window got wider: tmux draws the rows as they are joined, and
+ * zsh draws its prompt again, starting one row higher. `gap` is the empty row
+ * above a prompt, and `rows` what tmux shows above the live one. */
+async function widened(t: TestContext, gap: string, rows: string[], output = "run 2"): Promise<MarkedReplay> {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  const own = `~/proj ${"=".repeat(70)} $ `;
+  const tall = mark("A;v=2;sh=zsh", K) + own + mark("B", K);
+  const typed = (command: string, output: string): string => started(K, command) + output + mark("D;0", K) + gap + tall;
+  replay.terminal.resize(60, 24);
+  await replay.feed(tall + typed("one", "run 1\r\n") + typed("two", `${output}\r\n`));
+  replay.terminal.resize(100, 24);
+  const drawn = [...rows.map((row) => row.replace("$", own.trimEnd())), own];
+  await replay.feed(
+    `${allRows(drawn, 24, 81)}\x1b[${drawn.length - 1};1H\x1b[J${own}${mark("B", K)}\x1b[1;1H\x1b[1;24r\x1b[${drawn.length - 1};81H`,
+  );
+  return replay;
+}
+
+test("a prompt that takes fewer rows in a wider window hides no header above it", async (t) => {
+  const replay = await widened(t, "\r\n", ["$ one", "run 1", "", "$ two", "run 2", ""]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 3, 3], ["live", 5, 5]]);
+  const [, two] = getBlockChromeSnapshot(replay.sessionId)!.blocks;
+  const copied = getBlockText(replay.sessionId, two.id, "output");
+  assert.deepEqual([copied?.text, copied?.output?.endGone], ["run 2", false]);
+});
+
+test("where a prompt was drawn over the end of an output, the copy says that it is gone", async (t) => {
+  const replay = await widened(t, "", ["$ one", "run 1", "$ two", "run 2"]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 2, 2], ["live", 3, 3]]);
+  const [one, two] = getBlockChromeSnapshot(replay.sessionId)!.blocks;
+  assert.equal(getBlockText(replay.sessionId, one.id, "output")?.text, "run 1");
+  assert.equal(getBlockText(replay.sessionId, two.id, "output"), null);
+
+  const more = await widened(t, "", ["$ one", "run 1", "$ two", "run 2", "more"], "run 2\r\nmore");
+  assert.deepEqual(replacedRows(more.sessionId), [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]]);
+  const copied = getBlockText(more.sessionId, getBlockChromeSnapshot(more.sessionId)!.blocks[1].id, "output");
+  assert.deepEqual([copied?.text, copied?.output?.endGone], ["run 2", true]);
+});
+
+test("a block is not looked for nearer to the prompt where that leaves a doubt", async (t) => {
+  // Another command above it than the one that was there.
+  const other = await widened(t, "\r\n", ["$ six", "run 1", "", "$ two", "run 2", ""]);
+  assert.deepEqual(replacedRows(other.sessionId), [["live", 5, 5]]);
+  // Two rows that read like it.
+  const twice = await widened(t, "\r\n", ["$ one", "run 1", "", "$ one", "run 1", "$ two", "$ two", ""]);
+  assert.deepEqual(replacedRows(twice.sessionId), [["live", 7, 7]]);
+});
+
+test("only the line a command was typed on is replaced, however the rows of its prompt lie", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  const head = `~/proj ${"=".repeat(50)} main`;
+  const tall = mark("A;v=2;sh=zsh", K) + `${head}\r\n> ` + mark("B", K);
+  const typed = (command: string, output: string): string => started(K, command) + output + mark("D;0", K) + "\r\n" + tall;
+  await replay.feed(tall + typed("one", "run 1\r\n") + typed("two", "run 2\r\n"));
+  const places = () => {
+    const { blocks } = getBlockChromeSnapshot(replay.sessionId)!;
+    return blocks.map((b) => [b.promptLine, b.headLines]);
+  };
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 9, 9]]);
+  assert.deepEqual(places(), [[0, 1], [4, 1], [8, 1]]);
+  // Each first line of a prompt takes two rows now.
+  replay.terminal.resize(40, 24);
+  await replay.feed("");
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 7, 7], ["live", 12, 12]]);
+  assert.deepEqual(places(), [[0, 1], [5, 1], [10, 1]]);
+  replay.terminal.resize(90, 24);
+  await replay.feed("");
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 9, 9]]);
+
+  // And where tmux draws them, with a row of another command above.
+  const row = (line: string): string[] => [head, `> ${line}`];
+  await replay.feed(allRows(["run 0", "", ...row("one"), "run 1", "", ...row("two"), "run 2", "", ...row("")], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 3, 3], ["header", 7, 7], ["live", 11, 11]]);
+
+  // What is copied is what was typed and what came of it.
+  const id = getBlockChromeSnapshot(replay.sessionId)!.blocks[0].id;
+  const copied = getBlockText(replay.sessionId, id, "both");
+  assert.equal(copied?.text, "one\n\nrun 1");
+});
+
+test("a prompt that is drawn again in a short form on Enter has the header on the first line of its command", async (t) => {
+  const K = RECORDING_KEY;
+  for (const [start, short] of [["", 0], ["\r\n", 0], ["\r\n", 1]] as const) {
+    const replay = await open(t, K);
+    const tall = mark("A;v=2;sh=zsh", K) + `${start}~/proj main\r\n> ` + mark("B", K);
+    const up = start === "" ? 1 : 2;
+    // zsh goes up to the first row of the prompt and draws all of it again.
+    const again = (lines: string): string => `\x1b[${up + 1}A\r\x1b[J${"\r\n".repeat(short)}$ ${lines}\r\n`;
+    const command = "for x in a b; do\necho $x; done";
+    const lines = "for x in a b; do\r\nfor> echo $x; done";
+    await replay.feed(tall + lines + again(lines) + mark(`C;cmdline_url=${encodeURIComponent(command)}`, K));
+    await replay.feed(`a\r\nb\r\n${mark("D;0", K)}\r\n${tall}`);
+    const live = short + 5 + up;
+    assert.deepEqual(replacedRows(replay.sessionId), [["header", short, short + 1], ["live", live, live]]);
+    assert.deepEqual(outputs(replay.sessionId), ["a\nb"]);
+  }
 });

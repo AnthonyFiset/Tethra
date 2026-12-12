@@ -8,7 +8,7 @@ import { beforeEach, test, type TestContext } from "node:test";
 import { setTerminalBlocksUi } from "../../lib/prefs";
 import { createBlockLayer, type BlockLayer } from "../blockChrome";
 import { listKey, pressBlockKey, pressFocusedButton, promptKey, toolKey, type BlockKeyPlace } from "../blockKeys";
-import { setBlockMenuListener, type BlockMenuRequest } from "../blockMenuBridge";
+import { copyBlocks, copyChosen, setBlockMenuListener, type BlockMenuRequest } from "../blockMenuBridge";
 import {
   chosenBlocks,
   endChoice,
@@ -498,6 +498,22 @@ test("the menu opens from the keyboard at the block, and for several it has what
   assert.ok(page.fire(other, "contextmenu", { clientX: 5, clientY: 6 }).prevented);
   assert.equal(menu!.block.commandText, "seq 3");
   assert.equal(labels(), undefined);
+});
+
+test("the menu of several blocks copies those it was opened for, whatever started since", async (t) => {
+  const { press, replay } = await open(t);
+  let menu: BlockMenuRequest | null = null;
+  setBlockMenuListener((request) => (menu = request));
+  t.after(() => setBlockMenuListener(null));
+  press("Meta+ArrowUp", "Shift+ArrowUp", "Shift+F10");
+  const { several } = menu! as BlockMenuRequest;
+  await replay.feed(start("sleep 5"));
+  // The command that started ended the choice.
+  assert.equal(chosenBlocks(replay.sessionId), null);
+  assert.equal(await copyChosen(replay.sessionId, "copyCommand"), false);
+  assert.equal(await copyBlocks(replay.sessionId, several!.ids, "copyCommand"), true);
+  await settled();
+  assert.deepEqual(copied, ["ls nowhere\nprintf foo"]);
 });
 
 test("Tab goes to the buttons of the chosen block, the arrows along them, and Tab to the prompt", async (t) => {

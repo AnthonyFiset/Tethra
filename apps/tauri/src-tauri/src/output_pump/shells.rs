@@ -343,7 +343,7 @@ async fn a_local_tab(test: &str, shell: &str) {
     assert_eq!(spec.program, shell);
     spec.args = vec!["-l".into()];
     spec.cwd = Some(home.clone().into());
-    let spec = wrap_local_shell(spec);
+    let spec = wrap_local_shell(spec, true);
     let secret = SessionSecret::in_environment(&spec.env).expect("a secret");
     let own = spec.env.iter().find(|(name, _)| name == "TETHRA_MARK_KEY");
     let digits = own.expect("the variable").1.clone();

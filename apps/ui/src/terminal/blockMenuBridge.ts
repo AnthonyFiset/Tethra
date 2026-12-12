@@ -25,13 +25,20 @@ export type BlockMenuRequest = {
   block: BlockChromeEntry;
   snapshot: BlockChromeSnapshot;
   /** The menu is for all of the chosen blocks, of which `block` is one. */
-  several?: BlockActions;
+  several?: SeveralActions;
   /** Gives the keyboard focus back to the button the menu was opened from. */
   returnFocus?: () => void;
   /** The menu is gone and the focus was given back, or the menu of another
    * block took its place. */
   onClosed?: () => void;
 };
+
+/** What can be done with several blocks, and with which: those that were chosen
+ * when it was asked for. A command that starts while the menu is open ends the
+ * choice, and the menu still says how many it copies. */
+export interface SeveralActions extends BlockActions {
+  ids: readonly string[];
+}
 
 type Listener = (request: BlockMenuRequest | null) => void;
 
@@ -87,11 +94,16 @@ export async function runBlockAction(
 }
 
 /** Copies text of the chosen blocks. */
-export async function copyChosen(
+export function copyChosen(sessionId: string, action: keyof typeof COPIES): Promise<boolean> {
+  return copyBlocks(sessionId, chosenBlocks(sessionId)?.ids ?? [], action);
+}
+
+/** Copies text of these blocks, in their order. */
+export async function copyBlocks(
   sessionId: string,
+  ids: readonly string[],
   action: keyof typeof COPIES,
 ): Promise<boolean> {
-  const ids = chosenBlocks(sessionId)?.ids ?? [];
   if (ids.length === 1) return runBlockAction(sessionId, ids[0], action);
   const what = COPIES[action];
   const found = getBlocksText(sessionId, ids, what);
@@ -99,10 +111,10 @@ export async function copyChosen(
 }
 
 /** The actions on the chosen blocks, when the block is one of several. */
-export function actionsOnSeveral(sessionId: string, blockId: string): BlockActions | undefined {
+export function actionsOnSeveral(sessionId: string, blockId: string): SeveralActions | undefined {
   const ids = chosenBlocks(sessionId)?.ids ?? [];
   if (ids.length < 2 || !ids.includes(blockId)) return undefined;
-  return severalActions(ids.flatMap((id) => blockEntry(sessionId, id) ?? []));
+  return { ids, ...severalActions(ids.flatMap((id) => blockEntry(sessionId, id) ?? [])) };
 }
 
 /**

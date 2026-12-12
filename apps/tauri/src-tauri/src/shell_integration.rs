@@ -18,16 +18,20 @@ use crate::session_cmds::secret_variable;
 ///
 /// A shell without a hook (`sh`, `fish`) is started as asked, and so is any
 /// shell whose start-up files cannot be written: it then reports no commands,
-/// and nothing else is missing.
-pub fn wrap_local_shell(spec: ShellSpec) -> ShellSpec {
+/// and nothing else is missing. `prompt_row` asks the hook for an empty row
+/// between a command and the next prompt.
+pub fn wrap_local_shell(spec: ShellSpec, prompt_row: bool) -> ShellSpec {
     let home = platform_desktop::home_dir().ok();
-    wrap(spec, home.as_deref(), &|name| std::env::var_os(name))
+    wrap(spec, prompt_row, home.as_deref(), &|name| {
+        std::env::var_os(name)
+    })
 }
 
 /// `inherited` is what the shell would find in its environment, were it not
 /// for `spec.env`.
 fn wrap(
     mut spec: ShellSpec,
+    prompt_row: bool,
     home: Option<&Path>,
     inherited: &dyn Fn(&str) -> Option<OsString>,
 ) -> ShellSpec {
@@ -36,7 +40,10 @@ fn wrap(
         return spec;
     };
     match prepare(shell, &spec, home, inherited) {
-        Ok(plan) => {
+        Ok(mut plan) => {
+            if prompt_row {
+                plan = plan.with_prompt_row();
+            }
             spec.args = plan.args;
             spec.env.extend(plan.env);
         }

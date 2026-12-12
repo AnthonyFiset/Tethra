@@ -15,6 +15,17 @@ pub const BASH_INTEGRATION: &str = include_str!("hooks/tethra.bash");
 /// The hook for zsh.
 pub const ZSH_INTEGRATION: &str = include_str!("hooks/tethra.zsh");
 
+/// Where a command for a host says whether the shell leaves an empty row
+/// above its prompt. A command that still has it starts a shell that does not.
+const PROMPT_ROW_PLACEHOLDER: &str = "__TETHRA_PROMPT_ROW__";
+
+/// `command` for a shell that leaves an empty row between a command and the
+/// prompt behind it (`row`), or none. Nothing changes in a command that starts
+/// no shell with a hook.
+pub fn with_prompt_row(command: &str, row: bool) -> String {
+    command.replace(PROMPT_ROW_PLACEHOLDER, if row { "1" } else { "0" })
+}
+
 /// Prepend common user tool paths (Homebrew, etc.) so non-login SSH sessions
 /// still find `brew` / `tmux` / CLIs the way Terminal.app does.
 const PATH_BOOTSTRAP: &str = r#"
@@ -84,8 +95,8 @@ pub fn ssh_default_wrapper_script() -> String {
       export TETHRA_USER_ZDOTDIR
     fi
     ZDOTDIR="$_td" TETHRA_ZSH_HOOK="$_td/tethra.zsh" TETHRA_HOOK_RM=1
-    TETHRA_MARK_KEY='{key}'
-    export ZDOTDIR TETHRA_ZSH_HOOK TETHRA_HOOK_RM TETHRA_MARK_KEY
+    TETHRA_MARK_KEY='{key}' TETHRA_PROMPT_ROW='{row}'
+    export ZDOTDIR TETHRA_ZSH_HOOK TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW
     exec "$_shell" -l -i
     ;;
   bash)
@@ -95,8 +106,8 @@ pub fn ssh_default_wrapper_script() -> String {
     cat > "$_td/bashrc" <<'TETHRA_EOF_START' || {{ rm -rf -- "$_td"; exec "$_shell" -l -i; }}
 {bash_start}TETHRA_EOF_START
     TETHRA_BASH_HOOK="$_td/tethra.bash" TETHRA_BASH_LOGIN=1 TETHRA_HOOK_RM=1
-    TETHRA_MARK_KEY='{key}'
-    export TETHRA_BASH_HOOK TETHRA_BASH_LOGIN TETHRA_HOOK_RM TETHRA_MARK_KEY
+    TETHRA_MARK_KEY='{key}' TETHRA_PROMPT_ROW='{row}'
+    export TETHRA_BASH_HOOK TETHRA_BASH_LOGIN TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW
     exec "$_shell" --rcfile "$_td/bashrc" -i
     ;;
   csh|tcsh) exec "$_shell" -l ;;
@@ -111,6 +122,7 @@ esac
         bash_hook = without_comments(BASH_INTEGRATION),
         bash_start = without_comments(BASH_BOOTSTRAP_RCFILE),
         key = MARK_KEY_PLACEHOLDER,
+        row = PROMPT_ROW_PLACEHOLDER,
     )
 }
 
@@ -125,17 +137,16 @@ const STAGE0_WORD: usize = 900;
 /// something on the way (`'` to every shell, `!` to csh, `\` and `%` to
 /// printf) as an octal escape. So the line is made of plain words in single
 /// quotes, and csh, tcsh and fish read it like every POSIX shell. No word is
-/// cut inside an escape or inside [`MARK_KEY_PLACEHOLDER`].
+/// cut inside an escape or inside a placeholder.
 pub fn stage0_encode(script: &str) -> String {
     let mut line = String::from(r#"exec sh -c 'IFS=; eval "$(printf "$*")"' tethra"#);
     let mut word = String::new();
     let mut rest = script;
     while !rest.is_empty() {
-        let piece = if rest.starts_with(MARK_KEY_PLACEHOLDER) {
-            MARK_KEY_PLACEHOLDER.len()
-        } else {
-            rest.chars().next().map_or(1, char::len_utf8)
-        };
+        let piece = [MARK_KEY_PLACEHOLDER, PROMPT_ROW_PLACEHOLDER]
+            .into_iter()
+            .find(|placeholder| rest.starts_with(placeholder))
+            .map_or_else(|| rest.chars().next().map_or(1, char::len_utf8), str::len);
         let (now, later) = rest.split_at(piece);
         let encoded: String = now
             .bytes()
@@ -156,8 +167,8 @@ pub fn stage0_encode(script: &str) -> String {
     line
 }
 
-/// [`ssh_default_wrapper_script`] as the command for a host. The key's
-/// placeholder is in it.
+/// [`ssh_default_wrapper_script`] as the command for a host. The places for
+/// the key and for [`with_prompt_row`] are in it.
 pub fn ssh_default_wrapper_command() -> String {
     stage0_encode(&ssh_default_wrapper_script())
 }
@@ -533,8 +544,8 @@ exec sh "$_tw"
     )
 }
 
-/// [`ssh_persistent_wrapper_script`] as the command for a host. The key's
-/// placeholder is in it.
+/// [`ssh_persistent_wrapper_script`] as the command for a host. The places for
+/// the key and for [`with_prompt_row`] are in it.
 pub fn ssh_persistent_wrapper_command(mux_session: &str) -> String {
     stage0_encode(&ssh_persistent_wrapper_script(mux_session))
 }
@@ -690,12 +701,14 @@ mod tests {
     #[test]
     fn the_placeholder_of_the_key_is_whole_wherever_it_is() {
         for before in 0..STAGE0_WORD + 40 {
-            let script = format!("{}'{MARK_KEY_PLACEHOLDER}'\n", "a".repeat(before));
-            let line = stage0_encode(&script);
-            assert_eq!(line.matches(MARK_KEY_PLACEHOLDER).count(), 1, "{before}");
+            for placeholder in [MARK_KEY_PLACEHOLDER, PROMPT_ROW_PLACEHOLDER] {
+                let script = format!("{}'{placeholder}'\n", "a".repeat(before));
+                let line = stage0_encode(&script);
+                assert_eq!(line.matches(placeholder).count(), 1, "{before}");
+            }
         }
         for (script, count) in scripts().iter().zip([2, 3, 0]) {
-            let quoted = format!("='{MARK_KEY_PLACEHOLDER}'\n");
+            let quoted = format!("='{MARK_KEY_PLACEHOLDER}'");
             let line = stage0_encode(script);
             assert_eq!(script.matches(&quoted).count(), count);
             assert_eq!(script.matches(MARK_KEY_PLACEHOLDER).count(), count);

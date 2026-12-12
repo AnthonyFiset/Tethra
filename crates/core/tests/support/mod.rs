@@ -36,7 +36,7 @@ use platform_desktop::DesktopLocalPty;
 use ssh_client_core::terminal::{
     BASH_INTEGRATION, HookShell, KeyCutter, MarkKey, ShellMark, ShellMarkParser, ZSH_INTEGRATION,
     local_shell_plan, ssh_default_wrapper_script, ssh_persistent_plain_script,
-    ssh_persistent_wrapper_script, stage0_encode,
+    ssh_persistent_wrapper_script, stage0_encode, with_prompt_row,
 };
 
 /// Terminal size of every lab.
@@ -53,7 +53,7 @@ pub const PATIENCE: Duration = Duration::from_secs(30);
 /// Label of the lab's tmux socket. Together with a private `TMUX_TMPDIR` it
 /// keeps every lab on a server of its own; it is never the app's `tethra`.
 const TMUX_LABEL: &str = "tethra-sh";
-const TMUX_SESSION: &str = "lab";
+pub const TMUX_SESSION: &str = "lab";
 
 /// Where the shells and tmux are looked for.
 const SHELL_DIRS: [&str; 3] = ["/bin", "/usr/bin", "/usr/local/bin"];
@@ -237,6 +237,9 @@ pub struct Setup {
     /// The secret the app gives the session, as 64 hex digits. Empty for a
     /// session without one; any other text for what must not pass as one.
     pub secret: &'static str,
+    /// Whether the shell leaves an empty row between a command and the next
+    /// prompt, as the app asks for unless the user has said otherwise.
+    pub row: bool,
 }
 
 impl Setup {
@@ -251,6 +254,7 @@ impl Setup {
             lang: Some(utf8_locale()),
             unknown_options: &[],
             secret: "",
+            row: true,
         }
     }
 
@@ -443,7 +447,10 @@ impl Turn {
     pub fn after_last_line(&self) -> &[u8] {
         let prompt = self.prompt_mark();
         let before = &self.bytes[..prompt.start];
+        // The line end of the empty row is none of the command's.
         let line_end = before
+            .strip_suffix(b"\r\n")
+            .unwrap_or(before)
             .iter()
             .rposition(|&byte| byte == b'\n')
             .map_or(0, |at| at + 1);
@@ -605,6 +612,7 @@ impl Lab {
             lang,
             unknown_options,
             secret,
+            row,
         } = setup;
         assert!(
             earlier.is_none() || (place == Place::Tmux && matches!(tab, Tab::Ssh | Tab::SshPlain)),
@@ -690,7 +698,10 @@ impl Lab {
                 fs::write(home.join(shell.login_rc_file()), &user_rc).expect("user rc");
                 let start_up = root.join("start-up");
                 fs::create_dir(&start_up).expect("directory for start-up files");
-                let plan = local_shell_plan(kind, &start_up.display().to_string(), None, true);
+                let mut plan = local_shell_plan(kind, &start_up.display().to_string(), None, true);
+                if row {
+                    plan = plan.with_prompt_row();
+                }
                 for (name, content) in plan.files {
                     let is_hook = [ZSH_INTEGRATION, BASH_INTEGRATION].contains(&content);
                     let content = if is_hook { hook } else { content };
@@ -732,7 +743,8 @@ impl Lab {
                     (_, Place::Tmux) => on_an_older_tmux(persistent_tab_script(), unknown_options),
                 };
                 // The line the app sends, with the secret where it belongs.
-                let wrapper = stage0_encode(&script).replace("__TETHRA_MARK_KEY__", secret);
+                let wrapper = with_prompt_row(&stage0_encode(&script), row)
+                    .replace("__TETHRA_MARK_KEY__", secret);
                 // sshd hands the command to the user's login shell.
                 vec![program.clone(), "-c".to_owned(), wrapper]
             }
@@ -1562,6 +1574,18 @@ pub struct ResetRules {
     /// bash sends it, and only after a command that died from a signal:
     /// readline, unlike zsh, never clears below its prompt.
     pub erase_below: bool,
+    /// The empty row between a command and the next prompt: one line end, the
+    /// last thing before the prompt mark. It has to be there.
+    pub row: bool,
+}
+
+impl ResetRules {
+    /// For a shell the app has asked for the empty row, as it does unless the
+    /// user has said otherwise.
+    pub const ROW: ResetRules = ResetRules {
+        erase_below: false,
+        row: true,
+    };
 }
 
 /// Check that the bytes a hook wrote before a prompt cannot move the cursor
@@ -1586,6 +1610,15 @@ pub fn check_prompt_reset(shell: Shell, bytes: &[u8], rules: ResetRules) -> Resu
         Shell::Bash | Shell::Dash => bytes,
     };
     let fail = |what: &str| Err(format!("{what} in {}", show(bytes)));
+    let bytes = match bytes.strip_suffix(b"\r\n") {
+        // The blanks go that zsh has filled the row with.
+        Some(rest) if rules.row && shell == Shell::Zsh => {
+            rest.strip_suffix(b"\x1b[K").unwrap_or(rest)
+        }
+        Some(rest) if rules.row => rest,
+        None if rules.row => return fail("no empty row"),
+        _ => bytes,
+    };
     let mut erases = 0;
     let mut at = 0;
     while at < bytes.len() {

@@ -43,6 +43,9 @@ export interface GridReader {
   rowText(row: number, fromCol?: number, trimRight?: boolean, endCol?: number): string;
   /** The row continues the row above it (the terminal wrapped the line). */
   isWrapped(row: number): boolean;
+  /** Nothing at all is to be seen on the row: no text, and no bar of colour
+   * that a program or a prompt drew with blanks. */
+  isEmpty(row: number): boolean;
   cell(row: number, col: number): GridCell | null;
 }
 
@@ -60,6 +63,17 @@ export function gridOf(terminal: Terminal): GridReader {
       return trimRight ? text.trimEnd() : text;
     },
     isWrapped: (row) => Boolean(buf.getLine(row)?.isWrapped),
+    isEmpty(row) {
+      const line = buf.getLine(row);
+      if (!line || line.translateToString(true).trim() !== "") return false;
+      const cell = buf.getNullCell();
+      for (let col = 0; col < line.length; col++) {
+        const { length } = line.getCell(col, cell)?.getChars() ?? "";
+        if (cell.isInverse() || !cell.isBgDefault()) return false;
+        if (length > 0 && (cell.isUnderline() || cell.isStrikethrough())) return false;
+      }
+      return true;
+    },
     cell(row, col) {
       const line = buf.getLine(row);
       let cell = line?.getCell(col);
@@ -89,6 +103,7 @@ export interface CachedGrid extends GridReader {
 export function cachedGrid(grid: GridReader): CachedGrid {
   const texts = new Map<string, string>();
   const wraps = new Map<number, boolean>();
+  const empty = new Map<number, boolean>();
   const cells = new Map<string, GridCell | null>();
   return {
     get cols() {
@@ -114,6 +129,14 @@ export function cachedGrid(grid: GridReader): CachedGrid {
       }
       return wrapped;
     },
+    isEmpty(row) {
+      let nothing = empty.get(row);
+      if (nothing === undefined) {
+        nothing = grid.isEmpty(row);
+        empty.set(row, nothing);
+      }
+      return nothing;
+    },
     cell(row, col) {
       const key = `${row} ${col}`;
       let cell = cells.get(key);
@@ -126,6 +149,7 @@ export function cachedGrid(grid: GridReader): CachedGrid {
     forget() {
       texts.clear();
       wraps.clear();
+      empty.clear();
       cells.clear();
     },
   };
@@ -558,6 +582,23 @@ export function verifyRegion(
     row = end + 1;
   }
   return row - 1;
+}
+
+/**
+ * The row on which the line starts that a command was typed on, in a region
+ * that reads as `expected` from row `first` on (see `verifyRegion`): the
+ * `headLines` lines before it are the prompt's alone.
+ */
+export function typedLineRow(
+  grid: GridReader,
+  first: number,
+  expected: readonly string[],
+  headLines: number,
+): number {
+  const head = Math.min(headLines, expected.length - 1);
+  if (head <= 0) return first;
+  const end = verifyRegion(grid, first, expected.slice(0, head));
+  return end === null ? first : end + 1;
 }
 
 /**
@@ -1210,14 +1251,38 @@ export function chromeViewOf(
 
 export interface BlockChrome {
   blockId: string;
+  /** Its first row: where its prompt starts. */
+  firstRow: number;
+  /**
+   * Where the space before it is cut in two, in rows: 4 is the upper edge of
+   * row 4 and 4.5 the middle of it. The line between two blocks stands there:
+   * in the middle of the row that is empty at that place, which the shell left
+   * above its prompt or which the prompt starts with, and where both are,
+   * between the two. Without one the line is on the edge of the first row.
+   */
+  start: number;
   /**
    * Rows replaced by one opaque element. "header": a command's header.
    * "blank": a prompt that was left empty. "live": the prompt being typed at.
+   * It is the line the command was typed on; the rows a prompt has above that
+   * one stay as the shell drew them.
    */
   cover: { kind: "header" | "blank" | "live"; firstRow: number; lastRow: number } | null;
   /** Rows the status rail in the gutter runs along. It hides no cell. */
   rail: { firstRow: number; lastRow: number } | null;
 }
+
+/** Where the line above a block stands whose prompt starts on row `first` and
+ * whose typed line ends on row `last` (see `BlockChrome.start`). */
+function startOf(grid: GridReader, first: number, last: number): number {
+  const above = first > 0 && grid.isEmpty(first - 1) ? 1 : 0;
+  const below = startsEmpty(grid, first, last) ? 1 : 0;
+  return first + (below - above) / 2;
+}
+
+/** A prompt that starts with an empty row: space, not a part of the command. */
+const startsEmpty = (grid: GridReader, first: number, last: number): boolean =>
+  first < last && grid.isEmpty(first);
 
 /**
  * Everything the overlay draws for a snapshot, oldest block first.
@@ -1261,6 +1326,11 @@ function planBlock(
   const first = block.promptLine;
   const screenRows = view.viewportEnd - view.viewportStart + 1;
   if (first > view.viewportEnd) return null;
+  const place = (end: number): Omit<BlockChrome, "cover" | "rail"> => ({
+    blockId: block.id,
+    firstRow: first,
+    start: startOf(view.grid, first, end),
+  });
 
   if (block.startGone) {
     // Rows of its output are left, from the first row of the scrollback on.
@@ -1268,7 +1338,7 @@ function planBlock(
     const railEnd = Math.min(block.endLine, floor - 1, view.cursorRow - 1);
     if (railEnd < view.viewportStart) return null;
     const rail = block.running ? null : { firstRow: first, lastRow: railEnd };
-    return { blockId: block.id, cover: null, rail };
+    return { blockId: block.id, firstRow: first, start: first, cover: null, rail };
   }
 
   if (block.entry === "live") {
@@ -1276,14 +1346,15 @@ function planBlock(
     if (!block.regionLogical) return null;
     const promptEnd = verifyRegion(view.grid, first, block.regionLogical, true);
     if (promptEnd === null || view.cursorRow < promptEnd) return null;
-    if (view.cursorRow < view.viewportStart || view.cursorRow - first >= screenRows) return null;
+    const typed = typedLineRow(view.grid, first, block.regionLogical, block.headLines);
+    if (view.cursorRow < view.viewportStart || view.cursorRow - typed >= screenRows) return null;
     // Between the prompt and the cursor there is nothing but the typed line.
     for (let row = promptEnd + 1; row <= view.cursorRow; row++) {
       if (!lineContinues(view.grid, row)) return null;
     }
     return {
-      blockId: block.id,
-      cover: { kind: "live", firstRow: first, lastRow: view.cursorRow },
+      ...place(promptEnd),
+      cover: { kind: "live", firstRow: typed, lastRow: view.cursorRow },
       rail: null,
     };
   }
@@ -1300,6 +1371,9 @@ function planBlock(
   if (!block.running && cursorInside(last)) last = view.cursorRow - 1;
   if (last < view.viewportStart || last < first) return null;
 
+  const typed = block.regionLogical
+    ? typedLineRow(view.grid, first, block.regionLogical, block.headLines)
+    : first;
   let cover: BlockChrome["cover"] = null;
   if (
     block.verified &&
@@ -1307,47 +1381,63 @@ function planBlock(
     regionEnd !== null &&
     regionEnd <= last &&
     !cursorInside(regionEnd) &&
-    regionEnd - first < screenRows
+    regionEnd - typed < screenRows
   ) {
     const empty = block.entry === "promptOnly" && block.commandText === "";
-    cover = { kind: empty ? "blank" : "header", firstRow: first, lastRow: regionEnd };
+    cover = { kind: empty ? "blank" : "header", firstRow: typed, lastRow: regionEnd };
   }
+  const end = regionEnd ?? block.commandLine;
+  const railStart = startsEmpty(view.grid, first, end) ? first + 1 : first;
   let rail: BlockChrome["rail"] = null;
   if (block.entry === "command") {
     // While the command runs, nothing below its own prompt rows.
     const railEnd = block.running ? Math.min(regionEnd ?? block.commandLine, last) : last;
-    if (railEnd >= first && !(block.running && cursorInside(railEnd))) {
-      rail = { firstRow: first, lastRow: railEnd };
+    if (railEnd >= railStart && !(block.running && cursorInside(railEnd))) {
+      rail = { firstRow: railStart, lastRow: railEnd };
     }
   } else if (cover?.kind === "header") {
     // A line that was typed and left: there is something to do with it, and
     // the rail is how the keyboard gets there.
-    rail = { firstRow: first, lastRow: cover.lastRow };
+    rail = { firstRow: railStart, lastRow: cover.lastRow };
   }
   if (!cover && !rail) return null;
-  return { blockId: block.id, cover, rail };
+  return { ...place(end), cover, rail };
 }
 
 /**
- * What is drawn for one block. Rows are counted from the top of the screen,
- * and everything starts on the first of the block's rows that is on screen.
+ * What is drawn for one block. Rows are counted from the top of the screen.
  */
 export interface BlockDrawing {
   block: BlockChromeEntry;
+  /**
+   * Where it starts and ends on screen, in rows, the fraction included (see
+   * `BlockChrome.start`). Blocks with nothing but space between them meet in
+   * the middle of it: that is where the line between them stands, which half
+   * of the space the pointer has to be on for either, and how far each is
+   * chosen.
+   */
+  top: number;
+  bottom: number;
+  /** A line stands at `top`, between it and what is above it. */
+  divided: boolean;
+  /** The first and the last of its rows on screen, its output included. */
   firstRow: number;
-  /** The last of its rows on screen, its output included. */
   lastRow: number;
+  /** The first row on screen that says what the command is: its header's, or
+   * the first row where its rows stay. What is said about it stands there. The
+   * last row of the screen while that one is below it. */
+  row: number;
   /** Whether rows of it are above the screen, and below it. */
   cut: { above: boolean; below: boolean };
-  /** What stands in place of its prompt and typed line. */
+  /** What stands in place of its typed line, from `row` on. */
   cover: { kind: "header" | "live" | "blank"; lastRow: number } | null;
   /** Its header stands on the first row of the screen, over its output: the
    * rows it was typed on are above (see `staysInView`). */
   sticky: boolean;
-  /** Last row the status rail runs along. */
-  rail: { lastRow: number } | null;
+  /** Rows the status rail runs along. */
+  rail: { firstRow: number; lastRow: number } | null;
   /**
-   * Width in pixels at the end of the first row that something can be written
+   * Width in pixels at the end of `row` that something can be written
    * on: the row stays, the command has ended, and nothing is there. 0: none.
    */
   room: number;
@@ -1397,41 +1487,65 @@ export function drawingsOf(
   for (const item of planChrome(view, snapshot)) {
     const block = blocks.get(item.blockId);
     if (!block) continue;
-    const top = (item.cover ?? item.rail)?.firstRow ?? block.promptLine;
-    const firstRow = Math.max(onScreen(top), 0);
-    // The rows of a block end where the next one starts.
+    const { cover, rail } = item;
+    const firstRow = Math.max(onScreen(item.firstRow), 0);
+    // The rows of a block end where the next one starts, and the space between
+    // two belongs to each of them by half.
+    const top = Math.max(0, item.start - view.viewportStart);
     const before = drawings[drawings.length - 1];
-    if (before) before.lastRow = Math.min(before.lastRow, firstRow - 1);
-    const coverRow = item.cover ? onScreen(item.cover.lastRow) : -1;
-    const railRow = item.rail ? onScreen(item.rail.lastRow) : -1;
+    if (before) {
+      before.lastRow = Math.min(before.lastRow, firstRow - 1);
+      const between = firstRow - before.lastRow - 1;
+      const meets = between === 0 || (between === 1 && view.grid.isEmpty(item.firstRow - 1));
+      before.bottom = meets ? top : before.lastRow + 1;
+    }
+    const coverRow = cover ? onScreen(cover.lastRow) : -1;
+    const railRow = rail ? onScreen(rail.lastRow) : -1;
     const stays = sticky && staysInView(view, snapshot.painted, block, item);
     // What ends above the screen is not drawn.
     if (coverRow < 0 && railRow < 0 && !stays) continue;
+    const textRow = cover?.firstRow ?? rail?.firstRow ?? item.firstRow;
+    // Of a tall prompt the first rows can be in view alone, at the foot of the
+    // screen: nothing stands over them in place of a line that is below it.
+    const begins = cover !== null && cover.firstRow <= view.viewportEnd;
+    const row = stays ? 0 : Math.max(onScreen(textRow), 0);
     // A command whose rows stay has no header. How it ended is said at the end
     // of the row it was typed on, one cell from the text there.
-    const ownRow =
-      !item.cover && !block.running && !block.startGone && top >= view.viewportStart;
-    const blank = ownRow ? view.grid.cols - blankFrom(view.grid, top) - 1 : 0;
+    const inView = textRow >= view.viewportStart && textRow <= view.viewportEnd;
+    const ownRow = !cover && !block.running && !block.startGone && inView;
+    const blank = ownRow ? view.grid.cols - blankFrom(view.grid, textRow) - 1 : 0;
+    const lastRow = Math.max(firstRow, coverRow, railRow, onScreen(block.endLine));
+    // The first of its rows with something on it.
+    const seen = startsEmpty(view.grid, item.firstRow, textRow) ? item.firstRow + 1 : item.firstRow;
     drawings.push({
       block,
+      top,
+      bottom: lastRow + 1,
+      // The first row of the screen has nothing above it. A prompt that nothing
+      // was run at has a line only where there is something of it to be seen.
+      divided: Math.floor(top) > 0 && (block.entry !== "promptOnly" || textRow > seen),
       firstRow,
-      lastRow: Math.max(firstRow, coverRow, railRow, onScreen(block.endLine)),
-      cut: { above: top < view.viewportStart, below: block.endLine > view.viewportEnd },
-      cover: item.cover && coverRow >= 0 ? { kind: item.cover.kind, lastRow: coverRow } : null,
+      lastRow,
+      row,
+      cut: { above: item.firstRow < view.viewportStart, below: block.endLine > view.viewportEnd },
+      cover: begins && coverRow >= 0 ? { kind: cover.kind, lastRow: coverRow } : null,
       sticky: stays,
-      rail: railRow >= 0 ? { lastRow: railRow } : null,
+      rail:
+        rail && railRow >= 0 && rail.firstRow <= view.viewportEnd
+          ? { firstRow: Math.max(onScreen(rail.firstRow), 0), lastRow: railRow }
+          : null,
       room: Math.max(0, blank * cellWidth),
     });
   }
   // Of a single row of output nothing would be left.
   const first = drawings[0];
   if (first?.sticky && first.lastRow === first.firstRow) first.sticky = false;
-  return drawings.filter((drawing) => drawing.cover || drawing.rail || drawing.sticky);
+  return drawings.filter(({ cover, rail, sticky, divided }) => cover || rail || sticky || divided);
 }
 
-/** The block a row of the screen belongs to. */
-export function drawingAt(drawings: readonly BlockDrawing[], row: number): BlockDrawing | null {
-  return drawings.find((drawing) => drawing.firstRow <= row && row <= drawing.lastRow) ?? null;
+/** The block at a height of the screen, in rows as `BlockDrawing.top` is. */
+export function drawingAt(drawings: readonly BlockDrawing[], at: number): BlockDrawing | null {
+  return drawings.find((drawing) => drawing.top <= at && at < drawing.bottom) ?? null;
 }
 
 /** Sizes of what stands at the end of a row, in pixels. Text there is in a
@@ -1464,7 +1578,7 @@ export interface RowEnd {
 }
 
 /**
- * What the end of a drawing's first row has room for beside `tools` buttons,
+ * What the end of a drawing's own row has room for beside `tools` buttons,
  * with text of `size` pixels.
  * Where there is too little, the time goes first and then how long the command
  * took; nothing is cut short. null: there is nothing to write.
@@ -1531,6 +1645,33 @@ export function toolsPlace(
     if (place) return place;
   }
   return on(drawings.find((drawing) => drawing.block.entry === "live"), true);
+}
+
+/**
+ * Those of `tools` that have room in the header of a drawing without standing
+ * over how the command ended. The last one, the menu, has what all of them do:
+ * it always stays, and the ones farthest from it go first. `cell` is the width
+ * of a cell and `character` that of one character beside the command.
+ */
+export function toolsInHeader(
+  { drawing, tools }: ToolsPlace,
+  cols: number,
+  cell: number,
+  character: number,
+  now: number,
+): BlockTool[] {
+  const { block, cover, row, sticky } = drawing;
+  if (!cover && !sticky) return tools;
+  const { meta, ownRow, afterTools } = headerText(block, sticky ? 1 : cover!.lastRow - row + 1, cols, now);
+  let room = cols * cell - afterTools * character;
+  // On a row of its own the exit status is at the start of it, and beside a
+  // command in front of where it ran and of the times.
+  if (ownRow) room -= statusCells(meta) * character;
+  else if (meta.status !== "" && meta.at !== "") {
+    room = (metaWidth(meta) - statusCells(meta) - afterTools) * character;
+  }
+  const fit = Math.floor(room / ROW_END.button);
+  return tools.slice(-Math.max(1, fit));
 }
 
 /** Room between the text and the banner, and between the banner and the end

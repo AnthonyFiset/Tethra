@@ -16,6 +16,7 @@ import {
   DEFAULTS,
   getIdleLockSecs,
   getPref,
+  getPromptRow,
   getTerminalBell,
   getTerminalFontSize,
   getTerminalLineHeight,
@@ -295,6 +296,7 @@ test("the preferences other parts of the app rely on: names, keys, defaults, val
     ["restoreHistoryRows", "tethra.sessions.restoreHistoryRows", 5000],
     ["clearTerminalsOnLock", "tethra.sessions.clearTerminalsOnLock", false],
     ["blockStickyHeader", "tethra.terminal.blockStickyHeader", true],
+    ["blockSpacing", "tethra.terminal.blockSpacing", "comfortable", ["comfortable", "compact"]],
     ["inputSuggestions", "tethra.terminal.inputSuggestions", true],
     ["inputCompletionMenu", "tethra.terminal.inputCompletionMenu", false],
     ["metalLayer", "tethra.terminal.metalLayer", "above", ["above", "below"]],
@@ -718,6 +720,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
   setPref("linkOpen", "click");
   setPref("closeTabOnExit", "never");
   setPref("blockStickyHeader", false);
+  setPref("blockSpacing", "compact");
   setPref("closeRunning", "end");
   setPref("landing", "workspace");
   const told = recorder();
@@ -743,10 +746,20 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
     "closeTabOnExit",
     "closeRunning",
     "blockStickyHeader",
+    "blockSpacing",
   ];
   assert.deepEqual(told.names, reset);
   for (const name of reset) assert.equal(getPref(name), DEFAULTS[name], name);
   assert.equal(getPref("landing"), "workspace", "a preference outside the list is left alone");
+});
+
+test("a new shell leaves an empty row between commands unless blocks are off or close together", () => {
+  assert.equal(getPromptRow(), true);
+  setPref("blockSpacing", "compact");
+  assert.equal(getPromptRow(), false);
+  setPref("blockSpacing", "comfortable");
+  setPref("blocksUi", false);
+  assert.equal(getPromptRow(), false);
 });
 
 test("usePref gives a component the current value", () => {

@@ -32,12 +32,16 @@
 - **Commands keep their status and buttons while `ssh` or `mosh` runs:** the ones before it lost them for as long as it did.
 - **The wheel over a command's header scrolls the terminal,** and the header's tooltip shows every line of a long command.
 - **Blocks are easier to tell apart:** a line stands between commands, and each header shows the directory, branch, duration and time in columns, at the terminal's font size. A failed command has its own sign and its exit status in words, not only a colour. In a narrow window what does not fit is left out whole and is in the tooltip.
+- **An empty row between commands:** each command stands apart from the one above it, in zsh and bash, unless your prompt brings a row of its own. "Space between commands" in Settings switches it off for new tabs.
+- **A command starts where its prompt starts:** with a prompt of two or more rows the line between commands stands above the whole prompt, in the middle of the empty row, and the rows of the prompt stay readable.
+- **Headers stay after a change of the window:** they could vanish when a long prompt took fewer rows, while a command of several lines was typed, and in bash inside tmux.
 - **The header of a long command stays in view** while its output is scrolled, and one press goes back to its start. It can be switched off.
 - **Commands can be chosen with the keyboard:** Cmd+Up goes from the prompt to the last command, the arrows go on from there and Shift takes more; a click on a header does the same. Cmd+C copies what is chosen as plain text, Enter puts the command at the prompt without running it, Shift+F10 opens the menu and Esc goes back. What is typed always goes to the prompt. On Windows and Linux it is Ctrl+Shift+Up. Screen readers get the commands as a list that says how each one ended.
 - **Every command keeps its header** as long as its rows are in the scrollback. Only the last 80 had one.
 - **Headers stay on their own command in persistent tabs:** after the window changed its size or the tab was connected again, a header could stand on an older run of the same command. Where the app cannot tell, it shows none.
 - **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window. Keys typed meanwhile wait until it is over; from the prompt box they used to land in the middle of it.
 - **A paste no longer stops the other tabs:** while a program did not read what was pasted into it, other tabs could take no input, and tabs could not be opened or closed.
+- **A paste into a program that has just started arrives:** in the first moment after Enter the prompt box took it and it was lost.
 - **Links on Windows no longer pass through a command shell:** an address is checked again before it is opened and goes to the browser as it is.
 - **Ctrl-b works in persistent tabs:** the hidden tmux kept the key for itself, so vim, less and the shell never got it, and Ctrl-b followed by c opened a second window that nothing in the app shows.
 - **zsh prompts on hosts:** options that start-up files such as oh-my-zsh set were undone, so a prompt could show the text `$(git_prompt_info)` and `auto_cd` did nothing.
@@ -71,6 +75,7 @@
 - **Hosts with another login shell than zsh or bash:** with dash the terminal closed as soon as it opened. csh, tcsh, dash and ksh open now, also on a host where tmux cannot start.
 - **Hosts with a tmux older than 3.3:** the first tab opened on a page with a tmux error, and what was typed went nowhere until that page was closed.
 - **A dead connection is noticed within seconds** after the computer wakes up or the network changes.
+- **A persistent tab stays as it was when its connection is lost:** after the computer slept or the network changed, its scrollback and every command in it were gone. The tab now goes on where it was, with a half-typed line and what still runs, and says when output may be missing; "Load missed output" shows it.
 - **Ending a tmux session cannot end another one** whose name begins the same.
 - **One host out of reach no longer silences the others:** sessions on every other host can ask for attention again, and an agent that began to wait while the computer slept is reported after it wakes up.
 - **Tunnels that start with a host** start once, with its first terminal, and stop with its last. Each further tab on the host tried to start them again.
@@ -90,6 +95,7 @@
 ### Splits
 
 - **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its label, now at the top centre, names the keys that end the zoom.
+- **A new pane starts at its own width:** its shell first had the width of another one, and zsh left a `%` above its first prompt.
 
 ### Light mode, themes and fonts
 
@@ -117,6 +123,8 @@
 - **Nothing behind the lock screen can be reached:** from the master password, Tab led to the terminal behind it, and a shell of this Mac took what was typed there. The app's shortcuts and menu commands worked as well, among them Settings, the command palette and new terminals, and a form that was open when the vault locked by itself stayed in front.
 - **The lock button** locks at once, whatever the hosts do, and leaves local terminals running, as the idle lock always did. It used to end their shells.
 - **The app locks when the vault does:** with only local terminals open, an idle lock closed the vault but showed no lock screen.
+- **The lock screen comes with the lock:** up to five seconds could pass between an idle lock and its screen, and what was typed meanwhile reached a local shell.
+- **An unlock leads back to the tab** that the lock came down on. It used to lead to the list of hosts.
 - **A locked vault reaches no host:** a connection that was still open could serve the app's own commands for a while after the lock.
 
 ### Native macOS Terminal Engine
