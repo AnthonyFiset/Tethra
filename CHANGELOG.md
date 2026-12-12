@@ -11,6 +11,10 @@
 - **Fewer false "Waiting for you":** an agent that copied more than a few lines of text to the clipboard could be marked as waiting for an answer.
 - **Tethra started inside tmux:** its local tabs show command blocks, and a `tmux` command typed in one no longer acts on the tmux that Tethra was started from.
 
+### Hosts
+
+- **Coming back to a persistent session types nothing:** reattaching used to press Enter in it, which could run a half-typed command or answer a waiting question. The app now asks the host what the session is doing, beside the terminal and on the same connection.
+
 ### Splits
 
 - **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its "Zoomed — Esc to exit" label has moved to the top centre.
