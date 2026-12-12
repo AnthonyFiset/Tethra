@@ -3020,8 +3020,8 @@ function headLinesOf(grid: GridReader, block: Block, first: number, end: number)
   const region = block.regionLogical ?? [];
   const ends = lineOf(block.anchors?.b?.marker);
   const prompt = block.anchors?.prompt;
-  const stands =
-    ends !== null && first <= ends && ends <= end && (!prompt || verifyRegion(grid, first, prompt, true) === ends);
+  const inside = ends !== null && first <= ends && ends <= end;
+  const stands = inside && (!prompt || verifyRegion(grid, first, prompt, true) === ends);
   if (stands) return regionText(grid, first, ends).length - 1;
   return Math.max(0, region.findIndex((line) => line !== ""));
 }

@@ -883,14 +883,14 @@ test("after a change of the window a command of several lines hides no header wh
  * is after the window got wider: tmux draws the rows as they are joined, and
  * zsh draws its prompt again, starting one row higher. `gap` is the empty row
  * above a prompt, and `rows` what tmux shows above the live one. */
-async function widened(t: TestContext, gap: string, rows: string[]): Promise<MarkedReplay> {
+async function widened(t: TestContext, gap: string, rows: string[], output = "run 2"): Promise<MarkedReplay> {
   const K = RECORDING_KEY;
   const replay = await open(t, K);
   const own = `~/proj ${"=".repeat(70)} $ `;
   const tall = mark("A;v=2;sh=zsh", K) + own + mark("B", K);
   const typed = (command: string, output: string): string => started(K, command) + output + mark("D;0", K) + gap + tall;
   replay.terminal.resize(60, 24);
-  await replay.feed(tall + typed("one", "run 1\r\n") + typed("two", "run 2\r\n"));
+  await replay.feed(tall + typed("one", "run 1\r\n") + typed("two", `${output}\r\n`));
   replay.terminal.resize(100, 24);
   const drawn = [...rows.map((row) => row.replace("$", own.trimEnd())), own];
   await replay.feed(
@@ -913,6 +913,11 @@ test("where a prompt was drawn over the end of an output, the copy says that it 
   const [one, two] = getBlockChromeSnapshot(replay.sessionId)!.blocks;
   assert.equal(getBlockText(replay.sessionId, one.id, "output")?.text, "run 1");
   assert.equal(getBlockText(replay.sessionId, two.id, "output"), null);
+
+  const more = await widened(t, "", ["$ one", "run 1", "$ two", "run 2", "more"], "run 2\r\nmore");
+  assert.deepEqual(replacedRows(more.sessionId), [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]]);
+  const copied = getBlockText(more.sessionId, getBlockChromeSnapshot(more.sessionId)!.blocks[1].id, "output");
+  assert.deepEqual([copied?.text, copied?.output?.endGone], ["run 2", true]);
 });
 
 test("a block is not looked for nearer to the prompt where that leaves a doubt", async (t) => {

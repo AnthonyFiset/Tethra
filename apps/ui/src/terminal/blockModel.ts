@@ -1511,8 +1511,8 @@ export function drawingsOf(
     const row = stays ? 0 : Math.max(onScreen(textRow), 0);
     // A command whose rows stay has no header. How it ended is said at the end
     // of the row it was typed on, one cell from the text there.
-    const ownRow =
-      !cover && !block.running && !block.startGone && textRow >= view.viewportStart && textRow <= view.viewportEnd;
+    const inView = textRow >= view.viewportStart && textRow <= view.viewportEnd;
+    const ownRow = !cover && !block.running && !block.startGone && inView;
     const blank = ownRow ? view.grid.cols - blankFrom(view.grid, textRow) - 1 : 0;
     const lastRow = Math.max(firstRow, coverRow, railRow, onScreen(block.endLine));
     // The first of its rows with something on it.

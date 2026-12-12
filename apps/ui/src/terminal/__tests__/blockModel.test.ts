@@ -568,6 +568,9 @@ test("at the foot of the screen nothing stands over a prompt's own rows while it
   assert.deepEqual(at(0, 2), [["block-2", 2.5, true, null, null, 0]]);
   assert.deepEqual(at(0, 3), [["block-2", 2.5, true, null, { firstRow: 3, lastRow: 3 }, 0]]);
   assert.deepEqual(at(0, 4), [["block-2", 2.5, true, { kind: "header", lastRow: 4 }, { firstRow: 3, lastRow: 4 }, 0]]);
+  // Where the rows stay nothing is written at the end of the empty one either.
+  const stays = [entry({ id: "block-2", promptLine: 2, ...left, coverable: false })];
+  assert.deepEqual(at(0, 2, stays), [["block-2", 2.5, true, null, null, 0]]);
   // The prompt that waits is the same, and keeps the line above it.
   for (const last of [5, 6]) assert.deepEqual(at(3, last).at(-1), ["live", 2.5, true, null, null, 0]);
   assert.deepEqual(at(3, 7).at(-1), ["live", 2.5, true, { kind: "live", lastRow: 4 }, null, 0]);
