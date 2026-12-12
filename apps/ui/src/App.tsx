@@ -119,6 +119,7 @@ import {
 import { ProjectFormModal } from "./projects/ProjectFormModal";
 import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
 import { projectLaunchScript, sleep } from "./projects/launch";
+import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
 import { SftpBrowser } from "./sftp/SftpBrowser";
 import {
   applyTerminalPrefs,
@@ -242,6 +243,10 @@ export default function App(): React.JSX.Element {
       setWorkspaceOpened(true);
     }
   }, [status?.unlocked]);
+
+  // The vault's idle lock counts from the last key press, click, scroll or
+  // paste in any window, typing in a terminal included.
+  useEffect(() => startActivityHeartbeat(window), []);
 
   if (bootError) {
     return (
