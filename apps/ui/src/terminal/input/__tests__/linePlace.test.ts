@@ -233,6 +233,24 @@ test("a long line that came up all at once is known by its prompt", async (t) =>
   assert.deepEqual(late.see(""), { text: "", behind: "", whole: true });
 });
 
+test("a line that wraps right where a suggestion begins", async (t) => {
+  for (const wrap of [ZSH_WRAP, BASH_WRAP]) {
+    const grid = await Grid.open(t, ONE_ROW);
+    // Pasted, so all of it is there at the next look. What the shell suggests
+    // begins with a blank, like a prompt at the right edge.
+    const line = `echo ${"a".repeat(8)}`;
+    await grid.type(`${line}${wrap} -n\b\b\b`);
+    grid.is(`${line} -n`, " -n", " -n");
+    // Where no prompt can be told, this is not all of the line.
+    const odd = Grid.blank(t);
+    odd.place.prompted();
+    await odd.write("box: ");
+    odd.isPart("box: ");
+    await odd.type(`echo ${"a".repeat(10)}${wrap} -n\b\b\b`);
+    odd.isPart(" -n");
+  }
+});
+
 test("a row that begins like a short prompt is not taken for one", async (t) => {
   for (const wrap of [ZSH_WRAP, BASH_WRAP]) {
     const grid = await Grid.open(t, "> ");
@@ -333,6 +351,17 @@ test("a narrower terminal leaves a part of the old line above the one that is dr
     }
     await grid.type("b");
     if (known) grid.is(`${line}b`, "ab");
+  }
+});
+
+test("the row above is full, and the prompt begins on its own", async (t) => {
+  for (const ahead of ["", "ls"]) {
+    const grid = Grid.blank(t);
+    grid.place.prompted();
+    await grid.write(`${"x".repeat(COLS)}\r\n${ONE_ROW}${ahead}`);
+    // Text that was typed ahead may have begun up there.
+    if (ahead) grid.isPart(ahead);
+    else grid.is("");
   }
 });
 
@@ -531,6 +560,17 @@ test("the prompts at the right edge of two lines, in the last column", async (t)
     await grid.key(`\r\x1b[K${prompt(left, clock)}`);
     grid.is("", clock);
   }
+  // A box that is new does not know the one above.
+  const late = new LinePlace(grid.terminal);
+  await grid.write(`\r\n${prompt(ONE_ROW, "12:09")}`);
+  assert.deepEqual(late.see("12:09"), { text: "", behind: "", whole: true });
+  late.typed();
+  await grid.write("ls");
+  const read = `ls${"12:09".padStart(21)}`;
+  assert.deepEqual(late.see(read), { text: "ls", behind: "", whole: true });
+  // Text that was typed ahead may have begun up there.
+  const ahead = new LinePlace(grid.terminal);
+  assert.deepEqual(ahead.see(read), { text: read, behind: read.slice(2), whole: false });
 });
 
 test("a prompt at the right edge where the other one cannot be told", async (t) => {

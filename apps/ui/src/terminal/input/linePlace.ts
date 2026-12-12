@@ -113,10 +113,13 @@ export class LinePlace {
   private follow(read: string): void {
     // It may have wrapped since the last look.
     const known = this.prompt.trim() !== "" && this.fromItsRow()?.text.startsWith(this.prompt);
-    if (read !== "" && known) return;
+    // A prompt at the right edge may be all there was to read.
+    const edge = this.untouched ? edgePrompt(this.terminal, 1)?.text : undefined;
+    const typed = read !== "" && read.trim() !== edge;
+    if (typed && known) return;
     const row = cursorRow(this.terminal) - rowsWrapped(this.terminal);
     // Text at first sight may begin on the row above.
-    if (read !== "" && mayGoOn(this.terminal, row - 1, this.edges)) this.dispose();
+    if (typed && mayGoOn(this.terminal, row - 1, this.edges)) this.dispose();
     else this.begin(row);
   }
 
