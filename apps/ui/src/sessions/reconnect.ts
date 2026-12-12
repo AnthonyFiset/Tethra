@@ -45,6 +45,26 @@ export interface MissedOutput {
   now: Screen;
 }
 
+/**
+ * The drawing that tmux sends on top of that, once the terminal has answered
+ * what tmux asked it. It comes when the pane is in use again, so only what
+ * looks like one is taken for it: the whole screen scrolls, the cursor is
+ * hidden, and the first row comes next.
+ */
+function drawnOnceMore(event: TerminalEvent): TerminalEvent {
+  if (event.kind !== "data") return event;
+  const bytes = atob(event.data);
+  const changed = bytes.replace(
+    // eslint-disable-next-line no-control-regex
+    /(\u001b\[1;\d+r(?:\u001b\[\d+;\d+H)?\u001b\[\?25l\u001b\[(?:1;1)?)H/g,
+    "$1f",
+  );
+  return changed === bytes ? event : { ...event, data: btoa(changed) };
+}
+
+/** How long after the pane is back tmux may still draw its screen once more. */
+const DRAWS_AGAIN_MS = 10_000;
+
 export interface ReconnectOptions {
   /** When the pane first had this shell. */
   shellSince: number;
@@ -213,6 +233,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
   /** The new connection is over as well, and not by accident. */
   let ended = false;
   let over = false;
+  let settledAt = 0;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
 
@@ -231,6 +252,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
   };
   const settle = (): void => {
     over = true;
+    settledAt = clock();
     stopWaiting();
     options.onSettled?.();
   };
@@ -359,7 +381,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
 
   return {
     take(event) {
-      if (over) return deliver(event);
+      if (over) return deliver(clock() - settledAt < DRAWS_AGAIN_MS ? drawnOnceMore(event) : event);
       held.push(event);
       if (event.kind === "closed") {
         // It was gone again before the screen was whole, or a lock has closed

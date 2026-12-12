@@ -270,6 +270,14 @@ test("the header of a command that still runs stays at the top after its output 
   await print();
   assert.equal(back.rows().filter((row) => DIVIDER.test(row)).length, 1);
   assert.equal(pinned(), "stream");
+  // Once the terminal has told it what it is, tmux draws all of it again: it
+  // sets the scroll region, hides the cursor and starts at the first row.
+  const again = back.rows().slice(-14).map((row) => `${row}\u001b[K`).join("\r\n");
+  for (const way of ["\u001b[H", "\u001b[1;1H"]) {
+    back.connection.take(data(`\u001b[1;14r\u001b[14;1H\u001b[?25l${way}${again}\u001b[?25h`));
+    await print();
+    assert.equal(pinned(), "stream", JSON.stringify(way));
+  }
   // A command that draws from the first row on is not covered, as ever.
   back.connection.take(data("\u001b[H"));
   await print();
