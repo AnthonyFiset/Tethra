@@ -4,7 +4,18 @@
 // repository whose only test file is the one that a test writes.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -77,22 +88,50 @@ test("the reader stops", async () => {
   while (!existsSync("stopped")) await new Promise((resolve) => setTimeout(resolve, 10));
 });
 for (let n = 1; n <= 1500; n++) test(\`number \${n} of a long report \${"-".repeat(100)}\`, () => {});
-test("the last one", () => writeFileSync("done", ""));
 `,
   );
-  const { child, ended } = start(t, root);
+  // Every process but the reader notes each write, and a write that leaves
+  // something behind in it. That is what goes missing when the process is
+  // made to end, unless the reader happens to be quicker.
+  const watch = path.join(root, "watch.cjs");
+  writeFileSync(
+    watch,
+    `const { appendFileSync } = require("node:fs");
+const { argv, stdout } = process;
+const { write } = stdout;
+if (!argv[1]?.endsWith("ui-test.mjs"))
+  stdout.write = (...args) => {
+    appendFileSync("writes", ".");
+    const more = write.apply(stdout, args);
+    if (stdout.writableLength > 0) appendFileSync("queued", \`\${stdout.writableLength} bytes in: \${argv.join(" ")}\\n\`);
+    return more;
+  };
+`,
+  );
+  const { child, ended } = start(t, root, { NODE_OPTIONS: `--require ${watch}` });
   await until("the tests to run", () => existsSync(path.join(root, "running")), 20_000);
   child.kill("SIGSTOP");
   writeFileSync(path.join(root, "stopped"), "");
-  // The tests are over now, or they wait for the reader.
-  for (const end = Date.now() + 1500; Date.now() < end && !existsSync(path.join(root, "done")); ) await pause(25);
-  await pause(400);
+  // Until the tests are over, or wait for the reader.
+  const writes = path.join(root, "writes");
+  let [seen, since] = [0, Date.now()];
+  await until(
+    "the report to stand still",
+    () => {
+      const now = existsSync(writes) ? statSync(writes).size : 0;
+      if (now !== seen) [seen, since] = [now, Date.now()];
+      return seen > 0 && Date.now() - since > 500;
+    },
+    20_000,
+  );
   child.kill("SIGCONT");
 
   const { code, out, err } = await ended;
+  const queued = path.join(root, "queued");
+  assert.equal(existsSync(queued) ? readFileSync(queued, "utf8") : "", "", "a process kept a part of the report back");
   assert.equal(code, 0, err);
   assert.equal(out.match(/^✔ number \d+ of a long report/gm)?.length, 1500);
-  assert.match(out, /^ℹ tests 1502$/m);
+  assert.match(out, /^ℹ tests 1501$/m);
 });
 
 test("a report without its end fails the run, even if every test passed", async (t) => {
