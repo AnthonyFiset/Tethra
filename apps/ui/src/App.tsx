@@ -132,10 +132,8 @@ import {
   getTerminalInstance,
   pasteTerminalText,
   persistProjectScrollback,
-  recoverAtPromptBoundary,
   resetTerminal,
   restoreProjectScrollback,
-  scheduleFlushBlockPhases,
   writeTerminal,
   writeTerminalMessage,
 } from "./terminal/registry";
@@ -150,11 +148,11 @@ import {
   setNativeOverlayOccluded,
   shouldUseNativeMetal,
 } from "./terminal/nativeMetal";
+import { deliverBlockEvent } from "./terminal/blockEvents";
 import { injectShellText } from "./terminal/inject";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
 import {
   lastBlockCommand,
-  queueBlockPhase,
   sessionRunsAgentCommand,
   setBlockRerunHandler,
 } from "./terminal/blocks";
@@ -872,13 +870,7 @@ function Workspace({
             : typeof exitRaw.exit_code === "number"
               ? exitRaw.exit_code
               : null;
-        if (event.phase === "commandEnd" || event.phase === "promptStart") {
-          recoverAtPromptBoundary(sessionId);
-        }
-        queueBlockPhase(sessionId, event.phase, exitCode);
-        // Flush only after preceding PTY writes for this session have landed.
-        // Immediate flush raced terminal.write and parked markers on output rows.
-        scheduleFlushBlockPhases(sessionId);
+        deliverBlockEvent(sessionId, event);
         if (typeof exitCode === "number") {
           lastExitCodes.current.set(sessionId, exitCode);
         }
