@@ -1,14 +1,91 @@
-/** Client-side prefs (M12.5 Track A/B). Vault-backed prefs come later. */
+/**
+ * Client-side preferences: one typed store over localStorage.
+ *
+ * Every preference has a name, a localStorage key under "tethra.", a default
+ * and a rule for reading the stored string (`PREFS`). Code reads with
+ * `getPref` (`usePref` in a component), writes with `setPref` and follows
+ * changes with `subscribePref`; nothing else touches localStorage for a
+ * preference. No secret is ever a preference: secrets live in the vault.
+ *
+ * Stored form: a boolean is "1" or "0", a number is its decimal string, a
+ * choice is its name, text is itself. A stored string that cannot be read
+ * gives the default and is left in storage as it is.
+ *
+ * Reading goes to storage every time, so a value written straight to
+ * localStorage (a test harness presetting a profile, for instance) is seen
+ * by the next read. Only subscribers are not told about such a write.
+ *
+ * A change made in one window reaches the others: the store names the key
+ * on a BroadcastChannel and listens to that channel and to the `storage`
+ * event. Only the key travels, never the value.
+ *
+ * `tethra.prefs.version` records which one-time migrations have run (see
+ * `migratePrefs`). A profile without it is taken to be older than this
+ * store, so a harness that presets font size 13 or line height 1.25 has to
+ * set the version as well.
+ */
 
-export type LandingPref = "launcher" | "workspace";
+import { useCallback, useSyncExternalStore } from "react";
 
+// ─── Value types ────────────────────────────────────────────────────────────
+
+const LANDINGS = ["launcher", "workspace"] as const;
+const MATERIALS = ["opaque", "vibrant", "custom", "acrylic"] as const;
+const CURSOR_STYLES = ["bar", "block", "underline"] as const;
+const TERMINAL_ENGINES = ["auto", "native-metal", "xterm"] as const;
+const CONTRAST_MODES = ["named", "all", "off"] as const;
+const FONT_WEIGHTS = [300, 400, 500, 600] as const;
+const FONT_WEIGHTS_BOLD = [600, 700, 800] as const;
+const FONT_SMOOTHINGS = ["thin", "system"] as const;
+const BELL_MODES = ["off", "visual", "sound"] as const;
+const OSC52_MODES = ["off", "write", "readWrite"] as const;
+const OPTION_KEYS = ["meta", "compose", "leftMeta", "rightMeta"] as const;
+const LINK_OPENS = ["cmdClick", "click"] as const;
+const UNICODE_WIDTHS = ["legacy", "clusters"] as const;
+const METAL_LAYERS = ["above", "below"] as const;
+const CLOSE_TAB_ON_EXIT = ["clean", "always", "never"] as const;
+const CLOSE_RUNNING = ["ask", "detach", "end"] as const;
+
+export type LandingPref = (typeof LANDINGS)[number];
 /** Window chrome material. Opaque is the shipped default. */
-export type MaterialPref = "opaque" | "vibrant" | "custom" | "acrylic";
+export type MaterialPref = (typeof MATERIALS)[number];
+export type CursorStylePref = (typeof CURSOR_STYLES)[number];
+export type TerminalEnginePref = (typeof TERMINAL_ENGINES)[number];
+/**
+ * Which colours are kept readable: the 16 named ones, every colour, or none.
+ */
+export type ContrastPref = (typeof CONTRAST_MODES)[number];
+export type FontWeightPref = (typeof FONT_WEIGHTS)[number];
+export type FontWeightBoldPref = (typeof FONT_WEIGHTS_BOLD)[number];
+/** "thin" is antialiased text, "system" what macOS draws by default. */
+export type FontSmoothingPref = (typeof FONT_SMOOTHINGS)[number];
+export type BellModePref = (typeof BELL_MODES)[number];
+/** What a program may do with the clipboard through OSC 52. */
+export type Osc52Pref = (typeof OSC52_MODES)[number];
+/**
+ * What the Option key does: Meta, the macOS symbol layer ("compose"), or Meta
+ * on one side only.
+ */
+export type OptionKeyPref = (typeof OPTION_KEYS)[number];
+export type LinkOpenPref = (typeof LINK_OPENS)[number];
+export type UnicodeWidthsPref = (typeof UNICODE_WIDTHS)[number];
+/** Whether the native terminal view sits above or below the web view. */
+export type MetalLayerPref = (typeof METAL_LAYERS)[number];
+/** Close the tab when its shell ends: after a clean exit, always, or never. */
+export type CloseTabOnExitPref = (typeof CLOSE_TAB_ON_EXIT)[number];
+/** Closing a tab whose program is still running: ask, keep it running, end it. */
+export type CloseRunningPref = (typeof CLOSE_RUNNING)[number];
+
+// ─── Keys and defaults ──────────────────────────────────────────────────────
 
 const KEYS = {
   landing: "tethra.landing",
   fontSize: "tethra.terminal.fontSize",
   fontFamily: "tethra.terminal.fontFamily",
+  fontFallback: "tethra.terminal.fontFallback",
+  fontWeight: "tethra.terminal.fontWeight",
+  fontWeightBold: "tethra.terminal.fontWeightBold",
+  fontSmoothing: "tethra.terminal.fontSmoothing",
   lineHeight: "tethra.terminal.lineHeight",
   ligatures: "tethra.terminal.ligatures",
   cursorBlink: "tethra.terminal.cursorBlink",
@@ -16,8 +93,31 @@ const KEYS = {
   scrollback: "tethra.terminal.scrollback",
   copyOnSelect: "tethra.terminal.copyOnSelect",
   blocksUi: "tethra.terminal.blocksUi",
+  blockStickyHeader: "tethra.terminal.blockStickyHeader",
   terminalEngine: "tethra.terminal.engine",
+  metalLayer: "tethra.terminal.metalLayer",
+  /** Read by the migration only: `bellMode` took its place. */
   bell: "tethra.terminal.bell",
+  bellMode: "tethra.terminal.bellMode",
+  contrast: "tethra.terminal.contrast",
+  osc52: "tethra.terminal.osc52",
+  optionKey: "tethra.terminal.optionKey",
+  confirmMultilinePaste: "tethra.terminal.confirmMultilinePaste",
+  linkOpen: "tethra.terminal.linkOpen",
+  screenReaderMode: "tethra.terminal.screenReaderMode",
+  unicodeWidths: "tethra.terminal.unicodeWidths",
+  kittyKeyboard: "tethra.terminal.kittyKeyboard",
+  inputSuggestions: "tethra.terminal.inputSuggestions",
+  inputCompletionMenu: "tethra.terminal.inputCompletionMenu",
+  terminalTheme: "tethra.theme.id",
+  terminalThemeDark: "tethra.theme.dark",
+  terminalThemeLight: "tethra.theme.light",
+  followSystemTheme: "tethra.theme.followSystem",
+  closeTabOnExit: "tethra.sessions.closeTabOnExit",
+  closeRunning: "tethra.sessions.closeRunning",
+  restoreWorkspace: "tethra.sessions.restoreWorkspace",
+  restoreHistoryRows: "tethra.sessions.restoreHistoryRows",
+  clearTerminalsOnLock: "tethra.sessions.clearTerminalsOnLock",
   notifyWaiting: "tethra.notify.waiting",
   notifyDone: "tethra.notify.done",
   notifyFailed: "tethra.notify.failed",
@@ -29,14 +129,16 @@ const KEYS = {
   loginShell: "tethra.shell.login",
 } as const;
 
-export type CursorStylePref = "block" | "underline" | "bar";
-export type TerminalEnginePref = "auto" | "native-metal" | "xterm";
-
 export const DEFAULTS = {
   landing: "launcher" as LandingPref,
   fontSize: 12.5,
   /** Must match @fontsource-variable/jetbrains-mono registered family. */
   fontFamily: "JetBrains Mono Variable",
+  /** A second family for symbols the first lacks; empty for none. */
+  fontFallback: "",
+  fontWeight: 400 as FontWeightPref,
+  fontWeightBold: 700 as FontWeightBoldPref,
+  fontSmoothing: "thin" as FontSmoothingPref,
   /**
    * 1.0: xterm 6's core renderer draws block/box glyphs from the font, whose
    * ink covers the em — not the lineHeight-padded cell. Any value above 1
@@ -54,8 +156,31 @@ export const DEFAULTS = {
    * Users can opt into direct terminal mode (no blocks) in Settings.
    */
   blocksUi: true,
+  blockStickyHeader: true,
   terminalEngine: "auto" as TerminalEnginePref,
+  metalLayer: "above" as MetalLayerPref,
+  /** Whether `bellMode` is anything but "off"; kept for the old on/off control. */
   bell: false,
+  bellMode: "off" as BellModePref,
+  contrast: "named" as ContrastPref,
+  osc52: "write" as Osc52Pref,
+  optionKey: "meta" as OptionKeyPref,
+  confirmMultilinePaste: true,
+  linkOpen: "cmdClick" as LinkOpenPref,
+  screenReaderMode: false,
+  unicodeWidths: "legacy" as UnicodeWidthsPref,
+  kittyKeyboard: false,
+  inputSuggestions: true,
+  inputCompletionMenu: false,
+  terminalTheme: "tethra-dark",
+  terminalThemeDark: "tethra-dark",
+  terminalThemeLight: "tethra-light",
+  followSystemTheme: false,
+  closeTabOnExit: "clean" as CloseTabOnExitPref,
+  closeRunning: "ask" as CloseRunningPref,
+  restoreWorkspace: true,
+  restoreHistoryRows: 5000,
+  clearTerminalsOnLock: false,
   notifyWaiting: true,
   notifyDone: false,
   notifyFailed: true,
@@ -77,269 +202,833 @@ export const IDLE_LOCK_OPTIONS: Array<{ secs: number; label: string }> = [
   { secs: 4 * 60 * 60, label: "4 hours" },
 ];
 
-function readString(key: string): string | undefined {
+// ─── How one preference is stored ───────────────────────────────────────────
+
+export interface PrefSpec<T> {
+  /** The localStorage key. */
+  readonly key: string;
+  /** The value when nothing readable is stored. */
+  readonly def: T;
+  /** The value a stored string stands for; undefined when it stands for none. */
+  decode(raw: string): T | undefined;
+  /** The string to store for a value; undefined when the preference cannot hold it. */
+  encode(value: T): string | undefined;
+}
+
+/** A preference with a fixed list of values, in the order a control shows them. */
+export interface ChoicePrefSpec<T> extends PrefSpec<T> {
+  readonly options: readonly T[];
+}
+
+/** A numeric preference. A control uses the same range and step as the store. */
+export interface NumberPrefSpec extends PrefSpec<number> {
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+}
+
+/**
+ * On or off, stored as "1" or "0" ("true" and "false" are read too). Any
+ * other stored string reads as `other`, or as the default when that is not
+ * given. Three preferences have always read such a string as off although
+ * they default to on; they keep doing so.
+ */
+function flag(key: string, def: boolean, other?: boolean): PrefSpec<boolean> {
+  return {
+    key,
+    def,
+    decode(raw) {
+      if (raw === "1" || raw === "true") return true;
+      if (raw === "0" || raw === "false") return false;
+      return other;
+    },
+    encode: (value) =>
+      value === true ? "1" : value === false ? "0" : undefined,
+  };
+}
+
+function choice<const T extends readonly string[]>(
+  key: string,
+  options: T,
+  def: T[number],
+): ChoicePrefSpec<T[number]> {
+  const known = (value: string): T[number] | undefined =>
+    options.find((option) => option === value);
+  return { key, def, options, decode: known, encode: known };
+}
+
+/**
+ * One of a few numbers. `blankIsZero` keeps an old habit of the idle-lock
+ * preference, whose empty stored string has always read as 0.
+ */
+function numberChoice<const T extends readonly number[]>(
+  key: string,
+  options: T,
+  def: T[number],
+  blankIsZero = false,
+): ChoicePrefSpec<T[number]> {
+  // Returns the listed number, so a stored "-0" reads as 0.
+  const known = (value: number): T[number] | undefined =>
+    options.find((option) => option === value);
+  return {
+    key,
+    def,
+    options,
+    decode: (raw) =>
+      raw.trim() === "" && !blankIsZero ? undefined : known(Number(raw)),
+    encode(value) {
+      const match = known(value);
+      return match === undefined ? undefined : String(match);
+    },
+  };
+}
+
+interface NumberRules {
+  min: number;
+  max: number;
+  step: number;
+  /** Decimal places a stored number is rounded to when read; as stored when absent. */
+  readDecimals?: number;
+  /**
+   * A stored number outside the range reads as the nearest end, and an empty
+   * string as zero, instead of the default. Only the two opacity preferences
+   * have always read that way.
+   */
+  clampOnRead?: boolean;
+}
+
+/**
+ * A number in a range. Writing clamps to the range and snaps to the step.
+ * Reading does not snap: a value stored by an earlier version keeps reading
+ * as it did, until the user changes it.
+ */
+function range(key: string, def: number, rules: NumberRules): NumberPrefSpec {
+  const { min, max, step, readDecimals, clampOnRead = false } = rules;
+  const clamp = (value: number): number => Math.min(max, Math.max(min, value));
+  const scale = readDecimals === undefined ? undefined : 10 ** readDecimals;
+  const rounded = (value: number): number =>
+    scale === undefined ? value : Math.round(value * scale) / scale;
+  return {
+    key,
+    def,
+    min,
+    max,
+    step,
+    decode(raw) {
+      if (raw.trim() === "" && !clampOnRead) return undefined;
+      const value = Number(raw);
+      if (!Number.isFinite(value)) return undefined;
+      if (clampOnRead) return clamp(rounded(value));
+      // Tested before rounding: 999.6 is below a minimum of 1000.
+      if (value < min || value > max) return undefined;
+      return rounded(value);
+    },
+    encode(value) {
+      if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+      // toFixed removes the binary noise of the multiplication (1.15, not
+      // 1.1500000000000001).
+      const snapped = Number((Math.round(clamp(value) / step) * step).toFixed(4));
+      return String(clamp(snapped));
+    },
+  };
+}
+
+/** Text stored and read exactly as given. */
+function text(key: string, def: string): PrefSpec<string> {
+  return {
+    key,
+    def,
+    decode: (raw) => raw,
+    encode: (value) => (typeof value === "string" ? value : undefined),
+  };
+}
+
+const FONT_NAME_MAX = 80;
+
+/**
+ * A font family name. Written trimmed and cut to 80 characters; an empty
+ * name means the default. What is stored is read back as it is: whether the
+ * font exists is decided where it is used, so a choice starts working when
+ * the font is installed.
+ */
+function fontName(key: string, def: string): PrefSpec<string> {
+  return {
+    key,
+    def,
+    decode: (raw) => (raw === "" ? undefined : raw),
+    encode(value) {
+      if (typeof value !== "string") return undefined;
+      const name = Array.from(value.trim()).slice(0, FONT_NAME_MAX).join("").trim();
+      return name === "" ? def : name;
+    },
+  };
+}
+
+const THEME_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * The id of a terminal theme. An id that no theme has is still a valid
+ * preference: the theme module falls back, and the stored choice comes back
+ * to life if the theme returns.
+ */
+function themeId(key: string, def: string): PrefSpec<string> {
+  const valid = (value: string): string | undefined =>
+    typeof value === "string" && value.length <= 64 && THEME_ID.test(value)
+      ? value
+      : undefined;
+  return { key, def, decode: valid, encode: valid };
+}
+
+// ─── Every preference ───────────────────────────────────────────────────────
+
+export const PREFS = {
+  // App
+  landing: choice(KEYS.landing, LANDINGS, DEFAULTS.landing),
+  notifyWaiting: flag(KEYS.notifyWaiting, DEFAULTS.notifyWaiting, false),
+  notifyDone: flag(KEYS.notifyDone, DEFAULTS.notifyDone),
+  notifyFailed: flag(KEYS.notifyFailed, DEFAULTS.notifyFailed, false),
+  idleLockSecs: numberChoice(
+    KEYS.idleLockSecs,
+    IDLE_LOCK_OPTIONS.map((option) => option.secs),
+    DEFAULTS.idleLockSecs,
+    true,
+  ),
+  defaultShell: text(KEYS.defaultShell, DEFAULTS.defaultShell),
+  loginShell: flag(KEYS.loginShell, DEFAULTS.loginShell),
+
+  // Window chrome
+  material: choice(KEYS.material, MATERIALS, DEFAULTS.material),
+  chromeOpacity: range(KEYS.chromeOpacity, DEFAULTS.chromeOpacity, {
+    min: 85,
+    max: 100,
+    step: 1,
+    readDecimals: 0,
+    clampOnRead: true,
+  }),
+  /** Stored and ignored: the terminal is always opaque. */
+  terminalOpacity: range(KEYS.terminalOpacity, DEFAULTS.terminalOpacity, {
+    min: 85,
+    max: 100,
+    step: 1,
+    readDecimals: 0,
+    clampOnRead: true,
+  }),
+
+  // Theme
+  /** The theme in use when the system appearance is not followed. */
+  terminalTheme: themeId(KEYS.terminalTheme, DEFAULTS.terminalTheme),
+  /** The themes used for a dark and a light system appearance. */
+  terminalThemeDark: themeId(KEYS.terminalThemeDark, DEFAULTS.terminalThemeDark),
+  terminalThemeLight: themeId(KEYS.terminalThemeLight, DEFAULTS.terminalThemeLight),
+  followSystemTheme: flag(KEYS.followSystemTheme, DEFAULTS.followSystemTheme),
+  contrast: choice(KEYS.contrast, CONTRAST_MODES, DEFAULTS.contrast),
+
+  // Text
+  fontFamily: fontName(KEYS.fontFamily, DEFAULTS.fontFamily),
+  fontFallback: fontName(KEYS.fontFallback, DEFAULTS.fontFallback),
+  fontSize: range(KEYS.fontSize, DEFAULTS.fontSize, { min: 10, max: 24, step: 0.5 }),
+  lineHeight: range(KEYS.lineHeight, DEFAULTS.lineHeight, {
+    min: 1,
+    max: 2,
+    step: 0.05,
+    readDecimals: 2,
+  }),
+  fontWeight: numberChoice(KEYS.fontWeight, FONT_WEIGHTS, DEFAULTS.fontWeight),
+  fontWeightBold: numberChoice(
+    KEYS.fontWeightBold,
+    FONT_WEIGHTS_BOLD,
+    DEFAULTS.fontWeightBold,
+  ),
+  fontSmoothing: choice(KEYS.fontSmoothing, FONT_SMOOTHINGS, DEFAULTS.fontSmoothing),
+  ligatures: flag(KEYS.ligatures, DEFAULTS.ligatures),
+
+  // Terminal
+  cursorStyle: choice(KEYS.cursorStyle, CURSOR_STYLES, DEFAULTS.cursorStyle),
+  cursorBlink: flag(KEYS.cursorBlink, DEFAULTS.cursorBlink),
+  scrollback: range(KEYS.scrollback, DEFAULTS.scrollback, {
+    min: 1000,
+    max: 100_000,
+    step: 1,
+    readDecimals: 0,
+  }),
+  copyOnSelect: flag(KEYS.copyOnSelect, DEFAULTS.copyOnSelect),
+  terminalEngine: choice(KEYS.terminalEngine, TERMINAL_ENGINES, DEFAULTS.terminalEngine),
+  /** A developer switch with no control in Settings. */
+  metalLayer: choice(KEYS.metalLayer, METAL_LAYERS, DEFAULTS.metalLayer),
+  bellMode: choice(KEYS.bellMode, BELL_MODES, DEFAULTS.bellMode),
+  osc52: choice(KEYS.osc52, OSC52_MODES, DEFAULTS.osc52),
+  optionKey: choice(KEYS.optionKey, OPTION_KEYS, DEFAULTS.optionKey),
+  /** Pastes with control characters, or over 1 MiB, ask whatever this says. */
+  confirmMultilinePaste: flag(
+    KEYS.confirmMultilinePaste,
+    DEFAULTS.confirmMultilinePaste,
+  ),
+  linkOpen: choice(KEYS.linkOpen, LINK_OPENS, DEFAULTS.linkOpen),
+  screenReaderMode: flag(KEYS.screenReaderMode, DEFAULTS.screenReaderMode),
+  /** No control in Settings. */
+  unicodeWidths: choice(KEYS.unicodeWidths, UNICODE_WIDTHS, DEFAULTS.unicodeWidths),
+  kittyKeyboard: flag(KEYS.kittyKeyboard, DEFAULTS.kittyKeyboard),
+
+  // Command blocks and the command editor
+  blocksUi: flag(KEYS.blocksUi, DEFAULTS.blocksUi, false),
+  blockStickyHeader: flag(KEYS.blockStickyHeader, DEFAULTS.blockStickyHeader),
+  inputSuggestions: flag(KEYS.inputSuggestions, DEFAULTS.inputSuggestions),
+  inputCompletionMenu: flag(KEYS.inputCompletionMenu, DEFAULTS.inputCompletionMenu),
+
+  // Tabs and sessions
+  closeTabOnExit: choice(KEYS.closeTabOnExit, CLOSE_TAB_ON_EXIT, DEFAULTS.closeTabOnExit),
+  closeRunning: choice(KEYS.closeRunning, CLOSE_RUNNING, DEFAULTS.closeRunning),
+  restoreWorkspace: flag(KEYS.restoreWorkspace, DEFAULTS.restoreWorkspace),
+  /**
+   * Rows of history asked back from the host when a tab is restored; 0 for
+   * none. The range is wide on purpose: the code that restores applies its
+   * own limit.
+   */
+  restoreHistoryRows: range(KEYS.restoreHistoryRows, DEFAULTS.restoreHistoryRows, {
+    min: 0,
+    max: 100_000,
+    step: 1,
+    readDecimals: 0,
+  }),
+  clearTerminalsOnLock: flag(KEYS.clearTerminalsOnLock, DEFAULTS.clearTerminalsOnLock),
+} as const;
+
+export type PrefName = keyof typeof PREFS;
+export type PrefValue<K extends PrefName> =
+  (typeof PREFS)[K] extends PrefSpec<infer T> ? T : never;
+
+export const PREF_NAMES = Object.keys(PREFS) as PrefName[];
+
+// ─── Migration ──────────────────────────────────────────────────────────────
+
+/** What a store needs from Web Storage. */
+export type PrefStorage = Pick<Storage, "getItem" | "setItem">;
+
+export const PREFS_VERSION_KEY = "tethra.prefs.version";
+export const PREFS_VERSION = 1;
+
+/**
+ * One-time rewrites of values stored by earlier versions. Runs when a store
+ * is created and before it writes, does nothing once the version is
+ * recorded, and gives the same storage however often it runs, so two
+ * windows starting together are safe.
+ *
+ * Version 1: font size 13 and line height 1.25 were the defaults before
+ * 0.5 and have been read as 12.5 and 1 ever since. They are now stored that
+ * way once, which makes 13 and 1.25 values a user can choose again. The
+ * on/off bell preference becomes `bellMode`.
+ */
+export function migratePrefs(storage: PrefStorage): void {
+  const version = Number(storage.getItem(PREFS_VERSION_KEY));
+  if (version >= PREFS_VERSION) return;
+
+  // Number(), not a string test: "13.0" and " 13 " were remapped as well.
+  if (Number(storage.getItem(KEYS.fontSize)) === 13) {
+    storage.setItem(KEYS.fontSize, "12.5");
+  }
+  if (Number(storage.getItem(KEYS.lineHeight)) === 1.25) {
+    storage.setItem(KEYS.lineHeight, "1");
+  }
+  const bell = storage.getItem(KEYS.bell);
+  if (
+    (bell === "1" || bell === "true") &&
+    storage.getItem(KEYS.bellMode) === null
+  ) {
+    storage.setItem(KEYS.bellMode, "sound");
+  }
+
+  storage.setItem(PREFS_VERSION_KEY, String(PREFS_VERSION));
+}
+
+// ─── The store ──────────────────────────────────────────────────────────────
+
+/** How a store reaches the other windows of the app. */
+export interface PrefLinks {
+  /** Tell the other windows that the value under `key` changed. */
+  announce(key: string): void;
+  /**
+   * Have `changed` called when another window changed a key, or with null
+   * when it cleared the storage.
+   */
+  listen(changed: (key: string | null) => void): void;
+}
+
+export interface PrefStore {
+  get<K extends PrefName>(name: K): PrefValue<K>;
+  /**
+   * Store a value. A number is clamped and snapped first; a value the
+   * preference cannot hold is ignored. Subscribers are told only when the
+   * value they would read has changed.
+   */
+  set<K extends PrefName>(name: K, value: PrefValue<K>): void;
+  /** Call `listener` with the name of each changed preference; returns the way to stop. */
+  subscribe(
+    names: PrefName | readonly PrefName[] | "*",
+    listener: (name: PrefName) => void,
+  ): () => void;
+  /** Another window changed `key`, or cleared the storage (null). */
+  changedElsewhere(key: string | null): void;
+}
+
+/**
+ * Storage that never fails: what the real one refuses (private browsing, a
+ * full quota, no storage at all) is kept in memory, so preferences still
+ * work for the life of the window.
+ */
+function resilient(storage: PrefStorage | undefined): PrefStorage & {
+  forget(key: string | null): void;
+} {
+  const held = new Map<string, string>();
+  return {
+    getItem(key) {
+      const own = held.get(key);
+      if (own !== undefined) return own;
+      try {
+        return storage?.getItem(key) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    setItem(key, value) {
+      if (storage) {
+        try {
+          storage.setItem(key, value);
+          held.delete(key);
+          return;
+        } catch {
+          // Refused: keep it for this window.
+        }
+      }
+      held.set(key, value);
+    },
+    forget(key) {
+      if (key === null) held.clear();
+      else held.delete(key);
+    },
+  };
+}
+
+const NAME_OF_KEY = new Map<string, PrefName>(
+  PREF_NAMES.map((name) => [PREFS[name].key, name]),
+);
+
+/**
+ * A preference store over `storage`. The app has one (below); a test makes
+ * its own to stand for a second window or for storage that fails.
+ */
+export function createPrefStore(
+  options: { storage?: PrefStorage; links?: PrefLinks } = {},
+): PrefStore {
+  const storage = resilient(options.storage);
+  migratePrefs(storage);
+
+  /** The stored string each preference was last read from, and its value. */
+  const seen = new Map<PrefName, { raw: string | null; value: unknown }>();
+  const subscriptions = new Set<{
+    names: ReadonlySet<PrefName> | "*";
+    /** The preferences that changed since this listener was last told. */
+    owed: Set<PrefName>;
+    listener: (name: PrefName) => void;
+  }>();
+
+  function read(name: PrefName): unknown {
+    const spec = PREFS[name] as PrefSpec<unknown>;
+    const raw = storage.getItem(spec.key);
+    const last = seen.get(name);
+    if (last !== undefined && last.raw === raw) return last.value;
+    const value = raw === null ? spec.def : (spec.decode(raw) ?? spec.def);
+    seen.set(name, { raw, value });
+    // Any read can be the first to meet another window's change: a getter
+    // called before the event arrives. The listeners are owed the news all
+    // the same, and `tell` delivers it. Without `last` nobody has read or
+    // subscribed to the preference in this window.
+    if (last !== undefined && !Object.is(last.value, value)) {
+      for (const subscription of subscriptions) {
+        if (subscription.names === "*" || subscription.names.has(name)) {
+          subscription.owed.add(name);
+        }
+      }
+    }
+    return value;
+  }
+
+  /** Call the listeners that have not heard of the latest change of `name`. */
+  function tell(name: PrefName): void {
+    read(name);
+    for (const subscription of [...subscriptions]) {
+      // A listener that ran before this one may have ended it.
+      if (!subscriptions.has(subscription)) continue;
+      // Not owed: nothing changed, or a listener that ran before this one
+      // set the preference again and this one heard of it then.
+      if (!subscription.owed.delete(name)) continue;
+      try {
+        subscription.listener(name);
+      } catch (error) {
+        // One failing listener must not keep the others from hearing.
+        console.error(`prefs: a listener for "${name}" threw`, error);
+      }
+    }
+  }
+
+  const store: PrefStore = {
+    get<K extends PrefName>(name: K): PrefValue<K> {
+      return read(name) as PrefValue<K>;
+    },
+
+    set(name, value) {
+      const spec = PREFS[name] as PrefSpec<unknown>;
+      const raw = spec.encode(value);
+      if (raw === undefined) return;
+      // Storage that was cleared since this store was made has lost its
+      // version, and a value written to it now would be migrated at the
+      // next start: a size of 13 would come back as 12.5.
+      migratePrefs(storage);
+      const before = read(name);
+      if (seen.get(name)?.raw !== raw) {
+        storage.setItem(spec.key, raw);
+        // Only the spelling changed ("true" became "1"): nothing to announce.
+        if (!Object.is(read(name), before)) options.links?.announce(spec.key);
+      }
+      tell(name);
+    },
+
+    subscribe(names, listener) {
+      const subscription = {
+        names:
+          names === "*"
+            ? ("*" as const)
+            : new Set<PrefName>(typeof names === "string" ? [names] : names),
+        owed: new Set<PrefName>(),
+        listener,
+      };
+      // Read now, so that a change made in another window is measured
+      // against the value at the time of subscribing.
+      for (const name of subscription.names === "*" ? PREF_NAMES : subscription.names) {
+        read(name);
+      }
+      subscriptions.add(subscription);
+      return () => {
+        subscriptions.delete(subscription);
+      };
+    },
+
+    changedElsewhere(key) {
+      // The other window's value wins over one this window could not store.
+      storage.forget(key);
+      const names = key === null ? PREF_NAMES : [NAME_OF_KEY.get(key)];
+      for (const name of names) {
+        if (name !== undefined) tell(name);
+      }
+    },
+  };
+
+  options.links?.listen((key) => store.changedElsewhere(key));
+  return store;
+}
+
+// ─── This window ────────────────────────────────────────────────────────────
+
+/** The part of a `storage` event the store looks at. */
+interface StorageChange {
+  key: string | null;
+  storageArea: unknown;
+}
+
+/** Where `storage` events come from: the window, or a stand-in under test. */
+export interface StorageEvents {
+  addEventListener(type: "storage", listener: (event: StorageChange) => void): void;
+}
+
+const CHANNEL_NAME = "tethra-prefs";
+
+function windowStorageEvents(): StorageEvents | undefined {
+  if (typeof window === "undefined") return undefined;
+  if (typeof window.addEventListener !== "function") return undefined;
+  return {
+    addEventListener: (type, listener) => window.addEventListener(type, listener),
+  };
+}
+
+function isLocalStorage(area: unknown): boolean {
   try {
-    return window.localStorage.getItem(key) ?? undefined;
+    return area === window.localStorage;
   } catch {
-    return undefined;
+    return false;
   }
 }
 
-function writeString(key: string, value: string): void {
+/**
+ * The two ways a window hears about another window's change: the channel,
+ * and `storage` events from `events` (none when it is undefined). Either is
+ * enough; a change heard twice is told to subscribers once, because the
+ * second time the value is no longer new.
+ */
+export function windowLinks(events: StorageEvents | undefined): PrefLinks {
+  let channel: BroadcastChannel | undefined;
   try {
-    window.localStorage.setItem(key, value);
+    if (typeof BroadcastChannel === "function") {
+      channel = new BroadcastChannel(CHANNEL_NAME);
+      // Outside a browser an open channel would keep the process alive.
+      (channel as { unref?: () => void }).unref?.();
+    }
   } catch {
-    // private mode
+    channel = undefined;
   }
+  return {
+    announce(key) {
+      try {
+        channel?.postMessage({ key });
+      } catch {
+        // A closed channel: the storage event still reaches the others.
+      }
+    },
+    listen(changed) {
+      channel?.addEventListener("message", (event: MessageEvent<unknown>) => {
+        const data = event.data;
+        if (typeof data !== "object" || data === null) return;
+        const key = (data as { key?: unknown }).key;
+        if (typeof key === "string") changed(key);
+      });
+      events?.addEventListener("storage", (event) => {
+        if (isLocalStorage(event.storageArea)) changed(event.key);
+      });
+    },
+  };
 }
+
+/**
+ * localStorage, looked up on every call: it may be absent or refuse access,
+ * and the store turns either into "kept in memory".
+ */
+const windowStorage: PrefStorage = {
+  getItem: (key) => window.localStorage.getItem(key),
+  setItem: (key, value) => window.localStorage.setItem(key, value),
+};
+
+const store = createPrefStore({
+  storage: windowStorage,
+  links: windowLinks(windowStorageEvents()),
+});
+
+export function getPref<K extends PrefName>(name: K): PrefValue<K> {
+  return store.get(name);
+}
+
+export function setPref<K extends PrefName>(name: K, value: PrefValue<K>): void {
+  store.set(name, value);
+}
+
+export function resetPref(name: PrefName): void {
+  store.set(name, PREFS[name].def);
+}
+
+export function subscribePref(
+  names: PrefName | readonly PrefName[] | "*",
+  listener: (name: PrefName) => void,
+): () => void {
+  return store.subscribe(names, listener);
+}
+
+/** The value of a preference, kept current while the component is mounted. */
+export function usePref<K extends PrefName>(name: K): PrefValue<K> {
+  const subscribe = useCallback(
+    (changed: () => void) => subscribePref(name, changed),
+    [name],
+  );
+  const read = (): PrefValue<K> => getPref(name);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/**
+ * Zoom: move the terminal font size by `delta` pixels, or back to the
+ * default. Returns the size now in effect.
+ */
+export function adjustFontSize(delta: number | "reset"): number {
+  setPref(
+    "fontSize",
+    delta === "reset" ? DEFAULTS.fontSize : getPref("fontSize") + delta,
+  );
+  return getPref("fontSize");
+}
+
+// ─── Named getters and setters ──────────────────────────────────────────────
+// The names the app has always used. Each is the store under another name.
 
 export function getLandingPref(): LandingPref {
-  const raw = readString(KEYS.landing);
-  return raw === "workspace" ? "workspace" : DEFAULTS.landing;
+  return getPref("landing");
 }
 
 export function setLandingPref(value: LandingPref): void {
-  writeString(KEYS.landing, value);
+  setPref("landing", value);
 }
 
 export function getTerminalFontSize(): number {
-  const raw = Number(readString(KEYS.fontSize));
-  // Migrate pre-v0.5 default (13) to the session-reference size (12.5).
-  if (raw === 13) return DEFAULTS.fontSize;
-  if (!Number.isFinite(raw) || raw < 10 || raw > 24) return DEFAULTS.fontSize;
-  return raw;
+  return getPref("fontSize");
 }
 
 export function setTerminalFontSize(size: number): void {
-  const clamped = Math.min(24, Math.max(10, size));
-  writeString(KEYS.fontSize, String(clamped));
+  setPref("fontSize", size);
 }
 
 export function getTerminalLigatures(): boolean {
-  const raw = readString(KEYS.ligatures);
-  if (raw === null || raw === undefined) return DEFAULTS.ligatures;
-  return raw === "1" || raw === "true";
+  return getPref("ligatures");
 }
 
 export function setTerminalLigatures(on: boolean): void {
-  writeString(KEYS.ligatures, on ? "1" : "0");
+  setPref("ligatures", on);
 }
 
 export function getTerminalCursorBlink(): boolean {
-  const raw = readString(KEYS.cursorBlink);
-  if (raw === null || raw === undefined) return DEFAULTS.cursorBlink;
-  return raw !== "0" && raw !== "false";
+  return getPref("cursorBlink");
 }
 
 export function setTerminalCursorBlink(on: boolean): void {
-  writeString(KEYS.cursorBlink, on ? "1" : "0");
+  setPref("cursorBlink", on);
 }
 
 export function getTerminalCopyOnSelect(): boolean {
-  const raw = readString(KEYS.copyOnSelect);
-  if (raw === null || raw === undefined) return DEFAULTS.copyOnSelect;
-  return raw === "1" || raw === "true";
+  return getPref("copyOnSelect");
 }
 
 export function setTerminalCopyOnSelect(on: boolean): void {
-  writeString(KEYS.copyOnSelect, on ? "1" : "0");
+  setPref("copyOnSelect", on);
 }
 
-const blocksUiListeners = new Set<(enabled: boolean) => void>();
-
 export function getTerminalBlocksUi(): boolean {
-  const raw = readString(KEYS.blocksUi);
-  if (raw === null || raw === undefined) return DEFAULTS.blocksUi;
-  return raw === "1" || raw === "true";
+  return getPref("blocksUi");
 }
 
 export function setTerminalBlocksUi(on: boolean): void {
-  writeString(KEYS.blocksUi, on ? "1" : "0");
-  for (const listener of blocksUiListeners) {
-    listener(on);
-  }
+  setPref("blocksUi", on);
 }
 
 export function subscribeTerminalBlocksUi(
   listener: (enabled: boolean) => void,
 ): () => void {
-  blocksUiListeners.add(listener);
-  return () => {
-    blocksUiListeners.delete(listener);
-  };
+  return subscribePref("blocksUi", () => listener(getPref("blocksUi")));
 }
 
 export function getTerminalEnginePref(): TerminalEnginePref {
-  const raw = readString(KEYS.terminalEngine);
-  if (raw === "native-metal" || raw === "xterm" || raw === "auto") {
-    return raw;
-  }
-  return DEFAULTS.terminalEngine;
+  return getPref("terminalEngine");
 }
 
 export function setTerminalEnginePref(value: TerminalEnginePref): void {
-  writeString(KEYS.terminalEngine, value);
+  setPref("terminalEngine", value);
 }
 
 export function getTerminalFontFamily(): string {
-  return readString(KEYS.fontFamily) || DEFAULTS.fontFamily;
+  return getPref("fontFamily");
 }
 
 export function setTerminalFontFamily(value: string): void {
-  writeString(KEYS.fontFamily, value.trim() || DEFAULTS.fontFamily);
+  setPref("fontFamily", value);
 }
 
 export function getTerminalLineHeight(): number {
-  const raw = Number(readString(KEYS.lineHeight));
-  // Migrate the pre-v0.5 default (1.25) — it banded block glyphs.
-  if (raw === 1.25) return DEFAULTS.lineHeight;
-  if (!Number.isFinite(raw) || raw < 1 || raw > 2) return DEFAULTS.lineHeight;
-  return Math.round(raw * 100) / 100;
+  return getPref("lineHeight");
 }
 
 export function setTerminalLineHeight(value: number): void {
-  writeString(
-    KEYS.lineHeight,
-    String(Math.min(2, Math.max(1, Math.round(value * 100) / 100))),
-  );
+  setPref("lineHeight", value);
 }
 
 export function getTerminalCursorStyle(): CursorStylePref {
-  const raw = readString(KEYS.cursorStyle);
-  if (raw === "block" || raw === "underline" || raw === "bar") return raw;
-  return DEFAULTS.cursorStyle;
+  return getPref("cursorStyle");
 }
 
 export function setTerminalCursorStyle(value: CursorStylePref): void {
-  writeString(KEYS.cursorStyle, value);
+  setPref("cursorStyle", value);
 }
 
 export function getTerminalScrollback(): number {
-  const raw = Number(readString(KEYS.scrollback));
-  if (!Number.isFinite(raw) || raw < 1000 || raw > 100_000) {
-    return DEFAULTS.scrollback;
-  }
-  return Math.round(raw);
+  return getPref("scrollback");
 }
 
 export function setTerminalScrollback(value: number): void {
-  writeString(
-    KEYS.scrollback,
-    String(Math.min(100_000, Math.max(1000, Math.round(value)))),
-  );
+  setPref("scrollback", value);
 }
 
 export function getTerminalBell(): boolean {
-  const raw = readString(KEYS.bell);
-  if (raw === null || raw === undefined) return DEFAULTS.bell;
-  return raw === "1" || raw === "true";
+  return getPref("bellMode") !== "off";
 }
 
+/** Off is off; on keeps a mode already chosen and otherwise means sound. */
 export function setTerminalBell(on: boolean): void {
-  writeString(KEYS.bell, on ? "1" : "0");
-}
-
-function readBool(key: string, fallback: boolean): boolean {
-  const raw = readString(key);
-  if (raw === null || raw === undefined) return fallback;
-  return raw === "1" || raw === "true";
+  if (!on) setPref("bellMode", "off");
+  else if (getPref("bellMode") === "off") setPref("bellMode", "sound");
 }
 
 export function getNotifyWaiting(): boolean {
-  return readBool(KEYS.notifyWaiting, DEFAULTS.notifyWaiting);
+  return getPref("notifyWaiting");
 }
 
 export function setNotifyWaiting(on: boolean): void {
-  writeString(KEYS.notifyWaiting, on ? "1" : "0");
+  setPref("notifyWaiting", on);
 }
 
 export function getNotifyDone(): boolean {
-  return readBool(KEYS.notifyDone, DEFAULTS.notifyDone);
+  return getPref("notifyDone");
 }
 
 export function setNotifyDone(on: boolean): void {
-  writeString(KEYS.notifyDone, on ? "1" : "0");
+  setPref("notifyDone", on);
 }
 
 export function getNotifyFailed(): boolean {
-  return readBool(KEYS.notifyFailed, DEFAULTS.notifyFailed);
+  return getPref("notifyFailed");
 }
 
 export function setNotifyFailed(on: boolean): void {
-  writeString(KEYS.notifyFailed, on ? "1" : "0");
+  setPref("notifyFailed", on);
 }
 
 export function getDefaultShell(): string {
-  return readString(KEYS.defaultShell) ?? DEFAULTS.defaultShell;
+  return getPref("defaultShell");
 }
 
 export function setDefaultShell(value: string): void {
-  writeString(KEYS.defaultShell, value);
+  setPref("defaultShell", value);
 }
 
 export function getLoginShell(): boolean {
-  const raw = readString(KEYS.loginShell);
-  if (raw === null || raw === undefined) return DEFAULTS.loginShell;
-  return raw !== "0" && raw !== "false";
+  return getPref("loginShell");
 }
 
 export function setLoginShell(on: boolean): void {
-  writeString(KEYS.loginShell, on ? "1" : "0");
+  setPref("loginShell", on);
 }
 
 export function getIdleLockSecs(): number {
-  const raw = Number(readString(KEYS.idleLockSecs));
-  if (!Number.isFinite(raw) || raw < 0) return DEFAULTS.idleLockSecs;
-  if (raw === 0) return 0;
-  if (IDLE_LOCK_OPTIONS.some((option) => option.secs === raw)) return raw;
-  return DEFAULTS.idleLockSecs;
+  return getPref("idleLockSecs");
 }
 
+/** Whole seconds, never negative; a duration that is not offered is ignored. */
 export function setIdleLockSecs(secs: number): void {
-  writeString(KEYS.idleLockSecs, String(Math.max(0, Math.round(secs))));
+  setPref("idleLockSecs", Math.max(0, Math.round(secs)));
 }
 
 export function getMaterialPref(): MaterialPref {
-  const raw = readString(KEYS.material);
-  if (
-    raw === "opaque" ||
-    raw === "vibrant" ||
-    raw === "custom" ||
-    raw === "acrylic"
-  ) {
-    return raw;
-  }
-  return DEFAULTS.material;
+  return getPref("material");
 }
 
 export function setMaterialPref(value: MaterialPref): void {
-  writeString(KEYS.material, value);
+  setPref("material", value);
 }
 
 export function getChromeOpacity(): number {
-  const raw = Number(readString(KEYS.chromeOpacity));
-  if (!Number.isFinite(raw)) return DEFAULTS.chromeOpacity;
-  return Math.min(100, Math.max(85, Math.round(raw)));
+  return getPref("chromeOpacity");
 }
 
 export function setChromeOpacity(value: number): void {
-  writeString(
-    KEYS.chromeOpacity,
-    String(Math.min(100, Math.max(85, Math.round(value)))),
-  );
+  setPref("chromeOpacity", value);
 }
 
 export function getTerminalOpacity(): number {
-  const raw = Number(readString(KEYS.terminalOpacity));
-  if (!Number.isFinite(raw)) return DEFAULTS.terminalOpacity;
-  return Math.min(100, Math.max(85, Math.round(raw)));
+  return getPref("terminalOpacity");
 }
 
 export function setTerminalOpacity(value: number): void {
-  writeString(
-    KEYS.terminalOpacity,
-    String(Math.min(100, Math.max(85, Math.round(value)))),
-  );
+  setPref("terminalOpacity", value);
 }
 
 export function resetTerminalPrefs(): void {

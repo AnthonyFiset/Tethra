@@ -1,0 +1,72 @@
+/**
+ * Which terminal behaviours the app implements.
+ *
+ * Several preferences (lib/prefs.ts) describe behaviour that lives in other
+ * parts of the app. Settings shows the control for such a preference only
+ * while its flag here is true, so a control never does nothing. The change
+ * that makes the app honour a preference sets the flag, on the flag's own
+ * line and nowhere else, and from then on the control appears.
+ */
+export interface TerminalCaps {
+  /** The Option key does what `optionKey` says. */
+  optionKey: boolean;
+  /** A program's use of the clipboard (OSC 52) is limited by `osc52`. */
+  osc52: boolean;
+  /** A paste of several lines asks first when `confirmMultilinePaste` is on. */
+  confirmPaste: boolean;
+  /** Links open on the gesture `linkOpen` names. */
+  linkOpen: boolean;
+  /** The terminal bell flashes or sounds as `bellMode` says. */
+  bell: boolean;
+  /** `screenReaderMode` turns the accessible text of the terminal on. */
+  screenReaderMode: boolean;
+  /** `kittyKeyboard` lets programs ask for the extended keyboard protocol. */
+  kittyKeyboard: boolean;
+
+  /** The caret of the command editor follows `cursorStyle` and `cursorBlink`. */
+  promptCaretStyle: boolean;
+  /** The command editor offers a suggestion while typing when `inputSuggestions` is on. */
+  inputSuggestions: boolean;
+  /** The command editor opens its completion menu when `inputCompletionMenu` is on. */
+  inputCompletionMenu: boolean;
+
+  /** A tab whose shell ends closes as `closeTabOnExit` says. */
+  closeTabOnExit: boolean;
+  /** Closing a tab with a running program follows `closeRunning`. */
+  closeRunning: boolean;
+  /** The tabs of the last run come back at start when `restoreWorkspace` is on. */
+  restoreWorkspace: boolean;
+  /** A restored tab asks the host for `restoreHistoryRows` rows of history. */
+  restoreHistoryRows: boolean;
+  /** Locking the vault clears the terminals when `clearTerminalsOnLock` is on. */
+  clearTerminalsOnLock: boolean;
+
+  /** The header of a long command block stays in view when `blockStickyHeader` is on. */
+  blockStickyHeader: boolean;
+}
+
+export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
+  // The terminal itself
+  optionKey: false,
+  osc52: false,
+  confirmPaste: false,
+  linkOpen: false,
+  bell: false,
+  screenReaderMode: false,
+  kittyKeyboard: false,
+
+  // The command editor
+  promptCaretStyle: false,
+  inputSuggestions: false,
+  inputCompletionMenu: false,
+
+  // Tabs and sessions
+  closeTabOnExit: false,
+  closeRunning: false,
+  restoreWorkspace: false,
+  restoreHistoryRows: false,
+  clearTerminalsOnLock: false,
+
+  // Command blocks
+  blockStickyHeader: false,
+};
