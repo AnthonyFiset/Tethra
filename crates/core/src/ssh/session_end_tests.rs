@@ -355,6 +355,47 @@ async fn what_was_typed_before_the_close_still_reaches_the_host() {
     }
 }
 
+/// The app looks after many terminals at once and cannot wait for one of them.
+/// It asks, and comes back later if it would have to wait: a write that finds
+/// room is done at once, and one that is given up has sent nothing.
+#[tokio::test]
+async fn a_write_that_is_given_up_has_sent_nothing() {
+    let (server, _manager, mut pty) = one_terminal(None).await;
+    // Nothing else runs from here on, so nothing leaves the queue. The first
+    // key leaves an odd number of places in it: a write of two parts, or four,
+    // would come to its end in the middle of one.
+    pty.handle.write(b"k").await.expect("write");
+    let mut taken = String::from("k");
+    let mut given_up = 0;
+    for n in 0..40 {
+        let typed = format!(" {n:03}");
+        tokio::select! {
+            biased;
+            written = pty.handle.write(typed.as_bytes()) => {
+                written.expect("write");
+                taken.push_str(&typed);
+            }
+            () = std::future::ready(()) => given_up += 1,
+        }
+    }
+    assert!(taken.len() > 1 && given_up > 0, "{taken:?}");
+    tokio::select! {
+        biased;
+        _ = pty.handle.resize(PtySize::new(100, 30)) => panic!("there was room"),
+        () = std::future::ready(()) => {}
+    }
+
+    pty.handle.write(b" last").await.expect("write");
+    taken.push_str(" last");
+    let asked = Instant::now();
+    while server.seen().typed().await.len() < taken.len() {
+        assert!(asked.elapsed() < LIMIT, "{:?}", server.seen().typed().await);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let typed = server.seen().typed().await;
+    assert_eq!(String::from_utf8_lossy(&typed), taken);
+}
+
 /// Once the host has said that there will be no more output, nobody is left to
 /// take input, and the app is told so.
 #[tokio::test]

@@ -281,6 +281,8 @@ pub struct PtyOpenResult {
 }
 
 impl PtyHandle {
+    /// Type `data` into the terminal. It goes into a queue, and this waits for
+    /// nothing but room there: whoever gives up on it has sent nothing.
     pub async fn write(&mut self, data: &[u8]) -> Result<()> {
         self.cmds
             .send(PtyCommand::Data(data.to_vec()))
@@ -289,6 +291,8 @@ impl PtyHandle {
         Ok(())
     }
 
+    /// Give the terminal a new size, in line with what is typed. It waits as
+    /// [`PtyHandle::write`] does.
     pub async fn resize(&mut self, size: PtySize) -> Result<()> {
         self.cmds
             .send(PtyCommand::Resize(size))
