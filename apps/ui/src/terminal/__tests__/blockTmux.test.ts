@@ -7,12 +7,13 @@ import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 
 import { getTerminalBlocksUi, setTerminalBlocksUi } from "../../lib/prefs";
-import { chromeViewOf, planChrome } from "../blockModel";
+import { chromeViewOf, drawingsOf, planChrome } from "../blockModel";
 import {
   getBlockChromeSnapshot,
   getBlockChromeView,
   noteUserInput,
   rerunBlock,
+  sessionFullScreen,
   setBlockRerunHandler,
   type BlockChromeEntry,
 } from "../blocks";
@@ -35,6 +36,7 @@ import {
   TMUX_ATTACHED,
   TMUX_ATTACHED_RUNNING,
   TMUX_JOB,
+  TMUX_PAGER,
   TMUX_RESIZED,
 } from "./blockRecordingsTmuxRepaint";
 import {
@@ -362,5 +364,37 @@ test("blocks that are turned on after tmux has drawn its screen again are on the
     [TMUX_JOB, 1, 1],
   ] as const) {
     await checkHeaders(t, recording, 1e6, first, marked, true);
+  }
+});
+
+test("the header of a long command does not stay over a program that draws the screen", async (t) => {
+  for (const size of [1e6, 61, 7]) {
+    const { steps, ...rest } = TMUX_PAGER;
+    const replay = await openMarkedReplay({ ...rest, steps: [] }, `tmux-${++serial}`);
+    t.after(() => replay.close());
+    const { terminal, sessionId } = replay;
+    let overOutput = 0;
+    const stays = (): boolean => {
+      const view = chromeViewOf(terminal, sessionFullScreen(sessionId));
+      const blocks = getBlockChromeView(sessionId, view.viewportStart, view.viewportEnd);
+      if (!blocks) return false;
+      const held = drawingsOf(view, blocks, 8, true).find((drawing) => drawing.sticky);
+      const top = rowText(terminal, view.viewportStart);
+      if (held?.block.running) {
+        assert.match(top, /^\d*$/, `pieces of ${size}: it is over ${JSON.stringify(top)}`);
+        overOutput += 1;
+      }
+      return held !== undefined;
+    };
+    for (const [keys, output] of steps) {
+      if (keys !== "") noteUserInput(sessionId);
+      for (const piece of pieces(output, size)) {
+        await replay.feed(piece);
+        stays();
+      }
+    }
+    if (size < 1e6) assert.ok(overOutput > 0, "while its output goes on it stays");
+    // The pager is gone, and the first row is the command's own.
+    assert.ok(stays());
   }
 });

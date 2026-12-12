@@ -1276,12 +1276,19 @@ export interface BlockDrawing {
  * there still. A command that runs may be drawing on the program's screen, and
  * what it put on the first row of it is then not to be covered. Output that
  * just goes on pushes the start of the command further and further up: one
- * screen above the program's own, nothing but that has happened.
+ * screen above the program's own, nothing but that has happened, unless it
+ * went back to the first row since.
  */
-function staysInView(view: ChromeView, block: BlockChromeEntry, plan: BlockChrome): boolean {
+function staysInView(
+  view: ChromeView,
+  painted: boolean,
+  block: BlockChromeEntry,
+  plan: BlockChrome,
+): boolean {
   if (plan.cover?.kind !== "header" || block.entry !== "command") return false;
   if (block.commandText.trim() === "" || plan.cover.lastRow >= view.viewportStart) return false;
   if (view.cursorRow === view.viewportStart) return false;
+  if (painted && view.viewportStart >= view.screenStart) return false;
   const screenRows = view.viewportEnd - view.viewportStart + 1;
   return (
     !block.running ||
@@ -1311,7 +1318,7 @@ export function drawingsOf(
     if (before) before.lastRow = Math.min(before.lastRow, firstRow - 1);
     const coverRow = item.cover ? onScreen(item.cover.lastRow) : -1;
     const railRow = item.rail ? onScreen(item.rail.lastRow) : -1;
-    const stays = sticky && staysInView(view, block, item);
+    const stays = sticky && staysInView(view, snapshot.painted, block, item);
     // What ends above the screen is not drawn.
     if (coverRow < 0 && railRow < 0 && !stays) continue;
     // A command whose rows stay has no header. How it ended is said at the end

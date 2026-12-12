@@ -227,6 +227,9 @@ interface LiveCycle {
   /** Those rows are the rest of the output before the marks. */
   outran: boolean;
   redraws: number;
+  /** How often something went to the first row of the screen, to draw from there
+   * down: since the prompt started, and once a command runs since that did. */
+  homes: number;
   startedAt: number;
   /** The command this cycle started, while it runs. */
   block: Block | null;
@@ -353,6 +356,9 @@ export type BlockChromeSnapshot = {
   uncoverLivePrompt: boolean;
   /** A command is executing (command start seen, no end yet). */
   running: boolean;
+  /** Something may draw on every row of the screen: what stands on one of them
+   * did not have to come there as output. */
+  painted: boolean;
 };
 
 /** Rows to the next prompt that are counted to find a block again. What is
@@ -689,6 +695,8 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
   const markers = new MarkerCheck(terminal);
   markers.follow();
   tracker.markers = markers;
+  /** The last place the cursor was sent to is on the first row. */
+  let homed = false;
   tracker.watch.push(
     terminal.onWriteParsed(() => markers.follow()),
     // Before a full-screen program gets the alternate screen. Behind it no
@@ -700,6 +708,10 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
     // tmux sets the margins to the whole screen whenever it starts to draw and
     // after every mark it passes on. A shell sets none.
     terminal.parser.registerCsiHandler({ final: "r" }, ([top, bottom]) => {
+      const { cursorX, cursorY } = terminal.buffer.active;
+      // It goes to the first cell before it does, and draws nothing there.
+      if (homed && cursorX === 0 && cursorY === 0 && tracker.live) tracker.live.homes -= 1;
+      homed = false;
       if (top === 1 && bottom === terminal.rows && terminal.buffer.active.type === "normal") {
         tracker.redrawn = tracker.redraws = true;
       }
@@ -708,6 +720,8 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
     // It hides the cursor and starts at the first cell when it draws all rows.
     terminal.parser.registerCsiHandler({ final: "H" }, ([row = 1, col = 1]) => {
       const home = Number(row) <= 1 && Number(col) <= 1;
+      homed = Number(row) <= 1 && tracker.live !== null;
+      if (homed && tracker.live) tracker.live.homes += 1;
       if (home && tracker.redrawn && getTuiState(sessionId)?.cursorHidden) {
         tracker.drawnAgain = true;
       }
@@ -1969,7 +1983,20 @@ function snapshotOf(
     context: tracker.context,
     uncoverLivePrompt: tracker.uncoverLivePrompt,
     running: tracker.state === "running",
+    painted: terminal !== undefined && live !== null && painted(terminal, tracker, live),
   };
+}
+
+/** A command that went to the first row draws the screen: tmux keeps the
+ * alternate screen of a pager or an editor to itself, and not every program
+ * that takes one is known by its name. At a prompt nothing does while the
+ * prompt is there. */
+function painted(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): boolean {
+  if (live.homes <= 0) return false;
+  if (tracker.state === "running") return true;
+  const a = lineOf(live.a);
+  if (!live.promptText) return false;
+  return a === null || verifyRegion(gridOf(terminal), a, live.promptText, true) === null;
 }
 
 /**
@@ -2103,6 +2130,7 @@ function newCycle(
     passed: 0,
     outran: false,
     redraws: 0,
+    homes: 0,
     startedAt: item.at,
     block: null,
   };
@@ -2609,6 +2637,7 @@ function commandStarted(
   };
   live.aTaken = true;
   live.block = block;
+  live.homes = 0;
   tracker.state = "running";
   tracker.resized = false;
   tracker.adrift = false;

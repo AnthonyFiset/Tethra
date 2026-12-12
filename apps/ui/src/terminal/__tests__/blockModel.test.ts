@@ -340,7 +340,7 @@ function view(rows: string[], cursorRow: number, screenApp = false, wrapped: num
 }
 
 function snapshot(blocks: BlockChromeEntry[], over: Partial<BlockChromeSnapshot> = {}): BlockChromeSnapshot {
-  return { sessionId: "plan", blocks, context: {}, uncoverLivePrompt: false, running: false, ...over };
+  return { sessionId: "plan", blocks, context: {}, uncoverLivePrompt: false, running: false, painted: false, ...over };
 }
 
 test("the plan: one element per verified prompt region, a rail per command", () => {
