@@ -125,6 +125,7 @@ import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
 import { projectLaunchScript, sleep } from "./projects/launch";
 import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
 import { startConnectionNudge } from "./sessions/connectionNudge";
+import { HostKeyPrompts } from "./sessions/hostKeyPrompts";
 import { type PaneActionId, paneDot } from "./sessions/paneStatus";
 import { type PaneView, paneViews, viewOf } from "./sessions/paneView";
 import { seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
@@ -405,6 +406,7 @@ function Workspace({
   const [openingFilesHostId, setOpeningFilesHostId] = useState<string>();
   const [error, setError] = useState<string>();
   const [prompt, setPrompt] = useState<HostKeyPrompt>();
+  const [hostKeyPrompts] = useState(() => new HostKeyPrompts(setPrompt));
   const [editor, setEditor] = useState<HostSummaryDto | "new">();
   const [hostDraft, setHostDraft] = useState<HostDraft>();
   const [projectEditor, setProjectEditor] = useState<
@@ -487,7 +489,7 @@ function Workspace({
     );
     let unlistenPrompt: (() => void) | undefined;
     let unlistenSync: (() => void) | undefined;
-    onHostKeyPrompt(setPrompt).then((fn) => {
+    onHostKeyPrompt(hostKeyPrompts.ask).then((fn) => {
       unlistenPrompt = fn;
     });
     onSyncCompleted(() => {
@@ -615,7 +617,7 @@ function Workspace({
       // do their terminals: nothing would give them new ones.
       store.dispatch({ t: "lock" });
       setAppMode("launcher");
-      setPrompt(undefined);
+      hostKeyPrompts.clear();
       setEditor(undefined);
       setImportOpen(false);
       setPendingDelete(undefined);
@@ -627,7 +629,7 @@ function Workspace({
         setAppMode("workspace");
       }
     }
-  }, [status.unlocked, store]);
+  }, [status.unlocked, store, hostKeyPrompts]);
 
   // Without a tab there is nothing to see but the launcher. Sessions that
   // hosts keep are not touched by that.
@@ -2183,12 +2185,14 @@ function Workspace({
   }
 
   async function answerPrompt(accepted: boolean): Promise<void> {
-    if (!prompt) return;
-    const id = prompt.promptId;
-    setPrompt(undefined);
-    await respondHostKey(id, accepted).catch((reason: unknown) => {
-      setError(String(reason));
-    });
+    const answered = hostKeyPrompts.answer(accepted, performance.now());
+    await Promise.all(
+      answered.map(({ promptId }) =>
+        respondHostKey(promptId, accepted).catch((reason: unknown) => {
+          setError(String(reason));
+        }),
+      ),
+    );
   }
 
   /**
@@ -3045,6 +3049,10 @@ function Workspace({
         }
       >
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-md border border-line bg-base px-3 py-2.5 text-micro">
+          <dt className="text-fg-subtle">Host</dt>
+          <dd className="m-0 break-words text-fg" data-selectable>
+            {hosts.find((host) => host.id === prompt?.hostId)?.label ?? "Not in the vault"}
+          </dd>
           <dt className="text-fg-subtle">Algorithm</dt>
           <dd className="m-0 font-mono text-fg" data-selectable>
             {prompt?.algorithm}

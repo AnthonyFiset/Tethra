@@ -2080,6 +2080,10 @@ if (typeof window !== "undefined") {
     hostSessions.delete(sessionId);
     emitTerminal(sessionId, (end ? { kind: "closed", end } : { kind: "closed" }) as TerminalEvent);
   };
+  /** A connection meets a host key nobody has seen before. */
+  w.__tethraAskHostKey = (prompt: HostKeyPrompt) => {
+    for (const listener of hostKeyListeners) listener(prompt);
+  };
 }
 // endregion: sessions
 
