@@ -26,6 +26,7 @@
 - **zsh prompts on hosts:** options that start-up files such as oh-my-zsh set were undone, so a prompt could show the text `$(git_prompt_info)` and `auto_cd` did nothing.
 - **Accents on hosts without a locale:** persistent tabs showed `_` for every letter outside ASCII.
 - **A quiet agent is not waiting for you:** thirty seconds without output rang the bell of a project's tab.
+- **Boxes and prompt symbols join:** boxes, trees and bars are closed from row to row and have straight sides at every font size and line height, in bold and italic text too. Powerline separators, the branch mark and the padlock appear without a Nerd Font.
 
 ### Hosts
 

@@ -40,6 +40,7 @@ npm() { stand_in npm "$@"; }
 # The real git when a test asks for it: what git reports is then the point.
 git() { if [ -n "\${STAND_IN_REAL_GIT:-}" ]; then command git "$@"; else stand_in git "$@"; fi; }
 node() { stand_in node "$@"; }
+python3() { stand_in python3 "$@"; }
 # The host is the one a test names in $STAND_IN_HOST, or else the real one.
 uname() { if [ -n "\${STAND_IN_HOST:-}" ]; then echo "$STAND_IN_HOST"; else command uname "$@"; fi; }
 `;
