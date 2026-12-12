@@ -166,8 +166,11 @@ roadmap.
 scripts/ci-check.sh
 ```
 
-This script mirrors `.github/workflows/ci.yml` (minus Docker SSH integration
-tests) and runs:
+This script is where the checks are defined: `.github/workflows/ci.yml` calls
+its steps one at a time (`scripts/ci-check.sh --step <name>`;
+`scripts/ci-check.sh --list` prints them). Two things that CI also runs are not
+in it: the suites that need Docker, which are in `scripts/qa-terminal.sh`, and
+the [iOS compile check](#ios). It runs:
 
 - `cargo fmt --check`
 - `cargo clippy --workspace --all-targets`
@@ -175,15 +178,25 @@ tests) and runs:
 - Tauri import confinement (only `apps/ui/src/lib/ipc.ts` may import
   `@tauri-apps/*`; `ipc.mock.ts` must have zero Tauri imports)
 - Frontend build (`npm run build --prefix apps/ui`) + Tailwind utilities check
+- A check that no class that only a test names is in the built stylesheet
+- Frontend unit tests (`npm --prefix apps/ui test`)
 - `cargo test -p tethra` (the Tauri app crate)
 - `cargo test -p core --lib --bins` (portable core unit tests)
-- `cargo test -p core --test ssh_integration` (SSH integration tests against a
-  `linuxserver/openssh-server` Docker container; requires Docker)
+- `cargo test -p core --test ssh_integration` (the tests of that target that
+  need no server; the ones that need the Docker sshd are ignored here and run
+  by `scripts/qa-terminal.sh`)
+- `cargo test -p tethra-sync-server` (sync server)
+- `cargo test -p terminal-metal` (native terminal engine; its renderer tests are
+  compiled and run on macOS only)
+- `cargo test -p core --test shell_local` (the shell hooks in real zsh and bash,
+  on their own and inside tmux)
 - Core-must-not-depend-on-Tauri guard (`cargo tree -p core` must not list
   `tauri`, `wry`, or `tao`)
 
 **Note:** `scripts/ci-check.sh` requires Node 22+. It auto-detects Node 22 from
-common install paths (nvm, Homebrew) or uses whatever `node` is on `$PATH`.
+common install paths (nvm, Homebrew) or uses whatever `node` is on `$PATH`. It
+also needs `zsh`, `bash` and `tmux`, and fails when one of them is missing (macOS:
+`brew install tmux`; Ubuntu and Debian: `sudo apt install zsh tmux`).
 
 ### Sync-server tests
 
@@ -191,9 +204,8 @@ common install paths (nvm, Homebrew) or uses whatever `node` is on `$PATH`.
 cargo test -p tethra-sync-server
 ```
 
-The sync server (`crates/sync-server`) has its own unit tests. These are **not**
-included in `scripts/ci-check.sh` today and are **not** in CI yet. Adding them
-to CI is a candidate next task (see [`NEXT.md`](../NEXT.md)).
+The sync server (`crates/sync-server`) has its own unit tests.
+`scripts/ci-check.sh` and CI run them (step `test-sync-server`).
 
 ### Individual test suites
 
@@ -204,8 +216,12 @@ cargo test -p core --lib
 # Core binary tests
 cargo test -p core --bins
 
-# SSH integration tests (requires Docker)
+# SSH integration tests that need no server (the others need Docker:
+# scripts/qa-terminal.sh)
 cargo test -p core --test ssh_integration
+
+# Shell hooks in real zsh and bash (no Docker; about half a minute)
+cargo test -p core --test shell_local
 
 # Tauri app tests
 cargo test -p tethra
@@ -213,8 +229,11 @@ cargo test -p tethra
 # Sync-server tests
 cargo test -p tethra-sync-server
 
-# Frontend type check (no runtime tests yet)
+# Frontend type check
 npm run typecheck --prefix apps/ui
+
+# Frontend unit tests
+npm --prefix apps/ui test
 
 # Frontend build
 npm run build --prefix apps/ui
@@ -229,8 +248,10 @@ scripts/install-git-hooks.sh
 ```
 
 This wires `.githooks/pre-push` so `scripts/ci-check.sh` runs automatically
-before every push. The hook fails the push if any check fails. Commit hooks
-live in `.githooks/` and are version-controlled.
+before a push to `main` or `master`, or of a `v*` tag. The hook fails the push
+if any check fails. It runs nothing for any other branch, so run the script
+yourself before you push one. Commit hooks live in `.githooks/` and are
+version-controlled.
 
 ## Sync server (optional)
 

@@ -38,6 +38,7 @@ mod materials;
 mod mux;
 mod native_terminal;
 mod output_pump;
+mod session_cmds;
 mod sftp;
 mod shell_integration;
 mod sync;
@@ -46,7 +47,9 @@ mod tunnel;
 mod updater;
 mod webview_chrome;
 
-const IDLE_CHECK: Duration = Duration::from_secs(30);
+/// How often the app looks whether the vault has locked by itself, and so how
+/// long sessions can stay open after it did.
+const IDLE_CHECK: Duration = Duration::from_secs(5);
 
 type Sessions = Arc<Mutex<HashMap<Uuid, PtyHandle>>>;
 type LocalSessions = Arc<Mutex<HashMap<Uuid, Box<dyn platform::LocalPtySession>>>>;
@@ -1253,6 +1256,11 @@ async fn open_terminal(
             rows as usize,
             native_config.unwrap_or_default(),
         );
+        // The session runs inside tmux, which keeps bracketed paste on for
+        // whatever runs in the pane: the mode says nothing about the program.
+        state
+            .native_terminal
+            .set_multiplexed(session_id, mux_session.is_some());
     }
     tauri::async_runtime::spawn(output_pump::forward_output(
         session_id,
@@ -1900,7 +1908,8 @@ pub fn run() {
             // endregion: pump
 
             // region: sessions
-            mux::session_cmds::vault_note_activity,
+            session_cmds::vault_note_activity,
+            session_cmds::mux_pane_state,
             // endregion: sessions
 
             // region: term-core

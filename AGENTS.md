@@ -15,11 +15,18 @@
    before merge. Never commit secrets, IPs of private machines, or Azure
    subscription/tenant IDs to this public repo.
 5. **Run the full local check before pushing.** `scripts/ci-check.sh` runs
-   formatting, clippy, IPC export, Tauri import confinement, frontend build,
-   Tailwind check, `cargo test -p tethra`, `cargo test -p core --lib --bins`,
-   `cargo test -p core --test ssh_integration`, and the core-must-not-depend-
-   on-Tauri guard. Sync-server tests: `cargo test -p tethra-sync-server`.
+   every check of CI's `lint-test` job, as named steps: formatting, clippy,
+   IPC export, Tauri import confinement, frontend build, the two checks of the
+   built stylesheet, frontend unit tests, `cargo test -p tethra`,
+   `cargo test -p core --lib --bins`,
+   `cargo test -p core --test ssh_integration`,
+   `cargo test -p tethra-sync-server`, `cargo test -p terminal-metal`,
+   `cargo test -p core --test shell_local` (the shell hooks in real zsh and
+   bash), and the core-must-not-depend-on-Tauri guard.
+   `scripts/ci-check.sh --list` prints the steps;
+   `scripts/ci-check.sh --step <name>` runs one.
 6. **Install git hooks once per clone:** `scripts/install-git-hooks.sh` wires
-   the pre-push hook so `scripts/ci-check.sh` runs automatically before every
-   push. Commit hooks live in `.githooks/`.
+   the pre-push hook so `scripts/ci-check.sh` runs automatically before a push
+   to `main` or of a `v*` tag. A push of any other branch runs nothing: rule 5
+   is yours to keep. Commit hooks live in `.githooks/`.
 7. Report honestly: say what you verified by running it versus only reading it.

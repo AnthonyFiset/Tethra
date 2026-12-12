@@ -1,10 +1,46 @@
 # Changelog
 
+## Unreleased
+
+### Terminal
+
+- **A command's output stays on screen:** 0.5.1 erased it at the next prompt after programs it took for full-screen ones by their name, such as `claude -p`, `top -l 1`, `man -k`, `less` and `more`, and after an agent started from a project had exited. When a command ends, Tethra now only switches off the terminal modes the program left on. A persistent tab created by 0.5.1 keeps the old behaviour until its shell is restarted.
+- **Killed full-screen programs:** a program that dies in the alternate screen no longer leaves a persistent tab stuck on its last frame, whatever the program is called.
+- **Block boundaries after large output:** a command's end mark and its exit status no longer arrive before the end of the output that came before them when more than 64 KiB was waiting to be drawn.
+- **Lines that look like a prompt are no longer painted over:** text such as `root@web1:~# apt update` in a file, or the prompts of a shell inside `sudo -i`, `docker exec` or a further `ssh`, vanished as soon as the tab's own shell was back at its prompt.
+- **Fewer false "Waiting for you":** an agent that copied more than a few lines of text to the clipboard could be marked as waiting for an answer.
+- **Tethra started inside tmux:** its local tabs show command blocks, and a `tmux` command typed in one no longer acts on the tmux that Tethra was started from.
+
+### Hosts
+
+- **Coming back to a persistent session types nothing:** reattaching used to press Enter in it, which could run a half-typed command or answer a waiting question. The app now asks the host what the session is doing, beside the terminal and on the same connection.
+
+### Splits
+
+- **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its "Zoomed — Esc to exit" label has moved to the top centre.
+
+### Settings
+
+- **Font size 13 and line height 1.25 can be chosen again:** both were turned into 12.5 and 1 every time they were read. Settings also shows the values in use, after a zoom with the keyboard too, and line height moves in steps of 0.05.
+- **Changes reach every open terminal, in every window:** a terminal in another window kept its old font, line height, cursor and scrollback until something there applied the settings again.
+- **Settings keeps the keyboard while it works:** checking for updates or changing the window material used to drop the focus, and the next key could land in the terminal behind the dialog.
+
+### Vault
+
+- **Typing keeps the vault open:** a key press, click, scroll or paste in any window now restarts the idle lock. Nothing done in a terminal used to count, so a long session ended with the vault locked and every SSH session, file browser and tunnel closed. Keys typed into the native Metal terminal do not count yet.
+- **An idle lock closes its connections within seconds:** SSH sessions, file browsers and tunnels could stay open for half a minute after it.
+
+### Native macOS Terminal Engine
+
+- **A drawing fault no longer closes the app:** a native terminal that cannot draw stops after three failed frames and tries again when its size or font changes, while its session goes on. One such fault is gone: jumping to a search result in a pane less than 40 points tall.
+- **History survives a split:** splitting, unsplitting or moving a tab cut a native terminal's scrollback to a few hundred lines and cleared a full-screen program.
+- **A new terminal starts at its real size:** on a display that is not Retina it was told a wrong one first.
+
 ## v0.5.1 — 2026-12-08
 
 ### Native macOS Terminal Engine
 
-- **Native Metal + CoreText + AppKit terminal:** new `crates/terminal-metal` provides a native macOS terminal engine using Metal GPU instanced rendering, CoreText glyph rasterization with dynamic texture atlas, and native AppKit keyboard/mouse/IME/pasteboard integration. **Verified on real macOS hardware (MacBook Pro).**
+- **Native Metal + CoreText + AppKit terminal:** new `crates/terminal-metal` provides a native macOS terminal engine using Metal GPU instanced rendering, CoreText glyph rasterization with dynamic texture atlas, and native AppKit keyboard/mouse/pasteboard integration (no input method support yet). **Verified on real macOS hardware (MacBook Pro).**
 - **Terminal engine selection:** Settings → Terminal → Engine picker with Auto / Native Metal / xterm.js options. On macOS with **blocks UI disabled**, Auto selects the native Metal engine; with blocks enabled (the default), Auto uses xterm.js. On other platforms, Auto always uses xterm.js. The native engine is macOS-only (stub elsewhere).
 - **New IPC commands:** 15 new `native_terminal_*` Tauri commands for attaching, resizing, input, clipboard, search, and disposal. These commands handle the bridge between the React UI and the Rust terminal manager.
 - **Copy/paste and shortcuts improvements:** overhauled macOS copy/paste handling, keyboard shortcuts, and agent rendering integration.
