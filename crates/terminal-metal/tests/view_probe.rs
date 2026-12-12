@@ -812,6 +812,28 @@ mod probe {
                 ),
             );
 
+            // The same for one that is closed while the pane's question is on
+            // its way to the main thread.
+            let closing = self.session(120, 40);
+            let before = self.newest_view();
+            let (manager, window) = (Arc::clone(&self.manager), self.window);
+            let asking =
+                std::thread::spawn(move || manager.attach_to_window(closing, window, pane, true));
+            std::thread::sleep(Duration::from_millis(100));
+            self.manager.dispose_session(closing);
+            while !asking.is_finished() {
+                pump();
+            }
+            let answer = asking.join().expect("an answer");
+            pump();
+            let after = self.newest_view();
+            let resizes = self.take_resizes();
+            self.check(
+                "frame-guard/no-view-for-one-that-closes",
+                answer.is_err() && resizes.is_empty() && after == before,
+                format!("{answer:?}; Resize events {resizes:?}, the newest view {after:?}"),
+            );
+
             // A visible pane squeezed below one row keeps its grid and clips.
             let squeezed = self
                 .manager
