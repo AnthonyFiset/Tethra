@@ -6,6 +6,16 @@
 //! - `mono_texture` (`R8Unorm`, 2048×2048): grayscale coverage for tinted text
 //! - `color_texture` (`BGRA8Unorm`, 1024×1024): full-color emoji glyphs
 
+// This code runs under AppKit callbacks and inside frames, where a panic is a
+// crash in someone's terminal. The lints keep panicking shortcuts out of it;
+// test modules opt out.
+#![deny(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::collections::HashMap;
 use std::ptr::{self, NonNull};
 
@@ -417,7 +427,7 @@ fn upload_region(
             depth: 1,
         },
     };
-    let ptr = NonNull::new(data.as_ptr() as *mut std::ffi::c_void).expect("non-null slice");
+    let ptr = NonNull::from(data).cast::<std::ffi::c_void>();
     unsafe {
         texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
             region,
@@ -546,12 +556,13 @@ fn derive_trait_font(
 fn measure_char_advance(font: &CTFont, ch: char) -> f32 {
     let mut utf16 = [0u16; 2];
     let encoded = ch.encode_utf16(&mut utf16);
+    let count = encoded.len() as CFIndex;
     let mut glyphs = [0u16; 2];
     let ok = unsafe {
         font.glyphs_for_characters(
-            NonNull::new(encoded.as_ptr() as *mut u16).expect("non-null"),
-            NonNull::new(glyphs.as_mut_ptr()).expect("non-null"),
-            encoded.len() as CFIndex,
+            NonNull::from(encoded).cast::<u16>(),
+            NonNull::from(&mut glyphs).cast::<u16>(),
+            count,
         )
     };
     if !ok || glyphs[0] == 0 {
@@ -561,7 +572,7 @@ fn measure_char_advance(font: &CTFont, ch: char) -> f32 {
     let total = unsafe {
         font.advances_for_glyphs(
             CTFontOrientation::Horizontal,
-            NonNull::new(glyphs.as_ptr() as *mut u16).expect("non-null"),
+            NonNull::from(&glyphs).cast::<u16>(),
             &mut advance,
             1,
         )

@@ -2003,6 +2003,20 @@ export function mockVaultActivityNotes(): number {
 // endregion: appearance
 
 // region: metal
+/**
+ * What `nativeTerminalSetVisible` last asked for, per session. The mock has
+ * no native views, so this is all that a hide or a show leaves behind, and
+ * it is how a test sees what a module asked for.
+ */
+export const mockNativeTerminalVisibility = new Map<string, boolean>();
+
+export function nativeTerminalSetVisible(
+  sessionId: string,
+  visible: boolean,
+): Promise<void> {
+  mockNativeTerminalVisibility.set(sessionId, visible);
+  return Promise.resolve();
+}
 // endregion: metal
 
 // region: verification

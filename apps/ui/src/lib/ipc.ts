@@ -1145,6 +1145,16 @@ export function vaultNoteActivity(): Promise<void> {
 // endregion: appearance
 
 // region: metal
+/**
+ * Shows or hides one session's native view and changes nothing else. A pane
+ * that is leaving the page is hidden this way: it has no frame to report.
+ */
+export function nativeTerminalSetVisible(
+  sessionId: string,
+  visible: boolean,
+): Promise<void> {
+  return invoke<void>("native_terminal_set_visible", { sessionId, visible });
+}
 // endregion: metal
 
 // region: verification

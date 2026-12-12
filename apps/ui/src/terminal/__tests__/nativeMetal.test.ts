@@ -1,0 +1,211 @@
+// The native Metal controller (../nativeMetal.ts) decides which engine a new
+// tab gets and tells the native side where each pane is. Nothing here needs a
+// DOM: a pane's element is stood in for by an object that answers
+// getBoundingClientRect, which is all the controller asks of it.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { mockNativeTerminalVisibility } from "../../lib/ipc.mock";
+import {
+  setTerminalBlocksUi,
+  setTerminalEnginePref,
+  type TerminalEnginePref,
+} from "../../lib/prefs";
+import {
+  attachNativeMetalSession,
+  hideNativeMetalSession,
+  nativeFrameStep,
+  registerNativeMetalSession,
+  resolveTerminalEngine,
+  shouldUseNativeMetal,
+  syncNativeMetalFrame,
+  type EngineResolution,
+} from "../nativeMetal";
+
+const PREFS: TerminalEnginePref[] = ["auto", "native-metal", "xterm"];
+const NATIVE: EngineResolution = { engine: "native-metal", reason: "ok" };
+const CHOSE_XTERM: EngineResolution = { engine: "xterm", reason: "pref-xterm" };
+const BLOCKS_ON: EngineResolution = { engine: "xterm", reason: "blocks-on" };
+const UNAVAILABLE: EngineResolution = { engine: "xterm", reason: "unavailable" };
+
+test("the engine of a new tab and the reason for it, for every setting", () => {
+  // preference, command bar and block headers on, Metal available
+  const rows: Array<[TerminalEnginePref, boolean, boolean, EngineResolution]> = [
+    ["auto", false, true, NATIVE],
+    ["native-metal", false, true, NATIVE],
+    ["xterm", false, true, CHOSE_XTERM],
+    ["auto", true, true, BLOCKS_ON],
+    // Blocks win over a preference that names the native engine.
+    ["native-metal", true, true, BLOCKS_ON],
+    ["xterm", true, true, CHOSE_XTERM],
+    ["auto", false, false, UNAVAILABLE],
+    ["native-metal", false, false, UNAVAILABLE],
+    ["xterm", false, false, UNAVAILABLE],
+    ["auto", true, false, UNAVAILABLE],
+    ["native-metal", true, false, UNAVAILABLE],
+    ["xterm", true, false, UNAVAILABLE],
+  ];
+  for (const [pref, blocksOn, available, expected] of rows) {
+    assert.deepEqual(
+      resolveTerminalEngine(pref, blocksOn, available),
+      expected,
+      `preference ${pref}, blocks ${blocksOn}, available ${available}`,
+    );
+  }
+});
+
+test("the resolver picks the engine new tabs always got", () => {
+  // The rule as it stood before it gave a reason.
+  const before = (pref: TerminalEnginePref, blocksOn: boolean, available: boolean) =>
+    available && !blocksOn && pref !== "xterm";
+  for (const pref of PREFS) {
+    for (const blocksOn of [true, false]) {
+      for (const available of [true, false]) {
+        assert.equal(
+          resolveTerminalEngine(pref, blocksOn, available).engine === "native-metal",
+          before(pref, blocksOn, available),
+          `preference ${pref}, blocks ${blocksOn}, available ${available}`,
+        );
+      }
+    }
+  }
+});
+
+test("left to itself the resolver reads the stored settings", (t) => {
+  t.after(() => localStorage.clear());
+
+  // Nothing stored: the command bar and block headers are on.
+  assert.deepEqual(resolveTerminalEngine(undefined, undefined, true), BLOCKS_ON);
+
+  setTerminalBlocksUi(false);
+  assert.deepEqual(resolveTerminalEngine(undefined, undefined, true), NATIVE);
+
+  setTerminalEnginePref("xterm");
+  assert.deepEqual(resolveTerminalEngine(undefined, undefined, true), CHOSE_XTERM);
+
+  // The test backend has no native engine, like a machine without Metal, so
+  // with nothing passed in every new tab is a standard one.
+  setTerminalEnginePref("native-metal");
+  assert.deepEqual(resolveTerminalEngine(), UNAVAILABLE);
+  assert.equal(shouldUseNativeMetal(), false);
+});
+
+/** A stand-in for a pane's element, laid out at `width` x `height`. */
+function pane(width: number, height: number) {
+  const box = { left: 224, top: 68, width, height };
+  let measured = 0;
+  const element = {
+    getBoundingClientRect: () => {
+      measured += 1;
+      return box;
+    },
+  } as unknown as HTMLElement;
+  return {
+    element,
+    /** How often the controller has measured the element. */
+    measured: () => measured,
+    /** What the element measures once it has left the page: nothing. */
+    leaveThePage: () => {
+      Object.assign(box, { left: 0, top: 0, width: 0, height: 0 });
+    },
+  };
+}
+
+/** An element that has left the page, or is not displayed. */
+function gone(): HTMLElement {
+  const left = pane(608, 717);
+  left.leaveThePage();
+  return left.element;
+}
+
+/** Registers a native session and attaches it to a pane of 608 x 717. */
+function attachedSession(sessionId: string) {
+  const at = pane(608, 717);
+  registerNativeMetalSession(sessionId, {
+    onInput: () => undefined,
+    onResize: () => undefined,
+  });
+  attachNativeMetalSession(sessionId, at.element, true, 0);
+  return at;
+}
+
+const rect = (width: number, height: number) => ({ x: 224, y: 68, width, height });
+
+test("a frame sync attaches first, then sends frames", () => {
+  assert.equal(nativeFrameStep(false, true, rect(608, 717)), "attach");
+  assert.equal(nativeFrameStep(false, false, rect(0, 0)), "attach");
+  assert.equal(nativeFrameStep(true, true, rect(608, 717)), "frame");
+});
+
+test("a hidden pane that measures nothing is hidden, not given an empty frame", () => {
+  assert.equal(nativeFrameStep(true, false, rect(0, 0)), "hide");
+  assert.equal(nativeFrameStep(true, false, rect(608, 0)), "hide");
+  assert.equal(nativeFrameStep(true, false, rect(0, 717)), "hide");
+  assert.equal(nativeFrameStep(true, false, rect(Number.NaN, Number.NaN)), "hide");
+});
+
+test("a hidden pane that still has a size keeps following its frame", () => {
+  // A background tab tracks a window resize.
+  assert.equal(nativeFrameStep(true, false, rect(900, 500)), "frame");
+});
+
+test("a visible pane always sends its frame, however small", () => {
+  // The native view must not stay over what is beside a pane that shrank.
+  assert.equal(nativeFrameStep(true, true, rect(0, 0)), "frame");
+  assert.equal(nativeFrameStep(true, true, rect(608, 12)), "frame");
+});
+
+test("hiding a session asks for its view to be hidden and measures nothing", () => {
+  const at = attachedSession("hide-1");
+  assert.equal(at.measured(), 1);
+  assert.equal(mockNativeTerminalVisibility.has("hide-1"), false);
+
+  hideNativeMetalSession("hide-1");
+
+  assert.equal(mockNativeTerminalVisibility.get("hide-1"), false);
+  assert.equal(at.measured(), 1);
+});
+
+test("hiding a session that has no native view yet asks for nothing", () => {
+  registerNativeMetalSession("hide-2", {
+    onInput: () => undefined,
+    onResize: () => undefined,
+  });
+
+  hideNativeMetalSession("hide-2");
+  hideNativeMetalSession("never-registered");
+
+  assert.equal(mockNativeTerminalVisibility.has("hide-2"), false);
+  assert.equal(mockNativeTerminalVisibility.has("never-registered"), false);
+});
+
+test("a hidden session stays hidden when its old element is synced again", () => {
+  const at = attachedSession("hide-3");
+  hideNativeMetalSession("hide-3");
+  mockNativeTerminalVisibility.delete("hide-3");
+  at.leaveThePage();
+
+  // A refit of every terminal reaches this session with no new element.
+  syncNativeMetalFrame("hide-3");
+
+  assert.equal(mockNativeTerminalVisibility.get("hide-3"), false);
+});
+
+test("the frame sync of an unmounted pane hides its view", () => {
+  // What a pane's cleanup sends: its element has left the page by then.
+  attachedSession("unmount-1");
+
+  syncNativeMetalFrame("unmount-1", gone(), false, 0);
+
+  assert.equal(mockNativeTerminalVisibility.get("unmount-1"), false);
+});
+
+test("the frame sync of a laid-out pane does not hide its view", () => {
+  attachedSession("resize-1");
+
+  syncNativeMetalFrame("resize-1", pane(900, 500).element, true, 0);
+  syncNativeMetalFrame("resize-1", pane(900, 500).element, false, 0);
+  syncNativeMetalFrame("resize-1", gone(), true, 0);
+
+  assert.equal(mockNativeTerminalVisibility.has("resize-1"), false);
+});
