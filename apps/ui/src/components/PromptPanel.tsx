@@ -322,11 +322,20 @@ export function PromptPanel({
   /** The text in the editor. */
   const shownText = localCmd ?? shown;
   // The editor line is one row high. When the text wraps, keep its last row,
-  // where the typing happens, in view.
+  // where the typing happens, in view. A change of width wraps it anew.
   useLayoutEffect(() => {
     const area = areaRef.current;
     if (area) area.scrollTop = area.scrollHeight;
   }, [shownText, metrics]);
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    const sized = new ResizeObserver(() => {
+      area.scrollTop = area.scrollHeight;
+    });
+    sized.observe(area);
+    return () => sized.disconnect();
+  }, []);
 
   function seeLine(place: LinePlace): SeenLine {
     return place.see(readActiveShellInputLine(sessionId));

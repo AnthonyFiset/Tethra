@@ -222,7 +222,11 @@
   unicode-bidi: bidi-override;
 }
 
-/* Anchored to the bottom of its one-line slot. */
+/*
+ * Anchored to the bottom of its one-line slot. Of text that wraps, one row is
+ * in view. The mask keeps the rows next to it out of the room above and below;
+ * a click there still reaches the editor.
+ */
 .tin-input {
   position: absolute;
   right: 0;
@@ -242,6 +246,10 @@
   resize: none;
   overflow: hidden;
   appearance: none;
+  mask-image: linear-gradient(black, black);
+  mask-size: 100% var(--tin-cell);
+  mask-position: center;
+  mask-repeat: no-repeat;
 }
 
 .tin-input::placeholder {
