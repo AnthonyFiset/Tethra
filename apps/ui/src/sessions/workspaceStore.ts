@@ -12,6 +12,7 @@
 import { connectErrorIsPermanent, connectErrorText } from "./connectError";
 import { SessionEvents } from "./sessionEvents";
 import {
+  type CloseVerdict,
   type Effect,
   type Pane,
   type PaneKind,
@@ -49,26 +50,27 @@ export interface WorkspacePorts<Opened extends OpenedSession = OpenedSession> {
   close: (kind: PaneKind, sessionId: string) => void;
   /** Ends the shell that the pane's host keeps in tmux. */
   endShell: (pane: Pane) => void;
+  /** The shell of the pane has ended by itself, and no host keeps it. */
+  shellOver?: (pane: Pane) => void;
+  /** Whether a program is known to run in the pane's session at this moment. */
+  runs?: (pane: Pane) => boolean;
   now?: () => number;
 }
 
 const keyOf = (id: string, gen: number): string => `${id}/${gen}`;
 
 /**
- * Closing a tab ends its shell on the host too, but for what somebody else
- * looks after: a project's session goes on until it is ended in the list of
- * running ones, and a detached one was left running on purpose.
+ * Whether the pane's shell is one that its host keeps in tmux and that ends
+ * with its tab. A project's session goes on until it is ended in the list of
+ * running ones.
  */
-function shellEndsWith(pane: Pane, because: WorkspaceAction): boolean {
-  return (
-    because.t === "closePanes" &&
-    !because.keepShells &&
-    pane.kind === "terminal" &&
-    Boolean(pane.muxName) &&
-    !pane.projectId &&
-    pane.status.s !== "ended" &&
-    pane.status.s !== "detached"
-  );
+export function endsWithTab(pane: Pane): boolean {
+  return pane.kind === "terminal" && Boolean(pane.muxName) && !pane.projectId;
+}
+
+/** Whether a session ended because its shell did: no tmux keeps that one. */
+function shellIsOver(because: WorkspaceAction): boolean {
+  return because.t === "ended" && because.end?.kind === "exited" && because.end.mux_alive !== true;
 }
 
 export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
@@ -77,6 +79,7 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
   readonly #now: () => number;
   readonly #listeners = new Set<() => void>();
   readonly #waits = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #holds = new Map<string, ReturnType<typeof setTimeout>>();
   #state: WorkspaceState = emptyWorkspace;
 
   #todo: { effect: Effect; because: WorkspaceAction }[] = [];
@@ -105,6 +108,11 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
     if (this.#state === before) return;
     for (const effect of planEffects(before, this.#state)) {
       this.#todo.push({ effect, because: action });
+    }
+    for (const [id, timer] of this.#holds) {
+      if (this.#state.closed?.some((entry) => entry.id === id)) continue;
+      clearTimeout(timer);
+      this.#holds.delete(id);
     }
     for (const listener of [...this.#listeners]) listener();
     // An effect that changes the tabs again gets here once more: what follows
@@ -141,13 +149,26 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
         return;
       case "over":
         this.#ports.over(effect.pane);
+        if (shellIsOver(because)) this.#ports.shellOver?.(effect.pane);
+        return;
+      case "hidden":
+        this.#stopWaiting(effect.pane.id);
+        return;
+      case "hold":
+        this.#holds.set(
+          effect.id,
+          setTimeout(
+            () => this.dispatch({ t: "letGo", id: effect.id }),
+            Math.max(0, effect.until - this.#now()),
+          ),
+        );
         return;
       case "replaced":
         this.#forget(effect.pane);
         this.#close(effect.pane);
         return;
       case "gone":
-        this.#letGo(effect.pane, because);
+        this.#letGo(effect.pane, because, effect.verdict);
     }
   }
 
@@ -166,20 +187,28 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
     if (pane.sessionId !== undefined) this.#ports.close(pane.kind, pane.sessionId);
   }
 
-  #letGo(pane: Pane, because: WorkspaceAction): void {
+  #letGo(pane: Pane, because: WorkspaceAction, verdict?: CloseVerdict): void {
     this.#stopWaiting(pane.id);
+    // Asked before the terminal is given up: it knows what runs.
+    const ends = because.t === "letGo" && this.#endsNow(pane, because.shells, verdict);
     this.#forget(pane);
     const attempt = keyOf(pane.id, pane.gen);
     const underWay = pane.status.s === "connecting" && this.#underWay.has(attempt);
     if (underWay) this.#underWay.set(attempt, { pane, because });
-    if (because.t === "ended") this.#close(pane);
-    if (because.t !== "closePanes") return;
-    this.#close(pane);
-    // A shell that an attempt is just about to start, or to come back to, can
-    // only be ended once the attempt is through.
-    if (!underWay && shellEndsWith(pane, because) && (pane.everConnected || pane.restored)) {
-      this.#ports.endShell(pane);
+    if (because.t === "ended") {
+      this.#close(pane);
+      if (shellIsOver(because)) this.#ports.shellOver?.(pane);
     }
+    if (because.t === "closePanes" || because.t === "letGo") this.#close(pane);
+    if (ends) this.#ports.endShell(pane);
+  }
+
+  #endsNow(pane: Pane, shells: "end" | "keep" | undefined, verdict?: CloseVerdict): boolean {
+    if (!endsWithTab(pane) || shells === "keep") return false;
+    if (shells === "end" || verdict === "endAsked") return true;
+    // It was at its prompt when it was closed. Only while it is in view does
+    // that still hold, and a line entered just before may have begun since.
+    return verdict === "end" && pane.status.s === "connected" && !this.#ports.runs?.(pane);
   }
 
   #wants(id: string, gen: number): Pane | undefined {
@@ -219,7 +248,7 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
         // The pane was closed, or another window has it now, while the host
         // was still answering. Nobody else knows of this session.
         this.#ports.close(pane.kind, opened.sessionId);
-        this.#endShellAfter(attempt);
+        this.#endUnseen(attempt);
         return;
       }
       this.#ports.show(wanted, opened);
@@ -228,7 +257,6 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
         this.events.forget(opened.sessionId);
         this.#ports.close(pane.kind, opened.sessionId);
       }
-      if (pane.everConnected || pane.restored) this.#endShellAfter(attempt);
       this.dispatch({
         t: "openFailed",
         id,
@@ -253,9 +281,15 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
     }
   }
 
-  /** The user closed the pane while `attempt` was under way: its shell goes as well. */
-  #endShellAfter(attempt: string): void {
+  /**
+   * The user closed the pane while its first session was still on its way. That
+   * shell began with the attempt and nobody has ever typed into it. One that
+   * was there before goes on: what runs in it nobody has seen.
+   */
+  #endUnseen(attempt: string): void {
     const left = this.#underWay.get(attempt);
-    if (left && shellEndsWith(left.pane, left.because)) this.#ports.endShell(left.pane);
+    if (left?.because.t !== "closePanes") return;
+    const { pane } = left;
+    if (endsWithTab(pane) && !pane.everConnected && !pane.restored) this.#ports.endShell(pane);
   }
 }

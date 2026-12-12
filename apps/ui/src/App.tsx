@@ -122,7 +122,24 @@ import {
 } from "./lib/ipc";
 import { ProjectFormModal } from "./projects/ProjectFormModal";
 import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
-import { projectLaunchScript, sleep } from "./projects/launch";
+import { muxSessionName, projectLaunchScript, sleep } from "./projects/launch";
+import { CloseQuestionDialog } from "./sessions/CloseQuestionDialog";
+import { ClosedTabToast, type TabNote } from "./sessions/ClosedTabToast";
+import { HostSessionsDialog } from "./sessions/HostSessionsDialog";
+import type { CloseWish, Seen } from "./sessions/closeDecision";
+import { type OpenQuestion, TabCloser, UNDO_MS } from "./sessions/closeTabs";
+import {
+  countKnown,
+  forgetKnown,
+  knownSnapshot,
+  noteKnown,
+  parseKnown,
+  replaceKnown,
+  subscribeKnown,
+} from "./sessions/keptSessions";
+import { lookInto, seemsToRun } from "./sessions/paneLook";
+import type { Place } from "./terminal/sessionQuestion";
+import { displaySafe } from "./terminal/pure/displaySafe";
 import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
 import { startConnectionNudge } from "./sessions/connectionNudge";
 import { HostKeyPrompts } from "./sessions/hostKeyPrompts";
@@ -133,6 +150,7 @@ import {
   type NewPane,
   type Pane,
   activeTabOf,
+  closedPanes,
   focusedPane,
   paneOfSession,
   tabOfPane,
@@ -143,6 +161,7 @@ import {
   type OpenedSession,
   type WorkspacePorts,
   WorkspaceStore,
+  endsWithTab,
 } from "./sessions/workspaceStore";
 import { SftpBrowser } from "./sftp/SftpBrowser";
 import {
@@ -229,6 +248,23 @@ const LOCAL_COLOR = "#8B8B8B";
  */
 function newMuxName(): string {
   return `tethra-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+/** What runs in a pane that is to be closed. Its host may also say that it keeps nothing. */
+function lookBeforeClosing(pane: Pane): Seen | Promise<Seen> {
+  const seen = lookInto(pane);
+  if (seen instanceof Promise) {
+    return seen.then((known) => {
+      if (!known.outlivesTab && pane.muxName) forgetKnown(pane.muxName);
+      return known;
+    });
+  }
+  return seen;
+}
+
+/** A shortcut with Command and Shift, as this system writes it. */
+function keysOf(key: string): string {
+  return detectChromeStyle() === "mac" ? `⇧⌘${key}` : `Ctrl+Shift+${key}`;
 }
 
 /** `record` without `key`: itself when that is not in it. */
@@ -388,6 +424,8 @@ function Workspace({
         over: (pane) => ports.current!.over(pane),
         close: (kind, sessionId) => ports.current!.close(kind, sessionId),
         endShell: (pane) => ports.current!.endShell(pane),
+        shellOver: (pane) => ports.current!.shellOver?.(pane),
+        runs: seemsToRun,
       }),
   );
   const workspace = useSyncExternalStore(store.subscribe, store.getState);
@@ -401,6 +439,39 @@ function Workspace({
   const frontTab = activeTabOf(workspace);
   const zoomedId = frontTab?.zoomed;
   const [appMode, setAppMode] = useState<"launcher" | "workspace">("launcher");
+  /** Asks before a tab closes in which something runs. */
+  const [closeAsked, setCloseAsked] = useState<OpenQuestion>();
+  const hostNameOf = useRef<(pane: Pane) => string | undefined>(() => undefined);
+  const [closer] = useState(
+    () =>
+      new TabCloser({
+        store,
+        look: lookBeforeClosing,
+        pref: () => getPref("closeRunning"),
+        hostName: (pane) => hostNameOf.current(pane) ?? pane.title,
+        locked: () => lockedRef.current,
+        show: setCloseAsked,
+      }),
+  );
+  const closeAskedPlace = useRef<Place>({ visible: false, active: false });
+  const closeAskedSession = useRef<string>(undefined);
+  const [tabNote, setTabNote] = useState<TabNote>();
+  const [sessionsHost, setSessionsHost] = useState<HostSummaryDto>();
+  const knownSessions = useSyncExternalStore(subscribeKnown, knownSnapshot);
+  /** The host sessions that a tab of this window shows, or may show again. */
+  const shownSessions = useMemo(
+    () =>
+      new Set(
+        [...Object.values(workspace.panes), ...closedPanes(workspace)].flatMap(
+          (pane) => pane.muxName ?? [],
+        ),
+      ),
+    [workspace],
+  );
+  const keptByHost = useMemo(
+    () => countKnown(parseKnown(knownSessions), shownSessions),
+    [knownSessions, shownSessions],
+  );
   const [findSessionId, setFindSessionId] = useState<string>();
   const [tunnelActiveBySession, setTunnelActiveBySession] = useState<
     Record<string, string[]>
@@ -639,6 +710,9 @@ function Workspace({
       store.dispatch({ t: "lock" });
       setAppMode("launcher");
       hostKeyPrompts.clear();
+      closer.cancel();
+      setSessionsHost(undefined);
+      setTabNote(undefined);
       setEditor(undefined);
       setImportOpen(false);
       setPendingDelete(undefined);
@@ -650,7 +724,7 @@ function Workspace({
         setAppMode("workspace");
       }
     }
-  }, [status.unlocked, store, hostKeyPrompts]);
+  }, [status.unlocked, store, hostKeyPrompts, closer]);
 
   // Without a tab there is nothing to see but the launcher. Sessions that
   // hosts keep are not touched by that.
@@ -823,6 +897,10 @@ function Workspace({
         disposeTerminal(pane.sessionId);
         store.events.forget(pane.sessionId);
       }
+      // A closed tab cannot come back any more. What becomes of its shell has
+      // been decided; a question that is still open has decided nothing.
+      closer.cancel();
+      for (const { id } of store.getState().closed ?? []) store.dispatch({ t: "letGo", id });
 
       await destroy();
     }).then((fn) => {
@@ -1228,6 +1306,8 @@ function Workspace({
     settingsOpen ||
     aboutOpen ||
     Boolean(prompt) ||
+    Boolean(closeAsked) ||
+    Boolean(sessionsHost) ||
     Boolean(editor) ||
     Boolean(projectEditor) ||
     Boolean(pendingDelete) ||
@@ -1286,6 +1366,9 @@ function Workspace({
         // Only what can be seen: from the launcher, a settings page or a
         // dialog it would end a shell nobody is looking at.
         if (active && panesVisible && !dialogOpen) closePane(active.id);
+        break;
+      case "file.reopen_tab":
+        if (!dialogOpen) reopenClosed();
         break;
       case "edit.copy": {
         const el = document.activeElement;
@@ -1679,6 +1762,8 @@ function Workspace({
   }
 
   function sessionShown(pane: Pane, opened: Opened): void {
+    // From now on the host has it, also when this app is gone.
+    if (endsWithTab(pane) && pane.muxName) noteKnown(pane.hostId, pane.muxName);
     const connectedAt = new Date().toISOString();
     setHosts((current) =>
       current.map((entry) =>
@@ -1741,9 +1826,28 @@ function Workspace({
         () => undefined,
       ),
     endShell: (pane) => {
-      if (pane.muxName) void killMuxSession(pane.hostId, pane.muxName).catch(() => undefined);
+      if (!pane.muxName) return;
+      void endHostSession(pane.hostId, pane.muxName).catch((reason: unknown) =>
+        setTabNote({
+          text: `The session on ${hostNameOf.current(pane) ?? pane.title} could not be ended and may still run. ${displaySafe(String(reason), 200)}`,
+          tone: "danger",
+        }),
+      );
+    },
+    shellOver: (pane) => {
+      if (pane.muxName) forgetKnown(pane.muxName);
     },
   };
+  hostNameOf.current = (pane) =>
+    pane.kind === "local"
+      ? undefined
+      : displaySafe(hosts.find((host) => host.id === pane.hostId)?.label ?? pane.title, 60);
+
+  /** Ends a session that a host keeps. It stays known until that has worked. */
+  async function endHostSession(hostId: string, name: string): Promise<void> {
+    await killMuxSession(hostId, name);
+    forgetKnown(name);
+  }
 
   async function maybeShowToolsHint(
     sessionId: string,
@@ -2122,7 +2226,8 @@ function Workspace({
     }
     try {
       const open = currentPanes().find((tab) => tab.projectId === session.projectId);
-      if (open) closePane(open.id);
+      // It is ended here and now: there is nothing to bring back.
+      if (open) store.dispatch({ t: "closePanes", ids: [open.id] });
       // Vault marker first so relaunch never resurrects a killed session.
       await endRunningSession(session.id);
       await killMuxSession(session.hostId, session.muxSession).catch(
@@ -2221,12 +2326,31 @@ function Workspace({
   }
 
   /**
-   * Closes one pane, and its tab with the last one. A deliberate close ends
-   * the shell of a plain host tab too. A project's session detaches and keeps
-   * running: it is ended in the list of running ones.
+   * Closes one pane, and its tab with the last one. For ten seconds it can be
+   * brought back; after that the shell of a plain host tab ends if it was idle.
+   * What runs is asked about, and what nobody can see goes on (closeDecision.ts).
+   * A project's session detaches and keeps running: it is ended in the list of
+   * running ones.
    */
-  function closePane(paneId: string): void {
-    store.dispatch({ t: "closePanes", ids: [paneId] });
+  function closePane(paneId: string, wish?: CloseWish): void {
+    setTabNote(undefined);
+    void closer.close([paneId], wish);
+  }
+
+  /** Brings back what was closed last, or what `id` names, with its sessions. */
+  function reopenClosed(id?: string): void {
+    const { closed } = store.getState();
+    if (!closed?.some((entry) => id === undefined || entry.id === id)) {
+      setTabNote({
+        text: `A closed tab can be reopened for ${UNDO_MS / 1_000} seconds. New Local Tab is now ${keysOf("N")}.`,
+        tone: "quiet",
+      });
+      return;
+    }
+    setTabNote(undefined);
+    store.dispatch({ t: "reopen", id });
+    const pane = focusedPane(store.getState());
+    if (pane) selectPane(pane.id);
   }
 
   /** What the notice of a pane without a session offers. */
@@ -2239,11 +2363,11 @@ function Workspace({
         break;
       case "endSession":
         if (pane.muxName) {
-          void killMuxSession(pane.hostId, pane.muxName).catch((reason: unknown) =>
+          void endHostSession(pane.hostId, pane.muxName).catch((reason: unknown) =>
             setError(String(reason)),
           );
         }
-        closePane(pane.id);
+        store.dispatch({ t: "closePanes", ids: [pane.id] });
         break;
       case "editHost": {
         const host = hosts.find((entry) => entry.id === pane.hostId);
@@ -2290,11 +2414,16 @@ function Workspace({
       await deleteHost(host.id);
       setHosts((current) => current.filter((item) => item.id !== host.id));
       // Its shells on the host are none of the vault's business.
+      for (const { id, panes } of store.getState().closed ?? []) {
+        if (panes.some((pane) => pane.hostId === host.id)) {
+          store.dispatch({ t: "letGo", id, shells: "keep" });
+        }
+      }
       store.dispatch({
         t: "closePanes",
         ids: currentPanes().filter((pane) => pane.hostId === host.id).map((pane) => pane.id),
-        keepShells: true,
       });
+      replaceKnown(host.id, []);
     } catch (reason) {
       setError(String(reason));
     }
@@ -2340,6 +2469,40 @@ function Workspace({
       });
     }
   }, [activeTab, assistOpen]);
+
+  // Also once the question is gone: then the keyboard goes back to its tab.
+  if (closeAsked) closeAskedSession.current = closeAsked.sessionId;
+  {
+    const inUse = panesVisible && activeTab?.sessionId === closeAskedSession.current;
+    closeAskedPlace.current = { visible: inUse, active: inUse };
+  }
+
+  // A word about a closed tab is of no use for long. One that a session goes
+  // on although it was to end stays until it is dismissed.
+  useEffect(() => {
+    if (tabNote?.tone !== "quiet") return;
+    const timer = window.setTimeout(() => setTabNote(undefined), UNDO_MS);
+    return () => window.clearTimeout(timer);
+  }, [tabNote]);
+
+  /** Sessions that the list of a host leaves out: they have a tab, or a project. */
+  const openElsewhere = useMemo(
+    () =>
+      new Set([
+        ...Object.values(workspace.panes).flatMap((pane) => pane.muxName ?? []),
+        ...projects.map((project) => muxSessionName(project.id)),
+      ]),
+    [workspace.panes, projects],
+  );
+
+  /** A tab for a session that its host has kept. */
+  function reattachHostSession(host: HostSummaryDto, name: string): void {
+    const held = store
+      .getState()
+      .closed?.find((entry) => entry.panes.some((pane) => pane.muxName === name));
+    if (held) reopenClosed(held.id);
+    else connect(host, { forceNew: true, muxName: name });
+  }
 
   const nativeOccluded =
     !status.unlocked ||
@@ -2474,6 +2637,14 @@ function Workspace({
     if (event.key.toLowerCase() === "w") {
       event.preventDefault();
       runMenuShortcut("file.close_tab");
+    }
+    if (event.key.toLowerCase() === "t" && event.shiftKey) {
+      event.preventDefault();
+      runMenuShortcut("file.reopen_tab");
+    }
+    if (event.key.toLowerCase() === "n" && event.shiftKey) {
+      event.preventDefault();
+      runMenuShortcut("file.new_local");
     }
     if (event.key.toLowerCase() === "i") {
       if (terminal) {
@@ -2695,10 +2866,9 @@ function Workspace({
         onCloseOtherTabs={(keepId) => {
           const kept = tabOfPane(store.getState(), keepId);
           const stays = new Set(kept ? tabPaneIds(kept) : []);
-          store.dispatch({
-            t: "closePanes",
-            ids: currentPanes().filter((pane) => !stays.has(pane.id)).map((pane) => pane.id),
-          });
+          void closer.close(
+            currentPanes().filter((pane) => !stays.has(pane.id)).map((pane) => pane.id),
+          );
         }}
         onMoveTabToNewWindow={(paneId) => {
           activatePane(paneId);
@@ -2793,10 +2963,12 @@ function Workspace({
                 // The projects of the vault that was here before are gone,
                 // and what their terminals showed with them.
                 for (const { id } of projects) goneProjects.current.add(id);
+                for (const { id } of store.getState().closed ?? []) {
+                  store.dispatch({ t: "letGo", id, shells: "keep" });
+                }
                 store.dispatch({
                   t: "closePanes",
                   ids: currentPanes().map((pane) => pane.id),
-                  keepShells: true,
                 });
                 setAppMode("launcher");
                 void vaultStatus()
@@ -2929,16 +3101,6 @@ function Workspace({
                     ) : null}
                   </section>
 
-                  {agentNotice && inWorkspace && (
-                    <button
-                      type="button"
-                      onClick={() => setAgentNotice(undefined)}
-                      className="absolute right-4 bottom-16 z-20 max-w-96 cursor-pointer rounded-md border border-accent/40 bg-elevated px-3 py-2 text-left text-micro text-fg shadow-lg shadow-shade/85"
-                    >
-                      {agentNotice}
-                    </button>
-                  )}
-
                   {error && tabs.length > 0 && inWorkspace && (
                     <button
                       onClick={() => setError(undefined)}
@@ -2972,6 +3134,8 @@ function Workspace({
                   onEditProject={setProjectEditor}
                   onDeleteProject={setPendingDeleteProject}
                   onReattach={(session) => reattachSession(session)}
+                  keptByHost={keptByHost}
+                  onSessions={setSessionsHost}
                   onEndSession={(session) => void killRunningSession(session)}
                   onAddHost={() => {
                     setHostDraft(undefined);
@@ -3011,10 +3175,47 @@ function Workspace({
               ) : null}
             </>
           )}
+
+          <div className="pointer-events-none absolute right-4 bottom-16 z-30 flex w-96 max-w-[calc(100%-2rem)] flex-col items-end gap-2">
+            {agentNotice && inWorkspace && (
+              <button
+                type="button"
+                onClick={() => setAgentNotice(undefined)}
+                className="pointer-events-auto max-w-full cursor-pointer rounded-md border border-accent/40 bg-elevated px-3 py-2 text-left text-micro text-fg shadow-lg shadow-shade/85"
+              >
+                {agentNotice}
+              </button>
+            )}
+            <ClosedTabToast
+              closed={workspace.closed}
+              note={tabNote}
+              hostName={(pane) => hostNameOf.current(pane)}
+              reopenKeys={keysOf("T")}
+              onReopen={reopenClosed}
+              onEnd={(id) => store.dispatch({ t: "letGo", id, shells: "end" })}
+              onDismissNote={() => setTabNote(undefined)}
+            />
+          </div>
         </main>
       </div>
 
       <BlockMenuHost />
+
+      <CloseQuestionDialog open={closeAsked} place={closeAskedPlace} />
+
+      {sessionsHost && (
+        <HostSessionsDialog
+          key={sessionsHost.id}
+          host={sessionsHost}
+          elsewhere={openElsewhere}
+          onReattach={(name) => {
+            setSessionsHost(undefined);
+            reattachHostSession(sessionsHost, name);
+          }}
+          onEnd={(name) => endHostSession(sessionsHost.id, name)}
+          onClose={() => setSessionsHost(undefined)}
+        />
+      )}
 
       <CommandPalette
         open={paletteOpen}
@@ -3030,6 +3231,12 @@ function Workspace({
         onFiles={(host) => void openFiles(host)}
         onOpenProject={(project) => openProject(project)}
         onReattach={(session) => reattachSession(session)}
+        onSessions={setSessionsHost}
+        canClose={Boolean(activeTab) && panesVisible}
+        canKeep={Boolean(activeTab?.muxName && !activeTab.projectId && activeTab.kind === "terminal")}
+        canReopen={Boolean(workspace.closed)}
+        onCloseTab={(wish) => activeId && closePane(activeId, wish)}
+        onReopenTab={() => reopenClosed()}
         onLocal={() => openLocal()}
         onGoLauncher={goLauncher}
         onGoWorkspace={enterWorkspace}
