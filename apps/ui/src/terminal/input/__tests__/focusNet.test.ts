@@ -344,3 +344,67 @@ test("a field that is clicked keeps the keyboard", async () => {
   assert.equal(ws.focus(), "bar");
   bar.remove();
 });
+
+/** Sends key-downs that repeat a held key and says which of them reach what has focus. */
+function hold(key: string, times: number): string[] {
+  const reached: string[] = [];
+  for (let i = 0; i < times; i += 1) {
+    const event = page.key("keydown", key, { repeat: true });
+    if (!event.defaultPrevented && !event.stopped) reached.push(ws.focus());
+  }
+  return reached;
+}
+
+test("a key held in a bar or on a button is not typed into the session once that is gone", () => {
+  for (const running of [true, false]) {
+    for (const origin of ["field", "button"] as const) {
+      for (const key of ["Escape", "Enter", "x"]) {
+        ws.running = running;
+        const bar = openBar(ws.surface);
+        bar[origin].focus();
+        page.key("keydown", key);
+        // What the key was for: the bar is gone, and the session has the keyboard.
+        bar.bar.remove();
+        const target = running ? ws.terminal : ws.editor;
+        target.focus();
+        const at = `${key} from the ${origin}, running: ${running}`;
+        assert.deepEqual(hold(key, 3), [], at);
+        // Shift goes down meanwhile, for the next word. It does not end the hold.
+        page.key("keydown", "Shift");
+        assert.deepEqual(hold(key, 3), [], at);
+        page.key("keyup", key);
+        // The same key pressed again is typed, and so are its repeats.
+        assert.equal(page.key("keydown", key).stopped, false, at);
+        assert.equal(hold(key, 3).length, 3, at);
+        page.key("keyup", key);
+      }
+    }
+  }
+});
+
+test("a key held in a dialog or a menu is not typed into the session behind it", () => {
+  for (const role of ["dialog", "menu"]) {
+    const layer = page.body.add("div", { role, tabindex: "-1" });
+    layer.focus();
+    page.key("keydown", "Enter");
+    layer.remove();
+    ws.editor.focus();
+    assert.deepEqual(hold("Enter", 3), [], role);
+    page.key("keyup", "Enter");
+  }
+});
+
+test("a key held in the session repeats, also when nothing had focus at first", () => {
+  page.key("keydown", "x");
+  assert.deepEqual(hold("x", 2), ["editor", "editor"]);
+  ws.editor.blur();
+  page.key("keydown", "y");
+  assert.deepEqual(hold("y", 2), ["editor", "editor"]);
+  // Another key goes down while one is held from elsewhere: it has its own turn.
+  const { bar } = openBar(ws.surface);
+  page.key("keydown", "Escape");
+  bar.remove();
+  ws.editor.focus();
+  page.key("keydown", "z");
+  assert.deepEqual(hold("z", 2), ["editor", "editor"]);
+});

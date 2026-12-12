@@ -8,6 +8,7 @@ import { afterEach, test } from "node:test";
 import {
   focusSessionInput,
   focusSessionInputAfterEvent,
+  heldKeyDecision,
   isSessionKey,
   netDecision,
   registerEditor,
@@ -97,6 +98,21 @@ test("a key belongs to a session on its own input, or on the page with nothing o
   // Find or Assist, while its field is switched off.
   assert.equal(isSessionKey({ ...page, barOpen: true }), false);
   assert.equal(isSessionKey({ ...page, overlayOpen: true, barOpen: true }), false);
+});
+
+test("only the repeats of a key that went down elsewhere are kept from a session", () => {
+  for (const repeat of BOOLS)
+    for (const beganInSession of BOOLS)
+      for (const aimedAtSession of BOOLS) {
+        const state = { repeat, beganInSession, aimedAtSession };
+        const expected = repeat && !beganInSession && aimedAtSession ? "drop" : "type";
+        assert.equal(heldKeyDecision(state), expected, JSON.stringify(state));
+      }
+  // Escape held in Find: the first key-down closed it, the session has the keyboard.
+  assert.equal(
+    heldKeyDecision({ repeat: true, beganInSession: false, aimedAtSession: true }),
+    "drop",
+  );
 });
 
 test("a phase change takes focus only from the session itself or from nobody", () => {

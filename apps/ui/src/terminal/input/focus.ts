@@ -17,7 +17,8 @@
 // One rule holds for every key press: it belongs to a session only when focus
 // is on the session's editor or terminal, or on the page itself with no dialog
 // or menu open. While anything else has focus the key is meant for that, for a
-// button as much as for a field.
+// button as much as for a field. A key that is held stays with whatever it was
+// meant for when it went down.
 //
 // The net exists because of one browser behaviour: when the focused element
 // is removed from the page, WebKit fires neither `blur` nor `focusout`. Focus
@@ -311,6 +312,40 @@ export function isUnclaimedKey(event: KeyboardEvent): boolean {
   return unclaimed.has(event);
 }
 
+export interface HeldKeyState {
+  /** The key-down is a repeat of a key that is being held. */
+  repeat: boolean;
+  /** The key belonged to a session when it went down: see `isSessionKey`. */
+  beganInSession: boolean;
+  /** The key-down is aimed at a session's editor or terminal. */
+  aimedAtSession: boolean;
+}
+
+/**
+ * Whether a key-down is typed where it is aimed. A repeat is dropped when the
+ * key went down elsewhere and the keyboard has moved to a session since. The
+ * first key-down did its work: it closed the bar, pressed the button, chose
+ * the menu item. The repeats are the same press, and in the session a held
+ * Escape would reach the running program and a held Enter would run the line
+ * at the prompt.
+ */
+export function heldKeyDecision(s: HeldKeyState): "type" | "drop" {
+  return s.repeat && !s.beganInSession && s.aimedAtSession ? "drop" : "type";
+}
+
+/** Keys that are held for the sake of another one. They go down during a hold without ending it. */
+const MODIFIER_KEYS: ReadonlySet<string> = new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "CapsLock",
+  "Fn",
+]);
+
+/** The key that went down last, and whether it belonged to a session then. */
+let down: { code: string; inSession: boolean } | null = null;
+
 // ------------------------------------------------------------ the focus net
 
 export interface NetState {
@@ -507,7 +542,22 @@ function onKey(event: KeyboardEvent): void {
   if (event.type === "keydown" && !event.repeat) {
     press = null;
     const state = keyState(event);
-    if (state.aim === "page" && isSessionKey(state)) unclaimed.add(event);
+    const inSession = isSessionKey(state);
+    if (inSession && state.aim === "page") unclaimed.add(event);
+    if (!MODIFIER_KEYS.has(event.key)) down = { code: event.code, inSession };
+  } else if (event.type === "keydown") {
+    const held = heldKeyDecision({
+      repeat: true,
+      beganInSession: down === null || down.code !== event.code || down.inSession,
+      aimedAtSession: isTerminalTarget(event.target),
+    });
+    if (held === "drop") {
+      // Stopped here, at the window, before the editor, the terminal and the
+      // app's own key handlers see it.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
   }
   // The key-up that follows an Escape which closed a bar is what restores
   // focus, so the key after it is not lost.
