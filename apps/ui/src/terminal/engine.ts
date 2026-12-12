@@ -30,7 +30,8 @@ export interface TerminalEngineAdapter {
   create(sessionId: string, callbacks: TerminalEngineCallbacks): void;
   attach(sessionId: string, container: HTMLElement): void;
   write(sessionId: string, data: number[] | Uint8Array): void;
-  paste(sessionId: string, text: string): Promise<void>;
+  /** Resolves to whether the text was written. */
+  paste(sessionId: string, text: string): Promise<boolean>;
   getSelectionForCopy(sessionId: string): string;
   copySelection(sessionId: string): Promise<boolean>;
   focus(sessionId: string): void;

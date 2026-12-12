@@ -1,4 +1,3 @@
-import { ClipboardAddon } from "@xterm/addon-clipboard";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
@@ -6,11 +5,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import {
-  readClipboardText,
-  sendTerminalInput,
-  writeClipboardText,
-} from "../lib/ipc";
+import { writeClipboardText } from "../lib/ipc";
 import {
   adjustFontSize,
   getTerminalBlocksUi,
@@ -40,6 +35,7 @@ import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
 import { createInputLane } from "./inputLane";
+import { pasteText, stopPasteInFlight, type PasteSource } from "./paste";
 import {
   applyNativeMetalPrefs,
   clearNativeMetalSearch,
@@ -52,7 +48,6 @@ import {
   getNativeMetalGitBranch,
   isNativeMetalSession,
   onNativeSearchResults,
-  pasteNativeMetalText,
   resetNativeMetalSession,
   searchNativeMetalSession,
   syncNativeMetalFrame,
@@ -84,7 +79,6 @@ interface TerminalRecord {
   search: SearchAddon;
   serialize: SerializeAddon;
   webgl?: WebglAddon;
-  clipboard?: ClipboardAddon;
   unicode11?: Unicode11Addon;
   resizeTimer?: number;
   /** Last OSC 7 working directory, when the shell reports one. */
@@ -240,7 +234,6 @@ if (import.meta.env.DEV && typeof window !== "undefined") {
     cmd: string,
   ) => noteSubmittedCommand(sessionId, cmd);
 }
-const encoder = new TextEncoder();
 /** Short-lived selection cache so macOS menu-bar / context-menu focus loss doesn't drop Copy. */
 const lastSelections = new Map<
   string,
@@ -381,30 +374,34 @@ export function createTerminal(
   terminal.loadAddon(unicode11);
   terminal.unicode.activeVersion = "11";
 
-  // Route OSC 52 clipboard requests through Tauri's native NSPasteboard plugin
-  // instead of WKWebView's flaky navigator.clipboard.
-  const clipboard = new ClipboardAddon(undefined, {
-    readText: () => readClipboardText(),
-    writeText: (_selection, text) =>
-      writeClipboardText(text).then(() => undefined),
-  });
-  terminal.loadAddon(clipboard);
-
   const serialize = new SerializeAddon();
   terminal.loadAddon(serialize);
 
   const search = new SearchAddon();
   terminal.loadAddon(search);
 
-  // Keys and xterm's replies go to the session's input callback; paste and
-  // insert bodies are written even while that callback's input is suppressed.
+  // Keys and xterm's replies go to the session's input callback; the lane
+  // itself writes paste and insert bodies, which no suppression may stop.
   const lane = createInputLane(sessionId, {
     user: (bytes) => inputHandlers.get(sessionId)?.onInput(bytes),
-    forced: (bytes) => sendTerminalInput(sessionId, bytes, { force: true }),
   });
 
   // macOS native terminal keybindings + coding-agent Shift+Enter support.
   terminal.attachCustomKeyEventHandler((event) => {
+    // While a large paste is going out, Esc stops it. The key is then not
+    // the program's to see: it would arrive in the middle of the pasted text.
+    if (
+      event.key === "Escape" &&
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      stopPasteInFlight(sessionId)
+    ) {
+      event.preventDefault();
+      return false;
+    }
+
     // Shift+Enter → ESC+CR (standard multi-line newline in Claude Code, Codex,
     // OpenCode, zsh, bash — matches Warp/Ghostty/iTerm2).
     if (
@@ -607,6 +604,12 @@ export function createTerminal(
     terminal,
     lane,
     onDispose: (disposable) => disposables.push(disposable),
+    afterPaste: () => {
+      // As after a key press: a selection kept for Copy is no longer current.
+      lastSelections.delete(sessionId);
+      // With the prompt box in use, the keyboard stays where it is.
+      if (!getTerminalBlocksUi()) terminal.focus();
+    },
   });
 
   const record: TerminalRecord = {
@@ -614,7 +617,6 @@ export function createTerminal(
     fit,
     search,
     serialize,
-    clipboard,
     unicode11,
     syncFilter: new SyncClearFilter(),
     tui: freshTuiState(),
@@ -789,54 +791,23 @@ export function scheduleFlushBlockPhases(
   });
 }
 
-const PASTE_CHUNK_BYTES = 4096;
-
 /**
- * Native terminal paste: honors live DEC bracketed-paste mode (`?2004h`),
- * normalizes line endings to CR (`\r`), prevents bracketed-paste breakout
- * (`\x1b[201~`), never mangles ordinary text with device-report regexes,
- * and chunks large pastes so macOS PTY / SSH buffers never stall or drop.
+ * Paste text into a session, by the one path every paste takes (paste.ts).
+ * Resolves to whether the text was written: false when there was nothing to
+ * paste, when it was refused, and when the user was asked and said no.
+ * `prepare` runs once it is settled that the paste goes ahead, before the
+ * first byte.
  */
 export async function pasteTerminalText(
   sessionId: string,
   text: string,
-): Promise<void> {
-  if (isNativeMetalSession(sessionId)) {
-    await pasteNativeMetalText(sessionId, text);
-    return;
-  }
-  const record = terminals.get(sessionId);
-  if (!record || !text) return;
-
-  const normalized = text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
-  let payload: string;
-  if (record.terminal.modes.bracketedPasteMode) {
-    // Defend against bracketed-paste breakout sequences inside pasted text.
-    const safe = normalized.replace(/\u001b\[201~/g, "");
-    payload = `\u001b[200~${safe}\u001b[201~`;
-  } else {
-    // Without bracketed paste, strip raw escape sequences so untrusted text
-    // cannot inject terminal control commands, while preserving all content.
-    payload = normalized
-      .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
-      .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, "")
-      .replace(/\u001b[PX^_][^\u001b]*\u001b\\/g, "")
-      .replace(/\u001b/g, "");
-  }
-  if (!payload) return;
-
-  lastSelections.delete(sessionId);
-  const bytes = encoder.encode(payload);
-  for (let offset = 0; offset < bytes.length; offset += PASTE_CHUNK_BYTES) {
-    const chunk = bytes.subarray(offset, offset + PASTE_CHUNK_BYTES);
-    await sendTerminalInput(sessionId, chunk, { force: true });
-    if (offset + PASTE_CHUNK_BYTES < bytes.length) {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 2));
-    }
-  }
-  if (!getTerminalBlocksUi()) {
-    record.terminal.focus();
-  }
+  opts: { source?: PasteSource; prepare?: () => Promise<void> } = {},
+): Promise<boolean> {
+  const result = await pasteText(sessionId, text, {
+    source: opts.source ?? "api",
+    prepare: opts.prepare,
+  });
+  return result === "sent";
 }
 
 /** A setting has changed and the terminals do not show it yet. */
@@ -1167,7 +1138,6 @@ export function disposeTerminal(sessionId: string): void {
     disposable.dispose();
   }
   record.serialize.dispose();
-  record.clipboard?.dispose();
   record.unicode11?.dispose();
   record.webgl?.dispose();
   record.terminal.dispose();

@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
-import { resetPref, setPref } from "../../lib/prefs";
+import { getPref, resetPref, setPref } from "../../lib/prefs";
+import { TERMINAL_CAPS } from "../capabilities";
 import { installFeatures, type FeatureContext } from "../features";
 import { createInputLane } from "../inputLane";
 import { getNotices } from "../notices";
@@ -21,7 +22,7 @@ function install(t: TestContext): { ctx: FeatureContext; sent: string[]; dispose
     user: (bytes) => {
       sent.push(decoder.decode(bytes));
     },
-    forced: () => Promise.resolve(),
+    send: () => Promise.resolve(),
   });
   const disposables: Array<{ dispose(): void }> = [lane];
   const ctx = installFeatures({
@@ -40,7 +41,7 @@ function install(t: TestContext): { ctx: FeatureContext; sent: string[]; dispose
   return { ctx, sent, dispose };
 }
 
-test("a feature reads the preferences that Settings shows, also after the terminal was opened", (t) => {
+test("a feature reads and writes the preferences that Settings shows", (t) => {
   const { ctx } = install(t);
   t.after(() => {
     resetPref("osc52");
@@ -50,9 +51,21 @@ test("a feature reads the preferences that Settings shows, also after the termin
   assert.equal(ctx.pref("confirmMultilinePaste"), true);
 
   setPref("osc52", "off");
-  setPref("confirmMultilinePaste", false);
-  assert.equal(ctx.pref("osc52"), "off");
-  assert.equal(ctx.pref("confirmMultilinePaste"), false);
+  assert.equal(ctx.pref("osc52"), "off", "a terminal that is already open follows the change");
+  assert.equal(install(t).ctx.pref("osc52"), "off");
+
+  ctx.setPref("confirmMultilinePaste", false);
+  assert.equal(getPref("confirmMultilinePaste"), false);
+  assert.equal(
+    localStorage.getItem("tethra.terminal.confirmMultilinePaste"),
+    "0",
+    "a choice made in the terminal is kept for the next start",
+  );
+});
+
+test("Settings is told that the clipboard and paste choices do something", () => {
+  assert.equal(TERMINAL_CAPS.osc52, true);
+  assert.equal(TERMINAL_CAPS.confirmPaste, true);
 });
 
 test("a feature is handed the session's terminal and lane, and reads preferences through the context", (t) => {

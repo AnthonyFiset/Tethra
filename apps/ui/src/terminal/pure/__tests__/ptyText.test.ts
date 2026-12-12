@@ -5,11 +5,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  PASTE_CONFIRM_BYTES,
+  PASTE_MAX_BYTES,
   chunkBytes,
+  countLines,
   decidePaste,
   encodePaste,
+  hasControlCharacter,
+  pasteBody,
   sanitizePtyText,
   shellQuotePath,
+  type PtyTextReport,
 } from "../ptyText";
 
 const ESC = "\u001b";
@@ -99,6 +105,24 @@ test("deep nesting and random input never leave ESC, C0 (except TAB and LF), DEL
   }
 });
 
+test("a text built to need many passes is still left without ESC, however large it is", () => {
+  let nested = `${ESC}[201~`;
+  for (let i = 0; i < 100; i++) nested = `${ESC}[20${nested}1~`;
+
+  // Small, it is unwound layer by layer until nothing of it is left.
+  assert.equal(sanitizePtyText(`x${nested}y`).text, "xy");
+
+  // In front of megabytes of text the passes are fewer than its layers need.
+  // What is left loses its ESC characters one by one, which leaves printable
+  // pieces of the markers behind: text, and nothing a terminal acts on.
+  const filler = "0123456789abcdef".repeat((2 * 1024 * 1024) / 16);
+  const report = sanitizePtyText(nested + filler);
+  assert.equal(report.text.includes(ESC), false);
+  assert.equal(report.text.endsWith(filler), true);
+  const left = report.text.slice(0, report.text.length - filler.length);
+  assert.match(left, /^(\[20)+(1~)+$/);
+});
+
 test("control characters are removed, tabs and newlines are kept, CRLF and CR become LF", () => {
   const report = sanitizePtyText("a\u0003b\tc\r\nd\re\u0000\u007f");
   assert.equal(report.text, "ab\tc\nd\ne");
@@ -157,6 +181,116 @@ test("when a paste asks first, and what it sends", () => {
     action: "confirm",
     reasons: ["large"],
   });
+});
+
+test("lines are counted as the shell receives them: a trailing newline ends a line and starts none", () => {
+  const cases: Array<[string, number]> = [
+    ["", 0],
+    ["a", 1],
+    ["a\n", 1],
+    ["a\nb", 2],
+    ["a\nb\n", 2],
+    ["\n", 1],
+    ["\n\n", 2],
+    ["a\n\nb", 3],
+    ["a\n\n\n", 3],
+  ];
+  for (const [text, lines] of cases) {
+    assert.equal(countLines(text), lines, JSON.stringify(text));
+    assert.equal(sanitizePtyText(text).lines, lines, JSON.stringify(text));
+  }
+});
+
+test("a receiver that runs lines never gets the trailing newlines; one that takes a block gets the text whole", () => {
+  const body = (text: string, lineSafe: boolean): string => pasteBody(sanitizePtyText(text), lineSafe);
+  assert.equal(body("ls\n\n\n", false), "ls");
+  assert.equal(body("ls\n\n\n", true), "ls\n\n\n");
+  assert.equal(body("a\n\nb\n", false), "a\n\nb");
+  assert.equal(body("a", false), "a");
+  assert.equal(body("\n\n", false), "");
+
+  // Nothing but line ends: for a shell without bracketed paste that is
+  // nothing to paste; inside a block the same newline is text.
+  const blank = sanitizePtyText("\r\n\n");
+  assert.deepEqual(decidePaste(blank, { lineSafe: false, confirmMultiline: true }), {
+    action: "reject",
+    reason: "empty",
+  });
+  assert.deepEqual(decidePaste(blank, { lineSafe: true, confirmMultiline: true }), { action: "send" });
+  // The lines that count for the question are those of the text as sent.
+  assert.deepEqual(decidePaste(sanitizePtyText("ls\n\n\n"), { lineSafe: false, confirmMultiline: true }), {
+    action: "send",
+  });
+});
+
+test("a tab is a reason to ask when the receiver would take it as the Tab key", () => {
+  const tabbed = sanitizePtyText("echo $(id)\t");
+  assert.deepEqual(decidePaste(tabbed, { lineSafe: false, confirmMultiline: true }), {
+    action: "confirm",
+    reasons: ["tab"],
+  });
+  // The question about line breaks being off does not switch this one off.
+  assert.deepEqual(decidePaste(tabbed, { lineSafe: false, confirmMultiline: false }), {
+    action: "confirm",
+    reasons: ["tab"],
+  });
+  assert.deepEqual(decidePaste(tabbed, { lineSafe: true, confirmMultiline: true }), { action: "send" });
+  assert.equal(decoder.decode(encodePaste(tabbed, { wrap: false, lineSafe: false })), "echo $(id)\t");
+});
+
+test("several reasons to ask come in one fixed order", () => {
+  const everything = sanitizePtyText(`a\tb\u0003\n${"x".repeat(PASTE_CONFIRM_BYTES)}\n`);
+  assert.deepEqual(decidePaste(everything, { lineSafe: false, confirmMultiline: true }), {
+    action: "confirm",
+    reasons: ["multiline", "controlsRemoved", "tab", "large"],
+  });
+  assert.deepEqual(decidePaste(everything, { lineSafe: false, confirmMultiline: false }), {
+    action: "confirm",
+    reasons: ["controlsRemoved", "tab", "large"],
+  });
+  assert.deepEqual(decidePaste(everything, { lineSafe: true, confirmMultiline: true }), {
+    action: "confirm",
+    reasons: ["large"],
+  });
+});
+
+test("a paste asks above 1 MiB and is refused above 64 MiB, in every mode", () => {
+  const sized = (bytes: number): PtyTextReport => ({
+    text: "x",
+    lines: 1,
+    endsWithNewline: false,
+    removed: 0,
+    hadPasteMarker: false,
+    bytes,
+  });
+  for (const lineSafe of [true, false]) {
+    const opts = { lineSafe, confirmMultiline: false };
+    assert.deepEqual(decidePaste(sized(PASTE_CONFIRM_BYTES), opts), { action: "send" });
+    assert.deepEqual(decidePaste(sized(PASTE_CONFIRM_BYTES + 1), opts), {
+      action: "confirm",
+      reasons: ["large"],
+    });
+    assert.deepEqual(decidePaste(sized(PASTE_MAX_BYTES), opts), { action: "confirm", reasons: ["large"] });
+    assert.deepEqual(decidePaste(sized(PASTE_MAX_BYTES + 1), opts), {
+      action: "reject",
+      reason: "tooLarge",
+    });
+  }
+  assert.equal(PASTE_CONFIRM_BYTES, 1024 * 1024);
+  assert.equal(PASTE_MAX_BYTES, 64 * 1024 * 1024);
+});
+
+test("text with any control character is told apart from text that can be typed", () => {
+  for (let code = 0; code < 0xa0; code++) {
+    const control = code < 0x20 || (code >= 0x7f && code <= 0x9f);
+    const ch = String.fromCharCode(code);
+    assert.equal(hasControlCharacter(ch), control, `U+${code.toString(16)} alone`);
+    assert.equal(hasControlCharacter(`ls ${ch}-la`), control, `U+${code.toString(16)} inside text`);
+  }
+  assert.equal(hasControlCharacter(""), false);
+  assert.equal(hasControlCharacter("git commit -m 'caf\u00e9 \ud83d\ude00'"), false);
+  assert.equal(hasControlCharacter("one\ntwo"), true);
+  assert.equal(hasControlCharacter("a\tb"), true);
 });
 
 test("chunks never cut a UTF-8 sequence and reassemble exactly", () => {
