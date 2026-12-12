@@ -7,6 +7,7 @@ import type { FeatureContext } from "./features";
 import { stopPasteInFlight } from "./paste";
 import { keyAction, zoomStep } from "./pure/keyTable";
 import { optionAction, optionKeyAction, trackOption, type OptionState } from "./pure/optionKey";
+import { isVaultLocked } from "./vaultLocked";
 import { zoomTerminal } from "./zoom";
 
 function isMac(): boolean {
@@ -104,11 +105,12 @@ export function installKeys(ctx: FeatureContext): void {
 /**
  * The zoom keys, wherever the keyboard is: in the terminal, in the prompt box
  * or in a dialog. Seen before anything in the page, and then nobody else's.
+ * The lock screen is no such place: the terminals are out of sight there.
  */
 export function handleGlobalTerminalShortcut(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing) return;
   const step = zoomStep(event, isMac());
-  if (step === undefined) return;
+  if (step === undefined || isVaultLocked()) return;
   event.preventDefault();
   event.stopPropagation();
   zoomTerminal(step);

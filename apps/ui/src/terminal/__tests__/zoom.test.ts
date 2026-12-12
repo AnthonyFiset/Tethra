@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { Terminal } from "@xterm/xterm";
 
+import { vaultLock, vaultUnlock } from "../../lib/ipc";
 import { getPref, resetPref } from "../../lib/prefs";
 
 type Listener = (event: KeyboardEvent) => void;
@@ -129,6 +130,18 @@ test("every other chord goes on to what has the keyboard", async (t) => {
     assert.equal(passedOn, true, JSON.stringify([key, extra]));
     assert.equal(getPref("fontSize"), 12.5, JSON.stringify([key, extra]));
   }
+});
+
+test("behind the lock screen a zoom key does nothing, and the screen gets it", async (t) => {
+  // The terminals live on there, and the window hears every key.
+  open(t);
+  t.after(() => vaultUnlock(""));
+  await vaultLock();
+  assert.deepEqual(await pressInPage("="), { taken: false, passedOn: true });
+  assert.equal(getPref("fontSize"), 12.5);
+  await vaultUnlock("");
+  assert.deepEqual(await pressInPage("="), { taken: true, passedOn: false });
+  assert.equal(getPref("fontSize"), 13.5);
 });
 
 test("a menu command changes the size only in the window in use, and not again for the same key press", async (t) => {
