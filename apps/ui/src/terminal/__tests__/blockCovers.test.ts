@@ -1,37 +1,42 @@
-// Which rows the blocks overlay hides (../blockModel.ts), checked on real
-// recorded sessions: the bytes go through the real terminal and the real block
-// tracker, and the plan is read where the overlay reads it. Drawing the plan
-// is the overlay's job and is checked in a browser engine, not here.
+// Sessions whose shell cannot prove anything (../blocks.ts): the hooks the app
+// shipped first, which every session started by an earlier version keeps
+// running, and any session opened without a mark key. Two real recordings of
+// such sessions go through the real terminal and the real block tracker.
+//
+// For them the rule is: no row is ever replaced, no label is shown, nothing
+// can be inserted from a block; the exit status is still shown and the
+// session works as before.
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { coverGridOf, planRowCovers } from "../blockModel";
-import { getBlockChromeSnapshot } from "../blocks";
+import {
+  blockCount,
+  getBlockChromeSnapshot,
+  lastBlockCommand,
+  noteSubmittedCommand,
+  queueBlockPhase,
+  readActiveShellInputLine,
+  rerunBlock,
+  sessionHasRunningCommand,
+  sessionRunsAgentCommand,
+  sessionRunsScreenCommand,
+  setBlockRerunHandler,
+} from "../blocks";
+import { scheduleFlushBlockPhases, writeTerminal } from "../registry";
+import { replacedRows, rowText, screenText, statusRails } from "./blockInspect";
 import { NESTED_SHELL_SESSION } from "./blockRecordingNestedShell";
 import { RERUN_SESSION } from "./blockRecordingRerun";
-import { openReplay, type Recording, type Replay } from "./blockReplay";
+import { SHELL_RECORDINGS } from "./blockRecordingsShell";
+import {
+  openMarkedReplay,
+  openReplay,
+  type Recording,
+  type Replay,
+} from "./blockReplay";
 
-// The prompt as the terminal holds it, with the space the shell prints after it.
-const PROMPT = "rig@rig proj % ";
+// The prompt as the terminal holds it.
+const PROMPT = "rig@rig proj %";
 const NESTED_SHELL = "PS1='root@web1:~# ' bash --norc --noprofile -i";
-
-interface HiddenRow {
-  row: number;
-  /** What the terminal holds on the row. */
-  text: string;
-  /**
-   * The command named by the header drawn over it ("" for the live prompt);
-   * null when the row is hidden without a header.
-   */
-  header: string | null;
-  /** The shell said a prompt starts on this row. */
-  marked: boolean;
-  /**
-   * The header belongs to the block that began on this row. False when the
-   * header of a block that began elsewhere sits here.
-   */
-  own: boolean;
-}
 
 let sessions = 0;
 
@@ -59,195 +64,192 @@ async function open(
   };
 }
 
-/** The rows the overlay would hide right now, top to bottom. */
-function hiddenRows(replay: Replay): HiddenRow[] {
-  const snapshot = getBlockChromeSnapshot(replay.sessionId);
-  assert.ok(snapshot, "the session has a block tracker");
-  const grid = coverGridOf(replay.terminal);
-  const marked = new Set(replay.markedPromptRows());
-  return planRowCovers(grid, snapshot)
-    .map((cover) => {
-      const block = snapshot.blocks.find((b) => b.id === cover.blockId);
-      return {
-        row: cover.row,
-        text: grid.rowText(cover.row),
-        header: block?.commandText ?? null,
-        marked: marked.has(cover.row),
-        own: block?.promptLine === cover.row,
-      };
-    })
-    .sort((a, b) => a.row - b.row);
+/** [text of the rail's first row, status it shows, rows it runs along]. */
+function rails(replay: Replay): Array<[string, string, number]> {
+  return statusRails(replay.sessionId).map(([status, first, last]) => [
+    rowText(replay.terminal, first),
+    status,
+    last - first + 1,
+  ]);
 }
 
-/** What the terminal holds on each row of the screen, top to bottom. */
-function screenText(replay: Replay): string[] {
-  const grid = coverGridOf(replay.terminal);
-  const rows: string[] = [];
-  for (let row = grid.viewportStart; row <= grid.viewportEnd; row++) {
-    rows.push(grid.rowText(row));
-  }
-  return rows;
+function labels(replay: Replay): string[] {
+  return (getBlockChromeSnapshot(replay.sessionId)?.blocks ?? []).map((b) => b.commandText);
 }
 
-/** [row text, header label] of every hidden row the shell marked as a prompt. */
-function headersOnPromptRows(replay: Replay): [string, string | null][] {
-  return hiddenRows(replay)
-    .filter((hidden) => hidden.marked)
-    .map((hidden) => [hidden.text, hidden.header]);
-}
-
-test("every prompt row the shell marked is under its own header, while a program runs and at a prompt", async (t) => {
+test("no row is replaced and no label is shown, at a prompt and while a program runs", async (t) => {
   const { replay, playThrough } = await open(t);
-  const finished: [string, string][] = [
-    [`${PROMPT}echo before`, "echo before"],
-    [`${PROMPT}cat notes.txt`, "cat notes.txt"],
-    [`${PROMPT}dirs`, "dirs"],
-  ];
+  const check = (): void => {
+    assert.deepEqual(replacedRows(replay.sessionId), []);
+    assert.deepEqual(labels(replay).filter((label) => label !== ""), []);
+  };
 
   await playThrough("dirs\r");
-  assert.deepEqual(headersOnPromptRows(replay), [...finished, [PROMPT, ""]]);
-  assert.equal(replay.markedPromptRows().length, 4);
-
-  // The nested shell is running: its command line keeps its header, and no
-  // new prompt row was marked.
-  await playThrough("ls\r");
-  assert.deepEqual(headersOnPromptRows(replay), [
-    ...finished,
-    [`${PROMPT}${NESTED_SHELL}`, NESTED_SHELL],
+  check();
+  // Three commands ran: each keeps its rows and shows how it ended.
+  assert.deepEqual(rails(replay), [
+    [`${PROMPT} echo before`, "ok", 2],
+    [`${PROMPT} cat notes.txt`, "ok", 6],
+    [`${PROMPT} dirs`, "ok", 2],
   ]);
-  assert.equal(replay.markedPromptRows().length, 4);
+  assert.equal(blockCount(replay.sessionId), 4);
+
+  // The nested shell is running.
+  await playThrough("ls\r");
+  check();
+  assert.equal(sessionHasRunningCommand(replay.sessionId), true);
+  assert.deepEqual(rails(replay).at(-1), [`${PROMPT} ${NESTED_SHELL}`, "running", 1]);
 
   await playThrough("exit\r");
-  assert.deepEqual(headersOnPromptRows(replay), [
-    ...finished,
-    [`${PROMPT}${NESTED_SHELL}`, NESTED_SHELL],
-    [PROMPT, ""],
-  ]);
-  assert.equal(replay.markedPromptRows().length, 5);
-});
+  check();
+  assert.equal(sessionHasRunningCommand(replay.sessionId), false);
+  assert.deepEqual(rails(replay).at(-1), [`${PROMPT} ${NESTED_SHELL}`, "ok", 8]);
 
-test("text typed at the prompt stays under the live prompt's header", async (t) => {
-  const { replay, playThrough } = await open(t);
-  // The last line types the first command again and does not run it.
-  await playThrough("echo before");
-
-  const cursorRow = coverGridOf(replay.terminal).cursorRow;
-  const onCursorRow = hiddenRows(replay).filter((h) => h.row === cursorRow);
-  assert.deepEqual(
-    onCursorRow.map((h) => [h.text, h.header]),
-    [[`${PROMPT}echo before`, ""]],
-  );
-});
-
-test("a row that only looks like a prompt is never hidden", async (t) => {
-  const { replay } = await open(t);
-  const hiddenWithoutAMark: string[] = [];
-  for (const line of NESTED_SHELL_SESSION.lines) {
-    await replay.play(line);
-    for (const hidden of hiddenRows(replay)) {
-      if (!hidden.marked && !hiddenWithoutAMark.includes(hidden.text)) {
-        hiddenWithoutAMark.push(hidden.text);
-      }
-    }
-  }
-
-  // The look-alike rows are on screen, so the check below is not empty.
-  const grid = coverGridOf(replay.terminal);
-  const screen: string[] = [];
-  for (let row = grid.viewportStart; row <= grid.viewportEnd; row++) {
-    screen.push(grid.rowText(row));
-  }
+  // The rows that look like prompts are all on screen, readable.
+  const screen = screenText(replay.terminal);
   for (const text of [
     "root@web1:~# apt update",
     "deploy@web1:/srv/app$ git pull",
     "user@host:~$ ls",
-    "~/proj",
     "root@web1:~# echo step one",
     "root@web1:~# ls",
-    "root@web1:~# id -un >/dev/null",
     "root@web1:~# exit",
+    PROMPT,
   ]) {
     assert.ok(screen.includes(text), `the screen shows ${JSON.stringify(text)}`);
   }
-
-  assert.deepEqual(hiddenWithoutAMark, []);
 });
 
-// The second recording. Its first prompt rows scroll out of view, and the
-// commands on them are typed again further down: `ls nosuch` fails, is run
-// again after `touch nosuch` and succeeds; the outer shell's `ls` is typed
-// once more inside a nested shell; the last line retypes `touch nosuch`
-// without running it.
+test("the box still mirrors what is typed at the prompt", async (t) => {
+  const { replay, playThrough } = await open(t);
+  await playThrough("dirs\r");
+  assert.equal(readActiveShellInputLine(replay.sessionId), "");
+  // The last line types the first command again and does not run it.
+  await playThrough("echo before");
+  assert.equal(readActiveShellInputLine(replay.sessionId), "echo before");
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+});
 
-test("a finished block whose row scrolled away never takes the row being typed on", async (t) => {
+// The second recording. `ls nosuch` fails, is run again after `touch nosuch`
+// and succeeds; the outer shell's `ls` is typed once more inside a nested
+// shell; the last line retypes `touch nosuch` without running it.
+
+test("each run of a command shows its own exit status on its own rows", async (t) => {
   const { replay, playThrough } = await open(t, RERUN_SESSION);
-  await playThrough("touch nosuch");
+  await playThrough("seq 1 44\r");
+  await playThrough("ls nosuch\r");
 
-  const grid = coverGridOf(replay.terminal);
-  // The third prompt is where `touch nosuch` was run.
-  const firstRun = replay.markedPromptRows()[2];
-  assert.ok(firstRun < grid.viewportStart, "the first run is above the screen");
-  const onCursorRow = hiddenRows(replay).filter((h) => h.row === grid.cursorRow);
+  const all = getBlockChromeSnapshot(replay.sessionId)?.blocks ?? [];
   assert.deepEqual(
-    onCursorRow.map((h) => [h.text, h.header]),
-    [[`${PROMPT}touch nosuch`, ""]],
+    all.filter((b) => b.entry === "command").map((b) => [b.status, b.exitCode]),
+    [["failed", 1], ["ok", 0], ["ok", 0], ["ok", 0], ["ok", 0]],
   );
+  // The first run failed and is above the screen; the second succeeded and
+  // is on screen. The rail beside the second run says "ok".
+  const top = replay.terminal.buffer.active.viewportY;
+  const onScreen = statusRails(replay.sessionId).filter(([, first]) => first >= top);
+  assert.deepEqual(
+    onScreen
+      .map(([status, first]) => [rowText(replay.terminal, first), status])
+      .filter(([text]) => text === `${PROMPT} ls nosuch`),
+    [[`${PROMPT} ls nosuch`, "ok"]],
+  );
+  assert.deepEqual(replacedRows(replay.sessionId), []);
 });
 
-test("while a program runs every header stays on its own block's row", async (t) => {
+test("a command typed in a nested shell stays readable after leaving it", async (t) => {
   const { replay, playThrough } = await open(t, RERUN_SESSION);
-  await playThrough(`${NESTED_SHELL}\r`);
-  // The nested shell's `ls`. The outer shell ran `ls` and `ls nosuch` on rows
-  // that are now above the screen.
+  await playThrough("exit\r");
+  assert.ok(screenText(replay.terminal).includes("root@web1:~# ls"));
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+  await playThrough("touch nosuch");
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+  assert.equal(readActiveShellInputLine(replay.sessionId), "touch nosuch");
+});
+
+test("nothing can be inserted from a block of such a session", async (t) => {
+  const { replay, playThrough } = await open(t, RERUN_SESSION);
+  const inserted: string[] = [];
+  setBlockRerunHandler(replay.sessionId, (command) => inserted.push(command));
   await playThrough("ls\r");
 
-  assert.ok(screenText(replay).includes("root@web1:~# ls"));
-  assert.deepEqual(
-    hiddenRows(replay).map((h) => [h.text, h.header, h.own]),
-    [
-      [`${PROMPT}ls nosuch`, "ls nosuch", true],
-      [`${PROMPT}${NESTED_SHELL}`, NESTED_SHELL, true],
-    ],
-  );
+  const blocks = getBlockChromeSnapshot(replay.sessionId)?.blocks ?? [];
+  assert.equal(blocks.filter((b) => b.entry === "command").length, 2);
+  for (const block of blocks) {
+    assert.equal(block.verified, false);
+    assert.equal(rerunBlock(replay.sessionId, block.id), false);
+    assert.notEqual(block.rerunBlocked, null);
+  }
+  assert.equal(lastBlockCommand(replay.sessionId), undefined);
+  assert.deepEqual(inserted, []);
 });
 
-test(
-  "a command run again is under the header of that run",
-  {
-    todo: "the block of an earlier run whose row scrolled away takes the row of the later run",
-  },
-  async (t) => {
-    const { replay, playThrough } = await open(t, RERUN_SESSION);
-    await playThrough("seq 1 44\r");
-    // The second `ls nosuch`; it succeeds. The first one failed and is above
-    // the screen, so its header drawn here shows a failure that did not happen.
-    await playThrough("ls nosuch\r");
+test("the line the box submitted still tells a full-screen program or an agent from a plain command", async (t) => {
+  const { replay, playThrough } = await open(t);
+  await playThrough("dirs\r");
+  const run = async (line: string): Promise<void> => {
+    // The box records the line and sends it; the shell echoes it after its
+    // prompt and starts it.
+    noteSubmittedCommand(replay.sessionId, line);
+    writeTerminal(replay.sessionId, new TextEncoder().encode(`${line}\r\n`));
+    queueBlockPhase(replay.sessionId, "outputStart", null);
+    scheduleFlushBlockPhases(replay.sessionId);
+    await new Promise<void>((resolve) => replay.terminal.write("", () => resolve()));
+  };
+  const end = async (): Promise<void> => {
+    queueBlockPhase(replay.sessionId, "commandEnd", 0);
+    scheduleFlushBlockPhases(replay.sessionId);
+    queueBlockPhase(replay.sessionId, "promptStart", null);
+    scheduleFlushBlockPhases(replay.sessionId);
+    writeTerminal(replay.sessionId, new TextEncoder().encode("rig@rig proj % "));
+    await new Promise<void>((resolve) => replay.terminal.write("", () => resolve()));
+  };
 
-    const secondRun = hiddenRows(replay).filter(
-      (h) => h.text === `${PROMPT}ls nosuch`,
-    );
-    assert.deepEqual(
-      secondRun.map((h) => [h.header, h.own]),
-      [["ls nosuch", true]],
-    );
-  },
-);
+  await run("vim notes.txt");
+  assert.equal(sessionRunsScreenCommand(replay.sessionId), true);
+  assert.equal(sessionRunsAgentCommand(replay.sessionId), false);
+  // Known to the classifier, shown nowhere.
+  assert.deepEqual(labels(replay).filter((label) => label !== ""), []);
+  await end();
+  assert.equal(sessionRunsScreenCommand(replay.sessionId), false);
 
-test(
-  "a command typed in a nested shell stays readable after leaving it",
-  {
-    todo: "a block whose row scrolled away takes a look-alike row that shows its command",
-  },
-  async (t) => {
-    const { replay, playThrough } = await open(t, RERUN_SESSION);
-    await playThrough("exit\r");
+  await run("claude");
+  assert.equal(sessionRunsAgentCommand(replay.sessionId), true);
+  await end();
 
-    assert.ok(screenText(replay).includes("root@web1:~# ls"));
-    assert.deepEqual(
-      hiddenRows(replay)
-        .filter((h) => !h.marked)
-        .map((h) => [h.text, h.header]),
-      [],
-    );
-  },
-);
+  // A line submitted at one prompt never describes a later command: this
+  // prompt ends without running anything (an empty Enter), the next one
+  // runs something else.
+  noteSubmittedCommand(replay.sessionId, "vim later.txt");
+  writeTerminal(replay.sessionId, new TextEncoder().encode("\r\n"));
+  queueBlockPhase(replay.sessionId, "promptStart", null);
+  scheduleFlushBlockPhases(replay.sessionId);
+  writeTerminal(replay.sessionId, new TextEncoder().encode("rig@rig proj % ls\r\n"));
+  queueBlockPhase(replay.sessionId, "outputStart", null);
+  scheduleFlushBlockPhases(replay.sessionId);
+  await new Promise<void>((resolve) => replay.terminal.write("", () => resolve()));
+  assert.equal(sessionHasRunningCommand(replay.sessionId), true);
+  assert.equal(sessionRunsScreenCommand(replay.sessionId), false);
+});
+
+test("version 2 marks in a session that has no key get the same treatment", async (t) => {
+  const recording = SHELL_RECORDINGS.z13_twoline;
+  const replay = await openMarkedReplay(recording, `covers-${++sessions}`, { key: null });
+  t.after(() => replay.close());
+  await replay.play();
+
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+  const blocks = getBlockChromeSnapshot(replay.sessionId)?.blocks ?? [];
+  assert.deepEqual(
+    blocks.map((b) => [b.entry, b.verified, b.commandText, b.status]),
+    [
+      ["command", false, "", "ok"],
+      ["command", false, "", "failed"],
+      ["live", false, "", "none"],
+    ],
+  );
+  assert.deepEqual(statusRails(replay.sessionId), [
+    ["ok", 0, 2],
+    ["failed", 3, 4],
+  ]);
+});

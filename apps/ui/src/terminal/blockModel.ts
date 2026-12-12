@@ -1,211 +1,862 @@
 // Decisions of the blocks UI that need no DOM: they read terminal rows and the
 // block snapshot and return plain values, so they can be checked under Node
-// against a real xterm buffer. The overlay draws what these functions return.
+// against a real xterm buffer. The tracker (blocks.ts) places commands with
+// them and the overlay draws what `planChrome` returns.
 
 import type { Terminal } from "@xterm/xterm";
+import { formatBlockTime, formatDuration, headerPath } from "./blockChrome";
 import type { BlockChromeEntry, BlockChromeSnapshot } from "./blocks";
+import { displaySafe } from "./pure/displaySafe";
+
+/** Where a block's label came from. */
+export type LabelSource =
+  /** The shell reported it and the rows after the prompt show it. */
+  | "shell"
+  /** The shell reported it; the screen shows it on a later row (a history
+   * expansion echoed before it ran). */
+  | "shellRelocated"
+  /** Read from the rows after the end of the prompt. */
+  | "screen"
+  | "none";
+
+export interface GridCell {
+  /** "" for a cell nothing was written to. Both cells of a character two
+   * cells wide hold that character. */
+  chars: string;
+  inverse: boolean;
+  bold: boolean;
+}
 
 /**
- * The part of the terminal grid the cover rule reads. Rows are absolute buffer
- * rows (scrollback included), the numbering the block snapshot uses.
+ * The terminal's normal screen with its scrollback, read by absolute row (the
+ * numbering markers use). Never the alternate screen: a full-screen program's
+ * rows say nothing about where a prompt or a command is.
  */
-export interface CoverGrid {
-  /** First and last row on screen. */
-  viewportStart: number;
-  viewportEnd: number;
-  /** Row the cursor is on. */
-  cursorRow: number;
+export interface GridReader {
+  readonly cols: number;
+  /** Rows that exist, scrollback included. */
+  readonly rowCount: number;
   /**
-   * Text of a row up to its last written cell (a space the shell printed
-   * counts, cells never written or erased do not); "" when the row does not
-   * exist.
+   * Text of a row from `fromCol` (default 0) up to `endCol` (default: the
+   * width). With `trimRight` (the default) trailing blanks are dropped,
+   * whether the cells were never written or hold spaces a program printed.
    */
-  rowText(row: number): string;
+  rowText(row: number, fromCol?: number, trimRight?: boolean, endCol?: number): string;
+  /** The row continues the row above it (the terminal wrapped the line). */
+  isWrapped(row: number): boolean;
+  cell(row: number, col: number): GridCell | null;
 }
 
-/** One screen row the overlay hides behind an opaque element. */
-export interface RowCover {
-  row: number;
-  /** The block whose header is drawn on the row. */
-  blockId: string;
-}
-
-export function coverGridOf(terminal: Terminal): CoverGrid {
-  const buf = terminal.buffer.active;
+export function gridOf(terminal: Terminal): GridReader {
+  const buf = terminal.buffer.normal;
   return {
-    viewportStart: buf.viewportY,
-    viewportEnd: buf.viewportY + terminal.rows - 1,
-    cursorRow: buf.baseY + buf.cursorY,
-    rowText: (row) => buf.getLine(row)?.translateToString(true) ?? "",
+    get cols() {
+      return terminal.cols;
+    },
+    get rowCount() {
+      return buf.length;
+    },
+    rowText(row, fromCol = 0, trimRight = true, endCol) {
+      const text = buf.getLine(row)?.translateToString(false, fromCol, endCol) ?? "";
+      return trimRight ? text.trimEnd() : text;
+    },
+    isWrapped: (row) => Boolean(buf.getLine(row)?.isWrapped),
+    cell(row, col) {
+      const line = buf.getLine(row);
+      let cell = line?.getCell(col);
+      if (cell?.getWidth() === 0 && col > 0) cell = line?.getCell(col - 1);
+      if (!cell) return null;
+      return {
+        chars: cell.getChars(),
+        inverse: cell.isInverse() !== 0,
+        bold: cell.isBold() !== 0,
+      };
+    },
   };
 }
 
-/**
- * Every row the overlay hides for this snapshot: at most one per block, under
- * that block's header. A row no block claimed is never hidden, whatever its
- * text looks like: a line shaped like a prompt can be real output (a nested
- * shell after `sudo -i`, `docker exec` or `ssh`, a pasted transcript, a bare
- * path), and hiding it hides what the user ran.
- *
- * A block still claims its row by text, though. At a prompt, a finished block
- * whose own row is not on screen takes the nearest prompt-shaped row that
- * shows its command, alone or followed by arguments. That row can be a later
- * run of the same command, or a row typed in a nested shell: the two tests
- * marked todo in __tests__/blockCovers.test.ts.
- */
-export function planRowCovers(
-  grid: CoverGrid,
-  snapshot: BlockChromeSnapshot,
-): RowCover[] {
-  // Collect viewport PS1 rows once, then assign each block an exclusive cover
-  // line. Only *strict* prompt rows — never "~" alone or arbitrary "#"/">" hits.
-  const promptRows: { y: number; cmd: string }[] = [];
-  for (let y = grid.viewportStart; y <= grid.viewportEnd; y++) {
-    const raw = grid.rowText(y);
-    if (!raw.trim()) continue;
-    if (!lineLooksLikePrompt(raw)) continue;
-    const cmd = stripPs1Local(raw).trim();
-    promptRows.push({ y, cmd });
-  }
-  const usedRows = new Set<number>();
-  const covers: RowCover[] = [];
-
-  for (const block of snapshot.blocks) {
-    // No confident cover → no chrome (never paint over output).
-    const row = pickExclusiveCoverLine(
-      grid,
-      block,
-      snapshot,
-      promptRows,
-      usedRows,
-    );
-    if (row != null) covers.push({ row, blockId: block.id });
-  }
-
-  return covers;
+function isBlankCell(cell: GridCell | null): boolean {
+  return !cell || cell.chars === "" || cell.chars === " ";
 }
 
 /**
- * Pick a unique viewport row for this block's opaque PS1 cover.
+ * Whether a typed line goes on from the row above onto `row`: the terminal
+ * wrapped it there, or the row above is written up to its last cell, if only
+ * with a space (a line editor that breaks long lines itself leaves no wrap
+ * flag).
  */
-function pickExclusiveCoverLine(
-  grid: CoverGrid,
-  block: BlockChromeEntry,
-  snapshot: BlockChromeSnapshot,
-  promptRows: { y: number; cmd: string }[],
-  usedRows: Set<number>,
+export function lineContinues(grid: GridReader, row: number): boolean {
+  if (grid.isWrapped(row)) return true;
+  const last = grid.cell(row - 1, grid.cols - 1);
+  return last !== null && last.chars !== "";
+}
+
+/**
+ * A command line as it is compared with screen rows: without white space and
+ * without `;`. zle breaks a long line itself, a right prompt follows the
+ * command, continuation prompts precede the later rows, and bash reports a
+ * compound command with its lines joined by `; `.
+ */
+export function squeeze(text: string): string {
+  return text.replace(/[\s;]+/g, "");
+}
+
+function withoutSpace(text: string): string {
+  return text.replace(/\s+/g, "");
+}
+
+/**
+ * Where a right prompt starts on a row, looked for from `fromCol` on: text
+ * that ends at the right margin (zsh keeps one cell free there) behind the
+ * widest gap of the row. null: there is none.
+ */
+export function rightPromptCol(
+  grid: GridReader,
+  row: number,
+  fromCol: number,
+  freeCells = 1,
 ): number | null {
-  const isActive = block.kind === "active";
-  if (isActive && snapshot.uncoverLivePrompt) return null;
-
-  const cmd = block.commandText.trim();
-  const { viewportStart, viewportEnd } = grid;
-
-  const tryTake = (y: number | null | undefined): number | null => {
-    if (y == null || y < viewportStart || y > viewportEnd) return null;
-    if (usedRows.has(y)) return null;
-    usedRows.add(y);
-    return y;
-  };
-
-  // 1) Exact command match on an unused prompt row nearest the marker.
-  // The CURSOR row always belongs to the live prompt: a finished block
-  // matching it (user retyping a previous command) painted its header over
-  // the text being typed — the box appeared to "type into the terminal".
-  const cursorAbs = grid.cursorRow;
-  if (cmd && (isActive || !snapshot.running)) {
-    const prefer = block.promptLine;
-    const matches = promptRows.filter(
-      (r) =>
-        !usedRows.has(r.y) &&
-        (isActive || r.y !== cursorAbs) &&
-        (r.cmd === cmd || r.cmd.startsWith(`${cmd} `)),
-    );
-    matches.sort((a, b) => Math.abs(a.y - prefer) - Math.abs(b.y - prefer));
-    if (matches[0]) return tryTake(matches[0].y);
+  let last = grid.cols - 1;
+  while (last >= fromCol && isBlankCell(grid.cell(row, last))) last -= 1;
+  if (last < fromCol || last < grid.cols - 1 - freeCells) return null;
+  let start: number | null = null;
+  let widest = 0;
+  let gap = 0;
+  for (let col = fromCol; col <= last; col++) {
+    gap = isBlankCell(grid.cell(row, col)) ? gap + 1 : 0;
+    if (gap <= widest) continue;
+    widest = gap;
+    start = col + 1;
   }
+  return start;
+}
 
-  // 2) Active idle: cover the cursor/marker row.
-  if (isActive && !cmd) {
-    return tryTake(block.commandLine) ?? tryTake(block.promptLine) ?? null;
+/** A right prompt: its text, and how many cells from the right margin it
+ * starts (it stays there when the window's width changes). */
+export interface RightPrompt {
+  text: string;
+  fromRight: number;
+}
+
+/**
+ * The right prompt on the row a prompt ends on, as long as nothing else
+ * follows the prompt: text that ends at the right margin, or a few cells
+ * before it (its own spaces), well apart from the prompt. What a program
+ * prints starts at the cursor; what was typed ahead is nearer to the prompt
+ * than to the right prompt.
+ */
+export function rightPromptAt(grid: GridReader, row: number, endCol: number): RightPrompt | null {
+  const col = rightPromptCol(grid, row, endCol, 3);
+  if (col === null || col - endCol < 4 || grid.rowText(row, endCol, true, col) !== "") return null;
+  return { text: grid.rowText(row, col), fromRight: grid.cols - col };
+}
+
+/**
+ * Where the typed text on a row has to end because `right` still stands there;
+ * undefined: it does not. zsh takes the right prompt away when the line comes
+ * near it, so behind a single blank the same text is more likely typed.
+ */
+export function beforeRightPrompt(
+  grid: GridReader,
+  row: number,
+  fromCol: number,
+  right: RightPrompt | null | undefined,
+  gap = 2,
+): number | undefined {
+  if (!right) return undefined;
+  const col = grid.cols - right.fromRight;
+  if (col - gap < fromCol || grid.rowText(row, col - gap, true, col) !== "") return undefined;
+  return grid.rowText(row, col) === right.text ? col : undefined;
+}
+
+/** The ways the text of a row may be read as part of a command line; none
+ * for a blank row. */
+function readingsOf(
+  grid: GridReader,
+  row: number,
+  fromCol: number,
+  right: RightPrompt | null | undefined,
+): string[] {
+  const all = squeeze(grid.rowText(row, fromCol));
+  if (all === "") return [];
+  const readings = [all];
+  const end = beforeRightPrompt(grid, row, fromCol, right, 1) ?? rightPromptCol(grid, row, fromCol);
+  if (end !== null) readings.push(squeeze(grid.rowText(row, fromCol, true, end)));
+  // bash joins lines that end in a backslash and reports them without it.
+  if (all.endsWith("\\")) readings.push(all.slice(0, -1));
+  return readings;
+}
+
+/** A continuation prompt, or a prompt drawn again in a short form, is not
+ * longer than this (white space not counted). */
+const SHORT_PROMPT = 24;
+
+/** The places in the squeezed `text` where white space or `;` was left out. */
+function gapsOf(text: string): Set<number> {
+  const gaps = new Set<number>();
+  let at = 0;
+  for (const part of text.split(/[\s;]+/)) {
+    at += part.length;
+    gaps.add(at);
   }
+  return gaps;
+}
 
-  // 3) Active with command but theme strip failed — cover marker if unused
-  // and the row is still prompt-shaped.
-  if (isActive && cmd) {
-    for (const y of [block.commandLine, block.promptLine]) {
-      const raw = grid.rowText(y);
-      if (!lineLooksLikePrompt(raw)) continue;
-      if (raw.includes(cmd)) {
-        const taken = tryTake(y);
-        if (taken != null) return taken;
-      }
+/**
+ * Whether the rows from (startRow, startCol) down to maxRow show the command
+ * line `text` and nothing else. Returns the last row holding part of it, or
+ * null.
+ *
+ * Passed over are a short prefix on every row after the first (a continuation
+ * prompt such as `for> `), a right prompt, and on the first row what `before`
+ * accepts (the prompt, where its end is not known). The line may break
+ * between two rows only where it has white space, where the row is full, or
+ * after a backslash. With `cut`, `text` is only the beginning of the line and
+ * the row it ends on may go on.
+ */
+export function flowMatch(
+  grid: GridReader,
+  startRow: number,
+  startCol: number,
+  maxRow: number,
+  text: string,
+  before: ((prefix: string) => boolean) | null,
+  cut = false,
+  right?: RightPrompt | null,
+): number | null {
+  const gaps = gapsOf(text);
+  const total = squeeze(text).length;
+  let rest = squeeze(text);
+  let mayBreak = true;
+  for (let row = startRow; row <= maxRow; row++) {
+    const first = row === startRow;
+    const readings = readingsOf(grid, row, first ? startCol : 0, right);
+    if (readings.length === 0) {
+      if (first && !before) return null;
+      continue;
     }
-  }
-
-  // 4) Finished: marker row only if it still shows this command *and*
-  // looks like a PS1 (never cover an output row that equals the command text,
-  // e.g. ls of a single dir named "test").
-  if (cmd) {
-    for (const y of [block.commandLine, block.promptLine]) {
-      if (y < viewportStart || y > viewportEnd || usedRows.has(y)) continue;
-      if (!isActive && y === cursorAbs) continue;
-      const raw = grid.rowText(y);
-      if (!lineLooksLikePrompt(raw)) continue;
-      const stripped = stripPs1Local(raw).trim();
-      if (stripped === cmd || stripped.startsWith(`${cmd} `)) {
-        return tryTake(y);
+    if (!mayBreak && !lineContinues(grid, row)) return null;
+    let matched: string | null = null;
+    for (const shown of readings) {
+      const maxSkip = first && !before ? 0 : Math.min(first ? shown.length : SHORT_PROMPT, shown.length - 1);
+      for (let skip = 0; skip <= maxSkip && matched === null; skip++) {
+        if (first && before && skip > 0 && !before(shown.slice(0, skip))) continue;
+        const tail = shown.slice(skip);
+        if (tail === rest || (cut && tail.startsWith(rest))) return row;
+        if (rest.startsWith(tail)) matched = tail;
       }
+      if (matched !== null) break;
     }
+    if (matched === null) return null;
+    rest = rest.slice(matched.length);
+    mayBreak = gaps.has(total - rest.length) || readings[0].endsWith("\\");
   }
-
   return null;
 }
 
-function stripPs1Local(raw: string): string {
-  let line = raw.replace(/^[·•∙▲▶►▸☛➢✩★◆◇○●]\s*/u, "").trimStart();
-  line = line.replace(/^[·•∙▲▶►▸☛➢✩★◆◇○●]\s*/u, "").trimStart();
-
-  const classic = line.match(/^[\w.-]+@[\w.-]+:[^\s]*[#\$]\s*(.*)$/);
-  if (classic) return (classic[1] ?? "").trim();
-
-  const userHost = line.match(
-    /^[\w.-]+@[\w.-]+\s+[^\n]*?[$#%>❯➢➤›»⟩〉➜⇒→▶]\s*(.*)$/,
-  );
-  if (userHost) return (userHost[1] ?? "").trim();
-
-  if (/[$#%>❯➢➤›»⟩〉➜⇒→▶]/.test(line.slice(0, 80))) {
-    const head = line.slice(0, 80);
-    const tail = line.slice(80);
-    line = head.replace(/^.*?[$#%>❯➢➤›»⟩〉➜⇒→▶] ?/, "") + tail;
-    const pathPref = line.match(/^~(?:\/\S*)? (.*)$/);
-    if (pathPref) return (pathPref[1] ?? "").trim();
-    return line.trim();
+/**
+ * What the screen shows from (row, col) to the end of the typed line: that
+ * row, joined with the rows the line goes on over, without the right prompt.
+ */
+export function screenInput(
+  grid: GridReader,
+  row: number,
+  col: number,
+  maxRow: number,
+  right?: RightPrompt | null,
+): { text: string; end: number } {
+  let end = row;
+  const until = beforeRightPrompt(grid, row, col, right);
+  let text = grid.rowText(row, col, false, until);
+  if (until !== undefined) return { text: text.trimEnd(), end };
+  while (end + 1 <= maxRow && lineContinues(grid, end + 1)) {
+    end += 1;
+    text += grid.rowText(end, 0, false);
   }
-  const pathPref = line.match(/^~(?:\/\S*)? (.*)$/);
-  if (pathPref) return (pathPref[1] ?? "").trim();
-  const homeCmd = raw.match(/~(?:\/\S*)?\s+(\S.*)$/);
-  if (homeCmd) return (homeCmd[1] ?? "").trim();
-  return line.trim();
+  return { text: text.trimEnd(), end };
 }
 
-function lineLooksLikePrompt(raw: string): boolean {
-  const t = raw.trimEnd();
-  if (!t) return false;
-  if (/^[\w.-]+@[\w.-]+:[^\s]*[#\$](?:\s|$)/.test(t)) return true;
-  if (/^[\w.-]+@[\w.-]+.*[$#%>❯➢➤›»⟩〉➜⇒→▶](?:\s|$)/.test(t)) return true;
-  const line = t.replace(/^[·•∙▲▶►▸☛➢✩★◆◇○●]\s*/u, "").trimStart();
-  if (/^~(?:\/\S*)?$/.test(line.trim())) return true;
+/**
+ * The line being typed, from the end of the prompt to its own end, wherever
+ * the cursor is in it. Spaces up to the cursor are part of it ("cd " before
+ * Tab). null when the cursor is not on that line (a later line of a command
+ * of several lines, a question the shell asks below).
+ */
+export function typedLine(
+  grid: GridReader,
+  from: { row: number; col: number },
+  cursor: { row: number; col: number },
+  right: RightPrompt | null,
+): string | null {
+  if (cursor.row < from.row) return null;
+  let text = "";
+  let toCursor = 0;
+  for (let row = from.row, more = true; more; row++) {
+    const start = row === from.row ? from.col : 0;
+    let until = row === from.row ? beforeRightPrompt(grid, row, start, right) : undefined;
+    // The cursor is beyond its start: the same text was typed there.
+    if (until !== undefined && row === cursor.row && cursor.col > until) until = undefined;
+    more = until === undefined && row + 1 < grid.rowCount && lineContinues(grid, row + 1);
+    let end = until ?? grid.cols;
+    // zsh fills the cell a wide character did not fit with an inverse space.
+    const last = more ? grid.cell(row, end - 1) : null;
+    if (last?.inverse && last.chars === " ") end -= 1;
+    if (row === cursor.row) {
+      toCursor = text.length + grid.rowText(row, start, false, Math.min(Math.max(start, cursor.col), end)).length;
+    }
+    if (!more && row < cursor.row) return null;
+    text += grid.rowText(row, start, false, end);
+  }
+  return text.slice(0, Math.max(text.trimEnd().length, toCursor));
+}
+
+export interface PlacementInput {
+  /** Where the shell said its prompt starts. */
+  aRow: number;
+  aCol: number;
+  /** Where the shell said its prompt ends, when that position can be used. */
+  b: { row: number; col: number } | null;
+  /** The row the cursor was on when the command started, when it can be used. */
+  cRow: number | null;
+  /** The last row that exists. */
+  lastRow: number;
+  /** What the prompt read when the shell had drawn it (`regionText`); null or
+   * left out when that is not known. */
+  prompt?: readonly string[] | null;
+  /** The right prompt that was drawn with it, when there was one. */
+  right?: RightPrompt | null;
+  /** The command line the shell reported; null when it reported none. */
+  text: string | null;
+  /** The reported text was cut at the hook's length limit. */
+  cut?: boolean;
+}
+
+export interface Placement {
+  label: string;
+  source: LabelSource;
+  /** Last row of the prompt region [aRow, end]; null: no row may be replaced. */
+  end: number | null;
+  /**
+   * Which rule decided. "shell": the text follows the end of the prompt.
+   * "prefix": it follows what is left of the prompt. "relocated": it is the
+   * expansion of what was typed, echoed below. "screen": what the rows show
+   * after the prompt became the label. "empty": they show nothing yet.
+   * "none": nothing could be placed.
+   */
+  rule: "shell" | "prefix" | "relocated" | "screen" | "empty" | "none";
+  /** The shell reported a text and the rows show another one. */
+  disagrees: boolean;
+}
+
+/** What zsh asks, below the typed line, about a word it does not know. */
+const CORRECTION = /^zsh: correct .* \[nyae\]\?/;
+/** A line the shell may have expanded from its history: `!!`, `!$`, `^a^b`. */
+const FROM_HISTORY = /!|^\^/;
+
+/**
+ * Finds the rows a command's prompt and typed line occupy, and its label.
+ *
+ * The label is the shell's own text whenever it reported one. The region
+ * starts on the row the shell marked as the start of its prompt, never
+ * reaches the row the command started on, and is given only where every row
+ * in it is accounted for: the prompt, the typed line, a right prompt. Rows
+ * that show anything else (what a job in the background printed, a line the
+ * shell reported only in part) are not replaced.
+ *
+ * One label is not the shell's text: zsh may run a corrected line after it
+ * has asked. The header then says what the row it replaces says, the line as
+ * it was typed, and the question below it stays.
+ */
+export function placeCommand(grid: GridReader, input: PlacementInput): Placement {
+  const { aRow, aCol, cRow } = input;
+  const cut = input.cut ?? false;
+  const prompt = input.prompt ?? null;
+  const reported = input.text !== null && input.text.trim() !== "" ? input.text : null;
+  const label = reported ?? "";
+  const unplaced = (disagrees: boolean): Placement => ({
+    label,
+    source: reported === null ? "none" : "shell",
+    end: null,
+    rule: "none",
+    disagrees,
+  });
+  // A prompt that starts in the middle of a row shares it with the output
+  // before it: replacing the row would hide that output.
+  if (aCol !== 0) return unplaced(false);
+  // An end-of-prompt position at or below the row the command started on is
+  // left over from a prompt that was drawn again in fewer rows.
+  const marked =
+    input.b && input.b.row >= aRow && (cRow === null || input.b.row < cRow) ? input.b : null;
+  const maxRow = cRow !== null ? cRow - 1 : Math.min(input.lastRow, (marked?.row ?? aRow) + 40);
+  if (maxRow < aRow) return unplaced(false);
+  // It is used while the prompt before it still reads as it was drawn. A
+  // prompt that fills its row ends there, and the typed line starts below.
+  let b =
+    marked && (prompt === null || verifyRegion(grid, aRow, prompt, true) === marked.row)
+      ? marked
+      : null;
+  if (b && b.col >= grid.cols && b.row < maxRow) b = { row: b.row + 1, col: 0 };
+
+  if (reported !== null) {
+    const placed = (end: number, rule: "shell" | "prefix"): Placement => {
+      let last = end;
+      while (cut && last < maxRow && lineContinues(grid, last + 1)) last += 1;
+      return { label, source: "shell", end: last, rule, disagrees: false };
+    };
+    // Where the prompt stands the typed line follows its end. Where it was
+    // drawn again in another form, or its end is not known, the line is on
+    // the prompt's first row, behind what is there of a prompt.
+    const end = b
+      ? flowMatch(grid, b.row, b.col, maxRow, reported, null, cut, input.right)
+      : flowMatch(
+          grid,
+          aRow,
+          0,
+          maxRow,
+          reported,
+          (prefix) => prompt === null || prefix.length <= SHORT_PROMPT,
+          cut,
+          input.right,
+        );
+    if (end !== null) return placed(end, b ? "shell" : "prefix");
+  }
+
+  const typed = screenInput(grid, b?.row ?? aRow, b?.col ?? 0, maxRow, input.right);
+  // A history expansion is echoed below the typed line before it runs.
   if (
-    /^~(?:\/\S*)?\s+/.test(line) &&
-    /[$#%>❯➢➤›»⟩〉➜⇒→▶]/.test(t.slice(0, 80))
+    reported !== null &&
+    cRow !== null &&
+    FROM_HISTORY.test(typed.text) &&
+    flowMatch(grid, typed.end + 1, 0, maxRow, reported, null) === maxRow
   ) {
-    return true;
+    return { label, source: "shellRelocated", end: maxRow, rule: "relocated", disagrees: false };
   }
-  if (/^~(?:\/\S*)?\s+\S/.test(line) && line.split(/\s+/).length <= 6) {
-    return true;
+  if (!b) return unplaced(false);
+  if (typed.text === "") {
+    if (reported === null) return unplaced(false);
+    return { label, source: "shell", end: b.row, rule: "empty", disagrees: false };
   }
-  const head = t.slice(0, 80);
-  if (/[$#%>❯➢➤›»⟩〉➜⇒→▶]/.test(head) && t.length < 200) return true;
-  return false;
+  if (
+    reported === null ||
+    (typed.end < maxRow && CORRECTION.test(grid.rowText(typed.end + 1)))
+  ) {
+    return {
+      label: typed.text,
+      source: "screen",
+      end: typed.end,
+      rule: "screen",
+      disagrees: reported !== null,
+    };
+  }
+  return unplaced(true);
+}
+
+/**
+ * The text of rows first..last as it is compared later: one string per
+ * logical line (a row with the rows the terminal wrapped it onto), without
+ * white space, so that a reflow or trailing blanks change nothing. With
+ * `lastEndCol` the last row is read up to that column only.
+ */
+export function regionText(
+  grid: GridReader,
+  first: number,
+  last: number,
+  lastEndCol?: number,
+): string[] {
+  const lines: string[] = [];
+  for (let row = first; row <= last; row++) {
+    const text = withoutSpace(
+      grid.rowText(row, 0, true, row === last ? lastEndCol : undefined),
+    );
+    if (row > first && grid.isWrapped(row)) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  return lines;
+}
+
+/**
+ * Whether the rows from `first` still read as `expected` (from `regionText`).
+ * Returns the last row of the region as it is laid out now, or null when the
+ * rows show something else. With `lastIsPrefix` the last line only has to
+ * start with the expected text (a prompt with typed text after it).
+ */
+export function verifyRegion(
+  grid: GridReader,
+  first: number,
+  expected: readonly string[],
+  lastIsPrefix = false,
+): number | null {
+  if (first < 0 || expected.length === 0) return null;
+  let row = first;
+  for (let i = 0; i < expected.length; i++) {
+    if (row >= grid.rowCount) return null;
+    const want = expected[i];
+    let got = withoutSpace(grid.rowText(row));
+    let end = row;
+    while (got.length < want.length && grid.isWrapped(end + 1)) {
+      end += 1;
+      got += withoutSpace(grid.rowText(end));
+    }
+    const prefix = lastIsPrefix && i === expected.length - 1;
+    if (prefix ? !got.startsWith(want) : got !== want) return null;
+    row = end + 1;
+  }
+  return row - 1;
+}
+
+/**
+ * First row of the last `lines` lines that end on `endRow`; the rows the
+ * terminal wrapped a line onto count as one. A prompt that is drawn again has
+ * as many lines as it had, also where its own text changed (a clock, the mode
+ * of the line editor). Never above `floor`: what is there was on screen before
+ * the prompt was.
+ */
+export function topOfLines(grid: GridReader, endRow: number, lines: number, floor: number): number {
+  let top = endRow;
+  for (let left = lines; top > floor; top--) {
+    if (!grid.isWrapped(top)) left -= 1;
+    if (left <= 0) break;
+  }
+  return top;
+}
+
+/** A prompt taller than this is not believed. */
+export const PROMPT_MAX_ROWS = 8;
+
+/**
+ * A command's output as text: rows outStart..dRow-1, plus the part of row
+ * dRow left of dCol when the output did not end its last line. Rows the
+ * terminal wrapped are joined into their line, the mark zsh prints after an
+ * unfinished last line (a bold, inverse `%` or `#`) is dropped, and so are
+ * trailing blanks and trailing blank lines. At most the last `maxRows` rows
+ * are read.
+ */
+export function joinOutput(
+  grid: GridReader,
+  outStart: number,
+  dRow: number,
+  dCol: number,
+  maxRows = 20_000,
+): string {
+  const lastRow = dCol > 0 ? dRow : dRow - 1;
+  if (outStart < 0 || lastRow < outStart) return "";
+  const from = Math.max(outStart, lastRow - maxRows + 1);
+  const lines: string[] = [];
+  for (let row = from; row <= lastRow; row++) {
+    let endCol = row === dRow && dCol > 0 ? dCol : grid.cols;
+    if (row === lastRow) {
+      let x = endCol - 1;
+      while (x >= 0 && isBlankCell(grid.cell(row, x))) x -= 1;
+      const cell = x >= 0 ? grid.cell(row, x) : null;
+      if (cell && (cell.chars === "%" || cell.chars === "#") && cell.inverse && cell.bold) {
+        endCol = x;
+      }
+    }
+    const continues = row < lastRow && grid.isWrapped(row + 1);
+    const text = grid.rowText(row, 0, !continues, endCol);
+    if (row > from && grid.isWrapped(row)) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+  return lines.join("\n");
+}
+
+/** Characters of a command's line that are shown where it has no rows of its
+ * own, and how much of the command a tooltip lists. */
+const LABEL_MAX = 160;
+const TITLE_LINE_MAX = 200;
+const TITLE_LINES = 24;
+const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+
+/** Whether inserting the text at a prompt would press Enter for the user. */
+export function hasLineBreak(text: string): boolean {
+  return LINE_BREAK.test(text);
+}
+
+export interface BlockLabel {
+  /** One line, safe to draw in chrome. */
+  text: string;
+  /** Lines of the command after the one in `text`. */
+  moreLines: number;
+  /** The lines after the one in `text`, one for each row below it (without
+   * `room`, up to a cap), each safe to draw. */
+  rest: string[];
+  /** Every line (up to a cap that is stated), each safe to draw. */
+  title: string;
+}
+
+/**
+ * How a command is shown in chrome. The text was chosen by a program: every
+ * part passes the display filter, so nothing in it is invisible or reorders
+ * what is around it. A command of several lines shows its first line and
+ * says how many more there are; a label that is not the whole command says so.
+ *
+ * `room` is the rows a header replaces. The command was typed on them and is
+ * on screen nowhere else, so the label is not cut short of what they hold.
+ */
+export function labelOf(
+  command: string,
+  incomplete = false,
+  room?: { rows: number; cols: number },
+): BlockLabel {
+  const lines = command.split(LINE_BREAK);
+  while (lines.length > 1 && lines[lines.length - 1].trim() === "") lines.pop();
+  const shownIndex = Math.max(0, lines.findIndex((line) => line.trim() !== ""));
+  const cells = room ? room.rows * room.cols : 0;
+  let text = displaySafe(lines[shownIndex].trim(), Math.max(LABEL_MAX, cells));
+  if (incomplete && !text.endsWith("…")) text += "…";
+  const titleLines = lines.slice(0, TITLE_LINES).map((line) => displaySafe(line, TITLE_LINE_MAX));
+  if (lines.length > TITLE_LINES) {
+    titleLines.push(`… and ${lines.length - TITLE_LINES} more lines`);
+  }
+  const rest = room
+    ? lines
+        .slice(shownIndex + 1, shownIndex + Math.max(1, room.rows))
+        .map((line) => displaySafe(line, Math.max(TITLE_LINE_MAX, cells)))
+    : titleLines.slice(shownIndex + 1, TITLE_LINES);
+  if (incomplete) titleLines.push("(the shell reported only part of this command)");
+  return { text, moreLines: lines.length - 1, rest, title: titleLines.join("\n") };
+}
+
+/** How a command ended, in words: what its status rail is called and what
+ * its tooltip says. "" for an entry that ran nothing. */
+export function statusText(block: BlockChromeEntry, now: number): string {
+  const { startedAt, endedAt } = block.meta;
+  // A command that took no time to speak of is not timed.
+  const took =
+    startedAt != null && endedAt != null && endedAt - startedAt >= 1000
+      ? formatDuration(endedAt - startedAt)
+      : null;
+  switch (block.status) {
+    case "running":
+      return startedAt != null && now - startedAt >= 1000
+        ? `Running for ${formatDuration(now - startedAt)}`
+        : "Running";
+    case "ok":
+      return took ? `Succeeded in ${took}` : "Succeeded";
+    case "failed":
+      return took
+        ? `Failed with exit status ${block.exitCode} after ${took}`
+        : `Failed with exit status ${block.exitCode}`;
+    case "unknown":
+      return "Ended. The shell did not report an exit status.";
+    default:
+      return "";
+  }
+}
+
+/** The exit status of a failed command as short text. "" otherwise. */
+export function exitTag(block: BlockChromeEntry): string {
+  return block.status === "failed" ? `exit ${block.exitCode}` : "";
+}
+
+/** A terminal of fewer columns is narrow: in a header's row there is room for
+ * the command and how it ended, not for where and when it ran. */
+export const NARROW_COLS = 40;
+
+/**
+ * What a header says beside the command: where it ran, how it ended, how long
+ * it took and when. A program chose the directory and the branch, so they
+ * pass the display filter.
+ */
+export function headerMeta(block: BlockChromeEntry, narrow: boolean, now: number): string[] {
+  const ended = exitTag(block);
+  if (narrow) return ended ? [ended] : [];
+  const { cwd, gitBranch, startedAt, endedAt } = block.meta;
+  const items = [displaySafe(headerPath(cwd), 80), displaySafe(gitBranch ?? "", 60), ended];
+  if (block.running) {
+    if (startedAt != null) items.push(formatDuration(now - startedAt));
+  } else if (block.entry === "command" && endedAt != null) {
+    if (startedAt != null) items.push(formatDuration(endedAt - startedAt));
+    items.push(formatBlockTime(endedAt));
+  }
+  return items.filter((item) => item !== "");
+}
+
+/** Whether the last `cells` cells of a row are blank, so that text drawn
+ * over them hides nothing. */
+export function tailBlank(grid: GridReader, row: number, cells: number): boolean {
+  if (cells <= 0 || cells > grid.cols) return false;
+  return grid.rowText(row, grid.cols - cells) === "";
+}
+
+export type BlockActionId = "copyCommand" | "copyOutput" | "shareBlock" | "rerun";
+
+export interface BlockAction {
+  id: BlockActionId;
+  label: string;
+  /** Why it cannot be used now; null: it can. */
+  blocked: string | null;
+}
+
+export interface BlockActions {
+  items: BlockAction[];
+  /** Said once, where actions are missing because the command is not known. */
+  note: string | null;
+}
+
+/**
+ * What can be done with a block, for its buttons and its menu. An action on
+ * the command's text exists only where the text is known, which it never is
+ * in a session whose shell cannot prove its marks.
+ */
+export function blockActions(block: BlockChromeEntry): BlockActions {
+  if (block.entry === "live") return { items: [], note: null };
+  const known = block.commandText.trim() !== "";
+  const items: BlockAction[] = [];
+  if (known) items.push({ id: "copyCommand", label: "Copy command", blocked: null });
+  if (block.entry !== "command") return { items, note: null };
+  const noOutput = block.running
+    ? "The command is still running."
+    : block.outputText === ""
+      ? "This command printed nothing."
+      : null;
+  items.push({ id: "copyOutput", label: "Copy output", blocked: noOutput });
+  if (known) {
+    items.push({
+      id: "shareBlock",
+      label: "Share block",
+      blocked: block.running ? "The command is still running." : null,
+    });
+    items.push({ id: "rerun", label: "Re-run", blocked: block.rerunBlocked });
+  }
+  return {
+    items,
+    note: known
+      ? null
+      : "The shell did not say which command ran here, so it cannot be copied or run again.",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// What is drawn where.
+
+export interface ChromeView {
+  /** First and last row on screen. */
+  viewportStart: number;
+  viewportEnd: number;
+  /** Row the cursor is on in the normal screen. */
+  cursorRow: number;
+  grid: GridReader;
+  /** A full-screen program owns the session. */
+  screenApp: boolean;
+}
+
+export function chromeViewOf(terminal: Terminal, screenApp: boolean): ChromeView {
+  const active = terminal.buffer.active;
+  const normal = terminal.buffer.normal;
+  return {
+    viewportStart: active.viewportY,
+    viewportEnd: active.viewportY + terminal.rows - 1,
+    cursorRow: normal.baseY + normal.cursorY,
+    grid: gridOf(terminal),
+    screenApp: screenApp || active.type !== "normal",
+  };
+}
+
+export interface BlockChrome {
+  blockId: string;
+  /**
+   * Rows replaced by one opaque element. "header": a command's header.
+   * "blank": a prompt that was left empty. "live": the prompt being typed at.
+   */
+  cover: { kind: "header" | "blank" | "live"; firstRow: number; lastRow: number } | null;
+  /** Rows the status rail in the gutter runs along. It hides no cell. */
+  rail: { firstRow: number; lastRow: number } | null;
+}
+
+/**
+ * Everything the overlay draws for a snapshot, oldest block first.
+ *
+ * Rows are replaced only where a shell that proved who it is said its prompt
+ * is, and only while those rows still read as they did then. A row that
+ * merely looks like a prompt is output: a nested shell after `sudo -i`,
+ * `docker exec` or `ssh`, a pasted transcript, a row drawn by a shell that
+ * cannot prove anything.
+ *
+ * - Nothing is drawn while a full-screen program owns the session.
+ * - While a command runs nothing is drawn below its own header.
+ * - The row the cursor is on belongs to the live prompt only.
+ * - The live prompt is replaced because the prompt box shows what is typed at
+ *   it. Rows the box does not show stay: the earlier lines of a command of
+ *   several lines, what a program left running printed, a question the shell
+ *   asks before it runs a line.
+ * - A block whose rows were drawn over by something newer gets nothing.
+ */
+export function planChrome(view: ChromeView, snapshot: BlockChromeSnapshot): BlockChrome[] {
+  if (view.screenApp) return [];
+  const planned: BlockChrome[] = [];
+  // Rows from here down belong to something newer than the block looked at.
+  let floor = Number.POSITIVE_INFINITY;
+  for (let i = snapshot.blocks.length - 1; i >= 0; i--) {
+    const block = snapshot.blocks[i];
+    if (block.promptLine < 0 || block.promptLine >= floor) continue;
+    const item = planBlock(view, snapshot, block, floor);
+    floor = block.promptLine;
+    if (item) planned.push(item);
+  }
+  return planned.reverse();
+}
+
+function planBlock(
+  view: ChromeView,
+  snapshot: BlockChromeSnapshot,
+  block: BlockChromeEntry,
+  floor: number,
+): BlockChrome | null {
+  const first = block.promptLine;
+  const screenRows = view.viewportEnd - view.viewportStart + 1;
+  if (first > view.viewportEnd) return null;
+
+  if (block.entry === "live") {
+    if (!block.verified || !block.coverable || snapshot.uncoverLivePrompt) return null;
+    if (!block.regionLogical) return null;
+    const promptEnd = verifyRegion(view.grid, first, block.regionLogical, true);
+    if (promptEnd === null || view.cursorRow < promptEnd) return null;
+    if (view.cursorRow < view.viewportStart || view.cursorRow - first >= screenRows) return null;
+    // Between the prompt and the cursor there is nothing but the typed line.
+    for (let row = promptEnd + 1; row <= view.cursorRow; row++) {
+      if (!lineContinues(view.grid, row)) return null;
+    }
+    return {
+      blockId: block.id,
+      cover: { kind: "live", firstRow: first, lastRow: view.cursorRow },
+      rail: null,
+    };
+  }
+
+  let last = Math.min(block.endLine, floor - 1);
+  if (last < view.viewportStart) return null;
+  let regionEnd: number | null = null;
+  if (block.regionLogical) {
+    regionEnd = verifyRegion(view.grid, first, block.regionLogical);
+    // The rows no longer show this block's prompt and command.
+    if (regionEnd === null) return null;
+  }
+  const cursorInside = (to: number): boolean => view.cursorRow >= first && view.cursorRow <= to;
+  if (!block.running && cursorInside(last)) last = view.cursorRow - 1;
+  if (last < view.viewportStart || last < first) return null;
+
+  let cover: BlockChrome["cover"] = null;
+  if (
+    block.verified &&
+    block.coverable &&
+    regionEnd !== null &&
+    regionEnd <= last &&
+    !cursorInside(regionEnd) &&
+    regionEnd - first < screenRows
+  ) {
+    const empty = block.entry === "promptOnly" && block.commandText === "";
+    cover = { kind: empty ? "blank" : "header", firstRow: first, lastRow: regionEnd };
+  }
+  let rail: BlockChrome["rail"] = null;
+  if (block.entry === "command") {
+    // While the command runs, nothing below its own prompt rows.
+    const railEnd = block.running ? Math.min(regionEnd ?? block.commandLine, last) : last;
+    if (railEnd >= first && !(block.running && cursorInside(railEnd))) {
+      rail = { firstRow: first, lastRow: railEnd };
+    }
+  }
+  if (!cover && !rail) return null;
+  return { blockId: block.id, cover, rail };
 }

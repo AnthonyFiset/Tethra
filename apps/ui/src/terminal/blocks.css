@@ -1,0 +1,191 @@
+/*
+ * Block chrome the overlay draws beside and over terminal rows.
+ *
+ * Colours are theme tokens. Sizes that must match the terminal's cells are
+ * measured by the overlay and arrive as --block-row-h (one row's height) and
+ * --block-rows (rows a header replaces).
+ */
+
+/* A header over a prompt region. Its first line sits on the region's first
+   row; a command of several lines continues on the rows below. */
+.tethra-block-overlay-header.is-region {
+  align-items: flex-start;
+  line-height: var(--block-row-h);
+  background: var(--terminal-bg);
+}
+
+/* In a narrow terminal the command has the whole row: its buttons are drawn
+   over the end of it while the pointer or the focus is there. */
+.tethra-block-overlay-header.is-region.is-narrow {
+  padding-right: 4px;
+}
+
+.tethra-block-overlay-header.is-region .tethra-block-header-meta-line {
+  line-height: var(--block-row-h);
+}
+
+.tethra-block-overlay-header.is-region .tethra-block-header-cmd {
+  align-items: flex-start;
+}
+
+.tethra-block-overlay-header.is-region .tethra-block-header-prompt {
+  line-height: var(--block-row-h);
+}
+
+.tethra-block-overlay-header.is-region .tethra-block-header-cmd-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--block-rows, 1);
+  line-clamp: var(--block-rows, 1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: var(--block-row-h);
+}
+
+/* How many lines of the command the header does not show. Plain text: it is
+   a fact about the command, not a state. */
+.tethra-block-header-more {
+  flex-shrink: 0;
+  color: var(--color-fg-subtle);
+  font-size: 10.5px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+/* A prompt that was left without running anything. */
+.tethra-block-header-prompt.is-none {
+  color: var(--color-fg-subtle);
+}
+
+.tethra-block-overlay-header.is-idle .tethra-block-header-cmd-text {
+  color: var(--color-fg-muted);
+  font-weight: 400;
+}
+
+/* An action that cannot be used now stays in reach so its reason can be read. */
+.tethra-block-action-btn.is-blocked {
+  color: var(--color-fg-subtle);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.tethra-block-action-btn.is-blocked:hover {
+  color: var(--color-fg-subtle);
+  background: transparent;
+}
+
+/* The header's buttons are found with the keyboard too, not only on hover.
+   The header cuts off what reaches past its rows: a button is no taller than
+   the row, and its focus ring lies inside it. */
+.tethra-block-chrome-group:focus-within .tethra-block-actions-cluster {
+  opacity: 1;
+}
+
+.tethra-block-actions-cluster {
+  height: var(--block-row-h);
+}
+
+.tethra-block-action-btn {
+  max-height: 100%;
+}
+
+.tethra-block-action-btn:focus-visible {
+  outline-offset: -2px;
+}
+
+/*
+ * The status rail: a line in the terminal's left padding along a command's
+ * rows. Its colour says how the command ended and its shape says it again
+ * (dotted: the shell did not say). It is a button: it opens the block's menu.
+ */
+.tethra-block-rail {
+  position: absolute;
+  box-sizing: border-box;
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-subtle);
+  opacity: 0.6;
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 3;
+  transition: opacity 120ms ease;
+}
+
+.tethra-block-rail::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.tethra-block-rail.is-ok {
+  color: var(--color-success);
+}
+
+.tethra-block-rail.is-failed {
+  color: var(--color-danger);
+  opacity: 1;
+}
+
+.tethra-block-rail.is-running {
+  color: var(--color-accent);
+  opacity: 1;
+}
+
+.tethra-block-rail.is-unknown::before {
+  width: 0;
+  border-radius: 0;
+  background: none;
+  border-left: 2px dotted currentColor;
+}
+
+.tethra-block-rail:hover,
+.tethra-block-rail:focus-visible {
+  opacity: 1;
+}
+
+.tethra-block-rail:hover::before,
+.tethra-block-rail:focus-visible::before {
+  left: 3px;
+  width: 4px;
+}
+
+.tethra-block-rail.is-unknown:hover::before,
+.tethra-block-rail.is-unknown:focus-visible::before {
+  left: 3px;
+  width: 0;
+  border-left-width: 4px;
+}
+
+/* A failed command's exit status, where no header says it: a dot and plain
+   text at the end of the command's row, over cells that are blank. */
+.tethra-block-status-tag {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-muted);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.tethra-block-status-tag::before {
+  content: "";
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-danger);
+}

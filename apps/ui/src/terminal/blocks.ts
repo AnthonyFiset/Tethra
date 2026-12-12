@@ -9,32 +9,79 @@ import {
   resetTuiState,
 } from "./registry";
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
+import {
+  PROMPT_MAX_ROWS,
+  beforeRightPrompt,
+  chromeViewOf,
+  gridOf,
+  hasLineBreak,
+  joinOutput,
+  placeCommand,
+  planChrome,
+  regionText,
+  rightPromptAt,
+  screenInput,
+  topOfLines,
+  typedLine,
+  verifyRegion,
+  type BlockChrome,
+  type LabelSource,
+  type Placement,
+  type RightPrompt,
+} from "./blockModel";
+
+// The block model. A block is one command of the shell: the rows of its
+// prompt and typed line, its output, its exit status. Everything is driven by
+// the marks the shell hooks send (prompt start, end of prompt, command start,
+// command end); the screen is read only at positions those marks gave.
+//
+// Two kinds of session exist and they are treated differently on purpose.
+//
+// Verified: the hooks are version 2 and every mark carries the session's
+// key, so the marks really come from the shell. Its prompt-start mark says so
+// (`integration`), its command-start mark carries the command line
+// (`command`). Such a block gets a label (the shell's own text) and its
+// prompt rows may be replaced by a header.
+//
+// Unverified: anything else, including every session started by a version of
+// the app that shipped the first hooks. Any program can print these marks.
+// Such a block keeps its rows and its exit status, and nothing more: no row
+// is replaced, no label is shown, no command can be inserted from it.
+
+/** What the shell reported with a command start (verified sessions only). */
+export interface ShellCommandReport {
+  text: string;
+  /** Cut at the hook's length limit. */
+  truncated: boolean;
+  /** Only part of the line (bash could report just its first command). */
+  partial: boolean;
+  /** Reported after the command ran, at the next prompt. */
+  late: boolean;
+}
+
+/** What a version 2 hook says about itself at a prompt start (verified
+ * sessions only). */
+export interface ShellIntegrationReport {
+  version: number;
+  shell: string;
+  /** Whether the shell's line editor has bracketed paste on at this prompt. */
+  bracketed_paste: boolean | null;
+}
+
+/** What comes with a mark besides its phase and exit status. */
+export interface BlockPhaseDetail {
+  command?: ShellCommandReport | null;
+  integration?: ShellIntegrationReport | null;
+  /** When the mark arrived (ms since the epoch). */
+  at?: number;
+}
 
 interface BlockMeta {
   cwd?: string;
   gitBranch?: string;
-  startedAt: number;
+  /** null: the command was reported after it ran, its start is not known. */
+  startedAt: number | null;
   endedAt?: number;
-}
-
-interface FinishedBlock {
-  id: string;
-  prompt: IMarker;
-  command: IMarker;
-  end: IMarker;
-  /** commandText came from the input box — authoritative, skip heuristics. */
-  fromInput?: boolean;
-  commandText: string;
-  outputText: string;
-  exitCode: number | null;
-  meta: BlockMeta;
-  lineCount: number;
-}
-
-interface ActiveBlock {
-  prompt: IMarker;
-  command: IMarker;
-  meta: BlockMeta;
 }
 
 interface SessionBlockContext {
@@ -45,46 +92,182 @@ interface SessionBlockContext {
   onJumpToAgent?: () => void;
 }
 
+type CycleState = "idle" | "prompt" | "input" | "running";
+
+interface EndOfPrompt {
+  marker: IMarker;
+  col: number;
+  /** "exact": the mark arrived there. "sampled": where the cursor came to
+   * rest (the mark outran the prompt text, as it does through tmux). */
+  quality: "exact" | "sampled";
+}
+
+interface Block {
+  id: string;
+  kind: "command" | "promptOnly";
+  verified: boolean;
+  /** The label, and the text every action uses. "" when not known. */
+  command: string;
+  /** What the shell reported, kept when the screen showed something else. */
+  shellText: string | null;
+  source: LabelSource;
+  incomplete: boolean;
+  late: boolean;
+  exitCode: number | null;
+  running: boolean;
+  cwd: string | undefined;
+  branch: string | undefined;
+  startedAt: number | null;
+  endedAt: number | null;
+  /** First row of the prompt region. */
+  a: IMarker;
+  aCol: number;
+  /** Rows of the prompt region when it was placed. */
+  regionRows: number;
+  /** Text of the prompt region, to recognise its rows later. */
+  regionLogical: string[] | null;
+  /** The prompt region may be replaced by one element. */
+  coverable: boolean;
+  /** First row of the output. */
+  out: IMarker | null;
+  /** Where the output ended. */
+  d: IMarker | null;
+  dCol: number;
+  outputText: string;
+  /**
+   * What an unverified session's command probably is (the line the prompt
+   * box submitted, or a guess from the screen). Only ever used to decide
+   * whether a full-screen program or an agent is running. Never shown.
+   */
+  hint: string;
+  /** The command start arrived before all of the line it runs was on screen:
+   * what was read of that line may be only its beginning. */
+  ahead: boolean;
+  /** What placement reads, kept while it may be tried again. */
+  anchors: {
+    b: { marker: IMarker; col: number } | null;
+    c: IMarker | null;
+    prompt: string[] | null;
+    right: RightPrompt | null;
+    cut: boolean;
+  } | null;
+  rule: Placement["rule"];
+  disagrees: boolean;
+  settle: { until: number; left: number } | null;
+}
+
+interface LiveCycle {
+  verified: boolean;
+  integration: ShellIntegrationReport | null;
+  /** First row of the prompt. */
+  a: IMarker;
+  aCol: number;
+  /** A block owns `a` now. */
+  aTaken: boolean;
+  /** No prompt start was seen: `a` is the row the command started on. */
+  unanchored: boolean;
+  b: EndOfPrompt | null;
+  /** The end-of-prompt mark came but its position could not be used; the
+   * cursor is sampled while the prompt is drawn, until the user types. */
+  bPending: boolean;
+  bAt: number;
+  /** The first of those marks came where the prompt's text had yet to come. */
+  bEarly: boolean;
+  inputSeqAtB: number;
+  typedAhead: boolean;
+  /** What the prompt reads, up to its end (see `regionText`); null while that
+   * is not known, or when it is blank. */
+  promptText: string[] | null;
+  /** Lines from the prompt-start mark to the end of the prompt; 0 while the
+   * end is not known. */
+  promptLines: number;
+  /** Rows below the marks that turned out not to be the prompt's. */
+  passed: number;
+  /** Those rows are the rest of the output before the marks. */
+  outran: boolean;
+  redraws: number;
+  startedAt: number;
+  /** The command this cycle started, while it runs. */
+  block: Block | null;
+}
+
+interface PendingPhase {
+  phase: TerminalBlockPhase;
+  exitCode: number | null;
+  command: ShellCommandReport | null;
+  integration: ShellIntegrationReport | null;
+  at: number;
+}
+
 interface BlockTracker {
-  open: {
-    promptStart?: IMarker;
-    commandStart?: IMarker;
-    outputStart?: IMarker;
-    commandText?: string;
-    /** commandText came from the input box (authoritative, skip dup guards). */
-    commandFromInput?: boolean;
-    outputText?: string;
-    meta?: BlockMeta;
-  };
-  pending: Array<{ phase: TerminalBlockPhase; exitCode: number | null }>;
-  finished: FinishedBlock[];
-  active?: ActiveBlock;
+  state: CycleState;
+  live: LiveCycle | null;
+  /** Where the last command ended, until the next prompt starts. */
+  posD: { marker: IMarker; col: number } | null;
+  /** Finished commands and prompts left without a command, oldest first. */
+  blocks: Block[];
+  pending: PendingPhase[];
   context: SessionBlockContext;
   onRerun?: (command: string) => void;
   nextId: number;
-  /** When true, leave the live PS1 uncovered (input-box mirror failed). */
+  /** When true, leave the live prompt uncovered (input-box mirror failed). */
   uncoverLivePrompt: boolean;
+  /** Counts prompts, to tie a submitted line to the prompt it was typed at. */
+  cycle: number;
+  hints: Array<{ text: string; at: number; cycle: number }>;
+  /** Counts the user's own input; see `noteUserInput`. */
+  inputSeq: number;
+  inputReported: boolean;
+  /** Some of it came before the prompt that is awaited: the shell draws it
+   * behind that prompt, unless the command that runs reads it. */
+  typedAhead: boolean;
+  /** What the app knew of the pane before any mark arrived. */
+  seed: { state: "prompt" | "running" | "tui"; command?: string } | null;
+  /** A mark was applied: the shell has spoken. */
+  marksSeen: boolean;
+  /** How many lines the last prompts took, newest last (see `promptHeight`). */
+  promptLines: { shell: string; counts: number[] };
+  /** The right prompt, as it was last seen beside a prompt. */
+  right: RightPrompt | null;
+  /** Finished commands whose rows show another text than the shell reported. */
+  disagreements: number;
 }
 
 export type BlockChromeEntry = {
   id: string;
   kind: "active" | "ok" | "failed";
+  /** What the entry is: a command, a prompt that was left without running
+   * anything, or the prompt being typed at. */
+  entry: "command" | "promptOnly" | "live";
   /**
-   * Active block whose command has not started running yet (no OSC 133;C).
-   * The user is composing in the input box — the overlay must not echo the
-   * typed text into a header, only blank the raw PS1 row.
+   * How it ended. "unknown": it ended and the shell did not say how.
+   * "none": nothing ran.
    */
+  status: "running" | "ok" | "failed" | "unknown" | "none";
+  /** The live prompt: nothing has started running yet. */
   composing?: boolean;
-  /** OSC 133;A prompt row — header anchors here. */
+  running: boolean;
+  /** The shell proved who it is and said where its prompt ends. Only then
+   * is there a label, and only then may rows be replaced. */
+  verified: boolean;
+  /** First row of the block: where its prompt starts. Negative when its
+   * rows are gone. */
   promptLine: number;
-  /**
-   * OSC 133;B command row when known. The styled header covers
-   * [promptLine, commandLine] so the raw PS1 never shows beside the
-   * Warp command line.
-   */
+  /** Last row of the prompt and typed line. */
   commandLine: number;
+  /** Last row of the block (the cursor row while it runs). */
   endLine: number;
+  /** The label and the text of every action; "" when not known. */
   commandText: string;
+  source: LabelSource;
+  /** The label is not the whole command. */
+  incomplete: boolean;
+  /** Rows promptLine..commandLine may be replaced by one element. */
+  coverable: boolean;
+  /** Text of those rows when they were placed (see `regionText`). */
+  regionLogical: string[] | null;
+  /** Why the command cannot be inserted at the prompt again; null: it can. */
+  rerunBlocked: string | null;
   outputText: string;
   exitCode: number | null;
   meta: BlockMeta;
@@ -92,15 +275,22 @@ export type BlockChromeEntry = {
 };
 
 export type BlockChromeSnapshot = {
+  sessionId: string;
   blocks: BlockChromeEntry[];
   context: SessionBlockContext;
-  onRerun?: (command: string) => void;
   /** Active live prompt should not be covered (mirror fallback). */
   uncoverLivePrompt: boolean;
-  /** A command is executing (OSC 133 C seen, no D) — the app owns the
-   * screen: no blanking, no text-matched covers (TUI rows fake prompts). */
+  /** A command is executing (command start seen, no end yet). */
   running: boolean;
 };
+
+const MAX_COMMAND_BLOCKS = 80;
+const MAX_PROMPT_ONLY = 40;
+/** Prompts remembered to tell how tall a prompt is. */
+const PROMPT_SAMPLES = 5;
+const SETTLE_TRIES = 4;
+const SETTLE_MS = 250;
+const HINT_MAX_AGE_MS = 30_000;
 
 const trackers = new Map<string, BlockTracker>();
 const blockListeners = new Map<string, Set<() => void>>();
@@ -109,12 +299,24 @@ function ensure(sessionId: string): BlockTracker {
   let tracker = trackers.get(sessionId);
   if (!tracker) {
     tracker = {
-      open: {},
+      state: "idle",
+      live: null,
+      posD: null,
+      blocks: [],
       pending: [],
-      finished: [],
       context: {},
       nextId: 0,
       uncoverLivePrompt: false,
+      cycle: 0,
+      hints: [],
+      inputSeq: 0,
+      inputReported: false,
+      typedAhead: false,
+      seed: null,
+      marksSeen: false,
+      promptLines: { shell: "", counts: [] },
+      right: null,
+      disagreements: 0,
     };
     trackers.set(sessionId, tracker);
   }
@@ -152,7 +354,8 @@ export function notifyTuiChange(sessionId: string): void {
  *   or a classic full-screen program (vim, htop, less…) — under tmux with
  *   the alternate screen disabled those never reach xterm's alt buffer,
  * - DEC 2026 synchronized output or mouse tracking seen since the last
- *   shell prompt.
+ *   shell prompt,
+ * - the app said so before any mark arrived (`seedPromptState`).
  *
  * Deliberately NOT a signal: cursor hidden (`?25l`). npm/cargo/pip hide it
  * for progress bars, and toggling the prompt panel on every build would be
@@ -161,16 +364,43 @@ export function notifyTuiChange(sessionId: string): void {
 export function sessionScreenApp(sessionId: string): boolean {
   const terminal = getTerminalInstance(sessionId);
   if (terminal?.buffer.active.type === "alternate") return true;
+  if (trackers.get(sessionId)?.seed?.state === "tui") return true;
   const tui = getTuiState(sessionId);
   if (!tui) return false;
   if (tui.agentLaunched || tui.sync || tui.mouse) return true;
   return sessionRunsScreenCommand(sessionId);
 }
 
-function markerLine(marker: IMarker | undefined): number | undefined {
-  if (!marker || marker.isDisposed) return undefined;
+function lineOf(marker: IMarker | null | undefined): number | null {
+  if (!marker || marker.isDisposed) return null;
   return marker.line;
 }
+
+function cursorOf(terminal: Terminal): { row: number; col: number } {
+  const buf = terminal.buffer.normal;
+  return { row: buf.baseY + buf.cursorY, col: buf.cursorX };
+}
+
+/**
+ * A marker on `row` of the normal screen. While the alternate screen is
+ * shown no row of the normal screen can be marked: the marker comes back
+ * disposed, so whatever it anchors has no rows and is not drawn.
+ */
+function markerAt(terminal: Terminal, row: number): IMarker {
+  const active = terminal.buffer.active;
+  if (active.type !== "normal") {
+    const dead = terminal.registerMarker(0);
+    dead.dispose();
+    return dead;
+  }
+  return terminal.registerMarker(row - (active.baseY + active.cursorY));
+}
+
+// ---------------------------------------------------------------------------
+// Unverified sessions only: reading the shell's line and guessing the
+// running program from the screen. An old hook does not say where its prompt
+// ends or what it ran, so these read prompt-shaped rows. Nothing here ever
+// becomes a label or decides which rows are replaced.
 
 /** Glyphs that commonly terminate a PS1 before the typed command. */
 const PS1_END_CHARS = "$#%>❯➢➤›»⟩〉➜⇒→▶↵";
@@ -234,11 +464,6 @@ function looksLikePromptLine(raw: string): boolean {
   return false;
 }
 
-/** @deprecated use looksLikePromptLine — kept as alias for call sites. */
-function lineHasPs1(raw: string): boolean {
-  return looksLikePromptLine(raw);
-}
-
 /**
  * Strip a common PS1 prefix. Handles root@host:~# , user@host$ , ornament paths.
  */
@@ -289,87 +514,128 @@ function isPlausibleCommandText(stripped: string): boolean {
   return true;
 }
 
-/**
- * Command text from the prompt/command marker line only —
- * never from the output region.
- */
-function extractCommandLine(
-  terminal: Terminal,
-  command: IMarker | undefined,
-  prompt: IMarker | undefined,
-): string {
-  const lineNo = markerLine(command) ?? markerLine(prompt);
-  if (lineNo == null) return "";
-  const raw =
-    terminal.buffer.active.getLine(lineNo)?.translateToString(true) ?? "";
-  // Defense: markers that drifted onto output rows have no PS1.
-  if (!lineHasPs1(raw)) return "";
+/** The nearest row at or above the cursor that reads like a prompt with a
+ * command after it. */
+function guessCommandAboveCursor(terminal: Terminal): string {
+  const buf = terminal.buffer.normal;
+  const cursor = buf.baseY + buf.cursorY;
+  for (let y = cursor; y >= Math.max(0, cursor - 6); y--) {
+    const guess = guessCommandOnRow(terminal, y);
+    if (guess) return guess;
+  }
+  return "";
+}
+
+function guessCommandOnRow(terminal: Terminal, row: number): string {
+  const raw = terminal.buffer.normal.getLine(row)?.translateToString(true) ?? "";
+  if (!raw.trim() || !looksLikePromptLine(raw)) return "";
   const stripped = stripPs1(raw).trim();
   return isPlausibleCommandText(stripped) ? stripped : "";
 }
 
 /**
- * Walk up from the cursor to find the PS1 row that holds the command.
- * At OSC 133;C (preexec) the command is almost always on the previous line.
- * Never accept a bare output row (e.g. a single "test" dir from ls) even when
- * it sits next to the cursor — that made remote headers show ❯ test.
+ * The line the prompt box just submitted. In a session whose hook reports no
+ * version this is the only word on what is about to run, and it is used for
+ * one thing: deciding whether a full-screen program or an agent is running.
+ * It is tied to the prompt it was typed at, never shown, and never inserted
+ * anywhere. Where the shell reports its command line, that text is used and
+ * this one is ignored.
  */
-/**
- * The command line the user submitted (Enter in the input box / live keys).
- * We OWN the editor, so this is the truth for the next command block —
- * buffer scanning at C-time raced tmux redraws and misattributed blocks
- * (every apt block labeled "ls -a" in the field).
- */
-const submittedCommands = new Map<
-  string,
-  Array<{ text: string; at: number }>
->();
-
-export function noteSubmittedCommand(sessionId: string, text: string): void {
+export function noteSubmittedCommand(
+  sessionId: string,
+  text: string,
+  options?: { replaceLast?: boolean },
+): void {
   const t = text.trim();
   if (!t) return;
-  const queue = submittedCommands.get(sessionId) ?? [];
-  queue.push({ text: t, at: Date.now() });
-  // Bound the queue — submissions are consumed by upcoming 133;C marks.
-  // Generous: pasting a multi-line script queues one entry per line.
-  while (queue.length > 32) queue.shift();
-  submittedCommands.set(sessionId, queue);
+  const tracker = ensure(sessionId);
+  const atPrompt = tracker.state === "prompt" || tracker.state === "input";
+  const entry = { text: t, at: Date.now(), cycle: atPrompt ? tracker.cycle : tracker.cycle + 1 };
+  if (options?.replaceLast && tracker.hints.length > 0) {
+    tracker.hints[tracker.hints.length - 1] = entry;
+  } else {
+    tracker.hints.push(entry);
+  }
+  while (tracker.hints.length > 32) tracker.hints.shift();
 }
 
-function takeSubmittedCommand(sessionId: string): string | null {
-  const queue = submittedCommands.get(sessionId);
-  while (queue && queue.length > 0) {
-    const entry = queue.shift();
-    if (!entry) break;
-    // Stale submissions (Enter pressed long ago in another context) must
-    // not label an unrelated block.
-    if (Date.now() - entry.at <= 30_000) return entry.text;
+/** The oldest line submitted at the current prompt, if it is recent. */
+function takeHint(tracker: BlockTracker): string {
+  const now = Date.now();
+  const mine = tracker.hints.find(
+    (h) => h.cycle === tracker.cycle && now - h.at <= HINT_MAX_AGE_MS,
+  );
+  tracker.hints = tracker.hints.filter((h) => h.cycle > tracker.cycle);
+  return mine?.text ?? "";
+}
+
+/**
+ * The app reports here that the user typed, pasted or inserted something
+ * into the session. The end of a prompt that had to be sampled from the
+ * cursor is frozen from then on: the cursor no longer marks it.
+ */
+export function noteUserInput(sessionId: string): void {
+  const tracker = ensure(sessionId);
+  tracker.inputSeq += 1;
+  tracker.inputReported = true;
+  if (tracker.state !== "input") tracker.typedAhead = true;
+  if (tracker.live) tracker.live.bPending = false;
+}
+
+/** Whether the line after the prompt can still be empty: nothing was typed
+ * since the end-of-prompt mark. Until the app reports input, a short time
+ * after the mark stands in for that. */
+function lineUntouched(tracker: BlockTracker, live: LiveCycle): boolean {
+  if (tracker.inputReported) return tracker.inputSeq === live.inputSeqAtB;
+  return Date.now() - live.bAt <= SETTLE_MS;
+}
+
+/**
+ * The branch the registry holds for the session, without the fields a
+ * version 2 hook appends to its branch report (`;d=1` on a detached HEAD,
+ * `;cwd=` with the directory as a URL, `;k=` with the session's mark key).
+ * Where the registry keeps the whole string, nothing after the name may
+ * reach chrome, the key least of all.
+ * A version 2 hook also percent-encodes the name. Its prompts are the
+ * verified ones; elsewhere its fields tell it from the first hooks, which
+ * send the name as it is.
+ */
+function reportedBranch(sessionId: string, verified: boolean): string | undefined {
+  const raw = getTerminalGitBranch(sessionId);
+  if (!raw) return undefined;
+  const fields = /(?:;(?:d=1|cwd=[^;]*|k=[0-9a-fA-F]*))+$/.exec(raw);
+  const name = fields ? raw.slice(0, fields.index) : raw;
+  return (fields || verified ? percentDecoded(name) : name) || undefined;
+}
+
+/** `%XX` is one byte of UTF-8; a `%` not followed by two hex digits stays. */
+function percentDecoded(text: string): string {
+  if (!text.includes("%")) return text;
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  for (let i = 0; i < text.length; ) {
+    const hex = text[i] === "%" ? text.slice(i + 1, i + 3) : "";
+    if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+      bytes.push(Number.parseInt(hex, 16));
+      i += 3;
+      continue;
+    }
+    const ch = String.fromCodePoint(text.codePointAt(i) as number);
+    bytes.push(...encoder.encode(ch));
+    i += ch.length;
   }
-  return null;
+  return new TextDecoder().decode(Uint8Array.from(bytes));
 }
 
 /** QA introspection: what the phase handlers saw at application time. */
 const phaseLog: Array<Record<string, unknown>> = [];
-function recordPhaseLog(
-  terminal: Terminal,
+
+function recordPhase(
   phase: string,
-  found: { line: number; commandText: string } | null,
+  pos: { row: number; col: number },
+  state: CycleState,
 ): void {
-  const buf = terminal.buffer.active;
-  const cursorAbs = buf.baseY + buf.cursorY;
-  const rows: string[] = [];
-  for (let y = Math.max(0, cursorAbs - 6); y <= cursorAbs; y++) {
-    rows.push(
-      `${y}:${(buf.getLine(y)?.translateToString(true) ?? "").slice(0, 45)}`,
-    );
-  }
-  phaseLog.push({
-    phase,
-    cursorAbs,
-    baseY: buf.baseY,
-    found: found ? { line: found.line, cmd: found.commandText } : null,
-    rows,
-  });
+  phaseLog.push({ phase, row: pos.row, col: pos.col, state });
   if (phaseLog.length > 40) phaseLog.shift();
 }
 
@@ -381,56 +647,6 @@ export function getPhaseLog(): Array<Record<string, unknown>> {
 export function recordOpLog(kind: string, detail: string): void {
   phaseLog.push({ phase: kind, detail });
   if (phaseLog.length > 40) phaseLog.shift();
-}
-
-function findCommandAboveCursor(
-  terminal: Terminal,
-): { line: number; commandText: string } | null {
-  const buf = terminal.buffer.active;
-  const cursor = buf.baseY + buf.cursorY;
-  for (let y = cursor; y >= Math.max(0, cursor - 6); y--) {
-    const raw = buf.getLine(y)?.translateToString(true) ?? "";
-    if (!raw.trim()) continue;
-    if (!looksLikePromptLine(raw)) continue;
-    const stripped = stripPs1(raw).trim();
-    if (!isPlausibleCommandText(stripped)) continue;
-    return { line: y, commandText: stripped };
-  }
-  return null;
-}
-
-function markerAtLine(
-  terminal: Terminal,
-  absLine: number,
-): IMarker | undefined {
-  const cursor = terminal.buffer.active.baseY + terminal.buffer.active.cursorY;
-  const offset = absLine - cursor;
-  // Long-output commands (apt) put their PS1 row far above the cursor.
-  if (offset < -4000 || offset > 10) return undefined;
-  return terminal.registerMarker(offset) ?? undefined;
-}
-
-/**
- * First prompt-shaped row at or above `fromLine`. Between a command's end
- * and its PS1 row lie only output rows, so — once output has settled — this
- * is the command's own row. Used at commandEnd, where the buffer is
- * complete; scanning at C raced in-flight redraw bytes.
- */
-function findFirstPromptRowAbove(
-  terminal: Terminal,
-  fromLine: number,
-  maxUp = 2000,
-): { line: number; commandText: string } | null {
-  const buf = terminal.buffer.active;
-  for (let y = fromLine; y >= Math.max(0, fromLine - maxUp); y--) {
-    const raw = buf.getLine(y)?.translateToString(true) ?? "";
-    if (!raw.trim()) continue;
-    if (!looksLikePromptLine(raw)) continue;
-    const stripped = stripPs1(raw).trim();
-    if (!isPlausibleCommandText(stripped)) continue;
-    return { line: y, commandText: stripped };
-  }
-  return null;
 }
 
 export function subscribeBlockChanges(
@@ -478,63 +694,162 @@ export function getUncoverLivePrompt(sessionId: string): boolean {
 }
 
 /**
- * Read the shell's current input line (after PS1 through end of line).
- * Used to mirror completions / history into the bottom input box.
+ * What the app knows of a pane before its shell has sent any mark (a
+ * session attached while a command runs, a restored pane). It only answers
+ * "is something running here" until the first real mark replaces it; no
+ * block is drawn for it.
  */
-/** QA harness introspection — which mirror guard is active, marker rows. */
+export function seedPromptState(
+  sessionId: string,
+  seed: { state: "prompt" | "running" | "tui"; command?: string },
+): void {
+  const tracker = ensure(sessionId);
+  if (tracker.marksSeen) return;
+  tracker.seed = { state: seed.state, command: seed.command };
+  syncChrome(sessionId);
+}
+
+/**
+ * Whether something is running in the pane, for a close confirmation.
+ * "unknown": no mark and no seed has said anything yet. `command` is given
+ * only when the shell itself reported it, or the seed did.
+ */
+export function paneBusy(sessionId: string): {
+  state: "idle" | "running" | "tui" | "unknown";
+  command?: string;
+} {
+  const tracker = trackers.get(sessionId);
+  if (!tracker) return { state: "unknown" };
+  const seed = tracker.seed;
+  if (seed) {
+    if (seed.state === "prompt") return { state: "idle" };
+    return seed.command ? { state: seed.state, command: seed.command } : { state: seed.state };
+  }
+  if (tracker.state === "running") {
+    const block = tracker.live?.block;
+    const command = block?.verified ? (block.shellText ?? block.command).trim() : "";
+    const state = sessionScreenApp(sessionId) ? "tui" : "running";
+    return command ? { state, command } : { state };
+  }
+  if (!tracker.marksSeen) {
+    return sessionScreenApp(sessionId) ? { state: "tui" } : { state: "unknown" };
+  }
+  return { state: "idle" };
+}
+
+/** QA harness introspection: the model's state and what it would draw. */
 export function debugBlockState(sessionId: string): Record<string, unknown> {
   const tracker = trackers.get(sessionId);
   const terminal = getTerminalInstance(sessionId);
+  const live = tracker?.live ?? null;
+  const snapshot = getBlockChromeSnapshot(sessionId);
+  let chrome: BlockChrome[] = [];
+  if (terminal && snapshot) {
+    chrome = planChrome(chromeViewOf(terminal, sessionScreenApp(sessionId)), snapshot);
+  }
+  const describe = (block: Block) => ({
+    id: block.id,
+    kind: block.kind,
+    verified: block.verified,
+    command: block.command,
+    shellText: block.shellText,
+    source: block.source,
+    rule: block.rule,
+    exitCode: block.exitCode,
+    coverable: block.coverable,
+    row: lineOf(block.a),
+    regionRows: block.regionRows,
+    outRow: lineOf(block.out),
+    endRow: lineOf(block.d),
+  });
   return {
     hasTracker: Boolean(tracker),
-    hasActive: Boolean(tracker?.active),
     bufferType: terminal?.buffer.active.type,
-    promptLine: markerLine(tracker?.active?.prompt),
-    commandLine: markerLine(tracker?.active?.command),
-    promptDisposed: tracker?.active?.prompt.isDisposed,
-    commandDisposed: tracker?.active?.command.isDisposed,
-    openPrompt: markerLine(tracker?.open.promptStart),
-    openCommand: markerLine(tracker?.open.commandStart),
-    openOutput: markerLine(tracker?.open.outputStart),
-    finished: tracker?.finished.length,
-    pending: tracker?.pending.length,
-    finishedDetail: tracker?.finished.map((b) => ({
-      cmd: b.commandText,
-      promptLine: markerLine(b.prompt) ?? null,
-      endLine: markerLine(b.end) ?? null,
-      exit: b.exitCode,
-    })),
+    state: tracker?.state,
+    verified: live?.verified ?? null,
+    hookVersion: live?.integration?.version ?? null,
+    shell: live?.integration?.shell ?? null,
+    live: live
+      ? {
+          aRow: lineOf(live.a),
+          aCol: live.aCol,
+          bRow: lineOf(live.b?.marker),
+          bCol: live.b?.col ?? null,
+          bQuality: live.b?.quality ?? (live.bPending ? "pending" : "none"),
+          redraws: live.redraws,
+        }
+      : null,
+    running: live?.block ? describe(live.block) : null,
+    blocks: tracker?.blocks.map(describe) ?? [],
+    finished: tracker?.blocks.filter((b) => b.kind === "command").length ?? 0,
+    finishedDetail: (tracker?.blocks ?? [])
+      .filter((b) => b.kind === "command")
+      .map((b) => ({
+        cmd: b.command,
+        promptLine: lineOf(b.a),
+        endLine: lineOf(b.d),
+        exit: b.exitCode,
+      })),
+    pending: tracker?.pending.length ?? 0,
+    seed: tracker?.seed ?? null,
+    disagreements: (tracker?.disagreements ?? 0) + (live?.block?.disagrees ? 1 : 0),
+    chrome,
   };
 }
 
+/** The end of the prompt, when the mirror may read the typed line from it. */
+function mirrorOrigin(tracker: BlockTracker, live: LiveCycle): { row: number; col: number } | null {
+  if (!live.verified || !live.b) return null;
+  if (tracker.state !== "prompt" && tracker.state !== "input") return null;
+  // A sampled position is only as good as the report that nothing was typed.
+  if (live.b.quality === "sampled" && !tracker.inputReported) return null;
+  const row = lineOf(live.b.marker);
+  return row === null ? null : { row, col: live.b.col };
+}
+
+/**
+ * Read the shell's current input line (after the prompt through end of
+ * line). Used to mirror completions / history into the bottom input box.
+ *
+ * Where the shell marked the end of its prompt, the line is what follows
+ * that position. Otherwise (an old hook, a later line of a multi-line
+ * buffer, a history search) the cursor's row is read and a prompt-shaped
+ * prefix is stripped from it.
+ */
 export function readActiveShellInputLine(sessionId: string): string | null {
   const tracker = trackers.get(sessionId);
   const terminal = getTerminalInstance(sessionId);
-  if (!tracker?.active || !terminal) return null;
+  if (!tracker?.live || !terminal) return null;
   if (terminal.buffer.active.type === "alternate") return null;
-
-  const commandLine =
-    markerLine(tracker.active.command) ?? markerLine(tracker.active.prompt);
-
-  const buf = terminal.buffer.active;
+  const buf = terminal.buffer.normal;
   const cursorAbs = buf.baseY + buf.cursorY;
-  // Prefer the cursor's row when it's on/after the command marker. `clear`
-  // disposes the active block's markers — the live prompt is wherever the
-  // cursor is, so fall back to it instead of going dead until the next
-  // prompt (typing looked broken after clear: keys reached the shell but
-  // the input box mirrored nothing).
+
+  const grid = gridOf(terminal);
+  const { promptText } = tracker.live;
+  const aRow = lineOf(tracker.live.a);
+  const origin = mirrorOrigin(tracker, tracker.live);
+  // While something else stands where the prompt was (bash's history search
+  // writes its own there) the end of the prompt is the end of nothing.
+  const standing =
+    origin !== null &&
+    (promptText === null ||
+      (aRow !== null && verifyRegion(grid, aRow, promptText, true) === origin.row));
+  if (origin && standing) {
+    const line = typedLine(grid, origin, { row: cursorAbs, col: buf.cursorX }, tracker.right);
+    if (line !== null) return line;
+  }
+
+  const promptLine = lineOf(tracker.live.a);
+  // Prefer the cursor's row when it's on/after the prompt marker. `clear`
+  // disposes the markers — the live prompt is wherever the cursor is, so
+  // fall back to it instead of going dead until the next prompt.
   const lineNo =
-    commandLine == null
-      ? cursorAbs
-      : cursorAbs >= commandLine
-        ? cursorAbs
-        : commandLine;
+    promptLine == null ? cursorAbs : cursorAbs >= promptLine ? cursorAbs : promptLine;
   const bufLine = buf.getLine(lineNo);
   if (!bufLine) return null;
 
   // Trailing spaces are real input ("cd " before Tab) — read the untrimmed
-  // row and keep everything up to the cursor column. translateToString(true)
-  // ate the trailing space, which made Space look dead in the input box.
+  // row and keep everything up to the cursor column.
   const padded = bufLine.translateToString(false);
   const trimmedLen = padded.trimEnd().length;
   const upto =
@@ -558,128 +873,203 @@ export function readActiveShellInputLine(sessionId: string): string | null {
   return stripped + trailing;
 }
 
+/** Why a block's command cannot be inserted at the prompt; null: it can. */
+function rerunBlockedBy(tracker: BlockTracker, block: Block): string | null {
+  if (block.kind !== "command") return "Nothing ran here.";
+  if (!block.verified || block.command.trim() === "") {
+    return "The shell did not report this command.";
+  }
+  // A label read from the rows is whatever those rows show, and a program can
+  // leave text of its own beside what was typed. Only the shell's own report
+  // of a command goes back to the shell.
+  if (block.source === "screen") {
+    return "This text was read from the screen, not reported by the shell.";
+  }
+  if (block.incomplete) return "The shell reported only part of this command.";
+  const live = tracker.live;
+  const atPrompt = tracker.state === "prompt" || tracker.state === "input";
+  if (!live || !live.verified || !atPrompt) return "The shell is not at a prompt.";
+  // A line break in inserted text is an Enter unless the shell's editor has
+  // bracketed paste on. Only that prompt's own report counts.
+  if (hasLineBreak(block.command) && live.integration?.bracketed_paste !== true) {
+    return "This command has more than one line. Copy it and paste it instead.";
+  }
+  return null;
+}
+
+/**
+ * Insert a block's command at the prompt (it is not run: the user presses
+ * Enter). The one way a block's text reaches the shell: nothing is inserted
+ * from a session that cannot prove its marks, from a label read off the
+ * screen, from a partial report, while a command runs, or with a line break
+ * the shell would take as Enter.
+ */
+export function rerunBlock(sessionId: string, blockId: string): boolean {
+  const tracker = trackers.get(sessionId);
+  const block = tracker?.blocks.find((b) => b.id === blockId);
+  if (!tracker || !block || !tracker.onRerun) return false;
+  if (rerunBlockedBy(tracker, block) !== null) return false;
+  tracker.onRerun(block.command);
+  return true;
+}
+
+/**
+ * The finished blocks that something newer was drawn over. A row that is
+ * erased in place keeps its markers (`clear` inside tmux does that to the top
+ * row), so a prompt can stand where the prompt of an older block stood.
+ */
+function drawnOver(tracker: BlockTracker): Set<Block> {
+  const over = new Set<Block>();
+  let floor = lineOf(tracker.live?.a) ?? Number.POSITIVE_INFINITY;
+  for (let i = tracker.blocks.length - 1; i >= 0; i--) {
+    const row = lineOf(tracker.blocks[i].a);
+    if (row === null) continue;
+    if (row >= floor) over.add(tracker.blocks[i]);
+    else floor = row;
+  }
+  return over;
+}
+
+function entryOf(
+  tracker: BlockTracker,
+  block: Block,
+  cursorRow: number | undefined,
+  gone: { count: number; over: Set<Block> },
+): BlockChromeEntry {
+  const a = gone.over.has(block) ? null : lineOf(block.a);
+  let promptLine: number;
+  let commandLine: number;
+  let endLine: number;
+  if (a === null) {
+    // Its rows left the buffer (or the screen was wiped under it). The
+    // block stays in the list; unique negative rows keep it out of every
+    // drawing and row comparison.
+    promptLine = commandLine = endLine = -100000 - gone.count++;
+  } else {
+    promptLine = a;
+    commandLine = a + block.regionRows - 1;
+    const d = lineOf(block.d);
+    if (block.running) endLine = Math.max(commandLine, cursorRow ?? commandLine);
+    else if (block.kind === "promptOnly" || d === null) endLine = commandLine;
+    else endLine = Math.max(commandLine, block.dCol > 0 ? d : d - 1);
+  }
+  const failed = block.exitCode !== null && block.exitCode !== 0;
+  return {
+    id: block.id,
+    kind: block.running ? "active" : failed ? "failed" : "ok",
+    entry: block.kind,
+    status: block.running
+      ? "running"
+      : block.kind === "promptOnly"
+        ? "none"
+        : block.exitCode === null
+          ? "unknown"
+          : failed
+            ? "failed"
+            : "ok",
+    running: block.running,
+    verified: block.verified,
+    promptLine,
+    commandLine,
+    endLine,
+    commandText: block.command,
+    source: block.source,
+    incomplete: block.incomplete,
+    coverable: block.coverable,
+    regionLogical: block.regionLogical,
+    rerunBlocked: rerunBlockedBy(tracker, block),
+    outputText: block.outputText,
+    exitCode: block.exitCode,
+    meta: {
+      cwd: block.cwd,
+      gitBranch: block.branch,
+      startedAt: block.startedAt,
+      endedAt: block.endedAt ?? undefined,
+    },
+    lineCount: Math.max(1, endLine - promptLine + 1),
+  };
+}
+
 export function getBlockChromeSnapshot(
   sessionId: string,
 ): BlockChromeSnapshot | undefined {
   const tracker = trackers.get(sessionId);
   if (!tracker) return undefined;
-
-  const blocks: BlockChromeEntry[] = [];
-  const seenPromptLines = new Set<number>();
-  let disposedSeq = 0;
-
-  for (const block of tracker.finished) {
-    const commandText = block.commandText.trim();
-    // Bare Enter / empty commands never get chrome. Input-box commands are
-    // exact — heuristics (the directory-listing guard) must not veto them.
-    if (!commandText) continue;
-    if (!block.fromInput && !isPlausibleCommandText(commandText)) continue;
-
-    let promptLine = markerLine(block.prompt);
-    let commandLine = markerLine(block.command) ?? promptLine;
-    let endLine = markerLine(block.end);
-    if (promptLine == null || endLine == null) {
-      // Markers die mid-session: `clear` disposes them, and scroll-region
-      // output (apt/dpkg progress bars) deletes lines under them. Keep the
-      // block — the overlay can still anchor its header by exact command
-      // text match on a visible PS1 row. Unique negative sentinels keep
-      // dedup/sort/bounds harmless (apt blocks lost their headers while ls
-      // kept them — the "inconsistent" report).
-      const sentinel = -100000 - disposedSeq++;
-      promptLine = sentinel;
-      commandLine = sentinel;
-      endLine = sentinel;
-    }
-    if (seenPromptLines.has(promptLine)) continue;
-    seenPromptLines.add(promptLine);
-
+  const terminal = getTerminalInstance(sessionId);
+  const cursorRow = terminal ? cursorOf(terminal).row : undefined;
+  const live = tracker.live;
+  // `terminal.clear()` is followed by no byte: the prompt is found again here.
+  if (terminal && live) reanchorIfLost(terminal, tracker, live);
+  const gone = { count: 0, over: drawnOver(tracker) };
+  const blocks = tracker.blocks.map((b) => entryOf(tracker, b, cursorRow, gone));
+  if (live?.block) {
+    blocks.push(entryOf(tracker, live.block, cursorRow, gone));
+  } else if (live && cursorRow !== undefined) {
+    const a = lineOf(live.a);
+    // Where the shell marked the start of its prompt the live entry starts
+    // there. An old hook marks before the prompt is drawn, so its entry
+    // follows the cursor row, as it always did.
+    const first = live.verified && a !== null && a <= cursorRow ? a : cursorRow;
     blocks.push({
-      id: block.id,
-      kind: block.exitCode !== null && block.exitCode !== 0 ? "failed" : "ok",
-      promptLine,
-      commandLine: Math.max(promptLine, commandLine ?? promptLine),
-      endLine,
-      commandText,
-      outputText: block.outputText,
-      exitCode: block.exitCode,
-      meta: block.meta,
-      lineCount: block.lineCount,
+      id: "active",
+      kind: "active",
+      entry: "live",
+      status: "none",
+      composing: true,
+      running: false,
+      verified: live.verified,
+      promptLine: first,
+      commandLine: cursorRow,
+      endLine: cursorRow,
+      commandText: "",
+      source: "none",
+      incomplete: false,
+      // Its rows are replaced because the box shows what is typed there, so
+      // the box must know where the typed line starts.
+      coverable:
+        a !== null && live.aCol === 0 && live.promptText !== null && mirrorOrigin(tracker, live) !== null,
+      regionLogical: live.verified ? live.promptText : null,
+      rerunBlocked: "Nothing ran here.",
+      outputText: "",
+      exitCode: null,
+      meta: {
+        cwd: getTerminalCwd(sessionId),
+        gitBranch: reportedBranch(sessionId, live.verified),
+        startedAt: live.startedAt,
+      },
+      lineCount: Math.max(1, cursorRow - first + 1),
     });
   }
 
-  if (tracker.active) {
-    const promptMarkerLine = markerLine(tracker.active.prompt);
-    const commandMarkerLine = markerLine(tracker.active.command);
-    const terminal = getTerminalInstance(sessionId);
-    // Live block always tracks the cursor row — A/B markers often sit on an
-    // earlier empty prompt line, which painted orphan "~ · 0s" headers.
-    const cursorLine = terminal
-      ? terminal.buffer.active.baseY + terminal.buffer.active.cursorY
-      : undefined;
-    const composingNow = !tracker.open.outputStart;
-    // Composing/idle: the live block tracks the CURSOR row (A/B markers
-    // often sit on an earlier empty prompt line — orphan headers).
-    // RUNNING: the cursor lives inside the command's output — a TUI (claude
-    // code, vim) parks it mid-screen and the header floated into the app's
-    // UI. Anchor running blocks to the PROMPT MARKER only; if the app
-    // overwrote that row, the overlay's prompt-shape guard drops the header
-    // (the app owns the screen).
-    const promptLine = composingNow
-      ? (cursorLine ?? promptMarkerLine)
-      : promptMarkerLine;
-    const commandLine = composingNow
-      ? (cursorLine ?? commandMarkerLine ?? promptLine)
-      : (commandMarkerLine ?? promptLine);
-    if (promptLine != null && commandLine != null) {
-      // Composing (no OSC 133;C yet): the input box is the visible editor —
-      // NEVER echo the in-progress typing into a styled header (it showed
-      // the command twice: box + fake header). Once running, prefer the
-      // command captured at outputStart; fall back to the PS1 row.
-      const composing = composingNow;
-      const liveCmd = composing
-        ? ""
-        : (tracker.open.commandText ?? "").trim() ||
-          (terminal
-            ? (() => {
-                const raw =
-                  terminal.buffer.active
-                    .getLine(promptLine)
-                    ?.translateToString(true) ?? "";
-                const stripped = stripPs1(raw).trim();
-                return isPlausibleCommandText(stripped) ? stripped : "";
-              })()
-            : "");
-      blocks.push({
-        id: "active",
-        kind: "active",
-        composing,
-        promptLine,
-        commandLine: Math.max(promptLine, commandLine),
-        endLine: Math.max(promptLine, cursorLine ?? commandLine),
-        commandText: liveCmd,
-        outputText: "",
-        exitCode: null,
-        meta: tracker.active.meta,
-        lineCount: Math.max(1, (cursorLine ?? commandLine) - promptLine + 1),
-      });
-    }
-  }
-
   return {
+    sessionId,
     blocks,
     context: tracker.context,
-    onRerun: tracker.onRerun,
     uncoverLivePrompt: tracker.uncoverLivePrompt,
-    running: Boolean(tracker.active && tracker.open.outputStart),
+    running: tracker.state === "running",
   };
 }
 
+/**
+ * Queue one shell mark. `detail` carries what a verified session's marks
+ * say (the command line, the hook's description of itself) and when the
+ * mark arrived; a caller that passes none gets the unverified treatment.
+ */
 export function queueBlockPhase(
   sessionId: string,
   phase: TerminalBlockPhase,
   exitCode: number | null,
+  detail?: BlockPhaseDetail,
 ): void {
-  ensure(sessionId).pending.push({ phase, exitCode });
+  ensure(sessionId).pending.push({
+    phase,
+    exitCode,
+    command: detail?.command ?? null,
+    integration: detail?.integration ?? null,
+    // The arrival time, not the time the mark is applied: a parse backlog
+    // must not stretch a command's duration.
+    at: detail?.at ?? Date.now(),
+  });
 }
 
 export function flushBlockPhases(sessionId: string, terminal: Terminal): void {
@@ -692,296 +1082,738 @@ export function flushBlockPhases(sessionId: string, terminal: Terminal): void {
   // restore replays) every block got attributed to the oldest prompt row.
   const item = tracker.pending.shift();
   if (!item) return;
-  applyPhase(sessionId, terminal, tracker, item.phase, item.exitCode);
+  applyPhase(sessionId, terminal, tracker, item);
   syncChrome(sessionId);
 }
 
-export function refreshActiveBlock(
-  sessionId: string,
-  _terminal: Terminal,
-): void {
+/**
+ * Runs after every chunk the terminal parsed: the moments the screen has
+ * caught up with the stream. Cheap unless something is waiting for that.
+ */
+export function refreshActiveBlock(sessionId: string, terminal: Terminal): void {
+  const tracker = trackers.get(sessionId);
+  if (tracker?.live) settle(terminal, tracker, tracker.live);
   syncChrome(sessionId);
+}
+
+function isVersion2(integration: ShellIntegrationReport | null): boolean {
+  return integration !== null && integration.version >= 2;
 }
 
 function applyPhase(
   sessionId: string,
   terminal: Terminal,
   tracker: BlockTracker,
-  phase: TerminalBlockPhase,
-  exitCode: number | null,
+  item: PendingPhase,
 ): void {
-  switch (phase) {
-    case "promptStart": {
-      // A new shell prompt: whatever full-screen app ran has exited.
-      resetTuiState(sessionId);
-      // Always mark the cursor row. The old "empty line → offset -1" heuristic
-      // landed on the previous output row, so the real PS1 stayed uncovered.
-      const marker = terminal.registerMarker(0);
-      if (!marker) return;
-      const meta: BlockMeta = {
-        cwd: getTerminalCwd(sessionId),
-        gitBranch: getTerminalGitBranch(sessionId),
-        startedAt: Date.now(),
-      };
-      tracker.open.promptStart = marker;
-      tracker.open.meta = meta;
-      // Provisional active: cover PS1 from the first OSC 133;A.
-      tracker.active = { prompt: marker, command: marker, meta };
+  // The first real mark replaces whatever the app assumed about the pane.
+  tracker.seed = null;
+  tracker.marksSeen = true;
+  const pos = cursorOf(terminal);
+  recordPhase(item.phase, pos, tracker.state);
+  switch (item.phase) {
+    case "promptStart":
+      promptStarted(sessionId, terminal, tracker, item, pos);
       break;
-    }
-    case "commandStart": {
-      const marker = terminal.registerMarker(0);
-      if (!marker) return;
-      const prompt = tracker.open.promptStart ?? marker;
-      const meta: BlockMeta = tracker.open.meta ?? {
-        cwd: getTerminalCwd(sessionId),
-        gitBranch: getTerminalGitBranch(sessionId),
-        startedAt: Date.now(),
-      };
-      tracker.active = { prompt, command: marker, meta };
-      tracker.open = {
-        promptStart: prompt,
-        commandStart: marker,
-        meta,
-      };
+    case "commandStart":
+      promptEnded(terminal, tracker, pos);
       break;
-    }
-    case "outputStart": {
-      const cursorMarker = terminal.registerMarker(0);
-      if (!cursorMarker) return;
-      // Prefer scanning the live buffer — more reliable than A/B markers
-      // which often land before PS1 is painted.
-      const found = findCommandAboveCursor(terminal);
-      recordPhaseLog(terminal, "C", found);
-      // The submitted line from the input box outranks buffer scanning —
-      // the scan races tmux redraws (bytes still in flight at phase time)
-      // and grabbed OLD prompt rows, labeling apt blocks "ls".
-      const submitted = takeSubmittedCommand(sessionId);
-      let commandText = submitted ?? found?.commandText ?? "";
-      if (submitted) {
-        tracker.open.commandFromInput = true;
-      }
-      let prompt = tracker.open.promptStart;
-      let command = tracker.open.commandStart;
-
-      // Rebinding to a scanned row is only safe when that row actually shows
-      // THIS command — with in-flight redraw bytes the scan can return an
-      // older prompt row, and rebinding there mislabeled/misplaced blocks.
-      const foundMatchesCommand =
-        found != null &&
-        (submitted == null ||
-          found.commandText === submitted ||
-          found.commandText.startsWith(`${submitted} `));
-      if (found && foundMatchesCommand) {
-        const rebound = markerAtLine(terminal, found.line);
-        if (rebound) {
-          // Replace drifted A/B markers with the real PS1 row.
-          if (prompt && prompt !== rebound) prompt.dispose();
-          if (command && command !== prompt && command !== rebound) {
-            command.dispose();
-          }
-          prompt = rebound;
-          command = rebound;
-          tracker.open.promptStart = rebound;
-          tracker.open.commandStart = rebound;
-          if (tracker.active) {
-            tracker.active = {
-              prompt: rebound,
-              command: rebound,
-              meta: tracker.active.meta,
-            };
-          }
-        }
-      }
-      if (!commandText) {
-        commandText = extractCommandLine(
-          terminal,
-          tracker.open.commandStart,
-          tracker.open.promptStart,
-        );
-      }
-      tracker.open.outputStart = cursorMarker;
-      tracker.open.commandText = commandText;
+    case "outputStart":
+      commandStarted(sessionId, terminal, tracker, item, pos);
       break;
-    }
-    case "commandEnd": {
-      resetTuiState(sessionId);
-      const end = terminal.registerMarker(0);
-      if (!end) return;
-      let command = tracker.open.commandStart ?? end;
-      let prompt = tracker.open.promptStart ?? command;
-      const outputStart = tracker.open.outputStart;
-      // Prefer text captured at outputStart — re-reading markers after the
-      // cursor advanced can land on the first output row (styled dup bug).
-      let commandText = (tracker.open.commandText ?? "").trim();
-      if (!tracker.open.commandFromInput) {
-        // The C-time scan raced in-flight redraw bytes and could return an
-        // OLDER prompt row (apt blocks labeled "ls"). Now the output has
-        // settled: the first prompt row above the end IS this command's row —
-        // re-derive text and re-anchor markers from it.
-        const settled = findFirstPromptRowAbove(terminal, end.line - 1);
-        recordPhaseLog(terminal, `D@${end.line}`, settled);
-        if (settled) {
-          commandText = settled.commandText;
-          const rebound = markerAtLine(terminal, settled.line);
-          if (rebound) {
-            if (prompt !== rebound && prompt !== end) prompt.dispose();
-            if (command !== rebound && command !== prompt && command !== end) {
-              command.dispose();
-            }
-            prompt = rebound;
-            command = rebound;
-          }
-        }
-      }
-      if (!commandText) {
-        const found = findCommandAboveCursor(terminal);
-        commandText = found?.commandText ?? "";
-      }
-      if (!commandText) {
-        commandText = extractCommandLine(terminal, command, prompt).trim();
-      }
-      const outputText = textBetween(terminal, outputStart, end);
-
-      // Remote latency: markers sometimes land on the first output row, so
-      // commandText equals that row (e.g. ls → "test"). Prefer the PS1 row.
-      // Skip entirely when the text came from the input box — it is exact,
-      // and this guard would blank it (e.g. `ls` listing a file named "ls").
-      const outFirst = outputText.trim().split("\n")[0]?.trim() ?? "";
-      if (
-        !tracker.open.commandFromInput &&
-        commandText &&
-        outFirst === commandText &&
-        !/[\s|;&<>]/.test(commandText)
-      ) {
-        const fromPs1 = extractCommandLine(terminal, prompt, prompt);
-        if (fromPs1 && fromPs1 !== commandText) {
-          commandText = fromPs1;
-        } else {
-          const found = findCommandAboveCursor(terminal);
-          if (found && found.commandText !== commandText) {
-            commandText = found.commandText;
-          } else {
-            commandText = "";
-          }
-        }
-      }
-
-      tracker.active = undefined;
-      recordOpLog(
-        "Dend",
-        `cmd=${JSON.stringify(commandText)} fromInput=${Boolean(
-          tracker.open.commandFromInput,
-        )} plausible=${isPlausibleCommandText(commandText)}`,
-      );
-
-      const fromInput = Boolean(tracker.open.commandFromInput);
-      // Project launch: the first command end after the launch script's
-      // wipe is the `if … fi` compound finishing — i.e. tmux + the agent
-      // have exited. Not a user block, and the session goes back to the
-      // shell: prompt panel + block chrome return (they used to stay hidden
-      // on a bare `root@host:~#` after `/exit`). Ends before the wipe are
-      // the script's earlier lines; ED3 drops those blocks.
-      const tui = getTuiState(sessionId);
-      const launchScript = Boolean(tui?.agentLaunched && tui.launchWiped);
-      if (launchScript) markAgentLaunched(sessionId, false);
-      if (
-        !commandText ||
-        launchScript ||
-        (!fromInput && !isPlausibleCommandText(commandText))
-      ) {
-        // Bare Enter — no block, no header.
-        prompt.dispose();
-        if (command !== prompt) command.dispose();
-        end.dispose();
-        outputStart?.dispose();
-        tracker.open = {};
-        break;
-      }
-
-      const lineCount = Math.max(1, end.line - prompt.line + 1);
-      const meta: BlockMeta = {
-        ...tracker.open.meta,
-        cwd: tracker.open.meta?.cwd ?? getTerminalCwd(sessionId),
-        gitBranch:
-          tracker.open.meta?.gitBranch ?? getTerminalGitBranch(sessionId),
-        startedAt: tracker.open.meta?.startedAt ?? Date.now(),
-        endedAt: Date.now(),
-      };
-      tracker.finished.push({
-        id: nextBlockId(tracker),
-        prompt,
-        command,
-        end,
-        fromInput,
-        commandText,
-        outputText,
-        exitCode,
-        meta,
-        lineCount,
-      });
-      while (tracker.finished.length > 80) {
-        disposeFinished(tracker.finished.shift());
-      }
-      tracker.open = {};
+    case "commandEnd":
+      commandEnded(sessionId, terminal, tracker, item, pos);
       break;
-    }
     default:
       break;
   }
 }
 
-function textBetween(
+function newCycle(
   terminal: Terminal,
-  start: IMarker | undefined,
-  end: IMarker | undefined,
-): string {
-  if (!start || !end) return "";
-  if (start.isDisposed || end.isDisposed) return "";
-  const from = start.line;
-  const to = end.line;
-  if (from < 0 || to < 0 || to < from) return "";
-  // Output starts on the line *after* the command when they share a marker
-  // boundary; include from outputStart as registered.
-  const lines: string[] = [];
-  for (let y = from; y <= to; y++) {
-    const line = terminal.buffer.active.getLine(y);
-    if (line) lines.push(line.translateToString(true));
-  }
-  return lines.join("\n").trim();
+  tracker: BlockTracker,
+  at: { row: number; col: number },
+  item: PendingPhase,
+  verified: boolean,
+): LiveCycle {
+  tracker.cycle += 1;
+  tracker.hints = tracker.hints.filter((h) => h.cycle >= tracker.cycle);
+  return {
+    verified,
+    integration: verified ? item.integration : null,
+    a: markerAt(terminal, at.row),
+    aCol: at.col,
+    aTaken: false,
+    unanchored: false,
+    b: null,
+    bPending: false,
+    bAt: 0,
+    bEarly: false,
+    inputSeqAtB: tracker.inputSeq,
+    typedAhead: false,
+    promptText: null,
+    promptLines: 0,
+    passed: 0,
+    outran: false,
+    redraws: 0,
+    startedAt: item.at,
+    block: null,
+  };
 }
 
-function disposeFinished(block: FinishedBlock | undefined): void {
+function dropLive(tracker: BlockTracker): void {
+  const live = tracker.live;
+  if (!live) return;
+  if (live.promptLines > 0) {
+    const shell = live.integration?.shell ?? "";
+    const seen = tracker.promptLines;
+    const counts = seen.shell === shell ? seen.counts.slice(1 - PROMPT_SAMPLES) : [];
+    tracker.promptLines = { shell, counts: [...counts, live.promptLines] };
+  }
+  live.b?.marker.dispose();
+  if (!live.aTaken) live.a.dispose();
+  tracker.live = null;
+}
+
+/** Prompt start. The hooks send it once per prompt, from the code that runs
+ * before the prompt is drawn; a redraw of the prompt does not repeat it. */
+function promptStarted(
+  sessionId: string,
+  terminal: Terminal,
+  tracker: BlockTracker,
+  item: PendingPhase,
+  pos: { row: number; col: number },
+): void {
+  // A new shell prompt: whatever full-screen app ran has exited.
+  resetTuiState(sessionId);
+  const live = tracker.live;
+  if (tracker.state === "running" && live?.block) {
+    // A prompt while a command runs: its end mark was lost, or a shell
+    // inside it carries the hooks. The command is over; how is not known.
+    closeBlock(terminal, tracker, live.block, null, item.at, pos, false);
+  } else if (live && (tracker.state === "prompt" || tracker.state === "input")) {
+    if (lineOf(live.a) === pos.row && live.aCol === pos.col) {
+      // The same prompt announced again; nothing on screen moved.
+      live.redraws += 1;
+      return;
+    }
+    // The prompt before this one ended without running anything: Enter on
+    // an empty line, Ctrl+C, the first Enter of a history verification.
+    endPromptWithoutCommand(terminal, tracker, live, pos.row, item.at);
+  }
+  dropLive(tracker);
+
+  // The prompt cannot start before the place the last command ended.
+  let at = pos;
+  const d = tracker.posD;
+  const dRow = lineOf(d?.marker);
+  if (d && dRow !== null && (pos.row < dRow || (pos.row === dRow && pos.col < d.col))) {
+    at = { row: dRow, col: d.col };
+  }
+  d?.marker.dispose();
+  tracker.posD = null;
+
+  tracker.live = newCycle(terminal, tracker, at, item, isVersion2(item.integration));
+  tracker.state = "prompt";
+}
+
+/**
+ * A prompt that ran nothing becomes an entry of its own, so its rows are
+ * accounted for: the text typed at it (if any) is its label. Only where the
+ * shell marked both ends of the prompt; otherwise the rows are left alone.
+ */
+function endPromptWithoutCommand(
+  terminal: Terminal,
+  tracker: BlockTracker,
+  live: LiveCycle,
+  nextRow: number,
+  at: number,
+): void {
+  const aRow = lineOf(live.a);
+  const bRow = lineOf(live.b?.marker);
+  if (!live.verified || live.aCol !== 0 || aRow === null || !live.b || bRow === null) return;
+  if (bRow < aRow || bRow >= nextRow) return;
+  const grid = gridOf(terminal);
+  const typed = screenInput(grid, bRow, live.b.col, nextRow - 1, tracker.right);
+  // Nothing was typed at it: a program in the background printed that.
+  if (typed.text !== "" && tracker.inputReported && tracker.inputSeq === live.inputSeqAtB) return;
+  const end = typed.text === "" ? bRow : typed.end;
+  live.aTaken = true;
+  pushBlock(tracker, {
+    id: nextBlockId(tracker),
+    kind: "promptOnly",
+    verified: true,
+    command: typed.text,
+    shellText: null,
+    source: typed.text === "" ? "none" : "screen",
+    incomplete: false,
+    late: false,
+    exitCode: null,
+    running: false,
+    cwd: undefined,
+    branch: undefined,
+    startedAt: null,
+    endedAt: at,
+    a: live.a,
+    aCol: 0,
+    regionRows: end - aRow + 1,
+    regionLogical: regionText(grid, aRow, end),
+    coverable: true,
+    out: null,
+    d: null,
+    dCol: 0,
+    outputText: "",
+    hint: "",
+    ahead: false,
+    anchors: null,
+    rule: typed.text === "" ? "none" : "screen",
+    disagrees: false,
+    settle: null,
+  });
+}
+
+/**
+ * How many of the lines between the prompt-start mark and the end of the
+ * prompt are the prompt. The shell may print between the two: a finished
+ * job, new mail, what the user's own PROMPT_COMMAND says (a directory's
+ * environment was loaded). A prompt is as tall as the prompts before it, so
+ * the lowest of the last few is believed. zsh's hook sends the mark after
+ * everything else that runs before a prompt, and an old hook does not say
+ * what is between, so there the first prompt is believed as it is, unless it
+ * has more rows than a prompt takes; elsewhere only its last line.
+ */
+function promptHeight(tracker: BlockTracker, live: LiveCycle, far: boolean): number {
+  const shell = live.integration?.shell ?? "";
+  const { shell: seen, counts } = tracker.promptLines;
+  if (seen === shell && counts.length > 0) return Math.min(...counts);
+  return !far && (shell === "zsh" || !live.verified) ? Number.POSITIVE_INFINITY : 1;
+}
+
+/**
+ * The prompt ends at `pos`: reads it, and moves its start below the lines
+ * that are not a part of it. Those stay on screen and belong to no block,
+ * except where the marks did not keep their place in the output: tmux can
+ * pass them on before the text it read together with them. The rows that
+ * follow a mark in the middle of a line, or more rows than a prompt takes,
+ * are then the rest of the last command's output.
+ */
+function readPrompt(
+  terminal: Terminal,
+  tracker: BlockTracker,
+  live: LiveCycle,
+  pos: { row: number; col: number },
+  inPlace: boolean,
+): string[] | null {
+  const aRow = lineOf(live.a);
+  if (aRow === null) return null;
+  const grid = gridOf(terminal);
+  const text = regionText(grid, aRow, pos.row, pos.col);
+  const far = live.passed + pos.row - aRow > PROMPT_MAX_ROWS;
+  const height = promptHeight(tracker, live, far);
+  if (text.length > height && !live.verified) {
+    // An old hook does not say where its prompt ends. Where one stands at the
+    // mark, what is below it was typed ahead or pasted there.
+    const line = height === 1 && live.aCol > 0 ? grid.rowText(aRow, live.aCol) : text[height - 1];
+    if (ps1EndRe().test(line.slice(0, 80))) return text;
+  }
+  if (!far) live.promptLines = Math.max(live.promptLines, text.length);
+  if (text.length <= height) return text;
+  const top = topOfLines(grid, pos.row, height, aRow);
+  live.passed += top - aRow;
+  if (!inPlace && (far || live.aCol > 0)) live.outran = true;
+  if (live.outran) {
+    extendOutput(terminal, tracker, top - live.passed, top);
+    live.passed = 0;
+  }
+  if (!live.aTaken) live.a.dispose();
+  live.a = markerAt(terminal, top);
+  live.aCol = 0;
+  live.aTaken = false;
+  return text.slice(-height);
+}
+
+/** The command that seemed to end on row `from` goes on to row `to`. */
+function extendOutput(terminal: Terminal, tracker: BlockTracker, from: number, to: number): void {
+  const block = tracker.blocks.at(-1);
+  if (!block || block.kind !== "command" || lineOf(block.d) !== from) return;
+  if (block.ahead && !block.verified) readAhead(terminal, block);
+  block.d?.dispose();
+  block.d = markerAt(terminal, to);
+  block.dCol = 0;
+  const out = lineOf(block.out);
+  block.outputText = out === null ? "" : joinOutput(gridOf(terminal), out, to, 0);
+}
+
+function setEndOfPrompt(
+  terminal: Terminal,
+  tracker: BlockTracker,
+  live: LiveCycle,
+  pos: { row: number; col: number },
+  quality: EndOfPrompt["quality"],
+): void {
+  live.b?.marker.dispose();
+  live.b = { marker: markerAt(terminal, pos.row), col: pos.col, quality };
+  const text = readPrompt(terminal, tracker, live, pos, quality === "exact" && pos.col > 0);
+  if (text) live.promptText = text.some((line) => line !== "") ? text : null;
+}
+
+/** Whether `pos` can be the end of the prompt that starts at the live mark. */
+function afterPromptStart(live: LiveCycle, pos: { row: number; col: number }, strictly: boolean): boolean {
+  const aRow = lineOf(live.a);
+  if (aRow === null) return false;
+  if (pos.row > aRow) return true;
+  return pos.row === aRow && (strictly ? pos.col > live.aCol : pos.col >= live.aCol);
+}
+
+/**
+ * End of prompt. A version 2 hook sends it as the last thing of the prompt
+ * string, so it is repeated whenever the prompt is drawn again (a cleared
+ * screen, a resize, a history verification). An old hook sends it before the
+ * prompt is drawn: its position says nothing and is not used.
+ */
+function promptEnded(
+  terminal: Terminal,
+  tracker: BlockTracker,
+  pos: { row: number; col: number },
+): void {
+  const live = tracker.live;
+  if (!live || (tracker.state !== "prompt" && tracker.state !== "input")) return;
+  const first = tracker.state === "prompt";
+  tracker.state = "input";
+  if (first) {
+    live.bAt = Date.now();
+    live.inputSeqAtB = tracker.inputSeq;
+    live.typedAhead = tracker.typedAhead;
+    tracker.typedAhead = false;
+  }
+  if (!live.verified) {
+    live.bPending = first;
+    return;
+  }
+  if (first) {
+    // No text before it on its row: the prompt ends with a line break, or is
+    // not drawn yet. The cursor will tell, unless something was typed ahead.
+    live.bEarly = pos.col === 0 || (lineOf(live.a) === pos.row && pos.col <= live.aCol);
+  } else {
+    live.redraws += 1;
+    // Where the first mark came ahead of the prompt this one does too: it
+    // stands where the cursor was before the prompt was drawn again.
+    if (live.bEarly && live.b?.quality !== "exact") return;
+    moveToRedrawnPrompt(terminal, tracker, live, pos);
+  }
+  if (afterPromptStart(live, pos, true) && !(live.bEarly && live.typedAhead)) {
+    setEndOfPrompt(terminal, tracker, live, pos, "exact");
+    live.bPending = live.bEarly && pos.col === 0;
+    return;
+  }
+  // The mark is not where a prompt's end can be: it outran the prompt
+  // text. The cursor is read when the screen has settled, while nothing
+  // has been typed, neither now nor ahead of the prompt.
+  if (first || lineUntouched(tracker, live)) {
+    live.b?.marker.dispose();
+    live.b = null;
+    live.bPending = !live.typedAhead;
+  }
+}
+
+/**
+ * The prompt was drawn again and ends at `pos` now. When it starts on another
+ * row than before (the screen was cleared; the line editor showed a history
+ * expansion for confirmation, or a list of completions, and went on below),
+ * the live prompt moves there; a prompt left behind above, with what was
+ * typed at it, becomes an entry of its own.
+ */
+function moveToRedrawnPrompt(
+  terminal: Terminal,
+  tracker: BlockTracker,
+  live: LiveCycle,
+  pos: { row: number; col: number },
+): void {
+  const grid = gridOf(terminal);
+  let aRow = lineOf(live.a);
+  // A prompt never moves up unless the screen was cleared: the mark is void.
+  if (aRow !== null && aRow > pos.row) aRow = null;
+  // Nothing to tell the prompt by: it stays where the shell said it starts.
+  if (aRow !== null && !live.promptText) return;
+  const lines = live.promptText?.length ?? 1;
+  const top = topOfLines(grid, pos.row, lines, aRow ?? terminal.buffer.normal.baseY);
+  if (top === aRow) return;
+  if (live.promptText && aRow !== null && verifyRegion(grid, aRow, live.promptText, true) !== null) {
+    endPromptWithoutCommand(terminal, tracker, live, top, Date.now());
+  }
+  if (!live.aTaken) live.a.dispose();
+  live.a = markerAt(terminal, top);
+  live.aCol = 0;
+  live.aTaken = false;
+}
+
+/**
+ * Work that waits for the screen to catch up: the sampled end of a prompt, a
+ * prompt whose rows were removed from the buffer, a command whose typed
+ * line had not arrived when it started.
+ */
+function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): void {
+  if (tracker.state === "prompt" || tracker.state === "input") {
+    reanchorIfLost(terminal, tracker, live);
+    if (live.bPending && tracker.state === "input") {
+      const pos = cursorOf(terminal);
+      if (!lineUntouched(tracker, live) || Date.now() - live.bAt > SETTLE_MS) {
+        live.bPending = false;
+      } else if (!live.verified) {
+        // An old hook's mark never says where its prompt ends, and nothing
+        // else here is told from where the cursor is. At the start of a row
+        // the prompt is not drawn yet, or Enter was typed.
+        if (pos.col > 0 && afterPromptStart(live, pos, true)) {
+          readPrompt(terminal, tracker, live, pos, false);
+        }
+      } else if (afterPromptStart(live, pos, false) && (live.b?.quality !== "exact" || pos.col > 0)) {
+        setEndOfPrompt(terminal, tracker, live, pos, "sampled");
+      }
+    }
+    // The shell draws its right prompt after the end of the prompt. Until
+    // it is seen there, the one of the prompt before is expected: what was
+    // typed ahead may be on the row already.
+    const bRow = lineOf(live.b?.marker);
+    if (live.b && bRow !== null && lineUntouched(tracker, live)) {
+      const grid = gridOf(terminal);
+      if (beforeRightPrompt(grid, bRow, live.b.col, tracker.right) === undefined) {
+        tracker.right = rightPromptAt(grid, bRow, live.b.col) ?? tracker.right;
+      }
+    }
+    return;
+  }
+  const block = live.block;
+  if (tracker.state !== "running" || !block?.settle) return;
+  if (block.settle.left <= 0 || Date.now() > block.settle.until) {
+    block.settle = null;
+    return;
+  }
+  block.settle.left -= 1;
+  if (block.verified) place(terminal, block);
+  else readAhead(terminal, block);
+  if (!needsAnotherLook(block)) block.settle = null;
+}
+
+/**
+ * The marker on the live prompt's first row is dropped when the row is
+ * erased as a whole and by `terminal.clear()`, which keeps the row itself.
+ * The prompt is then looked for by its own text, on the rows that end at the
+ * cursor. An old hook's prompt is wherever the cursor is.
+ */
+function reanchorIfLost(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): void {
+  if (tracker.state !== "prompt" && tracker.state !== "input") return;
+  if (!live.a.isDisposed || terminal.buffer.active.type !== "normal") return;
+  const cursor = cursorOf(terminal);
+  if (live.verified && live.promptText) {
+    const grid = gridOf(terminal);
+    for (let top = cursor.row; top >= Math.max(0, cursor.row - PROMPT_MAX_ROWS); top--) {
+      const end = verifyRegion(grid, top, live.promptText, true);
+      if (end === null || end > cursor.row) continue;
+      live.a = markerAt(terminal, top);
+      live.aTaken = false;
+      if (live.b && live.b.marker.isDisposed) {
+        live.b = { marker: markerAt(terminal, end), col: live.b.col, quality: live.b.quality };
+      }
+      return;
+    }
+    return;
+  }
+  if (!live.verified) {
+    live.a = markerAt(terminal, cursor.row);
+    live.aTaken = false;
+  }
+}
+
+/** Command start. */
+function commandStarted(
+  sessionId: string,
+  terminal: Terminal,
+  tracker: BlockTracker,
+  item: PendingPhase,
+  pos: { row: number; col: number },
+): void {
+  if (tracker.state === "running" && tracker.live?.block) {
+    // A second command start with no end between: the first command's end
+    // was lost. It is over; how is not known.
+    closeBlock(terminal, tracker, tracker.live.block, null, item.at, pos, false);
+    dropLive(tracker);
+    tracker.state = "idle";
+  }
+  let live = tracker.live;
+  if (!live || tracker.state === "idle") {
+    // No prompt of this command was seen (the view attached mid-way): the
+    // command exists, its prompt rows are not known.
+    dropLive(tracker);
+    live = newCycle(terminal, tracker, pos, item, item.command !== null);
+    live.unanchored = true;
+    tracker.live = live;
+  }
+
+  if (!live.verified && live.bPending && Date.now() - live.bAt <= SETTLE_MS) {
+    // The line was typed ahead, so its prompt was never seen without it.
+    const row = pos.col === 0 ? pos.row - 1 : pos.row;
+    const start = lineOf(live.a);
+    if (start !== null && row - start > PROMPT_MAX_ROWS) {
+      readPrompt(terminal, tracker, live, { row, col: terminal.cols }, false);
+    }
+  }
+
+  // Only a cycle whose prompt start was verified shows the shell's text.
+  const report = live.verified ? item.command : null;
+  const late = Boolean(report?.late);
+  const aRow = lineOf(live.a);
+  const bRow = lineOf(live.b?.marker);
+  // A command starts on a row of its own, below its prompt. A mark that
+  // arrives elsewhere came ahead of the typed line, or of the line's end (a
+  // late one, behind the output); it does not say where the output starts.
+  const below = live.unanchored || aRow === null ? 0 : Math.max(0, pos.row - aRow);
+  const ahead = below === 0 || (pos.col !== 0 && !late);
+  const block: Block = {
+    id: nextBlockId(tracker),
+    kind: "command",
+    verified: live.verified,
+    command: "",
+    shellText: report?.text ?? null,
+    source: "none",
+    incomplete: Boolean(report && (report.truncated || report.partial)),
+    late,
+    exitCode: null,
+    running: true,
+    // By now this prompt's directory and branch reports were parsed.
+    cwd: getTerminalCwd(sessionId),
+    branch: reportedBranch(sessionId, live.verified),
+    startedAt: late ? null : item.at,
+    endedAt: null,
+    a: live.a,
+    aCol: live.aCol,
+    regionRows: ahead ? below + 1 : 1,
+    regionLogical: null,
+    coverable: false,
+    out: null,
+    d: null,
+    dCol: 0,
+    outputText: "",
+    hint: "",
+    ahead,
+    anchors: {
+      b: live.b && bRow !== null ? { marker: markerAt(terminal, bRow), col: live.b.col } : null,
+      c: ahead ? null : markerAt(terminal, pos.row),
+      prompt: live.promptText,
+      right: tracker.right,
+      cut: Boolean(report?.truncated),
+    },
+    rule: "none",
+    disagrees: false,
+    settle: null,
+  };
+  live.aTaken = true;
+  live.block = block;
+  tracker.state = "running";
+
+  if (live.unanchored) {
+    block.command = block.shellText?.trim() ? block.shellText : "";
+    block.source = block.command === "" ? "none" : "shell";
+    block.out = markerAt(terminal, pos.row);
+  } else {
+    place(terminal, block);
+    if (needsAnotherLook(block)) {
+      block.settle = { until: Date.now() + SETTLE_MS, left: SETTLE_TRIES };
+    }
+  }
+  if (!block.verified) {
+    block.hint = takeHint(tracker) || guessCommandAboveCursor(terminal);
+  } else {
+    takeHint(tracker);
+  }
+}
+
+/** Finds the block's prompt rows and label from its anchors. */
+function place(terminal: Terminal, block: Block): void {
+  const grid = gridOf(terminal);
+  const aRow = lineOf(block.a);
+  const cRow = lineOf(block.anchors?.c);
+  const setOut = (row: number): void => {
+    block.out?.dispose();
+    block.out = markerAt(terminal, Math.min(row, grid.rowCount - 1));
+  };
+  if (aRow === null) {
+    block.command = block.shellText?.trim() ? block.shellText : "";
+    block.source = block.command === "" ? "none" : "shell";
+    block.coverable = false;
+    block.regionLogical = null;
+    return;
+  }
+  // Without a placement the region is the rows between the prompt's start
+  // and the command's start. It is never replaced, only recognised.
+  let end =
+    cRow !== null && cRow > aRow
+      ? cRow - 1
+      : Math.min(aRow + block.regionRows, grid.rowCount) - 1;
+  let out = cRow ?? end + 1;
+  if (block.verified) {
+    const b = block.anchors?.b;
+    const bRow = lineOf(b?.marker);
+    const placed = placeCommand(grid, {
+      aRow,
+      aCol: block.aCol,
+      b: b && bRow !== null ? { row: bRow, col: b.col } : null,
+      cRow,
+      lastRow: grid.rowCount - 1,
+      prompt: block.anchors?.prompt,
+      right: block.anchors?.right,
+      text: block.shellText,
+      cut: block.anchors?.cut,
+    });
+    block.command = placed.label;
+    block.source = placed.source;
+    block.rule = placed.rule;
+    block.disagrees = placed.disagrees;
+    block.coverable = placed.end !== null;
+    if (placed.end !== null) {
+      end = placed.end;
+      // The row after the typed line, not the row the command started on:
+      // output printed before a late report is then part of the output. The
+      // rows between are more of the typed line where the report is partial.
+      if (!block.incomplete || block.late || cRow === null) out = end + 1;
+    }
+  }
+  block.regionRows = end - aRow + 1;
+  block.regionLogical = regionText(grid, aRow, end);
+  setOut(out);
+}
+
+/**
+ * Takes the rest of a typed line that was not on screen yet when an
+ * unverified command started: tmux can pass the mark on ahead of the line.
+ * What the rows read now is taken when it is what they read then with more
+ * behind it. Anything else was drawn over them by the program.
+ */
+function readAhead(terminal: Terminal, block: Block): void {
+  const aRow = lineOf(block.a);
+  const was = block.regionLogical;
+  if (aRow === null || was === null) return;
+  const grid = gridOf(terminal);
+  let end = Math.min(aRow + block.regionRows, grid.rowCount) - 1;
+  while (end + 1 < grid.rowCount && grid.isWrapped(end + 1)) end += 1;
+  const now = regionText(grid, aRow, end);
+  if (now.length !== was.length || !was.every((line, i) => now[i].startsWith(line))) return;
+  block.regionRows = end - aRow + 1;
+  block.regionLogical = now;
+  block.out?.dispose();
+  block.out = markerAt(terminal, Math.min(end + 1, grid.rowCount - 1));
+}
+
+/** The typed line may not have reached the screen when the command started. */
+function needsAnotherLook(block: Block): boolean {
+  if (!block.verified) {
+    return block.ahead || (block.regionLogical?.every((line) => line === "") ?? false);
+  }
+  if (block.aCol !== 0 || !block.shellText?.trim()) return false;
+  return block.rule === "screen" || block.rule === "empty" || block.rule === "none";
+}
+
+function disposeBlock(block: Block | undefined): void {
   if (!block) return;
-  block.prompt.dispose();
-  block.command.dispose();
-  block.end.dispose();
+  block.a.dispose();
+  block.out?.dispose();
+  block.d?.dispose();
+  block.anchors?.b?.marker.dispose();
+  block.anchors?.c?.dispose();
+}
+
+function pushBlock(tracker: BlockTracker, block: Block): void {
+  tracker.blocks.push(block);
+  const limit = block.kind === "command" ? MAX_COMMAND_BLOCKS : MAX_PROMPT_ONLY;
+  let count = 0;
+  for (const b of tracker.blocks) if (b.kind === block.kind) count += 1;
+  if (count <= limit) return;
+  const oldest = tracker.blocks.findIndex((b) => b.kind === block.kind);
+  disposeBlock(tracker.blocks[oldest]);
+  tracker.blocks.splice(oldest, 1);
+}
+
+/** Ends a running command at the cursor. `discard`: it is not a user's
+ * command and leaves no block. */
+function closeBlock(
+  terminal: Terminal,
+  tracker: BlockTracker,
+  block: Block,
+  exitCode: number | null,
+  at: number,
+  pos: { row: number; col: number },
+  discard: boolean,
+): void {
+  block.settle = null;
+  if (block.disagrees) tracker.disagreements += 1;
+  block.running = false;
+  block.exitCode = exitCode;
+  block.endedAt = at;
+  block.d = markerAt(terminal, pos.row);
+  block.dCol = pos.col;
+  block.anchors?.b?.marker.dispose();
+  block.anchors?.c?.dispose();
+  block.anchors = null;
+  const out = lineOf(block.out);
+  const d = lineOf(block.d);
+  block.outputText =
+    out === null || d === null ? "" : joinOutput(gridOf(terminal), out, d, block.dCol);
+  if (tracker.live?.block === block) tracker.live.block = null;
+  if (discard) disposeBlock(block);
+  else pushBlock(tracker, block);
+}
+
+/** Command end. An exit status of null means the shell did not say. */
+function commandEnded(
+  sessionId: string,
+  terminal: Terminal,
+  tracker: BlockTracker,
+  item: PendingPhase,
+  pos: { row: number; col: number },
+): void {
+  resetTuiState(sessionId);
+  // Project launch: the first command end after the launch script's wipe is
+  // the `if … fi` compound finishing — i.e. tmux + the agent have exited.
+  // Not a user block, and the session goes back to the shell: prompt panel
+  // + block chrome return. Ends before the wipe are the script's earlier
+  // lines; ED3 drops those blocks.
+  const tui = getTuiState(sessionId);
+  const launchScript = Boolean(tui?.agentLaunched && tui.launchWiped);
+  if (launchScript) markAgentLaunched(sessionId, false);
+
+  const live = tracker.live;
+  if (tracker.state === "running" && live?.block) {
+    closeBlock(terminal, tracker, live.block, item.exitCode, item.at, pos, launchScript);
+  } else if (live && (tracker.state === "prompt" || tracker.state === "input")) {
+    // A command end with no start: the prompt ran nothing we know of.
+    endPromptWithoutCommand(terminal, tracker, live, pos.row, item.at);
+  }
+  dropLive(tracker);
+  tracker.posD?.marker.dispose();
+  tracker.posD = { marker: markerAt(terminal, pos.row), col: pos.col };
+  tracker.state = "idle";
 }
 
 /**
  * ED3 (`CSI 3 J`) destroyed the scrollback on purpose — the project launch
  * wipe, or a user `clear`. Every finished block's rows are gone with it, so
- * drop them instead of keeping headerless ghosts: the typed launch script
- * (`done` / `export PATH` / `fi`) used to survive as blocks under Claude
- * Code's frame. The active block is kept — its prompt is re-marked by the
- * next OSC 133 phase.
+ * drop them instead of keeping headerless ghosts. The live cycle is kept —
+ * its prompt is re-marked by the next mark.
  */
 export function forgetFinishedBlocks(sessionId: string): void {
   const tracker = trackers.get(sessionId);
-  if (!tracker || tracker.finished.length === 0) return;
-  for (const block of tracker.finished) disposeFinished(block);
-  tracker.finished = [];
+  if (!tracker || tracker.blocks.length === 0) return;
+  for (const block of tracker.blocks) disposeBlock(block);
+  tracker.blocks = [];
   syncChrome(sessionId);
 }
 
 export function disposeBlockTracker(sessionId: string): void {
   const tracker = trackers.get(sessionId);
   if (!tracker) return;
-  tracker.active = undefined;
-  for (const block of tracker.finished) disposeFinished(block);
-  tracker.open.promptStart?.dispose();
-  tracker.open.commandStart?.dispose();
-  tracker.open.outputStart?.dispose();
+  for (const block of tracker.blocks) disposeBlock(block);
+  disposeBlock(tracker.live?.block ?? undefined);
+  dropLive(tracker);
+  tracker.posD?.marker.dispose();
   trackers.delete(sessionId);
   blockListeners.delete(sessionId);
   disposeBlockOverlay(sessionId);
@@ -998,19 +1830,25 @@ const AGENT_COMMAND_RE = /^(claude|codex|gemini|agy|opencode|aider)(\s|$)/;
 const SCREEN_COMMAND_RE =
   /^(?:sudo\s+(?:-\S+\s+)*)?(?:\S*\/)?(vim?|nvim|vimdiff|nano|pico|emacs|micro|helix|hx|less|more|most|man|htop|btop|top|atop|glances|nmon|iotop|iftop|nethogs|ranger|mc|lazygit|lazydocker|tig|k9s|tmux|screen|zellij|ssh|mosh|watch|journalctl|ncdu|cmus|mutt|neomutt|weechat|irssi|nvtop)(\s|$)/;
 
+/**
+ * The command that is running, as far as it is known: the shell's own text
+ * where the shell reports it, else the line the prompt box submitted or a
+ * guess from the prompt's row. Used to classify the program, never shown.
+ */
 function currentCommandText(sessionId: string): string {
   const tracker = trackers.get(sessionId);
-  if (!tracker?.active || !tracker.open.outputStart) return "";
-  let cmd = (tracker.open.commandText ?? "").trim();
-  if (!cmd) {
-    // The C-time scan can miss (bytes in flight); the chrome snapshot has
-    // the same PS1-row fallback the header uses.
-    cmd =
-      getBlockChromeSnapshot(sessionId)
-        ?.blocks.find((b) => b.kind === "active")
-        ?.commandText.trim() ?? "";
-  }
-  return cmd;
+  if (!tracker) return "";
+  const seed = tracker.seed;
+  if (seed) return seed.state === "prompt" ? "" : (seed.command ?? "").trim();
+  const block = tracker.live?.block;
+  if (tracker.state !== "running" || !block) return "";
+  if (block.verified) return (block.shellText ?? block.command).trim();
+  if (block.hint) return block.hint;
+  // The scan at the command's start can miss (bytes in flight); the row the
+  // prompt started on is read again.
+  const terminal = getTerminalInstance(sessionId);
+  const row = lineOf(block.a);
+  return terminal && row !== null ? guessCommandOnRow(terminal, row) : "";
 }
 
 /** Running command is an agent CLI or a classic full-screen program. */
@@ -1029,22 +1867,31 @@ export function sessionRunsAgentCommand(sessionId: string): boolean {
 }
 
 /**
- * True while a command is executing in the session (OSC 133 C seen, no D
- * yet). Replaces alt-screen sniffing for input routing: with tmux drawing
- * inline (smcup disabled) the outer terminal never enters the alternate
- * screen, so this is the reliable "keys belong to the running app" signal.
+ * True while a command is executing in the session (command start seen, no
+ * end yet), or while the app said so before any mark arrived. Replaces
+ * alt-screen sniffing for input routing: with tmux drawing inline (smcup
+ * disabled) the outer terminal never enters the alternate screen, so this is
+ * the reliable "keys belong to the running app" signal.
  */
 export function sessionHasRunningCommand(sessionId: string): boolean {
   const tracker = trackers.get(sessionId);
-  return Boolean(tracker?.active && tracker.open.outputStart);
+  if (!tracker) return false;
+  if (tracker.seed) return tracker.seed.state !== "prompt";
+  return tracker.state === "running";
 }
 
+/**
+ * The last command, for "run the last block again": only when it may be
+ * inserted at the prompt right now (see `rerunBlock`). An older command is
+ * never offered in its place.
+ */
 export function lastBlockCommand(sessionId: string): string | undefined {
   const tracker = trackers.get(sessionId);
   if (!tracker) return undefined;
-  for (let i = tracker.finished.length - 1; i >= 0; i--) {
-    const cmd = tracker.finished[i]?.commandText?.trim();
-    if (cmd) return cmd;
+  for (let i = tracker.blocks.length - 1; i >= 0; i--) {
+    const block = tracker.blocks[i];
+    if (block.kind !== "command") continue;
+    return rerunBlockedBy(tracker, block) === null ? block.command : undefined;
   }
   return undefined;
 }
@@ -1052,6 +1899,6 @@ export function lastBlockCommand(sessionId: string): string | undefined {
 export function blockCount(sessionId: string): number {
   const tracker = trackers.get(sessionId);
   if (!tracker) return 0;
-  const finished = tracker.finished.filter((b) => b.commandText.trim()).length;
-  return finished + (tracker.active ? 1 : 0);
+  const finished = tracker.blocks.filter((b) => b.kind === "command").length;
+  return finished + (tracker.live ? 1 : 0);
 }

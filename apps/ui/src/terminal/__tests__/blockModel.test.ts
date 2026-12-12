@@ -1,0 +1,538 @@
+// The pure parts of the block model (../blockModel.ts), on rows a real shell
+// drew: each grid is a recorded session played into a real terminal.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+
+import { formatBlockTime, headerPath } from "../blockChrome";
+import {
+  exitTag,
+  flowMatch,
+  gridOf,
+  headerMeta,
+  joinOutput,
+  labelOf,
+  placeCommand,
+  planChrome,
+  regionText,
+  rightPromptAt,
+  screenInput,
+  statusText,
+  tailBlank,
+  topOfLines,
+  typedLine,
+  verifyRegion,
+  type ChromeView,
+  type GridReader,
+  type RightPrompt,
+} from "../blockModel";
+import type { BlockChromeEntry, BlockChromeSnapshot } from "../blocks";
+import { SHELL_RECORDINGS } from "./blockRecordingsShell";
+import { openMarkedReplay } from "./blockReplay";
+
+let sessions = 0;
+
+/** The screen at the end of a recording. */
+async function gridAfter(t: TestContext, name: string): Promise<GridReader> {
+  const replay = await openMarkedReplay(SHELL_RECORDINGS[name], `model-${++sessions}`);
+  t.after(() => replay.close());
+  await replay.play();
+  return gridOf(replay.terminal);
+}
+
+const place = (
+  grid: GridReader,
+  input: {
+    a: number; b?: [number, number]; c?: number; text?: string; aCol?: number;
+    prompt?: string[]; right?: RightPrompt | null; cut?: boolean;
+  },
+) =>
+  placeCommand(grid, {
+    aRow: input.a,
+    aCol: input.aCol ?? 0,
+    b: input.b ? { row: input.b[0], col: input.b[1] } : null,
+    cRow: input.c ?? null,
+    lastRow: grid.rowCount - 1,
+    prompt: input.prompt,
+    right: input.right,
+    text: input.text ?? null,
+    cut: input.cut,
+  });
+
+test("the shell's text is found after the end of the prompt, over hard breaks, continuation prompts and a right prompt", async (t) => {
+  const wrapped = await gridAfter(t, "z02_wrapped");
+  const long = SHELL_RECORDINGS.z02_wrapped.steps[1][0];
+  assert.equal(wrapped.isWrapped(1), false, "zle broke the line itself");
+  assert.equal(flowMatch(wrapped, 0, 15, 1, long, null), 1);
+  assert.deepEqual(place(wrapped, { a: 0, b: [0, 15], c: 2, text: long }), {
+    label: long, source: "shell", end: 1, rule: "shell", disagrees: false,
+  });
+
+  const loop = await gridAfter(t, "z04_multiline");
+  assert.equal(loop.rowText(1), "for> echo $i");
+  assert.equal(place(loop, { a: 0, b: [0, 15], c: 3, text: "for i in 1 2 3; do\necho $i\ndone" }).end, 2);
+  // bash reports the same loop on one line, joined with `; `.
+  const bashLoop = await gridAfter(t, "b04_multiline");
+  assert.equal(place(bashLoop, { a: 0, b: [0, 16], c: 3, text: "for i in 1 2 3; do echo $i; done" }).end, 2);
+
+  const right = await gridAfter(t, "z12_rprompt");
+  assert.ok(right.rowText(0).endsWith("[right]"));
+  assert.deepEqual(place(right, { a: 0, b: [0, 15], c: 1, text: "echo rp" }), {
+    label: "echo rp", source: "shell", end: 0, rule: "shell", disagrees: false,
+  });
+  // Another command is not found there.
+  assert.equal(flowMatch(right, 0, 15, 0, "echo rpm", null), null);
+});
+
+test("bash reports lines joined by a backslash without it", async (t) => {
+  const grid = await gridAfter(t, "b15_backslash");
+  assert.equal(grid.rowText(0), "rig@box:~/proj$ echo run \\");
+  assert.equal(place(grid, { a: 0, b: [0, 16], c: 3, text: "echo run   --name x   image" }).end, 2);
+});
+
+test("rows that show more than the prompt and the command are not replaced", () => {
+  // A job in the background printed at the prompt, then `echo hi` was typed.
+  const at = (rows: string[], over: Partial<Parameters<typeof place>[1]> = {}) =>
+    place(gridOfRows([...rows, "hi"]), { a: 0, b: [0, 2], c: rows.length, prompt: ["$"], text: "echo hi", ...over }).end;
+  assert.equal(at(["$ echo hi"]), 0);
+  assert.equal(at(["$ copied one", "echo hi"]), null);
+  // What it printed begins like the command, or ends like its beginning.
+  assert.equal(at(["$ e", "echo hi"]), null);
+  assert.equal(at(["$ copied one, echo hi"]), null);
+  assert.equal(at(["$ echo hi there"]), null);
+  // The prompt is not there any more: the command may follow a short one.
+  assert.equal(at(["> echo hi"]), 0);
+  const loop = ["> for i in 1; do", "> echo $i", "> done"];
+  const shorter = { b: [0, 15] as [number, number], prompt: ["rig@rigproj%"], text: "for i in 1; do\necho $i\ndone" };
+  assert.equal(at(loop, shorter), 2);
+  assert.equal(at(["copied one", "echo hi"]), null);
+  assert.equal(at(["a progress bar that takes the row 45% echo hi"]), null);
+  // It was never known: whatever precedes the command is taken for it.
+  assert.equal(at(["a prompt of some length, with words % echo hi"], { b: undefined, prompt: undefined }), 0);
+  // Only a line recalled from the history is echoed on a row of its own.
+  assert.equal(at(["$ !e", "echo hi"]), 1);
+  assert.equal(at(["> !e", "echo hi"]), 1);
+  assert.equal(at(["$ !e", "copied one", "echo hi"]), null);
+  assert.equal(at(["$ !e", "echo hi", "copied one"]), null);
+});
+
+test("a right prompt is what stands apart from the prompt near the right margin", () => {
+  const right = "main 12:01";
+  const at = (text: string, end: number): string => text.padEnd(end - right.length) + right;
+  const grid = gridOfRows([at("~ $ ", 39), at("~ $ ls", 39), at("~ $ ", 36), "~ $ copied one"]);
+  const found = rightPromptAt(grid, 0, 4);
+  assert.deepEqual(found, { text: right, fromRight: 11 });
+  // Not near the margin, or right at the end of the prompt: something else.
+  assert.equal(rightPromptAt(grid, 2, 4), null);
+  assert.equal(rightPromptAt(grid, 3, 4), null);
+  assert.equal(rightPromptAt(gridOfRows(["~ $ " + "x".repeat(35)]), 0, 4), null);
+  // Typed ahead, with or without a space first: not a part of it.
+  assert.equal(rightPromptAt(grid, 1, 4), null);
+  assert.equal(rightPromptAt(gridOfRows([at("~ $  ls", 39)]), 0, 4), null);
+  assert.equal(rightPromptAt(gridOfRows(["~ $  echo one two three four five six"]), 0, 4), null);
+  // It is left out of what was typed while it stands there, and only then.
+  assert.deepEqual(screenInput(grid, 1, 4, 1, found), { text: "ls", end: 1 });
+  const typed = "x".repeat(28) + " " + right.slice(3);
+  assert.deepEqual(screenInput(gridOfRows(["~ $ " + typed]), 0, 4, 0, found), { text: typed, end: 0 });
+  // A correction: the row below asks, and the label has no right prompt.
+  const asked = gridOfRows([at("~ $ gti", 39), "zsh: correct 'gti' to 'git' [nyae]? y", ""]);
+  assert.equal(place(asked, { a: 0, b: [0, 4], c: 2, prompt: ["~$"], right: found, text: "git" }).label, "gti");
+});
+
+test("the typed line is read from the end of the prompt to its own end", () => {
+  const long = "echo " + "x".repeat(30);
+  const grid = gridOfRows([`$ ${long}abc`, "def  ", "README  src", "$ cd", "for> do"], []);
+  const line = (from: [number, number], cursor: [number, number]) =>
+    typedLine(grid, { row: from[0], col: from[1] }, { row: cursor[0], col: cursor[1] }, null);
+  // The cursor at its end, after a typed space, and back on its first row.
+  assert.equal(line([0, 2], [1, 3]), `${long}abcdef`);
+  assert.equal(line([0, 2], [1, 4]), `${long}abcdef `);
+  assert.equal(line([0, 2], [0, 5]), `${long}abcdef`);
+  // Not on it: below the line, below a line that did not go on, above it.
+  assert.equal(line([0, 2], [2, 0]), null);
+  assert.equal(line([3, 2], [4, 7]), null);
+  assert.equal(line([3, 2], [1, 0]), null);
+  assert.equal(line([3, 2], [3, 5]), "cd ");
+  // The right prompt is left out; where the cursor is behind it, and where one
+  // blank is before it, the same words were typed.
+  const right = { text: "main", fromRight: 5 };
+  const beside = (text: string, cursor: number) =>
+    typedLine(gridOfRows([`$ ${text}`]), { row: 0, col: 2 }, { row: 0, col: cursor }, right);
+  assert.equal(beside("ls".padEnd(33) + "main", 4), "ls");
+  assert.equal(beside("git  switch".padEnd(33) + "main", 39), "git  switch".padEnd(33) + "main");
+  assert.equal(beside("x".repeat(32) + " main", 5), "x".repeat(32) + " main");
+});
+
+test("a prompt that fills its row has the command on the next one", () => {
+  const prompt = "a prompt that is exactly 40 cells wide $ ";
+  assert.equal(prompt.length, 41);
+  const grid = gridOfRows([prompt.slice(0, 40), "echo hi", "hi"]);
+  assert.deepEqual(
+    place(grid, { a: 0, b: [0, 40], c: 2, prompt: ["apromptthatisexactly40cellswide$"], text: "echo hi" }),
+    { label: "echo hi", source: "shell", end: 1, rule: "shell", disagrees: false },
+  );
+});
+
+test("without a usable end of prompt the text is still found on the prompt's rows", async (t) => {
+  const grid = await gridAfter(t, "z01_tabdir");
+  assert.deepEqual(place(grid, { a: 1, c: 2, text: "echo there" }), {
+    label: "echo there", source: "shell", end: 1, rule: "prefix", disagrees: false,
+  });
+  // An end of prompt left over on the row the command started on (a prompt
+  // redrawn in fewer rows) is not used.
+  const transient = await gridAfter(t, "z19_transient");
+  assert.equal(transient.rowText(0), "❯ echo transient");
+  assert.deepEqual(place(transient, { a: 0, b: [1, 2], c: 1, text: "echo transient" }), {
+    label: "echo transient", source: "shell", end: 0, rule: "prefix", disagrees: false,
+  });
+});
+
+test("a history expansion echoed below the prompt takes every row up to the command's start", async (t) => {
+  for (const [name, col] of [["z07_bangbang", 15], ["b08_bangbang", 16]] as const) {
+    const grid = await gridAfter(t, name);
+    assert.equal(grid.rowText(2).endsWith("!!"), true);
+    assert.equal(grid.rowText(3), "echo hi");
+    assert.deepEqual(place(grid, { a: 2, b: [2, col], c: 4, text: "echo hi" }), {
+      label: "echo hi", source: "shellRelocated", end: 3, rule: "relocated", disagrees: false,
+    });
+  }
+});
+
+test("a corrected line is labelled with what was typed; other text on the rows never becomes a label", async (t) => {
+  const grid = await gridAfter(t, "z20_correct");
+  assert.deepEqual(place(grid, { a: 0, b: [0, 15], c: 2, text: "git status -sb" }), {
+    label: "gti status -sb", source: "screen", end: 0, rule: "screen", disagrees: true,
+  });
+  // With no text from the shell the rows are all there is.
+  assert.deepEqual(place(grid, { a: 0, b: [0, 15], c: 2 }), {
+    label: "gti status -sb", source: "screen", end: 0, rule: "screen", disagrees: false,
+  });
+  assert.deepEqual(screenInput(grid, 5, 15, 5), { text: "echo done", end: 5 });
+  // The same rows without zsh's question below them.
+  const rows = gridOfRows(["$ gti status", "git status", ""]);
+  assert.deepEqual(place(rows, { a: 0, b: [0, 2], c: 2, text: "git status" }), {
+    label: "git status", source: "shell", end: null, rule: "none", disagrees: true,
+  });
+});
+
+test("nothing is placed where the prompt starts in the middle of a row, or where no position is known", async (t) => {
+  const grid = await gridAfter(t, "b05_partial");
+  assert.equal(grid.rowText(1), "foorig@box:~/proj$ echo next");
+  assert.deepEqual(place(grid, { a: 1, aCol: 3, b: [1, 19], c: 2, text: "echo next" }), {
+    label: "echo next", source: "shell", end: null, rule: "none", disagrees: false,
+  });
+  assert.equal(place(grid, { a: 3, text: "nothing like it" }).end, null);
+  assert.deepEqual(place(grid, { a: 3 }), {
+    label: "", source: "none", end: null, rule: "none", disagrees: false,
+  });
+});
+
+test("a report of part of the line takes only rows it explains; one cut at its limit takes the whole line", async (t) => {
+  const heredoc = await gridAfter(t, "b12_heredoc");
+  // The two rows below were typed too, and the report does not have them.
+  assert.equal(place(heredoc, { a: 0, b: [0, 16], c: 3, text: "cat <<EOF" }).end, 0);
+  const space = await gridAfter(t, "b16_space");
+  assert.equal(space.rowText(0), "rig@box:~/proj$  echo a; echo b");
+  assert.equal(place(space, { a: 0, b: [0, 16], c: 1, text: "echo a" }).end, null);
+  const wrapped = await gridAfter(t, "z02_wrapped");
+  const long = SHELL_RECORDINGS.z02_wrapped.steps[1][0];
+  assert.equal(place(wrapped, { a: 0, b: [0, 15], c: 2, text: long.slice(0, 40) }).end, null);
+  assert.equal(place(wrapped, { a: 0, b: [0, 15], c: 2, text: long.slice(0, 40), cut: true }).end, 1);
+  // Reported after it ran: row 1 is its output.
+  const late = await gridAfter(t, "b02_subshell");
+  assert.equal(late.rowText(1), "sub");
+  assert.equal(place(late, { a: 0, b: [0, 16], c: 2, text: "( cd /tmp; echo sub )" }).end, 0);
+});
+
+test("a region is recognised by its text, across a reflow, and not once it reads differently", async (t) => {
+  const replay = await openMarkedReplay(SHELL_RECORDINGS.z13_twoline, `model-${++sessions}`);
+  t.after(() => replay.close());
+  await replay.play();
+  const grid = gridOf(replay.terminal);
+  const region = regionText(grid, 0, 1);
+  assert.deepEqual(region, ["~/projmain", "❯echotwo-line"]);
+  assert.equal(verifyRegion(grid, 0, region), 1);
+  assert.equal(verifyRegion(grid, 3, region), null);
+  // The prompt alone, with whatever is typed after it.
+  assert.equal(verifyRegion(grid, 3, ["~/projmain", "❯"], true), 4);
+  assert.equal(verifyRegion(grid, 3, ["~/projmain", "❯"]), null);
+
+  // Narrow the terminal: the rows wrap, the text is the same.
+  replay.terminal.resize(8, 30);
+  await replay.feed("");
+  const narrow = gridOf(replay.terminal);
+  const start = [...Array(narrow.rowCount).keys()].find((row) => narrow.rowText(row) === "~/proj m");
+  assert.ok(start !== undefined);
+  assert.equal(narrow.isWrapped(start + 1), true);
+  assert.equal(verifyRegion(narrow, start, region), start + 3);
+});
+
+test("a prompt drawn again has as many lines as it had, none above what was there before it", () => {
+  const rows = ["out", "~/proj main", "❯ ls", "a  b", "~/proj main", "❯ "];
+  const grid = gridOfRows(rows);
+  assert.equal(topOfLines(grid, 5, 2, 0), 4);
+  assert.equal(topOfLines(grid, 2, 2, 0), 1);
+  // It has one line now, on the row the old one started on: the row above is
+  // output.
+  assert.equal(topOfLines(grid, 4, 2, 4), 4);
+  // Rows the terminal wrapped are one line of it.
+  const wrapped = gridOfRows(["out", "a rather long dire", "ctory", "❯ "], [2]);
+  assert.equal(topOfLines(wrapped, 3, 2, 0), 1);
+});
+
+test("output is read as lines of text", async (t) => {
+  const wrapped = await gridAfter(t, "z02_wrapped");
+  assert.equal(wrapped.isWrapped(3), true);
+  assert.equal(joinOutput(wrapped, 2, 4, 0).split("\n").length, 1);
+  const partial = await gridAfter(t, "z10_partial");
+  assert.ok(partial.rowText(1).startsWith("foo%"));
+  assert.equal(joinOutput(partial, 1, 2, 0), "foo");
+  const bash = await gridAfter(t, "b05_partial");
+  assert.equal(joinOutput(bash, 1, 1, 3), "foo");
+  assert.equal(joinOutput(bash, 1, 1, 0), "");
+});
+
+// The drawing plan, on a made-up grid: three blocks and a live prompt.
+function gridOfRows(rows: string[], wrapped: number[] = []): GridReader {
+  return {
+    cols: 40,
+    rowCount: rows.length,
+    rowText: (row, fromCol = 0, trimRight = true, endCol) => {
+      const text = (rows[row] ?? "").padEnd(40).slice(fromCol, endCol);
+      return trimRight ? text.trimEnd() : text;
+    },
+    isWrapped: (row) => wrapped.includes(row),
+    cell: (row, col) => ({ chars: rows[row]?.[col] ?? "", inverse: false, bold: false }),
+  };
+}
+
+function entry(over: Partial<BlockChromeEntry>): BlockChromeEntry {
+  return {
+    id: "block-1", kind: "ok", entry: "command", status: "ok", running: false, verified: true,
+    promptLine: 0, commandLine: 0, endLine: 0, commandText: "ls", source: "shell", incomplete: false,
+    coverable: true, regionLogical: null, rerunBlocked: null, outputText: "", exitCode: 0,
+    meta: { startedAt: 0 }, lineCount: 1, ...over,
+  };
+}
+
+const ROWS = ["$ ls", "a b", "$ false", "$ vim x", "~", "$ "];
+const BLOCKS: BlockChromeEntry[] = [
+  entry({ id: "block-1", promptLine: 0, commandLine: 0, endLine: 1, regionLogical: ["$ls"] }),
+  entry({ id: "block-2", promptLine: 2, commandLine: 2, endLine: 2, regionLogical: ["$false"], kind: "failed", status: "failed", exitCode: 1, commandText: "false" }),
+  entry({ id: "block-3", promptLine: 3, commandLine: 3, endLine: 4, regionLogical: ["$vimx"], commandText: "vim x" }),
+  entry({ id: "active", kind: "active", entry: "live", status: "none", composing: true, promptLine: 5, commandLine: 5, endLine: 5, regionLogical: ["$"], commandText: "" }),
+];
+
+function view(rows: string[], cursorRow: number, screenApp = false, wrapped: number[] = []): ChromeView {
+  return { viewportStart: 0, viewportEnd: rows.length - 1, cursorRow, grid: gridOfRows(rows, wrapped), screenApp };
+}
+
+function snapshot(blocks: BlockChromeEntry[], over: Partial<BlockChromeSnapshot> = {}): BlockChromeSnapshot {
+  return { sessionId: "plan", blocks, context: {}, uncoverLivePrompt: false, running: false, ...over };
+}
+
+test("the plan: one element per verified prompt region, a rail per command", () => {
+  assert.deepEqual(planChrome(view(ROWS, 5), snapshot(BLOCKS)), [
+    { blockId: "block-1", cover: { kind: "header", firstRow: 0, lastRow: 0 }, rail: { firstRow: 0, lastRow: 1 } },
+    { blockId: "block-2", cover: { kind: "header", firstRow: 2, lastRow: 2 }, rail: { firstRow: 2, lastRow: 2 } },
+    { blockId: "block-3", cover: { kind: "header", firstRow: 3, lastRow: 3 }, rail: { firstRow: 3, lastRow: 4 } },
+    { blockId: "active", cover: { kind: "live", firstRow: 5, lastRow: 5 }, rail: null },
+  ]);
+});
+
+test("the plan: nothing once a full-screen program owns the session", () => {
+  assert.deepEqual(planChrome(view(ROWS, 5, true), snapshot(BLOCKS)), []);
+});
+
+test("the plan: an unverified block is never replaced, a verified one only while its rows read as they did", () => {
+  for (const coverable of [false, true]) {
+    const unverified = BLOCKS.map((b) => ({ ...b, verified: false, coverable }));
+    assert.deepEqual(
+      planChrome(view(ROWS, 5), snapshot(unverified)).map((p) => p.cover),
+      [null, null, null],
+    );
+  }
+  // Row 2 was drawn over.
+  const changed = [...ROWS];
+  changed[2] = "$ true";
+  assert.deepEqual(
+    planChrome(view(changed, 5), snapshot(BLOCKS)).map((p) => p.blockId),
+    ["block-1", "block-3", "active"],
+  );
+  // The live prompt is not covered when the box cannot mirror it.
+  assert.deepEqual(
+    planChrome(view(ROWS, 5), snapshot(BLOCKS, { uncoverLivePrompt: true })).map((p) => p.blockId),
+    ["block-1", "block-2", "block-3"],
+  );
+});
+
+test("the plan: the cursor row is the live prompt's; an older block on rows a newer one took gets nothing", () => {
+  // The cursor sits on a finished block's row (a program moved it there).
+  const onBlock = planChrome(view(ROWS, 2), snapshot(BLOCKS.slice(0, 3)));
+  assert.deepEqual(onBlock.map((p) => [p.blockId, p.cover?.firstRow ?? null]), [
+    ["block-1", 0],
+    ["block-3", 3],
+  ]);
+  // After a clear the newest block starts on the first row again: the older
+  // ones still point at rows below it.
+  const stale = [
+    entry({ id: "old-1", promptLine: 0, commandLine: 0, endLine: 1, regionLogical: ["$ls"] }),
+    entry({ id: "old-2", promptLine: 2, commandLine: 2, endLine: 2, regionLogical: ["$false"] }),
+    entry({ id: "new", promptLine: 0, commandLine: 0, endLine: 1, regionLogical: ["$ls"] }),
+  ];
+  assert.deepEqual(
+    planChrome(view(ROWS, 5), snapshot(stale)).map((p) => p.blockId),
+    ["new"],
+  );
+});
+
+test("the plan: while a command runs its rail stays beside its own prompt rows", () => {
+  const running = [
+    BLOCKS[0],
+    entry({ id: "block-2", kind: "active", status: "running", running: true, promptLine: 2, commandLine: 2, endLine: 5, regionLogical: ["$false"], exitCode: null }),
+  ];
+  assert.deepEqual(planChrome(view(ROWS, 5), snapshot(running, { running: true })), [
+    { blockId: "block-1", cover: { kind: "header", firstRow: 0, lastRow: 0 }, rail: { firstRow: 0, lastRow: 1 } },
+    { blockId: "block-2", cover: { kind: "header", firstRow: 2, lastRow: 2 }, rail: { firstRow: 2, lastRow: 2 } },
+  ]);
+});
+
+test("the plan: nothing is drawn on the cursor's row while a command runs", () => {
+  const running = [
+    BLOCKS[0],
+    entry({ id: "block-2", kind: "active", status: "running", running: true, promptLine: 2, commandLine: 2, endLine: 5, regionLogical: ["$false"], exitCode: null }),
+  ];
+  // The program moved the cursor back up onto the row its command was typed on.
+  assert.deepEqual(
+    planChrome(view(ROWS, 2), snapshot(running, { running: true })).map((p) => p.blockId),
+    ["block-1"],
+  );
+});
+
+test("the plan: the live prompt is replaced only while its rows read as the shell drew them", () => {
+  // A program left running in the background wrote over the prompt's row.
+  const changed = [...ROWS];
+  changed[5] = "Password: ";
+  assert.deepEqual(
+    planChrome(view(changed, 5), snapshot(BLOCKS)).map((p) => p.blockId),
+    ["block-1", "block-2", "block-3"],
+  );
+  // The same on the first row of all.
+  const only = entry({ ...BLOCKS[3], promptLine: 0, commandLine: 0, endLine: 0 });
+  assert.deepEqual(planChrome(view(["Password: "], 0), snapshot([only])), []);
+  assert.equal(planChrome(view(["$ "], 0), snapshot([only])).length, 1);
+  // Typed text after the prompt is still the prompt's row.
+  const typed = [...ROWS];
+  typed[5] = "$ git st";
+  assert.deepEqual(planChrome(view(typed, 5), snapshot(BLOCKS)).at(-1), {
+    blockId: "active",
+    cover: { kind: "live", firstRow: 5, lastRow: 5 },
+    rail: null,
+  });
+});
+
+test("the plan: below its own rows the live prompt takes only rows the typed line goes on over", () => {
+  const typed = [...ROWS.slice(0, 5), "$ a line wider than the term", "inal"];
+  assert.deepEqual(planChrome(view(typed, 6, false, [6]), snapshot(BLOCKS)).at(-1), {
+    blockId: "active",
+    cover: { kind: "live", firstRow: 5, lastRow: 6 },
+    rail: null,
+  });
+  // A job in the background printed there, and the cursor moved down.
+  const printed = [...ROWS.slice(0, 5), "$ ", "copied one", ""];
+  for (const cursorRow of [6, 7]) {
+    assert.deepEqual(
+      planChrome(view(printed, cursorRow), snapshot(BLOCKS)).map((p) => p.blockId),
+      ["block-1", "block-2", "block-3"],
+    );
+  }
+});
+
+test("a command's status in words, for its rail", () => {
+  const at = (status: BlockChromeEntry["status"], over: Partial<BlockChromeEntry> = {}) =>
+    statusText(entry({ status, ...over }), 70_000);
+  assert.equal(at("running", { running: true, meta: { startedAt: 10_000 } }), "Running for 1m");
+  // Reported after it ran: when it started is not known.
+  assert.equal(at("running", { running: true, meta: { startedAt: null } }), "Running");
+  assert.equal(at("running", { running: true, meta: { startedAt: 69_500 } }), "Running");
+  assert.equal(at("ok", { meta: { startedAt: 1_000, endedAt: 3_000 } }), "Succeeded in 2s");
+  assert.equal(at("ok", { meta: { startedAt: null, endedAt: 3_000 } }), "Succeeded");
+  assert.equal(at("ok", { meta: { startedAt: 1_000, endedAt: 1_400 } }), "Succeeded");
+  assert.equal(
+    at("failed", { exitCode: 130, meta: { startedAt: 1_000, endedAt: 6_000 } }),
+    "Failed with exit status 130 after 5s",
+  );
+  assert.equal(at("unknown", { exitCode: null }), "Ended. The shell did not report an exit status.");
+  assert.equal(at("none"), "");
+
+  assert.equal(exitTag(entry({ status: "failed", exitCode: 3 })), "exit 3");
+  assert.equal(exitTag(entry({ status: "ok", exitCode: 0 })), "");
+  assert.equal(exitTag(entry({ status: "unknown", exitCode: null })), "");
+});
+
+test("a header says where and when a command ran; in a narrow terminal only how it ended", () => {
+  const where = { cwd: "/home/rig/proj", gitBranch: "main" };
+  const failed = entry({
+    status: "failed",
+    exitCode: 2,
+    meta: { ...where, startedAt: 60_000, endedAt: 65_000 },
+  });
+  assert.deepEqual(headerMeta(failed, false, 70_000), ["~/proj", "main", "exit 2", "5s", formatBlockTime(65_000)]);
+  assert.deepEqual(headerMeta(failed, true, 70_000), ["exit 2"]);
+  const running = entry({ status: "running", running: true, meta: { ...where, startedAt: 60_000 } });
+  assert.deepEqual(headerMeta(running, false, 70_000), ["~/proj", "main", "10s"]);
+  assert.deepEqual(headerMeta(running, true, 70_000), []);
+  // A prompt that ran nothing has no time of its own.
+  const idle = entry({ entry: "promptOnly", status: "none", meta: { ...where, startedAt: 60_000, endedAt: 65_000 } });
+  assert.deepEqual(headerMeta(idle, false, 70_000), ["~/proj", "main"]);
+  // Both names come from the session's programs.
+  const odd = entry({ meta: { cwd: "/srv/a\u202eb", gitBranch: "x\u200by", startedAt: null } });
+  assert.deepEqual(headerMeta(odd, false, 70_000), ["/srv/a\ufffdb", "x\ufffdy"]);
+});
+
+test("a header shows as much of a command as the rows it replaces hold", () => {
+  const line = `echo ${Array.from({ length: 100 }, (_, i) => `word${i}`).join(" ")}`;
+  // Where a label has no rows of its own it is short.
+  assert.equal(Array.from(labelOf(line).text).length, 160);
+  // Over the rows the line was typed on it is the line, to its end.
+  assert.equal(labelOf(line, false, { rows: 7, cols: 100 }).text, line);
+  const partly = labelOf(line, false, { rows: 2, cols: 100 }).text;
+  assert.equal(Array.from(partly).length, 200);
+  assert.ok(partly.endsWith("…"));
+  // One row of a narrow terminal is no reason to show less than anywhere else.
+  assert.equal(Array.from(labelOf(line, false, { rows: 1, cols: 40 }).text).length, 160);
+
+  // A command of many lines: one line per row, down to the last of them.
+  const doc = ["cat <<E", ...Array.from({ length: 30 }, (_, i) => `line ${i + 1}`), line, "E"];
+  const label = labelOf(doc.join("\n"), false, { rows: 40, cols: 100 });
+  assert.equal(label.text, "cat <<E");
+  assert.equal(label.moreLines, 32);
+  assert.deepEqual(label.rest, doc.slice(1));
+  assert.deepEqual(labelOf(doc.join("\n"), false, { rows: 3, cols: 100 }).rest, doc.slice(1, 3));
+  assert.deepEqual(labelOf(doc.join("\n"), false, { rows: 1, cols: 100 }).rest, []);
+  // The tooltip stays a tooltip, and each line in the header is filtered.
+  assert.ok(label.title.endsWith("line 23\n… and 9 more lines"));
+  assert.deepEqual(labelOf("a\nb\u202ec", false, { rows: 2, cols: 10 }).rest, ["b\uFFFDc"]);
+});
+
+test("text is drawn at the end of a row only where the row is blank", async (t) => {
+  const grid = await gridAfter(t, "z12_rprompt");
+  // Row 0 ends in the right prompt, row 1 is the command's output.
+  assert.ok(grid.rowText(0).endsWith("[right]"));
+  assert.equal(tailBlank(grid, 0, 12), false);
+  assert.equal(grid.rowText(1), "rp");
+  assert.equal(tailBlank(grid, 1, 12), true);
+  assert.equal(tailBlank(grid, 1, grid.cols - 1), false);
+  assert.equal(tailBlank(grid, 1, grid.cols + 1), false);
+  assert.equal(tailBlank(grid, 1, 0), false);
+});
+
+test("a long path keeps its end, where the directory the shell is in is named", () => {
+  assert.equal(headerPath("/home/rig/proj"), "~/proj");
+  assert.equal(headerPath(undefined), "");
+  const deep = "/srv/www/releases/2026-12-10T15-27-04Z/app/services/billing/src";
+  // Cut at a separator, so no directory name is shown in part.
+  assert.equal(headerPath(deep), "…/app/services/billing/src");
+  assert.ok(Array.from(headerPath(deep)).length <= 32);
+  // One name longer than the room there is: its end is kept.
+  assert.equal(headerPath(`/${"x".repeat(60)}`), `…${"x".repeat(31)}`);
+});
