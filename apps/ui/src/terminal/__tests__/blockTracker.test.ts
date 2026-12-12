@@ -879,6 +879,51 @@ test("after a change of the window a command of several lines hides no header wh
   assert.deepEqual(replacedRows(replay.sessionId).slice(0, 2), placed);
 });
 
+/** A session whose prompt takes two rows at 60 columns and one at 100, as it
+ * is after the window got wider: tmux draws the rows as they are joined, and
+ * zsh draws its prompt again, starting one row higher. `gap` is the empty row
+ * above a prompt, and `rows` what tmux shows above the live one. */
+async function widened(t: TestContext, gap: string, rows: string[]): Promise<MarkedReplay> {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  const own = `~/proj ${"=".repeat(70)} $ `;
+  const tall = mark("A;v=2;sh=zsh", K) + own + mark("B", K);
+  const typed = (command: string, output: string): string => started(K, command) + output + mark("D;0", K) + gap + tall;
+  replay.terminal.resize(60, 24);
+  await replay.feed(tall + typed("one", "run 1\r\n") + typed("two", "run 2\r\n"));
+  replay.terminal.resize(100, 24);
+  const drawn = [...rows.map((row) => row.replace("$", own.trimEnd())), own];
+  await replay.feed(
+    `${allRows(drawn, 24, 81)}\x1b[${drawn.length - 1};1H\x1b[J${own}${mark("B", K)}\x1b[1;1H\x1b[1;24r\x1b[${drawn.length - 1};81H`,
+  );
+  return replay;
+}
+
+test("a prompt that takes fewer rows in a wider window hides no header above it", async (t) => {
+  const replay = await widened(t, "\r\n", ["$ one", "run 1", "", "$ two", "run 2", ""]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 3, 3], ["live", 5, 5]]);
+  const [, two] = getBlockChromeSnapshot(replay.sessionId)!.blocks;
+  const copied = getBlockText(replay.sessionId, two.id, "output");
+  assert.deepEqual([copied?.text, copied?.output?.endGone], ["run 2", false]);
+});
+
+test("where a prompt was drawn over the end of an output, the copy says that it is gone", async (t) => {
+  const replay = await widened(t, "", ["$ one", "run 1", "$ two", "run 2"]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 2, 2], ["live", 3, 3]]);
+  const [one, two] = getBlockChromeSnapshot(replay.sessionId)!.blocks;
+  assert.equal(getBlockText(replay.sessionId, one.id, "output")?.text, "run 1");
+  assert.equal(getBlockText(replay.sessionId, two.id, "output"), null);
+});
+
+test("a block is not looked for nearer to the prompt where that leaves a doubt", async (t) => {
+  // Another command above it than the one that was there.
+  const other = await widened(t, "\r\n", ["$ six", "run 1", "", "$ two", "run 2", ""]);
+  assert.deepEqual(replacedRows(other.sessionId), [["live", 5, 5]]);
+  // Two rows that read like it.
+  const twice = await widened(t, "\r\n", ["$ one", "run 1", "", "$ one", "run 1", "$ two", "$ two", ""]);
+  assert.deepEqual(replacedRows(twice.sessionId), [["live", 7, 7]]);
+});
+
 test("only the line a command was typed on is replaced, however the rows of its prompt lie", async (t) => {
   const K = RECORDING_KEY;
   const replay = await open(t, K);

@@ -924,8 +924,17 @@ function align(terminal: Terminal, tracker: BlockTracker, next: number): void {
     const known: Distance | undefined = block.below?.a;
     const want: number | null = below !== null && known ? rowAbove(grid, below, known) : null;
     let row: number | null = want;
-    let end = want !== null && (want >= baseY || want === at) ? readsAt(grid, block, want) : null;
-    if (end === null) {
+    let end: number | null =
+      want !== null && (want >= baseY || want === at) ? readsAt(grid, block, want) : null;
+    const eaten: number =
+      end === null && want !== null && i === tracker.blocks.length - 1
+        ? rowsEaten(terminal, grid, tracker, want, next)
+        : 0;
+    if (want !== null && eaten > 0) {
+      row = want + eaten;
+      end = readsAt(grid, block, row);
+      comeNearer(block, eaten);
+    } else if (end === null) {
       row = at;
       end = readsAt(grid, block, at);
       const trusted =
@@ -957,6 +966,54 @@ function align(terminal: Terminal, tracker: BlockTracker, next: number): void {
     below = row;
   }
   tracker.drawnAgain = false;
+}
+
+/**
+ * How many rows nearer the prompt on row `next` is to the last block than it
+ * was, which then should start on row `want`. In a wider window a prompt can
+ * take fewer rows. zsh goes up as many as it had to draw it again, and by then
+ * they were joined: the prompt starts further up, over the empty row above it
+ * or over the end of the output. Nothing else moves, so one row between the two
+ * reads like the block, and the block before it is where it is then. 0 when
+ * that is not so.
+ */
+function rowsEaten(
+  terminal: Terminal,
+  grid: GridReader,
+  tracker: BlockTracker,
+  want: number,
+  next: number,
+): number {
+  const { blocks, live, cold } = tracker;
+  const block = blocks[blocks.length - 1];
+  const known = block.below?.a;
+  if (!live?.verified || !known || known.cols === 0 || known.cols >= grid.cols) return 0;
+  const { baseY } = terminal.buffer.normal;
+  let found: number | null = null;
+  for (let row = Math.max(want + 1, baseY); row < next && row < want + PROMPT_MAX_ROWS; row++) {
+    const end = readsAt(grid, block, row);
+    if (end === null || end >= next) continue;
+    if (found !== null) return 0;
+    found = row;
+  }
+  if (found === null) return 0;
+  const before = blocks.length - 2 >= cold ? blocks[blocks.length - 2] : undefined;
+  if (before?.below && before.regionLogical) {
+    const row = rowAbove(grid, found, before.below.a);
+    if (row !== null && row >= baseY && readsAt(grid, before, row) === null) return 0;
+  }
+  return found - want;
+}
+
+/** What comes after the block is `rows` nearer to it. An end of the output
+ * that is not there any more is not known. */
+function comeNearer(block: Block, rows: number): void {
+  const { below } = block;
+  if (!below) return;
+  const less = (one: Distance): Distance => ({ ...one, rows: one.rows - rows, lines: one.lines - rows });
+  const gone = below.d !== null && below.d.lines < rows;
+  if (gone) disposePlace(block.d);
+  block.below = { ...below, a: less(below.a), d: below.d && !gone ? less(below.d) : null };
 }
 
 /** Puts the markers of a block's output between its typed line, which ends on
