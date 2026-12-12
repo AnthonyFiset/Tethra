@@ -107,6 +107,12 @@ test("Tab completes nothing while two commands are possible", () => {
   ];
   assert.deepEqual(localStep("/cl", send("\t"), two), { kind: "shell", typed: "/cl", key: send("\t") });
   assert.deepEqual(localStep("/clo", send("\t"), two), { kind: "keep", typed: "/close" });
+  // One that was typed in full is complete, whatever else begins like it.
+  const nested: LocalCommand[] = [
+    { name: "/clear", summary: "" },
+    { name: "/clear-all", summary: "" },
+  ];
+  assert.deepEqual(localStep("/clear", send("\t"), nested), { kind: "keep", typed: "/clear" });
 });
 
 test("a key that only the shell has a use for takes the typed text along", () => {
