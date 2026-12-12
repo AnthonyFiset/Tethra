@@ -122,8 +122,9 @@ impl From<PasteOutcome> for NativePasteOutcomeDto {
 #[serde(rename_all = "camelCase", tag = "kind")]
 #[ts(export, export_to = "../../../ui/src/lib/generated/")]
 pub enum NativeClipboardNoticeDto {
-    /// Text was put on the clipboard. `chars` counts UTF-16 units, like the
-    /// length of a string in the UI.
+    /// Text was put on the clipboard. `chars` counts characters, as the
+    /// notice of the xterm.js terminal does: an emoji is one, not the two
+    /// units of a string's `length`.
     Written { chars: usize, bytes: usize },
     /// A write was refused: the setting lets programs do nothing with the
     /// clipboard.

@@ -1348,7 +1348,9 @@ mod probe {
                     && writes(&desk) == 1
                     && told
                         == [ClipboardNotice::Written {
-                            chars: 8,
+                            // The emoji is one character, as it is in what
+                            // the xterm.js terminal says about a copy.
+                            chars: 7,
                             bytes: 11,
                         }],
                 format!(

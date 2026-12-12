@@ -55,8 +55,9 @@ impl Osc52Policy {
 /// the user to be told. It carries sizes and never the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardNotice {
-    /// Text was put on the clipboard. `chars` counts UTF-16 units, the way
-    /// the web view counts the length of a text.
+    /// Text was put on the clipboard. `chars` is the number the user is
+    /// told: characters, so an emoji is one and not the two units that the
+    /// web view's `length` makes of it.
     Written { chars: usize, bytes: usize },
     /// A write was refused: programs may not use the clipboard.
     WriteRefused { bytes: usize },

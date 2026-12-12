@@ -781,7 +781,7 @@ fn carry_out_clipboard_request(shared: &Arc<SessionShared>) {
                 let bytes = text.len();
                 let notice = if shared.clipboard.write(&text) {
                     ClipboardNotice::Written {
-                        chars: text.encode_utf16().count(),
+                        chars: text.chars().count(),
                         bytes,
                     }
                 } else {
