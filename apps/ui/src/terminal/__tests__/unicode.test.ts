@@ -4,9 +4,12 @@ import { test, type TestContext } from "node:test";
 import type { Terminal } from "@xterm/xterm";
 
 import { resetPref, setPref } from "../../lib/prefs";
+import { getBlockChromeSnapshot, getBlockText } from "../blocks";
 import { setSessionMultiplexed } from "../paste";
 import { createTerminal, disposeTerminal, writeTerminal } from "../registry";
 import { widthsOpened } from "../unicode";
+import { RECORDING_KEY } from "./blockRecordingsShell";
+import { openMarkedReplay } from "./blockReplay";
 import { DRAWN_AGAIN, PRINTED, SCREEN } from "./tmuxWidthRecording";
 
 const FAMILY = "👨\u200d👩\u200d👧";
@@ -159,3 +162,25 @@ test("xterm is given a joiner once, when the terminal is open and has shown an e
     assert.equal(joiners, 1, `${first} first`);
   }
 });
+
+for (const tmux of [false, true]) {
+  test(`the text a block copies has its emoji whole, ${tmux ? "in" : "outside"} tmux`, async (t) => {
+    const mark = (body: string): string => `\u001b]133;${body};k=${RECORDING_KEY}\u0007`;
+    const ask = mark("A;v=2;sh=zsh") + "$ " + mark("B");
+    const replay = await openMarkedReplay(
+      { shell: "zsh", cols: 20, rows: 24, key: RECORDING_KEY, steps: [] },
+      `unicode-block-${tmux}`,
+      { key: RECORDING_KEY },
+    );
+    t.after(() => replay.close());
+    setSessionMultiplexed(replay.sessionId, tmux);
+    // The second line is longer than a row, with an emoji where it wraps.
+    const output = [`${FAMILY} a family`, `0123456789012345678${THUMB}${FLAG} and on`, `${HEART} done`];
+    await replay.feed(
+      `${ask}list\r\n${mark("C;cmdline_url=list")}${output.join("\r\n")}\r\n${mark("D;0")}${ask}`,
+    );
+    const block = getBlockChromeSnapshot(replay.sessionId)?.blocks.find((b) => b.entry === "command");
+    assert.ok(block);
+    assert.equal(getBlockText(replay.sessionId, block.id, "output")?.text, output.join("\n"));
+  });
+}
