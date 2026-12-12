@@ -1260,6 +1260,11 @@ export function onTerminalEventsMark(handler: (mark: string) => void): Promise<U
   return listen<string>("terminal-events-mark", (event) => handler(event.payload));
 }
 
+/** The client that a terminal is at its tmux session (`PaneStateDto.client`). Asks no host. */
+export function terminalClient(sessionId: string): Promise<string | null> {
+  return invoke("terminal_client", { sessionId });
+}
+
 /**
  * Ends the other clients of the tmux session behind a terminal, on other
  * computers and in other tabs. They say then that they are detached.

@@ -2088,6 +2088,11 @@ export function mockKeptOpens(): typeof keptOpens {
   return [...keptOpens];
 }
 
+export function terminalClient(sessionId: string): Promise<string | null> {
+  const pane = paneAnswers.get(sessionId);
+  return Promise.resolve(pane && !(pane instanceof Error) ? (pane.client ?? null) : null);
+}
+
 export function endOtherClients(sessionId: string): Promise<void> {
   muxCalls.push(`only ${sessionId}`);
   const pane = paneAnswers.get(sessionId);
