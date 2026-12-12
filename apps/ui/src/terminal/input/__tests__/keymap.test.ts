@@ -5,7 +5,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { resolveKey, type KeyAction, type KeyContext, type KeyEventLike } from "../keymap";
+import {
+  clipboardKey,
+  deletesSelection,
+  resolveKey,
+  type KeyAction,
+  type KeyContext,
+  type KeyEventLike,
+} from "../keymap";
 
 /** The key's name, its place on the keyboard and its key code, on a US layout. */
 const KEYS: Record<string, [key: string, code: string, keyCode: number]> = {
@@ -98,6 +105,8 @@ const none: KeyAction = { kind: "none" };
 const nothing: KeyAction = { kind: "swallow" };
 const text = (typed: string): KeyAction => ({ kind: "text", text: typed });
 const send = (bytes: string): KeyAction => ({ kind: "send", bytes });
+const goTo = (end: "start" | "end", bytes: string | null): KeyAction => ({ kind: "goTo", end, bytes });
+const deleteTo = (end: "start" | "end", bytes: string | null): KeyAction => ({ kind: "deleteTo", end, bytes });
 const submit = (bytes: "\r" | "\n"): KeyAction => ({ kind: "submit", bytes });
 
 type Row = [chord: string, expected: KeyAction, key?: string, keyCode?: number];
@@ -135,8 +144,8 @@ test("a key without a modifier sends what a terminal sends", () => {
       ["Down", send("\x1b[B")],
       ["Right", send("\x1b[C")],
       ["Left", send("\x1b[D")],
-      ["Home", send("\x1b[H")],
-      ["End", send("\x1b[F")],
+      ["Home", goTo("start", "\x1b[H")],
+      ["End", goTo("end", "\x1b[F")],
       ["F1", send("\x1bOP")],
       ["F2", send("\x1bOQ")],
       ["F3", send("\x1bOR")],
@@ -153,8 +162,8 @@ test("a shell that asks for application cursor keys gets them", () => {
       ["Down", send("\x1bOB")],
       ["Right", send("\x1bOC")],
       ["Left", send("\x1bOD")],
-      ["Home", send("\x1bOH")],
-      ["End", send("\x1bOF")],
+      ["Home", goTo("start", "\x1bOH")],
+      ["End", goTo("end", "\x1bOF")],
       // The mode is about the plain keys. These do not change with it.
       ["opt+Left", send("\x1bb")],
       ["ctrl+Right", send("\x1bf")],
@@ -305,7 +314,7 @@ test("Option as Meta sends Escape and the key's own character", () => {
       ["opt+]", send("\x1b]"), "‘"],
       ["opt+1", send("\x1b1"), "¡"],
       ["opt+0", send("\x1b0"), "º"],
-      ["opt+Space", send("\x1b "), " "],
+      ["opt+Space", send("\x1b "), "\u00a0"],
       ["shift+opt+F", send("\x1bF"), "Ï"],
       ["shift+opt+.", send("\x1b>"), "˘"],
       ["shift+opt+,", send("\x1b<"), "¯"],
@@ -363,7 +372,7 @@ test("Option as the compose key types what the layout composes", () => {
       ["opt+b", text("∫"), "∫"],
       ["opt+l", text("¬"), "¬"],
       ["shift+opt+L", text("Ò"), "Ò"],
-      ["opt+Space", text(" "), " "],
+      ["opt+Space", text("\u00a0"), "\u00a0"],
       // The letter it waits for makes the character.
       ["opt+e", none, "Dead"],
       ["opt+e", none, "Dead", 229],
@@ -414,7 +423,7 @@ test("Command", () => {
   for (const ctx of [MAC, APP_CURSOR, KNOWS_KEYS]) {
     check(
       [
-        ["cmd+Backspace", send("\x15")],
+        ["cmd+Backspace", deleteTo("start", "\x15")],
         ["cmd+z", send("\x1f")],
         // Caps Lock.
         ["cmd+z", send("\x1f"), "Z"],
@@ -423,10 +432,10 @@ test("Command", () => {
         ["cmd++", { kind: "zoom", step: 1 }],
         ["cmd+-", { kind: "zoom", step: -1 }],
         ["cmd+0", { kind: "zoom", step: "reset" }],
-        // The text field would move its own caret, and the shell's would stay.
-        ["cmd+Left", nothing],
-        ["cmd+Right", nothing],
-        ["cmd+Delete", nothing],
+        // Without the box there is no key for these that every shell has.
+        ["cmd+Left", goTo("start", null)],
+        ["cmd+Right", goTo("end", null)],
+        ["cmd+Delete", deleteTo("end", null)],
       ],
       ctx,
     );
@@ -595,9 +604,40 @@ test("the key that ends a composition does nothing to the shell's line", () => {
       assert.notDeepEqual(resolveKey(press(chord), ctx), none, `${chord} by itself`);
     }
   }
-  // An input method that has nothing to offer hands on what is typed.
-  assert.deepEqual(resolveKey(press("a", "a", 229), MAC), text("a"));
-  assert.deepEqual(resolveKey(press("Backspace", undefined, 229), MAC), send("\x7f"));
+});
+
+test("a key that an input method had types nothing by itself", () => {
+  // Its text reaches the text field, or there is none: sent from the key as
+  // well, it would be in the line twice.
+  for (const key of ["a", "ê", " ", "/", "日", "Process"]) {
+    for (const ctx of [MAC, PC]) {
+      assert.deepEqual(resolveKey(press("a", key, 229), ctx), none, key);
+    }
+  }
+  for (const chord of ["Backspace", "Delete", "opt+Enter", "ctrl+Enter", "opt+Backspace"]) {
+    assert.deepEqual(resolveKey(press(chord, undefined, 229), MAC), none, chord);
+  }
+  // Where Option composes characters, what it composed is text like any other.
+  assert.deepEqual(resolveKey(press("opt+b", "∫", 229), { ...MAC, optionKey: "compose" }), none);
+});
+
+test("copy, cut, paste and select all are about the text in the box", () => {
+  const command = (chord: string, mac: boolean) => clipboardKey(press(chord), mac);
+  assert.equal(command("cmd+c", true), "copy");
+  assert.equal(command("cmd+x", true), "cut");
+  assert.equal(command("cmd+v", true), "paste");
+  assert.equal(command("cmd+a", true), "selectAll");
+  assert.equal(command("ctrl+shift+C", false), "copy");
+  assert.equal(command("ctrl+shift+X", false), "cut");
+  assert.equal(command("ctrl+shift+V", false), "paste");
+  assert.equal(command("ctrl+shift+A", false), "selectAll");
+  // These are the shell's, or the app's.
+  for (const chord of ["ctrl+c", "ctrl+x", "ctrl+a", "cmd+shift+C", "cmd+opt+c", "ctrl+v", "c"]) {
+    assert.equal(command(chord, true), null, chord);
+  }
+  for (const chord of ["ctrl+c", "ctrl+x", "ctrl+a", "ctrl+v", "c"]) {
+    assert.equal(command(chord, false), null, chord);
+  }
 });
 
 test("keys that are not for typing are left alone", () => {
@@ -650,4 +690,17 @@ test("no key sends a sequence that a stock shell types into the line", () => {
     }
   }
   assert.ok(keys > 4000);
+});
+
+test("every key that deletes takes the selected text, and no other does", () => {
+  for (const held of ["", "opt+", "ctrl+", "cmd+"]) {
+    assert.equal(deletesSelection(resolveKey(press(`${held}Backspace`), MAC)), true, held);
+  }
+  for (const key of ["Delete", "opt+Delete", "cmd+Delete"]) {
+    assert.equal(deletesSelection(resolveKey(press(key), MAC)), true, key);
+  }
+  // The shell's own keys stay about its cursor.
+  for (const key of ["x", "Enter", "Tab", "Left", "cmd+Left", "opt+Left", "ctrl+w", "ctrl+k", "ctrl+u"]) {
+    assert.equal(deletesSelection(resolveKey(press(key), MAC)), false, key);
+  }
 });

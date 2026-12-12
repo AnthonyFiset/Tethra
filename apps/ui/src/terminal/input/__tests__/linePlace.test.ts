@@ -65,7 +65,9 @@ class Grid {
 
   /** The line is known in full, and is this. */
   is(line: string, read = line, behind = ""): void {
-    assert.deepEqual(this.sees(read), { text: line, behind, whole: true });
+    const seen = this.sees(read);
+    const { text, whole } = seen;
+    assert.deepEqual({ text, behind: seen.behind, whole }, { text: line, behind, whole: true });
   }
 
   /** Only this much of it is known. */
@@ -235,15 +237,15 @@ test("a long line that came up all at once is known by its prompt", async (t) =>
   grid.is(LONG, "aa");
   // Its first row is above, and nothing tells which one that is.
   const late = new LinePlace(grid.terminal);
-  assert.deepEqual(late.see("aa"), { text: "aa", behind: "", whole: false });
+  assert.deepEqual(late.see("aa"), { text: "aa", behind: "", faint: 0, alike: false, whole: false, sure: false, gaps: [] });
   // Nor does it when more comes up below.
   late.keySent();
   await grid.write("\r\nquote> b");
-  assert.deepEqual(late.see("b"), { text: "b", behind: "", whole: false });
+  assert.deepEqual(late.see("b"), { text: "b", behind: "", faint: 0, alike: false, whole: false, sure: false, gaps: [] });
   // The next prompt is a new beginning.
   late.prompted();
   await grid.write(`\r\n${ONE_ROW}`);
-  assert.deepEqual(late.see(""), { text: "", behind: "", whole: true });
+  assert.deepEqual(late.see(""), { text: "", behind: "", faint: 0, alike: false, whole: true, sure: true, gaps: [] });
 });
 
 test("a line that wraps right where a suggestion begins", async (t) => {
@@ -592,14 +594,22 @@ test("the prompts at the right edge of two lines, in the last column", async (t)
   // A box that is new does not know the one above.
   const late = new LinePlace(grid.terminal);
   await grid.write(`\r\n${prompt(ONE_ROW, "12:09")}`);
-  assert.deepEqual(late.see("12:09"), { text: "", behind: "", whole: true });
+  assert.deepEqual(late.see("12:09"), { text: "", behind: "", faint: 0, alike: false, whole: true, sure: true, gaps: [] });
   late.typed();
   await grid.write("ls");
   const read = `ls${"12:09".padStart(21)}`;
-  assert.deepEqual(late.see(read), { text: "ls", behind: "", whole: true });
+  assert.deepEqual(late.see(read), { text: "ls", behind: "", faint: 0, alike: false, whole: true, sure: true, gaps: [] });
   // Text that was typed ahead may have begun up there.
   const ahead = new LinePlace(grid.terminal);
-  assert.deepEqual(ahead.see(read), { text: read, behind: read.slice(2), whole: false });
+  assert.deepEqual(ahead.see(read), {
+    text: read,
+    behind: read.slice(2),
+    faint: 0,
+    alike: false,
+    gaps: [],
+    whole: false,
+    sure: false,
+  });
 });
 
 test("a prompt at the right edge where the other one cannot be told", async (t) => {
@@ -643,4 +653,40 @@ test("the cursor at the start of the line leaves the line as it is", async (t) =
   grid.is("ls");
   await grid.key("\b\b");
   grid.is("ls", "ls", "ls");
+});
+
+test("the line is only certain behind the prompt that it began at", async (t) => {
+  const grid = await Grid.open(t, ONE_ROW);
+  assert.equal(grid.place.touched, false);
+  await grid.type("echo hi");
+  assert.equal(grid.place.touched, true);
+  assert.equal(grid.sees("echo hi").sure, true);
+  // bash puts its search in the place of the prompt, and takes it back.
+  await grid.key("\r\x1b[K(i-search)`e': echo hi\b\b");
+  const searched = grid.sees("(i-search)`e': echo hi");
+  assert.deepEqual([searched.text, searched.behind, searched.sure], ["(i-search)`e': echo hi", "hi", false]);
+  await grid.key(`\r\x1b[K\x1b[A\r\x1b[J${ONE_ROW}echo hi`);
+  assert.equal(grid.sees("echo hi").sure, true);
+});
+
+test("what the shell only suggests is measured behind the line", async (t) => {
+  const grid = await Grid.open(t, ONE_ROW);
+  await grid.type("git\x1b[90m st\x1b[0m\b\b\b");
+  const { text, behind, faint } = grid.sees("git st");
+  assert.deepEqual([text, behind, faint], ["git st", " st", 3]);
+});
+
+test("a further line of a command has its own prompt", async (t) => {
+  const grid = await Grid.open(t, ONE_ROW);
+  await grid.type("echo 'a");
+  await grid.key("\r\nquote> ");
+  assert.equal(grid.sees("").whole, false);
+  // Nobody reports it: the box has found out that the command goes on there.
+  grid.place.prompted();
+  grid.is("");
+  await grid.type("b > c");
+  // What looks like the end of a prompt was typed.
+  grid.is("b > c", "c");
+  await grid.key("\b");
+  grid.is("b > c", "c", "c");
 });

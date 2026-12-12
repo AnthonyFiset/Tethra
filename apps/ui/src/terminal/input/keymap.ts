@@ -12,6 +12,9 @@
 // - Function keys and modified arrows are sent only to a shell that knows them.
 //   A line editor without a binding drops the part of the sequence it can read
 //   and types the rest: Control+Up leaves ";5A" in the line.
+// - Home and End, Command with Left or Right, and Command with Backspace or
+//   Delete go to an end of the line or delete up to there. The box does that
+//   itself, with keys that every shell has.
 // - Shift with an arrow, Home or End selects text in the box.
 // - Page Up and Page Down scroll the terminal, and Command with plus, minus or
 //   zero changes the size of its text.
@@ -58,6 +61,13 @@ export type KeyAction =
   | { kind: "text"; text: string }
   /** Any other key that goes to the shell. */
   | { kind: "send"; bytes: string }
+  /**
+   * The cursor goes to one end of the line, or the line is deleted up to there.
+   * Shells have no key for that in every editing mode, so the box makes it out
+   * of arrows and Backspace. `bytes` is the key to send where it cannot.
+   */
+  | { kind: "goTo"; end: "start" | "end"; bytes: string | null }
+  | { kind: "deleteTo"; end: "start" | "end"; bytes: string | null }
   /** Enter: the shell takes the line. */
   | { kind: "submit"; bytes: "\r" | "\n" }
   | { kind: "scroll"; pages: 1 | -1 }
@@ -148,30 +158,20 @@ const KEY_CODES: ReadonlyMap<string, number> = new Map([
   ["Quote", 222],
 ]);
 
-/** The key code of a key that an input method has had. */
-const TAKEN = 229;
-
 /**
- * Keys an input method takes for what it has on offer: Enter accepts it,
- * Escape drops it, the others choose. WebKit ends the composition first, so
- * the event does not say that the key is part of one. The shell would run the
- * line on that Enter, and on that Escape take the next letter for a command.
- * When the input method has nothing on offer it leaves these keys alone, and
- * they come with their own key codes.
+ * The key code of a key that an input method has had. Such a key has done its
+ * work: it chose or accepted what the input method had on offer, or dropped
+ * it, or changed what is being composed. WebKit reports the end of a
+ * composition first, so the event need not say that it is part of one. Text
+ * that comes of the key reaches the text field by itself. Were the key sent as
+ * well, the shell would get that text twice, run the line on an Enter that
+ * accepted a candidate, and lose a character to a Backspace that was meant for
+ * the composition.
+ *
+ * Control and Meta chords are the exception. They are no text, and some input
+ * methods put this code on every key they were shown.
  */
-const CHOOSES: ReadonlySet<string> = new Set([
-  "Enter",
-  "Escape",
-  "Tab",
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-]);
+const TAKEN = 229;
 
 /** What `event` does at the prompt. */
 export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
@@ -179,11 +179,10 @@ export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   // letter has only begun one by now: where Option is Meta, it is a chord like
   // any other.
   if (event.isComposing && event.key !== "Dead") return NONE;
-  if (event.keyCode === TAKEN && CHOOSES.has(event.key)) return NONE;
 
   if (event.metaKey) return commandKey(event, ctx);
   const named = namedKey(event, ctx);
-  if (named) return named;
+  if (named) return event.keyCode === TAKEN ? NONE : named;
 
   if (ctx.mac && event.altKey) {
     const option = optionAction(event, ctx.optionKey, ctx.option);
@@ -197,6 +196,50 @@ export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
     return isCharacter(event.key) ? send(ESC + event.key) : NONE;
   }
   return event.ctrlKey ? controlKey(event, ctx) : typedKey(event);
+}
+
+/**
+ * Copy, cut, paste and select all, which are about the text in the box. On Windows
+ * and Linux they take Shift as well: without it the keys are the shell's.
+ */
+export function clipboardKey(
+  event: KeyEventLike,
+  mac: boolean,
+): "copy" | "cut" | "paste" | "selectAll" | null {
+  const held = mac
+    ? event.metaKey && !event.ctrlKey && !event.shiftKey
+    : event.ctrlKey && event.shiftKey && !event.metaKey;
+  if (!held || event.altKey || event.isComposing) return null;
+  switch (event.key.toLowerCase()) {
+    case "c":
+      return "copy";
+    case "x":
+      return "cut";
+    case "v":
+      return "paste";
+    case "a":
+      return "selectAll";
+    default:
+      return null;
+  }
+}
+
+/** Backspace and Delete, by themselves and with the keys that make a word of it. */
+const DELETES: ReadonlySet<string> = new Set([
+  "\x7f",
+  "\b",
+  `${ESC}\x7f`,
+  `${ESC}[3~`,
+  DELETE_WORD,
+]);
+
+/**
+ * Whether the key deletes the text selected in the box, when there is some,
+ * and nothing else. The word at the shell's cursor, or everything up to an end
+ * of the line, is not what the user sees marked then.
+ */
+export function deletesSelection(action: KeyAction): boolean {
+  return action.kind === "deleteTo" || (action.kind === "send" && DELETES.has(action.bytes));
 }
 
 /** The few Command chords that edit the line or change the text's size, as in the terminal. */
@@ -214,16 +257,16 @@ function commandKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   if (event.shiftKey) return NONE;
   switch (event.key) {
     case "Backspace":
-      return send("\x15");
+      return { kind: "deleteTo", end: "start", bytes: "\x15" };
+    case "Delete":
+      return { kind: "deleteTo", end: "end", bytes: null };
+    case "ArrowLeft":
+      return { kind: "goTo", end: "start", bytes: null };
+    case "ArrowRight":
+      return { kind: "goTo", end: "end", bytes: null };
     case "z":
     case "Z":
       return send("\x1f");
-    // The text field would move or delete at its own caret while the shell's
-    // stays where it is, and the two would no longer show the same line.
-    case "ArrowLeft":
-    case "ArrowRight":
-    case "Delete":
-      return SWALLOW;
     default:
       return NONE;
   }
@@ -258,7 +301,11 @@ function namedKey(event: KeyEventLike, ctx: KeyContext): KeyAction | null {
     case "Home":
     case "End": {
       const final = event.key === "Home" ? "H" : "F";
-      if (!ctrl && !alt) return shift ? NONE : cursorKey(final, ctx);
+      if (!ctrl && !alt) {
+        if (shift) return NONE;
+        const bytes = cursorKey(final, ctx);
+        return { kind: "goTo", end: event.key === "Home" ? "start" : "end", bytes };
+      }
       return shift && !ctrl ? NONE : modified(event, ctx, (held) => `${ESC}[1;${held}${final}`);
     }
     case "PageUp":
@@ -281,7 +328,7 @@ function arrowKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   const final = ARROWS[event.key];
   const word =
     event.key === "ArrowLeft" ? WORD_LEFT : event.key === "ArrowRight" ? WORD_RIGHT : null;
-  if (!ctrl && !alt && !shift) return cursorKey(final, ctx);
+  if (!ctrl && !alt && !shift) return send(cursorKey(final, ctx));
   // Shift selects text in the box.
   if (shift && !ctrl) return NONE;
   if (alt && !ctrl && word) return send(word);
@@ -290,8 +337,8 @@ function arrowKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
 }
 
 /** An unmodified arrow, Home or End, in the form the shell asked for. */
-function cursorKey(final: string, ctx: KeyContext): KeyAction {
-  return send(`${ESC}${ctx.appCursor ? "O" : "["}${final}`);
+function cursorKey(final: string, ctx: KeyContext): string {
+  return `${ESC}${ctx.appCursor ? "O" : "["}${final}`;
 }
 
 function functionKey(n: number, event: KeyEventLike, ctx: KeyContext): KeyAction {
@@ -324,7 +371,7 @@ function isCharacter(key: string): boolean {
 }
 
 function typedKey(event: KeyEventLike): KeyAction {
-  return isCharacter(event.key) ? text(event.key) : NONE;
+  return isCharacter(event.key) && event.keyCode !== TAKEN ? text(event.key) : NONE;
 }
 
 function controlKey(event: KeyEventLike, ctx: KeyContext): KeyAction {

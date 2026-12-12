@@ -5,14 +5,13 @@ import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
 import {
-  cursorLine,
+  cursorLine as fullCursorLine,
   edgePrompt,
   lastRowStarting,
   mayGoOn,
   nothingBelow,
   rowsBelow,
   textBeforeCursor,
-  textBehindCursor,
 } from "../cursorRows";
 
 async function open(t: TestContext, output: string, cols = 20, rows = 8): Promise<Terminal> {
@@ -26,6 +25,11 @@ function write(terminal: Terminal, output: string): Promise<void> {
   return new Promise((done) => terminal.write(output, done));
 }
 
+/** Without how much of it is faint, which has a test of its own. */
+function cursorLine(...args: Parameters<typeof fullCursorLine>) {
+  const line = fullCursorLine(...args);
+  return line && { rows: line.rows, text: line.text, behind: line.behind };
+}
 const cursorRow = (terminal: Terminal): number =>
   terminal.buffer.active.baseY + terminal.buffer.active.cursorY;
 
@@ -49,7 +53,7 @@ test("cursorLine is the text of the line, and the part of it behind the cursor",
   assert.deepEqual(cursorLine(terminal, 1), { rows: 1, text: "% echo one two", behind: "" });
   await write(terminal, "\b\b\b");
   assert.deepEqual(cursorLine(terminal, 1), { rows: 1, text: "% echo one two", behind: "two" });
-  assert.equal(textBehindCursor(terminal), "two");
+  assert.equal((cursorLine(terminal, cursorRow(terminal))?.behind ?? ""), "two");
   // Blanks count as far as the cursor: "cd " is not "cd".
   await write(terminal, "\r\x1b[K% cd ");
   assert.deepEqual(cursorLine(terminal, 1), { rows: 1, text: "% cd ", behind: "" });
@@ -57,7 +61,7 @@ test("cursorLine is the text of the line, and the part of it behind the cursor",
   for (const right of ["12:30", " 12:30"]) {
     await write(terminal, `\x1b[s\x1b[${21 - right.length}G${right}\x1b[u`);
     assert.equal(cursorLine(terminal, 1)?.rows, 1);
-    assert.equal(textBehindCursor(terminal).trim(), "12:30");
+    assert.equal((cursorLine(terminal, cursorRow(terminal))?.behind ?? "").trim(), "12:30");
   }
 });
 
@@ -70,7 +74,7 @@ test("the rows a line wraps onto belong to it, in zsh as in bash", async (t) => 
     await write(terminal, "\x1b[A");
     const behind = line.slice(20 + terminal.buffer.active.cursorX);
     assert.deepEqual(cursorLine(terminal, 1), { rows: 3, text: line, behind }, shell);
-    assert.equal(textBehindCursor(terminal), behind);
+    assert.equal((cursorLine(terminal, cursorRow(terminal))?.behind ?? ""), behind);
     // A row that is exactly full: the cursor is on the next one, which is empty.
     const full = await open(t, drawn(shell, line.slice(0, 40)));
     assert.deepEqual(cursorLine(full, 0), { rows: 3, text: line.slice(0, 40), behind: "" }, shell);
@@ -81,7 +85,7 @@ test("a line that began elsewhere is another line", async (t) => {
   const terminal = await open(t, "% echo 'a\r\n> b'");
   assert.equal(cursorLine(terminal, 0), null);
   assert.equal(cursorLine(terminal, 1)?.text, "> b'");
-  assert.equal(textBehindCursor(terminal), "");
+  assert.equal((cursorLine(terminal, cursorRow(terminal))?.behind ?? ""), "");
   // Above the row in question, or long gone from the buffer.
   assert.equal(cursorLine(terminal, 5), null);
   assert.equal(cursorLine(terminal, -1), null);
@@ -201,4 +205,46 @@ test("rowsBelow holds while the screen scrolls", async (t) => {
   await write(terminal, "> ");
   assert.equal(rowsBelow(terminal, marker.line), 1);
   assert.equal(terminal.buffer.active.baseY, 1);
+});
+
+test("text right behind the cursor is told from what only looks like more of the line", async (t) => {
+  const cases: [string, boolean][] = [
+    ["% echo ()\b", true],
+    ["% echo \x1b[33m''\x1b[0m\b", true],
+    ["% 漢字\x1b[2D", true],
+    // Another colour, set off from the cursor, or nothing there.
+    ["% git\x1b[34mk\x1b[0m\b", false],
+    ["% git\x1b[1mk\x1b[0m\b", false],
+    ["% git    12:09\x1b[9D", false],
+    ["% git", false],
+  ];
+  for (const [output, alike] of cases) {
+    const terminal = new Terminal({ cols: 20, rows: 6, allowProposedApi: true });
+    t.after(() => terminal.dispose());
+    await new Promise<void>((done) => terminal.write(output, done));
+    assert.equal(fullCursorLine(terminal, 0)?.alike, alike, JSON.stringify(output));
+  }
+});
+
+test("what is drawn fainter at the end of the line is measured", async (t) => {
+  const cases: [string, number, number][] = [
+    // The output, the row the line begins on, how much is faint.
+    ["% git\x1b[90m status\x1b[0m\x1b[7D", 0, 7],
+    ["% git\x1b[2m status\x1b[0m\x1b[7D", 0, 7],
+    ["% git\x1b[38;5;240m status\x1b[0m\x1b[7D", 0, 7],
+    // The cursor is inside the line, or within the faint text.
+    ["% git\x1b[90m status\x1b[0m\x1b[9D", 0, 7],
+    ["% git\x1b[90m status\x1b[0m\x1b[3D", 0, 0],
+    ["% git status\x1b[7D", 0, 0],
+    ["% git \x1b[31mstatus\x1b[0m\x1b[7D", 0, 0],
+    // Over the edge of the row, with a wide character that did not fit.
+    ["% git\x1b[90m status --short\x1b[0m\x1b[A\r\x1b[5C", 0, 15],
+    ["% echo aaaa\x1b[90m漢漢漢漢漢漢\x1b[0m\x1b[A\r\x1b[11C", 0, 6],
+  ];
+  for (const [output, from, faint] of cases) {
+    const terminal = new Terminal({ cols: 20, rows: 6, allowProposedApi: true });
+    t.after(() => terminal.dispose());
+    await new Promise<void>((done) => terminal.write(output, done));
+    assert.equal(fullCursorLine(terminal, from)?.faint, faint, JSON.stringify(output));
+  }
 });

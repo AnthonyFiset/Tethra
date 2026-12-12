@@ -7,13 +7,18 @@ import { PromptLine, type AfterEnter } from "../promptLine";
 
 const CTRL_A = "\x01";
 const CTRL_C = "\x03";
+const CTRL_E = "\x05";
 const CTRL_G = "\x07";
+const CTRL_K = "\x0b";
 const CTRL_R = "\x12";
 const CTRL_U = "\x15";
 const CTRL_W = "\x17";
 const UP = "\x1b[A";
 const LEFT = "\x1b[D";
+const RIGHT = "\x1b[C";
+const DELETE = "\x1b[3~";
 const WORD_LEFT = "\x1bb";
+const WORD_RIGHT = "\x1bf";
 const TAB = "\t";
 const ESCAPE = "\x1b";
 const LINE_BREAK = "\x16\n";
@@ -48,7 +53,7 @@ class Box {
   }
 
   get text(): string {
-    return this.line.text;
+    return this.line.shown.text;
   }
 
   /** Types the characters one by one. */
@@ -77,6 +82,12 @@ class Box {
   /** The terminal shows this behind the prompt, the cursor in front of `behind`. */
   shows(line: string | null, behind = "", times = 1): this {
     for (let i = 0; i < times; i++) this.line.read(line, behind);
+    return this;
+  }
+
+  /** The same, with the last `faint` characters in the colour of a suggestion. */
+  suggests(line: string, behind: string, faint: number): this {
+    this.line.read(line, behind, true, faint);
     return this;
   }
 
@@ -168,27 +179,45 @@ test("a deletion that does not happen is taken back", () => {
   const box = new Box("ls -a").key(CTRL_U);
   assert.equal(box.wait(1999).showsStill("ls -a").text, "");
   assert.equal(box.wait(1).showsStill("ls -a").text, "ls -a");
-  // Typed text stays in view for as long as the way to the host takes.
-  assert.equal(new Box("ls").type(" -a").wait(5000).showsStill("ls").text, "ls -a");
+  // Typed text stays in view for as long as the way to the host may take.
+  assert.equal(new Box("ls").type(" -a").wait(9999).showsStill("ls").text, "ls -a");
+  assert.equal(new Box("ls").type(" -a").wait(10_000).showsStill("ls").text, "ls");
+  const near = new Box("").type("l").wait(20).shows("l").type("s");
+  assert.equal(near.wait(1999).showsStill("l").text, "ls");
+  assert.equal(near.wait(1).showsStill("l").text, "l");
+  // But not when something comes of it that has none of it.
+  assert.equal(new Box("ls").type(" -a").wait(1999).shows("ls").text, "ls -a");
+  assert.equal(new Box("ls").type(" -a").wait(2000).shows("ls").text, "ls");
+  // Where the shell is known to be quick, it takes less to tell.
+  const quick = new Box("").type("ls").wait(20).shows("ls").key(CTRL_U);
+  assert.equal(quick.wait(499).showsStill("ls").text, "");
+  assert.equal(quick.wait(1).showsStill("ls").text, "ls");
+  const slow = new Box("").type("ls").wait(400).shows("ls").key(CTRL_U);
+  assert.equal(slow.wait(1599).showsStill("ls").text, "");
+  assert.equal(slow.wait(1).showsStill("ls").text, "ls");
 });
 
 test("Backspace waits for the shell where one key may delete more or less than a character", () => {
   // An accent of its own, a skin tone, a flag.
-  for (const line of ["é", "👍🏽", "🇸🇪", "👍"]) {
+  for (const line of ["e\u0301", "👍🏽", "🇸🇪"]) {
     const box = new Box(line).erase();
     assert.equal(box.text, line);
     assert.deepEqual(box.enter().names, []);
   }
   assert.equal(new Box("é").erase().text, "");
+  assert.equal(new Box("a👍").erase().text, "a");
 });
 
-test("one contradicting read changes nothing, the second lets go of the guess", () => {
-  // A redraw that is half done shows the row without its end for a moment.
+test("a guess is let go when the terminal has contradicted it for a moment", () => {
+  // A redraw that is half done shows the row without its end, or the cursor
+  // somewhere else.
   const box = new Box().type("update").shows("apt");
   assert.equal(box.text, "update");
-  assert.equal(box.shows("upd").text, "update");
-  assert.equal(box.shows("apt").text, "update");
-  assert.equal(box.shows("apt").text, "apt");
+  assert.equal(box.line.doubted, true);
+  assert.equal(box.wait(40).shows("upd").text, "update");
+  assert.equal(box.line.doubted, false);
+  assert.equal(box.shows("apt").wait(49).shows("ap").text, "update");
+  assert.equal(box.wait(1).shows("apt").text, "apt");
 });
 
 test("echoed characters are never shown twice", () => {
@@ -199,7 +228,7 @@ test("echoed characters are never shown twice", () => {
 });
 
 test("typed text stays in view when another key follows before its echo", () => {
-  for (const key of [TAB, UP, CTRL_A, WORD_LEFT, LINE_BREAK]) {
+  for (const key of [TAB, UP, CTRL_W, WORD_LEFT, LINE_BREAK]) {
     const box = new Box("cd ").type("pro").key(key);
     for (const line of ["cd ", "cd p", "cd pr", "cd pro"]) {
       assert.equal(box.shows(line).text, "cd pro", `${JSON.stringify(key)} ${line}`);
@@ -234,14 +263,151 @@ test("nothing is guessed behind a key that is still on its way", () => {
   // Both are answered: typing is shown at once again.
   assert.equal(box.type("r").text, "cd projects/sr");
   // So it is when the key had nothing to change.
-  assert.equal(new Box("ls").key(LEFT).wait(300).type("x").text, "lsx");
+  assert.equal(new Box("ls").key(TAB).wait(300).type("x").text, "lsx");
 });
 
-test("nothing is guessed while the cursor stands inside the line", () => {
+test("typing and deleting inside the line is shown at once", () => {
   const box = new Box("echo one two").key(WORD_LEFT).shows("echo one two", "two").type("X");
-  assert.equal(box.text, "echo one two");
-  assert.equal(box.shows("echo one Xtwo", "two").text, "echo one Xtwo");
-  assert.equal(box.erase().text, "echo one Xtwo");
+  assert.deepEqual(box.line.shown, { text: "echo one Xtwo", caret: 10 });
+  // The shell draws what follows first and then goes back.
+  assert.equal(box.shows("echo one Xtwo").text, "echo one Xtwo");
+  box.shows("echo one Xtwo", "two").erase().erase();
+  assert.deepEqual(box.line.shown, { text: "echo onetwo", caret: 8 });
+  box.key(DELETE);
+  assert.deepEqual(box.line.shown, { text: "echo onewo", caret: 8 });
+  box.shows("echo one two", "two").shows("echo onetwo", "two").shows("echo onewo", "wo");
+  assert.equal(box.line.settled, true);
+  // Until the word is passed, nobody knows where the next character goes.
+  assert.equal(box.key(WORD_LEFT).type("-").text, "echo onewo");
+});
+
+test("the arrows move the cursor at once, over one character at a time", () => {
+  const box = new Box("a漢b").key(LEFT).key(LEFT).key("\x1bOD");
+  assert.deepEqual(box.line.shown, { text: "a漢b", caret: 0 });
+  // There is nowhere further to go.
+  assert.deepEqual(box.key(LEFT).key(RIGHT).line.shown, { text: "a漢b", caret: 1 });
+  box.shows("a漢b", "b").shows("a漢b", "漢b").shows("a漢b", "a漢b").shows("a漢b", "漢b");
+  assert.equal(box.line.settled, true);
+  assert.equal(box.key(CTRL_E).line.shown.caret, 3);
+  // At the end of the line the shell may have something to put there.
+  assert.equal(box.shows("a漢b").key(RIGHT).line.known, false);
+  // Shells do not agree on how many keys a skin tone takes.
+  const tone = new Box("👍🏽").key(LEFT);
+  assert.deepEqual([tone.line.known, tone.line.shown.caret], [false, 4]);
+  assert.equal(tone.shows("👍🏽", "👍🏽").line.shown.caret, 0);
+});
+
+test("blanks at the end of the line are kept, though the terminal does not show them", () => {
+  const box = new Box("cd ").key(LEFT).shows("cd");
+  assert.deepEqual(box.line.shown, { text: "cd ", caret: 2 });
+  box.key(CTRL_E).shows("cd ");
+  assert.deepEqual(box.line.shown, { text: "cd ", caret: 3 });
+  // Cut off behind the cursor, they look the same, and are gone all the same.
+  box.key(LEFT).shows("cd").key(CTRL_K).wait(300).shows("cd");
+  assert.deepEqual([box.line.shown, box.line.settled], [{ text: "cd", caret: 2 }, true]);
+});
+
+test("a key that does something else in this shell is not guessed again", () => {
+  const box = new Box("ls");
+  const typesIt = (line: string) => {
+    box.key(CTRL_A);
+    const { caret } = box.line.shown;
+    box.shows(line).wait(60).shows(line);
+    assert.deepEqual(box.line.shown, { text: line, caret: line.length });
+    return caret;
+  };
+  // Once can be a redraw that took its time.
+  assert.equal(typesIt("ls^A"), 0);
+  assert.equal(typesIt("ls^A^A"), 0);
+  assert.equal(typesIt("ls^A^A^A"), 6);
+  const deaf = new Box("ls").key(CTRL_A).wait(2000).showsStill("ls");
+  assert.equal(deaf.line.shown.caret, 2);
+  deaf.key(CTRL_A).wait(2000).showsStill("ls");
+  assert.equal(deaf.key(CTRL_A).line.shown.caret, 2);
+  // A key that did what it does for others is taken at its word again.
+  const slow = new Box("ls").key(CTRL_A).wait(2000).showsStill("ls");
+  slow.key(CTRL_A).shows("ls", "ls").key(CTRL_E).shows("ls");
+  assert.equal(slow.key(CTRL_A).wait(2000).showsStill("ls").key(CTRL_A).line.shown.caret, 0);
+});
+
+test("what the shell suggests is no part of the line", () => {
+  const box = new Box("git");
+  // By its colour, or because it came up behind a cursor at the end of the line.
+  box.suggests("git status", " status", 7);
+  assert.deepEqual([box.text, box.line.suggestion], ["git", " status"]);
+  box.shows("git stash", " stash");
+  assert.deepEqual([box.text, box.line.suggestion], ["git", " stash"]);
+  // Typing goes on at once, along the suggestion and past it.
+  box.type(" st");
+  assert.deepEqual([box.text, box.line.suggestion], ["git st", "ash"]);
+  box.type("r");
+  assert.deepEqual([box.text, box.line.suggestion], ["git str", ""]);
+  box.shows("git str");
+  assert.deepEqual(box.enter().names, ["git str"]);
+
+  // It is still none when the cursor leaves the end of the line.
+  const inside = new Box("git").suggests("git status", " status", 7).key(LEFT);
+  inside.suggests("git status", "t status", 7);
+  assert.deepEqual([inside.line.shown, inside.line.suggestion], [{ text: "git", caret: 2 }, " status"]);
+  // Taking it over makes it the line's.
+  const taken = new Box("git").suggests("git status", " status", 7).key(RIGHT).shows("git status");
+  assert.deepEqual([taken.text, taken.line.suggestion], ["git status", ""]);
+  // So is one that a deletion has brought up.
+  const back = new Box("git status").key(CTRL_W).suggests("git status", "status", 6);
+  assert.deepEqual([back.text, back.line.suggestion], ["git ", "status"]);
+});
+
+test("what a shell puts behind the cursor is the line's when it looks like the line", () => {
+  // Some put the closing bracket there when the opening one is typed.
+  const pair = new Box("echo ").type("(");
+  pair.line.read("echo ()", ")", true, 0, true);
+  assert.deepEqual([pair.line.shown, pair.line.suggestion], [{ text: "echo ()", caret: 6 }, ""]);
+  pair.type("a").shows("echo (a)", ")");
+  assert.deepEqual([pair.line.shown, pair.line.settled], [{ text: "echo (a)", caret: 7 }, true]);
+  assert.deepEqual(pair.enter().names, ["echo (a)"]);
+
+  // Control+L: the prompt comes first, then the line with the cursor in it.
+  const clear = new Box("echo one").key(LEFT).shows("echo one", "e").key("\x0c").shows("");
+  clear.line.read("echo one", "e", true, 0, true);
+  assert.deepEqual([clear.line.shown, clear.line.settled], [{ text: "echo one", caret: 7 }, true]);
+  assert.deepEqual(clear.enter().names, ["echo one"]);
+
+  // A deleted character that is still on the screen is none of it.
+  const slow = new Box("echo").erase();
+  slow.line.read("echo", "o", true, 0, true);
+  assert.deepEqual(slow.shows("ech").enter().names, ["ech"]);
+});
+
+test("a comment stays in the line when something in front of it is deleted", () => {
+  const box = new Box("ls one # all").key(CTRL_A).suggests("ls one # all", "ls one # all", 5);
+  box.key(WORD_RIGHT).suggests("ls one # all", " one # all", 5);
+  box.key(WORD_RIGHT).suggests("ls one # all", " # all", 5);
+  box.key(CTRL_W).suggests("ls  # all", " # all", 5);
+  assert.deepEqual([box.line.shown, box.line.suggestion], [{ text: "ls  # all", caret: 3 }, ""]);
+  assert.deepEqual(box.enter().names, ["ls  # all"]);
+  // A new suggestion is none, whatever the line ends with.
+  const other = new Box("git s").suggests("git status", "tatus", 5).key(LEFT).suggests("git status", "status", 5);
+  other.key(CTRL_W).suggests("ss", "ss", 1);
+  assert.deepEqual([other.line.shown, other.line.suggestion], [{ text: "s", caret: 0 }, "s"]);
+});
+
+test("a key that only moved the cursor has not made a suggestion of what it passed", () => {
+  // Backspace among the commands of vi.
+  const box = new Box("echo").erase().shows("echo", "o");
+  assert.deepEqual([box.line.shown, box.line.suggestion], [{ text: "echo", caret: 3 }, ""]);
+  // Deleted, and suggested right away.
+  const gone = new Box("echo").erase().suggests("echo", "o", 1);
+  assert.deepEqual([gone.line.shown, gone.line.suggestion], [{ text: "ech", caret: 3 }, "o"]);
+});
+
+test("text of the user's own can have the colour of a suggestion", () => {
+  const box = new Box("ls # all").key(CTRL_A).suggests("ls # all", "ls # all", 5);
+  assert.deepEqual([box.text, box.line.suggestion], ["ls # all", ""]);
+  box.key(WORD_RIGHT).suggests("ls # all", " # all", 5);
+  assert.equal(box.line.shown.caret, 2);
+  // By words, in the shell's own steps.
+  const words = new Box("ls # all").key(WORD_LEFT).key(WORD_LEFT).suggests("ls # all", "ls # all", 5);
+  assert.equal(words.text, "ls # all");
 });
 
 test("without marks nothing typed is shown, not even for a moment", () => {
@@ -372,8 +538,11 @@ test("a line the box does not know for certain names nothing", () => {
   const late = new Box("cd ").type("pro").key(TAB).shows("cd pr").shows("cd pro");
   assert.deepEqual(late.enter().names, []);
   // A key that changes nothing is not waited for forever.
-  assert.deepEqual(new Box("ls").key(LEFT).wait(1999).enter().names, []);
-  assert.deepEqual(new Box("ls").key(LEFT).wait(2000).enter().names, ["ls"]);
+  assert.deepEqual(new Box("ls").key(WORD_LEFT).wait(1999).enter().names, []);
+  assert.deepEqual(new Box("ls").key(WORD_LEFT).wait(2000).enter().names, ["ls"]);
+  // Where the cursor stands is nothing to the name, but what is cut off is.
+  assert.deepEqual(new Box("ls -a").key(LEFT).key(LEFT).enter().names, ["ls -a"]);
+  assert.deepEqual(new Box("ls -a").key(LEFT).key(CTRL_K).enter().names, []);
   // The terminal shows something else, or shows nothing of what was typed.
   assert.deepEqual(new Box("ls").type(" -a").shows("cat").enter().names, []);
   assert.deepEqual(new Box("").type("hunter2").wait(2000).shows("").enter().names, []);
@@ -402,6 +571,47 @@ test("what stands behind the cursor is the user's only if the cursor was moved",
   // On an empty line a key has nowhere to move it.
   const empty = new Box().key(ESCAPE).key(LEFT).type("l").shows("l       main", "       main");
   assert.deepEqual(empty.enter().names, ["l"]);
+});
+
+test("a cursor that goes into a line it stood at the end of leaves the line as it is", () => {
+  const box = new Box();
+  box.type("ls -la").shows("ls -la");
+  box.key(LEFT).key(LEFT).shows("ls -la", "la");
+  // tmux draws the row again, and is seen before it puts the cursor back.
+  box.wait(3000).shows("ls -la").shows("ls -la", "la");
+  assert.deepEqual(box.line.shown, { text: "ls -la", caret: 4 });
+  assert.deepEqual(box.enter().names, ["ls -la"]);
+
+  // The same without any key: the shell moves its cursor when it wants to.
+  const other = new Box();
+  other.type("cp a b").shows("cp a b").wait(3000).shows("cp a b", " a b");
+  assert.deepEqual(other.enter().names, ["cp a b"]);
+
+  // And with a suggestion behind it all.
+  const third = new Box("ls").key(WORD_LEFT).type("a");
+  third.suggests("ls -la", "ls -la", 4).suggests("als -la", " -la", 4).suggests("als -la", "ls -la", 4);
+  assert.deepEqual(third.line.shown, { text: "als", caret: 1 });
+  assert.deepEqual(third.enter().names, ["als"]);
+});
+
+test("a line that is drawn again piece by piece is the same line, with the cursor inside it", () => {
+  for (const piece of ["", "ls -l", "a /srv", "ls -la /srv"]) {
+    const box = new Box();
+    box.type("ls -la /srv").shows("ls -la /srv");
+    box.key(WORD_LEFT).shows("ls -la /srv", "/srv").wait(3000);
+    box.shows(piece).wait(1000).shows("ls -la /srv", "/srv");
+    assert.deepEqual([box.line.shown, box.line.reachable], [{ text: "ls -la /srv", caret: 7 }, true], piece);
+    assert.deepEqual(box.enter().names, ["ls -la /srv"], piece);
+  }
+  // What a key has deleted is not the line any more, when the shell suggests it.
+  const box = new Box("ls -la").key(CTRL_U).shows("").wait(3000).type("l");
+  box.shows("ls -la", "s -la");
+  assert.deepEqual([box.text, box.line.suggestion], ["l", "s -la"]);
+  // Nor is a line of the prompt before.
+  const next = new Box("ls -la").enter().shows("ls -la");
+  next.starts();
+  next.ends().shows("").wait(3000).shows("ls -la", "ls -la");
+  assert.equal(next.line.empty, true);
 });
 
 test("a search names nothing: its line is not the command", () => {
@@ -726,4 +936,24 @@ test("where the line cannot be read, it is empty until something was sent", () =
   assert.equal(box.key(UP).line.empty, false);
   assert.equal(box.key(CTRL_C).line.empty, true);
   assert.equal(box.key(LEFT).line.empty, true);
+});
+
+test("what the next key does is known while the line is, and only then", () => {
+  const box = new Box("echo one");
+  assert.deepEqual([box.line.known, box.line.settled, box.line.shown.caret], [true, true, 8]);
+  box.type("x");
+  assert.deepEqual([box.line.known, box.line.settled, box.line.shown.caret], [true, false, 9]);
+  box.shows("echo onex").key(WORD_LEFT);
+  assert.equal(box.line.known, false);
+  box.shows("echo onex", "onex");
+  assert.deepEqual([box.line.settled, box.line.shown.caret], [true, 5]);
+  // A search, and a letter that may be a command.
+  box.key(CTRL_R).shows("(reverse-i-search)`': ").wait(400);
+  assert.equal(box.line.known, false);
+  assert.equal(new Box("echo one").key(ESCAPE).wait(400).line.known, false);
+  // The cursor is shown where the terminal has it all the same.
+  const vi = new Box("echo one").key(ESCAPE).shows("echo one", "e");
+  assert.equal(vi.line.shown.caret, 7);
+  assert.equal(new Box(null).line.known, false);
+  assert.equal(new Box("echo one").enter().line.known, false);
 });

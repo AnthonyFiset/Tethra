@@ -3,7 +3,8 @@
 // Rows are counted from the top of the scrollback, like an xterm marker's
 // `line`. A line that is longer than the grid is wide takes several of them.
 
-import type { Terminal } from "@xterm/xterm";
+import type { IBufferCell, Terminal } from "@xterm/xterm";
+import type { Gap } from "./lineModel";
 
 /** How many rows of a program's last line are looked at. */
 const OUTPUT_ROWS = 4;
@@ -85,6 +86,12 @@ export interface CursorLine {
   text: string;
   /** The part of it behind the cursor, without blanks at the end. */
   behind: string;
+  /** How much of `behind`, at its end, is drawn fainter than the rest of the line. */
+  faint: number;
+  /** What begins right behind the cursor looks like what stands right in front of it. */
+  alike: boolean;
+  /** Where a blank may have been typed at the end of a row, and is not in `text`. */
+  gaps: readonly Gap[];
 }
 
 /**
@@ -103,25 +110,85 @@ export function cursorLine(
   let before = "";
   let behind = "";
   let y = from;
+  let end = terminal.cols;
+  const gaps: Gap[] = [];
   for (;;) {
     const line = buffer.getLine(y);
     if (!line) return null;
-    const full = terminal.cols - (leavesLastColumn(terminal, y) ? 1 : 0);
-    const end = edgeColumn(terminal, y, edges) ?? full;
+    end = edgeColumn(terminal, y, edges) ?? lineColumns(terminal, y);
     const split = y < cursor ? end : y > cursor ? 0 : Math.min(buffer.cursorX, end);
     before += line.translateToString(false, 0, split);
     behind += line.translateToString(false, split, end);
+    if (leavesLastColumn(terminal, y)) {
+      gaps.push({ at: before.length + behind.length, behind: y >= cursor });
+    }
     if (!goesOn(terminal, y, y < cursor, edges)) break;
     y += 1;
   }
   if (y < cursor) return null;
   behind = behind.trimEnd();
-  return { rows: y - from + 1, text: before + behind, behind };
+  const faint = faintAtEnd(terminal, y, end, behind);
+  const alike = behind !== "" && looksAlike(terminal, cursor);
+  return { rows: y - from + 1, text: before + behind, behind, faint, alike, gaps };
 }
 
-/** The text between the cursor and the end of its line, without blanks at the end. */
-export function textBehindCursor(terminal: Terminal): string {
-  return cursorLine(terminal, cursorRow(terminal))?.behind ?? "";
+/** The cells on both sides of the cursor on row `y` have something in them, drawn the same way. */
+function looksAlike(terminal: Terminal, y: number): boolean {
+  const buffer = terminal.buffer.active;
+  const line = buffer.getLine(y);
+  const after = line?.getCell(buffer.cursorX);
+  const before = buffer.cursorX > 0 ? line?.getCell(buffer.cursorX - 1) : undefined;
+  if (!before || !after || after.getChars().trim() === "") return false;
+  return look(before) === look(after);
+}
+
+function look(cell: IBufferCell): string {
+  return [
+    cell.getFgColorMode(),
+    cell.getFgColor(),
+    cell.getBgColorMode(),
+    cell.getBgColor(),
+    cell.isBold(),
+    cell.isDim(),
+    cell.isItalic(),
+    cell.isUnderline(),
+    cell.isInverse(),
+  ].join();
+}
+
+/**
+ * Shells draw what they only suggest fainter than what was typed: dimmed, in
+ * the palette's bright black, or in one of its greys.
+ */
+function isFaint(cell: IBufferCell): boolean {
+  const color = cell.getFgColor();
+  return (
+    cell.isDim() !== 0 || (cell.isFgPalette() && (color === 8 || (color >= 232 && color <= 250)))
+  );
+}
+
+/**
+ * How many characters of `behind`, which ends on row `last` in front of column
+ * `end`, are faint up to its end. None when the character in front of those is
+ * faint as well: then the cursor stands within text of that colour.
+ */
+function faintAtEnd(terminal: Terminal, last: number, end: number, behind: string): number {
+  const buffer = terminal.buffer.active;
+  let faint = 0;
+  let columns = end;
+  for (let y = last; y >= 0; y--, columns = y < 0 ? 0 : lineColumns(terminal, y)) {
+    const line = buffer.getLine(y);
+    for (let x = columns - 1; line && x >= 0; x--) {
+      const cell = line.getCell(x);
+      const chars = cell?.getChars() ?? "";
+      if (!cell || cell.getWidth() === 0) continue;
+      if (faint === 0 && chars.trim() === "") continue;
+      if (!isFaint(cell)) return faint;
+      if (faint >= behind.length) return 0;
+      faint += chars.length || 1;
+    }
+  }
+  return 0;
 }
 
 /**
@@ -189,6 +256,11 @@ function leavesLastColumn(terminal: Terminal, y: number): boolean {
   const next = buffer.getLine(y + 1);
   if (!last || !next?.isWrapped || last.getWidth() !== 1) return false;
   return last.getChars() === "" || (last.getChars() === " " && next.getCell(0)?.getWidth() === 2);
+}
+
+/** How many columns of row `y` the line takes when it goes on in the next. */
+function lineColumns(terminal: Terminal, y: number): number {
+  return terminal.cols - (leavesLastColumn(terminal, y) ? 1 : 0);
 }
 
 /** How many rows above the cursor's row its line begins. */

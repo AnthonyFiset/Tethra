@@ -454,7 +454,8 @@ function nobodyHasFocus(): boolean {
   return active.closest(HIDDEN_PANE) !== null;
 }
 
-function overlayOpen(): boolean {
+/** A dialog, a menu or a field for a secret is on the page: the keyboard is theirs. */
+export function overlayOpen(): boolean {
   return document.querySelector(OVERLAY) !== null || document.querySelector(SECRET_FIELD) !== null;
 }
 
