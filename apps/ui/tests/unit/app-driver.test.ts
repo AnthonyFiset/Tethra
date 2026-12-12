@@ -124,11 +124,17 @@ describe("the driver of the dev app", () => {
   });
 
   test("what was heard once is worth nothing", async (t) => {
-    const { port: at } = await driver(t, { answerTime: 200 });
+    const { port: at, connected } = await driver(t, { answerTime: 200 });
     const nonce = await nonceOf(at);
     const body = { nonce, challenge: "c", name: "status", js: "", mac: proof(TOKEN, "call", nonce, "c", "status", "") };
     assert.equal((await send(at, "/call", body)).status, 200);
     assert.equal((await send(at, "/call", body)).status, 401);
+    const asked = await nonceOf(at);
+    const poll = { nonce: asked, challenge: "c", mac: proof(TOKEN, "poll", asked, "c") };
+    void send(at, "/poll", poll).catch(() => undefined); // waits for work until the driver closes
+    await until(connected);
+    const again = send(at, "/poll", poll).then(({ status }) => status);
+    assert.equal(await Promise.race([again, new Promise((resolve) => setTimeout(resolve, 2000, "waits for work"))]), 401);
     const made = { nonce: "made up", challenge: "c", name: "status", js: "", mac: proof(TOKEN, "call", "made up", "c", "status", "") };
     assert.equal((await send(at, "/call", made)).status, 401);
   });
