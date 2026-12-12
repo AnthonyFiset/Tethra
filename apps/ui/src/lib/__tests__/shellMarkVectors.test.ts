@@ -52,8 +52,8 @@ test("xterm.js hands its handlers the strings the vector file lists", async () =
 });
 
 test("the vector file only lists a different xterm.js result where it says why", () => {
-  // Two reasons are allowed: bytes that are not UTF-8, and a number with
-  // nothing after it. Both are visible in the bytes.
+  // Three reasons are allowed: bytes that are not UTF-8, a number with
+  // nothing after it, and a byte-order mark. All are visible in the bytes.
   for (const vector of vectors) {
     if (!vector.xterm) continue;
     const notUtf8 = (() => {
@@ -67,6 +67,7 @@ test("the vector file only lists a different xterm.js result where it says why",
       }
     })();
     const numberAlone = /\u001b\](?:133|7|7701)(?:\u0007|\u001b|Â\u009c)/.test(vector.bytes);
-    assert.ok(notUtf8 || numberAlone, vector.name);
+    const byteOrderMark = vector.bytes.includes("\u00ef\u00bb\u00bf");
+    assert.ok(notUtf8 || numberAlone || byteOrderMark, vector.name);
   }
 });

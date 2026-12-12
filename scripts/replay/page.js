@@ -1,0 +1,468 @@
+// Replays one scenario into the mock UI and reports what the page showed.
+//
+// This file is the body of an async function with one parameter, `arg`: a JSON
+// string {"scenario": {...}, "options": {...}}. A browser engine driver
+// (scripts/replay/run.mjs) evaluates it inside the page and reads the JSON
+// string it returns. It only collects facts; scripts/replay/checks.mjs judges
+// them, so a check never depends on which engine ran it.
+//
+// What it does: opens a session on the first host card, then for each step
+// presses the step's key in the input box and feeds the bytes the real shell
+// wrote at that point. It never sleeps for a fixed time: every wait is for a
+// condition and has a limit.
+
+const input = JSON.parse(arg);
+const scenario = input.scenario;
+const limits = { ready: 20000, parse: 4000, box: 1500, quiet: 3000, still: 260, ...(input.options || {}) };
+
+const report = {
+  name: scenario.name,
+  userAgent: navigator.userAgent,
+  env: {},
+  term: null,
+  steps: [],
+  snaps: [],
+  stray: [],
+  error: null,
+  // Set with `error` when the replay broke off because the page was not painted.
+  starved: false,
+};
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+// A page that is not being painted gets no frames; never wait on a frame alone.
+const beat = () => Promise.race([frame(), pause(60)]);
+
+async function framesIn(ms) {
+  let frames = 0;
+  let counting = true;
+  const count = () => {
+    if (!counting) return;
+    frames += 1;
+    requestAnimationFrame(count);
+  };
+  requestAnimationFrame(count);
+  await pause(ms);
+  counting = false;
+  return frames;
+}
+
+async function until(what, read, limit) {
+  const start = performance.now();
+  for (;;) {
+    const value = read();
+    if (value) return value;
+    if (performance.now() - start > limit) {
+      throw new Error(`waited ${limit} ms for ${what}`);
+    }
+    await beat();
+  }
+}
+
+const bytesOf = (data) => {
+  if (typeof data === "string") return unescape(encodeURIComponent(data));
+  let text = "";
+  for (let i = 0; i < data.length; i += 1) text += String.fromCharCode(data[i]);
+  return text;
+};
+
+/**
+ * What the UI sends to the shell, and the mock backend's answer to it.
+ *
+ * The mock backend has no shell: it writes typed bytes back to the terminal
+ * as if echoed, followed by "\r\nok\r\n$ " after a line end. A replay brings
+ * the real shell's echo with it, so the mock's must not reach the terminal.
+ * This is the one place that knows about that: while a key is being pressed,
+ * every write to the terminal is the mock's echo; it is kept out of the
+ * terminal and recorded as what was sent.
+ */
+function tapShellInput(term) {
+  const write = term.write.bind(term);
+  const tap = { feeding: false, pressing: false, sent: [] };
+  term.write = (data, done) => {
+    const text = bytesOf(data);
+    if (tap.feeding || text.length === 0) return write(data, done);
+    if (tap.pressing) {
+      tap.sent.push(text);
+      if (done) write("", done);
+      return undefined;
+    }
+    report.stray.push(text.slice(0, 160));
+    return write(data, done);
+  };
+  tap.take = () => {
+    const writes = tap.sent;
+    tap.sent = [];
+    const last = writes[writes.length - 1];
+    if (writes.length > 1 && last === "\r\nok\r\n$ " && /[\r\n]/.test(writes[writes.length - 2])) {
+      writes.pop();
+    }
+    return writes.join("");
+  };
+  return tap;
+}
+
+/** Where the shell's marks landed, read by this script's own handler: the
+ * reference the block chrome is compared with. */
+function watchMarks(term) {
+  const prompts = [];
+  let current = null;
+  const here = () => term.registerMarker(0) || null;
+  term.parser.registerOscHandler(133, (data) => {
+    const kind = data.charAt(0);
+    if (kind === "A") {
+      current = { a: here(), b: null, col: null, c: null, d: null, exit: null };
+      prompts.push(current);
+    } else if (kind === "B" && current) {
+      current.b = here();
+      current.col = term.buffer.active.cursorX;
+    } else if (kind === "C" && current) {
+      current.c = here();
+    } else if (kind === "D" && current && current.c && !current.d) {
+      current.d = here();
+      const code = Number.parseInt(data.slice(2), 10);
+      current.exit = Number.isNaN(code) ? null : code;
+    }
+    return false;
+  });
+  return prompts;
+}
+
+const lineOf = (marker) => (marker && !marker.isDisposed ? marker.line : null);
+
+function alphaOf(color) {
+  if (!color || color === "transparent") return 0;
+  const slash = color.match(/\/\s*([0-9.]+)(%?)\s*\)/);
+  if (slash) return slash[2] ? Number(slash[1]) / 100 : Number(slash[1]);
+  const rgba = color.match(/^rgba\(([^)]*)\)/);
+  if (rgba) {
+    const parts = rgba[1].split(",");
+    return parts.length === 4 ? Number(parts[3]) : 1;
+  }
+  return 1;
+}
+
+/** How much of what lies under an element its background hides, from 0 to 1:
+ * the background's own alpha, thinned by the opacity of everything it is in. */
+function coverOf(element) {
+  let cover = alphaOf(getComputedStyle(element).backgroundColor);
+  for (let at = element; at && cover > 0; at = at.parentElement) cover *= Number(getComputedStyle(at).opacity);
+  return cover;
+}
+
+function keyCode(key) {
+  if (key.length === 1) {
+    if (/[a-z]/i.test(key)) return `Key${key.toUpperCase()}`;
+    if (/[0-9]/.test(key)) return `Digit${key}`;
+    if (key === " ") return "Space";
+    return "";
+  }
+  return key;
+}
+
+try {
+  window.__tethraSkipFixture = true;
+  report.env.visibleAtStart = document.visibilityState;
+  report.env.framesAtStart = await framesIn(300);
+
+  const hooks = await until("the replay hooks of the page", () => window.__tethraReplay, limits.ready);
+  const sel = window.__tethraSelectors;
+  const feed = window.__tethraFeedB64;
+  if (!sel || typeof feed !== "function") throw new Error("the page offers no selectors or no feed hook: not a mock UI");
+
+  const card = await until("a host card", () => document.querySelector(sel.hostCard), limits.ready);
+  card.click();
+  const sessionId = await until("a session", () => hooks.sessions()[0], limits.ready);
+  const term = await until("the terminal of the session", () => hooks.terminal(sessionId), limits.ready);
+  await until("the terminal on screen", () => document.querySelector(sel.xtermScreen), limits.ready);
+  await until("the input box", () => document.querySelector(sel.promptInput), limits.ready);
+  await until("the mock backend's session", () => window.__tethraLastSession && window.__tethraLastSession() === sessionId, limits.ready);
+
+  // The terminal is fitted to its place more than once while the session
+  // view settles; its size counts once it has stopped changing.
+  let size = "";
+  let sizeSince = performance.now();
+  await until(
+    "the terminal to keep one size",
+    () => {
+      const now = `${term.cols}x${term.rows}`;
+      if (now !== size) {
+        size = now;
+        sizeSince = performance.now();
+      }
+      return performance.now() - sizeSince >= limits.still;
+    },
+    limits.ready,
+  );
+  const natural = { cols: term.cols, rows: term.rows };
+  // The app fits the terminal to its pane, and fits it again when the pane
+  // changes: a full-screen program hides the input box and gets its rows for a
+  // time. A recording made at another size than the pane has is replayed at its
+  // own: whatever the app sets is moved by the difference, so the terminal
+  // grows and shrinks as it does in the app and comes back to the size the
+  // bytes were drawn for. The end of the replay checks that it did.
+  const setSize = term.resize.bind(term);
+  term.resize = (cols, rows) => {
+    setSize(Math.max(2, cols - natural.cols + scenario.cols), Math.max(1, rows - natural.rows + scenario.rows));
+    // Who fits the terminal clears the picture first and counts on the new size
+    // to draw it again; moved, the size may be the one the terminal has.
+    term.refresh(0, term.rows - 1);
+  };
+  term.resize(natural.cols, natural.rows);
+  report.term = { natural, cols: term.cols, rows: term.rows };
+
+  const tap = tapShellInput(term);
+  const prompts = watchMarks(term);
+  // Resolves when xterm has parsed everything written before this call.
+  const parsed = (what) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`${what}: the terminal did not finish parsing within ${limits.parse} ms`)),
+        limits.parse,
+      );
+      term.write("", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  const box = () => document.querySelector(sel.promptInput);
+
+  const describe = (element, screen, cell) => {
+    const rect = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const shown = style.display !== "none" && style.visibility !== "hidden" && rect.height > 0 && rect.width > 0;
+    // The rows whose middle the element covers.
+    const first = Math.ceil((rect.top - screen.top) / cell - 0.5 - 0.02);
+    const last = Math.ceil((rect.bottom - screen.top) / cell - 0.5 - 0.02) - 1;
+    return { shown, rows: [first, last], alpha: coverOf(element) };
+  };
+
+  function snapshot(label, step, kind) {
+    const state = hooks.state(sessionId);
+    const screenElement = document.querySelector(sel.xtermScreen);
+    const screen = screenElement.getBoundingClientRect();
+    const cell = screen.height / term.rows;
+    const headers = [...document.querySelectorAll(sel.blockHeader)].map((element) => {
+      const mark = element.querySelector(sel.blockHeaderMark);
+      const command = element.querySelector(sel.blockHeaderCommand);
+      const meta = element.querySelector(sel.blockHeaderMeta);
+      let stateName = null;
+      if (mark) {
+        if (mark.classList.contains(sel.markActiveClass)) stateName = "active";
+        else if (mark.classList.contains(sel.markFailedClass)) stateName = "failed";
+        else if (mark.classList.contains(sel.markOkClass)) stateName = "ok";
+      }
+      return {
+        ...describe(element, screen, cell),
+        state: stateName,
+        label: command ? command.textContent : null,
+        meta: meta ? meta.textContent : null,
+      };
+    });
+    const blanks = [...document.querySelectorAll(sel.blockBlank)].map((element) => describe(element, screen, cell));
+    const groups = [...document.querySelectorAll(sel.blockGroup)].map((element) => describe(element, screen, cell));
+    const rails = [...document.querySelectorAll(sel.blockRail)].map((element) => {
+      let stateName = null;
+      if (element.classList.contains(sel.markFailedClass)) stateName = "failed";
+      else if (element.classList.contains(sel.markOkClass)) stateName = "ok";
+      return { ...describe(element, screen, cell), state: stateName };
+    });
+    const tags = [...document.querySelectorAll(sel.blockStatusTag)].map((element) => ({
+      ...describe(element, screen, cell),
+      label: element.textContent,
+    }));
+    const input = box();
+    let inputState = { present: false };
+    if (input) {
+      const rect = input.getBoundingClientRect();
+      const style = getComputedStyle(input);
+      inputState = {
+        present: true,
+        shown: style.display !== "none" && style.visibility !== "hidden" && rect.height > 0,
+        value: input.value,
+        readOnly: input.readOnly,
+      };
+    }
+    return {
+      label,
+      step,
+      kind,
+      state,
+      cell: Math.round(cell * 100) / 100,
+      headers,
+      blanks,
+      groups,
+      rails,
+      tags,
+      box: inputState,
+      prompts: prompts.map((p) => ({
+        a: lineOf(p.a),
+        b: lineOf(p.b),
+        col: p.col,
+        c: lineOf(p.c),
+        d: lineOf(p.d),
+        ran: Boolean(p.c),
+        ended: Boolean(p.d),
+        exit: p.exit,
+      })),
+    };
+  }
+
+  // Everything the overlay and the input box show, as one string: equal
+  // strings on consecutive looks mean nothing is still moving.
+  const look = () => {
+    const state = hooks.state(sessionId);
+    const pending = state && state.model ? state.model.pending : 0;
+    const root = document.querySelector(sel.overlayRoot);
+    const input = box();
+    return JSON.stringify([pending, root ? root.innerHTML.length : -1, root ? root.childElementCount : -1, input ? input.value : null, state ? state.blocks.length : -1]);
+  };
+
+  /** Waits until queued block phases are applied and the page has stopped
+   * changing for `still` ms and over two frames. The overlay follows the
+   * terminal in an animation frame: time alone says nothing on a machine that
+   * is too busy to give the page one. Reports whether the page came to rest
+   * within the limit; breaks the replay off when the page was not painted in
+   * all that time, because it shows an old picture from here on. */
+  async function quiet(still) {
+    const start = performance.now();
+    let last = look();
+    let since = performance.now();
+    let frames = 0;
+    let painted = 0;
+    let waiting = true;
+    const count = () => {
+      frames += 1;
+      painted += 1;
+      if (waiting) requestAnimationFrame(count);
+    };
+    requestAnimationFrame(count);
+    try {
+      for (;;) {
+        await beat();
+        const now = performance.now();
+        const current = look();
+        if (current !== last) {
+          last = current;
+          since = now;
+          frames = 0;
+        }
+        const state = hooks.state(sessionId);
+        const pending = state && state.model && typeof state.model.pending === "number" ? state.model.pending : 0;
+        if (pending === 0 && now - since >= still && frames >= 2) return true;
+        if (now - start > limits.quiet) {
+          if (painted >= 2) return false;
+          report.starved = true;
+          throw new Error(`the page was not being painted: ${painted} frames in ${limits.quiet} ms`);
+        }
+      }
+    } finally {
+      waiting = false;
+    }
+  }
+
+  /**
+   * Waits until the input box takes keys. While a command runs the box is
+   * read-only and keys are the terminal's; it is given back a moment after the
+   * command has ended, and on a busy machine that moment is long. Whoever
+   * types into the box waits for it, and so does the replay. A box that stays
+   * read-only although the shell is at its prompt is waited for once; what the
+   * keys then do is for the checks to judge.
+   */
+  let readyLimit = limits.box;
+  async function boxReady() {
+    const prompt = prompts[prompts.length - 1];
+    if (!prompt || prompt.c) return;
+    const deadline = performance.now() + readyLimit;
+    while (box() && box().readOnly) {
+      if (performance.now() >= deadline) {
+        readyLimit = Math.min(readyLimit, 100);
+        return;
+      }
+      await beat();
+    }
+  }
+
+  let boxLimit = limits.box;
+  for (let index = 0; index < scenario.steps.length; index += 1) {
+    const step = scenario.steps[index];
+    const started = performance.now();
+    const record = { step: index, label: step.label };
+
+    if (step.key) {
+      await boxReady();
+      const target = box();
+      if (!target) {
+        record.noBox = true;
+      } else {
+        const init = {
+          key: step.key.key,
+          code: keyCode(step.key.key),
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: Boolean(step.key.ctrlKey),
+          altKey: Boolean(step.key.altKey),
+          shiftKey: Boolean(step.key.shiftKey),
+          metaKey: Boolean(step.key.metaKey),
+        };
+        tap.pressing = true;
+        target.dispatchEvent(new KeyboardEvent("keydown", init));
+        target.dispatchEvent(new KeyboardEvent("keyup", init));
+        // Anything the key handler deferred by a task still belongs to the key.
+        await Promise.resolve();
+        await pause(0);
+        tap.pressing = false;
+        record.sent = btoa(tap.take());
+      }
+    }
+
+    if (step.out) {
+      tap.feeding = true;
+      try {
+        feed(step.out);
+      } finally {
+        tap.feeding = false;
+      }
+    }
+    await parsed(`step ${index} (${step.label})`);
+
+    if (step.key && typeof step.box === "string" && !record.noBox) {
+      const deadline = performance.now() + boxLimit;
+      let value = box() ? box().value : null;
+      while (value !== step.box && performance.now() < deadline) {
+        await beat();
+        value = box() ? box().value : null;
+      }
+      record.box = value;
+      record.boxOk = value === step.box;
+      // The first wrong value has had the whole wait; later ones only add
+      // detail to a failure that is already certain.
+      if (!record.boxOk) boxLimit = Math.min(boxLimit, 150);
+    }
+
+    if (step.snap) {
+      const settled = await quiet(limits.still);
+      report.snaps.push({ ...snapshot(step.snap, index, "snap"), settled });
+    } else if (index > 0 && index % 5 === 0) {
+      // A look in the middle of things: only wait for the frames the overlay
+      // needs to follow the terminal.
+      const settled = await quiet(50);
+      report.snaps.push({ ...snapshot(`step ${index}`, index, "mid"), settled });
+    }
+    record.ms = Math.round(performance.now() - started);
+    report.steps.push(record);
+  }
+
+  const settled = await quiet(limits.still);
+  report.snaps.push({ ...snapshot("end", scenario.steps.length - 1, "end"), settled });
+
+  if (term.cols !== scenario.cols || term.rows !== scenario.rows) {
+    throw new Error(`the terminal changed size during the replay: ${term.cols}x${term.rows}, recorded at ${scenario.cols}x${scenario.rows}`);
+  }
+} catch (error) {
+  report.error = String(error && error.message ? error.message : error);
+}
+
+report.env.visibleAtEnd = document.visibilityState;
+report.env.framesAtEnd = await framesIn(300);
+return JSON.stringify(report);

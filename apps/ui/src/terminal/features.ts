@@ -7,8 +7,12 @@
  */
 
 import type { Terminal } from "@xterm/xterm";
+import { readClipboardText, writeClipboardText } from "../lib/ipc";
+import { getPref, setPref, type PrefValue } from "../lib/prefs";
+import { installOsc52 } from "./clipboardPolicy";
 import type { InputLane } from "./inputLane";
-import { installNotices, pushNotice, type NoticeInput } from "./notices";
+import { dismissNotice, installNotices, pushNotice, type NoticeInput } from "./notices";
+import { installPaste } from "./paste";
 import {
   getPromptState,
   installPromptState,
@@ -16,36 +20,49 @@ import {
 } from "./promptState";
 
 /** The preferences the terminal core enforces. */
-export interface TermCorePrefs {
-  /** What a program may do with the clipboard through OSC 52. */
-  osc52: "off" | "write" | "readWrite";
-  optionKey: "meta" | "compose" | "leftMeta" | "rightMeta";
-  /** Ask before a multi-line paste into a program that runs it line by line. */
-  confirmMultilinePaste: boolean;
-  linkOpen: "cmdClick" | "click";
-  screenReaderMode: boolean;
-  unicodeWidths: "legacy" | "clusters";
-  kittyKeyboard: boolean;
+export type TermCorePref =
+  | "osc52"
+  | "optionKey"
+  | "confirmMultilinePaste"
+  | "linkOpen"
+  | "screenReaderMode"
+  | "unicodeWidths"
+  | "kittyKeyboard";
+
+/** The system clipboard, as a feature reaches it. */
+export interface ClipboardAccess {
+  /** The text on the clipboard; empty when it holds none or cannot be read. */
+  readText(): Promise<string>;
+  /** Resolves to whether the text is now on the clipboard. */
+  writeText(text: string): Promise<boolean>;
 }
 
-const PREF_DEFAULTS: TermCorePrefs = {
-  osc52: "write",
-  optionKey: "meta",
-  confirmMultilinePaste: true,
-  linkOpen: "cmdClick",
-  screenReaderMode: false,
-  unicodeWidths: "legacy",
-  kittyKeyboard: false,
+// The native clipboard, through the app's clipboard plugin: the page's own
+// navigator.clipboard is not reliable inside the app's web view.
+const SYSTEM_CLIPBOARD: ClipboardAccess = {
+  readText: readClipboardText,
+  writeText: writeClipboardText,
 };
 
+/** A row of Settings that a notice can lead to. */
+export type TerminalSettingsRow = "terminal.clipboard";
+
+let settingsOpener: ((row: TerminalSettingsRow) => void) | undefined;
+
 /**
- * The value of one preference. This is the only place the terminal core
- * reads a preference; until these are stored it returns each one's default.
+ * Say how Settings is opened at a row. Until the app has said so, notices
+ * offer no "Settings" action: a button that does nothing is worse than none.
  */
-export function termPref<K extends keyof TermCorePrefs>(
-  name: K,
-): TermCorePrefs[K] {
-  return PREF_DEFAULTS[name];
+export function bindSettingsOpener(
+  open: ((row: TerminalSettingsRow) => void) | undefined,
+): void {
+  settingsOpener = open;
+}
+
+/** The "Settings" action of a notice, leading to `row`, when there is a way there. */
+export function settingsAction(row: TerminalSettingsRow): NoticeInput["action"] {
+  const open = settingsOpener;
+  return open ? { label: "Settings", run: () => open(row) } : undefined;
 }
 
 export interface FeatureContext {
@@ -55,32 +72,59 @@ export interface FeatureContext {
   lane: InputLane;
   /** Tell the user something about this session. */
   notify(notice: Omit<NoticeInput, "sessionId">): void;
+  /** Take away this session's notice with that key, if it is on show. */
+  dismissNotice(key: string): void;
   /** The shell's state as of the output parsed so far. */
   prompt(): Readonly<PromptState>;
-  pref<K extends keyof TermCorePrefs>(name: K): TermCorePrefs[K];
+  /** A preference as it is now; Settings shows and changes the same ones. */
+  pref<K extends TermCorePref>(name: K): PrefValue<K>;
+  setPref<K extends TermCorePref>(name: K, value: PrefValue<K>): void;
+  /** The system clipboard. A feature reaches it only through here. */
+  clipboard: ClipboardAccess;
+  /** A notice's route to a row of Settings; absent while there is none. */
+  settingsAction(row: TerminalSettingsRow): NoticeInput["action"];
+  /**
+   * What the terminal's owner does once a paste has been written: what it
+   * does after any input, and where it puts the keyboard.
+   */
+  afterPaste(): void;
   /** Register something to dispose when the terminal is disposed. */
   onDispose(d: { dispose(): void }): void;
 }
 
-/** What only the terminal's owner can supply; the rest is filled in here. */
+/**
+ * What only the terminal's owner can supply. It may also stand in for the
+ * app's preferences and clipboard, as a test does; the rest is filled in here.
+ */
 export type FeatureHost = Pick<
   FeatureContext,
   "sessionId" | "terminal" | "lane" | "onDispose"
->;
+> &
+  Partial<Pick<FeatureContext, "pref" | "setPref" | "clipboard" | "afterPaste">>;
 
 /** In this fixed order; a feature may rely on the ones before it. */
 const FEATURES: Array<(ctx: FeatureContext) => void> = [
   installPromptState,
   installNotices,
+  installOsc52,
+  installPaste,
 ];
 
 /** Install every feature on a new terminal and return the context they share. */
 export function installFeatures(host: FeatureHost): FeatureContext {
   const ctx: FeatureContext = {
-    ...host,
+    sessionId: host.sessionId,
+    terminal: host.terminal,
+    lane: host.lane,
+    onDispose: host.onDispose,
     notify: (notice) => pushNotice({ ...notice, sessionId: host.sessionId }),
+    dismissNotice: (key) => dismissNotice(host.sessionId, key),
     prompt: () => getPromptState(host.sessionId),
-    pref: termPref,
+    pref: host.pref ?? getPref,
+    setPref: host.setPref ?? setPref,
+    clipboard: host.clipboard ?? SYSTEM_CLIPBOARD,
+    settingsAction,
+    afterPaste: host.afterPaste ?? (() => undefined),
   };
   for (const install of FEATURES) install(ctx);
   return ctx;

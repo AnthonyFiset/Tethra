@@ -1,0 +1,82 @@
+{
+  "format": 1,
+  "name": "multiline-prompt-zsh",
+  "covers": [
+    "QA1b-2"
+  ],
+  "shell": "zsh",
+  "via": "direct",
+  "fixture": "multiline-prompt",
+  "cols": 156,
+  "rows": 42,
+  "markKey": "000102030405060708090a0b0c0d0e0f",
+  "captured": {
+    "zsh": "5.9",
+    "bash": null,
+    "tmux": null,
+    "os": "macOS 27.0.1",
+    "integration": "fda80454400ccad170ca4d7e57a52a15743c4e33"
+  },
+  "expect": {
+    "status": "required",
+    "commands": [
+      "echo one",
+      "echo two"
+    ],
+    "exits": [
+      0,
+      0
+    ],
+    "checks": [
+      "box-mirror",
+      "keys-sent",
+      "headers-match",
+      "no-raw-prompt",
+      "no-output-cover",
+      "audit-end"
+    ]
+  },
+  "recipe": [
+    {"type":"echo one"},
+    {"enter":true,"snap":"after echo one"},
+    {"type":"echo two"},
+    {"enter":true,"snap":"after echo two"}
+  ],
+  "scrub": {
+    "version": 1,
+    "digest": "sha256:2e6d791f3e496bd775a2d75981d0c5c735da2a84101cc178650fcd92d0e67e1c"
+  },
+  "events": [
+    {"at":188,"event":{"exit_code":null,"kind":"block","phase":"promptStart"}},
+    {"at":196,"event":{"exit_code":null,"kind":"block","phase":"commandStart"}},
+    {"at":293,"event":{"exit_code":null,"kind":"block","phase":"outputStart"}},
+    {"at":570,"event":{"exit_code":0,"kind":"block","phase":"commandEnd"}},
+    {"at":578,"event":{"exit_code":null,"kind":"block","phase":"promptStart"}},
+    {"at":586,"event":{"exit_code":null,"kind":"block","phase":"commandStart"}},
+    {"at":683,"event":{"exit_code":null,"kind":"block","phase":"outputStart"}},
+    {"at":960,"event":{"exit_code":0,"kind":"block","phase":"commandEnd"}},
+    {"at":968,"event":{"exit_code":null,"kind":"block","phase":"promptStart"}},
+    {"at":976,"event":{"exit_code":null,"kind":"block","phase":"commandStart"}}
+  ],
+  "steps": [
+    {"label":"startup","key":null,"sent":"","wait":{"until":"\\]133;B(?:;[^\\x07\\x1b]*)?(?:\\x07|\\x1b\\\\)","quiet":300,"max":15000},"box":"","snap":null,"action":null,"out":"G1sxbRtbN20lG1syN20bWzFtG1swbSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgDSANG10xMzM7QQcbXTEzMztCBxtdNztmaWxlOi8vcmlnL2hvbWUvcmlnBw0bWzBtG1syN20bWzI0bRtbShtbMzZtfhtbMzltDQolIBtbSxtbPzIwMDRo"},
+    {"label":"key \"e\"","key":{"key":"e"},"sent":"ZQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"e","snap":null,"action":null,"out":"ZQ=="},
+    {"label":"key \"c\"","key":{"key":"c"},"sent":"Yw==","wait":{"quiet":60,"first":400,"max":4000},"box":"ec","snap":null,"action":null,"out":"CGVj"},
+    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":"ech","snap":null,"action":null,"out":"aA=="},
+    {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo","snap":null,"action":null,"out":"bw=="},
+    {"label":"key \" \"","key":{"key":" "},"sent":"IA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo ","snap":null,"action":null,"out":"IA=="},
+    {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo o","snap":null,"action":null,"out":"bw=="},
+    {"label":"key \"n\"","key":{"key":"n"},"sent":"bg==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo on","snap":null,"action":null,"out":"bg=="},
+    {"label":"key \"e\"","key":{"key":"e"},"sent":"ZQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo one","snap":null,"action":null,"out":"ZQ=="},
+    {"label":"Enter","key":{"key":"Enter"},"sent":"DQ==","wait":{"until":"\\]133;B(?:;[^\\x07\\x1b]*)?(?:\\x07|\\x1b\\\\)","quiet":250,"max":10000},"box":"","snap":"after echo one","action":null,"out":"G1s/MjAwNGwNDQobXTEzMztDB29uZQ0KG1sxbRtbN20lG1syN20bWzFtG1swbSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgDSANG1swbRtbPzI1aBtbPzEwMDBsG1s/MTAwMmwbWz8xMDAzbBtbPzEwMDZsG1s/MTAxNWwbWz8xMDA0bBtbPjRtG1s8dRtbPzIwMjZsGzcbW3IbOBtdMTMzO0Q7MAcbXTEzMztBBxtdMTMzO0IHG103O2ZpbGU6Ly9yaWcvaG9tZS9yaWcHDRtbMG0bWzI3bRtbMjRtG1tKG1szNm1+G1szOW0NCiUgG1tLG1s/MjAwNGg="},
+    {"label":"key \"e\"","key":{"key":"e"},"sent":"ZQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"e","snap":null,"action":null,"out":"ZQ=="},
+    {"label":"key \"c\"","key":{"key":"c"},"sent":"Yw==","wait":{"quiet":60,"first":400,"max":4000},"box":"ec","snap":null,"action":null,"out":"CGVj"},
+    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":"ech","snap":null,"action":null,"out":"aA=="},
+    {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo","snap":null,"action":null,"out":"bw=="},
+    {"label":"key \" \"","key":{"key":" "},"sent":"IA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo ","snap":null,"action":null,"out":"IA=="},
+    {"label":"key \"t\"","key":{"key":"t"},"sent":"dA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo t","snap":null,"action":null,"out":"dA=="},
+    {"label":"key \"w\"","key":{"key":"w"},"sent":"dw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo tw","snap":null,"action":null,"out":"dw=="},
+    {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo two","snap":null,"action":null,"out":"bw=="},
+    {"label":"Enter","key":{"key":"Enter"},"sent":"DQ==","wait":{"until":"\\]133;B(?:;[^\\x07\\x1b]*)?(?:\\x07|\\x1b\\\\)","quiet":250,"max":10000},"box":"","snap":"after echo two","action":null,"out":"G1s/MjAwNGwNDQobXTEzMztDB3R3bw0KG1sxbRtbN20lG1syN20bWzFtG1swbSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgDSANG1swbRtbPzI1aBtbPzEwMDBsG1s/MTAwMmwbWz8xMDAzbBtbPzEwMDZsG1s/MTAxNWwbWz8xMDA0bBtbPjRtG1s8dRtbPzIwMjZsGzcbW3IbOBtdMTMzO0Q7MAcbXTEzMztBBxtdMTMzO0IHG103O2ZpbGU6Ly9yaWcvaG9tZS9yaWcHDRtbMG0bWzI3bRtbMjRtG1tKG1szNm1+G1szOW0NCiUgG1tLG1s/MjAwNGg="}
+  ]
+}

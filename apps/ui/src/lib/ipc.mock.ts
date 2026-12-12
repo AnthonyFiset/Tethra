@@ -3,6 +3,7 @@
  * Vite aliases this module in place of `ipc.ts` — no Tauri imports.
  * Interactions mutate in-memory fixtures so flows stay clickable.
  */
+import { ShellMarkScanner, TEST_MARK_KEY, pumpOutput } from "./shellMarks";
 import type { AgentSpecDto } from "./generated/AgentSpecDto";
 import type { ApiKeySummaryDto } from "./generated/ApiKeySummaryDto";
 import type { AssistExplainResultDto } from "./generated/AssistExplainResultDto";
@@ -455,6 +456,8 @@ const state: {
 
 const vaultListeners = new Set<(s: VaultStatusDto) => void>();
 const vaultLockedListeners = new Set<() => void>();
+/** The terminals on hosts, which do not outlive a lock. */
+const hostSessions = new Set<string>();
 const syncListeners = new Set<(r: SyncReportDto) => void>();
 const terminalListeners = new Set<
   (sessionId: string, event: TerminalEvent) => void
@@ -481,80 +484,40 @@ function emitTerminal(sessionId: string, event: TerminalEvent): void {
 // Lets the Playwright harness stream REAL captured terminal bytes (from
 // crates/core/tests/terminal_qa.rs) into the live renderer.
 let lastTerminalSession = "";
-let feedBuf = "";
-let feedIdx = 0;
-if (typeof window !== "undefined") {
+// Reads the marks in what is fed to that session, as the app's output pump
+// does for a session of its own. It keeps the session's place in its stream
+// between feeds, so a mark may arrive in any number of pieces.
+let feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
+/**
+ * Points the replay hooks at this copy of the mock backend. A page can hold
+ * more than one copy: the dev server answers with this module under two
+ * addresses when a module imports the bridge by a path the mock swap does
+ * not rewrite. The hooks have to feed the copy whose sessions are on screen,
+ * so a copy takes them when it loads and again whenever it opens a session.
+ */
+function claimReplayHooks(): void {
+  if (typeof window === "undefined") return;
   const w = window as unknown as Record<string, unknown>;
   w.__tethraFeedB64 = (b64: string) => {
     if (!lastTerminalSession) return false;
-    // Mirror the Rust backend (output_pump.rs) EXACTLY: split the byte
-    // stream at each OSC 133 mark — emit the data segment up to the mark,
-    // then the block event, then continue. A carry buffer handles marks
-    // split across chunks.
-    feedBuf += atob(b64);
-    const re = /\x1b\]133;([A-Za-z])((?:;[^\x07\x1b]*)?)(?:\x07|\x1b\\)/g;
-    const phases: Record<string, string> = {
-      A: "promptStart",
-      B: "commandStart",
-      C: "outputStart",
-      D: "commandEnd",
-    };
-    const pending = feedBuf.slice(feedIdx);
-    let cursor = 0;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(pending)) !== null) {
-      const segment = pending.slice(cursor, re.lastIndex);
-      if (segment) {
-        emitTerminal(lastTerminalSession, {
-          kind: "data",
-          data: btoa(segment),
-          dropped: false,
-        });
-      }
-      cursor = re.lastIndex;
-      const phase = phases[match[1].toUpperCase()];
-      if (phase) {
-        const w = window as unknown as Record<string, unknown>;
+    // What the Rust backend (output_pump.rs) does with a read: the bytes go
+    // on, marks included and the session's key left out, and each mark's event
+    // follows the last byte of its mark.
+    const text = atob(b64);
+    const chunk = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i += 1) chunk[i] = text.charCodeAt(i);
+    for (const event of pumpOutput(chunk, feedScanner)) {
+      if (event.kind === "block") {
         const stats = (w.__tethraFeedStats ??= {}) as Record<string, number>;
-        stats[phase] = (stats[phase] ?? 0) + 1;
-        const exit =
-          phase === "commandEnd" && match[2]
-            ? Number.parseInt(match[2].slice(1), 10)
-            : null;
-        emitTerminal(lastTerminalSession, {
-          kind: "block",
-          phase: phase as
-            | "promptStart"
-            | "commandStart"
-            | "outputStart"
-            | "commandEnd",
-          exit_code: exit != null && Number.isNaN(exit) ? null : exit,
-          command: null,
-          integration: null,
-        });
+        stats[event.phase] = (stats[event.phase] ?? 0) + 1;
       }
+      emitTerminal(lastTerminalSession, event);
     }
-    // Emit the tail unless it could be a split mark (keep up to 24 bytes).
-    const tail = pending.slice(cursor);
-    const escIdx = tail.lastIndexOf("\x1b");
-    const maybeSplitMark =
-      escIdx >= 0 &&
-      tail.length - escIdx <= 24 &&
-      /^\x1b(?:\](?:1(?:3(?:3(?:;.*)?)?)?)?)?$/.test(tail.slice(escIdx));
-    const holdFrom = maybeSplitMark ? escIdx : tail.length;
-    const flushable = tail.slice(0, holdFrom);
-    if (flushable) {
-      emitTerminal(lastTerminalSession, {
-        kind: "data",
-        data: btoa(flushable),
-        dropped: false,
-      });
-    }
-    feedIdx += cursor + flushable.length;
     return true;
   };
   w.__tethraLastSession = () => lastTerminalSession;
 }
+claimReplayHooks();
 
 function tunnelStatusFromDef(
   sessionId: string,
@@ -676,12 +639,11 @@ function emitMockSessionFixture(sessionId: string): void {
     "\x1b[32manthony@tethra-vm\x1b[0m:\x1b[34m~/srv/tethra\x1b[0m$ ";
 
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const scanner = new ShellMarkScanner(TEST_MARK_KEY);
   const data = (text: string) => {
-    emitTerminal(sessionId, {
-      kind: "data",
-      data: b64Terminal(text),
-      dropped: false,
-    });
+    for (const event of pumpOutput(new TextEncoder().encode(text), scanner)) {
+      emitTerminal(sessionId, event);
+    }
   };
   const block = (
     phase: "promptStart" | "commandStart" | "outputStart" | "commandEnd",
@@ -807,11 +769,13 @@ export function vaultChangePassword(
   return Promise.resolve();
 }
 
-export function vaultLock(): Promise<VaultStatusDto> {
+/** As in the backend, where the app hears of the lock before the hosts are gone. */
+export async function vaultLock(): Promise<VaultStatusDto> {
   state.vault = { ...state.vault, unlocked: false };
   emitVault();
   for (const listener of vaultLockedListeners) listener();
-  return Promise.resolve({ ...state.vault });
+  for (const sessionId of [...hostSessions]) await closeTerminal(sessionId);
+  return { ...state.vault };
 }
 
 export function vaultGetIdleLockSecs(): Promise<number> {
@@ -1314,7 +1278,11 @@ export type NativeTerminalUiEvent =
   | { kind: "resized"; sessionId: string; cols: number; rows: number }
   | { kind: "cwd"; sessionId: string; cwd: string }
   | { kind: "gitBranch"; sessionId: string; branch: string }
-  | { kind: "action"; sessionId: string; action: NativeTerminalAction };
+  | { kind: "action"; sessionId: string; action: NativeTerminalAction }
+  /** The session's view stopped drawing; its terminal state is intact. */
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -1324,9 +1292,10 @@ export function openTerminal(
   _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<OpenTerminalResultDto> {
   const sessionId = uid("term");
+  hostSessions.add(sessionId);
   lastTerminalSession = sessionId;
-  feedBuf = "";
-  feedIdx = 0;
+  feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
+  claimReplayHooks();
   ensureSessionTunnels(sessionId, hostId);
   const skipFixture =
     typeof window !== "undefined" &&
@@ -1409,33 +1378,36 @@ export function openLocalTerminal(
   _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<string> {
   const sessionId = uid("local");
-  queueMicrotask(() => {
+  // The app has to know the session before its first output arrives.
+  setTimeout(() => {
     emitTerminal(sessionId, {
       kind: "data",
-      data: "\r\n\x1b[36mmock-local\x1b[0m$ ",
+      data: b64Terminal("\r\n\x1b[36mmock-local\x1b[0m$ "),
       dropped: false,
     });
-  });
+  }, 80);
   return Promise.resolve(sessionId);
 }
 
 export function nativeTerminalAvailable(): Promise<boolean> {
-  return Promise.resolve(false);
+  return Promise.resolve(mockNativeTerminalIsAvailable);
 }
 
 export function nativeTerminalAttach(
-  _sessionId: string,
-  _rect: NativeTerminalRect,
-  _visible: boolean,
+  sessionId: string,
+  rect: NativeTerminalRect,
+  visible: boolean,
 ): Promise<[number, number]> {
+  mockNativeTerminalFrames.push({ call: "attach", sessionId, rect, visible });
   return Promise.resolve([80, 24]);
 }
 
 export function nativeTerminalSetFrame(
-  _sessionId: string,
-  _rect: NativeTerminalRect,
-  _visible: boolean,
+  sessionId: string,
+  rect: NativeTerminalRect,
+  visible: boolean,
 ): Promise<[number, number]> {
+  mockNativeTerminalFrames.push({ call: "frame", sessionId, rect, visible });
   return Promise.resolve([80, 24]);
 }
 
@@ -1448,15 +1420,9 @@ export function nativeTerminalFocus(_sessionId: string): Promise<void> {
 }
 
 export function nativeTerminalUpdateConfig(
-  _config: NativeTerminalConfig,
+  config: NativeTerminalConfig,
 ): Promise<void> {
-  return Promise.resolve();
-}
-
-export function nativeTerminalPaste(
-  _sessionId: string,
-  _text?: string,
-): Promise<void> {
+  mockNativeTerminalConfigs.push(config);
   return Promise.resolve();
 }
 
@@ -1519,13 +1485,27 @@ export function onTerminalEvent(
   });
 }
 
-export function suppressPtyUserInput(_durationMs = 800): void {}
+// As in ipc.ts: while an insert is in flight, input that is not forced is
+// dropped.
+let ptyUserInputSuppressedUntil = 0;
+
+export function suppressPtyUserInput(durationMs = 800): void {
+  ptyUserInputSuppressedUntil = Math.max(
+    ptyUserInputSuppressedUntil,
+    Date.now() + durationMs,
+  );
+}
 
 export function sendTerminalInput(
   sessionId: string,
   data: Uint8Array,
-  _options?: { force?: boolean },
+  options?: { force?: boolean },
 ): Promise<void> {
+  if (!options?.force && Date.now() < ptyUserInputSuppressedUntil) {
+    return Promise.resolve();
+  }
+  ptyWrites.push({ sessionId, data: btoa(String.fromCharCode(...data)) });
+  if (!answerInput) return Promise.resolve();
   const text = new TextDecoder().decode(data);
   // Terminal data events carry base64 (matches the Tauri backend).
   emitTerminal(sessionId, {
@@ -1552,6 +1532,7 @@ export function resizeTerminal(
 }
 
 export function closeTerminal(sessionId: string): Promise<void> {
+  hostSessions.delete(sessionId);
   emitTerminal(sessionId, { kind: "closed", end: { kind: "closed" } });
   for (const key of [...state.tunnelRuntime.keys()]) {
     if (key.startsWith(`${sessionId}:`)) state.tunnelRuntime.delete(key);
@@ -1980,6 +1961,36 @@ export async function readClipboardText(): Promise<string> {
 // line, so parallel branches merge cleanly. Removed before the PR.
 
 // region: pump
+/**
+ * How much output each session has sent that was not acknowledged, counted as
+ * the app's output pump counts it. Nothing is held back here however much it
+ * is: the mock's output comes from a test or a fixed script.
+ */
+const unacknowledged = new Map<string, number>();
+terminalListeners.add((sessionId, event) => {
+  if (event.kind !== "data") return;
+  const bytes = atob(event.data).length;
+  unacknowledged.set(sessionId, mockUnacknowledged(sessionId) + bytes);
+});
+
+export function terminalAck(sessionId: string, bytes: number): Promise<void> {
+  // The app's command takes a whole number and nothing else.
+  if (!Number.isSafeInteger(bytes) || bytes < 0) {
+    return Promise.reject(new Error(`invalid args \`bytes\`: ${bytes}`));
+  }
+  const left = Math.max(0, mockUnacknowledged(sessionId) - bytes);
+  if (unacknowledged.has(sessionId)) unacknowledged.set(sessionId, left);
+  return Promise.resolve();
+}
+
+export function terminalAckAll(sessionId: string): Promise<void> {
+  return terminalAck(sessionId, Number.MAX_SAFE_INTEGER);
+}
+
+/** Mock only: how many bytes of a session's output wait to be acknowledged. */
+export function mockUnacknowledged(sessionId: string): number {
+  return unacknowledged.get(sessionId) ?? 0;
+}
 // endregion: pump
 
 // region: sessions
@@ -1994,6 +2005,50 @@ export function vaultNoteActivity(): Promise<void> {
 export function mockVaultActivityNotes(): number {
   return vaultActivityNotes;
 }
+
+export type PaneState = import("./generated/PaneState").PaneState;
+export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
+
+/** What a host that cannot say anything about a pane answers. */
+const UNKNOWN_PANE: PaneStateDto = {
+  state: "unknown",
+  command: "",
+  cwd: "",
+  cursor: [0, 0],
+  size: [0, 0],
+  historySize: 0,
+  sessionCreated: 0,
+  bracketedPaste: null,
+  shellMarks: false,
+};
+
+const paneAnswers = new Map<string, Partial<PaneStateDto> | Error>();
+const paneStateQueries: string[] = [];
+
+/** The mock host knows nothing about a pane until a test tells it. */
+export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
+  paneStateQueries.push(sessionId);
+  const answer = paneAnswers.get(sessionId);
+  if (answer instanceof Error) return Promise.reject(answer);
+  return Promise.resolve({ ...UNKNOWN_PANE, ...answer });
+}
+
+/**
+ * Mock only: what the host says about the pane behind `sessionId` from now
+ * on. An `Error` makes the question fail, `null` forgets the answer.
+ */
+export function mockSetPaneState(
+  sessionId: string,
+  answer: Partial<PaneStateDto> | Error | null,
+): void {
+  if (answer === null) paneAnswers.delete(sessionId);
+  else paneAnswers.set(sessionId, answer);
+}
+
+/** Mock only: the sessions whose pane the app has asked about, in order. */
+export function mockPaneStateQueries(): string[] {
+  return [...paneStateQueries];
+}
 // endregion: sessions
 
 // region: term-core
@@ -2003,6 +2058,27 @@ export function mockVaultActivityNotes(): number {
 // endregion: appearance
 
 // region: metal
+let mockNativeTerminalIsAvailable = false;
+
+/**
+ * Says whether this machine has the native engine. It has none until a test
+ * says so, which it must do before the app asks: the app asks once.
+ */
+export function setMockNativeTerminalAvailable(value: boolean): void {
+  mockNativeTerminalIsAvailable = value;
+}
+
+/** Every rectangle a native view was given, in order. */
+export const mockNativeTerminalFrames: Array<{
+  call: "attach" | "frame";
+  sessionId: string;
+  rect: NativeTerminalRect;
+  visible: boolean;
+}> = [];
+
+/** Every configuration the native engine was given, in order. */
+export const mockNativeTerminalConfigs: NativeTerminalConfig[] = [];
+
 /**
  * What `nativeTerminalSetVisible` last asked for, per session. The mock has
  * no native views, so this is all that a hide or a show leaves behind, and
@@ -2017,10 +2093,94 @@ export function nativeTerminalSetVisible(
   mockNativeTerminalVisibility.set(sessionId, visible);
   return Promise.resolve();
 }
+
+export type NativePasteOutcome =
+  import("./generated/NativePasteOutcomeDto").NativePasteOutcomeDto;
+export type NativePasteReason =
+  import("./generated/NativePasteReasonDto").NativePasteReasonDto;
+
+/**
+ * What `nativeTerminalPasteChecked` was called with, and the answers a test
+ * has lined up for it. The mock has no native engine: with no answer lined up
+ * it says there is no such session.
+ */
+export const mockNativePaste: {
+  calls: Array<{
+    sessionId: string;
+    text: string | null;
+    confirmed: NativePasteReason[];
+  }>;
+  answers: NativePasteOutcome[];
+} = { calls: [], answers: [] };
+
+export function nativeTerminalPasteChecked(
+  sessionId: string,
+  text: string | null,
+  confirmed: NativePasteReason[],
+): Promise<NativePasteOutcome> {
+  mockNativePaste.calls.push({ sessionId, text, confirmed: [...confirmed] });
+  return Promise.resolve(
+    mockNativePaste.answers.shift() ?? { kind: "noSession" },
+  );
+}
+
+/**
+ * Which sessions `nativeTerminalInputWritten` was asked about, and what a
+ * test has lined up for it to wait for. With nothing lined up the input has
+ * been taken.
+ */
+export const mockNativeInputWritten: {
+  calls: string[];
+  answers: Array<() => Promise<void>>;
+} = { calls: [], answers: [] };
+
+export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
+  mockNativeInputWritten.calls.push(sessionId);
+  return mockNativeInputWritten.answers.shift()?.() ?? Promise.resolve();
+}
+
+/** Sends `event` to the window as the output pump does. */
+export function mockPumpEvent(sessionId: string, event: TerminalEvent): void {
+  emitTerminal(sessionId, event);
+}
+
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
+
+export type NativeOsc52Policy = "off" | "write" | "readWrite";
+export type NativeClipboardNotice =
+  import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
+export type NativeClipboardEvent = {
+  kind: "clipboard";
+  sessionId: string;
+  notice: NativeClipboardNotice;
+};
 // endregion: metal
 
 // region: verification
+/**
+ * What the app sent to each shell, and a switch for a test that feeds the
+ * shell's own output: while it is off, input is neither echoed nor answered.
+ */
+const ptyWrites: { sessionId: string; data: string }[] = [];
+let answerInput = true;
+if (typeof window !== "undefined") {
+  const w = window as unknown as Record<string, unknown>;
+  w.__tethraPtyWrites = () => ptyWrites.slice();
+  w.__tethraAnswerInput = (on: boolean) => {
+    answerInput = on;
+  };
+}
 // endregion: verification
 
 // region: other
+/** For a test: the menu bar is the system's, so nothing on the page can choose a command of it. */
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__tethraMenuCommand = (commandId: string) => {
+    for (const listener of menuListeners) listener(commandId);
+  };
+}
 // endregion: other

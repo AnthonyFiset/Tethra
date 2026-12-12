@@ -250,6 +250,23 @@ async fn mux_marks_arrive_and_tmux_stays_invisible() {
     assert!(status.contains("off"), "tmux status bar on: {status}");
     let passthrough = env.exec("tmux -L tethra show -g allow-passthrough").await;
     assert!(passthrough.contains("on"), "passthrough off: {passthrough}");
+    // Invisible to the keyboard too: no prefix key, so Ctrl-b reaches the
+    // program. And silence is not a bell.
+    let prefix = env.exec("tmux -L tethra show -g prefix").await;
+    assert!(prefix.contains("None"), "tmux takes a key: {prefix}");
+    let silence = env.exec("tmux -L tethra show -g silence-action").await;
+    assert!(silence.contains("none"), "silence rings: {silence}");
+
+    // The tab is UTF-8 even where the login has no locale: a tmux client
+    // that is not prints `_` for the accented letter. Only the letter is
+    // looked for: a mark that tmux passes on can land inside the word.
+    pty.run("printf 'caf\\303\\251-%s\\n' $((40+3))", "-43")
+        .await;
+    assert!(
+        String::from_utf8_lossy(&pty.raw).contains('\u{e9}'),
+        "the tab is not UTF-8:\n{}",
+        pty.all
+    );
 
     pty.close().await;
     env.exec(&format!("tmux -L tethra kill-session -t {name} || true"))
@@ -258,7 +275,7 @@ async fn mux_marks_arrive_and_tmux_stays_invisible() {
 
 /// The shell must survive a disconnect: same process, same environment,
 /// and the new attach must be stamped with the integration version and
-/// still produce marks (fresh prompt after reattach).
+/// still produce marks for the next command typed.
 #[tokio::test]
 #[ignore = "requires Docker openssh-server"]
 async fn mux_session_survives_reconnect_with_state() {
@@ -274,13 +291,18 @@ async fn mux_session_survives_reconnect_with_state() {
     // Simulates app quit: give the server a beat, then reattach by name.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let mut pty2 = Pty::open(&env, Some(&name)).await;
-    // The app sends \r after reattach to request a fresh prompt; do the same.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    pty2.send("\r").await;
-    pty2.wait_for(OSC_PROMPT_MARK, Duration::from_secs(20))
-        .await;
+    // Nothing is typed after a reattach: tmux redraws the screen as it was left.
+    pty2.wait_for("set-done", Duration::from_secs(20)).await;
     pty2.run("echo token=$TETHRA_QA_TOKEN", "token=alive-77")
         .await;
+    pty2.wait_for(OSC_PROMPT_MARK, Duration::from_secs(20))
+        .await;
+    let marks = mark_sequence(&pty2.all);
+    assert_eq!(
+        marks.first(),
+        Some(&'C'),
+        "a mark arrived before any command ran after the reattach: {marks:?}"
+    );
 
     // Version stamp present → future attaches keep this session.
     let iv = env
@@ -370,7 +392,7 @@ async fn osc133_mark_grammar_is_clean() {
     pty.wait_for(OSC_PROMPT_MARK, Duration::from_secs(20)).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
 
-    // Three empty Enters (what the reattach nudge and idle typing produce).
+    // Three empty Enters (what idle typing produces).
     for _ in 0..3 {
         pty.send("\r").await;
         tokio::time::sleep(Duration::from_millis(400)).await;

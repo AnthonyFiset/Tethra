@@ -13,6 +13,7 @@ import {
 } from "./registry";
 import {
   attachNativeMetalSession,
+  hideNativeMetalSession,
   isNativeMetalSession,
   syncNativeMetalFrame,
 } from "./nativeMetal";
@@ -20,6 +21,9 @@ import {
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
 } from "./blockOverlay";
+import { PasteConfirmDialog } from "./PasteConfirmDialog";
+import { withholdKeyboard } from "./inject";
+import { middleClickPastes, pasteText } from "./paste";
 import { TerminalFindBar } from "./TerminalFindBar";
 import { TerminalNotices } from "./TerminalNotices";
 
@@ -49,6 +53,11 @@ interface MenuState {
   x: number;
   y: number;
   selection: string;
+}
+
+/** Whether a mouse event landed on the terminal's own text area. */
+function onTerminalText(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(".xterm") !== null;
 }
 
 /**
@@ -83,6 +92,11 @@ export function TerminalView({
   findOpenRef.current = findOpen;
   const [menu, setMenu] = useState<MenuState | null>(null);
   const nativeMetal = isNativeMetalSession(sessionId);
+  /** The middle button went down on the terminal's text. */
+  const middlePressed = useRef(false);
+
+  const inUse = visible && active;
+  useEffect(() => (inUse ? undefined : withholdKeyboard(sessionId)), [inUse, sessionId]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -117,7 +131,7 @@ export function TerminalView({
         observer.disconnect();
         window.removeEventListener("resize", syncFrame);
         if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
-        syncNativeMetalFrame(sessionId, container, false, 0);
+        hideNativeMetalSession(sessionId);
       };
     }
 
@@ -185,7 +199,11 @@ export function TerminalView({
       dismiss();
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") dismiss();
+      if (event.key !== "Escape") return;
+      // This Escape is for the menu, not for the shell or the program.
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
     };
     // Bubble phase — menu item pointerdown runs first on the button.
     window.addEventListener("pointerdown", onPointerDown);
@@ -201,6 +219,11 @@ export function TerminalView({
   async function pasteFromClipboard(): Promise<void> {
     const text = await readClipboardText();
     if (text) onPaste?.(text);
+  }
+
+  async function pasteFromMiddleClick(): Promise<void> {
+    const text = await readClipboardText();
+    if (text) await pasteText(sessionId, text, { source: "middleClick" });
   }
 
   function run(action: () => void): void {
@@ -224,7 +247,7 @@ export function TerminalView({
     };
   }
 
-  return (
+  const surface = (
     <div
       className={cn(
         "relative min-h-0",
@@ -254,6 +277,18 @@ export function TerminalView({
           event.stopPropagation();
           onPaste?.(text);
         }
+      }}
+      onMouseDown={(event) => {
+        middlePressed.current = event.button === 1 && onTerminalText(event.target);
+      }}
+      onMouseUp={(event) => {
+        if (event.button !== 1) return;
+        const pressedHere = middlePressed.current;
+        middlePressed.current = false;
+        if (!pressedHere || !onTerminalText(event.target)) return;
+        if (!middleClickPastes(sessionId)) return;
+        event.preventDefault();
+        void pasteFromMiddleClick().catch(() => undefined);
       }}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -371,5 +406,16 @@ export function TerminalView({
           document.body,
         )}
     </div>
+  );
+
+  return (
+    <>
+      {surface}
+      {/* A dialog of the app's own, above everything: both engines ask here.
+          It stands beside the surface because React hands every event in a
+          dialog to the elements that hold it. Inside, a right-click on the
+          text of the question opened the terminal's menu over it. */}
+      <PasteConfirmDialog sessionId={sessionId} visible={visible} active={active} />
+    </>
   );
 }

@@ -5,7 +5,7 @@
 //! being buffered.
 //!
 //! - `133 ; A|B|C|D|G …`: prompt start, end of the prompt, command start,
-//!   command end, git branch;
+//!   command end, git branch with the working directory;
 //! - `7 ; file://host/path`: working directory;
 //! - `7701 ; …`: a report from the shell's line editor.
 //!
@@ -16,8 +16,25 @@
 //! as UTF-8 aborts it. The OSC number is read as a number, so `0133` is 133.
 //! These are the rules of xterm.js, which parses the same bytes for display.
 //!
+//! A shell that was given a key ends every mark with it. The two marks whose
+//! text is used for more than display, `C` with the command line and `G` with
+//! the directory, hold the key three times:
+//!
+//! ```text
+//! 133;G;k=<key>;n=<6 digits>;k=<key>;<branch>[;d=1];cwd=<url>;k=<key>
+//! 133;C;k=<key>;n=<6 digits>;k=<key>;cmdline_url=<text>[;t=1][;p=1][;late=1];k=<key>
+//! ```
+//!
+//! `n` is the number of bytes between the second key and the third. One write
+//! to a terminal is not atomic: the bytes of another program can land
+//! anywhere inside the hook's own. A key at the end proves only who wrote the
+//! end. A text between two keys with its length in front, where the length
+//! stands between two keys itself, is the shell's from its first byte to its
+//! last, because other bytes inside it make it longer.
+//!
 //! The scanner only observes: [`segment`] hands every input byte on, in
-//! order, whatever the marks say.
+//! order, whatever the marks say. What takes the key out of the bytes is a
+//! [`super::KeyCutter`].
 
 use std::ops::Range;
 
@@ -72,7 +89,8 @@ pub enum ShellMark {
     OutputStart { command: Option<CommandLine> },
     /// `133;D`. `None`: the command finished and its status is unknown.
     CommandEnd { exit_code: Option<i32> },
-    /// OSC 7. See [`ShellMarkParser`] for `verified`.
+    /// The shell's working directory. `verified`: it came in the `cwd=` field
+    /// of a `133;G` that carried the key. Otherwise it came in an OSC 7.
     Cwd {
         host: String,
         path: String,
@@ -130,19 +148,24 @@ impl Family {
 /// Streaming scanner and verifier. Feed it every chunk of one session's
 /// output, in order.
 ///
-/// The shell integration ends each mark with `;k=` and the session's key. A
-/// parser without a key, and a parser that has not yet seen its key, give
+/// The shell integration ends each mark with `;k=` and the session's key, and
+/// encloses the text of `C` and `G` in it (see the module). When such a text
+/// is not exactly what the keys enclose, or is the text of the other letter,
+/// the mark says nothing of it: a `G` gives no event, and a `C` only tells that
+/// a command starts. A parser without a key, and a parser that has not yet seen its key, give
 /// every mark the legacy treatment: only the letter and `D`'s exit code are
 /// read, working directory and branch are reported as unverified, and line
 /// reports are ignored. The first mark that carries the key makes the session
 /// verified for good: from then on a mark without the key produces nothing.
 ///
-/// OSC 7 has no room for a key. A working directory is verified when the
-/// session is verified and the string that follows it, with no byte between,
-/// is a keyed `133;G`, which is how the hooks write the pair. A verified
-/// session therefore reports a working directory once it knows what follows:
-/// at the end of that string, or at the first byte that shows no such string
-/// follows. Every other session reports it at once, unverified.
+/// OSC 7 has no room for a key, so it never counts as a mark that carries
+/// one: a session that is not verified reports it, as unverified, and a
+/// verified session does not. Where it stands says nothing about who sent it.
+/// One write to a terminal is not atomic, so the bytes of another program can
+/// land inside the hook's own write, directly in front of a keyed mark. The
+/// verified working directory is the `cwd=` field of a keyed `133;G`.
+///
+/// No event holds the key or one half of it, whatever the bytes are.
 #[derive(Default)]
 pub struct ShellMarkParser {
     state: State,
@@ -158,8 +181,6 @@ pub struct ShellMarkParser {
     esc: bool,
     key: Option<MarkKey>,
     verified: bool,
-    /// A working directory waiting to learn whether a keyed `133;G` follows.
-    held_cwd: Option<(String, String)>,
     /// Every string of the three kinds that ended properly, as
     /// `number;payload` and before any verification: what a terminal hands
     /// to its handler for that number.
@@ -199,6 +220,39 @@ impl ShellMarkParser {
         self.verified
     }
 
+    /// Whether `text`, read from the session's output, shows its key or one
+    /// half of it. Such a text stays in Rust.
+    ///
+    /// One write to a terminal is not atomic. A string that another program
+    /// leaves open inside the hook's write goes on to the end of the hook's
+    /// mark, and the key is there.
+    pub fn shows_key(&self, text: &str) -> bool {
+        self.key.as_ref().is_some_and(|key| key.is_in(text))
+    }
+
+    /// The mark without the text that shows the key, or nothing where the
+    /// text is all it says.
+    fn without_key(&self, mut mark: ShellMark) -> Option<ShellMark> {
+        let shown = match &mut mark {
+            ShellMark::Cwd { host, path, .. } => self.shows_key(host) || self.shows_key(path),
+            ShellMark::Branch { name, .. } => {
+                name.as_deref().is_some_and(|name| self.shows_key(name))
+            }
+            ShellMark::LineReport { body } => self.shows_key(body),
+            ShellMark::PromptStart { integration } => {
+                // A shell name is as long as one half of the key can be.
+                integration.take_if(|found| self.shows_key(&found.shell));
+                false
+            }
+            ShellMark::OutputStart { command } => {
+                command.take_if(|found| self.shows_key(&found.text));
+                false
+            }
+            ShellMark::CommandStart | ShellMark::CommandEnd { .. } => false,
+        };
+        (!shown).then_some(mark)
+    }
+
     pub fn push(&mut self, data: &[u8]) -> Vec<ShellMark> {
         self.push_indexed(data)
             .into_iter()
@@ -220,9 +274,6 @@ impl ShellMarkParser {
             let byte = data[i];
             match self.state {
                 State::Ground => {
-                    if byte != 0x1b {
-                        self.release_cwd(i, out);
-                    }
                     // Plain output: nothing to do until the next byte that
                     // can start a string.
                     match data[i..].iter().position(|&b| b == 0x1b || b == 0xc2) {
@@ -246,25 +297,19 @@ impl ShellMarkParser {
                         continue;
                     }
                 }
-                State::Esc => {
-                    if byte == b']' {
-                        self.begin_string();
-                    } else {
-                        self.release_cwd(i, out);
-                        match byte {
-                            0x18 | 0x1a => self.state = State::Ground,
-                            // A terminal executes or ignores these without
-                            // leaving the escape sequence, and a second ESC
-                            // starts it again: `]` can still follow.
-                            0x00..=0x1f | 0x7f => {}
-                            0xc2 => {
-                                self.state = State::Ground;
-                                continue;
-                            }
-                            _ => self.state = State::Ground,
-                        }
+                State::Esc => match byte {
+                    b']' => self.begin_string(),
+                    0x18 | 0x1a => self.state = State::Ground,
+                    // A terminal executes or ignores these without leaving
+                    // the escape sequence, and a second ESC starts it again:
+                    // `]` can still follow.
+                    0x00..=0x1f | 0x7f => {}
+                    0xc2 => {
+                        self.state = State::Ground;
+                        continue;
                     }
-                }
+                    _ => self.state = State::Ground,
+                },
                 State::OscNumber | State::OscBody | State::OscSkip => {
                     if self.esc {
                         self.esc = false;
@@ -294,10 +339,10 @@ impl ShellMarkParser {
                                     self.state = State::Ground;
                                 }
                                 0x9d => {
-                                    self.abort_string(i, out);
+                                    self.abort_string();
                                     self.begin_string();
                                 }
-                                _ => self.abort_string(i, out),
+                                _ => self.abort_string(),
                             }
                             i += 1;
                             continue;
@@ -309,16 +354,16 @@ impl ShellMarkParser {
                             self.state = State::Ground;
                         }
                         0x1b => self.esc = true,
-                        0x18 | 0x1a => self.abort_string(i, out),
+                        0x18 | 0x1a => self.abort_string(),
                         // Every other C0 control is dropped and the string
                         // goes on.
                         0x00..=0x1f => {}
                         _ => {
                             self.c2 = byte == 0xc2;
                             match self.state {
-                                State::OscNumber => self.number_step(byte, i, out),
+                                State::OscNumber => self.number_step(byte),
                                 State::OscBody if self.body.len() >= MAX_MARK_BODY => {
-                                    self.skip_string(i, out);
+                                    self.skip_string();
                                 }
                                 State::OscBody => self.body.push(byte),
                                 _ => {}
@@ -341,12 +386,12 @@ impl ShellMarkParser {
 
     /// One byte of the OSC number, or the byte that ends it. Decides as early
     /// as possible whether the string is one of the three kinds.
-    fn number_step(&mut self, byte: u8, at: usize, out: &mut Vec<(usize, ShellMark)>) {
+    fn number_step(&mut self, byte: u8) {
         match byte {
             b'0'..=b'9' => {
                 let number = self.number.unwrap_or(0) * 10 + u32::from(byte - b'0');
                 if number > LARGEST_NUMBER {
-                    self.skip_string(at, out);
+                    self.skip_string();
                 } else {
                     self.number = Some(number);
                 }
@@ -355,20 +400,18 @@ impl ShellMarkParser {
                 self.body.push(byte);
                 self.state = State::OscBody;
             }
-            _ => self.skip_string(at, out),
+            _ => self.skip_string(),
         }
     }
 
     /// The rest of this string is of no interest.
-    fn skip_string(&mut self, at: usize, out: &mut Vec<(usize, ShellMark)>) {
-        self.release_cwd(at, out);
+    fn skip_string(&mut self) {
         self.forget_body();
         self.state = State::OscSkip;
     }
 
     /// The string was cut off and nothing of it counts.
-    fn abort_string(&mut self, at: usize, out: &mut Vec<(usize, ShellMark)>) {
-        self.release_cwd(at, out);
+    fn abort_string(&mut self) {
         self.forget_body();
         self.state = State::Ground;
     }
@@ -397,32 +440,26 @@ impl ShellMarkParser {
                     .push(format!("{number}{}", String::from_utf8_lossy(&body)));
             }
         }
-        match family {
-            Some(Family::Cwd) => {
-                // An earlier working directory was followed by this string,
-                // not by a branch mark.
-                self.release_cwd(end, out);
-                if let Some((host, path)) = parse_cwd(&body) {
-                    self.held_cwd = Some((host, path));
-                    if !self.verified {
-                        // Legacy treatment: there is nothing to wait for.
-                        self.release_cwd(end, out);
-                    }
-                }
-            }
-            Some(family) => {
-                let (fields, keyed) = self.split_key(&body);
-                self.verified |= keyed;
-                let mark = if keyed || !self.verified {
-                    parse_mark(family, fields, keyed)
-                } else {
-                    None
+        if let Some(family) = family {
+            let (fields, keyed) = match family {
+                // OSC 7 has no key field: all of it is the directory.
+                Family::Cwd => (&body[..], false),
+                _ => self.split_key(&body),
+            };
+            self.verified |= keyed;
+            if keyed || !self.verified {
+                let marks = match family {
+                    Family::Prompt if keyed => self.parse_keyed_prompt_mark(fields),
+                    _ => parse_mark(family, fields, keyed),
                 };
-                let follows_cwd = keyed && matches!(mark, Some(ShellMark::Branch { .. }));
-                self.settle_cwd(end, follows_cwd, out);
-                out.extend(mark.map(|mark| (end, mark)));
+                out.extend(
+                    marks
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|mark| self.without_key(mark))
+                        .map(|mark| (end, mark)),
+                );
             }
-            None => self.release_cwd(end, out),
         }
         self.body = body;
         self.forget_body();
@@ -445,42 +482,86 @@ impl ShellMarkParser {
         }
     }
 
-    /// Reports the waiting working directory as unverified: the byte at `at`
-    /// shows that no keyed branch mark follows it.
-    fn release_cwd(&mut self, at: usize, out: &mut Vec<(usize, ShellMark)>) {
-        self.settle_cwd(at, false, out);
+    /// The marks of an OSC 133 that ends with the key. `fields` is what
+    /// follows the number, without that key.
+    fn parse_keyed_prompt_mark(&self, fields: &[u8]) -> [Option<ShellMark>; 2] {
+        let (letter, rest) = match fields {
+            [b';', letter @ (b'C' | b'G'), rest @ ..] if matches!(rest, [] | [b';', ..]) => {
+                (letter, rest)
+            }
+            _ => return parse_mark(Family::Prompt, fields, true),
+        };
+        let content = self.enclosed(rest).map(String::from_utf8_lossy);
+        // Nothing between the keys says which letter was in front of them, and
+        // another program can put its own there. But only a `G` has a
+        // directory, and the first field may be a name somebody chose.
+        let content = content.as_deref().filter(|content| {
+            let has_directory = content
+                .split(';')
+                .skip(1)
+                .any(|field| field.starts_with("cwd="));
+            has_directory == (*letter == b'G')
+        });
+        match (letter, content) {
+            (b'C', None) => [Some(ShellMark::OutputStart { command: None }), None],
+            (b'C', content) => [parse_prompt_mark("C", content, true), None],
+            (_, None) => [None, None],
+            (_, Some(text)) => [
+                parse_branch_cwd(text),
+                parse_prompt_mark("G", content, true),
+            ],
+        }
     }
 
-    fn settle_cwd(&mut self, at: usize, verified: bool, out: &mut Vec<(usize, ShellMark)>) {
-        if let Some((host, path)) = self.held_cwd.take() {
-            out.push((
-                at,
-                ShellMark::Cwd {
-                    host,
-                    path,
-                    verified,
-                },
-            ));
+    /// The content of `;k=<key>;n=<6 digits>;k=<key>;<content>`, if there are
+    /// exactly as many bytes of it as the digits say.
+    fn enclosed<'a>(&self, fields: &'a [u8]) -> Option<&'a [u8]> {
+        let rest = self.after_key(fields)?.strip_prefix(b";n=")?;
+        let (digits, rest) = rest.split_at_checked(6)?;
+        if !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let length = digits
+            .iter()
+            .fold(0, |length, digit| length * 10 + usize::from(digit - b'0'));
+        let content = self.after_key(rest)?.strip_prefix(b";")?;
+        (content.len() == length).then_some(content)
+    }
+
+    /// What follows the key field at the start of `fields`.
+    fn after_key<'a>(&self, fields: &'a [u8]) -> Option<&'a [u8]> {
+        let (field, rest) = fields.split_at_checked(MarkKey::FIELD_LEN)?;
+        self.key.as_ref()?.matches_field(field).then_some(rest)
+    }
+}
+
+/// The marks of one string, in the order they are reported. `fields` is what
+/// follows the number, without the key.
+fn parse_mark(family: Family, fields: &[u8], keyed: bool) -> [Option<ShellMark>; 2] {
+    let text = String::from_utf8_lossy(fields.strip_prefix(b";").unwrap_or(fields));
+    match family {
+        Family::Prompt => {
+            let (letter, rest) = match text.split_once(';') {
+                Some((letter, rest)) => (letter, Some(rest)),
+                None => (&text[..], None),
+            };
+            [parse_prompt_mark(letter, rest, keyed), None]
+        }
+        Family::Cwd => [parse_cwd(&text, false), None],
+        Family::LineEditor => {
+            let report = keyed.then(|| ShellMark::LineReport {
+                body: text.into_owned(),
+            });
+            [report, None]
         }
     }
 }
 
-fn parse_mark(family: Family, fields: &[u8], keyed: bool) -> Option<ShellMark> {
-    let text = String::from_utf8_lossy(fields.strip_prefix(b";").unwrap_or(fields));
-    match family {
-        Family::Prompt => parse_prompt_mark(&text, keyed),
-        Family::LineEditor => keyed.then(|| ShellMark::LineReport {
-            body: text.into_owned(),
-        }),
-        Family::Cwd => None,
-    }
-}
-
-/// `text` is what follows `133;`, without the key. Only a keyed mark has its
-/// parameters read.
-fn parse_prompt_mark(text: &str, keyed: bool) -> Option<ShellMark> {
-    let mut fields = text.split(';');
-    match fields.next()? {
+/// `rest` is what follows the letter and its `;`, without the key. Only a
+/// keyed mark has its parameters read.
+fn parse_prompt_mark(letter: &str, rest: Option<&str>, keyed: bool) -> Option<ShellMark> {
+    let mut fields = rest.into_iter().flat_map(|rest| rest.split(';'));
+    match letter {
         "A" => {
             let (mut version, mut shell, mut bracketed_paste) = (None, String::new(), None);
             for field in fields {
@@ -544,7 +625,11 @@ fn parse_prompt_mark(text: &str, keyed: bool) -> Option<ShellMark> {
             exit_code: fields.next().and_then(parse_exit_code),
         }),
         "G" => {
-            let name = percent_decode(fields.next().unwrap_or(""));
+            let name = fields.next().unwrap_or("");
+            if !keyed && is_key_field(name) {
+                return None;
+            }
+            let name = percent_decode(name);
             let name = (!name.is_empty()).then_some(name);
             Some(ShellMark::Branch {
                 detached: name.is_some() && fields.any(|field| field == "d=1"),
@@ -556,15 +641,39 @@ fn parse_prompt_mark(text: &str, keyed: bool) -> Option<ShellMark> {
     }
 }
 
-/// `body` is what follows the `7` of an OSC 7 string.
-fn parse_cwd(body: &[u8]) -> Option<(String, String)> {
-    let text = String::from_utf8_lossy(body);
-    let rest = text.strip_prefix(";file://")?;
-    let slash = rest.find('/')?;
-    Some((
-        percent_decode(&rest[..slash]),
-        percent_decode(&rest[slash..]),
-    ))
+/// Whether a field reads `k=<key>`, for any key. That is how the text of a
+/// `G` starts whose shell has a key when this session does not know it.
+fn is_key_field(field: &str) -> bool {
+    field
+        .strip_prefix("k=")
+        .is_some_and(|digits| MarkKey::from_hex(digits).is_some())
+}
+
+/// The directory in the `cwd=` field of a keyed `133;G`. `content` is what
+/// its keys enclose.
+///
+/// The first field is the branch, whatever it looks like. The hook sends the
+/// field once, so a mark with two gives no directory.
+fn parse_branch_cwd(content: &str) -> Option<ShellMark> {
+    let (_branch, fields) = content.split_once(';')?;
+    let mut urls = fields
+        .split(';')
+        .filter_map(|field| field.strip_prefix("cwd="));
+    match (urls.next(), urls.next()) {
+        (Some(url), None) => parse_cwd(url, true),
+        _ => None,
+    }
+}
+
+/// `file://host/path`, host and path percent-encoded.
+fn parse_cwd(url: &str, verified: bool) -> Option<ShellMark> {
+    let rest = url.strip_prefix("file://")?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    Some(ShellMark::Cwd {
+        host: percent_decode(host),
+        path: percent_decode(path),
+        verified,
+    })
 }
 
 /// An optional sign and decimal digits that fit an `i32`. Spaces around
@@ -635,10 +744,7 @@ pub enum Segment {
 /// Cuts a chunk at its marks. The `Data` segments are contiguous, start at 0
 /// and end at `data.len()`: joined, they are `data`, for any input and any
 /// chunking, by construction. Marks come in stream order, each after every
-/// byte up to and including its terminator and before any byte after it. The
-/// working directory of a verified session waits for what follows it (see
-/// [`ShellMarkParser`]): it comes where that became known, before the mark of
-/// the string that follows it.
+/// byte up to and including its terminator and before any byte after it.
 pub fn segment(parser: &mut ShellMarkParser, data: &[u8]) -> Vec<Segment> {
     cut(data.len(), parser.push_indexed(data))
 }
@@ -697,8 +803,20 @@ mod tests {
         format!("\x1b]{body}\x07").into_bytes()
     }
 
-    /// A mark as a hook with the key writes it.
+    /// A mark as a hook with the key writes it: the text of a `C` and a `G`
+    /// between two keys, with its length in front.
     fn mark(body: &str) -> Vec<u8> {
+        match body.split_at_checked(6) {
+            Some((letter @ ("133;C;" | "133;G;"), text)) => signed(&format!(
+                "{letter}k={KEY};n={:06};k={KEY};{text}",
+                text.len()
+            )),
+            _ => signed(body),
+        }
+    }
+
+    /// A string with the key at its end and nowhere else.
+    fn signed(body: &str) -> Vec<u8> {
         osc(&format!("{body};k={KEY}"))
     }
 
@@ -777,7 +895,7 @@ mod tests {
         let bytes = stream(&[
             mark("133;D;130"),
             osc("7;file://web1/home/me/sp%20ace%23q%3F"),
-            mark("133;G;feat/x"),
+            mark("133;G;feat/x;cwd=file://web1/home/me/sp%20ace%23q%3F"),
             mark("133;A;v=2;sh=zsh;bp=1"),
             b"zp% ".to_vec(),
             mark("133;B"),
@@ -833,10 +951,7 @@ mod tests {
             vec![ShellMark::OutputStart { command: None }]
         );
         assert_eq!(
-            keyed(
-                format!("\x1b]133;C;cmdline_url=x;t=1;p=1;late=1;future=7;k={KEY}\x1b\\")
-                    .as_bytes()
-            ),
+            keyed(&mark("133;C;cmdline_url=x;t=1;p=1;late=1;future=7")),
             vec![ShellMark::OutputStart {
                 command: Some(CommandLine {
                     text: "x".into(),
@@ -865,10 +980,10 @@ mod tests {
             vec![branch("a b;c%", false, false)]
         );
         assert_eq!(
-            keyed(&mark("133;G;e30ff8b;d=1")),
+            keyed(&mark("133;G;e30ff8b;d=1;cwd=")),
             vec![branch("e30ff8b", true, true)]
         );
-        assert_eq!(keyed(&mark("133;G;")), vec![branch("", false, true)]);
+        assert_eq!(keyed(&mark("133;G;;cwd=")), vec![branch("", false, true)]);
         assert_eq!(legacy(b"\x1b]7;file:///\x07"), vec![cwd("", "/", false)]);
         assert_eq!(
             legacy(b"\x1b]7;file://h%2Fx/a;b%zz\x07"),
@@ -1095,7 +1210,9 @@ mod tests {
                 mark("133;D;0"),
                 mark("133;D"),
                 osc("7;file://h/p"),
-                mark("133;G;main"),
+                signed("133;G;main"),
+                // What stands where the branch should is no branch.
+                mark("133;G;main;cwd=file://h/p"),
                 mark("7701;E"),
                 osc("133;A"),
             ])),
@@ -1120,7 +1237,8 @@ mod tests {
         let split = format!("\x1b]133;A;v=2;sh=zsh;k={}\n{}\x07", &KEY[..8], &KEY[8..]);
         assert_eq!(keyed(split.as_bytes()), vec![prompt_v2("zsh", None)]);
         // Bytes that are not UTF-8 do not move the key.
-        let mut bytes = b"\x1b]133;G;a\xffb".to_vec();
+        let mut bytes = format!("\x1b]133;G;k={KEY};n=000008;k={KEY};").into_bytes();
+        bytes.extend_from_slice(b"a\xffb;cwd=");
         bytes.extend_from_slice(format!(";k={KEY}\x07").as_bytes());
         assert_eq!(keyed(&bytes), vec![branch("a\u{fffd}b", false, true)]);
         // A keyed string that is no mark still verifies the session.
@@ -1170,130 +1288,164 @@ mod tests {
     }
 
     #[test]
-    fn a_working_directory_is_verified_by_the_keyed_branch_right_after_it() {
-        let home = osc("7;file://web1/home/me");
-        let verified = cwd("web1", "/home/me", true);
-        let unverified = cwd("web1", "/home/me", false);
-        let main = branch("main", false, true);
-        let after = |bytes: &[u8]| indexed(&mut verified_parser(), &[bytes]);
-
-        // Directly followed by the keyed branch: both come at its end.
-        let pair = stream(&[home.clone(), mark("133;G;main")]);
+    fn the_verified_directory_comes_in_the_keyed_branch_mark() {
+        // Both come at the end of the one mark, the directory first. The
+        // shell always sends the field: without it the text is not a `G`'s.
+        let both = mark("133;G;main;cwd=file://web1/home/me");
         assert_eq!(
-            after(&pair),
-            vec![(pair.len(), verified.clone()), (pair.len(), main.clone())]
-        );
-        // The ESC that starts the branch mark may itself end the string.
-        let bare = stream(&[b"\x1b]7;file://web1/home/me".to_vec(), mark("133;G;main")]);
-        assert_eq!(
-            after(&bare),
-            vec![(bare.len(), verified), (bare.len(), main.clone())]
-        );
-
-        // Anything else after it: unverified, as soon as that is known.
-        let n = home.len();
-        let cases: Vec<(Vec<u8>, usize)> = vec![
-            (stream(&[home.clone(), b"x".to_vec()]), n),
-            (
-                stream(&[home.clone(), b" ".to_vec(), mark("133;G;main")]),
-                n,
-            ),
-            (
-                stream(&[home.clone(), b"\n".to_vec(), mark("133;G;main")]),
-                n,
-            ),
-            (stream(&[home.clone(), b"\x1b[0m".to_vec()]), n + 1),
-            (
-                stream(&[
-                    home.clone(),
-                    b"\x1b\x1b".to_vec(),
-                    mark("133;G;main")[1..].to_vec(),
-                ]),
-                n + 1,
-            ),
-            (
-                stream(&[
-                    home.clone(),
-                    b"\x1b\r".to_vec(),
-                    mark("133;G;main")[1..].to_vec(),
-                ]),
-                n + 1,
-            ),
-            (
-                stream(&[
-                    home.clone(),
-                    b"\xc2\x9d".to_vec(),
-                    mark("133;G;main")[2..].to_vec(),
-                ]),
-                n,
-            ),
-            (
-                stream(&[home.clone(), osc("0;title"), mark("133;G;main")]),
-                n + 3,
-            ),
-            (stream(&[home.clone(), osc("52;c;x")]), n + 4),
-            (stream(&[home.clone(), osc("8;;x")]), n + 3),
-            (
-                stream(&[home.clone(), osc("133;G;main")]),
-                n + osc("133;G;main").len(),
-            ),
-            (
-                stream(&[home.clone(), mark("133;D;0")]),
-                n + mark("133;D;0").len(),
-            ),
-            (
-                stream(&[home.clone(), mark("133;A;v=2;sh=zsh")]),
-                n + mark("133;A;v=2;sh=zsh").len(),
-            ),
-            (
-                stream(&[home.clone(), mark("7701;E")]),
-                n + mark("7701;E").len(),
-            ),
-            (stream(&[home.clone(), osc("133")]), n + osc("133").len()),
-            (
-                stream(&[home.clone(), b"\x1b]133;G;main\x18".to_vec()]),
-                n + 12,
-            ),
-            (
-                stream(&[home.clone(), b"\x1b]133;G;main\xc2\x85".to_vec()]),
-                n + 13,
-            ),
-            (stream(&[home.clone(), home.clone(), b"x".to_vec()]), 2 * n),
-        ];
-        for (bytes, at) in cases {
-            let got = after(&bytes);
-            let first = got.first().cloned();
-            assert_eq!(
-                first,
-                Some((at, unverified.clone())),
-                "{:?}",
-                String::from_utf8_lossy(&bytes)
-            );
-        }
-
-        // Nothing after it yet: nothing is known yet.
-        assert_eq!(after(&home), vec![]);
-        // A session without a key has nothing to wait for, and neither has
-        // one that has not seen its key yet: the keyed branch comes too late
-        // for the directory before it.
-        assert_eq!(
-            indexed(&mut ShellMarkParser::new(), &[&home]),
-            vec![(n, unverified.clone())]
-        );
-        assert_eq!(
-            indexed(&mut keyed_parser(), &[&pair]),
-            vec![(n, unverified.clone()), (pair.len(), main.clone())]
-        );
-        // A forged directory printed just before the real pair.
-        let forged = stream(&[osc("7;file://x/evil"), home.clone(), mark("133;G;main")]);
-        assert_eq!(
-            after(&forged),
+            indexed(&mut keyed_parser(), &[&both]),
             vec![
-                (osc("7;file://x/evil").len() + n, cwd("x", "/evil", false)),
-                (forged.len(), cwd("web1", "/home/me", true)),
-                (forged.len(), main),
+                (both.len(), cwd("web1", "/home/me", true)),
+                (both.len(), branch("main", false, true)),
             ]
         );
+        assert_eq!(keyed(&mark("133;G;main")), vec![]);
+
+        // Nobody can tell who sent an OSC 7 or a field without the key. Until
+        // the session has seen its key the first is reported as unverified
+        // and the second is not read. From then on neither gives anything.
+        let unkeyed = stream(&[
+            osc("7;file://web1/home/me"),
+            osc("133;G;main;cwd=file://x/evil"),
+        ]);
+        let unverified = vec![cwd("web1", "/home/me", false), branch("main", false, false)];
+        assert_eq!(legacy(&unkeyed), unverified);
+        assert_eq!(keyed(&unkeyed), unverified);
+        assert_eq!(verified_parser().push(&unkeyed), vec![]);
+    }
+
+    #[test]
+    fn a_key_at_the_end_alone_proves_no_text() {
+        for text in ["main;cwd=file://web1/srv", "main", ""] {
+            let mut parser = keyed_parser();
+            assert_eq!(parser.push(&signed(&format!("133;G;{text}"))), vec![]);
+            // The shell wrote the end of it: the session is verified.
+            assert!(parser.is_verified());
+        }
+        assert_eq!(
+            keyed(&signed("133;C;cmdline_url=ls")),
+            vec![ShellMark::OutputStart { command: None }]
+        );
+    }
+
+    /// Where the bytes of other programs land in what the hook writes around
+    /// one command, no text comes out that the shell did not send, and no
+    /// event holds the key or one half of it.
+    #[test]
+    fn nothing_that_lands_inside_the_hooks_write_changes_a_verified_text() {
+        let write = stream(&[
+            mark("133;D;0"),
+            osc("7;file://web1/srv/app"),
+            mark("133;G;main;cwd=file://web1/srv/app"),
+            mark("133;A;v=2;sh=zsh;bp=1"),
+            mark("133;C;cmdline_url=git%20status"),
+            mark("7701;E"),
+        ]);
+        let of_the_shell = [
+            cwd("web1", "/srv/app", true),
+            branch("main", false, true),
+            output("git status"),
+        ];
+        let half = &KEY[16..];
+        let foreign: Vec<Vec<u8>> = [
+            "x",
+            ";cwd=file://x/evil",
+            "/evil",
+            "%0Aevil",
+            "\n",
+            "\x07",
+            "\x1b[0m",
+            "\x18",
+            "\x1b]133;G",
+            "\x1b]133;G;evil;cwd=file://x/evil",
+            "\x1b]133;G;evil;cwd=file://x/evil\x07",
+            "\x1b]133;C",
+            "\x1b]133;C;cmdline_url=evil",
+            "\x1b]133;C;cmdline_url=evil;",
+            "\x1b]133;A;v=2;sh=",
+            "\x1b]7;file://x/evil",
+            "\x1b]7;file://x/evil\x07",
+            "\x1b]7701;2;evil",
+            "\x1b]7701;",
+            "\u{9d}133;G;",
+            "\x1b]0;title",
+            "\x1b]133;G;k=",
+            "\x1b]133;C;k=00;n=000004;k=00;evil",
+            half,
+        ]
+        .iter()
+        .map(|text| text.as_bytes().to_vec())
+        .collect();
+
+        let check = |bytes: &[u8], what: &dyn Fn() -> String| {
+            let mut found = 0;
+            for mark in verified_parser().push(bytes) {
+                let text = event_json(&mark).to_string();
+                assert!(
+                    !text.contains(&KEY[..16]) && !text.contains(half),
+                    "{}: {text}",
+                    what()
+                );
+                if matches!(
+                    mark,
+                    ShellMark::Cwd { .. }
+                        | ShellMark::Branch { .. }
+                        | ShellMark::OutputStart { command: Some(_) }
+                ) {
+                    assert!(of_the_shell.contains(&mark), "{}: {mark:?}", what());
+                    found += 1;
+                }
+            }
+            found
+        };
+        let mut found = check(&write, &|| "nothing".into());
+        assert_eq!(found, 3);
+        for one in &foreign {
+            for at in 0..=write.len() {
+                let mut bytes = write.clone();
+                bytes.splice(at..at, one.iter().copied());
+                let seen = check(&bytes, &|| {
+                    format!("{:?} at {at}", String::from_utf8_lossy(one))
+                });
+                found += seen;
+                // The same bytes land a second time, further on.
+                for then in (at + one.len()..=bytes.len()).step_by(29) {
+                    let mut bytes = bytes.clone();
+                    bytes.splice(then..then, one.iter().copied());
+                    check(&bytes, &|| {
+                        format!("{:?} at {at}, {then}", String::from_utf8_lossy(one))
+                    });
+                }
+            }
+        }
+        // The marks that were left whole are still read.
+        assert!(found > 15_000, "{found}");
+    }
+
+    #[test]
+    fn an_osc_7_that_lands_inside_the_hooks_write_gives_no_directory() {
+        // One write to a terminal is not atomic: the bytes of another program
+        // can land at any place in what the hook writes before a prompt.
+        let before = stream(&[mark("133;D;0"), osc("7;file://web1/srv/app")]);
+        let branch_mark = mark("133;G;main;cwd=file://web1/srv/app");
+        let write = stream(&[
+            before.clone(),
+            branch_mark.clone(),
+            mark("133;A;v=2;sh=zsh;bp=1"),
+        ]);
+        // Between these two places it cuts the branch mark in two.
+        let cut_in_two = before.len() + 1..before.len() + branch_mark.len() - 1;
+        for at in 0..=write.len() {
+            let mut bytes = write.clone();
+            bytes.splice(at..at, osc("7;file://x/tmp/evil"));
+            let mut got = verified_parser().push(&bytes);
+            got.retain(|mark| matches!(mark, ShellMark::Cwd { .. }));
+            if cut_in_two.contains(&at) {
+                assert_eq!(got, vec![], "at {at}");
+            } else {
+                assert_eq!(got, vec![cwd("web1", "/srv/app", true)], "at {at}");
+            }
+        }
     }
 
     /// Streams that exercise every state of the scanner.
@@ -1306,7 +1458,7 @@ mod tests {
             b"x".to_vec(),
             mark("133;D;0"),
             osc("7;file://h/a%20b"),
-            mark("133;G;main"),
+            mark("133;G;main;cwd=file://h/a%20b"),
             mark("133;A;v=2;sh=zsh;bp=1"),
             b"zp% ".to_vec(),
             format!("\x1b]133;B;k={KEY}\x1b\\").into_bytes(),
@@ -1314,10 +1466,9 @@ mod tests {
             mark("133;C;cmdline_url=echo %C3%A9;t=1"),
             osc("133;D;0"),
             osc("7;file://h/forged"),
-            osc("133;G;forged"),
+            osc("133;G;forged;cwd=file://h/forged"),
             osc("0;title"),
             format!("\x1b]7701;2;ab;;k={KEY}\u{9c}tail").into_bytes(),
-            osc("7;file://h/held"),
             b"\x1b".to_vec(),
             mark("0133;D;7"),
             osc("7;file://h/last"),
@@ -1362,9 +1513,7 @@ mod tests {
                     late: false,
                 }),
             },
-            cwd("h", "/forged", false),
             report("2;ab;"),
-            cwd("h", "/held", false),
             end(Some(7)),
         ];
         for (keyed, bytes) in sample_streams() {
@@ -1453,15 +1602,15 @@ mod tests {
             segment(&mut parser, b"[31mX"),
             vec![Segment::Mark(prompt()), Segment::Data(0..5)]
         );
-        // A working directory that waited comes before the next byte.
-        let mut parser = verified_parser();
+        // A keyed branch mark with a directory is two marks at one place.
+        let bytes = mark("133;G;main;cwd=file://h/p");
         assert_eq!(
-            segment(&mut parser, b"\x1b]7;file://h/p\x07"),
-            vec![Segment::Data(0..15)]
-        );
-        assert_eq!(
-            segment(&mut parser, b"x"),
-            vec![Segment::Mark(cwd("h", "/p", false)), Segment::Data(0..1),]
+            segment(&mut keyed_parser(), &bytes),
+            vec![
+                Segment::Data(0..bytes.len()),
+                Segment::Mark(cwd("h", "/p", true)),
+                Segment::Mark(branch("main", false, true)),
+            ]
         );
     }
 
@@ -1558,6 +1707,7 @@ mod tests {
             b"d=1",
             b"v=2;sh=zsh;bp=1",
             b"cmdline_url=ls%20-l%3B",
+            b";cwd=",
             b"file://h/p%20q",
             b"x",
             b"some output\r\n",
@@ -1572,6 +1722,7 @@ mod tests {
             b"\x1b]133;D;0\x07",
             b"\x1b]133;D;1\x1b\\",
             b"\x1b]133;G;main\x07",
+            b"\x1b]133;G;main;cwd=file://h/p",
             b"\x1b]7;file://h/home/me\x07",
             b"\x1b]7701;3;abc;;\x07",
             b"\x1b]133;A;k=s\x07",
@@ -1589,6 +1740,7 @@ mod tests {
             "133;D;0",
             "133;G;main",
             "133;G;",
+            "133;G;main;cwd=file://h/p%20q",
             "7701;I;v=1;s=zsh",
             "7701;2;ab;",
             "0133;D;130",
@@ -1646,17 +1798,51 @@ mod tests {
         (data, marks)
     }
 
+    /// What holds for the directories in any stream: a verified one comes
+    /// right before the verified branch of the same mark, and none is
+    /// reported as unverified once something verified was. Returns how many
+    /// verified ones there are.
+    fn check_directories(marks: &[(usize, ShellMark)]) -> usize {
+        let is_verified = |mark: &ShellMark| {
+            matches!(
+                mark,
+                ShellMark::Cwd { verified: true, .. } | ShellMark::Branch { verified: true, .. }
+            )
+        };
+        let first_verified = marks.iter().position(|(_, mark)| is_verified(mark));
+        let mut verified = 0;
+        for (i, (at, mark)) in marks.iter().enumerate() {
+            if !matches!(mark, ShellMark::Cwd { .. }) {
+                continue;
+            }
+            if is_verified(mark) {
+                let next = marks.get(i + 1).expect("a branch after the directory");
+                assert_eq!(next.0, *at, "{marks:?}");
+                assert!(
+                    matches!(next.1, ShellMark::Branch { verified: true, .. }),
+                    "{marks:?}"
+                );
+                verified += 1;
+            } else {
+                assert!(first_verified.is_none_or(|first| i < first), "{marks:?}");
+            }
+        }
+        verified
+    }
+
     #[test]
     fn the_scanner_only_observes_for_any_input_and_any_chunking() {
         let pieces = pieces();
         let mut rng = Rng(0x2545_f491_4f6c_dd1d);
         let mut marks_seen = 0;
+        let mut directories_seen = 0;
         for round in 0..3000 {
             let bytes = random_stream(&mut rng, &pieces);
             for keyed in [false, true] {
                 let (data, want) = observe(&mut parser_for(keyed), &[&bytes]);
                 assert_eq!(data, bytes, "round {round}: one chunk");
                 marks_seen += want.len();
+                directories_seen += check_directories(&want);
                 let bytewise: Vec<&[u8]> = bytes.chunks(1).collect();
                 let (data, got) = observe(&mut parser_for(keyed), &bytewise);
                 assert_eq!(data, bytes, "round {round}: byte by byte");
@@ -1671,6 +1857,7 @@ mod tests {
         }
         // The streams are not all noise: marks are found in them.
         assert!(marks_seen > 10_000, "{marks_seen}");
+        assert!(directories_seen > 500, "{directories_seen}");
     }
 
     #[test]
@@ -1731,10 +1918,25 @@ mod tests {
         }
         assert_eq!(parser.body.capacity(), 0);
         // One byte more than the cap is too long, whatever follows.
-        let over = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".len() + 1);
+        // The header of an enclosed text: two keys and the number between them.
+        const AROUND: usize = 3 * MarkKey::FIELD_LEN + ";n=000000".len();
+        let over = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".len() - AROUND + 1);
         assert_eq!(keyed(&mark(&format!("133;C;cmdline_url={over}"))), vec![]);
-        let fits = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".len() - MarkKey::FIELD_LEN);
-        assert_eq!(keyed(&mark(&format!("133;C;cmdline_url={fits}"))).len(), 1);
+        let fits = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".len() - AROUND);
+        assert_eq!(
+            keyed(&mark(&format!("133;C;cmdline_url={fits}"))),
+            vec![output(&fits)]
+        );
+
+        // A long mark that is cut off gives its buffer back as well.
+        for cut_off in [&b"\x18"[..], b"\x1a", b"\xc2\x85"] {
+            let mut parser = keyed_parser();
+            parser.push(b"\x1b]133;C;cmdline_url=");
+            parser.push(&chunk);
+            assert!(parser.body.capacity() >= chunk.len());
+            assert!(parser.push(cut_off).is_empty());
+            assert_eq!(parser.body.capacity(), 0, "{cut_off:?}");
+        }
 
         // An endless OSC number costs nothing either.
         let mut parser = ShellMarkParser::new();
@@ -1756,6 +1958,22 @@ mod tests {
         };
         assert_eq!(legacy(&stream(MAX_MARK_BODY)), vec![end(None)]);
         assert_eq!(legacy(&stream(MAX_MARK_BODY + 1)), vec![]);
+
+        // The same for a directory. One byte too long and the mark gives
+        // nothing at all, and does not verify the session either.
+        let fixed = mark("133;G;main;cwd=file://h/").len() - "\x1b]133\x07".len();
+        let directory = |body: usize| {
+            let name = "p".repeat(body - fixed);
+            mark(&format!("133;G;main;cwd=file://h/{name}"))
+        };
+        let path = format!("/{}", "p".repeat(MAX_MARK_BODY - fixed));
+        assert_eq!(
+            keyed(&directory(MAX_MARK_BODY)),
+            vec![cwd("h", &path, true), branch("main", false, true)]
+        );
+        let mut parser = keyed_parser();
+        assert_eq!(parser.push(&directory(MAX_MARK_BODY + 1)), vec![]);
+        assert!(!parser.is_verified());
     }
 
     #[test]
@@ -1836,6 +2054,9 @@ mod tests {
     fn the_vector_file_agrees() {
         let file: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
         assert_eq!(file["key"], KEY);
+        // A stream this long has no place in the file, so the cap is a number
+        // there.
+        assert_eq!(file["longest_body"], MAX_MARK_BODY);
         let vectors = file["vectors"].as_array().unwrap();
         assert!(vectors.len() > 100, "{}", vectors.len());
         let mut with_reads = 0;

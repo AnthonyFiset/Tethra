@@ -3,9 +3,12 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use ssh_client_core::terminal::ShellMark;
 use uuid::Uuid;
 
+use crate::clipboard::{Clipboard, ClipboardNotice};
 use crate::geometry::TerminalRect;
+use crate::paste::{PasteOutcome, PasteReason};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +20,18 @@ pub struct NativeTerminalConfig {
     pub cursor_blink: bool,
     pub scrollback: usize,
     pub copy_on_select: bool,
+    #[serde(default = "enabled")]
+    pub confirm_multiline_paste: bool,
+    #[serde(default = "osc52_write")]
+    pub osc52: String,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn osc52_write() -> String {
+    "write".into()
 }
 
 impl Default for NativeTerminalConfig {
@@ -29,6 +44,8 @@ impl Default for NativeTerminalConfig {
             cursor_blink: true,
             scrollback: 10_000,
             copy_on_select: false,
+            confirm_multiline_paste: true,
+            osc52: osc52_write(),
         }
     }
 }
@@ -60,6 +77,7 @@ pub enum NativeTerminalEvent {
         cols: u32,
         rows: u32,
     },
+    UserActivity,
     Focused {
         session_id: Uuid,
     },
@@ -74,15 +92,18 @@ pub enum NativeTerminalEvent {
         session_id: Uuid,
         branch: String,
     },
-    ClipboardWrite {
+    Clipboard {
         session_id: Uuid,
-        text: String,
+        notice: ClipboardNotice,
     },
     Action {
         session_id: Uuid,
         action: NativeTerminalAction,
     },
     RenderFault {
+        session_id: Uuid,
+    },
+    Disposed {
         session_id: Uuid,
     },
 }
@@ -95,6 +116,13 @@ pub struct NativeTerminalManager;
 
 impl NativeTerminalManager {
     pub fn new<F>(_sink: F) -> Arc<Self>
+    where
+        F: Fn(NativeTerminalEvent) + Send + Sync + 'static,
+    {
+        Arc::new(Self)
+    }
+
+    pub fn with_clipboard<F>(_sink: F, _clipboard: Arc<dyn Clipboard>) -> Arc<Self>
     where
         F: Fn(NativeTerminalEvent) + Send + Sync + 'static,
     {
@@ -117,6 +145,8 @@ impl NativeTerminalManager {
     pub fn feed_output(&self, _session_id: Uuid, _bytes: &[u8]) -> bool {
         false
     }
+
+    pub fn on_shell_mark(&self, _session_id: Uuid, _mark: &ShellMark) {}
 
     pub fn recover_at_prompt_boundary(&self, _session_id: Uuid) {}
 
@@ -147,7 +177,16 @@ impl NativeTerminalManager {
 
     pub fn update_config(&self, _config: NativeTerminalConfig) {}
 
-    pub fn paste_text(&self, _session_id: Uuid, _text: &str) {}
+    pub fn paste_text(
+        &self,
+        _session_id: Uuid,
+        _text: &str,
+        _confirmed: &[PasteReason],
+    ) -> PasteOutcome {
+        PasteOutcome::NoSession
+    }
+
+    pub fn set_multiplexed(&self, _session_id: Uuid, _multiplexed: bool) {}
 
     pub fn get_selection(&self, _session_id: Uuid) -> String {
         String::new()

@@ -510,7 +510,11 @@ export type NativeTerminalUiEvent =
   | { kind: "resized"; sessionId: string; cols: number; rows: number }
   | { kind: "cwd"; sessionId: string; cwd: string }
   | { kind: "gitBranch"; sessionId: string; branch: string }
-  | { kind: "action"; sessionId: string; action: NativeTerminalAction };
+  | { kind: "action"; sessionId: string; action: NativeTerminalAction }
+  /** The session's view stopped drawing; its terminal state is intact. */
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -612,16 +616,6 @@ export function nativeTerminalUpdateConfig(
   config: NativeTerminalConfig,
 ): Promise<void> {
   return invoke<void>("native_terminal_update_config", { config });
-}
-
-export function nativeTerminalPaste(
-  sessionId: string,
-  text?: string,
-): Promise<void> {
-  return invoke<void>("native_terminal_paste", {
-    sessionId,
-    text: text ?? null,
-  });
 }
 
 export function nativeTerminalGetSelection(sessionId: string): Promise<string> {
@@ -1124,6 +1118,32 @@ export async function readClipboardText(): Promise<string> {
 // line, so parallel branches merge cleanly. Removed before the PR.
 
 // region: pump
+/**
+ * Tell the output pump that this window has dealt with `bytes` more of a
+ * session's output: what its data events held, decoded and before anything
+ * was filtered out of it, once the terminal has parsed it.
+ *
+ * While more than 4 MiB are unacknowledged the pump takes nothing more from
+ * the session, and it goes on below 1 MiB. The program that prints waits
+ * meanwhile, so a flood slows it down instead of piling up here until output
+ * is thrown away. That begins with a session's first acknowledgement, which
+ * may be one of 0 bytes; a session that no window acknowledges is never held.
+ *
+ * One call for every 256 KiB, and one 50 ms after the last output, is often
+ * enough. A session that has ended is no error.
+ */
+export function terminalAck(sessionId: string, bytes: number): Promise<void> {
+  return invoke("terminal_ack", { sessionId, bytes });
+}
+
+/**
+ * Everything a session has sent so far counts as dealt with. A window calls
+ * it when it begins to show a session and when it stops: it will not
+ * acknowledge what was sent before the one and after the other.
+ */
+export function terminalAckAll(sessionId: string): Promise<void> {
+  return terminalAck(sessionId, Number.MAX_SAFE_INTEGER);
+}
 // endregion: pump
 
 // region: sessions
@@ -1135,6 +1155,31 @@ export async function readClipboardText(): Promise<string> {
  */
 export function vaultNoteActivity(): Promise<void> {
   return invoke("vault_note_activity");
+}
+
+export type PaneState = import("./generated/PaneState").PaneState;
+export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
+
+/**
+ * What the tmux pane behind an SSH terminal is doing, asked of the host
+ * beside the terminal's PTY: nothing is typed into the pane. A tab that has
+ * just reattached asks, because tmux replays no shell marks.
+ *
+ * `unknown` when the host could not say (no tmux, no second channel, a
+ * timeout, a local terminal), and also when the shell is in the foreground
+ * without reading a line: it is asking a question, and a key typed then would
+ * answer it. The same when a program has taken the shell's place (`exec ssh
+ * box`) or tmux's copy mode has the pane's keys. `prompt` means the shell is
+ * reading a line with its editor. That is the host's best answer and not a
+ * promise: a program waiting for a single key it does not show looks the same
+ * from outside. `command` and `cwd` are chosen by programs on the host, so
+ * show them only through the display filter.
+ *
+ * The answer is about the moment it was asked. Only with `shellMarks` will the
+ * shell say what comes next; keep no answer without them, ask again instead.
+ */
+export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
+  return invoke("mux_pane_state", { sessionId });
 }
 // endregion: sessions
 
@@ -1155,6 +1200,65 @@ export function nativeTerminalSetVisible(
 ): Promise<void> {
   return invoke<void>("native_terminal_set_visible", { sessionId, visible });
 }
+
+/** What became of a paste into a native terminal. */
+export type NativePasteOutcome =
+  import("./generated/NativePasteOutcomeDto").NativePasteOutcomeDto;
+/** Why a paste is held until the user has agreed to it. */
+export type NativePasteReason =
+  import("./generated/NativePasteReasonDto").NativePasteReasonDto;
+
+/**
+ * Pastes `text` into a native terminal, or the clipboard when `text` is null.
+ * The text is cleaned first. A paste the user has to agree to is not written:
+ * the answer carries the cleaned text and the reasons. Ask, then call again
+ * with that text and the reasons the user agreed to in `confirmed`.
+ */
+export function nativeTerminalPasteChecked(
+  sessionId: string,
+  text: string | null,
+  confirmed: NativePasteReason[],
+): Promise<NativePasteOutcome> {
+  return invoke<NativePasteOutcome>("native_terminal_paste", {
+    sessionId,
+    text,
+    confirmed,
+  });
+}
+
+/**
+ * Waits until the PTY has taken all that was sent to it from a native
+ * terminal so far: keys, and pastes that were answered with `sent`. It
+ * rejects with the reason when the PTY did not take the last of it.
+ */
+export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
+  return invoke<void>("native_terminal_input_written", { sessionId });
+}
+
+/**
+ * The native terminal event that says why input did not reach the PTY. It
+ * comes once, and again only when input has got through in between.
+ */
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
+
+/** What programs in a terminal may do with the clipboard through OSC 52. */
+export type NativeOsc52Policy = "off" | "write" | "readWrite";
+/**
+ * What a program in a native terminal did with the clipboard, or tried to.
+ * It carries sizes and never the text.
+ */
+export type NativeClipboardNotice =
+  import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
+/** The native terminal event that carries one. */
+export type NativeClipboardEvent = {
+  kind: "clipboard";
+  sessionId: string;
+  notice: NativeClipboardNotice;
+};
 // endregion: metal
 
 // region: verification

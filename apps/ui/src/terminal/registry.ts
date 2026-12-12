@@ -1,4 +1,3 @@
-import { ClipboardAddon } from "@xterm/addon-clipboard";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
@@ -6,13 +5,9 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { writeClipboardText } from "../lib/ipc";
 import {
-  readClipboardText,
-  sendTerminalInput,
-  writeClipboardText,
-} from "../lib/ipc";
-import {
-  DEFAULTS,
+  adjustFontSize,
   getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
@@ -22,13 +17,14 @@ import {
   getTerminalLigatures,
   getTerminalLineHeight,
   getTerminalScrollback,
-  setTerminalFontSize,
+  subscribePref,
 } from "../lib/prefs";
 import {
   debugBlockState,
   disposeBlockTracker,
   getPhaseLog,
   noteSubmittedCommand,
+  noteUserInput,
   recordOpLog,
   flushBlockPhases,
   forgetFinishedBlocks,
@@ -39,7 +35,13 @@ import {
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
-import { createInputLane } from "./inputLane";
+import { bindUserInputListener, createInputLane } from "./inputLane";
+import {
+  cancelPasteQuestion,
+  pasteText,
+  stopPasteInFlight,
+  type PasteSource,
+} from "./paste";
 import {
   applyNativeMetalPrefs,
   clearNativeMetalSearch,
@@ -52,7 +54,6 @@ import {
   getNativeMetalGitBranch,
   isNativeMetalSession,
   onNativeSearchResults,
-  pasteNativeMetalText,
   resetNativeMetalSession,
   searchNativeMetalSession,
   syncNativeMetalFrame,
@@ -64,7 +65,12 @@ import {
   saveScrollbackSnapshot,
 } from "./scrollback";
 import { SyncClearFilter } from "./syncFilter";
-import { themeFromAppTokens } from "./theme";
+import {
+  attachTerminalAppearance,
+  currentXtermTheme,
+  refreshTerminalAppearance,
+  searchDecorations,
+} from "./theme";
 import {
   bindInjectGates,
   deviceReportDropActive,
@@ -79,7 +85,6 @@ interface TerminalRecord {
   search: SearchAddon;
   serialize: SerializeAddon;
   webgl?: WebglAddon;
-  clipboard?: ClipboardAddon;
   unicode11?: Unicode11Addon;
   resizeTimer?: number;
   /** Last OSC 7 working directory, when the shell reports one. */
@@ -201,6 +206,13 @@ function flattenModes(params: (number | number[])[]): number[] {
 
 const terminals = new Map<string, TerminalRecord>();
 
+// The block model reads the end of a prompt from where the cursor comes to
+// rest, and has to stop as soon as the user types. A native terminal keeps no
+// block state, and neither does a session whose terminal has gone.
+bindUserInputListener((sessionId) => {
+  if (terminals.has(sessionId)) noteUserInput(sessionId);
+});
+
 // QA harness hook: read the live buffer state so Playwright can assert what
 // the renderer actually shows (viewport rows, cursor, scroll position).
 if (import.meta.env.DEV && typeof window !== "undefined") {
@@ -235,7 +247,6 @@ if (import.meta.env.DEV && typeof window !== "undefined") {
     cmd: string,
   ) => noteSubmittedCommand(sessionId, cmd);
 }
-const encoder = new TextEncoder();
 /** Short-lived selection cache so macOS menu-bar / context-menu focus loss doesn't drop Copy. */
 const lastSelections = new Map<
   string,
@@ -362,7 +373,7 @@ export function createTerminal(
     // instead of pushing agent redraw frames into scrollback and yanking view.
     scrollOnEraseInDisplay: false,
     scrollOnUserInput: true,
-    theme: themeFromAppTokens(),
+    theme: currentXtermTheme(),
   });
   applyTerminalFont(terminal, fontSize, fontFamily, lineHeight);
   // Dev harness: expose for overlay/font debugging in the browser console.
@@ -376,30 +387,34 @@ export function createTerminal(
   terminal.loadAddon(unicode11);
   terminal.unicode.activeVersion = "11";
 
-  // Route OSC 52 clipboard requests through Tauri's native NSPasteboard plugin
-  // instead of WKWebView's flaky navigator.clipboard.
-  const clipboard = new ClipboardAddon(undefined, {
-    readText: () => readClipboardText(),
-    writeText: (_selection, text) =>
-      writeClipboardText(text).then(() => undefined),
-  });
-  terminal.loadAddon(clipboard);
-
   const serialize = new SerializeAddon();
   terminal.loadAddon(serialize);
 
   const search = new SearchAddon();
   terminal.loadAddon(search);
 
-  // Keys and xterm's replies go to the session's input callback; paste and
-  // insert bodies are written even while that callback's input is suppressed.
+  // Keys and xterm's replies go to the session's input callback; the lane
+  // itself writes paste and insert bodies, which no suppression may stop.
   const lane = createInputLane(sessionId, {
     user: (bytes) => inputHandlers.get(sessionId)?.onInput(bytes),
-    forced: (bytes) => sendTerminalInput(sessionId, bytes, { force: true }),
   });
 
   // macOS native terminal keybindings + coding-agent Shift+Enter support.
   terminal.attachCustomKeyEventHandler((event) => {
+    // While a large paste is going out, Esc stops it. The key is then not
+    // the program's to see: it would arrive in the middle of the pasted text.
+    if (
+      event.key === "Escape" &&
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      stopPasteInFlight(sessionId)
+    ) {
+      event.preventDefault();
+      return false;
+    }
+
     // Shift+Enter → ESC+CR (standard multi-line newline in Claude Code, Codex,
     // OpenCode, zsh, bash — matches Warp/Ghostty/iTerm2).
     if (
@@ -445,24 +460,21 @@ export function createTerminal(
       if (event.key === "=" || event.key === "+") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(getTerminalFontSize() + 1);
-          applyTerminalPrefs();
+          adjustFontSize(1);
         }
         return false;
       }
       if (event.key === "-") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(getTerminalFontSize() - 1);
-          applyTerminalPrefs();
+          adjustFontSize(-1);
         }
         return false;
       }
       if (k === "0") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(DEFAULTS.fontSize);
-          applyTerminalPrefs();
+          adjustFontSize("reset");
         }
         return false;
       }
@@ -488,10 +500,12 @@ export function createTerminal(
   disposables.push(
     terminal.parser.registerOscHandler(133, (data) => {
       if (!data.startsWith("G;")) return false;
-      const branch = data.slice(2).trim();
-      if (!branch) return true;
+      // What follows the name (a detached head, the directory, the key the
+      // shell signs with) is not part of it. An empty name says that the
+      // directory is in no repository.
+      const branch = data.slice(2).split(";")[0].trim();
       const record = terminals.get(sessionId);
-      if (record) record.gitBranch = branch;
+      if (record) record.gitBranch = branch || undefined;
       inputHandlers.get(sessionId)?.onGitBranch?.(branch);
       return true;
     }),
@@ -506,8 +520,9 @@ export function createTerminal(
     let changed = false;
     for (const mode of flattenModes(params)) {
       if (mode === 2026) {
-        // Begin OR end of a synchronized frame — either proves a TUI.
-        if (!t.sync) {
+        // Only the begin of a synchronized frame proves a full-screen
+        // program: the shell's own mode reset at each prompt sends the end.
+        if (set && !t.sync) {
           t.sync = true;
           changed = true;
         }
@@ -603,6 +618,12 @@ export function createTerminal(
     terminal,
     lane,
     onDispose: (disposable) => disposables.push(disposable),
+    afterPaste: () => {
+      // As after a key press: a selection kept for Copy is no longer current.
+      lastSelections.delete(sessionId);
+      // With the prompt box in use, the keyboard stays where it is.
+      if (!getTerminalBlocksUi()) terminal.focus();
+    },
   });
 
   const record: TerminalRecord = {
@@ -610,7 +631,6 @@ export function createTerminal(
     fit,
     search,
     serialize,
-    clipboard,
     unicode11,
     syncFilter: new SyncClearFilter(),
     tui: freshTuiState(),
@@ -640,6 +660,9 @@ export function attachTerminal(
     container.replaceChildren();
     record.terminal.open(container);
     applyFontFeatures(record.terminal);
+    record.disposables.push({
+      dispose: attachTerminalAppearance(record.terminal),
+    });
     // WKWebView (Tauri on macOS) often returns a WebGL context that never
     // paints — black terminal with chrome still drawing. Prefer DOM there;
     // Chromium keeps WebGL when the probe succeeds.
@@ -782,58 +805,31 @@ export function scheduleFlushBlockPhases(
   });
 }
 
-const PASTE_CHUNK_BYTES = 4096;
-
 /**
- * Native terminal paste: honors live DEC bracketed-paste mode (`?2004h`),
- * normalizes line endings to CR (`\r`), prevents bracketed-paste breakout
- * (`\x1b[201~`), never mangles ordinary text with device-report regexes,
- * and chunks large pastes so macOS PTY / SSH buffers never stall or drop.
+ * Paste text into a session, by the one path every paste takes (paste.ts).
+ * Resolves to whether the text was written: false when there was nothing to
+ * paste, when it was refused, and when the user was asked and said no.
+ * `prepare` runs once it is settled that the paste goes ahead, before the
+ * first byte.
  */
 export async function pasteTerminalText(
   sessionId: string,
   text: string,
-): Promise<void> {
-  if (isNativeMetalSession(sessionId)) {
-    await pasteNativeMetalText(sessionId, text);
-    return;
-  }
-  const record = terminals.get(sessionId);
-  if (!record || !text) return;
-
-  const normalized = text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
-  let payload: string;
-  if (record.terminal.modes.bracketedPasteMode) {
-    // Defend against bracketed-paste breakout sequences inside pasted text.
-    const safe = normalized.replace(/\u001b\[201~/g, "");
-    payload = `\u001b[200~${safe}\u001b[201~`;
-  } else {
-    // Without bracketed paste, strip raw escape sequences so untrusted text
-    // cannot inject terminal control commands, while preserving all content.
-    payload = normalized
-      .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
-      .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, "")
-      .replace(/\u001b[PX^_][^\u001b]*\u001b\\/g, "")
-      .replace(/\u001b/g, "");
-  }
-  if (!payload) return;
-
-  lastSelections.delete(sessionId);
-  const bytes = encoder.encode(payload);
-  for (let offset = 0; offset < bytes.length; offset += PASTE_CHUNK_BYTES) {
-    const chunk = bytes.subarray(offset, offset + PASTE_CHUNK_BYTES);
-    await sendTerminalInput(sessionId, chunk, { force: true });
-    if (offset + PASTE_CHUNK_BYTES < bytes.length) {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 2));
-    }
-  }
-  if (!getTerminalBlocksUi()) {
-    record.terminal.focus();
-  }
+  opts: { source?: PasteSource; prepare?: () => Promise<void> } = {},
+): Promise<boolean> {
+  const result = await pasteText(sessionId, text, {
+    source: opts.source ?? "api",
+    prepare: opts.prepare,
+  });
+  return result === "sent";
 }
+
+/** A setting has changed and the terminals do not show it yet. */
+let prefsDue = false;
 
 /** Re-apply prefs from localStorage to every live terminal. */
 export function applyTerminalPrefs(): void {
+  prefsDue = false;
   applyNativeMetalPrefs();
   const fontSize = getTerminalFontSize();
   const fontFamily = terminalFontStack();
@@ -857,6 +853,31 @@ export function applyTerminalPrefs(): void {
     scheduleBlockOverlaySync(sessionId);
   }
 }
+
+// Every setting that applyTerminalPrefs reads. A change of one, in this window
+// or another, is applied when the code that made it has finished, so settings
+// that change together are applied once: Settings resets them one after
+// another, and every application fits each terminal again. A caller that calls
+// applyTerminalPrefs itself has its change applied there and then, not twice.
+subscribePref(
+  [
+    "fontSize",
+    "fontFamily",
+    "lineHeight",
+    "ligatures",
+    "cursorStyle",
+    "cursorBlink",
+    "scrollback",
+    "copyOnSelect",
+  ],
+  () => {
+    if (prefsDue) return;
+    prefsDue = true;
+    queueMicrotask(() => {
+      if (prefsDue) applyTerminalPrefs();
+    });
+  },
+);
 
 function applyTerminalFont(
   terminal: Terminal,
@@ -1005,17 +1026,9 @@ async function waitForTerminalFonts(
   ]);
 }
 
-/** Re-apply the app token theme (e.g. after future theme switches). */
-export function refreshTerminalTheme(sessionId?: string): void {
-  const theme = themeFromAppTokens();
-  if (sessionId) {
-    const record = terminals.get(sessionId);
-    if (record) record.terminal.options.theme = theme;
-    return;
-  }
-  for (const record of terminals.values()) {
-    record.terminal.options.theme = theme;
-  }
+/** Bring the document and every open terminal to the theme in use. */
+export function refreshTerminalTheme(): void {
+  refreshTerminalAppearance();
 }
 
 export function writeTerminalMessage(sessionId: string, message: string): void {
@@ -1122,6 +1135,11 @@ export async function copyTerminalSelection(
 export function disposeTerminal(sessionId: string): void {
   if (isNativeMetalSession(sessionId)) {
     disposeNativeMetalSession(sessionId);
+    // The app sets a rerun handler and a block context for every session,
+    // and either one makes it block state.
+    disposeBlockTracker(sessionId);
+    // It has no features of its own to take its question away with it.
+    cancelPasteQuestion(sessionId);
     return;
   }
   const record = terminals.get(sessionId);
@@ -1136,7 +1154,6 @@ export function disposeTerminal(sessionId: string): void {
     disposable.dispose();
   }
   record.serialize.dispose();
-  record.clipboard?.dispose();
   record.unicode11?.dispose();
   record.webgl?.dispose();
   record.terminal.dispose();
@@ -1228,15 +1245,6 @@ export function hasTerminal(sessionId: string): boolean {
   return terminals.has(sessionId);
 }
 
-const SEARCH_DECORATIONS = {
-  matchBackground: "#2c4a75",
-  matchBorder: "#3d8ef0",
-  matchOverviewRuler: "#3d8ef0",
-  activeMatchBackground: "#3d8ef0",
-  activeMatchBorder: "#5aa0f5",
-  activeMatchColorOverviewRuler: "#5aa0f5",
-};
-
 /** Find next match in scrollback. Returns whether a match was selected. */
 export function findTerminalNext(
   sessionId: string,
@@ -1258,7 +1266,7 @@ export function findTerminalNext(
   return record.search.findNext(term, {
     caseSensitive: options?.caseSensitive ?? false,
     incremental: options?.incremental ?? false,
-    decorations: SEARCH_DECORATIONS,
+    decorations: searchDecorations(),
   });
 }
 
@@ -1281,7 +1289,7 @@ export function findTerminalPrevious(
   if (!record || !term) return false;
   return record.search.findPrevious(term, {
     caseSensitive: options?.caseSensitive ?? false,
-    decorations: SEARCH_DECORATIONS,
+    decorations: searchDecorations(),
   });
 }
 

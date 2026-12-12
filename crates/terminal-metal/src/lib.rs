@@ -4,7 +4,9 @@
 //! - `vt`: Pure-Rust VT100/xterm terminal emulator powered by `alacritty_terminal`
 //!   (24-bit TrueColor, 256-color, DEC 2026 synchronized output, alternate screen,
 //!   bracketed paste, SGR mouse tracking, semantic word/line selection, scrollback,
-//!   search, OSC 7/52/133;G extraction).
+//!   search, OSC 52). The shell's marks come from the app's output pump.
+//! - `prefilter`: rewrites the few sequences that the emulator takes otherwise
+//!   than xterm does, before it reads them.
 //! - `theme`: Tethra color palette, 256-color table, cursor & selection styling.
 //! - `atlas` (macOS): CoreText + CoreGraphics Retina glyph rasterizer and
 //!   dynamic texture atlas (grayscale text + BGRA color emoji + font fallback).
@@ -18,8 +20,11 @@
 //!   method support and composed input (Chinese, Japanese, Korean, dead keys)
 //!   does not reach the terminal.
 
+pub mod clipboard;
 pub mod geometry;
 pub mod panic_guard;
+pub mod paste;
+pub mod prefilter;
 pub mod theme;
 pub mod vt;
 
@@ -35,7 +40,9 @@ mod view;
 #[cfg(not(target_os = "macos"))]
 mod stub;
 
+pub use clipboard::{Clipboard, ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
 pub use geometry::TerminalRect;
+pub use paste::{PasteOutcome, PasteReason};
 
 #[cfg(target_os = "macos")]
 pub use macos::{

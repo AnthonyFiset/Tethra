@@ -11,6 +11,7 @@ alacritty_terminal = "0.26"
 base64 = { workspace = true }
 parking_lot = "0.12"
 serde = { workspace = true }
+ssh-client-core = { package = "core", path = "../core" }
 tracing = { workspace = true }
 unicode-width = "0.2"
 uuid = { workspace = true }
