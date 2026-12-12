@@ -3,7 +3,7 @@
 // The box is no ordinary text field, so the menu cannot act on it by itself:
 // the app asks here first, and goes on to the terminal when the answer is no.
 
-export type EditorCommand = "copy" | "cut" | "selectAll";
+export type EditorCommand = "copy" | "cut" | "paste" | "selectAll";
 
 const editors = new Map<string, (command: EditorCommand) => boolean>();
 

@@ -612,19 +612,21 @@ test("a key that an input method had types nothing by itself", () => {
   assert.deepEqual(resolveKey(press("opt+b", "∫", 229), { ...MAC, optionKey: "compose" }), none);
 });
 
-test("copy, cut and select all are about the text in the box", () => {
+test("copy, cut, paste and select all are about the text in the box", () => {
   const command = (chord: string, mac: boolean) => clipboardKey(press(chord), mac);
   assert.equal(command("cmd+c", true), "copy");
   assert.equal(command("cmd+x", true), "cut");
+  assert.equal(command("cmd+v", true), "paste");
   assert.equal(command("cmd+a", true), "selectAll");
   assert.equal(command("ctrl+shift+C", false), "copy");
   assert.equal(command("ctrl+shift+X", false), "cut");
+  assert.equal(command("ctrl+shift+V", false), "paste");
   assert.equal(command("ctrl+shift+A", false), "selectAll");
   // These are the shell's, or the app's.
-  for (const chord of ["ctrl+c", "ctrl+x", "ctrl+a", "cmd+shift+C", "cmd+opt+c", "cmd+v", "c"]) {
+  for (const chord of ["ctrl+c", "ctrl+x", "ctrl+a", "cmd+shift+C", "cmd+opt+c", "ctrl+v", "c"]) {
     assert.equal(command(chord, true), null, chord);
   }
-  for (const chord of ["ctrl+c", "ctrl+x", "ctrl+a", "ctrl+shift+V", "c"]) {
+  for (const chord of ["ctrl+c", "ctrl+x", "ctrl+a", "ctrl+v", "c"]) {
     assert.equal(command(chord, false), null, chord);
   }
 });

@@ -189,13 +189,13 @@ export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
 }
 
 /**
- * Copy, cut and select all, which are about the text in the box. On Windows
+ * Copy, cut, paste and select all, which are about the text in the box. On Windows
  * and Linux they take Shift as well: without it the keys are the shell's.
  */
 export function clipboardKey(
   event: KeyEventLike,
   mac: boolean,
-): "copy" | "cut" | "selectAll" | null {
+): "copy" | "cut" | "paste" | "selectAll" | null {
   const held = mac
     ? event.metaKey && !event.ctrlKey && !event.shiftKey
     : event.ctrlKey && event.shiftKey && !event.metaKey;
@@ -205,6 +205,8 @@ export function clipboardKey(
       return "copy";
     case "x":
       return "cut";
+    case "v":
+      return "paste";
     case "a":
       return "selectAll";
     default:

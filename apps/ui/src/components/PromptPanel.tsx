@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { IMarker, Terminal } from "@xterm/xterm";
 import { Lock } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
-import { writeClipboardText } from "../lib/ipc";
+import { readClipboardText, writeClipboardText } from "../lib/ipc";
 import { adjustFontSize, getPref } from "../lib/prefs";
 import {
   getBlockChromeSnapshot,
@@ -619,7 +619,7 @@ export function PromptPanel({
       });
     },
     erase: () => perform({ kind: "send", bytes: BACKSPACE }),
-    paste: (text) => pasteInstead(text, onPaste),
+    paste: pasteClipboard,
     undo: () => perform({ kind: "send", bytes: UNDO }),
     // What is still being composed when a dialog or the lock screen takes the
     // keyboard was never accepted, and nothing goes to a shell from behind one.
@@ -654,13 +654,40 @@ export function PromptPanel({
     // The field lives as long as the panel.
   }, []);
 
-  /** Copy, cut and select all, on the line in the box. False when it has no use for it. */
+  /** The user pastes: into the line, or in the place of the text selected in it. */
+  function pasteClipboard(text: string): void {
+    const selection = surfaceRef.current?.selection;
+    const line = areaRef.current?.value;
+    if (selection && localCmdRef.current === null) {
+      // The selected text goes when the paste comes, and it may not: the user
+      // can be asked first, and say no.
+      const prepare = async () => {
+        if (areaRef.current?.value === line) editLine({ ...selection, text: "" });
+        lineRef.current.key(PASTE_START_MARKER);
+        placeRef.current?.keySent();
+      };
+      void pasteTerminalText(sessionId, text, { source: "shortcut", prepare }).catch(
+        () => undefined,
+      );
+      return;
+    }
+    if (selection) editLine({ ...selection, text: "" });
+    pasteInstead(text, onPaste);
+  }
+
+  /** An edit command on the line in the box. False when the box has no use for it. */
   function editCommand(command: EditorCommand): boolean {
     const area = areaRef.current;
     const surface = surfaceRef.current;
     if (!area || !surface || surface.composing || !surface.focused) return false;
     if (command === "selectAll") {
       area.select();
+      return true;
+    }
+    if (command === "paste") {
+      void readClipboardText().then((text) => {
+        if (text) surfaceHostRef.current.paste(text);
+      });
       return true;
     }
     const { selection } = surface;
@@ -878,7 +905,7 @@ export function PromptPanel({
             if (!text) return;
             event.preventDefault();
             event.stopPropagation();
-            pasteInstead(text, onPaste);
+            pasteClipboard(text);
           }}
           onKeyDown={(event) => {
             if (!busyWithApp && handleKey(event.nativeEvent)) event.stopPropagation();
