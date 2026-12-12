@@ -913,13 +913,30 @@ export function rerunBlock(sessionId: string, blockId: string): boolean {
   return true;
 }
 
+/**
+ * The finished blocks that something newer was drawn over. A row that is
+ * erased in place keeps its markers (`clear` inside tmux does that to the top
+ * row), so a prompt can stand where the prompt of an older block stood.
+ */
+function drawnOver(tracker: BlockTracker): Set<Block> {
+  const over = new Set<Block>();
+  let floor = lineOf(tracker.live?.a) ?? Number.POSITIVE_INFINITY;
+  for (let i = tracker.blocks.length - 1; i >= 0; i--) {
+    const row = lineOf(tracker.blocks[i].a);
+    if (row === null) continue;
+    if (row >= floor) over.add(tracker.blocks[i]);
+    else floor = row;
+  }
+  return over;
+}
+
 function entryOf(
   tracker: BlockTracker,
   block: Block,
   cursorRow: number | undefined,
-  gone: { count: number },
+  gone: { count: number; over: Set<Block> },
 ): BlockChromeEntry {
-  const a = lineOf(block.a);
+  const a = gone.over.has(block) ? null : lineOf(block.a);
   let promptLine: number;
   let commandLine: number;
   let endLine: number;
@@ -980,12 +997,11 @@ export function getBlockChromeSnapshot(
   if (!tracker) return undefined;
   const terminal = getTerminalInstance(sessionId);
   const cursorRow = terminal ? cursorOf(terminal).row : undefined;
-  const gone = { count: 0 };
-  const blocks = tracker.blocks.map((b) => entryOf(tracker, b, cursorRow, gone));
-
   const live = tracker.live;
   // `terminal.clear()` is followed by no byte: the prompt is found again here.
   if (terminal && live) reanchorIfLost(terminal, tracker, live);
+  const gone = { count: 0, over: drawnOver(tracker) };
+  const blocks = tracker.blocks.map((b) => entryOf(tracker, b, cursorRow, gone));
   if (live?.block) {
     blocks.push(entryOf(tracker, live.block, cursorRow, gone));
   } else if (live && cursorRow !== undefined) {

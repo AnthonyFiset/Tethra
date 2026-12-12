@@ -97,6 +97,24 @@ for (const [kind, key] of [
   });
 }
 
+test("a command whose row a newer prompt has taken has no rows left", async (t) => {
+  for (const key of [null, RECORDING_KEY]) {
+    const replay = await open(t, key);
+    const id = replay.sessionId;
+    const rows = () => seenBlocks(id).map((b) => [b.exit, b.rows]);
+    await replay.feed(prompt(key) + ran(key, "false", "", 1));
+    assert.deepEqual(rows(), [[1, [0, 0]]]);
+    // `clear` inside tmux: the rows below go, the first one is erased in place.
+    const cleared = "\x1b[2;1H\x1b[J\x1b[H\x1b[K";
+    await replay.feed(started(key, "clear") + cleared + mark("D;0", key) + prompt(key));
+    assert.deepEqual(rows(), [[1, null], [0, null]]);
+    await replay.feed(ran(key, "false", "", 1));
+    assert.deepEqual(rows(), [[1, null], [0, null], [1, [0, 0]]]);
+    assert.deepEqual(statusRails(id), [["failed", 0, 0]]);
+    assert.equal(commands(id).length, 3);
+  }
+});
+
 test("the script that starts a project's agent leaves no block and hands the screen back when it ends", async (t) => {
   const replay = await open(t, null);
   const id = replay.sessionId;
