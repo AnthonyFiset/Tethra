@@ -5,7 +5,7 @@ import { ChoiceRow } from "./rows";
 const DETAIL: Record<ContrastPref, string> = {
   named:
     "Keeps the 16 standard colors readable as text on this theme. Colors a program picks itself are left alone.",
-  all: "Moves every color until text stands out clearly (4.5:1). Some programs will look different.",
+  all: "Moves every color until text stands out clearly (4.5:1, dim text 3:1). Some programs will look different.",
   off: "Shows every color exactly as the theme or the program defines it.",
 };
 
