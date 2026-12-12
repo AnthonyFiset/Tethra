@@ -5,7 +5,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { mockNativeTerminalVisibility } from "../../lib/ipc.mock";
+import {
+  mockNativeTerminalFrames,
+  mockNativeTerminalVisibility,
+} from "../../lib/ipc.mock";
 import {
   setTerminalBlocksUi,
   setTerminalEnginePref,
@@ -131,6 +134,13 @@ function attachedSession(sessionId: string) {
 
 const rect = (width: number, height: number) => ({ x: 224, y: 68, width, height });
 
+/** What the native side was told about a session's view, in order. */
+function framesOf(sessionId: string) {
+  return mockNativeTerminalFrames
+    .filter((sent) => sent.sessionId === sessionId)
+    .map(({ call, rect: at, visible }) => [call, at, visible]);
+}
+
 test("a frame sync attaches first, then sends frames", () => {
   assert.equal(nativeFrameStep(false, true, rect(608, 717)), "attach");
   assert.equal(nativeFrameStep(false, false, rect(0, 0)), "attach");
@@ -164,6 +174,7 @@ test("hiding a session asks for its view to be hidden and measures nothing", () 
 
   assert.equal(mockNativeTerminalVisibility.get("hide-1"), false);
   assert.equal(at.measured(), 1);
+  assert.deepEqual(framesOf("hide-1"), [["attach", rect(608, 717), true]]);
 });
 
 test("hiding a session that has no native view yet asks for nothing", () => {
@@ -177,6 +188,7 @@ test("hiding a session that has no native view yet asks for nothing", () => {
 
   assert.equal(mockNativeTerminalVisibility.has("hide-2"), false);
   assert.equal(mockNativeTerminalVisibility.has("never-registered"), false);
+  assert.deepEqual(framesOf("hide-2"), []);
 });
 
 test("a hidden session stays hidden when its old element is synced again", () => {
@@ -189,23 +201,46 @@ test("a hidden session stays hidden when its old element is synced again", () =>
   syncNativeMetalFrame("hide-3");
 
   assert.equal(mockNativeTerminalVisibility.get("hide-3"), false);
+  assert.deepEqual(framesOf("hide-3"), [["attach", rect(608, 717), true]]);
 });
 
 test("the frame sync of an unmounted pane hides its view", () => {
-  // What a pane's cleanup sends: its element has left the page by then.
   attachedSession("unmount-1");
 
   syncNativeMetalFrame("unmount-1", gone(), false, 0);
 
   assert.equal(mockNativeTerminalVisibility.get("unmount-1"), false);
+  // An empty rectangle sent as a frame would cost the terminal its grid.
+  assert.deepEqual(framesOf("unmount-1"), [["attach", rect(608, 717), true]]);
 });
 
-test("the frame sync of a laid-out pane does not hide its view", () => {
+test("the frame sync of a laid-out pane sends its frame and does not hide its view", () => {
   attachedSession("resize-1");
 
   syncNativeMetalFrame("resize-1", pane(900, 500).element, true, 0);
   syncNativeMetalFrame("resize-1", pane(900, 500).element, false, 0);
   syncNativeMetalFrame("resize-1", gone(), true, 0);
 
+  assert.deepEqual(framesOf("resize-1"), [
+    ["attach", rect(608, 717), true],
+    ["frame", rect(900, 500), true],
+    ["frame", rect(900, 500), false],
+    ["frame", { x: 0, y: 0, width: 0, height: 0 }, true],
+  ]);
   assert.equal(mockNativeTerminalVisibility.has("resize-1"), false);
+});
+
+test("a session synced before it was attached is attached, once", () => {
+  registerNativeMetalSession("late-1", {
+    onInput: () => undefined,
+    onResize: () => undefined,
+  });
+
+  syncNativeMetalFrame("late-1", pane(608, 717).element, true, 0);
+  syncNativeMetalFrame("late-1", pane(608, 400).element, true, 0);
+
+  assert.deepEqual(framesOf("late-1"), [
+    ["attach", rect(608, 717), true],
+    ["frame", rect(608, 400), true],
+  ]);
 });
