@@ -45,12 +45,11 @@ import {
   getTerminalCursorBlink,
   getTerminalCursorStyle,
   getTerminalEnginePref,
-  getTerminalFontFamily,
-  getTerminalFontSize,
-  getTerminalLineHeight,
   getTerminalScrollback,
+  subscribePref,
   type TerminalEnginePref,
 } from "../lib/prefs";
+import { currentTerminalFont } from "./font";
 import { currentPalette, onPaletteChange, type TerminalPalette } from "./theme";
 import type { TerminalEngineCallbacks } from "./engine";
 
@@ -215,9 +214,18 @@ export interface NativeMetalSafetyPrefs {
 /** The colours of a terminal as the native engine takes them, "#rrggbb" each. */
 export type NativeTerminalPalette = Omit<TerminalPalette, "themeId" | "appearance">;
 
+/** What the native engine is told of the font beside its family and size. */
+export interface NativeFontConfig {
+  /** A second family, for signs the first lacks. Empty for none. */
+  fontFallback: string;
+  fontWeight: number;
+  fontWeightBold: number;
+}
+
 /** What the native engine is configured with. */
 export type NativeMetalConfig = NativeTerminalConfig &
-  NativeMetalSafetyPrefs & { palette: NativeTerminalPalette };
+  NativeMetalSafetyPrefs &
+  NativeFontConfig & { palette: NativeTerminalPalette };
 
 type StoredSafetyPrefs = { [K in keyof NativeMetalSafetyPrefs]?: unknown };
 
@@ -275,6 +283,10 @@ export function initNativeMetalSupport(): Promise<boolean> {
           // Open terminals are drawn in the new theme at once, and one that is
           // being opened now starts with it.
           onPaletteChange(() => applyNativeMetalPrefs());
+          // The rest of the font reaches them with applyTerminalPrefs.
+          subscribePref(["fontFallback", "fontWeight", "fontWeightBold"], () =>
+            applyNativeMetalPrefs(),
+          );
         }
         return ok;
       })
@@ -355,12 +367,15 @@ export function nativePalette(palette: TerminalPalette): NativeTerminalPalette {
 }
 
 export function currentNativeTerminalConfig(): NativeMetalConfig {
-  const family = getTerminalFontFamily().replace(/\s+Variable$/i, "").trim();
+  const font = currentTerminalFont();
   return {
     ...nativeMetalSafetyPrefs(),
-    fontFamily: family || "JetBrains Mono",
-    fontSize: getTerminalFontSize(),
-    lineHeight: getTerminalLineHeight(),
+    fontFamily: font.name,
+    fontFallback: font.fallback,
+    fontWeight: font.weight,
+    fontWeightBold: font.boldWeight,
+    fontSize: font.size,
+    lineHeight: font.lineHeight,
     cursorStyle: getTerminalCursorStyle(),
     cursorBlink: getTerminalCursorBlink(),
     scrollback: getTerminalScrollback(),

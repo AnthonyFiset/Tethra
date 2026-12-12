@@ -43,7 +43,17 @@ pub type EventSink = Arc<dyn Fn(NativeTerminalEvent) + Send + Sync>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeTerminalConfig {
+    /// A family of the system, or the font that comes with the engine. A name
+    /// that cannot be used gives that one.
     pub font_family: String,
+    /// A second family, for signs the first lacks. Empty for none.
+    #[serde(default)]
+    pub font_fallback: String,
+    /// As CSS counts them: 400 is regular, 700 is bold.
+    #[serde(default = "regular")]
+    pub font_weight: u16,
+    #[serde(default = "bold")]
+    pub font_weight_bold: u16,
     pub font_size: f64,
     pub line_height: f64,
     pub cursor_style: String,
@@ -65,6 +75,14 @@ pub struct NativeTerminalConfig {
     pub palette: Option<NativePalette>,
 }
 
+fn regular() -> u16 {
+    400
+}
+
+fn bold() -> u16 {
+    700
+}
+
 fn enabled() -> bool {
     true
 }
@@ -77,6 +95,9 @@ impl Default for NativeTerminalConfig {
     fn default() -> Self {
         Self {
             font_family: "JetBrains Mono".into(),
+            font_fallback: String::new(),
+            font_weight: regular(),
+            font_weight_bold: bold(),
             font_size: 13.0,
             line_height: 1.0,
             cursor_style: "bar".into(),

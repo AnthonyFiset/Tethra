@@ -9,6 +9,8 @@
 //!   than xterm does, before it reads them.
 //! - `theme`: the colors the UI sends: the ANSI colors, the cursor, highlights.
 //! - `text_colors`: which color a character is drawn in, so that it can be read.
+//! - `fonts` (macOS): JetBrains Mono, which comes with the crate, and the fonts
+//!   of the system, with the cell they are drawn in.
 //! - `atlas` (macOS): CoreText + CoreGraphics Retina glyph rasterizer and
 //!   dynamic texture atlas (grayscale text + BGRA color emoji + font fallback).
 //! - `renderer` (macOS): Metal GPU instanced cell/glyph/box-drawing renderer
@@ -32,6 +34,8 @@ pub mod vt;
 
 #[cfg(target_os = "macos")]
 mod atlas;
+#[cfg(target_os = "macos")]
+mod fonts;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

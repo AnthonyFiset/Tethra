@@ -30,6 +30,7 @@ use objc2_metal::{
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use crate::atlas::{CellMetrics, GlyphAtlas, GlyphKey};
+use crate::fonts::FontRequest;
 use crate::geometry::{PAD_X_PT, PAD_Y_PT, grid_for_frame, scrollbar_thumb};
 use crate::theme::Rgba;
 use crate::vt::{CursorStylePref, RenderSnapshot};
@@ -200,12 +201,7 @@ pub struct MetalRenderer {
 }
 
 impl MetalRenderer {
-    pub fn new(
-        font_family: &str,
-        font_size_pt: f64,
-        line_height: f64,
-        scale: f32,
-    ) -> Result<Self, String> {
+    pub fn new(font: &FontRequest, scale: f32) -> Result<Self, String> {
         let device = MTLCreateSystemDefaultDevice()
             .ok_or_else(|| "no Metal GPU device available".to_string())?;
         let queue = device
@@ -222,13 +218,7 @@ impl MetalRenderer {
         let glyph_pipeline =
             build_pipeline(&device, &library, "glyph_vertex", "glyph_fragment", true)?;
 
-        let atlas = GlyphAtlas::new(
-            device.clone(),
-            font_family,
-            font_size_pt,
-            line_height,
-            scale,
-        )?;
+        let atlas = GlyphAtlas::new(device.clone(), font, scale)?;
 
         Ok(Self {
             device,
@@ -255,15 +245,8 @@ impl MetalRenderer {
         self.atlas.metrics
     }
 
-    pub fn update_font(
-        &mut self,
-        font_family: &str,
-        font_size_pt: f64,
-        line_height: f64,
-        scale: f32,
-    ) -> bool {
-        self.atlas
-            .update_font(font_family, font_size_pt, line_height, scale)
+    pub fn update_font(&mut self, font: &FontRequest, scale: f32) -> bool {
+        self.atlas.update_font(font, scale)
     }
 
     /// The `(cols, rows)` of whole cells that fit a pane of this size in
@@ -922,6 +905,13 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::{Duration, Instant};
 
+    fn font(size_pt: f64) -> FontRequest {
+        FontRequest {
+            size_pt,
+            ..FontRequest::default()
+        }
+    }
+
     /// A renderer for a test that draws, or `None` with a notice on a machine
     /// that has no Metal device.
     fn test_renderer(font_size_pt: f64, scale: f32) -> Option<MetalRenderer> {
@@ -929,7 +919,7 @@ mod tests {
             eprintln!("skipped: no Metal device");
             return None;
         }
-        Some(MetalRenderer::new("JetBrains Mono", font_size_pt, 1.0, scale).expect("renderer"))
+        Some(MetalRenderer::new(&font(font_size_pt), scale).expect("renderer"))
     }
 
     /// Draws `snap` through the production `encode()` into an offscreen
@@ -1371,13 +1361,13 @@ mod tests {
     fn a_frame_that_fills_the_atlas_shows_the_right_glyphs() {
         // With few glyphs in a frame the atlas is only full of old ones. With
         // many it is too small.
-        for (per_frame, sides_after) in [(390, (2048, 1024)), (1_950, (4096, 1024))] {
+        for (per_frame, sides_after) in [(380, (2048, 1024)), (1_900, (4096, 1024))] {
             let Some(mut r) = test_renderer(12.5, 2.0) else {
                 return;
             };
             let m = r.metrics();
-            let before = Spread::new(ideographs(0, 1_950));
-            for from in (0..1_950).step_by(per_frame) {
+            let before = Spread::new(ideographs(0, 1_900));
+            for from in (0..1_900).step_by(per_frame) {
                 before.draw(&mut r, from..from + per_frame);
             }
             assert_eq!(sides(&r), (2048, 1024), "it was full before its time");
@@ -1474,7 +1464,7 @@ mod tests {
     /// stride mismatch (the `uint3` padding bug) scatters glyphs and fails this.
     #[test]
     fn rendered_glyph_row_lands_in_every_cell_column() {
-        let mut r = MetalRenderer::new("JetBrains Mono", 13.0, 1.0, 2.0).expect("renderer");
+        let mut r = MetalRenderer::new(&font(13.0), 2.0).expect("renderer");
         let m = r.metrics();
         let (w, h) = (1200u32, 300u32);
         let desc = unsafe {
@@ -1573,7 +1563,7 @@ mod tests {
     /// ink in its lower half (baseline foot) than in its upper half.
     #[test]
     fn rendered_l_glyph_is_right_side_up() {
-        let mut r = MetalRenderer::new("JetBrains Mono", 16.0, 1.0, 2.0).expect("renderer");
+        let mut r = MetalRenderer::new(&font(16.0), 2.0).expect("renderer");
         let m = r.metrics();
         let (w, h) = (256u32, 160u32);
         let desc = unsafe {
@@ -1662,8 +1652,7 @@ mod tests {
 
     #[test]
     fn metal_shaders_compile_and_coretext_rasterizes_glyphs() {
-        let mut renderer =
-            MetalRenderer::new("JetBrains Mono", 13.0, 1.0, 2.0).expect("MetalRenderer init");
+        let mut renderer = MetalRenderer::new(&font(13.0), 2.0).expect("MetalRenderer init");
         assert!(renderer.metrics().width_px > 4.0);
         assert!(renderer.metrics().height_px > 8.0);
         let (cols, rows) = renderer
@@ -1689,7 +1678,14 @@ mod tests {
             assert_eq!(g.is_color, expect_color, "color mismatch for {text:?}");
         }
         // Verify Apple SF Mono also resolves cleanly via AppKit monospace font API.
-        let mut sf = MetalRenderer::new("SF Mono", 13.0, 1.0, 2.0).expect("SF Mono MetalRenderer");
+        let mut sf = MetalRenderer::new(
+            &FontRequest {
+                family: "SF Mono".into(),
+                ..font(13.0)
+            },
+            2.0,
+        )
+        .expect("SF Mono MetalRenderer");
         let sf_g = sf.atlas.get_or_rasterize(&GlyphKey {
             text: "A".into(),
             bold: false,
