@@ -1,0 +1,36 @@
+// Which fonts this machine has. A browser does not say: a family it does not
+// know is drawn in the next one of the list without a word.
+
+/** Letters, digits and signs whose widths tell one font from another. */
+const SAMPLE = "mmmmmmmmmmlli WwQq@#0O 1Il|";
+
+/** Measures `SAMPLE` in a font list, in pixels. */
+export type MeasureText = (families: string) => number;
+
+/** A name as CSS takes it: font names come from storage and may hold anything. */
+const quoted = (family: string): string => `"${family.replace(/["\\\n\r\f]/g, "")}"`;
+
+/**
+ * Whether `family` is drawn as itself: it then has one width whatever family
+ * comes after it, where a missing one takes the width of the next.
+ */
+export function isFontInstalled(family: string, measure: MeasureText): boolean {
+  const first = quoted(family);
+  const mono = measure(`${first}, monospace`);
+  const serif = measure(`${first}, serif`);
+  return Math.abs(mono - serif) < 0.01;
+}
+
+let canvas: CanvasRenderingContext2D | null | undefined;
+
+/** Measures in this document; undefined where there is none to measure in. */
+export function documentMeasure(): MeasureText | undefined {
+  if (typeof document === "undefined") return undefined;
+  canvas ??= document.createElement("canvas").getContext("2d");
+  const context = canvas;
+  if (!context) return undefined;
+  return (families) => {
+    context.font = `72px ${families}`;
+    return context.measureText(SAMPLE).width;
+  };
+}

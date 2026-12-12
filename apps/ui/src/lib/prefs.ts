@@ -1030,6 +1030,7 @@ export function setTerminalOpacity(value: number): void {
   setPref("terminalOpacity", value);
 }
 
+/** Every preference of the terminal that Settings has a control for, back to what it ships with. */
 export function resetTerminalPrefs(): void {
   setTerminalFontSize(DEFAULTS.fontSize);
   setTerminalFontFamily(DEFAULTS.fontFamily);
@@ -1042,4 +1043,9 @@ export function resetTerminalPrefs(): void {
   setTerminalBlocksUi(DEFAULTS.blocksUi);
   setTerminalEnginePref(DEFAULTS.terminalEngine);
   setTerminalBell(DEFAULTS.bell);
+  resetPref("confirmMultilinePaste");
+  resetPref("osc52");
+  resetPref("optionKey");
+  resetPref("linkOpen");
+  resetPref("blockStickyHeader");
 }

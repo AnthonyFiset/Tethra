@@ -5,7 +5,7 @@ repository.
 
 The palettes below are other people's work. The files in this folder hold their
 colour values and nothing else of theirs. Each value was compared with the
-colours its author publishes for editors and terminals, as packed unchanged in
+colours its author publishes for editors and terminals, as packed in
 the npm package `@shikijs/themes` 3.23.0 (MIT). Solarized was also compared with
 the presets that iTerm2 ships, which is where its cursor and selection are from.
 

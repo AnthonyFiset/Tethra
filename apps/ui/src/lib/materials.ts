@@ -3,7 +3,6 @@
 import {
   getChromeOpacity,
   getMaterialPref,
-  getTerminalOpacity,
   type MaterialPref,
 } from "./prefs";
 import {
@@ -70,16 +69,11 @@ export function materialTokens(
 export function applyMaterialCss(
   kind: MaterialPref = getMaterialPref(),
   chromeOpacity: number = getChromeOpacity(),
-  terminalOpacity: number = getTerminalOpacity(),
 ): void {
   const root = document.documentElement;
   root.dataset.material = kind;
 
   const translucent = kind !== "opaque";
-  const chromeA = translucent ? chromeOpacity / 100 : 1;
-  // Terminal stays fully opaque by default (WebGL-safe); slider reserved for later.
-  const termA = translucent ? Math.max(chromeA, terminalOpacity / 100) : 1;
-  void termA;
 
   for (const [name, value] of Object.entries(materialTokens(kind, chromeOpacity))) {
     root.style.setProperty(name, value);
