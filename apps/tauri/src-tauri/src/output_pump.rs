@@ -32,9 +32,6 @@ use crate::{AgentAttentionState, AppState, LocalSessions, Sessions, parse_uuid};
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(6);
 const MAX_CHUNK: usize = 64 * 1024;
-const MAX_PENDING: usize = 1024 * 1024;
-const DROPPED_MARKER: &[u8] =
-    b"\r\n\x1b[0m\x1b[33m[output dropped: terminal fell behind]\x1b[0m\r\n";
 
 fn encode_b64(data: &[u8]) -> String {
     use base64::Engine;
@@ -188,7 +185,6 @@ fn is_open(session: Uuid, remote: &Sessions, local: &LocalSessions) -> bool {
 /// sent, and the parsers that watch the stream.
 struct Pump {
     pending: Vec<u8>,
-    dropped: bool,
     marks: ShellMarkParser,
     attention: AttentionParser,
     flow: Arc<Flow>,
@@ -198,7 +194,6 @@ impl Pump {
     fn new(mark_key: Option<MarkKey>) -> Self {
         Self {
             pending: Vec::with_capacity(MAX_CHUNK),
-            dropped: false,
             marks: ShellMarkParser::with_key(mark_key),
             attention: AttentionParser::new(),
             flow: Arc::default(),
@@ -220,10 +215,6 @@ impl Pump {
                 Segment::Data(range) if native => sink.feed_native(&data[range]),
                 Segment::Data(range) => {
                     self.pending.extend_from_slice(&data[range]);
-                    if self.pending.len() > MAX_PENDING {
-                        drop_middle(&mut self.pending);
-                        self.dropped = true;
-                    }
                 }
                 Segment::Mark(mark) => {
                     // Everything that came before the mark goes out before
@@ -237,7 +228,8 @@ impl Pump {
                 }
             }
         }
-        if self.pending.len() >= MAX_CHUNK {
+        // Less than a chunk is left to wait for the tick, however much came.
+        while self.pending.len() >= MAX_CHUNK {
             self.flush_one(sink);
         }
 
@@ -271,7 +263,7 @@ impl Pump {
         self.flow.sending(data.len());
         sink.emit(TerminalEvent::Data {
             data: encode_b64(&data),
-            dropped: std::mem::take(&mut self.dropped),
+            dropped: false,
         });
     }
 }
@@ -300,65 +292,10 @@ fn attention_event(signal: AttentionKind) -> TerminalEvent {
     }
 }
 
-fn drop_middle(pending: &mut Vec<u8>) {
-    let edge = (MAX_PENDING.saturating_sub(DROPPED_MARKER.len())) / 2;
-    let raw_head_end = edge.min(pending.len());
-    let head_end = safe_head_end(pending, raw_head_end);
-
-    let raw_tail_start = pending.len().saturating_sub(edge).max(head_end);
-    let tail_start = safe_tail_start(pending, raw_tail_start);
-
-    let tail = pending[tail_start..].to_vec();
-    pending.truncate(head_end);
-    pending.extend_from_slice(DROPPED_MARKER);
-    pending.extend_from_slice(&tail);
-}
-
-/// Trim `limit` backwards so we never slice in the middle of a UTF-8 codepoint
-/// or leave an unfinished ESC sequence dangling right before the drop marker.
-fn safe_head_end(buf: &[u8], mut limit: usize) -> usize {
-    if limit >= buf.len() {
-        return buf.len();
-    }
-    // Step back across UTF-8 continuation bytes (10xxxxxx) and their lead byte
-    // if the codepoint spans `limit`.
-    let mut back = 0usize;
-    while limit > 0 && back < 4 && (buf[limit] & 0b1100_0000) == 0b1000_0000 {
-        limit -= 1;
-        back += 1;
-    }
-    // If an ESC appeared right before `limit`, trim before it so we never split
-    // a CSI/OSC sequence in half.
-    let scan_from = limit.saturating_sub(32);
-    if let Some(rel_esc) = buf[scan_from..limit].iter().rposition(|&b| b == 0x1b) {
-        let esc_idx = scan_from + rel_esc;
-        // If there is no newline after that ESC, drop back to before the ESC.
-        if !buf[esc_idx..limit].contains(&b'\n') {
-            limit = esc_idx;
-        }
-    }
-    limit
-}
-
-/// Advance `start` forward to the next clean line boundary (when nearby) or a
-/// valid UTF-8 lead byte so the terminal never parses half of an ANSI sequence
-/// or half of a multi-byte character after a backpressure drop.
-fn safe_tail_start(buf: &[u8], mut start: usize) -> usize {
-    if start >= buf.len() {
-        return buf.len();
-    }
-    let search_end = (start + 4096).min(buf.len());
-    if let Some(rel_nl) = buf[start..search_end].iter().position(|&b| b == b'\n') {
-        return start + rel_nl + 1;
-    }
-    while start < buf.len() && (buf[start] & 0b1100_0000) == 0b1000_0000 {
-        start += 1;
-    }
-    start
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     /// A sink that keeps what it is given, in order.
@@ -370,8 +307,6 @@ mod tests {
         output: Vec<u8>,
         /// The size of each data event.
         data_events: Vec<usize>,
-        /// How many data events said that output was dropped.
-        dropped: usize,
         /// Every other event, with how much output had been handed on before
         /// it.
         events: Vec<(usize, serde_json::Value)>,
@@ -430,8 +365,8 @@ mod tests {
                     .unwrap();
                 assert!(!data.is_empty(), "no empty data event");
                 assert!(data.len() <= MAX_CHUNK);
+                assert_eq!(event["dropped"], false, "no output is dropped");
                 self.data_events.push(data.len());
-                self.dropped += usize::from(event["dropped"] == true);
                 self.output.extend_from_slice(&data);
             } else {
                 self.events.push((self.output.len(), event));
@@ -524,13 +459,13 @@ mod tests {
 
     #[test]
     fn the_end_of_a_session_sends_every_chunk_that_waits() {
-        // One read of several chunks: the first goes out at once, the rest
-        // waits for ticks that never come because the session ends.
+        // One read of several chunks: the full ones go out at once, the rest
+        // waits for a tick that never comes because the session ends.
         let read = vec![b'q'; 300 * 1024];
         let mut pump = Pump::new(None);
         let mut ui = Recorder::default();
         pump.push(&read, &mut ui);
-        assert_eq!(ui.data_events, [MAX_CHUNK]);
+        assert_eq!(ui.data_events, [MAX_CHUNK; 4]);
 
         pump.close(TerminalEnd::Closed, &mut ui);
         assert!(!pump.has_pending());
@@ -558,39 +493,42 @@ mod tests {
     }
 
     #[test]
-    fn dropped_output_keeps_its_marks_and_their_order() {
-        // One read far over the cap, a mark, and output after it.
+    fn a_read_of_any_size_goes_out_whole() {
         let line = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd\r\n";
-        let mut read = Vec::new();
-        while read.len() < 3 * MAX_PENDING {
-            read.extend_from_slice(line);
-        }
-        read.extend_from_slice(COMMAND_END);
-        read.extend_from_slice(b"\x1b]133;A\x07$ ");
-        let mut pump = Pump::new(None);
-        let mut ui = Recorder::default();
-        pump.push(&read, &mut ui);
-        pump.close(TerminalEnd::Closed, &mut ui);
+        for size in [
+            MAX_CHUNK - 1,
+            MAX_CHUNK,
+            MAX_CHUNK + 1,
+            3 * MAX_CHUNK,
+            50 * MAX_CHUNK + 7,
+        ] {
+            let mut read = line.repeat(size / line.len() + 1);
+            read.truncate(size);
+            let mut pump = Pump::new(None);
+            let mut ui = Recorder::default();
+            pump.push(&read, &mut ui);
+            // Full chunks go out at once. Less than one waits for the tick.
+            assert_eq!(ui.data_events, vec![MAX_CHUNK; size / MAX_CHUNK]);
+            assert_eq!(pump.pending.len(), size % MAX_CHUNK);
 
-        assert_eq!(ui.dropped, 1, "one data event says that output was dropped");
-        assert!(ui.output.len() <= MAX_PENDING + 16);
-        assert!(
-            ui.output
-                .windows(DROPPED_MARKER.len())
-                .any(|window| window == DROPPED_MARKER)
-        );
-        // Both marks are reported, each right after its own bytes.
-        let prompt = ui.output.len() - 2;
-        let end = prompt - 8;
-        assert_eq!(
-            ui.phases(),
-            [
-                (end, "commandEnd".to_string()),
-                (prompt, "promptStart".to_string()),
-            ]
-        );
-        assert!(ui.output[..end].ends_with(COMMAND_END));
-        assert!(ui.output.ends_with(b"\x1b]133;A\x07$ "));
+            // With marks behind it all of it goes out, and each mark comes
+            // right after its own bytes.
+            let end = read.len() + COMMAND_END.len();
+            read.extend_from_slice(COMMAND_END);
+            read.extend_from_slice(b"\x1b]133;A\x07$ ");
+            let mut pump = Pump::new(None);
+            let mut ui = Recorder::default();
+            pump.push(&read, &mut ui);
+            pump.close(TerminalEnd::Closed, &mut ui);
+            assert!(ui.output == read, "{size} bytes do not arrive as sent");
+            assert_eq!(
+                ui.phases(),
+                [
+                    (end, "commandEnd".to_string()),
+                    (read.len() - 2, "promptStart".to_string()),
+                ]
+            );
+        }
     }
 
     #[test]
@@ -960,7 +898,6 @@ mod tests {
                 pump.close(TerminalEnd::Closed, &mut sink);
                 sink.events.pop();
 
-                assert_eq!(sink.dropped, 0);
                 assert!(sink.output == stream, "round {round}: the output changed");
                 assert_eq!(sink.marks(), want, "round {round}");
                 assert_eq!(sink.native_marks.len(), if native { want.len() } else { 0 });
@@ -970,32 +907,124 @@ mod tests {
         assert!(large > 200, "{large}");
     }
 
-    #[test]
-    fn middle_drop_is_bounded_and_marked() {
-        let mut bytes = vec![b'a'; MAX_PENDING + 1024];
-        drop_middle(&mut bytes);
-        assert!(bytes.len() <= MAX_PENDING);
-        assert!(
-            bytes
-                .windows(DROPPED_MARKER.len())
-                .any(|window| window == DROPPED_MARKER)
-        );
+    // The loop as the app runs it: output comes through a channel, and the
+    // clock decides what goes out together.
+
+    /// The UI, as a channel that says when each event was sent.
+    struct Ui(mpsc::UnboundedSender<(Instant, TerminalEvent)>);
+
+    impl Sink for Ui {
+        fn is_native(&self) -> bool {
+            false
+        }
+
+        fn feed_native(&mut self, _data: &[u8]) {
+            unreachable!("the UI draws this session")
+        }
+
+        fn native_mark(&mut self, _mark: &ShellMark) {
+            unreachable!("the UI draws this session")
+        }
+
+        fn emit(&mut self, event: TerminalEvent) {
+            let _ = self.0.send((Instant::now(), event));
+        }
+
+        fn is_shown_in(&self, _window: &str) -> bool {
+            true
+        }
     }
 
-    #[test]
-    fn middle_drop_preserves_utf8_and_ansi_boundaries() {
-        let line = "hello \x1b[38;2;120;200;255m🚀漢字\x1b[0m world\r\n";
-        let mut bytes = Vec::with_capacity(MAX_PENDING + 4096);
-        while bytes.len() <= MAX_PENDING + 2048 {
-            bytes.extend_from_slice(line.as_bytes());
+    /// A session whose output the test sends, and what the UI gets of it.
+    struct Session {
+        output: Option<mpsc::Sender<Bytes>>,
+        events: mpsc::UnboundedReceiver<(Instant, TerminalEvent)>,
+    }
+
+    impl Session {
+        fn new(mark_key: Option<MarkKey>) -> Self {
+            let (output, receiver) = mpsc::channel(128);
+            let (sender, events) = mpsc::unbounded_channel();
+            tokio::spawn(forward(Uuid::now_v7(), receiver, mark_key, Ui(sender)));
+            Self {
+                output: Some(output),
+                events,
+            }
         }
-        drop_middle(&mut bytes);
-        assert!(bytes.len() <= MAX_PENDING);
-        assert!(
-            std::str::from_utf8(&bytes).is_ok(),
-            "dropped output must remain valid UTF-8"
-        );
-        let text = String::from_utf8(bytes).expect("utf8");
-        assert!(text.contains("[output dropped: terminal fell behind]"));
+
+        async fn print(&self, read: &[u8]) {
+            let output = self.output.as_ref().expect("the session goes on");
+            output.send(Bytes::copy_from_slice(read)).await.unwrap();
+        }
+
+        /// The next event. `None` when there will be none.
+        async fn next(&mut self) -> Option<(Instant, TerminalEvent)> {
+            let event = tokio::time::timeout(Duration::from_secs(20), self.events.recv());
+            event.await.expect("no event comes")
+        }
+
+        /// Ends the session and collects everything the UI gets of it.
+        async fn end(mut self) -> Recorder {
+            self.output = None;
+            let mut ui = Recorder::default();
+            while let Some((_, event)) = self.next().await {
+                ui.emit(event);
+            }
+            ui
+        }
+    }
+
+    #[tokio::test]
+    async fn what_comes_after_a_pause_goes_out_at_once() {
+        // A key is echoed without a wait for the next tick, and without more
+        // output behind it. The quickest of many tries counts: any one of
+        // them can be late on a busy machine.
+        let mut session = Session::new(None);
+        let mut quickest = Duration::MAX;
+        for _ in 0..50 {
+            tokio::time::sleep(2 * FLUSH_INTERVAL).await;
+            let printed = Instant::now();
+            session.print(b"x").await;
+            let (sent, _) = session.next().await.unwrap();
+            quickest = quickest.min(sent - printed);
+        }
+        assert!(quickest < FLUSH_INTERVAL / 3, "{quickest:?}");
+    }
+
+    #[tokio::test]
+    async fn what_comes_close_together_goes_out_together() {
+        let session = Session::new(None);
+        let started = Instant::now();
+        let mut printed = Vec::new();
+        for line in 0..5000 {
+            let line = format!("{line}\n");
+            session.print(line.as_bytes()).await;
+            printed.extend_from_slice(line.as_bytes());
+        }
+        let ui = session.end().await;
+        assert!(ui.output == printed, "the output changed");
+        // One event for each tick there was, and one for the end.
+        let ticks = started.elapsed().as_millis() / FLUSH_INTERVAL.as_millis() + 1;
+        let sent = ui.data_events.len();
+        assert!(sent as u128 <= ticks + 1, "{sent} events in {ticks} ticks");
+    }
+
+    #[tokio::test]
+    async fn the_loop_emits_what_the_vector_file_says() {
+        let (key, vectors) = vectors();
+        for vector in &vectors {
+            let name = &vector.name;
+            let key = vector.keyed.then(|| MarkKey::from_hex(&key).unwrap());
+            let session = Session::new(key);
+            for read in vector.bytes.chunks(3) {
+                session.print(read).await;
+            }
+            let mut ui = session.end().await;
+            let (at, closed) = ui.events.pop().expect("the session closes");
+            assert_eq!(closed["kind"], "closed", "{name}");
+            assert_eq!(at, vector.bytes.len(), "{name}: the end comes last");
+            assert!(ui.output == vector.bytes, "{name}: the output changed");
+            assert_eq!(ui.marks(), vector.events, "{name}");
+        }
     }
 }
