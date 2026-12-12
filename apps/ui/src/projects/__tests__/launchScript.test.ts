@@ -427,6 +427,20 @@ test("a shell that cannot read a POSIX script leaves it to sh", () => {
   assert.match(launchLine({ path: "/tmp/d\u00e9j\u00e0/x", shell: "bash" }), /^ \. "\$\(printf '[ -~]*'\)"\n$/);
 });
 
+for (const shell of ["/bin/csh", "/bin/tcsh"].filter((shell) => existsSync(shell))) {
+  test(`${shell}: the line runs a script from any directory`, (t) => {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tethra-launch-")));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const name of ["plain", "it's a", "d\u00e9j\u00e0"]) {
+      const file = path.join(root, name);
+      writeFileSync(file, "{ _a=ran\necho $_a; }\n");
+      const input = launchLine({ path: file, shell: path.basename(shell) });
+      const result = spawnSync(shell, ["-f"], { input, encoding: "utf8", timeout: 10_000, env: { PATH: "/usr/bin:/bin" } });
+      assert.deepEqual([result.stdout, result.stderr], ["ran\n", ""], name);
+    }
+  });
+}
+
 test("a script of one line is typed, a longer one goes into a file", () => {
   assert.equal(wantsFile("cd '/work' && agent\n"), false);
   assert.equal(wantsFile("agent\r\n"), false);

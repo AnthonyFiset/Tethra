@@ -38,8 +38,10 @@ const NOT_POSIX = new Set(["csh", "elvish", "fish", "nu", "pwsh", "tcsh", "xonsh
  * space: shells that are set so keep such a line out of their history.
  */
 export function launchLine(file: { path: string; shell: string | null }): string {
-  const reader = file.shell && NOT_POSIX.has(file.shell) ? "sh" : ".";
-  return ` ${reader} ${typedPath(file.path)}\n`;
+  // Plain quotes there: csh has no `$(`, and what `typedPath` avoids is a
+  // trouble of bash.
+  if (file.shell && NOT_POSIX.has(file.shell)) return ` sh ${shellSingleQuote(file.path)}\n`;
+  return ` . ${typedPath(file.path)}\n`;
 }
 
 /**

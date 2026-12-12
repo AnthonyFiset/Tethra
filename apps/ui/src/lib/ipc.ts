@@ -1210,7 +1210,8 @@ export type LaunchFileDto = import("./generated/LaunchFileDto").LaunchFileDto;
  * full disk, or on a host that runs no command beside the terminal.
  */
 export function writeLaunchScript(projectId: string, script: string): Promise<LaunchFileDto> {
-  return invoke("write_launch_script", { projectId, script });
+  // On this machine the shell of the tab is the one openLocalTerminal asks for.
+  return invoke("write_launch_script", { projectId, script, shell: getDefaultShell() || null });
 }
 
 /**
