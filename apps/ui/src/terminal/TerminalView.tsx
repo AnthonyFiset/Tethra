@@ -21,6 +21,8 @@ import {
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
 } from "./blockOverlay";
+import { DropHint } from "./DropHint";
+import { installFileDrop } from "./fileDrop";
 import { LinkConfirmDialog } from "./LinkConfirmDialog";
 import { PasteConfirmDialog } from "./PasteConfirmDialog";
 import { withholdKeyboard } from "./inject";
@@ -93,6 +95,8 @@ export function TerminalView({
   const nativeMetal = isNativeMetalSession(sessionId);
   /** The middle button went down on the terminal's text. */
   const middlePressed = useRef(false);
+
+  useEffect(installFileDrop, []);
 
   const inUse = visible && active;
   useEffect(() => (inUse ? undefined : withholdKeyboard(sessionId)), [inUse, sessionId]);
@@ -215,6 +219,7 @@ export function TerminalView({
       )}
       {...{ [PARKED_ATTR]: parked ? "" : undefined }}
       data-terminal-surface
+      data-session-id={sessionId}
       data-terminal-engine={nativeMetal ? "native-metal" : "xterm"}
       style={{
         boxShadow:
@@ -289,6 +294,8 @@ export function TerminalView({
           findOpen={findOpen}
         />
       )}
+
+      <DropHint sessionId={sessionId} />
 
       {menu && (
         <TerminalMenu

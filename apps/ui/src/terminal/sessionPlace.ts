@@ -25,8 +25,8 @@ interface Place {
 
 const places = new Map<string, Place>();
 
-/** The sessions whose shell the app started on this machine. */
-const local = new Set<string>();
+/** Whether each session's shell runs on this machine, as far as it was said. */
+const local = new Map<string, boolean>();
 
 /** Keep what a report says. Returns the text its session's owner is told. */
 export function notePlace(sessionId: string, event: PlaceEvent): string {
@@ -61,13 +61,17 @@ export function branchIsSigned(sessionId: string): boolean {
 }
 
 /**
- * Say that a session's shell runs on this machine. Only the code that opened
- * the session knows. Until it has said so, the session counts as a remote
- * one, whose paths mean nothing here.
+ * Say whether a session's shell runs on this machine. Only the code that
+ * opened the session knows. Until it has said so, no path of the session is
+ * acted on.
  */
 export function setSessionLocal(sessionId: string, on: boolean): void {
-  if (on) local.add(sessionId);
-  else local.delete(sessionId);
+  local.set(sessionId, on);
+}
+
+/** Whether the session is known to run on another machine. */
+export function isSessionRemote(sessionId: string): boolean {
+  return local.get(sessionId) === false;
 }
 
 /**
@@ -80,7 +84,7 @@ export function setSessionLocal(sessionId: string, on: boolean): void {
  * local session, and its own shell has to have signed the report.
  */
 export function actionCwd(sessionId: string): string | undefined {
-  return local.has(sessionId) ? places.get(sessionId)?.signedCwd : undefined;
+  return local.get(sessionId) ? places.get(sessionId)?.signedCwd : undefined;
 }
 
 /** The session's terminal has gone. */

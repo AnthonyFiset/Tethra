@@ -1201,6 +1201,31 @@ export function probeSession(sessionId: string): Promise<SessionProbe> {
 // endregion: sessions
 
 // region: term-core
+/** Files the user drags over the window, and where, in CSS pixels of the page. */
+export type OsFileDragEvent =
+  | { type: "over"; x: number; y: number }
+  | { type: "drop"; x: number; y: number; paths: string[] }
+  | { type: "leave" };
+
+/** Follow files that are dragged over this window from outside the app. */
+export async function onOsFileDrag(
+  handler: (event: OsFileDragEvent) => void,
+): Promise<UnlistenFn> {
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  // The position is typed as physical pixels. It is that on Windows alone: the
+  // web views of macOS and Linux report it in the units of the page.
+  const scale = navigator.platform.startsWith("Win") ? window.devicePixelRatio : 1;
+  return getCurrentWebview().onDragDropEvent(({ payload }) => {
+    if (payload.type === "leave") {
+      handler({ type: "leave" });
+      return;
+    }
+    const x = payload.position.x / scale;
+    const y = payload.position.y / scale;
+    if (payload.type === "drop") handler({ type: "drop", x, y, paths: payload.paths });
+    else handler({ type: "over", x, y });
+  });
+}
 // endregion: term-core
 
 // region: appearance
