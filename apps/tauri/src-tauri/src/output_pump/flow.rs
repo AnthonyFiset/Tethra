@@ -43,6 +43,10 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(5);
 /// ending may be that its output is held here.
 const IN_USE_LIMIT: Duration = Duration::from_millis(200);
 
+/// How much goes on then, each time. After a few reads a session has heard
+/// that it is to end, and a table can stay in use for much longer than that.
+const IN_USE_ROOM: u64 = 256 * 1024;
+
 /// The sessions whose output is being forwarded.
 static SESSIONS: Mutex<BTreeMap<Uuid, Arc<Flow>>> = Mutex::new(BTreeMap::new());
 
@@ -141,8 +145,12 @@ impl Flow {
             if shown == Some(false) {
                 // Nothing is held any more until a window acknowledges again.
                 *self.state() = State::default();
-            } else if heard.elapsed() >= SILENCE_LIMIT || seen.elapsed() >= IN_USE_LIMIT {
+            } else if heard.elapsed() >= SILENCE_LIMIT {
                 self.state().waiting = 0;
+            } else if seen.elapsed() >= IN_USE_LIMIT {
+                let mut state = self.state();
+                state.waiting = state.waiting.min(HOLD_ABOVE - IN_USE_ROOM);
+                return;
             } else {
                 let acknowledged = self.acknowledged.notified();
                 if tokio::time::timeout(LOOK_INTERVAL, acknowledged)
@@ -580,6 +588,23 @@ mod tests {
         bench.goes_on_soon().await;
     }
 
+    /// The table stays in use for as long as that takes, or another session
+    /// takes. Output must not pile up in the meantime.
+    #[tokio::test]
+    async fn only_a_little_goes_on_while_a_table_stays_in_use() {
+        let (mut bench, _) = Bench::flooding();
+        let held = bench.fill_up().await;
+        let remote = Arc::clone(&bench.remote);
+        let _in_use = remote.lock().await;
+        bench.close().await;
+        let since = Instant::now();
+        while since.elapsed() < 5 * IN_USE_LIMIT {
+            bench.next(QUIET).await;
+        }
+        let sent = bench.sent - held;
+        assert!(sent > 0 && sent < HOLD_ABOVE as usize, "{sent} bytes");
+    }
+
     #[tokio::test]
     async fn a_window_that_is_gone_holds_nothing() {
         let (mut bench, _) = Bench::flooding();
@@ -694,6 +719,33 @@ mod tests {
         assert_eq!(is_open(session, &remote, &local), None);
         drop(in_use);
         assert_eq!(is_open(session, &remote, &local), Some(false));
+    }
+
+    /// One read is not enough: the session may first have to take all that was
+    /// typed before it was told to end.
+    #[tokio::test]
+    async fn a_few_reads_go_on_while_a_table_stays_in_use() {
+        let flow = Flow::default();
+        flow.acknowledge(WINDOW, 0);
+        flow.sending(HOLD_ABOVE as usize + 1);
+        flow.room(|_| None).await;
+        flow.sending(IN_USE_ROOM as usize);
+        assert!(!flow.is_full());
+        flow.sending(1);
+        assert!(flow.is_full());
+    }
+
+    /// The window that shows the session may be working all the time. It owes
+    /// nothing it was not sent.
+    #[tokio::test]
+    async fn what_goes_on_then_adds_nothing_to_the_count() {
+        let flow = Flow::default();
+        flow.acknowledge(WINDOW, 0);
+        flow.sending(HOLD_ABOVE as usize + 1);
+        flow.acknowledge(WINDOW, HOLD_ABOVE / 2);
+        flow.room(|_| None).await;
+        flow.acknowledge(WINDOW, HOLD_ABOVE / 2 + 1);
+        assert_eq!(flow.behind(), None);
     }
 
     /// Every key typed into any session uses a table for a moment.
