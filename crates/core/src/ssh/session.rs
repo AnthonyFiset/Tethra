@@ -515,6 +515,17 @@ impl SessionManager {
 
     /// Structured path. No PTY, parseable stdout/stderr/exit.
     pub async fn exec(&self, host_id: Uuid, cmd: &str) -> Result<ExecResult> {
+        self.exec_with_input(host_id, cmd, &[]).await
+    }
+
+    /// [`exec`](Self::exec) for a command that reads `input`. Everybody on the
+    /// host can see what a command is called with; nobody sees its input.
+    pub async fn exec_with_input(
+        &self,
+        host_id: Uuid,
+        cmd: &str,
+        input: &[u8],
+    ) -> Result<ExecResult> {
         self.gate
             .approve(&Action::Exec {
                 host_id,
@@ -525,6 +536,10 @@ impl SessionManager {
         let session = self.connect(host_id, None).await?;
         let mut channel = session.channel_open_session().await?;
         channel.exec(true, cmd).await?;
+        if !input.is_empty() {
+            channel.data(input).await?;
+            channel.eof().await?;
+        }
         let result = collect_exec(&mut channel, usize::MAX).await;
 
         let _ = session
