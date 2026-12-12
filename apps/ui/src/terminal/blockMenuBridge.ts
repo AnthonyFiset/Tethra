@@ -4,6 +4,7 @@
 import { writeClipboardText } from "../lib/ipc";
 import { copiedText, notInserted, type BlockActionId } from "./blockModel";
 import {
+  getBlockChromeSnapshot,
   getBlockText,
   rerunBlock,
   type BlockChromeEntry,
@@ -77,6 +78,19 @@ export async function runBlockAction(
   const outcome = rerunBlock(sessionId, blockId);
   if (outcome === "copyInstead") offerToCopy(sessionId, getBlockText(sessionId, blockId, "command"));
   return outcome === "inserted";
+}
+
+/**
+ * Inserts the last command again, for the app's menu. An older command is
+ * never taken in its place: where the last one may not be inserted, the
+ * terminal says why.
+ */
+export async function rerunLastBlock(sessionId: string): Promise<boolean> {
+  const blocks = getBlockChromeSnapshot(sessionId)?.blocks ?? [];
+  const last = blocks.filter((block) => block.entry === "command").at(-1);
+  if (last && last.rerunBlocked === null) return runBlockAction(sessionId, last.id, "rerun");
+  say(sessionId, "info", last?.rerunBlocked ?? "The shell has reported no command here yet.");
+  return false;
 }
 
 /** Says one thing about the last action, over the session's terminal. */

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { runBlockAction } from "../blockMenuBridge";
+import { rerunLastBlock, runBlockAction } from "../blockMenuBridge";
 import { blockActions, type BlockActionId } from "../blockModel";
 import {
   getBlockChromeSnapshot,
@@ -157,6 +157,8 @@ test("a command goes back to the prompt exactly as it was run", async (t) => {
   ];
   for (const command of commands) assert.equal(await session.act("rerun", command), true);
   assert.deepEqual(session.inserted, commands);
+  assert.equal(await rerunLastBlock(session.sessionId), true);
+  assert.equal(session.inserted.at(-1), commands.at(-1));
   // It is on the prompt's row: there is nothing to add.
   assert.deepEqual(session.said(), []);
 });
@@ -176,11 +178,39 @@ test("a command that a shell could act on by itself is never handed to it, and c
     await session.feed(ASK + ran(command, "x\r\n"));
     const rerun = blockActions(session.commands()[0]).items.find((item) => item.id === "rerun");
     assert.equal(rerun?.blocked, null);
-    assert.equal(await runBlockAction(session.sessionId, session.commands()[0].id, "rerun"), false);
-    assert.deepEqual(session.said(), [["warning", says, "Copy command"]], JSON.stringify(command));
+    for (const ask of [
+      () => runBlockAction(session.sessionId, session.commands()[0].id, "rerun"),
+      () => rerunLastBlock(session.sessionId),
+    ]) {
+      assert.equal(await ask(), false);
+      assert.deepEqual(session.said(), [["warning", says, "Copy command"]], JSON.stringify(command));
+    }
     assert.equal(lastBlockCommand(session.sessionId), undefined);
     assert.deepEqual(session.inserted, []);
     getNotices(session.sessionId)[0].action?.run();
     assert.equal(board.texts.pop(), command);
   }
+});
+
+test("Rerun Last Block takes the last command or says why it does not", async (t) => {
+  const session = await open(t);
+  await session.feed(ASK);
+  assert.equal(await rerunLastBlock(session.sessionId), false);
+  assert.deepEqual(session.said(), [["info", "The shell has reported no command here yet.", undefined]]);
+  await session.feed(ran("ls") + "typed and left\r\n" + ASK);
+  assert.equal(await rerunLastBlock(session.sessionId), true);
+  assert.deepEqual(session.inserted, ["ls"]);
+  // Never an older one in its place.
+  await session.feed(`cat <<E\r\n${mark("C;p=1;cmdline_url=cat <<E")}${mark("D;0")}${ASK}`);
+  assert.equal(await rerunLastBlock(session.sessionId), false);
+  assert.deepEqual(session.said(), [["info", "The shell reported only part of this command.", undefined]]);
+  await session.feed(runs("sleep 9", ""));
+  assert.equal(await rerunLastBlock(session.sessionId), false);
+  assert.deepEqual(session.said(), [["info", "The shell is not at a prompt.", undefined]]);
+
+  const unproven = await open(t, SHELL_RECORDINGS.z24_failed_then_ok, null);
+  await unproven.play();
+  assert.equal(await rerunLastBlock(unproven.sessionId), false);
+  assert.deepEqual(unproven.said(), [["info", "The shell did not report this command.", undefined]]);
+  assert.deepEqual([...session.inserted, ...unproven.inserted], ["ls"]);
 });
