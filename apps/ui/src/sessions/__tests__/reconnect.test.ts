@@ -285,6 +285,26 @@ test("the header of a command that still runs stays at the top after its output 
   back.replay.close();
 });
 
+test("a program that is started right after a reconnect has the screen to itself", async () => {
+  // tmux draws it in the very way in which it draws a screen once more, and
+  // the name of this one does not say that it takes the screen.
+  const back = await reconnected(cut.TUIBEFORE);
+  const [, start = ""] = cut.TUIBEFORE.steps.find(([, output]) => output.includes("cmdline_url=less")) ?? [];
+  assert.match(start, /\u001b\[1;14r\u001b\[14;1H\u001b\[\?25l\u001b\[H/);
+  const { key, after } = cut.TUIBEFORE;
+  for (const [keys, output] of [...after, ["show", start.replaceAll("less", "show")]]) {
+    if (keys !== "") noteUserInput(back.id);
+    for (const event of eventsOf(output, key)) back.connection.take(event);
+    await back.parsed();
+  }
+  assert.match(rowText(back.replay.terminal, back.replay.terminal.buffer.active.baseY), /^num /);
+  const view = chromeViewOf(back.replay.terminal, sessionFullScreen(back.id));
+  const snapshot = getBlockChromeView(back.id, view.viewportStart, view.viewportEnd);
+  const drawn = snapshot ? drawingsOf(view, snapshot, 8, true).map(({ block }) => block.commandText) : [];
+  assert.ok(!drawn.includes("show nums"), "no header lies over its first row");
+  back.replay.close();
+});
+
 test("a window of another size", async () => {
   const narrow = await reconnected(cut.NARROW);
   assert.deepEqual(narrow.said, []);

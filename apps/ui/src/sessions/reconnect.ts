@@ -236,6 +236,8 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
   /** Nobody wants this connection any more, and it may go on for a moment. */
   let cancelled = false;
   let settledAt = 0;
+  /** tmux may still draw the screen once more. */
+  let drawsAgain = true;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
 
@@ -384,7 +386,12 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
   return {
     take(event) {
       if (cancelled && (event.kind === "data" || event.kind === "block")) return;
-      if (over) return deliver(clock() - settledAt < DRAWS_AGAIN_MS ? drawnOnceMore(event) : event);
+      if (over) {
+        // Another command draws its own screen, and tmux hands that on in the same way.
+        if (event.kind === "block" && event.phase === "outputStart") drawsAgain = false;
+        drawsAgain &&= clock() - settledAt < DRAWS_AGAIN_MS;
+        return deliver(drawsAgain ? drawnOnceMore(event) : event);
+      }
       held.push(event);
       if (event.kind === "closed") {
         // It was gone again before the screen was whole, or a lock has closed
