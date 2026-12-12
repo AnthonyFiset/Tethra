@@ -3011,17 +3011,19 @@ function place(terminal: Terminal, block: Block): void {
 
 /**
  * How many lines of a prompt region on rows `first` to `end` are above the one
- * the command was typed on. That line is the one the prompt ends on. Where the
- * shell's word for that is not there, or cannot be right, it is as far above
- * the end of the region as the command has lines.
+ * the command was typed on: the one the prompt ends on, as long as the prompt
+ * stands there as it was drawn. One that was drawn again in a short form when
+ * the line was entered has the line on its first row, or below an empty one
+ * (see `placeCommand`).
  */
 function headLinesOf(grid: GridReader, block: Block, first: number, end: number): number {
-  const lines = block.regionLogical?.length ?? 1;
+  const region = block.regionLogical ?? [];
   const ends = lineOf(block.anchors?.b?.marker);
-  let head = lines - block.command.split("\n").length;
-  if (ends !== null && first <= ends && ends <= end) head = regionText(grid, first, ends).length - 1;
-  else if (block.anchors?.prompt) head = block.anchors.prompt.length - 1;
-  return Math.max(0, Math.min(head, lines - 1));
+  const prompt = block.anchors?.prompt;
+  const stands =
+    ends !== null && first <= ends && ends <= end && (!prompt || verifyRegion(grid, first, prompt, true) === ends);
+  if (stands) return regionText(grid, first, ends).length - 1;
+  return Math.max(0, region.findIndex((line) => line !== ""));
 }
 
 /**

@@ -956,3 +956,21 @@ test("only the line a command was typed on is replaced, however the rows of its 
   const copied = getBlockText(replay.sessionId, id, "both");
   assert.equal(copied?.text, "one\n\nrun 1");
 });
+
+test("a prompt that is drawn again in a short form on Enter has the header on the first line of its command", async (t) => {
+  const K = RECORDING_KEY;
+  for (const [start, short] of [["", 0], ["\r\n", 0], ["\r\n", 1]] as const) {
+    const replay = await open(t, K);
+    const tall = mark("A;v=2;sh=zsh", K) + `${start}~/proj main\r\n> ` + mark("B", K);
+    const up = start === "" ? 1 : 2;
+    // zsh goes up to the first row of the prompt and draws all of it again.
+    const again = (lines: string): string => `\x1b[${up + 1}A\r\x1b[J${"\r\n".repeat(short)}$ ${lines}\r\n`;
+    const command = "for x in a b; do\necho $x; done";
+    const lines = "for x in a b; do\r\nfor> echo $x; done";
+    await replay.feed(tall + lines + again(lines) + mark(`C;cmdline_url=${encodeURIComponent(command)}`, K));
+    await replay.feed(`a\r\nb\r\n${mark("D;0", K)}\r\n${tall}`);
+    const live = short + 5 + up;
+    assert.deepEqual(replacedRows(replay.sessionId), [["header", short, short + 1], ["live", live, live]]);
+    assert.deepEqual(outputs(replay.sessionId), ["a\nb"]);
+  }
+});
