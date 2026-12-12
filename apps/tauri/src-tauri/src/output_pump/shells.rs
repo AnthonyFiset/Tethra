@@ -131,7 +131,13 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         self.run(Path::new("/bin/sh"), "tmux -L tethra kill-server 2>&1");
-        let _ = fs::remove_dir_all(&self.0);
+        // A shell that is on its way out may write its history in between.
+        for _ in 0..50 {
+            if fs::remove_dir_all(&self.0).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
