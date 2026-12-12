@@ -53,14 +53,16 @@ const FRAME: u16 = 2026;
 /// What a soft reset does, for a terminal core that does not know it. It is
 /// what xterm.js makes of one: insert mode, application keys, origin mode,
 /// focus reports and bracketed paste go off, wrapping and the cursor come on,
-/// and the cursor's style, the margins, the colours and the character set are
+/// and the cursor's style, the colours, the character sets and the margins are
 /// the first ones again. The cursor stays where it is, which taking the
 /// margins away would change.
 ///
-/// Keeping its place takes the one place the core can save. So `ESC 8` with no
-/// `ESC 7` since the reset goes there, and not to the top left corner.
+/// Keeping its place takes the one place the core can save, and the colours
+/// and the character sets go there with it. They are the first ones by then,
+/// so `ESC 8` brings none of the old ones back. But with no `ESC 7` since the
+/// reset it goes to that place, and not to the top left corner.
 const SOFT_RESET: &[u8] = b"\x1b[!p\x1b[4l\x1b[?1;6;1004;2004l\x1b[?7;25h\x1b>\x1b[0 q\
-\x1b7\x1b[r\x1b8\x1b[m\x1b(B\x0f";
+\x1b[m\x1b(B\x1b)B\x0f\x1b7\x1b[r\x1b8";
 
 /// Clears the screen and leaves the scrollback and the cursor alone: scrolls
 /// everything inside the margins out at the bottom, then erases what is above

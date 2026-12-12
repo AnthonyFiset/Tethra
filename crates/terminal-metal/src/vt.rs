@@ -2135,6 +2135,28 @@ mod tests {
     }
 
     #[test]
+    fn what_a_soft_reset_put_back_does_not_return() {
+        let plain = TerminalPalette::default().foreground;
+        // The cursor goes back to where it was saved, in both ways there are,
+        // and then the second character set is switched on.
+        for then in [&b"q"[..], b"\x1b8q", b"\x1b[uq", b"\x0eq"] {
+            let mut eng = TerminalEngine::with_defaults(40, 10);
+            // Red, bold, and line drawing as the first two character sets.
+            eng.feed(b"\x1b[31;1m\x1b(0\x1b)0\x1b[!p");
+            eng.feed(then);
+            let snap = eng.snapshot(true, true);
+            let cell = snap.cells.iter().find(|c| (c.col, c.row) == (0, 0));
+            let cell = cell.expect("a cell");
+            let shown = String::from_utf8_lossy(then).escape_debug().to_string();
+            assert_eq!(
+                (cell.ch, cell.fg, cell.bold),
+                ('q', plain, false),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
     fn a_frame_ends_with_its_mark_whatever_comes_with_it() {
         let frames: [&[u8]; 4] = [
             b"\x1b[?2026h\x1b[Hframe\x1b[?25;2026l",
