@@ -2810,6 +2810,7 @@ function Workspace({
               : (project?.name ?? host?.label ?? tab.title),
         hostId: tab.hostId,
         openSessionId: tab.id,
+        titleSessionId: tab.kind === "sftp" ? undefined : tab.sessionId,
         runningId,
         attentionState:
           tab.kind === "sftp"

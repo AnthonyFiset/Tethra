@@ -1065,4 +1065,5 @@ export function resetTerminalPrefs(): void {
   resetPref("closeTabOnExit");
   resetPref("closeRunning");
   resetPref("blockStickyHeader");
+  resetPref("screenReaderMode");
 }

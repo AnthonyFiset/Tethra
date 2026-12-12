@@ -41,6 +41,7 @@ import { getNotices, subscribeNotices } from "./notices";
 import { TerminalNotices } from "./TerminalNotices";
 import type { TooltipLine } from "./pure/linkMessages";
 import { isVaultLocked } from "./vaultLocked";
+import { setTitleShown } from "./titles";
 import { PARKED_ATTR, PARKED_CLASS } from "./visibility";
 
 interface TerminalViewProps {
@@ -61,6 +62,8 @@ interface TerminalViewProps {
   onSplitDown?: () => void;
   onClose?: () => void;
   onAssist?: (selection?: string) => void;
+  /** What the session is called, for a screen reader. */
+  label?: string;
   /** `session` omits the host-color top hairline (context bar replaces it). */
   chrome?: "default" | "session";
 }
@@ -101,6 +104,7 @@ export function TerminalView({
   onSplitDown,
   onClose,
   onAssist,
+  label,
   chrome = "default",
 }: TerminalViewProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -125,6 +129,11 @@ export function TerminalView({
 
   const inUse = visible && active;
   useEffect(() => (inUse ? undefined : withholdKeyboard(sessionId)), [inUse, sessionId]);
+
+  useEffect(() => {
+    setTitleShown(sessionId, visible);
+    return () => setTitleShown(sessionId, false);
+  }, [visible, sessionId]);
 
   // The menu without a pointer, at the link that is nearest to the cursor. The
   // prompt box has the keyboard as often as the terminal has, so the window is
@@ -328,7 +337,8 @@ export function TerminalView({
           (clipped bottom status row + phantom viewport scrollbar). */}
       <div
         ref={containerRef}
-        aria-label="SSH terminal"
+        role="group"
+        aria-label={label ? `Terminal, ${label}` : "Terminal"}
         className="size-full overflow-hidden"
       />
       {/* Unpadded: overlay math uses live cell metrics against this root.

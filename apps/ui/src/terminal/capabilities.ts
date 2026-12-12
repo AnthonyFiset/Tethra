@@ -52,7 +52,7 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
   confirmPaste: true,
   linkOpen: true,
   bell: false,
-  screenReaderMode: false,
+  screenReaderMode: true,
   kittyKeyboard: false,
 
   // The command editor

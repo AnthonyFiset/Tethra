@@ -27,6 +27,8 @@ export const TETHRA_TMUX_CONF = [
   "set -g visual-bell off",
   "set -g bell-action any",
   "set -gq silence-action none",
+  "set -g set-titles on",
+  'set -g set-titles-string "#{?#{==:#{pane_title},#{host}},,#{pane_title}}"',
   "run-shell -b 'tmux -L tethra set -g prefix None \\; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \\; bind-key C-b send-prefix 2>/dev/null || true'",
   // The project tabs' own: notes for the app about a session in the
   // background, in ~/.tethra/alerts/<session>.

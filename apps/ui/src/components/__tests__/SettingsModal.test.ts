@@ -25,6 +25,7 @@ const WITH_CODE: ReadonlyArray<readonly [keyof TerminalCaps, string]> = [
   ["linkOpen", "terminal.links"],
   ["closeTabOnExit", "terminal.closeTabOnExit"],
   ["closeRunning", "terminal.closeRunning"],
+  ["screenReaderMode", "terminal.screenReader"],
   ["bell", "terminal.bell"],
 ];
 

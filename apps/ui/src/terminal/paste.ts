@@ -31,6 +31,7 @@ import {
   type PtyTextReport,
 } from "./pure/ptyText";
 import { countText, sizeText, utf8Length } from "./pure/sizeText";
+import { setMultiplexedWidths } from "./unicode";
 
 /** Where a paste came from. */
 export type PasteSource =
@@ -99,6 +100,12 @@ export function installPaste(ctx: FeatureContext): void {
 export function setSessionMultiplexed(sessionId: string, on: boolean): void {
   const port = ports.get(sessionId);
   if (port) port.multiplexed = on;
+  setMultiplexedWidths(sessionId, on);
+}
+
+/** Whether the app started a session inside a multiplexer, as it has said. */
+export function isSessionMultiplexed(sessionId: string): boolean {
+  return ports.get(sessionId)?.multiplexed ?? false;
 }
 
 /**

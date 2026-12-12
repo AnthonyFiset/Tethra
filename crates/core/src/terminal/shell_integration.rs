@@ -345,6 +345,21 @@ const TMUX_SERVER_OPTIONS: &[TmuxOption] = &[
         conf: InConf::Line,
         attach: OnAttach::Batch(1),
     },
+    // The title a program gives its terminal reaches the app, which shows it
+    // beside the session's name. Until a program has set one, tmux has the
+    // name of the host there, which is no program's title.
+    TmuxOption {
+        set: "set -g set-titles on",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
+    TmuxOption {
+        set: "set -g set-titles-string \"#{?#{==:#{pane_title},#{host}},,#{pane_title}}\"",
+        or_else: None,
+        conf: InConf::Line,
+        attach: OnAttach::Batch(0),
+    },
     // No prefix key: every key, Ctrl-b included, goes to the program in the
     // tab, and nothing can open a window the app does not show. A tmux that
     // does not take `None` for a key keeps its prefix; there every binding
@@ -913,12 +928,13 @@ mod tests {
             let texts = [Some(option.set), option.or_else];
             for text in texts.into_iter().flatten() {
                 assert!(
-                    !text.contains(['\'', '$', '`', '!', '#', '~', '|', '&', '<', '>', '\n']),
+                    !text.contains(['\'', '$', '`', '!', '~', '|', '&', '<', '>', '\n']),
                     "{text}"
                 );
-                // Outside double quotes the shell would expand a pattern.
+                // Outside double quotes the shell would expand a pattern, and
+                // tmux take the rest for a comment or a block.
                 for bare in text.split('"').step_by(2) {
-                    assert!(!bare.contains(['*', '?', '[']), "{text}");
+                    assert!(!bare.contains(['*', '?', '[', '#', '{', '}']), "{text}");
                 }
                 if matches!(option.conf, InConf::Line) {
                     assert!(!text.contains(['\\', ';']), "{text}");
@@ -993,7 +1009,7 @@ mod tests {
     fn tmux_settings_are_written_as_expected() {
         assert_eq!(
             tmux_conf_lines().join("\n"),
-            r#"set -g status off
+            r##"set -g status off
 set -gq allow-passthrough on
 set -g set-clipboard on
 set -sg escape-time 0
@@ -1008,17 +1024,19 @@ setw -gq monitor-bell on
 set -g visual-bell off
 set -g bell-action any
 set -gq silence-action none
-run-shell -b 'tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true'"#
+set -g set-titles on
+set -g set-titles-string "#{?#{==:#{pane_title},#{host}},,#{pane_title}}"
+run-shell -b 'tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true'"##
         );
         assert_eq!(
             tmux_attach_lines().join("\n"),
-            r#"tmux -L tethra set -g status off \; set -g set-clipboard on \; set -sg escape-time 0 \; set -g focus-events on \; setw -g aggressive-resize on \; set -g default-terminal "tmux-256color" \; set -g history-limit 100000 \; set -g visual-bell off \; set -g bell-action any 2>/dev/null || true
+            r##"tmux -L tethra set -g status off \; set -g set-clipboard on \; set -sg escape-time 0 \; set -g focus-events on \; setw -g aggressive-resize on \; set -g default-terminal "tmux-256color" \; set -g history-limit 100000 \; set -g visual-bell off \; set -g bell-action any \; set -g set-titles on \; set -g set-titles-string "#{?#{==:#{pane_title},#{host}},,#{pane_title}}" 2>/dev/null || true
 tmux -L tethra setw -gq monitor-bell on \; set -gq silence-action none 2>/dev/null || true
 tmux -L tethra set -gq allow-passthrough on 2>/dev/null || true
 tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q ':Tc' || tmux -L tethra set -ga terminal-overrides ",*256col*:Tc" 2>/dev/null || true
 tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'indn@' || tmux -L tethra set -ga terminal-overrides ",*:smcup@:rmcup@:indn@" 2>/dev/null || true
 tmux -L tethra set -sq extended-keys on 2>/dev/null || true
-tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true"#
+tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true"##
         );
     }
 

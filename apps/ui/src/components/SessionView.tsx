@@ -129,6 +129,7 @@ export function SessionView({
       <div className="relative min-h-0 flex-1 overflow-visible">
         <TerminalView
           sessionId={sessionId}
+          label={of.title}
           active={active}
           visible={visible}
           color={color}

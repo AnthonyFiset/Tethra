@@ -216,3 +216,31 @@ test("the real xterm refuses output past its limit, and nothing is thrown at the
   assert.doesNotThrow(() => writeTerminal(sessionId, encoder.encode("left out\r\n")));
   disposeTerminal(sessionId);
 });
+
+test("a character whose bytes come in two pieces is shown, wherever it is cut", async (t) => {
+  // The dash, the bullet and the smiley have a byte 0x80 in them.
+  const text = "a \u2014 b \u2022 \u00e9 \u65e5 \u{1f600} end";
+  const bytes = encoder.encode(text);
+  for (let cut = 1; cut < bytes.length; cut++) {
+    const { flow, terminal } = bench(t);
+    flow.write(bytes.subarray(0, cut), cut);
+    flow.write(bytes.subarray(cut), bytes.length - cut);
+    await settled(flow);
+    assert.equal(terminal.buffer.active.getLine(0)?.translateToString(true), text, `cut at ${cut}`);
+  }
+  const { flow, terminal, acks } = bench(t);
+  for (const byte of bytes) flow.write(Uint8Array.of(byte), 1);
+  await settled(flow);
+  assert.equal(terminal.buffer.active.getLine(0)?.translateToString(true), text);
+  await wait(60);
+  assert.equal(sum(acks), bytes.length);
+});
+
+test("bytes that are no text hold nothing back for longer than a character", async (t) => {
+  const { flow, terminal } = bench(t);
+  flow.write(Uint8Array.of(0x80, 0x80, 0x80, 0x80), 4);
+  flow.write(Uint8Array.of(0xe2), 1);
+  flow.write(encoder.encode("ok"), 2);
+  await settled(flow);
+  assert.match(terminal.buffer.active.getLine(0)?.translateToString(true) ?? "", /ok$/);
+});
