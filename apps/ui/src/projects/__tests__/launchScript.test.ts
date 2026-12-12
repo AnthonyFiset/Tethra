@@ -1,8 +1,13 @@
 // The script a project tab types to start its agent in the hidden tmux
-// (../launch.ts). It is run for real here, by each shell this machine has,
-// with a shell function in place of every program it looks for. Functions win
-// over PATH, so whatever is installed, no tmux, zellij or brew is ever
-// started.
+// (../launch.ts) and the settings it gives that tmux (../tmuxConf.ts).
+//
+// The script is run for real, by each shell this machine has, with a shell
+// function in place of every program it looks for. Functions win over PATH,
+// so whatever is installed here, no tmux, zellij or brew is ever started.
+//
+// What tmux does with the settings is checked against a real tmux in
+// crates/core/tests/shell_local.rs, and that they are the ones host tabs use
+// by a test in crates/core/src/terminal/shell_integration.rs.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +17,7 @@ import { test, type TestContext } from "node:test";
 
 import type { AgentSpecDto } from "../../lib/ipc";
 import { RESET_AFTER_TUI, WIPE_SCREEN, muxSessionName, projectLaunchScript } from "../launch";
-import { TETHRA_TMUX_CONF, TETHRA_TMUX_SOCKET } from "../tmuxConf";
+import { TETHRA_TMUX_ATTACH, TETHRA_TMUX_CONF, TETHRA_TMUX_CONF_NEW, TETHRA_TMUX_SOCKET } from "../tmuxConf";
 
 const SHELLS = ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash"].filter((shell) => existsSync(shell));
 
@@ -61,7 +66,14 @@ note() {
   echo >> "$LOG"
 }
 key() { /bin/sh -c 'printf %s "$TEST_KEY"' > "$SEEN/key"; }
-tmux() { note tmux "$@"; cat "$4" > "$SEEN/started"; key; }
+tmux() {
+  note tmux "$@"
+  case $3 in
+    source-file) cat "$4" > "$SEEN/loaded" ;;
+    show) printf 'terminal-overrides[0] %s\\n' "$OVERRIDES" ;;
+    -u) cat "$5" > "$SEEN/started"; key ;;
+  esac
+}
 zellij() { note zellij "$@"; pwd > "$SEEN/directory"; key; }
 agent() { note agent "$@"; pwd > "$SEEN/directory"; key; }
 brew() { note brew "$@"; HAVE="$HAVE tmux"; }
@@ -72,6 +84,8 @@ interface Setup {
   remote?: boolean;
   /** The programs that are there. */
   have: string;
+  /** What the running server has in `terminal-overrides`. */
+  overrides?: string;
   /** The text of the key file; `null` for a file that is gone. */
   keys?: string | null;
   /** The name of the project's directory. */
@@ -122,6 +136,7 @@ function launch(t: TestContext, setup: Setup): Run {
       HOME: root,
       TMPDIR: temporary,
       HAVE: setup.have,
+      OVERRIDES: setup.overrides ?? "",
       LOG: log,
       SEEN: seen,
     },
@@ -146,8 +161,11 @@ function launch(t: TestContext, setup: Setup): Run {
   };
 }
 
+const LOAD = `tmux|-L|${TETHRA_TMUX_SOCKET}|source-file|CONF`;
+const ASK = `tmux|-L|${TETHRA_TMUX_SOCKET}|show|-g|terminal-overrides`;
+const ADD = `tmux|-L|${TETHRA_TMUX_SOCKET}|set|-ga|terminal-overrides|,*:smcup@:rmcup@`;
 const attach = (directory: string) =>
-  `tmux|-L|${TETHRA_TMUX_SOCKET}|-f|CONF|new-session|-A|-s|${muxSessionName(PROJECT)}|-c|${directory}|--|agent|--resume|two words|then`;
+  `tmux|-L|${TETHRA_TMUX_SOCKET}|-u|-f|CONF|new-session|-A|-s|${muxSessionName(PROJECT)}|-c|${directory}|--|agent|--resume|two words|then`;
 
 const text = (lines: string[]) => lines.map((line) => `${line}\n`).join("");
 
@@ -160,16 +178,24 @@ for (const shell of SHELLS) {
   for (const remote of [false, true]) {
     const where = remote ? "on a host" : "on this machine";
 
-    test(`${shell} ${where}: the agent starts in tmux, which gets its settings`, (t) => {
+    test(`${shell} ${where}: a running server gets the settings, a new one starts with all of them`, (t) => {
       const run = launch(t, { shell, remote, have: "tmux zellij brew" });
-      assert.deepEqual(run.calls, [attach(run.directory)]);
-      assert.equal(run.seen("started"), text(TETHRA_TMUX_CONF));
+      assert.deepEqual(run.calls, [LOAD, ASK, ADD, attach(run.directory)]);
+      // Loading the file twice must not add to a list twice, so the lines
+      // that append to one are not in it yet when a running server loads it.
+      assert.equal(run.seen("loaded"), text(TETHRA_TMUX_CONF));
+      assert.equal(run.seen("started"), text([...TETHRA_TMUX_CONF, ...TETHRA_TMUX_CONF_NEW]));
       assert.deepEqual(run.left, [], "nothing is left in the temporary directory");
       // Wiped before anything else can print, reset after everything else.
       assert.equal(run.stdout, wipeAndReset());
       assert.equal(run.stderr, "");
     });
   }
+
+  test(`${shell}: a server that draws inline is not told again`, (t) => {
+    const run = launch(t, { shell, have: "tmux", overrides: "xterm*:Tc,*:smcup@:rmcup@" });
+    assert.deepEqual(run.calls, [LOAD, ASK, attach(run.directory)]);
+  });
 
   test(`${shell}: without tmux the agent runs in zellij, and without either on its own`, (t) => {
     const zellij = launch(t, { shell, have: "zellij" });
@@ -188,28 +214,28 @@ for (const shell of SHELLS) {
     const name = "d\u00e9j\u00e0 \u65e5\u672c 100% `it's` \\101\t!x";
     const tmux = launch(t, { shell, have: "tmux", name });
     assert.equal(path.basename(tmux.directory), name);
-    assert.deepEqual(tmux.calls, [attach(tmux.directory)]);
+    assert.deepEqual(tmux.calls, [LOAD, ASK, ADD, attach(tmux.directory)]);
     const alone = launch(t, { shell, have: "", name });
     assert.equal(alone.seen("directory"), `${alone.directory}\n`);
   });
 
   test(`${shell}: a host without a multiplexer gets tmux from Homebrew if it has that`, (t) => {
     const run = launch(t, { shell, remote: true, have: "brew" });
-    assert.deepEqual(run.calls, ["brew|install|tmux", attach(run.directory)]);
+    assert.deepEqual(run.calls, ["brew|install|tmux", LOAD, ASK, ADD, attach(run.directory)]);
     const without = launch(t, { shell, remote: true, have: "" });
     assert.deepEqual(without.calls, ["agent|--resume|two words|then"]);
   });
 
   test(`${shell}: the agent gets the keys, and their file is gone`, (t) => {
     const run = launch(t, { shell, have: "tmux", keys: "TEST_KEY='a b'\n" });
-    assert.deepEqual(run.calls, [attach(run.directory)]);
+    assert.deepEqual(run.calls, [LOAD, ASK, ADD, attach(run.directory)]);
     assert.equal(run.seen("key"), "a b");
     assert.deepEqual(run.left, []);
   });
 
   test(`${shell}: a key file that is not there does not stop the launch`, (t) => {
     const run = launch(t, { shell, have: "tmux", keys: null });
-    assert.deepEqual(run.calls, [attach(run.directory)]);
+    assert.deepEqual(run.calls, [LOAD, ASK, ADD, attach(run.directory)]);
   });
 }
 
@@ -241,6 +267,21 @@ test("the script arrives whole although it is typed", () => {
         assert.ok(!/![^ ]/.test(script), `no history expansion: ${which}`);
       }
     }
+  }
+});
+
+test("the settings name the app's own server and nothing that rings for silence", () => {
+  const settings = [...TETHRA_TMUX_CONF, ...TETHRA_TMUX_CONF_NEW, ...TETHRA_TMUX_ATTACH];
+  for (const line of settings) {
+    assert.ok(!new RegExp(`\\btmux (?!-L ${TETHRA_TMUX_SOCKET} )`).test(line), `another tmux server: ${line}`);
+  }
+  // The app arms silence on the sessions it watches. It never rings: a bell
+  // means that an agent waits, and an idle one does not.
+  assert.ok(TETHRA_TMUX_CONF.includes("set -g silence-action none"));
+  assert.ok(!settings.some((line) => line.includes("monitor-silence")));
+  // The notes for the app about a session in the background.
+  for (const alert of ["alert-bell", "alert-silence"]) {
+    assert.equal(TETHRA_TMUX_CONF.filter((line) => line.startsWith(`set-hook -g ${alert} `)).length, 1);
   }
 });
 

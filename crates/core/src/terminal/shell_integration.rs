@@ -369,8 +369,9 @@ enum OnAttach {
 /// with, and by commands that run before every attach, because a server
 /// lives as long as any session on it. One that an earlier build started,
 /// or that a project tab started, gets the same settings that way without
-/// any session on it being touched. A new setting therefore belongs here
-/// and nowhere else.
+/// any session on it being touched. A new setting therefore belongs here.
+/// Project tabs carry the same settings in a copy of their own,
+/// `apps/ui/src/projects/tmuxConf.ts`, and a test below compares the two.
 ///
 /// Not here: `monitor-silence`, which the app arms per session on the ones
 /// it watches.
@@ -897,6 +898,102 @@ tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q ':Tc' || tmux -L
 tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'smcup@' || tmux -L tethra set -ga terminal-overrides ",*:smcup@:rmcup@" 2>/dev/null || true
 tmux -L tethra set -s extended-keys on 2>/dev/null || true
 tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true"#
+        );
+    }
+
+    /// The string literals of the array a TypeScript file exports as `name`.
+    /// Only what the file is allowed to hold there is understood: literals
+    /// in single or double quotes, commas and line comments. Anything else
+    /// stops the test, so a line cannot hide from the comparison.
+    fn ts_string_array(source: &str, name: &str) -> Vec<String> {
+        let open = format!("export const {name} = [");
+        let start = source
+            .find(&open)
+            .unwrap_or_else(|| panic!("no `{open}` in tmuxConf.ts"));
+        let mut rest = source[start + open.len()..].chars().peekable();
+        let mut items = Vec::new();
+        loop {
+            match rest.next() {
+                Some(']') => return items,
+                Some(',') => {}
+                Some(space) if space.is_whitespace() => {}
+                Some('/') if rest.peek() == Some(&'/') => {
+                    for skipped in rest.by_ref() {
+                        if skipped == '\n' {
+                            break;
+                        }
+                    }
+                }
+                Some(quote @ ('"' | '\'')) => {
+                    let mut item = String::new();
+                    loop {
+                        match rest.next() {
+                            Some(end) if end == quote => break,
+                            Some('\\') => match rest.next() {
+                                Some(escaped @ ('\\' | '"' | '\'')) => item.push(escaped),
+                                other => panic!("{name}: escape \\{other:?} is not understood"),
+                            },
+                            Some('\n') | None => panic!("{name}: a string does not end"),
+                            Some(plain) => item.push(plain),
+                        }
+                    }
+                    items.push(item);
+                }
+                other => panic!("{name}: {other:?} where a string literal should be"),
+            }
+        }
+    }
+
+    /// Host tabs and project tabs share one tmux server, and whichever opens
+    /// first starts it. Project tabs build their texts in the UI, so the
+    /// same settings are written a second time there; this is what keeps
+    /// the two from drifting apart.
+    #[test]
+    fn project_tabs_carry_the_same_tmux_settings() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/ui/src/projects/tmuxConf.ts");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        const FIX: &str =
+            "apps/ui/src/projects/tmuxConf.ts must carry the lines of TMUX_SERVER_OPTIONS";
+
+        // A project tab gives a running server its configuration file. The
+        // lines that append to a list stand apart there, because they may
+        // not run again on every attach.
+        let (mut settle, mut append) = (Vec::new(), Vec::new());
+        for (option, line) in TMUX_SERVER_OPTIONS.iter().zip(tmux_conf_lines()) {
+            match option.attach {
+                OnAttach::AppendOnce { .. } => append.push(line),
+                OnAttach::Batch(_) | OnAttach::Alone => settle.push(line),
+            }
+        }
+        let conf = ts_string_array(&source, "TETHRA_TMUX_CONF");
+        let shared = conf.len().min(settle.len());
+        assert_eq!(conf[..shared], settle[..], "{FIX}: the file of any server");
+        // What follows is the project tabs' own, and may only be hooks: a
+        // setting there would hold on some servers and not on others.
+        for own in &conf[shared..] {
+            assert!(
+                own.starts_with("set-hook "),
+                "{FIX}, and no setting but those: {own}"
+            );
+        }
+        assert_eq!(
+            ts_string_array(&source, "TETHRA_TMUX_CONF_NEW"),
+            append,
+            "{FIX}: the file of a new server"
+        );
+
+        // What a running server may lack in such a list. Truecolor is left
+        // out: every release that had this server started it with that.
+        let guarded: Vec<String> = tmux_attach_lines()
+            .into_iter()
+            .filter(|line| line.contains("| grep -q ") && !line.contains("| grep -q ':Tc'"))
+            .collect();
+        assert_eq!(
+            ts_string_array(&source, "TETHRA_TMUX_ATTACH"),
+            guarded,
+            "{FIX}: lines before an attach"
         );
     }
 

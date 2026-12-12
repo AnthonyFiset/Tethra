@@ -1,5 +1,10 @@
 import type { AgentSpecDto } from "../lib/ipc";
-import { TETHRA_TMUX_CONF, TETHRA_TMUX_SOCKET } from "./tmuxConf";
+import {
+  TETHRA_TMUX_ATTACH,
+  TETHRA_TMUX_CONF,
+  TETHRA_TMUX_CONF_NEW,
+  TETHRA_TMUX_SOCKET,
+} from "./tmuxConf";
 
 /** Escape a value for single-quoted POSIX shell use. */
 export function shellSingleQuote(value: string): string {
@@ -192,7 +197,15 @@ export function projectLaunchScript(options: {
     `if command -v tmux >/dev/null 2>&1; then `,
     `_tethra_tmux_conf=$(mktemp "\${TMPDIR:-/tmp}/tethra-tmux.XXXXXX") || exit 1`,
     ...addToConf(TETHRA_TMUX_CONF),
-    `${tmux} -f "$_tethra_tmux_conf" new-session -A -s ${sessionQ} -c "$_tethra_dir" -- ${inner}`,
+    // A host tab or an earlier release may have started the server, and a
+    // server reads its file once: load the same settings into the one that
+    // runs. Without a running server this does nothing.
+    `${tmux} source-file "$_tethra_tmux_conf" >/dev/null 2>&1 || true`,
+    ...TETHRA_TMUX_ATTACH,
+    ...addToConf(TETHRA_TMUX_CONF_NEW),
+    // -u: the app's terminal is UTF-8 whatever locale the shell has. Without
+    // it a host with none makes tmux print `_` for every other character.
+    `${tmux} -u -f "$_tethra_tmux_conf" new-session -A -s ${sessionQ} -c "$_tethra_dir" -- ${inner}`,
     `rm -f "$_tethra_tmux_conf"`,
     `elif command -v zellij >/dev/null 2>&1; then `,
     `cd "$_tethra_dir" && zellij attach -c ${sessionQ} -- ${inner}`,

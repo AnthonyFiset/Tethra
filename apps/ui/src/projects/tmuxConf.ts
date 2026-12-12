@@ -1,4 +1,18 @@
-/** Minimal tmux config for Tethra-managed agent sessions (`-L tethra -f …`). */
+// The settings of the hidden tmux server, as project tabs apply them.
+//
+// Host tabs and project tabs share one server, and whichever opens first
+// starts it. Both must therefore give it the same settings: the ones below
+// are written out from TMUX_SERVER_OPTIONS in
+// crates/core/src/terminal/shell_integration.rs, where each has its reason.
+// A test there reads this file as text and fails when the two differ, so
+// change a setting there first and copy the line it prints here; and keep
+// the arrays to plain string literals, one per line.
+
+/**
+ * The configuration file, all but the lines of TETHRA_TMUX_CONF_NEW. A new
+ * server starts with it, and one that is already running loads it: each line
+ * can be run again without adding anything.
+ */
 export const TETHRA_TMUX_CONF = [
   "set -g status off",
   "set -g allow-passthrough on",
@@ -7,19 +21,35 @@ export const TETHRA_TMUX_CONF = [
   "set -g focus-events on",
   "setw -g aggressive-resize on",
   'set -g default-terminal "tmux-256color"',
-  'set -ga terminal-overrides ",*256col*:Tc"',
   "set -g history-limit 100000",
-  // Enable extended-keys (Shift+Enter / CSI u) on tmux 3.2+ without failing on older servers.
   "run-shell -b 'tmux -L tethra set -s extended-keys on 2>/dev/null || true'",
-  // Detached attention: bell + silence → alert hooks write ~/.tethra/alerts/<session>.
   "setw -g monitor-bell on",
-  "setw -g monitor-silence 30",
   "set -g visual-bell off",
   "set -g bell-action any",
-  "set -g silence-action any",
-  // Idempotent: same command each load; does not stack duplicates.
+  "set -g silence-action none",
+  "run-shell -b 'tmux -L tethra set -g prefix None \\; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \\; bind-key C-b send-prefix 2>/dev/null || true'",
+  // The project tabs' own: notes for the app about a session in the
+  // background, in ~/.tethra/alerts/<session>.
   "set-hook -g alert-bell 'run-shell \"mkdir -p \\\"$HOME/.tethra/alerts\\\"; printf bell > \\\"$HOME/.tethra/alerts/#{session_name}\\\"\"'",
   "set-hook -g alert-silence 'run-shell \"mkdir -p \\\"$HOME/.tethra/alerts\\\"; printf silence > \\\"$HOME/.tethra/alerts/#{session_name}\\\"\"'",
+];
+
+/**
+ * The rest of the configuration file, for a new server only: these append to
+ * a list, which would grow by them each time the file is loaded.
+ */
+export const TETHRA_TMUX_CONF_NEW = [
+  'set -ga terminal-overrides ",*256col*:Tc"',
+  'set -ga terminal-overrides ",*:smcup@:rmcup@"',
+];
+
+/**
+ * Shell lines for the value of that list a running server can lack: a
+ * project tab of release 0.5.1 started it without. The other value was in
+ * the file of every release.
+ */
+export const TETHRA_TMUX_ATTACH = [
+  "tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'smcup@' || tmux -L tethra set -ga terminal-overrides \",*:smcup@:rmcup@\" 2>/dev/null || true",
 ];
 
 /** Dedicated socket so we never fight the user's default tmux server. */
