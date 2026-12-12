@@ -21,6 +21,7 @@ import {
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
 } from "./blockOverlay";
+import { LinkConfirmDialog } from "./LinkConfirmDialog";
 import { PasteConfirmDialog } from "./PasteConfirmDialog";
 import { withholdKeyboard } from "./inject";
 import { middleClickPastes, pasteText } from "./paste";
@@ -305,11 +306,12 @@ export function TerminalView({
   return (
     <>
       {surface}
-      {/* A dialog of the app's own, above everything: both engines ask here.
-          It stands beside the surface because React hands every event in a
+      {/* Dialogs of the app's own, above everything: both engines ask here.
+          They stand beside the surface because React hands every event in a
           dialog to the elements that hold it. Inside, a right-click on the
           text of the question opened the terminal's menu over it. */}
       <PasteConfirmDialog sessionId={sessionId} visible={visible} active={active} />
+      <LinkConfirmDialog sessionId={sessionId} visible={visible} active={active} />
     </>
   );
 }

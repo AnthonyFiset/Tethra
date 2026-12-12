@@ -5,8 +5,10 @@ import { test, type TestContext } from "node:test";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server.browser";
 
+import { LinkConfirmDialog } from "../LinkConfirmDialog";
 import { PasteConfirmDialog } from "../PasteConfirmDialog";
 import { TerminalView } from "../TerminalView";
+import { cancelLinkQuestion, openTerminalLink } from "../links";
 import { disposeNativeMetalSession, registerNativeMetalSession } from "../nativeMetal";
 import { pushNotice } from "../notices";
 import { askBeforeWriting, cancelPasteQuestion } from "../paste";
@@ -91,7 +93,7 @@ function elementsIn(node: ReactNode): AnyElement[] {
   return [element, ...elementsIn(element.props.children)];
 }
 
-test("the question about a paste stands beside the surface, so a click in it is not one on the terminal", (t) => {
+test("the questions stand beside the surface, so a click in one is not one on the terminal", (t) => {
   for (const [visible, active] of [[true, true], [true, false], [false, false]]) {
     const view = { color: "transparent", visible, active };
     const all = elementsIn(tree(TerminalView, { sessionId: xtermSession(t), ...view }));
@@ -100,11 +102,13 @@ test("the question about a paste stands beside the surface, so a click in it is 
 
     // React hands what happens in a dialog to the elements that hold it in
     // the tree, wherever on the page the dialog is drawn.
-    const questions = all.filter((element) => element.type === PasteConfirmDialog);
-    assert.equal(questions.length, 1);
-    assert.ok(!elementsIn(surface).includes(questions[0]), "the surface does not hold the question");
-    assert.equal(questions[0].props.visible, visible, "and the question knows whether its terminal is on screen");
-    assert.equal(questions[0].props.active, active, "and whether it is the one in use");
+    for (const Question of [PasteConfirmDialog, LinkConfirmDialog]) {
+      const questions = all.filter((element) => element.type === Question);
+      assert.equal(questions.length, 1);
+      assert.ok(!elementsIn(surface).includes(questions[0]), "the surface does not hold the question");
+      assert.equal(questions[0].props.visible, visible, "and the question knows whether its terminal is on screen");
+      assert.equal(questions[0].props.active, active, "and whether it is the one in use");
+    }
   }
 });
 
@@ -130,4 +134,17 @@ test("a question is drawn only while the terminal it is about is on screen", asy
   cancelPasteQuestion(sessionId);
   assert.deepEqual(await answer, { go: false });
   assert.equal(tree(PasteConfirmDialog, { sessionId, visible: true, active: true }), null);
+});
+
+test("the question about a link, too, is drawn only while its terminal is on screen", (t) => {
+  const sessionId = xtermSession(t);
+  const shown = (place: { visible: boolean; active: boolean }): ReactNode =>
+    tree(LinkConfirmDialog, { sessionId, ...place });
+  assert.equal(shown({ visible: true, active: true }), null, "nothing is asked yet");
+  openTerminalLink("https://someone@example.com/", { sessionId });
+  assert.equal(shown({ visible: false, active: false }), null);
+  assert.ok(isValidElement(shown({ visible: true, active: true })));
+  assert.ok(isValidElement(shown({ visible: true, active: false })));
+  cancelLinkQuestion(sessionId);
+  assert.equal(shown({ visible: true, active: true }), null);
 });

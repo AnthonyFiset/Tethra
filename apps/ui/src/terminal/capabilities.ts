@@ -50,7 +50,7 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
   optionKey: true,
   osc52: true,
   confirmPaste: true,
-  linkOpen: false,
+  linkOpen: true,
   bell: false,
   screenReaderMode: false,
   kittyKeyboard: false,

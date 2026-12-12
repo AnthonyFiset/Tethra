@@ -12,6 +12,7 @@ import { getPref, setPref, type PrefValue } from "../lib/prefs";
 import { installOsc52 } from "./clipboardPolicy";
 import type { InputLane } from "./inputLane";
 import { installKeys } from "./keys";
+import { installLinks } from "./links";
 import { dismissNotice, installNotices, pushNotice, type NoticeInput } from "./notices";
 import { installPaste } from "./paste";
 import {
@@ -115,6 +116,7 @@ const FEATURES: Array<(ctx: FeatureContext) => void> = [
   installOsc52,
   installPaste,
   installKeys,
+  installLinks,
 ];
 
 /** Install every feature on a new terminal and return the context they share. */
