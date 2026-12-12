@@ -195,9 +195,20 @@ try {
     limits.ready,
   );
   const natural = { cols: term.cols, rows: term.rows };
-  // A recording made at another size is replayed at its own size; the end of
-  // the replay checks that the size held.
-  if (term.cols !== scenario.cols || term.rows !== scenario.rows) term.resize(scenario.cols, scenario.rows);
+  // The app fits the terminal to its pane, and fits it again when the pane
+  // changes: a full-screen program hides the input box and gets its rows for a
+  // time. A recording made at another size than the pane has is replayed at its
+  // own: whatever the app sets is moved by the difference, so the terminal
+  // grows and shrinks as it does in the app and comes back to the size the
+  // bytes were drawn for. The end of the replay checks that it did.
+  const setSize = term.resize.bind(term);
+  term.resize = (cols, rows) => {
+    setSize(Math.max(2, cols - natural.cols + scenario.cols), Math.max(1, rows - natural.rows + scenario.rows));
+    // Who fits the terminal clears the picture first and counts on the new size
+    // to draw it again; moved, the size may be the one the terminal has.
+    term.refresh(0, term.rows - 1);
+  };
+  term.resize(natural.cols, natural.rows);
   report.term = { natural, cols: term.cols, rows: term.rows };
 
   const tap = tapShellInput(term);

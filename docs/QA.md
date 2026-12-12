@@ -245,6 +245,9 @@ listed in `scripts/replay/scenario.mjs`) and `expect`, then run `capture`
 on it and read `show` before committing. `capture` names what is wrong with
 the file before it starts a shell. Prompts in fixtures spell `rig@rig` out:
 zsh and bash read the login name from the system, not from the environment.
+The size is free: a replay keeps the terminal at the recorded one, whatever
+the pane has, and lets a full-screen program have the rows of the input box
+on top, as the app does.
 
 **After a change to the shell hooks**, record everything again with the one
 command `node scripts/replay.mjs capture --all`, read the diff, and run the
