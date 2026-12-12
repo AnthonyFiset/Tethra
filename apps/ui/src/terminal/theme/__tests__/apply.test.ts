@@ -592,11 +592,13 @@ test("matches that are marked take the colours of the new theme by themselves", 
 
   choice.id = "paper";
   appearance.refresh();
+  const { search: found } = resolveTheme(PAPER);
   // The addon waits a fifth of a second after a write before it looks again.
-  await new Promise((done) => setTimeout(done, 400));
+  for (let i = 0; i < 100 && drawnMatches(terminal)[0]?.fill === before[0].fill; i += 1) {
+    await new Promise((done) => setTimeout(done, 50));
+  }
   // Which match is the active one depends on the selection, which a terminal
   // that is not open does not have: only the colours are looked at.
-  const { search: found } = resolveTheme(PAPER);
   assert.deepEqual(
     drawnMatches(terminal).map(({ fill, text }) => ({ fill, text })),
     before.map(({ layer }) =>

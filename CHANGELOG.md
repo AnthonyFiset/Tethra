@@ -91,6 +91,7 @@
 - **A tab says what became of its session:** a connection that fails keeps its tab and says what went wrong and what helps, with "Try again" and "Edit host". One that is lost is tried again after 1, 2, 5, 10, 20 and 30 seconds, with a countdown and "Connect now", and what was on the screen stays readable meanwhile. A persistent session that was detached can be reattached or ended.
 - **Two new hosts at once:** the question about an unknown host key waits for the one before it and names its host. The second one used to take the place of the first while it was being read.
 - **Cmd+W closes one tab,** and none behind an open dialog.
+- **Nothing happens to a terminal you cannot see:** with the overview or a dialog in front, Cmd+V pasted into the tab behind it, and "Clear" and "Re-run last command" acted on it.
 - **A closed tab can be taken back:** Shift+Cmd+T, or "Reopen" in the notice, brings it back for ten seconds, with the same shell, place and scrollback. New Local Tab, which had that key, is now Shift+Cmd+N.
 - **Closing a tab asks when something runs in it.** On a host with tmux the program can go on without the tab, and the host's card lists what is kept there, to come back to or to end. A shell at its prompt is ended with its tab: it used to stay on the host for good. Settings can answer the question once for all.
 - **Tabs of one computer can be told apart:** beside its name the list shows what runs in a tab, in the words of the program if it has a title, and at the prompt the directory it is in.
