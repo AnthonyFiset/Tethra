@@ -1314,7 +1314,9 @@ export type NativeTerminalUiEvent =
   | { kind: "resized"; sessionId: string; cols: number; rows: number }
   | { kind: "cwd"; sessionId: string; cwd: string }
   | { kind: "gitBranch"; sessionId: string; branch: string }
-  | { kind: "action"; sessionId: string; action: NativeTerminalAction };
+  | { kind: "action"; sessionId: string; action: NativeTerminalAction }
+  /** The session's view stopped drawing; its terminal state is intact. */
+  | { kind: "renderFault"; sessionId: string };
 
 export function openTerminal(
   hostId: string,
