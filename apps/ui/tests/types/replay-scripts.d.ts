@@ -81,3 +81,41 @@ declare module "*/scripts/lib/app-driver.mjs" {
   }>;
   export function callApp(options: { port: number; token: string; name: string; js?: string }): Promise<Answer>;
 }
+
+declare module "*/scripts/glyph-rig/png.mjs" {
+  export interface Picture {
+    width: number;
+    height: number;
+    channels: number;
+    data: Uint8Array;
+  }
+  export function readPng(bytes: Buffer): Picture;
+}
+
+declare module "*/scripts/glyph-rig/measure.mjs" {
+  export interface Picture {
+    width: number;
+    height: number;
+    channels: number;
+    data: Uint8Array;
+  }
+  export interface Report {
+    dpr: number;
+    ink: [number, number];
+    family: string;
+    shots: Record<string, unknown>;
+  }
+  export interface Measured {
+    shot: string;
+    what: string;
+    value: unknown;
+    limit: string;
+    ok: boolean;
+  }
+  type Measure = (report: Report, pictures: Record<string, Picture>) => Measured[];
+  export const measureCaps: Measure;
+  export const measureColumns: Measure;
+  export const measureBoxes: Measure;
+  export function measureDirections(report: Report): Measured[];
+  export function measureColours(report: Report): Measured[];
+}

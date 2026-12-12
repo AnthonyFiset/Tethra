@@ -1,0 +1,146 @@
+{
+  "format": 1,
+  "name": "appearance-glyphs",
+  "covers": [
+    "appearance"
+  ],
+  "shell": "zsh",
+  "via": "direct",
+  "fixture": "programs",
+  "cols": 120,
+  "rows": 30,
+  "markKey": "000102030405060708090a0b0c0d0e0f",
+  "captured": {
+    "zsh": "5.9",
+    "bash": null,
+    "tmux": null,
+    "os": "macOS 27.0.1",
+    "integration": "d81f23e18d3546dcd4dc2c7fd719437c5c842371"
+  },
+  "expect": {
+    "status": "required",
+    "commands": [
+      "glyphs",
+      "echo on"
+    ],
+    "exits": [
+      0,
+      0
+    ],
+    "checks": [
+      "box-mirror",
+      "keys-sent",
+      "tui-owns-screen",
+      "screen-text",
+      "headers-match",
+      "no-raw-prompt",
+      "no-output-cover",
+      "audit-end"
+    ],
+    "screen": [
+      {
+        "snap": "the sheet",
+        "row": 0,
+        "text": "┌──────────┐  ┏━━━━━━━━━━┓  ╔══════════╗  ╭──────────╮  ├── src      ┌─┬─┐ ╔═╦═╗ ┏━┳━┓ ╒═╤═╕ ╓─╥─╖"
+      },
+      {
+        "snap": "the sheet",
+        "row": 1,
+        "text": "│ light    │  ┃ heavy    ┃  ║ double   ║  │ rounded  │  │   ├── a.rs │ │ │ ║ ║ ║ ┃ ┃ ┃ │ │ │ ║ ║ ║"
+      },
+      {
+        "snap": "the sheet",
+        "row": 2,
+        "text": "│          │  ┃          ┃  ║          ║  │          │  │   └── b.rs ├─┼─┤ ╠═╬═╣ ┣━╋━┫ ╞═╪═╡ ╟─╫─╢"
+      },
+      {
+        "snap": "the sheet",
+        "row": 3,
+        "text": "│          │  ┃          ┃  ║          ║  │          │  └── README   │ │ │ ║ ║ ║ ┃ ┃ ┃ │ │ │ ║ ║ ║"
+      },
+      {
+        "snap": "the sheet",
+        "row": 4,
+        "text": "└──────────┘  ┗━━━━━━━━━━┛  ╚══════════╝  ╰──────────╯               └─┴─┘ ╚═╩═╝ ┗━┻━┛ ╘═╧═╛ ╙─╨─╜"
+      },
+      {
+        "snap": "the sheet",
+        "row": 5,
+        "text": "████████  ▀▀▀▀▄▄▄▄  ░░▒▒▓▓  ▁▂▃▄▅▆▇█  ┄┄┄┄ ┅┅┅┅ ┈┈┈┈ ╌╌╌╌ ╍╍╍╍  ┆ ┇ ┊ ╎ ╏  ╱╲╳╱╲╳"
+      },
+      {
+        "snap": "the sheet",
+        "row": 6,
+        "text": "████████  ▌▌▐▐▌▌▐▐  ░░▒▒▓▓  █▇▆▅▄▃▂▁  ▏▎▍▌▋▊▉█ ▔▁▕▏ ▖▗▘▙▚▛▜▝▞▟  ┆ ┇ ┊ ╎ ╏  ╲╱╳╲╱╳"
+      },
+      {
+        "snap": "the sheet",
+        "row": 7,
+        "text": " main   src  ui     ok   zsh           "
+      },
+      {
+        "snap": "the sheet",
+        "row": 8,
+        "text": "┌──────────┐ dim ────────────  ┌──────────┐ bold ───  ┌──────┐ italic │ ██"
+      },
+      {
+        "snap": "the sheet",
+        "row": 9,
+        "text": "└──────────┘ dim ████████      └──────────┘ bold ███  └──────┘ italic │ ██"
+      },
+      {
+        "snap": "the next command",
+        "excludes": "rounded"
+      }
+    ]
+  },
+  "recipe": [
+    {"type":"glyphs"},
+    {"enter":true,"until":"alic │ ██","snap":"the sheet","box":null},
+    {"pty":"q","until":"prompt","snap":"the sheet is gone"},
+    {"type":"echo on"},
+    {"enter":true,"snap":"the next command"}
+  ],
+  "scrub": {
+    "version": 1,
+    "digest": "sha256:d7c6dedd2389353e3293a5b45edf269069a08b54f5d9fe9ed66ff9de0c366a16"
+  },
+  "events": [
+    {"at":168,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":false}},
+    {"at":210,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":true}},
+    {"at":210,"event":{"detached":false,"kind":"branch","name":null,"verified":true}},
+    {"at":234,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":true,"shell":"zsh","version":2},"kind":"block","phase":"promptStart"}},
+    {"at":272,"event":{"command":null,"exit_code":null,"integration":null,"kind":"block","phase":"commandStart"}},
+    {"at":338,"event":{"command":{"late":false,"partial":false,"text":"glyphs","truncated":false},"exit_code":null,"integration":null,"kind":"block","phase":"outputStart"}},
+    {"at":2573,"event":{"command":null,"exit_code":0,"integration":null,"kind":"block","phase":"commandEnd"}},
+    {"at":2639,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":true}},
+    {"at":2639,"event":{"detached":false,"kind":"branch","name":null,"verified":true}},
+    {"at":2663,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":true,"shell":"zsh","version":2},"kind":"block","phase":"promptStart"}},
+    {"at":2701,"event":{"command":null,"exit_code":null,"integration":null,"kind":"block","phase":"commandStart"}},
+    {"at":2771,"event":{"command":{"late":false,"partial":false,"text":"echo on","truncated":false},"exit_code":null,"integration":null,"kind":"block","phase":"outputStart"}},
+    {"at":3019,"event":{"command":null,"exit_code":0,"integration":null,"kind":"block","phase":"commandEnd"}},
+    {"at":3085,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":true}},
+    {"at":3085,"event":{"detached":false,"kind":"branch","name":null,"verified":true}},
+    {"at":3109,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":true,"shell":"zsh","version":2},"kind":"block","phase":"promptStart"}},
+    {"at":3147,"event":{"command":null,"exit_code":null,"integration":null,"kind":"block","phase":"commandStart"}}
+  ],
+  "steps": [
+    {"label":"startup","key":null,"sent":"","wait":{"until":"\\]133;B(?:;[^\\x07\\x1b]*)?(?:\\x07|\\x1b\\\\)","quiet":300,"max":15000},"box":"","snap":null,"action":null,"out":"G1sxbRtbN20lG1syN20bWzFtG1swbSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgDSANG103O2ZpbGU6Ly9yaWcvaG9tZS9yaWcHG10xMzM7RztrPTAwMDEwMjAzMDQwNTA2MDcwODA5MGEwYjBjMGQwZTBmO249MDAwMDI0O2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGY7O2N3ZD1maWxlOi8vcmlnL2hvbWUvcmlnO2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGYHG10xMzM7QTt2PTI7c2g9enNoO2JwPTE7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZgcNG1swbRtbMjdtG1syNG0bW0pyaWdAcmlnIH4gJSAbXTEzMztCO2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGYHG1tLG1s/MjAwNGg="},
+    {"label":"key \"g\"","key":{"key":"g"},"sent":"Zw==","wait":{"quiet":60,"first":400,"max":4000},"box":"g","snap":null,"action":null,"out":"Zw=="},
+    {"label":"key \"l\"","key":{"key":"l"},"sent":"bA==","wait":{"quiet":60,"first":400,"max":4000},"box":"gl","snap":null,"action":null,"out":"CGds"},
+    {"label":"key \"y\"","key":{"key":"y"},"sent":"eQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"gly","snap":null,"action":null,"out":"eQ=="},
+    {"label":"key \"p\"","key":{"key":"p"},"sent":"cA==","wait":{"quiet":60,"first":400,"max":4000},"box":"glyp","snap":null,"action":null,"out":"cA=="},
+    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":"glyph","snap":null,"action":null,"out":"aA=="},
+    {"label":"key \"s\"","key":{"key":"s"},"sent":"cw==","wait":{"quiet":60,"first":400,"max":4000},"box":"glyphs","snap":null,"action":null,"out":"cw=="},
+    {"label":"Enter","key":{"key":"Enter"},"sent":"DQ==","wait":{"until":"alic │ ██","quiet":250,"max":10000},"box":null,"snap":"the sheet","action":null,"out":"G1s/MjAwNGwNDQobXTEzMztDO2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGY7bj0wMDAwMTg7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZjtjbWRsaW5lX3VybD1nbHlwaHM7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZgcbWz8xMDQ5aBtbPzI1bBtbSOKUjOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUkCAg4pSP4pSB4pSB4pSB4pSB4pSB4pSB4pSB4pSB4pSB4pSB4pSTICDilZTilZDilZDilZDilZDilZDilZDilZDilZDilZDilZDilZcgIOKVreKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKVriAg4pSc4pSA4pSAIHNyYyAgICAgIOKUjOKUgOKUrOKUgOKUkCDilZTilZDilabilZDilZcg4pSP4pSB4pSz4pSB4pSTIOKVkuKVkOKVpOKVkOKVlSDilZPilIDilaXilIDilZYNCuKUgiBsaWdodCAgICDilIIgIOKUgyBoZWF2eSAgICDilIMgIOKVkSBkb3VibGUgICDilZEgIOKUgiByb3VuZGVkICDilIIgIOKUgiAgIOKUnOKUgOKUgCBhLnJzIOKUgiDilIIg4pSCIOKVkSDilZEg4pWRIOKUgyDilIMg4pSDIOKUgiDilIIg4pSCIOKVkSDilZEg4pWRDQrilIIgICAgICAgICAg4pSCICDilIMgICAgICAgICAg4pSDICDilZEgICAgICAgICAg4pWRICDilIIgICAgICAgICAg4pSCICDilIIgICDilJTilIDilIAgYi5ycyDilJzilIDilLzilIDilKQg4pWg4pWQ4pWs4pWQ4pWjIOKUo+KUgeKVi+KUgeKUqyDilZ7ilZDilarilZDilaEg4pWf4pSA4pWr4pSA4pWiDQrilIIgICAgICAgICAg4pSCICDilIMgICAgICAgICAg4pSDICDilZEgICAgICAgICAg4pWRICDilIIgICAgICAgICAg4pSCICDilJTilIDilIAgUkVBRE1FICAg4pSCIOKUgiDilIIg4pWRIOKVkSDilZEg4pSDIOKUgyDilIMg4pSCIOKUgiDilIIg4pWRIOKVkSDilZENCuKUlOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUmCAg4pSX4pSB4pSB4pSB4pSB4pSB4pSB4pSB4pSB4pSB4pSB4pSbICDilZrilZDilZDilZDilZDilZDilZDilZDilZDilZDilZDilZ0gIOKVsOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKVryAgICAgICAgICAgICAgIOKUlOKUgOKUtOKUgOKUmCDilZrilZDilanilZDilZ0g4pSX4pSB4pS74pSB4pSbIOKVmOKVkOKVp+KVkOKVmyDilZnilIDilajilIDilZwNCuKWiOKWiOKWiOKWiOKWiOKWiOKWiOKWiCAg4paA4paA4paA4paA4paE4paE4paE4paEICDilpHilpHilpLilpLilpPilpMgIOKWgeKWguKWg+KWhOKWheKWhuKWh+KWiCAg4pSE4pSE4pSE4pSEIOKUheKUheKUheKUhSDilIjilIjilIjilIgg4pWM4pWM4pWM4pWMIOKVjeKVjeKVjeKVjSAg4pSGIOKUhyDilIog4pWOIOKVjyAg4pWx4pWy4pWz4pWx4pWy4pWzDQrilojilojilojilojilojilojilojiloggIOKWjOKWjOKWkOKWkOKWjOKWjOKWkOKWkCAg4paR4paR4paS4paS4paT4paTICDilojilofilobiloXiloTiloPiloLiloEgIOKWj+KWjuKWjeKWjOKWi+KWiuKWieKWiCDilpTiloHilpXilo8g4paW4paX4paY4paZ4paa4pab4pac4pad4pae4pafICDilIYg4pSHIOKUiiDilY4g4pWPICDilbLilbHilbPilbLilbHilbMNChtbNDQ7OTdtIG1haW4gG1swOzM0OzEwMG3ugrAbWzk3OzEwMG0g7oKgIHNyYyDugrEgdWkgG1swOzkwbe6CsBtbMG0gICAbWzMybe6CshtbMzA7NDJtIG9rIBtbMDszMm3ugrAbWzBtIBtbMzVt7oK2G1s5Nzs0NW0genNoIBtbMDszNW3ugrQbWzBtICDugqAg7oKhIO6CoiDugqMgIO6CsSDugrMg7oK1IO6Ctw0KG1sybeKUjOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUkCBkaW0g4pSA4pSA4pSA4pSA4pSA4pSA4pSA4pSA4pSA4pSA4pSA4pSAG1swbSAgG1sxbeKUjOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUkCBib2xkIOKUgOKUgOKUgBtbMG0gIBtbM23ilIzilIDilIDilIDilIDilIDilIDilJAgaXRhbGljIOKUgiDilojilogbWzBtDQobWzJt4pSU4pSA4pSA4pSA4pSA4pSA4pSA4pSA4pSA4pSA4pSA4pSYIGRpbSDilojilojilojilojilojilojilojilogbWzBtICAgICAgG1sxbeKUlOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUgOKUmCBib2xkIOKWiOKWiOKWiBtbMG0gIBtbM23ilJTilIDilIDilIDilIDilIDilIDilJggaXRhbGljIOKUgiDilojilogbWzBtDQo="},
+    {"label":"to the shell \"q\"","key":null,"sent":"cQ==","wait":{"quiet":150,"first":600,"max":6000,"until":"\\]133;B(?:;[^\\x07\\x1b]*)?(?:\\x07|\\x1b\\\\)"},"box":null,"snap":"the sheet is gone","action":null,"out":"G1s/MjVoG1s/MTA0OWwbWzFtG1s3bSUbWzI3bRtbMW0bWzBtICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICANIA0bWzBtG1s/MjVoG1s/MTAwMGwbWz8xMDAybBtbPzEwMDNsG1s/MTAwNmwbWz8xMDE1bBtbPzEwMDRsG1s/MjAwNGwbWz40bRtbPHUbWz8yMDI2bBs3G1tyGzgbXTEzMztEOzA7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZgcbXTc7ZmlsZTovL3JpZy9ob21lL3JpZwcbXTEzMztHO2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGY7bj0wMDAwMjQ7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZjs7Y3dkPWZpbGU6Ly9yaWcvaG9tZS9yaWc7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZgcbXTEzMztBO3Y9MjtzaD16c2g7YnA9MTtrPTAwMDEwMjAzMDQwNTA2MDcwODA5MGEwYjBjMGQwZTBmBw0bWzBtG1syN20bWzI0bRtbSnJpZ0ByaWcgfiAlIBtdMTMzO0I7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZgcbW0sbWz8yMDA0aA=="},
+    {"label":"key \"e\"","key":{"key":"e"},"sent":"ZQ==","wait":{"quiet":60,"first":400,"max":4000},"box":null,"snap":null,"action":null,"out":"ZQ=="},
+    {"label":"key \"c\"","key":{"key":"c"},"sent":"Yw==","wait":{"quiet":60,"first":400,"max":4000},"box":null,"snap":null,"action":null,"out":"CGVj"},
+    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":null,"snap":null,"action":null,"out":"aA=="},
+    {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":null,"snap":null,"action":null,"out":"bw=="},
+    {"label":"key \" \"","key":{"key":" "},"sent":"IA==","wait":{"quiet":60,"first":400,"max":4000},"box":null,"snap":null,"action":null,"out":"IA=="},
+    {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":null,"snap":null,"action":null,"out":"bw=="},
+    {"label":"key \"n\"","key":{"key":"n"},"sent":"bg==","wait":{"quiet":60,"first":400,"max":4000},"box":null,"snap":null,"action":null,"out":"bg=="},
+    {"label":"Enter","key":{"key":"Enter"},"sent":"DQ==","wait":{"until":"\\]133;B(?:;[^\\x07\\x1b]*)?(?:\\x07|\\x1b\\\\)","quiet":250,"max":10000},"box":"","snap":"the next command","action":null,"out":"G1s/MjAwNGwNDQobXTEzMztDO2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGY7bj0wMDAwMjE7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZjtjbWRsaW5lX3VybD1lY2hvJTIwb247az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZgdvbg0KG1sxbRtbN20lG1syN20bWzFtG1swbSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgDSANG1swbRtbPzI1aBtbPzEwMDBsG1s/MTAwMmwbWz8xMDAzbBtbPzEwMDZsG1s/MTAxNWwbWz8xMDA0bBtbPzIwMDRsG1s+NG0bWzx1G1s/MjAyNmwbNxtbchs4G10xMzM7RDswO2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGYHG103O2ZpbGU6Ly9yaWcvaG9tZS9yaWcHG10xMzM7RztrPTAwMDEwMjAzMDQwNTA2MDcwODA5MGEwYjBjMGQwZTBmO249MDAwMDI0O2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGY7O2N3ZD1maWxlOi8vcmlnL2hvbWUvcmlnO2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGYHG10xMzM7QTt2PTI7c2g9enNoO2JwPTE7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZgcNG1swbRtbMjdtG1syNG0bW0pyaWdAcmlnIH4gJSAbXTEzMztCO2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGYHG1tLG1s/MjAwNGg="}
+  ]
+}

@@ -85,6 +85,14 @@ async function stop(child) {
 
 // ------------------------------------------------------------ the page server
 
+/** Stops every process this command started that has not ended. */
+export async function stopAll() {
+  for (let round = 0; round < 3 && running.size > 0; round += 1) {
+    for (const child of [...running]) await stop(child);
+  }
+  for (const child of running) console.log(`replay: process ${child.pid} did not stop`);
+}
+
 async function answers(url) {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
@@ -95,7 +103,7 @@ async function answers(url) {
 }
 
 /** A port on 127.0.0.1 that nothing listens on right now. */
-function freePort() {
+export function freePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.once("error", reject);
@@ -113,7 +121,7 @@ function freePort() {
  *           mid-run
  *   dev     the dev server, for working on the UI and the harness together
  */
-async function startServer(port, mode, dist) {
+export async function startServer(port, mode, dist) {
   const url = `http://127.0.0.1:${port}/`;
   if (await answers(url)) {
     throw new Error(`something already answers on ${url}; pass it with --url or choose another --port`);
@@ -151,7 +159,7 @@ async function startServer(port, mode, dist) {
 
 // ------------------------------------------------------------ WebKit
 
-function webkitProbe() {
+export function webkitProbe() {
   if (process.platform !== "darwin") return { skip: "WebKit runs on macOS only" };
   if (spawnSync("swiftc", ["--version"], { stdio: "ignore" }).status !== 0) return { skip: "swiftc is not installed" };
   const dir = path.join(path.dirname(workDir()), "bin");
@@ -178,13 +186,13 @@ function webkitProbe() {
   return { binary };
 }
 
-function webkitEngine(binary) {
+export function webkitEngine(binary, environment = {}) {
   return {
     name: "webkit",
     async run(url, script, argFile, resultFile, pictureFile) {
       rmSync(resultFile, { force: true });
       const child = start(binary, [url, script, argFile, resultFile, pictureFile], {
-        env: { ...process.env, REPLAY_PROBE_TIMEOUT: String(SCENARIO_LIMIT_MS / 1000) },
+        env: { ...process.env, REPLAY_PROBE_TIMEOUT: String(SCENARIO_LIMIT_MS / 1000), ...environment },
         stdio: ["ignore", "pipe", "pipe"],
       });
       let log = "";
@@ -519,10 +527,7 @@ export async function commandRun(args) {
     (ended ??= (async () => {
       stopping = true;
       for (const engine of engines) await engine.close().catch(() => {});
-      for (let round = 0; round < 3 && running.size > 0; round += 1) {
-        for (const child of [...running]) await stop(child);
-      }
-      for (const child of running) console.log(`replay: process ${child.pid} did not stop`);
+      await stopAll();
       rmSync(own, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     })());
   for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {

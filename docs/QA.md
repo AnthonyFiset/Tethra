@@ -504,6 +504,47 @@ and DOM state (`window.__tethraTermDebug(window.__tethraLastSession())`
 exposes `mirror` and `blockState`), never on screenshot pixels of the
 terminal area: xterm's WebGL canvas screenshots black in headless captures.
 
+## 1c. Glyphs, measured (WebKit, on demand)
+
+Whether lines join from row to row, whether a column is straight and whether a
+separator has a seam can only be seen in the pixels WebKit draws. After a change
+to the terminal's font, its stylesheet, its renderer or xterm itself:
+
+```bash
+node scripts/glyph-rig/rig.mjs            # about five minutes
+node scripts/glyph-rig/rig.mjs --quick    # two font sizes, about 90 seconds
+node scripts/glyph-rig/rig.mjs columns    # one sheet: joins caps columns boxes directions colours
+```
+
+It writes sheets of glyphs into the mock UI, has the WebKit of the replays take
+pictures at one and at two device pixels per pixel, and measures them:
+
+| Sheet | Wrong when |
+|---|---|
+| `joins` | a vertical line is broken anywhere; a line or a field of blocks is weaker at a join than in the middle of a cell (at 2x below 0.99 of its strength, at 1x below 0.95, blocks below 0.92); the cell at 12.5 px is not 7.5 x 17 |
+| `caps` | a Powerline separator meets its segment with a colour more than 10 of 255 off |
+| `columns` | a line in any column, at 29 sizes, stands elsewhere in one row than in another |
+| `boxes` | a corner of a wide box is more than 0.2 device pixels from its side |
+| `directions` | a border of a table with Hebrew or Arabic in it is not in its column (6 of 105 are allowed: slanted Arabic is wider than its cells) |
+| `colours` | text behind a border has another colour than text without one |
+
+It shows no window, needs macOS with Xcode's command line tools, and says so
+where they are missing (exit status 2). It is not a step of the gate. Pictures
+and measurements are in `target/dev/glyph-rig/` (`--out DIR` for another place).
+
+Numbers do not see everything: after such a change a person also looks at crops
+of the pictures at full size, one device pixel as one pixel or larger. In the
+real app, with the web inspector:
+
+- `document.fonts.check('12.5px "Tethra Blocks"', String.fromCodePoint(0x2502, 0xE0B0))`
+  is true.
+- `measureText` of U+E0B0 on a canvas whose font is `12.5px "Tethra Blocks"`
+  and nothing else has a width of 7.5.
+- A cell at 12.5 px and line height 1.0 is 7.5 x 17.
+
+The same sheet is the replay scenario `appearance-glyphs`, which holds the text
+of every row, not its pixels.
+
 ## 2. UI harness (automated, every UI change)
 
 ```bash

@@ -70,7 +70,7 @@ def exchange(fd, data, wait):
     pause = float(wait.get("pause", 0))
     limit = float(wait.get("max", 4000))
     until = wait.get("until")
-    pattern = re.compile(until.encode("latin-1")) if until else None
+    pattern = re.compile(until.encode("utf-8")) if until else None
     left = memoryview(data)
     buf = b""
     start = now_ms()
