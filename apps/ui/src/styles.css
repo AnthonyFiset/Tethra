@@ -8,14 +8,52 @@
 @source not "../tests";
 
 /*
- * Generated block-element face (scripts/gen-blocks-font.py) — leads the
- * terminal font stack so U+2580–259F fill the whole cell; every other glyph
- * falls through to the user's font. See terminalFontStack() in registry.ts.
+ * The generated glyph font (scripts/gen-blocks-font.py): box drawing, block
+ * elements and powerline shapes that join at every cell edge. It leads the
+ * terminal's font stack (terminalFontStack() in registry.ts); every other
+ * character falls through to the user's font.
+ *
+ * It is for the terminal's rows alone, which are cut off at their top and
+ * bottom. Lines and blocks are drawn far past both, so that they join at every
+ * line height; in any other text they cover the lines above and below. Text
+ * set like the terminal's has to leave this family out of its font list.
+ *
+ * Two faces, each for every weight: where a family has no face for bold or
+ * italic text, WebKit thickens or slants the glyphs itself, and lines no
+ * longer join. Both name the same file, so they load together. xterm measures
+ * a character where it first appears and keeps the width; an italic face that
+ * loads later would have the first italic text measured in another font.
+ *
+ * Neither may get a unicode-range. The first font of a stack whose range
+ * includes the space gives a row its height. Limited to its own characters,
+ * this font would leave that to the user's font, and the height of the cell
+ * would change with it.
  */
 @font-face {
   font-family: "Tethra Blocks";
   src: url("./assets/fonts/TethraBlocks.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 1 1000;
   font-display: block;
+}
+
+@font-face {
+  font-family: "Tethra Blocks";
+  src: url("./assets/fonts/TethraBlocks.ttf") format("truetype");
+  font-style: italic;
+  font-weight: 1 1000;
+  font-display: block;
+}
+
+/* How far in a row of the terminal begins: see .xterm-rows below. */
+:root {
+  --term-row-bias: 0.08px;
+}
+
+@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
+  :root {
+    --term-row-bias: 0.05px;
+  }
 }
 
 /*
@@ -123,6 +161,22 @@
     font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
     font-size: 12.5px;
     line-height: 1;
+  }
+
+  /* WebKit draws a glyph at a half of a device pixel, or at a third where that
+     is a whole CSS pixel, and rounds down to it. A cell that begins exactly on
+     one goes to the one before with the smallest error in adding up the widths,
+     and a vertical line jogs from row to row.
+
+     Cells are whole sixteenths of a CSS pixel wide (terminal/font/widths.ts).
+     WebKit makes this padding five 64ths of one, or three on a Retina display,
+     and every cell then begins at least a 64th past such a place. The errors
+     reach that far only at the end of a very long row.
+
+     It is on the rows and not on .xterm, whose padding the fit addon subtracts
+     before it counts columns. */
+  [data-terminal-surface] .xterm .xterm-rows > div {
+    padding-left: var(--term-row-bias);
   }
 
   [data-terminal-surface] .xterm-helper-textarea {
