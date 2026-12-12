@@ -24,7 +24,7 @@ use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Server, Session};
 use russh::{Channel, ChannelId, ChannelOpenFailure, Pty};
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, Notify, oneshot};
 
 use super::{HostStore, InMemoryHostStore, SessionManager, StaticAuthProvider};
 use crate::model::Host;
@@ -35,6 +35,7 @@ pub(crate) struct Seen {
     logins: AtomicUsize,
     channels: AtomicUsize,
     refused_channels: AtomicUsize,
+    closed_channels: AtomicUsize,
     cut_short: AtomicUsize,
     commands: Mutex<Vec<String>>,
 }
@@ -55,6 +56,12 @@ impl Seen {
         self.refused_channels.load(Ordering::SeqCst)
     }
 
+    /// Session channels the client has closed, by itself or in answer to the
+    /// server. One that was accepted and not closed still holds its place.
+    pub(crate) fn closed_channels(&self) -> usize {
+        self.closed_channels.load(Ordering::SeqCst)
+    }
+
     /// Commands whose channel the client closed while they were still running.
     pub(crate) fn cut_short(&self) -> usize {
         self.cut_short.load(Ordering::SeqCst)
@@ -70,17 +77,29 @@ pub(crate) struct TestServer {
     port: u16,
     password: Arc<str>,
     seen: Arc<Seen>,
+    hold: Option<Arc<Notify>>,
     accept: tokio::task::JoinHandle<()>,
 }
 
 impl TestServer {
     pub(crate) async fn start() -> Self {
-        Self::start_limited(usize::MAX).await
+        Self::start_with(usize::MAX, None).await
     }
 
     /// A server that accepts at most `max_channels` session channels on one
     /// connection, the way `MaxSessions` does.
     pub(crate) async fn start_limited(max_channels: usize) -> Self {
+        Self::start_with(max_channels, None).await
+    }
+
+    /// A server that opens the first channel of a connection at once and is in
+    /// no hurry with the others, as a host under load is: each of them waits
+    /// for a call of [`TestServer::open_one_more`].
+    pub(crate) async fn start_slow() -> Self {
+        Self::start_with(usize::MAX, Some(Arc::new(Notify::new()))).await
+    }
+
+    async fn start_with(max_channels: usize, hold: Option<Arc<Notify>>) -> Self {
         let mut seed = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut seed);
         let config = Arc::new(Config {
@@ -99,6 +118,7 @@ impl TestServer {
         let mut factory = Factory {
             seen: Arc::clone(&seen),
             max_channels,
+            hold: hold.clone(),
             password: Arc::clone(&password),
         };
         let accept = tokio::spawn(async move {
@@ -108,8 +128,15 @@ impl TestServer {
             port,
             password,
             seen,
+            hold,
             accept,
         }
+    }
+
+    /// Let a server from [`TestServer::start_slow`] open the channel it holds
+    /// back, or the next one.
+    pub(crate) fn open_one_more(&self) {
+        self.hold.as_ref().expect("a slow server").notify_one();
     }
 
     pub(crate) fn seen(&self) -> &Seen {
@@ -184,6 +211,7 @@ async fn listen() -> TcpListener {
 struct Factory {
     seen: Arc<Seen>,
     max_channels: usize,
+    hold: Option<Arc<Notify>>,
     password: Arc<str>,
 }
 
@@ -194,6 +222,7 @@ impl Server for Factory {
         Connection {
             seen: Arc::clone(&self.seen),
             max_channels: self.max_channels,
+            hold: self.hold.clone(),
             password: Arc::clone(&self.password),
             channels: HashMap::new(),
         }
@@ -212,6 +241,7 @@ enum Kind {
 struct Connection {
     seen: Arc<Seen>,
     max_channels: usize,
+    hold: Option<Arc<Notify>>,
     password: Arc<str>,
     channels: HashMap<ChannelId, Kind>,
 }
@@ -242,6 +272,9 @@ impl Handler for Connection {
                 .reject(ChannelOpenFailure::AdministrativelyProhibited)
                 .await;
             return Ok(());
+        }
+        if let Some(hold) = self.hold.as_ref().filter(|_| !self.channels.is_empty()) {
+            hold.notified().await;
         }
         self.seen.channels.fetch_add(1, Ordering::SeqCst);
         self.channels.insert(channel.id(), Kind::Fresh);
@@ -334,6 +367,7 @@ impl Handler for Connection {
         channel: ChannelId,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.seen.closed_channels.fetch_add(1, Ordering::SeqCst);
         // Dropping a command's sender is what tells its task to stop.
         self.channels.remove(&channel);
         Ok(())

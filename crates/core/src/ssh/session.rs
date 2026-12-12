@@ -9,7 +9,7 @@ use bytes::Bytes;
 use russh::client::Handle;
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
 use russh::{Channel, ChannelMsg, Disconnect, Pty};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
 use super::agent_forward::{AgentForwardStatus, LocalAgentEndpoint};
@@ -209,7 +209,7 @@ impl PtyExec {
         let Some(session) = self.session.upgrade() else {
             return Err(Error::SessionClosed);
         };
-        exec_on(&session, command, limit).await
+        exec_on(session, command, limit).await
     }
 }
 
@@ -696,26 +696,50 @@ async fn collect_exec(channel: &mut Channel<russh::client::Msg>) -> Result<ExecR
 }
 
 /// Run `command` on a channel of its own on `session`, for at most `limit`.
+///
+/// A server allows only so many channels on a connection, so each one opened
+/// here has to be closed, also one the server grants only after the caller has
+/// given up. That can take as long as the server and the connection please.
+/// The channel therefore belongs to a task of its own, and the caller waits
+/// for the task's answer and for nothing else.
 async fn exec_on(
-    session: &Handle<ClientHandler>,
+    session: Arc<Handle<ClientHandler>>,
     command: &str,
     limit: Duration,
 ) -> Result<ExecResult> {
-    let timed_out = || Error::Ssh("remote command timed out".into());
-    let deadline = tokio::time::Instant::now() + limit;
-    let mut channel = tokio::time::timeout_at(deadline, session.channel_open_session())
-        .await
-        .map_err(|_| timed_out())??;
-    let outcome = tokio::time::timeout_at(deadline, async {
-        channel.exec(true, command).await?;
-        collect_exec(&mut channel).await
-    })
-    .await;
-    // The channel is this call's own. Closing it is what frees its slot on the
-    // server when the command overran the limit; after a normal end the
-    // channel is already closed and this does nothing.
-    let _ = channel.close().await;
-    outcome.map_err(|_| timed_out())?
+    let command = command.to_owned();
+    let (mut caller, answer) = oneshot::channel();
+    tokio::spawn(async move {
+        let mut channel = match session.channel_open_session().await {
+            Ok(channel) => channel,
+            Err(refused) => {
+                let _ = caller.send(Err(refused.into()));
+                return;
+            }
+        };
+        let outcome = tokio::select! {
+            biased;
+            () = caller.closed() => None,
+            outcome = async {
+                channel.exec(true, command).await?;
+                collect_exec(&mut channel).await
+            } => Some(outcome),
+        };
+        if let Some(outcome) = outcome {
+            let _ = caller.send(outcome);
+        }
+        // Nobody reads the output any more. Should the server go on sending,
+        // the connection must not wait for a reader. Closing a channel the
+        // server has closed already does nothing.
+        let (output, channel) = channel.split();
+        drop(output);
+        let _ = channel.close().await;
+    });
+    match tokio::time::timeout(limit, answer).await {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(_gone)) => Err(Error::SessionClosed),
+        Err(_elapsed) => Err(Error::Ssh("remote command timed out".into())),
+    }
 }
 
 async fn run_pty_loop(
@@ -948,6 +972,76 @@ mod tests {
         let again = pty.handle.exec("echo again", LIMIT).await.expect("runs");
         assert_eq!(again.stdout, b"again\n");
         assert_eq!(server.seen().logins(), 1);
+    }
+
+    /// A host under load, or at the end of a link that has only just come back,
+    /// may open the channel after the caller has given up. Nobody waits for
+    /// that channel any more, and left open it would hold one of the few places
+    /// a server has for them until the connection ends.
+    #[tokio::test]
+    async fn a_channel_that_opens_after_the_limit_is_closed_unused() {
+        let server = TestServer::start_slow().await;
+        let (manager, host_id) = server.client().await;
+        let mut pty = open(&manager, host_id, None).await;
+
+        let outcome = pty
+            .handle
+            .exec("echo late", Duration::from_millis(100))
+            .await;
+
+        let Err(Error::Ssh(message)) = outcome else {
+            panic!("the server has not opened a channel yet, got {outcome:?}");
+        };
+        assert_eq!(message, "remote command timed out");
+        assert_eq!(server.seen().channels(), 1);
+        server.open_one_more();
+        let told = Instant::now();
+        while server.seen().closed_channels() == 0 {
+            assert!(
+                told.elapsed() < LIMIT,
+                "the server opened {} channels and none was closed",
+                server.seen().channels()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(server.seen().channels(), 2);
+        // The terminal's own command is the only one that ever ran.
+        assert_eq!(server.seen().commands().await.len(), 1);
+        terminal_still_echoes(&mut pty, b"still here").await;
+        assert_eq!(server.seen().logins(), 1);
+    }
+
+    /// Output that nobody takes in fills every buffer up to the connection, and
+    /// then nothing more can be sent on it, not even word that a channel is
+    /// done with. Whoever asked still gets an answer in time.
+    #[tokio::test]
+    async fn the_limit_holds_on_a_connection_that_has_stalled() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+        let mut pty = open(&manager, host_id, None).await;
+        let side = pty.handle.side_exec();
+        let asked =
+            tokio::spawn(async move { side.exec("sleep 30", Duration::from_secs(1)).await });
+        let started = Instant::now();
+        while server.seen().commands().await.len() < 2 {
+            assert!(started.elapsed() < LIMIT, "the command never ran");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // The terminal echoes all of this, and its output is never read.
+        pty.handle
+            .write(&vec![b'x'; 16 << 20])
+            .await
+            .expect("write to the terminal");
+
+        let outcome = tokio::time::timeout(LIMIT, asked)
+            .await
+            .expect("the caller is still waiting, long after its limit")
+            .expect("the call ended by itself");
+        let Err(Error::Ssh(message)) = outcome else {
+            panic!("the command cannot have ended, got {outcome:?}");
+        };
+        assert_eq!(message, "remote command timed out");
     }
 
     #[tokio::test]
