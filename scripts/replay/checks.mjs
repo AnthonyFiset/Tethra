@@ -115,11 +115,15 @@ function boxMirror(scenario, report) {
 // and changes of focus. An answer that hands over the clipboard is not one.
 const TERMINAL_REPORT = /^(?:\x1b\[[?>=]?[\d;]*\$?[cnRtyIO]|\x1bP[^\x1b]*\x1b\\|\x1b\](?:4|1\d);[^\x07\x1b]*(?:\x07|\x1b\\))+$/;
 
-/** What the UI sent to the shell while no key was pressed. */
+/** What the UI did to the session by itself: what it sent to the shell while no
+ * key was pressed, and what it wrote into the terminal. */
 function unaskedInput(report) {
-  return [...new Set(report.stray)]
-    .filter((sent) => !TERMINAL_REPORT.test(sent))
-    .map((sent) => `the UI sent ${text(sent)} to the shell, or wrote it to the terminal, with no key pressed`);
+  return [
+    ...[...new Set(report.stray)]
+      .filter((sent) => !TERMINAL_REPORT.test(sent))
+      .map((sent) => `the UI sent ${text(sent)} to the shell with no key pressed`),
+    ...[...new Set(report.drawn)].map((drawn) => `the UI wrote ${text(drawn)} into the terminal, which the shell did not print`),
+  ];
 }
 
 function keysSent(scenario, report) {

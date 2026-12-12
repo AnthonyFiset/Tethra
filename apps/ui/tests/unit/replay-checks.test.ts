@@ -77,6 +77,7 @@ function report(): Loose {
     ],
     snaps: [look("after ls", "snap"), look("end", "end")],
     stray: [],
+    drawn: [],
   };
 }
 
@@ -218,12 +219,18 @@ describe("each check fails on what it exists to catch", () => {
     // A line killed behind the user's back, a key sent twice, the clipboard
     // given to a program that asked for it.
     for (const sent of ["\x15", "s", "\x1b]52;c;c2VjcmV0\x07", "\x1b[3;1Rrm"]) {
-      failsWith(["keys-sent"], /^keys-sent: the UI sent ".*" to the shell, .* with no key pressed$/, (r) => r.stray.push(sent));
+      failsWith(["keys-sent"], /^keys-sent: the UI sent ".*" to the shell with no key pressed$/, (r) => r.stray.push(sent));
     }
     // The terminal's own answers to a program are part of a session.
     const answers = ["\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[0n", "\x1b[3;1R", "\x1b[?2026;2$y", "\x1b[8;42;156t", "\x1b[I", "\x1b[O"];
     const strings = ["\x1bP1$r0m\x1b\\", "\x1bP>|xterm.js(5.5.0)\x1b\\", "\x1b]11;rgb:0000/0000/0000\x1b\\", "\x1b]4;1;rgb:ff/00/00\x07"];
     assert.equal(verdictAfter(["keys-sent"], (r) => r.stray.push(...answers, ...strings, answers.join(""))).verdict, "PASS");
+  });
+
+  test("keys-sent: the UI wrote something into the terminal that the shell did not print", () => {
+    for (const drawn of ["\x1b[2K", "\x1b[?1049l", "\r\nok\r\n$ "]) {
+      failsWith(["keys-sent"], /^keys-sent: the UI wrote ".*" into the terminal, which the shell did not print$/, (r) => r.drawn.push(drawn));
+    }
   });
 
   test("slash-commands: a key typed in local mode reached the shell", () => {
@@ -242,7 +249,7 @@ describe("each check fails on what it exists to catch", () => {
       r.steps[1].sent = b64("/");
     });
     // Also when it goes there a moment after the key.
-    failsWith(["slash-commands"], /the UI sent "\/" to the shell, .* with no key pressed/, (r, s) => {
+    failsWith(["slash-commands"], /the UI sent "\/" to the shell with no key pressed/, (r, s) => {
       local(r, s);
       r.steps[1].sent = "";
       r.stray.push("/");
