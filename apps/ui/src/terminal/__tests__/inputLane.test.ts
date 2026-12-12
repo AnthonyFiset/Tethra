@@ -1,0 +1,198 @@
+// inputLane.ts: the one ordered path for what the xterm side of a session
+// writes to its PTY. The sink is handed in, so these tests record what the
+// lane sends without a terminal or a backend.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+
+import { createInputLane, getInputLane, type InputLane, type LaneSink } from "../inputLane";
+
+const ESC = "\u001b";
+const DA1 = `${ESC}[?1;2c`;
+
+type Write = ["user" | "forced", number[]];
+
+const encoder = new TextEncoder();
+const bytesOf = (text: string): number[] => [...encoder.encode(text)];
+
+let created = 0;
+
+interface Rig {
+  sessionId: string;
+  lane: InputLane;
+  writes: Write[];
+  /** Settle the promise of the oldest forced write that is still pending. */
+  finishForced(error?: Error): void;
+}
+
+function rig(t: TestContext, sessionId = `lane-${++created}`): Rig {
+  const writes: Write[] = [];
+  const pending: Array<{ resolve(): void; reject(error: Error): void }> = [];
+  const sink: LaneSink = {
+    user: (bytes) => {
+      writes.push(["user", [...bytes]]);
+    },
+    forced: (bytes) => {
+      writes.push(["forced", [...bytes]]);
+      return new Promise<void>((resolve, reject) => pending.push({ resolve, reject }));
+    },
+  };
+  const lane = createInputLane(sessionId, sink);
+  t.after(() => lane.dispose());
+  return {
+    sessionId,
+    lane,
+    writes,
+    finishForced: (error) => {
+      const next = pending.shift();
+      assert.ok(next, "a forced write is pending");
+      if (error) next.reject(error);
+      else next.resolve();
+    },
+  };
+}
+
+test("keys, raw bytes and replies leave at once, in call order, through the user route", (t) => {
+  const { lane, writes } = rig(t);
+  lane.user("l");
+  lane.userBytes(new Uint8Array([0x15]));
+  lane.reply(DA1);
+  lane.user("\r");
+  assert.deepEqual(writes, [
+    ["user", bytesOf("l")],
+    ["user", [0x15]],
+    ["user", bytesOf(DA1)],
+    ["user", bytesOf("\r")],
+  ]);
+});
+
+test("text is sent as UTF-8 and raw bytes are sent untouched", (t) => {
+  const { lane, writes } = rig(t);
+  lane.user("é€😀");
+  lane.userBytes(new Uint8Array([0x1b, 0x5b, 0x4d, 0xff, 0x80, 0x00]));
+  assert.deepEqual(writes, [
+    ["user", [0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80]],
+    ["user", [0x1b, 0x5b, 0x4d, 0xff, 0x80, 0x00]],
+  ]);
+});
+
+test("an empty write is not sent", (t) => {
+  const { lane, writes } = rig(t);
+  lane.user("");
+  lane.userBytes(new Uint8Array());
+  lane.reply("");
+  assert.deepEqual(writes, []);
+});
+
+test("a payload takes the forced route and settles when that write settles", async (t) => {
+  const { lane, writes, finishForced } = rig(t);
+  let settled: "no" | "resolved" | "rejected" = "no";
+  const first = lane.payload(encoder.encode("echo hi")).then(
+    () => (settled = "resolved"),
+    () => (settled = "rejected"),
+  );
+  assert.deepEqual(writes, [["forced", bytesOf("echo hi")]], "sent at once");
+  await Promise.resolve();
+  assert.equal(settled, "no", "not before the write itself has finished");
+  finishForced();
+  await first;
+  assert.equal(settled, "resolved");
+
+  const second = lane.payload(encoder.encode("x"));
+  finishForced(new Error("the PTY is gone"));
+  await assert.rejects(second, /the PTY is gone/);
+});
+
+test("while the lane is held, keys and replies queue behind the payloads and leave in order on release", (t) => {
+  const { lane, writes } = rig(t);
+  const release = lane.beginExclusive();
+  lane.user("a");
+  void lane.payload(encoder.encode("P1"));
+  lane.userBytes(new Uint8Array([0x03]));
+  lane.reply(DA1);
+  void lane.payload(encoder.encode("P2"));
+  assert.deepEqual(writes, [
+    ["forced", bytesOf("P1")],
+    ["forced", bytesOf("P2")],
+  ]);
+
+  release();
+  assert.deepEqual(writes.slice(2), [
+    ["user", bytesOf("a")],
+    ["user", [0x03]],
+    ["user", bytesOf(DA1)],
+  ]);
+
+  release(); // a second call changes nothing
+  lane.user("b");
+  assert.deepEqual(writes.slice(5), [["user", bytesOf("b")]]);
+});
+
+test("the lane stays held until every holder has released it", (t) => {
+  const { lane, writes } = rig(t);
+  const first = lane.beginExclusive();
+  const second = lane.beginExclusive();
+  lane.user("a");
+  first();
+  first();
+  lane.user("b");
+  assert.deepEqual(writes, [], "the second holder still holds it");
+  second();
+  assert.deepEqual(writes, [
+    ["user", bytesOf("a")],
+    ["user", bytesOf("b")],
+  ]);
+});
+
+test("whenIdle resolves: the lane holds no reply back", async (t) => {
+  const { lane } = rig(t);
+  const state = await Promise.race([
+    lane.whenIdle().then(() => "idle"),
+    new Promise<string>((resolve) => setTimeout(() => resolve("still waiting"), 50)),
+  ]);
+  assert.equal(state, "idle");
+});
+
+test("replies are dropped until the deadline an insert sets; keys never are", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  const { lane, writes } = rig(t);
+  lane.dropRepliesUntil(12_500);
+  lane.dropRepliesUntil(11_000); // an earlier deadline does not shorten the window
+  lane.reply(DA1);
+  lane.user("x");
+  t.mock.timers.setTime(12_499);
+  lane.reply(DA1);
+  assert.deepEqual(writes, [["user", bytesOf("x")]]);
+
+  t.mock.timers.setTime(12_500);
+  lane.reply(DA1);
+  assert.deepEqual(writes.slice(1), [["user", bytesOf(DA1)]]);
+});
+
+test("a session's lane is found by its id until it is disposed", (t) => {
+  const { sessionId, lane, writes } = rig(t);
+  assert.equal(getInputLane(sessionId), lane);
+  assert.equal(getInputLane("no-such-session"), undefined);
+
+  const release = lane.beginExclusive();
+  lane.user("queued");
+  lane.dispose();
+  assert.equal(getInputLane(sessionId), undefined);
+  release();
+  lane.user("late");
+  lane.userBytes(new Uint8Array([0x0d]));
+  lane.reply(DA1);
+  assert.deepEqual(writes, [], "a disposed lane sends no keys, queued or new");
+});
+
+test("a new lane for the same session replaces the old one", (t) => {
+  const old = rig(t, "lane-replaced");
+  const next = rig(t, "lane-replaced");
+  assert.equal(getInputLane("lane-replaced"), next.lane);
+  old.lane.user("a");
+  next.lane.user("b");
+  assert.deepEqual(old.writes, []);
+  assert.deepEqual(next.writes, [["user", bytesOf("b")]]);
+
+  old.lane.dispose(); // disposing the old one again must not unregister the new one
+  assert.equal(getInputLane("lane-replaced"), next.lane);
+});
