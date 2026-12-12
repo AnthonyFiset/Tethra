@@ -1,7 +1,6 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
-import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -76,6 +75,7 @@ import { createOutputFlow, type OutputFlow } from "./outputFlow";
 import { sizeText } from "./pure/sizeText";
 import { createSizeHold, type Handover, type SizeHold } from "./sizeHold";
 import { SyncClearFilter } from "./syncFilter";
+import { widthsOpened } from "./unicode";
 import {
   cancelPendingFocus,
   focusWhenShown,
@@ -102,7 +102,6 @@ interface TerminalRecord {
   search: SearchAddon;
   serialize: SerializeAddon;
   webgl?: WebglAddon;
-  unicode11?: Unicode11Addon;
   /** Runs while the PTY has yet to hear of the terminal's new size. */
   resizeTimer?: number;
   /** The rows the PTY has heard of. */
@@ -409,10 +408,6 @@ export function createTerminal(
   const fit = new FitAddon();
   terminal.loadAddon(fit);
 
-  const unicode11 = new Unicode11Addon();
-  terminal.loadAddon(unicode11);
-  terminal.unicode.activeVersion = "11";
-
   const serialize = new SerializeAddon();
   terminal.loadAddon(serialize);
 
@@ -603,7 +598,6 @@ export function createTerminal(
     fit,
     search,
     serialize,
-    unicode11,
     syncFilter: new SyncClearFilter(),
     tui: freshTuiState(),
     sizeHold,
@@ -724,6 +718,7 @@ export function attachTerminal(
     record.disposables.push({
       dispose: attachTerminalAppearance(record.terminal),
     });
+    widthsOpened(sessionId);
     // xterm's DOM renderer remembers the last selection it has drawn, and draws
     // it again after a resize although it was cleared in between.
     record.disposables.push(
@@ -1263,7 +1258,6 @@ export function disposeTerminal(sessionId: string): void {
     disposable.dispose();
   }
   record.serialize.dispose();
-  record.unicode11?.dispose();
   record.webgl?.dispose();
   record.terminal.dispose();
   terminals.delete(sessionId);

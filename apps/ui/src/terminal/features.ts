@@ -20,6 +20,7 @@ import {
   installPromptState,
   type PromptState,
 } from "./promptState";
+import { installUnicode } from "./unicode";
 
 /** The preferences the terminal core enforces. */
 export type TermCorePref =
@@ -111,6 +112,7 @@ export type FeatureHost = Pick<
 
 /** In this fixed order; a feature may rely on the ones before it. */
 const FEATURES: Array<(ctx: FeatureContext) => void> = [
+  installUnicode,
   installPromptState,
   installNotices,
   installOsc52,
