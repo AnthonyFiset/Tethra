@@ -16,7 +16,10 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
+  rmdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -539,6 +542,58 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     assert.ok(pids.length === 10 && pids.every((pid) => isAlive(pid)), `started: ${pids.join(" ")}`);
     return pids;
   }
+
+  test("it stays whole when it is up for days", (t) => {
+    const programs: number[] = [];
+    t.after(() => programs.filter(isAlive).forEach((pid) => process.kill(pid, "SIGKILL")));
+    const host = up(t);
+    const start = "tmux -L tethra new-session -d && tmux -L tethra display-message -p '#{pid}'";
+    programs.push(listenerOf(host), Number(ask(host, host.port, start)));
+
+    // Only these keep their own times: a process that is younger than the file
+    // with its number is not the session, and down does not end it.
+    const sessions = path.join(host.dir, "sessions");
+    for (const name of readdirSync(sessions)) assert.ok(statSync(path.join(sessions, name)).mtimeMs <= Date.now());
+
+    // After some days the system knows none of the files from before, and then a
+    // file that is run gets a new time. It has not seen these copies either.
+    for (const entry of readdirSync(host.dir, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const file = path.join(entry.parentPath, entry.name);
+      const { atime, mtime } = statSync(file);
+      copyFileSync(file, `${file}.copy`);
+      utimesSync(`${file}.copy`, atime, mtime);
+      renameSync(`${file}.copy`, file);
+    }
+    for (const port of [host.port, host.bashPort]) ask(host, port, "true");
+
+    // Every night macOS deletes what has old times: files from $TMPDIR, after
+    // three days, and from /tmp empty directories as well. This is the fourth.
+    const recent = Date.now() + 24 * 3600 * 1000;
+    const clear = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const there = path.join(dir, entry.name);
+        if (!entry.isDirectory()) {
+          if (statSync(there).atimeMs < recent) rmSync(there);
+          continue;
+        }
+        clear(there);
+        if (readdirSync(there).length === 0 && statSync(there).mtimeMs < recent) rmdirSync(there);
+      }
+    };
+    clear(host.dir);
+
+    // Without its own directory tmux takes the one in /tmp, which is that of
+    // the person who runs this.
+    const inside = '[ -d "$TMUX_TMPDIR" ] && [ -d "$TMPDIR" ] && echo "$TMUX_TMPDIR"';
+    assert.equal(ask(host, host.port, inside), `${host.dir}/zsh\n`);
+    assert.equal(ask(host, host.bashPort, inside), `${host.dir}/bash\n`);
+    assert.match(rig(["status", "--dir", host.dir]).out, /: up\n/);
+    const down = rig(["down", "--dir", host.dir]);
+    assert.deepEqual([down.err, down.code], ["", 0]);
+    assert.deepEqual(programs.filter(isAlive), []);
+    assert.equal(existsSync(host.dir), false);
+  });
 
   test("down leaves nothing of it", async (t) => {
     const host = up(t);

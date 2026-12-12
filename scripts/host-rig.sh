@@ -357,7 +357,9 @@ EOF
 # choosing and, for a command, with the shell of this account.
 write_session() {
   cat >"$dir/bin/session" <<EOF
-#!/bin/bash
+# /tmp loses its empty directories after some days. tmux takes the one in /tmp
+# when its own is not there, and that is yours.
+mkdir -p "$dir"/{sessions,tmp,zsh,bash}
 : >"$dir/sessions/\$\$"
 case "\${SSH_CONNECTION##* }" in
   $1) SHELL=/bin/zsh ;;
@@ -376,7 +378,6 @@ unset SSH_ORIGINAL_COMMAND MAIL
 if [[ -n "\$asked" ]]; then exec -a "\${SHELL##*/}" "\$SHELL" -c "\$asked"; fi
 exec -a "-\${SHELL##*/}" "\$SHELL"
 EOF
-  chmod 700 "$dir/bin/session"
 }
 
 write_config() {
@@ -406,9 +407,10 @@ PermitUserRC no
 AllowAgentForwarding no
 
 # sshd starts the command with the shell of this account, and that shell must
-# not read the start-up files in the real home.
+# not read the start-up files in the real home. The file is read and never run:
+# see stay_whole.
 SetEnv HOME=$dir/home
-ForceCommand $dir/bin/session
+ForceCommand /bin/bash $dir/bin/session
 AcceptEnv LANG LC_*
 Subsystem sftp $SFTP_SERVER
 
@@ -496,6 +498,14 @@ check_sessions() {
   done
 }
 
+# Every night macOS deletes the files in $TMPDIR that are three days old by their
+# times. Reading one does not renew them, nor does it spoil what is set here;
+# running one does. A rig may be up for longer, and without these nobody could
+# use it or take it down. (Not those in sessions: their times say something.)
+stay_whole() {
+  find "$dir"/{"$MARKER",env,sshd.pid,bin,etc,home} -type f -exec touch -t 203712312359 {} +
+}
+
 up_is_done=0
 
 up() {
@@ -547,6 +557,7 @@ up() {
     start_listener "$port" $((port + 1)) || continue
     printf "[127.0.0.1]:%s $key\n" "$port" $((port + 1)) >"$dir/etc/known_hosts"
     check_sessions "$port" $((port + 1))
+    stay_whole
     up_is_done=1
     break
   done
