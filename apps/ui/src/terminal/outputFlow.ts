@@ -1,7 +1,7 @@
 /**
  * A session's output on its way into its terminal.
  *
- * Three things happen here that a plain `terminal.write` leaves out:
+ * Four things happen here that a plain `terminal.write` leaves out:
  *
  * - The output pump is told how much the terminal has parsed, so that it can
  *   make a program wait that prints faster than that.
@@ -10,6 +10,7 @@
  * - What must happen at a certain place in the output (a prompt starts, the
  *   directory changes) happens there, and is late rather than lost when xterm
  *   refuses.
+ * - A character whose bytes come in two pieces is handed over in one.
  */
 
 import type { Terminal } from "@xterm/xterm";
@@ -19,6 +20,35 @@ import { terminalAck, terminalAckAll } from "../lib/ipc";
 const ACK_BYTES = 256 * 1024;
 /** How long a smaller rest waits for more. */
 const ACK_WAIT_MS = 50;
+
+const NOTHING = new Uint8Array(0);
+
+/**
+ * Where `bytes` ends if a character whose last bytes are still to come is
+ * left out.
+ *
+ * xterm puts such a character together by itself, but not one that is cut
+ * after a byte 0x80: it takes that byte for a missing one and drops the
+ * character. Every dash, bullet and typographic quote is such a character
+ * (E2 80 xx), and so are the joiner inside an emoji and the first smileys.
+ */
+export function endOfWholeCharacters(bytes: Uint8Array): number {
+  const { length } = bytes;
+  for (let back = 1; back <= 3 && back <= length; back++) {
+    const byte = bytes[length - back];
+    if ((byte & 0xc0) === 0x80) continue;
+    const size = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return size > back ? length - back : length;
+  }
+  return length;
+}
+
+function joined(first: Uint8Array, second: Uint8Array): Uint8Array {
+  const both = new Uint8Array(first.length + second.length);
+  both.set(first);
+  both.set(second, first.length);
+  return both;
+}
 
 /** Ends whatever escape sequence the output before a gap left open. */
 const CANCEL = "\u0018";
@@ -80,6 +110,8 @@ export function createOutputFlow(host: FlowHost): OutputFlow {
   /** What xterm refused to put in its place. It runs when xterm has caught up. */
   let late: (() => void)[] = [];
   let disposed = false;
+  /** The first bytes of a character that has not come whole yet. */
+  let begun: Uint8Array = NOTHING;
 
   const tell = (): void => {
     clearTimeout(timer);
@@ -126,7 +158,11 @@ export function createOutputFlow(host: FlowHost): OutputFlow {
   void ackAll(sessionId).catch(() => undefined);
 
   return {
-    write(output, received, onParsed) {
+    write(arrived, received, onParsed) {
+      const all = begun.length > 0 ? joined(begun, arrived) : arrived;
+      const end = endOfWholeCharacters(all);
+      const output = all.subarray(0, end);
+      begun = end < all.length ? all.slice(end) : NOTHING;
       if (output.length === 0) {
         dealtWith(received);
         return;
