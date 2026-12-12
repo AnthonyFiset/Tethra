@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{JoinHandle, Thread};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use platform::{LocalPty, LocalPtySession, PlatformError, PtyEnd, PtySize, Result, ShellSpec};
@@ -20,6 +20,9 @@ use tokio::sync::{mpsc, oneshot};
 
 const OUTPUT_CAPACITY: usize = 128;
 const READ_CHUNK: usize = 64 * 1024;
+
+/// How often it is looked whether a program has ended.
+const LOOK_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Default)]
 pub struct DesktopLocalPty;
@@ -214,8 +217,11 @@ fn spawn_worker(
     std::thread::Builder::new()
         .name("tethra-local-pty-control".into())
         .spawn(move || {
+            let mut looked = Instant::now();
             let end = loop {
-                match commands.recv_timeout(Duration::from_millis(100)) {
+                // Keys may come faster than that for as long as one is held.
+                let wait = LOOK_INTERVAL.saturating_sub(looked.elapsed());
+                match commands.recv_timeout(wait) {
                     Ok(Command::Write(data, reply)) => {
                         let _ = input.send((data, reply));
                     }
@@ -239,7 +245,7 @@ fn spawn_worker(
                                 mux_alive: None,
                             };
                         }
-                        Ok(None) => {}
+                        Ok(None) => looked = Instant::now(),
                     },
                     Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                         closing.store(true, Ordering::SeqCst);

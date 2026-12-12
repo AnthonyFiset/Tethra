@@ -140,6 +140,24 @@ fn signals_have_the_names_the_system_gives_them() {
     assert_eq!(signal_name(99), "99");
 }
 
+/// A shell ends while the key that ended it is still held down.
+#[test]
+fn the_end_of_a_program_is_noticed_while_keys_arrive() {
+    let mut running = run("read -r line; exit 4");
+    let mut session = running.session;
+    let (released, held) = std_mpsc::channel::<()>();
+    let key = std::thread::spawn(move || {
+        let pause = Duration::from_millis(10);
+        while held.recv_timeout(pause) == Err(std_mpsc::RecvTimeoutError::Timeout) {
+            let _ = session.write(b"\n");
+        }
+    });
+    let end = reason(&mut running.end);
+    drop(released);
+    key.join().expect("the key");
+    assert_eq!(end, exited(Some(4), None));
+}
+
 /// Whatever was printed before the end is delivered, all of it, however far
 /// behind the app is.
 #[test]
