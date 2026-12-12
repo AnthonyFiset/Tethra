@@ -238,6 +238,30 @@ mod tests {
         );
     }
 
+    /// A vault whose idle time is up locks by itself, but nobody is told: the
+    /// app closes the sessions when it next looks. Under the shortest idle
+    /// lock there is, that has to be soon after it, not half a lock later.
+    #[test]
+    fn the_app_looks_for_a_lock_often_enough_for_the_shortest_one() {
+        let scratch = ScratchDir::new();
+        let vault = Vault::open_with_idle(
+            Arc::new(FixedAppPaths {
+                data: scratch.0.join("data"),
+                cache: scratch.0.join("cache"),
+            }),
+            Arc::new(MemorySecretStore::default()),
+            10 * 60 * SECOND,
+        )
+        .unwrap();
+        vault.set_idle_timeout_secs(1);
+        let shortest = vault.idle_timeout();
+        assert!(
+            crate::IDLE_CHECK * 10 <= shortest,
+            "sessions stay open for up to {:?} after a lock that came after {shortest:?}",
+            crate::IDLE_CHECK
+        );
+    }
+
     /// Bytes reach a PTY from two places: the `terminal_input` command and
     /// the native view's input queue. Keys travel there, and so does every
     /// answer the terminal gives a program. Neither place may report activity.

@@ -47,7 +47,9 @@ mod tunnel;
 mod updater;
 mod webview_chrome;
 
-const IDLE_CHECK: Duration = Duration::from_secs(30);
+/// How often the app looks whether the vault has locked by itself, and so how
+/// long sessions can stay open after it did.
+const IDLE_CHECK: Duration = Duration::from_secs(5);
 
 type Sessions = Arc<Mutex<HashMap<Uuid, PtyHandle>>>;
 type LocalSessions = Arc<Mutex<HashMap<Uuid, Box<dyn platform::LocalPtySession>>>>;
