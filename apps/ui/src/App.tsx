@@ -23,6 +23,7 @@ import {
   surfaceForSettingsSection,
   type SettingsSectionId,
 } from "./components/SettingsModal";
+import { onOpenSettings, settingsTarget } from "./components/settings/openSettings";
 import { AgentsSurface } from "./surfaces/AgentsSurface";
 import { AssistSurface } from "./surfaces/AssistSurface";
 import { IdentitiesSurface } from "./surfaces/IdentitiesSurface";
@@ -1121,22 +1122,25 @@ function Workspace({
       openSurface(surface);
       return;
     }
-    const prefSections: SettingsSectionId[] = [
-      "general",
-      "appearance",
-      "terminal",
-      "shell",
-      "keyboard",
-      "advanced",
-    ];
-    setSettingsSection(
-      prefSections.includes(section as SettingsSectionId)
-        ? (section as SettingsSectionId)
-        : "general",
-    );
+    showSettings(settingsTarget(section).section);
+  }
+
+  function showSettings(section: SettingsSectionId): void {
+    setSettingsSection(section);
     setActiveSurface(null);
     setSettingsOpen(true);
   }
+
+  // Something in the app asked for a row of Settings while it was closed, a
+  // notice for example. The dialog goes to the row by itself once it is open.
+  useEffect(
+    () =>
+      onOpenSettings((target) => {
+        if (!status.unlocked) return false;
+        showSettings(target.section);
+      }),
+    [status.unlocked],
+  );
 
   function openSurface(surface: SurfaceId): void {
     setSettingsOpen(false);
