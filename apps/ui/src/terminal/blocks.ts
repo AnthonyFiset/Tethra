@@ -1884,7 +1884,7 @@ export function chooseBlock(sessionId: string, id: string, extend = false): bool
   const focus = blockNumber(id);
   const before = choiceOf(tracker);
   tracker.choice = { anchor: extend && before ? before.anchor : focus, focus };
-  scheduleBlockOverlaySync(sessionId);
+  syncChrome(sessionId);
   return true;
 }
 
@@ -1909,7 +1909,7 @@ export function stepChoice(
   const next = stepFrom(seen, choiceOf(tracker), step, extend);
   if (next === null) return null;
   tracker.choice = next === "end" ? null : next;
-  scheduleBlockOverlaySync(sessionId);
+  syncChrome(sessionId);
   return next === "end" ? "end" : blockEntry(sessionId, blockId(next.focus));
 }
 
@@ -1918,7 +1918,7 @@ export function endChoice(sessionId: string): boolean {
   const tracker = trackers.get(sessionId);
   if (!tracker?.choice) return false;
   tracker.choice = null;
-  scheduleBlockOverlaySync(sessionId);
+  syncChrome(sessionId);
   return true;
 }
 
