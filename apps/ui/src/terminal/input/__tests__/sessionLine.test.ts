@@ -582,6 +582,42 @@ test("going through the history at speed, a command of several lines is still no
   assert.deepEqual([box.uncovered, box.line.view.text], [true, ""]);
 });
 
+test("a command of several lines is none of one, though the cursor is in its first", async (t) => {
+  // Up looks for what begins like the line, and leaves the cursor where it is.
+  const several = `\r\x1b[J${PROMPT}echo one\r\necho two\x1b[A\x1b[${PROMPT.length + 4}G`;
+  const box = await Box.open(t, "ech");
+  box.key("\x1b[A");
+  box.wait(200);
+  assert.equal(box.uncovered, false);
+  await box.write(several);
+  box.wait(200);
+  assert.deepEqual([box.uncovered, box.line.view.text], [true, ""]);
+  assert.equal(box.put(0, 3, "x"), false);
+
+  // An arrow ends a search, and the command that was found is the line.
+  const other = await Box.open(t);
+  other.key("\x12").type("ech");
+  await other.write(`${several}\x1b7\r\n\nbck-i-search: ech_\x1b8`);
+  other.wait(200);
+  assert.equal(other.uncovered, false);
+  other.key(RIGHT).key(RIGHT);
+  other.wait(200);
+  assert.equal(other.uncovered, false);
+  await other.write(several);
+  other.wait(200);
+  assert.deepEqual([other.uncovered, other.line.view.text], [true, ""]);
+
+  // Through a menu the same keys go without another line coming of it.
+  const menu = await Box.open(t, "ls ");
+  menu.key("\t");
+  await menu.write(`\x1b7\r\nold/  src/\x1b8`);
+  menu.key("\x1b[B");
+  await menu.write(`\r${PROMPT}ls old/\x1b7\r\n\x1b[7mold/\x1b[m  src/\x1b8`);
+  menu.wait(1000);
+  assert.equal(menu.uncovered, false);
+  menu.shows("ls old/", 7);
+});
+
 test("a line that may take more rows tells what stands below it", async (t) => {
   const box = await Box.open(t, "ls");
   const menu = `\x1b7\r\nold/  src/\x1b8`;

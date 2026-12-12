@@ -338,6 +338,11 @@ export class PromptLine {
     return this.known && this.guesses.length === 0;
   }
 
+  /** The shell is asked for a command from its history, and what is typed is what to look for. */
+  get searches(): boolean {
+    return this.searching;
+  }
+
   /** What is typed now is a further line of a command. */
   get goesOn(): boolean {
     return this.continued;

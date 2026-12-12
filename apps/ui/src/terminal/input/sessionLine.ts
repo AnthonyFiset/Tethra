@@ -52,6 +52,9 @@ const CLIMBS: ReadonlySet<string> = new Set([
   "\x0e",
 ]);
 
+/** Keys that only move the cursor, on its line or to another one of the same command. */
+const MOVES = /^(?:[\x01\x02\x05\x06]|\x1b[bf]|\x1b[[O][CDFH])$/;
+
 /** How long a redraw may make the line look like something else. */
 const LOST_MS = 150;
 /** How long a change waits for the terminal to show what it is about. */
@@ -167,6 +170,11 @@ export class SessionLine {
   private isUncovered = false;
   /** The last key goes through the history, or through the lines of a command. */
   private climbs = false;
+  /**
+   * A key has brought back another command, and that may be one of several
+   * lines with the cursor in its first: how many writes there were by then.
+   */
+  private recalled: number | null = null;
   /** What was typed of one of the app's own commands ("/clear"). The shell has none of it. */
   private typedLocal: string | null = null;
   private waiting: Waiting[] = [];
@@ -550,6 +558,10 @@ export class SessionLine {
       if (!line.waiting) this.read(place);
     }
     this.climbs = action.kind === "send" && CLIMBS.has(action.bytes);
+    const searched = line.searches;
+    // With a menu below the line these keys go through that.
+    const recalls = this.climbs && (this.recalled !== null || place?.nothingBelow() === true);
+    if (action.kind !== "send" || !MOVES.test(action.bytes)) this.recalled = null;
     switch (action.kind) {
       case "text": {
         const typed = asTyped(action.text);
@@ -567,6 +579,7 @@ export class SessionLine {
           line.key(action.bytes);
           place?.keySent();
         }
+        if (recalls || (searched && !line.searches)) this.recalled = this.writes;
         this.host.send(action.bytes);
         break;
       case "submit":
@@ -604,9 +617,13 @@ export class SessionLine {
     const { seen, line } = this;
     // Only the row of the cursor can be told, and the line does not reach it:
     // a command of several lines, or a screen that is being drawn again. In
-    // such a command the cursor can go to the first line, and that is not all
+    // such a command the cursor can be on the first line, and that is not all
     // of it either. What stands below may also be a menu, though.
-    const suspect = this.isUncovered || line.mayObey || (this.lostSince !== null && this.climbs);
+    const suspect =
+      this.isUncovered ||
+      line.mayObey ||
+      (this.lostSince !== null && this.climbs) ||
+      (this.recalled !== null && this.writes > this.recalled);
     const several = suspect && !place.nothingBelow();
     const lost = seen.text !== null && place.touched && (!seen.whole || several);
     if (!lost) this.lostSince = null;
