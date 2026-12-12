@@ -413,7 +413,9 @@ impl InputRouter {
     }
 
     /// Waits until the PTY has taken everything that was sent for the session
-    /// before this call. The error says why some of it was not taken.
+    /// before this call. The error says why some of it was not taken. A
+    /// session without a queue is an error too, be it closed or one that
+    /// nothing was ever sent for: there is no telling the two apart here.
     pub async fn written(&self, session_id: Uuid) -> Result<(), String> {
         let answer = {
             let queues = self.queues();
