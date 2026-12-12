@@ -556,7 +556,7 @@ impl TerminalEngine {
     }
 
     /// Lets the parser do `step`. A view that is scrolled up shows the same text
-    /// afterwards.
+    /// afterwards, and what is selected in the history is the same text.
     ///
     /// alacritty moves such a view up with every line that scrolls. That is
     /// right for one that goes into the history. But when a program scrolls only
@@ -567,26 +567,42 @@ impl TerminalEngine {
     /// has no history and hides the other, so the view is put back once the
     /// program has left it.
     ///
+    /// It moves what is selected along when lines scroll down from the first
+    /// row as well, and the history stays as it is then. Whoever copied got
+    /// other text than they had selected.
+    ///
     /// If more lines have come than the history has room for, nobody knows how
-    /// many, and the view goes where alacritty moves it.
+    /// many, and both go where alacritty moves them.
     fn keeping_the_view(&mut self, step: impl FnOnce(&mut Processor, &mut Term<TethraEventProxy>)) {
         let before = if self.in_alt_screen() {
             self.main_view
         } else {
             self.view()
         };
+        let in_the_history = |selected: &Selection| !selected.intersects_range(Line(0)..);
+        let selected = self.term.selection.clone().filter(in_the_history);
         step(&mut self.processor, &mut self.term);
         if self.in_alt_screen() {
             self.main_view = before;
             return;
         }
         let View { history, offset } = self.view();
-        // It gets shorter too: a window that grows under the alternate screen
-        // takes lines back out of it.
-        let stays = (before.offset + history).saturating_sub(before.history);
-        if offset > stays && history < self.most_history + SPARE_HISTORY {
-            let back = i32::try_from(offset - stays).unwrap_or(i32::MAX);
-            self.term.scroll_display(Scroll::Delta(-back));
+        if history < self.most_history + SPARE_HISTORY {
+            // It gets shorter too: a window that grows under the alternate
+            // screen takes lines back out of it.
+            let stays = (before.offset + history).saturating_sub(before.history);
+            if offset > stays {
+                let back = i32::try_from(offset - stays).unwrap_or(i32::MAX);
+                self.term.scroll_display(Scroll::Delta(-back));
+            }
+            // None: what was selected is gone.
+            if self.term.selection.is_some()
+                && let Some(selected) = selected
+            {
+                let screen = Line(0)..Line(self.rows() as i32);
+                let come = history as i32 - before.history as i32;
+                self.term.selection = selected.rotate(&self.term, &screen, come);
+            }
         }
         self.forget_the_oldest_lines();
     }
@@ -2728,6 +2744,96 @@ mod tests {
             engine.resize(30, rows);
             engine.feed(back);
             assert_eq!(first_row(&engine), "line 73", "{rows} rows");
+        }
+    }
+
+    /// What somebody has selected further up is what they copy, whatever part of
+    /// the screen a program scrolls or clears meanwhile.
+    #[test]
+    fn what_is_selected_in_the_history_stays_selected() {
+        for (most, lines) in [(10_000, 100), (500, 700)] {
+            // Far up in the history, and right above the screen.
+            for up in [60, 8] {
+                for (what, out) in [
+                    ("lines on the whole screen", "\x1b[8H\r\nbody\r\nbody"),
+                    ("a part of the screen, up", "\x1b[3;6r\x1b[2S"),
+                    ("a part of the screen, down", "\x1b[3;6r\x1b[2T"),
+                    ("the top of the screen, down", "\x1b[1;6r\x1b[2T"),
+                    ("back over the first row", "\x1b[H\x1bM"),
+                    ("a line put in at the top", "\x1b[H\x1b[L"),
+                    (
+                        "a redraw that clears the screen",
+                        "\x1b[?2026h\x1b[2J\x1b[Hbody\x1b[?2026l",
+                    ),
+                    ("one that nobody ends", "\x1b[?2026h\x1b[2J\x1b[Hbody"),
+                    (
+                        "lines both ways in one step",
+                        "\x1b[H\x1b[2L\x1b[8H\r\nbody\r\nbody\x1b[H\x1bM",
+                    ),
+                ] {
+                    let mut engine = TerminalEngine::new(30, 8, most);
+                    for i in 0..lines {
+                        engine.feed(format!("line {i}\r\n").as_bytes());
+                    }
+                    engine.scroll_display(up);
+                    engine.start_selection(0, 2, 1, Side::Left);
+                    engine.update_selection(29, 3, Side::Right);
+                    let selected = engine.selected_text();
+                    let first = lines - 8 + 1 - up + 2;
+                    let expected = format!("line {first}\nline {}", first + 1);
+                    assert_eq!(selected.as_deref(), Some(expected.as_str()));
+                    for times in 1..=20 {
+                        engine.feed(out.as_bytes());
+                        engine.release_frame();
+                        assert_eq!(engine.selected_text(), selected, "{what}, {times} times");
+                    }
+                }
+            }
+        }
+    }
+
+    /// What was selected on the screen is gone when a program clears it, also
+    /// when the selection begins further up.
+    #[test]
+    fn what_is_selected_on_the_screen_goes_when_that_is_cleared() {
+        for first_row in [0, 3] {
+            for cursor in ["\x1b[H", "\x1b[2H", "\x1b[5;9H", "\x1b[8H"] {
+                let mut engine = TerminalEngine::new(30, 8, 10_000);
+                for i in 0..100 {
+                    engine.feed(format!("line {i}\r\n").as_bytes());
+                }
+                // The first two rows that are seen are in the history.
+                engine.scroll_display(2);
+                engine.start_selection(0, first_row, 1, Side::Left);
+                engine.update_selection(29, 5, Side::Right);
+                assert!(engine.selected_text().is_some());
+                engine.feed(format!("{cursor}\x1b[?2026h\x1b[2Jnew\x1b[?2026l").as_bytes());
+                assert_eq!(engine.selected_text(), None, "{first_row}, {cursor:?}");
+            }
+        }
+    }
+
+    /// A selection on the screen goes where its text goes. One in the history
+    /// ends with it, and does not come to stand on what came after.
+    #[test]
+    fn a_selection_follows_its_text_and_ends_with_it() {
+        for (what, up, out, kept) in [
+            ("a part of the screen, up", 2, "\x1b[3;8r\x1b[S", true),
+            ("a part of the screen, down", 2, "\x1b[3;8r\x1b[T", true),
+            ("an erased history", 12, "\x1b[3J\x1b[8H{lines}", false),
+            ("a reset", 12, "\x1bc{lines}", false),
+        ] {
+            let mut engine = TerminalEngine::new(30, 8, 10_000);
+            for i in 0..100 {
+                engine.feed(format!("line {i}\r\n").as_bytes());
+            }
+            engine.scroll_display(up);
+            engine.start_selection(0, 6, 1, Side::Left);
+            engine.update_selection(29, 6, Side::Right);
+            let selected = engine.selected_text();
+            assert!(selected.is_some());
+            engine.feed(out.replace("{lines}", &"\r\nbody".repeat(200)).as_bytes());
+            assert_eq!(engine.selected_text(), selected.filter(|_| kept), "{what}");
         }
     }
 

@@ -64,13 +64,15 @@ const FRAME: u16 = 2026;
 const SOFT_RESET: &[u8] = b"\x1b[!p\x1b[4l\x1b[?1;6;1004;2004l\x1b[?7;25h\x1b>\x1b[0 q\
 \x1b[m\x1b(B\x1b)B\x0f\x1b7\x1b[r\x1b8";
 
-/// Clears the screen and leaves the scrollback and the cursor alone: scrolls
-/// everything inside the margins out at the bottom, then erases what is above
-/// and below the cursor for what is outside of them.
+/// Clears the screen and leaves the scrollback and the cursor alone: erases what
+/// is above and below the cursor, then scrolls what is left inside the margins
+/// out at the bottom.
 ///
-/// The core forgets the first row when it erases what is above a cursor in the
-/// second one. That row stays if it is outside the margins as well.
-const CLEAR_IN_PLACE: &[u8] = b"\x1b[65535T\x1b[1J\x1b[J";
+/// Something is left when the cursor is in the second row: the core forgets the
+/// first one then. That row stays if it is outside the margins as well. The
+/// erases come first because they also undo the selection of what they erase,
+/// and the scroll would move it on.
+const CLEAR_IN_PLACE: &[u8] = b"\x1b[1J\x1b[J\x1b[65535T";
 
 /// Ends an operating system command so that nothing comes of it: no text and
 /// no base64 has this byte in it.
