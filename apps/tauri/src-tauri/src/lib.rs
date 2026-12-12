@@ -37,6 +37,7 @@ mod local_fs;
 mod materials;
 mod mux;
 mod native_terminal;
+mod open_url;
 mod output_pump;
 mod pty_input;
 mod session_cmds;
@@ -1410,34 +1411,10 @@ async fn respond_host_key(
     state.prompts.respond(prompt_id, accepted).await
 }
 
-/// Open a URL in the system browser (Help menu / release notes).
+/// Open a web page in the system browser (links, Help menu, release notes).
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("only http(s) URLs can be opened".to_string());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(&url)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(&url)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    open_url::open(&url)
 }
 
 async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto, String> {
