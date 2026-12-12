@@ -38,3 +38,9 @@ test("a machine without the native engine hears of it only when it was chosen", 
 test("with the prompt box on the row says what to turn off", () => {
   assert.match(engineText("native-metal", true, true)?.detail ?? "", /Turn them off/);
 });
+
+test("where the native engine can be chosen, the row says what it lacks", () => {
+  const detail = engineText("auto", false, true)?.detail ?? "";
+  assert.match(detail, /colors of Tethra Dark/);
+  assert.match(detail, /input methods/);
+});
