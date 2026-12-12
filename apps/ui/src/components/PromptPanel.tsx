@@ -251,6 +251,22 @@ export function PromptPanel({
 
   const busyWithApp = interactive || runningCmd;
 
+  // While a program has the keyboard the box holds nothing. What was typed
+  // after Enter but before the command's start mark arrived went to the
+  // command and may be a password: it is not kept in the box, and it does not
+  // come up again with the next prompt.
+  const busyRef = useRef(busyWithApp);
+  busyRef.current = busyWithApp;
+  useLayoutEffect(() => {
+    if (!busyWithApp) return;
+    mirrorRef.current = "";
+    setMirror("");
+    pendingRef.current = "";
+    setPending("");
+    pendingBase.current = "";
+    pendingMismatches.current = 0;
+  }, [busyWithApp]);
+
   // What follows only decides what the panel displays. No key is routed by it.
 
   /** The grid's face, size and row height: the editor line is set in them. */
@@ -362,6 +378,7 @@ export function PromptPanel({
   }, [shownText, metrics]);
 
   function refreshMirror(): void {
+    if (busyRef.current) return;
     if (uncoverRef.current) {
       setMirror("");
       return;
