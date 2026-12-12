@@ -206,7 +206,11 @@ class Box {
     assert.deepEqual([view.text, view.caret], [text, caret]);
   }
 
+  /** What the reader of the block model answers, when it is not what it makes of the row. */
+  reads: string | null = null;
+
   private read(): string | null {
+    if (this.reads !== null) return this.reads;
     const buffer = this.terminal.buffer.active;
     const row = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(false) ?? "";
     const before = row.slice(0, buffer.cursorX);
@@ -308,6 +312,19 @@ test("while a line of several rows cannot be found, only what the cursor stands 
   // The character in front of the cursor is the line's, whatever comes above it.
   assert.equal(box.put(line.length - 1, line.length, "X"), true);
   assert.equal(box.shell.received, `${BACKSPACE}X`);
+});
+
+test("the prompt is known from what stood there when the first key was pressed", async (t) => {
+  const box = await Box.open(t);
+  // The last part of this prompt looks like something typed behind its end.
+  box.reads = "~ ";
+  await box.write("\r\x1b[J> ~ ");
+  // Then the end of the prompt is found, and the key comes before the next look.
+  box.reads = "";
+  box.line.perform({ kind: "text", text: "c" });
+  box.reads = "~ c";
+  await box.write("c");
+  box.shows("c", 1);
 });
 
 test("a change that gets no answer is given up", async (t) => {

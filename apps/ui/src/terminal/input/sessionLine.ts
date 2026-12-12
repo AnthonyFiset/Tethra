@@ -543,6 +543,12 @@ export class SessionLine {
 
   private carryOut(action: LineAction): void {
     const { line, place } = this;
+    // The prompt is known from how the line was before the first key. Where it
+    // ends may have been found since the last look.
+    if (place?.touched === false) {
+      this.look(place);
+      if (!line.waiting) this.read(place);
+    }
     this.climbs = action.kind === "send" && CLIMBS.has(action.bytes);
     switch (action.kind) {
       case "text": {
