@@ -191,7 +191,11 @@ impl Visit {
             .skip(1)
             .map(|rest| {
                 let body = rest.split(['\u{7}', '\u{1b}']).next().unwrap_or_default();
-                match body.strip_prefix("D;") {
+                // A shell with a key ends the mark with it, behind another `;`.
+                match body
+                    .strip_prefix("D;")
+                    .and_then(|rest| rest.split(';').next())
+                {
                     Some(status) => format!("D{status}"),
                     None => body.chars().take(1).collect(),
                 }

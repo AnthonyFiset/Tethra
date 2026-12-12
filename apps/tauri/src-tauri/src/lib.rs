@@ -18,6 +18,7 @@ use ssh_client_core::ssh::{
 use ssh_client_core::ssh_config::{
     SshConfigHost as CoreSshConfigHost, SshConfigPreview as CoreSshConfigPreview, parse_ssh_config,
 };
+use ssh_client_core::terminal::SessionSecret;
 use ssh_client_core::vault::{
     CreateHostRequest, CreateProjectRequest, HostSummary as CoreHostSummary,
     IdentityDeleteResult as CoreIdentityDeleteResult, IdentitySummary as CoreIdentitySummary,
@@ -1239,6 +1240,8 @@ async fn open_terminal(
         .await
         .map_err(redacted_error)?;
 
+    let side = opened.handle.side_exec();
+
     // Best-effort: stamp recency for Arrange-by Recent (ignore vault write errors).
     let _ = state.repo.touch_host_connected(host_id).await;
 
@@ -1270,12 +1273,12 @@ async fn open_terminal(
             .native_terminal
             .set_multiplexed(session_id, mux_session.is_some());
     }
+    let mark_key = session_cmds::mark_key(side, mux_session.as_deref(), opened.secret).await;
     let pump = output_pump::forward_output(
         session_id,
         opened.output,
         Some(opened.end),
-        // No shell is given a mark key, so its marks are not trusted.
-        None,
+        mark_key,
         app,
         Arc::clone(&state.native_terminal),
     );
@@ -1326,6 +1329,7 @@ async fn open_local_terminal(
         }
     }
     let spec = shell_integration::wrap_local_shell(spec);
+    let secret = SessionSecret::in_environment(&spec.env);
     state
         .approval_gate
         .approve(&Action::OpenLocalPty {
@@ -1353,8 +1357,7 @@ async fn open_local_terminal(
         session_id,
         receiver,
         end,
-        // No shell is given a mark key, so its marks are not trusted.
-        None,
+        secret.map(|secret| secret.mark_key().clone()),
         app,
         Arc::clone(&state.native_terminal),
     );

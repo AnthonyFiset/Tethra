@@ -3,13 +3,17 @@
 //! pane behind a terminal is doing, and finding out whether a terminal's
 //! connection still works. The rest of the app's own commands on hosts run
 //! through [`run_on_host`].
+//!
+//! Also here: which key a terminal's shell signs its marks with. That never
+//! leaves this process.
 
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use ssh_client_core::ssh::{Action, ExecResult, ProbeAnswer, SessionManager};
+use ssh_client_core::ssh::{Action, ExecResult, ProbeAnswer, PtyExec, SessionManager};
+use ssh_client_core::terminal::{HookShell, MarkKey, SessionSecret};
 use ssh_client_core::vault::Vault;
 use tauri::State;
 use ts_rs::TS;
@@ -185,7 +189,7 @@ pub async fn mux_pane_state(
 
 /// What the pane of the tmux session `name` is doing. `run` puts the question
 /// to the host: it is given the script and how long the host has to answer.
-async fn pane_report<Run, Answer>(name: Option<&str>, run: Run) -> PaneReport
+pub(crate) async fn pane_report<Run, Answer>(name: Option<&str>, run: Run) -> PaneReport
 where
     Run: FnOnce(String, Duration) -> Answer,
     Answer: Future<Output = ssh_client_core::Result<ExecResult>>,
@@ -202,6 +206,77 @@ where
         Ok(answer) => parse_pane_state(&String::from_utf8_lossy(&answer.stdout)),
         Err(_) => unknown,
     }
+}
+
+/// The key that the shell behind an SSH terminal signs its marks with, as far
+/// as anybody can tell. Ask before the terminal's first output is read: the
+/// key has to be known by then.
+///
+/// `given` is the secret in the command that opened the terminal, for the
+/// shell that this command starts. A tmux session that was there before has
+/// another shell, with the secret it got when it was made. So the session is
+/// asked, beside the terminal, which takes as long as its shell needs to draw
+/// the first prompt or a little longer.
+pub(crate) async fn mark_key(
+    side: PtyExec,
+    mux_session: Option<&str>,
+    given: Option<SessionSecret>,
+) -> Option<MarkKey> {
+    let report = pane_report(mux_session, |script, limit| async move {
+        side.exec(&script, limit).await
+    });
+    key_in_force(report.await, given)
+}
+
+/// A session that says no secret is one of two. It is being made at this
+/// moment: then its shell gets `given`. Or it is older than the secrets: then
+/// its shell signs nothing, and the marks count as little with a key that
+/// nobody signs with as they do without one.
+pub(crate) fn key_in_force(report: PaneReport, given: Option<SessionSecret>) -> Option<MarkKey> {
+    let secret = report.secret.or(given)?;
+    Some(secret.mark_key().clone())
+}
+
+/// The start-up file of the system's that zsh reads before any of the user's:
+/// where most builds have it, where Debian's and Arch's have it, and where
+/// that of a managed Mac is.
+const SYSTEM_ZSHENV: [&str; 3] = [
+    "/etc/zshenv",
+    "/etc/zsh/zshenv",
+    "/private/var/db/ManagedConfigurationFiles/com.apple.zsh/etc/zshenv",
+];
+
+/// The variable that gives a local shell the secret for its marks. `files`
+/// are the start-up files (name and content) that the app has written for it.
+///
+/// `None` where the secret would stay in the shell's environment, for every
+/// program of the tab to read: no file of the app's takes it out, or a file of
+/// the system's sends zsh past them.
+pub(crate) fn secret_variable(
+    shell: HookShell,
+    files: &[(&str, &str)],
+) -> Option<(String, String)> {
+    let sent_elsewhere = shell == HookShell::Zsh
+        && SYSTEM_ZSHENV
+            .iter()
+            .filter_map(|path| std::fs::read(path).ok())
+            .any(|text| sends_zsh_elsewhere(&String::from_utf8_lossy(&text)));
+    if sent_elsewhere {
+        return None;
+    }
+    SessionSecret::variable_for(files)
+}
+
+/// Whether a start-up file may keep zsh from the files that come next: it
+/// names the variable with their directory, or the option that they are read
+/// at all (`NO_RCS`, which zsh also takes without the `_` and in any case).
+fn sends_zsh_elsewhere(text: &str) -> bool {
+    text.lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with('#'))
+        .any(|line| {
+            line.contains("ZDOTDIR") || line.replace('_', "").to_lowercase().contains("rcs")
+        })
 }
 
 /// What became of a terminal whose connection was asked for a sign of life.
@@ -263,6 +338,7 @@ mod tests {
 
     use platform_desktop::{FixedAppPaths, MemorySecretStore};
     use ssh_client_core::model::SecretString;
+    use ssh_client_core::terminal::TMUX_INTEGRATION_VERSION;
     use ssh_client_core::vault::VaultRepository;
     use uuid::Uuid;
 
@@ -569,6 +645,63 @@ mod tests {
                 said(stdout, exit_code)
             });
             assert_eq!(report.await, unknown, "{stdout:?}");
+        }
+    }
+
+    fn secret(digit: &str) -> SessionSecret {
+        SessionSecret::from_hex(&digit.repeat(64)).expect("64 digits")
+    }
+
+    #[tokio::test]
+    async fn the_secret_a_session_keeps_goes_before_the_one_in_the_command() {
+        let kept = format!("hooks|{}.{}.", TMUX_INTEGRATION_VERSION, "a".repeat(64));
+        let keeps = AT_PROMPT.replacen("hooks", &kept, 1);
+        let none = "tethra-pane|gone\ntethra-pane|end\n";
+        for (said_by_the_host, given, key) in [
+            // It was there before this terminal, whatever the command held.
+            (&*keeps, Some("b"), Some("a")),
+            (&*keeps, None, Some("a")),
+            // It is being made, or it is older than the secrets.
+            (AT_PROMPT, Some("b"), Some("b")),
+            (AT_PROMPT, None, None),
+            (none, Some("b"), Some("b")),
+            // There is no tmux, or no answer.
+            (
+                "tethra-pane|notmux\ntethra-pane|end\n",
+                Some("b"),
+                Some("b"),
+            ),
+            ("", Some("b"), Some("b")),
+            ("", None, None),
+        ] {
+            let report = pane_report(Some("tethra-ab12cd34"), |_, _| async {
+                said(said_by_the_host, 0)
+            });
+            let found = key_in_force(report.await, given.map(secret));
+            let expected = key.map(|digit| secret(digit).mark_key().clone());
+            assert_eq!(found, expected, "{said_by_the_host:?} and {given:?}");
+        }
+    }
+
+    /// With a file of the system's like these, zsh never reads the one that
+    /// takes the secret out of the environment.
+    #[test]
+    fn a_system_file_that_sends_zsh_elsewhere_is_recognised() {
+        for text in [
+            "export ZDOTDIR=\"$HOME/.config/zsh\"",
+            "# mine\n  : ${ZDOTDIR:=$HOME/.zsh}",
+            "unsetopt rcs",
+            "setopt NO_RCS",
+            "setopt norcs",
+        ] {
+            assert!(sends_zsh_elsewhere(text), "{text:?}");
+        }
+        for text in [
+            "",
+            "# NO_RCS and ZDOTDIR can be set in here",
+            "export PATH=/usr/local/bin:/usr/bin:/bin\nsource /etc/zshenv.local",
+        ] {
+            assert!(!sends_zsh_elsewhere(text), "{text:?}");
         }
     }
 
