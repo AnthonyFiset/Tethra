@@ -41,6 +41,7 @@ import { getNotices, subscribeNotices } from "./notices";
 import { TerminalNotices } from "./TerminalNotices";
 import type { TooltipLine } from "./pure/linkMessages";
 import { isVaultLocked } from "./vaultLocked";
+import { setTitleShown } from "./titles";
 import { PARKED_ATTR, PARKED_CLASS } from "./visibility";
 
 interface TerminalViewProps {
@@ -125,6 +126,11 @@ export function TerminalView({
 
   const inUse = visible && active;
   useEffect(() => (inUse ? undefined : withholdKeyboard(sessionId)), [inUse, sessionId]);
+
+  useEffect(() => {
+    setTitleShown(sessionId, visible);
+    return () => setTitleShown(sessionId, false);
+  }, [visible, sessionId]);
 
   // The menu without a pointer, at the link that is nearest to the cursor. The
   // prompt box has the keyboard as often as the terminal has, so the window is

@@ -21,6 +21,7 @@ import type { AgentAttentionState } from "../lib/generated/AgentAttentionState";
 import { cn } from "../lib/cn";
 import { attentionDotClass } from "../lib/sessionAttention";
 import { DEFAULT_TINT, tintInk } from "../lib/tagColors";
+import { useProgramTitle } from "../terminal/titles";
 import { Logo } from "./Logo";
 import { Tooltip } from "./ui/Tooltip";
 
@@ -42,6 +43,8 @@ export type RailRunningItem = {
   kind?: "terminal" | "files";
   /** Open PTY tab session id when this row is a live tab. */
   openSessionId?: string;
+  /** The terminal session of that tab, whose program may have a title. */
+  titleSessionId?: string;
   /** Vault running-session id when this row is agent-registered. */
   runningId?: string;
   attentionState?: AgentAttentionState;
@@ -97,6 +100,55 @@ const NAV: {
     icon: <Lightbulb size={15} strokeWidth={2} />,
   },
 ];
+
+/**
+ * The name of a session and, beside it, the title of the program that runs
+ * there. The name comes first and keeps its room: a program chooses its title
+ * and could call itself anything, another session too. What has no room is in
+ * the tooltip.
+ */
+function OpenSessionButton({
+  item,
+  tint,
+  onOpen,
+}: {
+  item: RailRunningItem;
+  tint: string;
+  onOpen: () => void;
+}): React.JSX.Element {
+  const title = useProgramTitle(item.titleSessionId);
+  return (
+    <Tooltip
+      content={
+        <>
+          <span className="block">{item.label}</span>
+          {title && <span className="block break-words text-fg-muted">{title}</span>}
+        </>
+      }
+    >
+      <button
+        type="button"
+        aria-label={title ? `${item.label}, running ${title}` : item.label}
+        onClick={onOpen}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[12px]"
+      >
+        <span className="grid size-5 shrink-0 place-items-center rounded-md bg-elevated">
+          {item.kind === "files" ? (
+            <Folder size={11} strokeWidth={2.4} style={{ color: tint }} />
+          ) : (
+            <TerminalSquare size={11} strokeWidth={2.4} style={{ color: tint }} />
+          )}
+        </span>
+        <span className={cn("truncate", title ? "max-w-full shrink-0" : "min-w-0 flex-1")}>
+          {item.label}
+        </span>
+        {title && (
+          <span className="min-w-0 flex-1 truncate text-micro text-fg-subtle">{title}</span>
+        )}
+      </button>
+    </Tooltip>
+  );
+}
 
 interface LeftRailProps {
   /**
@@ -189,25 +241,7 @@ export function LeftRail({
                     : "text-fg-muted hover:bg-hover hover:text-fg",
                 )}
               >
-                <button
-                  type="button"
-                  aria-label={item.label}
-                  onClick={() => onOpenRunning(item)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[12px]"
-                >
-                  <span className="grid size-5 shrink-0 place-items-center rounded-md bg-elevated">
-                    {item.kind === "files" ? (
-                      <Folder size={11} strokeWidth={2.4} style={{ color: tint }} />
-                    ) : (
-                      <TerminalSquare
-                        size={11}
-                        strokeWidth={2.4}
-                        style={{ color: tint }}
-                      />
-                    )}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                </button>
+                <OpenSessionButton item={item} tint={tint} onOpen={() => onOpenRunning(item)} />
                 <span
                   className={cn(
                     "size-[7px] shrink-0 rounded-full group-hover:hidden",
