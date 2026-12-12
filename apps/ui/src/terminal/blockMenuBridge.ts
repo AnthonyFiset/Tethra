@@ -61,7 +61,7 @@ export function blockMenuClosed(): void {
 }
 
 /** What each of the copying actions copies. */
-const COPIES = { copyCommand: "command", copyOutput: "output", shareBlock: "both" } as const;
+const COPIES = { copyCommand: "command", copyOutput: "output", copyBlock: "both" } as const;
 
 /**
  * Carries out a block action for a button or a menu item. Resolves to whether

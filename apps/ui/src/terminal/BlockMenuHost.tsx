@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Copy, MoreHorizontal, Play, Share2 } from "lucide-react";
+import { Copy, MoreHorizontal, Play } from "lucide-react";
 import {
   blockMenuClosed,
   dismissBlockMenu,
@@ -17,7 +17,7 @@ import {
 const ICONS: Record<BlockActionId, React.JSX.Element> = {
   copyCommand: <Copy size={14} />,
   copyOutput: <Copy size={14} />,
-  shareBlock: <Share2 size={14} />,
+  copyBlock: <Copy size={14} />,
   rerun: <Play size={14} />,
 };
 

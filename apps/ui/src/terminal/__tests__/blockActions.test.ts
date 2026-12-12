@@ -82,7 +82,7 @@ test("every copy is confirmed with what was copied", async (t) => {
   assert.deepEqual(session.said(), [["success", "Copied the command", undefined]]);
   assert.equal(await session.act("copyOutput", "seq 3"), true);
   assert.deepEqual(session.said(), [["success", "Copied 3 lines", undefined]]);
-  assert.equal(await session.act("shareBlock", "seq 3"), true);
+  assert.equal(await session.act("copyBlock", "seq 3"), true);
   assert.deepEqual(session.said(), [["success", "Copied the command and 3 lines of output", undefined]]);
   assert.deepEqual(board.texts, ["seq 3", "1\n2\n3", "seq 3\n\n1\n2\n3"]);
 });
@@ -97,7 +97,7 @@ test("a copy that is not all of it says what is missing", async (t) => {
     [
       ["Copy command", null],
       ["Copy output so far", null],
-      ["Share block", null],
+      ["Copy block", null],
       ["Re-run", "The shell is not at a prompt."],
     ],
   );

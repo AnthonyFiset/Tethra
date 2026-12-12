@@ -216,7 +216,7 @@ test("a block's buttons and menu offer nothing that needs a command the shell di
     note: "The shell did not say which command ran here, so it cannot be copied or run again.",
   });
   // Asked for anyway (a stale button, a script): nothing happens.
-  for (const id of ["copyCommand", "shareBlock", "rerun"] as const) {
+  for (const id of ["copyCommand", "copyBlock", "rerun"] as const) {
     assert.equal(await runBlockAction(legacy.sessionId, failed.id, id), false);
   }
   assert.equal(inserted.length, 0);
@@ -230,7 +230,7 @@ test("a block's buttons and menu offer nothing that needs a command the shell di
   assert.deepEqual(blockActions(loop).items.map((a) => [a.id, a.blocked]), [
     ["copyCommand", null],
     ["copyOutput", null],
-    ["shareBlock", null],
+    ["copyBlock", null],
     // The recorded hooks do not say that bracketed paste is on.
     ["rerun", "This command has more than one line. Copy it and paste it instead."],
   ]);
@@ -238,7 +238,7 @@ test("a block's buttons and menu offer nothing that needs a command the shell di
   assert.deepEqual(blockActions(ls).items.map((a) => [a.id, a.blocked]), [
     ["copyCommand", null],
     ["copyOutput", null],
-    ["shareBlock", null],
+    ["copyBlock", null],
     ["rerun", null],
   ]);
   assert.equal(inserted.length, 0);

@@ -856,7 +856,7 @@ export function blankFrom(grid: GridReader, row: number): number {
   return low < grid.cols && !isBlankCell(grid.cell(row, low)) ? low + 1 : low;
 }
 
-export type BlockActionId = "copyCommand" | "copyOutput" | "shareBlock" | "rerun";
+export type BlockActionId = "copyCommand" | "copyOutput" | "copyBlock" | "rerun";
 
 export interface BlockAction {
   id: BlockActionId;
@@ -893,7 +893,7 @@ export function blockActions(block: BlockChromeEntry): BlockActions {
     blocked: unreadable ?? (block.output === "none" ? nothing : null),
   });
   if (known) {
-    items.push({ id: "shareBlock", label: "Share block", blocked: unreadable });
+    items.push({ id: "copyBlock", label: "Copy block", blocked: unreadable });
     items.push({ id: "rerun", label: "Re-run", blocked: block.rerunBlocked });
   }
   return {
@@ -942,7 +942,7 @@ export function blockTools(
 ): BlockTool[] {
   const tools: BlockTool[] = [];
   for (const { id, label, blocked } of blockActions(block).items) {
-    if (id !== "shareBlock") tools.push({ id, label, blocked });
+    if (id !== "copyBlock") tools.push({ id, label, blocked });
   }
   const ofSession = Boolean(context.isAgentSession && context.onJumpToAgent);
   if (tools.length === 0 && !ofSession) return [];
