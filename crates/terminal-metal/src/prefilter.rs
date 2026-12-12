@@ -227,6 +227,9 @@ impl Prefilter {
 /// False when none of the sequences that are seen to begins in `bytes`, up to
 /// the last [`LONGEST_SEQUENCE`] of them. `redraws`: erases are among them.
 ///
+/// What is looked for is the part that has to be in each of them, whatever
+/// parameters a program gives it.
+///
 /// Text, colours and cursor movements are most of what there is, and to read
 /// them one by one takes a good part of the time that the parser needs for
 /// them. This looks at every byte and never branches, so that the compiler
@@ -236,7 +239,8 @@ fn may_need_rewriting(bytes: &[u8], redraws: bool) -> bool {
         let (byte, next) = (pair[0], pair[1]);
         found
             | ((byte == ESC) & (next == b']'))
-            | ((byte == b'[') & ((next == b'?') | (next == b'!')))
+            | ((byte == b'[') & (next == b'?'))
+            | ((byte == b'!') & (next == b'p'))
             | ((byte == b'J') & redraws)
     })
 }
@@ -323,7 +327,7 @@ enum Sequence<'a> {
     },
     /// `CSI Ps J`.
     Erase { what: u16, length: usize },
-    /// `CSI ! p`.
+    /// `CSI ! p`, with or without a parameter.
     SoftReset { length: usize },
     /// `ESC ]`, the start of an operating system command.
     Osc,
@@ -547,6 +551,9 @@ mod tests {
         (b"\x1b[?3l", b""),
         (b"\x1b[?3;4l", b"\x1b[?4l"),
         (b"\x1b[!p", SOFT_RESET),
+        // The parser takes a parameter in it for nothing.
+        (b"\x1b[0!p", SOFT_RESET),
+        (b"\x1b[;12!p", SOFT_RESET),
         // A sequence that breaks another off, and one inside a string.
         (b"\x1b[?4\x1b[?47h", b"\x1b[?4\x1b[?1049h"),
         (b"\x1b]0;a\x1b[?47h", b"\x1b]0;a\x1b[?1049h"),
@@ -591,6 +598,7 @@ mod tests {
             b"\x1b[?3;4l",
             b"\x1b[!p",
             b"\x1b[!",
+            b"!p",
             b"p",
             b"J",
             b"h",
@@ -644,10 +652,13 @@ mod tests {
     #[test]
     fn a_sequence_is_rewritten_wherever_it_is_in_a_read() {
         let behind = colours(2 * BLOCK);
+        // Only an erase has to stand in a frame. The colours have a J in them,
+        // and in a frame no block that has one is passed over.
         let erase: (&[u8], &[u8]) = (b"\x1b[2J", CLEAR_IN_PLACE);
-        for (sequence, instead) in REWRITTEN.iter().chain([&erase]) {
+        let alone = REWRITTEN.iter().map(|case| (&b""[..], case));
+        for (start, (sequence, instead)) in alone.chain([(&b"\x1b[?2026h"[..], &erase)]) {
             for before in 0..=2 * BLOCK {
-                let before = [b"\x1b[?2026h", &colours(before)[..]].concat();
+                let before = [start, &colours(before)[..]].concat();
                 let stream = [&before, *sequence, &behind].concat();
                 let expected = [&before, *instead, &behind].concat();
                 let got = through(&mut Prefilter::default(), &[&stream]);
