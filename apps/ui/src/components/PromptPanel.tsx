@@ -786,6 +786,8 @@ export function PromptPanel({
     } else if (selection && action.kind === "text" && editLine({ ...selection, text: action.text })) {
       // The selected text gave way to the character.
     } else {
+      // A key for the shell is about its caret, not about what is selected here.
+      if (action.kind === "send" || action.kind === "submit") surface?.deselect();
       perform(action);
     }
     return true;
