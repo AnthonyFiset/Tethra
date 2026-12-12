@@ -11,6 +11,8 @@ test("one press that arrives both ways is one command, whichever way is first", 
     // The next press, as quick as it may be, counts again.
     assert.equal(echo.accept("file.close_tab", first, 1060), true);
     assert.equal(echo.accept("file.close_tab", second, 1080), false);
+    // One echo is dropped for each press, not all that comes after it.
+    assert.equal(echo.accept("file.close_tab", second, 1100), true);
   }
 });
 

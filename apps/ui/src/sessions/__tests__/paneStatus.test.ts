@@ -82,6 +82,15 @@ test("an error says what helps, and leads to the host's settings when the answer
   assert.match(failed("host key changed; connection refused")?.detail ?? "", /right machine/);
 });
 
+test("a connection that was lost for good leads there only when that is why", () => {
+  const lost = (error: string, permanent: boolean): string[] =>
+    actions(notice({ s: "failed", what: "lost", error, permanent, attempts: 3 }));
+  // It worked a moment ago: the host is down, not set up wrongly.
+  assert.deepEqual(lost("connection refused", false), ["retry", "close"]);
+  assert.deepEqual(lost("authentication failed", true), ["retry", "editHost", "close"]);
+  assert.deepEqual(lost("", false), ["retry", "close"]);
+});
+
 test("a detached session can be gone back to, ended, or left", () => {
   const shown = notice({ s: "detached" });
   assert.deepEqual(actions(shown), ["reattach", "endSession", "close"]);
