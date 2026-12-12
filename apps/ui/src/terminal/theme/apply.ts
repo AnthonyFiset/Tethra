@@ -267,7 +267,15 @@ export function createAppearance(source: AppearanceSource): Appearance {
     const theme = current();
     inks = textColours(theme, source.contrast());
     const doc = source.document();
-    if (doc) writeThemeStyle(doc, theme.css);
+    if (doc) {
+      writeThemeStyle(doc, theme.css);
+      // The window around the terminal has one set of colours for light and one
+      // for dark, and takes the one that goes with the theme (styles.css).
+      const root = doc.documentElement as HTMLElement | undefined;
+      if (root && root.dataset.appearance !== theme.def.appearance) {
+        root.dataset.appearance = theme.def.appearance;
+      }
+    }
     for (const terminal of liveTerminals()) {
       // xterm compares by identity: a terminal already on this theme is left
       // alone, with no repaint.

@@ -6,7 +6,7 @@
 // custom properties and kept on every attached terminal.
 import type { ITheme, Terminal } from "@xterm/xterm";
 
-import { getPref, subscribePref } from "../../lib/prefs";
+import { getPref, setPref, subscribePref } from "../../lib/prefs";
 import { onTerminalFontChange } from "../font";
 import { onFacesArrived } from "../font/arrivals";
 import {
@@ -15,11 +15,20 @@ import {
   type AppearanceDebugState,
   type SearchDecorations,
 } from "./apply";
+import {
+  chooseMode,
+  chooseTheme,
+  modeOf,
+  themeInUse,
+  type AppearanceMode,
+  type ThemeChoice,
+} from "./choice";
 import type { TerminalPalette } from "./palette";
 import { BUILT_IN_THEMES } from "./themes";
 import type { ResolvedTheme, TerminalThemeDef } from "./types";
 
 export { THEME_STYLE_ID } from "./apply";
+export type { AppearanceMode } from "./choice";
 export type { AppearanceDebugState, SearchDecorations } from "./apply";
 export type { TerminalPalette } from "./palette";
 export { TERM_VAR_NAMES } from "./types";
@@ -32,15 +41,41 @@ export type {
   TerminalThemeDef,
 } from "./types";
 
+/**
+ * Whether macOS is dark. A web view answers with the appearance of its window,
+ * which is the system's as long as the app has not set one of its own
+ * (lib/windowFrame.ts).
+ */
+const systemDark =
+  typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : undefined;
+// Dark where nothing can be asked, as the app has always been.
+const systemIsDark = () => systemDark?.matches ?? true;
+
+const CHOICE = [
+  "followSystemTheme",
+  "terminalTheme",
+  "terminalThemeDark",
+  "terminalThemeLight",
+] as const satisfies readonly (keyof ThemeChoice)[];
+
+const storedChoice = (): ThemeChoice => ({
+  followSystemTheme: getPref("followSystemTheme"),
+  terminalTheme: getPref("terminalTheme"),
+  terminalThemeDark: getPref("terminalThemeDark"),
+  terminalThemeLight: getPref("terminalThemeLight"),
+});
+
 const appearance = createAppearance({
   themes: BUILT_IN_THEMES,
-  themeId: () => getPref("terminalTheme"),
+  themeId: () => themeInUse(storedChoice(), systemIsDark()),
   contrast: () => getPref("contrast"),
   document: () => (typeof document === "undefined" ? undefined : document),
 });
 
 // The choice changed, in this window or in another one.
-subscribePref("terminalTheme", () => appearance.refresh());
+subscribePref(CHOICE, () => appearance.refresh());
+// macOS went from light to dark, or back.
+systemDark?.addEventListener?.("change", () => appearance.refresh());
 subscribePref("contrast", () => appearance.refresh());
 onTerminalFontChange(() => appearance.refresh());
 
@@ -55,6 +90,45 @@ const findColours = liveSearchDecorations(() => appearance.currentTheme());
 // undefined, whether or not a terminal exists yet. Without a document (unit
 // tests) this does nothing.
 appearance.applyToDocument();
+
+function store(change: Partial<ThemeChoice>): void {
+  // What is in use goes last: the pair is settled by the time it is drawn.
+  for (const name of ["terminalThemeDark", "terminalThemeLight", "terminalTheme"] as const) {
+    const id = change[name];
+    if (id !== undefined) setPref(name, id);
+  }
+  if (change.followSystemTheme !== undefined) setPref("followSystemTheme", change.followSystemTheme);
+}
+
+/** Whether the app is light, dark, or as the system has it. */
+export function appearanceMode(): AppearanceMode {
+  return modeOf(storedChoice(), appearance.currentTheme().def.appearance);
+}
+
+/** Make the whole app light, dark, or as the system has it, each with the theme last chosen for it. */
+export function setAppearanceMode(mode: AppearanceMode): void {
+  store(chooseMode(storedChoice(), appearance.currentTheme().def, mode));
+}
+
+/** The themes of the pair: what the app looks like while it is light, and while it is dark. */
+export function themePair(): { readonly light: string; readonly dark: string } {
+  const { def } = appearance.currentTheme();
+  const { terminalThemeLight, terminalThemeDark } = storedChoice();
+  // The one in use is shown as chosen also when the stored id names no theme.
+  const known = (id: string, side: "light" | "dark") =>
+    BUILT_IN_THEMES.find((theme) => theme.id === id && theme.appearance === side)?.id ??
+    BUILT_IN_THEMES.find((theme) => theme.appearance === side)?.id ??
+    def.id;
+  return {
+    light: def.appearance === "light" ? def.id : known(terminalThemeLight, "light"),
+    dark: def.appearance === "dark" ? def.id : known(terminalThemeDark, "dark"),
+  };
+}
+
+/** Choose a theme: for its side of the pair, and for now unless the system decides. */
+export function setTheme(def: TerminalThemeDef): void {
+  store(chooseTheme(storedChoice(), def));
+}
 
 /** Every theme the app ships, in the order to list them. */
 export function listThemes(): readonly TerminalThemeDef[] {

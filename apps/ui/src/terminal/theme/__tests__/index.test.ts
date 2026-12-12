@@ -64,6 +64,7 @@ test("the module gives the rest of the app these functions", () => {
       .sort(),
     [
       "appearanceDebugState",
+      "appearanceMode",
       "applyAppearanceToDocument",
       "attachTerminalAppearance",
       "currentPalette",
@@ -74,7 +75,10 @@ test("the module gives the rest of the app these functions", () => {
       "onPaletteChange",
       "refreshTerminalAppearance",
       "searchDecorations",
+      "setAppearanceMode",
+      "setTheme",
       "themeFromAppTokens",
+      "themePair",
     ],
   );
   assert.deepEqual(theme.listThemes(), BUILT_IN_THEMES);

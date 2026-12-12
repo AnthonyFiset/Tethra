@@ -16,7 +16,7 @@ export const TETHRA_LIGHT: TerminalThemeDef = {
   source: { author: "Tethra", licence: "Apache-2.0" },
   background: "#fbfbfc",
   foreground: "#1c1d21",
-  cursor: "#1a66cc",
+  cursor: "#175ebd",
   selection: "#cfe0f8",
   ansi: [
     "#1c1d21", // black
@@ -39,7 +39,7 @@ export const TETHRA_LIGHT: TerminalThemeDef = {
   textSubstitutes: { 7: "#4f5259", 15: "#1c1d21" },
   ui: {
     "--term-fg-muted": "#4f5259",
-    "--term-fg-subtle": "#62656c",
+    "--term-fg-subtle": "#5b5e65",
     "--term-surface": "#f3f4f6",
     "--term-line": "#dcdfe4",
     "--term-line-strong": "#bfc3cc",
