@@ -1568,6 +1568,142 @@
    ]
   },
   {
+   "name": "key_at_the_end_of_an_open_directory",
+   "note": "The bytes of another program landed inside the hook's first write and left an OSC 7 open: the rest of the hook's mark, the key included, reads as its path. No event may carry the key.",
+   "keyed": true,
+   "bytes": "\u001b]7;file://web1/srv/app\u0007\u001b]133;G;main;cwd=file://web1/srv/app\u0007\u001b]7;file://x/evil;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "7;file://web1/srv/app",
+    "133;G;main;cwd=file://web1/srv/app",
+    "7;file://x/evil;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 24,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/srv/app",
+      "verified": false
+     }
+    },
+    {
+     "at": 61,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 173,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": true
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "key_at_the_end_of_an_open_branch",
+   "note": "The same with a branch mark that was left open after the hook's `;k=`.",
+   "keyed": true,
+   "bytes": "\u001b]133;G;main;cwd=file://web1/srv/app;k=\u0007\u001b]133;G;000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;G;main;cwd=file://web1/srv/app;k=",
+    "133;G;000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 40,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 140,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": true
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "half_of_the_key_is_the_key",
+   "note": "Other bytes can also land between the digits. Either half of the key counts as the key, in a host, in a path and in a name, and it is looked for in the text that would be reported. Fewer digits are only digits. What a mark with the key says is the shell's own word and is reported as it is.",
+   "keyed": true,
+   "bytes": "\u001b]7;file://x/2030405060708090a0b0c0d0e0f\u0007\u001b]7;file://x/0001020304050607/evil\u0007\u001b]7;file://08090a0b0c0d0e0f/evil\u0007\u001b]133;G;evil0001020304050607\u0007\u001b]133;G;08%3090a0b0c0d0e0f\u0007\u001b]7;file://x/8090a0b0c0d0e0f\u0007\u001b]133;G;000102030405060\u0007\u001b]133;G;0001020304050607;cwd=file://web1/08090a0b0c0d0e0f;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "7;file://x/2030405060708090a0b0c0d0e0f",
+    "7;file://x/0001020304050607/evil",
+    "7;file://08090a0b0c0d0e0f/evil",
+    "133;G;evil0001020304050607",
+    "133;G;08%3090a0b0c0d0e0f",
+    "7;file://x/8090a0b0c0d0e0f",
+    "133;G;000102030405060",
+    "133;G;0001020304050607;cwd=file://web1/08090a0b0c0d0e0f;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 194,
+     "event": {
+      "kind": "cwd",
+      "host": "x",
+      "path": "/8090a0b0c0d0e0f",
+      "verified": false
+     }
+    },
+    {
+     "at": 218,
+     "event": {
+      "kind": "branch",
+      "name": "000102030405060",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 311,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/08090a0b0c0d0e0f",
+      "verified": true
+     }
+    },
+    {
+     "at": 311,
+     "event": {
+      "kind": "branch",
+      "name": "0001020304050607",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
    "name": "keyed_prompt_start",
    "keyed": true,
    "bytes": "\u001b]133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f\u0007",

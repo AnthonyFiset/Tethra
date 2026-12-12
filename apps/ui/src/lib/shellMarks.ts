@@ -164,6 +164,8 @@ export class ShellMarkScanner {
   private escape = false;
   /** The key's digits as bytes; `null` for a session without a key. */
   private readonly key: Uint8Array | null;
+  /** The two halves of the key's digits; none for a session without a key. */
+  private readonly keyHalves: string[];
   private seenKey = false;
 
   /**
@@ -175,6 +177,8 @@ export class ShellMarkScanner {
       throw new RangeError("a mark key is 32 lower-case hex digits");
     }
     this.key = key === null ? null : utf8Encoder.encode(key);
+    const half = KEY_DIGITS / 2;
+    this.keyHalves = key === null ? [] : [key.slice(0, half), key.slice(half)];
   }
 
   /** Whether a mark with the session's key has been seen. */
@@ -366,7 +370,9 @@ export class ShellMarkScanner {
       if (keyed) this.seenKey = true;
       if (keyed || !this.seenKey) {
         for (const event of parseMark(this.number, fields, keyed)) {
-          if (event) out.push({ at: end, event });
+          if (event && (keyed || !this.showsKey(event))) {
+            out.push({ at: end, event });
+          }
         }
       }
     }
@@ -386,6 +392,21 @@ export class ShellMarkScanner {
       difference |= field[KEY_FIELD_PREFIX.length + i] ^ key[i];
     }
     return difference === 0;
+  }
+
+  /**
+   * Whether the event of a mark that does not carry the key shows the key or
+   * one half of it. Such an event is not reported.
+   *
+   * One write to a terminal is not atomic. A string that another program
+   * leaves open inside the hook's write goes on to the end of the hook's
+   * mark, and the key is there.
+   */
+  private showsKey(event: MarkEvent): boolean {
+    let texts: string[] = [];
+    if (event.kind === "cwd") texts = [event.host, event.path];
+    if (event.kind === "branch") texts = [event.name ?? ""];
+    return texts.some((text) => this.keyHalves.some((half) => text.includes(half)));
   }
 }
 

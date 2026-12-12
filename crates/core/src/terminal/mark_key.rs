@@ -71,6 +71,22 @@ impl MarkKey {
         let (prefix, digits) = field.split_at(Self::FIELD_PREFIX.len());
         bool::from(prefix.ct_eq(Self::FIELD_PREFIX) & digits.ct_eq(&self.0))
     }
+
+    /// Whether `text` holds this key, or one half of it: what is left when
+    /// other bytes landed between the digits. The digits are compared in
+    /// constant time.
+    pub(crate) fn is_in(&self, text: &str) -> bool {
+        // Half a key fits one number, so a place in the text takes two
+        // comparisons, not one for each digit.
+        let append = |digits: u128, byte: &u8| digits << 8 | u128::from(*byte);
+        let (first, second) = self.0.split_at(Self::LEN / 2);
+        let halves = Zeroizing::new([first, second].map(|half| half.iter().fold(0, append)));
+        let mut last = 0;
+        text.as_bytes().iter().any(|byte| {
+            last = append(last, byte);
+            bool::from(last.ct_eq(&halves[0]) | last.ct_eq(&halves[1]))
+        })
+    }
 }
 
 impl std::fmt::Debug for MarkKey {
@@ -143,6 +159,35 @@ mod tests {
             String::new(),
         ] {
             assert!(!key.matches_field(bad.as_bytes()), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_holds_the_key_when_it_holds_either_half() {
+        let key = MarkKey::from_hex(DIGITS).unwrap();
+        let (first, second) = DIGITS.split_at(16);
+        for held in [
+            DIGITS.to_string(),
+            format!("/src;k={DIGITS}"),
+            format!("{DIGITS}\u{e9}"),
+            first.to_string(),
+            format!("x{second}"),
+            format!("{first}/evil{second}"),
+            // Cut after the fifth digit.
+            format!("/evil{}", &DIGITS[5..]),
+        ] {
+            assert!(key.is_in(&held), "{held:?}");
+        }
+        for other in [
+            String::new(),
+            "/srv/app".to_string(),
+            first[..15].to_string(),
+            second[1..].to_string(),
+            format!("{}/{}", &first[..15], &second[1..]),
+            second.to_uppercase(),
+            "\u{e9}".repeat(40),
+        ] {
+            assert!(!key.is_in(&other), "{other:?}");
         }
     }
 

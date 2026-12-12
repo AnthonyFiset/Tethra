@@ -198,6 +198,28 @@ impl ShellMarkParser {
         self.verified
     }
 
+    /// Whether `text`, read from the session's output, shows its key or one
+    /// half of it. Such a text stays in Rust.
+    ///
+    /// One write to a terminal is not atomic. A string that another program
+    /// leaves open inside the hook's write goes on to the end of the hook's
+    /// mark, and the key is there.
+    pub fn shows_key(&self, text: &str) -> bool {
+        self.key.as_ref().is_some_and(|key| key.is_in(text))
+    }
+
+    /// [`Self::shows_key`] for the texts of a mark that does not carry the
+    /// key.
+    fn mark_shows_key(&self, mark: &ShellMark) -> bool {
+        match mark {
+            ShellMark::Cwd { host, path, .. } => self.shows_key(host) || self.shows_key(path),
+            ShellMark::Branch {
+                name: Some(name), ..
+            } => self.shows_key(name),
+            _ => false,
+        }
+    }
+
     pub fn push(&mut self, data: &[u8]) -> Vec<ShellMark> {
         self.push_indexed(data)
             .into_iter()
@@ -394,7 +416,13 @@ impl ShellMarkParser {
             self.verified |= keyed;
             if keyed || !self.verified {
                 let marks = parse_mark(family, fields, keyed);
-                out.extend(marks.into_iter().flatten().map(|mark| (end, mark)));
+                out.extend(
+                    marks
+                        .into_iter()
+                        .flatten()
+                        .filter(|mark| keyed || !self.mark_shows_key(mark))
+                        .map(|mark| (end, mark)),
+                );
             }
         }
         self.body = body;
