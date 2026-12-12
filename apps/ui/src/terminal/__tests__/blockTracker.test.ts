@@ -302,6 +302,40 @@ test("an end of prompt that arrives at the start of a row is looked at again", a
   assert.deepEqual(live(ahead.sessionId), []);
 });
 
+test("where the end of a prompt is announced ahead of it, a prompt drawn again hides nothing of what is typed", async (t) => {
+  const K = RECORDING_KEY;
+  const end = mark("B", K);
+  const ask = mark("A;v=2;sh=zsh", K) + end + "$ ";
+  const replay = await open(t, K);
+  const id = replay.sessionId;
+  const type = (text: string): Promise<void> => {
+    noteUserInput(id);
+    return replay.feed(text);
+  };
+  await replay.feed(ask);
+  await type(started(K, "true") + mark("D;0", K) + ask);
+  await type("echo hi");
+  assert.deepEqual(replacedRows(id), [["header", 0, 0], ["live", 1, 1]]);
+
+  // In its place: the mark stands behind the line typed so far.
+  await replay.feed(end + "\r\x1b[K$ echo hi");
+  assert.deepEqual(replacedRows(id), [["header", 0, 0], ["live", 1, 1]]);
+  assert.equal(readActiveShellInputLine(id), "echo hi");
+  await type(" you");
+  assert.equal(readActiveShellInputLine(id), "echo hi you");
+
+  // On a cleared screen: the mark stands where the prompt was.
+  await replay.feed(end + "\x1b[H\x1b[2J$ echo hi you");
+  assert.deepEqual(replacedRows(id), [["live", 0, 0]]);
+  assert.equal(readActiveShellInputLine(id), "echo hi you");
+
+  // With another text: the row is not the prompt that is known, so it stays.
+  await replay.feed(end + "\r\x1b[K[N] $ echo hi you");
+  assert.deepEqual(replacedRows(id), []);
+  await type("\r\n" + mark("C;cmdline_url=echo%20hi%20you", K) + "hi you\r\n" + mark("D;0", K) + ask);
+  assert.deepEqual(replacedRows(id), [["header", 0, 0], ["live", 2, 2]]);
+});
+
 test("a command start that arrives on the typed row, or before the line is there, leaves that row to the prompt", async (t) => {
   const K = RECORDING_KEY;
   const ask = mark("A;v=2;sh=zsh", K) + "~/proj\r\n$ " + mark("B", K);

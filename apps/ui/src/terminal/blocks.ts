@@ -1360,6 +1360,9 @@ function promptEnded(
     live.bEarly = pos.col === 0 || (lineOf(live.a) === pos.row && pos.col <= live.aCol);
   } else {
     live.redraws += 1;
+    // Where the first mark came ahead of the prompt this one does too: it
+    // stands where the cursor was before the prompt was drawn again.
+    if (live.bEarly && live.b?.quality !== "exact") return;
     moveToRedrawnPrompt(terminal, tracker, live, pos);
   }
   if (afterPromptStart(live, pos, true) && !(live.bEarly && live.typedAhead)) {
