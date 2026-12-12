@@ -10,7 +10,7 @@ use ssh_client_core::ssh::ExecResult;
 use ssh_client_core::vault::Vault;
 use tauri::State;
 
-use super::{PaneReport, PaneState, PaneStateDto, mux_pane_state_script, parse_pane_state};
+use crate::mux::{PaneReport, PaneState, PaneStateDto, mux_pane_state_script, parse_pane_state};
 use crate::{AppState, parse_uuid};
 
 /// How often, at most, user activity is passed on to the vault. The shortest
