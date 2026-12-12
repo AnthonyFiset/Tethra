@@ -100,16 +100,55 @@ test("the sentence about line breaks says only what is known about the receiver"
   );
 });
 
-test("an insert is called an insert, in the title, the sentence and the button", () => {
-  assert.deepEqual(pasteQuestionCopy({ ...FACTS, kind: "insert", lines: 3 }), {
-    title: "Insert 3 lines?",
-    sentences: ["Each line is sent as if you pressed Enter after it. The last line waits for you."],
-    confirm: "Insert",
-  });
+test("an insert that may keep waiting on the command line is called an insert", () => {
+  for (const receiver of ["pane", "unverified"] as const) {
+    const copy = pasteQuestionCopy({ ...FACTS, kind: "insert", receiver, lines: 3 });
+    assert.equal(copy.title, "Insert 3 lines?", receiver);
+    assert.equal(copy.confirm, "Insert", receiver);
+    assert.match(copy.sentences[0], /If it does not, each line is sent as if you pressed Enter/);
+  }
   const controls = pasteQuestionCopy({ ...FACTS, kind: "insert", reasons: ["controlsRemoved"], removed: 2 });
   assert.equal(controls.title, "Insert text that had hidden control characters?");
   assert.match(controls.sentences[0], /before you insert it\.$/);
+  assert.equal(controls.confirm, "Insert");
   assert.equal(pasteQuestionCopy({ ...FACTS, kind: "insert", reasons: ["tab"] }).title, "Insert text that contains tabs?");
+});
+
+test("an insert that is sure to run something says run, in the title, the sentence and the button", () => {
+  // Every line break is an Enter here.
+  assert.deepEqual(pasteQuestionCopy({ ...FACTS, kind: "insert", receiver: "lines", lines: 3 }), {
+    title: "Run these 3 lines?",
+    sentences: ["Each line is sent as if you pressed Enter after it. The last line waits for you."],
+    confirm: "Run",
+  });
+  // An Enter follows the text, whatever becomes of the line breaks.
+  const block = pasteQuestionCopy({
+    ...FACTS,
+    kind: "insert",
+    receiver: "unverified",
+    lines: 3,
+    lastLineWaits: false,
+  });
+  assert.equal(block.title, "Run these 3 lines?");
+  assert.equal(block.confirm, "Run");
+  const oneLine = pasteQuestionCopy({
+    ...FACTS,
+    kind: "insert",
+    reasons: ["controlsRemoved", "tab"],
+    removed: 1,
+    lines: 1,
+    lastLineWaits: false,
+  });
+  assert.equal(oneLine.title, "Run text that had hidden control characters?");
+  assert.match(oneLine.sentences[0], /before you run it\.$/);
+  assert.equal(oneLine.confirm, "Run");
+  // The first reason names the question; a line break among them still runs.
+  assert.equal(
+    pasteQuestionCopy({ ...FACTS, kind: "insert", reasons: ["multiline", "tab"], lines: 2 }).confirm,
+    "Run",
+  );
+  // A paste is always called a paste.
+  assert.equal(pasteQuestionCopy({ ...FACTS, lastLineWaits: false }).confirm, "Paste");
 });
 
 test("a question that replaces the one just answered says first that something changed", () => {

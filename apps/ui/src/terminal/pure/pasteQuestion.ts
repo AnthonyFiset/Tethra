@@ -64,10 +64,21 @@ function linesSentence(facts: PasteQuestionFacts): string {
   }
 }
 
+/**
+ * What a yes does, in one word. An insert is "Run" when something is sure to
+ * run: each line break is an Enter, or an Enter follows the text. A paste
+ * stays "Paste"; that is what the user asked for.
+ */
+function yesVerb(facts: PasteQuestionFacts): "Paste" | "Insert" | "Run" {
+  if (facts.kind === "paste") return "Paste";
+  const linesRun = facts.receiver === "lines" && facts.reasons.includes("multiline");
+  return linesRun || !facts.lastLineWaits ? "Run" : "Insert";
+}
+
 export function pasteQuestionCopy(facts: PasteQuestionFacts): PasteQuestionCopy {
-  const verb = facts.kind === "insert" ? "Insert" : "Paste";
+  const verb = yesVerb(facts);
   const titles: Record<PasteReason, string> = {
-    multiline: `${verb} ${countText(facts.lines, "line")}?`,
+    multiline: `${verb} ${verb === "Run" ? "these " : ""}${countText(facts.lines, "line")}?`,
     controlsRemoved: `${verb} text that had hidden control characters?`,
     tab: `${verb} text that contains tabs?`,
     large: `${verb} ${sizeText(facts.bytes)}?`,

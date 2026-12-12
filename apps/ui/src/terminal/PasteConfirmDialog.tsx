@@ -19,6 +19,7 @@ import {
 import { Button } from "../components/ui/Button";
 import { Dialog } from "../components/ui/Dialog";
 import { cn } from "../lib/cn";
+import { writeClipboardText } from "../lib/ipc";
 import {
   CONFIRM_DELAY_MS,
   answerPasteQuestion,
@@ -146,6 +147,8 @@ function QuestionDialog({ question }: { question: PasteQuestion }): React.JSX.El
               {"Don't ask again for multi-line pastes"}
             </label>
           )}
+          {/* A pasted text is on the clipboard already. */}
+          {question.kind === "insert" && <CopyButton key={id} text={text} />}
           <Button onClick={cancel}>Cancel</Button>
           <Button
             variant="primary"
@@ -178,6 +181,24 @@ function QuestionDialog({ question }: { question: PasteQuestion }): React.JSX.El
         }}
       />
     </Dialog>
+  );
+}
+
+/** Takes the text without sending it. The question stays open. */
+function CopyButton({ text }: { text: string }): React.JSX.Element {
+  const [outcome, setOutcome] = useState<string>();
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const copy = async (): Promise<void> => {
+    const copied = await writeClipboardText(text);
+    setOutcome(copied ? "Copied" : "Could not copy");
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setOutcome(undefined), 1500);
+  };
+  return (
+    <Button variant="ghost" className="mr-auto -ml-3" onClick={() => void copy()}>
+      {outcome ?? "Copy"}
+    </Button>
   );
 }
 
