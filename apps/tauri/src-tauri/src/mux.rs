@@ -742,7 +742,8 @@ fn mux_name(name: &str) -> Result<&str, String> {
 
 /// A script that asks tmux to watch the windows of these sessions, and says
 /// for which of them an alert has come since it was last asked. `=`: see
-/// [`mux_kill_script`].
+/// [`mux_kill_script`]. For a command that takes a window it needs the `:`,
+/// or tmux goes by the start of the name after all.
 fn mux_watch_script(sessions: &[String]) -> String {
     let mut names = String::new();
     for s in sessions {

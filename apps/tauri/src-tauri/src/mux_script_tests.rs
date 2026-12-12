@@ -60,6 +60,12 @@ fn every_script_finds_tmux_and_names_its_sessions_exactly() {
     assert!(pane_state.contains("_t='=tethra-lab0:'"));
     let watch = watch_script(&[SHORT, LONG]);
     assert!(watch.contains("for _s in 'tethra-lab0' 'tethra-lab0-longer'; do"));
+    let options = watch.lines().filter(|line| line.contains("-option "));
+    let options: Vec<&str> = options.collect();
+    assert_eq!(options.len(), 2);
+    for option in options {
+        assert!(option.contains(r#"-option -t "=$_s:""#), "{option}");
+    }
     let scripts = [
         ("kill", mux_kill_script(SHORT), vec!["'=tethra-lab0'"]),
         ("alive", mux_alive_script(SHORT), vec!["'=tethra-lab0'"]),
