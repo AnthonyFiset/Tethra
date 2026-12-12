@@ -1,7 +1,7 @@
 // The native Metal controller (../nativeMetal.ts) decides which engine a new
 // tab gets and tells the native side where each pane is. Nothing here needs a
 // DOM: a pane's element is stood in for by an object that answers
-// getBoundingClientRect, which is all the controller asks of it.
+// getBoundingClientRect and closest, which is all the controller asks of it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -93,15 +93,22 @@ test("left to itself the resolver reads the stored settings", (t) => {
   assert.equal(shouldUseNativeMetal(), false);
 });
 
+/** The box of something laid out at `left`, `top`, as the browser gives it. */
+function boxAt(left: number, top: number, width: number, height: number) {
+  return { left, top, width, height, right: left + width, bottom: top + height };
+}
+
 /** A stand-in for a pane's element, laid out at `width` x `height`. */
 function pane(width: number, height: number) {
-  const box = { left: 224, top: 68, width, height };
+  const box = boxAt(224, 68, width, height);
   let measured = 0;
   const element = {
     getBoundingClientRect: () => {
       measured += 1;
       return box;
     },
+    // It is in no pane of a split.
+    closest: () => null,
   } as unknown as HTMLElement;
   return {
     element,
@@ -109,7 +116,7 @@ function pane(width: number, height: number) {
     measured: () => measured,
     /** What the element measures once it has left the page: nothing. */
     leaveThePage: () => {
-      Object.assign(box, { left: 0, top: 0, width: 0, height: 0 });
+      Object.assign(box, boxAt(0, 0, 0, 0));
     },
   };
 }
@@ -243,4 +250,51 @@ test("a session synced before it was attached is attached, once", () => {
     ["attach", rect(608, 717), true],
     ["frame", rect(608, 400), true],
   ]);
+});
+
+type Box = ReturnType<typeof boxAt>;
+
+/** A stand-in for a terminal's element inside a pane of a split. */
+function inSplit(terminal: Box, splitPane: Box): HTMLElement {
+  const marked = { getBoundingClientRect: () => splitPane };
+  return {
+    getBoundingClientRect: () => terminal,
+    closest: (selector: string) =>
+      selector === "[data-split-pane]" ? marked : null,
+  } as unknown as HTMLElement;
+}
+
+test("in a split the view leaves the pane's outermost pixel to the line around it", () => {
+  const splitPane = boxAt(224, 68, 608, 717);
+  const sent = (terminal: Box, topInsetPx: number) => {
+    syncNativeMetalFrame("split-1", inSplit(terminal, splitPane), true, topInsetPx);
+    return mockNativeTerminalFrames.at(-1)?.rect;
+  };
+  attachedSession("split-1");
+
+  assert.deepEqual(
+    sent(splitPane, 0),
+    { x: 225, y: 69, width: 606, height: 715 },
+    "a terminal that fills its pane",
+  );
+  assert.deepEqual(
+    sent(boxAt(224, 68, 608, 600), 0),
+    { x: 225, y: 69, width: 606, height: 599 },
+    "one with the prompt box under it gives up nothing at the bottom",
+  );
+  assert.deepEqual(
+    sent(splitPane, 44),
+    { x: 225, y: 112, width: 606, height: 672 },
+    "one that starts below the find bar gives up nothing at the top",
+  );
+});
+
+test("a terminal in a split that has left the page measures nothing", () => {
+  attachedSession("split-2");
+
+  const nowhere = boxAt(0, 0, 0, 0);
+  syncNativeMetalFrame("split-2", inSplit(nowhere, nowhere), false, 0);
+
+  assert.equal(mockNativeTerminalVisibility.get("split-2"), false);
+  assert.equal(framesOf("split-2").length, 1);
 });
