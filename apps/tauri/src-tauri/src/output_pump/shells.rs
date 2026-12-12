@@ -386,9 +386,10 @@ async fn a_local_tab(test: &str, shell: &str) {
         assert_eq!(command(&events), told(line, true));
         assert_eq!(*exit_code(&events), json!(0));
         assert!(!text.contains("forged"), "{events:#?}");
-        let phases = |phase| events.iter().filter(|event| is(event, phase)).count();
-        let counts = ["outputStart", "commandEnd", "promptStart", "commandStart"].map(phases);
-        assert_eq!(counts[..2], [1, 1], "{events:#?}");
+        for phase in ["outputStart", "commandEnd"] {
+            let count = events.iter().filter(|event| is(event, phase)).count();
+            assert_eq!(count, 1, "{events:#?}");
+        }
     } else {
         // A shell that does not sign: no command text, and nothing verified.
         assert!(events.iter().all(|event| event["command"].is_null()));

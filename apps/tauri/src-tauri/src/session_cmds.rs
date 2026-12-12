@@ -256,8 +256,17 @@ pub(crate) fn secret_variable(
     shell: HookShell,
     files: &[(&str, &str)],
 ) -> Option<(String, String)> {
+    secret_variable_behind(&SYSTEM_ZSHENV, shell, files)
+}
+
+/// [`secret_variable`] on a system whose own files for zsh are `system_zshenv`.
+fn secret_variable_behind(
+    system_zshenv: &[&str],
+    shell: HookShell,
+    files: &[(&str, &str)],
+) -> Option<(String, String)> {
     let sent_elsewhere = shell == HookShell::Zsh
-        && SYSTEM_ZSHENV
+        && system_zshenv
             .iter()
             .filter_map(|path| std::fs::read(path).ok())
             .any(|text| sends_zsh_elsewhere(&String::from_utf8_lossy(&text)));
@@ -702,6 +711,42 @@ mod tests {
             "export PATH=/usr/local/bin:/usr/bin:/bin\nsource /etc/zshenv.local",
         ] {
             assert!(!sends_zsh_elsewhere(text), "{text:?}");
+        }
+    }
+
+    /// A shell gets a secret only if it will take it out of its environment
+    /// before any program starts.
+    #[test]
+    fn a_shell_that_would_hand_its_secret_on_gets_none() {
+        const TAKES_IT: [(&str, &str); 2] = [
+            (".zshenv", "unset -v TETHRA_MARK_KEY"),
+            ("bashrc", "unset -v TETHRA_MARK_KEY"),
+        ];
+        let name = format!("tethra-zshenv-{}", uuid::Uuid::new_v4());
+        let file = std::env::temp_dir().join(name);
+        let path = file.to_str().expect("a path");
+        let system = [path, "/nonexistent/zshenv"];
+        let (zsh, bash) = (HookShell::Zsh, HookShell::Bash);
+        for (text, shell, files, gets_one) in [
+            (None, zsh, &TAKES_IT[..], true),
+            (None, zsh, &[(".zshenv", "true")], false),
+            (None, zsh, &[], false),
+            (Some(&b"umask 022\n"[..]), zsh, &TAKES_IT, true),
+            (Some(b"ZDOTDIR=$HOME/zsh\n"), zsh, &TAKES_IT, false),
+            // Not all of it has to be text.
+            (Some(b"# \xff\nZDOTDIR=$HOME/zsh\n"), zsh, &TAKES_IT, false),
+            // bash does not read that file.
+            (Some(b"ZDOTDIR=$HOME/zsh\n"), bash, &TAKES_IT, true),
+        ] {
+            if let Some(text) = text {
+                std::fs::write(&file, text).expect("a start-up file");
+            }
+            let variable = secret_variable_behind(&system, shell, files);
+            let _ = std::fs::remove_file(&file);
+            assert_eq!(variable.is_some(), gets_one, "{text:?} and {files:?}");
+            if let Some(variable) = variable {
+                assert!(SessionSecret::in_environment(&[variable]).is_some());
+            }
         }
     }
 
