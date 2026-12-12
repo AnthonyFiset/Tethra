@@ -338,7 +338,8 @@ impl TestServer {
         &self,
         gate: Arc<dyn super::ApprovalGate>,
     ) -> (SessionManager, uuid::Uuid) {
-        let (manager, host_id, _) = self.client_with(&self.password, gate).await;
+        let policy = Arc::new(super::TofuHostKeyPolicy);
+        let (manager, host_id, _) = self.client_with(&self.password, policy, gate).await;
         (manager, host_id)
     }
 
@@ -346,20 +347,31 @@ impl TestServer {
     pub(crate) async fn client_and_hosts(
         &self,
     ) -> (SessionManager, uuid::Uuid, Arc<InMemoryHostStore>) {
-        self.client_with(&self.password, Arc::new(super::AlwaysApprove))
+        self.client_that_asks(Arc::new(super::TofuHostKeyPolicy))
+            .await
+    }
+
+    /// The same, for a client that asks `policy` about a key it does not know.
+    pub(crate) async fn client_that_asks(
+        &self,
+        policy: Arc<dyn super::HostKeyPolicy>,
+    ) -> (SessionManager, uuid::Uuid, Arc<InMemoryHostStore>) {
+        self.client_with(&self.password, policy, Arc::new(super::AlwaysApprove))
             .await
     }
 
     /// A client that does not know the server's password.
     pub(crate) async fn stranger(&self) -> (SessionManager, uuid::Uuid) {
+        let policy = Arc::new(super::TofuHostKeyPolicy);
         let gate = Arc::new(super::AlwaysApprove);
-        let (manager, host_id, _) = self.client_with("guessed", gate).await;
+        let (manager, host_id, _) = self.client_with("guessed", policy, gate).await;
         (manager, host_id)
     }
 
     async fn client_with(
         &self,
         password: &str,
+        policy: Arc<dyn super::HostKeyPolicy>,
         gate: Arc<dyn super::ApprovalGate>,
     ) -> (SessionManager, uuid::Uuid, Arc<InMemoryHostStore>) {
         let hosts = Arc::new(InMemoryHostStore::new());
@@ -368,7 +380,7 @@ impl TestServer {
         let manager = SessionManager::new(
             Arc::clone(&hosts) as Arc<dyn HostStore>,
             Arc::new(StaticAuthProvider::password(password)),
-            Arc::new(super::TofuHostKeyPolicy),
+            policy,
             gate,
         );
         (manager, host_id, hosts)

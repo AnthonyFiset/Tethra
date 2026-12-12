@@ -629,6 +629,8 @@ impl SessionManager {
     /// It runs on a connection that is open already: one that nobody uses, or
     /// else that of a terminal. If there is none, or none that answers, the
     /// host is connected to, and that connection is kept for the next time.
+    /// `limit` includes that, unless the host is a new one: then a person is
+    /// asked whether it is the right one, and takes as long as it takes.
     ///
     /// A command is tried again elsewhere only if it cannot have started. If
     /// its connection ends while it runs, nobody knows how far it got.
@@ -645,15 +647,16 @@ impl SessionManager {
                     command: cmd.to_string(),
                 })
                 .await?;
-            let started = Instant::now();
-            let left = || limit.saturating_sub(started.elapsed());
+            let mut started = Instant::now();
+            let left = |started: Instant| limit.saturating_sub(started.elapsed());
 
             let host = self.hosts.get(host_id).await?;
             for (link, beside_terminal) in self.links.for_commands(host_id, &Door::of(&host)) {
                 let Some(link) = link.upgrade() else { continue };
                 let Some(place) = link.place() else { continue };
-                let open_limit = ANSWER_LIMIT.min(left());
-                match exec_on(Arc::clone(&link), place, cmd, open_limit, left()).await {
+                let left = left(started);
+                let open_limit = ANSWER_LIMIT.min(left);
+                match exec_on(Arc::clone(&link), place, cmd, open_limit, left).await {
                     Ok(outcome) => return outcome,
                     Err(NotStarted::Refused(_)) if beside_terminal => {
                         self.links.allows_one_channel(host_id);
@@ -667,12 +670,20 @@ impl SessionManager {
                 }
             }
 
-            let link = tokio::time::timeout(left(), self.connect(&host, None)).await;
-            let link = link.map_err(|_elapsed| timed_out())??;
+            let connect = self.connect(&host, None);
+            let link = if host.known_host_key.is_some() {
+                let link = tokio::time::timeout(left(started), connect).await;
+                link.map_err(|_elapsed| timed_out())??
+            } else {
+                let link = connect.await?;
+                started = Instant::now();
+                link
+            };
             let place = link.next_place().await?;
             self.links.add(host_id, &link);
             self.links.keep(host_id, &link);
-            exec_on(link, place, cmd, left(), left())
+            let left = left(started);
+            exec_on(link, place, cmd, left, left)
                 .await
                 .map_err(Error::from)?
         };
@@ -771,6 +782,11 @@ impl SessionManager {
                 return Ok(link);
             }
             self.links.retire(host_id, &link);
+        }
+        if host.known_host_key.is_none() {
+            // A person would be asked whether this is the right host, and
+            // nobody has asked for this connection.
+            return Err(Error::HostKeyRejected);
         }
         let agent = agent.then(LocalAgentEndpoint::detect).flatten();
         let link = tokio::time::timeout(REACH_LIMIT, self.connect(&host, agent)).await;

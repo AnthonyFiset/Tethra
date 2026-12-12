@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use platform::PtyEnd;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
@@ -11,9 +12,12 @@ use uuid::Uuid;
 use super::links::{Door, Links, dial};
 use super::session_end_tests::{LIMIT, SOON, end_of};
 use super::test_server::{Line, TestServer, listen};
-use super::{HostStore, ProbeAnswer, PtyOpenResult, SessionManager};
+use super::{
+    HostKeyDecision, HostKeyPolicy, HostStore, PresentedHostKey, ProbeAnswer, PtyOpenResult,
+    SessionManager,
+};
 use crate::Error;
-use crate::model::{Host, PtySize};
+use crate::model::{Host, KnownHostKey, PtySize};
 
 async fn open(manager: &SessionManager, host_id: Uuid) -> PtyOpenResult {
     open_named(manager, host_id, None).await
@@ -256,6 +260,43 @@ async fn a_command_ends_at_its_limit_and_its_connection_does_not() {
 
     assert_eq!(ask(&manager, host_id, "echo next").await, "next\n");
     assert_eq!(server.seen().logins(), 1);
+}
+
+/// Is asked whether an unknown host is the right one, and looks at it for a
+/// while before saying yes.
+#[derive(Default)]
+struct Person {
+    takes: Duration,
+    asked: AtomicUsize,
+}
+
+#[async_trait]
+impl HostKeyPolicy for Person {
+    async fn decide(
+        &self,
+        _host_id: Uuid,
+        _presented: &PresentedHostKey,
+        _known: Option<&KnownHostKey>,
+    ) -> crate::Result<HostKeyDecision> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(self.takes).await;
+        Ok(HostKeyDecision::AcceptAndRemember)
+    }
+}
+
+#[tokio::test]
+async fn the_limit_of_a_command_does_not_count_the_time_a_person_takes() {
+    let server = TestServer::start().await;
+    let limit = Duration::from_secs(5);
+    let person = Arc::new(Person {
+        takes: limit + Duration::from_millis(500),
+        ..Default::default()
+    });
+    let (manager, host_id, _) = server.client_that_asks(person).await;
+
+    let done = manager.exec_within(host_id, "echo in", limit).await;
+
+    assert_eq!(done.expect("the command runs").stdout, b"in\n");
 }
 
 #[tokio::test]
@@ -501,6 +542,26 @@ async fn the_probe_leaves_a_terminal_alone_while_the_host_is_out_of_reach() {
 
     server.set_line(0, Line::Up).await;
     still_echoes(&mut pty, "still here").await;
+}
+
+/// The record names another host now, one that nobody has looked at yet. The
+/// connection that the probe would make is nobody's wish, so nobody is asked
+/// about it.
+#[tokio::test]
+async fn the_probe_shows_nobody_the_key_of_a_host() {
+    let server = TestServer::start().await;
+    let person = Arc::new(Person::default());
+    let asking = Arc::clone(&person) as Arc<dyn HostKeyPolicy>;
+    let (manager, host_id, hosts) = server.client_that_asks(asking).await;
+    let pty = open_named(&manager, host_id, NAME).await;
+    let mut host = hosts.get(host_id).await.expect("the host");
+    host.known_host_key = None;
+    hosts.insert(host).await;
+    server.set_line(0, Line::Silent).await;
+
+    assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Unknown);
+
+    assert_eq!(person.asked.load(Ordering::SeqCst), 1);
 }
 
 /// A host's terminals are all asked about at the same time, and it can take a
