@@ -401,7 +401,7 @@ async function sendInWindows(
       ctx.notify({
         key: PROGRESS_KEY,
         tone: "info",
-        text: `Pasting ${sizeText(done)} of ${sizeText(total)}. Esc in the terminal stops it.`,
+        text: `Pasting ${sizeText(done)} of ${sizeText(total)}. Esc stops it.`,
         action: { label: "Cancel", run: () => port.stopSending?.() },
         progress: { done, total },
       });

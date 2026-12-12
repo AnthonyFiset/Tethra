@@ -61,11 +61,11 @@ export function setTerminalAccess(access: TerminalAccess): () => void {
 }
 
 /**
- * Surfaces that own the keyboard while they are on the page: a dialog, a
- * menu, the command palette.
+ * Surfaces that own the keyboard while they are on the page: a dialog (the
+ * lock screen is the browser's own `<dialog>`), a menu, the command palette.
  */
 const OVERLAY =
-  "[role='dialog'], [role='alertdialog'], [role='menu'], [data-radix-menu-content], [cmdk-root], [data-command-palette]";
+  "dialog[open], [role='dialog'], [role='alertdialog'], [role='menu'], [data-radix-menu-content], [cmdk-root], [data-command-palette]";
 
 /**
  * A field that takes a secret: the lock screen, a credentials form. While one

@@ -187,9 +187,11 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    through the SSH wrapper and inside tmux). The recorded Ubuntu `apt`
    session is not converted yet: replay it by hand, see below.
 5. **Torture replay**: not converted yet; by hand, see below.
-6. **Slash commands**: with the box empty, `/` starts a local command and
-   nothing reaches the shell while it is typed. Check `slash-commands`;
-   scenario `qa6-slash-zsh`. Not recorded yet: `/clear` followed by Enter.
+6. **Slash commands**: with the box empty, `/` may begin a command of the
+   app (`/clear`), and nothing reaches the shell while what is typed can
+   still become one. The character that rules it out sends all of it to the
+   shell: `/usr/bin/true` runs. Check `slash-commands`; scenario
+   `qa6-slash-zsh`. Not recorded yet: `/clear` followed by Enter, and a path.
 7. **Full-screen programs own the screen**: while the alternate screen is
    on there is no header, no cover and no input box. Check
    `tui-owns-screen`; scenarios `qa7-tui-less-*`.
@@ -246,8 +248,6 @@ edit that turns its scenario into a guard (take the check out of
 | Id | Defect | Scenario |
 |---|---|---|
 | `blocks-D2` | Marks not signed: a prompt that the shell builds by command substitution leaks into the input box | `gitprompt-labels-zsh` |
-| `blocks-D3` | Marks not signed: the input box shows only the second row of a command that wraps onto one | `wrapped-command-zsh` |
-| `blocks-D4` | Marks not signed: the text of a right-hand prompt (a clock) is mirrored into the input box | `rprompt-clock-zsh` |
 
 ### Recording
 

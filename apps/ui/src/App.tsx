@@ -43,6 +43,7 @@ import { Button } from "./components/ui/Button";
 import { Dialog } from "./components/ui/Dialog";
 import { ErrorBanner } from "./components/ui/Field";
 import { TooltipProvider } from "./components/ui/Tooltip";
+import { detectChromeStyle } from "./lib/chrome";
 import { cn } from "./lib/cn";
 import { BlockMenuHost } from "./terminal/BlockMenuHost";
 import { HostFormModal } from "./hosts/HostFormModal";
@@ -3044,7 +3045,7 @@ function Workspace({
                   <section className="relative min-h-0 flex-1">
                     {zoomedId && inWorkspace && (
                       <div className="pointer-events-none absolute top-2 left-1/2 z-30 -translate-x-1/2 rounded border border-line bg-elevated/90 px-2 py-0.5 text-micro text-fg-muted">
-                        Zoomed — Esc to exit
+                        Zoomed — {detectChromeStyle() === "mac" ? "⇧⌘↩" : "Ctrl+Shift+Enter"} to exit
                       </div>
                     )}
 

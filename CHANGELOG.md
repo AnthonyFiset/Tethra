@@ -13,19 +13,25 @@
 - **A paste of several lines asks first:** when the program in the terminal would run each line as it arrives, the app shows the text, marks what cannot be seen in it and says what it took out. Inside tmux it always asks. The question can be switched off in Settings.
 - **Programs cannot read the clipboard unasked:** a program in a terminal may still copy to the clipboard, and the app says so; reading it is refused unless Settings allows it.
 - **Pasted text cannot end the paste by itself:** a text could hide the marker that ends a paste and have the rest of it typed.
+- **Commands that start with a slash run:** `/usr/bin/true` was taken for a command of the app and never reached the shell.
+- **Keys at the prompt do what they do in a terminal:** Ctrl+Left and Ctrl+Right move by words, Option with a letter no longer leaves stray characters in the line, Shift+Enter adds a line in bash too, Cmd+Z undoes, Page Up and Page Down scroll, and Cmd with plus, minus and zero changes the size of the text.
+- **The prompt box has the shell's line and nothing else:** the line a search has found instead of a mix of both, the whole of a command that wraps, and no longer the clock that some prompts have at the right edge.
+- **What is typed ahead stays hidden:** on a slow connection a password typed right after Enter could appear in the prompt box.
+- **Running a command scrolls down to it.**
 - **Insert and Re-run leave a command as it was:** `echo hi >copy.txt` arrived as `echo hi opy.txt`.
 - **Re-run cannot run several lines by itself:** in a shell that does not tell a paste from typing, such as the Mac's own bash, each line of the command ran as it arrived. The app now shows every line and asks first.
 - **Copy output takes all of it:** it stopped at the last 20,000 rows and did not say so. It also works while the command runs, and the app says how many lines it copied and whether older ones had already left the scrollback.
 - **"Share block" is called "Copy block":** it goes to the clipboard and nowhere else.
 - **Commands keep their status and buttons while `ssh` or `mosh` runs:** the ones before it lost them for as long as it did.
 - **The wheel over a command's header scrolls the terminal,** and the header's tooltip shows every line of a long command.
-- **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window.
+- **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window. Keys typed meanwhile wait until it is over; from the prompt box they used to land in the middle of it.
 - **A paste no longer stops the other tabs:** while a program did not read what was pasted into it, other tabs could take no input, and tabs could not be opened or closed.
 - **Links on Windows no longer pass through a command shell:** an address is checked again before it is opened and goes to the browser as it is.
 - **Ctrl-b works in persistent tabs:** the hidden tmux kept the key for itself, so vim, less and the shell never got it, and Ctrl-b followed by c opened a second window that nothing in the app shows.
 - **zsh prompts on hosts:** options that start-up files such as oh-my-zsh set were undone, so a prompt could show the text `$(git_prompt_info)` and `auto_cd` did nothing.
 - **Accents on hosts without a locale:** persistent tabs showed `_` for every letter outside ASCII.
 - **A quiet agent is not waiting for you:** thirty seconds without output rang the bell of a project's tab.
+- **Boxes and prompt symbols join:** boxes, trees and bars are closed from row to row and have straight sides at every font size and line height, in bold and italic text too. Powerline separators, the branch mark and the padlock appear without a Nerd Font.
 
 ### Hosts
 
@@ -37,7 +43,7 @@
 
 ### Splits
 
-- **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its "Zoomed — Esc to exit" label has moved to the top centre.
+- **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its label, now at the top centre, names the keys that end the zoom.
 
 ### Settings
 

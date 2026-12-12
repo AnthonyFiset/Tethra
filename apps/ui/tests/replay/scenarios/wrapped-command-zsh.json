@@ -18,7 +18,7 @@
     "integration": "fda80454400ccad170ca4d7e57a52a15743c4e33"
   },
   "expect": {
-    "status": "known-defect:blocks-D3",
+    "status": "required",
     "commands": [
       "echo w000 w001 w002 w003 w004 w005 w006 w007 w008 w009 w010 w011 w012 w013 w014 w015 w016 w017 w018 w019 w020 w021 w022 w023 w024 w025 w026 w027 w028 w029 w030 w031 w032 w033",
       "echo after"
@@ -34,9 +34,6 @@
       "no-raw-prompt",
       "no-output-cover",
       "audit-end"
-    ],
-    "fails": [
-      "box-mirror"
     ]
   },
   "recipe": [
