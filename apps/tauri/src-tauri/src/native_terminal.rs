@@ -343,6 +343,7 @@ fn event_sink(
                 session_id: session_id.to_string(),
             });
         }
+        NativeTerminalEvent::Disposed { .. } => {}
     }
 }
 

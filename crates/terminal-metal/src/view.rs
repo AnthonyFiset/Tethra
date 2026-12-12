@@ -67,6 +67,8 @@ pub struct SessionShared {
     pub dirty: AtomicBool,
     pub render_scheduled: AtomicBool,
     pub focused: AtomicBool,
+    /// The session was disposed of. See [`SessionShared::emit_to_pty`].
+    pub ended: Mutex<bool>,
     pub sink: EventSink,
 }
 
@@ -75,9 +77,32 @@ impl SessionShared {
         (self.sink)(event);
     }
 
+    /// Emits something for the PTY, unless the session has ended.
+    ///
+    /// A view lives a little longer than its session, and it takes the
+    /// keyboard from the view to remove it: a program that asked to hear
+    /// about focus would be sent a report. The lock is kept while the sink
+    /// takes the event, so none gets there after the session's last one.
+    fn emit_to_pty(&self, event: NativeTerminalEvent) {
+        let ended = self.ended.lock();
+        if !*ended {
+            self.emit(event);
+        }
+    }
+
+    /// Ends the session: nothing is emitted for its PTY after this.
+    pub fn end(&self) {
+        let mut ended = self.ended.lock();
+        if !std::mem::replace(&mut *ended, true) {
+            self.emit(NativeTerminalEvent::Disposed {
+                session_id: self.session_id,
+            });
+        }
+    }
+
     pub fn send_input(&self, data: Vec<u8>) {
         if !data.is_empty() {
-            self.emit(NativeTerminalEvent::Input {
+            self.emit_to_pty(NativeTerminalEvent::Input {
                 session_id: self.session_id,
                 data,
             });
@@ -866,7 +891,7 @@ impl TethraMetalTerminalView {
 
         ivars.shared.engine.lock().resize(cols, rows);
         if ivars.last_sent_size.get() != (cols, rows) {
-            ivars.shared.emit(NativeTerminalEvent::Resize {
+            ivars.shared.emit_to_pty(NativeTerminalEvent::Resize {
                 session_id: ivars.shared.session_id,
                 cols: cols as u32,
                 rows: rows as u32,

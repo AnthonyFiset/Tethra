@@ -139,6 +139,11 @@ pub enum NativeTerminalEvent {
     RenderFault {
         session_id: Uuid,
     },
+    /// The session is gone. No `Input` and no `Resize` for it comes after
+    /// this.
+    Disposed {
+        session_id: Uuid,
+    },
 }
 
 /// What a caller is told when the main-thread half of a call panicked.
@@ -330,16 +335,26 @@ impl NativeTerminalManager {
     ) {
         *self.config.lock() = config.clone();
         let mut sessions = self.sessions.lock();
-        let osc52 = Osc52Policy::from_pref(&config.osc52);
         if let Some(existing) = sessions.get(&session_id) {
-            existing.set_osc52_policy(osc52);
+            existing.set_osc52_policy(Osc52Policy::from_pref(&config.osc52));
             *existing.config.lock() = config;
             return;
         }
+        let shared = self.new_session(session_id, cols, rows, config);
+        sessions.insert(session_id, shared);
+    }
+
+    fn new_session(
+        &self,
+        session_id: Uuid,
+        cols: usize,
+        rows: usize,
+        config: NativeTerminalConfig,
+    ) -> Arc<SessionShared> {
         let mut engine = TerminalEngine::new(cols, rows, config.scrollback);
         engine.set_cursor_style(CursorStylePref::from_str_pref(&config.cursor_style));
-        engine.set_osc52_policy(osc52);
-        let shared = Arc::new(SessionShared {
+        engine.set_osc52_policy(Osc52Policy::from_pref(&config.osc52));
+        Arc::new(SessionShared {
             session_id,
             engine: Mutex::new(engine),
             config: Mutex::new(config),
@@ -349,9 +364,9 @@ impl NativeTerminalManager {
             dirty: AtomicBool::new(true),
             render_scheduled: AtomicBool::new(false),
             focused: AtomicBool::new(false),
+            ended: Mutex::default(),
             sink: Arc::clone(&self.sink),
-        });
-        sessions.insert(session_id, shared);
+        })
     }
 
     pub fn has_session(&self, session_id: Uuid) -> bool {
@@ -430,21 +445,7 @@ impl NativeTerminalManager {
                 Arc::clone(s)
             } else {
                 let cfg = self.config.lock().clone();
-                let mut engine = TerminalEngine::new(100, 32, cfg.scrollback);
-                engine.set_cursor_style(CursorStylePref::from_str_pref(&cfg.cursor_style));
-                engine.set_osc52_policy(Osc52Policy::from_pref(&cfg.osc52));
-                let s = Arc::new(SessionShared {
-                    session_id,
-                    engine: Mutex::new(engine),
-                    config: Mutex::new(cfg),
-                    clipboard: Arc::clone(&self.clipboard),
-                    clipboard_queue: Mutex::default(),
-                    refusals: Mutex::default(),
-                    dirty: AtomicBool::new(true),
-                    render_scheduled: AtomicBool::new(false),
-                    focused: AtomicBool::new(false),
-                    sink: Arc::clone(&self.sink),
-                });
+                let s = self.new_session(session_id, 100, 32, cfg);
                 map.insert(session_id, Arc::clone(&s));
                 s
             }
@@ -736,7 +737,10 @@ impl NativeTerminalManager {
     }
 
     pub fn dispose_session(&self, session_id: Uuid) {
-        self.sessions.lock().remove(&session_id);
+        let session = self.sessions.lock().remove(&session_id);
+        if let Some(shared) = session {
+            shared.end();
+        }
         on_main_async("dispose", move |_mtm| {
             if let Some(entry) = main_views().lock().map.remove(&session_id) {
                 entry.view.removeFromSuperview();
@@ -745,7 +749,10 @@ impl NativeTerminalManager {
     }
 
     pub fn dispose_all(&self) {
-        self.sessions.lock().clear();
+        let sessions = std::mem::take(&mut *self.sessions.lock());
+        for shared in sessions.values() {
+            shared.end();
+        }
         on_main_async("dispose all", |_mtm| {
             let drained: Vec<_> = main_views().lock().map.drain().collect();
             for (_id, entry) in drained {

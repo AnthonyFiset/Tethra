@@ -243,6 +243,8 @@ mod probe {
         notices: Arc<Mutex<Vec<ClipboardNotice>>>,
         /// Every time a view said it gained or lost the keyboard.
         keyboard: Arc<Mutex<Vec<&'static str>>>,
+        /// The sessions that were said to be gone.
+        gone: Arc<Mutex<Vec<Uuid>>>,
     }
 
     impl Desk {
@@ -252,8 +254,10 @@ mod probe {
             let actions = Arc::new(Mutex::new(Vec::new()));
             let notices = Arc::new(Mutex::new(Vec::new()));
             let keyboard = Arc::new(Mutex::new(Vec::new()));
+            let gone = Arc::new(Mutex::new(Vec::new()));
             let (sent, asked) = (Arc::clone(&input), Arc::clone(&actions));
             let (told, moved) = (Arc::clone(&notices), Arc::clone(&keyboard));
+            let ended = Arc::clone(&gone);
             let manager = NativeTerminalManager::with_clipboard(
                 move |event| match event {
                     NativeTerminalEvent::Input { data, .. } => sent.lock().unwrap().push(data),
@@ -273,6 +277,9 @@ mod probe {
                     NativeTerminalEvent::Blurred { .. } => {
                         moved.lock().unwrap().push("lost");
                     }
+                    NativeTerminalEvent::Disposed { session_id } => {
+                        ended.lock().unwrap().push(session_id);
+                    }
                     _ => {}
                 },
                 Arc::clone(&clipboard) as Arc<dyn Clipboard>,
@@ -284,6 +291,7 @@ mod probe {
                 actions,
                 notices,
                 keyboard,
+                gone,
             }
         }
 
@@ -1338,15 +1346,45 @@ mod probe {
                 format!("an open frame shows {held:?} at once and {drawn:?} a second later"),
             );
 
+            // The pane with the keyboard is closed. Taking its view away
+            // takes the keyboard from it, but its program is sent nothing:
+            // the session is gone by then.
+            make_key(here);
+            desk.manager.focus(beside);
+            let before = desk.take_keyboard();
+            desk.manager.dispose_session(beside);
+            let closed = desk.take_keyboard();
+            let gone = std::mem::take(&mut *desk.gone.lock().unwrap());
+            desk.manager.dispose_session(beside);
+            let again = std::mem::take(&mut *desk.gone.lock().unwrap());
+            self.check(
+                "keyboard/closing-a-pane",
+                told(&before, &["gained"], "^[I")
+                    && told(&closed, &["lost"], "")
+                    && gone == [beside]
+                    && again.is_empty(),
+                format!(
+                    "a pane with the keyboard: {before:?}; it is closed: {closed:?}; sessions \
+                     said to be gone: {}, and {} when it is closed again",
+                    gone.len(),
+                    again.len()
+                ),
+            );
+
             desk.manager.dispose_all();
             pump();
             make_key(here);
             make_key(0);
             let after = desk.take_keyboard();
+            let gone = std::mem::take(&mut *desk.gone.lock().unwrap());
             self.check(
                 "keyboard/disposed",
-                told(&after, &[], ""),
-                format!("windows come and go after the view is gone: {after:?}"),
+                told(&after, &[], "") && gone == [id],
+                format!(
+                    "windows come and go after the view is gone: {after:?}; sessions said to be \
+                     gone: {}",
+                    gone.len()
+                ),
             );
         }
 
