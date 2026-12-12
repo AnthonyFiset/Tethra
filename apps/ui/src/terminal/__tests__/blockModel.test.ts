@@ -4,14 +4,20 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
 import {
+  blockTools,
+  cachedGrid,
+  drawingAt,
+  drawingsOf,
   exitTag,
   flowMatch,
   formatBlockTime,
   gridOf,
   headerMeta,
   headerPath,
+  headerText,
   joinOutput,
   labelOf,
+  placeBanner,
   placeCommand,
   planChrome,
   regionText,
@@ -19,6 +25,7 @@ import {
   screenInput,
   statusText,
   tailBlank,
+  toolsPlace,
   topOfLines,
   typedLine,
   verifyRegion,
@@ -448,6 +455,119 @@ test("the plan: below its own rows the live prompt takes only rows the typed lin
   }
 });
 
+test("the drawing: what the plan has in view, cut to the screen and counted from its top", () => {
+  const brief = (over: Partial<ChromeView>, blocks = BLOCKS) =>
+    drawingsOf({ ...view(ROWS, 5), ...over }, snapshot(blocks)).map((d) => [
+      d.block.id, d.firstRow, d.lastRow, d.cover && [d.cover.kind, d.cover.lastRow], d.rail && d.rail.lastRow, d.status,
+    ]);
+  assert.deepEqual(brief({}), [
+    ["block-1", 0, 1, ["header", 0], 1, ""],
+    ["block-2", 2, 2, ["header", 2], 2, ""],
+    ["block-3", 3, 4, ["header", 3], 4, ""],
+    ["active", 5, 5, ["live", 5], null, ""],
+  ]);
+  // The first command's own row is above the screen, its output is not; the
+  // prompt is below it.
+  assert.deepEqual(brief({ viewportStart: 1, viewportEnd: 4 }), [
+    ["block-1", 0, 0, null, 0, ""],
+    ["block-2", 1, 1, ["header", 1], 1, ""],
+    ["block-3", 2, 3, ["header", 2], 3, ""],
+  ]);
+  // A running command whose rows went by has nothing in view.
+  const running = entry({ id: "r", kind: "active", status: "running", running: true, promptLine: 0, commandLine: 0, endLine: 5, regionLogical: ["$ls"] });
+  assert.deepEqual(brief({ viewportStart: 2 }, [running]), []);
+  assert.deepEqual(brief({}, [running]), [["r", 0, 5, ["header", 0], 0, ""]]);
+
+  // Where the rows stay, a failed command's exit status is written at the end
+  // of its first row: while that row is in view, and blank there.
+  const raw = BLOCKS.map((b) => ({ ...b, verified: false, coverable: false, regionLogical: null }));
+  assert.deepEqual(brief({}, raw)[1], ["block-2", 2, 2, null, 2, "exit 1"]);
+  const filled = [...ROWS];
+  filled[2] = "$ false # a comment up to the edge";
+  assert.deepEqual(brief({ grid: gridOfRows(filled) }, raw)[1], ["block-2", 2, 2, null, 2, ""]);
+  const long = [entry({ ...raw[1], endLine: 4 })];
+  assert.deepEqual(brief({ viewportStart: 3 }, long), [["block-2", 0, 1, null, 1, ""]]);
+
+  // Every row belongs to one block: output to the command above it, and the
+  // row on which a prompt follows unfinished output to that prompt.
+  for (const endLine of [1, 2]) {
+    const drawings = drawingsOf(view(ROWS, 5), snapshot([{ ...BLOCKS[0], endLine }, ...BLOCKS.slice(1)]));
+    assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((row) => drawingAt(drawings, row)?.block.id ?? null), [
+      "block-1", "block-1", "block-2", "block-3", "block-3", "active", null,
+    ]);
+  }
+});
+
+test("the toolbar stands where the pointer or the keyboard is, and stays where it is held", () => {
+  const drawings = drawingsOf(view(ROWS, 5), snapshot(BLOCKS));
+  const on = (held: string | null, asking: (string | null)[], context: BlockChromeSnapshot["context"] = {}) => {
+    const place = toolsPlace(drawings, context, held, asking);
+    return place && `${place.drawing.block.id}${place.resting ? " resting" : ""}: ${place.tools.map((tool) => tool.id).join(" ")}`;
+  };
+  const all = "copyCommand copyOutput rerun more";
+  assert.equal(on(null, [null, null]), null);
+  assert.equal(on(null, ["block-1", "block-2"]), `block-1: ${all}`);
+  assert.equal(on(null, [null, "block-2"]), `block-2: ${all}`);
+  assert.equal(on("block-3", ["block-1", "block-2"]), `block-3: ${all}`);
+  // It is not given away when its block scrolls out of view.
+  assert.equal(on("gone", ["block-1"]), null);
+  // The live prompt has nothing to offer, but for the agent of the session.
+  assert.equal(on(null, ["active"]), null);
+  const agent = { isAgentSession: true, onJumpToAgent: () => undefined };
+  assert.equal(on(null, [null], agent), "active resting: more");
+  assert.equal(on(null, ["active"], agent), "active: more");
+  assert.equal(on(null, ["block-1"], agent), `block-1: ${all}`);
+
+  // What cannot be used says why. A prompt that was left empty has no buttons.
+  const running = entry({ running: true, status: "running", rerunBlocked: "Not now." });
+  assert.deepEqual(blockTools(running, {}).map((tool) => tool.blocked), [null, "The command is still running.", "Not now.", null]);
+  assert.deepEqual(blockTools(entry({ entry: "promptOnly", status: "none", commandText: "" }), {}), []);
+});
+
+test("the banner stands under the text, moves up over blank rows only, and else reaches below the terminal", () => {
+  // Rows of 20 px from the top; the screen is 400 px high.
+  const at = (first: number, last: number, blankFrom: number, height = 400) =>
+    placeBanner(first, last, (row) => (row + 1) * 20, (row) => row >= blankFrom, height);
+  assert.deepEqual(at(0, 4, 5), { top: 104, compact: false });
+  // Little room: it is drawn small.
+  assert.deepEqual(at(0, 17, 18), { top: 364, compact: true });
+  assert.deepEqual(at(0, 18, 18), { top: 370, compact: true });
+  // No room under the last row, which is blank, as are the ones above it.
+  assert.deepEqual(at(0, 19, 15), { top: 370, compact: true });
+  // Text on the last row: it is not covered.
+  assert.deepEqual(at(0, 19, 20), { top: 404, compact: true });
+  assert.deepEqual(at(0, 19, 18), { top: 370, compact: true });
+  assert.deepEqual(at(0, 19, 19), { top: 404, compact: true });
+});
+
+test("rows are read from the terminal once, until they may have changed", async (t) => {
+  const grid = await gridAfter(t, "z02_wrapped");
+  let reads = 0;
+  const counting: GridReader = {
+    cols: grid.cols,
+    rowCount: grid.rowCount,
+    rowText: (...asked) => (reads++, grid.rowText(...asked)),
+    isWrapped: (row) => (reads++, grid.isWrapped(row)),
+    cell: (row, col) => (reads++, grid.cell(row, col)),
+  };
+  const cached = cachedGrid(counting);
+  const read = () => [
+    cached.rowText(0), cached.rowText(0, 5), cached.rowText(0, 5, false), cached.rowText(0, 5, true, 9),
+    cached.isWrapped(1), cached.cell(0, 3), cached.cell(0, 4), cached.cell(500, 0),
+  ];
+  const first = read();
+  assert.deepEqual(first, [
+    grid.rowText(0), grid.rowText(0, 5), grid.rowText(0, 5, false), grid.rowText(0, 5, true, 9),
+    grid.isWrapped(1), grid.cell(0, 3), grid.cell(0, 4), null,
+  ]);
+  assert.equal(reads, 8);
+  assert.deepEqual(read(), first);
+  assert.equal(reads, 8);
+  cached.forget();
+  read();
+  assert.equal(reads, 16);
+});
+
 test("a command's status in words, for its rail", () => {
   const at = (status: BlockChromeEntry["status"], over: Partial<BlockChromeEntry> = {}) =>
     statusText(entry({ status, ...over }), 70_000);
@@ -488,6 +608,26 @@ test("a header says where and when a command ran; in a narrow terminal only how 
   // Both names come from the session's programs.
   const odd = entry({ meta: { cwd: "/srv/a\u202eb", gitBranch: "x\u200by", startedAt: null } });
   assert.deepEqual(headerMeta(odd, false, 70_000), ["/srv/a\ufffdb", "x\ufffdy"]);
+});
+
+test("a header's text: how it ended, where and when, the command and what is left out of it", () => {
+  const where = { cwd: "/home/rig/proj", startedAt: 60_000, endedAt: 65_000 };
+  const text = headerText(entry({ meta: where, commandText: "cat <<E\none\nE" }), 1, 100, 70_000);
+  assert.equal(text.tone, "ok");
+  assert.equal(text.meta, `~/proj · 5s · ${formatBlockTime(65_000)}`);
+  assert.deepEqual([text.label?.text, text.label?.title, text.more], ["cat <<E", "cat <<E\none\nE", "+2 lines"]);
+  assert.equal(headerText(entry({ commandText: "a\nb" }), 1, 100, 0).more, "+1 line");
+  assert.equal(headerText(entry({ commandText: "ls" }), 1, 100, 0).more, "");
+
+  const tone = (over: Partial<BlockChromeEntry>) => headerText(entry(over), 1, 100, 70_000).tone;
+  assert.equal(tone({ status: "failed", exitCode: 1 }), "failed");
+  assert.equal(tone({ status: "unknown", exitCode: null }), "none");
+  assert.equal(tone({ status: "running", running: true }), "active");
+  // A prompt that was left without running anything; the live one, which shows
+  // nothing of what is typed at it.
+  assert.equal(tone({ entry: "promptOnly", status: "none" }), "none");
+  const live = headerText(entry({ entry: "live", status: "none", commandText: "typed" }), 1, 100, 70_000);
+  assert.deepEqual([live.tone, live.label, live.more], ["active", null, ""]);
 });
 
 test("a header shows as much of a command as the rows it replaces hold", () => {

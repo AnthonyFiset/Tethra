@@ -74,6 +74,63 @@ export function gridOf(terminal: Terminal): GridReader {
   };
 }
 
+/** A grid that reads every row once. */
+export interface CachedGrid extends GridReader {
+  /** The rows may read differently now: read them again. */
+  forget(): void;
+}
+
+/**
+ * Keeps what was read from a grid. Scrolling, and a pointer that moves, ask
+ * for the same rows again in every frame while none of them changed, so only
+ * rows that came into view are read. Whoever sees the terminal parse something
+ * or lay its rows out anew has to call `forget`.
+ */
+export function cachedGrid(grid: GridReader): CachedGrid {
+  const texts = new Map<string, string>();
+  const wraps = new Map<number, boolean>();
+  const cells = new Map<string, GridCell | null>();
+  return {
+    get cols() {
+      return grid.cols;
+    },
+    get rowCount() {
+      return grid.rowCount;
+    },
+    rowText(row, fromCol = 0, trimRight = true, endCol) {
+      const key = `${row} ${fromCol} ${trimRight} ${endCol}`;
+      let text = texts.get(key);
+      if (text === undefined) {
+        text = grid.rowText(row, fromCol, trimRight, endCol);
+        texts.set(key, text);
+      }
+      return text;
+    },
+    isWrapped(row) {
+      let wrapped = wraps.get(row);
+      if (wrapped === undefined) {
+        wrapped = grid.isWrapped(row);
+        wraps.set(row, wrapped);
+      }
+      return wrapped;
+    },
+    cell(row, col) {
+      const key = `${row} ${col}`;
+      let cell = cells.get(key);
+      if (cell === undefined) {
+        cell = grid.cell(row, col);
+        cells.set(key, cell);
+      }
+      return cell;
+    },
+    forget() {
+      texts.clear();
+      wraps.clear();
+      cells.clear();
+    },
+  };
+}
+
 function isBlankCell(cell: GridCell | null): boolean {
   return !cell || cell.chars === "" || cell.chars === " ";
 }
@@ -563,11 +620,19 @@ export function joinOutput(
 // ---------------------------------------------------------------------------
 // What chrome says, in words.
 
+/** Times of day by minute. The system is slow to word one, and every block on
+ * screen asks for its own in every frame. */
+const timesOfDay = new Map<number, string>();
+
 export function formatBlockTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  const minute = Math.floor(ms / 60_000);
+  let text = timesOfDay.get(minute);
+  if (text === undefined) {
+    text = new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    if (timesOfDay.size > 1000) timesOfDay.clear();
+    timesOfDay.set(minute, text);
+  }
+  return text;
 }
 
 export function formatDuration(ms: number): string {
@@ -717,6 +782,42 @@ export function headerMeta(block: BlockChromeEntry, narrow: boolean, now: number
   return items.filter((item) => item !== "");
 }
 
+/** What a header says. */
+export interface HeaderText {
+  /** How the command ended, as the colour of the glyph. */
+  tone: "active" | "ok" | "failed" | "none";
+  /** Where it ran, how it ended, how long it took and when. */
+  meta: string;
+  /** null: the glyph stands alone. */
+  label: BlockLabel | null;
+  /** In words, how many lines of the command the label leaves out. */
+  more: string;
+}
+
+/** The text of a header over `rows` rows of a terminal `cols` wide. */
+export function headerText(
+  block: BlockChromeEntry,
+  rows: number,
+  cols: number,
+  now: number,
+): HeaderText {
+  const live = block.entry === "live";
+  // The live prompt shows the glyph alone: what is typed at it is in the
+  // prompt box, and showing it twice would read as an echo.
+  const label =
+    live || block.commandText.trim() === ""
+      ? null
+      : labelOf(block.commandText, block.incomplete, { rows, cols });
+  let tone: HeaderText["tone"] = "none";
+  if (live || block.running) tone = "active";
+  else if (block.status === "ok" || block.status === "failed") tone = block.status;
+  let more = "";
+  if (label && label.moreLines > 0) {
+    more = label.moreLines === 1 ? "+1 line" : `+${label.moreLines} lines`;
+  }
+  return { tone, meta: headerMeta(block, cols < NARROW_COLS, now).join(" · "), label, more };
+}
+
 /** Whether the last `cells` cells of a row are blank, so that text drawn
  * over them hides nothing. */
 export function tailBlank(grid: GridReader, row: number, cells: number): boolean {
@@ -772,6 +873,31 @@ export function blockActions(block: BlockChromeEntry): BlockActions {
   };
 }
 
+/** A button of the toolbar. "more" opens the block's menu. */
+export interface BlockTool {
+  id: "copyCommand" | "copyOutput" | "rerun" | "more";
+  label: string;
+  /** Why it cannot be used now; null: it can. */
+  blocked: string | null;
+}
+
+/**
+ * The toolbar's buttons for a block, in their order. The menu has everything
+ * they do and what is left out here. None for a block nothing can be done with.
+ */
+export function blockTools(
+  block: BlockChromeEntry,
+  context: BlockChromeSnapshot["context"],
+): BlockTool[] {
+  const tools: BlockTool[] = [];
+  for (const { id, label, blocked } of blockActions(block).items) {
+    if (id !== "shareBlock") tools.push({ id, label, blocked });
+  }
+  const ofSession = Boolean(context.isAgentSession && context.onJumpToAgent);
+  if (tools.length === 0 && !ofSession) return [];
+  return [...tools, { id: "more", label: "More", blocked: null }];
+}
+
 // ---------------------------------------------------------------------------
 // What is drawn where.
 
@@ -786,14 +912,18 @@ export interface ChromeView {
   screenApp: boolean;
 }
 
-export function chromeViewOf(terminal: Terminal, screenApp: boolean): ChromeView {
+export function chromeViewOf(
+  terminal: Terminal,
+  screenApp: boolean,
+  grid: GridReader = gridOf(terminal),
+): ChromeView {
   const active = terminal.buffer.active;
   const normal = terminal.buffer.normal;
   return {
     viewportStart: active.viewportY,
     viewportEnd: active.viewportY + terminal.rows - 1,
     cursorRow: normal.baseY + normal.cursorY,
-    grid: gridOf(terminal),
+    grid,
     screenApp: screenApp || active.type !== "normal",
   };
 }
@@ -903,4 +1033,131 @@ function planBlock(
   }
   if (!cover && !rail) return null;
   return { blockId: block.id, cover, rail };
+}
+
+/** Cells at the end of a row that must be blank for the exit status to be
+ * written there ("exit 255" and the dot before it). */
+const STATUS_CELLS = 12;
+
+/**
+ * What is drawn for one block. Rows are counted from the top of the screen,
+ * and everything starts on the first of the block's rows that is on screen.
+ */
+export interface BlockDrawing {
+  block: BlockChromeEntry;
+  firstRow: number;
+  /** The last of its rows on screen, its output included. */
+  lastRow: number;
+  /** What stands in place of its prompt and typed line. */
+  cover: { kind: "header" | "live" | "blank"; lastRow: number } | null;
+  /** Last row the status rail runs along. */
+  rail: { lastRow: number } | null;
+  /** The exit status, written at the end of the first row; "" for none. */
+  status: string;
+}
+
+/** The plan as it is seen on screen: cut to the rows in view, top to bottom. */
+export function drawingsOf(view: ChromeView, snapshot: BlockChromeSnapshot): BlockDrawing[] {
+  const blocks = new Map(snapshot.blocks.map((block) => [block.id, block]));
+  const onScreen = (row: number): number => Math.min(row, view.viewportEnd) - view.viewportStart;
+  const drawings: BlockDrawing[] = [];
+  for (const item of planChrome(view, snapshot)) {
+    const block = blocks.get(item.blockId);
+    const top = (item.cover ?? item.rail)?.firstRow;
+    if (!block || top === undefined) continue;
+    const firstRow = Math.max(onScreen(top), 0);
+    // The rows of a block end where the next one starts.
+    const before = drawings[drawings.length - 1];
+    if (before) before.lastRow = Math.min(before.lastRow, firstRow - 1);
+    // What ends above the screen is not drawn.
+    const coverRow = item.cover ? onScreen(item.cover.lastRow) : -1;
+    const railRow = item.rail ? onScreen(item.rail.lastRow) : -1;
+    if (coverRow < 0 && railRow < 0) continue;
+    // A failed command whose rows stay has no header to say its exit status
+    // in. It is said at the end of the row the command was typed on, while
+    // that row is in view and blank there.
+    const status = item.cover || top < view.viewportStart ? "" : exitTag(block);
+    drawings.push({
+      block,
+      firstRow,
+      lastRow: Math.max(firstRow, coverRow, railRow, onScreen(block.endLine)),
+      cover: item.cover && coverRow >= 0 ? { kind: item.cover.kind, lastRow: coverRow } : null,
+      rail: railRow >= 0 ? { lastRow: railRow } : null,
+      status: status !== "" && tailBlank(view.grid, top, STATUS_CELLS) ? status : "",
+    });
+  }
+  return drawings;
+}
+
+/** The block a row of the screen belongs to. */
+export function drawingAt(drawings: readonly BlockDrawing[], row: number): BlockDrawing | null {
+  return drawings.find((drawing) => drawing.firstRow <= row && row <= drawing.lastRow) ?? null;
+}
+
+export interface ToolsPlace {
+  drawing: BlockDrawing;
+  tools: BlockTool[];
+  /** Nobody is at the block: the toolbar is there because an agent's session
+   * offers something at all times. */
+  resting: boolean;
+}
+
+/**
+ * The block the one toolbar of a terminal stands on.
+ *
+ * `held`: the block whose menu is open, or one of whose buttons is pressed or
+ * has the focus. It keeps the toolbar whatever moves under the pointer, so that
+ * a button never acts on another block than the one it was pressed for.
+ * `asking`: the blocks the pointer and the keyboard are at, the later one first.
+ */
+export function toolsPlace(
+  drawings: readonly BlockDrawing[],
+  context: BlockChromeSnapshot["context"],
+  held: string | null,
+  asking: readonly (string | null)[],
+): ToolsPlace | null {
+  const on = (drawing: BlockDrawing | undefined, resting: boolean): ToolsPlace | null => {
+    if (!drawing?.cover || drawing.cover.kind === "blank") return null;
+    const tools = blockTools(drawing.block, context);
+    return tools.length > 0 ? { drawing, tools, resting } : null;
+  };
+  const byId = (id: string | null) => drawings.find((drawing) => drawing.block.id === id);
+  if (held !== null) return on(byId(held), false);
+  for (const id of asking) {
+    const place = on(byId(id), false);
+    if (place) return place;
+  }
+  return on(drawings.find((drawing) => drawing.block.entry === "live"), true);
+}
+
+/** Room between the text and the banner, and between the banner and the end
+ * of the terminal. */
+const BANNER_GAP = 4;
+const BANNER_FOOT = 2;
+
+/**
+ * Where the banner stands that says an agent waits: under the last row of the
+ * block it is about. Where there is no room for it under that row it moves up,
+ * but only over rows with nothing on them; else it reaches into the space
+ * under the terminal. `bottomOf` is the bottom edge of a row and `isBlank`
+ * whether nothing is on it, both for rows from `first` to `last`.
+ */
+export function placeBanner(
+  first: number,
+  last: number,
+  bottomOf: (row: number) => number,
+  isBlank: (row: number) => boolean,
+  height: number,
+): { top: number; compact: boolean } {
+  const under = bottomOf(last) + BANNER_GAP;
+  const compact = height - under < 44;
+  const own = compact ? 28 : 40;
+  const lowest = height - own - BANNER_FOOT;
+  let top = under;
+  if (under > lowest) {
+    let row = last;
+    while (row >= first && bottomOf(row) + BANNER_GAP > lowest && isBlank(row)) row -= 1;
+    if (row >= first && bottomOf(row) + BANNER_GAP <= lowest) top = lowest;
+  }
+  return { top, compact };
 }
