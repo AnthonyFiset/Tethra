@@ -1,12 +1,14 @@
 //! What the app is told when a local session ends, and that a session ends
 //! when the app wants it to, whatever its program is doing at that moment.
 
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use platform::{LocalPty, LocalPtySession, PtyEnd, PtySize, ShellSpec};
+use portable_pty::{CommandBuilder, native_pty_system};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{DesktopLocalPty, signal_name};
@@ -207,6 +209,102 @@ fn a_session_nobody_listens_to_closes_at_once() {
     close(running.session);
     assert_eq!(reason(&mut running.end), PtyEnd::Closed);
     assert!(!is_running(&program), "the program outlived its session");
+}
+
+/// The thread that owns a program. Through a session, nothing can be asked of
+/// it while the terminal still takes what was written before.
+struct Owner {
+    commands: std_mpsc::Sender<super::Command>,
+    output: BufReader<Box<dyn Read + Send>>,
+    end: oneshot::Receiver<PtyEnd>,
+}
+
+impl Owner {
+    fn start(script: &str) -> Self {
+        let size = super::to_portable_size(PtySize::new(80, 24));
+        let pair = native_pty_system().openpty(size).expect("a terminal");
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", script]);
+        let child = pair.slave.spawn_command(command).expect("spawn");
+        drop(pair.slave);
+        let output = pair.master.try_clone_reader().expect("a reader");
+        let writer = pair.master.take_writer().expect("a writer");
+        let (commands, received) = std_mpsc::channel();
+        let (ended, end) = oneshot::channel();
+        super::spawn_worker(received, pair.master, writer, child, ended).expect("a thread");
+        Self {
+            commands,
+            output: BufReader::new(output),
+            end,
+        }
+    }
+
+    fn line(&mut self) -> String {
+        let mut line = String::new();
+        self.output.read_line(&mut line).expect("output");
+        line.trim().to_owned()
+    }
+
+    /// Ask for something, and give back where the answer comes.
+    fn ask(
+        &self,
+        command: impl FnOnce(std_mpsc::Sender<platform::Result<()>>) -> super::Command,
+    ) -> std_mpsc::Receiver<platform::Result<()>> {
+        let (reply, answer) = std_mpsc::channel();
+        self.commands.send(command(reply)).expect("it listens");
+        answer
+    }
+}
+
+/// A terminal takes a few hundred characters that its program has not read,
+/// and then none until it does. A long paste into one that hangs waits there.
+#[test]
+fn a_session_whose_program_does_not_read_closes_at_once() {
+    let mut owner = Owner::start("stty raw -echo; echo $$; exec sleep 120");
+    let program = owner.line();
+    let pasted = owner.ask(|reply| super::Command::Write(vec![b'x'; 1 << 20], reply));
+    let waits = pasted.recv_timeout(Duration::from_millis(500));
+    assert!(waits.is_err(), "the terminal took it all: {waits:?}");
+
+    let size = PtySize::new(100, 30);
+    let resized = owner.ask(|reply| super::Command::Resize(size, reply));
+    let resized = resized.recv_timeout(SOON).expect("it is still waiting");
+    resized.expect("resize");
+
+    let closed = owner.ask(super::Command::Close);
+    let closed = closed.recv_timeout(SOON).expect("it is still open");
+    closed.expect("close");
+    assert_eq!(reason(&mut owner.end), PtyEnd::Closed);
+    assert!(!is_running(&program), "the program outlived its session");
+    // Whoever pasted does not wait for ever either.
+    let pasted = pasted.recv_timeout(SOON).expect("an answer");
+    assert!(pasted.is_err(), "nobody can have read it");
+}
+
+/// A program may still read for a moment after it was told to end. What was
+/// typed while it did not is meant for nobody any more.
+#[test]
+fn what_waits_behind_a_paste_is_not_written_once_the_session_closes() {
+    let file = std::env::temp_dir().join(format!("tethra-waited-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let mut owner = Owner::start(&format!(
+        "stty raw -echo; trap 'cat >\"{}\"' HUP; echo ready; sleep 120 & wait",
+        file.display()
+    ));
+    assert_eq!(owner.line(), "ready");
+    let pasted = owner.ask(|reply| super::Command::Write(vec![b'x'; 1 << 16], reply));
+    let typed = owner.ask(|reply| super::Command::Write(b"typed".to_vec(), reply));
+    let waits = pasted.recv_timeout(Duration::from_millis(500));
+    assert!(waits.is_err(), "the terminal took it all: {waits:?}");
+
+    let closed = owner.ask(super::Command::Close);
+    let closed = closed.recv_timeout(SOON).expect("it is still open");
+    closed.expect("close");
+    assert!(typed.recv_timeout(SOON).is_err(), "it was written");
+    let read = std::fs::read_to_string(&file);
+    let _ = std::fs::remove_file(&file);
+    let read = read.expect("it read something");
+    assert!(!read.is_empty() && !read.contains("typed"));
 }
 
 /// A command that was typed and not entered is not run by closing the tab.

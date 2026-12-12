@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{JoinHandle, Thread};
@@ -170,34 +171,60 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-/// The thread that owns the program. `ended` hears how it ended.
+/// Input for a program, and who waits for the terminal to take it.
+type Input = (Vec<u8>, std_mpsc::Sender<Result<()>>);
+
+/// The thread that writes to the terminal. The terminal holds it up for as long
+/// as the program does not read, which may be for ever. Once the session is
+/// `closing`, what has not been written yet is not written any more.
 ///
-/// The writer is let go of only after the program has ended: it enters a line
-/// when it goes, and that would run whatever is typed at the prompt.
+/// The writer is let go of when nobody holds the sender any longer, and that
+/// has to be after the program has ended: it enters a line when it goes, which
+/// would run whatever is typed at the prompt.
+fn spawn_writer(
+    mut writer: Box<dyn Write + Send>,
+    closing: Arc<AtomicBool>,
+) -> Result<std_mpsc::Sender<Input>> {
+    let (input, waiting) = std_mpsc::channel::<Input>();
+    std::thread::Builder::new()
+        .name("tethra-local-pty-writer".into())
+        .spawn(move || {
+            for (data, reply) in waiting {
+                if closing.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let written = writer.write_all(&data).and_then(|_| writer.flush());
+                let _ = reply.send(written.map_err(local_error));
+            }
+        })
+        .map_err(local_error)?;
+    Ok(input)
+}
+
+/// The thread that owns the program. `ended` hears how it ended.
 fn spawn_worker(
     commands: std_mpsc::Receiver<Command>,
     master: Box<dyn MasterPty + Send>,
-    mut writer: Box<dyn Write + Send>,
+    writer: Box<dyn Write + Send>,
     mut child: Box<dyn portable_pty::Child + Send + Sync>,
     ended: oneshot::Sender<PtyEnd>,
 ) -> Result<JoinHandle<()>> {
+    let closing = Arc::new(AtomicBool::new(false));
+    let input = spawn_writer(writer, Arc::clone(&closing))?;
     std::thread::Builder::new()
         .name("tethra-local-pty-control".into())
         .spawn(move || {
             let end = loop {
                 match commands.recv_timeout(Duration::from_millis(100)) {
                     Ok(Command::Write(data, reply)) => {
-                        let result = writer
-                            .write_all(&data)
-                            .and_then(|_| writer.flush())
-                            .map_err(local_error);
-                        let _ = reply.send(result);
+                        let _ = input.send((data, reply));
                     }
                     Ok(Command::Resize(size, reply)) => {
                         let result = master.resize(to_portable_size(size)).map_err(local_error);
                         let _ = reply.send(result);
                     }
                     Ok(Command::Close(reply)) => {
+                        closing.store(true, Ordering::SeqCst);
                         let kill_result = child.kill().map_err(local_error);
                         let wait_result = child.wait().map(|_| ()).map_err(local_error);
                         let _ = reply.send(kill_result.and(wait_result));
@@ -215,6 +242,7 @@ fn spawn_worker(
                         Ok(None) => {}
                     },
                     Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                        closing.store(true, Ordering::SeqCst);
                         let _ = child.kill();
                         let _ = child.wait();
                         break PtyEnd::Closed;
