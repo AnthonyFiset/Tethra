@@ -20,13 +20,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use platform::PtyEnd;
 use ssh_client_core::terminal::{
     AttentionKind, AttentionParser, KeyCutter, MarkKey, Segment, ShellMark, ShellMarkParser,
     segment,
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use terminal_metal::NativeTerminalManager;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use self::flow::{Flow, Registration};
@@ -35,13 +36,18 @@ use crate::{AgentAttentionState, AppState, LocalSessions, Sessions, parse_uuid};
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(6);
 const MAX_CHUNK: usize = 64 * 1024;
+/// How long after the output the reason why it ended may come. The SSH layer
+/// first waits for the host to report it and to say whether the tmux session is
+/// still there, and gives both up within this time.
+const END_LIMIT: Duration = Duration::from_secs(6);
 
 fn encode_b64(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(data)
 }
 
-/// Forwards one session's output until it ends.
+/// Forwards one session's output until it ends, and then says why it did:
+/// that is what `end` is for.
 ///
 /// `mark_key` is the key this session's shell integration was given, if it
 /// was given one. Marks that carry it are trusted; without a key every mark
@@ -54,6 +60,7 @@ fn encode_b64(data: &[u8]) -> String {
 pub fn forward_output(
     session_id: Uuid,
     receiver: mpsc::Receiver<Bytes>,
+    end: Option<oneshot::Receiver<PtyEnd>>,
     mark_key: Option<MarkKey>,
     app: AppHandle,
     native: Arc<NativeTerminalManager>,
@@ -64,7 +71,7 @@ pub fn forward_output(
         session: session_id,
         session_id: session_id.to_string(),
     };
-    forward(session_id, receiver, mark_key, sink)
+    forward(session_id, receiver, end, mark_key, sink)
 }
 
 /// The window that calls has dealt with `bytes` more of a session's output:
@@ -86,6 +93,7 @@ pub fn terminal_ack(window: WebviewWindow, session_id: String, bytes: u64) -> Re
 fn forward(
     session: Uuid,
     mut receiver: mpsc::Receiver<Bytes>,
+    end: Option<oneshot::Receiver<PtyEnd>>,
     mark_key: Option<MarkKey>,
     mut sink: impl Sink + Send + Sync,
 ) -> impl Future<Output = ()> + Send {
@@ -107,7 +115,9 @@ fn forward(
                     match message {
                         Some(data) => pump.push(&data, &mut sink),
                         None => {
-                            pump.close(TerminalEnd::Closed, &mut sink);
+                            // The last output does not wait for the reason.
+                            pump.flush_all(&mut sink);
+                            pump.close(why_it_ended(end).await, &mut sink);
                             break;
                         }
                     }
@@ -115,6 +125,21 @@ fn forward(
                 _ = ticker.tick(), if pump.has_pending() => pump.tick(&mut sink),
             }
         }
+    }
+}
+
+/// If nobody says why, the session is taken for one whose shell has ended in a
+/// way that is not known.
+async fn why_it_ended(end: Option<oneshot::Receiver<PtyEnd>>) -> TerminalEnd {
+    if let Some(end) = end
+        && let Ok(Ok(end)) = tokio::time::timeout(END_LIMIT, end).await
+    {
+        return end.into();
+    }
+    TerminalEnd::Exited {
+        status: None,
+        signal: None,
+        mux_alive: None,
     }
 }
 
@@ -1323,7 +1348,8 @@ mod tests {
         fn new(mark_key: Option<MarkKey>) -> Self {
             let (output, receiver) = mpsc::channel(128);
             let (sender, events) = mpsc::unbounded_channel();
-            tokio::spawn(forward(Uuid::now_v7(), receiver, mark_key, Ui(sender)));
+            let session = Uuid::now_v7();
+            tokio::spawn(forward(session, receiver, None, mark_key, Ui(sender)));
             Self {
                 output: Some(output),
                 events,
@@ -1434,5 +1460,67 @@ mod tests {
             assert!(ui.output == output, "{name}: the output changed");
             assert_eq!(ui.marks(), placed(&vector.events, &places), "{name}");
         }
+    }
+
+    /// What the UI gets of a session that prints its last words and ends, and
+    /// then says why, if there is anybody to say so.
+    async fn told(end: Option<PtyEnd>) -> serde_json::Value {
+        let (output, receiver) = mpsc::channel(8);
+        let (sender, mut events) = mpsc::unbounded_channel();
+        let (tell, why) = oneshot::channel();
+        tokio::spawn(forward(
+            Uuid::now_v7(),
+            receiver,
+            Some(why),
+            None,
+            Ui(sender),
+        ));
+        output
+            .send(Bytes::from_static(b"last words"))
+            .await
+            .unwrap();
+        drop(output);
+        // They do not wait for the reason.
+        let last_words = events.recv().await.expect("the output").1;
+        assert!(matches!(last_words, TerminalEvent::Data { .. }));
+        match end {
+            Some(end) => assert!(tell.send(end).is_ok(), "nobody listens"),
+            None => drop(tell),
+        }
+        let closed = events.recv().await.expect("the end").1;
+        serde_json::to_value(closed).expect("it can be sent")
+    }
+
+    #[tokio::test]
+    async fn the_ui_is_told_why_a_session_ended() {
+        let unknown = serde_json::json!({
+            "kind": "exited", "status": null, "signal": null, "mux_alive": null
+        });
+        let ends = [
+            (Some(PtyEnd::Lost), serde_json::json!({ "kind": "lost" })),
+            (
+                Some(PtyEnd::Closed),
+                serde_json::json!({ "kind": "closed" }),
+            ),
+            (
+                Some(PtyEnd::Exited {
+                    status: Some(3),
+                    signal: None,
+                    mux_alive: Some(false),
+                }),
+                serde_json::json!({
+                    "kind": "exited", "status": 3, "signal": null, "mux_alive": false
+                }),
+            ),
+            // The reader of a session may die without a word.
+            (None, unknown.clone()),
+        ];
+        for (end, want) in ends {
+            let want = serde_json::json!({ "kind": "closed", "end": want });
+            assert_eq!(told(end).await, want);
+        }
+        // And where the platform cannot tell there is nobody to ask.
+        let end = serde_json::to_value(why_it_ended(None).await).expect("it can be sent");
+        assert_eq!(end, unknown);
     }
 }

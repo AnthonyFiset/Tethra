@@ -51,6 +51,15 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefix apps/ui
 
+      # For the glyph-font step, which compares files byte for byte: the
+      # version is the one the font in the repository was written with.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install fontTools
+        run: pip install fonttools==4.64.0
+
       - run: scripts/ci-check.sh --step fmt
       - run: scripts/ci-check.sh --step clippy
       - run: scripts/ci-check.sh --step bindings
@@ -59,10 +68,12 @@ jobs:
       - run: scripts/ci-check.sh --step tailwind
       - run: scripts/ci-check.sh --step css-no-tests
       - run: scripts/ci-check.sh --step ui-test
+      - run: scripts/ci-check.sh --step glyph-font
       - run: scripts/ci-check.sh --step replay-hygiene
       - run: scripts/ci-check.sh --step test-tethra
       - run: scripts/ci-check.sh --step test-core
       - run: scripts/ci-check.sh --step mark-parity
+      - run: scripts/ci-check.sh --step test-platform
       - run: scripts/ci-check.sh --step test-sync-server
       - run: scripts/ci-check.sh --step test-metal
       - run: scripts/ci-check.sh --step test-shells
@@ -105,6 +116,7 @@ jobs:
       - run: scripts/ci-check.sh --step clippy
       - run: scripts/ci-check.sh --step test-metal
       - run: scripts/ci-check.sh --step test-tethra
+      - run: scripts/ci-check.sh --step test-platform
       - run: scripts/ci-check.sh --step replay-ui
 
   ios-portability:

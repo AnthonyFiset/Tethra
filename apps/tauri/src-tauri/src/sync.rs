@@ -286,7 +286,10 @@ pub async fn sync_join_http(
         if reset_existing != Some(true) {
             return Err(MISMATCH_NEEDS_RESET.into());
         }
+        // The vault that let the app in to its hosts goes, so no connection stays.
+        state.manager.set_locked(true);
         vault.reset().await.map_err(|e| e.to_string())?;
+        state.manager.drain_pool(None).await;
         adopted = engine
             .bootstrap_from_backend_if_needed()
             .await

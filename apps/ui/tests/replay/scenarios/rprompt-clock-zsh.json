@@ -18,7 +18,7 @@
     "integration": "fda80454400ccad170ca4d7e57a52a15743c4e33"
   },
   "expect": {
-    "status": "known-defect:blocks-D4",
+    "status": "required",
     "commands": [
       "echo one",
       "echo two"
@@ -34,9 +34,6 @@
       "no-raw-prompt",
       "no-output-cover",
       "audit-end"
-    ],
-    "fails": [
-      "box-mirror"
     ]
   },
   "recipe": [

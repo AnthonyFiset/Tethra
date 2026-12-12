@@ -2049,6 +2049,21 @@ export function mockSetPaneState(
 export function mockPaneStateQueries(): string[] {
   return [...paneStateQueries];
 }
+
+export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
+
+const probedSessions: string[] = [];
+
+/** Every connection of the mock works. */
+export function probeSession(sessionId: string): Promise<SessionProbe> {
+  probedSessions.push(sessionId);
+  return Promise.resolve("alive");
+}
+
+/** Mock only: the sessions whose connection the app has asked about, in order. */
+export function mockProbedSessions(): string[] {
+  return [...probedSessions];
+}
 // endregion: sessions
 
 // region: term-core

@@ -82,6 +82,13 @@ export interface InputLane {
    */
   reply(data: string): void;
   /**
+   * What the user typed in the app's own prompt box. It waits like any other
+   * key while a body is on its way, so that it cannot land inside a paste. The
+   * app's guard against stray terminal input does not apply to it. Resolves
+   * when the write has been handed to the PTY, or when the session is gone.
+   */
+  typed(bytes: Uint8Array): Promise<void>;
+  /**
    * A paste or insert body. Never queued and never dropped; resolves when the
    * write has been handed to the PTY.
    */
@@ -90,12 +97,20 @@ export interface InputLane {
   whenIdle(): Promise<void>;
   /**
    * Hold the lane for a body sent in several pieces: until the returned
-   * function is called, keys and replies wait and then leave in order.
+   * function is called, keys and replies wait and then leave in order, those
+   * typed in the prompt box among them.
    */
   beginExclusive(): () => void;
   /** Drop replies that arrive before `deadlineMs` (a `Date.now()` time). */
   dropRepliesUntil(deadlineMs: number): void;
   dispose(): void;
+}
+
+/** Input that waits for a body to end. */
+interface Held {
+  write(): void;
+  /** The session is gone: it will not be written. */
+  drop(): void;
 }
 
 const lanes = new Map<string, InputLane>();
@@ -110,14 +125,17 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
   lanes.get(sessionId)?.dispose();
 
   let holders = 0;
-  let waiting: Uint8Array[] = [];
+  let waiting: Held[] = [];
   let dropRepliesBefore = 0;
   let disposed = false;
 
+  const inTurn = (held: Held): void => {
+    if (holders > 0) waiting.push(held);
+    else held.write();
+  };
   const send = (bytes: Uint8Array): void => {
     if (disposed || bytes.length === 0) return;
-    if (holders > 0) waiting.push(bytes);
-    else sink.user(bytes);
+    inTurn({ write: () => sink.user(bytes), drop: () => undefined });
   };
 
   const lane: InputLane = {
@@ -133,6 +151,16 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
       if (Date.now() < dropRepliesBefore) return;
       send(encoder.encode(data));
     },
+    typed: (bytes) => {
+      if (disposed || bytes.length === 0) return Promise.resolve();
+      noteUserBytes(sessionId);
+      return new Promise((resolve, reject) => {
+        inTurn({
+          write: () => void sendBody(sessionId, bytes, sink.send).then(resolve, reject),
+          drop: resolve,
+        });
+      });
+    },
     payload: (bytes) => sendBody(sessionId, bytes, sink.send),
     whenIdle: () => Promise.resolve(),
     beginExclusive: () => {
@@ -145,7 +173,7 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
         if (holders > 0 || disposed) return;
         const queued = waiting;
         waiting = [];
-        for (const bytes of queued) sink.user(bytes);
+        for (const held of queued) held.write();
       };
     },
     dropRepliesUntil: (deadlineMs) => {
@@ -153,6 +181,7 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
     },
     dispose: () => {
       disposed = true;
+      for (const held of waiting) held.drop();
       waiting = [];
       if (lanes.get(sessionId) === lane) lanes.delete(sessionId);
     },

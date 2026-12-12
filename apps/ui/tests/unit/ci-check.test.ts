@@ -40,6 +40,7 @@ npm() { stand_in npm "$@"; }
 # The real git when a test asks for it: what git reports is then the point.
 git() { if [ -n "\${STAND_IN_REAL_GIT:-}" ]; then command git "$@"; else stand_in git "$@"; fi; }
 node() { stand_in node "$@"; }
+python3() { stand_in python3 "$@"; }
 # The host is the one a test names in $STAND_IN_HOST, or else the real one.
 uname() { if [ -n "\${STAND_IN_HOST:-}" ]; then echo "$STAND_IN_HOST"; else command uname "$@"; fi; }
 `;
@@ -555,10 +556,12 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
     const job = workflowJobs(readFileSync(WORKFLOW, "utf8")).get("macos-terminal");
     assert.ok(job, "ci.yml has a job macos-terminal");
     assert.ok(job.lines.some((line) => /^\s+runs-on:\s+macos-/.test(line)));
-    // clippy compiles every macOS-only module; the two test steps run the
-    // tests in them: the renderer's, and those of the app crate that drives
-    // it. The replay needs WebKit, and off macOS its step only prints a note.
-    assert.deepEqual(job.steps, ["clippy", "test-metal", "test-tethra", "replay-ui"]);
+    // clippy compiles every macOS-only module; the test steps run the tests
+    // in them: the renderer's, those of the app crate that drives it, and
+    // those of local terminals. The replay needs WebKit, and off macOS its
+    // step only prints a note.
+    const steps = ["clippy", "test-metal", "test-tethra", "test-platform", "replay-ui"];
+    assert.deepEqual(job.steps, steps);
     // It builds the mock UI, so the job installs the frontend's packages.
     assert.ok(job.lines.some((line) => /^\s+run: npm ci --prefix apps\/ui$/.test(line)));
   });

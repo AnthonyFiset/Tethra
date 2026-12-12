@@ -829,7 +829,7 @@ test("a large paste goes out a window at a time, says how far it is, and makes t
     { key: notice.key, text: notice.text, action: notice.action?.label, progress: notice.progress },
     {
       key: "paste-progress",
-      text: "Pasting 0 bytes of 1.5 MB. Esc in the terminal stops it.",
+      text: "Pasting 0 bytes of 1.5 MB. Esc stops it.",
       action: "Cancel",
       progress: { done: 0, total: 1.5 * MIB + 12 },
     },
@@ -843,7 +843,7 @@ test("a large paste goes out a window at a time, says how far it is, and makes t
   await turns();
   assert.equal(log.length, 128);
   assert.deepEqual(getNotices(sessionId)[0].progress, { done: 64 * 4096, total: 1.5 * MIB + 12 });
-  assert.equal(getNotices(sessionId)[0].text, "Pasting 256 KB of 1.5 MB. Esc in the terminal stops it.");
+  assert.equal(getNotices(sessionId)[0].text, "Pasting 256 KB of 1.5 MB. Esc stops it.");
 
   for (let i = 0; i < 8; i++) {
     session.release();

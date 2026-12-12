@@ -14,7 +14,7 @@ import {
 } from "../terminal/blocks";
 import { getInputLane, sendBody } from "../terminal/inputLane";
 import { pushNotice } from "../terminal/notices";
-import { pasteBusy } from "../terminal/paste";
+import { stopPasteInFlight } from "../terminal/paste";
 import { getPromptState, type PromptState } from "../terminal/promptState";
 import {
   clearTerminalViewport,
@@ -445,9 +445,7 @@ export function PromptPanel({
     const data = encoder.encode(bytes);
     try {
       const lane = getInputLane(sessionId);
-      // What is typed during a long paste waits for its end.
-      if (lane && pasteBusy(sessionId)) lane.userBytes(data);
-      else await (lane ? lane.payload(data) : sendBody(sessionId, data));
+      await (lane ? lane.typed(data) : sendBody(sessionId, data));
     } catch {
       // The session took no input: its line is what the terminal shows.
     }
@@ -780,6 +778,12 @@ export function PromptPanel({
     // Where Option is Meta, the accent that an input method has begun over the
     // same key is not wanted, nor is the letter it would go on.
     surface?.discard();
+
+    // While a large paste is going out, Esc stops it, as it does in the
+    // terminal. The shell does not get the key.
+    if (action.kind === "send" && action.bytes === "\x1b" && stopPasteInFlight(sessionId)) {
+      return true;
+    }
 
     const selection = event.target === areaRef.current ? surface?.selection : null;
     const erases = action.kind === "send" && DELETES_SELECTION.has(action.bytes);

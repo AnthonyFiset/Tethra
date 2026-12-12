@@ -1181,6 +1181,23 @@ export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
 export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
   return invoke("mux_pane_state", { sessionId });
 }
+
+export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
+
+/**
+ * Find out whether the connection behind a terminal still works. One that
+ * died while the computer slept, or with a change of network, looks open for
+ * about another minute.
+ *
+ * `ended` means that the terminal has ended, and its `closed` event says so to
+ * whoever shows it. `unknown` means that the host did not answer and cannot be
+ * reached anew either, so nothing was done: ask again later. This can take
+ * some 15 s, or 30 s for a shell that ends with its connection. Nothing is
+ * typed into the terminal.
+ */
+export function probeSession(sessionId: string): Promise<SessionProbe> {
+  return invoke("probe_session", { sessionId });
+}
 // endregion: sessions
 
 // region: term-core

@@ -138,6 +138,34 @@ test("while the lane is held, keys and replies queue behind the payloads and lea
   assert.deepEqual(writes.slice(5), [["user", bytesOf("b")]]);
 });
 
+test("what is typed in the prompt box waits for a paste, between the keys around it", async (t) => {
+  const { lane, writes, finishForced } = rig(t);
+  const release = lane.beginExclusive();
+  lane.user("a");
+  let settled = false;
+  const typed = lane.typed(encoder.encode("b")).then(() => (settled = true));
+  lane.user("c");
+  void lane.payload(encoder.encode("P1"));
+  assert.deepEqual(writes, [["forced", bytesOf("P1")]], "only the paste is sent");
+  finishForced();
+
+  release();
+  assert.deepEqual(writes.slice(1), [
+    ["user", bytesOf("a")],
+    ["forced", bytesOf("b")],
+    ["user", bytesOf("c")],
+  ]);
+  await Promise.resolve();
+  assert.equal(settled, false, "not before the write itself has finished");
+  finishForced();
+  await typed;
+
+  const late = lane.typed(encoder.encode("d"));
+  assert.deepEqual(writes.slice(4), [["forced", bytesOf("d")]], "nothing to wait for: at once");
+  finishForced(new Error("the PTY is gone"));
+  await assert.rejects(late, /the PTY is gone/);
+});
+
 test("the lane stays held until every holder has released it", (t) => {
   const { lane, writes } = rig(t);
   const first = lane.beginExclusive();
@@ -177,6 +205,17 @@ test("replies are dropped until the deadline an insert sets; keys never are", (t
   t.mock.timers.setTime(12_500);
   lane.reply(DA1);
   assert.deepEqual(writes.slice(1), [["user", bytesOf(DA1)]]);
+});
+
+test("what waits for a paste when its session goes is dropped, and its sender is told", async (t) => {
+  const { lane, writes } = rig(t);
+  const release = lane.beginExclusive();
+  const typed = lane.typed(encoder.encode("x"));
+  lane.dispose();
+  await typed;
+  release();
+  await lane.typed(encoder.encode("y"));
+  assert.deepEqual(writes, []);
 });
 
 test("a session's lane is found by its id until it is disposed", (t) => {
@@ -231,8 +270,12 @@ test("what the user types, pastes or inserts is reported before it is sent", asy
   const body = lane.payload(encoder.encode("pasted"));
   finishForced();
   await body;
-
   assert.deepEqual(seen, [[sessionId, 0], [sessionId, 1], [sessionId, 2]]);
+
+  const boxed = lane.typed(encoder.encode("k"));
+  finishForced();
+  await boxed;
+  assert.deepEqual(seen[3], [sessionId, 3]);
 });
 
 test("what the terminal says by itself is sent but is not reported as typing", (t) => {

@@ -4,13 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use russh::client::Handle;
 use russh::{Channel, Disconnect};
 use russh_sftp::client::SftpSession as RawSftp;
 use russh_sftp::protocol::{FileType as RawFileType, OpenFlags};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-use super::handler::ClientHandler;
+use super::links::Link;
 use crate::{Error, Result};
 
 const CHUNK: usize = 64 * 1024;
@@ -108,18 +107,15 @@ impl Default for TransferControl {
 /// High-level SFTP session. Owns the underlying SSH connection.
 pub struct SftpSession {
     sftp: RawSftp,
-    session: Handle<ClientHandler>,
+    link: Arc<Link>,
 }
 
 impl SftpSession {
-    pub(crate) async fn new(
-        session: Handle<ClientHandler>,
-        channel: Channel<russh::client::Msg>,
-    ) -> Result<Self> {
+    pub(super) async fn new(link: Arc<Link>, channel: Channel<russh::client::Msg>) -> Result<Self> {
         let sftp = RawSftp::new(channel.into_stream())
             .await
             .map_err(|e| Error::Sftp(e.to_string()))?;
-        Ok(Self { sftp, session })
+        Ok(Self { sftp, link })
     }
 
     pub async fn list(&self, path: impl AsRef<Path>) -> Result<Vec<RemoteDirEntry>> {
@@ -590,6 +586,7 @@ impl SftpSession {
     pub async fn close(self) -> Result<()> {
         let _ = self.sftp.close().await;
         let _ = self
+            .link
             .session
             .disconnect(Disconnect::ByApplication, "", "en")
             .await;

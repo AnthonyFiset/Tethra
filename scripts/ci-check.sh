@@ -34,10 +34,12 @@ STEPS=(
   "tailwind          the built stylesheet has its utility classes"
   "css-no-tests      the built stylesheet has no class that only a test names"
   "ui-test           frontend unit tests"
+  "glyph-font        the terminal's glyph font is the one its script writes"
   "replay-hygiene    recorded terminal sessions hold nothing private and carry the scrub's stamp"
   "test-tethra       tests of the desktop app crate"
   "test-core         tests of the portable core that need no server"
   "mark-parity       the events stored with each recording are what the production parser reads"
+  "test-platform     tests of the platform adapters: local terminals, key files"
   "test-sync-server  tests of the sync server"
   "test-metal        tests of the native terminal engine"
   "test-shells       the shell hooks in real zsh and bash, on their own and in tmux"
@@ -162,6 +164,20 @@ step_ui_test() {
   npm --prefix apps/ui test
 }
 
+step_glyph_font() {
+  local status=0
+  python3 scripts/gen-blocks-font.py --check || status=$?
+  # 3: the Python package fonttools is not installed. CI installs it, so a CI
+  # run without it is broken. Another machine may do without, and is told that
+  # nothing was compared.
+  if [[ $status -eq 3 && -z "${CI:-}" ]]; then
+    echo "note: the glyph font was NOT compared with the script that writes it."
+    echo "      CI compares them in its lint-test job."
+    return 0
+  fi
+  return "$status"
+}
+
 step_replay_hygiene() {
   # The repository is public: every committed recording and fixture is
   # decoded and read for home paths, host names, addresses and secrets, and a
@@ -186,6 +202,10 @@ step_mark_parity() {
   # ui-test: the mock backend reads the same events. So the UI that the
   # replays drive gets the events the app would send it.
   cargo run -q -p core --example scenario_events --locked -- --check apps/ui/tests/replay/scenarios
+}
+
+step_test_platform() {
+  cargo test -p platform-desktop --locked
 }
 
 step_test_sync_server() {
