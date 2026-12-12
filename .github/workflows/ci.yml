@@ -73,6 +73,7 @@ jobs:
       - run: scripts/ci-check.sh --step test-tethra
       - run: scripts/ci-check.sh --step test-core
       - run: scripts/ci-check.sh --step mark-parity
+      - run: scripts/ci-check.sh --step test-platform
       - run: scripts/ci-check.sh --step test-sync-server
       - run: scripts/ci-check.sh --step test-metal
       - run: scripts/ci-check.sh --step test-shells
@@ -115,6 +116,7 @@ jobs:
       - run: scripts/ci-check.sh --step clippy
       - run: scripts/ci-check.sh --step test-metal
       - run: scripts/ci-check.sh --step test-tethra
+      - run: scripts/ci-check.sh --step test-platform
       - run: scripts/ci-check.sh --step replay-ui
 
   ios-portability:
