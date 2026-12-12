@@ -25,6 +25,7 @@ import {
 import { applyPromptEvent } from "../promptState";
 import {
   blurAllTerminals,
+  disposeTerminal,
   focusTerminal,
   pasteTerminalText,
   suppressAllTerminalUserInput,
@@ -69,9 +70,14 @@ function question(sessionId: string): PasteQuestion {
   return asked;
 }
 
-async function answer(t: TestContext, sessionId: string, go: boolean): Promise<void> {
+async function answer(
+  t: TestContext,
+  sessionId: string,
+  go: boolean,
+  thenMs = SEQUENCE_MS,
+): Promise<void> {
   answerPasteQuestion(sessionId, question(sessionId).id, go ? { go: true } : { go: false });
-  await advance(t, SEQUENCE_MS);
+  await advance(t, thenMs);
 }
 
 /** The shell is at its prompt and said whether its line editor takes a bracketed paste. */
@@ -347,6 +353,18 @@ test("a shell that stops taking a block while its line is being cleared does not
     assert.deepEqual(log, [["forced", CTRL_U], ["focus"]], change);
     t.mock.timers.reset();
   }
+});
+
+test("lines the user agreed to are not written once their terminal has gone", async (t) => {
+  const { sessionId, log } = await openSession(t);
+  const result = kept(injectShellText(sessionId, "echo one\necho two"));
+  await settled();
+  await answer(t, sessionId, true, 10);
+  assert.deepEqual(log, [["forced", CTRL_U]], "between the two writes");
+  disposeTerminal(sessionId);
+  await advance(t, SEQUENCE_MS);
+  assert.deepEqual(result.value, { kind: "refused", reason: "noSession" });
+  assert.deepEqual(log, [["forced", CTRL_U]]);
 });
 
 test("an insert waits for nobody: with a question or a paste in the way it is refused", async (t) => {

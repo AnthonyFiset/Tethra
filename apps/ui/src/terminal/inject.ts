@@ -38,7 +38,6 @@ import {
   countLines,
   decidePaste,
   sanitizePtyText,
-  type PasteReason,
   type PtyTextReport,
 } from "./pure/ptyText";
 import { utf8Length } from "./pure/sizeText";
@@ -175,9 +174,20 @@ export interface InjectShellOptions {
   clearLine?: boolean;
 }
 
-/** What became of an insert. Only "inserted" put the text on the command line. */
-export type InsertResult =
+/** How an insert ended. Only "inserted" put the text on the command line. */
+export type InsertOutcome =
   | { kind: "inserted" }
+  /** The user was asked and said no. */
+  | { kind: "declined" }
+  /**
+   * Nothing was written, and there is nothing to ask: no text is left to
+   * insert, it is too large, a paste or another question is in the way, or
+   * the session has no terminal.
+   */
+  | { kind: "refused"; reason: "empty" | "tooLarge" | "busy" | "noSession" };
+
+export type InsertResult =
+  | InsertOutcome
   /**
    * The text could run something before the user has pressed Enter, so none of
    * it was written. `question` holds all of it and the reasons. `ask` puts
@@ -186,16 +196,8 @@ export type InsertResult =
   | {
       kind: "needsConfirm";
       question: PasteQuestionInput;
-      ask(): Promise<InsertResult>;
-    }
-  /** The user was asked and said no. */
-  | { kind: "declined" }
-  /**
-   * There is nothing to ask either: no text is left to insert, it is too
-   * large, a paste or another question is in the way, or the session has no
-   * terminal.
-   */
-  | { kind: "refused"; reason: "empty" | "tooLarge" | "busy" | "noSession" };
+      ask(): Promise<InsertOutcome>;
+    };
 
 /** One request to insert, from the click to the last byte. */
 interface Insert {
@@ -234,12 +236,11 @@ function newInsert(sessionId: string, text: string, options: InjectShellOptions)
 
 /**
  * Why `insert` may not be written to the session as it is now, or undefined
- * when it may. `agreed` holds the reasons the user has already said yes to.
+ * when it may. `agreed` says that the user has said yes to this text. The
+ * reasons to ask lie in the text, so that yes holds whatever the terminal
+ * does meanwhile.
  */
-function objectionTo(
-  insert: Insert,
-  agreed: ReadonlySet<PasteReason>,
-): InsertResult | undefined {
+function objectionTo(insert: Insert, agreed: boolean): InsertResult | undefined {
   const { sessionId, report } = insert;
   // It would land inside the paste, or under a question about other text.
   if (pasteBusy(sessionId)) return { kind: "refused", reason: "busy" };
@@ -255,8 +256,8 @@ function objectionTo(
   });
   if (decision.action === "reject") return { kind: "refused", reason: decision.reason };
   if (decision.action === "send") return undefined;
-  if (decision.reasons.every((reason) => agreed.has(reason))) return undefined;
   if (!receiver) return { kind: "refused", reason: "noSession" };
+  if (agreed) return undefined;
   const question: PasteQuestionInput = {
     kind: "insert",
     reasons: decision.reasons,
@@ -266,21 +267,16 @@ function objectionTo(
     removed: report.removed,
     bytes: report.bytes,
     lastLineWaits: !insert.run,
-    changed: agreed.size > 0,
+    changed: false,
     canStopAsking: false,
   };
-  return {
-    kind: "needsConfirm",
-    question,
-    ask: () => askThenInsert(insert, question, agreed),
-  };
+  return { kind: "needsConfirm", question, ask: () => askThenInsert(insert, question) };
 }
 
 async function askThenInsert(
   insert: Insert,
   question: PasteQuestionInput,
-  agreed: ReadonlySet<PasteReason>,
-): Promise<InsertResult> {
+): Promise<InsertOutcome> {
   const { sessionId } = insert;
   if (pasteBusy(sessionId)) return { kind: "refused", reason: "busy" };
   // The button that was clicked may have put a shield over the window. It is
@@ -291,7 +287,7 @@ async function askThenInsert(
     gates?.focus?.(sessionId);
     return { kind: "declined" };
   }
-  return insertNow(insert, new Set([...agreed, ...question.reasons]));
+  return insertNow(insert, true);
 }
 
 /**
@@ -299,10 +295,9 @@ async function askThenInsert(
  * gates, or up to the first byte of an insert that leaves the line alone,
  * this runs at once: no key typed after the call gets in between.
  */
-async function insertNow(
-  insert: Insert,
-  agreed: ReadonlySet<PasteReason>,
-): Promise<InsertResult> {
+function insertNow(insert: Insert, agreed: true): Promise<InsertOutcome>;
+function insertNow(insert: Insert, agreed: false): Promise<InsertResult>;
+async function insertNow(insert: Insert, agreed: boolean): Promise<InsertResult> {
   const objection = objectionTo(insert, agreed);
   if (objection) return objection;
   const { sessionId } = insert;
@@ -373,7 +368,7 @@ export function insertCommandText(
   text: string,
   options: Pick<InjectShellOptions, "clearLine"> = {},
 ): Promise<InsertResult> {
-  return insertNow(newInsert(sessionId, text, { clearLine: options.clearLine }), new Set());
+  return insertNow(newInsert(sessionId, text, { clearLine: options.clearLine }), false);
 }
 
 /**
@@ -385,10 +380,9 @@ export async function injectShellText(
   sessionId: string,
   text: string,
   options: InjectShellOptions = {},
-): Promise<InsertResult> {
-  let result = await insertNow(newInsert(sessionId, text, options), new Set());
-  while (result.kind === "needsConfirm") result = await result.ask();
-  return result;
+): Promise<InsertOutcome> {
+  const result = await insertNow(newInsert(sessionId, text, options), false);
+  return result.kind === "needsConfirm" ? result.ask() : result;
 }
 
 /** Arm suppression early (button pointerdown) before the click handler. */
