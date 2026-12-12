@@ -75,10 +75,13 @@ function isBlankCell(cell: GridCell | null): boolean {
   return !cell || cell.chars === "" || cell.chars === " ";
 }
 
-/** The row is written up to its last cell: a line editor that breaks long
- * lines itself continues on the next row without the terminal's wrap flag. */
-export function lastCellFilled(grid: GridReader, row: number): boolean {
-  return !isBlankCell(grid.cell(row, grid.cols - 1));
+/**
+ * Whether a typed line goes on from the row above onto `row`: the terminal
+ * wrapped it there, or the row above is written up to its last cell (a line
+ * editor that breaks long lines itself leaves no wrap flag).
+ */
+export function lineContinues(grid: GridReader, row: number): boolean {
+  return grid.isWrapped(row) || !isBlankCell(grid.cell(row - 1, grid.cols - 1));
 }
 
 /**
@@ -145,8 +148,7 @@ export function flowMatch(
 
 /**
  * What the screen shows from (row, col) to the end of the typed line: that
- * row, joined with the rows after it while the next row is a wrap of it or
- * this row is written to its last cell.
+ * row, joined with the rows the line goes on over.
  */
 export function screenInput(
   grid: GridReader,
@@ -156,7 +158,7 @@ export function screenInput(
 ): { text: string; end: number } {
   let end = row;
   let text = grid.rowText(row, col, false);
-  while (end + 1 <= maxRow && (grid.isWrapped(end + 1) || lastCellFilled(grid, end))) {
+  while (end + 1 <= maxRow && lineContinues(grid, end + 1)) {
     end += 1;
     text += grid.rowText(end, 0, false);
   }
@@ -231,9 +233,7 @@ export function placeCommand(grid: GridReader, input: PlacementInput): Placement
     // The rest of the line is on the rows before the command started.
     if (cRow !== null && !input.late) return maxRow;
     let last = end;
-    while (last + 1 <= maxRow && (grid.isWrapped(last + 1) || lastCellFilled(grid, last))) {
-      last += 1;
-    }
+    while (last + 1 <= maxRow && lineContinues(grid, last + 1)) last += 1;
     return last;
   };
 
@@ -591,6 +591,10 @@ export interface BlockChrome {
  * - Nothing is drawn while a full-screen program owns the session.
  * - While a command runs nothing is drawn below its own header.
  * - The row the cursor is on belongs to the live prompt only.
+ * - The live prompt is replaced because the prompt box shows what is typed at
+ *   it. Rows the box does not show stay: the earlier lines of a command of
+ *   several lines, what a program left running printed, a question the shell
+ *   asks before it runs a line.
  * - A block whose rows were drawn over by something newer gets nothing.
  */
 export function planChrome(view: ChromeView, snapshot: BlockChromeSnapshot): BlockChrome[] {
@@ -624,6 +628,10 @@ function planBlock(
     const promptEnd = verifyRegion(view.grid, first, block.regionLogical, true);
     if (promptEnd === null || view.cursorRow < promptEnd) return null;
     if (view.cursorRow < view.viewportStart || view.cursorRow - first >= screenRows) return null;
+    // Between the prompt and the cursor there is nothing but the typed line.
+    for (let row = promptEnd + 1; row <= view.cursorRow; row++) {
+      if (!lineContinues(view.grid, row)) return null;
+    }
     return {
       blockId: block.id,
       cover: { kind: "live", firstRow: first, lastRow: view.cursorRow },

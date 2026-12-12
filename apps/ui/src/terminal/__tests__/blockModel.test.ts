@@ -216,8 +216,8 @@ const BLOCKS: BlockChromeEntry[] = [
   entry({ id: "active", kind: "active", entry: "live", status: "none", composing: true, promptLine: 5, commandLine: 5, endLine: 5, regionLogical: ["$"], commandText: "" }),
 ];
 
-function view(rows: string[], cursorRow: number, screenApp = false): ChromeView {
-  return { viewportStart: 0, viewportEnd: rows.length - 1, cursorRow, grid: gridOfRows(rows), screenApp };
+function view(rows: string[], cursorRow: number, screenApp = false, wrapped: number[] = []): ChromeView {
+  return { viewportStart: 0, viewportEnd: rows.length - 1, cursorRow, grid: gridOfRows(rows, wrapped), screenApp };
 }
 
 function snapshot(blocks: BlockChromeEntry[], over: Partial<BlockChromeSnapshot> = {}): BlockChromeSnapshot {
@@ -316,6 +316,23 @@ test("the plan: the live prompt is replaced only while its rows read as the shel
     cover: { kind: "live", firstRow: 5, lastRow: 5 },
     rail: null,
   });
+});
+
+test("the plan: below its own rows the live prompt takes only rows the typed line goes on over", () => {
+  const typed = [...ROWS.slice(0, 5), "$ a line wider than the term", "inal"];
+  assert.deepEqual(planChrome(view(typed, 6, false, [6]), snapshot(BLOCKS)).at(-1), {
+    blockId: "active",
+    cover: { kind: "live", firstRow: 5, lastRow: 6 },
+    rail: null,
+  });
+  // A job in the background printed there, and the cursor moved down.
+  const printed = [...ROWS.slice(0, 5), "$ ", "copied one", ""];
+  for (const cursorRow of [6, 7]) {
+    assert.deepEqual(
+      planChrome(view(printed, cursorRow), snapshot(BLOCKS)).map((p) => p.blockId),
+      ["block-1", "block-2", "block-3"],
+    );
+  }
 });
 
 test("a command's status in words, for its rail", () => {

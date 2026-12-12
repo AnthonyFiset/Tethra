@@ -30,8 +30,10 @@ import {
 import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
 import {
   openMarkedReplay,
+  type MarkedRecording,
   type MarkedReplay,
   type MarkedReplayOptions,
+  type RecordedStep,
 } from "./blockReplay";
 
 let sessions = 0;
@@ -269,6 +271,41 @@ test("the box mirrors the line the shell holds, read from the end of the prompt"
   assert.equal(readActiveShellInputLine(twoRows.sessionId), "echo two-line");
 });
 
+test("while a command of several lines is typed, the lines before the cursor's stay on screen", async (t) => {
+  const replay = await open(t, "z04_multiline");
+  await replay.playThrough("for i in 1 2 3; do");
+  assert.deepEqual(replacedRows(replay.sessionId), [["live", 0, 0]]);
+  await replay.playThrough("echo $i");
+  assert.deepEqual(screenText(replay.terminal).slice(0, 3), [
+    "rig@rig proj % for i in 1 2 3; do",
+    "for> echo $i",
+    "",
+  ]);
+  // The box shows the line the cursor is on, and only that one.
+  assert.equal(readActiveShellInputLine(replay.sessionId), "echo $i");
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+  // One line that takes two rows is in the box as a whole.
+  const wrapped = await open(t, "z02_wrapped");
+  await wrapped.playThrough(LONG);
+  assert.equal(readActiveShellInputLine(wrapped.sessionId), LONG);
+  assert.deepEqual(replacedRows(wrapped.sessionId), [["live", 0, 1]]);
+});
+
+test("a prompt whose end was read from the cursor is replaced only where the app says what the user types", async (t) => {
+  // Without that report the cursor may have moved because something was
+  // typed: where the line starts is a guess, and the box cannot show it.
+  const replay = await openMarkedReplay(outrunning(SHELL_RECORDINGS.z02_wrapped), `shell-${++sessions}`, {
+    reportsInput: false,
+  });
+  t.after(() => replay.close());
+  await replay.play(1);
+  assert.equal((debugBlockState(replay.sessionId).live as Record<string, unknown>).bQuality, "sampled");
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+  await replay.playThrough(LONG);
+  assert.notEqual(readActiveShellInputLine(replay.sessionId), LONG);
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+});
+
 test("while a command runs nothing is drawn below its own header", async (t) => {
   const replay = await open(t, "z04_multiline");
   // Everything up to the Enter that runs the loop, then that Enter's bytes
@@ -326,6 +363,8 @@ test("Ctrl+L: the prompt is found again where it was redrawn, and cleared rows l
 // Rows a program or the shell itself printed, by how they begin: at no moment
 // of these sessions may an element stand in their place.
 const READABLE: Record<string, string[]> = {
+  // zsh asks before it runs the line, below the row that was typed.
+  z20_correct: ["zsh: correct 'gti' to 'git' [nyae]?"],
   // The window is made wider while a prompt that took two rows is open: the
   // prompt takes one row now, right below the same output.
   z25_widen: ["first line", "last line"],
@@ -436,18 +475,21 @@ test("the terminal's own clear keeps the live prompt", async (t) => {
   assert.equal(readActiveShellInputLine(replay.sessionId), "");
 });
 
-test("the end of a prompt that arrives before the prompt text is read from where the cursor comes to rest", async (t) => {
-  // What tmux does to the end-of-prompt mark: it reaches the terminal before
-  // the prompt text it belongs to.
+/** What tmux does to the end-of-prompt mark: it reaches the terminal before
+ * the prompt text it belongs to. */
+function outrunning(recording: MarkedRecording): MarkedRecording {
   const early = (stream: string): string =>
     stream.replace(/(\r\x1b\[0m\x1b\[27m\x1b\[24m\x1b\[Jrig@rig \w+ % )(\x1b\]133;B[^\x07]*\x07)/g, "$2$1");
-  const recording = SHELL_RECORDINGS.z01_tabdir;
   const moved = {
     ...recording,
-    steps: recording.steps.map(([keys, received, to]) => [keys, early(received), to] as typeof recording.steps[number]),
+    steps: recording.steps.map(([keys, received, to]) => [keys, early(received), to] as RecordedStep),
   };
   assert.notDeepEqual(moved.steps[0], recording.steps[0]);
-  const replay = await openMarkedReplay(moved, `shell-${++sessions}`);
+  return moved;
+}
+
+test("the end of a prompt that arrives before the prompt text is read from where the cursor comes to rest", async (t) => {
+  const replay = await openMarkedReplay(outrunning(SHELL_RECORDINGS.z01_tabdir), `shell-${++sessions}`);
   t.after(() => replay.close());
 
   await replay.play(1);

@@ -15,7 +15,7 @@ import {
   gridOf,
   hasLineBreak,
   joinOutput,
-  lastCellFilled,
+  lineContinues,
   placeCommand,
   planChrome,
   redrawnPromptTop,
@@ -786,7 +786,7 @@ export function readActiveShellInputLine(sessionId: string): string | null {
     let before = 0;
     let oneLine = true;
     for (let y = origin.row; y <= cursorAbs; y++) {
-      if (y > origin.row && !(grid.isWrapped(y) || lastCellFilled(grid, y - 1))) {
+      if (y > origin.row && !lineContinues(grid, y)) {
         oneLine = false;
         break;
       }
@@ -969,7 +969,10 @@ export function getBlockChromeSnapshot(
       commandText: "",
       source: "none",
       incomplete: false,
-      coverable: live.verified && a !== null && live.aCol === 0 && live.promptText !== null,
+      // Its rows are replaced because the box shows what is typed there, so
+      // the box must know where the typed line starts.
+      coverable:
+        a !== null && live.aCol === 0 && live.promptText !== null && mirrorOrigin(tracker, live) !== null,
       regionLogical: live.verified ? live.promptText : null,
       rerunBlocked: "Nothing ran here.",
       outputText: "",
