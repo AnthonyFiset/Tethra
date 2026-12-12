@@ -25,6 +25,10 @@
   overflow: hidden;
 }
 
+.tethra-block-item > .tethra-block-overlay-blank {
+  background: var(--terminal-bg);
+}
+
 /* A header over a prompt region. Its first line sits on the region's first
    row; a command of several lines continues on the rows below. */
 .tethra-block-overlay-header.is-region {
