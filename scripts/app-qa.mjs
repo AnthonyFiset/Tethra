@@ -4,7 +4,8 @@
 //
 //   node scripts/app-qa.mjs             start the app unseen, check it, stop it
 //   node scripts/app-qa.mjs --final     and take what the app cannot do yet for a failure
-//   node scripts/app-qa.mjs --running   check the app that dev-app.mjs has up
+//   node scripts/app-qa.mjs --running   check the app that dev-app.mjs has up, and
+//                                       close the tabs that are open in it
 //
 // One line for each check:
 //   PASS
@@ -19,7 +20,7 @@
 // Exit code: 0 nothing failed; 1 something did; 2 usage or setup error.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { connectApp } from "./lib/running-app.mjs";
@@ -126,18 +127,19 @@ const openTab = (app) =>
     return id;
   });
 
-/** Closes the tab, whatever state a failed check has left it in, and opens another. */
-async function replaceTab(app) {
-  await onPage(app, async ({ until, question }) => {
-    for (const button of document.querySelectorAll('button[aria-label^="Close Local"]')) button.click();
-    await until("the overview", () => {
-      const answers = [...(question()?.querySelectorAll("button") ?? [])];
-      answers.find((button) => /^close/i.test(button.innerText))?.click();
-      return dev.layout().terminal === null;
+/** Closes every tab, whatever state it is in, so that the overview shows. */
+const closeTabs = (app) =>
+  onPage(app, async ({ until, question, pause }) => {
+    await until("the overview without a tab", async () => {
+      if (dev.sessions().length === 0) return dev.layout().terminal === null;
+      const asked = question();
+      const answer = [...(asked?.querySelectorAll("button") ?? [])].find((button) => /^close/i.test(button.innerText));
+      // One after the other: each may ask whether to end what runs in it.
+      (answer ?? (asked ? null : document.querySelector('aside button[aria-label^="Close "]')))?.click();
+      await pause(100);
+      return false;
     });
   });
-  tab = await openTab(app);
-}
 
 const CHECKS = [
   [
@@ -221,6 +223,8 @@ const CHECKS = [
     "vim has the screen to itself, and leaves it as it was",
     async (app) => {
       const text = `it's "here": (1 + 2) * 3 = 9!`;
+      const note = path.join(app.root, "home", "note.txt");
+      rmSync(note, { force: true }); // of an earlier run on this app
       const seen = await onPage(
         app,
         async ({ rows, enter, until, atPrompt, box, pause }, { id, text }) => {
@@ -248,7 +252,7 @@ const CHECKS = [
       expect("chrome over vim", seen.inside, { overlay: 0 });
       expect("the screen after vim", seen.after, [...seen.before.slice(0, -1), "~ % vim -u NONE -n note.txt", "~ %"]);
       expect("the state after vim", [seen.screenApp, seen.overlay], [false, true]);
-      expect("the file", readFileSync(path.join(app.root, "home", "note.txt"), "utf8"), `${text}\n`);
+      expect("the file", readFileSync(note, "utf8"), `${text}\n`);
     },
   ],
   [
@@ -393,6 +397,7 @@ async function main() {
   const app = connectApp();
   mkdirSync(OUT, { recursive: true });
   await ready(app);
+  await closeTabs(app);
   const count = { PASS: 0, FAIL: 0, MISSING: 0 };
   for (const [index, [name, check]] of CHECKS.entries()) {
     let result = "PASS";
@@ -417,7 +422,8 @@ async function main() {
     console.log(`${result.padEnd(8)} ${name}${detail}`);
     if (result !== "FAIL" || index + 1 === CHECKS.length) continue;
     try {
-      await replaceTab(app);
+      await closeTabs(app);
+      tab = await openTab(app);
     } catch (error) {
       console.log(`         and no other tab to go on with: ${error.message.split("\n")[0]}`);
       break;
