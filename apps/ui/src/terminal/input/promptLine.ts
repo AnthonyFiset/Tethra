@@ -376,9 +376,10 @@ export class PromptLine {
    * The terminal shows `line`, with the cursor in front of `behind`. Null when
    * the line cannot be told from the rest of the screen. `wrote`: something
    * was written to the terminal since the last read. `faint`: how much of
-   * `behind`, at its end, is drawn the way shells draw a suggestion.
+   * `behind`, at its end, is drawn the way shells draw a suggestion. `alike`:
+   * `behind` begins right at the cursor and looks like the text in front of it.
    */
-  read(line: string | null, behind = "", wrote = true, faint = 0): void {
+  read(line: string | null, behind = "", wrote = true, faint = 0, alike = false): void {
     if (this.running) return;
     if (line) this.misses = 0;
     else if (wrote && this.unechoed >= 2 && this.expected.text.trim() !== "") this.misses += 1;
@@ -398,7 +399,10 @@ export class PromptLine {
     // into the line.
     const plain = line.slice(0, line.length - faint);
     if (untouched && full.caret < plain.length && plain === this.whole) this.moved = true;
-    const suggested = this.suggestedIn(full, faint);
+    // The shell has put the closing bracket behind the cursor, or draws the
+    // line anew with the cursor in it. No suggestion looks like what was typed.
+    const inside = alike && faint === 0 && !this.moved && line !== this.seen.text;
+    const suggested = inside ? "" : this.suggestedIn(full, faint);
     const now = { text: line.slice(0, line.length - suggested.length), caret: full.caret };
     // With a suggestion behind it, the end of the line is in plain sight.
     const exact = suggested !== "";
@@ -449,6 +453,7 @@ export class PromptLine {
     // row anew and puts the cursor back afterwards.
     const { text, caret } = this.seen;
     if (text === was && stood === was.length && caret < stood) this.moved = true;
+    if (inside && caret < text.length) this.moved = true;
     this.remember(untouched);
     this.contradicted = null;
     this.settle();
@@ -669,7 +674,9 @@ export class PromptLine {
     if (this.guesses.some((at) => shows(full, at))) return "";
     const before = this.seen.text + this.suggested;
     if (this.suggested !== "" && text === before) return this.suggested;
-    return text.slice(text.length - faint);
+    const tail = text.slice(text.length - faint);
+    // The line has changed in front of a comment, which was in it before.
+    return this.suggested === "" && this.seen.text.endsWith(tail) ? "" : tail;
   }
 
   /** `line`, with the cursor at its end, is what stands in front of the cursor. */

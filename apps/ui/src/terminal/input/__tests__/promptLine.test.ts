@@ -357,6 +357,36 @@ test("what the shell suggests is no part of the line", () => {
   assert.deepEqual([back.text, back.line.suggestion], ["git ", "status"]);
 });
 
+test("what a shell puts behind the cursor is the line's when it looks like the line", () => {
+  // Some put the closing bracket there when the opening one is typed.
+  const pair = new Box("echo ").type("(");
+  pair.line.read("echo ()", ")", true, 0, true);
+  assert.deepEqual([pair.line.shown, pair.line.suggestion], [{ text: "echo ()", caret: 6 }, ""]);
+  pair.type("a").shows("echo (a)", ")");
+  assert.deepEqual([pair.line.shown, pair.line.settled], [{ text: "echo (a)", caret: 7 }, true]);
+  assert.deepEqual(pair.enter().names, ["echo (a)"]);
+
+  // Control+L: the prompt comes first, then the line with the cursor in it.
+  const clear = new Box("echo one").key(LEFT).shows("echo one", "e").key("\x0c").shows("");
+  clear.line.read("echo one", "e", true, 0, true);
+  assert.deepEqual([clear.line.shown, clear.line.settled], [{ text: "echo one", caret: 7 }, true]);
+  assert.deepEqual(clear.enter().names, ["echo one"]);
+
+  // A deleted character that is still on the screen is none of it.
+  const slow = new Box("echo").erase();
+  slow.line.read("echo", "o", true, 0, true);
+  assert.deepEqual(slow.shows("ech").enter().names, ["ech"]);
+});
+
+test("a comment stays in the line when something in front of it is deleted", () => {
+  const box = new Box("ls one # all").key(CTRL_A).suggests("ls one # all", "ls one # all", 5);
+  box.key(WORD_RIGHT).suggests("ls one # all", " one # all", 5);
+  box.key(WORD_RIGHT).suggests("ls one # all", " # all", 5);
+  box.key(CTRL_W).suggests("ls  # all", " # all", 5);
+  assert.deepEqual([box.line.shown, box.line.suggestion], [{ text: "ls  # all", caret: 3 }, ""]);
+  assert.deepEqual(box.enter().names, ["ls  # all"]);
+});
+
 test("a key that only moved the cursor has not made a suggestion of what it passed", () => {
   // Backspace among the commands of vi.
   const box = new Box("echo").erase().shows("echo", "o");

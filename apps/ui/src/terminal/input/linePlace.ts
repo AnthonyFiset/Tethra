@@ -43,6 +43,8 @@ export interface SeenLine {
   sure: boolean;
   /** How much of `behind`, at its end, looks like a suggestion of the shell. */
   faint: number;
+  /** `behind` begins right at the cursor, and looks like what stands in front of it. */
+  alike: boolean;
   /** Where `text` may be short of a blank. See CursorLine. */
   gaps: readonly Gap[];
 }
@@ -103,7 +105,8 @@ export class LinePlace {
         const faint = Math.min(here.faint, line.behind.length);
         const prompt = here.text.length - line.text.length;
         const gaps = here.gaps.map((gap) => ({ ...gap, at: gap.at - prompt }));
-        return { ...line, whole, sure: true, faint, gaps };
+        const alike = here.alike && line.behind !== "" && line.text !== line.behind;
+        return { ...line, whole, sure: true, faint, alike, gaps };
       }
       // No prompt can be told from the line. On a single row, what was read is
       // all there is to know, once something of it was typed.
@@ -119,9 +122,9 @@ export class LinePlace {
     return !this.untouched;
   }
 
-  private behindCursor(): { behind: string; faint: number } {
+  private behindCursor(): { behind: string; faint: number; alike: boolean } {
     const here = cursorLine(this.terminal, cursorRow(this.terminal));
-    return { behind: here?.behind ?? "", faint: here?.faint ?? 0 };
+    return { behind: here?.behind ?? "", faint: here?.faint ?? 0, alike: here?.alike ?? false };
   }
 
   /** How many rows the cursor stands below `row`, the rows of one line taken as one. */

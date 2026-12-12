@@ -88,6 +88,8 @@ export interface CursorLine {
   behind: string;
   /** How much of `behind`, at its end, is drawn fainter than the rest of the line. */
   faint: number;
+  /** What begins right behind the cursor looks like what stands right in front of it. */
+  alike: boolean;
   /** Where a blank may have been typed at the end of a row, and is not in `text`. */
   gaps: readonly Gap[];
 }
@@ -126,7 +128,35 @@ export function cursorLine(
   if (y < cursor) return null;
   behind = behind.trimEnd();
   const faint = faintAtEnd(terminal, y, end, behind);
-  return { rows: y - from + 1, text: before + behind, behind, faint, gaps };
+  const alike = behind !== "" && looksAlike(terminal, cursor);
+  return { rows: y - from + 1, text: before + behind, behind, faint, alike, gaps };
+}
+
+/** The cells on both sides of the cursor on row `y` have something in them, drawn the same way. */
+function looksAlike(terminal: Terminal, y: number): boolean {
+  const buffer = terminal.buffer.active;
+  const line = buffer.getLine(y);
+  const after = line?.getCell(buffer.cursorX);
+  let x = buffer.cursorX - 1;
+  // The second column of a wide character has nothing of its own.
+  if (line?.getCell(x)?.getWidth() === 0) x -= 1;
+  const before = x < 0 ? undefined : line?.getCell(x);
+  if (!before || !after || after.getChars().trim() === "") return false;
+  return look(before) === look(after);
+}
+
+function look(cell: IBufferCell): string {
+  return [
+    cell.getFgColorMode(),
+    cell.getFgColor(),
+    cell.getBgColorMode(),
+    cell.getBgColor(),
+    cell.isBold(),
+    cell.isDim(),
+    cell.isItalic(),
+    cell.isUnderline(),
+    cell.isInverse(),
+  ].join();
 }
 
 /**

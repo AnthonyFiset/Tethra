@@ -157,6 +157,7 @@ const NOWHERE: SeenLine = {
   whole: false,
   sure: false,
   faint: 0,
+  alike: false,
   gaps: [],
 };
 
@@ -678,7 +679,7 @@ export class SessionLine {
       // Nothing was typed yet. What stands below was left there by something else.
       line.read(inFrontOf(seen), "", wrote);
     } else {
-      line.read(seen.text, seen.behind, wrote, seen.faint);
+      line.read(seen.text, seen.behind, wrote, seen.faint, seen.alike);
     }
   }
 

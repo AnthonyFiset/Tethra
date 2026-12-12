@@ -207,6 +207,25 @@ test("rowsBelow holds while the screen scrolls", async (t) => {
   assert.equal(terminal.buffer.active.baseY, 1);
 });
 
+test("text right behind the cursor is told from what only looks like more of the line", async (t) => {
+  const cases: [string, boolean][] = [
+    ["% echo ()\b", true],
+    ["% echo \x1b[33m''\x1b[0m\b", true],
+    ["% 漢字\x1b[2D", true],
+    // Another colour, set off from the cursor, or nothing there.
+    ["% git\x1b[34mk\x1b[0m\b", false],
+    ["% git\x1b[1mk\x1b[0m\b", false],
+    ["% git    12:09\x1b[9D", false],
+    ["% git", false],
+  ];
+  for (const [output, alike] of cases) {
+    const terminal = new Terminal({ cols: 20, rows: 6, allowProposedApi: true });
+    t.after(() => terminal.dispose());
+    await new Promise<void>((done) => terminal.write(output, done));
+    assert.equal(fullCursorLine(terminal, 0)?.alike, alike, JSON.stringify(output));
+  }
+});
+
 test("what is drawn fainter at the end of the line is measured", async (t) => {
   const cases: [string, number, number][] = [
     // The output, the row the line begins on, how much is faint.
