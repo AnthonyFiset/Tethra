@@ -19,7 +19,7 @@
   },
   "expect": {
     "status": "known-defect:tmux-resize",
-    "model": "known-defect:tmux-resize",
+    "model": "required",
     "fails": [
       "audit-end",
       "audit-mid",

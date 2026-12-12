@@ -23,8 +23,13 @@ import {
   placeBanner,
   placeCommand,
   planChrome,
+  printAfter,
+  printOf,
   regionText,
+  restOfRegion,
   rightPromptAt,
+  rowAfterText,
+  rowAtText,
   rowEnd,
   screenInput,
   statusText,
@@ -1000,4 +1005,46 @@ test("a long path keeps its end, where the directory the shell is in is named", 
   assert.ok(Array.from(headerPath(deep)).length <= 32);
   // One name longer than the room there is: its end is kept.
   assert.equal(headerPath(`/${"x".repeat(60)}`), `…${"x".repeat(31)}`);
+});
+
+/** Rows of text; those in `wrapped` go on with the row above them. */
+const rowsOf = (rows: string[], wrapped: number[] = [], cols = 20): GridReader => ({
+  cols,
+  rowCount: rows.length,
+  rowText: (row) => rows[row] ?? "",
+  isWrapped: (row) => wrapped.includes(row),
+} as GridReader);
+
+test("a region is told by its text, wherever its lines are broken now", () => {
+  const region = ["$ecabcdef", "ghij"].map((line) => line.replace(" ", ""));
+  // The same two lines, on one row, and on three.
+  assert.equal(verifyRegion(rowsOf(["$ ec abcdefghij"]), 0, region), 0);
+  assert.equal(verifyRegion(rowsOf(["$ ec ab", "cdefg", "hij"]), 0, region), 2);
+  // Something else on the last row, a row in between, or text that goes on.
+  assert.equal(verifyRegion(rowsOf(["$ ec ab", "cdefg", "hiX"]), 0, region), null);
+  assert.equal(verifyRegion(rowsOf(["$ ec ab", "", "cdefghij"]), 0, region), null);
+  assert.equal(verifyRegion(rowsOf(["$ ec abcdefghij and more"]), 0, region), null);
+});
+
+test("a row is found by the text between it and another one", () => {
+  const text = printOf("$ two\nrun 2\n");
+  assert.equal(rowAtText(rowsOf(["$ one", "run 1", "$ two", "run 2", "$"]), 4, text, 0), 2);
+  assert.equal(rowAtText(rowsOf(["$ one", "run 1", "$ t", "wo", "run 2", "$"]), 5, text, 0), 2);
+  // As many characters, and another text.
+  assert.equal(rowAtText(rowsOf(["$ one", "run 1", "$ twe", "run 2", "$"]), 4, text, 0), null);
+  assert.equal(rowAtText(rowsOf(["$ one", "run 1", "$ two", "run 2", "$"]), 4, text, 3), null);
+  assert.equal(rowAfterText(rowsOf(["$ two", "run 2", "$"]), 0, text, 3), 2);
+  assert.deepEqual(printAfter(printOf("one two"), printOf("one")), printOf("two"));
+  assert.equal(printAfter(printOf("one"), printOf("one two")), null);
+});
+
+test("the end of a region is told from other text at the top of the screen", () => {
+  const region = ["$echoabcdef"];
+  const after = printOf("run 1");
+  assert.deepEqual(restOfRegion(rowsOf(["cdef", "run 1", "$"]), 0, 2, after, region, 0), {
+    end: 0, lines: ["cdef"], headLines: 0,
+  });
+  assert.equal(restOfRegion(rowsOf(["cdeX", "run 1", "$"]), 0, 2, after, region, 0), null);
+  assert.equal(restOfRegion(rowsOf(["cdef", "run 2", "$"]), 0, 2, after, region, 0), null);
+  assert.equal(restOfRegion(rowsOf(["run 1", "$"]), 0, 1, after, region, 0), null);
 });

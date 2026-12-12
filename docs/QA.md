@@ -410,7 +410,7 @@ edit that turns its scenario into a guard (take the check out of
 | Id | Defect | Scenario |
 |---|---|---|
 | `reattach-box` | After a tab came back to its tmux session, the input box stays empty until the next prompt: it shows neither the command that was half typed nor what is typed to it. The terminal shows both, and the shell gets every key | `reattach-typed-tmux-zsh` |
-| `tmux-resize` | After the window changed its width, tmux draws its screen anew. A command whose first row left the screen on the way has no header afterwards: its rows show as the shell drew them | `resize-running-tmux-zsh` |
+| `tmux-resize` | After the window changed its width, tmux draws its screen anew. The headers follow their commands, and the model tier requires that. The browser tier cannot judge it: its own markers stay on the rows the marks first came on, which then show something else, so its checks name headers that stand right | `resize-running-tmux-zsh` |
 
 ### Recording
 
