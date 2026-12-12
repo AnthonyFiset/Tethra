@@ -56,7 +56,7 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
   kittyKeyboard: false,
 
   // The command editor
-  promptCaretStyle: false,
+  promptCaretStyle: true,
   inputSuggestions: false,
   inputCompletionMenu: false,
 

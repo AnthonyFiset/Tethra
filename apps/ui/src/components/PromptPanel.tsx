@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Lock } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
 import { readClipboardText, writeClipboardText } from "../lib/ipc";
-import { adjustFontSize, getPref } from "../lib/prefs";
+import { adjustFontSize, getPref, usePref } from "../lib/prefs";
 import {
   getBlockChromeSnapshot,
   noteSubmittedCommand,
@@ -21,6 +21,7 @@ import {
   pasteTerminalText,
 } from "../terminal/registry";
 import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
+import { CaretLayer } from "../terminal/input/caretLayer";
 import { registerEditorCommands, type EditorCommand } from "../terminal/input/commands";
 import { textBeforeCursor } from "../terminal/input/cursorRows";
 import { EditorSurface, type SurfaceHost } from "../terminal/input/editorSurface";
@@ -149,9 +150,17 @@ export function PromptPanel({
   const [uncover, setUncover] = useState(false);
   /** What was typed of one of the app's own commands ("/clear"). The shell has none of it. */
   const [localCmd, setLocalCmd] = useState<string | null>(null);
+  /** The shell shows a menu below its line, so the box does not grow over it. */
+  const [below, setBelow] = useState(false);
   const areaRef = useRef<HTMLTextAreaElement>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
   /** The text field. It alone writes the field's text: see EditorSurface. */
   const surfaceRef = useRef<EditorSurface | null>(null);
+  /** Draws the terminal's cursor over it. */
+  const caretRef = useRef<CaretLayer | null>(null);
+  const cursorStyle = usePref("cursorStyle");
+  const cursorBlink = usePref("cursorBlink");
   /** An input method has the field, and its text covers what stood in it. */
   const [composing, setComposing] = useState(false);
 
@@ -286,6 +295,7 @@ export function PromptPanel({
   function paint(): void {
     const view = lineRef.current?.view;
     if (!view) return;
+    setBelow(view.below);
     surfaceRef.current?.render(view.text, view.caret, view.suggestion);
   }
 
@@ -384,6 +394,16 @@ export function PromptPanel({
     setFocused(document.activeElement === areaRef.current);
   }, [view.state]);
 
+  // A change of width or of the type wraps the text anew.
+  useLayoutEffect(() => caretRef.current?.reveal(), [metrics, below]);
+  useEffect(() => {
+    const layer = layerRef.current;
+    if (!layer) return;
+    const sized = new ResizeObserver(() => caretRef.current?.reveal());
+    sized.observe(layer);
+    return () => sized.disconnect();
+  }, []);
+
   // Keep the line synced to shell output and cursor motion.
   useEffect(() => {
     const terminal = getTerminalInstance(sessionId);
@@ -464,7 +484,11 @@ export function PromptPanel({
   surfaceHostRef.current = surfaceHost;
   useLayoutEffect(() => {
     const area = areaRef.current;
-    if (!area) return;
+    const layer = layerRef.current;
+    const scroller = scrollerRef.current;
+    if (!area || !layer || !scroller) return;
+    const caret = new CaretLayer(layer, scroller);
+    caretRef.current = caret;
     const surface = new EditorSurface(
       area,
       {
@@ -477,12 +501,13 @@ export function PromptPanel({
         accepts: (leaving) => surfaceHostRef.current.accepts(leaving),
       },
       setComposing,
+      caret,
     );
     surfaceRef.current = surface;
     paint();
     return () => {
       surface.dispose();
-      surfaceRef.current = null;
+      surfaceRef.current = caretRef.current = null;
     };
     // The field lives as long as the panel.
   }, []);
@@ -684,6 +709,7 @@ export function PromptPanel({
       data-editor={view.editorShown ? "shown" : "hidden"}
       data-dim={view.dimContext ? "true" : undefined}
       data-composing={composing ? "true" : undefined}
+      data-below={below ? "true" : undefined}
       style={
         metrics
           ? ({
@@ -695,99 +721,112 @@ export function PromptPanel({
           : undefined
       }
     >
-      <SessionContextBar
-        cwd={cwd}
-        gitBranch={gitBranch}
-        hostLabel={hostLabel}
-        connection={connection}
-        homeDir={homeDir}
-        meta={meta}
-      />
-      <div className="tin-line">
-        <textarea
-          ref={areaRef}
-          className="tin-input tin-text"
-          data-tethra-prompt-input="true"
-          rows={1}
-          readOnly={view.readOnly}
-          spellCheck={false}
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="off"
-          placeholder={PLACEHOLDER}
-          aria-label={PLACEHOLDER}
-          onFocus={() => {
-            setFocused(true);
-            syncMetrics();
-          }}
-          onBlur={() => setFocused(false)}
-          onPaste={(event) => {
-            const text = event.clipboardData?.getData("text/plain");
-            if (!text) return;
-            event.preventDefault();
-            event.stopPropagation();
-            pasteClipboard(text);
-          }}
-          onKeyDown={(event) => {
-            if (!busyWithApp && handleKey(event.nativeEvent)) event.stopPropagation();
-          }}
+      <div className="tin-body">
+        <SessionContextBar
+          cwd={cwd}
+          gitBranch={gitBranch}
+          hostLabel={hostLabel}
+          connection={connection}
+          homeDir={homeDir}
+          meta={meta}
         />
-        {view.state === "running" ? (
-          <div className="tin-status" role="status">
-            <span className="tin-status-dot" data-tone="running" aria-hidden="true" />
-            <span className="tin-status-label">Running</span>
-            {run?.command || presumed ? (
-              <span className="tin-status-command">
-                {displaySafe(run?.command || presumed)}
+        <div className="tin-line">
+          <div ref={scrollerRef} className="tin-editor">
+            <div className="tin-sheet">
+              <textarea
+                ref={areaRef}
+                className="tin-input tin-text"
+                data-tethra-prompt-input="true"
+                rows={1}
+                readOnly={view.readOnly}
+                spellCheck={false}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                placeholder={PLACEHOLDER}
+                aria-label={PLACEHOLDER}
+                onFocus={() => {
+                  setFocused(true);
+                  syncMetrics();
+                }}
+                onBlur={() => setFocused(false)}
+                onPaste={(event) => {
+                  const text = event.clipboardData?.getData("text/plain");
+                  if (!text) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  pasteClipboard(text);
+                }}
+                onKeyDown={(event) => {
+                  if (!busyWithApp && handleKey(event.nativeEvent)) event.stopPropagation();
+                }}
+              />
+              <div
+                ref={layerRef}
+                className="tin-layer tin-text"
+                data-cursor={cursorStyle}
+                data-blink={cursorBlink || undefined}
+                aria-hidden="true"
+              />
+            </div>
+          </div>
+          {view.state === "running" ? (
+            <div className="tin-status" role="status">
+              <span className="tin-status-dot" data-tone="running" aria-hidden="true" />
+              <span className="tin-status-label">Running</span>
+              {run?.command || presumed ? (
+                <span className="tin-status-command">
+                  {displaySafe(run?.command || presumed)}
+                </span>
+              ) : null}
+              {run ? (
+                <span className="tin-status-time" role="timer" aria-live="off">
+                  {formatElapsed(now - run.since)}
+                </span>
+              ) : null}
+              <span className="tin-status-end">⌃C stops it</span>
+            </div>
+          ) : view.state === "secret" ? (
+            <div className="tin-status" role="status">
+              <Lock size={12} strokeWidth={2} aria-hidden="true" />
+              <span className="tin-status-label">Password prompt</span>
+              <span className="tin-status-note">
+                Typing goes straight to the program. Tethra does not show or keep it.
               </span>
-            ) : null}
-            {run ? (
-              <span className="tin-status-time" role="timer" aria-live="off">
-                {formatElapsed(now - run.since)}
+            </div>
+          ) : view.state === "shellUi" ? (
+            <div className="tin-status" role="status">
+              <span className="tin-status-note">The shell is showing its own prompt above</span>
+            </div>
+          ) : view.state === "reconnecting" ? (
+            <div className="tin-status" role="status">
+              <span className="tin-status-dot" data-tone="warning" aria-hidden="true" />
+              <span className="tin-status-label">
+                {connection === "connecting" ? "Connecting" : "Reconnecting"}
+                {host ? ` to ${host}` : ""}…
               </span>
-            ) : null}
-            <span className="tin-status-end">⌃C stops it</span>
-          </div>
-        ) : view.state === "secret" ? (
-          <div className="tin-status" role="status">
-            <Lock size={12} strokeWidth={2} aria-hidden="true" />
-            <span className="tin-status-label">Password prompt</span>
-            <span className="tin-status-note">
-              Typing goes straight to the program. Tethra does not show or keep it.
-            </span>
-          </div>
-        ) : view.state === "shellUi" ? (
-          <div className="tin-status" role="status">
-            <span className="tin-status-note">The shell is showing its own prompt above</span>
-          </div>
-        ) : view.state === "reconnecting" ? (
-          <div className="tin-status" role="status">
-            <span className="tin-status-dot" data-tone="warning" aria-hidden="true" />
-            <span className="tin-status-label">
-              {connection === "connecting" ? "Connecting" : "Reconnecting"}
-              {host ? ` to ${host}` : ""}…
-            </span>
-            <span className="tin-status-note">
-              {connection === "connecting"
-                ? "Typing is paused until the session is up."
-                : "Typing is paused until the session is back."}
-            </span>
-          </div>
-        ) : view.state === "ended" ? (
-          <div className="tin-status" role="status">
-            <span className="tin-status-note">Session ended</span>
-          </div>
-        ) : null}
-        {view.state === "local" ? (
-          <div className="tin-aside" role="status">
-            {matchLocal(localCmd ?? "").commands.map((command) => (
-              <span key={command.name}>
-                <span className="tin-aside-command">{command.name}</span> {command.summary}
+              <span className="tin-status-note">
+                {connection === "connecting"
+                  ? "Typing is paused until the session is up."
+                  : "Typing is paused until the session is back."}
               </span>
-            ))}
-            <span>Esc cancels</span>
-          </div>
-        ) : null}
+            </div>
+          ) : view.state === "ended" ? (
+            <div className="tin-status" role="status">
+              <span className="tin-status-note">Session ended</span>
+            </div>
+          ) : null}
+          {view.state === "local" ? (
+            <div className="tin-aside" role="status">
+              {matchLocal(localCmd ?? "").commands.map((command) => (
+                <span key={command.name}>
+                  <span className="tin-aside-command">{command.name}</span> {command.summary}
+                </span>
+              ))}
+              <span>Esc cancels</span>
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );

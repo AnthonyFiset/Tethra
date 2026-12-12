@@ -23,6 +23,8 @@
   --tin-success: var(--term-success, var(--color-success));
   --tin-warning: var(--term-warning, var(--color-warning));
   --tin-caret: var(--term-cursor, var(--tin-fg));
+  --tin-caret-accent: var(--term-cursor-accent, var(--tin-bg));
+  --tin-caret-width: var(--term-cursor-width, 2px);
 
   --tin-ui-font: var(--font-sans);
   --tin-ui-size: var(--text-micro);
@@ -54,14 +56,37 @@
   --tin-liga: none;
 
   position: relative;
+  /* Over the terminal: the body grows upwards into it. */
+  z-index: 5;
   flex: none;
-  border-top: 1px solid var(--tin-line);
-  background: var(--tin-bg);
   color: var(--tin-fg);
 }
 
+/*
+ * The panel takes the height of a context row and one line of text, and never
+ * another: if it did, every line that wraps would resize the shell's terminal.
+ * This holds the place. The body stands on the same bottom edge, and when the
+ * text takes more rows it covers the last rows of the terminal, where the
+ * shell has that same text under the cover of its own prompt.
+ */
+.tin-panel::after {
+  content: "";
+  display: block;
+  font-size: var(--tin-size);
+  height: calc(var(--tin-cell) + 2 * var(--tin-pad-y) + var(--tin-row) + 1px);
+}
+
+.tin-body {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-top: 1px solid var(--tin-line);
+  background: var(--tin-bg);
+}
+
 /* The rail. */
-.tin-panel::before {
+.tin-body::before {
   content: "";
   position: absolute;
   top: 0;
@@ -73,7 +98,7 @@
   transition: background-color 120ms ease-out;
 }
 
-.tin-panel[data-rail="accent"]::before {
+.tin-panel[data-rail="accent"] .tin-body::before {
   background: var(--tin-accent);
 }
 
@@ -188,18 +213,45 @@
 
 /* ----------------------------------------------------------- editor line */
 
-/* One grid row, with room above and below. Its height never depends on the state. */
+/* One grid row, with room above and below, and as many more as the text takes. */
 .tin-line {
   position: relative;
-  height: calc(var(--tin-cell) + 2 * var(--tin-pad-y));
+  min-height: calc(var(--tin-cell) + 2 * var(--tin-pad-y));
   font-family: var(--tin-font);
   font-size: var(--tin-size);
 }
 
 /*
- * The editor's text box. The textarea has these rules, and so must any layer
+ * Past eight rows the text scrolls. The mask keeps the rows next to those in
+ * view out of the room above and below; a click there still reaches the editor.
+ */
+.tin-editor {
+  --tin-rows: 8;
+
+  max-height: calc(var(--tin-rows) * var(--tin-cell) + 2 * var(--tin-pad-y));
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(black, black);
+  mask-size: 100% calc(100% - 2 * var(--tin-pad-y));
+  mask-position: center;
+  mask-repeat: no-repeat;
+}
+
+/* The shell has a menu where the box would grow. */
+.tin-panel[data-below] .tin-editor {
+  --tin-rows: 1;
+}
+
+.tin-sheet {
+  position: relative;
+}
+
+/*
+ * The editor's text box. The textarea has these rules, and so has the layer
  * that repeats its text over it: with the same face, padding and wrapping the
- * two break lines at the same places.
+ * two break lines at the same places. Those are the terminal's: a row is
+ * filled, whatever the character.
  *
  * The text is laid out left to right in the order it is stored, as the grid
  * lays it out. A command line must not be able to rearrange itself on screen.
@@ -215,23 +267,18 @@
   letter-spacing: 0;
   font-kerning: none;
   font-variant-ligatures: var(--tin-liga);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: break-spaces;
+  word-break: break-all;
+  line-break: anywhere;
   tab-size: 8;
   direction: ltr;
   unicode-bidi: bidi-override;
 }
 
-/*
- * Anchored to the bottom of its one-line slot. Of text that wraps, one row is
- * in view. The mask keeps the rows next to it out of the room above and below;
- * a click there still reaches the editor.
- */
+/* As high as the layer, so it never scrolls by itself. */
 .tin-input {
   position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
@@ -242,14 +289,19 @@
   box-shadow: none;
   background: transparent;
   color: var(--tin-fg);
-  caret-color: var(--tin-caret);
+  /* The layer has the caret. */
+  caret-color: transparent;
   resize: none;
   overflow: hidden;
   appearance: none;
-  mask-image: linear-gradient(black, black);
-  mask-size: 100% var(--tin-cell);
-  mask-position: center;
-  mask-repeat: no-repeat;
+}
+
+.tin-input::selection {
+  background: var(--term-selection, var(--tin-accent));
+}
+
+.tin-panel[data-composing] .tin-input {
+  caret-color: var(--tin-caret);
 }
 
 .tin-input::placeholder {
@@ -261,11 +313,93 @@
   cursor: default;
 }
 
+/* ---------------------------------------------------- cursor and suggestion */
+
+/* Nothing of it is seen but the cursor and what the shell suggests. */
+.tin-layer {
+  position: relative;
+  min-height: calc(var(--tin-cell) + 2 * var(--tin-pad-y));
+  color: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+
+.tin-suggestion,
+.tin-caret[data-suggested] {
+  color: var(--tin-fg-subtle);
+}
+
+/*
+ * The terminal's cursor, as it is set for the terminal. It is drawn over the
+ * character it stands on and takes no room of its own.
+ */
+.tin-caret {
+  position: relative;
+  z-index: 0;
+}
+
+.tin-caret::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: var(--tin-caret-width);
+  height: var(--tin-cell);
+  background: var(--tin-caret);
+  transform: translateY(-50%);
+}
+
+.tin-layer[data-cursor="underline"] .tin-caret::before {
+  top: calc(50% + var(--tin-cell) / 2);
+  width: 100%;
+  height: var(--tin-caret-width);
+  transform: translateY(-100%);
+}
+
+.tin-layer[data-cursor="block"] .tin-caret {
+  color: var(--tin-caret-accent);
+}
+
+.tin-layer[data-cursor="block"] .tin-caret::before {
+  z-index: -1;
+  width: 100%;
+}
+
+/* In the terminal's rhythm, lit first: a cursor that has moved is seen at once. */
+.tin-layer[data-blink] .tin-caret,
+.tin-layer[data-blink] .tin-caret::before {
+  animation: tin-blink 1s step-end infinite;
+}
+
+/*
+ * No cursor where typing does not go: the field has not got the keyboard, the
+ * shell shows its own, an input method does, or a part of the line is selected.
+ */
+.tin-panel:not([data-rail="accent"]) .tin-caret,
+.tin-panel[data-state="shellUi"] .tin-caret,
+.tin-layer[data-selecting] .tin-caret {
+  color: transparent;
+  animation: none;
+}
+
+.tin-panel:not([data-rail="accent"]) .tin-caret[data-suggested],
+.tin-layer[data-selecting] .tin-caret[data-suggested] {
+  color: var(--tin-fg-subtle);
+}
+
+.tin-panel:not([data-rail="accent"]) .tin-caret::before,
+.tin-panel[data-state="shellUi"] .tin-caret::before,
+.tin-layer[data-selecting] .tin-caret::before {
+  content: none;
+}
+
 /*
  * A status line has the editor line: the textarea stays in the tree, keeps
  * its box, and can be neither seen nor focused.
  */
-.tin-panel[data-editor="hidden"] .tin-input {
+.tin-panel[data-editor="hidden"] .tin-editor {
+  height: calc(var(--tin-cell) + 2 * var(--tin-pad-y));
+  overflow: hidden;
   visibility: hidden;
 }
 
@@ -404,12 +538,20 @@
   }
 }
 
+@keyframes tin-blink {
+  50% {
+    visibility: hidden;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .tin-status-dot[data-tone="running"] {
+  .tin-status-dot[data-tone="running"],
+  .tin-layer[data-blink] .tin-caret,
+  .tin-layer[data-blink] .tin-caret::before {
     animation: none;
   }
 
-  .tin-panel::before {
+  .tin-body::before {
     transition: none;
   }
 }
