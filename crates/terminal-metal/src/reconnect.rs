@@ -439,21 +439,22 @@ mod tests {
     #[test]
     fn nothing_is_held_for_so_long_that_the_answers_come_too_late() {
         let start = Instant::now();
-        let drawing = |rows: usize| {
+        fn drawing(rows: usize) -> Vec<u8> {
             let rows = "row\x1b[K\r\n".repeat(rows - 1);
             format!("\x1b[H\x1b[2J\x1b[c{rows}last\x1b[K").into_bytes()
-        };
+        }
         // What comes every few milliseconds: a drawing that is never whole, or
         // another size, as of a window that is dragged, and its drawing.
-        let dragged = |held: &mut Reconnecting, step: usize, now| {
+        let dragged = |held: &mut Reconnecting, step: usize, now: Instant| {
             let rows = 10 + step % 2;
             held.resized(GridSize::new(40, rows), now);
             held.output(&drawing(rows), now);
         };
-        let halfway = |held: &mut Reconnecting, step: usize, now| {
+        let halfway = |held: &mut Reconnecting, step: usize, now: Instant| {
             held.output(if step == 0 { b"\x1b[H\x1b[2J" } else { b"\rx" }, now);
         };
-        let every: [&dyn Fn(&mut Reconnecting, usize, Instant); 2] = [&dragged, &halfway];
+        type Comes = fn(&mut Reconnecting, usize, Instant);
+        let every: [Comes; 2] = [dragged, halfway];
         for comes in every {
             for answers in [true, false] {
                 let mut held = Reconnecting::new(GridSize::new(40, 10), false, String::new());
