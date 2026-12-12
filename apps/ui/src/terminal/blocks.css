@@ -68,13 +68,23 @@
   background: transparent;
 }
 
-/* The header's buttons are found with the keyboard too, not only on hover. */
+/* The header's buttons are found with the keyboard too, not only on hover.
+   The header cuts off what reaches past its rows: a button is no taller than
+   the row, and its focus ring lies inside it. */
 .tethra-block-chrome-group:focus-within .tethra-block-actions-cluster {
   opacity: 1;
 }
 
 .tethra-block-actions-cluster {
   height: var(--block-row-h);
+}
+
+.tethra-block-action-btn {
+  max-height: 100%;
+}
+
+.tethra-block-action-btn:focus-visible {
+  outline-offset: -2px;
 }
 
 /*
