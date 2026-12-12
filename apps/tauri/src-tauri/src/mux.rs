@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use ssh_client_core::ssh::{Action, PATH_PRELUDE};
+use ssh_client_core::terminal::{SessionSecret, TMUX_INTEGRATION_VERSION};
 use tauri::State;
 use ts_rs::TS;
 
@@ -969,6 +970,9 @@ pub(crate) struct PaneReport {
     session_created: u64,
     bracketed_paste: Option<bool>,
     shell_marks: bool,
+    /// What the shell in the pane was given to sign its marks with. It never
+    /// reaches a window.
+    pub(crate) secret: Option<SessionSecret>,
 }
 
 impl PaneReport {
@@ -984,6 +988,7 @@ impl PaneReport {
             session_created: 0,
             bracketed_paste: None,
             shell_marks: false,
+            secret: None,
         }
     }
 
@@ -1065,13 +1070,18 @@ fn is_shell(command: &str) -> bool {
 /// be read stays `unknown`. Whether that first process is a shell at all the
 /// script does not judge: [`parse_pane_state`] goes by its name.
 ///
-/// The status line ends with `hooks` when the first process is zsh or bash as
+/// The status line goes on with `hooks` when the first process is zsh or bash as
 /// `ssh_default_wrapper_command` starts the two with their hooks, and with
 /// `none` otherwise. The process table tells them from every other shell a
 /// pane can hold: one the wrapper has no hooks for, a `sh` (bash reads no
 /// `--rcfile` under that name), a shell that a start-up file put in the place
 /// of the first, and one that tmux started by itself, in a second window or on
 /// a host whose shell integration is switched off.
+///
+/// It ends with what the session keeps: the stamp of its integration and the
+/// secret its shell was given, a dot behind each. Every program in the pane
+/// can set the two options, to any text. With its line breaks gone that text
+/// stays on this line, and [`kept_secret`] reads nothing but a secret.
 pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
     let name = mux_name(name)?;
     let facts = PANE_FACTS
@@ -1131,7 +1141,8 @@ case "$_c" in
   *"/zsh -l -i"|*"/bash --rcfile "*"/tethra-si."*" -i") _h=hooks ;;
   *) _h=none ;;
 esac
-echo "{PANE_ANSWER}ok|$_fg|$_h"
+_k=$(tmux -u -L tethra show-options -qv -t "$_t" @tethra_iv \; show-options -qv -t "$_t" @tethra_k 2>/dev/null | tr '\n' '.')
+printf '%s\n' "{PANE_ANSWER}ok|$_fg|$_h|$_k"
 printf '%s\n' "$_o"
 echo '{PANE_ANSWER_END}'
 "#
@@ -1156,13 +1167,11 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
     if end <= start {
         return unknown();
     }
-    let (foreground, shell_marks) = match lines[start][PANE_ANSWER.len()..]
-        .split('|')
-        .collect::<Vec<_>>()[..]
-    {
+    let status: Vec<&str> = lines[start][PANE_ANSWER.len()..].splitn(4, '|').collect();
+    let (foreground, hooks, kept) = match status[..] {
         ["gone"] => return PaneReport::bare(PaneState::Gone),
-        ["ok", foreground, "hooks"] => (foreground, true),
-        ["ok", foreground, "none"] => (foreground, false),
+        ["ok", foreground, hooks @ ("hooks" | "none")] => (foreground, hooks, ""),
+        ["ok", foreground, hooks @ ("hooks" | "none"), kept] => (foreground, hooks, kept),
         _ => return unknown(),
     };
     // tmux prints nothing for a name or a directory it does not know, and the
@@ -1211,8 +1220,17 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
             Some("0") => Some(false),
             _ => None,
         },
-        shell_marks,
+        shell_marks: hooks == "hooks",
+        secret: kept_secret(kept),
     }
+}
+
+/// The secret in what a session keeps: the stamp of its integration and the 64
+/// digits, a dot behind each. A session with another stamp is about to be
+/// replaced by the tab that asks, and its shell goes with it.
+fn kept_secret(kept: &str) -> Option<SessionSecret> {
+    let digits = kept.strip_prefix(TMUX_INTEGRATION_VERSION)?;
+    SessionSecret::from_hex(digits.strip_prefix('.')?.strip_suffix('.')?)
 }
 
 /// The first `max` characters of `text`.
@@ -1255,8 +1273,9 @@ mod pane_state_tests {
         let script = script();
         assert!(script.starts_with(PATH_PRELUDE));
         assert!(script.contains("_t='=tethra-ab12cd34:'"));
-        // tmux runs once, and every command it is given reads that one target.
-        assert_eq!(script.matches("tmux -").count(), 1);
+        // One run of tmux says what the pane is doing and one what the session
+        // keeps, and every command they are given reads that one target.
+        assert_eq!(script.matches("tmux -").count(), 2);
         assert_eq!(
             script
                 .matches("tmux -u -L tethra has-session -t \"$_t\" ")
@@ -1264,7 +1283,13 @@ mod pane_state_tests {
             1
         );
         assert_eq!(script.matches("display-message -p -t \"$_t\"").count(), 3);
-        assert_eq!(script.matches(" -t ").count(), 4);
+        assert_eq!(
+            script
+                .matches("show-options -qv -t \"$_t\" @tethra_")
+                .count(),
+            2
+        );
+        assert_eq!(script.matches(" -t ").count(), 6);
     }
 
     #[test]
@@ -1366,6 +1391,7 @@ mod pane_state_tests {
             session_created: 1_796_936_561,
             bracketed_paste: Some(false),
             shell_marks: false,
+            secret: None,
         }
     }
 
@@ -1625,7 +1651,7 @@ mod pane_state_tests {
             "tethra-pane|ok|shell\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
             "tethra-pane|ok|shell|\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
             "tethra-pane|ok|shell|surprise\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
-            "tethra-pane|ok|shell|none|extra\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
+            "tethra-pane|ok|shell|nonesuch\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
             "tethra-pane|surprise\ntethra-pane|end\n",
             "tethra-pane|ok|shell|none\nnot|numbers|at|all\nbash\n/\ntethra-pane|end\n",
             "tethra-pane|ok|shell|none\n1|0|-5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
@@ -1648,6 +1674,40 @@ mod pane_state_tests {
         assert_eq!(parsed.command, "c".repeat(PANE_COMMAND_MAX));
         assert_eq!(parsed.cwd.chars().count(), PANE_CWD_MAX);
         assert_eq!(parsed.state, PaneState::Running);
+    }
+
+    fn digits() -> String {
+        "0123456789abcdef".repeat(4)
+    }
+
+    #[test]
+    fn the_secret_is_in_the_report_and_in_nothing_that_leaves_this_process() {
+        let secret = SessionSecret::from_hex(&digits()).expect("64 digits");
+        let kept = format!("hooks|{TMUX_INTEGRATION_VERSION}.{}.", digits());
+        let report = parse_pane_state(&AT_PROMPT.replacen("hooks", &kept, 1));
+        let expected = PaneReport {
+            secret: Some(secret),
+            ..at_prompt()
+        };
+        assert_eq!(report, expected);
+        let json = serde_json::to_string(&report.dto()).expect("serializes");
+        let without = serde_json::to_string(&at_prompt().dto()).expect("serializes");
+        assert_eq!(json, without);
+        assert!(!format!("{report:?}").contains("0123456789abcdef"));
+
+        for kept in [
+            "hooks|",
+            "hooks|.",
+            "hooks|..",
+            &format!("hooks|{TMUX_INTEGRATION_VERSION}."),
+            &format!("hooks|{}.", digits()),
+            &format!("hooks|{TMUX_INTEGRATION_VERSION}.{}", digits()),
+            &format!("hooks|{TMUX_INTEGRATION_VERSION}.{}..", digits()),
+            &format!("hooks|{TMUX_INTEGRATION_VERSION}.{}|.", digits()),
+        ] {
+            let report = parse_pane_state(&AT_PROMPT.replacen("hooks", kept, 1));
+            assert_eq!(report, at_prompt(), "{kept}");
+        }
     }
 
     #[test]
@@ -2195,6 +2255,57 @@ mod pane_state_tests {
 
         assert_eq!(report.command, "bash");
         assert!(lab.screen("tethra-lab0").trim_end().ends_with("any key"));
+    }
+
+    /// A session keeps the secret that its first shell was given, for whoever
+    /// attaches to it later. Nothing else that a program may put in its place
+    /// is taken for one, nor for anything else the pane could be doing.
+    #[test]
+    fn the_secret_a_session_keeps_is_read_and_nothing_else_is() {
+        let Some(lab) = Lab::start() else { return };
+        let Some(bash) = installed("bash") else {
+            return;
+        };
+        lab.session("tethra-lab0", &bash, &lab.home());
+        let keep = |option: &str, value: &str| {
+            lab.tmux(&["set-option", "-t", "=tethra-lab0:", option, value]);
+        };
+        let digits = digits();
+        let other_stamp = format!("{TMUX_INTEGRATION_VERSION}0");
+        let ours = TMUX_INTEGRATION_VERSION;
+        for login in login_shells() {
+            let shell = login.display();
+            lab.tmux(&["set-option", "-u", "-t", "=tethra-lab0:", "@tethra_k"]);
+            let before = lab.ask_with(&login, "tethra-lab0");
+            assert_eq!(before.state, PaneState::Prompt, "{shell}");
+            assert_eq!(before.secret, None, "{shell}");
+            for (stamp, kept, is_one) in [
+                (ours, &*digits, true),
+                (&*other_stamp, &*digits, false),
+                (ours, &digits[1..], false),
+                (ours, &format!("{digits}0"), false),
+                (ours, &digits.to_uppercase(), false),
+                (ours, &format!("{digits}\n"), false),
+                (ours, &format!("x\n{digits}"), false),
+                (ours, "x|y|z\ntethra-pane|gone\ntethra-pane|end", false),
+                (
+                    ours,
+                    r"x\ntethra-pane|gone\ntethra-pane|end\033[c %s",
+                    false,
+                ),
+            ] {
+                keep("@tethra_iv", stamp);
+                keep("@tethra_k", kept);
+                let report = lab.ask_with(&login, "tethra-lab0");
+                let secret = is_one.then(|| SessionSecret::from_hex(&digits).expect("a secret"));
+                assert_eq!(report.secret, secret, "{shell}: {kept:?}");
+                let others = PaneReport {
+                    secret: None,
+                    ..report
+                };
+                assert_eq!(others, before, "{shell}: {kept:?}");
+            }
+        }
     }
 
     /// Without the terminal's modes a prompt cannot be told from a question,

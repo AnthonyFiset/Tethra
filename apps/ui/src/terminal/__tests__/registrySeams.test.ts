@@ -1,7 +1,7 @@
 // What registry.ts promises the modules around it: block events reach the
-// prompt state in stream order, the reports a shell prints for the working
-// directory and the branch still reach the session, and no export that other
-// modules import has gone.
+// prompt state in stream order, so do the directory and the branch, which no
+// program can set by printing, and no export that other modules import has
+// gone.
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { Terminal } from "@xterm/xterm";
@@ -141,14 +141,47 @@ test("marks printed into the output stream do not move the prompt state", async 
   });
 });
 
-test("the working directory and branch a shell reports still reach the session's callbacks", async (t) => {
+test("the directory and the branch change where the shell's report sits in the output", async (t) => {
   const { sessionId, terminal, cwds, branches } = openSession(t);
-  output(sessionId, `${ESC}]7;file://build-host/srv/app%20one${BEL}${ESC}]133;G;main${BEL}`);
+  const seen: Array<[string, string | undefined, string | undefined]> = [];
+  const probe = terminal.parser.registerOscHandler(5001, (label) => {
+    seen.push([label, registry.getTerminalCwd(sessionId), registry.getTerminalGitBranch(sessionId)]);
+    return true;
+  });
+  t.after(() => probe.dispose());
+  const place = (path: string, name: string | null): void => {
+    registry.noteShellPlace(sessionId, { kind: "cwd", host: "rig", path, verified: true });
+    registry.noteShellPlace(sessionId, { kind: "branch", name, detached: false, verified: true });
+  };
+  output(sessionId, `${ESC}]5001;before${BEL}`);
+  place("/srv/app one", "main");
+  output(sessionId, `${ESC}]5001;in the repository${BEL}`);
+  place("/srv", null);
+  output(sessionId, `${ESC}]5001;outside${BEL}`);
   await parsed(terminal);
-  assert.deepEqual(cwds, ["/srv/app one"]);
-  assert.deepEqual(branches, ["main"]);
-  assert.equal(registry.getTerminalCwd(sessionId), "/srv/app one");
-  assert.equal(registry.getTerminalGitBranch(sessionId), "main");
+  assert.deepEqual(seen, [
+    ["before", undefined, undefined],
+    ["in the repository", "/srv/app one", "main"],
+    ["outside", "/srv", undefined],
+  ]);
+  assert.deepEqual(cwds, ["/srv/app one", "/srv"]);
+  assert.deepEqual(branches, ["main", ""], "the empty name takes the label away");
+});
+
+test("a directory of Windows is shown without the slash of its address", async (t) => {
+  const { sessionId, terminal, cwds } = openSession(t);
+  registry.noteShellPlace(sessionId, { kind: "cwd", host: "", path: "/C:/Users/rig", verified: false });
+  await parsed(terminal);
+  assert.deepEqual(cwds, ["C:/Users/rig"]);
+});
+
+test("a directory or a branch printed into the output changes nothing", async (t) => {
+  const { sessionId, terminal, cwds, branches } = openSession(t);
+  output(sessionId, `${ESC}]7;file://elsewhere/etc${BEL}${ESC}]133;G;not-the-shell${BEL}`);
+  await parsed(terminal);
+  assert.deepEqual([cwds, branches], [[], []]);
+  assert.equal(registry.getTerminalCwd(sessionId), undefined);
+  assert.equal(registry.getTerminalGitBranch(sessionId), undefined);
 });
 
 test("disposing a terminal forgets its prompt state", async (t) => {
@@ -199,6 +232,7 @@ test("registry.ts still exports every name other modules import from it", () => 
     "hasTerminal",
     "listTerminalSessionIds",
     "markAgentLaunched",
+    "noteShellPlace",
     "onTerminalSearchResults",
     "pasteTerminalText",
     "persistProjectScrollback",

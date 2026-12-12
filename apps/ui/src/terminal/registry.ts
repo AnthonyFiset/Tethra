@@ -5,6 +5,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import type { TerminalEvent } from "../lib/generated/TerminalEvent";
 import { writeClipboardText } from "../lib/ipc";
 import {
   getTerminalBlocksUi,
@@ -98,9 +99,9 @@ interface TerminalRecord {
   fitDue?: boolean;
   /** Where the cursor was when a full-screen program started inside tmux. */
   startRow?: number;
-  /** Last OSC 7 working directory, when the shell reports one. */
+  /** The shell's directory, where it reports one. */
   cwd?: string;
-  /** Last git branch from shell integration (OSC 133;G), when reported. */
+  /** The git branch there, where the shell reports one. */
   gitBranch?: string;
   /** Strips ED3 inside DEC 2026 sync blocks. */
   syncFilter: SyncClearFilter;
@@ -277,9 +278,9 @@ const inputHandlers = new Map<string, TerminalCallbacks>();
 export interface TerminalCallbacks {
   onInput: (data: Uint8Array) => void;
   onResize: (cols: number, rows: number) => void;
-  /** Fired when OSC 7 reports a working directory. */
+  /** The shell reports its directory. */
   onCwd?: (cwd: string) => void;
-  /** Fired when shell integration reports the current git branch. */
+  /** The shell reports the git branch there; "" when there is none. */
   onGitBranch?: (branch: string) => void;
 }
 
@@ -413,30 +414,6 @@ export function createTerminal(
   });
 
   const disposables: { dispose(): void }[] = [lane];
-  disposables.push(
-    terminal.parser.registerOscHandler(7, (data) => {
-      const cwd = parseOsc7(data);
-      if (!cwd) return false;
-      const record = terminals.get(sessionId);
-      if (record) record.cwd = cwd;
-      inputHandlers.get(sessionId)?.onCwd?.(cwd);
-      return false;
-    }),
-  );
-  disposables.push(
-    terminal.parser.registerOscHandler(133, (data) => {
-      if (!data.startsWith("G;")) return false;
-      // What follows the name (a detached head, the directory, the key the
-      // shell signs with) is not part of it. An empty name says that the
-      // directory is in no repository.
-      const branch = data.slice(2).split(";")[0].trim();
-      const record = terminals.get(sessionId);
-      if (record) record.gitBranch = branch || undefined;
-      inputHandlers.get(sessionId)?.onGitBranch?.(branch);
-      return true;
-    }),
-  );
-
   // DECSET / DECRST: full-screen-app signals. Handlers return false so
   // xterm still applies the mode itself.
   const onDecMode = (set: boolean) => (params: (number | number[])[]) => {
@@ -850,6 +827,34 @@ export function scheduleFlushBlockPhases(
     if (getTerminalBlocksUi()) {
       refreshActiveBlock(sessionId, live);
       scheduleBlockOverlaySync(sessionId);
+    }
+  });
+}
+
+/** The directory the session's shell is in, or the git branch there. */
+export type PlaceEvent = Extract<TerminalEvent, { kind: "cwd" | "branch" }>;
+
+/**
+ * Note where the shell is. The backend reads it out of the shell's marks and
+ * has checked who wrote them, which nothing can do once they are in the
+ * output: a file shown with `cat` can hold the same bytes. It takes effect, as
+ * a block event does, once the terminal has parsed the output before it: the
+ * block of the prompt before this one still needs the old directory.
+ */
+export function noteShellPlace(sessionId: string, event: PlaceEvent): void {
+  terminals.get(sessionId)?.terminal.write("", () => {
+    const record = terminals.get(sessionId);
+    if (!record) return;
+    const callbacks = inputHandlers.get(sessionId);
+    if (event.kind === "cwd") {
+      // A directory of Windows arrives as /C:/Users/...
+      const path = /^\/[A-Za-z]:\//.test(event.path) ? event.path.slice(1) : event.path;
+      record.cwd = path;
+      callbacks?.onCwd?.(path);
+    } else {
+      // Without a name the directory is in no repository.
+      record.gitBranch = event.name ?? undefined;
+      callbacks?.onGitBranch?.(event.name ?? "");
     }
   });
 }
@@ -1378,30 +1383,4 @@ export function onTerminalSearchResults(
     handler(event.resultIndex, event.resultCount);
   });
   return () => d.dispose();
-}
-
-/** Parse OSC 7 bodies like `file://hostname/path` or plain paths. */
-function parseOsc7(data: string): string | undefined {
-  const trimmed = data.trim();
-  if (!trimmed) return undefined;
-  if (trimmed.startsWith("file://")) {
-    try {
-      const url = new URL(trimmed);
-      let path = decodeURIComponent(url.pathname);
-      // Windows file URLs may look like /C:/Users/...
-      if (/^\/[A-Za-z]:\//.test(path)) {
-        path = path.slice(1);
-      }
-      return path || undefined;
-    } catch {
-      const slash = trimmed.indexOf("/", "file://".length);
-      if (slash === -1) return undefined;
-      try {
-        return decodeURIComponent(trimmed.slice(slash)) || undefined;
-      } catch {
-        return trimmed.slice(slash) || undefined;
-      }
-    }
-  }
-  return trimmed;
 }

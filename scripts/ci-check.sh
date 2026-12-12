@@ -193,7 +193,8 @@ step_test_tethra() {
 }
 
 step_test_core() {
-  cargo test -p core --lib --bins --locked
+  # The tests of a shell that signs what it says need zsh, bash and tmux.
+  TETHRA_REQUIRE_SHELLS=1 cargo test -p core --lib --bins --locked
   # Without --ignored: the tests of this target that need a real sshd are
   # part of scripts/qa-terminal.sh.
   cargo test -p core --test ssh_integration --locked

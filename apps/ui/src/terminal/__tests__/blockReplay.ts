@@ -10,9 +10,11 @@ import { noteSubmittedCommand, noteUserInput, queueBlockPhase } from "../blocks"
 import {
   createTerminal,
   disposeTerminal,
+  noteShellPlace,
   recoverAtPromptBoundary,
   scheduleFlushBlockPhases,
   writeTerminal,
+  type PlaceEvent,
 } from "../registry";
 
 export interface RecordedLine {
@@ -145,6 +147,8 @@ export interface MarkEvent {
   integration: { version: number; shell: string; bracketed_paste: boolean | null } | null;
 }
 
+export type BranchEvent = Extract<PlaceEvent, { kind: "branch" }>;
+
 /** `%XX` is one byte; a `%` not followed by two hex digits stays as it is. */
 function decodeCommandLine(encoded: string): string {
   const bytes: number[] = [];
@@ -174,11 +178,12 @@ function decodeCommandLine(encoded: string): string {
  *   exit status of a command end, nothing else;
  * - after that a mark without the key is not reported at all, and a keyed
  *   mark carries what the shell said: the hook's version, shell and paste
- *   mode at a prompt start, the command line at a command start.
+ *   mode at a prompt start, the command line at a command start, the branch
+ *   in a mark of its own.
  */
 export function createMarkReader(
   key: string | null,
-): (letter: string, payload: string) => MarkEvent | null {
+): (letter: string, payload: string) => MarkEvent | BranchEvent | null {
   let verified = false;
   return (letter, payload) => {
     const fields = payload === "" ? [] : payload.slice(1).split(";");
@@ -188,6 +193,10 @@ export function createMarkReader(
       fields.pop();
     } else if (verified) {
       return null;
+    }
+    if (letter === "G") {
+      const name = decodeCommandLine(fields[0] ?? "") || null;
+      return { kind: "branch", name, detached: fields.includes("d=1"), verified };
     }
     const phase = PHASES[letter];
     const status = fields[0] ?? "";
@@ -261,7 +270,7 @@ export async function openMarkedReplay(
     new Promise<void>((resolve) => terminal.write("", () => resolve()));
 
   const deliver = async (stream: string): Promise<void> => {
-    const marks = /\x1b\]133;([A-D])((?:;[^\x07\x1b]*)?)(?:\x07|\x1b\\)/g;
+    const marks = /\x1b\]133;([A-DG])((?:;[^\x07\x1b]*)?)(?:\x07|\x1b\\)/g;
     let from = 0;
     for (const mark of stream.matchAll(marks)) {
       const upTo = mark.index + mark[0].length;
@@ -269,6 +278,10 @@ export async function openMarkedReplay(
       from = upTo;
       const reported = read(mark[1], mark[2]);
       if (!reported) continue;
+      if ("kind" in reported) {
+        noteShellPlace(sessionId, reported);
+        continue;
+      }
       const event = options.amend ? options.amend(reported) : reported;
       if (event.phase === "commandEnd" || event.phase === "promptStart") {
         recoverAtPromptBoundary(sessionId);

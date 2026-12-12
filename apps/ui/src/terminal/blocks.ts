@@ -667,43 +667,6 @@ function lineUntouched(tracker: BlockTracker, live: LiveCycle): boolean {
   return Date.now() - live.bAt <= SETTLE_MS;
 }
 
-/**
- * The branch the registry holds for the session, without the fields a
- * version 2 hook appends to its branch report (`;d=1` on a detached HEAD,
- * `;cwd=` with the directory as a URL, `;k=` with the session's mark key).
- * Where the registry keeps the whole string, nothing after the name may
- * reach chrome, the key least of all.
- * A version 2 hook also percent-encodes the name. Its prompts are the
- * verified ones; elsewhere its fields tell it from the first hooks, which
- * send the name as it is.
- */
-function reportedBranch(sessionId: string, verified: boolean): string | undefined {
-  const raw = getTerminalGitBranch(sessionId);
-  if (!raw) return undefined;
-  const fields = /(?:;(?:d=1|cwd=[^;]*|k=[0-9a-fA-F]*))+$/.exec(raw);
-  const name = fields ? raw.slice(0, fields.index) : raw;
-  return (fields || verified ? percentDecoded(name) : name) || undefined;
-}
-
-/** `%XX` is one byte of UTF-8; a `%` not followed by two hex digits stays. */
-function percentDecoded(text: string): string {
-  if (!text.includes("%")) return text;
-  const bytes: number[] = [];
-  const encoder = new TextEncoder();
-  for (let i = 0; i < text.length; ) {
-    const hex = text[i] === "%" ? text.slice(i + 1, i + 3) : "";
-    if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-      bytes.push(Number.parseInt(hex, 16));
-      i += 3;
-      continue;
-    }
-    const ch = String.fromCodePoint(text.codePointAt(i) as number);
-    bytes.push(...encoder.encode(ch));
-    i += ch.length;
-  }
-  return new TextDecoder().decode(Uint8Array.from(bytes));
-}
-
 /** QA introspection: what the phase handlers saw at application time. */
 const phaseLog: Array<Record<string, unknown>> = [];
 
@@ -1321,7 +1284,7 @@ export function getBlockChromeSnapshot(
       exitCode: null,
       meta: {
         cwd: getTerminalCwd(sessionId),
-        gitBranch: reportedBranch(sessionId, live.verified),
+        gitBranch: getTerminalGitBranch(sessionId),
         startedAt: live.startedAt,
       },
       lineCount: Math.max(1, cursorRow - first + 1),
@@ -1868,7 +1831,7 @@ function commandStarted(
     running: true,
     // By now this prompt's directory and branch reports were parsed.
     cwd: getTerminalCwd(sessionId),
-    branch: reportedBranch(sessionId, live.verified),
+    branch: getTerminalGitBranch(sessionId),
     startedAt: late ? null : item.at,
     endedAt: null,
     a: live.a,

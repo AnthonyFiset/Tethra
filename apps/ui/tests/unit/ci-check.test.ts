@@ -185,13 +185,13 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.ok(calls.includes("npm --prefix apps/ui test"));
     assert.ok(calls.includes("node scripts/replay.mjs check"));
     assert.ok(calls.includes("cargo run -q -p core --example scenario_events --locked -- --check apps/ui/tests/replay/scenarios"));
-    assert.ok(calls.includes("cargo test -p core --lib --bins --locked"));
     assert.ok(calls.includes("cargo test -p core --test ssh_integration --locked"));
     assert.ok(calls.includes("cargo test -p tethra-sync-server --locked"));
     assert.ok(calls.includes("cargo test -p terminal-metal --locked"));
     // A shell that is not installed fails these, where `cargo test` alone
     // would skip the tests that need it and pass.
     assert.ok(calls.includes("cargo test -p tethra --locked [TETHRA_REQUIRE_SHELLS=1]"));
+    assert.ok(calls.includes("cargo test -p core --lib --bins --locked [TETHRA_REQUIRE_SHELLS=1]"));
     assert.ok(calls.includes("cargo test -p core --test shell_local --locked [TETHRA_REQUIRE_SHELLS=1]"));
     assert.equal(calls.includes("npm ci --prefix apps/ui"), false, "dependencies on disk are left alone");
   });

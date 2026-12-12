@@ -3,15 +3,22 @@
 //! pane behind a terminal is doing, and finding out whether a terminal's
 //! connection still works. The rest of the app's own commands on hosts run
 //! through [`run_on_host`].
+//!
+//! Also here: which key a terminal's shell signs its marks with. That never
+//! leaves this process.
 
+use std::pin::pin;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use serde::Serialize;
-use ssh_client_core::ssh::{Action, ExecResult, ProbeAnswer, SessionManager};
+use ssh_client_core::ssh::{Action, ExecResult, ProbeAnswer, PtyExec, SessionManager};
+use ssh_client_core::terminal::{HookShell, MarkKey, SessionSecret};
 use ssh_client_core::vault::Vault;
 use tauri::State;
+use tokio::sync::mpsc;
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -185,7 +192,7 @@ pub async fn mux_pane_state(
 
 /// What the pane of the tmux session `name` is doing. `run` puts the question
 /// to the host: it is given the script and how long the host has to answer.
-async fn pane_report<Run, Answer>(name: Option<&str>, run: Run) -> PaneReport
+pub(crate) async fn pane_report<Run, Answer>(name: Option<&str>, run: Run) -> PaneReport
 where
     Run: FnOnce(String, Duration) -> Answer,
     Answer: Future<Output = ssh_client_core::Result<ExecResult>>,
@@ -202,6 +209,162 @@ where
         Ok(answer) => parse_pane_state(&String::from_utf8_lossy(&answer.stdout)),
         Err(_) => unknown,
     }
+}
+
+/// The key that the shell behind an SSH terminal signs its marks with, as far
+/// as anybody can tell. Ask before the terminal's first output is read: the
+/// key has to be known by then.
+///
+/// `given` is the secret in the command that opened the terminal, for the
+/// shell that this command starts. A tmux session that was there before has
+/// another shell, with the secret it got when it was made. So the session is
+/// asked, beside the terminal, which takes as long as its shell needs to draw
+/// the first prompt or a little longer. Both begin with the start-up files of
+/// the account's login shell, so a host that is slow with the answer is as
+/// slow with the terminal: the time to answer begins when there is something
+/// to show. A session that gave no answer is not believed for as long as the
+/// tab is open, and the window gets to see its key.
+///
+/// `output` is the terminal's, and comes back with everything that the host
+/// has sent meanwhile still in it.
+pub(crate) async fn mark_key(
+    side: PtyExec,
+    mux_session: Option<&str>,
+    given: Option<SessionSecret>,
+    output: mpsc::Receiver<Bytes>,
+) -> (Option<MarkKey>, mpsc::Receiver<Bytes>) {
+    let report = pane_report(mux_session, |script, _limit| async move {
+        side.exec(&script, KEY_LIMIT).await
+    });
+    let (report, output) = beside(report, output, PANE_STATE_LIMIT).await;
+    let report = report.unwrap_or_else(|| PaneReport::bare(PaneState::Unknown));
+    (key_in_force(report, given), output)
+}
+
+/// How long a tab waits for its key on a host that shows nothing at all.
+const KEY_LIMIT: Duration = Duration::from_secs(10);
+
+/// How much of a terminal's output is kept while its host is asked something.
+const KEPT_LIMIT: usize = 16 << 20;
+
+/// Wait for `answer`, which comes over the connection that also carries
+/// `output`, but not longer than `patience` once there is output or the end
+/// of it.
+///
+/// That connection stands still once the queue of `output` is full and nobody
+/// takes anything from it: for the answer, and for every other terminal on it.
+/// A program that prints without a pause fills the queue in a moment. So it is
+/// emptied before that, and what was taken comes first in the output that is
+/// returned. Most terminals have said next to nothing by then, and theirs is
+/// returned as it was.
+async fn beside<T>(
+    answer: impl Future<Output = T>,
+    mut output: mpsc::Receiver<Bytes>,
+    patience: Duration,
+) -> (Option<T>, mpsc::Receiver<Bytes>) {
+    let mut answer = pin!(answer);
+    let mut look = tokio::time::interval(Duration::from_millis(5));
+    let mut since = None;
+    let (mut early, mut kept) = (Vec::new(), 0);
+    let answer = loop {
+        tokio::select! {
+            biased;
+            answer = &mut answer => break Some(answer),
+            _ = look.tick() => {
+                if since.is_none() && (!output.is_empty() || output.is_closed()) {
+                    since = Some(Instant::now());
+                }
+                if since.is_some_and(|since| since.elapsed() >= patience) {
+                    break None;
+                }
+                while kept < KEPT_LIMIT
+                    && output.len() > output.max_capacity() / 2
+                    && let Ok(data) = output.try_recv()
+                {
+                    kept += data.len();
+                    early.push(data);
+                }
+            }
+        }
+    };
+    if early.is_empty() {
+        return (answer, output);
+    }
+    // It holds one piece, so the host is slowed down when the app is.
+    let (sender, receiver) = mpsc::channel(1);
+    tokio::spawn(async move {
+        for data in early {
+            if sender.send(data).await.is_err() {
+                return;
+            }
+        }
+        while let Some(data) = output.recv().await {
+            if sender.send(data).await.is_err() {
+                return;
+            }
+        }
+    });
+    (answer, receiver)
+}
+
+/// A session that says no secret is one of two. It is being made at this
+/// moment: then its shell gets `given`. Or it is older than the secrets: then
+/// its shell signs nothing, and the marks count as little with a key that
+/// nobody signs with as they do without one.
+pub(crate) fn key_in_force(report: PaneReport, given: Option<SessionSecret>) -> Option<MarkKey> {
+    let secret = report.secret.or(given)?;
+    Some(secret.mark_key().clone())
+}
+
+/// The start-up file of the system's that zsh reads before any of the user's:
+/// where most builds have it, where Debian's and Arch's have it, and where
+/// that of a managed Mac is.
+const SYSTEM_ZSHENV: [&str; 3] = [
+    "/etc/zshenv",
+    "/etc/zsh/zshenv",
+    "/private/var/db/ManagedConfigurationFiles/com.apple.zsh/etc/zshenv",
+];
+
+/// The variable that gives a local shell the secret for its marks. `files`
+/// are the start-up files (name and content) that the app has written for it.
+///
+/// `None` where the secret would stay in the shell's environment, for every
+/// program of the tab to read: no file of the app's takes it out, or a file of
+/// the system's sends zsh past them.
+pub(crate) fn secret_variable(
+    shell: HookShell,
+    files: &[(&str, &str)],
+) -> Option<(String, String)> {
+    secret_variable_behind(&SYSTEM_ZSHENV, shell, files)
+}
+
+/// [`secret_variable`] on a system whose own files for zsh are `system_zshenv`.
+fn secret_variable_behind(
+    system_zshenv: &[&str],
+    shell: HookShell,
+    files: &[(&str, &str)],
+) -> Option<(String, String)> {
+    let sent_elsewhere = shell == HookShell::Zsh
+        && system_zshenv
+            .iter()
+            .filter_map(|path| std::fs::read(path).ok())
+            .any(|text| sends_zsh_elsewhere(&String::from_utf8_lossy(&text)));
+    if sent_elsewhere {
+        return None;
+    }
+    SessionSecret::variable_for(files)
+}
+
+/// Whether a start-up file may keep zsh from the files that come next: it
+/// names the variable with their directory, or the option that they are read
+/// at all (`NO_RCS`, which zsh also takes without the `_` and in any case).
+fn sends_zsh_elsewhere(text: &str) -> bool {
+    text.lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with('#'))
+        .any(|line| {
+            line.contains("ZDOTDIR") || line.replace('_', "").to_lowercase().contains("rcs")
+        })
 }
 
 /// What became of a terminal whose connection was asked for a sign of life.
@@ -263,6 +426,7 @@ mod tests {
 
     use platform_desktop::{FixedAppPaths, MemorySecretStore};
     use ssh_client_core::model::SecretString;
+    use ssh_client_core::terminal::TMUX_INTEGRATION_VERSION;
     use ssh_client_core::vault::VaultRepository;
     use uuid::Uuid;
 
@@ -569,6 +733,190 @@ mod tests {
                 said(stdout, exit_code)
             });
             assert_eq!(report.await, unknown, "{stdout:?}");
+        }
+    }
+
+    fn secret(digit: &str) -> SessionSecret {
+        SessionSecret::from_hex(&digit.repeat(64)).expect("64 digits")
+    }
+
+    #[tokio::test]
+    async fn the_secret_a_session_keeps_goes_before_the_one_in_the_command() {
+        let kept = format!("hooks|{}.{}.", TMUX_INTEGRATION_VERSION, "a".repeat(64));
+        let keeps = AT_PROMPT.replacen("hooks", &kept, 1);
+        let none = "tethra-pane|gone\ntethra-pane|end\n";
+        for (said_by_the_host, given, key) in [
+            // It was there before this terminal, whatever the command held.
+            (&*keeps, Some("b"), Some("a")),
+            (&*keeps, None, Some("a")),
+            // It is being made, or it is older than the secrets.
+            (AT_PROMPT, Some("b"), Some("b")),
+            (AT_PROMPT, None, None),
+            (none, Some("b"), Some("b")),
+            // There is no tmux, or no answer.
+            (
+                "tethra-pane|notmux\ntethra-pane|end\n",
+                Some("b"),
+                Some("b"),
+            ),
+            ("", Some("b"), Some("b")),
+            ("", None, None),
+        ] {
+            let report = pane_report(Some("tethra-ab12cd34"), |_, _| async {
+                said(said_by_the_host, 0)
+            });
+            let found = key_in_force(report.await, given.map(secret));
+            let expected = key.map(|digit| secret(digit).mark_key().clone());
+            assert_eq!(found, expected, "{said_by_the_host:?} and {given:?}");
+        }
+    }
+
+    /// A connection as a terminal and a question share it: what the host sends
+    /// for one of them waits for what it has sent before for the other.
+    async fn asked_beside(chunks: u32) -> Vec<Bytes> {
+        let (terminal, output) = mpsc::channel(8);
+        let (host, answer) = tokio::sync::oneshot::channel();
+        let connection = tokio::spawn(async move {
+            for number in 0..chunks {
+                let data = Bytes::from(number.to_string());
+                terminal.send(data).await.expect("somebody listens");
+            }
+            host.send("the key").expect("somebody asked");
+            for text in ["later", "last"] {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                terminal.send(text.into()).await.expect("still there");
+            }
+        });
+        let (answer, mut output) = beside(answer, output, Duration::from_secs(2)).await;
+        let answer = answer.expect("the host gets its answer through");
+        assert_eq!(answer, Ok("the key"));
+        let mut read = Vec::new();
+        while let Some(data) = output.recv().await {
+            read.push(data);
+        }
+        connection.await.expect("all was sent");
+        read
+    }
+
+    /// The pane of a tab that comes back may hold a program that prints
+    /// without a pause. The answer has to get past that, and nothing of it may
+    /// be lost or change its place.
+    #[tokio::test]
+    async fn a_host_is_heard_while_its_terminal_prints_without_a_pause() {
+        for chunks in [0, 1, 4, 5, 8, 9, 40, 500] {
+            let read = asked_beside(chunks).await;
+            let numbers = (0..chunks).map(|number| number.to_string());
+            let texts = ["later", "last"].map(str::to_owned);
+            let expected: Vec<String> = numbers.chain(texts).collect();
+            assert_eq!(read, expected, "{chunks}");
+        }
+    }
+
+    /// The time to answer is counted from the moment there is something to show.
+    /// A host that needs long for both is asked to the end, and one that shows
+    /// its terminal and does not answer keeps nobody waiting.
+    #[tokio::test]
+    async fn the_time_to_answer_begins_with_the_output() {
+        const PATIENCE: Duration = Duration::from_millis(400);
+        let later = |factor| tokio::time::sleep(PATIENCE * factor);
+        let started = Instant::now();
+
+        let (terminal, output) = mpsc::channel(8);
+        let (answer, _output) = beside(later(3), output, PATIENCE).await;
+        assert_eq!(answer, Some(()), "nothing was shown before it");
+
+        // Output, and the end of a terminal that had none.
+        for data in [Some(Bytes::from_static(b"ready")), None] {
+            let (terminal, output) = mpsc::channel(8);
+            let asked = Instant::now();
+            if let Some(data) = data.clone() {
+                terminal.try_send(data).expect("room");
+            } else {
+                drop(terminal);
+            }
+            let (answer, mut output) = beside(later(60), output, PATIENCE).await;
+            assert_eq!(answer, None, "{data:?}");
+            assert!(asked.elapsed() >= PATIENCE, "{data:?}");
+            assert_eq!(output.try_recv().ok(), data);
+        }
+        assert!(started.elapsed() < PATIENCE * 30);
+        drop(terminal);
+    }
+
+    /// The end of a terminal whose output was kept is as good as any other:
+    /// the sender hears that nobody listens, and the reader that nobody sends.
+    #[tokio::test]
+    async fn a_terminal_that_ends_while_its_host_is_asked_is_read_to_the_end() {
+        let (terminal, output) = mpsc::channel(8);
+        for _ in 0..8 {
+            terminal.try_send(Bytes::from_static(b"x")).expect("room");
+        }
+        let answer = tokio::time::sleep(Duration::from_millis(50));
+        let sender = terminal.clone();
+        let (_, mut output) = beside(answer, output, Duration::from_secs(2)).await;
+        drop(terminal);
+        output.recv().await.expect("the first");
+        drop(output);
+        let closed = async { while sender.send(Bytes::from_static(b"y")).await.is_ok() {} };
+        let closed = tokio::time::timeout(Duration::from_secs(2), closed).await;
+        assert!(closed.is_ok(), "the sender never hears of it");
+    }
+
+    /// With a file of the system's like these, zsh never reads the one that
+    /// takes the secret out of the environment.
+    #[test]
+    fn a_system_file_that_sends_zsh_elsewhere_is_recognised() {
+        for text in [
+            "export ZDOTDIR=\"$HOME/.config/zsh\"",
+            "# mine\n  : ${ZDOTDIR:=$HOME/.zsh}",
+            "unsetopt rcs",
+            "setopt NO_RCS",
+            "setopt norcs",
+        ] {
+            assert!(sends_zsh_elsewhere(text), "{text:?}");
+        }
+        for text in [
+            "",
+            "# NO_RCS and ZDOTDIR can be set in here",
+            "export PATH=/usr/local/bin:/usr/bin:/bin\nsource /etc/zshenv.local",
+        ] {
+            assert!(!sends_zsh_elsewhere(text), "{text:?}");
+        }
+    }
+
+    /// A shell gets a secret only if it will take it out of its environment
+    /// before any program starts.
+    #[test]
+    fn a_shell_that_would_hand_its_secret_on_gets_none() {
+        const TAKES_IT: [(&str, &str); 2] = [
+            (".zshenv", "unset -v TETHRA_MARK_KEY"),
+            ("bashrc", "unset -v TETHRA_MARK_KEY"),
+        ];
+        let name = format!("tethra-zshenv-{}", uuid::Uuid::new_v4());
+        let file = std::env::temp_dir().join(name);
+        let path = file.to_str().expect("a path");
+        let system = [path, "/nonexistent/zshenv"];
+        let (zsh, bash) = (HookShell::Zsh, HookShell::Bash);
+        for (text, shell, files, gets_one) in [
+            (None, zsh, &TAKES_IT[..], true),
+            (None, zsh, &[(".zshenv", "true")], false),
+            (None, zsh, &[], false),
+            (Some(&b"umask 022\n"[..]), zsh, &TAKES_IT, true),
+            (Some(b"ZDOTDIR=$HOME/zsh\n"), zsh, &TAKES_IT, false),
+            // Not all of it has to be text.
+            (Some(b"# \xff\nZDOTDIR=$HOME/zsh\n"), zsh, &TAKES_IT, false),
+            // bash does not read that file.
+            (Some(b"ZDOTDIR=$HOME/zsh\n"), bash, &TAKES_IT, true),
+        ] {
+            if let Some(text) = text {
+                std::fs::write(&file, text).expect("a start-up file");
+            }
+            let variable = secret_variable_behind(&system, shell, files);
+            let _ = std::fs::remove_file(&file);
+            assert_eq!(variable.is_some(), gets_one, "{text:?} and {files:?}");
+            if let Some(variable) = variable {
+                assert!(SessionSecret::in_environment(&[variable]).is_some());
+            }
         }
     }
 

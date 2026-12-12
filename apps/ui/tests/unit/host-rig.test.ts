@@ -675,8 +675,10 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
   test("down ends what is started while it is at work", async (t) => {
     // Twenty programs a second, from a loop that ends when it is asked to and
     // from one that has to be killed. None of them ends by itself in time.
-    const loop = "echo $$; while :; do sleep 97.31 & sleep 0.05; done";
-    const started = () => processes("^sleep 97\\.31$");
+    // The time they sleep is this run's own: no other program is meant.
+    const time = `97.${process.pid}`;
+    const loop = `echo $$; while :; do sleep ${time} & sleep 0.05; done`;
+    const started = () => processes(`^sleep ${time.replace(".", "\\.")}$`);
     t.after(() => started().forEach((pid) => process.kill(pid, "SIGKILL")));
     for (const command of [loop, `trap '' HUP TERM; ${loop}`]) {
       const host = up(t);

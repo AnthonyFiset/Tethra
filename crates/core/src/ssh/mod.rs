@@ -8,6 +8,8 @@ mod links;
 #[cfg(test)]
 mod links_tests;
 #[cfg(all(test, unix))]
+mod mark_key_tests;
+#[cfg(all(test, unix))]
 mod real_server_tests;
 mod session;
 #[cfg(test)]

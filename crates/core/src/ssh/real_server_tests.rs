@@ -476,3 +476,50 @@ async fn a_terminal_can_be_closed_in_the_middle_of_a_paste() {
     }
     println!("the program was gone after {:?}", asked.elapsed());
 }
+
+/// The command with the key in it gets to the shell through sshd and the login
+/// shell of the account, in a plain tab, in a new tmux session, and in one that
+/// a tab comes back to, whose shell signs with the key that the host kept.
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_shell_behind_a_real_server_proves_what_it_says() {
+    use super::mark_key_tests::Reader;
+    const LINE: &str = "cd /; echo \"one; 100%\" | cat";
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    let (manager, host_id) = &client;
+    let mut kept = None;
+    for (name, visit) in [
+        (None, 0),
+        (Some("tethra-ab12"), 0),
+        (Some("tethra-ab12"), 1),
+    ] {
+        let mut pty = manager
+            .open_pty_named(*host_id, PtySize::new(80, 24), name)
+            .await
+            .expect("open a terminal");
+        let mut secret = pty.secret.take().expect("a secret");
+        if visit == 1 {
+            let (_, text) =
+                server.tmux(&["show-options", "-qv", "-t", "=tethra-ab12:", "@tethra_k"]);
+            let stored = crate::terminal::SessionSecret::from_hex(&text).expect("kept");
+            assert_ne!(stored, secret);
+            assert_eq!(Some(&stored), kept.as_ref());
+            secret = stored;
+        }
+        let mut reader = Reader::new(Some(secret.mark_key()));
+        if name.is_none() {
+            reader.prompt(&mut pty).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+        let (told, cwd) = reader.run(&mut pty, LINE).await;
+        println!("{name:?} visit {visit}: {told:?} directory {cwd:?}");
+        assert_eq!(told.as_deref(), Some(LINE));
+        assert_eq!(cwd, ("/".to_owned(), true));
+        if name.is_some() {
+            kept = Some(secret);
+        }
+        pty.handle.close().await.expect("close");
+    }
+}

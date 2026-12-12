@@ -18,6 +18,7 @@
 - **The prompt box has the shell's line and nothing else:** the line a search has found instead of a mix of both, the whole of a command that wraps, and no longer the clock that some prompts have at the right edge.
 - **What is typed ahead stays hidden:** on a slow connection a password typed right after Enter could appear in the prompt box.
 - **Running a command scrolls down to it.**
+- **The shell says which command ran, and proves that it is the shell:** Tethra read the command off the screen, which went wrong for lines that wrap, come out of the history or are completed, and a file shown with `cat` could make up commands, their results and the directory. zsh and bash now send the exact line with every message signed, in local tabs and on hosts, with and without tmux, also in a tab that comes back to its session. Where a shell cannot do that, a block offers nothing that would need the command.
 - **Insert and Re-run leave a command as it was:** `echo hi >copy.txt` arrived as `echo hi opy.txt`.
 - **Re-run cannot run several lines by itself:** in a shell that does not tell a paste from typing, such as the Mac's own bash, each line of the command ran as it arrived. The app now shows every line and asks first.
 - **Copy output takes all of it:** it stopped at the last 20,000 rows and did not say so. It also works while the command runs, and the app says how many lines it copied and whether older ones had already left the scrollback.

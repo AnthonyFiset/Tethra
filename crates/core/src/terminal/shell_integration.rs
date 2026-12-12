@@ -3,6 +3,7 @@
 //! Scripts are pure data. Local temp-file wrapping lives in the desktop shell
 //! (platform APIs are forbidden in `core`).
 
+use super::mark_key::MARK_KEY_PLACEHOLDER;
 use super::shell_startup::{BASH_BOOTSTRAP_RCFILE, ZSH_BOOTSTRAP_ZSHENV};
 
 /// The hook for bash: OSC 133 marks for prompts and commands, OSC 7 for the
@@ -24,11 +25,6 @@ done
 export PATH
 unset _tethra_p
 "#;
-
-/// What stands in a text for a host where the 64 digits of a session's secret
-/// go, always between single quotes. Whoever runs the text replaces every
-/// occurrence, with nothing when the session has no key.
-const MARK_KEY_PLACEHOLDER: &str = "__TETHRA_MARK_KEY__";
 
 /// A hook or start-up file as it travels to a host: without its comments. No
 /// line of those files is inside a string that goes over several lines and

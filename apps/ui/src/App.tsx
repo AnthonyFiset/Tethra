@@ -156,6 +156,7 @@ import {
   pasteTerminalText,
   persistProjectScrollback,
   resetTerminal,
+  noteShellPlace,
   restoreProjectScrollback,
   selectAllInTerminal,
   writeTerminal,
@@ -897,6 +898,8 @@ function Workspace({
         ) {
           applyPtyAttention(sessionId, { state: "running" }, "activity");
         }
+      } else if (event.kind === "cwd" || event.kind === "branch") {
+        noteShellPlace(sessionId, event);
       } else if (event.kind === "attention") {
         // Waiting banner + desktop notify share this path. Ignore silence —
         // only BEL / OSC 9 / OSC 777 (sources bel|osc) arm waiting.

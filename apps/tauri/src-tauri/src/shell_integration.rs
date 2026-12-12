@@ -12,6 +12,8 @@ use platform::ShellSpec;
 use ssh_client_core::terminal::{HookShell, LocalShellPlan, local_shell_plan};
 use uuid::Uuid;
 
+use crate::session_cmds::secret_variable;
+
 /// Wrap a local [`ShellSpec`] so that the shell loads the app's hook.
 ///
 /// A shell without a hook (`sh`, `fish`) is started as asked, and so is any
@@ -72,13 +74,15 @@ fn prepare(
         .transpose()?;
     let login = spec.args.iter().any(|arg| arg == "-l" || arg == "--login");
     let dir_text = text(dir.clone().into_os_string())?;
-    let plan = local_shell_plan(shell, &dir_text, zdotdir.as_deref(), login);
+    let mut plan = local_shell_plan(shell, &dir_text, zdotdir.as_deref(), login);
 
     private_directory(&app_dir, OpenToOthers::Close)?;
     private_directory(&dir, OpenToOthers::Refuse)?;
     for (name, content) in &plan.files {
         private_file(&dir, name, content)?;
     }
+    // Only now: these files take it out of the shell's environment again.
+    plan.env.extend(secret_variable(shell, &plan.files));
     Ok(plan)
 }
 
