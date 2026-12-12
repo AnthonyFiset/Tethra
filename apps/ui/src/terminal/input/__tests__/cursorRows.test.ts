@@ -93,10 +93,21 @@ test("a character that is two columns wide leaves no blank where the line wraps"
   assert.equal(cursorLine(terminal, 0)?.rows, 2);
   assert.equal(cursorLine(terminal, 0)?.text, "% echo aaaaaaaaaaaa漢字");
   // Nor does one that did fit, and a blank that was typed there stays.
-  const fits = await open(t, "% echo aaaaaaaaaaa漢字");
-  assert.equal(cursorLine(fits, 0)?.text, "% echo aaaaaaaaaaa漢字");
+  for (const wrap of ["", SHELLS.bash, SHELLS.zsh]) {
+    const fits = await open(t, `% echo aaaaaaaaaaa漢${wrap}字`);
+    const line = { rows: 2, text: "% echo aaaaaaaaaaa漢字", behind: "" };
+    assert.deepEqual(cursorLine(fits, 0), line);
+  }
   const typed = await open(t, "% echo aaaaaaaaaaaa b");
   assert.equal(cursorLine(typed, 0)?.text, "% echo aaaaaaaaaaaa b");
+  // Both shells fill that column with a blank, zsh with one in reverse video.
+  for (const output of ["\x1b[7m \x1b[27m漢\x1b[K字", " \x1b[K漢\r漢字"]) {
+    const filled = await open(t, `% echo aaaaaaaaaaaa${output}`);
+    assert.equal(cursorLine(filled, 0)?.text, "% echo aaaaaaaaaaaa漢字");
+  }
+  // zsh takes the mark of a wrapped row off when the blank is the line's own.
+  const own = await open(t, "% echo aaaaaaaaaaaa  \r\x1b[K漢字");
+  assert.equal(cursorLine(own, 0)?.text, "% echo aaaaaaaaaaaa 漢字");
 });
 
 test("a line that goes on and on is not followed to its end", async (t) => {

@@ -105,12 +105,17 @@ export function mayGoOn(terminal: Terminal, y: number): boolean {
   return isFullRow(terminal, y) && !text.endsWith("  ");
 }
 
-/** A character that is two columns wide and did not fit has left the last one empty. */
+/**
+ * A character that is two columns wide did not fit into the last one of the row.
+ * The terminal leaves that column empty, and the shells fill it with a blank.
+ * When the blank was typed there, zsh takes the mark of a wrapped row off.
+ */
 function leavesLastColumn(terminal: Terminal, y: number): boolean {
   const buffer = terminal.buffer.active;
   const last = buffer.getLine(y)?.getCell(terminal.cols - 1);
-  if (!buffer.getLine(y + 1)?.isWrapped || !last) return false;
-  return last.getWidth() === 1 && last.getChars() === "";
+  const next = buffer.getLine(y + 1);
+  if (!last || !next?.isWrapped || last.getWidth() !== 1) return false;
+  return last.getChars() === "" || (last.getChars() === " " && next.getCell(0)?.getWidth() === 2);
 }
 
 /** How many rows above the cursor's row its line begins. */
