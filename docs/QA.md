@@ -19,6 +19,12 @@ bash login shell — an Ubuntu-VPS stand-in) and runs:
   - persistence: shell + environment survive disconnect/reattach; session
     is version-stamped (`@tethra_iv`)
   - migration: sessions from pre-passthrough builds are replaced on attach
+  - `listed_program_output_survives_through_ssh_tmux`: the output of a command
+    named like a full-screen program survives the next prompt, also after an
+    alternate-screen program ran in the pane
+  - `program_killed_in_the_alternate_screen_is_recovered_through_ssh_tmux`: a
+    program killed in the alternate screen leaves the pane on the normal
+    screen, with the earlier output
   - keystroke echo latency through ssh+tmux (median must stay < 250ms
     locally; observed ~1ms — catches pipeline stalls)
 - `crates/core/tests/ssh_integration.rs` (exec, pty, sftp, host keys)
@@ -27,6 +33,19 @@ CI runs this script too, in the `terminal-qa` job of
 `.github/workflows/ci.yml`. Until that job has proven itself on GitHub's
 runners, a failure there does not fail the workflow: run the script locally
 before shipping a terminal change.
+
+The shell hooks have a suite of their own that needs no Docker:
+
+```bash
+cargo test -p core --test shell_local
+```
+
+It runs the hooks in real zsh and bash on a local pty, directly and inside a
+private tmux server, and reads what reaches the terminal between a command's
+output and the next prompt. **Required for any change to the hooks.**
+`scripts/ci-check.sh` and CI run it too (step `test-shells`); there a shell that
+is not installed is a failure, where the command above skips its tests and
+says so.
 
 ## 1a. Real Mac app drive (WKWebView + tmux + PTY truth) — REQUIRED for TUI/agent work
 
@@ -133,12 +152,19 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    typed, also when `clear` has disposed the block markers and the mirror
    falls back to the cursor row. Checks `box-mirror`, `screen-text`;
    scenarios `qa1-clear-then-type-*` (zsh and bash, alone and inside tmux).
-2. **No uncovered raw prompt rows**: every row of a finished or idle prompt
-   that still has text is under a header or a cover that is opaque: one the
-   prompt can be read through covers nothing. The prompt rows are taken from
-   where the shell's marks landed, not from a pattern. Check
+2. **Covers follow the shell's marks, never a row's text**: every row of a
+   finished or idle prompt that still has text is under a header or a cover
+   that is opaque (one the prompt can be read through covers nothing), and
+   no row without a mark has anything opaque over it. The prompt rows are
+   taken from where the shell's marks landed, not from a pattern. Check
    `no-raw-prompt`, which nearly every scenario names
-   (`node scripts/replay.mjs show <name>` prints a scenario's checks).
+   (`node scripts/replay.mjs show <name>` prints a scenario's checks), and
+   check `no-output-cover`; scenarios `prompt-lookalike-output-*`. Not
+   recorded yet, so by hand: a nested shell that sends no marks
+   (`PS1='root@web1:~# ' bash --norc`, three commands, `exit`). Every such
+   row stays readable, also the second time, after the outer shell has run
+   one of the same commands (for example `ls`) and more than a screen of
+   output has scrolled that row away.
 3. **The audit runs mid-stream and at the end**: finished blocks are in
    order, each sits on a prompt of the recording whose command has ended,
    every ended command has its block, no phase is left queued, and "a
@@ -161,6 +187,15 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    typed on is the active header showing its mark alone, never the typed
    text and never a finished block's header. Check `cursor-row`; scenarios
    `qa8-retype-*`.
+9. **Output stays, whatever the program is called**: a program whose name
+   sounds full-screen but which prints inline keeps its rows. Not recorded
+   yet: feed A+B+PS1, the echo of `top -l 1`, C, six plain rows, D;0 and a
+   fresh A+B+PS1. The command row and all six rows are in the buffer after
+   the second prompt. (0.5.1 went by the name and erased them.)
+10. **A program killed in the alternate screen**: not recorded yet: feed C,
+    `ESC[?1049h` and a frame, then, with no `ESC[?1049l`, D;137 and a fresh
+    prompt. `__tethraDev.term(sid).buffer.active.type` is `normal` after that
+    prompt, and the output from before the program is still there.
 
 Three more checks came out of building the corpus. `keys-sent`: what the UI
 sends to the shell for each key is what the recording was made with (Enter
@@ -187,11 +222,11 @@ edit that turns its scenario into a guard (take the check out of
 
 | Id | Defect | Scenario |
 |---|---|---|
-| `blocks-D1` | Output rows that look like a prompt (`root@web1:~# apt update` in a file) are painted blank while the shell is idle | `prompt-lookalike-output-zsh`, `-bash` |
 | `blocks-D2` | A prompt that the shell builds by command substitution leaks into the input box and into block labels | `gitprompt-labels-zsh` |
 | `blocks-D3` | A command that wraps onto a second row: the input box and the block's label show the second row only, the block has no header and that row stays uncovered | `wrapped-command-zsh` |
 | `blocks-D4` | The text of a right-hand prompt (a clock) is mirrored into the input box and into block labels | `rprompt-clock-zsh` |
 | `blocks-D5` | A command typed over two lines: its block is labelled with the first line, and the block of the next command with the second | `loop-multiline-zsh` |
+| `blocks-D6` | The first row of a prompt of two rows stays readable above the block's header | `multiline-prompt-zsh`, `-bash` |
 
 ### Recording
 
@@ -281,6 +316,12 @@ for (let i = 0; i < raw.length; i += 1024) {
   window.__tethraFeedB64(btoa(raw.slice(i, i + 1024)));
 }
 ```
+
+The mock reads marks with the fixed test key of
+`crates/core/tests/data/shell_marks_vectors.json`. A transcript recorded with
+another key replays like one from a shell without our integration: block
+events without the command's text, directory and branch unverified, no line
+reports.
 
 Preload the submitted commands with `__tethraNoteCmd(sid, cmd)` (that
 stands in for the input box) and feed at full speed, with no delays: burst

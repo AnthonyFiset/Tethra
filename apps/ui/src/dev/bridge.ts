@@ -18,6 +18,8 @@ import {
   getBlockChromeSnapshot,
   sessionScreenApp,
 } from "../terminal/blocks";
+import { getNotices } from "../terminal/notices";
+import { appearanceDebugState } from "../terminal/theme";
 import { installReplayHooks } from "./hooks";
 
 const PORT = 47811;
@@ -129,6 +131,10 @@ const devApi = {
   snapshot: termSnapshot,
   blocks: debugBlockState,
   chrome: getBlockChromeSnapshot,
+  /** The notices on show in a session's corner, oldest first. */
+  notices: getNotices,
+  /** The theme in use, whether the document has it, and how many terminals follow it. */
+  appearance: appearanceDebugState,
   /**
    * Dispatch a keyboard event the way a user keypress reaches the app —
    * to the focused element, with keyCode set (xterm keys off keyCode for

@@ -1,0 +1,570 @@
+//! Commands for the session as a whole rather than one terminal's bytes:
+//! telling the vault that a person is using the app, and asking a host what
+//! the pane behind a terminal is doing.
+
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use ssh_client_core::ssh::ExecResult;
+use ssh_client_core::vault::Vault;
+use tauri::State;
+
+use crate::mux::{PaneReport, PaneState, PaneStateDto, mux_pane_state_script, parse_pane_state};
+use crate::{AppState, parse_uuid};
+
+/// How often, at most, user activity is passed on to the vault. The shortest
+/// idle lock a user can set is 60 s, so a report this stale never locks the
+/// vault under someone who is still there.
+const ACTIVITY_FORWARD_INTERVAL: Duration = Duration::from_secs(5);
+
+static ACTIVITY: LazyLock<ActivityClock> =
+    LazyLock::new(|| ActivityClock::new(ACTIVITY_FORWARD_INTERVAL));
+
+/// Thins user activity out before it reaches the vault.
+///
+/// Activity arrives at the rate of input events (a held key, a scroll) and
+/// from every window. Each report that reaches the vault takes its state
+/// lock, the one every key use waits on, so all but one per interval stop at
+/// an atomic compare.
+struct ActivityClock {
+    started: Instant,
+    interval: Duration,
+    /// When activity was last passed on: milliseconds since `started`, plus
+    /// one. Zero means never.
+    passed_on: AtomicU64,
+}
+
+impl ActivityClock {
+    fn new(interval: Duration) -> Self {
+        Self {
+            started: Instant::now(),
+            interval,
+            passed_on: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether activity seen at `now` (time since this clock started) is
+    /// passed on: the first report always, later ones once the interval has
+    /// gone by. Of several reports racing each other exactly one is.
+    fn due(&self, now: Duration) -> bool {
+        let stamp = millis(now).saturating_add(1);
+        let interval = millis(self.interval);
+        self.passed_on
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+                (last == 0 || stamp.saturating_sub(last) >= interval).then_some(stamp)
+            })
+            .is_ok()
+    }
+
+    async fn note(&self, vault: &Vault) {
+        if self.due(self.started.elapsed()) {
+            // A locked vault ignores activity, and whether it was locked is
+            // nothing the reporter needs to know.
+            let _ = vault.note_activity().await;
+        }
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Tell the vault that a person just used the app: a key press, a click, a
+/// scroll or a paste. Cheap enough to call for every such event.
+///
+/// Only code that receives the person's own input events may call this. A
+/// path that writes to a PTY must not: the terminal's answers to a program
+/// (cursor position, device attributes, focus and mouse reports) are written
+/// the same way as keys, and a program that asks every few seconds would hold
+/// the vault open with nobody there. Output and background work are not
+/// activity either.
+pub(crate) async fn note_user_activity(vault: &Vault) {
+    ACTIVITY.note(vault).await;
+}
+
+/// A window saw a trusted key press, click, scroll or paste. Restarts the
+/// vault's idle timer; does nothing while the vault is locked and never
+/// unlocks it.
+#[tauri::command]
+pub async fn vault_note_activity(state: State<'_, AppState>) -> Result<(), String> {
+    note_user_activity(state.repo.vault()).await;
+    Ok(())
+}
+
+/// How long a host gets to say what a pane is doing. One that is there at all
+/// answers in a few hundredths of a second.
+const PANE_STATE_LIMIT: Duration = Duration::from_secs(2);
+
+/// What the tmux pane behind an open SSH terminal is doing: waiting at its
+/// prompt, running a program, showing a full-screen one. A tab that has just
+/// reattached asks once, so that it can set itself up without typing anything
+/// into the pane.
+///
+/// The question travels on the terminal's own connection, beside its PTY.
+/// Whatever keeps the host from answering (no tmux, a server that allows one
+/// channel, a timeout) comes back as `unknown`, never as a guess.
+#[tauri::command]
+pub async fn mux_pane_state(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<PaneStateDto, String> {
+    // First of all: once the vault is locked nothing may reach a host.
+    crate::ensure_vault_unlocked(&state).await?;
+    let id = parse_uuid(&session_id, "session")?;
+    // Take what the question needs and let go of the map: every keystroke of
+    // every terminal waits for the same lock.
+    let asked = {
+        let sessions = state.sessions.lock().await;
+        sessions
+            .get(&id)
+            .map(|handle| (handle.side_exec(), handle.mux_session().map(str::to_owned)))
+    };
+    let Some((side, name)) = asked else {
+        // A local terminal has no host to ask.
+        if state.local_sessions.lock().await.contains_key(&id) {
+            return Ok(PaneReport::bare(PaneState::Unknown).dto());
+        }
+        return Err("session not found".into());
+    };
+    let report = pane_report(name.as_deref(), |script, limit| async move {
+        side.exec(&script, limit).await
+    });
+    Ok(report.await.dto())
+}
+
+/// What the pane of the tmux session `name` is doing. `run` puts the question
+/// to the host: it is given the script and how long the host has to answer.
+async fn pane_report<Run, Answer>(name: Option<&str>, run: Run) -> PaneReport
+where
+    Run: FnOnce(String, Duration) -> Answer,
+    Answer: Future<Output = ssh_client_core::Result<ExecResult>>,
+{
+    let unknown = PaneReport::bare(PaneState::Unknown);
+    // A terminal that was not opened in tmux has no pane to ask about.
+    let Some(name) = name else {
+        return unknown;
+    };
+    let Ok(script) = mux_pane_state_script(name) else {
+        return unknown;
+    };
+    match run(script, PANE_STATE_LIMIT).await {
+        Ok(answer) => parse_pane_state(&String::from_utf8_lossy(&answer.stdout)),
+        Err(_) => unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    use platform_desktop::{FixedAppPaths, MemorySecretStore};
+    use ssh_client_core::model::SecretString;
+    use uuid::Uuid;
+
+    use super::*;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn activity_is_passed_on_once_per_interval() {
+        let clock = ActivityClock::new(5 * SECOND);
+
+        // A key held from the moment the app starts: one report per 30 ms for
+        // a minute.
+        let mut passed_on = Vec::new();
+        for step in 0..2000u32 {
+            let now = step * Duration::from_millis(30);
+            if clock.due(now) {
+                passed_on.push(now.as_millis());
+            }
+        }
+        assert_eq!(
+            passed_on,
+            [
+                0, 5010, 10020, 15030, 20040, 25050, 30060, 35070, 40080, 45090, 50100, 55110
+            ]
+        );
+
+        // Then nothing for a while: the next report goes straight through.
+        assert!(clock.due(10 * 60 * SECOND));
+        assert!(!clock.due(10 * 60 * SECOND + 4999 * Duration::from_millis(1)));
+        assert!(clock.due(10 * 60 * SECOND + 5 * SECOND));
+    }
+
+    #[test]
+    fn a_report_that_lost_a_race_is_not_passed_on_late() {
+        let clock = ActivityClock::new(5 * SECOND);
+        assert!(clock.due(20 * SECOND));
+        // Read its time before the report above, ran after it.
+        assert!(!clock.due(19 * SECOND));
+        assert!(!clock.due(24 * SECOND));
+        assert!(clock.due(25 * SECOND));
+    }
+
+    #[test]
+    fn reports_from_many_threads_at_once_are_passed_on_once() {
+        let clock = ActivityClock::new(5 * SECOND);
+        let passed_on = AtomicUsize::new(0);
+        for round in 0..200u32 {
+            let now = round * 5 * SECOND;
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        if clock.due(now) {
+                            passed_on.fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+        }
+        assert_eq!(passed_on.load(Ordering::Relaxed), 200);
+    }
+
+    /// A directory for one test's vault, removed when the test ends.
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("tethra-activity-{}", Uuid::now_v7()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The whole path a reported key press takes on this side of the IPC
+    /// boundary, against a real vault and its real clock: while reports keep
+    /// coming the vault outlives its idle timeout several times over, and
+    /// once they stop it locks.
+    #[tokio::test]
+    async fn reported_activity_keeps_a_real_vault_unlocked() {
+        const IDLE: Duration = Duration::from_millis(600);
+        const PACE: Duration = Duration::from_millis(100);
+
+        let scratch = ScratchDir::new();
+        let vault = Vault::open_with_idle(
+            Arc::new(FixedAppPaths {
+                data: scratch.0.join("data"),
+                cache: scratch.0.join("cache"),
+            }),
+            Arc::new(MemorySecretStore::default()),
+            IDLE,
+        )
+        .unwrap();
+        let password = SecretString::new("activity");
+        vault.create(&password, false).await.unwrap();
+        let clock = ActivityClock::new(Duration::from_millis(10));
+
+        // Report activity every 100 ms for three idle timeouts. This runs in
+        // real time, so a machine that stalls for longer than the timeout
+        // between two reports proves nothing either way: such a run is
+        // thrown away and repeated.
+        let mut kept_pace = false;
+        for _attempt in 0..5 {
+            let mut previous = Instant::now();
+            if !vault.note_activity().await.unwrap() {
+                vault.unlock(&password).await.unwrap();
+                continue;
+            }
+            let mut longest_gap = Duration::ZERO;
+            for _ in 0..18 {
+                tokio::time::sleep(PACE).await;
+                longest_gap = longest_gap.max(previous.elapsed());
+                previous = Instant::now();
+                clock.note(&vault).await;
+            }
+            let unlocked = vault.is_unlocked().await.unwrap();
+            longest_gap = longest_gap.max(previous.elapsed());
+            // Two neighbouring gaps under half the timeout each cannot hide a
+            // stall as long as the timeout.
+            if longest_gap < IDLE / 2 {
+                assert!(
+                    unlocked,
+                    "the vault locked although activity was reported every {PACE:?}"
+                );
+                kept_pace = true;
+                break;
+            }
+        }
+        assert!(kept_pace, "this machine never kept the pace the test needs");
+
+        tokio::time::sleep(IDLE + PACE).await;
+        assert!(
+            !vault.is_unlocked().await.unwrap(),
+            "the vault must lock once the reports stop"
+        );
+    }
+
+    /// Once the vault is locked nothing may reach a host: the pane-state
+    /// command looks at the vault before it looks at a session or builds
+    /// anything to run.
+    #[test]
+    fn the_pane_state_command_checks_the_lock_before_anything_else() {
+        let body = between(
+            include_str!("session_cmds.rs"),
+            "pub async fn mux_pane_state(",
+            "\n}\n",
+        );
+        let checked = body
+            .find("crate::ensure_vault_unlocked(&state).await?;")
+            .expect("the command no longer checks that the vault is unlocked");
+        for step in [
+            "parse_uuid(",
+            "state.sessions",
+            "state.local_sessions",
+            "side_exec()",
+            "pane_report(",
+        ] {
+            let at = body
+                .find(step)
+                .unwrap_or_else(|| panic!("`{step}` not found: point this check at its new place"));
+            assert!(checked < at, "`{step}` comes before the vault is checked");
+        }
+    }
+
+    /// Asking about a pane is not a person using the app. A tab asks by itself
+    /// after a reattach, and anything that asks again later, on a paste or on
+    /// a timer, must not hold the vault open by doing so.
+    #[test]
+    fn asking_about_a_pane_reports_no_activity() {
+        let source = include_str!("session_cmds.rs");
+        let command = between(source, "pub async fn mux_pane_state(", "\n}\n");
+        let report = between(source, "async fn pane_report<", "\n}\n");
+        assert_no_reporter(command, "mux_pane_state");
+        assert_no_reporter(report, "pane_report");
+    }
+
+    /// What a host said about bash waiting at its prompt.
+    const AT_PROMPT: &str = "tethra-pane|ok|shell|hooks\n\
+        8267|0|5|0|80|24|0|1796936561|0|0|0|0\n\
+        bash\n\
+        /home/qa\n\
+        tethra-pane|end\n";
+
+    fn said(stdout: &str, exit_code: u32) -> ssh_client_core::Result<ExecResult> {
+        Ok(ExecResult {
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+            exit_code,
+        })
+    }
+
+    #[tokio::test]
+    async fn the_host_is_asked_once_with_the_script_for_that_session_and_two_seconds() {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let report = pane_report(Some("tethra-ab12cd34"), |script, limit| {
+            asked.lock().unwrap().push((script, limit));
+            async { said(AT_PROMPT, 0) }
+        })
+        .await;
+
+        assert_eq!(report, parse_pane_state(AT_PROMPT));
+        assert_eq!(
+            serde_json::to_value(report.dto()).unwrap()["state"],
+            "prompt"
+        );
+        let script = mux_pane_state_script("tethra-ab12cd34").unwrap();
+        assert_eq!(*asked.lock().unwrap(), [(script, Duration::from_secs(2))]);
+    }
+
+    /// A terminal that was not opened in tmux, and a name no terminal can
+    /// have been opened with, are answered without a word to the host.
+    #[tokio::test]
+    async fn nothing_is_run_for_a_terminal_without_a_tmux_session() {
+        for name in [None, Some(""), Some("x'; touch pwned; '"), Some("a:b")] {
+            let asked = AtomicUsize::new(0);
+            let report = pane_report(name, |_script, _limit| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                async { said(AT_PROMPT, 0) }
+            })
+            .await;
+
+            assert_eq!(report, PaneReport::bare(PaneState::Unknown), "{name:?}");
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "{name:?} reached the host");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_does_not_answer_is_unknown_and_not_an_error() {
+        let unknown = PaneReport::bare(PaneState::Unknown);
+        let failures = [
+            ssh_client_core::Error::Ssh("remote command timed out".into()),
+            ssh_client_core::Error::ChannelClosed,
+            ssh_client_core::Error::SessionClosed,
+        ];
+        for failure in failures {
+            let report = pane_report(Some("tethra-ab12cd34"), |_, _| async { Err(failure) });
+            assert_eq!(report.await, unknown);
+        }
+        // A host that ran something else: its login shell had no `command`,
+        // or printed an error and gave up.
+        for (stdout, exit_code) in [("", 127), ("sh: command: not found\n", 127), ("", 0)] {
+            let report = pane_report(Some("tethra-ab12cd34"), |_, _| async move {
+                said(stdout, exit_code)
+            });
+            assert_eq!(report.await, unknown, "{stdout:?}");
+        }
+    }
+
+    /// A vault whose idle time is up locks by itself, but nobody is told: the
+    /// app closes the sessions when it next looks. Under the shortest idle
+    /// lock there is, that has to be soon after it, not half a lock later.
+    #[test]
+    fn the_app_looks_for_a_lock_often_enough_for_the_shortest_one() {
+        let scratch = ScratchDir::new();
+        let vault = Vault::open_with_idle(
+            Arc::new(FixedAppPaths {
+                data: scratch.0.join("data"),
+                cache: scratch.0.join("cache"),
+            }),
+            Arc::new(MemorySecretStore::default()),
+            10 * 60 * SECOND,
+        )
+        .unwrap();
+        vault.set_idle_timeout_secs(1);
+        let shortest = vault.idle_timeout();
+        assert!(
+            crate::IDLE_CHECK * 10 <= shortest,
+            "sessions stay open for up to {:?} after a lock that came after {shortest:?}",
+            crate::IDLE_CHECK
+        );
+    }
+
+    /// Bytes reach a PTY from two places: the `terminal_input` command and
+    /// the native view's input queue. Keys travel there, and so does every
+    /// answer the terminal gives a program. Neither place may report activity.
+    #[test]
+    fn pty_write_paths_do_not_report_activity() {
+        let command = between(include_str!("lib.rs"), "async fn terminal_input(", "\n}\n");
+        let native_queue = between(
+            include_str!("native_terminal.rs"),
+            "NativeTerminalEvent::Input {",
+            "NativeTerminalEvent::Resize {",
+        );
+        for (place, source) in [
+            ("terminal_input", command),
+            ("the native input queue", native_queue),
+        ] {
+            for reporter in ["note_user_activity", "note_activity", "ActivityClock"] {
+                assert!(
+                    !source.contains(reporter),
+                    "{place} calls {reporter}: terminal replies are written there too, so a \
+                     program that prints a query every few seconds would keep the vault unlocked"
+                );
+            }
+        }
+    }
+
+    /// Reporting activity is for the handler of a person's own key press,
+    /// click, scroll or paste, and for nothing else in this crate. A helper
+    /// that `terminal_input` calls, the output pump, a transfer and a timer
+    /// all run with nobody there, so no other source file names a reporter.
+    /// The glue for the native view may, in one place: the arm for the event
+    /// the view sends on the person's own input, calling the reporter by its
+    /// full path. The view sends no such event yet, and `UserActivity` is the
+    /// name accepted for it. No other arm may: bytes for the PTY, a change of
+    /// size or focus and what a program printed come without a key being
+    /// pressed, and an action the person picks comes with a key or a click
+    /// that `UserActivity` has reported already.
+    #[test]
+    fn only_the_handler_of_a_persons_input_reports_activity() {
+        const PERSONS_INPUT: [&str; 1] = ["UserActivity"];
+
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut read = Vec::new();
+        for path in rust_sources(&src) {
+            let name = path.strip_prefix(&src).unwrap().to_string_lossy();
+            let source = std::fs::read_to_string(&path).unwrap();
+            match &*name {
+                // Defines the reporters.
+                "session_cmds.rs" => {}
+                "native_terminal.rs" => {
+                    let mut pieces = source.split("NativeTerminalEvent::");
+                    assert_no_reporter(pieces.next().unwrap_or_default(), &name);
+                    for piece in pieces {
+                        let (arm, rest) = arm_and_rest(piece);
+                        let event: String =
+                            arm.chars().take_while(|c| c.is_alphanumeric()).collect();
+                        if !PERSONS_INPUT.contains(&event.as_str()) {
+                            assert_no_reporter(arm, &format!("the native view's {event} event"));
+                        }
+                        assert_no_reporter(rest, &name);
+                    }
+                }
+                _ => {
+                    // Registering the command is not calling it.
+                    let source = source.replace("session_cmds::vault_note_activity,", "");
+                    assert_no_reporter(&source, &name);
+                }
+            }
+            read.push(name.into_owned());
+        }
+        for file in ["lib.rs", "native_terminal.rs", "session_cmds.rs"] {
+            assert!(
+                read.iter().any(|name| name == file),
+                "{file} was not read: point this check at the crate's sources"
+            );
+        }
+    }
+
+    fn assert_no_reporter(source: &str, place: &str) {
+        for reporter in ["note_user_activity", "note_activity", "ActivityClock"] {
+            assert!(
+                !source.contains(reporter),
+                "{place} names {reporter}. Activity is a person's own key press, click, scroll \
+                 or paste, reported by the handler of that event and by nothing else: whatever \
+                 happens without one would keep the vault unlocked with nobody there"
+            );
+        }
+    }
+
+    /// Splits the text after an event's name into the match arm it opens and
+    /// what follows that arm. The arms of the handler start eight spaces in,
+    /// so an arm ends before the first line that starts further out.
+    fn arm_and_rest(piece: &str) -> (&str, &str) {
+        const ARM_INDENT: usize = 8;
+        let mut end = 0;
+        for (index, line) in piece.split_inclusive('\n').enumerate() {
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            if index > 0 && indent < ARM_INDENT && !line.trim().is_empty() {
+                break;
+            }
+            end += line.len();
+        }
+        piece.split_at(end)
+    }
+
+    /// Every `.rs` file under `dir`.
+    fn rust_sources(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(rust_sources(&path));
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    /// The text from `start` up to the next `end`. Panics when either is
+    /// missing, so a check built on it cannot pass by looking at nothing.
+    fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+        let from = source
+            .find(start)
+            .unwrap_or_else(|| panic!("`{start}` not found: point this check at its new place"));
+        let length = source[from..]
+            .find(end)
+            .unwrap_or_else(|| panic!("`{end}` not found after `{start}`"));
+        &source[from..from + length]
+    }
+}

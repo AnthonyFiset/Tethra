@@ -1,7 +1,7 @@
 //! Session manager: connect, authenticate, open PTY / exec / SFTP.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,7 +9,7 @@ use bytes::Bytes;
 use russh::client::Handle;
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
 use russh::{Channel, ChannelMsg, Disconnect, Pty};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
 use super::agent_forward::{AgentForwardStatus, LocalAgentEndpoint};
@@ -168,6 +168,50 @@ enum PtyCommand {
 pub struct PtyHandle {
     cmds: mpsc::Sender<PtyCommand>,
     reader: Option<tokio::task::JoinHandle<()>>,
+    side: PtyExec,
+    mux_session: Option<String>,
+}
+
+/// Runs commands beside a live PTY on the connection the PTY already uses: a
+/// second channel, no new login.
+///
+/// It is cheap to clone and does not borrow the [`PtyHandle`] it came from, so
+/// a caller that keeps its handles behind a lock can take one, release the
+/// lock, and only then wait for the remote command. It keeps neither the
+/// connection nor the PTY open: once the PTY has ended, every call fails.
+#[derive(Clone)]
+pub struct PtyExec {
+    host_id: Uuid,
+    gate: Arc<dyn ApprovalGate>,
+    /// Weak: the PTY's reader task owns the connection and hands it to the
+    /// pool when the PTY ends.
+    session: Weak<Handle<ClientHandler>>,
+    /// Weak: a clone of the sender would keep the PTY's command queue open
+    /// after its handle is dropped, and the PTY would never be closed.
+    pty: mpsc::WeakSender<PtyCommand>,
+}
+
+impl PtyExec {
+    /// Run `command` without a terminal and collect what it prints. Gives up
+    /// after `limit`, and before that on a command that has printed more than
+    /// 16 MB. Only the channel this call opened is ever closed; the PTY and the
+    /// connection are left as they are, whatever happens.
+    pub async fn exec(&self, command: &str, limit: Duration) -> Result<ExecResult> {
+        self.gate
+            .approve(&Action::Exec {
+                host_id: self.host_id,
+                command: command.to_string(),
+            })
+            .await?;
+        let pty_is_live = self.pty.upgrade().is_some_and(|pty| !pty.is_closed());
+        if !pty_is_live {
+            return Err(Error::ChannelClosed);
+        }
+        let Some(session) = self.session.upgrade() else {
+            return Err(Error::SessionClosed);
+        };
+        exec_on(session, command, limit).await
+    }
 }
 
 /// Result of [`SessionManager::open_pty`].
@@ -200,6 +244,24 @@ impl PtyHandle {
             let _ = reader.await;
         }
         Ok(())
+    }
+
+    /// The tmux session this PTY was asked to run in, when it was opened by
+    /// name. A host without tmux runs a plain shell under the same name.
+    pub fn mux_session(&self) -> Option<&str> {
+        self.mux_session.as_deref()
+    }
+
+    /// Something that runs commands beside this PTY and can be used after a
+    /// borrow of the handle has ended. See [`PtyExec`].
+    pub fn side_exec(&self) -> PtyExec {
+        self.side.clone()
+    }
+
+    /// Run `command` without a terminal on the connection this PTY already
+    /// uses. See [`PtyExec::exec`].
+    pub async fn exec(&self, command: &str, limit: Duration) -> Result<ExecResult> {
+        self.side.exec(command, limit).await
     }
 }
 
@@ -368,6 +430,12 @@ impl SessionManager {
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<PtyCommand>(32);
         let (out_tx, out_rx) = mpsc::channel::<Bytes>(256);
         let pool = Arc::clone(&self.pool);
+        let side = PtyExec {
+            host_id,
+            gate: Arc::clone(&self.gate),
+            session: Arc::downgrade(&session),
+            pty: cmd_tx.downgrade(),
+        };
 
         let reader = tokio::spawn(async move {
             // Handle stays alive (Arc) while the channel runs — do not disconnect
@@ -381,6 +449,8 @@ impl SessionManager {
             handle: PtyHandle {
                 cmds: cmd_tx,
                 reader: Some(reader),
+                side,
+                mux_session: mux_session.map(str::to_owned),
             },
             output: out_rx,
             agent_forward: agent_status,
@@ -457,36 +527,13 @@ impl SessionManager {
         let session = self.connect(host_id, None).await?;
         let mut channel = session.channel_open_session().await?;
         channel.exec(true, cmd).await?;
-
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut exit_code = None;
-
-        loop {
-            match channel.wait().await {
-                Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
-                Some(ChannelMsg::ExtendedData { data, .. }) => stderr.extend_from_slice(&data),
-                Some(ChannelMsg::ExitStatus { exit_status }) => {
-                    exit_code = Some(exit_status);
-                    // Keep draining until EOF so we don't miss trailing data.
-                }
-                Some(ChannelMsg::Eof) if exit_code.is_some() => break,
-                Some(ChannelMsg::Eof) => {}
-                None => break,
-                _ => {}
-            }
-        }
+        let result = collect_exec(&mut channel, usize::MAX).await;
 
         let _ = session
             .disconnect(Disconnect::ByApplication, "", "en")
             .await;
 
-        Ok(ExecResult {
-            stdout,
-            stderr,
-            exit_code: exit_code
-                .ok_or_else(|| Error::Ssh("remote command sent no exit status".into()))?,
-        })
+        result
     }
 
     pub async fn sftp(&self, host_id: Uuid) -> Result<SftpSession> {
@@ -620,6 +667,95 @@ fn pty_modes() -> [(Pty, u32); 7] {
     ]
 }
 
+/// The most a command beside a terminal may print. It answers a question of
+/// the app's, a few thousand rows of history at the longest, and the answer is
+/// held in memory, so a host that never stops printing is cut off.
+const SIDE_ANSWER_MAX: usize = 16 << 20;
+
+/// Read what a remote command prints until its channel ends, or until it has
+/// printed more than `most` bytes, which is an error.
+async fn collect_exec(
+    channel: &mut Channel<russh::client::Msg>,
+    most: usize,
+) -> Result<ExecResult> {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut exit_code = None;
+
+    loop {
+        if stdout.len() + stderr.len() > most {
+            return Err(Error::Ssh("remote command printed too much".into()));
+        }
+        match channel.wait().await {
+            Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
+            Some(ChannelMsg::ExtendedData { data, .. }) => stderr.extend_from_slice(&data),
+            Some(ChannelMsg::ExitStatus { exit_status }) => {
+                exit_code = Some(exit_status);
+                // Keep draining until EOF so we don't miss trailing data.
+            }
+            Some(ChannelMsg::Eof) if exit_code.is_some() => break,
+            Some(ChannelMsg::Eof) => {}
+            None => break,
+            _ => {}
+        }
+    }
+
+    Ok(ExecResult {
+        stdout,
+        stderr,
+        exit_code: exit_code
+            .ok_or_else(|| Error::Ssh("remote command sent no exit status".into()))?,
+    })
+}
+
+/// Run `command` on a channel of its own on `session`, for at most `limit`.
+/// One that prints more than [`SIDE_ANSWER_MAX`] fails before that.
+///
+/// A server allows only so many channels on a connection, so each one opened
+/// here has to be closed, also one the server grants only after the caller has
+/// given up. That can take as long as the server and the connection please.
+/// The channel therefore belongs to a task of its own, and the caller waits
+/// for the task's answer and for nothing else.
+async fn exec_on(
+    session: Arc<Handle<ClientHandler>>,
+    command: &str,
+    limit: Duration,
+) -> Result<ExecResult> {
+    let command = command.to_owned();
+    let (mut caller, answer) = oneshot::channel();
+    tokio::spawn(async move {
+        let mut channel = match session.channel_open_session().await {
+            Ok(channel) => channel,
+            Err(refused) => {
+                let _ = caller.send(Err(refused.into()));
+                return;
+            }
+        };
+        let outcome = tokio::select! {
+            biased;
+            () = caller.closed() => None,
+            outcome = async {
+                channel.exec(true, command).await?;
+                collect_exec(&mut channel, SIDE_ANSWER_MAX).await
+            } => Some(outcome),
+        };
+        if let Some(outcome) = outcome {
+            let _ = caller.send(outcome);
+        }
+        // Nobody reads the output any more. Should the server go on sending,
+        // the connection must not wait for a reader. Closing a channel the
+        // server has closed already does nothing.
+        let (output, channel) = channel.split();
+        drop(output);
+        let _ = channel.close().await;
+    });
+    match tokio::time::timeout(limit, answer).await {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(_gone)) => Err(Error::SessionClosed),
+        Err(_elapsed) => Err(Error::Ssh("remote command timed out".into())),
+    }
+}
+
 async fn run_pty_loop(
     mut channel: Channel<russh::client::Msg>,
     cmd_rx: &mut mpsc::Receiver<PtyCommand>,
@@ -727,4 +863,311 @@ pub fn private_key_appears_encrypted(key_bytes: &[u8]) -> bool {
     };
     let upper = text.to_ascii_uppercase();
     upper.contains("ENCRYPTED") || upper.contains("PROC-TYPE: 4,ENCRYPTED")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::super::AlwaysApprove;
+    use super::super::test_server::TestServer;
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    async fn open(manager: &SessionManager, host_id: Uuid, name: Option<&str>) -> PtyOpenResult {
+        manager
+            .open_pty_named(host_id, PtySize::new(80, 24), name)
+            .await
+            .expect("open a terminal")
+    }
+
+    /// The test server's terminal echoes: what goes in comes back.
+    async fn terminal_still_echoes(pty: &mut PtyOpenResult, text: &[u8]) {
+        pty.handle.write(text).await.expect("write to the terminal");
+        let mut seen = Vec::new();
+        while seen.len() < text.len() {
+            let chunk = tokio::time::timeout(LIMIT, pty.output.recv())
+                .await
+                .expect("the terminal answers in time")
+                .expect("the terminal is open");
+            seen.extend_from_slice(&chunk);
+        }
+        assert_eq!(seen, text);
+    }
+
+    #[tokio::test]
+    async fn a_command_beside_a_terminal_runs_on_the_terminals_connection() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+        let mut pty = open(&manager, host_id, Some("tethra-ab12cd34")).await;
+
+        let result = pty
+            .handle
+            .exec("printf out; printf err >&2; exit 7", LIMIT)
+            .await
+            .expect("the command runs");
+
+        assert_eq!(result.stdout, b"out");
+        assert_eq!(result.stderr, b"err");
+        assert_eq!(result.exit_code, 7);
+        // One login carried both: the terminal's channel and the command's.
+        assert_eq!(server.seen().logins(), 1);
+        assert_eq!(server.seen().channels(), 2);
+        terminal_still_echoes(&mut pty, b"still here").await;
+    }
+
+    /// The test server runs commands on this machine, so it must not do that
+    /// for whoever finds its port.
+    #[tokio::test]
+    async fn the_test_server_lets_in_only_the_clients_it_made() {
+        let server = TestServer::start().await;
+        let (stranger, host_id) = server.stranger().await;
+
+        let refused = stranger
+            .open_pty_named(host_id, PtySize::new(80, 24), None)
+            .await;
+        assert!(refused.is_err(), "a guessed password opened a terminal");
+        let refused = stranger.exec(host_id, "echo in").await;
+        assert!(refused.is_err(), "a guessed password ran a command");
+
+        assert_eq!(server.seen().logins(), 0);
+        assert_eq!(server.seen().channels(), 0);
+        assert!(server.seen().commands().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_terminal_remembers_the_tmux_session_it_was_opened_in() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+
+        let named = open(&manager, host_id, Some("tethra-ab12cd34")).await;
+        assert_eq!(named.handle.mux_session(), Some("tethra-ab12cd34"));
+        // The name the handle reports is the one the host was asked for.
+        let asked = Instant::now();
+        let wrapper = loop {
+            if let Some(first) = server.seen().commands().await.into_iter().next() {
+                break first;
+            }
+            assert!(asked.elapsed() < LIMIT, "the server saw no command");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(wrapper.contains("new-session -A -s 'tethra-ab12cd34'"));
+
+        let plain = open(&manager, host_id, None).await;
+        assert_eq!(plain.handle.mux_session(), None);
+    }
+
+    #[tokio::test]
+    async fn a_command_that_overruns_its_limit_is_dropped_and_nothing_else_is() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+        let mut pty = open(&manager, host_id, None).await;
+
+        let started = Instant::now();
+        let outcome = pty
+            .handle
+            .exec("sleep 30", Duration::from_millis(300))
+            .await;
+
+        let Err(Error::Ssh(message)) = outcome else {
+            panic!("a command that never ends must fail, got {outcome:?}");
+        };
+        assert_eq!(message, "remote command timed out");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // The server was told to let go of the command's channel.
+        let told = Instant::now();
+        while server.seen().cut_short() == 0 {
+            assert!(told.elapsed() < LIMIT, "the channel was never closed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The terminal and the connection are untouched.
+        terminal_still_echoes(&mut pty, b"after the limit").await;
+        let again = pty.handle.exec("echo again", LIMIT).await.expect("runs");
+        assert_eq!(again.stdout, b"again\n");
+        assert_eq!(server.seen().logins(), 1);
+    }
+
+    /// A host whose start-up file prints in a loop, or one that means harm,
+    /// sends as much as the link carries until the limit is up. The answer is
+    /// held in memory, so there is an end to how much of it is taken.
+    #[tokio::test]
+    async fn a_command_that_never_stops_printing_is_dropped_before_its_limit() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+        let mut pty = open(&manager, host_id, None).await;
+
+        for endless in ["yes out", "yes err >&2"] {
+            let dropped = server.seen().cut_short();
+            let outcome = pty.handle.exec(endless, LIMIT).await;
+
+            let Err(Error::Ssh(message)) = outcome else {
+                panic!("`{endless}` has no end, got an answer");
+            };
+            assert_eq!(message, "remote command printed too much", "{endless}");
+            let told = Instant::now();
+            while server.seen().cut_short() == dropped {
+                assert!(told.elapsed() < LIMIT, "the channel was never closed");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        terminal_still_echoes(&mut pty, b"after the flood").await;
+
+        // A long answer that does end comes back whole.
+        let long = "head -c 8388608 /dev/zero";
+        let answer = pty.handle.exec(long, LIMIT).await.expect("runs");
+        assert_eq!(answer.stdout.len(), 8 << 20);
+        assert_eq!(server.seen().logins(), 1);
+    }
+
+    /// A host under load, or at the end of a link that has only just come back,
+    /// may open the channel after the caller has given up. Nobody waits for
+    /// that channel any more, and left open it would hold one of the few places
+    /// a server has for them until the connection ends.
+    #[tokio::test]
+    async fn a_channel_that_opens_after_the_limit_is_closed_unused() {
+        let server = TestServer::start_slow().await;
+        let (manager, host_id) = server.client().await;
+        let mut pty = open(&manager, host_id, None).await;
+
+        let outcome = pty
+            .handle
+            .exec("echo late", Duration::from_millis(100))
+            .await;
+
+        let Err(Error::Ssh(message)) = outcome else {
+            panic!("the server has not opened a channel yet, got {outcome:?}");
+        };
+        assert_eq!(message, "remote command timed out");
+        assert_eq!(server.seen().channels(), 1);
+        server.open_one_more();
+        let told = Instant::now();
+        while server.seen().closed_channels() == 0 {
+            assert!(
+                told.elapsed() < LIMIT,
+                "the server opened {} channels and none was closed",
+                server.seen().channels()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(server.seen().channels(), 2);
+        // The terminal's own command is the only one that ever ran.
+        assert_eq!(server.seen().commands().await.len(), 1);
+        terminal_still_echoes(&mut pty, b"still here").await;
+        assert_eq!(server.seen().logins(), 1);
+    }
+
+    /// Output that nobody takes in fills every buffer up to the connection, and
+    /// then nothing more can be sent on it, not even word that a channel is
+    /// done with. Whoever asked still gets an answer in time.
+    #[tokio::test]
+    async fn the_limit_holds_on_a_connection_that_has_stalled() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+        let mut pty = open(&manager, host_id, None).await;
+        let side = pty.handle.side_exec();
+        let asked =
+            tokio::spawn(async move { side.exec("sleep 30", Duration::from_secs(1)).await });
+        let started = Instant::now();
+        while server.seen().commands().await.len() < 2 {
+            assert!(started.elapsed() < LIMIT, "the command never ran");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // The terminal echoes all of this, and its output is never read.
+        pty.handle
+            .write(&vec![b'x'; 16 << 20])
+            .await
+            .expect("write to the terminal");
+
+        let outcome = tokio::time::timeout(LIMIT, asked)
+            .await
+            .expect("the caller is still waiting, long after its limit")
+            .expect("the call ended by itself");
+        let Err(Error::Ssh(message)) = outcome else {
+            panic!("the command cannot have ended, got {outcome:?}");
+        };
+        assert_eq!(message, "remote command timed out");
+    }
+
+    #[tokio::test]
+    async fn no_command_runs_beside_a_terminal_that_has_ended() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+        let pty = open(&manager, host_id, None).await;
+        let side = pty.handle.side_exec();
+        side.exec("true", LIMIT)
+            .await
+            .expect("runs while it is open");
+
+        // Closing the terminal hands its connection to the pool, still open.
+        pty.handle.close().await.expect("close");
+        let channels = server.seen().channels();
+
+        let outcome = side.exec("echo late", LIMIT).await;
+        assert!(matches!(outcome, Err(Error::ChannelClosed)), "{outcome:?}");
+        assert_eq!(server.seen().channels(), channels);
+        assert!(
+            !server
+                .seen()
+                .commands()
+                .await
+                .contains(&"echo late".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_holder_of_the_side_channel_does_not_keep_the_terminal_open() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+        let mut pty = open(&manager, host_id, None).await;
+        let side = pty.handle.side_exec();
+
+        // Dropping the handle, with no call to close, must still end the
+        // terminal: its output stream finishes.
+        drop(pty.handle);
+        let end =
+            tokio::time::timeout(LIMIT, async { while pty.output.recv().await.is_some() {} }).await;
+        assert!(end.is_ok(), "the terminal outlived its handle");
+        drop(side);
+    }
+
+    #[tokio::test]
+    async fn the_approval_gate_is_asked_before_a_command_beside_a_terminal() {
+        /// Lets terminals open and turns every command down.
+        struct NoCommands;
+
+        #[async_trait]
+        impl ApprovalGate for NoCommands {
+            async fn approve(&self, action: &Action) -> Result<()> {
+                match action {
+                    Action::Exec { .. } => Err(Error::ApprovalDenied),
+                    _ => AlwaysApprove.approve(action).await,
+                }
+            }
+        }
+
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client_with_gate(Arc::new(NoCommands)).await;
+        let pty = open(&manager, host_id, None).await;
+
+        let outcome = pty.handle.exec("echo denied", LIMIT).await;
+
+        assert!(matches!(outcome, Err(Error::ApprovalDenied)), "{outcome:?}");
+        assert_eq!(server.seen().channels(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_allows_one_channel_refuses_the_command_and_keeps_the_terminal() {
+        let server = TestServer::start_limited(1).await;
+        let (manager, host_id) = server.client().await;
+        let mut pty = open(&manager, host_id, None).await;
+
+        let outcome = pty.handle.exec("echo refused", LIMIT).await;
+
+        assert!(matches!(outcome, Err(Error::Ssh(_))), "{outcome:?}");
+        assert_eq!(server.seen().refused_channels(), 1);
+        terminal_still_echoes(&mut pty, b"one channel").await;
+        assert_eq!(server.seen().logins(), 1);
+    }
 }

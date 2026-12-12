@@ -32,6 +32,7 @@ STEPS=(
   "ipc-confinement   only apps/ui/src/lib/ipc.ts imports @tauri-apps"
   "frontend-build    the frontend type-checks and builds"
   "tailwind          the built stylesheet has its utility classes"
+  "css-no-tests      the built stylesheet has no class that only a test names"
   "ui-test           frontend unit tests"
   "replay-hygiene    recorded terminal sessions hold nothing private and carry the scrub's stamp"
   "test-tethra       tests of the desktop app crate"
@@ -39,6 +40,7 @@ STEPS=(
   "mark-parity       the events stored with each recording are what the production parser reads"
   "test-sync-server  tests of the sync server"
   "test-metal        tests of the native terminal engine"
+  "test-shells       the shell hooks in real zsh and bash, on their own and in tmux"
   "core-no-tauri     core does not depend on the Tauri stack"
   "replay-ui         recorded sessions replayed into the UI in WebKit and Chrome"
 )
@@ -110,19 +112,48 @@ step_frontend_build() {
   npm run build --prefix apps/ui
 }
 
-step_tailwind() {
-  # This step reads what frontend-build wrote. Without a match the pattern
-  # stays as it is written, and names no file.
-  local sheets=(apps/ui/dist/assets/*.css)
+# Sets `sheets` to the stylesheets that frontend-build wrote; fails when there
+# are none to read.
+find_sheets() {
+  # Without a match the pattern stays as it is written, and names no file.
+  sheets=(apps/ui/dist/assets/*.css)
   if [[ ! -e "${sheets[0]}" ]]; then
     echo "FAIL: no stylesheet in apps/ui/dist/assets: run the frontend-build step first"
     return 1
   fi
+}
+
+step_tailwind() {
+  local sheets
+  find_sheets
   # A missing @tailwindcss/oxide binary, or a stale compiled vite.config.js
   # shadowing vite.config.ts, both yield a stylesheet with zero utility
   # classes and no build error. Fail loudly instead.
   if ! grep -qE '\.(flex|bg-surface)[{,]' "${sheets[@]}"; then
     echo "FAIL: built CSS has no Tailwind utilities; check the Tailwind plugin"
+    return 1
+  fi
+}
+
+step_css_no_tests() {
+  # Tailwind ships every class name it reads. styles.css keeps it out of the
+  # two folders below, and a test in each names this class, which nothing in
+  # the app uses: in the stylesheet, its colour says that a test was read.
+  local class='bg-[#c0ffee]' colour=c0ffee folder sheets searched=0
+  find_sheets
+  for folder in apps/ui/src/__tests__ apps/ui/tests/unit; do
+    if ! grep -rqF "$class" "$folder"; then
+      echo "FAIL: no test in ${folder} names ${class}, so this step would pass whatever Tailwind reads there"
+      return 1
+    fi
+  done
+  # grep ends with 1 when no line matched, and with 2 when it could not read.
+  grep -q "$colour" "${sheets[@]}" || searched=$?
+  if [[ $searched -eq 0 ]]; then
+    echo "FAIL: a class that only a test names is in the built stylesheet: see \"@source not\" in apps/ui/src/styles.css"
+    return 1
+  elif [[ $searched -gt 1 ]]; then
+    echo "FAIL: could not read the stylesheets in apps/ui/dist/assets"
     return 1
   fi
 }
@@ -169,6 +200,12 @@ step_test_metal() {
     echo "      AppKit view of the native terminal engine were not compiled and their"
     echo "      tests did not run. CI builds and tests them in its macos-terminal job."
   fi
+}
+
+step_test_shells() {
+  # No other step runs the hooks in a shell. Without the variable a machine
+  # that lacks zsh, bash or tmux skips the tests that need it, and passes.
+  TETHRA_REQUIRE_SHELLS=1 cargo test -p core --test shell_local --locked
 }
 
 step_core_no_tauri() {

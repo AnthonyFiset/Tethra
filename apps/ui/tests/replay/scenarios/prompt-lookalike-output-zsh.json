@@ -2,7 +2,7 @@
   "format": 1,
   "name": "prompt-lookalike-output-zsh",
   "covers": [
-    "blocks-D1"
+    "QA1b-2"
   ],
   "shell": "zsh",
   "via": "direct",
@@ -18,7 +18,7 @@
     "integration": "1b9513d5673e9970739415be97ec40a800416572"
   },
   "expect": {
-    "status": "known-defect:blocks-D1",
+    "status": "required",
     "commands": [
       "cd proj",
       "cat notes.txt"
@@ -32,9 +32,6 @@
       "no-raw-prompt",
       "no-output-cover",
       "audit-end"
-    ],
-    "fails": [
-      "no-output-cover"
     ]
   },
   "recipe": [

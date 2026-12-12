@@ -13,6 +13,7 @@ import {
 } from "./registry";
 import {
   attachNativeMetalSession,
+  hideNativeMetalSession,
   isNativeMetalSession,
   syncNativeMetalFrame,
 } from "./nativeMetal";
@@ -21,6 +22,7 @@ import {
   setBlockOverlayHost,
 } from "./blockOverlay";
 import { TerminalFindBar } from "./TerminalFindBar";
+import { TerminalNotices } from "./TerminalNotices";
 
 interface TerminalViewProps {
   sessionId: string;
@@ -116,7 +118,7 @@ export function TerminalView({
         observer.disconnect();
         window.removeEventListener("resize", syncFrame);
         if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
-        syncNativeMetalFrame(sessionId, container, false, 0);
+        hideNativeMetalSession(sessionId);
       };
     }
 
@@ -184,7 +186,11 @@ export function TerminalView({
       dismiss();
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") dismiss();
+      if (event.key !== "Escape") return;
+      // This Escape is for the menu, not for the shell or the program.
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
     };
     // Bubble phase — menu item pointerdown runs first on the button.
     window.addEventListener("pointerdown", onPointerDown);
@@ -286,6 +292,16 @@ export function TerminalView({
         open={findOpen}
         onClose={() => onFindClose?.()}
       />
+
+      {/* The native view covers the webview, so a strip drawn here would
+          not be seen on a Metal session. */}
+      {!nativeMetal && (
+        <TerminalNotices
+          sessionId={sessionId}
+          visible={visible}
+          findOpen={findOpen}
+        />
+      )}
 
       {menu &&
         createPortal(

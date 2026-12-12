@@ -22,20 +22,9 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import * as ipc from "@ui/lib/ipc";
-import {
-  disposeBlockTracker,
-  getBlockChromeSnapshot,
-  noteSubmittedCommand,
-  queueBlockPhase,
-  type BlockChromeEntry,
-} from "@ui/terminal/blocks";
-import {
-  createTerminal,
-  disposeTerminal,
-  recoverAtPromptBoundary,
-  scheduleFlushBlockPhases,
-  writeTerminal,
-} from "@ui/terminal/registry";
+import { disposeBlockTracker, getBlockChromeSnapshot, noteSubmittedCommand, type BlockChromeEntry } from "@ui/terminal/blocks";
+import { deliverBlockEvent } from "@ui/terminal/blockEvents";
+import { createTerminal, disposeTerminal, writeTerminal } from "@ui/terminal/registry";
 
 const SCENARIO_DIR = path.join("apps", "ui", "tests", "replay", "scenarios");
 
@@ -71,22 +60,10 @@ function decodeBase64(text: string): Uint8Array {
   return Uint8Array.from(Buffer.from(text, "base64"));
 }
 
-/**
- * What the app does with one terminal event of a session. The one place in
- * this file that repeats application code (the handler inside App.tsx, which
- * cannot be imported without a DOM): keep the two in step.
- */
+/** What the app does with one terminal event of a session. */
 function deliver(sessionId: string, event: ipc.TerminalEvent): void {
-  if (event.kind === "data") {
-    writeTerminal(sessionId, decodeBase64(event.data));
-  } else if (event.kind === "block") {
-    const exitCode = typeof event.exit_code === "number" ? event.exit_code : null;
-    if (event.phase === "commandEnd" || event.phase === "promptStart") {
-      recoverAtPromptBoundary(sessionId);
-    }
-    queueBlockPhase(sessionId, event.phase, exitCode);
-    scheduleFlushBlockPhases(sessionId);
-  }
+  if (event.kind === "data") writeTerminal(sessionId, decodeBase64(event.data));
+  else if (event.kind === "block") deliverBlockEvent(sessionId, event);
 }
 
 /** Resolves when xterm has parsed everything written so far and the block

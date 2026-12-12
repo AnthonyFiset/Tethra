@@ -12,6 +12,7 @@
  */
 
 import { sendTerminalInput, suppressPtyUserInput } from "../lib/ipc";
+import { getInputLane } from "./inputLane";
 
 const encoder = new TextEncoder();
 
@@ -161,8 +162,17 @@ function armGates(suppressMs: number): void {
   );
 }
 
+/**
+ * Write bytes the app itself sends; they are never suppressed. A session with
+ * an xterm terminal has an input lane, and the write goes through it so it
+ * stays in order with what is typed there. Any other session is written
+ * directly.
+ */
 function forceInput(sessionId: string, payload: string): Promise<void> {
-  return sendTerminalInput(sessionId, encoder.encode(payload), { force: true });
+  const bytes = encoder.encode(payload);
+  const lane = getInputLane(sessionId);
+  if (lane) return lane.payload(bytes);
+  return sendTerminalInput(sessionId, bytes, { force: true });
 }
 
 /**

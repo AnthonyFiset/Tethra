@@ -3,10 +3,20 @@
 //! All `unsafe` AppKit / Metal / dispatch operations are encapsulated here so
 //! `apps/tauri/src-tauri` keeps `#![forbid(unsafe_code)]`.
 
+// This code runs under AppKit callbacks and inside frames, where a panic is a
+// crash in someone's terminal. The lints keep panicking shortcuts out of it;
+// test modules opt out.
+#![deny(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -17,19 +27,16 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::view::{SessionShared, TethraMetalTerminalView, read_pasteboard, write_pasteboard};
-use crate::vt::{CursorStylePref, TerminalEngine};
+use crate::clipboard::{
+    Clipboard, ClipboardNotice, ClipboardRequest, OSC52_MAX_BYTES, Osc52Policy,
+};
+use crate::geometry::TerminalRect;
+use crate::panic_guard::contained;
+use crate::paste::{PasteOutcome, PasteReason};
+use crate::view::{SessionShared, SystemClipboard, TethraMetalTerminalView};
+use crate::vt::{ClipboardRead, CursorStylePref, TerminalEngine};
 
 pub type EventSink = Arc<dyn Fn(NativeTerminalEvent) + Send + Sync>;
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalRect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +48,23 @@ pub struct NativeTerminalConfig {
     pub cursor_blink: bool,
     pub scrollback: usize,
     pub copy_on_select: bool,
+    /// Ask before a paste of several lines goes to a receiver that would run
+    /// each line as it arrives. On unless it is sent as false.
+    #[serde(default = "enabled")]
+    pub confirm_multiline_paste: bool,
+    /// What programs may do with the clipboard through OSC 52: `off`,
+    /// `write` or `readWrite`. `write` unless it is sent, and for any other
+    /// value.
+    #[serde(default = "osc52_write")]
+    pub osc52: String,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn osc52_write() -> String {
+    "write".into()
 }
 
 impl Default for NativeTerminalConfig {
@@ -53,6 +77,8 @@ impl Default for NativeTerminalConfig {
             cursor_blink: true,
             scrollback: 10_000,
             copy_on_select: false,
+            confirm_multiline_paste: true,
+            osc52: osc52_write(),
         }
     }
 }
@@ -98,15 +124,25 @@ pub enum NativeTerminalEvent {
         session_id: Uuid,
         branch: String,
     },
-    ClipboardWrite {
+    /// A program used the clipboard through OSC 52, or was refused.
+    Clipboard {
         session_id: Uuid,
-        text: String,
+        notice: ClipboardNotice,
     },
     Action {
         session_id: Uuid,
         action: NativeTerminalAction,
     },
+    /// The view stopped drawing after its renderer failed several frames in a
+    /// row. Output still reaches the terminal state; the pane keeps showing
+    /// its last good frame until its size, scale or font changes.
+    RenderFault {
+        session_id: Uuid,
+    },
 }
+
+/// What a caller is told when the main-thread half of a call panicked.
+const VIEW_FAILED: &str = "the native terminal view failed; the error is in the log";
 
 /// True when a Metal GPU device is available on this Mac.
 pub fn is_available() -> bool {
@@ -140,36 +176,56 @@ fn main_views() -> &'static Mutex<MainViews> {
     })
 }
 
-fn on_main_async<F>(f: F)
+/// Runs `f` on the main thread: at once when already there, otherwise queued.
+///
+/// A panic in `f` stops here. Queued, it would otherwise cross libdispatch,
+/// which aborts the process; run at once, it would unwind into whoever called
+/// in on the main thread, which is usually a system callback.
+fn on_main_async<F>(what: &'static str, f: F)
 where
     F: FnOnce(MainThreadMarker) + Send + 'static,
 {
     if let Some(mtm) = MainThreadMarker::new() {
-        f(mtm);
+        contained(what, (), || f(mtm));
     } else {
         DispatchQueue::main().exec_async(move || {
-            let mtm = MainThreadMarker::new().expect("running on main dispatch queue");
-            f(mtm);
+            contained(what, (), || {
+                // The main queue is only ever drained by the main thread.
+                if let Some(mtm) = MainThreadMarker::new() {
+                    f(mtm);
+                }
+            });
         });
     }
 }
 
-fn on_main_sync<F, R>(f: F) -> R
+/// Runs `f` on the main thread and waits for its result. A panic in `f`
+/// stops here and the caller gets `fallback`.
+fn on_main_sync<F, R>(what: &'static str, fallback: R, f: F) -> R
 where
     F: FnOnce(MainThreadMarker) -> R + Send,
     R: Send,
 {
     if let Some(mtm) = MainThreadMarker::new() {
-        f(mtm)
+        contained(what, fallback, || f(mtm))
     } else {
         let mut out: Option<R> = None;
         let out_slot = &mut out;
         DispatchQueue::main().exec_sync(|| {
-            let mtm = MainThreadMarker::new().expect("running on main dispatch queue");
-            *out_slot = Some(f(mtm));
+            *out_slot = contained(what, None, || MainThreadMarker::new().map(f));
         });
-        out.expect("main queue closure executed")
+        out.unwrap_or(fallback)
     }
+}
+
+/// The part of `rect` that lies inside `content_view`, still in CSS
+/// coordinates. A frame from the web side is not trusted: one with a
+/// coordinate that is not finite is refused, and no frame reaches past the
+/// window, so none can ask for more cells than the window has room for.
+fn pane_rect(content_view: &NSView, rect: TerminalRect) -> Result<TerminalRect, String> {
+    let bounds = content_view.bounds();
+    rect.within(bounds.size.width, bounds.size.height)
+        .map_err(|err| err.to_string())
 }
 
 /// Convert CSS viewport coordinates (origin top-left of webview/contentView)
@@ -186,10 +242,31 @@ fn css_rect_to_appkit(content_view: &NSView, rect: TerminalRect) -> NSRect {
     NSRect::new(NSPoint::new(rect.x, y), NSSize::new(w, h))
 }
 
+/// Gives an attached view the frame the web side asked for.
+///
+/// A hidden pane whose frame cannot hold a grid is being removed or laid out
+/// (an unmounted element measures 0 x 0): its view keeps the frame it has,
+/// and with it the grid. A visible one gets the frame, however small, so the
+/// view never covers what is beside the pane; the view then keeps its grid
+/// and draws it clipped.
+fn place_view(
+    view: &TethraMetalTerminalView,
+    content_view: &NSView,
+    rect: TerminalRect,
+    visible: bool,
+) -> Result<(), String> {
+    let rect = pane_rect(content_view, rect)?;
+    if visible || view.holds_a_grid(rect.width, rect.height) {
+        view.setFrame(css_rect_to_appkit(content_view, rect));
+    }
+    Ok(())
+}
+
 pub struct NativeTerminalManager {
     sessions: Mutex<HashMap<Uuid, Arc<SessionShared>>>,
     config: Mutex<NativeTerminalConfig>,
     sink: EventSink,
+    clipboard: Arc<dyn Clipboard>,
 }
 
 impl NativeTerminalManager {
@@ -197,10 +274,20 @@ impl NativeTerminalManager {
     where
         F: Fn(NativeTerminalEvent) + Send + Sync + 'static,
     {
+        Self::with_clipboard(sink, Arc::new(SystemClipboard))
+    }
+
+    /// A manager whose sessions copy to and paste from `clipboard` instead of
+    /// the system clipboard.
+    pub fn with_clipboard<F>(sink: F, clipboard: Arc<dyn Clipboard>) -> Arc<Self>
+    where
+        F: Fn(NativeTerminalEvent) + Send + Sync + 'static,
+    {
         let mgr = Arc::new(Self {
             sessions: Mutex::new(HashMap::new()),
             config: Mutex::new(NativeTerminalConfig::default()),
             sink: Arc::new(sink),
+            clipboard,
         });
 
         // Lightweight background blink / DEC 2026 deadline driver (only wakes
@@ -210,7 +297,7 @@ impl NativeTerminalManager {
             .spawn(|| {
                 loop {
                     std::thread::sleep(Duration::from_millis(250));
-                    on_main_async(|_mtm| {
+                    on_main_async("cursor blink", |_mtm| {
                         let guard = main_views().lock();
                         if guard.globally_hidden || guard.map.is_empty() {
                             return;
@@ -223,7 +310,8 @@ impl NativeTerminalManager {
                             .collect();
                         drop(guard);
                         for v in views {
-                            v.tick_blink();
+                            // One view's fault must not skip the others.
+                            contained("cursor blink of one view", (), || v.tick_blink());
                         }
                     });
                 }
@@ -242,16 +330,22 @@ impl NativeTerminalManager {
     ) {
         *self.config.lock() = config.clone();
         let mut sessions = self.sessions.lock();
+        let osc52 = Osc52Policy::from_pref(&config.osc52);
         if let Some(existing) = sessions.get(&session_id) {
+            existing.set_osc52_policy(osc52);
             *existing.config.lock() = config;
             return;
         }
         let mut engine = TerminalEngine::new(cols, rows, config.scrollback);
         engine.set_cursor_style(CursorStylePref::from_str_pref(&config.cursor_style));
+        engine.set_osc52_policy(osc52);
         let shared = Arc::new(SessionShared {
             session_id,
             engine: Mutex::new(engine),
             config: Mutex::new(config),
+            clipboard: Arc::clone(&self.clipboard),
+            clipboard_queue: Mutex::default(),
+            refusals: Mutex::default(),
             dirty: AtomicBool::new(true),
             render_scheduled: AtomicBool::new(false),
             focused: AtomicBool::new(false),
@@ -270,18 +364,32 @@ impl NativeTerminalManager {
         let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
             return false;
         };
-        let outcome = shared.engine.lock().feed(bytes);
+        let mut outcome = shared.engine.lock().feed(bytes);
 
-        for reply in outcome.pty_writes {
-            shared.send_input(reply);
+        // Replies go out in the order they were asked for. One that needs
+        // the clipboard is made on the main thread, and those asked for
+        // after it wait for it.
+        let mut replies = std::mem::take(&mut outcome.pty_writes);
+        let read = outcome.clipboard_read.take();
+        let after_read = match &read {
+            Some(read) => replies.split_off(read.after.min(replies.len())),
+            None => Vec::new(),
+        };
+        shared.send_replies(replies);
+        if let Some(mut read) = read {
+            if let Some(text) = read.copied_before.take() {
+                write_clipboard(&shared, text);
+            }
+            answer_clipboard_read(&shared, read);
+            shared.send_replies(after_read);
         }
         if let Some(text) = outcome.clipboard_store {
-            // Write OSC 52 straight to NSPasteboard on the main thread and notify UI.
-            let text_clone = text.clone();
-            on_main_async(move |_mtm| {
-                write_pasteboard(&text_clone);
-            });
-            shared.emit(NativeTerminalEvent::ClipboardWrite { session_id, text });
+            write_clipboard(&shared, text);
+        }
+        for notice in outcome.clipboard_notices {
+            if shared.refusals.lock().tells(&notice, Instant::now()) {
+                shared.emit(NativeTerminalEvent::Clipboard { session_id, notice });
+            }
         }
         if let Some(cwd) = outcome.cwd {
             shared.emit(NativeTerminalEvent::Cwd { session_id, cwd });
@@ -315,6 +423,7 @@ impl NativeTerminalManager {
         if ns_window_ptr == 0 {
             return Err("null NSWindow pointer".into());
         }
+        rect.check_finite().map_err(|err| err.to_string())?;
         let shared = {
             let mut map = self.sessions.lock();
             if let Some(s) = map.get(&session_id) {
@@ -323,10 +432,14 @@ impl NativeTerminalManager {
                 let cfg = self.config.lock().clone();
                 let mut engine = TerminalEngine::new(100, 32, cfg.scrollback);
                 engine.set_cursor_style(CursorStylePref::from_str_pref(&cfg.cursor_style));
+                engine.set_osc52_policy(Osc52Policy::from_pref(&cfg.osc52));
                 let s = Arc::new(SessionShared {
                     session_id,
                     engine: Mutex::new(engine),
                     config: Mutex::new(cfg),
+                    clipboard: Arc::clone(&self.clipboard),
+                    clipboard_queue: Mutex::default(),
+                    refusals: Mutex::default(),
                     dirty: AtomicBool::new(true),
                     render_scheduled: AtomicBool::new(false),
                     focused: AtomicBool::new(false),
@@ -337,12 +450,11 @@ impl NativeTerminalManager {
             }
         };
 
-        on_main_sync(move |mtm| {
+        on_main_sync("attach", Err(VIEW_FAILED.into()), move |mtm| {
             let window: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
             let Some(content_view) = window.contentView() else {
                 return Err("NSWindow has no contentView".into());
             };
-            let frame = css_rect_to_appkit(&content_view, rect);
             let scale = (window.backingScaleFactor() as f32).max(1.0);
 
             let mut guard = main_views().lock();
@@ -358,7 +470,7 @@ impl NativeTerminalManager {
                     view.removeFromSuperview();
                     content_view.addSubview(&view);
                 }
-                view.setFrame(frame);
+                place_view(&view, &content_view, rect, visible)?;
                 view.setHidden(globally_hidden || !visible);
                 let size = view.sync_backing_scale_and_size();
                 if !globally_hidden && visible {
@@ -368,21 +480,24 @@ impl NativeTerminalManager {
             }
             drop(guard);
 
+            let frame = css_rect_to_appkit(&content_view, pane_rect(&content_view, rect)?);
             let view = TethraMetalTerminalView::new(mtm, frame, shared, scale)?;
             content_view.addSubview(&view);
             view.setHidden(globally_hidden || !visible);
+            // Track the view before anything below can fail, so a failed
+            // attach never leaves a view in the window that nothing can move,
+            // hide or remove.
+            main_views().lock().map.insert(
+                session_id,
+                MainThreadViewEntry {
+                    view: view.clone(),
+                    desired_visible: visible,
+                },
+            );
             let size = view.sync_backing_scale_and_size();
             if !globally_hidden && visible {
                 view.render_now();
             }
-
-            main_views().lock().map.insert(
-                session_id,
-                MainThreadViewEntry {
-                    view,
-                    desired_visible: visible,
-                },
-            );
             Ok(size)
         })
     }
@@ -393,7 +508,8 @@ impl NativeTerminalManager {
         rect: TerminalRect,
         visible: bool,
     ) -> Result<(u32, u32), String> {
-        on_main_sync(move |_mtm| {
+        rect.check_finite().map_err(|err| err.to_string())?;
+        on_main_sync("set frame", Err(VIEW_FAILED.into()), move |_mtm| {
             let mut guard = main_views().lock();
             let globally_hidden = guard.globally_hidden;
             let Some(entry) = guard.map.get_mut(&session_id) else {
@@ -404,8 +520,7 @@ impl NativeTerminalManager {
             drop(guard);
 
             if let Some(parent) = unsafe { view.superview() } {
-                let frame = css_rect_to_appkit(&parent, rect);
-                view.setFrame(frame);
+                place_view(&view, &parent, rect, visible)?;
             }
             view.setHidden(globally_hidden || !visible);
             let size = view.sync_backing_scale_and_size();
@@ -416,10 +531,43 @@ impl NativeTerminalManager {
         })
     }
 
+    /// Shows or hides a session's view and touches nothing else: not its
+    /// frame, not its grid. This is how a pane that is leaving the page is
+    /// hidden, since it has no frame left to report.
+    pub fn set_visible(&self, session_id: Uuid, visible: bool) {
+        on_main_async("set visible", move |_mtm| {
+            let mut guard = main_views().lock();
+            let globally_hidden = guard.globally_hidden;
+            let Some(entry) = guard.map.get_mut(&session_id) else {
+                return;
+            };
+            entry.desired_visible = visible;
+            let view = entry.view.clone();
+            drop(guard);
+
+            view.setHidden(globally_hidden || !visible);
+            if !globally_hidden && visible {
+                view.render_now();
+            }
+        });
+    }
+
+    /// Makes the next `frames` frames of a session's view fail, so a test can
+    /// drive what the view does about failed frames. Debug builds only.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn fail_next_frames(&self, session_id: Uuid, frames: u32) {
+        on_main_sync("fail next frames", (), move |_mtm| {
+            if let Some(entry) = main_views().lock().map.get(&session_id) {
+                entry.view.fail_next_frames(frames);
+            }
+        });
+    }
+
     /// Hide or restore all native views (used while HTML modals / Command
     /// Palette / Launcher / Settings overlay the window).
     pub fn set_all_hidden(&self, hidden: bool) {
-        on_main_async(move |_mtm| {
+        on_main_async("hide all", move |_mtm| {
             let mut guard = main_views().lock();
             if guard.globally_hidden == hidden {
                 return;
@@ -442,7 +590,7 @@ impl NativeTerminalManager {
     }
 
     pub fn focus(&self, session_id: Uuid) {
-        on_main_async(move |_mtm| {
+        on_main_async("focus", move |_mtm| {
             let guard = main_views().lock();
             if guard.globally_hidden {
                 return;
@@ -465,10 +613,13 @@ impl NativeTerminalManager {
     pub fn update_config(&self, config: NativeTerminalConfig) {
         *self.config.lock() = config.clone();
         let sessions: Vec<Arc<SessionShared>> = self.sessions.lock().values().cloned().collect();
+        let osc52 = Osc52Policy::from_pref(&config.osc52);
         for s in sessions {
+            // The clipboard setting holds from the next byte of output on.
+            s.set_osc52_policy(osc52);
             *s.config.lock() = config.clone();
         }
-        on_main_async(move |_mtm| {
+        on_main_async("apply config", move |_mtm| {
             let views: Vec<Retained<TethraMetalTerminalView>> = main_views()
                 .lock()
                 .map
@@ -476,34 +627,48 @@ impl NativeTerminalManager {
                 .map(|e| e.view.clone())
                 .collect();
             for v in views {
-                v.apply_config(&config);
+                // One view's fault must not keep the new settings from the others.
+                contained("apply config to one view", (), || v.apply_config(&config));
             }
         });
     }
 
-    pub fn paste_text(&self, session_id: Uuid, text: &str) {
+    /// Pastes `text`, or what is on the clipboard when `text` is empty.
+    ///
+    /// The text is cleaned first. It is written to the PTY unless the user
+    /// has to agree to it: then nothing is written and the answer says why.
+    /// The caller asks, and calls again with the cleaned text and the reasons
+    /// the user agreed to in `confirmed`. Whether to ask is decided anew on
+    /// that call, against what the terminal is running by then.
+    pub fn paste_text(
+        &self,
+        session_id: Uuid,
+        text: &str,
+        confirmed: &[PasteReason],
+    ) -> PasteOutcome {
         let Some(shared) = self.sessions.lock().get(&session_id).cloned() else {
-            return;
+            return PasteOutcome::NoSession;
         };
-        let bytes = if text.is_empty() {
-            let pb = on_main_sync(|_| read_pasteboard()).unwrap_or_default();
-            shared.engine.lock().format_paste(&pb)
+        let outcome = if text.is_empty() {
+            let clipboard = Arc::clone(&shared.clipboard);
+            let pb = on_main_sync("read pasteboard", None, move |_| clipboard.read())
+                .unwrap_or_default();
+            shared.paste(&pb, confirmed)
         } else {
-            shared.engine.lock().format_paste(text)
+            shared.paste(text, confirmed)
         };
-        if bytes.is_empty() {
-            return;
+        if matches!(outcome, PasteOutcome::Sent { .. }) {
+            schedule_render(&shared);
         }
-        {
-            let mut eng = shared.engine.lock();
-            eng.clear_selection();
-            eng.scroll_to_bottom();
+        outcome
+    }
+
+    /// Says whether the session runs inside a terminal multiplexer, where
+    /// bracketed paste being on says nothing about the program in the pane.
+    pub fn set_multiplexed(&self, session_id: Uuid, multiplexed: bool) {
+        if let Some(shared) = self.sessions.lock().get(&session_id).cloned() {
+            shared.engine.lock().set_multiplexed(multiplexed);
         }
-        // Chunk large pastes at 4 KiB to avoid overflowing PTY/SSH buffers.
-        for chunk in bytes.chunks(4096) {
-            shared.send_input(chunk.to_vec());
-        }
-        schedule_render(&shared);
     }
 
     pub fn get_selection(&self, session_id: Uuid) -> String {
@@ -519,7 +684,8 @@ impl NativeTerminalManager {
         if text.is_empty() {
             return false;
         }
-        on_main_sync(move |_mtm| write_pasteboard(&text))
+        let clipboard = Arc::clone(&self.clipboard);
+        on_main_sync("copy selection", false, move |_mtm| clipboard.write(&text))
     }
 
     pub fn clear(&self, session_id: Uuid) {
@@ -571,7 +737,7 @@ impl NativeTerminalManager {
 
     pub fn dispose_session(&self, session_id: Uuid) {
         self.sessions.lock().remove(&session_id);
-        on_main_async(move |_mtm| {
+        on_main_async("dispose", move |_mtm| {
             if let Some(entry) = main_views().lock().map.remove(&session_id) {
                 entry.view.removeFromSuperview();
             }
@@ -580,13 +746,92 @@ impl NativeTerminalManager {
 
     pub fn dispose_all(&self) {
         self.sessions.lock().clear();
-        on_main_async(|_mtm| {
+        on_main_async("dispose all", |_mtm| {
             let drained: Vec<_> = main_views().lock().map.drain().collect();
             for (_id, entry) in drained {
                 entry.view.removeFromSuperview();
             }
         });
     }
+}
+
+/// Puts text a program sent through OSC 52 on the clipboard and says so.
+/// The clipboard belongs to the main thread.
+fn write_clipboard(shared: &Arc<SessionShared>, text: String) {
+    if shared.clipboard_queue.lock().copy(text) {
+        carry_out_clipboard_request(shared);
+    }
+}
+
+/// Answers a program that may read the clipboard.
+fn answer_clipboard_read(shared: &Arc<SessionShared>, read: ClipboardRead) {
+    if shared.clipboard_queue.lock().read(read) {
+        carry_out_clipboard_request(shared);
+    }
+}
+
+/// Has the main thread carry out the request that has waited longest. Every
+/// request that is queued comes with one call.
+fn carry_out_clipboard_request(shared: &Arc<SessionShared>) {
+    let shared = Arc::clone(shared);
+    on_main_async("clipboard request", move |_mtm| {
+        let request = shared.clipboard_queue.lock().start();
+        match request {
+            Some(ClipboardRequest::Copy(text)) => {
+                let bytes = text.len();
+                let notice = if shared.clipboard.write(&text) {
+                    ClipboardNotice::Written {
+                        chars: text.chars().count(),
+                        bytes,
+                    }
+                } else {
+                    ClipboardNotice::WriteFailed { bytes }
+                };
+                shared.emit(NativeTerminalEvent::Clipboard {
+                    session_id: shared.session_id,
+                    notice,
+                });
+            }
+            Some(ClipboardRequest::Read(read)) => {
+                // Whatever becomes of the answer, the replies behind it are
+                // owed as well.
+                contained("clipboard answer", (), || send_answer(&shared, &read));
+                let mut queue = shared.clipboard_queue.lock();
+                for reply in queue.finish_read() {
+                    shared.send_input(reply);
+                }
+            }
+            None => {}
+        }
+    });
+}
+
+/// Writes the answer to `read` to the PTY, if it is still owed.
+fn send_answer(shared: &SessionShared, read: &ClipboardRead) {
+    // The answer is typed into whatever reads the PTY by now. After a new
+    // prompt that is no longer the program that asked, and a setting changed
+    // in the meantime holds as well.
+    let still_owed = {
+        let engine = shared.engine.lock();
+        engine.prompt_epoch() == read.prompt_epoch
+            && engine.osc52_policy() == Osc52Policy::ReadWrite
+    };
+    if !still_owed {
+        return;
+    }
+    let text = shared.clipboard.read().unwrap_or_default();
+    let bytes = text.len();
+    let notice = if bytes > OSC52_MAX_BYTES {
+        shared.send_input(read.reply(""));
+        ClipboardNotice::ReadTooLarge { bytes }
+    } else {
+        shared.send_input(read.reply(&text));
+        ClipboardNotice::Read { bytes }
+    };
+    shared.emit(NativeTerminalEvent::Clipboard {
+        session_id: shared.session_id,
+        notice,
+    });
 }
 
 fn schedule_render(shared: &Arc<SessionShared>) {
@@ -600,7 +845,7 @@ fn schedule_render(shared: &Arc<SessionShared>) {
     }
     let session_id = shared.session_id;
     let shared_clone = Arc::clone(shared);
-    on_main_async(move |_mtm| {
+    on_main_async("scheduled render", move |_mtm| {
         shared_clone
             .render_scheduled
             .store(false, Ordering::Release);
