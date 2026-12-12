@@ -9,6 +9,7 @@ import {
   markAgentLaunched,
   resetTuiState,
 } from "./registry";
+import { askForPromptEnd, isAsked, noteAnswer } from "./blockAsk";
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
 import {
   blockId,
@@ -152,6 +153,8 @@ interface Block {
   ordinal: number;
   kind: "command" | "promptOnly";
   verified: boolean;
+  /** Its prompt was there before this tab: see `promptFound`. */
+  found: boolean;
   /** The label, and the text every action uses. "" when not known. */
   command: string;
   /** What the shell reported, kept when the screen showed something else. */
@@ -219,6 +222,8 @@ interface Block {
 
 interface LiveCycle {
   verified: boolean;
+  /** Its prompt was there before this tab: see `promptFound`. */
+  found: boolean;
   integration: ShellIntegrationReport | null;
   /** First row of the prompt. */
   a: IMarker;
@@ -1570,9 +1575,29 @@ export function seedPromptState(
   seed: { state: "prompt" | "running" | "tui"; command?: string },
 ): void {
   const tracker = ensure(sessionId);
-  if (tracker.marksSeen) return;
-  tracker.seed = { state: seed.state, command: seed.command };
-  syncChrome(sessionId);
+  if (!tracker.marksSeen) {
+    tracker.seed = { state: seed.state, command: seed.command };
+    syncChrome(sessionId);
+  }
+  if (seed.state === "prompt") askWherePromptEnds(sessionId, tracker);
+}
+
+/** For a pane that was given back its session: see `blockAsk`. */
+function askWherePromptEnds(sessionId: string, tracker: BlockTracker): void {
+  const here = (): Terminal | undefined =>
+    trackers.get(sessionId) === tracker ? getTerminalInstance(sessionId) : undefined;
+  const ask = (): void => {
+    void askForPromptEnd(sessionId, {
+      wanted: () => tracker.state !== "running" && !(tracker.live?.verified && tracker.live.b),
+      size: () => {
+        const terminal = here();
+        return terminal ? { cols: terminal.cols, rows: terminal.rows } : null;
+      },
+    });
+  };
+  // Behind what is on its way to the terminal: that can end a command, or say
+  // where the prompt is.
+  here()?.write("", ask);
 }
 
 /**
@@ -1667,7 +1692,7 @@ export function debugBlockState(sessionId: string): Record<string, unknown> {
 
 /** The end of the prompt, when the mirror may read the typed line from it. */
 function mirrorOrigin(tracker: BlockTracker, live: LiveCycle): { row: number; col: number } | null {
-  if (!live.verified || !live.b) return null;
+  if (!(live.verified || live.found) || !live.b) return null;
   if (tracker.state !== "prompt" && tracker.state !== "input") return null;
   // A sampled position is only as good as the report that nothing was typed.
   if (live.b.quality === "sampled" && !tracker.inputReported) return null;
@@ -1706,6 +1731,9 @@ export function readActiveShellInputLine(sessionId: string): string | null {
     const line = typedLine(grid, origin, { row: cursorAbs, col: buf.cursorX }, tracker.right);
     if (line !== null) return line;
   }
+  // Nothing is guessed of a line that was there already: it can be the end of
+  // a longer one, or what the shell draws at the right.
+  if (tracker.live.found) return null;
 
   const promptLine = lineOf(tracker.live.a);
   // Prefer the cursor's row when it's on/after the prompt marker. `clear`
@@ -2397,6 +2425,7 @@ function snapshotOf(
         a <= cursorRow &&
         live.aCol === 0 &&
         live.promptText !== null &&
+        live.verified &&
         mirrorOrigin(tracker, live) !== null,
       regionLogical: live.verified ? live.promptText : null,
       headLines: (live.promptText?.length ?? 1) - 1,
@@ -2516,6 +2545,7 @@ function applyPhase(
   tracker: BlockTracker,
   item: PendingPhase,
 ): void {
+  const attached = isAsked(sessionId) || tracker.seed?.state === "prompt";
   // The first real mark replaces whatever the app assumed about the pane.
   tracker.seed = null;
   tracker.marksSeen = true;
@@ -2526,7 +2556,8 @@ function applyPhase(
       promptStarted(sessionId, terminal, tracker, item, pos);
       break;
     case "commandStart":
-      promptEnded(terminal, tracker, pos);
+      if (attached && promptFound(sessionId, terminal, tracker, item, pos)) break;
+      promptEnded(sessionId, terminal, tracker, pos);
       break;
     case "outputStart":
       commandStarted(sessionId, terminal, tracker, item, pos);
@@ -2552,6 +2583,7 @@ function newCycle(
   tracker.hints = tracker.hints.filter((h) => h.cycle >= tracker.cycle);
   return {
     verified,
+    found: false,
     integration: verified ? item.integration : null,
     a: markerAt(terminal, at.row),
     aCol: at.col,
@@ -2694,6 +2726,7 @@ function endPromptWithoutCommand(
     regionRows: end - aRow + 1,
     regionLogical: regionText(grid, aRow, end),
     headLines: regionText(grid, aRow, bRow).length - 1,
+    found: live.found,
     rest: null,
     away: false,
     coverable: true,
@@ -2831,13 +2864,50 @@ function afterPromptStart(live: LiveCycle, pos: { row: number; col: number }, st
  * screen, a resize, a history verification). An old hook sends it before the
  * prompt is drawn: its position says nothing and is not used.
  */
+/**
+ * The end of a prompt that was there before this tab was: its start was not
+ * seen, so the cycle begins with the line the typed text is on. The rows of a
+ * taller prompt above it stay as they are.
+ *
+ * Nothing proves this mark unless it says so itself. Until the shell reports
+ * the command, with its key, none of these rows is replaced.
+ */
+function promptFound(
+  sessionId: string,
+  terminal: Terminal,
+  tracker: BlockTracker,
+  item: PendingPhase,
+  pos: { row: number; col: number },
+): boolean {
+  const { live } = tracker;
+  if (tracker.state === "running" || live?.verified) return false;
+  const grid = gridOf(terminal);
+  // bash sends it from an empty row where it draws only the end of a long
+  // line. A prompt has text before its end.
+  if (pos.col === 0 || grid.rowText(pos.row).slice(0, pos.col).trim() === "") return true;
+  const top = topOfLines(grid, pos.row, 1, terminal.buffer.normal.baseY);
+  dropLive(tracker);
+  const found = newCycle(sessionId, terminal, tracker, { row: top, col: 0 }, item, isVersion2(item.integration));
+  found.found = true;
+  // What was typed is on the row already.
+  found.typedAhead = true;
+  found.bAt = Date.now();
+  tracker.live = found;
+  tracker.state = "input";
+  setEndOfPrompt(terminal, tracker, found, pos, "exact");
+  noteAnswer(sessionId);
+  return true;
+}
+
 function promptEnded(
+  sessionId: string,
   terminal: Terminal,
   tracker: BlockTracker,
   pos: { row: number; col: number },
 ): void {
   const live = tracker.live;
   if (!live || (tracker.state !== "prompt" && tracker.state !== "input")) return;
+  if (live.verified) noteAnswer(sessionId);
   const first = tracker.state === "prompt";
   tracker.state = "input";
   if (first) {
@@ -3062,6 +3132,9 @@ function commandStarted(
     }
   }
 
+  // The key is in this report. `place` sees to it that its text is there.
+  if (live.found && live.b && item.command !== null) live.verified = true;
+
   // Only a cycle whose prompt start was verified shows the shell's text.
   const report = live.verified ? item.command : null;
   const late = Boolean(report?.late);
@@ -3077,6 +3150,7 @@ function commandStarted(
     ordinal: ++tracker.choosable,
     kind: "command",
     verified: live.verified,
+    found: live.found,
     command: "",
     shellText: report?.text ?? null,
     source: "none",
@@ -3177,12 +3251,15 @@ function place(terminal: Terminal, block: Block): void {
       text: block.shellText,
       cut: block.anchors?.cut,
     });
+    // What marked the end of a prompt that was only found proves nothing. The
+    // rows are the command's where its text stands right behind that.
+    const trusted = !block.found || placed.rule === "shell";
     block.command = placed.label;
     block.source = placed.source;
     block.rule = placed.rule;
     block.disagrees = placed.disagrees;
-    block.coverable = placed.end !== null;
-    if (placed.end !== null) {
+    block.coverable = placed.end !== null && trusted;
+    if (placed.end !== null && trusted) {
       end = placed.end;
       // The row after the typed line, not the row the command started on:
       // output printed before a late report is then part of the output. The

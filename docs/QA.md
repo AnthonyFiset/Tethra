@@ -409,7 +409,7 @@ edit that turns its scenario into a guard (take the check out of
 
 | Id | Defect | Scenario |
 |---|---|---|
-| `reattach-box` | After a tab came back to its tmux session, the input box stays empty until the next prompt: it shows neither the command that was half typed nor what is typed to it. The terminal shows both, and the shell gets every key | `reattach-typed-tmux-zsh` |
+| `reattach-box` | After a tab came back to its tmux session, the input box is empty until the shell says where its prompt ends. The app has the shell say it: the terminal goes down by one row and comes back, and nothing is typed (`blockAsk.ts`). The recording was made without that, so in it the box stays empty until the next prompt. In the app it still does where a command of several lines is half typed, and where another terminal decides on the size | `reattach-typed-tmux-zsh` |
 | `tmux-resize` | After the window changed its width, tmux draws its screen anew. The headers follow their commands, and the model tier requires that. The browser tier cannot judge it: its own markers stay on the rows the marks first came on, which then show something else, so its checks name headers that stand right | `resize-running-tmux-zsh` |
 
 ### Recording
