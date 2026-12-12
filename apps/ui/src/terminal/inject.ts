@@ -10,7 +10,7 @@
  * So the terminal's own input is held off for a moment, the line is cleared,
  * and only then is the command written. An insert that leaves the line alone
  * does none of that, or the user's next Enter would be lost. After either one
- * the terminal has the keyboard.
+ * the terminal has the keyboard, unless the user has left it meanwhile.
  *
  * The text is not always the user's own. A block's command is what a program
  * in the terminal reported, and Assist has read the terminal's output. Text
@@ -71,6 +71,29 @@ let gates: Gates | null = null;
 /** Called once from registry so inject can arm the xterm onData gate. */
 export function bindInjectGates(next: Gates): void {
   gates = next;
+}
+
+/** Sessions whose view is there while the user works in another terminal. */
+const leftAlone = new Set<string>();
+
+/**
+ * A session's view says that the user works elsewhere: in another tab, in the
+ * pane beside, on the home screen. That holds until the returned function is
+ * called.
+ */
+export function withholdKeyboard(sessionId: string): () => void {
+  leftAlone.add(sessionId);
+  return () => {
+    leftAlone.delete(sessionId);
+  };
+}
+
+/**
+ * Give a terminal the keyboard once an insert is over, unless the user has
+ * gone to another one meanwhile: what they type next is not for this one.
+ */
+function giveKeyboard(sessionId: string): void {
+  if (!leftAlone.has(sessionId)) gates?.focus?.(sessionId);
 }
 
 export function deviceReportDropActive(): boolean {
@@ -295,7 +318,7 @@ async function askThenInsert(
   gates?.armShield(CONFIRM_DELAY_MS);
   const answer = await askBeforeWriting(sessionId, question);
   if (!answer.go) {
-    gates?.focus?.(sessionId);
+    giveKeyboard(sessionId);
     return { kind: "declined" };
   }
   return insertNow(insert, true);
@@ -341,7 +364,7 @@ async function insertNow(insert: Insert, agreed: boolean): Promise<InsertResult>
     // The session went away under the write.
     return { kind: "refused", reason: "noSession" };
   } finally {
-    gates?.focus?.(sessionId);
+    giveKeyboard(sessionId);
   }
 }
 

@@ -12,6 +12,7 @@ import {
   bindInjectGates,
   injectShellText,
   insertCommandText,
+  withholdKeyboard,
   type InsertResult,
 } from "../inject";
 import { createInputLane } from "../inputLane";
@@ -19,6 +20,7 @@ import { disposeNativeMetalSession, registerNativeMetalSession } from "../native
 import { dismissNotice, getNotices } from "../notices";
 import {
   answerPasteQuestion,
+  cancelPasteQuestion,
   getPasteQuestion,
   setSessionMultiplexed,
   type PasteQuestion,
@@ -153,6 +155,40 @@ test("after a no nothing is written, and the keyboard goes back to the terminal"
   await answer(t, sessionId, false);
   assert.deepEqual(log, [["focus"]]);
   assert.equal(getPasteQuestion(sessionId), undefined);
+});
+
+test("the keyboard is not taken from a terminal the user has gone to meanwhile", async (t) => {
+  const { sessionId, log } = await openSession(t);
+  // They leave an open question. The view takes it away as it goes.
+  injectShellText(sessionId, "echo one\necho two");
+  await advance(t, SEQUENCE_MS);
+  let back = withholdKeyboard(sessionId);
+  cancelPasteQuestion(sessionId);
+  await advance(t, SEQUENCE_MS);
+  assert.deepEqual(log, [], "what they type now is for the other terminal");
+  back();
+
+  // They leave while a command is being inserted. It arrives all the same.
+  injectShellText(sessionId, "ls");
+  await advance(t, 10);
+  back = withholdKeyboard(sessionId);
+  await advance(t, SEQUENCE_MS);
+  assert.deepEqual(log, [["forced", CTRL_U], ["forced", `${CTRL_U}ls`]]);
+  back();
+
+  log.length = 0;
+  injectShellText(sessionId, "ls");
+  await advance(t, SEQUENCE_MS);
+  assert.deepEqual(log, cleared("ls"), "back in this terminal, all is as before");
+
+  // The word about one terminal says nothing about another.
+  back = withholdKeyboard(sessionId);
+  t.mock.timers.reset();
+  const other = await openSession(t);
+  injectShellText(other.sessionId, "ls");
+  await advance(t, SEQUENCE_MS);
+  assert.deepEqual(other.log, cleared("ls"));
+  back();
 });
 
 test("a shell that said at its prompt that it takes a block gets several lines as one, without a question", async (t) => {

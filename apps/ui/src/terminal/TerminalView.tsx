@@ -21,6 +21,7 @@ import {
   setBlockOverlayHost,
 } from "./blockOverlay";
 import { PasteConfirmDialog } from "./PasteConfirmDialog";
+import { withholdKeyboard } from "./inject";
 import { middleClickPastes, pasteText } from "./paste";
 import { TerminalFindBar } from "./TerminalFindBar";
 import { TerminalNotices } from "./TerminalNotices";
@@ -92,6 +93,9 @@ export function TerminalView({
   const nativeMetal = isNativeMetalSession(sessionId);
   /** The middle button went down on the terminal's text. */
   const middlePressed = useRef(false);
+
+  const inUse = visible && active;
+  useEffect(() => (inUse ? undefined : withholdKeyboard(sessionId)), [inUse, sessionId]);
 
   useEffect(() => {
     const container = containerRef.current;
