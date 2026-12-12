@@ -7,6 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 import { onTerminalEvent, writeClipboardText } from "../lib/ipc";
 import type { TerminalEvent } from "../lib/generated/TerminalEvent";
 import {
+  getPref,
   getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
@@ -398,6 +399,7 @@ export function createTerminal(
     // instead of pushing agent redraw frames into scrollback and yanking view.
     scrollOnEraseInDisplay: false,
     scrollOnUserInput: true,
+    screenReaderMode: getPref("screenReaderMode"),
     // What a program may ask and do with CSI t: the size (sizeReports.ts), and
     // putting the title away and back. Not among them is asking for the title:
     // output could put text of its choice on the command line with it.
@@ -930,11 +932,13 @@ export function applyTerminalPrefs(): void {
   const cursorBlink = getTerminalCursorBlink();
   const cursorStyle = getTerminalCursorStyle();
   const scrollback = getTerminalScrollback();
+  const screenReaderMode = getPref("screenReaderMode");
   for (const [sessionId, record] of terminals) {
     applyTerminalFont(record.terminal, fontSize, fontFamily, lineHeight);
     record.terminal.options.cursorBlink = cursorBlink;
     record.terminal.options.cursorStyle = cursorStyle;
     record.terminal.options.scrollback = scrollback;
+    record.terminal.options.screenReaderMode = screenReaderMode;
     if (record.terminal.element) {
       fitToContainer(record);
       logTerminalMetrics(sessionId, record.terminal);
@@ -958,6 +962,7 @@ subscribePref(
     "cursorBlink",
     "scrollback",
     "copyOnSelect",
+    "screenReaderMode",
   ],
   () => {
     if (prefsDue) return;

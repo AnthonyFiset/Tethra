@@ -62,6 +62,8 @@ interface TerminalViewProps {
   onSplitDown?: () => void;
   onClose?: () => void;
   onAssist?: (selection?: string) => void;
+  /** What the session is called, for a screen reader. */
+  label?: string;
   /** `session` omits the host-color top hairline (context bar replaces it). */
   chrome?: "default" | "session";
 }
@@ -102,6 +104,7 @@ export function TerminalView({
   onSplitDown,
   onClose,
   onAssist,
+  label,
   chrome = "default",
 }: TerminalViewProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -334,7 +337,8 @@ export function TerminalView({
           (clipped bottom status row + phantom viewport scrollbar). */}
       <div
         ref={containerRef}
-        aria-label="SSH terminal"
+        role="group"
+        aria-label={label ? `Terminal, ${label}` : "Terminal"}
         className="size-full overflow-hidden"
       />
       {/* Unpadded: overlay math uses live cell metrics against this root.

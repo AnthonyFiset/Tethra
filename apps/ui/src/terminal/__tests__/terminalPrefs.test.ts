@@ -150,3 +150,15 @@ test("a zoom step changes the size of every open terminal, and is applied once",
     [12.5, 12.5],
   ]);
 });
+
+test("the text for a screen reader goes on and off in the terminals that are open", async (t) => {
+  const terminal = open(t);
+  assert.equal(terminal.options.screenReaderMode, false);
+  setPref("screenReaderMode", true);
+  await settled();
+  assert.equal(terminal.options.screenReaderMode, true);
+  assert.equal(open(t).options.screenReaderMode, true, "a new terminal begins with it");
+  resetTerminalPrefs();
+  await settled();
+  assert.equal(terminal.options.screenReaderMode, false);
+});

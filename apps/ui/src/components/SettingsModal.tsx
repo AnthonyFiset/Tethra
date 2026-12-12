@@ -902,6 +902,14 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           labels={{ clean: "After a clean exit", always: "Always", never: "Never" }}
         />
       )}
+      {TERMINAL_CAPS.screenReaderMode && (
+        <FlagRow
+          row="terminal.screenReader"
+          title="Screen reader support"
+          detail="Lets a screen reader such as VoiceOver read the terminal's rows and speak new output. Output takes a little longer to appear."
+          pref="screenReaderMode"
+        />
+      )}
       {TERMINAL_CAPS.bell && (
         <ChoiceRow
           row="terminal.bell"
