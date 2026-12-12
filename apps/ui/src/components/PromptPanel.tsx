@@ -565,7 +565,8 @@ export function PromptPanel({
   function menuKey(action: KeyAction, { key, repeat }: KeyboardEvent): boolean {
     const choosing = choicesRef.current;
     if (choosing) {
-      const step = choiceStep(action, choosing.row, rowsIn(choosing));
+      const unseen = lineRef.current?.view.suggestion;
+      const step = choiceStep(action, choosing.row, rowsIn(choosing), unseen);
       if (step.kind === "take" || step.kind === "enter") {
         takingRef.current.took(key);
         takeChoice(choosing.row, step.kind === "enter");
