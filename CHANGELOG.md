@@ -149,6 +149,7 @@
 
 - **The real app is tested with `scripts/dev-app.mjs` and `scripts/app-qa.mjs`,** on data, a vault and a home of its own, without a window on the screen. `scripts/app-drive.mjs` drives that copy; a plain `tauri dev` can no longer be driven.
 - **A development build keeps to itself:** it ran the JavaScript that any program on the computer sent to port 47811, its dev server answered the whole network, and it served every variable that starts with `TAURI_`, where the key that signs updates is kept.
+- **Output no longer doubles in a development build:** a listener that was set up and replaced before the page knew of it stayed, and every event came twice. All of a terminal's output stood there twice then, and text that was typed came out garbled.
 
 ## v0.5.1 — 2026-12-08
 
