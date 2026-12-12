@@ -1402,6 +1402,15 @@ test("the question is for the line editor only, and nothing else gets to read it
   runs.shell.received = "";
   runs.key(TAB);
   assert.deepEqual([runs.asked, runs.shell.received], [[], TAB], "a command runs");
+
+  const open = await Box.asking(t, "echo 'a");
+  open.do({ kind: "submit", bytes: "\r" });
+  await open.write("\r\nquote> ");
+  open.wait(500).type("b");
+  await open.write("b");
+  open.shell.received = "";
+  open.wait(500).key(TAB);
+  assert.deepEqual([open.asked, open.shell.received], [[], TAB], "a command goes on");
 });
 
 test("what was typed meanwhile wins over an answer that is late", async (t) => {
@@ -1415,6 +1424,17 @@ test("what was typed meanwhile wins over an answer that is late", async (t) => {
   await box.settle();
   box.has("git check", 9);
   assert.deepEqual([box.lists, box.asked], [[], ["line"]]);
+
+  // The answer is faster than the word that the shell has the question.
+  const early = await Box.asking(t, "git ch");
+  let has = (_: boolean): void => undefined;
+  early.reach = () => new Promise((done) => (has = done));
+  early.key(TAB).type("x");
+  await early.says("git che", CH);
+  assert.deepEqual(early.lists, [], "what waits is about to change the line");
+  has(true);
+  (await early.settle()).has("git chex", 8);
+  assert.deepEqual([early.lists, early.asked], [[], ["line"]]);
 
   // Escape: the list is not wanted any more. The shell gets no key.
   const gone = await Box.asking(t, "git ch");
@@ -1517,6 +1537,20 @@ test("a candidate that the shell refuses changes nothing, and an Enter behind it
   await quiet.says("git che", []);
   (await quiet.settle()).has("git che", 7);
   assert.deepEqual(quiet.gaveUp, []);
+});
+
+test("a candidate that nothing is heard of holds nothing back for long, and no Enter follows it", async (t) => {
+  const box = await Box.asking(t, "git ch");
+  box.key(TAB);
+  box.line.pick(await box.says("git che", CH), 1);
+  box.type("x").do({ kind: "submit", bytes: "\r" });
+  await tick();
+  box.wait(2900);
+  assert.equal(box.shell.received, "");
+  box.wait(200);
+  assert.equal(box.shell.received, "x");
+  (await box.settle()).has("git chex", 8);
+  assert.deepEqual([box.shell.ran, box.gaveUp], [[], [true]]);
 });
 
 test("an Enter behind a candidate runs the line with it", async (t) => {
