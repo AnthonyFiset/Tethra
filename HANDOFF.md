@@ -94,7 +94,13 @@ apps/ui               React; apps/ui/src/lib/ipc.ts is the ONLY invoke() surface
 
 Full hard rules: [`PROJECT.md`](PROJECT.md).
 
-Tab × = **detach**. Sidebar Kill = **kill mux**.
+Closing a tab, by its ×, ⌘W or the menu (`apps/ui/src/sessions/closeDecision.ts`):
+
+- A project's or an agent's tab **detaches**. Kill in the list of running ones ends its session.
+- A plain host tab at its prompt ends its tmux session, ten seconds later. Until then ⇧⌘T brings it back.
+- Where a program runs, Tethra asks first, or does what Settings → Terminal says. What it cannot see
+  (no connection, no answer within 1.5 s) is **never ended**: the session is kept.
+- What a host has kept is counted on its card, with Reattach and End. The host is asked only then.
 
 ---
 
