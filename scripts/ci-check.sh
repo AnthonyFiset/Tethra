@@ -36,6 +36,7 @@ STEPS=(
   "test-core         tests of the portable core that need no server"
   "test-sync-server  tests of the sync server"
   "test-metal        tests of the native terminal engine"
+  "test-shells       the shell hooks in real zsh and bash, on their own and in tmux"
   "core-no-tauri     core does not depend on the Tauri stack"
 )
 
@@ -150,6 +151,12 @@ step_test_metal() {
     echo "      AppKit view of the native terminal engine were not compiled and their"
     echo "      tests did not run. CI builds and tests them in its macos-terminal job."
   fi
+}
+
+step_test_shells() {
+  # No other step runs the hooks in a shell. Without the variable a machine
+  # that lacks zsh, bash or tmux skips the tests that need it, and passes.
+  TETHRA_REQUIRE_SHELLS=1 cargo test -p core --test shell_local --locked
 }
 
 step_core_no_tauri() {
