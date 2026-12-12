@@ -453,7 +453,10 @@ try {
   report.stray.push(...sentToShell());
 
   if (term.cols !== scenario.cols || term.rows !== scenario.rows) {
-    throw new Error(`the terminal changed size during the replay: ${term.cols}x${term.rows}, recorded at ${scenario.cols}x${scenario.rows}`);
+    // The usual reason: there is no input box beside a full-screen program, and
+    // the terminal has its rows.
+    const why = term.buffer.active.type === "alternate" ? ", and it is still in the alternate screen" : "";
+    throw new Error(`the terminal changed size during the replay: ${term.cols}x${term.rows}, recorded at ${scenario.cols}x${scenario.rows}${why}`);
   }
 } catch (error) {
   report.error = String(error && error.message ? error.message : error);
