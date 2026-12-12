@@ -26,6 +26,7 @@
    `scripts/ci-check.sh --list` prints the steps;
    `scripts/ci-check.sh --step <name>` runs one.
 6. **Install git hooks once per clone:** `scripts/install-git-hooks.sh` wires
-   the pre-push hook so `scripts/ci-check.sh` runs automatically before every
-   push. Commit hooks live in `.githooks/`.
+   the pre-push hook so `scripts/ci-check.sh` runs automatically before a push
+   to `main` or of a `v*` tag. A push of any other branch runs nothing: rule 5
+   is yours to keep. Commit hooks live in `.githooks/`.
 7. Report honestly: say what you verified by running it versus only reading it.

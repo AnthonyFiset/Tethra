@@ -248,8 +248,10 @@ scripts/install-git-hooks.sh
 ```
 
 This wires `.githooks/pre-push` so `scripts/ci-check.sh` runs automatically
-before every push. The hook fails the push if any check fails. Commit hooks
-live in `.githooks/` and are version-controlled.
+before a push to `main` or `master`, or of a `v*` tag. The hook fails the push
+if any check fails. It runs nothing for any other branch, so run the script
+yourself before you push one. Commit hooks live in `.githooks/` and are
+version-controlled.
 
 ## Sync server (optional)
 
