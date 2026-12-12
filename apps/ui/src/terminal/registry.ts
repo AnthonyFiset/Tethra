@@ -53,6 +53,7 @@ import {
   syncNativeMetalFrame,
 } from "./nativeMetal";
 import { applyPromptEvent, type PromptEvent } from "./promptState";
+import { cleanCopiedText } from "./pure/copyText";
 import {
   SCROLLBACK_LINE_CAP,
   loadScrollbackSnapshot,
@@ -577,7 +578,8 @@ export function createTerminal(
     const text = terminal.getSelection();
     if (text) {
       lastSelections.set(sessionId, { text, at: Date.now() });
-      if (getTerminalCopyOnSelect()) void writeClipboardText(text);
+      const copied = getTerminalCopyOnSelect() ? cleanCopiedText(text) : "";
+      if (copied) void writeClipboardText(copied);
     } else {
       const prev = lastSelections.get(sessionId);
       if (prev && !prev.clearedAt) {
@@ -1093,7 +1095,7 @@ export function getTerminalSelection(sessionId: string): string {
  * menu focus loss cleared xterm right before Copy ran. Never returns stale
  * selections from earlier in the session.
  */
-export function getTerminalSelectionForCopy(sessionId: string): string {
+function currentSelection(sessionId: string): string {
   const live = getTerminalSelection(sessionId);
   if (live) return live;
   const cached = lastSelections.get(sessionId);
@@ -1103,6 +1105,11 @@ export function getTerminalSelectionForCopy(sessionId: string): string {
     return cached.text;
   }
   return "";
+}
+
+/** The selection as Copy takes it: without the blanks that only fill up rows. */
+export function getTerminalSelectionForCopy(sessionId: string): string {
+  return cleanCopiedText(currentSelection(sessionId));
 }
 
 export async function copyTerminalSelection(
