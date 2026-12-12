@@ -23,7 +23,11 @@ import {
   surfaceForSettingsSection,
   type SettingsSectionId,
 } from "./components/SettingsModal";
-import { onOpenSettings, settingsTarget } from "./components/settings/openSettings";
+import {
+  onOpenSettings,
+  openSettings as openSettingsAt,
+  settingsTarget,
+} from "./components/settings/openSettings";
 import { AgentsSurface } from "./surfaces/AgentsSurface";
 import { AssistSurface } from "./surfaces/AssistSurface";
 import { IdentitiesSurface } from "./surfaces/IdentitiesSurface";
@@ -149,6 +153,7 @@ import {
 } from "./terminal/nativeMetal";
 import { deliverBlockEvent } from "./terminal/blockEvents";
 import { injectShellText } from "./terminal/inject";
+import { wireNativeEngine } from "./terminal/nativeWiring";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
 import {
   lastBlockCommand,
@@ -156,9 +161,12 @@ import {
   setBlockRerunHandler,
 } from "./terminal/blocks";
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
+import { bindSettingsOpener } from "./terminal/features";
 import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
 import { focusSessionInputAfterEvent } from "./terminal/input/focus";
+import { noteUserBytes } from "./terminal/inputLane";
+import { setSessionMultiplexed } from "./terminal/paste";
 import {
   type LayoutNode,
   leaf,
@@ -176,6 +184,8 @@ import {
   type WorkspaceTab,
   type WorkspaceTransfer,
 } from "./terminal/windows";
+import { LockScreen } from "./vault/LockScreen";
+import { worksWhileLocked } from "./vault/lockedCommands";
 import { VaultGate } from "./vault/VaultGate";
 
 interface Tab {
@@ -204,6 +214,9 @@ interface Tab {
 let lastTerminalPasteAt = 0;
 
 const transcriptDecoder = new TextDecoder();
+
+// Once for this window, before its first terminal.
+wireNativeEngine();
 
 export default function App(): React.JSX.Element {
   const [status, setStatus] = useState<VaultStatusDto>();
@@ -267,9 +280,9 @@ export default function App(): React.JSX.Element {
       <div className="relative size-full">
         <Workspace status={status} onStatus={setStatus} />
         {!status.unlocked && (
-          <div className="absolute inset-0 z-50">
+          <LockScreen>
             <VaultGate status={status} onUnlocked={setStatus} />
-          </div>
+          </LockScreen>
         )}
       </div>
     </TooltipProvider>
@@ -407,6 +420,8 @@ function Workspace({
   const zoomedIdRef = useRef(zoomedId);
   zoomedIdRef.current = zoomedId;
   const menuHandlerRef = useRef<(commandId: string) => void>(() => undefined);
+  const lockedRef = useRef(!status.unlocked);
+  lockedRef.current = !status.unlocked;
 
   useEffect(() => {
     void initNativeMetalSupport();
@@ -556,9 +571,9 @@ function Workspace({
 
   useEffect(() => {
     if (!status.unlocked) {
-      const closing = tabsRef.current.filter(
-        (tab) => tab.kind === "terminal" || tab.kind === "local",
-      );
+      // Local shells live on behind the lock screen. Their tabs stay, and so
+      // do their terminals: nothing would give them new ones.
+      const closing = tabsRef.current.filter((tab) => tab.kind === "terminal");
       void (async () => {
         for (const tab of closing) {
           if (tab.projectId) {
@@ -715,6 +730,9 @@ function Workspace({
     for (const tab of transfer.tabs) {
       if (tab.kind === "terminal" || tab.kind === "local") {
         wireTerminal(tab.sessionId);
+        if ((tab as Tab).muxName || tab.projectId) {
+          setSessionMultiplexed(tab.sessionId, true);
+        }
         void attachOutput(
           tab.sessionId,
           tab.kind === "local" ? "Local shell closed." : "Connection closed.",
@@ -1150,6 +1168,12 @@ function Workspace({
     [status.unlocked],
   );
 
+  // The "Settings" button of a terminal's notice leads to the row it names.
+  useEffect(() => {
+    bindSettingsOpener((row) => void openSettingsAt(row));
+    return () => bindSettingsOpener(undefined);
+  }, []);
+
   function openSurface(surface: SurfaceId): void {
     setSettingsOpen(false);
     setPaletteOpen(false);
@@ -1180,7 +1204,8 @@ function Workspace({
     const now = Date.now();
     if (now - lastTerminalPasteAt < 80) return;
     lastTerminalPasteAt = now;
-    void pasteTerminalText(sessionId, text);
+    // A native terminal says itself why a paste did not go through.
+    void pasteTerminalText(sessionId, text).catch(() => undefined);
   }
 
   function isEditableField(el: Element | null): boolean {
@@ -1194,6 +1219,14 @@ function Workspace({
       el instanceof HTMLTextAreaElement ||
       el.isContentEditable
     );
+  }
+
+  /** Text selected in a dialog. Copy means that, not what the terminal behind has selected. */
+  function dialogSelection(): string {
+    const selection = window.getSelection();
+    const node = selection?.anchorNode;
+    const element = node instanceof Element ? node : node?.parentElement;
+    return element?.closest('[role="dialog"]') ? (selection?.toString() ?? "") : "";
   }
 
   function setNativeInputValue(
@@ -1216,9 +1249,11 @@ function Workspace({
   }
 
   function handleMenuCommand(commandId: string): void {
-    const active = tabsRef.current.find(
-      (tab) => tab.sessionId === activeIdRef.current,
-    );
+    if (!status.unlocked && !worksWhileLocked(commandId)) return;
+    // Behind the lock screen no session is the one the user works in.
+    const active = status.unlocked
+      ? tabsRef.current.find((tab) => tab.sessionId === activeIdRef.current)
+      : undefined;
     const terminalActive =
       active && (active.kind === "terminal" || active.kind === "local");
 
@@ -1289,7 +1324,7 @@ function Workspace({
           }
         }
         const domSelection = window.getSelection()?.toString() ?? "";
-        if (domSelection && !terminalActive) {
+        if (domSelection && (!terminalActive || dialogSelection())) {
           void writeClipboardText(domSelection);
           break;
         }
@@ -1408,6 +1443,7 @@ function Workspace({
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let gone = false;
     void onMenuCommand((commandId) => {
       // Multi-window safety: macOS broadcasts menu-command globally; only the
       // currently focused window (either WKWebView or a native Metal NSView
@@ -1415,9 +1451,14 @@ function Workspace({
       if (!document.hasFocus() && !isNativeMetalFocusedInWindow()) return;
       menuHandlerRef.current(commandId);
     }).then((fn) => {
-      unlisten = fn;
+      // Too late to be undone below, and a command would be carried out twice.
+      if (gone) fn();
+      else unlisten = fn;
     });
-    return () => unlisten?.();
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -1426,6 +1467,7 @@ function Workspace({
         setActiveId(sessionId);
       },
       onAction: (sessionId, action) => {
+        if (lockedRef.current) return;
         switch (action.kind) {
           case "assist":
             activateSession(sessionId);
@@ -1588,6 +1630,8 @@ function Workspace({
       );
       const sessionId = opened.sessionId;
       wireTerminal(sessionId, nativeOpts.nativeEngine);
+      // tmux keeps bracketed paste on for this terminal, whatever its pane wants.
+      setSessionMultiplexed(sessionId, true);
       if (opts?.muxName && getTerminalBlocksUi()) {
         // Reattach (restore/reconnect): tmux redraws the screen and replays no
         // shell mark, so the host is asked what the pane is doing. Nothing is
@@ -1806,6 +1850,8 @@ function Workspace({
       }
 
       wireTerminal(sessionId, nativeOpts.nativeEngine);
+      // The launch script starts a persistent agent inside tmux or zellij.
+      if (agent?.persistent && muxOnHost) setSessionMultiplexed(sessionId, true);
       await attachOutput(sessionId, "Connection closed.", {
         restoreProjectId: project.id,
       });
@@ -1843,6 +1889,7 @@ function Workspace({
         byokEnvPath: byok?.envPath,
       });
       if (script) {
+        noteUserBytes(sessionId);
         await sendTerminalInput(sessionId, new TextEncoder().encode(script), {
           force: true,
         });
@@ -2305,28 +2352,15 @@ function Workspace({
     });
   }
 
+  /**
+   * Only the order to lock. The keys go first, and the connections are closed
+   * after that: nothing here may wait for a host before the vault is locked.
+   * What becomes of the tabs is the same however the vault came to be locked.
+   */
   async function lockNow(): Promise<void> {
     setError(undefined);
     try {
-      for (const tab of tabs) {
-        if (tab.kind === "terminal" || tab.kind === "local") {
-          if (tab.projectId) {
-            await persistProjectScrollback(tab.sessionId, tab.projectId);
-          }
-          disposeTerminal(tab.sessionId);
-          outputHandlers.current.delete(tab.sessionId);
-          await closeTerminal(tab.sessionId).catch(() => undefined);
-        } else if (tab.kind === "sftp") {
-          await closeSftp(tab.sessionId).catch(() => undefined);
-        }
-      }
-      const localTabs = tabs.filter((tab) => tab.kind === "local");
-      setTabs(localTabs);
-      setLayout(null);
-      setZoomedId(undefined);
-      setActiveId(localTabs[0]?.sessionId);
-      const next = await vaultLock();
-      onStatus(next);
+      onStatus(await vaultLock());
     } catch (reason) {
       setError(String(reason));
     }
@@ -2436,6 +2470,7 @@ function Workspace({
   }, [activeTab, assistOpen]);
 
   const nativeOccluded =
+    !status.unlocked ||
     appMode !== "workspace" ||
     activeSurface !== null ||
     railNav === "tunnels" ||
@@ -2474,6 +2509,8 @@ function Workspace({
   }, [nativeOccluded, activeTab, findSessionId]);
 
   useEffect(() => {
+    // The lock screen takes no shortcut of the app behind it.
+    if (!status.unlocked) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && assistOpen) {
         event.preventDefault();
@@ -2525,7 +2562,7 @@ function Workspace({
           }
         }
       }
-      if (event.key.toLowerCase() === "f" && status.unlocked) {
+      if (event.key.toLowerCase() === "f") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2542,7 +2579,7 @@ function Workspace({
           return;
         }
       }
-      if (event.key.toLowerCase() === "c" && status.unlocked) {
+      if (event.key.toLowerCase() === "c") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2554,11 +2591,13 @@ function Workspace({
         const wantCopy = isMac ? !event.shiftKey : event.shiftKey;
         if (inTerminal && wantCopy) {
           event.preventDefault();
-          void copyTerminalSelection(tab.sessionId);
+          const selected = dialogSelection();
+          if (selected) void writeClipboardText(selected);
+          else void copyTerminalSelection(tab.sessionId);
           return;
         }
       }
-      if (event.key.toLowerCase() === "v" && status.unlocked) {
+      if (event.key.toLowerCase() === "v") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2576,7 +2615,7 @@ function Workspace({
           return;
         }
       }
-      if (event.key.toLowerCase() === "k" && status.unlocked) {
+      if (event.key.toLowerCase() === "k") {
         event.preventDefault();
         if (event.shiftKey) {
           const tab = tabsRef.current.find(
@@ -2589,15 +2628,15 @@ function Workspace({
           setPaletteOpen(true);
         }
       }
-      if (event.key === "," && status.unlocked) {
+      if (event.key === ",") {
         event.preventDefault();
         openSettings("general");
       }
-      if (event.key.toLowerCase() === "w" && status.unlocked) {
+      if (event.key.toLowerCase() === "w") {
         event.preventDefault();
         if (activeIdRef.current) void closeTab(activeIdRef.current);
       }
-      if (event.key.toLowerCase() === "i" && status.unlocked) {
+      if (event.key.toLowerCase() === "i") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );

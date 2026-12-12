@@ -101,6 +101,9 @@ pub enum NativeTerminalEvent {
     RenderFault {
         session_id: Uuid,
     },
+    Disposed {
+        session_id: Uuid,
+    },
 }
 
 pub fn is_available() -> bool {

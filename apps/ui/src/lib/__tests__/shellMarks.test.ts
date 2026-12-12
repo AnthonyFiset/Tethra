@@ -209,20 +209,19 @@ test("splitMarks cuts after each mark and covers the chunk", () => {
   assert.deepEqual(shown(ascii("[31mX")), [promptStart, "[31mX"]);
 });
 
-test("a working directory that waited comes before the next byte", () => {
+test("a keyed branch mark with a directory is two events at one place", () => {
   const scanner = new ShellMarkScanner(KEY);
-  scanner.push(mark("133;B"));
-  assert.deepEqual(scanner.push(osc("7;file://h/p")), []);
-  assert.deepEqual(splitMarks(ascii("x"), scanner), [
-    { kind: "mark", event: { kind: "cwd", host: "h", path: "/p", verified: false } },
-    { kind: "data", bytes: ascii("x") },
+  const bytes = mark("133;G;main;cwd=file://h/p");
+  const branch: MarkEvent = { kind: "branch", name: "main", detached: false, verified: true };
+  assert.deepEqual(splitMarks(bytes, scanner), [
+    { kind: "data", bytes },
+    { kind: "mark", event: { kind: "cwd", host: "h", path: "/p", verified: true } },
+    { kind: "mark", event: branch },
   ]);
-  // Followed at once by a keyed branch mark, it is verified.
+  // The session is verified now. An OSC 7 gives nothing any more, neither at
+  // once nor with the keyed branch mark right after it.
   assert.deepEqual(scanner.push(osc("7;file://h/q")), []);
-  assert.deepEqual(events(scanner.push(mark("133;G;main"))), [
-    { kind: "cwd", host: "h", path: "/q", verified: true },
-    { kind: "branch", name: "main", detached: false, verified: true },
-  ]);
+  assert.deepEqual(events(scanner.push(mark("133;G;main"))), [branch]);
 });
 
 test("without a scanner, splitMarks reads the output of a new mock session", () => {
@@ -313,6 +312,20 @@ test("the cap is the longest body that is read", () => {
   const fits = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".length - `;k=${KEY}`.length);
   const [longest] = new ShellMarkScanner(KEY).push(mark(`133;C;cmdline_url=${fits}`));
   same(longest?.event.kind === "block" && longest.event.command?.text, fits, "the longest command that fits");
+
+  // The same for a directory. One byte too long and the mark gives nothing at
+  // all, and does not verify the session either.
+  const fixed = ";G;main;cwd=file://h/".length + `;k=${KEY}`.length;
+  const directory = (body: number) => mark(`133;G;main;cwd=file://h/${"p".repeat(body - fixed)}`);
+  const [cwd] = new ShellMarkScanner(KEY).push(directory(MAX_MARK_BODY));
+  same(
+    cwd?.event.kind === "cwd" && cwd.event.path,
+    `/${"p".repeat(MAX_MARK_BODY - fixed)}`,
+    "the longest directory that fits",
+  );
+  const scanner = new ShellMarkScanner(KEY);
+  same(scanner.push(directory(MAX_MARK_BODY + 1)), [], "a directory one byte too long");
+  assert.equal(scanner.verified, false);
 });
 
 test("hostile input is bounded", () => {

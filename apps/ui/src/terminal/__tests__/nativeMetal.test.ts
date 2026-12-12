@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  mockNativeInputWritten,
   mockNativePaste,
   mockNativeTerminalFrames,
   mockNativeTerminalVisibility,
@@ -30,6 +31,7 @@ import {
   registerNativeMetalSession,
   resolveTerminalEngine,
   setNativeClipboardNoticeHandler,
+  setNativeInputErrorHandler,
   setNativeMetalSafetyPrefsSource,
   setNativePasteConfirm,
   shouldUseNativeMetal,
@@ -271,6 +273,8 @@ function pasteSession(sessionId: string): string {
   });
   mockNativePaste.calls.length = 0;
   mockNativePaste.answers.length = 0;
+  mockNativeInputWritten.calls.length = 0;
+  mockNativeInputWritten.answers.length = 0;
   setNativePasteConfirm(null);
   return sessionId;
 }
@@ -418,6 +422,49 @@ test("a paste that needs no question is one call, and no session is no call", as
   assert.equal(mockNativePaste.calls.length, 0);
 });
 
+test("a paste is over when the PTY has taken it", async () => {
+  const id = pasteSession("paste-taken");
+  let taken = (): void => undefined;
+  mockNativeInputWritten.answers.push(
+    () => new Promise<void>((resolve) => (taken = resolve)),
+  );
+  mockNativePaste.answers.push(SENT);
+  let over = false;
+  const paste = pasteNativeMetalText(id, "make").then((outcome) => {
+    over = true;
+    return outcome;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // The engine has sent it, but an Enter that goes straight to the PTY now
+  // would get there first.
+  assert.equal(mockNativePaste.calls.length, 1);
+  assert.equal(over, false);
+  taken();
+  assert.deepEqual(await paste, SENT);
+  assert.deepEqual(mockNativeInputWritten.calls, [id]);
+
+  // A paste the PTY did not take is not `sent`: no Enter may follow it.
+  mockNativePaste.answers.push(SENT);
+  mockNativeInputWritten.answers.push(() => Promise.reject(new Error("the PTY is gone")));
+  await assert.rejects(pasteNativeMetalText(id, "make"), /the PTY is gone/);
+});
+
+test("only a paste that was sent is waited for", async () => {
+  const id = pasteSession("paste-unsent");
+  setNativePasteConfirm(() => false);
+  const unsent: NativePasteOutcome[] = [
+    HELD,
+    { kind: "empty" },
+    { kind: "noSession" },
+    { kind: "tooLarge", bytes: 67_108_865 },
+  ];
+  for (const outcome of unsent) {
+    mockNativePaste.answers.push(outcome);
+    assert.deepEqual(await pasteNativeMetalText(id, "make"), outcome);
+  }
+  assert.deepEqual(mockNativeInputWritten.calls, []);
+});
+
 test("an empty text pastes nothing, and never the clipboard instead", async () => {
   const id = pasteSession("paste-empty");
   mockNativePaste.answers.push(SENT);
@@ -466,6 +513,53 @@ test("the engine is told to ask about several lines unless that is switched off"
   });
   assert.equal(currentNativeTerminalConfig().confirmMultilinePaste, true);
   setNativeMetalSafetyPrefsSource(null);
+});
+
+// ------------------------------------------------------------- lost input
+
+test("input that did not reach the PTY is passed on to be shown", (t) => {
+  const id = pasteSession("input-1");
+  const lost = { kind: "inputError", sessionId: id, message: "the PTY is gone" } as const;
+  const logged = t.mock.method(console, "warn", (..._said: unknown[]) => undefined);
+
+  // With nothing named to show it, it is not dropped without a word.
+  setNativeInputErrorHandler(null);
+  handleNativeTerminalEvent(lost);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.ok(logged.mock.calls[0]!.arguments.includes("the PTY is gone"));
+
+  const shown: Array<[string, string]> = [];
+  setNativeInputErrorHandler((sessionId, message) => shown.push([sessionId, message]));
+  handleNativeTerminalEvent(lost);
+  // Every window hears it, and the one that shows the session tells the user.
+  handleNativeTerminalEvent({ ...lost, sessionId: "input-elsewhere" });
+  assert.deepEqual(shown, [[id, "the PTY is gone"]]);
+  assert.equal(logged.mock.callCount(), 1);
+
+  // A message that cannot be shown does not stop the events behind it.
+  setNativeInputErrorHandler(() => {
+    throw new Error("the message could not be shown");
+  });
+  handleNativeTerminalEvent(lost);
+  setNativeInputErrorHandler(null);
+});
+
+test("a paste from the context menu that is too large is said to be", async () => {
+  const id = pasteSession("input-2");
+  const shown: Array<[string, string]> = [];
+  setNativeInputErrorHandler((sessionId, message) => shown.push([sessionId, message]));
+  const pastes: NativePasteOutcome[] = [
+    { kind: "tooLarge", bytes: 67_108_865 },
+    SENT,
+    { kind: "empty" },
+  ];
+  for (const outcome of pastes) {
+    mockNativePaste.answers.push(outcome);
+    handleNativeTerminalEvent({ kind: "action", sessionId: id, action: { kind: "paste" } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.deepEqual(shown, [[id, "the text on the clipboard is too large to paste"]]);
+  setNativeInputErrorHandler(null);
 });
 
 // -------------------------------------------------------------- clipboard

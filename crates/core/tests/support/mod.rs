@@ -1,10 +1,17 @@
 //! Real shells for tests: interactive zsh and bash on a real pty.
 //!
-//! A [`Lab`] starts one shell the way the app starts a local one (same hook
-//! text, same launch arguments) but with nothing of the machine it runs on:
-//! the environment is cleared, HOME is a temporary directory, and tmux, when
-//! asked for, is a private server whose socket lives in that directory. The
-//! developer's dotfiles, history and tmux servers are never touched.
+//! A [`Lab`] starts one shell the way the app starts one, as a local tab
+//! (same hook text, same launch arguments) or as a tab on an SSH host (the
+//! wrapper command the app sends, run by the login shell), but with nothing
+//! of the machine it runs on: the environment is cleared, HOME and TMPDIR
+//! are in a temporary directory, and tmux, when asked for, is a private
+//! server whose socket lives in that directory. The developer's dotfiles,
+//! history and tmux servers are never touched.
+//!
+//! What a lab cannot keep out is the machine itself: the programs, the files
+//! under `/etc` that every shell reads before the user's own, the locales.
+//! Every lab prints a line about them, see [`machine`], and cargo shows it
+//! with a test that fails.
 //!
 //! Waiting is by prompt mark, never by sleeping: [`Lab::run_line`] returns
 //! once the shell has drawn its next prompt.
@@ -21,29 +28,52 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use platform::{LocalPty, LocalPtySession, PtySize, ShellSpec};
 use platform_desktop::DesktopLocalPty;
 use ssh_client_core::terminal::{
-    BASH_INTEGRATION, ZSH_INTEGRATION, ssh_persistent_wrapper_command,
+    BASH_INTEGRATION, ZSH_INTEGRATION, ssh_default_wrapper_command, ssh_persistent_plain_command,
+    ssh_persistent_wrapper_command,
 };
 
 /// Terminal size of every lab.
 pub const COLS: u16 = 100;
 pub const ROWS: u16 = 24;
 
-/// How long a prompt may take before the test gives up.
-const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long something that must happen may take before the test gives up: a
+/// prompt, a key that comes back, a state of tmux. Only a test that fails
+/// waits this long. A busy machine needs some of it: the hooks run git at a
+/// prompt, and the first git in a new TMPDIR, as every lab has, makes macOS
+/// look for the tool behind its stub, which has taken 6 s.
+pub const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Label of the lab's tmux socket. Together with a private `TMUX_TMPDIR` it
 /// keeps every lab on a server of its own; it is never the app's `tethra`.
 const TMUX_LABEL: &str = "tethra-sh";
 const TMUX_SESSION: &str = "lab";
 
-/// Where tmux is looked for.
+/// Where the shells and tmux are looked for.
+const SHELL_DIRS: [&str; 3] = ["/bin", "/usr/bin", "/usr/local/bin"];
 const TMUX_DIRS: [&str; 4] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+
+/// What the shells read before the user's own files, on a Mac and where
+/// Debian and Ubuntu keep it. No lab can switch these off without starting
+/// its shell in another way than the app does.
+const SYSTEM_FILES: [&str; 11] = [
+    "/etc/profile",
+    "/etc/bashrc",
+    "/etc/bash.bashrc",
+    "/etc/zshenv",
+    "/etc/zprofile",
+    "/etc/zshrc",
+    "/etc/zlogin",
+    "/etc/zsh/zshenv",
+    "/etc/zsh/zprofile",
+    "/etc/zsh/zshrc",
+    "/etc/zsh/zlogin",
+];
 
 /// Labs run one at a time: a loaded machine is the main source of flaky
 /// terminal timing.
@@ -53,16 +83,27 @@ static SERIAL: Mutex<()> = Mutex::new(());
 pub enum Shell {
     Zsh,
     Bash,
+    /// The `sh` of a host where that is dash, as Debian and what is built on
+    /// it have it. The app has no hooks for it: see [`Setup::ssh_dash`].
+    Dash,
 }
 
 impl Shell {
+    /// The shells the app has hooks for.
     pub const ALL: [Shell; 2] = [Shell::Zsh, Shell::Bash];
 
+    /// The program, by the name it is installed under.
     pub fn name(self) -> &'static str {
         match self {
             Shell::Zsh => "zsh",
             Shell::Bash => "bash",
+            Shell::Dash => "dash",
         }
+    }
+
+    /// For what a lab can do only with a shell that has hooks.
+    fn has_no_hooks(self) -> ! {
+        panic!("the app has no hooks for {}", self.name())
     }
 
     /// The prompt the lab's rc file sets, as it appears on screen.
@@ -70,6 +111,16 @@ impl Shell {
         match self {
             Shell::Zsh => "zp% ",
             Shell::Bash => "bp$ ",
+            Shell::Dash => "dp$ ",
+        }
+    }
+
+    /// What the rc file assigns to `PS1` to get that prompt.
+    fn ps1(self) -> &'static str {
+        match self {
+            Shell::Zsh => "zp%% ",
+            Shell::Bash => "bp\\$ ",
+            Shell::Dash => "dp$ ",
         }
     }
 }
@@ -87,11 +138,164 @@ impl Place {
     pub const ALL: [Place; 2] = [Place::Direct, Place::Tmux];
 }
 
-/// The integration scripts a lab shell loads.
+/// How a lab's shell is started.
 #[derive(Debug, Clone, Copy)]
+pub enum Tab {
+    /// As the app starts a local shell: the start-up files its wrapper
+    /// writes, with these hooks.
+    Local(Hooks),
+    /// As the app starts a shell on an SSH host: the user's login shell runs
+    /// the command the app sends, the persistent one for [`Place::Tmux`].
+    /// That command carries the hooks of this build and, for tmux, the
+    /// server's configuration and the options set before every attach. The
+    /// user's rc file is in HOME, as on a host.
+    Ssh,
+    /// As [`Tab::Ssh`] in [`Place::Tmux`], on a host whose shell integration
+    /// is switched off: the same tmux and no hooks. The lab waits for prompt
+    /// marks, so the user's prompt must send its own: [`Setup::ssh_plain`].
+    SshPlain,
+}
+
+/// What is on the lab's tmux server before the lab's own tab opens: a tab
+/// that release 0.5.1 opened and that is still attached. A server lives as
+/// long as any session on it, so after an update the next tab meets the
+/// options, the sessions and the shells of the build that started it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Earlier {
+    /// A tab on this host. The server has that release's configuration for
+    /// host tabs, and the session the lab's tab opens is already there,
+    /// stamped as that release stamped it, with a shell at its prompt that
+    /// runs that release's hooks. The lab's tab attaches to it.
+    Host,
+    /// A project tab. The server has that release's configuration for
+    /// project tabs and one session, which is not the lab's: the lab's tab
+    /// is a new session on that server. The program in it stands in for an
+    /// agent that waits: it prints nothing until it reads a line, and then
+    /// rings the bell.
+    Project,
+    /// A tab on this host while its shell integration was switched off. That
+    /// release started the server without any configuration, so it has
+    /// tmux's own defaults. One session, which is not the lab's, with the
+    /// program of [`Earlier::Project`] in it.
+    Plain,
+}
+
+impl Earlier {
+    /// The configuration file release 0.5.1 started a server with, verbatim;
+    /// nothing where it gave none.
+    fn conf(self) -> &'static str {
+        match self {
+            Earlier::Host => include_str!("v0_5_1/host-tab.tmux.conf"),
+            Earlier::Project => include_str!("v0_5_1/project-tab.tmux.conf"),
+            Earlier::Plain => "\n",
+        }
+    }
+
+    /// The tmux session of that tab.
+    pub fn session(self) -> &'static str {
+        match self {
+            Earlier::Host => TMUX_SESSION,
+            Earlier::Project => "project",
+            Earlier::Plain => "plain",
+        }
+    }
+}
+
+/// What a lab is asked for.
+#[derive(Debug, Clone, Copy)]
+pub struct Setup {
+    pub shell: Shell,
+    pub place: Place,
+    pub tab: Tab,
+    /// Only for a tab on a host in [`Place::Tmux`].
+    pub earlier: Option<Earlier>,
+    /// Lines of the user's own rc file, after the ones that set the lab's
+    /// prompt and PATH. A prompt they set must still end in
+    /// [`Shell::prompt`].
+    pub rc: &'static str,
+    /// `LANG` where the tab starts. `None` is a host without any locale.
+    pub lang: Option<&'static str>,
+    /// Options this tmux does not know, as an older one does not: in all the
+    /// app tells it they have a name that no tmux knows. Only for a tab on a
+    /// host that starts its server.
+    pub unknown_options: &'static [&'static str],
+}
+
+impl Setup {
+    /// A local tab with the hooks this build ships.
+    pub fn new(shell: Shell, place: Place) -> Setup {
+        Setup {
+            shell,
+            place,
+            tab: Tab::Local(Hooks::CURRENT),
+            earlier: None,
+            rc: "",
+            lang: Some(utf8_locale()),
+            unknown_options: &[],
+        }
+    }
+
+    /// A tab on an SSH host, opened by this build.
+    pub fn ssh(shell: Shell, place: Place) -> Setup {
+        Setup {
+            tab: Tab::Ssh,
+            ..Setup::new(shell, place)
+        }
+    }
+
+    /// A persistent tab on an SSH host whose shell integration is switched
+    /// off. The user's own prompt sends the prompt mark the lab waits for, in
+    /// the envelope that takes it through tmux; no other mark can come.
+    pub fn ssh_plain(shell: Shell) -> Setup {
+        Setup {
+            tab: Tab::SshPlain,
+            rc: match shell {
+                Shell::Zsh => "PS1=$'%{\\ePtmux;\\e\\e]133;A\\a\\e\\\\%}zp%% '\n",
+                Shell::Bash => "PS1='\\[\\ePtmux;\\e\\e]133;A\\a\\e\\\\\\]bp\\$ '\n",
+                Shell::Dash => DASH_PROMPT_IN_TMUX,
+            },
+            ..Setup::new(shell, Place::Tmux)
+        }
+    }
+
+    /// A tab on an SSH host where the login shell of the account is `/bin/sh`
+    /// and that is dash. There are no hooks for it, so here too the user's
+    /// own prompt sends the mark.
+    pub fn ssh_dash(place: Place) -> Setup {
+        Setup {
+            rc: match place {
+                Place::Direct => DASH_PROMPT,
+                Place::Tmux => DASH_PROMPT_IN_TMUX,
+            },
+            ..Setup::ssh(Shell::Dash, place)
+        }
+    }
+}
+
+/// Prompts of dash that send the prompt mark themselves.
+const DASH_PROMPT: &str = "PS1=$(printf '\\033]133;A\\007dp$ ')\n";
+const DASH_PROMPT_IN_TMUX: &str =
+    "PS1=$(printf '\\033Ptmux;\\033\\033]133;A\\007\\033\\134dp$ ')\n";
+
+/// The integration scripts a lab shell loads.
+#[derive(Clone, Copy)]
 pub struct Hooks {
     pub zsh: &'static str,
     pub bash: &'static str,
+}
+
+/// The scripts are pages long: a failed assertion names them instead.
+impl std::fmt::Debug for Hooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let which = if self.zsh == Hooks::CURRENT.zsh && self.bash == Hooks::CURRENT.bash {
+            "of this build"
+        } else if self.zsh == Hooks::V0_5_1.zsh && self.bash == Hooks::V0_5_1.bash {
+            "of release 0.5.1"
+        } else {
+            "of the test's own"
+        };
+        write!(f, "hooks {which}")
+    }
 }
 
 impl Hooks {
@@ -109,6 +313,28 @@ impl Hooks {
         zsh: include_str!("v0_5_1/integration.zsh"),
         bash: include_str!("v0_5_1/integration.bash"),
     };
+}
+
+/// How many times the bytes ring the terminal's bell: BEL on its own, not
+/// the BEL that ends an OSC string.
+pub fn bells(bytes: &[u8]) -> usize {
+    let mut count = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        match rest {
+            [0x1b, b']' | b'P', ..] => match string_length(rest) {
+                Some(length) => at += length,
+                None => break, // unterminated so far: the rest has not arrived
+            },
+            [0x07, ..] => {
+                count += 1;
+                at += 1;
+            }
+            _ => at += 1,
+        }
+    }
+    count
 }
 
 /// One OSC 133 or OSC 7 string found in the output.
@@ -224,14 +450,102 @@ pub struct OtherPane {
     pub id: String,
 }
 
+/// One pty, with everything its program has written so far.
+pub struct Terminal {
+    session: Box<dyn LocalPtySession>,
+    output: mpsc::Receiver<Vec<u8>>,
+    seen: Vec<u8>,
+}
+
+impl Terminal {
+    /// Run `command` on a new pty, with `env` as its whole environment.
+    fn open(env: &[(&str, String)], command: Vec<String>, cwd: &Path) -> Terminal {
+        let mut args = vec!["-i".to_owned()];
+        args.extend(env.iter().map(|(key, value)| format!("{key}={value}")));
+        args.extend(command);
+        let spec = ShellSpec {
+            program: PathBuf::from("/usr/bin/env"),
+            args,
+            cwd: Some(cwd.to_owned()),
+            env: Vec::new(),
+        };
+        let (session, mut chunks) = DesktopLocalPty
+            .spawn(spec, PtySize::new(COLS.into(), ROWS.into()))
+            .expect("spawn on a pty");
+        // The pty hands out a tokio channel; tests are plain threads and want
+        // a receive with a deadline.
+        let (forward, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Some(chunk) = chunks.blocking_recv() {
+                if forward.send(chunk.to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Terminal {
+            session,
+            output,
+            seen: Vec::new(),
+        }
+    }
+
+    /// Where the output received so far ends: what comes next starts here.
+    pub fn position(&self) -> usize {
+        self.seen.len()
+    }
+
+    /// What has been received from `from` on.
+    pub fn heard_since(&self, from: usize) -> &[u8] {
+        &self.seen[from..]
+    }
+
+    /// Everything that arrives during `time`, and what had arrived unread
+    /// before. For what must not arrive: only a stretch of time can show
+    /// that.
+    pub fn listen(&mut self, time: Duration) -> Vec<u8> {
+        /// How much longer to take what is waiting once the time is up: a
+        /// program that never stops writing must not hold the test.
+        const REST: Duration = Duration::from_secs(1);
+        let from = self.seen.len();
+        let started = Instant::now();
+        // With no time left this still takes what is waiting.
+        while let Ok(chunk) = self
+            .output
+            .recv_timeout(time.saturating_sub(started.elapsed()))
+        {
+            self.seen.extend_from_slice(&chunk);
+            if started.elapsed() > time + REST {
+                break;
+            }
+        }
+        self.seen[from..].to_vec()
+    }
+
+    /// Whether, within `limit`, what has been received from `from` on
+    /// satisfies `heard`. For what tmux sends when it likes: a prompt can be
+    /// on screen before the client has been sent the rows above it, and a
+    /// bell is no part of any screen.
+    pub fn hears(&mut self, from: usize, limit: Duration, heard: impl Fn(&[u8]) -> bool) -> bool {
+        let started = Instant::now();
+        while !heard(&self.seen[from..]) {
+            let Some(left) = limit.checked_sub(started.elapsed()) else {
+                return false;
+            };
+            self.listen(left.min(Duration::from_millis(5)));
+        }
+        true
+    }
+}
+
 pub struct Lab {
     shell: Shell,
     place: Place,
     root: PathBuf,
     tmux: Option<PathBuf>,
-    session: Option<Box<dyn LocalPtySession>>,
-    output: mpsc::Receiver<Vec<u8>>,
-    seen: Vec<u8>,
+    /// The terminal of the lab's tab.
+    terminal: Option<Terminal>,
+    /// The terminal of the tab that was there first: see [`Earlier`].
+    earlier: Option<Terminal>,
     // Dropped after the fields above: the directory goes when the shell is
     // gone, and the next lab starts only then.
     _dir: tempfile::TempDir,
@@ -239,13 +553,45 @@ pub struct Lab {
 }
 
 impl Lab {
-    /// A shell with the hooks this build ships, at its first prompt.
+    /// A local tab with the hooks this build ships, at its first prompt.
     pub fn start(shell: Shell, place: Place) -> Option<Lab> {
-        Lab::start_with(shell, place, Hooks::CURRENT)
+        Lab::open(Setup::new(shell, place))
     }
 
+    /// As [`Lab::start`], with other hooks.
     pub fn start_with(shell: Shell, place: Place, hooks: Hooks) -> Option<Lab> {
-        let program = installed(shell.name(), &["/bin", "/usr/bin", "/usr/local/bin"])?;
+        Lab::open(Setup {
+            tab: Tab::Local(hooks),
+            ..Setup::new(shell, place)
+        })
+    }
+
+    /// The tab `setup` describes, with its shell at a prompt.
+    pub fn open(setup: Setup) -> Option<Lab> {
+        let Setup {
+            shell,
+            place,
+            tab,
+            earlier,
+            rc,
+            lang,
+            unknown_options,
+        } = setup;
+        assert!(
+            earlier.is_none() || (place == Place::Tmux && matches!(tab, Tab::Ssh | Tab::SshPlain)),
+            "only a tab on a host, in tmux, can meet an earlier tab"
+        );
+        assert!(
+            unknown_options.is_empty()
+                || (place == Place::Tmux && matches!(tab, Tab::Ssh) && earlier.is_none()),
+            "only a tab on a host that starts its server tells tmux its options"
+        );
+        assert!(
+            rc.is_empty() || rc.ends_with('\n'),
+            "the rc lines of a lab end their last line"
+        );
+        println!("{}", machine());
+        let program = installed(shell.name(), &SHELL_DIRS)?;
         let tmux = match place {
             Place::Direct => None,
             Place::Tmux => Some(installed("tmux", &TMUX_DIRS)?),
@@ -270,106 +616,263 @@ impl Lab {
             ("HOME", home.display().to_string()),
             ("PATH", path),
             ("TERM", "xterm-256color".to_owned()),
-            ("LANG", "en_US.UTF-8".to_owned()),
             ("TMUX_TMPDIR", root.display().to_string()),
+            // The system's files, see SYSTEM_FILES: on a Mac they save the
+            // shell's session and warn about the old bash. Ubuntu's start
+            // zsh's completion system, which asks a question at the terminal
+            // when others can write to one of its directories.
             ("SHELL_SESSIONS_DISABLE", "1".to_owned()),
             ("BASH_SILENCE_DEPRECATION_WARNING", "1".to_owned()),
+            ("skip_global_compinit", "1".to_owned()),
             // The hooks may ask git for the branch: keep it away from the
             // machine's configuration and from a repository above the lab.
             ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
             ("GIT_CONFIG_GLOBAL", "/dev/null".to_owned()),
             ("GIT_CEILING_DIRECTORIES", root.display().to_string()),
         ];
-
-        // Start-up files as the app's local wrapper writes them: the hook
-        // first, then what stands in for the user's own rc file. The launch
-        // arguments are the wrapper's too.
-        let user_rc = |prompt: &str| {
-            format!(
-                "PS1={}\nPATH={}:\"$PATH\"\n",
-                sh_quote(prompt),
-                sh_quote(&bin.display().to_string())
-            )
-        };
-        let shell_args = match shell {
-            Shell::Zsh => {
-                let hook = home.join(".tethra_si");
-                fs::write(&hook, hooks.zsh).expect("zsh hook");
-                let rc = format!(
-                    "source {}\n{}",
-                    sh_quote(&hook.display().to_string()),
-                    user_rc("zp%% ")
-                );
-                fs::write(home.join(".zshrc"), rc).expect("zshrc");
-                env.push(("ZDOTDIR", home.display().to_string()));
-                vec!["-l".to_owned(), "-i".to_owned()]
-            }
-            Shell::Bash => {
-                let rc = format!(
-                    "{}\n{}type __tethra_hook >/dev/null 2>&1 && __tethra_hook\n",
-                    hooks.bash,
-                    user_rc("bp\\$ ")
-                );
-                let rcfile = home.join(".tethra_bashrc");
-                fs::write(&rcfile, rc).expect("bash rcfile");
-                vec![
-                    "--rcfile".to_owned(),
-                    rcfile.display().to_string(),
-                    "-i".to_owned(),
-                ]
-            }
-        };
-
-        let mut args = vec!["-i".to_owned()];
-        args.extend(env.iter().map(|(key, value)| format!("{key}={value}")));
-        if let Some(tmux) = &tmux {
-            let conf = root.join("tmux.conf");
-            // The lab's one line of its own. tmux is a daemon, and a test run
-            // that is killed drops no lab: with this the server ends when its
-            // only client, the lab's terminal, is gone.
-            let lines = format!("{}set -s exit-unattached on\n", persistent_tab_tmux_conf());
-            fs::write(&conf, lines).expect("tmux conf");
-            args.push(tmux.display().to_string());
-            args.extend(["-L", TMUX_LABEL, "-f"].map(str::to_owned));
-            args.push(conf.display().to_string());
-            args.extend(["new-session", "-s", TMUX_SESSION, "--"].map(str::to_owned));
+        if let Some(lang) = lang {
+            env.push(("LANG", lang.to_owned()));
         }
-        args.push(program.display().to_string());
-        args.extend(shell_args);
 
-        let spec = ShellSpec {
-            program: PathBuf::from("/usr/bin/env"),
-            args,
-            cwd: Some(home),
-            env: Vec::new(),
-        };
-        let (session, mut chunks) = DesktopLocalPty
-            .spawn(spec, PtySize::new(COLS.into(), ROWS.into()))
-            .expect("spawn the lab shell");
-        // The pty hands out a tokio channel; tests are plain threads and want
-        // a receive with a deadline.
-        let (forward, output) = mpsc::channel();
-        std::thread::spawn(move || {
-            while let Some(chunk) = chunks.blocking_recv() {
-                if forward.send(chunk.to_vec()).is_err() {
-                    break;
-                }
+        // What stands in for the user's own rc file.
+        let user_rc = format!(
+            "PS1={}\nPATH={}:\"$PATH\"\n{rc}",
+            sh_quote(shell.ps1()),
+            sh_quote(&bin.display().to_string())
+        );
+        let program = match shell {
+            Shell::Zsh | Shell::Bash => program,
+            // The command goes by the name of the login shell.
+            Shell::Dash => {
+                let sh = bin.join("sh");
+                std::os::unix::fs::symlink(&program, &sh).expect("link to dash");
+                sh
             }
-        });
+        };
+        let program = program.display().to_string();
+        let command = match tab {
+            // Start-up files as the app's local wrapper writes them: the
+            // hook first, then the user's rc file. The launch arguments are
+            // the wrapper's too.
+            Tab::Local(hooks) => {
+                let shell_args = match shell {
+                    Shell::Zsh => {
+                        let hook = home.join(".tethra_si");
+                        fs::write(&hook, hooks.zsh).expect("zsh hook");
+                        let rc = format!(
+                            "source {}\n{user_rc}",
+                            sh_quote(&hook.display().to_string())
+                        );
+                        fs::write(home.join(".zshrc"), rc).expect("zshrc");
+                        env.push(("ZDOTDIR", home.display().to_string()));
+                        vec!["-l".to_owned(), "-i".to_owned()]
+                    }
+                    Shell::Bash => {
+                        let rc = format!(
+                            "{}\n{user_rc}type __tethra_hook >/dev/null 2>&1 && __tethra_hook\n",
+                            hooks.bash
+                        );
+                        let rcfile = home.join(".tethra_bashrc");
+                        fs::write(&rcfile, rc).expect("bash rcfile");
+                        vec![
+                            "--rcfile".to_owned(),
+                            rcfile.display().to_string(),
+                            "-i".to_owned(),
+                        ]
+                    }
+                    Shell::Dash => shell.has_no_hooks(),
+                };
+                let mut command = Vec::new();
+                if let Some(tmux) = &tmux {
+                    let conf = root.join("tmux.conf");
+                    fs::write(&conf, lab_conf(&persistent_tab_tmux_conf())).expect("tmux conf");
+                    command.push(tmux.display().to_string());
+                    command.extend(["-L", TMUX_LABEL, "-f"].map(str::to_owned));
+                    command.push(conf.display().to_string());
+                    command.extend(["new-session", "-s", TMUX_SESSION, "--"].map(str::to_owned));
+                }
+                command.push(program.clone());
+                command.extend(shell_args);
+                command
+            }
+            Tab::Ssh | Tab::SshPlain => {
+                let rc_file = match (shell, tab) {
+                    (Shell::Zsh, _) => ".zshrc",
+                    // The wrapper reads both files. Without it tmux starts a
+                    // login shell, and bash then reads only this one.
+                    (Shell::Bash, Tab::SshPlain) => ".bash_profile",
+                    (Shell::Bash, _) => ".bashrc",
+                    (Shell::Dash, _) => ".profile",
+                };
+                fs::write(home.join(rc_file), &user_rc).expect("user rc");
+                env.push(("SHELL", program.clone()));
+                // The command and the shells it starts make temporary files:
+                // those stay in the lab too.
+                env.push(("TMPDIR", root.display().to_string()));
+                env.push(("TMPPREFIX", root.join("zsh").display().to_string()));
+                let wrapper = match (tab, place) {
+                    (Tab::SshPlain, Place::Tmux) => plain_tab_command(),
+                    (Tab::SshPlain, Place::Direct) => {
+                        panic!("without tmux and without hooks a host gets no command")
+                    }
+                    (_, Place::Direct) => ssh_default_wrapper_command(),
+                    (_, Place::Tmux) => on_an_older_tmux(persistent_tab_command(), unknown_options),
+                };
+                // sshd hands the command to the user's login shell.
+                vec![program.clone(), "-c".to_owned(), wrapper]
+            }
+        };
 
+        let Some(earlier) = earlier else {
+            let terminal = Terminal::open(&env, command, &home);
+            let mut lab = Lab {
+                shell,
+                place,
+                root,
+                tmux,
+                terminal: Some(terminal),
+                earlier: None,
+                _dir: dir,
+                _serial: serial,
+            };
+            if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PATIENCE) {
+                panic!("{} never reached its first prompt: {problem}", shell.name());
+            }
+            return Some(lab);
+        };
+
+        // The earlier tab first, on a terminal of its own that stays open:
+        // it started the server and its client keeps the server alive.
+        let old = root.join("earlier");
+        fs::create_dir_all(&old).expect("earlier tab files");
+        let conf = old.join("tmux.conf");
+        fs::write(&conf, lab_conf(&on_lab_socket(earlier.conf()))).expect("earlier tmux conf");
+        let tmux_program = tmux.as_ref().expect("checked above").display().to_string();
+        let mut first = vec![tmux_program];
+        first.extend(["-L", TMUX_LABEL, "-f"].map(str::to_owned));
+        first.push(conf.display().to_string());
+        first.extend(["new-session", "-s", earlier.session(), "--", "/bin/sh"].map(str::to_owned));
+        match earlier {
+            Earlier::Host => {
+                // What that release's command did inside the first pane:
+                // stamp the session, then start the user's shell with the
+                // hooks in a directory of the app's own.
+                let start_shell = match shell {
+                    Shell::Zsh => {
+                        let hook = old.join(".tethra_si");
+                        fs::write(&hook, Hooks::V0_5_1.zsh).expect("zsh hook");
+                        let rc = format!(
+                            "source {}\n[ -f \"$HOME/.zshrc\" ] && source \"$HOME/.zshrc\"\n",
+                            sh_quote(&hook.display().to_string())
+                        );
+                        fs::write(old.join(".zshrc"), rc).expect("zshrc");
+                        format!(
+                            "ZDOTDIR={} exec {} -l -i",
+                            sh_quote(&old.display().to_string()),
+                            sh_quote(&program)
+                        )
+                    }
+                    Shell::Bash => {
+                        let rc = format!(
+                            "{}\n[ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"\ntype __tethra_hook >/dev/null 2>&1 && __tethra_hook\n",
+                            Hooks::V0_5_1.bash
+                        );
+                        let rcfile = old.join("bashrc");
+                        fs::write(&rcfile, rc).expect("bash rcfile");
+                        format!(
+                            "exec {} --rcfile {} -i",
+                            sh_quote(&program),
+                            sh_quote(&rcfile.display().to_string())
+                        )
+                    }
+                    Shell::Dash => shell.has_no_hooks(),
+                };
+                // The variable is the lab's: it tells this shell from one a
+                // later tab starts.
+                let boot = old.join("boot");
+                let stamp = format!("tmux -L {TMUX_LABEL} set @tethra_iv 4 2>/dev/null || true");
+                let script = format!("{stamp}\nexport LAB_EARLIER_SHELL=1\n{start_shell}\n");
+                fs::write(&boot, script).expect("boot script");
+                first.push(boot.display().to_string());
+            }
+            Earlier::Project | Earlier::Plain => {
+                first.extend(["-c", "while read -r _; do printf '\\a'; done"].map(str::to_owned));
+            }
+        }
         let mut lab = Lab {
             shell,
             place,
             root,
             tmux,
-            session: Some(session),
-            output,
-            seen: Vec::new(),
+            terminal: Some(Terminal::open(&env, first, &home)),
+            earlier: None,
             _dir: dir,
             _serial: serial,
         };
-        if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PROMPT_TIMEOUT) {
-            panic!("{} never reached its first prompt: {problem}", shell.name());
+        let attached = |lab: &Lab, clients: &str| {
+            let count = [
+                "display-message",
+                "-p",
+                "-t",
+                earlier.session(),
+                "#{session_attached}",
+            ];
+            lab.try_tmux(&count)
+                .is_some_and(|count| count.trim() == clients)
+        };
+        match earlier {
+            Earlier::Host => {
+                if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PATIENCE) {
+                    panic!("the earlier tab never reached its first prompt: {problem}");
+                }
+            }
+            Earlier::Project | Earlier::Plain => assert!(
+                lab.wait_until(PATIENCE, |lab| attached(lab, "1")),
+                "the earlier tab never attached"
+            ),
+        }
+        // The server must be the one that release started, or what the next
+        // tab does to it proves nothing.
+        let prefix = lab.tmux(&["show", "-gv", "prefix"]);
+        let silence = lab.tmux(&["show", "-gv", "silence-action"]);
+        let inline = lab
+            .tmux(&["show", "-g", "terminal-overrides"])
+            .contains("smcup@");
+        let stamp = lab.tmux(&["show-options", "-qv", "-t", earlier.session(), "@tethra_iv"]);
+        let as_released = match earlier {
+            Earlier::Host => ("C-b", "other", true, "4"),
+            Earlier::Project => ("C-b", "any", false, ""),
+            Earlier::Plain => ("C-b", "other", false, ""),
+        };
+        assert_eq!(
+            (prefix.trim(), silence.trim(), inline, stamp.trim()),
+            as_released,
+            "prefix, silence-action, inline drawing and stamp of the earlier tab's server"
+        );
+
+        // Now the lab's own tab. On a session that exists its shell is at a
+        // prompt already and prints nothing new: the tab is there when tmux
+        // counts its client.
+        lab.earlier = lab
+            .terminal
+            .replace(Terminal::open(&env, command, &lab.home()));
+        match earlier {
+            Earlier::Host => {
+                let started = Instant::now();
+                while !attached(&lab, "2") {
+                    assert!(
+                        started.elapsed() < PATIENCE,
+                        "the tab never attached to the session of the earlier one; received:\n{}",
+                        show(lab.terminal().heard_since(0))
+                    );
+                    lab.terminal().listen(Duration::from_millis(5));
+                }
+            }
+            Earlier::Project | Earlier::Plain => {
+                if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PATIENCE) {
+                    panic!("{} never reached its first prompt: {problem}", shell.name());
+                }
+            }
         }
         Some(lab)
     }
@@ -389,20 +892,63 @@ impl Lab {
 
     /// Type a line, press Enter and wait for the next prompt.
     pub fn run_line(&mut self, line: &str) -> Turn {
-        self.try_run_line(line, PROMPT_TIMEOUT)
+        self.try_run_line(line, PATIENCE)
             .unwrap_or_else(|problem| panic!("`{line}` in {}: {problem}", self.shell.name()))
     }
 
     /// As [`Lab::run_line`], with the caller's time limit and no panic.
     pub fn try_run_line(&mut self, line: &str, limit: Duration) -> Result<Turn, String> {
-        let from = self.seen.len();
+        let terminal = self.terminal();
+        let from = terminal.position();
         let started = Instant::now();
-        self.session
-            .as_mut()
-            .expect("lab is running")
+        terminal
+            .session
             .write(format!("{line}\r").as_bytes())
             .map_err(|error| format!("write failed: {error}"))?;
         self.wait_for_prompt(from, started, limit)
+    }
+
+    /// Send bytes as a keyboard would, and wait for nothing. Returns where
+    /// the output received so far ends: what the keys cause comes after it.
+    pub fn type_keys(&mut self, keys: &[u8]) -> usize {
+        let terminal = self.terminal();
+        let from = terminal.position();
+        terminal
+            .session
+            .write(keys)
+            .expect("write to the lab's terminal");
+        from
+    }
+
+    /// Wait for the next prompt after keys sent with [`Lab::type_keys`],
+    /// which returned `from`.
+    pub fn prompt_after(&mut self, from: usize) -> Turn {
+        self.wait_for_prompt(from, Instant::now(), PATIENCE)
+            .unwrap_or_else(|problem| panic!("{}: {problem}", self.shell.name()))
+    }
+
+    /// The terminal of the lab's tab.
+    pub fn terminal(&mut self) -> &mut Terminal {
+        self.terminal.as_mut().expect("lab is running")
+    }
+
+    /// The terminal of the tab that was there first: see [`Earlier`].
+    pub fn earlier_tab(&mut self) -> &mut Terminal {
+        self.earlier.as_mut().expect("this lab met no earlier tab")
+    }
+
+    /// Ask every few milliseconds until `ready` says yes; `false` when it
+    /// has not within `limit`. For states only tmux knows.
+    pub fn wait_until(&self, limit: Duration, mut ready: impl FnMut(&Lab) -> bool) -> bool {
+        const POLL: Duration = Duration::from_millis(5);
+        let started = Instant::now();
+        while !ready(self) {
+            if started.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(POLL);
+        }
+        true
     }
 
     /// Collect output until a prompt mark that starts at or after `from` has
@@ -423,17 +969,18 @@ impl Lab {
         let prompt = self.shell.prompt().as_bytes();
         let mut prompt_after = None;
         loop {
-            let marks = scan_marks(&self.seen[from..]);
+            let seen = &self.terminal.as_ref().expect("lab is running").seen;
+            let marks = scan_marks(&seen[from..]);
             if let Some(mark) = marks.iter().find(|mark| mark.is("133;A")) {
                 let prompt_after = *prompt_after.get_or_insert(started.elapsed());
                 let end = match self.place {
-                    Place::Direct => find(&self.seen[from + mark.end..], prompt)
+                    Place::Direct => find(&seen[from + mark.end..], prompt)
                         .map(|at| mark.end + at + prompt.len()),
-                    Place::Tmux => self.pane_shows_prompt().then(|| self.seen.len() - from),
+                    Place::Tmux => self.pane_shows_prompt().then(|| seen.len() - from),
                 };
                 if let Some(end) = end {
                     return Ok(Turn {
-                        bytes: self.seen[from..from + end].to_vec(),
+                        bytes: seen[from..from + end].to_vec(),
                         marks: marks.into_iter().filter(|m| m.end <= end).collect(),
                         prompt_after,
                     });
@@ -444,12 +991,13 @@ impl Lab {
                 Place::Direct => left,
                 Place::Tmux => left.map(|left| left.min(PANE_POLL)),
             };
+            let terminal = self.terminal();
             let chunk = match patience {
-                Some(patience) => self.output.recv_timeout(patience),
+                Some(patience) => terminal.output.recv_timeout(patience),
                 None => Err(RecvTimeoutError::Timeout),
             };
             match chunk {
-                Ok(chunk) => self.seen.extend_from_slice(&chunk),
+                Ok(chunk) => terminal.seen.extend_from_slice(&chunk),
                 Err(RecvTimeoutError::Timeout) if started.elapsed() < limit => {}
                 Err(error) => {
                     let why = match error {
@@ -459,7 +1007,7 @@ impl Lab {
                     return Err(format!(
                         "{why} {:?}; received:\n{}",
                         started.elapsed(),
-                        show(&self.seen[from..])
+                        show(&terminal.seen[from..])
                     ));
                 }
             }
@@ -513,6 +1061,11 @@ impl Lab {
     /// (A blank row at the top is zsh's doing: its first prompt clears the
     /// screen from the home position, and tmux scrolls the row zsh had
     /// filled with its end-of-line mark into the history.)
+    ///
+    /// One row of the machine's own is left out. The bash of macOS 27 says
+    /// `bash: child setpgid (95262 to 95262): Operation not permitted` at one
+    /// in some 500 commands, with nothing of the app's loaded, and then runs
+    /// the command.
     pub fn screen(&self) -> Vec<String> {
         let text = self.tmux(&[
             "capture-pane",
@@ -524,7 +1077,11 @@ impl Lab {
             "-E",
             "-",
         ]);
-        let rows: Vec<&str> = text.lines().map(str::trim_end).collect();
+        let rows: Vec<&str> = text
+            .lines()
+            .map(str::trim_end)
+            .filter(|row| !row.starts_with("bash: child setpgid ("))
+            .collect();
         let first = rows
             .iter()
             .position(|row| !row.is_empty())
@@ -594,7 +1151,7 @@ impl Lab {
         let started = Instant::now();
         while self.pane_of(SESSION, ready) != "1" {
             assert!(
-                started.elapsed() < PROMPT_TIMEOUT,
+                started.elapsed() < PATIENCE,
                 "the pane elsewhere never reached {ready}"
             );
             std::thread::sleep(POLL);
@@ -610,11 +1167,53 @@ impl Lab {
         Some(OtherPane { tmux, id })
     }
 
-    /// Close the lab's terminal and stop nothing else: what the end of a
+    /// From now on count how often the shell runs tmux: see
+    /// [`Lab::tmux_calls`]. The lab's own calls do not count.
+    pub fn count_tmux_calls(&self) {
+        let tmux = self.tmux.as_ref().expect("this lab has no tmux");
+        let script = format!(
+            "echo \"$*\" >> {}\nexec {} \"$@\"",
+            sh_quote(&self.tmux_call_log().display().to_string()),
+            sh_quote(&tmux.display().to_string())
+        );
+        fs::write(self.tmux_call_log(), "").expect("log of tmux calls");
+        self.add_program("tmux", &script);
+    }
+
+    /// The arguments of every call since [`Lab::count_tmux_calls`].
+    pub fn tmux_calls(&self) -> Vec<String> {
+        let log = fs::read_to_string(self.tmux_call_log()).expect("log of tmux calls");
+        log.lines().map(str::to_owned).collect()
+    }
+
+    fn tmux_call_log(&self) -> PathBuf {
+        self.root.join("tmux-calls")
+    }
+
+    /// Replace the lab's shell by a new one, hooked the same way and with
+    /// the same start-up files. `env` is what stands behind `env` in the
+    /// command: `NAME=value` words. For what a shell has to find when it
+    /// starts. Returns what came up to its first prompt.
+    pub fn restart_shell(&mut self, env: &str) -> Turn {
+        let shell = match self.shell {
+            Shell::Zsh => "zsh -l -i",
+            Shell::Bash => "bash --rcfile ~/.tethra_bashrc -i",
+            Shell::Dash => self.shell.has_no_hooks(),
+        };
+        // The hooks install once per tree of shells; this one starts anew.
+        self.run_line(&format!(
+            "exec env -u TETHRA_SHELL_INTEGRATION {env} {shell}"
+        ))
+    }
+
+    /// Close the lab's terminals and stop nothing else: what the end of a
     /// test run that is killed does to a lab.
     pub fn close_terminal(&mut self) {
-        if let Some(session) = self.session.take() {
-            let _ = session.close();
+        for terminal in [self.terminal.take(), self.earlier.take()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = terminal.session.close();
         }
     }
 
@@ -631,13 +1230,14 @@ impl Lab {
         true
     }
 
-    fn tmux(&self, args: &[&str]) -> String {
+    /// Output of a tmux command on the lab's own server.
+    pub fn tmux(&self, args: &[&str]) -> String {
         self.try_tmux(args)
             .unwrap_or_else(|| panic!("tmux {args:?} failed"))
     }
 
-    /// Output of a tmux command on the lab's own server; `None` if it fails.
-    fn try_tmux(&self, args: &[&str]) -> Option<String> {
+    /// As [`Lab::tmux`]; `None` if the command fails.
+    pub fn try_tmux(&self, args: &[&str]) -> Option<String> {
         let tmux = self.tmux.as_ref().expect("this lab does not run in tmux");
         let output = Command::new(tmux)
             .env_clear()
@@ -663,32 +1263,165 @@ impl Drop for Lab {
                 .args(["-L", TMUX_LABEL, "kill-server"])
                 .output();
         }
-        if let Some(session) = self.session.take() {
-            let _ = session.close();
-        }
+        self.close_terminal();
     }
 }
 
-/// The tmux configuration the persistent wrapper gives a new server, taken
-/// from the wrapper itself so the lab cannot drift from what ships. Lines
-/// that name the app's socket are pointed at the lab's.
+/// The command the app sends to a host for a persistent tab, taken from the
+/// app itself so the lab cannot drift from what ships. Two things differ:
+/// every tmux call names the lab's socket, and the configuration it writes
+/// for a new server has the lab's one line.
+fn persistent_tab_command() -> String {
+    in_the_lab(&ssh_persistent_wrapper_command(TMUX_SESSION))
+}
+
+/// The same for a host whose shell integration is switched off.
+fn plain_tab_command() -> String {
+    in_the_lab(&ssh_persistent_plain_command(TMUX_SESSION))
+}
+
+/// The command as a tmux gets it that does not know `options`. Such a tmux
+/// has no switch for the passthrough envelope either: it always takes it
+/// off, so the lab switches that on itself.
+fn on_an_older_tmux(command: String, options: &[&str]) -> String {
+    let mut command = command;
+    for option in options {
+        let unknown = command.replace(option, &format!("no-{option}"));
+        assert_ne!(unknown, command, "the command does not mention {option}");
+        command = unknown;
+    }
+    if options.contains(&"allow-passthrough") {
+        let (_, end) = tmux_conf_span(&command);
+        command.insert_str(end, "set -g allow-passthrough on\n");
+    }
+    command
+}
+
+fn in_the_lab(command: &str) -> String {
+    let command = on_lab_socket(command);
+    let (start, end) = tmux_conf_span(&command);
+    let conf = lab_conf(&command[start..end]);
+    format!("{}{conf}{}", &command[..start], &command[end..])
+}
+
+/// The tmux configuration that command gives a new server.
 fn persistent_tab_tmux_conf() -> String {
-    let wrapper = ssh_persistent_wrapper_command(TMUX_SESSION);
+    let command = on_lab_socket(&ssh_persistent_wrapper_command(TMUX_SESSION));
+    let (start, end) = tmux_conf_span(&command);
+    command[start..end].to_owned()
+}
+
+/// Where the lines of the tmux configuration are in the persistent tab's
+/// command: from the first to the line feed of the last.
+fn tmux_conf_span(command: &str) -> (usize, usize) {
     let open = "<<'TETHRA_TMUX_EOF'\n";
-    let start = wrapper.find(open).expect("wrapper writes a tmux conf") + open.len();
-    let end = start
-        + wrapper[start..]
-            .find("\nTETHRA_TMUX_EOF")
-            .expect("tmux conf ends");
-    wrapper[start..=end].replace("-L tethra ", &format!("-L {TMUX_LABEL} "))
+    let close = "\nTETHRA_TMUX_EOF\n";
+    assert_eq!(
+        (
+            command.matches(open).count(),
+            command.matches(close).count()
+        ),
+        (1, 1),
+        "the command writes one tmux configuration"
+    );
+    let start = command.find(open).expect("counted above") + open.len();
+    let end = command.find(close).expect("counted above") + 1;
+    assert!(start < end, "the tmux configuration is empty");
+    (start, end)
+}
+
+/// A tmux configuration with the lab's one line of its own. tmux is a
+/// daemon, and a test run that is killed drops no lab: with this the server
+/// ends when its last client, a terminal of the lab, is gone.
+fn lab_conf(conf: &str) -> String {
+    assert!(conf.ends_with('\n'), "a configuration ends its last line");
+    format!("{conf}set -s exit-unattached on\n")
+}
+
+/// Text that calls tmux on the app's socket, changed to call it on the
+/// lab's. A call left on the app's socket would reach for a server that is
+/// not the lab's, so one that this does not recognise is an error.
+fn on_lab_socket(text: &str) -> String {
+    let lab = format!("-L {TMUX_LABEL} ");
+    let moved = text.replace("-L tethra ", &lab);
+    let left = moved
+        .match_indices("-L tethra")
+        .filter(|(at, _)| !moved[*at..].starts_with(&lab))
+        .count();
+    assert_eq!(left, 0, "a tmux call still names the app's socket");
+    moved
+}
+
+/// What the labs take from the machine, in one line: the system, the version
+/// of each program, the files of [`SYSTEM_FILES`] that are there, whether the
+/// terminal of a tmux pane is known, and the locale. `?` stands for what
+/// nobody here can say.
+pub fn machine() -> &'static str {
+    static MACHINE: OnceLock<String> = OnceLock::new();
+    MACHINE.get_or_init(|| {
+        let says = |program: &Path, words: &[&str]| -> String {
+            let output = Command::new(program).args(words).output();
+            let text = output.map_or(String::new(), |output| {
+                String::from_utf8_lossy(&output.stdout).into_owned()
+            });
+            text.lines().next().unwrap_or("?").to_owned()
+        };
+        let version = |name: &str, dirs: &[&str], word: &str| {
+            look_for(name, dirs).map_or("?".to_owned(), |path| says(&path, &[word]))
+        };
+        let files: Vec<&str> = SYSTEM_FILES
+            .into_iter()
+            .filter(|file| Path::new(file).exists())
+            .collect();
+        // Without its description zsh draws in a pane as on a typewriter.
+        let pane_terminal = Command::new("infocmp").arg("tmux-256color").output();
+        let pane_terminal = match pane_terminal {
+            Ok(output) if output.status.success() => "known",
+            _ => "unknown",
+        };
+        format!(
+            "machine: {}; {}; {}; dash: {}; {}; {}; tmux-256color {pane_terminal}; LANG={}",
+            says(Path::new("uname"), &["-srm"]),
+            version("zsh", &SHELL_DIRS, "--version"),
+            version("bash", &SHELL_DIRS, "--version"),
+            // dash does not know its version; Debian's list of packages does.
+            says(Path::new("dpkg-query"), &["-W", "dash"]),
+            version("tmux", &TMUX_DIRS, "-V"),
+            files.join(" "),
+            utf8_locale(),
+        )
+    })
+}
+
+/// The UTF-8 locale of a lab that has one. Every Mac has the first of these;
+/// a Linux machine may have only the second, and a shell that is given a
+/// locale its machine does not have works in none without a word.
+fn utf8_locale() -> &'static str {
+    static LOCALE: OnceLock<&'static str> = OnceLock::new();
+    LOCALE.get_or_init(|| {
+        let known = Command::new("locale").arg("-a").output();
+        let known = known.map_or(String::new(), |output| {
+            // Linux writes `en_US.utf8`.
+            String::from_utf8_lossy(&output.stdout).replace(".utf8", ".UTF-8")
+        });
+        let [usual, other] = ["en_US.UTF-8", "C.UTF-8"];
+        if known.lines().any(|name| name == other) && !known.lines().any(|name| name == usual) {
+            other
+        } else {
+            usual
+        }
+    })
+}
+
+fn look_for(name: &str, dirs: &[&str]) -> Option<PathBuf> {
+    dirs.iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|path| path.is_file())
 }
 
 /// The program's path, or `None` (after saying so) when it is not installed.
 fn installed(name: &str, dirs: &[&str]) -> Option<PathBuf> {
-    let found = dirs
-        .iter()
-        .map(|dir| Path::new(dir).join(name))
-        .find(|path| path.is_file());
+    let found = look_for(name, dirs);
     if found.is_none() {
         if std::env::var_os("TETHRA_REQUIRE_SHELLS").is_some_and(|value| value == "1") {
             panic!("{name} is not installed and TETHRA_REQUIRE_SHELLS=1");
@@ -702,7 +1435,8 @@ fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+/// Where `needle` first is in `haystack`.
+pub fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
@@ -776,7 +1510,7 @@ pub fn check_prompt_reset(shell: Shell, bytes: &[u8], rules: ResetRules) -> Resu
     ];
     let bytes = match shell {
         Shell::Zsh => skip_zsh_end_of_line_mark(bytes),
-        Shell::Bash => bytes,
+        Shell::Bash | Shell::Dash => bytes,
     };
     let fail = |what: &str| Err(format!("{what} in {}", show(bytes)));
     let mut erases = 0;

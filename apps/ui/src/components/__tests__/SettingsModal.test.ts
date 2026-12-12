@@ -87,6 +87,8 @@ test("the rows Settings shows, by address", async () => {
     "terminal.cursor",
     "terminal.cursorBlink",
     "terminal.scrollback",
+    "terminal.copyOnSelect",
+    "terminal.confirmPaste",
     "terminal.clipboard",
     "terminal.blocks",
     "terminal.bell",

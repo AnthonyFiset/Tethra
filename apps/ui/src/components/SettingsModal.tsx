@@ -23,6 +23,7 @@ import { useChrome } from "../lib/ChromeContext";
 import { modKeyLabel, shiftModLabel, type ChromeStyle } from "../lib/chrome";
 import {
   DEFAULTS,
+  PREFS,
   getChromeOpacity,
   getDefaultShell,
     getLandingPref,
@@ -44,6 +45,7 @@ import {
     setLandingPref,
   setLoginShell,
   setMaterialPref,
+  setPref,
   setTerminalBell,
   setTerminalBlocksUi,
   setTerminalCopyOnSelect,
@@ -60,6 +62,7 @@ import {
   type CursorStylePref,
   type LandingPref,
   type MaterialPref,
+  type Osc52Pref,
   type TerminalEnginePref,
 } from "../lib/prefs";
 import { cn } from "../lib/cn";
@@ -72,6 +75,7 @@ import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { ErrorBanner, Field } from "./ui/Field";
 import { applyTerminalPrefs } from "../terminal/registry";
+import { TERMINAL_CAPS } from "../terminal/capabilities";
 import { isNativeMetalAvailable } from "../terminal/nativeMetal";
 import {
   attachSettingsDialog,
@@ -679,6 +683,10 @@ function TerminalSection(): React.JSX.Element {
   // its step, and zoom changes the size while Settings is open.
   const fontSize = usePref("fontSize");
   const lineHeight = usePref("lineHeight");
+  // The terminal changes this one too: "Don't ask again" in its question
+  // about a paste.
+  const confirmPaste = usePref("confirmMultilinePaste");
+  const programClipboard = usePref("osc52");
   const [fontFamily, setFontFamily] = useState(() => getTerminalFontFamily());
   const [ligatures, setLigatures] = useState(() => getTerminalLigatures());
   const [cursorBlink, setCursorBlink] = useState(() =>
@@ -884,7 +892,7 @@ function TerminalSection(): React.JSX.Element {
         </select>
       </PrefRow>
       <ToggleRow
-        row="terminal.clipboard"
+        row="terminal.copyOnSelect"
         title="Copy on select"
         detail="Copy selection to the clipboard automatically"
         defaultOn={DEFAULTS.copyOnSelect}
@@ -895,6 +903,36 @@ function TerminalSection(): React.JSX.Element {
           apply();
         }}
       />
+      {TERMINAL_CAPS.confirmPaste && (
+        <ToggleRow
+          row="terminal.confirmPaste"
+          title="Confirm before pasting several lines"
+          detail="Asks when the lines could run as they arrive. Hidden control characters and very large pastes always ask."
+          defaultOn={PREFS.confirmMultilinePaste.def}
+          checked={confirmPaste}
+          onChange={(on) => setPref("confirmMultilinePaste", on)}
+        />
+      )}
+      {TERMINAL_CAPS.osc52 && (
+        <PrefRow
+          row="terminal.clipboard"
+          title="Programs can use the clipboard"
+          detail="Lets programs, including ones over SSH and in tmux, copy to the clipboard. Reading it stays off unless you choose it."
+          defaultLabel="Copy only"
+          onReset={() => setPref("osc52", PREFS.osc52.def)}
+        >
+          <select
+            aria-label="Programs can use the clipboard"
+            className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
+            value={programClipboard}
+            onChange={(event) => setPref("osc52", event.target.value as Osc52Pref)}
+          >
+            <option value="off">Never</option>
+            <option value="write">Copy only</option>
+            <option value="readWrite">Copy and read</option>
+          </select>
+        </PrefRow>
+      )}
       <ToggleRow
         row="terminal.blocks"
         title="Command bar & block headers"

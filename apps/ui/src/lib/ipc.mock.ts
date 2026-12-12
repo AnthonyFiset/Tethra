@@ -456,6 +456,8 @@ const state: {
 
 const vaultListeners = new Set<(s: VaultStatusDto) => void>();
 const vaultLockedListeners = new Set<() => void>();
+/** The terminals on hosts, which do not outlive a lock. */
+const hostSessions = new Set<string>();
 const syncListeners = new Set<(r: SyncReportDto) => void>();
 const terminalListeners = new Set<
   (sessionId: string, event: TerminalEvent) => void
@@ -767,11 +769,13 @@ export function vaultChangePassword(
   return Promise.resolve();
 }
 
-export function vaultLock(): Promise<VaultStatusDto> {
+/** As in the backend, where the app hears of the lock before the hosts are gone. */
+export async function vaultLock(): Promise<VaultStatusDto> {
   state.vault = { ...state.vault, unlocked: false };
   emitVault();
   for (const listener of vaultLockedListeners) listener();
-  return Promise.resolve({ ...state.vault });
+  for (const sessionId of [...hostSessions]) await closeTerminal(sessionId);
+  return { ...state.vault };
 }
 
 export function vaultGetIdleLockSecs(): Promise<number> {
@@ -1276,7 +1280,9 @@ export type NativeTerminalUiEvent =
   | { kind: "gitBranch"; sessionId: string; branch: string }
   | { kind: "action"; sessionId: string; action: NativeTerminalAction }
   /** The session's view stopped drawing; its terminal state is intact. */
-  | { kind: "renderFault"; sessionId: string };
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -1286,6 +1292,7 @@ export function openTerminal(
   _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<OpenTerminalResultDto> {
   const sessionId = uid("term");
+  hostSessions.add(sessionId);
   lastTerminalSession = sessionId;
   feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
   claimReplayHooks();
@@ -1419,13 +1426,6 @@ export function nativeTerminalUpdateConfig(
   return Promise.resolve();
 }
 
-export function nativeTerminalPaste(
-  _sessionId: string,
-  _text?: string,
-): Promise<void> {
-  return Promise.resolve();
-}
-
 export function nativeTerminalGetSelection(
   _sessionId: string,
 ): Promise<string> {
@@ -1532,6 +1532,7 @@ export function resizeTerminal(
 }
 
 export function closeTerminal(sessionId: string): Promise<void> {
+  hostSessions.delete(sessionId);
   emitTerminal(sessionId, { kind: "closed", end: { kind: "closed" } });
   for (const key of [...state.tunnelRuntime.keys()]) {
     if (key.startsWith(`${sessionId}:`)) state.tunnelRuntime.delete(key);
@@ -2093,6 +2094,27 @@ export function nativeTerminalPasteChecked(
   );
 }
 
+/**
+ * Which sessions `nativeTerminalInputWritten` was asked about, and what a
+ * test has lined up for it to wait for. With nothing lined up the input has
+ * been taken.
+ */
+export const mockNativeInputWritten: {
+  calls: string[];
+  answers: Array<() => Promise<void>>;
+} = { calls: [], answers: [] };
+
+export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
+  mockNativeInputWritten.calls.push(sessionId);
+  return mockNativeInputWritten.answers.shift()?.() ?? Promise.resolve();
+}
+
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
+
 export type NativeOsc52Policy = "off" | "write" | "readWrite";
 export type NativeClipboardNotice =
   import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
@@ -2120,4 +2142,10 @@ if (typeof window !== "undefined") {
 // endregion: verification
 
 // region: other
+/** For a test: the menu bar is the system's, so nothing on the page can choose a command of it. */
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__tethraMenuCommand = (commandId: string) => {
+    for (const listener of menuListeners) listener(commandId);
+  };
+}
 // endregion: other
