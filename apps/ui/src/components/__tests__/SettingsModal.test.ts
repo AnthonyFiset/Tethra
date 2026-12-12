@@ -243,3 +243,13 @@ test("every control of Settings has a name", async () => {
     }
   }
 });
+
+test("the palette finds a section by what people call its settings", async () => {
+  const { settingsSectionForQuery } = await import("../SettingsModal");
+  for (const word of ["light", "dark mode", "theme", "contrast", "material"]) {
+    assert.equal(settingsSectionForQuery(word), "appearance", word);
+  }
+  for (const word of ["font", "font family", "weight", "line height"]) {
+    assert.equal(settingsSectionForQuery(word), "terminal", word);
+  }
+});

@@ -114,13 +114,13 @@ const SECTIONS: Array<{
     id: "appearance",
     label: "Appearance",
     icon: <Palette size={14} />,
-    keywords: "theme sidebar density chrome",
+    keywords: "light dark mode match system theme text contrast sidebar chrome window material opacity",
   },
   {
     id: "terminal",
     label: "Terminal",
     icon: <TerminalSquare size={14} />,
-    keywords: "font size ligature cursor scrollback copy",
+    keywords: "font family size weight line height ligature cursor scrollback copy",
   },
   {
     id: "shell",
