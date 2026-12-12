@@ -73,7 +73,7 @@ export function runEnded(sessionId: string): void {
 export function followRuns(
   sessionId: string,
   running: boolean,
-  seen: () => { key: number; text: string } | null,
+  seen: () => { key: number | undefined; text: string } | null,
   now: () => number = Date.now,
 ): (running: boolean) => boolean {
   let was = running;

@@ -84,15 +84,16 @@ function textBeforeCursor(terminal: Terminal): string {
 
 /**
  * What the block tracker knows about the command that is running now: its
- * text for display, and a number that differs from one command to the next.
+ * text for display, and a number that differs from one command to the next,
+ * undefined when the tracker cannot say when the command started.
  * Null when the tracker can no longer point at the command: a program that
  * clears the screen removes the marks the tracker follows it by.
  */
-function runningCommand(sessionId: string): { text: string; key: number } | null {
+function runningCommand(sessionId: string): { text: string; key: number | undefined } | null {
   const active = getBlockChromeSnapshot(sessionId)?.blocks.find(
     (block) => block.kind === "active",
   );
-  return active ? { text: active.commandText, key: active.meta.startedAt } : null;
+  return active ? { text: active.commandText, key: active.meta.startedAt ?? undefined } : null;
 }
 
 /** Map a keyboard event to raw PTY bytes (xterm-compatible). */

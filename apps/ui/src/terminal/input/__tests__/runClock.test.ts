@@ -97,7 +97,11 @@ test("a command first seen without a key counts from that moment, and ends like 
 
 /** A follower over stand-ins: what the tracker would show of the command, and the time. */
 function follower(sessionId: string, running: boolean) {
-  const state = { seen: null as { key: number; text: string } | null, now: 0, asked: 0 };
+  const state = {
+    seen: null as { key: number | undefined; text: string } | null,
+    now: 0,
+    asked: 0,
+  };
   const follow = followRuns(
     sessionId,
     running,
@@ -138,6 +142,23 @@ test("a start mark begins another command even when nothing can be told about it
   assert.equal(follow(true), true);
   assert.equal(runStartedAt("clock-j", undefined, 8000), 7000);
   assert.equal(runCommandText("clock-j"), "");
+});
+
+test("a command without a known start is counted from its mark, under its name", () => {
+  const { state, follow } = follower("clock-l", false);
+  state.seen = { key: undefined, text: "make" };
+  state.now = 3000;
+  assert.equal(follow(true), true);
+  assert.equal(runStartedAt("clock-l", undefined, 4000, "make"), 3000);
+  assert.equal(runCommandText("clock-l"), "make");
+
+  // The start of the next one is not known either. It is still another command.
+  state.seen = { key: undefined, text: "make test" };
+  state.now = 6000;
+  assert.equal(follow(false), false);
+  assert.equal(follow(true), true);
+  assert.equal(runStartedAt("clock-l", undefined, 7000, "make test"), 6000);
+  assert.equal(runCommandText("clock-l"), "make test");
 });
 
 test("a change that is no start and no end leaves the clock alone", () => {
