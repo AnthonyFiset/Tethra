@@ -30,15 +30,16 @@ export function muxSessionName(projectId: string): string {
 /**
  * Longest line the launcher types, in bytes. A shell that is still starting
  * has its terminal collect whole lines; macOS keeps 1024 bytes of one there
- * and drops the rest.
+ * and drops the rest. Close to that, because a longer line can save a line
+ * end: see {@link typedLines}.
  */
-const TYPED_LINE_MAX = 900;
+const TYPED_LINE_MAX = 1000;
 
 /**
  * Longest list of configuration lines that one statement prints, in bytes:
  * small statements fill the typed lines better.
  */
-const CONF_PIECE_MAX = 220;
+const CONF_PIECE_MAX = 150;
 
 function byteLength(text: string): number {
   return new TextEncoder().encode(text).length;
@@ -121,8 +122,9 @@ export function projectLaunchScript(options: {
   /** When true, PTY already started in `path` — skip cd. */
   cwdAlreadySet?: boolean;
   /**
-   * Absolute path to a `0600` env file (local or remote). Sourced then unlinked.
-   * Never put secrets on the tmux command line.
+   * Absolute path to a `0600` file (local or remote) that exports the agent's
+   * keys. Read, then unlinked. In tmux only the agent gets the keys: not the
+   * tmux command line, its server or the shell the script is typed into.
    */
   byokEnvPath?: string;
 }): string {
@@ -134,25 +136,25 @@ export function projectLaunchScript(options: {
     !localWindows &&
     options.muxAvailable !== false;
 
-  // The test is for dash: there a `.` that finds no file ends the typed line,
-  // and the launch may follow on the same one.
-  const byokPreamble =
-    options.byokEnvPath && !localWindows
-      ? [
-          `_tk=${shellSingleQuote(options.byokEnvPath)}`,
-          `set -a`,
-          `[ -f "$_tk" ] && . "$_tk"`,
-          `set +a`,
-          `rm -f "$_tk"`,
-        ]
-      : [];
+  // The file is gone before anything else runs: the script may install tmux,
+  // and the user may stop it there. `command`, because this is the user's own
+  // shell, where `cat` may number the lines and `rm` move files to the trash.
+  const keyFile = localWindows ? undefined : options.byokEnvPath;
+  const takeKeys = keyFile
+    ? [
+        `_tk=${shellSingleQuote(keyFile)}`,
+        `_te=$(command cat "$_tk" 2>/dev/null)`,
+        `command rm -f "$_tk"`,
+      ]
+    : [];
+  const exportKeys = keyFile ? [`eval "$_te"`, `_te=`] : [];
 
   if (!wantMux) {
     if (localWindows) {
       // cwd set at spawn; only launch agent if any. BYOK file injection is POSIX.
       return argv ? `${argv}\r\n` : "";
     }
-    const head = [...byokPreamble];
+    const head = [...takeKeys, ...exportKeys];
     if (options.cwdAlreadySet) {
       if (argv) head.push(argv);
       return head.length ? `${head.join("\n")}\n` : "";
@@ -165,9 +167,30 @@ export function projectLaunchScript(options: {
     return `${head.join("\n")}\n`;
   }
 
-  const sessionQ = shellSingleQuote(muxSessionName(options.projectId));
   const inner = argv ?? "$SHELL";
   const tmux = `tmux -L ${TETHRA_TMUX_SOCKET}`;
+
+  // A server that is running takes a few named variables for a new session
+  // from the client that asks for it, and a server the client starts gives all
+  // the client has to every later session. A key exported here would reach no
+  // agent, or the agents of other projects. So a file takes the keys to a
+  // shell in the new session, which reads it, unlinks it and becomes the
+  // agent. A session that is there has its agent, and a tab may stay on it for
+  // days: no file then.
+  //
+  // printenv, because printf is a program in some shells, and what a program
+  // is called with is public. `>>`, because the user's shell may refuse to
+  // write over a file.
+  const handKeys = keyFile
+    ? [
+        `${tmux} has-session -t "$_ts" 2>/dev/null || { `,
+        `_tk=$(mktemp "$_tc.XXXXXX")`,
+        `_te="$_te" printenv _te >> "$_tk"`,
+        `}`,
+        `_te=`,
+      ]
+    : [];
+  const withKeys = keyFile ? `sh -c '. "$0"; rm -f "$0"; exec "$@"' "$_tk" ` : "";
 
   // Prefer a login-like PATH before probing / installing (Homebrew on macOS).
   const pathBootstrap = [
@@ -190,9 +213,10 @@ export function projectLaunchScript(options: {
 
   // ASCII only, for the same reason as in `typedPath`: the messages too.
   return typedLines([
-    ...byokPreamble,
+    ...takeKeys,
     ...pathBootstrap,
     ...ensureRemote,
+    `_ts=${shellSingleQuote(muxSessionName(options.projectId))}`,
     `_td=${typedPath(options.path)}`,
     // The script is TYPED into the shell, so every line of it echoes with a
     // PS1/PS2 in front of it. The shell reads and echoes the whole group
@@ -209,13 +233,16 @@ export function projectLaunchScript(options: {
     `${tmux} source-file "$_tc" >/dev/null 2>&1 || true`,
     ...TETHRA_TMUX_ATTACH,
     ...addToConf(TETHRA_TMUX_CONF_NEW),
+    ...handKeys,
     // -u: the app's terminal is UTF-8 whatever locale the shell has. Without
     // it a host with none makes tmux print `_` for every other character.
-    `${tmux} -u -f "$_tc" new-session -A -s ${sessionQ} -c "$_td" -- ${inner}`,
-    `rm -f "$_tc"`,
+    `${tmux} -u -f "$_tc" new-session -A -s "$_ts" -c "$_td" -- ${withKeys}${inner}`,
+    keyFile ? `command rm -f "$_tc" "$_tk"` : `rm -f "$_tc"`,
     `elif command -v zellij >/dev/null 2>&1; then `,
-    `cd "$_td" && zellij attach -c ${sessionQ} -- ${inner}`,
+    ...exportKeys,
+    `cd "$_td" && zellij attach -c "$_ts" -- ${inner}`,
     `else `,
+    ...exportKeys,
     `echo "tethra: no tmux/zellij - session will not persist across disconnects" >&2`,
     `cd "$_td" && ${inner}`,
     `fi`,

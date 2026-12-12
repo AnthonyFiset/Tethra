@@ -48,14 +48,22 @@ const AGENT: AgentSpecDto = {
   installDefault: null,
 };
 
+/** Keeps the names of the files that have the key, while the agent runs. */
+const KEY_FILES = `key_files() { grep -l -r TEST_KEY "$TMPDIR" > "$SEEN/key-files"; }`;
+
 /**
  * One line of $LOG for each call, its words separated by `|`. tmux also keeps
- * the configuration file it is given as it is at that moment, and what
- * answers for the agent keeps the key it was given.
+ * the configuration file it is given as it is at that moment.
+ *
+ * Whatever answers for the agent keeps the key it has. In tmux that is a
+ * program of its own, AGENT_PROGRAM, and it gets what a server that is already
+ * running gives a new session: the PATH of the client that asks, and none of
+ * the client's other variables. A server the client starts does keep them all,
+ * for every tab that opens later, so what the client has is kept too.
  */
 const STAND_INS = `
 command() {
-  [ "$1" = -v ] || return 1
+  [ "$1" = -v ] || { env "$@"; return; }
   case " $HAVE " in *" $2 "*) return 0 ;; esac
   return 1
 }
@@ -65,27 +73,64 @@ note() {
   printf '|%s' "$@" >> "$LOG"
   echo >> "$LOG"
 }
-key() { /bin/sh -c 'printf %s "$TEST_KEY"' > "$SEEN/key"; }
+key() { /bin/sh -c 'printf %s "\${TEST_KEY-none}"' > "$SEEN/$1"; }
+${KEY_FILES}
 tmux() {
   note tmux "$@"
   case $3 in
-    source-file) cat "$4" > "$SEEN/loaded" ;;
+    source-file) command cat "$4" > "$SEEN/loaded" ;;
     show) printf 'terminal-overrides[0] %s\\n' "$OVERRIDES" ;;
-    -u) cat "$5" > "$SEEN/started"; key ;;
+    has-session) [ "$SESSION" = running ] ;;
+    -u)
+      command cat "$5" > "$SEEN/started"
+      key client-key
+      case $SESSION in
+        running) key_files ;;
+        refused) return 1 ;;
+        *) shift 12; env -i PATH="$PATH" SEEN="$SEEN" TMPDIR="$TMPDIR" "$@" ;;
+      esac ;;
   esac
 }
-zellij() { note zellij "$@"; pwd > "$SEEN/directory"; key; }
-agent() { note agent "$@"; pwd > "$SEEN/directory"; key; }
+zellij() { note zellij "$@"; pwd > "$SEEN/directory"; key key; }
+agent() { note agent "$@"; pwd > "$SEEN/directory"; key key; }
 brew() { note brew "$@"; HAVE="$HAVE tmux"; }
+`;
+
+/** Keeps what it got: its words, the key, and the names of its variables. */
+const AGENT_PROGRAM = `#!/bin/sh
+${KEY_FILES}
+key_files
+printf '|%s' "$@" > "$SEEN/words"
+printf %s "\${TEST_KEY-none}" > "$SEEN/key"
+env | sed 's/=.*//' | sort > "$SEEN/variables"
+`;
+
+/**
+ * What the shell of a user can have: no writing over a file, a `cat` that
+ * numbers the lines, an `rm` that only says what it would do, and a printf
+ * that is a program, whose words everybody on the machine can read.
+ */
+const OWN_COMMANDS = `
+: > "$SEEN/printed"
+set -C
+cat() { command cat -n "$@"; }
+rm() { echo rm "$@"; }
+printf() { command printf '%s\\n' "$@" >> "$SEEN/printed"; command printf "$@"; }
 `;
 
 interface Setup {
   shell: string;
+  /** Run before the script, in the same shell. */
+  before?: string;
+  /** Whether the agent is one that stays; only those run in a multiplexer. */
+  persistent?: boolean;
   remote?: boolean;
   /** The programs that are there. */
   have: string;
   /** What the running server has in `terminal-overrides`. */
   overrides?: string;
+  /** The project's session is running with its agent, or tmux refuses it. */
+  session?: "running" | "refused";
   /** The text of the key file; `null` for a file that is gone. */
   keys?: string | null;
   /** The name of the project's directory. */
@@ -93,7 +138,11 @@ interface Setup {
 }
 
 interface Run {
-  /** The calls in order. The configuration file's path reads `CONF`. */
+  /**
+   * The calls in order. The path of the file with tmux's configuration reads
+   * `CONF`, that of the one that takes the keys to the new session `KEYS`, and
+   * that of the one the script is given `GIVEN`.
+   */
   calls: string[];
   /** The project's directory. */
   directory: string;
@@ -117,16 +166,22 @@ function launch(t: TestContext, setup: Setup): Run {
   writeFileSync(log, "");
   const keyFile = path.join(temporary, "key file");
   if (typeof setup.keys === "string") writeFileSync(keyFile, setup.keys);
+  // The script puts this directory in front of the machine's own.
+  const programs = path.join(root, ".local", "bin");
+  mkdirSync(programs, { recursive: true });
+  writeFileSync(path.join(programs, "agent"), AGENT_PROGRAM, { mode: 0o755 });
 
   const script = projectLaunchScript({
     projectId: PROJECT,
     path: directory,
-    agent: AGENT,
+    agent: { ...AGENT, persistent: setup.persistent ?? true },
     remote: setup.remote ?? false,
     byokEnvPath: setup.keys === undefined ? undefined : keyFile,
   });
   const file = path.join(root, "script");
-  writeFileSync(file, STAND_INS + script);
+  // Afterwards the shell is the user's again.
+  const after = 'key shell-key\ncommand printf %s "$_te" > "$SEEN/shell-variable"\n';
+  writeFileSync(file, `${STAND_INS}${setup.before ?? ""}${script}${after}`);
   const result = spawnSync(setup.shell, [file], {
     cwd: root,
     encoding: "utf8",
@@ -137,19 +192,24 @@ function launch(t: TestContext, setup: Setup): Run {
       TMPDIR: temporary,
       HAVE: setup.have,
       OVERRIDES: setup.overrides ?? "",
+      SESSION: setup.session ?? "",
       LOG: log,
       SEEN: seen,
     },
   });
   assert.equal(result.error, undefined);
   assert.equal(result.status, 0, `exit status; stderr: ${result.stderr}`);
-  const conf = /[^|\n]*\/tethra-tmux\.[^|\n]*/g;
+  const made = /[^|\n]*\/tethra-tmux\.([^|\n]*)/g;
   const calls = readFileSync(log, "utf8");
-  for (const given of calls.match(conf) ?? []) {
-    assert.equal(path.dirname(given), temporary, "the configuration file is in the temporary directory");
+  for (const given of calls.match(made) ?? []) {
+    assert.equal(path.dirname(given), temporary, "the files are in the temporary directory");
   }
   return {
-    calls: calls.replace(conf, "CONF").split("\n").slice(0, -1),
+    calls: calls
+      .replace(made, (_, name: string) => (name.includes(".") ? "KEYS" : "CONF"))
+      .replaceAll(keyFile, "GIVEN")
+      .split("\n")
+      .slice(0, -1),
     directory,
     stdout: result.stdout,
     stderr: result.stderr,
@@ -168,8 +228,13 @@ const TRUECOLOR = add("*256col*:Tc");
 const INLINE = add("*:smcup@:rmcup@");
 /** What a server is told that has neither value in its list. */
 const SETTLE = [LOAD, ASK, TRUECOLOR, ASK, INLINE];
-const attach = (directory: string) =>
-  `tmux|-L|${TETHRA_TMUX_SOCKET}|-u|-f|CONF|new-session|-A|-s|${muxSessionName(PROJECT)}|-c|${directory}|--|agent|--resume|two words|then`;
+/** The call that opens the project's session; `keys` is the file that takes its agent's keys there. */
+const attach = (directory: string, keys?: string) =>
+  `tmux|-L|${TETHRA_TMUX_SOCKET}|-u|-f|CONF|new-session|-A|-s|${muxSessionName(PROJECT)}|-c|${directory}|--|${keys ? `sh|-c|. "$0"; rm -f "$0"; exec "$@"|${keys}|` : ""}agent|--resume|two words|then`;
+const IS_THERE = `tmux|-L|${TETHRA_TMUX_SOCKET}|has-session|-t|${muxSessionName(PROJECT)}`;
+
+/** A key file as the app writes one (crates/core/src/agents/byok.rs). */
+const KEYS = "export TEST_KEY='it'\\''s a key'\n";
 
 const text = (lines: string[]) => lines.map((line) => `${line}\n`).join("");
 
@@ -240,16 +305,63 @@ for (const shell of SHELLS) {
     assert.deepEqual(without.calls, ["agent|--resume|two words|then"]);
   });
 
-  test(`${shell}: the agent gets the keys, and their file is gone`, (t) => {
-    const run = launch(t, { shell, have: "tmux", keys: "TEST_KEY='a b'\n" });
-    assert.deepEqual(run.calls, [...SETTLE, attach(run.directory)]);
-    assert.equal(run.seen("key"), "a b");
+  test(`${shell}: the agent gets the project's keys, and nothing else does`, (t) => {
+    const run = launch(t, { shell, have: "tmux", keys: KEYS });
+    assert.equal(run.seen("key"), "it's a key");
+    // Not the client: a server it starts would give them to every later tab.
+    assert.equal(run.seen("client-key"), "none");
+    assert.equal(run.seen("shell-key"), "none");
+    assert.equal(run.seen("shell-variable"), "");
+    // Nor a file: the agent may run for days.
+    assert.equal(run.seen("key-files"), "");
+    // The agent is started as it is without keys.
+    assert.equal(run.seen("words"), "|--resume|two words|then");
+    const without = launch(t, { shell, have: "tmux" });
+    assert.equal(run.seen("variables")?.replace("TEST_KEY\n", ""), without.seen("variables"));
+    assert.deepEqual(run.calls, [...SETTLE, IS_THERE, attach(run.directory, "KEYS")]);
     assert.deepEqual(run.left, []);
+  });
+
+  test(`${shell}: no file keeps the keys for an agent that is not started`, (t) => {
+    // The tab stays on a running session for as long as the user likes.
+    const running = launch(t, { shell, have: "tmux", keys: KEYS, session: "running" });
+    assert.equal(running.seen("key-files"), "");
+    assert.equal(running.seen("client-key"), "none");
+    assert.deepEqual(running.calls, [...SETTLE, IS_THERE, attach(running.directory, "GIVEN")]);
+    assert.deepEqual(running.left, []);
+
+    const refused = launch(t, { shell, have: "tmux", keys: KEYS, session: "refused" });
+    assert.equal(refused.seen("words"), undefined);
+    assert.deepEqual(refused.left, []);
+  });
+
+  test(`${shell}: the keys get through a shell with commands of the user's own`, (t) => {
+    const run = launch(t, { shell, have: "tmux", keys: KEYS, before: OWN_COMMANDS });
+    assert.equal(run.seen("key"), "it's a key");
+    assert.deepEqual(run.left, []);
+    assert.doesNotMatch(run.calls.join("\n") + run.seen("printed"), /a key/);
+  });
+
+  test(`${shell}: an agent outside tmux gets the keys too, and their file is gone`, (t) => {
+    for (const setup of [{ have: "zellij" }, { have: "" }, { have: "tmux", persistent: false }]) {
+      const run = launch(t, { shell, keys: KEYS, before: OWN_COMMANDS, ...setup });
+      const which = JSON.stringify(setup);
+      assert.equal(run.seen("key"), "it's a key", which);
+      assert.equal(run.seen("directory"), `${run.directory}\n`, which);
+      assert.deepEqual(run.left, [], which);
+    }
   });
 
   test(`${shell}: a key file that is not there does not stop the launch`, (t) => {
     const run = launch(t, { shell, have: "tmux", keys: null });
-    assert.deepEqual(run.calls, [...SETTLE, attach(run.directory)]);
+    assert.deepEqual(run.calls, [...SETTLE, IS_THERE, attach(run.directory, "KEYS")]);
+    assert.equal(run.seen("key"), "none");
+    assert.equal(run.seen("words"), "|--resume|two words|then");
+    for (const persistent of [true, false]) {
+      const alone = launch(t, { shell, have: "", keys: null, persistent });
+      assert.deepEqual(alone.calls, ["agent|--resume|two words|then"]);
+      assert.doesNotMatch(alone.stderr, /key file/);
+    }
   });
 }
 
@@ -274,7 +386,7 @@ test("the script arrives whole although it is typed", () => {
         // Text that is more than this behind a line end can be damaged, so
         // every such line end is one more chance of it.
         const exposed = ends.filter((end) => bytes.length - (end + 1) > TYPED_AHEAD);
-        const most = remote || byokEnvPath ? 2 : 1;
+        const most = remote && byokEnvPath ? 2 : 1;
         assert.ok(exposed.length <= most, `${exposed.length} line ends with that much text behind them: ${which}`);
         // A line that is a command of its own runs at once, and that damages
         // what waits behind it. No shell may take a part for the whole.
