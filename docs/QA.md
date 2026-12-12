@@ -132,8 +132,9 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    falls back to the cursor row. Checks `box-mirror`, `screen-text`;
    scenarios `qa1-clear-then-type-*` (zsh and bash, alone and inside tmux).
 2. **No uncovered raw prompt rows**: every row of a finished or idle prompt
-   that still has text is under a header or a cover. The prompt rows are
-   taken from where the shell's marks landed, not from a pattern. Check
+   that still has text is under a header or a cover that is opaque: one the
+   prompt can be read through covers nothing. The prompt rows are taken from
+   where the shell's marks landed, not from a pattern. Check
    `no-raw-prompt`, which nearly every scenario names
    (`node scripts/replay.mjs show <name>` prints a scenario's checks).
 3. **The audit runs mid-stream and at the end**: finished blocks are in

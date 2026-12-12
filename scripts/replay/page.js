@@ -140,6 +140,14 @@ function alphaOf(color) {
   return 1;
 }
 
+/** How much of what lies under an element its background hides, from 0 to 1:
+ * the background's own alpha, thinned by the opacity of everything it is in. */
+function coverOf(element) {
+  let cover = alphaOf(getComputedStyle(element).backgroundColor);
+  for (let at = element; at && cover > 0; at = at.parentElement) cover *= Number(getComputedStyle(at).opacity);
+  return cover;
+}
+
 function keyCode(key) {
   if (key.length === 1) {
     if (/[a-z]/i.test(key)) return `Key${key.toUpperCase()}`;
@@ -213,7 +221,7 @@ try {
     // The rows whose middle the element covers.
     const first = Math.ceil((rect.top - screen.top) / cell - 0.5 - 0.02);
     const last = Math.ceil((rect.bottom - screen.top) / cell - 0.5 - 0.02) - 1;
-    return { shown, rows: [first, last], alpha: alphaOf(style.backgroundColor) };
+    return { shown, rows: [first, last], alpha: coverOf(element) };
   };
 
   function snapshot(label, step, kind) {

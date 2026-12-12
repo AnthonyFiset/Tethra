@@ -225,16 +225,23 @@ describe("each check fails on what it exists to catch", () => {
     failsWith(["no-raw-prompt"], /prompt row 0 is not covered: "rig@rig ~ % ls"/, (r) => {
       eachLook(r, (l) => (l.headers = l.headers.slice(1)));
     });
-    // A blank or a group covers a row as well as a header does.
-    assert.equal(
-      verdictAfter(["no-raw-prompt"], (r) => {
+    // A blank or a group covers a row as well as a header does, if it is opaque.
+    for (const kind of ["blanks", "groups"]) {
+      const instead = (alpha: number) => (r: Loose) =>
         eachLook(r, (l) => {
           l.headers = l.headers.slice(1);
-          l.blanks = [{ shown: true, rows: [0, 0], alpha: 1 }];
+          l[kind] = [{ shown: true, rows: [0, 0], alpha }];
         });
-      }).verdict,
-      "PASS",
-    );
+      assert.equal(verdictAfter(["no-raw-prompt"], instead(1)).verdict, "PASS", kind);
+      failsWith(["no-raw-prompt"], /prompt row 0 is not covered by anything opaque: "rig@rig ~ % ls"/, instead(0));
+    }
+    // A header the prompt can be read through covers nothing, whatever lies over it.
+    failsWith(["no-raw-prompt"], /prompt row 0 is not covered by anything opaque/, (r) => {
+      eachLook(r, (l) => {
+        l.headers[0].alpha = 0.2;
+        l.groups = [{ shown: true, rows: [0, 0], alpha: 0 }];
+      });
+    });
   });
 
   test("no-output-cover: an opaque cover over a row of output", () => {

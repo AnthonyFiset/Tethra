@@ -65,6 +65,10 @@ const shownText = (look, row) => look.state.screen[row] ?? "";
 
 const covers = (element, row) => element.shown && element.rows[0] <= row && row <= element.rows[1];
 
+// What lets the terminal's own text through hides none of it. The box that
+// groups one block's chrome is see-through and lies over the same rows.
+const hides = (element, row) => covers(element, row) && element.alpha >= 0.95;
+
 function freshFrames(_scenario, report) {
   const env = report.env ?? {};
   const reasons = [];
@@ -140,8 +144,9 @@ function noRawPrompt(_scenario, report) {
         const shown = shownText(look, row);
         if (shown.trim() === "") continue;
         judged += 1;
-        if (!elements.some((element) => covers(element, row))) {
-          reasons.push(`${look.label}: prompt row ${row} is not covered: ${text(shown)}`);
+        if (!elements.some((element) => hides(element, row))) {
+          const thin = elements.some((element) => covers(element, row)) ? " by anything opaque" : "";
+          reasons.push(`${look.label}: prompt row ${row} is not covered${thin}: ${text(shown)}`);
         }
       }
     }
