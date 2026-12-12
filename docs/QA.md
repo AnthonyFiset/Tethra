@@ -162,9 +162,10 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
 
 Three more checks came out of building the corpus. `keys-sent`: what the UI
 sends to the shell for each key is what the recording was made with (Enter
-is a carriage return, not a line feed). `no-output-cover`: no opaque chrome
-sits on a row that holds output. `fresh-frames` is judged for every replay
-whether the scenario names it or not.
+is a carriage return, not a line feed), and nothing goes there without a key
+except the terminal's own answers to a program. `no-output-cover`: no opaque
+chrome sits on a row that holds output. `fresh-frames` is judged for every
+replay whether the scenario names it or not.
 
 A check that had nothing to look at fails: no check passes by not looking.
 A scenario that names no check is an `ERROR`, and an item of

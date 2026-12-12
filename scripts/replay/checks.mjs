@@ -99,6 +99,18 @@ function boxMirror(scenario, report) {
   return reasons.slice(0, 4);
 }
 
+// What a terminal tells a program without a key: the answers to its questions
+// (attributes, status, cursor place, modes, settings, version, size, colours)
+// and changes of focus. An answer that hands over the clipboard is not one.
+const TERMINAL_REPORT = /^(?:\x1b\[[?>=]?[\d;]*\$?[cnRtyIO]|\x1bP[^\x1b]*\x1b\\|\x1b\](?:4|1\d);[^\x07\x1b]*(?:\x07|\x1b\\))+$/;
+
+/** What the UI sent to the shell while no key was pressed. */
+function unaskedInput(report) {
+  return [...new Set(report.stray)]
+    .filter((sent) => !TERMINAL_REPORT.test(sent))
+    .map((sent) => `the UI sent ${text(sent)} to the shell, or wrote it to the terminal, with no key pressed`);
+}
+
 function keysSent(scenario, report) {
   const reasons = [];
   let judged = 0;
@@ -113,7 +125,7 @@ function keysSent(scenario, report) {
     }
   }
   if (judged === 0) reasons.push("no key step reached the input box");
-  return reasons.slice(0, 4);
+  return [...reasons, ...unaskedInput(report)].slice(0, 4);
 }
 
 function slashCommands(scenario, report) {
@@ -129,7 +141,7 @@ function slashCommands(scenario, report) {
     }
   }
   if (judged === 0) reasons.push("the scenario types nothing that must stay in the input box");
-  return reasons.slice(0, 4);
+  return [...reasons, ...unaskedInput(report)].slice(0, 4);
 }
 
 function noRawPrompt(_scenario, report) {
