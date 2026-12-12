@@ -578,9 +578,11 @@ export function PromptPanel({
    * with certainty; then nothing was sent.
    */
   function editLine(edit: LineEdit): boolean {
+    // Text that goes the way of a paste may be turned down. Nothing is deleted
+    // for it.
+    if (edit.text !== "" && asTyped(edit.text) === null) return false;
     const local = localCmdRef.current;
     if (local !== null) {
-      if (edit.text !== "" && asTyped(edit.text) === null) return false;
       const next = edited(local, edit);
       setLocal(null);
       if (next !== "") perform({ kind: "text", text: next });
