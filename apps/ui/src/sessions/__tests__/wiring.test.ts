@@ -119,6 +119,17 @@ test("a lock in the middle of a reconnect ends it, and the old screen stays", ()
   assert.match(over.slice(0, over.indexOf("\n    },")), /reconnects\.current\.get\(sessionId\)\?\.cancel\(\);/);
 });
 
+test("what comes after a reconnect still goes through it", () => {
+  // It knows the second drawing of tmux, and what a cancelled connection goes
+  // on with. Both come when it has nothing to hold any more, and it was thrown
+  // away at that moment.
+  assert.doesNotMatch(body("showSession"), /reconnects\.current\.delete/);
+  const attach = body("attachOutput");
+  assert.match(attach, /if \(reconnecting\) reconnecting\.take\(event\);\s*else handle\(event\);/);
+  assert.match(attach, /if \(inPlace\) reconnects\.current\.set\([^;]*;\s*else reconnects\.current\.delete\(sessionId\);/);
+  assert.match(body("forgetSession"), /\?\.cancel\(\);\s*reconnects\.current\.delete\(sessionId\);/);
+});
+
 test("a file browser is there for as long as its tab", () => {
   assert.doesNotMatch(app, /<SftpBrowser/);
   assert.match(app, /<FilesPane\s+key=\{tab\.id\}/, "also when its connection is another one");
