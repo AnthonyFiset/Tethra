@@ -90,3 +90,13 @@ test("what is reported is not suggested, and what is suggested is not in the lis
   assert.deepEqual([...history.commands], ["typed"]);
   assert.deepEqual(texts(history), ["reported"]);
 });
+
+test("a blank at the end that belongs to the command stays with it", () => {
+  const history = new CommandHistory();
+  history.follow([block("cd my\\ dir\\ "), block("printf %s \\\\  "), block("touch a\\  "), block("ls  ")]);
+  assert.deepEqual(texts(history), ["ls", "touch a\\ ", "printf %s \\\\", "cd my\\ dir\\ "]);
+  // Where it is lost already, the rest is another command.
+  const lost = new CommandHistory();
+  lost.follow([block("touch a\\")]);
+  assert.deepEqual(texts(lost), []);
+});

@@ -116,12 +116,14 @@ function isKept(command: string): boolean {
 
 /**
  * Whether the menu may offer what `block` ran. Not when the shell has reported a
- * part of it, when a character in it cannot be put into a line, and, again,
- * when it stands behind a blank.
+ * part of it, or the blank at its end is lost that belongs to it, when a
+ * character in it cannot be put into a line, and, again, when it stands behind a
+ * blank.
  */
 function isPast({ commandText, incomplete }: EndedBlock): boolean {
   return (
     !incomplete &&
+    !openAtEnd(withoutBlanks(commandText)) &&
     commandText.length <= MAX_PAST_LENGTH &&
     /^\S/.test(commandText) &&
     !holdsControls(commandText)
@@ -130,11 +132,22 @@ function isPast({ commandText, incomplete }: EndedBlock): boolean {
 
 function pastOf({ commandText, status, exitCode, meta }: EndedBlock): PastCommand {
   return {
-    text: commandText.trimEnd(),
+    text: withoutBlanks(commandText),
     status: status === "ok" || status === "failed" ? status : "unknown",
     exitCode,
     at: meta.startedAt ?? meta.endedAt ?? null,
   };
+}
+
+/** The last character of it is a backslash that takes the next one as it is. */
+function openAtEnd(command: string): boolean {
+  return (/\\*$/.exec(command)?.[0].length ?? 0) % 2 === 1;
+}
+
+/** `command` without the blanks at its end. One behind a backslash is a part of it. */
+function withoutBlanks(command: string): string {
+  const trimmed = command.trimEnd();
+  return openAtEnd(trimmed) ? command.slice(0, trimmed.length + 1) : trimmed;
 }
 
 const histories = new WeakMap<Terminal, CommandHistory>();
