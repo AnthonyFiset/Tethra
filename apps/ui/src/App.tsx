@@ -1211,6 +1211,14 @@ function Workspace({
     );
   }
 
+  /** Text selected in a dialog. Copy means that, not what the terminal behind has selected. */
+  function dialogSelection(): string {
+    const selection = window.getSelection();
+    const node = selection?.anchorNode;
+    const element = node instanceof Element ? node : node?.parentElement;
+    return element?.closest('[role="dialog"]') ? (selection?.toString() ?? "") : "";
+  }
+
   function setNativeInputValue(
     el: HTMLInputElement | HTMLTextAreaElement,
     value: string,
@@ -1304,7 +1312,7 @@ function Workspace({
           }
         }
         const domSelection = window.getSelection()?.toString() ?? "";
-        if (domSelection && !terminalActive) {
+        if (domSelection && (!terminalActive || dialogSelection())) {
           void writeClipboardText(domSelection);
           break;
         }
@@ -2573,7 +2581,9 @@ function Workspace({
         const wantCopy = isMac ? !event.shiftKey : event.shiftKey;
         if (inTerminal && wantCopy) {
           event.preventDefault();
-          void copyTerminalSelection(tab.sessionId);
+          const selected = dialogSelection();
+          if (selected) void writeClipboardText(selected);
+          else void copyTerminalSelection(tab.sessionId);
           return;
         }
       }
