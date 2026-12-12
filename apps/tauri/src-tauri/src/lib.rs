@@ -1920,6 +1920,7 @@ pub fn run() {
 
             // region: metal
             native_terminal::native_terminal_set_visible,
+            native_terminal::native_terminal_input_written,
             // endregion: metal
 
             // region: verification

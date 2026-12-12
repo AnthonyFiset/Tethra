@@ -2093,6 +2093,27 @@ export function nativeTerminalPasteChecked(
   );
 }
 
+/**
+ * Which sessions `nativeTerminalInputWritten` was asked about, and what a
+ * test has lined up for it to wait for. With nothing lined up the input has
+ * been taken.
+ */
+export const mockNativeInputWritten: {
+  calls: string[];
+  answers: Array<() => Promise<void>>;
+} = { calls: [], answers: [] };
+
+export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
+  mockNativeInputWritten.calls.push(sessionId);
+  return mockNativeInputWritten.answers.shift()?.() ?? Promise.resolve();
+}
+
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
+
 export type NativeOsc52Policy = "off" | "write" | "readWrite";
 export type NativeClipboardNotice =
   import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
