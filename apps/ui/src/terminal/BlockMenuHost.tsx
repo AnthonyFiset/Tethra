@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Copy, MoreHorizontal, Play, Share2 } from "lucide-react";
 import {
   dismissBlockMenu,
@@ -33,9 +33,14 @@ const ICONS: Record<BlockActionId, React.JSX.Element> = {
  */
 export function BlockMenuHost(): React.JSX.Element {
   const [request, setRequest] = useState<BlockMenuRequest | null>(null);
+  // Outlives the request: the menu asks for it once it has closed.
+  const returnFocus = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
-    setBlockMenuListener(setRequest);
+    setBlockMenuListener((next) => {
+      if (next) returnFocus.current = next.returnFocus;
+      setRequest(next);
+    });
     return () => setBlockMenuListener(null);
   }, []);
 
@@ -75,7 +80,14 @@ export function BlockMenuHost(): React.JSX.Element {
           sideOffset={4}
           collisionPadding={12}
           className="max-w-[18rem] min-w-[11rem]"
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          // A press elsewhere closes the menu and puts the focus there.
+          onInteractOutside={() => {
+            returnFocus.current = undefined;
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            returnFocus.current?.();
+          }}
         >
           {block && snapshot && actions ? (
             <>

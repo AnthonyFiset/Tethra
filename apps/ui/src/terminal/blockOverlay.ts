@@ -3,6 +3,7 @@ import { getTerminalBlocksUi } from "../lib/prefs";
 import type { BlockChromeSnapshot, BlockChromeEntry } from "./blocks";
 import { getBlockChromeSnapshot, sessionScreenApp } from "./blocks";
 import { formatBlockTime, formatDuration, headerPath } from "./blockChrome";
+import { focusButton, focusedButton, keepButtonKeys } from "./blockKeys";
 import { requestBlockMenu, runBlockAction } from "./blockMenuBridge";
 import {
   blockActions,
@@ -27,6 +28,9 @@ interface OverlayHost {
 
 const hosts = new Map<string, OverlayHost>();
 const pendingSync = new Map<string, number>();
+
+// When this module loads, so that it comes before the prompt box's listener.
+window.addEventListener("keydown", keepButtonKeys, true);
 
 /** Right pad for hover action cluster. */
 const ACTIONS_WIDTH = 108;
@@ -204,6 +208,7 @@ function syncBlockOverlay(sessionId: string): void {
   }
 
   const { root, terminal } = host;
+  const focused = focusedButton(root);
   root.replaceChildren();
 
   // Which rows are replaced and where a rail runs is decided without the DOM
@@ -223,6 +228,18 @@ function syncBlockOverlay(sessionId: string): void {
   if (active && snapshot.context.waiting) {
     renderWaitingBanner(root, terminal, snapshot, active);
   }
+  if (focused) focusButton(root, focused);
+}
+
+/** What gives the focus back to the button that opened a menu, when the
+ * menu closes. Nothing for a menu the pointer opened. */
+function returnFocus(sessionId: string, button: HTMLButtonElement): (() => void) | undefined {
+  const name = button.dataset.button;
+  if (name === undefined || document.activeElement !== button) return undefined;
+  return () => {
+    const host = hosts.get(sessionId);
+    if (host) focusButton(host.root, name);
+  };
 }
 
 function applyHorizontal(el: HTMLElement, left: number, width: number): void {
@@ -371,9 +388,17 @@ function buildRail(
   rail.setAttribute("aria-label", `${status}. Block actions`);
   rail.setAttribute("aria-haspopup", "menu");
   tag(rail, block);
+  rail.dataset.button = `${block.id} rail`;
   const open = (x: number, y: number): void => {
     // The rail is at the terminal's left edge: the menu opens to its right.
-    requestBlockMenu({ anchorX: x, anchorY: y, align: "start", block, snapshot });
+    requestBlockMenu({
+      anchorX: x,
+      anchorY: y,
+      align: "start",
+      block,
+      snapshot,
+      returnFocus: returnFocus(snapshot.sessionId, rail),
+    });
   };
   // pointerdown: fires before outside-dismiss / xterm capture races.
   rail.addEventListener("pointerdown", (event) => {
@@ -524,6 +549,7 @@ function buildWaitingBanner(snapshot: BlockChromeSnapshot): HTMLElement {
     const review = document.createElement("button");
     review.type = "button";
     review.className = "tethra-block-review-btn";
+    review.dataset.button = "review";
     review.textContent = "Review";
     review.addEventListener("click", (event) => {
       event.preventDefault();
@@ -561,6 +587,7 @@ function buildActionCluster(
     : "tethra-block-actions-cluster";
 
   function iconBtn(
+    what: string,
     label: string,
     glyph: string,
     blocked: string | null,
@@ -569,6 +596,7 @@ function buildActionCluster(
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "tethra-block-action-btn";
+    btn.dataset.button = `${block.id} ${what}`;
     const name = blocked ? `${label}. ${blocked}` : label;
     btn.title = name;
     btn.setAttribute("aria-label", name);
@@ -590,7 +618,7 @@ function buildActionCluster(
     // Copy output lives in the menu; the row keeps to three buttons.
     if (action.id === "copyOutput") continue;
     wrap.appendChild(
-      iconBtn(action.label, ACTION_GLYPH[action.id], action.blocked, () => {
+      iconBtn(action.id, action.label, ACTION_GLYPH[action.id], action.blocked, () => {
         runBlockAction(action.id, block, snapshot);
       }),
     );
@@ -603,9 +631,10 @@ function buildActionCluster(
       anchorY: rect.bottom,
       block,
       snapshot,
+      returnFocus: returnFocus(snapshot.sessionId, more),
     });
   };
-  const more = iconBtn("More", "⋯", null, openMenu);
+  const more = iconBtn("more", "More", "⋯", null, openMenu);
   more.setAttribute("aria-haspopup", "menu");
   // pointerdown: fires before outside-dismiss / xterm capture races.
   more.addEventListener("pointerdown", (event) => {

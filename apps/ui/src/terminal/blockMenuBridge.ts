@@ -14,6 +14,8 @@ export type BlockMenuRequest = {
   align?: "start" | "end";
   block: BlockChromeEntry;
   snapshot: BlockChromeSnapshot;
+  /** Gives the keyboard focus back to the button the menu was opened from. */
+  returnFocus?: () => void;
 };
 
 type Listener = (request: BlockMenuRequest | null) => void;
