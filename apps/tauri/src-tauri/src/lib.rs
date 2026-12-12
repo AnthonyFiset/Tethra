@@ -1347,10 +1347,17 @@ async fn open_local_terminal(
 #[tauri::command]
 async fn terminal_input(
     state: State<'_, AppState>,
+    input: State<'_, native_terminal::InputRouter>,
     session_id: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
+    // A native terminal's PTY has one queue. What the window types takes
+    // its place in it.
+    if state.native_terminal.has_session(session_id) {
+        input.send(session_id, native_terminal::PtyMsg::Data(data));
+        return input.written(session_id).await;
+    }
     {
         let mut sessions = state.sessions.lock().await;
         if let Some(handle) = sessions.get_mut(&session_id) {
