@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { SyncClearFilter } from "../syncFilter";
+import { ReferenceFilter } from "./syncFilterReference";
 
 const ESC = "\u001b";
 const BEGIN = `${ESC}[?2026h`; // begin a synchronized update
@@ -114,3 +115,36 @@ test("reset forgets a half-received sequence and an open frame", () => {
   assert.equal(pushAll(filter, "3J"), "3J", "plain text, not the end of the old sequence");
   assert.equal(pushAll(filter, ED3), ED3, "and not inside a frame");
 });
+
+test("any output, in any pieces, gives the bytes and the modes of the plain byte-by-byte filter", () => {
+  // Sequences that matter, sequences that look like them, and broken ones.
+  const pieces = [
+    "\x1b[?2026h", "\x1b[?2026l", "\x1b[3J", "\x1b[2J", "\x1b[J", "\x1b[?1049h", "\x1b[?1049l",
+    "\x1b[?47;2026h", "\x1b[31m", "\x1b[38;2;10;20;30m", "\x1b]0;title\x07", "\x1b]8;;http://x\x1b\\",
+    "\x1bPtmux;\x1b\x1b[3J\x1b\\", "\x1b[", "\x1b", "\x1b\x1b[3J", "\x1b[1\x1b[3J",
+    `\x1b[${"1;".repeat(40)}m`, "\x1b(B", "\x1b7", "plain text ", "\r\n", "ünï😀 ", "\x07",
+    "\x1b]52;c;", "\x1b\\", "\x1b[?3J", "\x1b[3;1J", "\x1b[ 3J", "\x9b3J",
+  ];
+  let seed = 12345;
+  const below = (n: number): number => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed % n;
+  };
+  for (let stream = 0; stream < 5000; stream += 1) {
+    const text = Array.from({ length: 5 + below(60) }, () => pieces[below(pieces.length)]).join("");
+    const bytes = new TextEncoder().encode(text);
+    if (below(4) === 0) for (let k = 0; k < 6; k += 1) bytes[below(bytes.length)] = below(256);
+    const filter = new SyncClearFilter();
+    const reference = new ReferenceFilter();
+    for (let at = 0; at < bytes.length; ) {
+      const piece = bytes.subarray(at, (at += 1 + below(below(3) === 0 ? 3 : 40)));
+      assert.equal(hex(filter.push(piece)), hex(reference.push(piece)), JSON.stringify(text));
+      if (below(25) === 0) assert.deepEqual(filter.consumeStuckModes(), reference.consumeStuckModes());
+    }
+    assert.deepEqual(filter.consumeStuckModes(), reference.consumeStuckModes(), JSON.stringify(text));
+  }
+});
+
+function hex(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("hex");
+}
