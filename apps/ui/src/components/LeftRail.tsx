@@ -20,6 +20,7 @@ import type {
 import type { AgentAttentionState } from "../lib/generated/AgentAttentionState";
 import { cn } from "../lib/cn";
 import { attentionDotClass } from "../lib/sessionAttention";
+import { DEFAULT_TINT, tintInk } from "../lib/tagColors";
 import { Logo } from "./Logo";
 import { Tooltip } from "./ui/Tooltip";
 
@@ -61,13 +62,13 @@ const NAV: {
     id: "projects",
     label: "Projects",
     icon: <FolderGit2 size={15} strokeWidth={2} />,
-    iconActiveClass: "text-[#8bb8ff]",
+    iconActiveClass: "text-accent-soft",
   },
   {
     id: "hosts",
     label: "Hosts",
     icon: <TerminalSquare size={15} strokeWidth={2} />,
-    iconActiveClass: "text-[#8bb8ff]",
+    iconActiveClass: "text-accent-soft",
   },
   {
     id: "tunnels",
@@ -171,7 +172,7 @@ export function LeftRail({
         <div className="min-h-0 flex-1 overflow-y-auto">
           {runningItems.map((item) => {
             const host = hosts.find((h) => h.id === item.hostId);
-            const tint = host?.color ?? "#3d8ef0";
+            const tint = tintInk(host?.color ?? DEFAULT_TINT);
             const state = item.attentionState ?? "running";
             const isActive =
               item.openSessionId != null &&
@@ -385,7 +386,7 @@ export function LeftRail({
           <div className="min-h-0 flex-1 overflow-y-auto">
             {runningItems.map((item) => {
               const host = hosts.find((h) => h.id === item.hostId);
-              const tint = host?.color ?? "#3d8ef0";
+              const tint = tintInk(host?.color ?? DEFAULT_TINT);
               const state = item.attentionState ?? "running";
               return (
                 <button
@@ -452,7 +453,7 @@ function RadioDot({ count }: { count: number }): React.JSX.Element {
   return (
     <span className="relative grid size-4 place-items-center">
       <Folder size={14} className="opacity-70" />
-      <span className="absolute -top-0.5 -right-0.5 flex size-3.5 items-center justify-center rounded-full bg-accent text-[8px] font-bold text-base">
+      <span className="absolute -top-0.5 -right-0.5 flex size-3.5 items-center justify-center rounded-full bg-accent text-[8px] font-bold text-on-accent">
         {count}
       </span>
     </span>

@@ -147,8 +147,8 @@ export function ToggleRow({
       >
         <span
           className={cn(
-            "absolute top-0.5 size-4 rounded-full bg-fg transition-transform",
-            checked ? "left-5" : "left-0.5",
+            "absolute top-0.5 size-4 rounded-full transition-transform",
+            checked ? "left-5 bg-on-accent" : "left-0.5 bg-fg-muted",
           )}
         />
       </button>

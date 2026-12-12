@@ -147,7 +147,7 @@ export function VaultGate({
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            "radial-gradient(600px 420px at 50% 32%, rgba(61,142,240,0.07), transparent 70%)",
+            "radial-gradient(600px 420px at 50% 32%, color-mix(in srgb, var(--color-accent) 7%, transparent), transparent 70%)",
         }}
       />
       <form
@@ -159,10 +159,10 @@ export function VaultGate({
           event.preventDefault();
           void join(false);
         }}
-        className="relative flex w-full max-w-sm flex-col gap-4 rounded-[14px] border border-line bg-surface/95 p-7 shadow-[0_24px_70px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.03)]"
+        className="relative flex w-full max-w-sm flex-col gap-4 rounded-[14px] border border-line bg-surface/95 p-7 shadow-[0_24px_70px] shadow-shade/85"
       >
         <div className="flex flex-col items-center gap-3 pt-1 pb-1 text-center">
-          <div className="grid size-12 place-items-center rounded-[14px] border border-line bg-elevated shadow-[0_8px_24px_rgba(0,0,0,0.35)]">
+          <div className="grid size-12 place-items-center rounded-[14px] border border-line bg-elevated shadow-[0_8px_24px] shadow-shade/55">
             <Logo size={24} />
           </div>
           <div>

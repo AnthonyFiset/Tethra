@@ -1,7 +1,8 @@
 import { Folder, TerminalSquare } from "lucide-react";
 import { cn } from "../lib/cn";
+import { DEFAULT_TINT, tintInk } from "../lib/tagColors";
 
-export const DEFAULT_HOST_COLOR = "#3D8EF0";
+export const DEFAULT_HOST_COLOR = DEFAULT_TINT;
 
 interface HostAvatarProps {
   label: string;
@@ -22,7 +23,7 @@ export function HostAvatar({
   kind = "host",
   className,
 }: HostAvatarProps): React.JSX.Element {
-  const tint = color ?? DEFAULT_HOST_COLOR;
+  const tint = tintInk(color ?? DEFAULT_HOST_COLOR);
   const iconSize = size === "sm" ? 12 : 14;
 
   return (

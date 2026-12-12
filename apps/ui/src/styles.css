@@ -57,18 +57,18 @@
 }
 
 /*
- * Neutral, opaque dark surface ramp. Depth is expressed with 1px borders and
- * small surface steps rather than shadows, which is what keeps a dense tool
- * UI legible instead of looking like a stack of floating web cards.
+ * Neutral, opaque surface ramp: dark here, light in the block after it. Depth
+ * is expressed with 1px borders and small surface steps rather than shadows,
+ * which is what keeps a dense tool UI legible instead of looking like a stack
+ * of floating web cards.
  */
 /* `static`: every token is written to :root whether or not a class uses it,
    so code and later rules can rely on var(--color-...) for all of them. */
 @theme static {
   /* Contrast pass (Aug 2026): lines and text brightened so cards and labels
      read clearly on #0d0d0d without losing the dark modern look. The five
-     surface steps are also written on the root element by window materials
-     (lib/materials.ts), where they win over this block; a test holds the two
-     lists together. */
+     surface steps are also in lib/materials.ts, which writes them on the root
+     element for a see-through window; a test holds the lists together. */
   --color-base: #0d0d0d;
   --color-rail: #111113;
   --color-surface: #141414;
@@ -87,9 +87,15 @@
   --color-accent-hover: #5aa0f5;
   /* Accent as text on dark surfaces: branch names, the active rail icon. */
   --color-accent-soft: #8bb8ff;
+  /* Text and signs on an accent fill: a primary button. */
+  --color-on-accent: #0d0d0d;
   --color-danger: #e5544b;
   --color-success: #3fb950;
   --color-warning: #d29922;
+
+  --color-scrollbar-thumb-hover: #4a4a4a;
+  /* Cast by what floats: menus, dialogs, the lock screen's card. */
+  --color-shade: rgb(0 0 0 / 60%);
 
   --radius-panel: 10px;
 
@@ -115,6 +121,44 @@
   :root {
     color-scheme: dark;
     --terminal-bg: #0d0d0d;
+    /* How much of a host's own colour is in a letter or glyph drawn in it; the
+       rest is the text colour (lib/tagColors.ts). */
+    --tint-share: 100%;
+  }
+
+  /*
+   * The light set: every colour of the block above, for a window whose
+   * terminal theme is light. terminal/theme writes the attribute. Surfaces go
+   * the other way: what is nearer is lighter, and what is pressed is darker.
+   */
+  :root[data-appearance="light"] {
+    color-scheme: light;
+    --tint-share: 50%;
+
+    --color-base: #f3f4f6;
+    --color-rail: #eceef1;
+    --color-surface: #fafafb;
+    --color-elevated: #ffffff;
+    --color-hover: #e3e6eb;
+    --color-active: #d8dce3;
+
+    --color-line: #dcdfe4;
+    --color-line-strong: #bfc3cc;
+
+    --color-fg: #1c1d21;
+    --color-fg-muted: #4f5259;
+    --color-fg-subtle: #5b5e65;
+
+    --color-accent: #175ebd;
+    --color-accent-hover: #0c4a9c;
+    --color-accent-soft: #0f55b3;
+    --color-on-accent: #ffffff;
+    --color-danger: #b62b24;
+    --color-success: #146b35;
+    --color-warning: #7a5500;
+
+    --color-scrollbar-thumb-hover: #a4a9b3;
+    --color-shade: rgb(28 29 33 / 20%);
   }
 
   /* Native controls (checkboxes, radios, selects, progress) carry the brand
@@ -250,7 +294,7 @@
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background-color: #4a4a4a;
+    background-color: var(--color-scrollbar-thumb-hover);
   }
 }
 

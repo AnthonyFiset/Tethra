@@ -1,6 +1,18 @@
 /**
+ * `colour` as the ink of a letter or a glyph. A host's colour is chosen on
+ * one appearance and has to be seen on both: on the light one the text colour
+ * is mixed in (`--tint-share` in styles.css), or a yellow letter would vanish.
+ */
+export function tintInk(colour: string): string {
+  return `color-mix(in srgb, ${colour} var(--tint-share), var(--color-fg))`;
+}
+
+/** The colour of a host that has none of its own. */
+export const DEFAULT_TINT = "var(--color-accent)";
+
+/**
  * Stable hue from a tag string — for the glyph only.
- * Tile backgrounds stay neutral (`--color-elevated` / #1b1b1b).
+ * Tile backgrounds stay neutral (`--color-elevated`).
  */
 export function tagHue(tag: string): number {
   let hash = 0;
@@ -13,8 +25,8 @@ export function tagHue(tag: string): number {
 export function tagGroupColors(tag: string): { bg: string; fg: string } {
   const hue = tagHue(tag);
   return {
-    bg: "#1b1b1b",
-    fg: `hsl(${hue} 55% 62%)`,
+    bg: "var(--color-elevated)",
+    fg: tintInk(`hsl(${hue} 55% 62%)`),
   };
 }
 
@@ -23,9 +35,8 @@ export function hostTileAvatarStyle(color: string | null | undefined): {
   backgroundColor: string;
   color: string;
 } {
-  const tint = color ?? "#3d8ef0";
   return {
-    backgroundColor: "#1b1b1b",
-    color: tint,
+    backgroundColor: "var(--color-elevated)",
+    color: tintInk(color ?? DEFAULT_TINT),
   };
 }

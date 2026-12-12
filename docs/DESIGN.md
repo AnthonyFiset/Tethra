@@ -53,12 +53,56 @@ link, not a section).
 - Colors come from `apps/ui/src/styles.css` `@theme` — never hex literals in
   components. Accent `--color-accent` is for primary actions and focus;
   success/warning/danger only mean state, never decoration.
+- Light and dark are two sets of the same tokens (§4a). A component names a
+  token and is right in both; `apps/ui/src/__tests__/contrast.test.ts` fails
+  on a color written into a component.
+- Text on an accent fill is `text-on-accent`, shadows are `shadow-shade`.
+  `text-white`, `text-base` and `shadow-black` are right in one mode only.
 - Type: `--text-ui` (13px) for controls, `--text-micro` (11px) for meta.
   Mono (`--font-mono`) for anything a user might copy: paths, ports, URLs,
   fingerprints, commands.
 - Spacing on a 4px grid; panel radius `--radius-panel` (10px); one border
   color per edge (`--color-line`, `--color-line-strong` for emphasis).
 - Density: this is a pro tool — compact by default, but touch targets ≥28px.
+
+## 4a. Light and dark
+
+The user chooses Light, Dark or Match system in Settings → Appearance. The
+terminal theme and the window around it always change together: each side keeps
+the theme last chosen for it, and the appearance of the theme in use decides
+which token set the window takes (`data-appearance` on the root element). The
+native frame and menus follow.
+
+| Token | Dark | Light | Use |
+| --- | --- | --- | --- |
+| `base` | `#0d0d0d` | `#f3f4f6` | the window's ground, wells, inputs |
+| `rail` | `#111113` | `#eceef1` | title bar, navigation |
+| `surface` | `#141414` | `#fafafb` | cards |
+| `elevated` | `#1b1b1b` | `#ffffff` | dialogs, menus, icon tiles |
+| `hover` | `#222222` | `#e3e6eb` | pointed at; chosen in the navigation |
+| `active` | `#2a2a2a` | `#d8dce3` | pressed, chosen |
+| `line` | `#2c2d31` | `#dcdfe4` | borders |
+| `line-strong` | `#3f4046` | `#bfc3cc` | borders with emphasis |
+| `fg` | `#ededee` | `#1c1d21` | text |
+| `fg-muted` | `#b4b6bb` | `#4f5259` | secondary text |
+| `fg-subtle` | `#8b8d93` | `#5b5e65` | meta |
+| `accent` | `#3d8ef0` | `#175ebd` | primary actions, focus |
+| `accent-hover` | `#5aa0f5` | `#0c4a9c` | the same, pointed at |
+| `accent-soft` | `#8bb8ff` | `#0f55b3` | accent text on a wash or a chosen row |
+| `on-accent` | `#0d0d0d` | `#ffffff` | text on an accent fill |
+| `danger` | `#e5544b` | `#b62b24` | state |
+| `success` | `#3fb950` | `#146b35` | state |
+| `warning` | `#d29922` | `#7a5500` | state |
+
+- On the light side what is nearer is lighter, up to white for a dialog, and
+  what is pointed at or pressed is darker. On the dark side both are lighter.
+- Every text color has 4.5:1 on every surface. On the dark side `danger` on
+  `hover`, and `fg-subtle`, `accent` and `danger` on `active`, have less
+  (3.9 to 4.4): there they are for signs, not for text.
+- A host's own color is drawn through `tintInk()` (`lib/tagColors.ts`), which
+  mixes in the text color on the light side, so a yellow letter can be seen.
+- A see-through window lets less through on the light side: dark text loses its
+  contrast to what is behind the window sooner than light text does.
 
 ## 5. Components
 
@@ -68,7 +112,7 @@ link, not a section).
   borders around status text.** Prefer copy like `● 1 active · agent on`
   in a strip, not `"1 ACTIVE"` / `"AGENT ON"` chips.
 - **Icon tiles** (groups, rail, running list, host avatars) use a neutral
-  `#1b1b1b` / `--color-elevated` tile with the colored glyph or letter —
+  `--color-elevated` tile with the colored glyph or letter —
   never a color-washed fill.
 - **The amber agent-waiting banner** (Review / “Waiting for you…”) is the
   **one** allowed emphatic tinted status element. It fires only on a
@@ -97,14 +141,14 @@ link, not a section).
 
 ## §7 Pre-publish checklist (run before every release)
 
-Grounded in dark-UI design-system practice: dark mode is a designed
-system, not inverted colors; focus/contrast/motion must be audited on the
-dark surfaces they actually render on.
+Light and dark are each a designed system, not one inverted from the other;
+focus/contrast/motion must be audited on the surfaces they actually render on,
+in both.
 
 - [ ] **Focus visible everywhere**: every interactive element shows the
-      accent focus ring on charcoal surfaces (`focus-visible:ring-accent`
-      or `focus:border-accent`). A ring that worked on light backgrounds
-      is not proof.
+      accent focus ring on charcoal and on light surfaces
+      (`focus-visible:ring-accent` or `focus:border-accent`). A ring that
+      works in one mode is not proof for the other.
 - [ ] **All control states**: default / hover / active / disabled /
       focus for buttons, rows, cards, chips. No hover-only affordances
       without a keyboard path.
@@ -120,6 +164,7 @@ dark surfaces they actually render on.
 - [ ] **Version visible** in the ⋯ menu footer and About.
 - [ ] **Every page on the card language**: Overview, Projects, Hosts,
       Tunnels, Identities, Files, Assist, Settings, dialogs, ⋯ menu,
-      About. Screenshot each in the harness; compare against this doc.
+      About. Screenshot each in the harness, light and dark; compare against
+      this doc.
 - [ ] **Perf gate**: torture replay shows 0 long tasks and flat heap
       (docs/QA.md §1b); block/finished caps intact.

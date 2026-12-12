@@ -164,7 +164,7 @@ export function TitleBar({
 
       <div className="relative z-10 ml-auto flex shrink-0 items-center gap-2">
         {inWorkspace && activeTunnelCount > 0 && (
-          <span className="hidden items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] text-[#8bb8ff] sm:flex">
+          <span className="hidden items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] text-accent-soft sm:flex">
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M8 3v9a4 4 0 0 0 8 0V3M4 21h16" />
             </svg>

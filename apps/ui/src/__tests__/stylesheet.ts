@@ -52,3 +52,10 @@ export function ruleDeclarations(
   }
   return undefined;
 }
+
+/** The colours of the light window, by name. They stand over the ones of `themeTokens`. */
+export function lightTokens(css: string = readStylesheet()): Record<string, string> {
+  const light = ruleDeclarations(':root[data-appearance="light"]', css);
+  if (!light) throw new Error(`${STYLESHEET} has no light set`);
+  return light;
+}
