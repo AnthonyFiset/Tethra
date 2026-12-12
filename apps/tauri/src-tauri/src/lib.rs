@@ -1256,6 +1256,11 @@ async fn open_terminal(
             rows as usize,
             native_config.unwrap_or_default(),
         );
+        // The session runs inside tmux, which keeps bracketed paste on for
+        // whatever runs in the pane: the mode says nothing about the program.
+        state
+            .native_terminal
+            .set_multiplexed(session_id, mux_session.is_some());
     }
     tauri::async_runtime::spawn(output_pump::forward_output(
         session_id,
@@ -1904,6 +1909,7 @@ pub fn run() {
 
             // region: sessions
             session_cmds::vault_note_activity,
+            session_cmds::mux_pane_state,
             // endregion: sessions
 
             // region: term-core

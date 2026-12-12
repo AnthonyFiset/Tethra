@@ -6,12 +6,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ssh_client_core::model::PtySize;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use terminal_metal::{
-    NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
-    TerminalRect,
+    ClipboardNotice, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent,
+    NativeTerminalManager, PasteOutcome, PasteReason, TerminalRect,
 };
 use tokio::sync::{Mutex, mpsc};
 use ts_rs::TS;
@@ -31,8 +31,139 @@ pub struct NativeSearchResultDto {
     pub total: usize,
 }
 
-#[derive(Clone, Debug, Serialize)]
+/// Why a paste is held until the user has agreed to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub enum NativePasteReasonDto {
+    /// The receiver would run each line as it arrives.
+    Multiline,
+    /// Control codes were taken out of text bound for such a receiver.
+    ControlsRemoved,
+    /// Such a receiver would take a TAB in the text as the Tab key.
+    Tab,
+    /// The text is larger than a paste goes through unasked.
+    Large,
+}
+
+impl From<PasteReason> for NativePasteReasonDto {
+    fn from(reason: PasteReason) -> Self {
+        match reason {
+            PasteReason::Multiline => Self::Multiline,
+            PasteReason::ControlsRemoved => Self::ControlsRemoved,
+            PasteReason::Tab => Self::Tab,
+            PasteReason::Large => Self::Large,
+        }
+    }
+}
+
+impl From<NativePasteReasonDto> for PasteReason {
+    fn from(reason: NativePasteReasonDto) -> Self {
+        match reason {
+            NativePasteReasonDto::Multiline => Self::Multiline,
+            NativePasteReasonDto::ControlsRemoved => Self::ControlsRemoved,
+            NativePasteReasonDto::Tab => Self::Tab,
+            NativePasteReasonDto::Large => Self::Large,
+        }
+    }
+}
+
+/// What became of a paste into a native terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase", tag = "kind")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub enum NativePasteOutcomeDto {
+    /// Written to the terminal.
+    Sent { bytes: usize },
+    /// Nothing was written: the user has to agree first. `text` is what
+    /// would be written, with LF line ends: what they are shown and what is
+    /// pasted when they agree. `lines` and `bytes` are its own.
+    NeedsConfirm {
+        text: String,
+        lines: usize,
+        bytes: usize,
+        removed: usize,
+        reasons: Vec<NativePasteReasonDto>,
+    },
+    /// Nothing was left to paste.
+    Empty,
+    /// Refused: larger than a paste may be.
+    TooLarge { bytes: usize },
+    /// The native engine has no such session.
+    NoSession,
+}
+
+impl From<PasteOutcome> for NativePasteOutcomeDto {
+    fn from(outcome: PasteOutcome) -> Self {
+        match outcome {
+            PasteOutcome::Sent { bytes } => Self::Sent { bytes },
+            PasteOutcome::NeedsConfirm {
+                text,
+                lines,
+                removed,
+                reasons,
+            } => Self::NeedsConfirm {
+                bytes: text.len(),
+                text,
+                lines,
+                removed,
+                reasons: reasons.into_iter().map(Into::into).collect(),
+            },
+            PasteOutcome::Empty => Self::Empty,
+            PasteOutcome::TooLarge { bytes } => Self::TooLarge { bytes },
+            PasteOutcome::NoSession => Self::NoSession,
+        }
+    }
+}
+
+/// What a program in a native terminal did with the clipboard through OSC 52,
+/// or tried to. It carries sizes and never the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub enum NativeClipboardNoticeDto {
+    /// Text was put on the clipboard. `chars` counts characters, as the
+    /// notice of the xterm.js terminal does: an emoji is one, not the two
+    /// units of a string's `length`.
+    Written { chars: usize, bytes: usize },
+    /// A write was refused: the setting lets programs do nothing with the
+    /// clipboard.
+    WriteRefused { bytes: usize },
+    /// A write was refused: it was larger than 1 MiB.
+    WriteTooLarge { bytes: usize },
+    /// A write was allowed, but the system did not carry it out.
+    WriteFailed { bytes: usize },
+    /// The clipboard was read, which the setting allows.
+    Read { bytes: usize },
+    /// A read was answered with nothing: the clipboard held more than 1 MiB.
+    ReadTooLarge { bytes: usize },
+    /// A read was refused. The program got no answer.
+    ReadRefused,
+}
+
+impl From<ClipboardNotice> for NativeClipboardNoticeDto {
+    fn from(notice: ClipboardNotice) -> Self {
+        match notice {
+            ClipboardNotice::Written { chars, bytes } => Self::Written { chars, bytes },
+            ClipboardNotice::WriteRefused { bytes } => Self::WriteRefused { bytes },
+            ClipboardNotice::WriteTooLarge { bytes } => Self::WriteTooLarge { bytes },
+            ClipboardNotice::WriteFailed { bytes } => Self::WriteFailed { bytes },
+            ClipboardNotice::Read { bytes } => Self::Read { bytes },
+            ClipboardNotice::ReadTooLarge { bytes } => Self::ReadTooLarge { bytes },
+            ClipboardNotice::ReadRefused => Self::ReadRefused,
+        }
+    }
+}
+
+/// What the UI is told about a native terminal. Fields are camelCase on the
+/// wire, like every other payload the UI reads: it finds the pane an event is
+/// for by `sessionId`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 enum NativeUiEvent {
     Focused {
         session_id: String,
@@ -60,6 +191,11 @@ enum NativeUiEvent {
     /// The session's view stopped drawing; its terminal state is intact.
     RenderFault {
         session_id: String,
+    },
+    /// A program used the clipboard, or was refused.
+    Clipboard {
+        session_id: String,
+        notice: NativeClipboardNoticeDto,
     },
 }
 
@@ -184,8 +320,16 @@ pub fn build_manager(
                 },
             );
         }
-        NativeTerminalEvent::ClipboardWrite { .. } => {
-            // Already written directly to NSPasteboard by `terminal-metal`.
+        NativeTerminalEvent::Clipboard { session_id, notice } => {
+            // The clipboard itself is the engine's business. The UI is told,
+            // so that the user can be.
+            let _ = app.emit(
+                "native-terminal-event",
+                NativeUiEvent::Clipboard {
+                    session_id: session_id.to_string(),
+                    notice: notice.into(),
+                },
+            );
         }
         NativeTerminalEvent::Action { session_id, action } => {
             let _ = app.emit(
@@ -290,17 +434,27 @@ pub fn native_terminal_update_config(
     Ok(())
 }
 
+/// Pastes `text`, or the clipboard when there is none, into a native
+/// terminal. A paste the user has to agree to is not written: the answer
+/// carries the cleaned text and the reasons, and the caller asks and then
+/// calls again with that text and the reasons agreed to in `confirmed`.
 #[tauri::command]
 pub fn native_terminal_paste(
     state: State<'_, AppState>,
     session_id: String,
     text: Option<String>,
-) -> Result<(), String> {
+    confirmed: Option<Vec<NativePasteReasonDto>>,
+) -> Result<NativePasteOutcomeDto, String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    state
+    let confirmed: Vec<PasteReason> = confirmed
+        .unwrap_or_default()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    Ok(state
         .native_terminal
-        .paste_text(session_id, text.as_deref().unwrap_or(""));
-    Ok(())
+        .paste_text(session_id, text.as_deref().unwrap_or(""), &confirmed)
+        .into())
 }
 
 #[tauri::command]
@@ -387,4 +541,174 @@ pub fn native_terminal_dispose(
 #[cfg(test)]
 pub fn export_bindings(cfg: &ts_rs::Config) {
     NativeSearchResultDto::export_all(cfg).unwrap();
+    NativePasteOutcomeDto::export_all(cfg).unwrap();
+    NativeClipboardNoticeDto::export_all(cfg).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_paste_tells_the_ui_what_to_ask() {
+        let held = NativePasteOutcomeDto::from(PasteOutcome::NeedsConfirm {
+            text: "id\t\nwhoami".into(),
+            lines: 2,
+            removed: 1,
+            reasons: vec![
+                PasteReason::Multiline,
+                PasteReason::ControlsRemoved,
+                PasteReason::Tab,
+            ],
+        });
+        assert_eq!(
+            serde_json::to_value(&held).unwrap(),
+            serde_json::json!({
+                "kind": "needsConfirm",
+                "text": "id\t\nwhoami",
+                "lines": 2,
+                "bytes": 10,
+                "removed": 1,
+                "reasons": ["multiline", "controlsRemoved", "tab"],
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(NativePasteOutcomeDto::from(PasteOutcome::Sent { bytes: 7 }))
+                .unwrap(),
+            serde_json::json!({ "kind": "sent", "bytes": 7 })
+        );
+        assert_eq!(
+            serde_json::to_value(NativePasteOutcomeDto::from(PasteOutcome::NoSession)).unwrap(),
+            serde_json::json!({ "kind": "noSession" })
+        );
+
+        // The reasons come back in the same words when the user has agreed.
+        let agreed: Vec<NativePasteReasonDto> =
+            serde_json::from_str(r#"["multiline","controlsRemoved","tab","large"]"#).unwrap();
+        let agreed: Vec<PasteReason> = agreed.into_iter().map(Into::into).collect();
+        assert_eq!(
+            agreed,
+            [
+                PasteReason::Multiline,
+                PasteReason::ControlsRemoved,
+                PasteReason::Tab,
+                PasteReason::Large
+            ]
+        );
+    }
+
+    #[test]
+    fn an_event_names_its_session_the_way_the_ui_reads_it() {
+        // The UI reads `sessionId` off every event to find the pane it is for.
+        let events = [
+            (
+                NativeUiEvent::Focused {
+                    session_id: "s-1".into(),
+                },
+                serde_json::json!({ "kind": "focused", "sessionId": "s-1" }),
+            ),
+            (
+                NativeUiEvent::Resized {
+                    session_id: "s-1".into(),
+                    cols: 80,
+                    rows: 24,
+                },
+                serde_json::json!({ "kind": "resized", "sessionId": "s-1", "cols": 80, "rows": 24 }),
+            ),
+            (
+                NativeUiEvent::GitBranch {
+                    session_id: "s-1".into(),
+                    branch: "main".into(),
+                },
+                serde_json::json!({ "kind": "gitBranch", "sessionId": "s-1", "branch": "main" }),
+            ),
+            (
+                NativeUiEvent::Action {
+                    session_id: "s-1".into(),
+                    action: NativeTerminalAction::Paste,
+                },
+                serde_json::json!({
+                    "kind": "action",
+                    "sessionId": "s-1",
+                    "action": { "kind": "paste" },
+                }),
+            ),
+        ];
+        for (event, expected) in events {
+            assert_eq!(serde_json::to_value(&event).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_clipboard_notice_tells_the_ui_sizes_and_no_text() {
+        let notices = [
+            (
+                ClipboardNotice::Written { chars: 3, bytes: 6 },
+                serde_json::json!({ "kind": "written", "chars": 3, "bytes": 6 }),
+            ),
+            (
+                ClipboardNotice::WriteRefused { bytes: 5 },
+                serde_json::json!({ "kind": "writeRefused", "bytes": 5 }),
+            ),
+            (
+                ClipboardNotice::WriteTooLarge { bytes: 10_000_000 },
+                serde_json::json!({ "kind": "writeTooLarge", "bytes": 10_000_000 }),
+            ),
+            (
+                ClipboardNotice::WriteFailed { bytes: 4 },
+                serde_json::json!({ "kind": "writeFailed", "bytes": 4 }),
+            ),
+            (
+                ClipboardNotice::Read { bytes: 7 },
+                serde_json::json!({ "kind": "read", "bytes": 7 }),
+            ),
+            (
+                ClipboardNotice::ReadTooLarge { bytes: 2_000_000 },
+                serde_json::json!({ "kind": "readTooLarge", "bytes": 2_000_000 }),
+            ),
+            (
+                ClipboardNotice::ReadRefused,
+                serde_json::json!({ "kind": "readRefused" }),
+            ),
+        ];
+        for (notice, expected) in notices {
+            let event = NativeUiEvent::Clipboard {
+                session_id: "s-1".into(),
+                notice: notice.into(),
+            };
+            assert_eq!(
+                serde_json::to_value(&event).unwrap(),
+                serde_json::json!({ "kind": "clipboard", "sessionId": "s-1", "notice": expected })
+            );
+        }
+    }
+
+    #[test]
+    fn a_config_from_an_older_ui_still_asks_about_several_lines() {
+        let config: NativeTerminalConfig = serde_json::from_value(serde_json::json!({
+            "fontFamily": "JetBrains Mono",
+            "fontSize": 13.0,
+            "lineHeight": 1.0,
+            "cursorStyle": "bar",
+            "cursorBlink": true,
+            "scrollback": 10000,
+            "copyOnSelect": false,
+        }))
+        .unwrap();
+        assert!(config.confirm_multiline_paste);
+        // And lets programs write the clipboard, not read it.
+        assert_eq!(config.osc52, "write");
+        let off: NativeTerminalConfig = serde_json::from_value(serde_json::json!({
+            "fontFamily": "JetBrains Mono",
+            "fontSize": 13.0,
+            "lineHeight": 1.0,
+            "cursorStyle": "bar",
+            "cursorBlink": true,
+            "scrollback": 10000,
+            "copyOnSelect": false,
+            "confirmMultilinePaste": false,
+        }))
+        .unwrap();
+        assert!(!off.confirm_multiline_paste);
+    }
 }

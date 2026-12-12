@@ -169,6 +169,8 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.ok(calls.includes("cargo clippy --workspace --all-targets --locked -- -D warnings"));
     assert.ok(calls.includes("npm run build --prefix apps/ui"));
     assert.ok(calls.includes("npm --prefix apps/ui test"));
+    assert.ok(calls.includes("node scripts/replay.mjs check"));
+    assert.ok(calls.includes("cargo run -q -p core --example scenario_events --locked -- --check apps/ui/tests/replay/scenarios"));
     assert.ok(calls.includes("cargo test -p tethra --locked"));
     assert.ok(calls.includes("cargo test -p core --lib --bins --locked"));
     assert.ok(calls.includes("cargo test -p core --test ssh_integration --locked"));
@@ -370,6 +372,27 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.doesNotMatch(mac.stdout, /note:/);
   });
 
+  test("the replay into the UI runs on macOS, where WebKit must run, and says so where it did not", async (t) => {
+    const root = sandbox(t);
+    const [linux, mac] = await Promise.all([
+      gate(root, ["--step", "replay-ui"], { STAND_IN_HOST: "Linux" }),
+      gate(root, ["--step", "replay-ui"], { STAND_IN_HOST: "Darwin" }),
+    ]);
+    assert.equal(linux.status, 0, linux.output);
+    assert.deepEqual(linux.calls, [], "nothing is replayed off macOS");
+    assert.match(linux.stdout, /^note: this host is not macOS\b.*\n.*\n.*macos-terminal job/m);
+    assert.equal(mac.status, 0, mac.output);
+    assert.deepEqual(mac.calls, ["node scripts/replay.mjs run --require webkit"]);
+    assert.doesNotMatch(mac.stdout, /note:/);
+    // A replay that fails, fails the step.
+    const red = await gate(root, ["--step", "replay-ui"], {
+      STAND_IN_HOST: "Darwin",
+      STAND_IN_FAIL: "node scripts/replay.mjs run --require webkit",
+    });
+    assert.equal(red.status, 1, red.output);
+    assert.match(lastLine(red.stdout), /^FAIL: replay-ui /);
+  });
+
   test("--step runs the named steps only, in the order given", async (t) => {
     const root = sandbox(t);
     const [one, both, joined] = await Promise.all([
@@ -533,8 +556,11 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
     assert.ok(job, "ci.yml has a job macos-terminal");
     assert.ok(job.lines.some((line) => /^\s+runs-on:\s+macos-/.test(line)));
     // clippy compiles every macOS-only module; the two test steps run the
-    // tests in them: the renderer's, and those of the app crate that drives it.
-    assert.deepEqual(job.steps, ["clippy", "test-metal", "test-tethra"]);
+    // tests in them: the renderer's, and those of the app crate that drives
+    // it. The replay needs WebKit, and off macOS its step only prints a note.
+    assert.deepEqual(job.steps, ["clippy", "test-metal", "test-tethra", "replay-ui"]);
+    // It builds the mock UI, so the job installs the frontend's packages.
+    assert.ok(job.lines.some((line) => /^\s+run: npm ci --prefix apps\/ui$/.test(line)));
   });
 
   test("the terminal-qa job runs the Docker gate with the script a person runs", () => {

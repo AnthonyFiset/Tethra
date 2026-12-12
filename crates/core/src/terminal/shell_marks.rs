@@ -1836,6 +1836,9 @@ mod tests {
     fn the_vector_file_agrees() {
         let file: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
         assert_eq!(file["key"], KEY);
+        // A stream this long has no place in the file, so the cap is a number
+        // there.
+        assert_eq!(file["longest_body"], MAX_MARK_BODY);
         let vectors = file["vectors"].as_array().unwrap();
         assert!(vectors.len() > 100, "{}", vectors.len());
         let mut with_reads = 0;

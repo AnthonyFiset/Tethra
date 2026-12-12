@@ -64,7 +64,12 @@ import {
   saveScrollbackSnapshot,
 } from "./scrollback";
 import { SyncClearFilter } from "./syncFilter";
-import { themeFromAppTokens } from "./theme";
+import {
+  attachTerminalAppearance,
+  currentXtermTheme,
+  refreshTerminalAppearance,
+  searchDecorations,
+} from "./theme";
 import {
   bindInjectGates,
   deviceReportDropActive,
@@ -362,7 +367,7 @@ export function createTerminal(
     // instead of pushing agent redraw frames into scrollback and yanking view.
     scrollOnEraseInDisplay: false,
     scrollOnUserInput: true,
-    theme: themeFromAppTokens(),
+    theme: currentXtermTheme(),
   });
   applyTerminalFont(terminal, fontSize, fontFamily, lineHeight);
   // Dev harness: expose for overlay/font debugging in the browser console.
@@ -485,7 +490,9 @@ export function createTerminal(
   disposables.push(
     terminal.parser.registerOscHandler(133, (data) => {
       if (!data.startsWith("G;")) return false;
-      const branch = data.slice(2).trim();
+      // What follows the name (a detached head, the directory, the key the
+      // shell signs with) is not part of it.
+      const branch = data.slice(2).split(";")[0].trim();
       if (!branch) return true;
       const record = terminals.get(sessionId);
       if (record) record.gitBranch = branch;
@@ -637,6 +644,9 @@ export function attachTerminal(
     container.replaceChildren();
     record.terminal.open(container);
     applyFontFeatures(record.terminal);
+    record.disposables.push({
+      dispose: attachTerminalAppearance(record.terminal),
+    });
     // WKWebView (Tauri on macOS) often returns a WebGL context that never
     // paints — black terminal with chrome still drawing. Prefer DOM there;
     // Chromium keeps WebGL when the probe succeeds.
@@ -1031,17 +1041,9 @@ async function waitForTerminalFonts(
   ]);
 }
 
-/** Re-apply the app token theme (e.g. after future theme switches). */
-export function refreshTerminalTheme(sessionId?: string): void {
-  const theme = themeFromAppTokens();
-  if (sessionId) {
-    const record = terminals.get(sessionId);
-    if (record) record.terminal.options.theme = theme;
-    return;
-  }
-  for (const record of terminals.values()) {
-    record.terminal.options.theme = theme;
-  }
+/** Bring the document and every open terminal to the theme in use. */
+export function refreshTerminalTheme(): void {
+  refreshTerminalAppearance();
 }
 
 export function writeTerminalMessage(sessionId: string, message: string): void {
@@ -1257,15 +1259,6 @@ export function hasTerminal(sessionId: string): boolean {
   return terminals.has(sessionId);
 }
 
-const SEARCH_DECORATIONS = {
-  matchBackground: "#2c4a75",
-  matchBorder: "#3d8ef0",
-  matchOverviewRuler: "#3d8ef0",
-  activeMatchBackground: "#3d8ef0",
-  activeMatchBorder: "#5aa0f5",
-  activeMatchColorOverviewRuler: "#5aa0f5",
-};
-
 /** Find next match in scrollback. Returns whether a match was selected. */
 export function findTerminalNext(
   sessionId: string,
@@ -1287,7 +1280,7 @@ export function findTerminalNext(
   return record.search.findNext(term, {
     caseSensitive: options?.caseSensitive ?? false,
     incremental: options?.incremental ?? false,
-    decorations: SEARCH_DECORATIONS,
+    decorations: searchDecorations(),
   });
 }
 
@@ -1310,7 +1303,7 @@ export function findTerminalPrevious(
   if (!record || !term) return false;
   return record.search.findPrevious(term, {
     caseSensitive: options?.caseSensitive ?? false,
-    decorations: SEARCH_DECORATIONS,
+    decorations: searchDecorations(),
   });
 }
 

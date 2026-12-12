@@ -3,6 +3,7 @@
  * Vite aliases this module in place of `ipc.ts` — no Tauri imports.
  * Interactions mutate in-memory fixtures so flows stay clickable.
  */
+import { ShellMarkScanner, TEST_MARK_KEY, pumpOutput } from "./shellMarks";
 import type { AgentSpecDto } from "./generated/AgentSpecDto";
 import type { ApiKeySummaryDto } from "./generated/ApiKeySummaryDto";
 import type { AssistExplainResultDto } from "./generated/AssistExplainResultDto";
@@ -481,80 +482,40 @@ function emitTerminal(sessionId: string, event: TerminalEvent): void {
 // Lets the Playwright harness stream REAL captured terminal bytes (from
 // crates/core/tests/terminal_qa.rs) into the live renderer.
 let lastTerminalSession = "";
-let feedBuf = "";
-let feedIdx = 0;
-if (typeof window !== "undefined") {
+// Reads the marks in what is fed to that session, as the app's output pump
+// does for a session of its own. It keeps the session's place in its stream
+// between feeds, so a mark may arrive in any number of pieces.
+let feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
+/**
+ * Points the replay hooks at this copy of the mock backend. A page can hold
+ * more than one copy: the dev server answers with this module under two
+ * addresses when a module imports the bridge by a path the mock swap does
+ * not rewrite. The hooks have to feed the copy whose sessions are on screen,
+ * so a copy takes them when it loads and again whenever it opens a session.
+ */
+function claimReplayHooks(): void {
+  if (typeof window === "undefined") return;
   const w = window as unknown as Record<string, unknown>;
   w.__tethraFeedB64 = (b64: string) => {
     if (!lastTerminalSession) return false;
-    // Mirror the Rust backend (output_pump.rs) EXACTLY: split the byte
-    // stream at each OSC 133 mark — emit the data segment up to the mark,
-    // then the block event, then continue. A carry buffer handles marks
-    // split across chunks.
-    feedBuf += atob(b64);
-    const re = /\x1b\]133;([A-Za-z])((?:;[^\x07\x1b]*)?)(?:\x07|\x1b\\)/g;
-    const phases: Record<string, string> = {
-      A: "promptStart",
-      B: "commandStart",
-      C: "outputStart",
-      D: "commandEnd",
-    };
-    const pending = feedBuf.slice(feedIdx);
-    let cursor = 0;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(pending)) !== null) {
-      const segment = pending.slice(cursor, re.lastIndex);
-      if (segment) {
-        emitTerminal(lastTerminalSession, {
-          kind: "data",
-          data: btoa(segment),
-          dropped: false,
-        });
-      }
-      cursor = re.lastIndex;
-      const phase = phases[match[1].toUpperCase()];
-      if (phase) {
-        const w = window as unknown as Record<string, unknown>;
+    // What the Rust backend (output_pump.rs) does with a read: the bytes go
+    // on unchanged, marks included, and each mark's event follows the last
+    // byte of its mark.
+    const text = atob(b64);
+    const chunk = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i += 1) chunk[i] = text.charCodeAt(i);
+    for (const event of pumpOutput(chunk, feedScanner)) {
+      if (event.kind === "block") {
         const stats = (w.__tethraFeedStats ??= {}) as Record<string, number>;
-        stats[phase] = (stats[phase] ?? 0) + 1;
-        const exit =
-          phase === "commandEnd" && match[2]
-            ? Number.parseInt(match[2].slice(1), 10)
-            : null;
-        emitTerminal(lastTerminalSession, {
-          kind: "block",
-          phase: phase as
-            | "promptStart"
-            | "commandStart"
-            | "outputStart"
-            | "commandEnd",
-          exit_code: exit != null && Number.isNaN(exit) ? null : exit,
-          command: null,
-          integration: null,
-        });
+        stats[event.phase] = (stats[event.phase] ?? 0) + 1;
       }
+      emitTerminal(lastTerminalSession, event);
     }
-    // Emit the tail unless it could be a split mark (keep up to 24 bytes).
-    const tail = pending.slice(cursor);
-    const escIdx = tail.lastIndexOf("\x1b");
-    const maybeSplitMark =
-      escIdx >= 0 &&
-      tail.length - escIdx <= 24 &&
-      /^\x1b(?:\](?:1(?:3(?:3(?:;.*)?)?)?)?)?$/.test(tail.slice(escIdx));
-    const holdFrom = maybeSplitMark ? escIdx : tail.length;
-    const flushable = tail.slice(0, holdFrom);
-    if (flushable) {
-      emitTerminal(lastTerminalSession, {
-        kind: "data",
-        data: btoa(flushable),
-        dropped: false,
-      });
-    }
-    feedIdx += cursor + flushable.length;
     return true;
   };
   w.__tethraLastSession = () => lastTerminalSession;
 }
+claimReplayHooks();
 
 function tunnelStatusFromDef(
   sessionId: string,
@@ -676,12 +637,11 @@ function emitMockSessionFixture(sessionId: string): void {
     "\x1b[32manthony@tethra-vm\x1b[0m:\x1b[34m~/srv/tethra\x1b[0m$ ";
 
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const scanner = new ShellMarkScanner(TEST_MARK_KEY);
   const data = (text: string) => {
-    emitTerminal(sessionId, {
-      kind: "data",
-      data: b64Terminal(text),
-      dropped: false,
-    });
+    for (const event of pumpOutput(new TextEncoder().encode(text), scanner)) {
+      emitTerminal(sessionId, event);
+    }
   };
   const block = (
     phase: "promptStart" | "commandStart" | "outputStart" | "commandEnd",
@@ -1327,8 +1287,8 @@ export function openTerminal(
 ): Promise<OpenTerminalResultDto> {
   const sessionId = uid("term");
   lastTerminalSession = sessionId;
-  feedBuf = "";
-  feedIdx = 0;
+  feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
+  claimReplayHooks();
   ensureSessionTunnels(sessionId, hostId);
   const skipFixture =
     typeof window !== "undefined" &&
@@ -1411,13 +1371,14 @@ export function openLocalTerminal(
   _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<string> {
   const sessionId = uid("local");
-  queueMicrotask(() => {
+  // The app has to know the session before its first output arrives.
+  setTimeout(() => {
     emitTerminal(sessionId, {
       kind: "data",
-      data: "\r\n\x1b[36mmock-local\x1b[0m$ ",
+      data: b64Terminal("\r\n\x1b[36mmock-local\x1b[0m$ "),
       dropped: false,
     });
-  });
+  }, 80);
   return Promise.resolve(sessionId);
 }
 
@@ -1543,6 +1504,8 @@ export function sendTerminalInput(
   if (!options?.force && Date.now() < ptyUserInputSuppressedUntil) {
     return Promise.resolve();
   }
+  ptyWrites.push({ sessionId, data: btoa(String.fromCharCode(...data)) });
+  if (!answerInput) return Promise.resolve();
   const text = new TextDecoder().decode(data);
   // Terminal data events carry base64 (matches the Tauri backend).
   emitTerminal(sessionId, {
@@ -2011,6 +1974,50 @@ export function vaultNoteActivity(): Promise<void> {
 export function mockVaultActivityNotes(): number {
   return vaultActivityNotes;
 }
+
+export type PaneState = import("./generated/PaneState").PaneState;
+export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
+
+/** What a host that cannot say anything about a pane answers. */
+const UNKNOWN_PANE: PaneStateDto = {
+  state: "unknown",
+  command: "",
+  cwd: "",
+  cursor: [0, 0],
+  size: [0, 0],
+  historySize: 0,
+  sessionCreated: 0,
+  bracketedPaste: null,
+  shellMarks: false,
+};
+
+const paneAnswers = new Map<string, Partial<PaneStateDto> | Error>();
+const paneStateQueries: string[] = [];
+
+/** The mock host knows nothing about a pane until a test tells it. */
+export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
+  paneStateQueries.push(sessionId);
+  const answer = paneAnswers.get(sessionId);
+  if (answer instanceof Error) return Promise.reject(answer);
+  return Promise.resolve({ ...UNKNOWN_PANE, ...answer });
+}
+
+/**
+ * Mock only: what the host says about the pane behind `sessionId` from now
+ * on. An `Error` makes the question fail, `null` forgets the answer.
+ */
+export function mockSetPaneState(
+  sessionId: string,
+  answer: Partial<PaneStateDto> | Error | null,
+): void {
+  if (answer === null) paneAnswers.delete(sessionId);
+  else paneAnswers.set(sessionId, answer);
+}
+
+/** Mock only: the sessions whose pane the app has asked about, in order. */
+export function mockPaneStateQueries(): string[] {
+  return [...paneStateQueries];
+}
 // endregion: sessions
 
 // region: term-core
@@ -2055,9 +2062,61 @@ export function nativeTerminalSetVisible(
   mockNativeTerminalVisibility.set(sessionId, visible);
   return Promise.resolve();
 }
+
+export type NativePasteOutcome =
+  import("./generated/NativePasteOutcomeDto").NativePasteOutcomeDto;
+export type NativePasteReason =
+  import("./generated/NativePasteReasonDto").NativePasteReasonDto;
+
+/**
+ * What `nativeTerminalPasteChecked` was called with, and the answers a test
+ * has lined up for it. The mock has no native engine: with no answer lined up
+ * it says there is no such session.
+ */
+export const mockNativePaste: {
+  calls: Array<{
+    sessionId: string;
+    text: string | null;
+    confirmed: NativePasteReason[];
+  }>;
+  answers: NativePasteOutcome[];
+} = { calls: [], answers: [] };
+
+export function nativeTerminalPasteChecked(
+  sessionId: string,
+  text: string | null,
+  confirmed: NativePasteReason[],
+): Promise<NativePasteOutcome> {
+  mockNativePaste.calls.push({ sessionId, text, confirmed: [...confirmed] });
+  return Promise.resolve(
+    mockNativePaste.answers.shift() ?? { kind: "noSession" },
+  );
+}
+
+export type NativeOsc52Policy = "off" | "write" | "readWrite";
+export type NativeClipboardNotice =
+  import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
+export type NativeClipboardEvent = {
+  kind: "clipboard";
+  sessionId: string;
+  notice: NativeClipboardNotice;
+};
 // endregion: metal
 
 // region: verification
+/**
+ * What the app sent to each shell, and a switch for a test that feeds the
+ * shell's own output: while it is off, input is neither echoed nor answered.
+ */
+const ptyWrites: { sessionId: string; data: string }[] = [];
+let answerInput = true;
+if (typeof window !== "undefined") {
+  const w = window as unknown as Record<string, unknown>;
+  w.__tethraPtyWrites = () => ptyWrites.slice();
+  w.__tethraAnswerInput = (on: boolean) => {
+    answerInput = on;
+  };
+}
 // endregion: verification
 
 // region: other

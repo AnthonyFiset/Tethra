@@ -5,8 +5,11 @@
 //! - Atomic `DEC 2026` synchronized output framing (buffers bytes between
 //!   `CSI ? 2026 h` and `CSI ? 2026 l` with a 150ms safety deadline so coding
 //!   agents like Claude Code and Codex paint with zero flicker or tearing).
-//! - Extract OSC 7 (working directory), OSC 133;G (git branch), and OSC 52
-//!   (native clipboard copy).
+//! - Extract OSC 7 (working directory) and OSC 133;G (git branch).
+//! - Decide what an OSC 52 clipboard request does: a write within the size
+//!   cap is handed out to be put on the clipboard, a read is handed out to be
+//!   answered only where the policy allows reading, and what is refused gets
+//!   no reply.
 //! - Answer terminal queries (`CSI 6 n`, `OSC 10/11`, `DA1/DA2`) cleanly so
 //!   coding agents detect truecolor & dark theme immediately.
 //! - Manage selection, scrollback, in-buffer search, bracketed paste formatting,
@@ -21,11 +24,16 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config as TermConfig, TermMode};
+use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 use parking_lot::Mutex;
 
+use crate::clipboard::{ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
 use crate::geometry::{MAX_GRID_COLS, MAX_GRID_ROWS};
+use crate::paste::{
+    PasteDecision, PasteReason, PasteTarget, PasteText, count_lines, decide_paste, encode_paste,
+    sanitize_paste,
+};
 use crate::theme::{Rgba, TerminalPalette};
 
 const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
@@ -89,20 +97,125 @@ impl Dimensions for GridSize {
 pub struct VtFeedOutcome {
     pub dirty: bool,
     pub pty_writes: Vec<Vec<u8>>,
+    /// Text a program put on the clipboard through OSC 52, and may.
     pub clipboard_store: Option<String>,
+    /// A read of the clipboard that a program is allowed and is still owed.
+    pub clipboard_read: Option<ClipboardRead>,
+    /// Clipboard requests that were refused, one of a kind at most.
+    pub clipboard_notices: Vec<ClipboardNotice>,
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
     pub title: Option<String>,
     pub bell: bool,
 }
 
+/// Turns clipboard text into the reply to the OSC 52 request that asked for it.
+type ClipboardReply = std::sync::Arc<dyn Fn(&str) -> String + Sync + Send>;
+
+/// A read of the clipboard through OSC 52 that the policy allows. The
+/// clipboard is not the engine's to read: whoever holds it makes the reply.
+#[derive(Clone)]
+pub struct ClipboardRead {
+    /// How many of the feed's replies to the PTY were asked for before it.
+    pub after: usize,
+    /// What the program put on the clipboard before it asked, in the same
+    /// output. The answer is made after it is there.
+    pub copied_before: Option<String>,
+    /// The prompt count when the request was collected. Once
+    /// [`TerminalEngine::prompt_epoch`] has moved on, the program that asked
+    /// is gone and the reply would be typed at a prompt.
+    pub prompt_epoch: u64,
+    reply: ClipboardReply,
+}
+
+impl ClipboardRead {
+    /// The bytes that answer the request with `text`.
+    pub fn reply(&self, text: &str) -> Vec<u8> {
+        (self.reply)(text).into_bytes()
+    }
+}
+
+impl std::fmt::Debug for ClipboardRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipboardRead")
+            .field("after", &self.after)
+            .field(
+                "copied_before",
+                &self.copied_before.as_ref().map(String::len),
+            )
+            .field("prompt_epoch", &self.prompt_epoch)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Shared event collector hooked into `alacritty_terminal::Term`.
 #[derive(Clone, Default)]
 struct ProxyState {
     pty_writes: Vec<Vec<u8>>,
+    osc52: Osc52Policy,
     clipboard_store: Option<String>,
+    /// The first allowed read of this feed.
+    clipboard_read: Option<OwedRead>,
+    clipboard_notices: Vec<ClipboardNotice>,
     title: Option<String>,
     bell: bool,
+}
+
+#[derive(Clone)]
+struct OwedRead {
+    /// How many replies were queued before it.
+    after: usize,
+    /// The copy that was asked for before it.
+    copied_before: Option<String>,
+    reply: ClipboardReply,
+}
+
+impl ProxyState {
+    /// Keeps one notice of each kind for a feed: a program can repeat a
+    /// request as often as it likes.
+    fn note(&mut self, notice: ClipboardNotice) {
+        let kind = std::mem::discriminant(&notice);
+        if !self
+            .clipboard_notices
+            .iter()
+            .any(|kept| std::mem::discriminant(kept) == kind)
+        {
+            self.clipboard_notices.push(notice);
+        }
+    }
+
+    /// A program asks to put `text` on the clipboard.
+    fn clipboard_write(&mut self, target: ClipboardType, text: String) {
+        // A Mac has one clipboard and no primary selection: a write to the
+        // selection is not a write to the clipboard. An empty write would
+        // only clear what the user has copied.
+        if !matches!(target, ClipboardType::Clipboard) || text.is_empty() {
+            return;
+        }
+        if self.osc52 == Osc52Policy::Off {
+            self.note(ClipboardNotice::WriteRefused { bytes: text.len() });
+        } else if text.len() > OSC52_MAX_BYTES {
+            self.note(ClipboardNotice::WriteTooLarge { bytes: text.len() });
+        } else {
+            self.clipboard_store = Some(text);
+        }
+    }
+
+    /// A program asks for what is on the clipboard.
+    fn clipboard_read(&mut self, reply: ClipboardReply) {
+        if self.osc52 != Osc52Policy::ReadWrite {
+            // No reply of any kind. Even an empty one is input for whatever
+            // reads the PTY, and tells a program that the terminal answers.
+            self.note(ClipboardNotice::ReadRefused);
+        } else if self.clipboard_read.is_none() {
+            // One reply for a feed: each can be as large as the clipboard.
+            self.clipboard_read = Some(OwedRead {
+                after: self.pty_writes.len(),
+                copied_before: self.clipboard_store.take(),
+                reply,
+            });
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -117,9 +230,8 @@ impl EventListener for TethraEventProxy {
             Event::PtyWrite(text) => {
                 st.pty_writes.push(text.into_bytes());
             }
-            Event::ClipboardStore(_, text) => {
-                st.clipboard_store = Some(text);
-            }
+            Event::ClipboardStore(target, text) => st.clipboard_write(target, text),
+            Event::ClipboardLoad(_, reply) => st.clipboard_read(reply),
             Event::Title(title) => {
                 st.title = Some(title);
             }
@@ -148,7 +260,8 @@ impl EventListener for TethraEventProxy {
 }
 
 /// Lightweight streaming OSC scanner for OSC 7 (cwd) & OSC 133;G (git branch),
-/// plus DEC 2026 (`CSI ? 2026 h/l`) synchronized output boundaries.
+/// plus DEC 2026 (`CSI ? 2026 h/l`) synchronized output boundaries and the
+/// request for bracketed paste (`CSI ? 2004 h`).
 #[derive(Debug, Default)]
 struct StreamInspector {
     state: InspState,
@@ -171,6 +284,8 @@ struct InspectOutcome {
     git_branch: Option<String>,
     saw_sync_start: bool,
     saw_sync_end: bool,
+    /// Bracketed paste was switched on somewhere in this stretch of output.
+    asked_for_bracketed_paste: bool,
 }
 
 impl StreamInspector {
@@ -223,12 +338,17 @@ impl StreamInspector {
                         if (b == b'h' || b == b'l')
                             && self.buf.starts_with(b"?")
                             && let Ok(params) = std::str::from_utf8(&self.buf[1..])
-                            && params.split(';').any(|p| p.trim() == "2026")
                         {
-                            if b == b'h' {
-                                out.saw_sync_start = true;
-                            } else {
-                                out.saw_sync_end = true;
+                            let sets = |mode: &str| params.split(';').any(|p| p.trim() == mode);
+                            if sets("2026") {
+                                if b == b'h' {
+                                    out.saw_sync_start = true;
+                                } else {
+                                    out.saw_sync_end = true;
+                                }
+                            }
+                            if b == b'h' && sets("2004") {
+                                out.asked_for_bracketed_paste = true;
                             }
                         }
                         self.buf.clear();
@@ -399,6 +519,32 @@ pub struct TerminalEngine {
     /// Last reported CWD / git branch.
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
+    /// A prompt has begun and nothing has asked for bracketed paste since.
+    /// See [`TerminalEngine::paste_target`].
+    paste_mode_unvouched: bool,
+    /// The session runs inside a terminal multiplexer.
+    multiplexed: bool,
+    /// How many prompt boundaries the terminal has been told of.
+    prompt_epoch: u64,
+}
+
+/// What a paste would do, before anything is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PastePlan {
+    /// Write these bytes.
+    Send(Vec<u8>),
+    /// Ask the user first, for these reasons. The text and its lines are
+    /// those that would be written.
+    Confirm {
+        text: String,
+        lines: usize,
+        removed: usize,
+        reasons: Vec<PasteReason>,
+    },
+    /// Nothing is left to write.
+    Empty,
+    /// The text is larger than a paste may be.
+    TooLarge { bytes: usize },
 }
 
 impl TerminalEngine {
@@ -406,6 +552,9 @@ impl TerminalEngine {
         let proxy = TethraEventProxy::default();
         let config = TermConfig {
             scrolling_history: scrollback.clamp(500, 100_000),
+            // Every OSC 52 request comes through to the event proxy, which
+            // holds the policy: a refusal has to be seen to be told.
+            osc52: Osc52::CopyPaste,
             ..TermConfig::default()
         };
         let size = GridSize::new(cols, rows);
@@ -426,7 +575,26 @@ impl TerminalEngine {
             search_active: None,
             cwd: None,
             git_branch: None,
+            paste_mode_unvouched: false,
+            multiplexed: false,
+            prompt_epoch: 0,
         }
+    }
+
+    /// Sets what programs may do with the clipboard through OSC 52. A new
+    /// engine lets them write and not read.
+    pub fn set_osc52_policy(&mut self, policy: Osc52Policy) {
+        self.proxy.inner.lock().osc52 = policy;
+    }
+
+    pub fn osc52_policy(&self) -> Osc52Policy {
+        self.proxy.inner.lock().osc52
+    }
+
+    /// Counts the prompt boundaries the terminal has been told of. A reply
+    /// owed to a program is not made once this has moved on.
+    pub fn prompt_epoch(&self) -> u64 {
+        self.prompt_epoch
     }
 
     pub fn with_defaults(cols: usize, rows: usize) -> Self {
@@ -485,6 +653,9 @@ impl TerminalEngine {
             self.git_branch = Some(branch.clone());
             outcome.git_branch = Some(branch);
         }
+        if inspected.asked_for_bracketed_paste {
+            self.paste_mode_unvouched = false;
+        }
 
         if inspected.saw_sync_start && !inspected.saw_sync_end {
             self.in_sync = true;
@@ -518,6 +689,15 @@ impl TerminalEngine {
             }
             if st.clipboard_store.is_some() {
                 outcome.clipboard_store = st.clipboard_store.take();
+            }
+            outcome.clipboard_notices = std::mem::take(&mut st.clipboard_notices);
+            if let Some(read) = st.clipboard_read.take() {
+                outcome.clipboard_read = Some(ClipboardRead {
+                    after: read.after.min(outcome.pty_writes.len()),
+                    copied_before: read.copied_before,
+                    prompt_epoch: self.prompt_epoch,
+                    reply: read.reply,
+                });
             }
             if st.title.is_some() {
                 outcome.title = st.title.take();
@@ -561,16 +741,45 @@ impl TerminalEngine {
 
     /// Recover cleanly at an OSC 133;D/A shell prompt boundary if a coding
     /// agent exited without closing DEC 2026 sync or leaving alt screen.
+    ///
+    /// A prompt also ends what the program before it said about pastes: if
+    /// bracketed paste is on, or comes on later without being asked for
+    /// again, it was that program's output that switched it on, and the shell
+    /// now reading may not know the mode at all.
     pub fn recover_at_prompt_boundary(&mut self) -> bool {
         let mut changed = false;
         if self.in_sync {
             self.flush_sync_buffer(true);
             changed = true;
         }
+        // The parser stages frames of its own and takes fewer sequences as
+        // the end of one than this engine's scan does, so it can be holding
+        // output when the engine thinks no frame is open. That output is the
+        // work of the program before this prompt. It is let go here: the
+        // screen is not left behind, and nothing in it (a mode, a request to
+        // read the clipboard) takes effect once the prompt has begun.
+        if self.processor.sync_timeout().sync_timeout().is_some() {
+            self.processor.stop_sync(&mut self.term);
+            changed = true;
+        }
         if self.in_alt_screen() {
             self.processor
                 .advance(&mut self.term, b"\x1b[?2026l\x1b[?1049l\x1b[?25h");
             changed = true;
+        }
+        // Whatever the mode is now: only a request read after this prompt
+        // began gives the trust back.
+        self.paste_mode_unvouched = true;
+        self.prompt_epoch = self.prompt_epoch.wrapping_add(1);
+        // A read that was asked for before this prompt and has not been
+        // handed out yet is not answered: the program that asked is gone.
+        // What it had copied before it asked is still copied.
+        {
+            let mut st = self.proxy.inner.lock();
+            let dropped = st.clipboard_read.take();
+            if st.clipboard_store.is_none() {
+                st.clipboard_store = dropped.and_then(|read| read.copied_before);
+            }
         }
         changed
     }
@@ -624,6 +833,7 @@ impl TerminalEngine {
         self.flush_sync_buffer(true);
         self.inspector.reset();
         self.processor.advance(&mut self.term, b"\x1bc");
+        self.paste_mode_unvouched = false;
         self.term.selection = None;
         self.search_matches.clear();
         self.search_active = None;
@@ -679,25 +889,81 @@ impl TerminalEngine {
         self.term.selection_to_string().filter(|s| !s.is_empty())
     }
 
-    /// Format text for pasting into the PTY honoring bracketed paste mode,
-    /// CR line-ending normalization, and breakout defense.
+    /// Says that this session's shell runs inside a terminal multiplexer.
+    ///
+    /// A multiplexer switches bracketed paste on for itself when it attaches
+    /// and leaves it on, whatever runs in its panes, so the mode says nothing
+    /// about the program that will get the paste.
+    pub fn set_multiplexed(&mut self, multiplexed: bool) {
+        self.multiplexed = multiplexed;
+    }
+
+    /// What a paste is written to right now.
+    ///
+    /// Markers go around a paste whenever bracketed paste is on. Whether the
+    /// receiver also takes the paste as one block is a narrower question: the
+    /// mode must have been asked for since the last prompt began. A shell
+    /// that brackets pastes asks again at every prompt, after its prompt
+    /// marks; one that does not never asks, so a mode left on by an earlier
+    /// program's output (a file shown on the screen is enough) does not count
+    /// for it. Without prompt marks there is nothing to measure against and
+    /// the mode is taken at its word.
+    pub fn paste_target(&self) -> PasteTarget {
+        let wrap = self.bracketed_paste_active();
+        PasteTarget {
+            wrap,
+            line_safe: wrap && !self.paste_mode_unvouched && !self.multiplexed,
+        }
+    }
+
+    /// Decides what pasting `paste` does, without writing anything. It comes
+    /// cleaned, because cleaning a large text takes a while and the output of
+    /// the session waits for its engine.
+    ///
+    /// `confirmed` holds the reasons the user has already agreed to. The
+    /// paste goes ahead only if every reason that holds now is among them, so
+    /// a paste agreed to while the receiver took it as one block is asked
+    /// about again if that changed in the meantime.
+    pub fn plan_paste(
+        &self,
+        paste: PasteText,
+        confirm_multiline: bool,
+        confirmed: &[PasteReason],
+    ) -> PastePlan {
+        let target = self.paste_target();
+        match decide_paste(&paste, target.line_safe, confirm_multiline) {
+            PasteDecision::Empty => PastePlan::Empty,
+            PasteDecision::TooLarge => PastePlan::TooLarge {
+                bytes: paste.bytes(),
+            },
+            PasteDecision::Confirm(reasons)
+                if reasons.iter().any(|reason| !confirmed.contains(reason)) =>
+            {
+                let length = paste.body(target.line_safe).len();
+                let mut text = paste.text;
+                text.truncate(length);
+                PastePlan::Confirm {
+                    lines: count_lines(&text),
+                    text,
+                    removed: paste.removed,
+                    reasons,
+                }
+            }
+            PasteDecision::Confirm(_) | PasteDecision::Send => {
+                PastePlan::Send(encode_paste(&paste, target))
+            }
+        }
+    }
+
+    /// The bytes a paste of `text` writes to the PTY right now: cleaned, with
+    /// CR line ends, and inside markers when bracketed paste is on.
     pub fn format_paste(&self, text: &str) -> Vec<u8> {
-        if text.is_empty() {
+        let paste = sanitize_paste(text);
+        let target = self.paste_target();
+        if paste.body(target.line_safe).is_empty() {
             return Vec::new();
         }
-        let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
-        if self.bracketed_paste_active() {
-            let safe = normalized.replace("\x1b[201~", "");
-            let mut out = Vec::with_capacity(safe.len() + 12);
-            out.extend_from_slice(b"\x1b[200~");
-            out.extend_from_slice(safe.as_bytes());
-            out.extend_from_slice(b"\x1b[201~");
-            out
-        } else {
-            // Without bracketed paste, strip raw ESC sequences so pasted text
-            // cannot inject terminal control sequences.
-            strip_ansi_escapes(&normalized).into_bytes()
-        }
+        encode_paste(&paste, target)
     }
 
     // ── Search ─────────────────────────────────────────────────────────────
@@ -1020,54 +1286,11 @@ fn brighten_named(
     }
 }
 
-fn strip_ansi_escapes(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1b {
-            i += 1;
-            if i < bytes.len() {
-                match bytes[i] {
-                    b'[' => {
-                        i += 1;
-                        while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
-                            i += 1;
-                        }
-                        if i < bytes.len() {
-                            i += 1;
-                        }
-                    }
-                    b']' => {
-                        i += 1;
-                        while i < bytes.len() {
-                            if bytes[i] == 0x07 {
-                                i += 1;
-                                break;
-                            }
-                            if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
-                                i += 2;
-                                break;
-                            }
-                            i += 1;
-                        }
-                    }
-                    _ => {
-                        i += 1;
-                    }
-                }
-            }
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clipboard::{ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
+    use crate::paste::{PasteReason, PasteTarget, sanitize_paste};
 
     #[test]
     fn a_grid_size_is_bounded_whatever_is_asked_for() {
@@ -1121,6 +1344,587 @@ mod tests {
         assert!(eng.bracketed_paste_active());
         let pasted = eng.format_paste("line1\nline2\x1b[201~evil");
         assert_eq!(pasted, b"\x1b[200~line1\rline2evil\x1b[201~");
+    }
+
+    /// How often the end marker of a bracketed paste occurs in `bytes`.
+    fn end_markers(bytes: &[u8]) -> usize {
+        bytes.windows(6).filter(|w| *w == b"\x1b[201~").count()
+    }
+
+    #[test]
+    fn a_paste_cannot_leave_the_bracket() {
+        let hostile = [
+            "a\x1b[201~\nid\n",
+            // Taking the inner marker out joins the pieces around it into a
+            // new one.
+            "a \x1b[20\x1b[201~1~\nid\n",
+            "a\x1b[20\x1b[20\x1b[201~1~1~\nid\n",
+            // So does taking out any other sequence.
+            "a\x1b[20\x1b[0m1~\nid\n",
+            // The one-character form of the introducer.
+            "a\u{9b}201~\nid\n",
+        ];
+        for text in hostile {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.feed(b"\x1b[?2004h");
+            let out = eng.format_paste(text);
+            let shown = String::from_utf8_lossy(&out).into_owned();
+            assert!(
+                out.starts_with(b"\x1b[200~") && out.ends_with(b"\x1b[201~"),
+                "{text:?} -> {shown:?}"
+            );
+            assert_eq!(end_markers(&out), 1, "{text:?} -> {shown:?}");
+            let body = &out[6..out.len() - 6];
+            assert!(
+                !body.contains(&0x1b) && !shown.contains('\u{9b}'),
+                "{text:?} -> {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_paste_carries_no_control_codes() {
+        // Ctrl-C, Ctrl-D, Ctrl-U, Ctrl-Z, DEL and a C1 code.
+        let text = "a\x03b\x04c\x15d\x1ae\x7ff\u{85}g";
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        assert_eq!(eng.format_paste(text), b"abcdefg");
+        eng.feed(b"\x1b[?2004h");
+        assert_eq!(eng.format_paste(text), b"\x1b[200~abcdefg\x1b[201~");
+    }
+
+    /// Feeds `stream` the way the output pump does: up to the end of each
+    /// command-end and prompt-start mark, then the prompt boundary, then on.
+    fn feed_with_prompt_boundaries(eng: &mut TerminalEngine, stream: &[u8]) {
+        let is_boundary = |at: usize| {
+            stream[at..].starts_with(b"\x1b]133;D") || stream[at..].starts_with(b"\x1b]133;A")
+        };
+        let mut fed = 0;
+        let mut at = 0;
+        while at < stream.len() {
+            if is_boundary(at) {
+                let end = at + stream[at..].iter().position(|&b| b == 0x07).expect("BEL") + 1;
+                eng.feed(&stream[fed..end]);
+                eng.recover_at_prompt_boundary();
+                fed = end;
+                at = end;
+            } else {
+                at += 1;
+            }
+        }
+        eng.feed(&stream[fed..]);
+    }
+
+    /// What the shipped hooks write when a command has ended, as recorded
+    /// from zsh 5.9 and bash 3.2: the reset of the modes a program may have
+    /// left on (bracketed paste is not among them), then the marks.
+    const PROMPT_MARKS: &[u8] = b"\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\
+\x1b[?1015l\x1b[?1004l\x1b[>4m\x1b[<u\x1b7\x1b[r\x1b8\x1b[J\x1b]133;D;0\x07\x1b]133;A\x07\
+\x1b]133;B\x07\x1b]7;file://host/home/user\x07";
+
+    /// A command whose output switches bracketed paste on and leaves it on.
+    const HOSTILE_OUTPUT: &[u8] = b"\x1b]133;C\x07hostile\x1b[?2004hdone\r\n";
+
+    const UNBRACKETED: PasteTarget = PasteTarget {
+        wrap: true,
+        line_safe: false,
+    };
+
+    #[test]
+    fn a_mode_left_on_by_output_does_not_vouch_for_the_next_prompt() {
+        // bash 3.2 never asks for bracketed paste. Its prompt follows output
+        // that switched the mode on, and nothing switches it off again.
+        let mut bash = TerminalEngine::with_defaults(80, 24);
+        feed_with_prompt_boundaries(&mut bash, HOSTILE_OUTPUT);
+        feed_with_prompt_boundaries(&mut bash, PROMPT_MARKS);
+        bash.feed(b"$ ");
+        assert!(bash.bracketed_paste_active());
+        assert_eq!(bash.paste_target(), UNBRACKETED);
+        // So two lines are asked about, as they are with the mode off.
+        assert!(matches!(
+            bash.plan_paste(sanitize_paste("id\nwhoami\n"), true, &[]),
+            PastePlan::Confirm { reasons, .. } if reasons == [PasteReason::Multiline]
+        ));
+        // It stays that way over the prompts that follow.
+        feed_with_prompt_boundaries(&mut bash, b"true\r\n\x1b]133;C\x07");
+        feed_with_prompt_boundaries(&mut bash, PROMPT_MARKS);
+        assert_eq!(bash.paste_target(), UNBRACKETED);
+
+        // zsh asks for the mode at every prompt, after its marks: the same
+        // output, and the paste goes to the line editor as one block.
+        let mut zsh = TerminalEngine::with_defaults(80, 24);
+        feed_with_prompt_boundaries(&mut zsh, b"\x1b[?2004l\r\r\n");
+        feed_with_prompt_boundaries(&mut zsh, HOSTILE_OUTPUT);
+        feed_with_prompt_boundaries(&mut zsh, PROMPT_MARKS);
+        assert_eq!(zsh.paste_target(), UNBRACKETED);
+        zsh.feed(b"\r\x1b[0m\x1b[27m\x1b[24m\x1b[J% \x1b[K\x1b[?2004h");
+        assert_eq!(
+            zsh.paste_target(),
+            PasteTarget {
+                wrap: true,
+                line_safe: true
+            }
+        );
+        assert_eq!(
+            zsh.plan_paste(sanitize_paste("id\nwhoami\n"), true, &[]),
+            PastePlan::Send(b"\x1b[200~id\rwhoami\r\x1b[201~".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_request_the_parser_held_back_does_not_vouch_when_it_lands() {
+        // A frame of synchronized output that ends in a way the parser does
+        // not take as its end leaves the parser holding everything after it,
+        // a request for bracketed paste included. The prompt begins with the
+        // mode still off, and the request lands later: when the screen is
+        // cleared, or when enough output has gone by.
+        let held_back: [&[u8]; 3] = [
+            b"\x1b]133;C\x07\x1b[?2026h\x1b[?25;2026l\x1b[?2004hdone\r\n",
+            b"\x1b]133;C\x07\x1b[?2026;25h\x1b[?2026;25l\x1b[?2004hdone\r\n",
+            b"\x1b]133;C\x07\x1b[?2026h\x1b[?2026;2004l\x1b[?2004h\r\n",
+        ];
+        let two_lines_are_asked_about = |eng: &TerminalEngine, when: &str| {
+            assert!(!eng.paste_target().line_safe, "{when}");
+            assert!(
+                matches!(
+                    eng.plan_paste(sanitize_paste("id\nwhoami\n"), true, &[]),
+                    PastePlan::Confirm { reasons, .. } if reasons == [PasteReason::Multiline]
+                ),
+                "{when}"
+            );
+        };
+        for output in held_back {
+            // bash 3.2 never asks for the mode itself.
+            let mut cleared = TerminalEngine::with_defaults(80, 24);
+            feed_with_prompt_boundaries(&mut cleared, output);
+            feed_with_prompt_boundaries(&mut cleared, PROMPT_MARKS);
+            cleared.feed(b"$ ");
+            two_lines_are_asked_about(&cleared, "at the prompt");
+            cleared.clear_scrollback();
+            assert_eq!(cleared.paste_target(), UNBRACKETED, "after a clear");
+            two_lines_are_asked_about(&cleared, "after a clear");
+
+            let mut flooded = TerminalEngine::with_defaults(80, 24);
+            feed_with_prompt_boundaries(&mut flooded, output);
+            feed_with_prompt_boundaries(&mut flooded, PROMPT_MARKS);
+            flooded.feed(b"$ ");
+            for _ in 0..3 {
+                flooded.feed(&vec![b'x'; 1024 * 1024]);
+            }
+            assert_eq!(flooded.paste_target(), UNBRACKETED, "after a flood");
+            two_lines_are_asked_about(&flooded, "after a flood");
+        }
+
+        // The same when the frame and the request come in separate reads.
+        let mut split = TerminalEngine::with_defaults(80, 24);
+        split.feed(b"\x1b]133;C\x07\x1b[?2026h");
+        split.feed(b"\x1b[?25;2026l\x1b[?2004h");
+        split.feed(b"done\r\n");
+        feed_with_prompt_boundaries(&mut split, PROMPT_MARKS);
+        split.feed(b"$ ");
+        split.clear_scrollback();
+        assert_eq!(split.paste_target(), UNBRACKETED, "split over reads");
+        two_lines_are_asked_about(&split, "split over reads");
+
+        // A shell that asks at its prompt is still taken at its word once
+        // what the parser held has landed.
+        let mut zsh = TerminalEngine::with_defaults(80, 24);
+        feed_with_prompt_boundaries(&mut zsh, held_back[0]);
+        feed_with_prompt_boundaries(&mut zsh, PROMPT_MARKS);
+        zsh.feed(b"% \x1b[?2004h");
+        zsh.clear_scrollback();
+        assert_eq!(
+            zsh.paste_target(),
+            PasteTarget {
+                wrap: true,
+                line_safe: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_program_that_asks_for_bracketed_paste_gets_it() {
+        // An editor or an agent started from a prompt asks after the prompt
+        // began, and is given the paste as one block.
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        feed_with_prompt_boundaries(&mut eng, PROMPT_MARKS);
+        eng.feed(b"% \x1b[?2004h");
+        eng.feed(b"vim\x1b[?2004l\r\r\n\x1b]133;C\x07\x1b[?1049h\x1b[?2004h");
+        assert!(eng.paste_target().line_safe);
+        // Combined with other modes in one sequence, too.
+        eng.feed(b"\x1b[?2004l");
+        feed_with_prompt_boundaries(&mut eng, PROMPT_MARKS);
+        eng.feed(b"\x1b[?1004;2004h");
+        assert!(eng.paste_target().line_safe);
+
+        // Where no prompt was ever marked there is nothing to measure
+        // against, and the mode is taken at its word.
+        let mut unmarked = TerminalEngine::with_defaults(80, 24);
+        unmarked.feed(b"\x1b[?2004hprompt> ");
+        assert!(unmarked.paste_target().line_safe);
+        // A reset clears the mode and what was held against it.
+        feed_with_prompt_boundaries(&mut unmarked, PROMPT_MARKS);
+        assert_eq!(unmarked.paste_target(), UNBRACKETED);
+        unmarked.reset();
+        assert_eq!(
+            unmarked.paste_target(),
+            PasteTarget {
+                wrap: false,
+                line_safe: false
+            }
+        );
+        unmarked.feed(b"\x1b[?2004h");
+        assert!(unmarked.paste_target().line_safe);
+    }
+
+    #[test]
+    fn a_multiplexer_does_not_vouch_for_its_panes() {
+        // A multiplexer asks once, when it attaches, and the mode then stays
+        // on whatever runs in the pane. From the first prompt on a paste is
+        // bracketed but not taken to be one block.
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.feed(b"\x1b[?2004h");
+        assert!(eng.paste_target().line_safe);
+        feed_with_prompt_boundaries(&mut eng, PROMPT_MARKS);
+        eng.feed(b"$ ");
+        assert_eq!(eng.paste_target(), UNBRACKETED);
+        feed_with_prompt_boundaries(&mut eng, b"cat\r\n\x1b]133;C\x07");
+        assert_eq!(eng.paste_target(), UNBRACKETED);
+        // The markers still go out: the multiplexer strips them for a pane
+        // that did not ask. The last line waits for the user's Enter.
+        assert_eq!(
+            eng.plan_paste(
+                sanitize_paste("id\nwhoami\n"),
+                true,
+                &[PasteReason::Multiline]
+            ),
+            PastePlan::Send(b"\x1b[200~id\rwhoami\x1b[201~".to_vec())
+        );
+
+        // A session known to run in one needs no prompt marks for that.
+        let mut known = TerminalEngine::with_defaults(80, 24);
+        known.set_multiplexed(true);
+        known.feed(b"\x1b[?2004h");
+        assert_eq!(known.paste_target(), UNBRACKETED);
+    }
+
+    #[test]
+    fn a_held_paste_goes_out_only_when_every_reason_was_agreed_to() {
+        use PasteReason::{ControlsRemoved, Multiline};
+        // Bracketed paste off: each line would run as it arrives.
+        let eng = TerminalEngine::with_defaults(80, 24);
+        let text = "id\x03\nwhoami\n";
+        assert_eq!(
+            eng.plan_paste(sanitize_paste(text), true, &[]),
+            PastePlan::Confirm {
+                // What the user is shown is what would be sent.
+                text: "id\nwhoami".into(),
+                lines: 2,
+                removed: 1,
+                reasons: vec![Multiline, ControlsRemoved],
+            }
+        );
+
+        assert!(matches!(
+            eng.plan_paste(sanitize_paste(text), true, &[Multiline]),
+            PastePlan::Confirm { .. }
+        ));
+        assert_eq!(
+            eng.plan_paste(sanitize_paste(text), true, &[Multiline, ControlsRemoved]),
+            PastePlan::Send(b"id\rwhoami".to_vec())
+        );
+        // Pasting the text they were shown asks only about what still holds.
+        assert!(matches!(
+            eng.plan_paste(sanitize_paste("id\nwhoami"), true, &[]),
+            PastePlan::Confirm { reasons, .. } if reasons == [Multiline]
+        ));
+        // With the question turned off, removed control codes still ask.
+        assert!(matches!(
+            eng.plan_paste(sanitize_paste(text), false, &[]),
+            PastePlan::Confirm { reasons, .. } if reasons == [ControlsRemoved]
+        ));
+        assert_eq!(
+            eng.plan_paste(sanitize_paste("id\nwhoami\n"), false, &[]),
+            PastePlan::Send(b"id\rwhoami".to_vec())
+        );
+
+        // One line never runs by itself, and nothing is nothing.
+        assert_eq!(
+            eng.plan_paste(sanitize_paste("ls\n"), true, &[]),
+            PastePlan::Send(b"ls".to_vec())
+        );
+        assert_eq!(
+            eng.plan_paste(sanitize_paste("\n"), true, &[]),
+            PastePlan::Empty
+        );
+        assert_eq!(
+            eng.plan_paste(sanitize_paste("\x1b[201~"), true, &[]),
+            PastePlan::Empty
+        );
+        assert_eq!(eng.format_paste("\x1b[201~\x03"), b"");
+    }
+
+    #[test]
+    fn a_paste_with_nothing_in_it_sends_no_markers() {
+        // The terminal brackets pastes, but the receiver would run lines: it
+        // gets no line end at the end, and here that leaves nothing at all.
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.set_multiplexed(true);
+        eng.feed(b"\x1b[?2004h");
+        for text in ["", "\n", "\r\n\r\n", "\x1b[201~", "\x03\n"] {
+            assert_eq!(
+                eng.plan_paste(sanitize_paste(text), true, &[]),
+                PastePlan::Empty,
+                "{text:?}"
+            );
+            assert_eq!(eng.format_paste(text), b"", "{text:?}");
+        }
+        // A receiver that takes it as one block gets the line end.
+        eng.set_multiplexed(false);
+        assert_eq!(eng.format_paste("\n"), b"\x1b[200~\r\x1b[201~");
+        assert_eq!(eng.format_paste(""), b"");
+    }
+
+    /// An OSC 52 request as a program writes it: the selection it names and
+    /// the base64 of `payload`.
+    fn osc52(selection: &str, payload: &[u8]) -> Vec<u8> {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(payload);
+        format!("\x1b]52;{selection};{encoded}\x07").into_bytes()
+    }
+
+    #[test]
+    fn a_clipboard_write_is_capped_and_goes_to_the_clipboard_only() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        assert_eq!(
+            eng.feed(&osc52("c", b"hello")).clipboard_store.as_deref(),
+            Some("hello")
+        );
+        // Exactly the cap is taken, one byte more is not.
+        let at_cap = vec![b'x'; 1024 * 1024];
+        assert_eq!(
+            eng.feed(&osc52("c", &at_cap))
+                .clipboard_store
+                .map(|t| t.len()),
+            Some(1024 * 1024)
+        );
+        let over = vec![b'x'; 1024 * 1024 + 1];
+        let refused = eng.feed(&osc52("c", &over));
+        assert_eq!(refused.clipboard_store, None);
+        assert_eq!(
+            refused.clipboard_notices,
+            [ClipboardNotice::WriteTooLarge {
+                bytes: OSC52_MAX_BYTES + 1
+            }]
+        );
+        let ten_mb = vec![b'x'; 10 * 1000 * 1000];
+        let refused = eng.feed(&osc52("c", &ten_mb));
+        assert_eq!(refused.clipboard_store, None);
+        assert_eq!(
+            refused.clipboard_notices,
+            [ClipboardNotice::WriteTooLarge { bytes: 10_000_000 }]
+        );
+
+        // The primary selection is not the clipboard: a write to it is
+        // dropped, and so are an empty write and one that is not base64.
+        // None of them is worth a word to the user.
+        let dropped: [&[u8]; 4] = [
+            &osc52("p", b"primary"),
+            &osc52("s", b"select"),
+            b"\x1b]52;c;\x07",
+            b"\x1b]52;c;!!!not base64!!!\x07",
+        ];
+        for request in dropped {
+            let out = eng.feed(request);
+            assert_eq!(out.clipboard_store, None);
+            assert!(out.clipboard_notices.is_empty());
+        }
+        // With no selection named the clipboard is meant.
+        assert_eq!(
+            eng.feed(&osc52("", b"plain")).clipboard_store.as_deref(),
+            Some("plain")
+        );
+    }
+
+    #[test]
+    fn the_clipboard_setting_decides_what_a_write_does() {
+        assert_eq!(
+            TerminalEngine::with_defaults(80, 24).osc52_policy(),
+            Osc52Policy::Write
+        );
+        for (pref, policy) in [
+            ("off", Osc52Policy::Off),
+            ("write", Osc52Policy::Write),
+            ("readWrite", Osc52Policy::ReadWrite),
+            // A value that is none of the three never opens the clipboard
+            // to reading.
+            ("", Osc52Policy::Write),
+            ("readwrite", Osc52Policy::Write),
+            ("READWRITE", Osc52Policy::Write),
+            ("everything", Osc52Policy::Write),
+        ] {
+            assert_eq!(Osc52Policy::from_pref(pref), policy, "{pref:?}");
+        }
+
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.set_osc52_policy(Osc52Policy::Off);
+        let mut twice = osc52("c", b"hello");
+        twice.extend_from_slice(&osc52("c", b"again!"));
+        let out = eng.feed(&twice);
+        assert_eq!(out.clipboard_store, None);
+        // One word about it, however often the program tries.
+        assert_eq!(
+            out.clipboard_notices,
+            [ClipboardNotice::WriteRefused { bytes: 5 }]
+        );
+
+        for policy in [Osc52Policy::Write, Osc52Policy::ReadWrite] {
+            eng.set_osc52_policy(policy);
+            let out = eng.feed(&twice);
+            // The last write of a feed is the one that counts.
+            assert_eq!(out.clipboard_store.as_deref(), Some("again!"));
+            assert!(out.clipboard_notices.is_empty());
+        }
+        // A reset of the terminal is not a change of the setting.
+        eng.set_osc52_policy(Osc52Policy::Off);
+        eng.reset();
+        assert_eq!(eng.osc52_policy(), Osc52Policy::Off);
+    }
+
+    #[test]
+    fn a_refused_clipboard_read_gets_no_reply_of_any_kind() {
+        let queries: [&[u8]; 5] = [
+            b"\x1b]52;c;?\x07",
+            b"\x1b]52;p;?\x07",
+            b"\x1b]52;;?\x1b\\",
+            b"\x1b]52;c;?\x07\x1b]52;s;?\x07\x1b]52;c;?\x07",
+            b"\x1b]52;cps;?\x07",
+        ];
+        for policy in [Osc52Policy::Off, Osc52Policy::Write] {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.set_osc52_policy(policy);
+            for query in queries {
+                let out = eng.feed(query);
+                assert!(out.pty_writes.is_empty(), "{policy:?}: a reply was written");
+                assert!(out.clipboard_read.is_none(), "{policy:?}: a reply is owed");
+                assert_eq!(out.clipboard_notices, [ClipboardNotice::ReadRefused]);
+            }
+            // Other reports are still made: only the clipboard is closed.
+            let out = eng.feed(b"\x1b[6n\x1b]52;c;?\x07");
+            assert_eq!(out.pty_writes, [b"\x1b[1;1R".to_vec()]);
+            assert!(out.clipboard_read.is_none());
+        }
+    }
+
+    #[test]
+    fn an_allowed_clipboard_read_is_owed_one_reply_in_its_place() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.set_osc52_policy(Osc52Policy::ReadWrite);
+        // A cursor report before the request and one after it.
+        let out = eng.feed(b"\x1b[6n\x1b]52;c;?\x07\x1b[6n\x1b]52;c;?\x07");
+        assert_eq!(out.pty_writes.len(), 2);
+        assert!(out.clipboard_notices.is_empty());
+        let read = out.clipboard_read.expect("the read is allowed");
+        assert_eq!(read.after, 1);
+        assert_eq!(read.reply("hi"), b"\x1b]52;c;aGk=\x07");
+        // The reply ends the way the request did.
+        let out = eng.feed(b"\x1b]52;c;?\x1b\\");
+        let read = out.clipboard_read.expect("the read is allowed");
+        assert_eq!((read.after, read.prompt_epoch), (0, 0));
+        assert_eq!(read.reply(""), b"\x1b]52;c;\x1b\\");
+
+        // A request counts for the prompt it was collected under.
+        assert_eq!(eng.prompt_epoch(), 0);
+        eng.recover_at_prompt_boundary();
+        assert_eq!(eng.prompt_epoch(), 1);
+        let out = eng.feed(b"\x1b]52;c;?\x07");
+        assert_eq!(out.clipboard_read.map(|read| read.prompt_epoch), Some(1));
+
+        // One that a prompt overtakes before it is handed out is dropped:
+        // here it sits in a synchronized update that the prompt cuts short.
+        let held = eng.feed(b"\x1b[?2026h\x1b]52;c;?\x07");
+        assert!(held.clipboard_read.is_none());
+        eng.recover_at_prompt_boundary();
+        let out = eng.feed(b"$ ");
+        assert!(out.clipboard_read.is_none());
+        assert!(out.pty_writes.is_empty());
+    }
+
+    #[test]
+    fn a_read_comes_with_the_copy_the_program_made_before_it() {
+        let copy = |text: &str| osc52("c", text.as_bytes());
+        const READ: &[u8] = b"\x1b]52;c;?\x07";
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.set_osc52_policy(Osc52Policy::ReadWrite);
+        let out = eng.feed(&[&copy("a"), &copy("b"), READ, &copy("c"), READ, &copy("d")].concat());
+        let read = out.clipboard_read.expect("the read is allowed");
+        assert_eq!(read.copied_before.as_deref(), Some("b"));
+        assert_eq!(out.clipboard_store.as_deref(), Some("d"));
+        // With nothing copied before it there is nothing to wait for.
+        let out = eng.feed(&[READ, &copy("e")].concat());
+        let read = out.clipboard_read.expect("the read is allowed");
+        assert_eq!(read.copied_before, None);
+        assert_eq!(out.clipboard_store.as_deref(), Some("e"));
+
+        // A prompt drops a read that was held back, not the copy before it.
+        for (held, copied) in [
+            ([&copy("f"), READ].concat(), "f"),
+            ([&copy("f"), READ, &copy("g")].concat(), "g"),
+        ] {
+            eng.feed(&[b"\x1b[?2026h", held.as_slice()].concat());
+            eng.recover_at_prompt_boundary();
+            let out = eng.feed(b"$ ");
+            assert!(out.clipboard_read.is_none());
+            assert_eq!(out.clipboard_store.as_deref(), Some(copied));
+        }
+
+        // A refused read takes nothing with it.
+        eng.set_osc52_policy(Osc52Policy::Write);
+        let out = eng.feed(&[&copy("h"), READ].concat());
+        assert!(out.clipboard_read.is_none());
+        assert_eq!(out.clipboard_store.as_deref(), Some("h"));
+    }
+
+    #[test]
+    fn a_prompt_lets_go_of_what_the_parser_held_back() {
+        // A frame of synchronized output closed in a way the parser does not
+        // take as its end: the parser keeps the output that follows, and a
+        // request to read the clipboard in it, to itself.
+        let held_back: [&[u8]; 2] = [
+            b"\x1b]133;C\x07\x1b[?2026h\x1b[?25;2026lshown\x1b]52;c;?\x07\r\n",
+            b"\x1b]133;C\x07\x1b[?2026;25h\x1b[?2026;25lshown\x1b]52;c;?\x07\r\n",
+        ];
+        for output in held_back {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            eng.set_osc52_policy(Osc52Policy::ReadWrite);
+            // The prompt count of every read that is handed out.
+            let mut owed = Vec::new();
+            let mut feed = |eng: &mut TerminalEngine, bytes: &[u8]| {
+                owed.extend(eng.feed(bytes).clipboard_read.map(|read| read.prompt_epoch));
+            };
+            feed(&mut eng, output);
+            feed(&mut eng, b"\x1b]133;D;0\x07");
+            eng.recover_at_prompt_boundary();
+            feed(&mut eng, b"\x1b]133;A\x07");
+            eng.recover_at_prompt_boundary();
+            // The prompt is drawn under the output, not held with it.
+            feed(&mut eng, b"$ ");
+            assert!(
+                eng.recent_text(24).contains("shown"),
+                "the screen is behind"
+            );
+            // Nothing is left for a clear, or a flood of output, to let go.
+            eng.clear_scrollback();
+            feed(&mut eng, b"x");
+            for _ in 0..3 {
+                feed(&mut eng, &vec![b'x'; 1024 * 1024]);
+            }
+            // A read asked for before the prompt is not answered at it: the
+            // reply would be typed into the shell.
+            assert!(
+                owed.iter().all(|&epoch| epoch != eng.prompt_epoch()),
+                "a read from before the prompt is owed at it: {owed:?}"
+            );
+        }
     }
 
     #[test]
