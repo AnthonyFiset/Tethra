@@ -287,8 +287,11 @@ interface BlockTracker {
   /** It started to draw all of the screen again since the blocks were last put
    * on their rows. */
   drawnAgain: boolean;
-  /** The size changed since the last command started. */
+  /** The size changed, and nothing says yet that the shell has drawn its
+   * prompt for the new one. */
   resized: boolean;
+  /** `inputSeq` at that moment. */
+  resizedAtInput: number;
   /** Where the rows on screen are is not known: see `align`. */
   adrift: boolean;
   /** Something came since the command that runs was looked for. */
@@ -422,6 +425,7 @@ function ensure(sessionId: string): BlockTracker {
       redraws: false,
       drawnAgain: false,
       resized: false,
+      resizedAtInput: 0,
       adrift: false,
       stirred: false,
       pending: [],
@@ -772,6 +776,7 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
     }),
     terminal.onResize(() => {
       tracker.resized = true;
+      tracker.resizedAtInput = tracker.inputSeq;
       tracker.stirred = true;
       putRight(tracker);
       takeBack(terminal, tracker);
@@ -2746,6 +2751,10 @@ function alignPrompt(
     align(terminal, tracker, row);
   }
   live.refound = false;
+  // The prompt was found where the cursor is after something was typed at it:
+  // the shell has drawn it for the new size. When rows move after that, tmux
+  // draws all of them, and that is seen.
+  if (tracker.inputSeq !== tracker.resizedAtInput) tracker.resized = false;
 }
 
 /**

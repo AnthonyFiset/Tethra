@@ -853,6 +853,32 @@ test("a prompt drawn again after the rows moved is no prompt that was left", asy
   assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 4, 4], ["blank", 6, 6], ["live", 7, 7]]);
 });
 
+test("after a change of the window a command of several lines hides no header while it is typed", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  await replay.feed(prompt(K) + ran(K, "one", "run 1\r\n", 0) + ran(K, "two", "run 2\r\n", 0));
+  const placed = [["header", 0, 0], ["header", 2, 2]];
+  const margins = (row: number, col: number): string => `\x1b[1;1H\x1b[1;24r\x1b[${row};${col}H`;
+  replay.terminal.resize(70, 24);
+  await replay.feed(allRows(["$ one", "run 1", "$ two", "run 2", "$ "], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [...placed, ["live", 4, 4]]);
+  // Before a key is pressed the shell may still draw its prompt elsewhere,
+  // and rows the prompt cannot be told by say nothing about the others.
+  await replay.feed(`\r\n${margins(6, 1)}`);
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+  await replay.feed(margins(5, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [...placed, ["live", 4, 4]]);
+
+  noteUserInput(replay.sessionId);
+  await replay.feed("echo 'a");
+  noteUserInput(replay.sessionId);
+  await replay.feed(`\r\n${margins(6, 1)}> `);
+  assert.deepEqual(replacedRows(replay.sessionId).slice(0, 2), placed);
+  noteUserInput(replay.sessionId);
+  await replay.feed("b'");
+  assert.deepEqual(replacedRows(replay.sessionId).slice(0, 2), placed);
+});
+
 test("only the line a command was typed on is replaced, however the rows of its prompt lie", async (t) => {
   const K = RECORDING_KEY;
   const replay = await open(t, K);
