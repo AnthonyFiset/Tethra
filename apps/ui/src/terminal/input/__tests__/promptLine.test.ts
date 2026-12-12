@@ -379,6 +379,13 @@ test("a line the box does not know for certain names nothing", () => {
   assert.deepEqual(new Box("").type("hunter2").wait(2000).shows("").enter().names, []);
 });
 
+test("a key that changed nothing is done with once the shell shows what a later one did", () => {
+  const box = new Box("cd ").key(TAB).shows("cd ").wait(400).type("src").enter();
+  assert.deepEqual(box.names, []);
+  const shown = new Box("cd ").key(TAB).shows("cd ").wait(400).type("src").shows("cd s").enter();
+  assert.deepEqual(shown.names, ["cd src"]);
+});
+
 test("a line of which only a part is in view names nothing", () => {
   // It wraps or has several rows, or a menu is drawn below it.
   assert.deepEqual(new Box("cd projects/").enter(false).names, []);
@@ -697,6 +704,10 @@ test("a slash begins one of the app's commands only on an empty line", () => {
   }
   // A line from the history is on its way.
   assert.equal(starts(new Box("").key(UP)), false);
+  // A list came up for the Tab, and the line stayed as it was.
+  const listed = new Box("cd ").key(TAB).shows("cd ").wait(400).key(CTRL_U);
+  assert.equal(starts(listed), false);
+  assert.equal(starts(listed.shows("")), true);
   // The pattern of a search, the keys of a command that is starting, and a
   // further line of a command are no place for one.
   assert.equal(starts(new Box("").key(CTRL_R).wait(5000)), false);

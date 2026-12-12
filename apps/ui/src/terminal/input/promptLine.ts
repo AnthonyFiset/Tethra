@@ -253,6 +253,8 @@ export class PromptLine {
     const guess = this.guesses.findIndex((g) => g.line === line || g.line === typed);
     if (guess >= 0) {
       this.guesses.splice(0, guess + 1);
+      // The shell takes its keys in order, so it is done with those before too.
+      this.awaited = 0;
     } else if (this.guesses.length > 0 && this.contradictions === 0) {
       // Shells and tmux redraw a row piece by piece. One read proves nothing.
       this.contradictions = 1;
