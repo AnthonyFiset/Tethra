@@ -1,0 +1,240 @@
+//! What the app is told when a local session ends, and that a session ends
+//! when the app wants it to, whatever its program is doing at that moment.
+
+use std::process::{Command, Stdio};
+use std::sync::mpsc as std_mpsc;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use platform::{LocalPty, LocalPtySession, PtyEnd, PtySize, ShellSpec};
+use tokio::sync::{mpsc, oneshot};
+
+use super::{DesktopLocalPty, signal_name};
+
+/// How long a test waits for what must happen. Long, because the machine may
+/// be busy with something else.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// What must not take long is done by then.
+const SOON: Duration = Duration::from_secs(15);
+
+struct Running {
+    session: Box<dyn LocalPtySession>,
+    output: mpsc::Receiver<Bytes>,
+    end: oneshot::Receiver<PtyEnd>,
+}
+
+/// Run `script` in a session, in a shell that reads no start-up file.
+fn run(script: &str) -> Running {
+    let spec = ShellSpec {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: None,
+        env: Vec::new(),
+    };
+    let (mut session, output) = DesktopLocalPty
+        .spawn(spec, PtySize::new(80, 24))
+        .expect("spawn");
+    let end = session.take_end().expect("word of the end");
+    assert!(session.take_end().is_none(), "there is one end to tell");
+    Running {
+        session,
+        output,
+        end,
+    }
+}
+
+fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let asked = Instant::now();
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(asked.elapsed() < LIMIT, "{what}: not in {LIMIT:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn reason(end: &mut oneshot::Receiver<PtyEnd>) -> PtyEnd {
+    wait_for("the reason", || match end.try_recv() {
+        Ok(end) => Some(end),
+        Err(oneshot::error::TryRecvError::Empty) => None,
+        Err(oneshot::error::TryRecvError::Closed) => panic!("no reason was given"),
+    })
+}
+
+fn exited(status: Option<u32>, signal: Option<&str>) -> PtyEnd {
+    PtyEnd::Exited {
+        status,
+        signal: signal.map(str::to_owned),
+        mux_alive: None,
+    }
+}
+
+/// The process id a script printed first: `echo $$`.
+fn process_id(output: &mut mpsc::Receiver<Bytes>) -> String {
+    let mut printed = Vec::new();
+    wait_for("the process id", || {
+        while !printed.contains(&b'\n') {
+            printed.extend_from_slice(&output.try_recv().ok()?);
+        }
+        let text = String::from_utf8_lossy(&printed).into_owned();
+        text.lines().next().map(str::to_owned)
+    })
+}
+
+fn is_running(process_id: &str) -> bool {
+    Command::new("/bin/kill")
+        .args(["-0", process_id])
+        .stderr(Stdio::null())
+        .status()
+        .expect("ask for a process")
+        .success()
+}
+
+/// Close the session on a thread of its own, so that one that never closes
+/// fails the test instead of holding it up for ever.
+fn close(session: Box<dyn LocalPtySession>) {
+    let (done, closed) = std_mpsc::channel();
+    std::thread::spawn(move || done.send(session.close()));
+    let asked = Instant::now();
+    closed
+        .recv_timeout(LIMIT)
+        .expect("the session is still open")
+        .expect("close");
+    assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
+}
+
+#[test]
+fn the_exit_status_of_a_program_is_reported() {
+    for status in [0, 3] {
+        let mut running = run(&format!("exit {status}"));
+        assert_eq!(reason(&mut running.end), exited(Some(status), None));
+    }
+}
+
+#[test]
+fn the_signal_that_ended_a_program_is_reported() {
+    // USR1 and USR2 have other numbers on other systems.
+    for name in ["KILL", "HUP", "TERM", "USR1", "USR2"] {
+        let mut running = run(&format!("kill -{name} $$; sleep 120"));
+        assert_eq!(reason(&mut running.end), exited(None, Some(name)));
+    }
+}
+
+/// The numbers differ between systems, so the system is asked.
+#[test]
+fn signals_have_the_names_the_system_gives_them() {
+    for number in 1..32 {
+        let told = Command::new("/bin/sh")
+            .args(["-c", &format!("kill -l {number}")])
+            .output()
+            .expect("ask the shell");
+        let name = String::from_utf8_lossy(&told.stdout).trim().to_owned();
+        // Two names for one signal.
+        let name = name.replace("POLL", "IO");
+        assert_eq!(signal_name(number), name, "signal {number}");
+    }
+    assert_eq!(signal_name(99), "99");
+}
+
+/// Whatever was printed before the end is delivered, all of it, however far
+/// behind the app is.
+#[test]
+fn nothing_printed_before_the_end_is_lost() {
+    let mut running = run("yes 0123456789 | head -n 60000; echo over; exit 5");
+    std::thread::sleep(Duration::from_millis(300));
+    let mut printed = Vec::new();
+    wait_for("the end of the output", || {
+        loop {
+            match running.output.try_recv() {
+                Ok(chunk) => printed.extend_from_slice(&chunk),
+                Err(mpsc::error::TryRecvError::Empty) => return None,
+                Err(mpsc::error::TryRecvError::Disconnected) => return Some(()),
+            }
+        }
+    });
+    let printed = String::from_utf8_lossy(&printed);
+    assert_eq!(printed.matches("0123456789\r\n").count(), 60_000);
+    assert!(printed.ends_with("over\r\n"));
+    assert_eq!(reason(&mut running.end), exited(Some(5), None));
+}
+
+#[test]
+fn a_session_the_app_closes_says_so() {
+    let mut running = run("echo $$; exec cat");
+    let program = process_id(&mut running.output);
+    assert!(is_running(&program));
+    close(running.session);
+    assert_eq!(reason(&mut running.end), PtyEnd::Closed);
+    assert!(!is_running(&program), "the program outlived its session");
+
+    // Letting go of it closes it as well.
+    let mut running = run("echo $$; exec cat");
+    let program = process_id(&mut running.output);
+    drop(running.session);
+    assert_eq!(reason(&mut running.end), PtyEnd::Closed);
+    assert!(!is_running(&program), "the program outlived its session");
+}
+
+/// The app takes output only as fast as it can show it, and from a tab nobody
+/// looks at perhaps not at all. A program cannot exit while the terminal holds
+/// something it printed, so what is left has to go somewhere.
+#[test]
+fn a_session_whose_output_nobody_takes_closes_at_once() {
+    for script in [
+        "echo $$; exec yes",
+        // One that has to be killed.
+        "trap '' HUP; echo $$; while :; do echo still here; done",
+    ] {
+        let mut running = run(script);
+        let program = process_id(&mut running.output);
+        // Every buffer on the way to the app is full by then.
+        std::thread::sleep(Duration::from_millis(500));
+        close(running.session);
+        assert_eq!(reason(&mut running.end), PtyEnd::Closed);
+        assert!(!is_running(&program), "{script}: still running");
+    }
+}
+
+/// The same when there is nobody left to take it.
+#[test]
+fn a_session_nobody_listens_to_closes_at_once() {
+    let mut running = run("echo $$; exec yes");
+    let program = process_id(&mut running.output);
+    drop(running.output);
+    std::thread::sleep(Duration::from_millis(300));
+    close(running.session);
+    assert_eq!(reason(&mut running.end), PtyEnd::Closed);
+    assert!(!is_running(&program), "the program outlived its session");
+}
+
+/// A command that was typed and not entered is not run by closing the tab.
+#[test]
+fn closing_a_session_enters_nothing() {
+    let file = std::env::temp_dir().join(format!("tethra-entered-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let script = format!(
+        "trap '' HUP; echo ready; IFS= read -r line; echo \"$line\" >'{}'; sleep 120",
+        file.display()
+    );
+    let mut running = run(&script);
+    wait_for("the prompt", || running.output.try_recv().ok());
+    running.session.write(b"rm -rf half a comm").expect("write");
+    close(running.session);
+    std::thread::sleep(Duration::from_millis(300));
+    let entered = std::fs::read_to_string(&file);
+    let _ = std::fs::remove_file(&file);
+    assert!(entered.is_err(), "it read {entered:?}");
+}
+
+#[test]
+fn a_session_that_has_ended_takes_no_input_and_can_be_closed() {
+    let mut running = run("exit 0");
+    reason(&mut running.end);
+    assert!(running.session.write(b"late").is_err());
+    running
+        .session
+        .close()
+        .expect("there is nothing left to do");
+}

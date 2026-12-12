@@ -1,15 +1,21 @@
 //! Desktop local PTY implementation backed by `portable-pty`.
 
+use std::convert::Infallible;
+use std::future::poll_fn;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
-use std::thread::JoinHandle;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
 use bytes::Bytes;
-use platform::{LocalPty, LocalPtySession, PlatformError, PtySize, Result, ShellSpec};
+use platform::{LocalPty, LocalPtySession, PlatformError, PtyEnd, PtySize, Result, ShellSpec};
 use portable_pty::{CommandBuilder, MasterPty, PtySize as PortableSize, native_pty_system};
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, oneshot};
 
 const OUTPUT_CAPACITY: usize = 128;
 const READ_CHUNK: usize = 64 * 1024;
@@ -26,7 +32,10 @@ enum Command {
 struct DesktopLocalPtySession {
     commands: std_mpsc::Sender<Command>,
     worker: Option<JoinHandle<()>>,
-    reader: Option<JoinHandle<()>>,
+    /// Nothing is ever sent. Letting go of it tells the reader that the
+    /// session is closing.
+    open: Option<mpsc::Sender<Infallible>>,
+    end: Option<oneshot::Receiver<PtyEnd>>,
 }
 
 impl LocalPty for DesktopLocalPty {
@@ -66,55 +75,116 @@ impl LocalPty for DesktopLocalPty {
         let child = pair.slave.spawn_command(command).map_err(local_error)?;
         drop(pair.slave);
 
-        let mut reader = pair.master.try_clone_reader().map_err(local_error)?;
+        let reader = pair.master.try_clone_reader().map_err(local_error)?;
         let writer = pair.master.take_writer().map_err(local_error)?;
         let master = pair.master;
 
         let (output_tx, output_rx) = mpsc::channel(OUTPUT_CAPACITY);
-        let reader_thread = std::thread::Builder::new()
+        let (open, closing) = mpsc::channel(1);
+        std::thread::Builder::new()
             .name("tethra-local-pty-reader".into())
-            .spawn(move || {
-                let mut buffer = vec![0u8; READ_CHUNK];
-                loop {
-                    match reader.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(count) => {
-                            if output_tx
-                                .blocking_send(Bytes::copy_from_slice(&buffer[..count]))
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    }
-                }
-            })
+            .spawn(move || forward_output(reader, output_tx, closing))
             .map_err(local_error)?;
 
         let (commands, command_rx) = std_mpsc::channel();
-        let worker = spawn_worker(command_rx, master, writer, child)?;
+        let (end_tx, end_rx) = oneshot::channel();
+        let worker = spawn_worker(command_rx, master, writer, child, end_tx)?;
 
         Ok((
             Box::new(DesktopLocalPtySession {
                 commands,
                 worker: Some(worker),
-                reader: Some(reader_thread),
+                open: Some(open),
+                end: Some(end_rx),
             }),
             output_rx,
         ))
     }
 }
 
+/// Pass on what the terminal prints until it ends.
+///
+/// An app that is behind with the output holds this thread up, which is what
+/// slows the program down. Once the session is closing, the rest is read and
+/// dropped: a program does not get to exit while its terminal holds something
+/// that nobody reads, not even when it is killed.
+fn forward_output(
+    mut terminal: Box<dyn Read + Send>,
+    output: mpsc::Sender<Bytes>,
+    mut closing: mpsc::Receiver<Infallible>,
+) {
+    let mut buffer = vec![0u8; READ_CHUNK];
+    loop {
+        let count = match terminal.read(&mut buffer) {
+            Ok(0) | Err(_) => return,
+            Ok(count) => count,
+        };
+        let data = Bytes::copy_from_slice(&buffer[..count]);
+        if !deliver(&output, data, &mut closing) {
+            break;
+        }
+    }
+    drop(output);
+    // The app may have lost interest without closing the session. Its program
+    // is then left waiting, not running for nothing.
+    let _ = closing.blocking_recv();
+    while matches!(terminal.read(&mut buffer), Ok(count) if count > 0) {}
+}
+
+/// Hand `data` to the app, however long it has no room for it. `false`: the
+/// session is closing, or there is nobody to take it.
+fn deliver(
+    output: &mpsc::Sender<Bytes>,
+    data: Bytes,
+    closing: &mut mpsc::Receiver<Infallible>,
+) -> bool {
+    let data = match output.try_send(data) {
+        Ok(()) => return true,
+        Err(TrySendError::Closed(_)) => return false,
+        Err(TrySendError::Full(data)) => data,
+    };
+    let mut room = pin!(output.reserve());
+    let room = block_on(poll_fn(|cx| match closing.poll_recv(cx) {
+        Poll::Ready(_) => Poll::Ready(None),
+        Poll::Pending => room.as_mut().poll(cx).map(|room| room.ok()),
+    }));
+    room.map(|room| room.send(data)).is_some()
+}
+
+/// Wait for a future on a thread that belongs to no runtime.
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
+/// The thread that owns the program. `ended` hears how it ended.
+///
+/// The writer is let go of only after the program has ended: it enters a line
+/// when it goes, and that would run whatever is typed at the prompt.
 fn spawn_worker(
     commands: std_mpsc::Receiver<Command>,
     master: Box<dyn MasterPty + Send>,
     mut writer: Box<dyn Write + Send>,
     mut child: Box<dyn portable_pty::Child + Send + Sync>,
+    ended: oneshot::Sender<PtyEnd>,
 ) -> Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("tethra-local-pty-control".into())
         .spawn(move || {
-            loop {
+            let end = loop {
                 match commands.recv_timeout(Duration::from_millis(100)) {
                     Ok(Command::Write(data, reply)) => {
                         let result = writer
@@ -131,19 +201,27 @@ fn spawn_worker(
                         let kill_result = child.kill().map_err(local_error);
                         let wait_result = child.wait().map(|_| ()).map_err(local_error);
                         let _ = reply.send(kill_result.and(wait_result));
-                        break;
+                        break PtyEnd::Closed;
                     }
                     Err(std_mpsc::RecvTimeoutError::Timeout) => match child.try_wait() {
-                        Ok(Some(_)) | Err(_) => break,
+                        Ok(Some(status)) => break exited(child.as_mut(), &status),
+                        Err(_) => {
+                            break PtyEnd::Exited {
+                                status: None,
+                                signal: None,
+                                mux_alive: None,
+                            };
+                        }
                         Ok(None) => {}
                     },
                     Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                         let _ = child.kill();
                         let _ = child.wait();
-                        break;
+                        break PtyEnd::Closed;
                     }
                 }
-            }
+            };
+            let _ = ended.send(end);
         })
         .map_err(local_error)
 }
@@ -157,15 +235,19 @@ impl LocalPtySession for DesktopLocalPtySession {
         request(&self.commands, |reply| Command::Resize(size, reply))
     }
 
+    fn take_end(&mut self) -> Option<oneshot::Receiver<PtyEnd>> {
+        self.end.take()
+    }
+
     fn close(mut self: Box<Self>) -> Result<()> {
-        let result = request(&self.commands, Command::Close);
+        self.open = None;
+        let (reply, closed) = std_mpsc::channel();
+        let _ = self.commands.send(Command::Close(reply));
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
-        result
+        // No answer: the program had ended before.
+        closed.try_recv().unwrap_or(Ok(()))
     }
 }
 
@@ -262,6 +344,65 @@ fn scrub_npm_env(command: &mut CommandBuilder) {
 fn local_error(error: impl std::fmt::Display) -> PlatformError {
     PlatformError::LocalPty(error.to_string())
 }
+
+/// How a program that has ended did so.
+fn exited(
+    child: &mut (dyn portable_pty::Child + Send + Sync),
+    status: &portable_pty::ExitStatus,
+) -> PtyEnd {
+    // The library's status has the signal only as a sentence to show.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+
+        let child: &mut dyn portable_pty::Child = child;
+        let status = child.downcast_mut::<std::process::Child>();
+        let status = status.and_then(|child| child.try_wait().ok().flatten());
+        if let Some(signal) = status.and_then(|status| status.signal()) {
+            return PtyEnd::Exited {
+                status: None,
+                signal: Some(signal_name(signal)),
+                mux_alive: None,
+            };
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child;
+    PtyEnd::Exited {
+        status: Some(status.exit_code()),
+        signal: None,
+        mux_alive: None,
+    }
+}
+
+/// The name of a signal, without `SIG`, as SSH has it for a program on a host.
+#[cfg(unix)]
+fn signal_name(number: i32) -> String {
+    // By number, from 1.
+    let names: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "EMT", "FPE", "KILL", "BUS", "SEGV",
+            "SYS", "PIPE", "ALRM", "TERM", "URG", "STOP", "TSTP", "CONT", "CHLD", "TTIN", "TTOU",
+            "IO", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "INFO", "USR1", "USR2",
+        ]
+    } else if cfg!(target_os = "linux") {
+        &[
+            "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV",
+            "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN",
+            "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS",
+        ]
+    } else {
+        &[]
+    };
+    let name = usize::try_from(number - 1)
+        .ok()
+        .and_then(|at| names.get(at));
+    name.map_or_else(|| number.to_string(), ToString::to_string)
+}
+
+#[cfg(all(test, unix))]
+#[path = "local_pty_end_tests.rs"]
+mod end_tests;
 
 #[cfg(test)]
 mod tests {
