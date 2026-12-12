@@ -73,8 +73,16 @@ import {
   shownBranch,
   shownCwd,
 } from "./sessionPlace";
+import { createOutputFlow, type OutputFlow } from "./outputFlow";
+import { sizeText } from "./pure/sizeText";
 import { createSizeHold, type Handover, type SizeHold } from "./sizeHold";
 import { SyncClearFilter } from "./syncFilter";
+import {
+  cancelPendingFocus,
+  focusWhenShown,
+  installSelectionRenderGuard,
+  isParked,
+} from "./visibility";
 import {
   attachTerminalAppearance,
   currentXtermTheme,
@@ -106,6 +114,8 @@ interface TerminalRecord {
   fitDue?: boolean;
   /** Where the cursor was when a full-screen program started inside tmux. */
   startRow?: number;
+  /** Where the session's output and the app's own sequences enter xterm. */
+  flow: OutputFlow;
   /** Strips ED3 inside DEC 2026 sync blocks. */
   syncFilter: SyncClearFilter;
   /** Full-screen-app signals parsed from the output stream. */
@@ -177,7 +187,7 @@ export function recoverAtPromptBoundary(sessionId: string): void {
     (wasInAlt ? "\u001b[?1049l" : "") +
     (wasInSync ? "\u001b[?2026l" : "") +
     "\u001b[?25h";
-  record.terminal.write(seq);
+  record.flow.control(seq);
 }
 
 /**
@@ -549,7 +559,7 @@ export function createTerminal(
   const afterInput = (): void => {
     lastSelections.delete(sessionId);
   };
-  installFeatures({
+  const { notify } = installFeatures({
     sessionId,
     terminal,
     lane,
@@ -562,8 +572,21 @@ export function createTerminal(
     },
   });
 
+  const flow = createOutputFlow({
+    sessionId,
+    terminal,
+    onSkipped: (bytes) =>
+      notify({
+        key: "outputSkipped",
+        tone: "warning",
+        text: `${sizeText(bytes)} of output is missing here: it came faster than it could be shown.`,
+        ttlMs: 15_000,
+      }),
+  });
+
   const record: TerminalRecord = {
     terminal,
+    flow,
     fit,
     search,
     serialize,
@@ -590,9 +613,7 @@ export function deliverPlace(sessionId: string, event: TerminalEvent): void {
     notePlace(sessionId, event);
     return;
   }
-  const terminal = getTerminalInstance(sessionId);
-  terminal?.write("", () => {
-    if (getTerminalInstance(sessionId) !== terminal) return;
+  terminals.get(sessionId)?.flow.after(() => {
     const told = notePlace(sessionId, event);
     const owner = inputHandlers.get(sessionId);
     if (event.kind === "cwd") owner?.onCwd?.(told);
@@ -685,6 +706,7 @@ export function attachTerminal(
   } else {
     container.replaceChildren();
     record.terminal.open(container);
+    installSelectionRenderGuard(record.terminal);
     applyFontFeatures(record.terminal);
     record.disposables.push({
       dispose: attachTerminalAppearance(record.terminal),
@@ -812,26 +834,23 @@ export function writeTerminal(
   if (!record) return;
   const raw = data instanceof Uint8Array ? data : Uint8Array.from(data);
   const bytes = record.syncFilter.push(raw);
-  if (bytes.length === 0) return;
-
-  // Feed xterm's native FIFO WriteBuffer directly — avoids stalling every
-  // chunk behind a JS Promise/timeout round trip under heavy agent streaming.
-  if (getTerminalBlocksUi() || import.meta.env.DEV) {
-    record.terminal.write(bytes, () => {
-      if (import.meta.env.DEV) {
-        const tail = new TextDecoder()
-          .decode(bytes.slice(-40))
-          .replace(/\u001b/g, "~");
-        recordOpLog("W", `${bytes.length}b tail=${JSON.stringify(tail)}`);
-      }
-      if (getTerminalBlocksUi()) {
-        refreshActiveBlock(sessionId, record.terminal);
-        scheduleBlockOverlaySync(sessionId);
-      }
-    });
-  } else {
-    record.terminal.write(bytes);
+  const blocks = getTerminalBlocksUi();
+  if (!blocks && !import.meta.env.DEV) {
+    record.flow.write(bytes, raw.length);
+    return;
   }
+  record.flow.write(bytes, raw.length, () => {
+    if (import.meta.env.DEV) {
+      const tail = new TextDecoder()
+        .decode(bytes.slice(-40))
+        .replace(/\u001b/g, "~");
+      recordOpLog("W", `${bytes.length}b tail=${JSON.stringify(tail)}`);
+    }
+    if (getTerminalBlocksUi()) {
+      refreshActiveBlock(sessionId, record.terminal);
+      scheduleBlockOverlaySync(sessionId);
+    }
+  });
 }
 
 /**
@@ -844,11 +863,10 @@ export function scheduleFlushBlockPhases(
   sessionId: string,
   event?: PromptEvent,
 ): void {
-  const term = getTerminalInstance(sessionId);
-  if (!term) return;
-  term.write("", () => {
-    const live = getTerminalInstance(sessionId);
-    if (!live) return;
+  const record = terminals.get(sessionId);
+  if (!record) return;
+  const { terminal: live, flow } = record;
+  flow.after(() => {
     if (event) applyPromptEvent(sessionId, event);
     const hadScreen = sessionScreenApp(sessionId);
     flushBlockPhases(sessionId, live);
@@ -1089,7 +1107,7 @@ export function refreshTerminalTheme(): void {
 }
 
 export function writeTerminalMessage(sessionId: string, message: string): void {
-  terminals.get(sessionId)?.terminal.write(`\r\n${message}\r\n`);
+  terminals.get(sessionId)?.flow.control(`\r\n${message}\r\n`);
 }
 
 /** /clear: wipe viewport AND scrollback (shell `clear` keeps scrollback). */
@@ -1100,7 +1118,7 @@ export function clearTerminalViewport(sessionId: string): void {
   }
   const record = terminals.get(sessionId);
   if (!record) return;
-  record.terminal.write("", () => {
+  record.flow.after(() => {
     record.terminal.clear();
     scheduleBlockOverlaySync(sessionId);
   });
@@ -1111,7 +1129,15 @@ export function focusTerminal(sessionId: string): void {
     focusNativeMetalSession(sessionId);
     return;
   }
-  terminals.get(sessionId)?.terminal.focus();
+  const terminal = getTerminalInstance(sessionId);
+  if (!terminal) return;
+  // A tab is given the keyboard before the page shows it.
+  if (isParked(terminal)) {
+    focusWhenShown(terminal);
+    return;
+  }
+  cancelPendingFocus();
+  terminal.focus();
 }
 
 bindInjectGates({
@@ -1230,6 +1256,7 @@ export function disposeTerminal(sessionId: string): void {
   lastSelections.delete(sessionId);
   disposeBlockTracker(sessionId);
   record.syncFilter.reset();
+  record.flow.dispose();
   for (const disposable of record.disposables) {
     disposable.dispose();
   }

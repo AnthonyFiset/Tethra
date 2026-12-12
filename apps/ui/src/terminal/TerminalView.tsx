@@ -29,6 +29,7 @@ import { middleClickPastes, pasteText } from "./paste";
 import { TerminalFindBar } from "./TerminalFindBar";
 import { TerminalMenu, terminalMenuGroups } from "./TerminalMenu";
 import { TerminalNotices } from "./TerminalNotices";
+import { PARKED_ATTR, PARKED_CLASS } from "./visibility";
 
 interface TerminalViewProps {
   sessionId: string;
@@ -202,17 +203,17 @@ export function TerminalView({
     if (text) await pasteText(sessionId, text, { source: "middleClick" });
   }
 
+  const parked = !visible && !nativeMetal;
+
   const surface = (
     <div
       className={cn(
         "relative min-h-0",
-        pane
-          ? "size-full"
-          : cn(
-              "absolute inset-0",
-              visible ? "z-10 block" : "pointer-events-none -z-10 opacity-0",
-            ),
+        pane ? "size-full" : cn("absolute inset-0", visible ? "z-10 block" : "-z-10"),
+        // The native view is placed by measuring what is in here.
+        !visible && (nativeMetal ? "pointer-events-none opacity-0" : PARKED_CLASS),
       )}
+      {...{ [PARKED_ATTR]: parked ? "" : undefined }}
       data-terminal-surface
       data-terminal-engine={nativeMetal ? "native-metal" : "xterm"}
       style={{
