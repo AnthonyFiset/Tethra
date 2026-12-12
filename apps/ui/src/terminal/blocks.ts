@@ -10,6 +10,7 @@ import {
 } from "./registry";
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
 import {
+  PROMPT_MAX_ROWS,
   chromeViewOf,
   gridOf,
   hasLineBreak,
@@ -17,6 +18,7 @@ import {
   lastCellFilled,
   placeCommand,
   planChrome,
+  redrawnPromptTop,
   regionText,
   screenInput,
   verifyRegion,
@@ -158,9 +160,9 @@ interface LiveCycle {
   bPending: boolean;
   bAt: number;
   inputSeqAtB: number;
-  /** The prompt as first seen with nothing typed (see `regionText`). */
+  /** What the prompt reads, up to its end (see `regionText`); null while that
+   * is not known, or when it is blank. */
   promptText: string[] | null;
-  promptRows: number;
   redraws: number;
   startedAt: number;
   /** The command this cycle started, while it runs. */
@@ -255,8 +257,6 @@ export type BlockChromeSnapshot = {
 
 const MAX_COMMAND_BLOCKS = 80;
 const MAX_PROMPT_ONLY = 40;
-/** A prompt taller than this is not believed. */
-const PROMPT_MAX_ROWS = 8;
 const SETTLE_TRIES = 4;
 const SETTLE_MS = 250;
 const HINT_MAX_AGE_MS = 30_000;
@@ -1092,7 +1092,6 @@ function newCycle(
     bAt: 0,
     inputSeqAtB: tracker.inputSeq,
     promptText: null,
-    promptRows: 1,
     redraws: 0,
     startedAt: item.at,
     block: null,
@@ -1203,7 +1202,6 @@ function endPromptWithoutCommand(
 
 function setEndOfPrompt(
   terminal: Terminal,
-  tracker: BlockTracker,
   live: LiveCycle,
   pos: { row: number; col: number },
   quality: EndOfPrompt["quality"],
@@ -1211,11 +1209,9 @@ function setEndOfPrompt(
   live.b?.marker.dispose();
   live.b = { marker: markerAt(terminal, pos.row), col: pos.col, quality };
   const aRow = lineOf(live.a);
-  // The prompt as it reads with nothing typed: what a redraw is recognised by.
-  if (aRow !== null && lineUntouched(tracker, live)) {
-    live.promptRows = pos.row - aRow + 1;
-    live.promptText = regionText(gridOf(terminal), aRow, pos.row, pos.col);
-  }
+  if (aRow === null) return;
+  const text = regionText(gridOf(terminal), aRow, pos.row, pos.col);
+  live.promptText = text.some((line) => line !== "") ? text : null;
 }
 
 /** Whether `pos` can be the end of the prompt that starts at the live mark. */
@@ -1250,7 +1246,7 @@ function promptEnded(
     moveToRedrawnPrompt(terminal, tracker, live, pos);
   }
   if (afterPromptStart(live, pos, true)) {
-    setEndOfPrompt(terminal, tracker, live, pos, "exact");
+    setEndOfPrompt(terminal, live, pos, "exact");
     live.bPending = false;
     return;
   }
@@ -1265,11 +1261,11 @@ function promptEnded(
 }
 
 /**
- * The prompt was drawn again. When it now ends on rows other than the ones
- * it started on (the screen was cleared; or the line editor showed a history
- * expansion for confirmation on a fresh prompt below), the live prompt moves
- * there; a prompt left behind above, with what was typed at it, becomes an
- * entry of its own.
+ * The prompt was drawn again and ends at `pos` now. When it starts on another
+ * row than before (the screen was cleared; the line editor showed a history
+ * expansion for confirmation, or a list of completions, and went on below),
+ * the live prompt moves there; a prompt left behind above, with what was
+ * typed at it, becomes an entry of its own.
  */
 function moveToRedrawnPrompt(
   terminal: Terminal,
@@ -1277,17 +1273,22 @@ function moveToRedrawnPrompt(
   live: LiveCycle,
   pos: { row: number; col: number },
 ): void {
-  const top = Math.max(0, pos.row - (live.promptRows - 1));
-  const aRow = lineOf(live.a);
+  const grid = gridOf(terminal);
+  let aRow = lineOf(live.a);
+  // A prompt never moves up unless the screen was cleared: the mark is void.
+  if (aRow !== null && aRow > pos.row) aRow = null;
+  // Nothing to tell the prompt by: it stays where the shell said it starts.
+  if (aRow !== null && !live.promptText) return;
+  const top = redrawnPromptTop(
+    grid,
+    live.promptText ?? [""],
+    pos.row,
+    aRow ?? terminal.buffer.normal.baseY,
+  );
   if (top === aRow) return;
-  if (aRow !== null && top > aRow) {
-    // Below the old prompt: only when the prompt's own text is found there.
-    if (!live.promptText) return;
-    if (verifyRegion(gridOf(terminal), top, live.promptText, true) !== pos.row) return;
+  if (live.promptText && aRow !== null && verifyRegion(grid, aRow, live.promptText, true) !== null) {
     endPromptWithoutCommand(terminal, tracker, live, top, Date.now());
   }
-  // Above it (or its row is gone): a prompt never moves up unless the screen
-  // was cleared, so the old start is void whatever the rows read.
   if (!live.aTaken) live.a.dispose();
   live.a = markerAt(terminal, top);
   live.aCol = 0;
@@ -1308,7 +1309,7 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
       } else {
         const pos = cursorOf(terminal);
         if (afterPromptStart(live, pos, false)) {
-          setEndOfPrompt(terminal, tracker, live, pos, "sampled");
+          setEndOfPrompt(terminal, live, pos, "sampled");
         }
       }
     }

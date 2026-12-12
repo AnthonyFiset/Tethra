@@ -323,6 +323,48 @@ test("Ctrl+L: the prompt is found again where it was redrawn, and cleared rows l
   assert.equal(readActiveShellInputLine(replay.sessionId), "echo par");
 });
 
+// Rows a program or the shell itself printed, by how they begin: at no moment
+// of these sessions may an element stand in their place.
+const READABLE: Record<string, string[]> = {
+  // The window is made wider while a prompt that took two rows is open: the
+  // prompt takes one row now, right below the same output.
+  z25_widen: ["first line", "last line"],
+};
+
+for (const [name, printed] of Object.entries(READABLE)) {
+  test(`${name}: what was printed stays readable from the first key to the last`, async (t) => {
+    const replay = await open(t, name);
+    const shown = new Set<string>();
+    while (replay.left() > 0) {
+      await replay.play(1);
+      const replaced = replacedRows(replay.sessionId);
+      for (let row = 0; row < replay.terminal.buffer.normal.length; row++) {
+        const text = rowText(replay.terminal, row);
+        const start = printed.find((begin) => text.startsWith(begin));
+        if (start === undefined) continue;
+        shown.add(start);
+        const over = replaced.find(([, first, last]) => first <= row && row <= last);
+        assert.equal(over, undefined, `row ${row}, ${JSON.stringify(text)}, is replaced`);
+      }
+    }
+    // Every one of them was on screen, so the check above is not empty.
+    assert.deepEqual([...shown].sort(), [...printed].sort());
+  });
+}
+
+test("a prompt whose own text changes while a line is typed at it is still the live prompt", async (t) => {
+  // zsh in vi mode with the mode on the prompt's first row: Escape draws the
+  // prompt again, in place, with another word in it.
+  const replay = await open(t, "z26_vimode");
+  await replay.playThrough("\x1b");
+  assert.deepEqual(screenText(replay.terminal).slice(4, 6), ["[NORMAL] proj", "% echo x"]);
+  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", 4, 5]);
+  assert.equal(readActiveShellInputLine(replay.sessionId), "echo x");
+  await replay.play();
+  assert.deepEqual(seenBlocks(replay.sessionId).at(-1), ran("echo xy", [4, 5], 0));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 1], ["header", 4, 5], ["live", 7, 8]]);
+});
+
 test("a command run again shows the status of that run, on that run's rows", async (t) => {
   const replay = await open(t, "z21_rerun");
   // A scrollback too short to keep the first run.

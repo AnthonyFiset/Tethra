@@ -11,6 +11,7 @@ import {
   joinOutput,
   placeCommand,
   planChrome,
+  redrawnPromptTop,
   regionText,
   screenInput,
   squeeze,
@@ -156,6 +157,22 @@ test("a region is recognised by its text, across a reflow, and not once it reads
   assert.equal(verifyRegion(narrow, start, region), start + 3);
 });
 
+test("a prompt drawn again is found by its text, else by its number of lines, and never above what was there before it", () => {
+  const rows = ["out", "~/proj main", "❯ ls", "a  b", "~/proj main", "❯ "];
+  const grid = gridOfRows(rows);
+  const prompt = ["~/projmain", "❯"];
+  assert.equal(redrawnPromptTop(grid, prompt, 5, 0), 4);
+  assert.equal(redrawnPromptTop(grid, prompt, 2, 0), 1);
+  // Its first row read differently before: it has as many lines as it had.
+  assert.equal(redrawnPromptTop(grid, ["12:01", "❯"], 5, 0), 4);
+  // It has one line now, on the row the old one started on: the row above is
+  // output.
+  assert.equal(redrawnPromptTop(grid, ["12:01", "❯"], 4, 4), 4);
+  // Rows the terminal wrapped are one line of it.
+  const wrapped = gridOfRows(["out", "a rather long dire", "ctory", "❯ "], [2]);
+  assert.equal(redrawnPromptTop(wrapped, ["12:01", "❯"], 3, 0), 1);
+});
+
 test("output is read as lines of text", async (t) => {
   const wrapped = await gridAfter(t, "z02_wrapped");
   assert.equal(wrapped.isWrapped(3), true);
@@ -169,7 +186,7 @@ test("output is read as lines of text", async (t) => {
 });
 
 // The drawing plan, on a made-up grid: three blocks and a live prompt.
-function gridOfRows(rows: string[]): GridReader {
+function gridOfRows(rows: string[], wrapped: number[] = []): GridReader {
   return {
     cols: 40,
     rowCount: rows.length,
@@ -177,7 +194,7 @@ function gridOfRows(rows: string[]): GridReader {
       const text = (rows[row] ?? "").padEnd(40).slice(fromCol, endCol);
       return trimRight ? text.trimEnd() : text;
     },
-    isWrapped: () => false,
+    isWrapped: (row) => wrapped.includes(row),
     cell: () => null,
   };
 }

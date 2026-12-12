@@ -8,7 +8,8 @@
 //
 // zsh's prompt is `rig@rig proj % `, bash's is `rig@box:~/proj$ `, unless a
 // recording's name says otherwise. All are 100 columns by 30 rows except
-// z21_rerun (24 rows) and the second half of z18_resize (80 columns).
+// z21_rerun (24 rows), the second half of z18_resize (80 columns) and the
+// beginning of z25_widen (40 columns).
 //
 // The data below was written out by the recorder, not typed.
 
@@ -307,6 +308,34 @@ export const SHELL_RECORDINGS: Record<string, MarkedRecording> = {
       ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=true" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
       ["sh -c 'exit 3'", "s\x08sh -c 'exit 3'"],
       ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=sh -c 'exit 3'" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;3" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+    ],
+  },
+  z25_widen: {
+    shell: "zsh",
+    cols: 40,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(39) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig-with-a-rather-long-machine-name /home/rig/proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["printf 'first line\\nlast line\\n'\r", "p\x08printf 'first line\\nlas \r\x1b[Kt\rt line\\n'\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=printf 'first line\\nlast line\\n'" + K + "first line\r\nlast line\r\n" + EOL + sp(39) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig-with-a-rather-long-machine-name /home/rig/proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["", "\r\r\x1b[A\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig-with-a-rather-long-machine-name /home/rig/proj % \x1b]133;B" + K, { rows: 30, cols: 100 }],
+      ["true", "t\x08true"],
+      ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=true" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig-with-a-rather-long-machine-name /home/rig/proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+    ],
+  },
+  z26_vimode: {
+    shell: "zsh",
+    cols: 100,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J[INS] proj\r\n% \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["printf 'first line\\nlast line\\n'\r", "p\x08printf 'first line\\nlast line\\n'\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=printf 'first line\\nlast line\\n'" + K + "first line\r\nlast line\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J[INS] proj\r\n% \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["echo x", "e\x08echo x"],
+      ["\x1b", "\r\r\x1b[A\x1b[0m\x1b[27m\x1b[24m\x1b[J[NORMAL] proj\r\n% \x1b]133;B" + K + "echo x\x1b[K\x08"],
+      ["", ""],
+      ["ay", "\r\r\x1b[A\x1b[0m\x1b[27m\x1b[24m\x1b[J[INS] proj\r\n% \x1b]133;B" + K + "echo x\x1b[Ky"],
+      ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=echo xy" + K + "xy\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J[INS] proj\r\n% \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
     ],
   },
   b01_comment: {
