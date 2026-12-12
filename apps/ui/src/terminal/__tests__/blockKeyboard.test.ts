@@ -12,6 +12,7 @@ import {
   chosenBlocks,
   endChoice,
   getBlockChromeView,
+  noteUserInput,
   sessionFullScreen,
   setBlockRerunHandler,
 } from "../blocks";
@@ -19,6 +20,7 @@ import { registerEditor } from "../input/focus";
 import { getNotices } from "../notices";
 import { FakeElement, Page, rowsAt, sameElement } from "./blockPage";
 import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
+import { TMUX_RESIZED } from "./blockRecordingsTmuxRepaint";
 import { openMarkedReplay, type MarkedRecording, type MarkedReplay } from "./blockReplay";
 
 const ROW = 17;
@@ -321,6 +323,8 @@ test("one block is copied as its buttons copy it, several as plain text in their
   assert.equal(await desk("Meta+c"), "printf foo\n\nfoo");
   assert.equal(await desk("Shift+Meta+c"), "printf foo");
   assert.equal(await desk("Alt+Shift+Meta+c"), "foo");
+  // Held it copies once, and the key still goes nowhere else.
+  assert.equal(await desk("Repeat+Meta+c"), undefined);
 
   press("Shift+Home");
   const all =
@@ -368,6 +372,41 @@ test("a choice stays on its blocks while the terminal scrolls and changes its wi
   // The next key brings it back into view.
   press("ArrowDown");
   assert.equal(page.one(".is-current").getAttribute("aria-label"), "ls nowhere, failed with exit status 2, 1 line of output");
+});
+
+test("a choice stays on its blocks when tmux draws its screen again", async (t) => {
+  const { steps, ...rest } = TMUX_RESIZED;
+  const { press, replay, layer, page } = await open(t, "", { ...rest, steps: [] });
+  const { terminal, sessionId } = replay;
+  let drawnAgain = 0;
+  let onScreen = 0;
+  for (const [keys, output, to] of steps) {
+    const redraws = typeof to === "object" && !output.includes("]133;C");
+    if (redraws) press("Meta+ArrowUp", "Shift+ArrowUp");
+    const before = redraws ? chosenBlocks(sessionId) : null;
+    if (typeof to === "object") terminal.resize(to.cols, to.rows);
+    if (keys !== "") noteUserInput(sessionId);
+    await replay.feed(output);
+    if (!before) continue;
+    layer.draw();
+    drawnAgain += 1;
+    assert.equal(before.ids.length, 2);
+    const entries = getBlockChromeView(sessionId, 0, 100_000)?.blocks ?? [];
+    assert.deepEqual(chosenBlocks(sessionId), before);
+    // Whichever is on screen is drawn over the row of its own command.
+    const top = terminal.buffer.active.viewportY;
+    for (const id of before.ids) {
+      const entry = entries.find((block) => block.id === id);
+      if (!entry || entry.promptLine < top) continue;
+      const option = page.all(".is-chosen").find((el) => el.getAttribute("aria-posinset") === String((entry.place?.at ?? 0)));
+      assert.ok(option, `${entry.commandText} is drawn`);
+      const row = terminal.buffer.active.getLine(entry.promptLine)?.translateToString(true) ?? "";
+      assert.ok(row.endsWith(`% ${entry.commandText}`), row);
+      onScreen += 1;
+    }
+    endChoice(sessionId);
+  }
+  assert.ok(drawnAgain >= 3 && onScreen >= 3, `${drawnAgain} redraws, ${onScreen} on screen`);
 });
 
 test("a choice ends with the next command, with its block and with a full-screen program", async (t) => {
