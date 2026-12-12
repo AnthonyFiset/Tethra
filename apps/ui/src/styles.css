@@ -45,9 +45,9 @@
   font-display: block;
 }
 
-/* A tenth of a device pixel: see .xterm-rows below. */
+/* How far in a row of the terminal begins: see .xterm-rows below. */
 :root {
-  --term-row-bias: 0.1px;
+  --term-row-bias: 0.08px;
 }
 
 @media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
@@ -163,17 +163,15 @@
     line-height: 1;
   }
 
-  /* WebKit draws a glyph at a half or a third of a device pixel, rounded down.
-     Where a cell is a whole number of those wide, as it is at the default
-     size, every cell starts exactly on one; the smallest error in adding up
-     the widths takes it to the one before, and a vertical line jogs from row
-     to row. A tenth of a device pixel keeps the cells clear of that edge.
+  /* WebKit draws a glyph at a half of a device pixel, or at a third where that
+     is a whole CSS pixel, and rounds down to it. A cell that begins exactly on
+     one goes to the one before with the smallest error in adding up the widths,
+     and a vertical line jogs from row to row.
 
-     It cannot where they are not that wide: at most other sizes, and at the
-     default size with an odd number of columns. xterm makes the grid a whole
-     number of pixels wide, which then leaves every cell a few thousandths of a
-     pixel short. Along a row those add up, and a line may still jog by half a
-     device pixel.
+     Cells are whole sixteenths of a CSS pixel wide (terminal/font/widths.ts).
+     WebKit makes this padding five 64ths of one, or three on a Retina display,
+     and every cell then begins at least a 64th past such a place. The errors
+     reach that far only at the end of a very long row.
 
      It is on the rows and not on .xterm, whose padding the fit addon subtracts
      before it counts columns. */

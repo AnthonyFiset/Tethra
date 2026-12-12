@@ -4,7 +4,7 @@ import type { ISearchOptions } from "@xterm/addon-search";
 import type { Terminal } from "@xterm/xterm";
 
 import { fenceLines } from "../font/fence";
-import { measureExactly } from "../font/widths";
+import { alignColumns } from "../font/widths";
 import { resolveTheme } from "./resolve";
 import type { ResolvedTheme, TerminalThemeDef } from "./types";
 
@@ -111,7 +111,7 @@ export interface Appearance {
   /**
    * Keep `terminal` on the current theme from now on, find matches included,
    * its right-to-left text between the lines around it (font/fence.ts) and
-   * its boxes as wide as their text (font/widths.ts). Returns the way to stop.
+   * its columns straight (font/widths.ts). Returns the way to stop.
    * Attaching a terminal that is already attached changes nothing and returns
    * the same function.
    */
@@ -161,7 +161,7 @@ export function createAppearance(source: AppearanceSource): Appearance {
     const ref = new WeakRef(terminal);
     const lowerActiveMatch = liftActiveMatch(terminal, current);
     const removeFences = fenceLines(terminal);
-    const measureAsBefore = measureExactly(terminal);
+    const leaveColumns = alignColumns(terminal);
     const detach = () => {
       // Already detached, and perhaps attached again since.
       if (attached.get(terminal) !== detach) return;
@@ -169,7 +169,7 @@ export function createAppearance(source: AppearanceSource): Appearance {
       refs.delete(ref);
       lowerActiveMatch();
       removeFences();
-      measureAsBefore();
+      leaveColumns();
     };
     refs.add(ref);
     attached.set(terminal, detach);
