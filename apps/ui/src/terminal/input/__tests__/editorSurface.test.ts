@@ -162,6 +162,24 @@ test("a key that the input method left alone after accepting is the shell's", ()
   assert.equal(it.surface.endedBy({ keyCode: 32 }), false);
 });
 
+test("what is composed takes no part of a line that has changed meanwhile", () => {
+  const it = box("echo one");
+  it.field.setSelectionRange(5, 8);
+  compose(it, "か", 5);
+  // The shell has brought up another line.
+  it.surface.render("make all", 8);
+  it.state.line = "make all";
+  accept(it, "か", 5);
+  assert.deepEqual(it.calls, [["insert", "か"]]);
+  // The field loses the keyboard: the text stands in the line as it was.
+  const left = box("echo ");
+  compose(left, "か", 5);
+  left.surface.render("make ", 5);
+  left.state.line = "make ";
+  left.field.send("compositionend", { data: "" });
+  assert.deepEqual(left.calls, [["insert", "か"]]);
+});
+
 test("a composition that is dropped leaves nothing", () => {
   const it = box();
   compose(it, "ｋ");

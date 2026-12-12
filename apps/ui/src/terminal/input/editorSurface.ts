@@ -67,6 +67,8 @@ export class EditorSurface {
   private active = false;
   /** What the composition takes the place of. */
   private replaced = { start: 0, end: 0 };
+  /** The line it began in. The shell can change that meanwhile. */
+  private begunIn = "";
   /** A composition has ended and no key was pressed since. */
   private ended = false;
   private pointerDown = false;
@@ -190,6 +192,7 @@ export class EditorSurface {
   private begin(): void {
     const { selectionStart: start, selectionEnd: end } = this.area;
     this.replaced = { start, end };
+    this.begunIn = this.text;
     this.setActive(true);
     this.layer?.draw({ text: this.area.value, caret: null, suggestion: "" });
   }
@@ -202,15 +205,19 @@ export class EditorSurface {
     const text = data || this.composed();
     this.setActive(false);
     this.ended = true;
-    if (text !== "" && this.host.accepts(data === "")) this.enter(this.replaced, text, true);
+    if (text !== "" && this.host.accepts(data === "")) {
+      // What was selected is another text now, or nowhere.
+      if (this.begunIn === this.text) this.enter(this.replaced, text, true);
+      else this.host.insert(text, false);
+    }
     this.paint();
   }
 
   /** What stands in the place that the composition took. */
   private composed(): string {
     const { value } = this.area;
-    const front = this.text.slice(0, this.replaced.start);
-    const back = this.text.slice(this.replaced.end);
+    const front = this.begunIn.slice(0, this.replaced.start);
+    const back = this.begunIn.slice(this.replaced.end);
     if (value.length <= front.length + back.length) return "";
     if (!value.startsWith(front) || !value.endsWith(back)) return "";
     return value.slice(front.length, value.length - back.length);
