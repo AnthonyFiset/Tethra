@@ -39,7 +39,13 @@ export interface WorkspacePorts<Opened extends OpenedSession = OpenedSession> {
   shown: (pane: Pane, opened: Opened) => void;
   /** Lets go of the terminal of the pane's session. The session itself is not touched. */
   forget: (pane: Pane) => void;
-  /** Ends a session at the backend. */
+  /**
+   * The pane's session has ended by itself, and its terminal stays in view.
+   * What else belonged to it ends too: its tunnels keep their ports otherwise,
+   * and the session that follows cannot have them.
+   */
+  over: (pane: Pane) => void;
+  /** Ends a session at the backend, and whatever is left there of one that has ended. */
   close: (kind: PaneKind, sessionId: string) => void;
   /** Ends the shell that the pane's host keeps in tmux. */
   endShell: (pane: Pane) => void;
@@ -133,8 +139,12 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
           ),
         );
         return;
+      case "over":
+        this.#ports.over(effect.pane);
+        return;
       case "replaced":
         this.#forget(effect.pane);
+        this.#close(effect.pane);
         return;
       case "gone":
         this.#letGo(effect.pane, because);
@@ -152,14 +162,19 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
     this.#ports.forget(pane);
   }
 
+  #close(pane: Pane): void {
+    if (pane.sessionId !== undefined) this.#ports.close(pane.kind, pane.sessionId);
+  }
+
   #letGo(pane: Pane, because: WorkspaceAction): void {
     this.#stopWaiting(pane.id);
     this.#forget(pane);
     const attempt = keyOf(pane.id, pane.gen);
     const underWay = pane.status.s === "connecting" && this.#underWay.has(attempt);
     if (underWay) this.#underWay.set(attempt, { pane, because });
+    if (because.t === "ended") this.#close(pane);
     if (because.t !== "closePanes") return;
-    if (pane.sessionId !== undefined) this.#ports.close(pane.kind, pane.sessionId);
+    this.#close(pane);
     // A shell that an attempt is just about to start, or to come back to, can
     // only be ended once the attempt is through.
     if (!underWay && shellEndsWith(pane, because) && (pane.everConnected || pane.restored)) {

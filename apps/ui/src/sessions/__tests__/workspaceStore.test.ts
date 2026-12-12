@@ -63,6 +63,7 @@ function aWindow(t: TestContext) {
       log.push(`forget ${pane.sessionId}`);
       assert.ok(terminals.delete(pane.sessionId ?? ""), "a terminal was given up twice");
     },
+    over: (pane) => void log.push(`over ${pane.sessionId}`),
     close: (_kind, sessionId) => {
       log.push(`close ${sessionId}`);
       alive.delete(sessionId);
@@ -116,8 +117,9 @@ test("exit in one of three hosts: its tab goes, the other two keep theirs, and n
   win.end(a, EXIT);
   await win.pass(120_000);
   assert.deepEqual(win.order(), ["b", "c"]);
-  // The shell is gone, so there is nothing to close and nothing to end.
-  assert.deepEqual(win.since(), ["a gets closed", `forget ${a}`]);
+  // The shell is gone, so there is nothing to end. Closing the session is for
+  // what it leaves at the backend: its tunnels hold on to their ports.
+  assert.deepEqual(win.since(), ["a gets closed", `forget ${a}`, `close ${a}`]);
   win.say(b, "hello");
   assert.deepEqual(win.since(), ["b gets hello"]);
 });
@@ -132,13 +134,13 @@ test("a lost connection waits, connects for the same pane, and leaves the old te
   win.since();
   win.end(a, LOST);
   await win.pass(BACKOFF_MS[0] - 1);
-  assert.deepEqual(win.since(), ["a gets closed"]);
+  assert.deepEqual(win.since(), ["a gets closed", `over ${a}`]);
   await win.pass(1);
   assert.deepEqual(win.since(), ["open a"]);
   assert.ok(win.terminals.has(a), "what it last said can still be read");
   assert.equal(win.last("a").pane.muxName, "tethra-a");
   const again = await win.last("a").answer();
-  assert.deepEqual(win.since(), [`forget ${a}`, "shown a"]);
+  assert.deepEqual(win.since(), [`forget ${a}`, `close ${a}`, "shown a"]);
   assert.deepEqual(win.order(), ["a", "b"]);
   assert.equal(win.store.getState().panes.a.sessionId, again);
   assert.equal(win.store.getState().active, "tab-b");
@@ -187,7 +189,7 @@ test("a session that ends before its tab has heard of it is not taken for a live
   win.end("early", { kind: "exited", status: 2, signal: null, mux_alive: null });
   win.since();
   await win.last("a").answer("early");
-  assert.deepEqual(win.since(), ["a gets no such shell", "a gets closed"]);
+  assert.deepEqual(win.since(), ["a gets no such shell", "a gets closed", "over early"]);
   assert.deepEqual(win.store.getState().panes.a.status, {
     s: "failed",
     what: "start",

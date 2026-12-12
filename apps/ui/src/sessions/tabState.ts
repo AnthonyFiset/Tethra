@@ -626,6 +626,8 @@ export type Effect =
   | { do: "connect"; id: string; gen: number }
   /** Report `retryDue` at `retryAt`. */
   | { do: "wait"; id: string; retryAt: number }
+  /** The pane's session is over, and the pane is still there. */
+  | { do: "over"; pane: Pane }
   /** The pane shows another session now; this is the pane as it was. */
   | { do: "replaced"; pane: Pane }
   /** The pane is gone; this is what it was. */
@@ -640,6 +642,8 @@ export function planEffects(prev: WorkspaceState, next: WorkspaceState): Effect[
     if (!after) effects.push({ do: "gone", pane });
     else if (pane.sessionId !== undefined && after.sessionId !== pane.sessionId) {
       effects.push({ do: "replaced", pane });
+    } else if (pane.status.s === "connected" && after.status.s !== "connected") {
+      effects.push({ do: "over", pane: after });
     }
   }
   for (const pane of Object.values(next.panes)) {

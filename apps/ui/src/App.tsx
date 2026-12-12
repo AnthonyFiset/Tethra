@@ -102,6 +102,7 @@ import {
   syncStatus,
   touchProjectOpened,
   tunnelList,
+  tunnelStop,
   updateCheck,
   updateProject,
   vaultLock,
@@ -374,6 +375,7 @@ function Workspace({
         show: (pane, opened) => ports.current!.show(pane, opened),
         shown: (pane, opened) => ports.current!.shown(pane, opened),
         forget: (pane) => ports.current!.forget(pane),
+        over: (pane) => ports.current!.over(pane),
         close: (kind, sessionId) => ports.current!.close(kind, sessionId),
         endShell: (pane) => ports.current!.endShell(pane),
       }),
@@ -1680,7 +1682,15 @@ function Workspace({
     })();
   }
 
+  /** Gives back the ports of a session's tunnels. */
+  async function stopTunnels({ kind, sessionId }: Pane): Promise<void> {
+    if (kind !== "terminal" || !sessionId) return;
+    const running = (await tunnelList(sessionId)).filter((tunnel) => tunnel.state === "active");
+    await Promise.all(running.map((tunnel) => tunnelStop(sessionId, tunnel.tunnelId)));
+  }
+
   ports.current = {
+    over: (pane) => void stopTunnels(pane).catch(() => undefined),
     open: openSession,
     show: showSession,
     shown: sessionShown,

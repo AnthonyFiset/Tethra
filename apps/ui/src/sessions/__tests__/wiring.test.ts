@@ -83,3 +83,10 @@ test("a terminal has the size its session was opened with before anything is wri
   assert.ok(sized < show.indexOf("attachOutput("), "and before its output");
   assert.match(show, /paneSizes\.current\.set\(pane\.id, size\);/);
 });
+
+test("the tunnels of a session that has ended by itself give their ports back at once", () => {
+  // Their connection is their own and outlives the terminal's. The session
+  // that followed found the ports taken, and after `exit` they stayed open.
+  assert.match(app, /\n    over: \(pane\) => void stopTunnels\(pane\)/);
+  assert.match(body("stopTunnels"), /tunnelList\(sessionId\)[\s\S]*tunnelStop\(sessionId, tunnel\.tunnelId\)/);
+});
