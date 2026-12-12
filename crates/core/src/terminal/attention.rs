@@ -25,6 +25,9 @@ enum State {
     Ground,
     Esc,
     Osc,
+    /// In a string too long to be a notification. Nothing of it is kept, but
+    /// the BEL or ESC that ends it still ends a string and is no bell.
+    OscSkip,
 }
 
 impl AttentionParser {
@@ -97,7 +100,17 @@ impl AttentionParser {
                     self.body.push(byte);
                 } else {
                     self.body.clear();
-                    self.state = State::Ground;
+                    self.state = State::OscSkip;
+                }
+                None
+            }
+            State::OscSkip => {
+                match byte {
+                    0x07 => self.state = State::Ground,
+                    // `ESC \` ends the string, and any other byte after ESC
+                    // belongs to a new sequence.
+                    0x1b => self.state = State::Esc,
+                    _ => {}
                 }
                 None
             }
@@ -180,6 +193,42 @@ mod tests {
             p.push(seq),
             vec![AttentionKind::Notify {
                 message: Some("Waiting for you".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_long_string_is_not_attention() {
+        let long = |end: &[u8]| {
+            let mut seq = b"\x1b]133;C;cmdline_url=".to_vec();
+            seq.extend(std::iter::repeat_n(b'a', 4000));
+            seq.extend_from_slice(end);
+            seq
+        };
+        let mut p = AttentionParser::new();
+        assert!(p.push(&long(b"\x07")).is_empty());
+        assert!(p.push(&long(b"\x1b\\")).is_empty());
+        // Byte by byte, and with a notification right after it.
+        for byte in long(b"\x07") {
+            assert!(p.push(&[byte]).is_empty());
+        }
+        assert_eq!(
+            p.push(b"\x1b]9;Need input\x07"),
+            vec![AttentionKind::Notify {
+                message: Some("Need input".into())
+            }]
+        );
+        // A bell after a long string still counts.
+        let mut seq = long(b"\x07");
+        seq.push(0x07);
+        assert_eq!(p.push(&seq), vec![AttentionKind::Bell]);
+        // A long string cut off by a new one: the new one is read.
+        let mut seq = long(b"");
+        seq.extend_from_slice(b"\x1b]9;hi\x07");
+        assert_eq!(
+            p.push(&seq),
+            vec![AttentionKind::Notify {
+                message: Some("hi".into())
             }]
         );
     }
