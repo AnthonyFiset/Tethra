@@ -50,19 +50,27 @@ fn sessions() -> MutexGuard<'static, BTreeMap<Uuid, Arc<Flow>>> {
     SESSIONS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Lets acknowledgements for a session reach its flow for as long as it lives.
-pub(super) struct Registration(Uuid);
+/// Lets acknowledgements for a session reach its flow for as long as it lives,
+/// or until another flow takes its place.
+pub(super) struct Registration {
+    session: Uuid,
+    flow: Arc<Flow>,
+}
 
 impl Registration {
     pub(super) fn new(session: Uuid, flow: Arc<Flow>) -> Self {
-        sessions().insert(session, flow);
-        Self(session)
+        sessions().insert(session, Arc::clone(&flow));
+        Self { session, flow }
     }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        sessions().remove(&self.0);
+        let mut sessions = sessions();
+        let known = sessions.get(&self.session);
+        if known.is_some_and(|flow| Arc::ptr_eq(flow, &self.flow)) {
+            sessions.remove(&self.session);
+        }
     }
 }
 
@@ -652,6 +660,21 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         bench.acknowledge(1);
+    }
+
+    /// A terminal can get a new session under the id it had. The pump of the
+    /// one before may still be at work then.
+    #[test]
+    fn the_end_of_an_earlier_session_does_not_touch_the_next_one() {
+        let (session, flow) = (Uuid::now_v7(), Arc::<Flow>::default());
+        let earlier = Registration::new(session, Arc::default());
+        let registration = Registration::new(session, Arc::clone(&flow));
+        drop(earlier);
+        acknowledge(session, WINDOW, 0);
+        flow.sending(HOLD_ABOVE as usize + 1);
+        assert!(flow.is_full(), "the acknowledgement got lost");
+        drop(registration);
+        assert!(!sessions().contains_key(&session));
     }
 
     #[test]
