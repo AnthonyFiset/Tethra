@@ -20,26 +20,26 @@
 )]
 
 use std::collections::HashMap;
-use std::ptr::{self, NonNull};
+use std::ptr::NonNull;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::NSFont;
 use objc2_core_foundation::{
-    CFAttributedString, CFDictionary, CFIndex, CFRetained, CFString, CGPoint, CGRect, CGSize,
-    kCFBooleanTrue,
+    CFAttributedString, CFDictionary, CFRetained, CFString, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 use objc2_core_text::{
-    CTFont, CTFontDescriptor, CTFontOrientation, CTFontSymbolicTraits, CTLine, CTRun,
-    kCTFontAttributeName, kCTForegroundColorFromContextAttributeName,
+    CTFont, CTFontSymbolicTraits, CTLine, CTRun, kCTFontAttributeName,
+    kCTForegroundColorFromContextAttributeName,
 };
 use objc2_metal::{
     MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion, MTLSize, MTLTexture, MTLTextureDescriptor,
     MTLTextureUsage,
 };
+
+use crate::fonts::{BUNDLED, Face, FontRequest, FontSet, FontSource};
 
 const MONO_ATLAS_SIZE: u32 = 2048;
 const COLOR_ATLAS_SIZE: u32 = 1024;
@@ -196,29 +196,22 @@ pub struct GlyphAtlas {
     /// The number of the frame that is being drawn.
     frame: u64,
     generation: u64,
-    font_regular: CFRetained<CTFont>,
-    font_bold: CFRetained<CTFont>,
-    font_italic: CFRetained<CTFont>,
-    font_bold_italic: CFRetained<CTFont>,
+    fonts: FontSet,
     pub metrics: CellMetrics,
-    font_family: String,
-    font_size_pt: f64,
-    line_height: f64,
+    request: FontRequest,
 }
 
 impl GlyphAtlas {
     pub fn new(
         device: Retained<ProtocolObject<dyn MTLDevice>>,
-        font_family: &str,
-        font_size_pt: f64,
-        line_height: f64,
+        request: &FontRequest,
         scale: f32,
     ) -> Result<Self, String> {
         let mono = Sheet::new(&device, MTLPixelFormat::R8Unorm, MONO_ATLAS_SIZE)?;
         let color = Sheet::new(&device, MTLPixelFormat::BGRA8Unorm, COLOR_ATLAS_SIZE)?;
 
-        let (font_regular, font_bold, font_italic, font_bold_italic, metrics) =
-            build_fonts(font_family, font_size_pt, line_height, scale);
+        let scale = scale.max(1.0);
+        let fonts = find_fonts(request, scale);
 
         Ok(Self {
             device,
@@ -227,44 +220,22 @@ impl GlyphAtlas {
             cache: HashMap::with_capacity(512),
             frame: 0,
             generation: 0,
-            font_regular,
-            font_bold,
-            font_italic,
-            font_bold_italic,
-            metrics,
-            font_family: font_family.to_string(),
-            font_size_pt,
-            line_height,
+            metrics: metrics_of(&fonts, scale),
+            fonts,
+            request: request.clone(),
         })
     }
 
     /// Reconfigure font family / size / line-height / Retina scale if changed.
     /// Returns true if cell metrics changed.
-    pub fn update_font(
-        &mut self,
-        font_family: &str,
-        font_size_pt: f64,
-        line_height: f64,
-        scale: f32,
-    ) -> bool {
+    pub fn update_font(&mut self, request: &FontRequest, scale: f32) -> bool {
         let scale = scale.max(1.0);
-        if self.font_family == font_family
-            && (self.font_size_pt - font_size_pt).abs() < 0.01
-            && (self.line_height - line_height).abs() < 0.005
-            && (self.metrics.scale - scale).abs() < 0.01
-        {
+        if self.request == *request && (self.metrics.scale - scale).abs() < 0.01 {
             return false;
         }
-        let (reg, bold, ital, bi, metrics) =
-            build_fonts(font_family, font_size_pt, line_height, scale);
-        self.font_regular = reg;
-        self.font_bold = bold;
-        self.font_italic = ital;
-        self.font_bold_italic = bi;
-        self.metrics = metrics;
-        self.font_family = font_family.to_string();
-        self.font_size_pt = font_size_pt;
-        self.line_height = line_height;
+        self.fonts = find_fonts(request, scale);
+        self.metrics = metrics_of(&self.fonts, scale);
+        self.request = request.clone();
         self.clear_cache();
         true
     }
@@ -344,12 +315,12 @@ impl GlyphAtlas {
         Some([x, y, x + w, y + h].map(|at| at as f32 / side))
     }
 
-    fn font_for(&self, bold: bool, italic: bool) -> &CTFont {
+    fn face_for(&self, bold: bool, italic: bool) -> &Face {
         match (bold, italic) {
-            (false, false) => &self.font_regular,
-            (true, false) => &self.font_bold,
-            (false, true) => &self.font_italic,
-            (true, true) => &self.font_bold_italic,
+            (false, false) => &self.fonts.regular,
+            (true, false) => &self.fonts.bold,
+            (false, true) => &self.fonts.italic,
+            (true, true) => &self.fonts.bold_italic,
         }
     }
 
@@ -358,9 +329,10 @@ impl GlyphAtlas {
             return empty_glyph();
         }
 
-        let font = self.font_for(key.bold, key.italic);
+        let face = self.face_for(key.bold, key.italic);
+        let smear_px = face.smear_px;
         let cf_str = CFString::from_str(&key.text);
-        let Some(attr_str) = make_attributed_string(&cf_str, font) else {
+        let Some(attr_str) = make_attributed_string(&cf_str, &face.font) else {
             return empty_glyph();
         };
         let line = unsafe { CTLine::with_attributed_string(&attr_str) };
@@ -387,7 +359,7 @@ impl GlyphAtlas {
             pixels
         } else {
             let mut rgba = vec![0u8; (bmp_w * bmp_h * 4) as usize];
-            let rendered = rasterize_mono(&line, bmp_w, bmp_h, draw_x, draw_y, &mut rgba);
+            let rendered = rasterize_mono(&line, bmp_w, bmp_h, draw_x, draw_y, smear_px, &mut rgba);
             if !rendered {
                 return empty_glyph();
             }
@@ -498,146 +470,35 @@ fn upload_region(
     }
 }
 
-fn build_fonts(
-    font_family: &str,
-    font_size_pt: f64,
-    line_height: f64,
-    scale: f32,
-) -> (
-    CFRetained<CTFont>,
-    CFRetained<CTFont>,
-    CFRetained<CTFont>,
-    CFRetained<CTFont>,
-    CellMetrics,
-) {
-    let scale = scale.max(1.0);
-    let size_px = (font_size_pt.clamp(8.0, 48.0)) * (scale as f64);
-    let line_height = line_height.clamp(0.9, 2.0);
+fn find_fonts(request: &FontRequest, scale: f32) -> FontSet {
+    let fonts = FontSet::resolve(request, scale);
+    if let FontSource::Missing(name) = &fonts.source {
+        tracing::warn!("{name:?} is no fixed-width font of this computer; {BUNDLED} is used");
+    }
+    fonts
+}
 
-    // Resolve requested family, falling back through crisp macOS monospace fonts.
-    let candidates = [
-        font_family.trim(),
-        "JetBrains Mono",
-        "SF Mono",
-        "Menlo",
-        "Monaco",
-        "Courier",
-    ];
-    let regular = candidates
-        .iter()
-        .filter(|name| !name.is_empty())
-        .find_map(|name| load_ct_font(name, size_px))
-        .unwrap_or_else(|| unsafe {
-            let fallback = CFString::from_str("Menlo");
-            CTFont::with_name(&fallback, size_px, ptr::null())
-        });
-
-    let bold = derive_trait_font(&regular, size_px, CTFontSymbolicTraits::TraitBold);
-    let italic = derive_trait_font(&regular, size_px, CTFontSymbolicTraits::TraitItalic);
-    let bold_italic = derive_trait_font(
-        &regular,
-        size_px,
-        CTFontSymbolicTraits(
-            CTFontSymbolicTraits::TraitBold.0 | CTFontSymbolicTraits::TraitItalic.0,
-        ),
-    );
-
-    let ascent_px = unsafe { regular.ascent() as f32 };
-    let descent_px = unsafe { regular.descent() as f32 };
-    let leading_px = unsafe { regular.leading() as f32 };
-
-    // Measure monospace advance using '0' (matches xterm / Alacritty / Warp).
-    let cell_w_px = measure_char_advance(&regular, '0').ceil().max(4.0);
-    let raw_h = (ascent_px + descent_px + leading_px.max(0.0)) * (line_height as f32);
-    let cell_h_px = raw_h.ceil().max(8.0);
-    // Distribute any extra line-height padding evenly around ascent/descent.
-    let extra_h = (cell_h_px - (ascent_px + descent_px)).max(0.0);
-    let effective_descent = (descent_px + extra_h * 0.5).floor();
-    let effective_ascent = cell_h_px - effective_descent;
-
+/// The cell of `fonts` and where its lines go.
+fn metrics_of(fonts: &FontSet, scale: f32) -> CellMetrics {
+    let (cell_w_px, cell_h_px) = (fonts.cell_w_px, fonts.cell_h_px);
+    let regular = &fonts.regular.font;
+    let ascent_px = cell_h_px - fonts.descent_px;
     let underline_thickness_px = (unsafe { regular.underline_thickness() as f32 })
         .max(scale)
         .round();
     let underline_pos = unsafe { regular.underline_position() as f32 };
-    let underline_y_px = (effective_ascent - underline_pos)
-        .clamp(effective_ascent, cell_h_px - underline_thickness_px);
-    let strikeout_y_px = (effective_ascent * 0.62).round();
-
-    let metrics = CellMetrics {
+    let lowest = (cell_h_px - underline_thickness_px).max(0.0);
+    CellMetrics {
         width_px: cell_w_px,
         height_px: cell_h_px,
         width_pt: cell_w_px / scale,
         height_pt: cell_h_px / scale,
-        descent_px: effective_descent,
-        underline_y_px,
+        descent_px: fonts.descent_px,
+        underline_y_px: (ascent_px - underline_pos).max(ascent_px).min(lowest),
         underline_thickness_px,
-        strikeout_y_px,
+        strikeout_y_px: (ascent_px * 0.62).round(),
         scale,
-    };
-
-    (regular, bold, italic, bold_italic, metrics)
-}
-
-fn load_ct_font(name: &str, size_px: f64) -> Option<CFRetained<CTFont>> {
-    // `SF Mono` does not resolve through `CTFontDescriptor::with_name_and_size`
-    // on macOS; AppKit's monospacedSystemFontOfSize returns the real SF Mono face.
-    if name.eq_ignore_ascii_case("SF Mono") {
-        let ns_font = NSFont::monospacedSystemFontOfSize_weight(size_px, 0.0);
-        let raw = objc2::rc::Retained::as_ptr(&ns_font) as *const CTFont;
-        return Some(unsafe { CFRetained::retain(NonNull::new(raw as *mut CTFont)?) });
     }
-    let cf_name = CFString::from_str(name);
-    let desc = unsafe { CTFontDescriptor::with_name_and_size(&cf_name, size_px) };
-    let font = unsafe { CTFont::with_font_descriptor(&desc, size_px, ptr::null()) };
-    // Verify CoreText actually resolved the requested family (CTFont falls back
-    // silently to Helvetica when a font name is not installed).
-    let actual = unsafe { font.family_name() }.to_string();
-    if actual.eq_ignore_ascii_case(name)
-        || actual.to_lowercase().contains(&name.to_lowercase())
-        || name.eq_ignore_ascii_case("Menlo")
-    {
-        Some(font)
-    } else {
-        None
-    }
-}
-
-fn derive_trait_font(
-    base: &CTFont,
-    size_px: f64,
-    traits: CTFontSymbolicTraits,
-) -> CFRetained<CTFont> {
-    unsafe {
-        base.copy_with_symbolic_traits(size_px, ptr::null(), traits, traits)
-            .unwrap_or_else(|| base.copy_with_attributes(size_px, ptr::null(), None))
-    }
-}
-
-fn measure_char_advance(font: &CTFont, ch: char) -> f32 {
-    let mut utf16 = [0u16; 2];
-    let encoded = ch.encode_utf16(&mut utf16);
-    let count = encoded.len() as CFIndex;
-    let mut glyphs = [0u16; 2];
-    let ok = unsafe {
-        font.glyphs_for_characters(
-            NonNull::from(encoded).cast::<u16>(),
-            NonNull::from(&mut glyphs).cast::<u16>(),
-            count,
-        )
-    };
-    if !ok || glyphs[0] == 0 {
-        return (unsafe { font.size() } * 0.6) as f32;
-    }
-    let mut advance = CGSize::new(0.0, 0.0);
-    let total = unsafe {
-        font.advances_for_glyphs(
-            CTFontOrientation::Horizontal,
-            NonNull::from(&glyphs).cast::<u16>(),
-            &mut advance,
-            1,
-        )
-    };
-    (if total > 0.0 { total } else { advance.width }) as f32
 }
 
 fn make_attributed_string(
@@ -707,6 +568,7 @@ fn rasterize_mono(
     height: u32,
     draw_x: f64,
     draw_y: f64,
+    smear_px: f64,
     out_bgra: &mut [u8],
 ) -> bool {
     unsafe {
@@ -742,6 +604,10 @@ fn rasterize_mono(
         CGContext::set_rgb_fill_color(Some(&ctx), 1.0, 1.0, 1.0, 1.0);
         CGContext::set_text_position(Some(&ctx), draw_x, draw_y);
         line.draw(&ctx);
+        if smear_px > 0.0 {
+            CGContext::set_text_position(Some(&ctx), draw_x + smear_px, draw_y);
+            line.draw(&ctx);
+        }
         true
     }
 }
@@ -810,7 +676,7 @@ mod tests {
             eprintln!("skipped: no Metal device");
             return;
         };
-        let mut atlas = GlyphAtlas::new(device.clone(), "Menlo", 12.5, 1.0, 2.0).unwrap();
+        let mut atlas = GlyphAtlas::new(device.clone(), &FontRequest::default(), 2.0).unwrap();
         // Room for a few emoji only.
         atlas.color = Sheet::new(&device, MTLPixelFormat::BGRA8Unorm, 128).unwrap();
         let text: Vec<GlyphKey> = ('一'..='丐').map(key).collect();

@@ -9,11 +9,22 @@ use uuid::Uuid;
 use crate::clipboard::{Clipboard, ClipboardNotice};
 use crate::geometry::TerminalRect;
 use crate::paste::{PasteOutcome, PasteReason};
+use crate::theme::NativePalette;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeTerminalConfig {
+    /// A family of the system, or the font that comes with the engine. A name
+    /// that cannot be used gives that one.
     pub font_family: String,
+    /// A second family, for signs the first lacks. Empty for none.
+    #[serde(default)]
+    pub font_fallback: String,
+    /// As CSS counts them: 400 is regular, 700 is bold.
+    #[serde(default = "regular")]
+    pub font_weight: u16,
+    #[serde(default = "bold")]
+    pub font_weight_bold: u16,
     pub font_size: f64,
     pub line_height: f64,
     pub cursor_style: String,
@@ -24,6 +35,18 @@ pub struct NativeTerminalConfig {
     pub confirm_multiline_paste: bool,
     #[serde(default = "osc52_write")]
     pub osc52: String,
+    /// The colors to draw in. Without them, or where they cannot be read, a
+    /// terminal keeps those it has: the default theme's when it is new.
+    #[serde(default)]
+    pub palette: Option<NativePalette>,
+}
+
+fn regular() -> u16 {
+    400
+}
+
+fn bold() -> u16 {
+    700
 }
 
 fn enabled() -> bool {
@@ -38,6 +61,9 @@ impl Default for NativeTerminalConfig {
     fn default() -> Self {
         Self {
             font_family: "JetBrains Mono".into(),
+            font_fallback: String::new(),
+            font_weight: regular(),
+            font_weight_bold: bold(),
             font_size: 13.0,
             line_height: 1.0,
             cursor_style: "bar".into(),
@@ -46,6 +72,7 @@ impl Default for NativeTerminalConfig {
             copy_on_select: false,
             confirm_multiline_paste: true,
             osc52: osc52_write(),
+            palette: None,
         }
     }
 }
@@ -175,7 +202,9 @@ impl NativeTerminalManager {
 
     pub fn focus(&self, _session_id: Uuid) {}
 
-    pub fn update_config(&self, _config: NativeTerminalConfig) {}
+    pub fn update_config(&self, _config: NativeTerminalConfig) -> Result<(), String> {
+        Ok(())
+    }
 
     pub fn paste_text(
         &self,

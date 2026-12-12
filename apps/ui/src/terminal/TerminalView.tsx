@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { readClipboardText } from "../lib/ipc";
 import { cn } from "../lib/cn";
 import {
@@ -37,6 +37,7 @@ import {
 import { middleClickPastes, pasteText } from "./paste";
 import { TerminalFindBar } from "./TerminalFindBar";
 import { TerminalMenu, terminalMenuGroups } from "./TerminalMenu";
+import { getNotices, subscribeNotices } from "./notices";
 import { TerminalNotices } from "./TerminalNotices";
 import type { TooltipLine } from "./pure/linkMessages";
 import { isVaultLocked } from "./vaultLocked";
@@ -79,6 +80,12 @@ function onTerminalText(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(".xterm") !== null;
 }
 
+/**
+ * The room left for the notice that a native terminal is no longer drawn: what
+ * it takes in a pane 220 px wide, where its text has four lines.
+ */
+const FAULT_STRIP_PX = 88;
+
 /** Terminal surface + right-click menu. */
 export function TerminalView({
   sessionId,
@@ -101,10 +108,16 @@ export function TerminalView({
   const surfaceRef = useRef<HTMLDivElement>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
-  const findOpenRef = useRef(findOpen);
-  findOpenRef.current = findOpen;
   const [menu, setMenu] = useState<MenuState | null>(null);
   const nativeMetal = isNativeMetalSession(sessionId);
+  // A native view covers what is drawn under it. While it is said that such a
+  // terminal is no longer drawn, the view leaves room for that above it.
+  const hasFault = () =>
+    nativeMetal && getNotices(sessionId).some(({ key }) => key === "render-fault");
+  const faultShown = useSyncExternalStore(subscribeNotices, hasFault, hasFault);
+  const topInsetPx = (findOpen ? 44 : 0) + (faultShown ? FAULT_STRIP_PX : 0);
+  const topInsetRef = useRef(topInsetPx);
+  topInsetRef.current = topInsetPx;
   /** The middle button went down on the terminal's text. */
   const middlePressed = useRef(false);
 
@@ -154,7 +167,7 @@ export function TerminalView({
     if (!container) return;
 
     if (isNativeMetalSession(sessionId)) {
-      const topInset = () => (findOpenRef.current ? 44 : 0);
+      const topInset = () => topInsetRef.current;
       attachNativeMetalSession(
         sessionId,
         container,
@@ -216,9 +229,8 @@ export function TerminalView({
   useEffect(() => {
     if (isNativeMetalSession(sessionId)) {
       const container = containerRef.current;
-      const topInset = findOpen ? 44 : 0;
       const frame = window.requestAnimationFrame(() => {
-        syncNativeMetalFrame(sessionId, container, visible, topInset);
+        syncNativeMetalFrame(sessionId, container, visible, topInsetPx);
         if (visible && active && !findOpen) {
           focusTerminal(sessionId);
         }
@@ -242,7 +254,7 @@ export function TerminalView({
       scheduleBlockOverlaySync(sessionId);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [visible, active, findOpen, sessionId]);
+  }, [visible, active, findOpen, topInsetPx, sessionId]);
 
   async function pasteFromClipboard(): Promise<void> {
     const text = await readClipboardText();
@@ -333,9 +345,9 @@ export function TerminalView({
         onClose={() => onFindClose?.()}
       />
 
-      {/* The native view covers the webview, so a strip drawn here would
-          not be seen on a Metal session. */}
-      {!nativeMetal && (
+      {/* The native view covers the page, so on a Metal session a notice is
+          seen only where the view leaves room for it. */}
+      {(!nativeMetal || faultShown) && (
         <TerminalNotices
           sessionId={sessionId}
           visible={visible}

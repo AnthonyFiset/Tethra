@@ -43,7 +43,7 @@ export function engineText(
       xterm: STANDARD_ENGINE,
     },
     detail:
-      "What draws the terminal. Native Metal always has the colors of Tethra Dark, and takes no text from input methods (Chinese, Japanese, Korean, accents typed with a dead key).",
+      "What draws the terminal. Native Metal takes no text from input methods (Chinese, Japanese, Korean, accents typed with a dead key).",
     status:
       engine === "native-metal"
         ? "New tabs use the native Metal engine. Open tabs keep theirs."
