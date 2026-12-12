@@ -106,7 +106,8 @@ describe("scripts/qa-rig.sh", { skip: noBash || noPs, concurrency: true }, () =>
     // that they have called goes on. They call it with the real path.
     const run = start(
       t,
-      `bash -c 'sleep 0.5; mkdir -p "$3"; : >"$3/.tethra-host-rig"' scripts/host-rig.sh up --dir "$(cd "$TETHRA_TEST_RIG" && pwd -P)/r1" &
+      `bash -c ': >started; sleep 0.5; mkdir -p "$3"; : >"$3/.tethra-host-rig"' scripts/host-rig.sh up --dir "$(cd "$TETHRA_TEST_RIG" && pwd -P)/r1" &
+       until [ -e started ]; do sleep 0.01; done
        exit 1`,
     );
     assert.equal(await run.ended, 1, run.said());

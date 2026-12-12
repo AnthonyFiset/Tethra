@@ -65,6 +65,9 @@ if [[ $# -eq 0 ]]; then
   theirs="$(mktemp -d "$base/hr-XXXXXX")"
   # They take a minute, and more than the usual two when the Mac is busy.
   TETHRA_TEST_RIG="$theirs" npm --prefix apps/ui test -- --filter host-rig --timeout 600
+  # Each of these starts an sshd of its own, set up for what it asks.
+  echo "==> how a terminal ends, and what its connection is used for"
+  cargo test -p core --lib --locked real_server -- --ignored --test-threads=1
 fi
 
 echo "==> the terminal, through ssh and tmux"
