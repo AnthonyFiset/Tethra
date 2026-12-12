@@ -192,9 +192,14 @@ export function findLeaks(buffer, { markKey = null, identity = null } = {}) {
     for (const match of text.matchAll(rule.re)) add(rule.id, rule.why, match.index, match[0]);
   }
   // The working-directory report names the host; only the rig's name may show.
-  for (const match of text.matchAll(/\x1b\]7;([^\x07\x1b]*)/g)) {
-    if (!/^file:\/\/rig(?:\/|$)/.test(match[1])) {
-      add("osc7-host", "a working-directory report that names another host than rig", match.index, match[1]);
+  // It is a sequence of its own, or a field of the mark that names the branch.
+  const reports = [...text.matchAll(/\x1b\]7;([^\x07\x1b]*)/g)].map((match) => [match.index, match[1]]);
+  for (const mark of text.matchAll(/\x1b\]133;G;([^\x07\x1b]*)/g)) {
+    for (const field of mark[1].split(";")) if (field.startsWith("cwd=")) reports.push([mark.index, field.slice(4)]);
+  }
+  for (const [at, url] of reports) {
+    if (!/^file:\/\/rig(?:\/|$)/.test(url)) {
+      add("osc7-host", "a working-directory report that names another host than rig", at, url);
     }
   }
   for (const match of text.matchAll(/;k=([0-9a-f]{32})/g)) {

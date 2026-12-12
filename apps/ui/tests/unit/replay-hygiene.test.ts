@@ -42,6 +42,12 @@ describe("the leak list", () => {
     assert.deepEqual(rulesIn("ls /home/ /home/rig /home/rig/proj\r\n"), []);
     assert.deepEqual(rulesIn("\x1b]7;file://buildbox.example.net/home/rig\x07"), ["osc7-host"]);
     assert.deepEqual(rulesIn("\x1b]7;file://rigged/home/rig\x07"), ["osc7-host"], "a name that only starts like the rig's");
+    // The same report as a field of the mark that names the branch.
+    const branch = (url: string) => rulesIn(`\x1b]133;G;main;d=1;cwd=${url};k=${TEST_MARK_KEY}\x07`, TEST_MARK_KEY);
+    assert.deepEqual(branch("file://rig/home/rig/proj"), []);
+    assert.deepEqual(branch("file://buildbox.example.net/home/rig/proj"), ["osc7-host"]);
+    assert.deepEqual(branch("file://rigged/home/rig/proj"), ["osc7-host"]);
+    assert.deepEqual(rulesIn("ls src;cwd=/tmp make\r\n"), [], "a variable of that name is no report");
     const otherKey = "ffeeddccbbaa99887766554433221100";
     assert.deepEqual(rulesIn(`\x1b]133;A;k=${otherKey}\x07`, TEST_MARK_KEY), ["mark-key"]);
     assert.deepEqual(rulesIn(`\x1b]133;A;k=${TEST_MARK_KEY}\x07`, null), ["mark-key"], "a scenario without a key may carry none");
