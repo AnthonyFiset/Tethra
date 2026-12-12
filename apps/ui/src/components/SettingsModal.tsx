@@ -858,6 +858,15 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           apply();
         }}
       />
+      {TERMINAL_CAPS.blockSpacing && (
+        <ChoiceRow
+          row="terminal.blockSpacing"
+          title="Space between commands"
+          detail="An empty row above each prompt, unless yours has one already. New tabs use it, and only with block headers on; open ones stay as they are."
+          pref="blockSpacing"
+          labels={{ comfortable: "One row", compact: "None" }}
+        />
+      )}
       {TERMINAL_CAPS.blockStickyHeader && (
         <FlagRow
           row="terminal.stickyHeader"

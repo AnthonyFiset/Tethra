@@ -43,6 +43,8 @@ export interface TerminalCaps {
 
   /** The header of a long command block stays in view when `blockStickyHeader` is on. */
   blockStickyHeader: boolean;
+  /** The shell leaves an empty row between commands as `blockSpacing` says. */
+  blockSpacing: boolean;
 }
 
 export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
@@ -69,4 +71,5 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
 
   // Command blocks
   blockStickyHeader: true,
+  blockSpacing: true,
 };

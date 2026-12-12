@@ -9,8 +9,9 @@ __tethra_hookfile=${TETHRA_BASH_HOOK:-}
 __tethra_login=${TETHRA_BASH_LOGIN:-}
 __tethra_remove=${TETHRA_HOOK_RM:-}
 __tethra_key=${TETHRA_MARK_KEY:-}
-unset TETHRA_BASH_HOOK TETHRA_BASH_LOGIN TETHRA_HOOK_RM TETHRA_MARK_KEY
-export -n __tethra_key
+__tethra_row=${TETHRA_PROMPT_ROW:-}
+unset TETHRA_BASH_HOOK TETHRA_BASH_LOGIN TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW
+export -n __tethra_key __tethra_row
 case ${#__tethra_key}:$__tethra_key in
   64:*[!0123456789abcdef]*) __tethra_key= ;;
   64:*) __tethra_key=${__tethra_key:0:32} ;;
@@ -45,7 +46,7 @@ __tethra_load() {
     . "$__tethra_hookfile"
   fi
   unset -f __tethra_read
-  unset __tethra_hookfile __tethra_hooktext __tethra_key
+  unset __tethra_hookfile __tethra_hooktext __tethra_key __tethra_row
   [ -n "$aliases" ] && shopt -s expand_aliases
   case $options in *a*) set -a ;; esac
   case $options in *u*) set -u ;; esac

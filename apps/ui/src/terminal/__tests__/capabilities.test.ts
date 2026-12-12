@@ -10,6 +10,7 @@ import { TERMINAL_CAPS } from "../capabilities";
 test("the flags other modules are written against exist under these names", () => {
   assert.deepEqual(Object.keys(TERMINAL_CAPS).sort(), [
     "bell",
+    "blockSpacing",
     "blockStickyHeader",
     "clearTerminalsOnLock",
     "closeRunning",

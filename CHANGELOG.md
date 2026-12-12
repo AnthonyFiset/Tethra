@@ -26,6 +26,7 @@
 - **Commands keep their status and buttons while `ssh` or `mosh` runs:** the ones before it lost them for as long as it did.
 - **The wheel over a command's header scrolls the terminal,** and the header's tooltip shows every line of a long command.
 - **Blocks are easier to tell apart:** a line stands between commands, and each header shows the directory, branch, duration and time in columns, at the terminal's font size. A failed command has its own sign and its exit status in words, not only a colour. In a narrow window what does not fit is left out whole and is in the tooltip.
+- **An empty row between commands:** each command stands apart from the one above it, in zsh and bash, unless your prompt brings a row of its own. "Space between commands" in Settings switches it off for new tabs.
 - **The header of a long command stays in view** while its output is scrolled, and one press goes back to its start. It can be switched off.
 - **Commands can be chosen with the keyboard:** Cmd+Up goes from the prompt to the last command, the arrows go on from there and Shift takes more; a click on a header does the same. Cmd+C copies what is chosen as plain text, Enter puts the command at the prompt without running it, Shift+F10 opens the menu and Esc goes back. What is typed always goes to the prompt. On Windows and Linux it is Ctrl+Shift+Up. Screen readers get the commands as a list that says how each one ended.
 - **Every command keeps its header** as long as its rows are in the scrollback. Only the last 80 had one.

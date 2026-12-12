@@ -31,6 +31,16 @@ pub struct LocalShellPlan {
     pub env: Vec<(String, String)>,
 }
 
+impl LocalShellPlan {
+    /// The same for a shell that leaves an empty row between a command and
+    /// the prompt behind it.
+    pub fn with_prompt_row(mut self) -> Self {
+        self.env
+            .push(("TETHRA_PROMPT_ROW".to_owned(), "1".to_owned()));
+        self
+    }
+}
+
 /// The plan for `shell`, with its files in the directory `dir`.
 ///
 /// `user_zdotdir` is the `ZDOTDIR` the shell would have inherited. `login` is
@@ -170,7 +180,7 @@ mod tests {
                 .filter_map(|line| line.strip_prefix("unset "))
                 .flat_map(str::split_whitespace)
                 .collect();
-            let plan = local_shell_plan(shell, "/private", Some("/theirs"), true);
+            let plan = local_shell_plan(shell, "/private", Some("/theirs"), true).with_prompt_row();
             // The app adds the key, and a host the order to remove the files.
             let more = ["TETHRA_MARK_KEY", "TETHRA_HOOK_RM"];
             let names = plan.env.iter().map(|(name, _)| name.as_str());

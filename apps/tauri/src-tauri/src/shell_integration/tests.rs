@@ -223,7 +223,7 @@ fn a_tab_in_a_process_of_its_own() {
         env: Vec::new(),
     };
     match kind.as_str() {
-        "app" => spec = wrap_local_shell(spec),
+        "app" => spec = wrap_local_shell(spec, true),
         _ => spec.args.push("-i".into()),
     }
     let (mut session, mut output) = DesktopLocalPty
@@ -912,9 +912,9 @@ fn start_up_files_are_in_a_directory_only_the_user_can_write() {
     let account = Account::new(&[]);
     let home = account.home();
     let dir = home.join(".tethra/shell");
-    let zsh = wrap(spec("/bin/zsh"), Some(&home), NOTHING);
+    let zsh = wrap(spec("/bin/zsh"), false, Some(&home), NOTHING);
     assert_eq!(told(&zsh, "ZDOTDIR"), dir.to_str());
-    let bash = wrap(spec("/bin/bash"), Some(&home), NOTHING);
+    let bash = wrap(spec("/bin/bash"), false, Some(&home), NOTHING);
     assert_eq!(bash.args[1], dir.join("bashrc").display().to_string());
 
     for path in [home.join(".tethra"), dir.clone()] {
@@ -932,8 +932,8 @@ fn start_up_files_are_in_a_directory_only_the_user_can_write() {
     let file = |name: &str| fs::metadata(dir.join(name)).expect("file").ino();
     let before = names.map(file);
     fs::write(dir.join("bashrc"), "something else").expect("write");
-    wrap(spec("/bin/zsh"), Some(&home), NOTHING);
-    wrap(spec("/bin/bash"), Some(&home), NOTHING);
+    wrap(spec("/bin/zsh"), false, Some(&home), NOTHING);
+    wrap(spec("/bin/bash"), false, Some(&home), NOTHING);
     let after = names.map(file);
     assert_eq!(after[0], before[0]);
     assert_ne!(after[1], before[1]);
@@ -950,14 +950,14 @@ fn a_start_up_file_that_others_could_change_is_replaced() {
     let account = Account::new(&[]);
     let home = account.home();
     let dir = home.join(".tethra/shell");
-    wrap(spec("/bin/zsh"), Some(&home), NOTHING);
+    wrap(spec("/bin/zsh"), false, Some(&home), NOTHING);
     let open = dir.join(".zshenv");
     fs::set_permissions(&open, fs::Permissions::from_mode(0o666)).expect("permissions");
     let link = dir.join("tethra.zsh");
     fs::rename(&link, home.join("elsewhere")).expect("move");
     symlink(home.join("elsewhere"), &link).expect("link");
 
-    let wrapped = wrap(spec("/bin/zsh"), Some(&home), NOTHING);
+    let wrapped = wrap(spec("/bin/zsh"), false, Some(&home), NOTHING);
     assert!(told(&wrapped, "ZDOTDIR").is_some());
     for path in [open, link] {
         let found = fs::symlink_metadata(&path).expect("there");
@@ -975,7 +975,7 @@ fn the_directory_above_is_closed_to_others() {
     let above = home.join(".tethra");
     fs::create_dir_all(above.join("alerts")).expect("directory");
     fs::set_permissions(&above, fs::Permissions::from_mode(0o777)).expect("permissions");
-    let wrapped = wrap(spec("/bin/zsh"), Some(&home), NOTHING);
+    let wrapped = wrap(spec("/bin/zsh"), false, Some(&home), NOTHING);
     assert!(told(&wrapped, "ZDOTDIR").is_some());
     assert_eq!(fs::metadata(&above).expect("there").mode() & 0o7777, 0o755);
 
@@ -984,7 +984,7 @@ fn the_directory_above_is_closed_to_others() {
     let home = account.home();
     fs::create_dir(home.join("elsewhere")).expect("directory");
     symlink(home.join("elsewhere"), home.join(".tethra")).expect("link");
-    let wrapped = wrap(spec("/bin/zsh"), Some(&home), NOTHING);
+    let wrapped = wrap(spec("/bin/zsh"), false, Some(&home), NOTHING);
     assert!(told(&wrapped, "ZDOTDIR").is_some());
     assert!(home.join("elsewhere/shell/.zshenv").is_file());
 }
@@ -1026,7 +1026,7 @@ fn a_shell_starts_as_asked_when_its_files_have_no_safe_place() {
             let dir = home.join(".tethra/shell");
             arrange(&dir);
             let before = fs::read_dir(&dir).map(Iterator::count).ok();
-            let wrapped = wrap(spec(program), Some(&home), NOTHING);
+            let wrapped = wrap(spec(program), false, Some(&home), NOTHING);
             assert_eq!(wrapped.args, ["-l"], "{what}");
             assert_eq!(wrapped.program, Path::new(program));
             for (name, _) in &wrapped.env {
@@ -1041,7 +1041,7 @@ fn a_shell_starts_as_asked_when_its_files_have_no_safe_place() {
             assert_eq!(after, before, "{what}");
         }
     }
-    let wrapped = wrap(spec("/bin/zsh"), None, NOTHING);
+    let wrapped = wrap(spec("/bin/zsh"), false, None, NOTHING);
     assert_eq!(wrapped.args, ["-l"]);
 }
 
@@ -1063,7 +1063,7 @@ fn a_directory_of_another_user_is_refused() {
 fn other_shells_start_as_asked() {
     let account = Account::new(&[]);
     for program in ["/bin/sh", "/usr/local/bin/fish", "/opt/bin/nu", "/"] {
-        let wrapped = wrap(spec(program), Some(&account.home()), NOTHING);
+        let wrapped = wrap(spec(program), true, Some(&account.home()), NOTHING);
         assert_eq!(wrapped.program, Path::new(program));
         assert_eq!(wrapped.args, ["-l"]);
         let names: Vec<&str> = wrapped.env.iter().map(|(name, _)| name.as_str()).collect();
@@ -1090,7 +1090,7 @@ fn what_the_app_was_given_is_passed_on() {
             let var = vars.iter().find(|(key, _)| *key == name);
             var.map(|(_, value)| OsString::from(value))
         };
-        wrap(spec(program), Some(&home), &found)
+        wrap(spec(program), false, Some(&home), &found)
     };
     let locale = if cfg!(target_os = "macos") {
         "en_US.UTF-8"

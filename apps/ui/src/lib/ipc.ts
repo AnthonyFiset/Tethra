@@ -39,7 +39,7 @@ import type { TerminalEvent } from "./generated/TerminalEvent";
 import type { TerminalEventEnvelope } from "./generated/TerminalEventEnvelope";
 import type { TestProviderResultDto } from "./generated/TestProviderResultDto";
 import type { ToolsProbeDto } from "./generated/ToolsProbeDto";
-import { getDefaultShell, getLoginShell } from "./prefs";
+import { getDefaultShell, getLoginShell, getPromptRow } from "./prefs";
 import type { UpdateInfoDto } from "./generated/UpdateInfoDto";
 import type { TransferEvent } from "./generated/TransferEvent";
 import type { TunnelDefinitionDto } from "./generated/TunnelDefinitionDto";
@@ -571,6 +571,7 @@ export function openLocalTerminal(
     cwd,
     shell: getDefaultShell() || null,
     loginShell: getLoginShell(),
+    promptRow: getPromptRow(),
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
   });

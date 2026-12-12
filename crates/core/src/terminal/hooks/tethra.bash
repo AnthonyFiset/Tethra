@@ -6,6 +6,7 @@
 #   PROMPT_COMMAND, first  133;D;<status>                a command ended
 #                          7;file://<host><path>         the directory
 #                          133;G;<branch>[;d=1]          d=1: a detached HEAD
+#   PROMPT_COMMAND, last   an empty row, where the app asks for one
 #   head of the prompt     133;A;v=2;sh=bash;bp=<0 or 1> bp: takes bracketed paste
 #   end of the prompt      133;B                         the command line starts
 #   DEBUG trap             133;C;cmdline_url=<text>[;t=1][;p=1][;late=1]
@@ -39,6 +40,9 @@ __tethra_state=1 __tethra_seen=0 __tethra_detached=0 __tethra_number=0
 __tethra_pwd= __tethra_gitdir= __tethra_gitat= __tethra_r= __tethra_opts=
 __tethra_start= __tethra_tail= __tethra_A= __tethra_B=
 __tethra_none=()
+# An empty row above a prompt: 0 never, 1 not yet, 2 from now on.
+__tethra_rows=0
+[ "${__tethra_row:-}" = 1 ] && __tethra_rows=1
 
 # The user's options, off while a function of the hook works. allexport would
 # put the key into the environment, xtrace would print it, errexit would end
@@ -313,6 +317,16 @@ __tethra_prompt_end() {
 # above. In a pane it also makes tmux write the prompt's text before the mark.
 __tethra_prompt() {
   local IFS=$' \t\n' pasted=0
+  __tethra_strip
+  # The row between two commands belongs to neither: it comes after the end of
+  # the one and before the prompt of the other. It is written here and not in
+  # PS1, where readline would count it. A program that died may have left a
+  # scroll region, and a line end on its last row would lose its first one.
+  # Behind output that does not end its line this ends it, and no more.
+  if [ "$__tethra_rows" = 2 ] && [ -z "${READLINE_LINE+x}" ] && ! __tethra_has_row; then
+    __tethra_write $'\0337\033[r\0338\n'
+  fi
+  [ "$__tethra_rows" = 0 ] || __tethra_rows=2
   if [ "${BASH_VERSINFO[0]}" -ge 5 ] || [ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" = 44 ]; then
     case $(builtin bind -v 2>/dev/null) in *'enable-bracketed-paste on'*) pasted=1 ;; esac
   fi
@@ -323,7 +337,6 @@ __tethra_prompt() {
   # pane. Behind a row that is full to the last cell it erases none.
   __tethra_in_pane && __tethra_A=$'\033[X'$__tethra_A
   __tethra_marks "133;B$__tethra_k"; __tethra_B=$'\0337\033[r\0338'$__tethra_r
-  __tethra_strip
   __tethra_state=2
   if shopt -q promptvars; then
     __tethra_start='\[${__tethra_A-}\]'
@@ -340,6 +353,33 @@ __tethra_prompt() {
   fi
   PS1=$__tethra_start${PS1-}$__tethra_tail
 }
+
+# Whether there is an empty row above the prompt without us: the prompt begins
+# with a line end, or PROMPT_COMMAND prints one. This reads them and runs
+# neither, so it can be wrong. A row it does not see coming makes two of them,
+# one that does not come makes none.
+__tethra_has_row() {
+  local text=${PS1-} word rest
+  while :; do
+    case $text in '\['*'\]'*) text=${text#*'\]'} ;; *) break ;; esac
+  done
+  case $text in '\n'* | $'\n'*) return 0 ;; esac
+  # Functions are read once for each text of the variable.
+  if [ "${PROMPT_COMMAND[*]:-}" != "${__tethra_printed-}" ]; then
+    __tethra_printed="${PROMPT_COMMAND[*]:-}" __tethra_prints=
+    __tethra_theirs "$__tethra_printed"
+    text=$__tethra_r rest=$__tethra_r$'\n'
+    while [ -n "$rest" ]; do
+      word=${rest%%[!A-Za-z0-9_]*} rest=${rest#*[!A-Za-z0-9_]}
+      [ -n "$word" ] && builtin declare -F "$word" >/dev/null && text+=$'\n'$(builtin declare -f "$word")
+    done
+    text=$'\n'${text//[$' \t']/}$'\n'
+    text=${text//\"\"/}; text=${text//\'\'/}
+    case $text in *[$'\n;&{']echo[$'\n;}']* | *[$'\n;&{']printf[\"\']'\n'[\"\'][$'\n;}']*) __tethra_prints=1 ;; esac
+  fi
+  [ -n "$__tethra_prints" ]
+}
+
 # The user's own PS1 again: for the user's commands and the programs they start.
 __tethra_strip() {
   [ -n "$__tethra_tail" ] || return 0

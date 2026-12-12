@@ -43,6 +43,7 @@ const OPTION_KEYS = ["meta", "compose", "leftMeta", "rightMeta"] as const;
 const LINK_OPENS = ["cmdClick", "click"] as const;
 const UNICODE_WIDTHS = ["legacy", "clusters"] as const;
 const METAL_LAYERS = ["above", "below"] as const;
+const BLOCK_SPACINGS = ["comfortable", "compact"] as const;
 const CLOSE_TAB_ON_EXIT = ["clean", "always", "never"] as const;
 const CLOSE_RUNNING = ["ask", "detach", "end"] as const;
 
@@ -71,6 +72,8 @@ export type LinkOpenPref = (typeof LINK_OPENS)[number];
 export type UnicodeWidthsPref = (typeof UNICODE_WIDTHS)[number];
 /** Whether the native terminal view sits above or below the web view. */
 export type MetalLayerPref = (typeof METAL_LAYERS)[number];
+/** An empty row between a command and the next prompt, or none. */
+export type BlockSpacingPref = (typeof BLOCK_SPACINGS)[number];
 /**
  * Close the tab when its shell ends: after a clean exit or when the user left
  * it, always, or never.
@@ -97,6 +100,7 @@ const KEYS = {
   copyOnSelect: "tethra.terminal.copyOnSelect",
   blocksUi: "tethra.terminal.blocksUi",
   blockStickyHeader: "tethra.terminal.blockStickyHeader",
+  blockSpacing: "tethra.terminal.blockSpacing",
   terminalEngine: "tethra.terminal.engine",
   metalLayer: "tethra.terminal.metalLayer",
   /** Read by the migration only: `bellMode` took its place. */
@@ -159,6 +163,8 @@ export const DEFAULTS = {
    */
   blocksUi: true,
   blockStickyHeader: true,
+  /** The shell leaves the row, so a tab keeps what it was opened with. */
+  blockSpacing: "comfortable" as BlockSpacingPref,
   terminalEngine: "auto" as TerminalEnginePref,
   metalLayer: "above" as MetalLayerPref,
   /** Whether `bellMode` is anything but "off"; kept for the old on/off control. */
@@ -485,6 +491,7 @@ export const PREFS = {
   // Command blocks and the command editor
   blocksUi: flag(KEYS.blocksUi, DEFAULTS.blocksUi, false),
   blockStickyHeader: flag(KEYS.blockStickyHeader, DEFAULTS.blockStickyHeader),
+  blockSpacing: choice(KEYS.blockSpacing, BLOCK_SPACINGS, DEFAULTS.blockSpacing),
   inputSuggestions: flag(KEYS.inputSuggestions, DEFAULTS.inputSuggestions),
   inputCompletionMenu: flag(KEYS.inputCompletionMenu, DEFAULTS.inputCompletionMenu),
 
@@ -1007,6 +1014,14 @@ export function getLoginShell(): boolean {
   return getPref("loginShell");
 }
 
+/**
+ * Whether a shell that starts now leaves an empty row between a command and
+ * the next prompt. The row is there to set the blocks apart: none without them.
+ */
+export function getPromptRow(): boolean {
+  return getPref("blocksUi") && getPref("blockSpacing") === "comfortable";
+}
+
 export function setLoginShell(on: boolean): void {
   setPref("loginShell", on);
 }
@@ -1065,4 +1080,5 @@ export function resetTerminalPrefs(): void {
   resetPref("closeTabOnExit");
   resetPref("closeRunning");
   resetPref("blockStickyHeader");
+  resetPref("blockSpacing");
 }
