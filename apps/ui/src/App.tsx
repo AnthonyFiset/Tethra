@@ -872,12 +872,6 @@ function Workspace({
         const bytes = decodeBase64(event.data);
         writeTerminal(sessionId, bytes);
         appendTranscript(sessionId, bytes);
-        if (event.dropped) {
-          writeTerminalMessage(
-            sessionId,
-            "\x1b[33mSome output was dropped because rendering fell behind.\x1b[0m",
-          );
-        }
       } else if (event.kind === "block") {
         reattachSeeds.current.get(sessionId)?.noteShellMark();
         const exitRaw = event as {
