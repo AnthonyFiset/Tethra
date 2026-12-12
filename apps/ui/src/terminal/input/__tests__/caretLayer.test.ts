@@ -132,3 +132,18 @@ test("what is not a command line has no parts", () => {
   layer.draw({ text: "ls -v", caret: 5, suggestion: "", command: false });
   assert.deepEqual(element.look(), ["text:ls -v", "text| "]);
 });
+
+test("a cursor that has moved is a new one, which begins lit", () => {
+  const element = new Element();
+  const layer = new CaretLayer(element as unknown as HTMLElement, element as unknown as HTMLElement);
+  const cursor = () => element.children.find(({ className }) => className === "tin-caret");
+  const draw = (text: string, caret: number) =>
+    layer.draw({ text, caret, suggestion: "", command: true });
+  draw("ls", 2);
+  const first = cursor();
+  draw("lsof", 4);
+  const second = cursor();
+  assert.ok(first && second && second !== first, "at the end it always stands on a blank");
+  draw("lsof", 4);
+  assert.equal(cursor(), second, "it has not moved");
+});
