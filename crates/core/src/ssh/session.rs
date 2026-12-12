@@ -1,6 +1,7 @@
 //! Session manager: connect, authenticate, open PTY / exec / SFTP.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::future::poll_fn;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -239,7 +240,7 @@ impl PtyExec {
             let place = tokio::time::timeout(limit, link.next_place()).await;
             let place = place.map_err(|_elapsed| timed_out())??;
             let left = limit.saturating_sub(started.elapsed());
-            exec_on(link, place, command, left, left)
+            exec_on(link, place, command, &[], left, left)
                 .await
                 .map_err(Error::from)?
         };
@@ -664,6 +665,17 @@ impl SessionManager {
         self.exec_within(host_id, cmd, EXEC_LIMIT).await
     }
 
+    /// [`exec`](Self::exec) for a command that reads `input`. Everybody on the
+    /// host can see what a command is called with; nobody sees its input.
+    pub async fn exec_with_input(
+        &self,
+        host_id: Uuid,
+        cmd: &str,
+        input: &[u8],
+    ) -> Result<ExecResult> {
+        self.run(host_id, cmd, input, EXEC_LIMIT).await
+    }
+
     /// Run a command on a host and collect what it prints. Gives up after
     /// `limit`, and before that on a command that has printed more than 16 MB.
     ///
@@ -682,6 +694,16 @@ impl SessionManager {
         cmd: &str,
         limit: Duration,
     ) -> Result<ExecResult> {
+        self.run(host_id, cmd, &[], limit).await
+    }
+
+    async fn run(
+        &self,
+        host_id: Uuid,
+        cmd: &str,
+        input: &[u8],
+        limit: Duration,
+    ) -> Result<ExecResult> {
         let run = async {
             self.gate
                 .approve(&Action::Exec {
@@ -695,7 +717,7 @@ impl SessionManager {
             let mut turn = None;
             let before = self.links.so_far(host_id);
             let mut host = self.hosts.get(host_id).await?;
-            let open = self.exec_on_open(&host, cmd, clock.left(), &mut turn);
+            let open = self.exec_on_open(&host, cmd, input, clock.left(), &mut turn);
             if let Some(outcome) = open.await {
                 return outcome;
             }
@@ -715,7 +737,7 @@ impl SessionManager {
             turn = Some(tried);
             if look_again {
                 host = self.hosts.get(host_id).await?;
-                let open = self.exec_on_open(&host, cmd, clock.left(), &mut turn);
+                let open = self.exec_on_open(&host, cmd, input, clock.left(), &mut turn);
                 if let Some(outcome) = open.await {
                     return outcome;
                 }
@@ -732,7 +754,7 @@ impl SessionManager {
             self.links.keep(host_id, &link);
             drop(turn);
             let left = clock.left();
-            exec_on(link, place, cmd, left, left)
+            exec_on(link, place, cmd, input, left, left)
                 .await
                 .map_err(Error::from)?
         };
@@ -748,6 +770,7 @@ impl SessionManager {
         &self,
         host: &Host,
         cmd: &str,
+        input: &[u8],
         limit: Duration,
         turn: &mut Option<tokio::sync::MutexGuard<'_, Tried>>,
     ) -> Option<Result<ExecResult>> {
@@ -758,7 +781,7 @@ impl SessionManager {
             turn.take();
             let left = limit.saturating_sub(started.elapsed());
             let open_limit = ANSWER_LIMIT.min(left);
-            match exec_on(Arc::clone(&link), place, cmd, open_limit, left).await {
+            match exec_on(Arc::clone(&link), place, cmd, input, open_limit, left).await {
                 Ok(outcome) => return Some(outcome),
                 Err(NotStarted::Refused(_)) if beside_terminal => {
                     self.links.allows_one_channel(host.id);
@@ -1022,7 +1045,7 @@ const ANSWER_MAX: usize = 16 << 20;
 
 /// Read what a remote command prints until its channel ends, or until it has
 /// printed more than [`ANSWER_MAX`] bytes, which is an error.
-async fn collect_exec(channel: &mut Channel<russh::client::Msg>) -> Result<ExecResult> {
+async fn collect_exec(channel: &mut ChannelReadHalf) -> Result<ExecResult> {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut exit_code = None;
@@ -1079,8 +1102,9 @@ fn timed_out() -> Error {
 }
 
 /// Run `command` on a channel of its own on `link`, for at most `limit`, of
-/// which opening the channel may take `open_limit`. A command that prints more
-/// than [`ANSWER_MAX`] fails before that.
+/// which opening the channel may take `open_limit`. It is sent `input`, unless
+/// that is empty. A command that prints more than [`ANSWER_MAX`] fails before
+/// its time is up.
 ///
 /// A server allows only so many channels on a connection, so each one opened
 /// here has to be closed, also one the server grants only after the caller has
@@ -1091,11 +1115,12 @@ async fn exec_on(
     link: Arc<Link>,
     place: OwnedSemaphorePermit,
     command: &str,
+    input: &[u8],
     open_limit: Duration,
     limit: Duration,
 ) -> std::result::Result<Result<ExecResult>, NotStarted> {
     let started = Instant::now();
-    let command = command.to_owned();
+    let (command, input) = (command.to_owned(), Bytes::copy_from_slice(input));
     let (opened, open) = oneshot::channel();
     // The command starts on the caller's word, and the caller gives it only
     // for a channel that opened in time. One that gave up may already be
@@ -1103,8 +1128,8 @@ async fn exec_on(
     let (go, told_to_go) = oneshot::channel::<()>();
     let (mut caller, answer) = oneshot::channel();
     tokio::spawn(async move {
-        let mut channel = match link.session.channel_open_session().await {
-            Ok(channel) => channel,
+        let (mut output, channel) = match link.session.channel_open_session().await {
+            Ok(channel) => channel.split(),
             Err(err) => {
                 let _ = opened.send(Err(err));
                 return;
@@ -1118,14 +1143,18 @@ async fn exec_on(
                 () = caller.closed() => None,
                 outcome = async {
                     channel.exec(true, command).await?;
-                    collect_exec(&mut channel).await
+                    // A host may take no more input until its output has been
+                    // taken in, so neither waits for the other.
+                    tokio::select! {
+                        outcome = collect_exec(&mut output) => outcome,
+                        never = send_all(&channel, input) => match never {},
+                    }
                 } => Some(outcome),
             };
         }
         // Nobody reads the output any more. Should the server go on sending,
         // the connection must not wait for a reader. Closing a channel the
         // server has closed already does nothing.
-        let (output, channel) = channel.split();
         drop(output);
         // The close gets in line before the answer is out: whoever has that
         // may ask the next thing at once, of a server that has no room for it
@@ -1158,6 +1187,16 @@ async fn exec_on(
         Ok(Err(_gone)) => Err(Error::SessionClosed),
         Err(_elapsed) => Err(timed_out()),
     })
+}
+
+/// Send a command its input, and that there is no more. The command may end
+/// before it has read all that, and what it prints says how it went. So this
+/// never ends.
+async fn send_all(channel: &ChannelWriteHalf<russh::client::Msg>, input: Bytes) -> Infallible {
+    if !input.is_empty() && channel.data_bytes(input).await.is_ok() {
+        let _ = channel.eof().await;
+    }
+    std::future::pending().await
 }
 
 /// How long what was typed before a terminal is closed may take to leave.
@@ -1459,7 +1498,7 @@ async fn mux_has_session(
         loop {
             let place = link.next_place().await?;
             let (open_limit, limit) = (MUX_CHANNEL_LIMIT, MUX_ANSWER_LIMIT);
-            match exec_on(Arc::clone(link), place, &command, open_limit, limit).await {
+            match exec_on(Arc::clone(link), place, &command, &[], open_limit, limit).await {
                 Ok(Ok(result)) => {
                     return Ok(match result.exit_code {
                         0 => Some(true),

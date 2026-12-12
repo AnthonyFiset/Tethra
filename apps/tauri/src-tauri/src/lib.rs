@@ -544,6 +544,7 @@ async fn vault_create(
         .create(&secret, enable_recovery)
         .await
         .map_err(redacted_error)?;
+    state.manager.set_locked(false);
     let dto = VaultStatusDto::from(&status);
     let _ = app.emit("vault-status", dto.clone());
     sync::wire_vault_auth(&state).await;
@@ -563,6 +564,7 @@ async fn vault_unlock(
         .unlock(&secret)
         .await
         .map_err(redacted_error)?;
+    state.manager.set_locked(false);
     let dto = VaultStatusDto::from(&status);
     let _ = app.emit("vault-status", dto.clone());
     sync::wire_vault_auth(&state).await;
@@ -583,6 +585,7 @@ async fn vault_recover(
         .recover_with_new_password(&secret)
         .await
         .map_err(redacted_error)?;
+    state.manager.set_locked(false);
     let dto = VaultStatusDto::from(&status);
     let _ = app.emit("vault-status", dto.clone());
     sync::wire_vault_auth(&state).await;
@@ -606,6 +609,8 @@ async fn vault_change_password(
         )
         .await
         .map_err(redacted_error)?;
+    // It takes the old password, and leaves the vault unlocked whatever it was.
+    state.manager.set_locked(false);
     if let Some(previous) = previous.as_ref() {
         sync::publish_rekey_if_configured(&state, previous).await?;
     }
@@ -1157,6 +1162,7 @@ async fn delete_host(app: AppHandle, state: State<'_, AppState>, id: String) -> 
         .delete_host(host_id)
         .await
         .map_err(redacted_error)?;
+    state.manager.drain_pool(Some(host_id)).await;
     sync::schedule_background_sync(app, &state);
     Ok(())
 }
@@ -1264,14 +1270,21 @@ async fn open_terminal(
             .native_terminal
             .set_multiplexed(session_id, mux_session.is_some());
     }
-    tauri::async_runtime::spawn(output_pump::forward_output(
+    let pump = output_pump::forward_output(
         session_id,
         opened.output,
+        Some(opened.end),
         // No shell is given a mark key, so its marks are not trusted.
         None,
         app,
         Arc::clone(&state.native_terminal),
-    ));
+    );
+    let sessions = Arc::clone(&state.sessions);
+    tauri::async_runtime::spawn(async move {
+        pump.await;
+        // Its tab may stay, but there is no terminal behind it any more.
+        sessions.lock().await.remove(&session_id);
+    });
     Ok(OpenTerminalResultDto {
         session_id: session_id.to_string(),
         agent_forward: opened.agent_forward.as_str().into(),
@@ -1321,10 +1334,11 @@ async fn open_local_terminal(
         .await
         .map_err(redacted_error)?;
 
-    let (handle, receiver) = state
+    let (mut handle, receiver) = state
         .local_pty
         .spawn(spec, platform::PtySize::new(cols, rows))
         .map_err(|error| error.to_string())?;
+    let end = handle.take_end();
     let session_id = Uuid::now_v7();
     state.local_sessions.lock().await.insert(session_id, handle);
     if native_engine.unwrap_or(false) && terminal_metal::is_available() {
@@ -1335,14 +1349,21 @@ async fn open_local_terminal(
             native_config.unwrap_or_default(),
         );
     }
-    tauri::async_runtime::spawn(output_pump::forward_output(
+    let pump = output_pump::forward_output(
         session_id,
         receiver,
+        end,
         // No shell is given a mark key, so its marks are not trusted.
         None,
         app,
         Arc::clone(&state.native_terminal),
-    ));
+    );
+    let sessions = Arc::clone(&state.local_sessions);
+    tauri::async_runtime::spawn(async move {
+        pump.await;
+        // Its tab may stay, but there is no terminal behind it any more.
+        sessions.lock().await.remove(&session_id);
+    });
     Ok(session_id.to_string())
 }
 
@@ -1386,15 +1407,16 @@ async fn close_terminal(state: State<'_, AppState>, session_id: String) -> Resul
     let session_id = parse_uuid(&session_id, "session")?;
     state.native_terminal.dispose_session(session_id);
     tunnel::stop_session_tunnels(&state, session_id).await;
-    if let Some(handle) = state.sessions.lock().await.remove(&session_id) {
+    // Every key of every terminal waits for this map, and a close can take a
+    // second.
+    let handle = state.sessions.lock().await.remove(&session_id);
+    if let Some(handle) = handle {
         return handle.close().await.map_err(redacted_error);
     }
-    let handle = state
-        .local_sessions
-        .lock()
-        .await
-        .remove(&session_id)
-        .ok_or_else(|| "terminal session not found".to_string())?;
+    let Some(handle) = state.local_sessions.lock().await.remove(&session_id) else {
+        // It has ended by itself.
+        return Ok(());
+    };
     tokio::task::spawn_blocking(move || handle.close())
         .await
         .map_err(|error| error.to_string())?
@@ -1418,7 +1440,10 @@ fn open_external(url: String) -> Result<(), String> {
 }
 
 async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto, String> {
-    // The keys go first. To close a session is to wait for its host, and a
+    // First of all: from here on nothing reaches a host, not even on a
+    // connection that is open, and a terminal that closes leaves none behind.
+    state.manager.set_locked(true);
+    // Then the keys go. To close a session is to wait for its host, and a
     // host that takes nothing in would keep the vault open.
     let locked = state.repo.vault().lock().await;
     let sessions = {
@@ -1431,6 +1456,7 @@ async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto,
     }
     sftp::close_all_sftp(state).await;
     tunnel::close_all_tunnels(state).await;
+    state.manager.drain_pool(None).await;
     state.prompts.clear().await;
     locked.map_err(redacted_error)?;
     let status = state.repo.vault().status().await.map_err(redacted_error)?;
@@ -1567,7 +1593,7 @@ pub fn run() {
             app.manage(AppState {
                 paths: Arc::clone(&paths) as Arc<dyn platform::AppPaths>,
                 repo: Arc::clone(&repo),
-                manager,
+                manager: Arc::clone(&manager),
                 sessions: Arc::clone(&sessions),
                 local_pty,
                 local_sessions,
@@ -1616,6 +1642,7 @@ pub fn run() {
             // Periodic idle-lock watcher.
             let idle_app = app_handle.clone();
             let idle_vault = Arc::clone(&vault);
+            let idle_manager = Arc::clone(&manager);
             let idle_sessions = Arc::clone(&sessions);
             let idle_native = Arc::clone(&native_terminal);
             let idle_sftp_sessions = Arc::clone(&sftp_sessions);
@@ -1631,6 +1658,12 @@ pub fn run() {
                         continue;
                     }
                     // Vault auto-locked via idle timeout inside status/is_unlocked.
+                    idle_manager.set_locked(true);
+                    if idle_vault.is_unlocked().await.unwrap_or(false) {
+                        // Unlocked in between, and the word of that came first.
+                        idle_manager.set_locked(false);
+                        continue;
+                    }
                     let sessions = {
                         let mut guard = idle_sessions.lock().await;
                         std::mem::take(&mut *guard)
@@ -1664,6 +1697,7 @@ pub fn run() {
                         live.handle.stop().await;
                     }
                     idle_session_hosts.lock().await.clear();
+                    idle_manager.drain_pool(None).await;
                     if had_sessions || had_sftp || had_tunnels {
                         idle_prompts.clear().await;
                         let status = idle_vault.status().await.unwrap_or(VaultStatus {
@@ -1684,6 +1718,7 @@ pub fn run() {
             {
                 let power_app = app_handle.clone();
                 let power_vault = Arc::clone(&vault);
+                let power_manager = Arc::clone(&manager);
                 let power_sessions = Arc::clone(&sessions);
                 let power_native = Arc::clone(&native_terminal);
                 let power_sftp_sessions = Arc::clone(&sftp_sessions);
@@ -1699,6 +1734,7 @@ pub fn run() {
                         ) {
                             let app = power_app.clone();
                             let vault = Arc::clone(&power_vault);
+                            let manager = Arc::clone(&power_manager);
                             let sessions = Arc::clone(&power_sessions);
                             let native = Arc::clone(&power_native);
                             let sftp_sessions = Arc::clone(&power_sftp_sessions);
@@ -1707,7 +1743,8 @@ pub fn run() {
                             let session_hosts = Arc::clone(&power_session_hosts);
                             let prompts = Arc::clone(&power_prompts);
                             tauri::async_runtime::block_on(async move {
-                                // The keys go first, as in `lock_vault`.
+                                // In the order of `lock_vault`.
+                                manager.set_locked(true);
                                 let _ = vault.lock().await;
                                 let taken = {
                                     let mut guard = sessions.lock().await;
@@ -1738,6 +1775,7 @@ pub fn run() {
                                     live.handle.stop().await;
                                 }
                                 session_hosts.lock().await.clear();
+                                manager.drain_pool(None).await;
                                 prompts.clear().await;
                                 if let Ok(status) = vault.status().await {
                                     let _ = app.emit("vault-status", VaultStatusDto::from(&status));

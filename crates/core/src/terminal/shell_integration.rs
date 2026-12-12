@@ -634,11 +634,11 @@ TETHRA_TMUX_EOF
 {attach}
   # Sessions from builds that predate the OSC passthrough emitter can never
   # show block chrome again — replace them once; stamped sessions are kept.
-  if tmux -L tethra has-session -t '{name}' 2>/dev/null; then
-    _iv=$(tmux -L tethra show-options -qv -t '{name}' @tethra_iv 2>/dev/null)
+  if tmux -L tethra has-session -t '={name}' 2>/dev/null; then
+    _iv=$(tmux -L tethra show-options -qv -t '={name}:' @tethra_iv 2>/dev/null)
     case "$_iv" in
       {iv}) ;;
-      *) tmux -L tethra kill-session -t '{name}' 2>/dev/null || true ;;
+      *) tmux -L tethra kill-session -t '={name}' 2>/dev/null || true ;;
     esac
   fi
   # -u: the app's terminal is UTF-8 whatever locale the host has. Without it
@@ -847,7 +847,7 @@ mod tests {
         // Every created session stamps itself from inside its first pane.
         assert!(cmd.contains(&format!("@tethra_iv {TMUX_INTEGRATION_VERSION}")));
         // Attaching to a pre-passthrough session replaces it.
-        assert!(cmd.contains("kill-session -t 'tethra-test1'"));
+        assert!(cmd.contains("kill-session -t '=tethra-test1'"));
         assert!(cmd.contains(&format!("{TMUX_INTEGRATION_VERSION}) ;;")));
         // Client attached from shell birth so first-prompt marks arrive, and
         // the conf boots the server when none is running (fresh host).
@@ -1103,11 +1103,11 @@ tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L 
         let cmd = ssh_persistent_wrapper_command("tethra-test1");
         assert!(cmd.contains(
             r#"
-  if tmux -L tethra has-session -t 'tethra-test1' 2>/dev/null; then
-    _iv=$(tmux -L tethra show-options -qv -t 'tethra-test1' @tethra_iv 2>/dev/null)
+  if tmux -L tethra has-session -t '=tethra-test1' 2>/dev/null; then
+    _iv=$(tmux -L tethra show-options -qv -t '=tethra-test1:' @tethra_iv 2>/dev/null)
     case "$_iv" in
       4) ;;
-      *) tmux -L tethra kill-session -t 'tethra-test1' 2>/dev/null || true ;;
+      *) tmux -L tethra kill-session -t '=tethra-test1' 2>/dev/null || true ;;
     esac
   fi
 "#

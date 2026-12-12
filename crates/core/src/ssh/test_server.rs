@@ -36,7 +36,7 @@ use russh::server::{Auth, ChannelOpenHandle, Config, Handle, Handler, Msg, Sessi
 use russh::{Channel, ChannelId, ChannelOpenFailure, ChannelWriteHalf, Disconnect, Pty, Sig};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::sync::{Mutex, Notify, oneshot, watch};
+use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 
 use super::{HostStore, InMemoryHostStore, SessionManager, StaticAuthProvider};
 use crate::model::Host;
@@ -555,8 +555,12 @@ enum Kind {
     Fresh(ChannelWriteHalf<Msg>),
     /// Asked for a terminal: echoes its input.
     Terminal,
-    /// Runs a command; dropping the sender stops it.
-    Command { _stop: oneshot::Sender<()> },
+    /// Runs a command; dropping `_stop` stops it. `input` takes what the
+    /// client sends it, and dropping that says that there is no more.
+    Command {
+        _stop: oneshot::Sender<()>,
+        input: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    },
 }
 
 struct Connection {
@@ -663,7 +667,11 @@ impl Handler for Connection {
         }
 
         let (stop, stopped) = oneshot::channel();
-        let kind = Kind::Command { _stop: stop };
+        let (input, mut to_read) = mpsc::unbounded_channel::<Vec<u8>>();
+        let kind = Kind::Command {
+            _stop: stop,
+            input: Some(input),
+        };
         let Some(Kind::Fresh(output)) = self.channels.insert(channel, kind) else {
             return Ok(());
         };
@@ -686,11 +694,17 @@ impl Handler for Connection {
                     .env("HOME", &home)
                     .env("TMUX_TMPDIR", &home)
                     .env_remove("TMUX")
-                    .stdin(Stdio::null())
+                    .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true)
                     .spawn()?;
+                let mut stdin = command.stdin.take().expect("a pipe was asked for");
+                tokio::spawn(async move {
+                    while let Some(data) = to_read.recv().await
+                        && stdin.write_all(&data).await.is_ok()
+                    {}
+                });
                 let stdout = command.stdout.take().expect("a pipe was asked for");
                 let stderr = command.stderr.take().expect("a pipe was asked for");
                 tokio::join!(
@@ -725,9 +739,28 @@ impl Handler for Connection {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        if matches!(self.channels.get(&channel), Some(Kind::Terminal)) {
-            self.seen.typed.lock().await.extend_from_slice(data);
-            session.data(channel, data.to_vec())?;
+        match self.channels.get(&channel) {
+            Some(Kind::Terminal) => {
+                self.seen.typed.lock().await.extend_from_slice(data);
+                session.data(channel, data.to_vec())?;
+            }
+            Some(Kind::Command {
+                input: Some(input), ..
+            }) => {
+                let _ = input.send(data.to_vec());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(Kind::Command { input, .. }) = self.channels.get_mut(&channel) {
+            *input = None;
         }
         Ok(())
     }

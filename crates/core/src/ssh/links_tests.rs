@@ -112,6 +112,29 @@ async fn a_host_that_allows_one_channel_is_asked_on_another_connection() {
     still_echoes(&mut pty, "still here").await;
 }
 
+/// The keys of a project reach a host as the input of a command.
+#[tokio::test]
+async fn a_command_reads_its_input_beside_a_terminal() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let _pty = open(&manager, host_id).await;
+    // More than a host takes in before somebody reads what it prints.
+    let mut input: Vec<u8> = (0..4 << 20).map(|n| (n % 251) as u8).collect();
+    input.extend_from_slice("\r\n\0 \u{1b}]0;x\u{7} e\u{301} \u{4f60}".as_bytes());
+
+    let copied = manager.exec_with_input(host_id, "cat", &input).await;
+    assert!(copied.expect("cat").stdout == input);
+    // One that does not read it, and one that gets none.
+    let ended = manager.exec_with_input(host_id, "exit 3", &input).await;
+    assert_eq!(ended.expect("exit 3").exit_code, 3);
+    let alone = manager.exec_with_input(host_id, "echo out", &[]).await;
+    assert_eq!(alone.expect("echo").stdout, b"out\n");
+
+    assert_eq!(server.seen().logins(), 1);
+    let commands = server.seen().commands().await;
+    assert_eq!(commands[1..], ["cat", "exit 3", "echo out"]);
+}
+
 /// When the vault is unlocked, several things are asked of a host at once.
 /// None of them waits for another to be over.
 #[tokio::test]
@@ -630,6 +653,10 @@ async fn nobody_reaches_a_host_while_the_vault_is_locked() {
 
     let refused = [
         ("a command", manager.exec(host_id, "echo in").await.err()),
+        (
+            "a command with input",
+            manager.exec_with_input(host_id, "cat", b"in").await.err(),
+        ),
         (
             "a command beside a terminal",
             side.exec("echo in", LIMIT).await.err(),
