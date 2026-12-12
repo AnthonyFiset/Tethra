@@ -1481,6 +1481,8 @@ pub fn run() {
             app.set_menu(app_menu::build(app)?)?;
             app_menu::wire_menu_events(app.handle());
             webview_chrome::harden_all_webviews(app.handle());
+            #[cfg(target_os = "macos")]
+            terminal_metal::key_repeat::register();
             #[cfg(all(debug_assertions, feature = "dev-profile"))]
             let paths = dev_profile::paths();
             #[cfg(not(all(debug_assertions, feature = "dev-profile")))]

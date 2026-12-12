@@ -68,12 +68,15 @@ objc2-core-text = { version = "0.3", features = [
 objc2-foundation = { version = "0.3", features = [
     "NSArray",
     "NSAttributedString",
+    "NSDictionary",
     "NSGeometry",
     "NSNotification",
     "NSObject",
     "NSRange",
     "NSString",
     "NSThread",
+    "NSUserDefaults",
+    "NSValue",
 ] }
 objc2-metal = { version = "0.3", features = [
     "MTLBuffer",

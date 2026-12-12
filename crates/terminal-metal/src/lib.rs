@@ -11,6 +11,7 @@
 //! - `text_colors`: which color a character is drawn in, so that it can be read.
 //! - `fonts` (macOS): JetBrains Mono, which comes with the crate, and the fonts
 //!   of the system, with the cell they are drawn in.
+//! - `key_repeat` (macOS): a key that is held repeats, in the whole app.
 //! - `atlas` (macOS): CoreText + CoreGraphics Retina glyph rasterizer and
 //!   dynamic texture atlas (grayscale text + BGRA color emoji + font fallback).
 //! - `renderer` (macOS): Metal GPU instanced cell/glyph/box-drawing renderer
@@ -38,6 +39,8 @@ mod atlas;
 pub mod dev_harness;
 #[cfg(target_os = "macos")]
 mod fonts;
+#[cfg(target_os = "macos")]
+pub mod key_repeat;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
