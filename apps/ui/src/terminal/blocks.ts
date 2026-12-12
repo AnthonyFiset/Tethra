@@ -990,18 +990,14 @@ function align(terminal: Terminal, tracker: BlockTracker, next: number): void {
     let want: number | null = below !== null && known ? rowAbove(grid, below, known) : null;
     const reading = (from: number | null): number | null =>
       from !== null && (from >= baseY || from === at) ? readsAt(grid, block, from) : null;
+    // Where tmux drew, the text between the two counts for more than the rows:
+    // another command, or an output, can read like this one at that distance.
+    const other: number | null =
+      below !== null && tracker.redrawn ? rowByText(grid, block, below, baseY) : null;
+    const anew: boolean = other !== null && other !== want && reading(other) !== null;
+    if (anew) want = other;
     let row: number | null = want;
     let end: number | null = reading(want);
-    let anew = false;
-    if (end === null && below !== null && tracker.redrawn) {
-      const other = rowByText(grid, block, below, baseY);
-      const last = reading(other);
-      if (last !== null) {
-        row = want = other;
-        end = last;
-        anew = true;
-      }
-    }
     const eaten: number =
       end === null && want !== null && i === tracker.blocks.length - 1
         ? rowsEaten(terminal, grid, tracker, want, next)
