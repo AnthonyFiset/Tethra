@@ -557,9 +557,9 @@ function Workspace({
 
   useEffect(() => {
     if (!status.unlocked) {
-      const closing = tabsRef.current.filter(
-        (tab) => tab.kind === "terminal" || tab.kind === "local",
-      );
+      // Local shells live on behind the lock screen. Their tabs stay, and so
+      // do their terminals: nothing would give them new ones.
+      const closing = tabsRef.current.filter((tab) => tab.kind === "terminal");
       void (async () => {
         for (const tab of closing) {
           if (tab.projectId) {
