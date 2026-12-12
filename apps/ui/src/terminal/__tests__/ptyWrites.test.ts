@@ -9,8 +9,9 @@
 // recorded with the route it took:
 //   "user"   the session's onInput callback (keys and xterm's own replies);
 //            the app drops these at the IPC layer while an insert is in flight
-//   "forced" sendTerminalInput(..., { force: true }) (paste and insert bodies),
-//            seen as the echo of the mock backend
+//   "forced" a body the app sends itself (paste, insert), seen as the echo of
+//            the mock backend. That it carries the mark which gets it past the
+//            held-off input is checked in inputLane.test.ts.
 //   "focus"  the terminal was given keyboard focus back
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
@@ -19,6 +20,9 @@ import type { Terminal } from "@xterm/xterm";
 import * as ipc from "../../lib/ipc";
 import { bindInjectGates, injectShellText } from "../inject";
 import { createInputLane, getInputLane } from "../inputLane";
+import { getNotices, subscribeNotices } from "../notices";
+import { answerPasteQuestion, getPasteQuestion } from "../paste";
+import { applyPromptEvent } from "../promptState";
 import {
   blurAllTerminals,
   createTerminal,
@@ -215,18 +219,24 @@ test("a multi-line paste is wrapped once when the program asked for bracketed pa
   assert.deepEqual(log, [["forced", `${ESC}[200~a\rb\rc${ESC}[201~`]]);
 });
 
-test("without bracketed paste a multi-line paste goes out as lines ending in CR", async (t) => {
+test("without bracketed paste a multi-line paste asks first, then goes out as lines ending in CR, the last one without", async (t) => {
   const { sessionId, log } = await openSession(t);
-  await pasteTerminalText(sessionId, "a\r\nb\nc");
+  const pasted = pasteTerminalText(sessionId, "a\r\nb\nc\n");
+  await settled();
+  assert.deepEqual(log, [], "nothing is written while the question is open");
+
+  const question = getPasteQuestion(sessionId);
+  assert.ok(question, "the user is asked");
+  answerPasteQuestion(sessionId, question.id, { go: true });
+  assert.equal(await pasted, true);
+  // Each line break is an Enter. The last line is left for the user's own.
   assert.deepEqual(log, [["forced", "a\rb\rc"]]);
 });
 
 test("a paste larger than one chunk goes out as 4096-byte pieces, in order", async (t) => {
   const { sessionId, log } = await openSession(t);
   const text = Array.from({ length: 10_000 }, (_, i) => String.fromCharCode(97 + (i % 26))).join("");
-  const pasted = pasteTerminalText(sessionId, text);
-  await advance(t, 10); // the pause between pieces
-  await pasted;
+  await pasteTerminalText(sessionId, text);
 
   assert.deepEqual(
     log.map(([via]) => via),
@@ -238,6 +248,53 @@ test("a paste larger than one chunk goes out as 4096-byte pieces, in order", asy
     [4096, 4096, 1808],
   );
   assert.equal(pieces.join(""), text);
+});
+
+test("Esc in the terminal stops a paste that is still being sent, and is not typed into the program", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  await output(t, terminal, `${ESC}[?2004h`);
+  const handle = keyHandler(terminal);
+  const press = (init: Parameters<typeof keydown>[0]): { taken: boolean; prevented: number } => {
+    let prevented = 0;
+    const event = { ...keydown(init), preventDefault: () => prevented++ } as unknown as KeyboardEvent;
+    return { taken: !handle(event), prevented };
+  };
+
+  // With nothing on its way, Esc is the program's key.
+  assert.deepEqual(press({ key: "Escape" }), { taken: false, prevented: 0 });
+
+  // Esc is pressed as soon as the paste says it has begun.
+  const pressed: { taken: boolean; prevented: number }[] = [];
+  const unsubscribe = subscribeNotices(() => {
+    if (pressed.length > 0 || !getNotices(sessionId).some((notice) => notice.key === "paste-progress")) return;
+    // With a modifier it is some other chord, and the paste goes on.
+    pressed.push(press({ key: "Escape", shiftKey: true }), press({ key: "Escape" }), press({ key: "Escape" }));
+  });
+  t.after(unsubscribe);
+
+  const text = "x".repeat(1.5 * 1024 * 1024);
+  const pasted = pasteTerminalText(sessionId, text);
+  await settled();
+  const question = getPasteQuestion(sessionId);
+  assert.ok(question, "a paste of this size asks first");
+  answerPasteQuestion(sessionId, question.id, { go: true });
+
+  assert.equal(await pasted, false, "the paste reports that it was not sent");
+  assert.deepEqual(pressed, [
+    { taken: false, prevented: 0 },
+    { taken: true, prevented: 1 },
+    // Until the paste has ended, a second Esc is still about the paste.
+    { taken: true, prevented: 1 },
+  ]);
+
+  const sent = log.map((write) => write[1] ?? "").join("");
+  assert.equal(log.every(([via]) => via === "forced"), true, "no Esc was typed into the program");
+  // What had been handed over is closed properly: the program is told that the paste ended.
+  assert.equal(sent, `${ESC}[200~${"x".repeat(64 * 4096 - 6)}${ESC}[201~`);
+  assert.deepEqual(getNotices(sessionId), []);
+
+  // Afterwards Esc is an ordinary key again.
+  assert.deepEqual(press({ key: "Escape" }), { taken: false, prevented: 0 });
 });
 
 test("Insert clears the line, clears it again with the command, then returns focus", async (t) => {
@@ -266,8 +323,10 @@ test("Insert with run ends the command with a line feed", async (t) => {
   assert.deepEqual(log, [["forced", CTRL_U], ["forced", `${CTRL_U}ls -la\n`], ["focus"]]);
 });
 
-test("a multi-line insert is wrapped in paste markers", async (t) => {
-  const { sessionId, log } = await openSession(t);
+test("a multi-line insert is wrapped in paste markers for a shell that said it takes them", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  await output(t, terminal, `${ESC}[?2004h`);
+  applyPromptEvent(sessionId, { phase: "promptStart", integration: { bracketed_paste: true } });
   injectShellText(sessionId, "for f in *\ndo echo $f\ndone\n", { run: false });
   await advance(t, 80);
   assert.deepEqual(log, [
@@ -332,7 +391,7 @@ test("an insert is written through the lane registered for its session", async (
   const viaLane: string[] = [];
   const lane = createInputLane(sessionId, {
     user: () => undefined,
-    forced: (bytes) => {
+    send: (_sessionId, bytes) => {
       viaLane.push(decoder.decode(bytes));
       return Promise.resolve();
     },
@@ -352,17 +411,17 @@ test("a terminal's lane goes when the terminal is disposed", async (t) => {
   assert.equal(getInputLane(sessionId), undefined);
 });
 
-test("an insert into a session without an xterm terminal is still written, forced", async (t) => {
+test("an insert into a session without an xterm terminal is still written", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: (clock += 100_000) });
   const sessionId = "pty-writes-no-xterm";
-  const forced: string[] = [];
+  const bodies: string[] = [];
   const unlisten = await ipc.onTerminalEvent((id, event) => {
-    if (id === sessionId && event.kind === "data") forced.push(atob(event.data));
+    if (id === sessionId && event.kind === "data") bodies.push(atob(event.data));
   });
   t.after(unlisten);
   assert.equal(getInputLane(sessionId), undefined);
 
   injectShellText(sessionId, "echo hi", { clearLine: false });
   await settled();
-  assert.deepEqual(forced, ["echo hi"]);
+  assert.deepEqual(bodies, ["echo hi"]);
 });

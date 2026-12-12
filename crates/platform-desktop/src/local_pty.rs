@@ -151,7 +151,28 @@ fn spawn_worker(
         .map_err(local_error)
 }
 
+/// A session's input goes through the queue of the thread that owns the
+/// terminal, whoever sends it.
+struct DesktopLocalPtyInput(std_mpsc::Sender<Command>);
+
+impl platform::LocalPtyInput for DesktopLocalPtyInput {
+    fn write(&self, data: Vec<u8>) -> Result<()> {
+        request(&self.0, |reply| Command::Write(data, reply))
+    }
+
+    fn resize(&self, size: PtySize) -> Result<()> {
+        let (reply, _) = std_mpsc::channel();
+        self.0
+            .send(Command::Resize(size, reply))
+            .map_err(|_| PlatformError::LocalPty("local terminal closed".into()))
+    }
+}
+
 impl LocalPtySession for DesktopLocalPtySession {
+    fn input(&self) -> Option<Box<dyn platform::LocalPtyInput>> {
+        Some(Box::new(DesktopLocalPtyInput(self.commands.clone())))
+    }
+
     fn write(&mut self, data: &[u8]) -> Result<()> {
         request(&self.commands, |reply| Command::Write(data.to_vec(), reply))
     }
@@ -275,6 +296,42 @@ mod tests {
         let local = DesktopLocalPty;
         assert!(local.is_available());
         assert!(local.default_shell().is_some());
+    }
+
+    /// Input goes in beside the session, in order, and does not keep it open.
+    #[cfg(unix)]
+    #[test]
+    fn input_does_not_need_the_session() {
+        let spec = ShellSpec {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                "stty raw -echo; echo ready; head -c 6; \
+                 until [ \"$(stty size)\" = '43 101' ]; do sleep 0.05; done; \
+                 echo sized; cat"
+                    .into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        };
+        let (mut session, mut output) = DesktopLocalPty
+            .spawn(spec, PtySize::new(80, 24))
+            .expect("spawn");
+        // What is typed before this would be echoed.
+        let first = output.blocking_recv().expect("output");
+        assert!(first.starts_with(b"ready"), "{first:?}");
+
+        let input = session.input().expect("input");
+        drop(session.input());
+        input.write(b"abc".to_vec()).expect("write");
+        input.resize(PtySize::new(101, 43)).expect("resize");
+        session.write(b"def").expect("write");
+        let received = read_until(output, "sized");
+        assert!(received.contains("abcdefsized"), "{received}");
+
+        session.close().expect("close");
+        assert!(input.write(b"x".to_vec()).is_err());
+        assert!(input.resize(PtySize::new(80, 24)).is_err());
     }
 
     #[cfg(unix)]

@@ -1,8 +1,10 @@
 //! Terminal stream helpers shared by local and SSH PTYs.
 //!
-//! Parsers here observe the raw byte stream and never rewrite it.
+//! Parsers here observe the raw byte stream and never rewrite it. Only the
+//! [`KeyCutter`] does: it takes the key of a session's marks out.
 
 mod attention;
+mod key_cutter;
 mod mark_key;
 mod osc133;
 mod shell_integration;
@@ -10,6 +12,7 @@ mod shell_marks;
 mod shell_startup;
 
 pub use attention::{AttentionKind, AttentionParser};
+pub use key_cutter::KeyCutter;
 pub use mark_key::MarkKey;
 pub use osc133::{BlockEvent, Osc133Parser};
 pub use shell_integration::{

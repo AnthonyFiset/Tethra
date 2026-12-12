@@ -15,7 +15,8 @@ use crate::AgentAttentionState;
 pub(crate) enum TerminalEvent {
     /// PTY bytes as standard base64 (JSON number arrays are too slow for PTY).
     /// The shell's marks stay in these bytes; the events below are read from
-    /// them and sent beside them, never instead of them.
+    /// them and sent beside them, never instead of them. `dropped` is always
+    /// `false`: no output is thrown away on this side.
     Data { data: String, dropped: bool },
     /// OSC 133 A, B, C or D. It is sent after every byte up to the end of its
     /// mark and before any byte after it.
@@ -30,8 +31,10 @@ pub(crate) enum TerminalEvent {
         /// version. `null`: an older or foreign shell integration.
         integration: Option<TerminalIntegration>,
     },
-    /// OSC 7, percent-decoded. `verified`: the shell integration of this
-    /// session wrote it, not a program's output.
+    /// The working directory, percent-decoded. `verified`: it came in an OSC
+    /// 133 G that carried the session's key, and that mark's `branch` follows.
+    /// Otherwise it came in an OSC 7, which any program can send. None of
+    /// those is reported once a mark has carried the key.
     Cwd {
         host: String,
         path: String,

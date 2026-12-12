@@ -343,8 +343,10 @@ front:
   system.
 - **Enable `@xterm/addon-webgl`** with a canvas fallback.
 - **Debounce resize** — send `window-change` at most every 100ms while dragging.
-- Backpressure: if the frontend falls behind, drop from the *middle* of the
-  buffer and mark it, rather than unbounded growth.
+- Backpressure: the frontend acknowledges the output it has dealt with
+  (`terminal_ack`). With more than 4 MiB unacknowledged the output pump stops
+  taking output from the session until less than 1 MiB is left, so the program
+  that prints waits and nothing is lost.
 
 ---
 

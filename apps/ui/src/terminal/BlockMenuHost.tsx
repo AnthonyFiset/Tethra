@@ -1,17 +1,25 @@
-import { useEffect, useState } from "react";
-import { Copy, MoreHorizontal, Play, Share2 } from "lucide-react";
-import { writeClipboardText } from "../lib/ipc";
-import { armShellInjectGate } from "./inject";
+import { useEffect, useRef, useState } from "react";
+import { Copy, MoreHorizontal, Play } from "lucide-react";
 import {
+  blockMenuClosed,
   dismissBlockMenu,
+  runBlockAction,
   setBlockMenuListener,
   type BlockMenuRequest,
 } from "./blockMenuBridge";
+import { blockActions, type BlockActionId } from "./blockModel";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
 } from "../components/ui/DropdownMenu";
+
+const ICONS: Record<BlockActionId, React.JSX.Element> = {
+  copyCommand: <Copy size={14} />,
+  copyOutput: <Copy size={14} />,
+  copyBlock: <Copy size={14} />,
+  rerun: <Play size={14} />,
+};
 
 /**
  * App-level Radix dropdown for block actions. Collision-aware (flip/shift)
@@ -19,12 +27,21 @@ import {
  *
  * Stays mounted; `open` is driven by the imperative bridge so the trigger
  * exists before Radix positions the content.
+ *
+ * Which actions a block has, and why one cannot be used right now, comes
+ * from the block model (`blockActions`). An action that cannot be used is
+ * shown with its reason rather than left out, so the menu explains itself.
  */
 export function BlockMenuHost(): React.JSX.Element {
   const [request, setRequest] = useState<BlockMenuRequest | null>(null);
+  // Outlives the request: the menu asks for it once it has closed.
+  const returnFocus = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
-    setBlockMenuListener(setRequest);
+    setBlockMenuListener((next) => {
+      if (next) returnFocus.current = next.returnFocus;
+      setRequest(next);
+    });
     return () => setBlockMenuListener(null);
   }, []);
 
@@ -33,6 +50,7 @@ export function BlockMenuHost(): React.JSX.Element {
   const anchorY = request?.anchorY ?? 0;
   const block = request?.block;
   const snapshot = request?.snapshot;
+  const actions = block ? blockActions(block) : null;
 
   function run(action: () => void): void {
     dismissBlockMenu();
@@ -59,57 +77,47 @@ export function BlockMenuHost(): React.JSX.Element {
       <DropdownMenu.Portal>
         <DropdownMenuContent
           side="bottom"
-          align="end"
+          align={request?.align ?? "end"}
           sideOffset={4}
           collisionPadding={12}
-          className="min-w-[11rem]"
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          className="max-w-[18rem] min-w-[11rem]"
+          // A press elsewhere closes the menu and puts the focus there.
+          onInteractOutside={() => {
+            returnFocus.current = undefined;
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            returnFocus.current?.();
+            blockMenuClosed();
+          }}
         >
-          {block && snapshot ? (
+          {block && snapshot && actions ? (
             <>
-              <DropdownMenuItem
-                icon={<Copy size={14} />}
-                onSelect={() =>
-                  run(() => void writeClipboardText(block.commandText || ""))
-                }
-              >
-                Copy command
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                icon={<Copy size={14} />}
-                onSelect={() =>
-                  run(() => void writeClipboardText(block.outputText || ""))
-                }
-              >
-                Copy output
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                icon={<Share2 size={14} />}
-                onSelect={() =>
-                  run(() =>
-                    void writeClipboardText(
-                      [block.commandText, block.outputText]
-                        .filter(Boolean)
-                        .join("\n\n"),
-                    ),
-                  )
-                }
-              >
-                Share block
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                icon={<Play size={14} />}
-                disabled={!block.commandText}
-                onSelect={() =>
-                  run(() => {
-                    if (!block.commandText) return;
-                    armShellInjectGate();
-                    snapshot.onRerun?.(block.commandText);
-                  })
-                }
-              >
-                Re-run
-              </DropdownMenuItem>
+              {actions.items.map((action) => (
+                <DropdownMenuItem
+                  key={action.id}
+                  icon={ICONS[action.id]}
+                  disabled={action.blocked !== null}
+                  className="data-[disabled]:cursor-default data-[disabled]:text-fg-subtle"
+                  onSelect={() =>
+                    run(() => void runBlockAction(snapshot.sessionId, block.id, action.id))
+                  }
+                >
+                  <span className="flex min-w-0 flex-col">
+                    <span>{action.label}</span>
+                    {action.blocked ? (
+                      <span className="text-micro whitespace-normal text-fg-subtle">
+                        {action.blocked}
+                      </span>
+                    ) : null}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+              {actions.note ? (
+                <DropdownMenu.Label className="px-2.5 py-[7px] text-micro whitespace-normal text-fg-subtle">
+                  {actions.note}
+                </DropdownMenu.Label>
+              ) : null}
               {snapshot.context.isAgentSession &&
               snapshot.context.onJumpToAgent ? (
                 <DropdownMenuItem
