@@ -8,11 +8,14 @@ import { test } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
 import { colourRows, keepTextColoured, type RowFactory } from "../drawText";
+import { contrastRatio } from "../color";
 import { resolveTheme } from "../resolve";
 import { textColours, type TextColours } from "../textColours";
+import { CATPPUCCIN_LATTE } from "../themes/catppuccin";
+import { GRUVBOX_LIGHT } from "../themes/gruvbox";
 import { TETHRA_DARK } from "../themes/tethra-dark";
 import { TETHRA_LIGHT } from "../themes/tethra-light";
-import type { ResolvedTheme } from "../types";
+import type { Hex, ResolvedTheme } from "../types";
 
 const DARK = resolveTheme(TETHRA_DARK);
 const LIGHT = resolveTheme(TETHRA_LIGHT);
@@ -63,8 +66,8 @@ interface Span {
   text: string;
   /** An ANSI colour, the default text (the default), or a 24-bit colour. */
   fg?: number | string;
-  /** The cell's own background; the terminal's by default. */
-  bg?: string;
+  /** The cell's own background, an ANSI colour or a 24-bit one; the terminal's by default. */
+  bg?: number | string;
   dim?: boolean;
   inverse?: boolean;
   /** An opaque highlight, and a text colour it states. */
@@ -94,14 +97,15 @@ function renderer(theme: ResolvedTheme) {
         if (typeof span.fg === "string") fg = colour(span.fg);
         // Reversed, the cell's colours are the other way round; the default
         // text colour is passed all the same.
-        const bg = span.bg ? colour(span.bg) : span.inverse ? colors.foreground : colors.background;
+        let bg = span.inverse ? colors.foreground : colors.background;
+        if (span.bg !== undefined) bg = typeof span.bg === "number" ? colors.ansi[span.bg] : colour(span.bg);
         let override = span.highlight ? colour(span.highlight) : undefined;
         if (!override && span.dim) override = { rgba: ((bg.rgba & 0xffffff00) | 0x80) >>> 0 };
         const cell = {
           getChars: () => [...span.text][0] ?? "",
           isDim: () => (span.dim ? 1 : 0),
           isInverse: () => (span.inverse ? 1 : 0),
-          isBgDefault: () => !span.bg,
+          isBgDefault: () => span.bg === undefined || Boolean(span.inverse),
         };
         const stated = span.highlightText ? colour(span.highlightText) : undefined;
         if (!this._applyMinimumContrast(element, bg, fg, cell, override, stated)) {
@@ -317,4 +321,26 @@ test("the xterm in use colours its text the way this file expects", () => {
   assert.match(xterm, /this\._applyMinimumContrast\([^()]*\)\|\|/);
   // A dim cell comes with its background at half opacity.
   assert.match(xterm, /isDim\(\)&&\(\w+=\w+\.multiplyOpacity\(\w+,\.5\)\)/);
+});
+
+test("a badge in two named colours can be read, and one in the program's own colours is left alone", () => {
+  const gruvbox = resolveTheme(GRUVBOX_LIGHT);
+  const { draw } = coloured(gruvbox);
+  const ratioOf = (theme: ResolvedTheme, span: Span & { bg: number }): number => {
+    const [[, drawn]] = coloured(theme).draw(span);
+    return contrastRatio(drawn as Hex, theme.def.ansi[span.bg]);
+  };
+  assert.ok(ratioOf(gruvbox, { text: " FAIL ", fg: 15, bg: 1 }) >= 3);
+  // The same colours, where the program states them itself.
+  const { ansi } = gruvbox.def;
+  assert.deepEqual(draw({ text: " FAIL ", fg: ansi[15], bg: 1 }), [[" FAIL ", OWN]]);
+  assert.deepEqual(draw({ text: " FAIL ", fg: 15, bg: ansi[1] }), [[" FAIL ", OWN]]);
+  // Reversed red: the text is the theme's background, and can be read already.
+  assert.deepEqual(draw({ text: " FAIL ", bg: 1, inverse: true }), [[" FAIL ", OWN]]);
+  // Reversed yellow in Latte is too light for it.
+  assert.ok(ratioOf(resolveTheme(CATPPUCCIN_LATTE), { text: " WARN ", bg: 3, inverse: true }) >= 3);
+  // Meant not to be seen.
+  assert.deepEqual(draw({ text: "secret", fg: 1, bg: 1 }), [["secret", OWN]]);
+  // While it is selected it stands on the selection.
+  assert.deepEqual(draw({ text: " FAIL ", fg: 15, bg: 1, highlight: gruvbox.def.selection }), [[" FAIL ", OWN]]);
 });

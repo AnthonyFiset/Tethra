@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { contrastRatio, mix } from "../color";
+import { contrastRatio, luminance, mix } from "../color";
 import { paletteOf } from "../palette";
 import { resolveTheme } from "../resolve";
-import { DEFAULT_INK, textColours, type Glyph } from "../textColours";
+import { BACKGROUND_INK, DEFAULT_INK, textColours, type Glyph } from "../textColours";
 import { BUILT_IN_THEMES } from "../themes";
 import { TETHRA_DARK } from "../themes/tethra-dark";
 import { TETHRA_LIGHT } from "../themes/tethra-light";
@@ -220,4 +220,75 @@ test("a theme without inks of its own has its colours lifted", () => {
   const drawn = textColours(theme, "named").colourOf(glyph(theme, 0, "#0d0d0d"));
   assert.notEqual(drawn, "#1b1b1b");
   assert.ok(contrastRatio(drawn, "#0d0d0d") >= 3);
+});
+
+/** `ink` on the named colour `on` of `theme`, as the default contrast draws it. */
+function onFill(theme: ResolvedTheme, ink: number, on: number): { asked: Hex; drawn: Hex; fill: Hex } {
+  const asked = ink === BACKGROUND_INK ? theme.def.background : inkOf(theme, ink);
+  const fill = theme.def.ansi[on];
+  const drawn = textColours(theme, "named").colourOf(
+    glyph(theme, 0, fill, { colour: number(asked), ink, on }),
+  );
+  return { asked, drawn, fill };
+}
+
+test("text can be read on a background that is a named colour too, in every pair of every theme", () => {
+  const wrong: string[] = [];
+  for (const def of BUILT_IN_THEMES) {
+    const theme = resolveTheme(def);
+    for (let on = 0; on < DEFAULT_INK; on += 1) {
+      // The sixteen colours, the default text, and the default text in reverse video.
+      for (let ink = 0; ink <= BACKGROUND_INK; ink += 1) {
+        const { asked, drawn, fill } = onFill(theme, ink, on);
+        const name = `${def.id}: ${ink} on ${on}`;
+        const own = contrastRatio(asked, fill);
+        const ratio = contrastRatio(drawn, fill);
+        if (ink === on) {
+          if (drawn !== asked) wrong.push(`${name} is meant not to be seen`);
+        } else if (own >= 3) {
+          if (drawn !== asked) wrong.push(`${name} could be read and was moved`);
+        } else if (ratio < 3) wrong.push(`${name} has ${ratio.toFixed(2)}`);
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("the badges of test runners stand out in every theme", () => {
+  // What jest, vitest, nextest and eslint print, as named colours and in
+  // reverse video. The way to white or black is taken that has room.
+  const white = 15;
+  for (const def of BUILT_IN_THEMES) {
+    const theme = resolveTheme(def);
+    for (const [badge, ink, on] of [
+      ["FAIL", white, 1],
+      ["PASS", 0, 2],
+      ["PASS", white, 2],
+      ["WARN", 0, 3],
+      ["FAIL", BACKGROUND_INK, 1],
+      ["PASS", BACKGROUND_INK, 2],
+      ["WARN", BACKGROUND_INK, 3],
+    ] as const) {
+      const { asked, drawn, fill } = onFill(theme, ink, on);
+      const name = `${def.id}: ${badge} in ${ink}, ${drawn} on ${fill}`;
+      const least = drawn === asked ? 3 : 4.5;
+      assert.ok(contrastRatio(drawn, fill) >= least, name);
+      if (drawn === asked) continue;
+      const end = luminance(drawn) < luminance(fill) ? "#000000" : "#ffffff";
+      assert.ok(contrastRatio(end, fill) >= 4.5, `${name} went the short way`);
+    }
+  }
+});
+
+test("a pair of named colours is left alone when contrast is off, and in lines and blocks", () => {
+  for (const def of BUILT_IN_THEMES) {
+    const theme = resolveTheme(def);
+    for (let on = 0; on < DEFAULT_INK; on += 1) {
+      for (let ink = 0; ink < DEFAULT_INK; ink += 1) {
+        const cell = glyph(theme, ink, def.ansi[on], { on });
+        assert.equal(textColours(theme, "off").colourOf(cell), def.ansi[ink]);
+        assert.equal(textColours(theme, "named").colourOf({ ...cell, shape: true }), def.ansi[ink]);
+      }
+    }
+  }
 });

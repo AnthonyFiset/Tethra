@@ -13,7 +13,7 @@
 import type { IBufferCell, Terminal } from "@xterm/xterm";
 
 import type { ContrastPref } from "../../lib/prefs";
-import { DEFAULT_INK, FULL_CONTRAST, NAMED_CONTRAST, type TextColours } from "./textColours";
+import { BACKGROUND_INK, DEFAULT_INK, FULL_CONTRAST, NAMED_CONTRAST, type TextColours } from "./textColours";
 import type { ResolvedTheme } from "./types";
 
 /** A colour as xterm keeps it: 0xrrggbbaa. */
@@ -106,11 +106,17 @@ export function colourRows(rows: RowFactory, look: () => TextColours): () => voi
     const reversed = colour === colors.foreground && Boolean(cell.isInverse()) && cell.isBgDefault();
     if (reversed && !highlight) drawn = colors.background;
 
+    // The palette's own object stands for a background a program named. A
+    // 24-bit one is made anew for every cell.
+    const fill = highlight ? undefined : inks.get(back);
+    const on = fill === DEFAULT_INK ? undefined : fill;
+
     const shape = SHAPE.test(cell.getChars());
     const glyph = {
       colour: rgb(drawn),
-      ink: inks.get(drawn),
+      ink: on !== undefined && drawn === colors.background ? BACKGROUND_INK : inks.get(drawn),
       back: rgb(highlight ?? back),
+      on,
       dim: Boolean(cell.isDim()),
     };
     // A colour a program picked, at full strength: the common case in output

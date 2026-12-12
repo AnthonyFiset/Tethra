@@ -8,14 +8,17 @@
 // black a grey would break the fills, and xterm's own minimum contrast changes
 // every colour a program picked. So by default only the sixteen named colours
 // and the default text are moved, only as text, and only on the theme's own
-// backgrounds.
+// backgrounds and on the named colours. Two named colours are a pair nobody
+// looked at: a theme gives each of them its place beside the background. White
+// on red is what test runners print for a failure, and a light theme's "white"
+// is dark. The text moves there, never the fill.
 //
 // Dim text is drawn as one opaque colour here. xterm thins it with opacity, and
 // neighbouring lines and blocks overlap by a hair so that they join: where two
 // translucent ones overlap, the join shows. xterm also leaves a dim 24-bit
 // colour at full strength.
 import type { ContrastPref } from "../../lib/prefs";
-import { contrastRatio, ensureContrast, mix, toHex } from "./color";
+import { contrastRatio, ensureContrast, inkOnFill, mix, toHex } from "./color";
 import type { Hex, ResolvedTheme } from "./types";
 
 /** The least contrast of a named colour as text: enough to be read, and the palette stays itself. */
@@ -35,6 +38,16 @@ export const DIM_CONTRAST_SHARE = 0.7;
 /** `ink` of a character in the theme's default text colour; 0 to 15 are the ANSI colours. */
 export const DEFAULT_INK = 16;
 
+/**
+ * `ink` of default text in reverse video: the theme's background as a text
+ * colour. It counts as an ink on a named colour only, where most test runners
+ * use it: they print a badge as reversed red or green.
+ */
+export const BACKGROUND_INK = 17;
+
+/** The inks without a hue: black, white, their bright kin and the theme's own two. */
+const NEUTRAL: ReadonlySet<number> = new Set([0, 7, 8, 15, DEFAULT_INK, BACKGROUND_INK]);
+
 /** What is known about a character. Colours are 0xrrggbb. */
 export interface Glyph {
   /** The colour it is in. */
@@ -43,6 +56,8 @@ export interface Glyph {
   readonly ink: number | undefined;
   /** What it is drawn on. */
   readonly back: number;
+  /** Which of the sixteen ANSI colours that is, where a program named one as the background. */
+  readonly on?: number;
   readonly dim: boolean;
   /**
    * Whether it is a line, a block or a separator. Those are fills, not text:
@@ -65,15 +80,18 @@ const REMEMBERED = 4096;
 
 function workOut(theme: ResolvedTheme, contrast: ContrastPref, own: ReadonlySet<Hex>, glyph: Glyph): Hex {
   const { def } = theme;
-  const { ink, dim, shape } = glyph;
+  const { ink, dim, shape, on } = glyph;
   const asked = hexOf(glyph.colour);
   const back = hexOf(glyph.back);
-  const named = ink !== undefined && own.has(back);
+  const paired = contrast === "named" && !shape && ink !== undefined && on !== undefined;
+  const named = ink !== undefined && on === undefined && own.has(back);
 
   /** The contrast to hold the glyph to; undefined where its colour is its own affair. */
   let least: number | undefined;
   if (shape || contrast === "off") least = undefined;
   else if (contrast === "all") least = FULL_CONTRAST;
+  // A colour on itself is text that is meant not to be seen.
+  else if (paired) least = ink === on ? undefined : NAMED_CONTRAST;
   else if (!named) least = undefined;
   else if (ink !== DEFAULT_INK) least = NAMED_CONTRAST;
   // Default text is as the theme has it. On a highlight it keeps that
@@ -81,7 +99,12 @@ function workOut(theme: ResolvedTheme, contrast: ContrastPref, own: ReadonlySet<
   else least = Math.min(FULL_CONTRAST, contrastRatio(def.foreground, def.background));
 
   const drawn = (least !== undefined && named && def.textSubstitutes?.[ink]) || asked;
-  const full = least === undefined ? drawn : ensureContrast(back, drawn, least);
+  let full = drawn;
+  if (least !== undefined && paired) {
+    // Black or white that has to move goes on until it stands out; a hue goes
+    // no further than it must.
+    full = inkOnFill(back, drawn, least, NEUTRAL.has(ink) ? FULL_CONTRAST : least);
+  } else if (least !== undefined) full = ensureContrast(back, drawn, least);
   if (!dim) return full;
 
   const thinned = mix(full, back, theme.dim);
@@ -114,7 +137,8 @@ export function textColours(theme: ResolvedTheme, contrast: ContrastPref): TextC
     theme,
     contrast,
     colourOf(glyph) {
-      const kind = ((glyph.ink ?? -1) + 1) * 4 + (glyph.dim ? 2 : 0) + (glyph.shape ? 1 : 0);
+      const inks = ((glyph.ink ?? -1) + 1) * (DEFAULT_INK + 1) + ((glyph.on ?? -1) + 1);
+      const kind = inks * 4 + (glyph.dim ? 2 : 0) + (glyph.shape ? 1 : 0);
       const pair = glyph.colour * 0x1000000 + glyph.back;
       const pairs = (remembered[kind] ??= new Map());
       let colour = pairs.get(pair);
