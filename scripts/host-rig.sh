@@ -300,7 +300,7 @@ known() { [[ ! -f "$dir/env" ]] || sed -n "s/^export $1='\\(.*\\)'\$/\\1/p" "$di
 
 # Ends everything that came from the rig and deletes its directory.
 take_down() {
-  local pid programs strays looks ended=0
+  local listeners pid programs strays looks ended=0
   # It would end itself halfway.
   [[ "${HOME-}" != "$dir/home" ]] || die "this is a session of the rig: call it outside of $dir"
   # Another Ctrl-C would leave the rest of it, and less to find that by.
@@ -310,11 +310,13 @@ take_down() {
   cd /
   # With the one that `up` itself has started: it may not have written its number
   # down yet.
-  pid="$(jobs -p) $(listener || true)"
-  programs="$(hold_still $pid $(connections) $(session_programs) $(tmux_servers))"
-  kill -KILL $pid 2>/dev/null || true
-  # When it was started from here, bash would report its end otherwise.
-  wait $pid 2>/dev/null || true
+  listeners="$(jobs -p) $(listener || true)"
+  programs="$(hold_still $listeners $(connections) $(session_programs) $(tmux_servers))"
+  for pid in $listeners; do
+    kill -KILL "$pid" 2>/dev/null || true
+    # When it was started from here, bash would report its end otherwise.
+    wait "$pid" 2>/dev/null || true
+  done
   end_processes <<<"$programs" || ended=1
   # One may have been started while its parent was being ended, and end in a
   # moment as well.
