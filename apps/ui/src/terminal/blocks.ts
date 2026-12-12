@@ -2887,6 +2887,8 @@ function promptFound(
   const { live } = tracker;
   if (tracker.state === "running" || live?.verified) return false;
   const grid = gridOf(terminal);
+  // An old hook sends both marks before it draws a new prompt.
+  if (live && !live.found && lineOf(live.a) === pos.row && live.aCol === pos.col) return false;
   // bash sends it from an empty row where it draws only the end of a long
   // line. A prompt has text before its end.
   if (pos.col === 0 || grid.rowText(pos.row).slice(0, pos.col).trim() === "") return true;

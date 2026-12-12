@@ -14,6 +14,7 @@ import {
   noteUserInput,
   readActiveShellInputLine,
   seedPromptState,
+  shellWasLeft,
 } from "../blocks";
 import { outputs, replacedRows } from "./blockInspect";
 import { RECORDING_KEY as K } from "./blockRecordingsShell";
@@ -162,6 +163,23 @@ for (const [what, drawn] of [
     assert.deepEqual(outputs(replay.sessionId), ["half of it"]);
   });
 }
+
+test("a new prompt of an old hook is not taken for the one that is asked for", async (t) => {
+  for (const before of ["", "no line end"]) {
+    const replay = await attached(t, "ls");
+    mockSetPaneState(replay.sessionId, PANE);
+    t.after(() => mockSetPaneState(replay.sessionId, null));
+    seedPromptState(replay.sessionId, { state: "prompt" });
+    await replay.feed("");
+    assert.equal(isAsked(replay.sessionId), true);
+    // It sends both marks ahead of its prompt, and has no key.
+    const old = mark("D;0", null) + mark("A", null) + mark("B", null);
+    await replay.feed(`\r\n${mark("C", null)}${before}${old}`);
+    await replay.feed(`${before && "\r\n"}$ `);
+    assert.equal(shellWasLeft(replay.sessionId), true, "it waits for a command, and ^D ends it");
+    assert.notEqual(readActiveShellInputLine(replay.sessionId), "$ ");
+  }
+});
 
 test("without the key in its report the first command has no header", async (t) => {
   const replay = await attached(t, "ls");
