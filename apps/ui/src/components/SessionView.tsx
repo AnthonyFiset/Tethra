@@ -129,8 +129,11 @@ export function SessionView({
           chrome="session"
         />
         {!connected ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-base/70">
-            <p className="font-mono text-[13px] text-fg-muted">
+          <div
+            className="pointer-events-none absolute inset-0 flex items-center justify-center"
+            style={{ background: "color-mix(in srgb, var(--term-bg) 70%, transparent)" }}
+          >
+            <p className="font-mono text-[13px]" style={{ color: "var(--term-fg-muted)" }}>
               Connecting to {host?.label ?? host?.hostname ?? "host"}…
             </p>
           </div>

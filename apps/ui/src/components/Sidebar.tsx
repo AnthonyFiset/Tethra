@@ -106,7 +106,7 @@ export function Sidebar({
       className={cn(
         "z-30 flex min-h-0 flex-col border-r border-line bg-surface",
         "max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:w-[min(84vw,280px)]",
-        "max-md:shadow-2xl max-md:shadow-black/60 max-md:transition-transform",
+        "max-md:shadow-2xl max-md:shadow-shade max-md:transition-transform",
         drawerOpen ? "max-md:translate-x-0" : "max-md:-translate-x-[102%]",
       )}
     >

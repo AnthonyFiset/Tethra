@@ -12,7 +12,6 @@ import {
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
   getTerminalCursorStyle,
-  getTerminalFontFamily,
   getTerminalFontSize,
   getTerminalLigatures,
   getTerminalLineHeight,
@@ -35,6 +34,7 @@ import {
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
+import { currentTerminalFont } from "./font";
 import { bindUserInputListener, createInputLane } from "./inputLane";
 import {
   cancelPasteQuestion,
@@ -1009,7 +1009,7 @@ function hasUsableCellMetrics(terminal: Terminal): boolean {
  * or a block on one line covers the lines above and below.
  */
 function terminalFontStack(): string {
-  return `"Tethra Blocks", "${getTerminalFontFamily()}", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace`;
+  return currentTerminalFont().gridFamilies;
 }
 
 const FONT_WAIT_MS = 900;

@@ -3158,7 +3158,7 @@ function Workspace({
                     <button
                       type="button"
                       onClick={() => setAgentNotice(undefined)}
-                      className="absolute right-4 bottom-16 z-20 max-w-96 cursor-pointer rounded-md border border-accent/40 bg-elevated px-3 py-2 text-left text-micro text-fg shadow-lg shadow-black/50"
+                      className="absolute right-4 bottom-16 z-20 max-w-96 cursor-pointer rounded-md border border-accent/40 bg-elevated px-3 py-2 text-left text-micro text-fg shadow-lg shadow-shade/85"
                     >
                       {agentNotice}
                     </button>
@@ -3167,7 +3167,7 @@ function Workspace({
                   {error && tabs.length > 0 && inWorkspace && (
                     <button
                       onClick={() => setError(undefined)}
-                      className="absolute right-4 bottom-4 z-20 max-w-96 cursor-pointer rounded-md border border-danger/40 bg-elevated px-3 py-2 text-left text-micro text-danger shadow-lg shadow-black/50"
+                      className="absolute right-4 bottom-4 z-20 max-w-96 cursor-pointer rounded-md border border-danger/40 bg-elevated px-3 py-2 text-left text-micro text-danger shadow-lg shadow-shade/85"
                     >
                       {error}
                     </button>

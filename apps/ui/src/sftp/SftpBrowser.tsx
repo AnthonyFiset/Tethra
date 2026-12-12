@@ -264,7 +264,7 @@ export function SftpBrowser({
     >
       {osDragActive && (
         <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-accent/60 bg-accent/8">
-          <div className="flex items-center gap-2.5 rounded-xl border border-line-strong bg-elevated px-4 py-2.5 shadow-2xl shadow-black/50">
+          <div className="flex items-center gap-2.5 rounded-xl border border-line-strong bg-elevated px-4 py-2.5 shadow-2xl shadow-shade/85">
             <UploadCloud size={16} className="text-accent" />
             <span className="text-ui text-fg">
               Drop to upload to{" "}

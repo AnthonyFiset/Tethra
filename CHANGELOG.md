@@ -50,6 +50,14 @@
 
 - **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its label, now at the top centre, names the keys that end the zoom.
 
+### Light mode, themes and fonts
+
+- **Light mode:** Settings has Light, Dark and Match system. The window, its menus and the terminal change together, and each side keeps the theme chosen for it.
+- **Themes for the terminal:** eleven, four of them light: Tethra, Catppuccin, Gruvbox and Solarized in dark and light, Dracula, Nord and Tokyo Night.
+- **Fonts:** Settings lists the fixed-width fonts of this computer, and any other can be typed by its name; size, line height and weight are beside it. A font that is not installed, or whose letters differ in width, is refused with the reason.
+- **Text that cannot be read is corrected:** the terminal's own sixteen colors keep a minimum contrast, also in front of each other, as in a black `FAIL` on red. Settings has the strength.
+- **Italic text** has the italic letters of JetBrains Mono. It was drawn slanted.
+
 ### Settings
 
 - **Font size 13 and line height 1.25 can be chosen again:** both were turned into 12.5 and 1 every time they were read. Settings also shows the values in use, after a zoom with the keyboard too, and line height moves in steps of 0.05.

@@ -4,6 +4,8 @@ import {
   createWebviewWindow,
   currentWebviewLabel,
 } from "../lib/ipc";
+import { SOLID } from "../lib/materials";
+import { currentTheme } from "./theme";
 
 const CHANNEL = "tethra-workspace";
 
@@ -59,7 +61,7 @@ export async function openWorkspaceWindow(): Promise<string> {
     minWidth: 420,
     minHeight: 520,
     focus: true,
-    backgroundColor: "#0D0D0D",
+    backgroundColor: SOLID[currentTheme().def.appearance].base,
     transparent: true,
   });
   return label;

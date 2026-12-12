@@ -108,7 +108,7 @@ export function CommandPalette({
         <RadixDialog.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]" />
         <RadixDialog.Content
           aria-label="Command palette"
-          className="fixed top-[14%] left-1/2 z-50 flex max-h-[70vh] w-[calc(100vw-32px)] max-w-[640px] -translate-x-1/2 flex-col overflow-hidden rounded-[14px] border border-line-strong bg-elevated shadow-2xl shadow-black/70"
+          className="fixed top-[14%] left-1/2 z-50 flex max-h-[70vh] w-[calc(100vw-32px)] max-w-[640px] -translate-x-1/2 flex-col overflow-hidden rounded-[14px] border border-line-strong bg-elevated shadow-2xl shadow-shade"
         >
           <RadixDialog.Title className="sr-only">
             Command palette
@@ -423,11 +423,11 @@ function Item({
     <Command.Item
       value={value}
       onSelect={onSelect}
-      className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-ui text-fg-muted select-none data-[selected=true]:bg-active data-[selected=true]:text-fg [&_svg]:text-fg-subtle data-[selected=true]:[&_svg]:text-accent"
+      className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-ui text-fg-muted select-none data-[selected=true]:bg-active data-[selected=true]:text-fg [&_svg]:text-fg-subtle data-[selected=true]:[&_svg]:text-accent"
     >
       <span className="grid w-5 shrink-0 place-items-center">{icon}</span>
       <span className="truncate">{children}</span>
-      <span className="ml-auto truncate pl-3 text-micro text-fg-subtle">
+      <span className="ml-auto truncate pl-3 text-micro text-fg-subtle group-data-[selected=true]:text-fg-muted">
         {detail}
       </span>
     </Command.Item>
