@@ -24,6 +24,7 @@ mod probe {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
     use objc2::{class, msg_send, sel};
@@ -1167,6 +1168,36 @@ mod probe {
                     }
                     && written.is_empty(),
                 format!("64 MiB of colour codes and `ls` -> {refused:?}; written {written:?}"),
+            );
+
+            // A large text takes a while to clean. The output of the session
+            // it goes to does not wait for that.
+            let large = format!("{}ls", "\x1b[0m".repeat(2 * 1024 * 1024));
+            let manager = Arc::clone(&desk.manager);
+            let pasting = std::thread::spawn(move || {
+                let start = Instant::now();
+                let outcome = manager.paste_text(editor, &large, &[]);
+                (outcome, start.elapsed())
+            });
+            let (mut fed, mut longest) = (0, Duration::ZERO);
+            while !pasting.is_finished() {
+                let start = Instant::now();
+                desk.manager.feed_output(editor, b"x");
+                longest = longest.max(start.elapsed());
+                fed += 1;
+            }
+            let (cleaned, took) = pasting.join().expect("the pasting thread");
+            let written = desk.take_input();
+            self.check(
+                "paste/output-goes-on",
+                cleaned == PasteOutcome::Sent { bytes: 14 }
+                    && written == [b"\x1b[200~ls\x1b[201~".to_vec()]
+                    && fed >= 10
+                    && longest * 2 < took,
+                format!(
+                    "8 MiB of colour codes and `ls` -> {cleaned:?} after {took:?}; meanwhile \
+                     {fed} outputs were fed, and the longest took {longest:?}"
+                ),
             );
 
             // The same program inside a terminal multiplexer: the mode being
