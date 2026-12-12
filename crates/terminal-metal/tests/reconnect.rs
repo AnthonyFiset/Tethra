@@ -380,6 +380,36 @@ fn what_a_program_asks_for_is_done_once() {
 }
 
 #[test]
+fn the_clipboard_is_asked_and_written_once() {
+    use terminal_metal::Osc52Policy;
+    let it = recording("nothing_changed");
+    let mut tab = Tab::of(&it);
+    tab.engine.set_osc52_policy(Osc52Policy::ReadWrite);
+    tab.facts = None;
+    tab.connect(it.size);
+    let mut seen = (0, 0);
+    let mut look = |outcome: &VtFeedOutcome| {
+        seen.0 += usize::from(outcome.clipboard_store.is_some());
+        seen.1 += usize::from(outcome.clipboard_read.is_some());
+        seen
+    };
+    look(&tab.engine.feed(&it.after.concat()));
+    let copied = look(&tab.engine.feed(b"\x1b]52;c;aGVsbG8=\x07"));
+    assert_eq!(copied, (0, 0), "it is held");
+    assert_eq!(look(&tab.engine.feed(b"\x1b]52;c;?\x07")), (0, 0));
+    let mut outcome = tab.engine.pane_is(1, PaneFacts::default());
+    while let Some(deadline) = tab.engine.deadline() {
+        look(&outcome);
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        outcome = tab.engine.flush_stale_sync();
+    }
+    // What was copied is what the program reads, and that is written first.
+    let read = outcome.clipboard_read.as_ref().unwrap();
+    assert_eq!(read.copied_before.as_deref(), Some("hello"));
+    assert_eq!(look(&outcome), (0, 1));
+}
+
+#[test]
 fn a_connection_that_is_lost_in_the_middle_of_the_drawing_leaves_the_old_screen() {
     let it = recording("nothing_changed");
     let (half, _) = half_a_drawing(&it);
