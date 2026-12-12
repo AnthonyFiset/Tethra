@@ -111,8 +111,46 @@ test("the row says when the font in use is not the stored one, and when italics 
     "Cascadia Code is not installed. The terminal uses JetBrains Mono until it is.",
   );
   // The system's own font is there under a keyword, which textFamilies() adds.
-  assert.equal(fontNote("SF Mono", choices, machine({ "ui-monospace": 10 })), undefined);
+  assert.match(
+    fontNote("SF Mono", choices, machine({ "ui-monospace": 10 })) ?? "",
+    /^The fixed-width font of macOS itself/,
+  );
   assert.match(fontNote("SF Mono", choices, mac) ?? "", /^SF Mono is not installed/);
+});
+
+test("the Mac's own font is offered and taken by its name, where the page can draw it", () => {
+  const mac = machine({ Menlo: 10, "ui-monospace": 10.2 });
+  const list = [listed("Andale Mono"), listed("Menlo"), listed("PT Mono")];
+  const choices = fontChoices(list, machine({ "Andale Mono": 9, Menlo: 10, "PT Mono": 9, "ui-monospace": 10.2 }));
+  assert.deepEqual(
+    choices.map(({ label }) => label),
+    ["JetBrains Mono", "Andale Mono", "Menlo", "PT Mono", "SF Mono"],
+    "in its place by name",
+  );
+  for (const typed of ["SF Mono", "sf mono", ' "SF Mono" ']) {
+    assert.deepEqual(findFont(typed, choices, mac), { family: "SF Mono" });
+  }
+  // Asked for where the system could not list its fonts.
+  assert.ok(fontChoices([], mac).some(({ family }) => family === "SF Mono"));
+  // Installed as a font like any other as well: once on the list.
+  const both = machine({ "SF Mono": 10.2, "ui-monospace": 10.2 });
+  assert.equal(fontChoices([listed("SF Mono")], both).filter(({ label }) => label === "SF Mono").length, 1);
+  // No Mac: no such keyword, and no such font.
+  const other = machine({ Consolas: 10 });
+  assert.ok(!fontChoices([], other).some(({ family }) => family === "SF Mono"));
+  assert.ok("refused" in findFont("SF Mono", fontChoices([], other), other));
+});
+
+test("a name too long to be stored is refused with the reason", () => {
+  const long = "Very Long Mono ".repeat(6).trim();
+  const mac = machine({ [long]: 10 });
+  assert.ok(long.length > 80);
+  const answer = findFont(long, [], mac);
+  assert.deepEqual(answer, {
+    refused: `A font name can have up to 80 characters, and this one has ${long.length}. The terminal keeps its font.`,
+  });
+  const just = "M".repeat(80);
+  assert.deepEqual(findFont(` "${just}" `, [], machine({ [just]: 10 })), { family: just });
 });
 
 test("the weights offered are the ones the font has, and the stored one", () => {

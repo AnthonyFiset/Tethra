@@ -1,6 +1,6 @@
 // The fonts to choose from for the terminal, and what to say to a name that is
 // typed in. Pure: what is installed and how text is measured are passed in.
-import { plainFontName } from "../../lib/prefs";
+import { FONT_NAME_MAX, plainFontName } from "../../lib/prefs";
 import { BUNDLED_FAMILY, BUNDLED_NAME, familyName, SYSTEM_MONO } from "./family";
 import { hasSystemMono, isFixedWidth, isFontInstalled, type MeasureText } from "./installed";
 
@@ -52,6 +52,13 @@ const KNOWN = [
 ];
 
 /**
+ * The font of macOS itself, which no list of fonts has in it. Both engines
+ * draw it: a page by the keyword textFamilies() adds, the native engine by
+ * asking the system for its fixed-width font.
+ */
+const SYSTEM: FontChoice = { family: SYSTEM_MONO, label: SYSTEM_MONO };
+
+/**
  * The app's own font first, then the others by name. A listed font is left
  * out when a page cannot draw its letters: some hold only signs, and some the
  * system keeps for itself.
@@ -64,7 +71,16 @@ export function fontChoices(
   const others: FontChoice[] = listed.length
     ? listed.map(({ family, weights, italic }) => ({ family, label: family, weights, italic }))
     : KNOWN.map((family) => ({ family, label: family }));
-  return [BUNDLED, ...others.filter(({ family }) => family !== BUNDLED_NAME && has(family))];
+  const there = others.filter(({ family }) => family !== BUNDLED_NAME && has(family));
+  if (
+    measure !== undefined &&
+    hasSystemMono(measure) &&
+    !there.some(({ family }) => family === SYSTEM_MONO)
+  ) {
+    const after = there.findIndex(({ label }) => label.toLowerCase() > SYSTEM.label.toLowerCase());
+    there.splice(after < 0 ? there.length : after, 0, SYSTEM);
+  }
+  return [BUNDLED, ...there];
 }
 
 export type FontAnswer = { readonly family: string } | { readonly refused: string };
@@ -83,6 +99,12 @@ export function findFont(
   // be kept with them.
   const name = plainFontName(typed);
   if (name === "") return { refused: "Type the name of a font." };
+  const length = Array.from(name).length;
+  if (length > FONT_NAME_MAX) {
+    return {
+      refused: `A font name can have up to ${FONT_NAME_MAX} characters, and this one has ${length}. The terminal keeps its font.`,
+    };
+  }
   const same = (other: string) => other.toLowerCase() === name.toLowerCase();
   const known = choices.find(({ family, label }) => same(family) || same(label));
   if (known) return { family: known.family };
@@ -108,10 +130,12 @@ export function fontNote(
   choices: readonly FontChoice[],
   measure: MeasureText | undefined,
 ): string | undefined {
+  if (stored === SYSTEM_MONO && measure !== undefined && hasSystemMono(measure)) {
+    return "The fixed-width font of macOS itself. Native Metal draws it too.";
+  }
   const choice = choices.find(({ family }) => family === stored);
   if (!choice) {
     if (measure === undefined || isFontInstalled(stored, measure)) return undefined;
-    if (stored === SYSTEM_MONO && hasSystemMono(measure)) return undefined;
     return `${familyName(stored)} is not installed. The terminal uses ${BUNDLED_NAME} until it is.`;
   }
   if (choice.italic === false) {
