@@ -26,12 +26,14 @@ import {
   regionText,
   rightPromptAt,
   rowEnd,
+  runningFor,
   screenInput,
   statusText,
   toolsInHeader,
   toolsPlace,
   topOfLines,
   typedLine,
+  untilNextSecond,
   verifyRegion,
   type BlockDrawing,
   type ChromeView,
@@ -801,6 +803,23 @@ test("rows are read from the terminal once, until they may have changed", async 
   cached.forget();
   read();
   assert.equal(reads, 18);
+});
+
+test("the clocks of a running command show the same second, and change together", () => {
+  const started = 10_250;
+  const shows = (ms: number): string => runningFor(started, started + ms);
+  const minute = 60_000;
+  assert.deepEqual(
+    [-5_000, 0, 999, 1_000, 59_999, minute, minute + 4_999, 62 * minute].map(shows),
+    ["0s", "0s", "0s", "1s", "59s", "1m", "1m 4s", "1h 2m"],
+  );
+  // Whenever a clock was drawn, it is drawn again as the next second begins.
+  for (const ms of [0, 1, 500, 999, 1_000, 1_004, 59_990, -3_000]) {
+    const next = ms + untilNextSecond(started, started + ms);
+    if (ms >= 0) assert.notEqual(shows(next), shows(ms), `drawn after ${ms} ms`);
+    assert.ok(next - ms > 0 && next - ms <= 1_005);
+    assert.ok(Math.max(0, next) % 1_000 <= 5, `and not late: ${next}`);
+  }
 });
 
 test("a command's status in words, for its rail", () => {

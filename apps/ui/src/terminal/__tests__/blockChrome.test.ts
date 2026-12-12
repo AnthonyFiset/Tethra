@@ -811,6 +811,8 @@ test("the header of a long command stays at the top while its start is above the
       // What is under it can be read one step up: there is a row to go to.
       assert.ok(terminal.buffer.active.viewportY > 0);
     }
+    const below = page.host.parentElement?.style.getPropertyValue("--block-pinned-h");
+    assert.equal(below, said === null ? "0px" : `${TOP + ROW}px`, "where the notices begin");
     return said;
   };
   assert.equal(top(start - 1), null);

@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  formatElapsed,
   isSecretPrompt,
   middleTruncate,
   panelView,
@@ -255,34 +254,6 @@ test("a hostile row cannot stall the check", () => {
   // the square of their number otherwise.
   assert.equal(isSecretPrompt(`password${" ".repeat(100_000)}x`), false);
   assert.ok(Date.now() - started < 1000, "each check is linear in the row length");
-});
-
-test("elapsed time reads as seconds, then minutes and seconds, then hours and minutes", () => {
-  const second = 1000;
-  const minute = 60 * second;
-  const hour = 60 * minute;
-  const table: Array<[number, string]> = [
-    [0, "0s"],
-    [999, "0s"],
-    [8 * second, "8s"],
-    [59 * second + 999, "59s"],
-    [minute, "1m 00s"],
-    [minute + 4 * second, "1m 04s"],
-    [12 * minute + 34 * second, "12m 34s"],
-    [59 * minute + 59 * second, "59m 59s"],
-    [hour, "1h 00m"],
-    [hour + 2 * minute + 59 * second, "1h 02m"],
-    [26 * hour + 15 * minute, "26h 15m"],
-  ];
-  for (const [ms, want] of table) {
-    assert.equal(formatElapsed(ms), want, `${ms} ms`);
-  }
-});
-
-test("elapsed time never shows a negative or broken value", () => {
-  assert.equal(formatElapsed(-5000), "0s");
-  assert.equal(formatElapsed(Number.NaN), "0s");
-  assert.equal(formatElapsed(Number.POSITIVE_INFINITY), "0s");
 });
 
 test("a path that fits is shown whole", () => {

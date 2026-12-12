@@ -743,8 +743,13 @@ export function formatDuration(ms: number): string {
 }
 
 /** What a clock shows that was started then: the seconds that are over. */
-const runningFor = (startedAt: number, now: number): string =>
+export const runningFor = (startedAt: number, now: number): string =>
   formatDuration(Math.floor((now - startedAt) / 1000) * 1000);
+
+/** How long until that clock shows another second. Every clock of a command
+ * waits for it, so that two of them never differ. */
+export const untilNextSecond = (startedAt: number, now: number): number =>
+  1005 - (Math.max(0, now - startedAt) % 1000);
 
 /** Room a path gets in a block header, in characters. */
 const HEADER_PATH_MAX = 32;

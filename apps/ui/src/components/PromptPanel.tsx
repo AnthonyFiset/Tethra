@@ -3,6 +3,7 @@ import { Lock } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
 import { readClipboardText, writeClipboardText } from "../lib/ipc";
 import { adjustFontSize, getPref, usePref } from "../lib/prefs";
+import { runningFor, untilNextSecond } from "../terminal/blockModel";
 import {
   getBlockChromeSnapshot,
   noteSubmittedCommand,
@@ -45,7 +46,6 @@ import {
   type InputMetrics,
 } from "../terminal/input/metrics";
 import {
-  formatElapsed,
   isSecretPrompt,
   panelView,
   type PanelConnection,
@@ -384,6 +384,7 @@ export function PromptPanel({
       setRun(null);
       return;
     }
+    let next: number;
     const tick = () => {
       // The command the tracker has lost sight of is still the one that was
       // being counted: it keeps its start and the name it was last seen under.
@@ -397,10 +398,10 @@ export function PromptPanel({
           : { command, since },
       );
       setNow(at);
+      next = window.setTimeout(tick, untilNextSecond(since, at));
     };
     tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
+    return () => window.clearTimeout(next);
     // A command that starts while another was still shown is shown at once.
   }, [sessionId, busyWithApp, runStarts]);
 
@@ -816,7 +817,7 @@ export function PromptPanel({
               ) : null}
               {run ? (
                 <span className="tin-status-time" role="timer" aria-live="off">
-                  {formatElapsed(now - run.since)}
+                  {runningFor(run.since, now)}
                 </span>
               ) : null}
               <span className="tin-status-end">⌃C stops it</span>
