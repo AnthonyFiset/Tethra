@@ -3,6 +3,7 @@
 //!
 //! Variant names are camelCase on the wire and field names stay snake_case.
 
+use platform::PtyEnd;
 use serde::Serialize;
 use ssh_client_core::terminal::{CommandLine, Integration, ShellMark};
 use ts_rs::TS;
@@ -110,7 +111,6 @@ pub(crate) struct TerminalIntegration {
 #[derive(Clone, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[ts(export, export_to = "../../../ui/src/lib/generated/")]
-#[allow(dead_code)] // The output pump is not told the reason, so it only sends `Closed`.
 pub(crate) enum TerminalEnd {
     /// The connection went away under the session.
     Lost,
@@ -124,6 +124,24 @@ pub(crate) enum TerminalEnd {
     },
     /// The app closed the session.
     Closed,
+}
+
+impl From<PtyEnd> for TerminalEnd {
+    fn from(end: PtyEnd) -> Self {
+        match end {
+            PtyEnd::Lost => Self::Lost,
+            PtyEnd::Exited {
+                status,
+                signal,
+                mux_alive,
+            } => Self::Exited {
+                status,
+                signal,
+                mux_alive,
+            },
+            PtyEnd::Closed => Self::Closed,
+        }
+    }
 }
 
 impl From<ShellMark> for TerminalEvent {

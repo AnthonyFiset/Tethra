@@ -105,6 +105,12 @@ final class Probe: NSObject, WKNavigationDelegate, NSApplicationDelegate {
                 source: "window.__tethraSkipFixture = true;",
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true))
+        // The request rules do not see WebRTC, which opens sockets of its own.
+        configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;",
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false))
         let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
         web = WKWebView(frame: frame, configuration: configuration)
         web.setValue(false, forKey: "windowOcclusionDetectionEnabled")
