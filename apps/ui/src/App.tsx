@@ -3004,7 +3004,7 @@ function Workspace({
 
                   <section className="relative min-h-0 flex-1">
                     {zoomedId && inWorkspace && (
-                      <div className="pointer-events-none absolute top-2 right-2 z-30 rounded border border-line bg-elevated/90 px-2 py-0.5 text-micro text-fg-muted">
+                      <div className="pointer-events-none absolute top-2 left-1/2 z-30 -translate-x-1/2 rounded border border-line bg-elevated/90 px-2 py-0.5 text-micro text-fg-muted">
                         Zoomed — Esc to exit
                       </div>
                     )}
