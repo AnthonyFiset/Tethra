@@ -1148,6 +1148,9 @@ export async function copyTerminalSelection(
 export function disposeTerminal(sessionId: string): void {
   if (isNativeMetalSession(sessionId)) {
     disposeNativeMetalSession(sessionId);
+    // The app sets a rerun handler and a block context for every session,
+    // and either one makes it block state.
+    disposeBlockTracker(sessionId);
     return;
   }
   const record = terminals.get(sessionId);

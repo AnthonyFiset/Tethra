@@ -5,7 +5,8 @@ import { test, type TestContext } from "node:test";
 import type { Terminal } from "@xterm/xterm";
 
 import { deliverBlockEvent, type BlockEvent } from "../blockEvents";
-import { debugBlockState } from "../blocks";
+import { debugBlockState, setBlockRerunHandler, setBlockSessionContext } from "../blocks";
+import { registerNativeMetalSession } from "../nativeMetal";
 import { getPromptState } from "../promptState";
 import { createTerminal, disposeTerminal, writeTerminal } from "../registry";
 
@@ -121,4 +122,19 @@ test("a session that has no terminal here keeps no block state", () => {
     mark(sessionId, phase);
   }
   assert.equal(debugBlockState(sessionId).hasTracker, false);
+});
+
+test("a closed session gives its block state back, whichever engine drew it", () => {
+  for (const engine of ["xterm", "native-metal"]) {
+    const sessionId = `block-events-closed-${engine}`;
+    const callbacks = { onInput: () => undefined, onResize: () => undefined };
+    if (engine === "xterm") createTerminal(sessionId, callbacks);
+    else registerNativeMetalSession(sessionId, callbacks);
+    // The app gives both of these to every session it opens.
+    setBlockRerunHandler(sessionId, () => undefined);
+    setBlockSessionContext(sessionId, { isAgentSession: false });
+    assert.equal(debugBlockState(sessionId).hasTracker, true, engine);
+    disposeTerminal(sessionId);
+    assert.equal(debugBlockState(sessionId).hasTracker, false, engine);
+  }
 });
