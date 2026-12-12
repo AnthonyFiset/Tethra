@@ -140,6 +140,9 @@ interface Block {
    * whether a full-screen program or an agent is running. Never shown.
    */
   hint: string;
+  /** The command start arrived before all of the line it runs was on screen:
+   * what was read of that line may be only its beginning. */
+  ahead: boolean;
   /** What placement reads, kept while it may be tried again. */
   anchors: {
     b: { marker: IMarker; col: number } | null;
@@ -1227,6 +1230,7 @@ function endPromptWithoutCommand(
     dCol: 0,
     outputText: "",
     hint: "",
+    ahead: false,
     anchors: null,
     rule: typed.text === "" ? "none" : "screen",
     disagrees: false,
@@ -1392,7 +1396,8 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
     return;
   }
   block.settle.left -= 1;
-  place(terminal, block);
+  if (block.verified) place(terminal, block);
+  else readAhead(terminal, block);
   if (!needsAnotherLook(block)) block.settle = null;
 }
 
@@ -1453,11 +1458,14 @@ function commandStarted(
 
   // Only a cycle whose prompt start was verified shows the shell's text.
   const report = live.verified ? item.command : null;
+  const late = Boolean(report?.late);
   const aRow = lineOf(live.a);
   const bRow = lineOf(live.b?.marker);
-  // The row the command started on is used when it lies below the prompt's
-  // first row; a mark that outran the screen says nothing about rows.
-  const cUsable = !live.unanchored && aRow !== null && pos.row > aRow;
+  // A command starts on a row of its own, below its prompt. A mark that
+  // arrives elsewhere came ahead of the typed line, or of the line's end (a
+  // late one, behind the output); it does not say where the output starts.
+  const below = live.unanchored || aRow === null ? 0 : Math.max(0, pos.row - aRow);
+  const ahead = below === 0 || (pos.col !== 0 && !late);
   const block: Block = {
     id: nextBlockId(tracker),
     kind: "command",
@@ -1466,17 +1474,17 @@ function commandStarted(
     shellText: report?.text ?? null,
     source: "none",
     incomplete: Boolean(report && (report.truncated || report.partial)),
-    late: Boolean(report?.late),
+    late,
     exitCode: null,
     running: true,
     // By now this prompt's directory and branch reports were parsed.
     cwd: getTerminalCwd(sessionId),
     branch: reportedBranch(sessionId),
-    startedAt: report?.late ? null : item.at,
+    startedAt: late ? null : item.at,
     endedAt: null,
     a: live.a,
     aCol: live.aCol,
-    regionRows: 1,
+    regionRows: ahead ? below + 1 : 1,
     regionLogical: null,
     coverable: false,
     out: null,
@@ -1484,9 +1492,10 @@ function commandStarted(
     dCol: 0,
     outputText: "",
     hint: "",
+    ahead,
     anchors: {
       b: live.b && bRow !== null ? { marker: markerAt(terminal, bRow), col: live.b.col } : null,
-      c: cUsable ? markerAt(terminal, pos.row) : null,
+      c: ahead ? null : markerAt(terminal, pos.row),
       prompt: live.promptText,
       right: tracker.right,
       cut: Boolean(report?.truncated),
@@ -1534,7 +1543,10 @@ function place(terminal: Terminal, block: Block): void {
   }
   // Without a placement the region is the rows between the prompt's start
   // and the command's start. It is never replaced, only recognised.
-  let end = cRow !== null && cRow > aRow ? cRow - 1 : aRow;
+  let end =
+    cRow !== null && cRow > aRow
+      ? cRow - 1
+      : Math.min(aRow + block.regionRows, grid.rowCount) - 1;
   let out = cRow ?? end + 1;
   if (block.verified) {
     const b = block.anchors?.b;
@@ -1568,15 +1580,35 @@ function place(terminal: Terminal, block: Block): void {
   setOut(out);
 }
 
+/**
+ * Takes the rest of a typed line that was not on screen yet when an
+ * unverified command started: tmux can pass the mark on ahead of the line.
+ * What the rows read now is taken when it is what they read then with more
+ * behind it. Anything else was drawn over them by the program.
+ */
+function readAhead(terminal: Terminal, block: Block): void {
+  const aRow = lineOf(block.a);
+  const was = block.regionLogical;
+  if (aRow === null || was === null) return;
+  const grid = gridOf(terminal);
+  let end = Math.min(aRow + block.regionRows, grid.rowCount) - 1;
+  while (end + 1 < grid.rowCount && grid.isWrapped(end + 1)) end += 1;
+  const now = regionText(grid, aRow, end);
+  if (now.length !== was.length || !was.every((line, i) => now[i].startsWith(line))) return;
+  block.regionRows = end - aRow + 1;
+  block.regionLogical = now;
+  block.out?.dispose();
+  block.out = markerAt(terminal, Math.min(end + 1, grid.rowCount - 1));
+}
+
 /** The typed line may not have reached the screen when the command started. */
 function needsAnotherLook(block: Block): boolean {
   if (!block.verified) {
-    return block.regionLogical !== null && block.regionLogical.every((line) => line === "");
+    return block.ahead || (block.regionLogical?.every((line) => line === "") ?? false);
   }
   if (block.aCol !== 0 || !block.shellText?.trim()) return false;
   return block.rule === "screen" || block.rule === "empty" || block.rule === "none";
 }
-
 
 function disposeBlock(block: Block | undefined): void {
   if (!block) return;

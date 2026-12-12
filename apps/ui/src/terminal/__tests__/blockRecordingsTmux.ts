@@ -142,3 +142,66 @@ export const TMUX_KEYED_HOOKS: MarkedRecording = {
   ],
 };
 
+
+/**
+ * The same hooks in bash 3.2, under a pty of 60 columns by 12 rows: `false`,
+ * `echo hi`, `true`, `sh -c 'exit 3'`, `ls -p`, `false`, `echo done`, `false`,
+ * each sent with its Enter in one write, as the prompt box does. tmux passes a
+ * mark on before the text it read together with it, so a command's start often
+ * arrives before its line, or in the middle of it.
+ */
+export const TMUX_FIRST_HOOKS_BASH: MarkedRecording = {
+  shell: "bash",
+  cols: 60,
+  rows: 12,
+  key: K,
+  steps: [
+    ["", "\u001b[?1h\u001b=\u001b[H\u001b[2J\u001b[?12l\u001b[?25h\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?1005l\u001b[?2004h\u001b[?2031h\u001b[?996n\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[c\u001b[>c\u001b[>q\u001b]10;?\u001b\\\u001b]11;?\u001b\\\u001b[1;1H\u001b[?25l\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[?12l\u001b[?25h\u001b[H\u001b[18t\u001b[14t\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[1;1H\u001b[?25l\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[?12l\u001b[?25h\u001b[H\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[1;1Hrig@box:~/proj$ "],
+    ["false\r", "\u001b[?25l\u001b[?12l\u001b[?25hfalse\r\n\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[3;1H\u001b[J\u001b[A\u001b[K\u001b]133;D;1\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[2;1Hrig@box:~/proj$ "],
+    ["echo hi\r", "\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[2;17Hecho hi\r\nhi\u001b[5;1H\u001b[J\u001b[A\u001b[K\u001b]133;D;0\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[4;1Hrig@box:~/proj$ "],
+    ["true\r", "true\r\n\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[5;1H\r\n\u001b[J\u001b[A\u001b[K\u001b]133;D;0\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[5;1Hrig@box:~/proj$ "],
+    ["sh -c 'exit 3'\r", "\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[5;17Hsh -c 'exit 3'\r\n\r\n\u001b[J\u001b[A\u001b[K\u001b]133;D;3\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[6;1Hrig@box:~/proj$ "],
+    ["ls -p\r", "\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[6;17Hls -p\r\nREADME.md       src/\r\n\r\n\u001b[J\u001b[A\u001b[K\u001b]133;D;0\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[8;1Hrig@box:~/proj$ "],
+    ["false\r", "\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[8;17Hfalse\r\n\r\n\u001b[J\u001b[A\u001b[K\u001b]133;D;1\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[9;1Hrig@box:~/proj$ "],
+    ["echo done\r", "echo done\r\n\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[10;1Hdone\r\n\r\n\u001b[J\u001b[A\u001b[K\u001b]133;D;0\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[11;1Hrig@box:~/proj$ "],
+    ["false\r", "\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[11;17Hfalse\r\n\u001b[K\u001b]133;D;1\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;12r\u001b[12;1Hrig@box:~/proj$ "],
+  ],
+};
+
+/**
+ * The same in 14 rows with a prompt of two lines: `false`, `echo hi`, then one
+ * key at a time `true` and `sh -c 'exit 3'`, then `ls -p`. Here a command's
+ * start arrives on the row of the typed line, behind the line.
+ */
+export const TMUX_FIRST_HOOKS_TWO_LINES: MarkedRecording = {
+  shell: "bash",
+  cols: 60,
+  rows: 14,
+  key: K,
+  steps: [
+    ["", "\u001b[?1h\u001b=\u001b[H\u001b[2J\u001b[?12l\u001b[?25h\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?1005l\u001b[?2004h\u001b[?2031h\u001b[?996n\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[c\u001b[>c\u001b[>q\u001b]10;?\u001b\\\u001b]11;?\u001b\\\u001b[1;1H\u001b[?25l\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[?12l\u001b[?25h\u001b[H\u001b[18t\u001b[14t\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[1;1H\u001b[?25l\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[?12l\u001b[?25h\u001b[H\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[1;1H\u001b[34m~/proj\u001b[39m on main\r\n$ "],
+    ["false\r", "\u001b[?25l\u001b[?12l\u001b[?25hfalse\r\n\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[4;1H\u001b[J\u001b[A\u001b[K\u001b]133;D;1\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[3;1H\u001b[34m~/proj\u001b[39m on main\r\n$ "],
+    ["echo hi\r", "echo hi\r\n\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[5;1Hhi\u001b[7;1H\u001b[J\u001b[A\u001b[K\u001b]133;D;0\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[6;1H\u001b[34m~/proj\u001b[39m on main\r\n$ "],
+    ["t", "t"],
+    ["r", "r"],
+    ["u", "u"],
+    ["e", "e"],
+    ["\r", "\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[9;1H\u001b[J\u001b[A\u001b[K\u001b]133;D;0\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[8;1H\u001b[34m~/proj\u001b[39m on main\r\n$ "],
+    ["s", "s"],
+    ["h", "h"],
+    [" ", " "],
+    ["-", "-"],
+    ["c", "c"],
+    [" ", " "],
+    ["'", "'"],
+    ["e", "e"],
+    ["x", "x"],
+    ["i", "i"],
+    ["t", "t"],
+    [" ", " "],
+    ["3", "3"],
+    ["'", "'"],
+    ["\r", "\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[10;1H\r\n\u001b[J\u001b[A\u001b[K\u001b]133;D;3\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[10;1H\u001b[34m~/proj\u001b[39m on main\r\n$ "],
+    ["ls -p\r", "\u001b]133;C\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[11;3Hls -p\r\nREADME.md       src/\r\n\r\n\u001b[J\u001b[A\u001b[K\u001b]133;D;0\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://rig/home/rig/proj\u0007\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[13;1H\u001b[34m~/proj\u001b[39m on main\r\n$ \u001b[?1004h\u001b[?7727h\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;14r\u001b[14;3H\u001b[?25l\u001b[34m\u001b[H~/proj\u001b[39m on main\u001b[K\r\n$ false\u001b[K\u001b[34m\r\n~/proj\u001b[39m on main\u001b[K\r\n$ echo hi\u001b[K\r\nhi\u001b[K\u001b[34m\r\n~/proj\u001b[39m on main\u001b[K\r\n$ true\u001b[K\u001b[34m\r\n~/proj\u001b[39m on main\u001b[K\r\n$ sh -c 'exit 3'\u001b[K\u001b[34m\r\n~/proj\u001b[39m on main\u001b[K\r\n$ ls -p\u001b[K\r\nREADME.md       src/\u001b[K\u001b[34m\r\n~/proj\u001b[39m on main\u001b[K\r\n$\u001b[K\u001b[?12l\u001b[?25h\u001b[C"],
+  ],
+};

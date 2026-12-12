@@ -7,7 +7,12 @@ import { test, type TestContext } from "node:test";
 
 import { getBlockChromeSnapshot, rerunBlock, setBlockRerunHandler } from "../blocks";
 import { cursorRow, replacedRows, screenText, seenBlocks, statusRails } from "./blockInspect";
-import { TMUX_FIRST_HOOKS, TMUX_KEYED_HOOKS } from "./blockRecordingsTmux";
+import {
+  TMUX_FIRST_HOOKS,
+  TMUX_FIRST_HOOKS_BASH,
+  TMUX_FIRST_HOOKS_TWO_LINES,
+  TMUX_KEYED_HOOKS,
+} from "./blockRecordingsTmux";
 import {
   openMarkedReplay,
   type MarkedRecording,
@@ -105,4 +110,83 @@ test("inside tmux with keyed hooks: a header on each prompt row, labelled by the
   // The branch report came through tmux with the key after its name.
   const branches = getBlockChromeSnapshot(replay.sessionId)?.blocks.map((b) => b.meta.gitBranch);
   assert.deepEqual(branches, ["main", "main", "main", "main", "main", "main"]);
+});
+
+/** Each finished command: the row of its typed line, its status, its output. */
+const finished = (sessionId: string) =>
+  (getBlockChromeSnapshot(sessionId)?.blocks ?? [])
+    .filter((b) => b.entry === "command")
+    .map((b) => [b.commandLine, b.exitCode, b.outputText.trimEnd()]);
+
+test("inside tmux with the first hooks: a command keeps its status where its start arrived ahead of its line", async (t) => {
+  const replay = await replayed(t, TMUX_FIRST_HOOKS_BASH, { key: null });
+  assert.deepEqual(screenText(replay.terminal), [
+    "rig@box:~/proj$ false",
+    "rig@box:~/proj$ echo hi",
+    "hi",
+    "rig@box:~/proj$ true",
+    "rig@box:~/proj$ sh -c 'exit 3'",
+    "rig@box:~/proj$ ls -p",
+    "README.md       src/",
+    "rig@box:~/proj$ false",
+    "rig@box:~/proj$ echo done",
+    "done",
+    "rig@box:~/proj$ false",
+    "rig@box:~/proj$",
+  ]);
+  assert.deepEqual(statusRails(replay.sessionId), [
+    ["failed", 0, 0],
+    ["ok", 1, 2],
+    ["ok", 3, 3],
+    ["failed", 4, 4],
+    ["ok", 5, 6],
+    ["failed", 7, 7],
+    ["ok", 8, 9],
+    ["failed", 10, 10],
+  ]);
+  assert.deepEqual(finished(replay.sessionId), [
+    [0, 1, ""],
+    [1, 0, "hi"],
+    [3, 0, ""],
+    [4, 3, ""],
+    [5, 0, "README.md       src/"],
+    [7, 1, ""],
+    [8, 0, "done"],
+    [10, 1, ""],
+  ]);
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+});
+
+test("inside tmux with a prompt of two lines: a command's output starts below its typed line", async (t) => {
+  const replay = await replayed(t, TMUX_FIRST_HOOKS_TWO_LINES, { key: null });
+  assert.deepEqual(screenText(replay.terminal), [
+    "~/proj on main",
+    "$ false",
+    "~/proj on main",
+    "$ echo hi",
+    "hi",
+    "~/proj on main",
+    "$ true",
+    "~/proj on main",
+    "$ sh -c 'exit 3'",
+    "~/proj on main",
+    "$ ls -p",
+    "README.md       src/",
+    "~/proj on main",
+    "$",
+  ]);
+  assert.deepEqual(finished(replay.sessionId), [
+    [1, 1, ""],
+    [3, 0, "hi"],
+    [6, 0, ""],
+    [8, 3, ""],
+    [10, 0, "README.md       src/"],
+  ]);
+  assert.deepEqual(statusRails(replay.sessionId), [
+    ["failed", 0, 1],
+    ["ok", 2, 4],
+    ["ok", 5, 6],
+    ["failed", 7, 8],
+    ["ok", 9, 11],
+  ]);
 });

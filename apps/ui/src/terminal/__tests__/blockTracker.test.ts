@@ -203,6 +203,26 @@ test("a prompt does not start above the end of the command before it, wherever i
   assert.deepEqual(replacedRows(replay.sessionId), [["live", 3, 3]]);
 });
 
+test("a command start that arrives on the typed row, or before the line is there, leaves that row to the prompt", async (t) => {
+  const K = RECORDING_KEY;
+  const ask = mark("A;v=2;sh=zsh", K) + "~/proj\r\n$ " + mark("B", K);
+  const start = mark("C;cmdline_url=echo%20hi", K);
+  const rest = "hi\r\n" + mark("D;0", K) + ask;
+  for (const [how, line] of [
+    ["where the shell sends it", "echo hi\r\n" + start + rest],
+    ["behind the line", "echo hi" + start + "\r\n" + rest],
+    ["in the middle of the line", "ech" + start + "o hi\r\n" + rest],
+    ["ahead of the line", start + "echo hi\r\n" + rest],
+  ]) {
+    const replay = await open(t, K);
+    await replay.feed(ask + line);
+    const block = commands(replay.sessionId)[0];
+    assert.deepEqual([block.commandText, block.outputText], ["echo hi", "hi"], how);
+    assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 1], ["live", 3, 4]], how);
+    assert.deepEqual(statusRails(replay.sessionId), [["ok", 0, 2]], how);
+  }
+});
+
 test("a command that starts with no prompt before it is believed only with the shell's report", async (t) => {
   // The view was opened while the shell was at its prompt already.
   const legacy = await open(t, null);
