@@ -220,12 +220,25 @@ __tethra_precmd() {
 # Reports the end of a command with the status $1, written $2, and where the
 # shell is now.
 __tethra_ended() {
-  local IFS=$' \t\n' was=$__tethra_state url text reset
+  local IFS=$' \t\n' was=$__tethra_state url text reset ran= late=
   local -a marks
   marks=()
   __tethra_state=1 __tethra_seen=0
   __tethra_strip
-  if [ "$was" = 0 ]; then
+  if [ "$was" = 3 ]; then
+    # No command was seen since the prompt. If the history has the entry the
+    # prompt promised, there was one: bash runs no DEBUG trap for a line that
+    # is a subshell, ( ... ).
+    __tethra_newest
+    if [ "$__tethra_number" != 0 ] && [ "$__tethra_entry" = "$__tethra_number" ]; then
+      case ${__tethra_text#"${__tethra_text%%[! ]*}"} in
+        '#'*) ;;
+        *) __tethra_command "$__tethra_text" '' ';late=1'; late=$__tethra_r ran=1 ;;
+      esac
+    fi
+  fi
+  [ "$was" = 0 ] && ran=1
+  if [ -n "$ran" ] || [ "$was" = 3 ]; then
     # A program can exit with modes left on: mouse and focus reporting, a
     # keyboard protocol, bracketed paste, a hidden cursor, a colour. Only
     # modes are reset here. Nothing moves the cursor and nothing is erased,
@@ -234,11 +247,13 @@ __tethra_ended() {
     if __tethra_in_pane; then
       # Only tmux knows whether the pane is in the alternate screen: leave it
       # when tmux says so, and says that the pane is this shell's terminal. A
+    # Also when no command was seen: there are lines the hook learns nothing of.
       # terminal told to leave an alternate screen it is not in puts the
       # cursor back on an old position. tmux then redraws, and drops the marks
       # sent below unless a second round trip lets it finish first. The first
       # one also lets tmux write what the command printed before the marks.
-      if [ "$(command "${TETHRA_TMUX:-tmux}" display-message -p -t "${TMUX_PANE:-}" '#{pane_tty} #{alternate_on}' 2>/dev/null)" = "$__tethra_tty 1" ]; then
+      if [ -n "$ran" ] &&
+        [ "$(command "${TETHRA_TMUX:-tmux}" display-message -p -t "${TMUX_PANE:-}" '#{pane_tty} #{alternate_on}' 2>/dev/null)" = "$__tethra_tty 1" ]; then
         __tethra_write $'\033[?1049l'
         command "${TETHRA_TMUX:-tmux}" display-message -p -t "${TMUX_PANE:-}" '' >/dev/null 2>&1
       fi
@@ -251,22 +266,9 @@ __tethra_ended() {
     # readline never clears below its prompt. After a command that died from
     # a signal, and only then, erase from the cursor down: a program killed
     # while drawing leaves rows there that later output would land in.
-    [ "$1" -gt 128 ] && reset+=$'\033[J'
+    [ -n "$ran" ] && [ "$1" -gt 128 ] && reset+=$'\033[J'
     __tethra_write "$reset"
-    marks=("133;D$2$__tethra_k")
-  elif [ "$was" = 3 ]; then
-    # No command was seen since the prompt. If the history has the entry the
-    # prompt promised, there was one: bash runs no DEBUG trap for a line that
-    # is a subshell, ( ... ).
-    __tethra_newest
-    if [ "$__tethra_number" != 0 ] && [ "$__tethra_entry" = "$__tethra_number" ]; then
-      case $__tethra_text in
-        '#'*) ;;
-        *)
-          __tethra_command "$__tethra_text" '' ';late=1'
-          marks=("$__tethra_r" "133;D$2$__tethra_k") ;;
-      esac
-    fi
+    [ -n "$ran" ] && marks=(${late:+"$late"} "133;D$2$__tethra_k")
   fi
   __tethra_encode "${HOSTNAME:-}"; url=file://$__tethra_r
   __tethra_encode "$PWD"; url+=$__tethra_r

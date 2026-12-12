@@ -489,6 +489,11 @@ fn bash_reports_the_line_or_says_that_it_is_a_part() {
     ));
     none(typed_problems(
         Shell::Bash,
+        "",
+        &[no_command("   # a comment"), typed(" echo hi", " echo hi")],
+    ));
+    none(typed_problems(
+        Shell::Bash,
         "HISTSIZE=0\n",
         &[partial("echo one; echo two", "echo one"), no_command("")],
     ));
@@ -820,6 +825,40 @@ fn bash_hands_the_status_on_and_keeps_the_users_trap() {
         lab.run_line("echo ran >> ~/ran");
         let ran = fs::read_to_string(lab.home().join("ran")).expect("both commands ran");
         assert_eq!(ran, "ran\nran\n", "{place:?}");
+    }
+}
+
+/// A line that is a subshell gets no mark before it runs, and leaves the
+/// terminal's modes on like any other. Also one bash does not keep in its
+/// history a second time, of which the hook learns nothing.
+#[test]
+fn modes_a_subshell_leaves_on_in_bash_are_reset() {
+    for place in Place::ALL {
+        let Some(mut lab) = Lab::open(Setup {
+            rc: "HISTCONTROL=ignoreboth\n",
+            ..keyed(Setup::new(Shell::Bash, place))
+        }) else {
+            return;
+        };
+        lab.add_program("modes", "printf 'on\\033[?1000h\\033[?2004h'");
+        for time in ["first", "second"] {
+            let from = lab.type_keys(b"( modes )\r");
+            lab.prompt_after(from);
+            let heard = lab.terminal().heard_since(from).to_vec();
+            let on = find(&heard, b"\x1b[?1000h").unwrap_or(0);
+            for mode in ["\x1b[?1000l", "\x1b[?2004l"] {
+                // tmux keeps the second mode to itself, for the pane.
+                if place != Place::Direct && mode.contains("2004") {
+                    assert_eq!(lab.pane("#{mouse_standard_flag}"), "0", "{time}");
+                    continue;
+                }
+                assert!(
+                    find(&heard[on..], mode.as_bytes()).is_some(),
+                    "{place:?} {time} {mode:?}: {}",
+                    show(&heard)
+                );
+            }
+        }
     }
 }
 
