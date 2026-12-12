@@ -11,6 +11,34 @@
 
 import { sendTerminalInput } from "../lib/ipc";
 
+let inputListener: (sessionId: string) => void = () => undefined;
+
+/** Name who is told that the user typed, pasted or had something inserted. */
+export function bindUserInputListener(listener: (sessionId: string) => void): void {
+  inputListener = listener;
+}
+
+/**
+ * Say that the next bytes for this session are the user's own. The lane does
+ * it for everything that goes through it; a caller that writes to the PTY
+ * itself says it first.
+ */
+export function noteUserBytes(sessionId: string): void {
+  inputListener(sessionId);
+}
+
+/**
+ * What a terminal says by itself, none of it typing: the cursor's position,
+ * its identity, size and modes when a program asks, focus changes, the mouse.
+ */
+const OWN_REPORTS =
+  /^(?:\x1b\[(?:[?>=]?[\d;]*(?:[Rnct]|\$y)|[IO]|<[\d;]*[Mm])|\x1bP[^\x1b]*\x1b\\|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))+$/;
+
+/** Whether xterm sent `data` on its own account, not because of a key. */
+export function isTerminalReport(data: string): boolean {
+  return OWN_REPORTS.test(data);
+}
+
 /**
  * Write a body the app sends itself, a paste or an insert, to a session's
  * PTY. While an insert is in flight the app drops every write that is not
@@ -22,6 +50,7 @@ export function sendBody(
   bytes: Uint8Array,
   send: typeof sendTerminalInput = sendTerminalInput,
 ): Promise<void> {
+  noteUserBytes(sessionId);
   return send(sessionId, bytes, { force: true });
 }
 
@@ -92,8 +121,14 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
   };
 
   const lane: InputLane = {
-    user: (data) => send(encoder.encode(data)),
-    userBytes: (bytes) => send(bytes),
+    user: (data) => {
+      if (data !== "" && !isTerminalReport(data)) noteUserBytes(sessionId);
+      send(encoder.encode(data));
+    },
+    userBytes: (bytes) => {
+      noteUserBytes(sessionId);
+      send(bytes);
+    },
     reply: (data) => {
       if (Date.now() < dropRepliesBefore) return;
       send(encoder.encode(data));

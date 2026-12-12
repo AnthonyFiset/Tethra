@@ -6,8 +6,10 @@ import { test, type TestContext } from "node:test";
 
 import type { sendTerminalInput } from "../../lib/ipc";
 import {
+  bindUserInputListener,
   createInputLane,
   getInputLane,
+  isTerminalReport,
   sendBody,
   type InputLane,
   type LaneSink,
@@ -216,4 +218,49 @@ test("a body the app sends is marked as its own, so it is written while typing i
   };
   await sendBody("body-1", encoder.encode("echo hi"), holdingOff);
   assert.deepEqual(written, ["body-1: echo hi"]);
+});
+
+test("what the user types, pastes or inserts is reported before it is sent", async (t) => {
+  const { sessionId, lane, writes, finishForced } = rig(t);
+  const seen: Array<[string, number]> = [];
+  bindUserInputListener((id) => seen.push([id, writes.length]));
+  t.after(() => bindUserInputListener(() => undefined));
+
+  lane.user("l");
+  lane.userBytes(new Uint8Array([0x15]));
+  const body = lane.payload(encoder.encode("pasted"));
+  finishForced();
+  await body;
+
+  assert.deepEqual(seen, [[sessionId, 0], [sessionId, 1], [sessionId, 2]]);
+});
+
+test("what the terminal says by itself is sent but is not reported as typing", (t) => {
+  const { lane, writes } = rig(t);
+  let reported = 0;
+  bindUserInputListener(() => (reported += 1));
+  t.after(() => bindUserInputListener(() => undefined));
+  const own = [
+    `${ESC}[24;80R`, // where the cursor is
+    `${ESC}[0n`,
+    `${ESC}[8;40;120t`,
+    `${ESC}[?2026;2$y`,
+    `${ESC}[I`,
+    `${ESC}[O`,
+    `${ESC}[<0;10;5M`,
+    `${ESC}[<0;10;5m`,
+    `${ESC}P1$r0m${ESC}\\`,
+    `${ESC}]10;rgb:ffff/ffff/ffff${ESC}\\`,
+    `${ESC}[<35;1;1M${ESC}[<35;2;1M`,
+  ];
+  for (const data of own) lane.user(data);
+  lane.reply(DA1);
+  assert.equal(reported, 0);
+  assert.equal(writes.length, own.length + 1);
+});
+
+test("keys are typing, also the ones that look much like a report", () => {
+  for (const key of ["a", "\r", "\t", "\u0003", ESC, `${ESC}[A`, `${ESC}OP`, `${ESC}[3~`, `${ESC}[200~`, `${ESC}b`, "1;2c", "[I", `${ESC}[I x`]) {
+    assert.equal(isTerminalReport(key), false, JSON.stringify(key));
+  }
 });

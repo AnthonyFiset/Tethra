@@ -165,6 +165,7 @@ import { bindSettingsOpener } from "./terminal/features";
 import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
 import { focusSessionInputAfterEvent } from "./terminal/input/focus";
+import { noteUserBytes } from "./terminal/inputLane";
 import { setSessionMultiplexed } from "./terminal/paste";
 import {
   type LayoutNode,
@@ -1875,6 +1876,7 @@ function Workspace({
         byokEnvPath: byok?.envPath,
       });
       if (script) {
+        noteUserBytes(sessionId);
         await sendTerminalInput(sessionId, new TextEncoder().encode(script), {
           force: true,
         });

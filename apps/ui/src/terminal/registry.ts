@@ -24,6 +24,7 @@ import {
   disposeBlockTracker,
   getPhaseLog,
   noteSubmittedCommand,
+  noteUserInput,
   recordOpLog,
   flushBlockPhases,
   forgetFinishedBlocks,
@@ -34,7 +35,7 @@ import {
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
-import { createInputLane } from "./inputLane";
+import { bindUserInputListener, createInputLane } from "./inputLane";
 import {
   cancelPasteQuestion,
   pasteText,
@@ -204,6 +205,13 @@ function flattenModes(params: (number | number[])[]): number[] {
 }
 
 const terminals = new Map<string, TerminalRecord>();
+
+// The block model reads the end of a prompt from where the cursor comes to
+// rest, and has to stop as soon as the user types. A native terminal keeps no
+// block state, and neither does a session whose terminal has gone.
+bindUserInputListener((sessionId) => {
+  if (terminals.has(sessionId)) noteUserInput(sessionId);
+});
 
 // QA harness hook: read the live buffer state so Playwright can assert what
 // the renderer actually shows (viewport rows, cursor, scroll position).
@@ -512,8 +520,9 @@ export function createTerminal(
     let changed = false;
     for (const mode of flattenModes(params)) {
       if (mode === 2026) {
-        // Begin OR end of a synchronized frame — either proves a TUI.
-        if (!t.sync) {
+        // Only the begin of a synchronized frame proves a full-screen
+        // program: the shell's own mode reset at each prompt sends the end.
+        if (set && !t.sync) {
           t.sync = true;
           changed = true;
         }

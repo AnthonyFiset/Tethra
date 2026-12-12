@@ -221,3 +221,15 @@ test("registry.ts still exports every name other modules import from it", () => 
     "exports that have gone",
   );
 });
+
+test("only the start of a synchronized frame passes for a full-screen program", async (t) => {
+  const { sessionId, terminal } = openSession(t);
+  // The shell's own reset of screen modes, sent with every prompt.
+  output(sessionId, `${ESC}[?2026l${ESC}[?25h$ `);
+  await parsed(terminal);
+  assert.equal(registry.getTuiState(sessionId)?.sync, false);
+
+  output(sessionId, `${ESC}[?2026h`);
+  await parsed(terminal);
+  assert.equal(registry.getTuiState(sessionId)?.sync, true);
+});
