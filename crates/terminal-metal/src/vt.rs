@@ -1003,22 +1003,25 @@ impl TerminalEngine {
 
     /// Produce a flat, lock-free frame snapshot for the Metal GPU renderer.
     pub fn snapshot(&self, focused: bool, cursor_blink_on: bool) -> RenderSnapshot {
-        let content = self.term.renderable_content();
+        // Not `renderable_content()`: with the cursor on the second half of a
+        // wide character it steps back one column, and out of the grid where a
+        // program has left such a half in the first one.
+        let grid = self.term.grid();
         let cols = self.term.columns();
         let rows = self.term.screen_lines();
-        let display_offset = content.display_offset;
-        let history_size = self.term.grid().history_size();
-        let selection = content.selection;
-        let cursor = content.cursor;
-        let show_cursor_mode = content.mode.contains(TermMode::SHOW_CURSOR);
-        let alt_screen = content.mode.contains(TermMode::ALT_SCREEN);
+        let display_offset = grid.display_offset();
+        let history_size = grid.history_size();
+        let selection = self.term.selection.as_ref();
+        let selection = selection.and_then(|selection| selection.to_range(&self.term));
+        let show_cursor_mode = self.term.mode().contains(TermMode::SHOW_CURSOR);
+        let alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
 
         let mut cells = Vec::with_capacity(cols * rows);
         let active_match = self
             .search_active
             .and_then(|idx| self.search_matches.get(idx).copied());
 
-        for indexed in content.display_iter {
+        for indexed in grid.display_iter() {
             let line = indexed.point.line.0;
             let col = indexed.point.column.0;
             let view_row = line + display_offset as i32;
@@ -1098,9 +1101,14 @@ impl TerminalEngine {
             });
         }
 
-        let cursor_view_row = cursor.point.line.0 + display_offset as i32;
+        let mut cursor = grid.cursor.point;
+        if grid[cursor].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            cursor.column.0 = cursor.column.0.saturating_sub(1);
+        }
+        let cursor_view_row = cursor.line.0 + display_offset as i32;
         let cursor_in_viewport = cursor_view_row >= 0 && cursor_view_row < rows as i32;
-        let shape = match cursor.shape {
+        let cursor_shape = self.term.cursor_style().shape;
+        let shape = match cursor_shape {
             CursorShape::Beam => CursorStylePref::Bar,
             CursorShape::Underline => CursorStylePref::Underline,
             CursorShape::Block => self.cursor_pref,
@@ -1108,7 +1116,7 @@ impl TerminalEngine {
             CursorShape::Hidden => self.cursor_pref,
         };
         let cursor_visible = show_cursor_mode
-            && cursor.shape != CursorShape::Hidden
+            && cursor_shape != CursorShape::Hidden
             && cursor_in_viewport
             && (!focused || cursor_blink_on);
 
@@ -1128,7 +1136,7 @@ impl TerminalEngine {
             scrollbar_thumb: self.palette.scrollbar_thumb,
             cells,
             cursor: RenderCursor {
-                col: cursor.point.column.0.min(cols.saturating_sub(1)) as u16,
+                col: cursor.column.0.min(cols.saturating_sub(1)) as u16,
                 row: cursor_view_row.clamp(0, rows.saturating_sub(1) as i32) as u16,
                 shape,
                 visible: cursor_visible,
@@ -2503,5 +2511,34 @@ mod tests {
         assert_eq!(s1.active_index, 0);
         let s2 = eng.search("alpha", false, true);
         assert_eq!(s2.active_index, 1);
+    }
+
+    /// Deleting one half of a wide character leaves the other behind, in the
+    /// first column with nothing before it.
+    #[test]
+    fn a_cursor_on_half_a_character_is_drawn_on_the_screen() {
+        for (bytes, col) in [("中\r\x1b[1P", 0), ("a中\x1b[3G", 1), ("a中b\x1b[4G", 3)] {
+            let mut engine = TerminalEngine::new(20, 5, 100);
+            engine.feed(bytes.as_bytes());
+            let cursor = engine.snapshot(true, true).cursor;
+            let at = (cursor.col, cursor.row, cursor.visible);
+            assert_eq!(at, (col, 0, true), "{bytes:?}");
+        }
+    }
+
+    /// Between two blinks the cursor of the terminal with the keyboard is not
+    /// there, and nowhere while a program hides it.
+    #[test]
+    fn the_cursor_is_seen_unless_it_blinks_or_a_program_hides_it() {
+        let mut engine = TerminalEngine::new(20, 5, 100);
+        let seen = |engine: &TerminalEngine| {
+            [(true, true), (true, false), (false, true), (false, false)]
+                .map(|(focused, blink_on)| engine.snapshot(focused, blink_on).cursor.visible)
+        };
+        assert_eq!(seen(&engine), [true, false, true, true]);
+        engine.feed(b"\x1b[?25l");
+        assert_eq!(seen(&engine), [false; 4]);
+        engine.feed(b"\x1b[?25h");
+        assert_eq!(seen(&engine), [true, false, true, true]);
     }
 }
