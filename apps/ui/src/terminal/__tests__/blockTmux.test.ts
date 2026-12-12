@@ -88,7 +88,7 @@ for (const [how, options] of UNVERIFIED) {
     const inserted: string[] = [];
     setBlockRerunHandler(replay.sessionId, (command) => inserted.push(command));
     for (const block of getBlockChromeSnapshot(replay.sessionId)?.blocks ?? []) {
-      assert.equal(rerunBlock(replay.sessionId, block.id), false);
+      assert.equal(rerunBlock(replay.sessionId, block.id), "refused");
     }
     assert.equal(inserted.length, 0);
   });

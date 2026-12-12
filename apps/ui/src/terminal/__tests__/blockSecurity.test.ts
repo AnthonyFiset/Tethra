@@ -62,7 +62,7 @@ test("a program that prints marks in a session without a key gets a status rail 
   assert.equal(statusRails(replay.sessionId).length, before + 1);
   // Nothing of it can reach the shell.
   for (const block of getBlockChromeSnapshot(replay.sessionId)?.blocks ?? []) {
-    assert.equal(rerunBlock(replay.sessionId, block.id), false);
+    assert.equal(rerunBlock(replay.sessionId, block.id), "refused");
   }
   assert.equal(lastBlockCommand(replay.sessionId), undefined);
   assert.deepEqual(inserted, []);
@@ -155,7 +155,7 @@ test("a command line is believed only in a prompt cycle the shell opened with it
     ],
   );
   assert.deepEqual(replacedRows(replay.sessionId), []);
-  for (const block of blocks) assert.equal(rerunBlock(replay.sessionId, block.id), false);
+  for (const block of blocks) assert.equal(rerunBlock(replay.sessionId, block.id), "refused");
   assert.deepEqual(inserted, []);
 });
 
@@ -231,8 +231,8 @@ test("a block's buttons and menu offer nothing that needs a command the shell di
     ["copyCommand", null],
     ["copyOutput", null],
     ["copyBlock", null],
-    // The recorded hooks do not say that bracketed paste is on.
-    ["rerun", "This command has more than one line. Copy it and paste it instead."],
+    // It has line breaks: the button answers with an offer to copy it.
+    ["rerun", null],
   ]);
   assert.equal(await runBlockAction(verified.sessionId, loop.id, "rerun"), false);
   assert.deepEqual(blockActions(ls).items.map((a) => [a.id, a.blocked]), [
@@ -283,7 +283,7 @@ test("text a program left on the prompt's row is shown, never inserted as a comm
   // reported: that text alone goes back to the shell.
   assert.deepEqual([ls.commandText, ls.source, ls.coverable], ["ls", "shell", false]);
   assert.ok(!replacedRows(replay.sessionId).some(([, first, last]) => first <= ls.promptLine && ls.promptLine <= last));
-  assert.equal(rerunBlock(replay.sessionId, ls.id), true);
+  assert.equal(rerunBlock(replay.sessionId, ls.id), "inserted");
   assert.equal(lastBlockCommand(replay.sessionId), "ls");
   assert.deepEqual(inserted, ["ls"]);
 });
@@ -302,6 +302,6 @@ test("a label read from the rows is never inserted as a command", async (t) => {
   assert.equal(corrected.rerunBlocked, why);
   assert.equal(blockActions(corrected).items.find((action) => action.id === "rerun")?.blocked, why);
   assert.equal(await runBlockAction(replay.sessionId, corrected.id, "rerun"), false);
-  assert.equal(rerunBlock(replay.sessionId, corrected.id), false);
+  assert.equal(rerunBlock(replay.sessionId, corrected.id), "refused");
   assert.deepEqual(inserted, []);
 });

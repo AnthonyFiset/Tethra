@@ -5,8 +5,14 @@ import { test, type TestContext } from "node:test";
 
 import { runBlockAction } from "../blockMenuBridge";
 import { blockActions, type BlockActionId } from "../blockModel";
-import { getBlockChromeSnapshot, setBlockRerunHandler, type BlockChromeEntry } from "../blocks";
+import {
+  getBlockChromeSnapshot,
+  lastBlockCommand,
+  setBlockRerunHandler,
+  type BlockChromeEntry,
+} from "../blocks";
 import { getNotices } from "../notices";
+import { EXACT_COMMANDS } from "./blockRecordingsOutput";
 import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
 import { openMarkedReplay, type MarkedRecording, type MarkedReplay } from "./blockReplay";
 
@@ -49,9 +55,10 @@ async function open(
 }
 
 const mark = (body: string): string => `\x1b]133;${body};k=${RECORDING_KEY}\x07`;
-const ASK = mark("A;v=2;sh=zsh") + "$ " + mark("B");
+/** A prompt of a shell whose line editor takes a paste as one piece. */
+const ASK = mark("A;v=2;sh=zsh;bp=1") + "$ " + mark("B");
 const runs = (command: string, output: string): string =>
-  `${command}\r\n${mark(`C;cmdline_url=${encodeURIComponent(command)}`)}${output}`;
+  `${command.replaceAll("\n", "\r\n")}\r\n${mark(`C;cmdline_url=${encodeURIComponent(command)}`)}${output}`;
 const ran = (command: string, output = ""): string => runs(command, output) + mark("D;0") + ASK;
 
 /** Stands in for the system's clipboard. */
@@ -137,4 +144,43 @@ test("a copy that did not happen is not confirmed", async (t) => {
   // A menu that was open when the block went away.
   assert.equal(await runBlockAction(session.sessionId, "block-99", "copyCommand"), false);
   assert.deepEqual(board.texts, []);
+});
+
+test("a command goes back to the prompt exactly as it was run", async (t) => {
+  const session = await open(t, EXACT_COMMANDS);
+  await session.play();
+  const commands = [
+    "echo hi >copy.txt",
+    "echo https://example.test/cb?code=42",
+    "sleep 1;cat README.md",
+    "ls -la 2>cmd.err",
+  ];
+  for (const command of commands) assert.equal(await session.act("rerun", command), true);
+  assert.deepEqual(session.inserted, commands);
+  // It is on the prompt's row: there is nothing to add.
+  assert.deepEqual(session.said(), []);
+});
+
+test("a command that a shell could act on by itself is never handed to it, and can be copied instead", async (t) => {
+  const board = clipboard(t);
+  const lines = "Nothing was inserted: this command has 2 lines, and the shell could run them as they arrive.";
+  const other = "Nothing was inserted: this command holds a tab or another control character, and the shell could act on it.";
+  for (const [command, says] of [
+    ["echo one\necho two", lines],
+    ["echo one echo two", lines],
+    ["echo a\tb", other],
+    ["echo \x1b[A", other],
+    ["echo one\n", other],
+  ]) {
+    const session = await open(t);
+    await session.feed(ASK + ran(command, "x\r\n"));
+    const rerun = blockActions(session.commands()[0]).items.find((item) => item.id === "rerun");
+    assert.equal(rerun?.blocked, null);
+    assert.equal(await runBlockAction(session.sessionId, session.commands()[0].id, "rerun"), false);
+    assert.deepEqual(session.said(), [["warning", says, "Copy command"]], JSON.stringify(command));
+    assert.equal(lastBlockCommand(session.sessionId), undefined);
+    assert.deepEqual(session.inserted, []);
+    getNotices(session.sessionId)[0].action?.run();
+    assert.equal(board.texts.pop(), command);
+  }
 });

@@ -11,10 +11,10 @@ import {
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
 import {
   PROMPT_MAX_ROWS,
+  actsOnItsOwn,
   beforeRightPrompt,
   chromeViewOf,
   gridOf,
-  hasLineBreak,
   joinOutput,
   placeCommand,
   planChrome,
@@ -936,28 +936,43 @@ function rerunBlockedBy(tracker: BlockTracker, block: Block): string | null {
   const live = tracker.live;
   const atPrompt = tracker.state === "prompt" || tracker.state === "input";
   if (!live || !live.verified || !atPrompt) return "The shell is not at a prompt.";
-  // A line break in inserted text is an Enter unless the shell's editor has
-  // bracketed paste on. Only that prompt's own report counts.
-  if (hasLineBreak(block.command) && live.integration?.bracketed_paste !== true) {
-    return "This command has more than one line. Copy it and paste it instead.";
-  }
   return null;
 }
 
+/** What came of a request to insert a block's command. */
+export type RerunOutcome =
+  | "inserted"
+  /** Not inserted: a shell could act on the text before the user has pressed
+   * Enter. It can be copied. */
+  | "copyInstead"
+  /** Not inserted: it may not be (`rerunBlocked` says why), or nobody is there
+   * to insert it. */
+  | "refused";
+
 /**
- * Insert a block's command at the prompt (it is not run: the user presses
- * Enter). The one way a block's text reaches the shell: nothing is inserted
- * from a session that cannot prove its marks, from a label read off the
- * screen, from a partial report, while a command runs, or with a line break
- * the shell would take as Enter.
+ * The one way from a block to the shell. A command is inserted, never run:
+ * the user presses Enter. Text that a shell could act on before that (a line
+ * break is an Enter) is not handed on: whether the shell would take it as one
+ * piece at this moment is not known here, and nothing here can put every line
+ * of it to the user first.
  */
-export function rerunBlock(sessionId: string, blockId: string): boolean {
+function insertAtPrompt(tracker: BlockTracker, command: string): RerunOutcome {
+  if (!tracker.onRerun) return "refused";
+  if (actsOnItsOwn(command)) return "copyInstead";
+  tracker.onRerun(command);
+  return "inserted";
+}
+
+/**
+ * Insert a block's command at the prompt. Nothing is inserted from a session
+ * that cannot prove its marks, from a label read off the screen, from a
+ * partial report or while a command runs.
+ */
+export function rerunBlock(sessionId: string, blockId: string): RerunOutcome {
   const tracker = trackers.get(sessionId);
   const block = tracker?.blocks.find((b) => b.id === blockId);
-  if (!tracker || !block || !tracker.onRerun) return false;
-  if (rerunBlockedBy(tracker, block) !== null) return false;
-  tracker.onRerun(block.command);
-  return true;
+  if (!tracker || !block || rerunBlockedBy(tracker, block) !== null) return "refused";
+  return insertAtPrompt(tracker, block.command);
 }
 
 // ---------------------------------------------------------------------------
@@ -2132,7 +2147,8 @@ export function lastBlockCommand(sessionId: string): string | undefined {
   for (let i = tracker.blocks.length - 1; i >= 0; i--) {
     const block = tracker.blocks[i];
     if (block.kind !== "command") continue;
-    return rerunBlockedBy(tracker, block) === null ? block.command : undefined;
+    const allowed = rerunBlockedBy(tracker, block) === null && !actsOnItsOwn(block.command);
+    return allowed ? block.command : undefined;
   }
   return undefined;
 }

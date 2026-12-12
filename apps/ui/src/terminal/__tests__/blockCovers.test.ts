@@ -177,7 +177,7 @@ test("nothing can be inserted from a block of such a session", async (t) => {
   assert.equal(blocks.filter((b) => b.entry === "command").length, 2);
   for (const block of blocks) {
     assert.equal(block.verified, false);
-    assert.equal(rerunBlock(replay.sessionId, block.id), false);
+    assert.equal(rerunBlock(replay.sessionId, block.id), "refused");
     assert.notEqual(block.rerunBlocked, null);
   }
   assert.equal(lastBlockCommand(replay.sessionId), undefined);

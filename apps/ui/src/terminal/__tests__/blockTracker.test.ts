@@ -587,7 +587,7 @@ test("a command is inserted only at a prompt the shell opened as version 2 or la
   );
   assert.deepEqual(replacedRows(id).map(([what]) => what), ["header", "header"]);
   assert.equal(one.rerunBlocked, "The shell is not at a prompt.");
-  assert.equal(rerunBlock(id, one.id), false);
+  assert.equal(rerunBlock(id, one.id), "refused");
   assert.equal(lastBlockCommand(id), undefined);
   assert.deepEqual(inserted, []);
 });

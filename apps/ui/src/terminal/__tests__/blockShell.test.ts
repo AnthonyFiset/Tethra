@@ -722,7 +722,7 @@ test("a line typed ahead is never read as the end of a prompt whose mark arrived
   assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", 5, 5]);
 });
 
-test("Re-run inserts a command only where the shell is at a prompt and would not take a line break as Enter", async (t) => {
+test("Re-run inserts a command only where the shell is at a prompt, and none with a line break in it", async (t) => {
   const inserted: string[] = [];
   const run = async (name: string, paste: boolean | null) => {
     const replay = await open(t, name, {
@@ -740,33 +740,28 @@ test("Re-run inserts a command only where the shell is at a prompt and would not
   };
   const LOOP = "for i in 1 2 3; do\necho $i\ndone";
 
-  // The recorded hooks do not say whether bracketed paste is on.
-  const unknown = await run("z04_multiline", null);
-  assert.equal(rerunBlock(unknown.sessionId, idOf(unknown.sessionId, "ls")), true);
-  assert.equal(rerunBlock(unknown.sessionId, idOf(unknown.sessionId, LOOP)), false);
-  assert.deepEqual(inserted, ["ls"]);
-  assert.equal(lastBlockCommand(unknown.sessionId), "ls");
-
-  const off = await run("z04_multiline", false);
-  assert.equal(rerunBlock(off.sessionId, idOf(off.sessionId, LOOP)), false);
-
-  const on = await run("z04_multiline", true);
-  assert.equal(rerunBlock(on.sessionId, idOf(on.sessionId, LOOP)), true);
-  assert.deepEqual(inserted, ["ls", LOOP]);
+  // Whatever the prompt said of bracketed paste, if it said anything.
+  for (const paste of [null, false, true]) {
+    const { sessionId } = await run("z04_multiline", paste);
+    assert.equal(rerunBlock(sessionId, idOf(sessionId, LOOP)), "copyInstead");
+    assert.equal(rerunBlock(sessionId, idOf(sessionId, "ls")), "inserted");
+    assert.equal(lastBlockCommand(sessionId), "ls");
+  }
+  assert.deepEqual(inserted.splice(0), ["ls", "ls", "ls"]);
 
   // A partial report is never inserted.
   const partial = await run("b12_heredoc", true);
-  assert.equal(rerunBlock(partial.sessionId, idOf(partial.sessionId, "cat <<EOF")), false);
+  assert.equal(rerunBlock(partial.sessionId, idOf(partial.sessionId, "cat <<EOF")), "refused");
   // Nor is anything while a command runs.
   const busy = await open(t, "z24_failed_then_ok");
   setBlockRerunHandler(busy.sessionId, (command) => inserted.push(command));
   await busy.playThrough("\r");
   const id = idOf(busy.sessionId, "false");
-  assert.equal(rerunBlock(busy.sessionId, id), true);
+  assert.equal(rerunBlock(busy.sessionId, id), "inserted");
   await busy.feed(`\x1b]133;C;cmdline_url=sleep 9;k=${RECORDING_KEY}\x07`);
-  assert.equal(rerunBlock(busy.sessionId, id), false);
+  assert.equal(rerunBlock(busy.sessionId, id), "refused");
   assert.equal(lastBlockCommand(busy.sessionId), undefined);
-  assert.deepEqual(inserted, ["ls", LOOP, "false"]);
+  assert.deepEqual(inserted, ["false"]);
 });
 
 test("while a shell on another machine runs the commands before it keep their headers", async (t) => {

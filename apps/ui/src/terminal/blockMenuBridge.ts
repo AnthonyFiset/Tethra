@@ -2,7 +2,7 @@
  * and the one place a block action is carried out. */
 
 import { writeClipboardText } from "../lib/ipc";
-import { copiedText, type BlockActionId } from "./blockModel";
+import { copiedText, notInserted, type BlockActionId } from "./blockModel";
 import {
   getBlockText,
   rerunBlock,
@@ -10,7 +10,6 @@ import {
   type BlockChromeSnapshot,
   type BlockText,
 } from "./blocks";
-import { armShellInjectGate } from "./inject";
 import { pushNotice, type NoticeInput } from "./notices";
 
 export type BlockMenuRequest = {
@@ -75,9 +74,9 @@ export async function runBlockAction(
   action: BlockActionId,
 ): Promise<boolean> {
   if (action !== "rerun") return copy(sessionId, getBlockText(sessionId, blockId, COPIES[action]));
-  const inserted = rerunBlock(sessionId, blockId);
-  if (inserted) armShellInjectGate();
-  return inserted;
+  const outcome = rerunBlock(sessionId, blockId);
+  if (outcome === "copyInstead") offerToCopy(sessionId, getBlockText(sessionId, blockId, "command"));
+  return outcome === "inserted";
 }
 
 /** Says one thing about the last action, over the session's terminal. */
@@ -85,7 +84,7 @@ function say(
   sessionId: string,
   tone: NoticeInput["tone"],
   text: string,
-  more?: Pick<NoticeInput, "ttlMs">,
+  more?: Pick<NoticeInput, "action" | "ttlMs">,
 ): void {
   pushNotice({ sessionId, key: "block-action", tone, text, ...more });
 }
@@ -104,4 +103,11 @@ async function copy(sessionId: string, found: BlockText | null): Promise<boolean
   if (whole) say(sessionId, "success", text, { ttlMs: 2000 });
   else say(sessionId, "info", text);
   return true;
+}
+
+/** Says that a command was not inserted, and offers it for the clipboard. */
+function offerToCopy(sessionId: string, command: BlockText | null): void {
+  if (!command) return;
+  const run = (): void => void copy(sessionId, command);
+  say(sessionId, "warning", notInserted(command.text), { action: { label: "Copy command", run } });
 }
