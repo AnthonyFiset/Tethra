@@ -25,6 +25,7 @@ use alacritty_terminal::term::{Config as TermConfig, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 use parking_lot::Mutex;
 
+use crate::geometry::{MAX_GRID_COLS, MAX_GRID_ROWS};
 use crate::theme::{Rgba, TerminalPalette};
 
 const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
@@ -57,10 +58,14 @@ pub struct GridSize {
 }
 
 impl GridSize {
+    /// Every size the engine is given goes through here, whether it comes
+    /// from a frame or from the size a session was opened with, so this is
+    /// where a grid is bounded: no caller can ask for more cells than the
+    /// largest grid has.
     pub fn new(cols: usize, rows: usize) -> Self {
         Self {
-            cols: cols.max(2),
-            rows: rows.max(1),
+            cols: cols.clamp(2, MAX_GRID_COLS),
+            rows: rows.clamp(1, MAX_GRID_ROWS),
         }
     }
 }
@@ -1063,6 +1068,41 @@ fn strip_ansi_escapes(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grid_size_is_bounded_whatever_is_asked_for() {
+        let pair = |size: GridSize| (size.cols, size.rows);
+        for (cols, rows) in [
+            (usize::MAX, usize::MAX),
+            (u32::MAX as usize, u32::MAX as usize),
+            (MAX_GRID_COLS + 1, MAX_GRID_ROWS + 1),
+        ] {
+            assert_eq!(
+                pair(GridSize::new(cols, rows)),
+                (MAX_GRID_COLS, MAX_GRID_ROWS),
+                "asked for {cols} x {rows}"
+            );
+        }
+        // The floor and every size up to the bound are left alone.
+        assert_eq!(pair(GridSize::new(0, 0)), (2, 1));
+        assert_eq!(pair(GridSize::new(80, 24)), (80, 24));
+        assert_eq!(
+            pair(GridSize::new(MAX_GRID_COLS, MAX_GRID_ROWS)),
+            (MAX_GRID_COLS, MAX_GRID_ROWS)
+        );
+    }
+
+    #[test]
+    fn an_engine_asked_for_an_absurd_grid_gets_the_largest_one() {
+        // A session can be opened with any 32-bit column and row count.
+        let absurd = u32::MAX as usize;
+        let mut eng = TerminalEngine::with_defaults(absurd, absurd);
+        assert_eq!((eng.cols(), eng.rows()), (MAX_GRID_COLS, MAX_GRID_ROWS));
+        eng.resize(80, 24);
+        assert_eq!((eng.cols(), eng.rows()), (80, 24));
+        eng.resize(usize::MAX, usize::MAX);
+        assert_eq!((eng.cols(), eng.rows()), (MAX_GRID_COLS, MAX_GRID_ROWS));
+    }
 
     #[test]
     fn feeds_text_and_extracts_osc7_and_git_branch() {

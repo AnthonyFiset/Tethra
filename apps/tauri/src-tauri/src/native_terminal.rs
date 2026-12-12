@@ -57,6 +57,10 @@ enum NativeUiEvent {
         session_id: String,
         action: NativeTerminalAction,
     },
+    /// The session's view stopped drawing; its terminal state is intact.
+    RenderFault {
+        session_id: String,
+    },
 }
 
 pub fn build_manager(
@@ -192,6 +196,18 @@ pub fn build_manager(
                 },
             );
         }
+        NativeTerminalEvent::RenderFault { session_id } => {
+            tracing::error!(
+                %session_id,
+                "the native terminal view stopped drawing after repeated render failures"
+            );
+            let _ = app.emit(
+                "native-terminal-event",
+                NativeUiEvent::RenderFault {
+                    session_id: session_id.to_string(),
+                },
+            );
+        }
     })
 }
 
@@ -233,6 +249,20 @@ pub fn native_terminal_set_frame(
 ) -> Result<(u32, u32), String> {
     let session_id = parse_uuid(&session_id, "session")?;
     state.native_terminal.set_frame(session_id, rect, visible)
+}
+
+/// Shows or hides one session's native view without giving it a frame. A
+/// pane that is leaving the page has no frame to report, so it is hidden
+/// this way and its grid and scrollback are left alone.
+#[tauri::command]
+pub fn native_terminal_set_visible(
+    state: State<'_, AppState>,
+    session_id: String,
+    visible: bool,
+) -> Result<(), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    state.native_terminal.set_visible(session_id, visible);
+    Ok(())
 }
 
 #[tauri::command]
