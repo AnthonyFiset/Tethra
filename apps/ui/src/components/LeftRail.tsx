@@ -116,7 +116,9 @@ function OpenSessionButton({
   tint: string;
   onOpen: () => void;
 }): React.JSX.Element {
-  const title = useProgramTitle(item.titleSessionId);
+  // A program that was running when the connection ended has ended with it, and
+  // no prompt comes that would say so.
+  const title = useProgramTitle(item.offline ? undefined : item.titleSessionId);
   return (
     <Tooltip
       content={
