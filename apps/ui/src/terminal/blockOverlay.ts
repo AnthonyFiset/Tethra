@@ -2,14 +2,15 @@ import type { Terminal } from "@xterm/xterm";
 import { getTerminalBlocksUi } from "../lib/prefs";
 import type { BlockChromeSnapshot, BlockChromeEntry } from "./blocks";
 import { getBlockChromeSnapshot, sessionScreenApp } from "./blocks";
-import { formatBlockTime, formatDuration, headerPath } from "./blockChrome";
 import { focusButton, focusedButton, keepButtonKeys } from "./blockKeys";
 import { requestBlockMenu, runBlockAction } from "./blockMenuBridge";
 import {
   blockActions,
   chromeViewOf,
   exitTag,
+  headerMeta,
   labelOf,
+  NARROW_COLS,
   planChrome,
   statusText,
   tailBlank,
@@ -316,7 +317,7 @@ function renderBlock(
       applyHorizontal(group, cover.left, cover.width);
       tag(group, block);
 
-      const header = buildHeader(block, isLive, rows);
+      const header = buildHeader(block, isLive, rows, view.grid.cols);
       header.style.position = "absolute";
       header.style.inset = "0";
       group.appendChild(header);
@@ -463,29 +464,23 @@ function renderWaitingBanner(
  * shows its first line and says how many more there are; the later lines
  * take the rows below when the region has them, and the tooltip lists them.
  */
-function buildHeader(block: BlockChromeEntry, isLive: boolean, rows: number): HTMLElement {
+function buildHeader(
+  block: BlockChromeEntry,
+  isLive: boolean,
+  rows: number,
+  cols: number,
+): HTMLElement {
   const header = document.createElement("div");
   header.className = "tethra-block-overlay-header is-region";
   if (block.entry === "promptOnly") header.classList.add("is-idle");
+  const narrow = cols < NARROW_COLS;
+  if (narrow) header.classList.add("is-narrow");
 
-  const metaBits: string[] = [];
-  const path = displaySafe(headerPath(block.meta.cwd), 80);
-  if (path) metaBits.push(path);
-  const branch = displaySafe(block.meta.gitBranch ?? "", 60);
-  if (branch) metaBits.push(branch);
-  const { startedAt, endedAt } = block.meta;
-  if (block.running) {
-    if (startedAt != null) metaBits.push(formatDuration(Date.now() - startedAt));
-  } else if (block.entry === "command") {
-    if (block.status === "failed") metaBits.push(`exit ${block.exitCode}`);
-    if (endedAt != null && startedAt != null) metaBits.push(formatDuration(endedAt - startedAt));
-    if (endedAt != null) metaBits.push(formatBlockTime(endedAt));
-  }
-
-  if (metaBits.length > 0) {
+  const items = headerMeta(block, narrow, Date.now());
+  if (items.length > 0) {
     const meta = document.createElement("span");
     meta.className = "tethra-block-header-meta-line";
-    meta.textContent = metaBits.join(" · ");
+    meta.textContent = items.join(" · ");
     header.appendChild(meta);
   }
 

@@ -3,11 +3,12 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { headerPath } from "../blockChrome";
+import { formatBlockTime, headerPath } from "../blockChrome";
 import {
   exitTag,
   flowMatch,
   gridOf,
+  headerMeta,
   joinOutput,
   placeCommand,
   planChrome,
@@ -465,6 +466,26 @@ test("a command's status in words, for its rail", () => {
   assert.equal(exitTag(entry({ status: "failed", exitCode: 3 })), "exit 3");
   assert.equal(exitTag(entry({ status: "ok", exitCode: 0 })), "");
   assert.equal(exitTag(entry({ status: "unknown", exitCode: null })), "");
+});
+
+test("a header says where and when a command ran; in a narrow terminal only how it ended", () => {
+  const where = { cwd: "/home/rig/proj", gitBranch: "main" };
+  const failed = entry({
+    status: "failed",
+    exitCode: 2,
+    meta: { ...where, startedAt: 60_000, endedAt: 65_000 },
+  });
+  assert.deepEqual(headerMeta(failed, false, 70_000), ["~/proj", "main", "exit 2", "5s", formatBlockTime(65_000)]);
+  assert.deepEqual(headerMeta(failed, true, 70_000), ["exit 2"]);
+  const running = entry({ status: "running", running: true, meta: { ...where, startedAt: 60_000 } });
+  assert.deepEqual(headerMeta(running, false, 70_000), ["~/proj", "main", "10s"]);
+  assert.deepEqual(headerMeta(running, true, 70_000), []);
+  // A prompt that ran nothing has no time of its own.
+  const idle = entry({ entry: "promptOnly", status: "none", meta: { ...where, startedAt: 60_000, endedAt: 65_000 } });
+  assert.deepEqual(headerMeta(idle, false, 70_000), ["~/proj", "main"]);
+  // Both names come from the session's programs.
+  const odd = entry({ meta: { cwd: "/srv/a\u202eb", gitBranch: "x\u200by", startedAt: null } });
+  assert.deepEqual(headerMeta(odd, false, 70_000), ["/srv/a\ufffdb", "x\ufffdy"]);
 });
 
 test("text is drawn at the end of a row only where the row is blank", async (t) => {

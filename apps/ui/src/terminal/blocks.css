@@ -14,6 +14,12 @@
   background: var(--terminal-bg);
 }
 
+/* In a narrow terminal the command has the whole row: its buttons are drawn
+   over the end of it while the pointer or the focus is there. */
+.tethra-block-overlay-header.is-region.is-narrow {
+  padding-right: 4px;
+}
+
 .tethra-block-overlay-header.is-region .tethra-block-header-meta-line {
   line-height: var(--block-row-h);
 }

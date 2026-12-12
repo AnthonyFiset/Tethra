@@ -4,7 +4,7 @@
 // them and the overlay draws what `planChrome` returns.
 
 import type { Terminal } from "@xterm/xterm";
-import { formatDuration } from "./blockChrome";
+import { formatBlockTime, formatDuration, headerPath } from "./blockChrome";
 import type { BlockChromeEntry, BlockChromeSnapshot } from "./blocks";
 import { displaySafe } from "./pure/displaySafe";
 
@@ -630,10 +630,32 @@ export function statusText(block: BlockChromeEntry, now: number): string {
   }
 }
 
-/** The exit status as short text, for a failed command that has no header
- * to say it in. "" otherwise. */
+/** The exit status of a failed command as short text. "" otherwise. */
 export function exitTag(block: BlockChromeEntry): string {
   return block.status === "failed" ? `exit ${block.exitCode}` : "";
+}
+
+/** A terminal of fewer columns is narrow: in a header's row there is room for
+ * the command and how it ended, not for where and when it ran. */
+export const NARROW_COLS = 40;
+
+/**
+ * What a header says beside the command: where it ran, how it ended, how long
+ * it took and when. A program chose the directory and the branch, so they
+ * pass the display filter.
+ */
+export function headerMeta(block: BlockChromeEntry, narrow: boolean, now: number): string[] {
+  const ended = exitTag(block);
+  if (narrow) return ended ? [ended] : [];
+  const { cwd, gitBranch, startedAt, endedAt } = block.meta;
+  const items = [displaySafe(headerPath(cwd), 80), displaySafe(gitBranch ?? "", 60), ended];
+  if (block.running) {
+    if (startedAt != null) items.push(formatDuration(now - startedAt));
+  } else if (block.entry === "command" && endedAt != null) {
+    if (startedAt != null) items.push(formatDuration(endedAt - startedAt));
+    items.push(formatBlockTime(endedAt));
+  }
+  return items.filter((item) => item !== "");
 }
 
 /** Whether the last `cells` cells of a row are blank, so that text drawn
