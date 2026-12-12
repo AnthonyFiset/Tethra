@@ -61,6 +61,7 @@ interface Host {
   query?: () => Promise<PaneStateDto>;
   age?: number | null;
   isLive?: () => boolean;
+  atBottom?: boolean;
 }
 
 let opened = 0;
@@ -104,6 +105,7 @@ async function cutOff(recording: CutRecording, host: Host = {}): Promise<Back & 
       else said.push(event.kind);
     },
     isLive: host.isLive ?? (() => true),
+    atBottom: host.atBottom,
     query: host.query ?? (() => Promise.resolve(pane)),
     onMissed: () => said.push("missed"),
     onNewShell: () => said.push("new shell"),
@@ -539,6 +541,22 @@ test("after a lock or a closed pane nothing of the new connection is shown", asy
     await back.parsed();
     assert.deepEqual(back.rows(), back.before, when);
     assert.deepEqual(back.said, ["closed"], when);
+    back.replay.close();
+  }
+});
+
+test("a view that has slipped behind the lock screen shows the newest rows again", async () => {
+  for (const atBottom of [true, false]) {
+    const back = await cutOff(cut.MUCH, { atBottom });
+    const { terminal } = back.replay;
+    const { active } = terminal.buffer;
+    terminal.scrollLines(-1);
+    assert.equal(active.baseY - active.viewportY, 1);
+    for (const event of eventsOf(cut.MUCH.drawn, cut.MUCH.key)) back.connection.take(event);
+    await back.done;
+    await back.parsed();
+    // Who has scrolled up to read is not disturbed.
+    assert.equal(active.viewportY === active.baseY, atBottom);
     back.replay.close();
   }
 });

@@ -767,6 +767,8 @@ function Workspace({
     };
   }, [status.unlocked]);
 
+  /** Terminals on hosts that showed their newest rows when the vault was locked. */
+  const atBottomAtLock = useRef(new Set<string>());
   /** Sizes that a shell behind the lock screen could not be told. */
   const sizesAtLock = useRef(new Map<string, { cols: number; rows: number }>());
 
@@ -1975,6 +1977,7 @@ function Workspace({
         reconnectInPlace(sessionId, {
           shellSince: shellsSince.current.get(sessionId) ?? Date.now(),
           size,
+          atBottom: atBottomAtLock.current.delete(sessionId),
           deliver,
           isLive: () => isLive(sessionId),
           onNewShell: () => shellsSince.current.set(sessionId, Date.now()),
@@ -2060,6 +2063,7 @@ function Workspace({
     shellsSince.current.delete(sessionId);
     neverDrawn.current.delete(sessionId);
     sizesAtLock.current.delete(sessionId);
+    atBottomAtLock.current.delete(sessionId);
     setMissedOutput((current) => (current?.sessionId === sessionId ? undefined : current));
     transcripts.current.delete(sessionId);
     lastExitCodes.current.delete(sessionId);
@@ -2077,8 +2081,10 @@ function Workspace({
 
   ports.current = {
     // The backend stops a host's tunnels with its last terminal.
-    over: ({ sessionId }) => {
+    over: ({ sessionId, status: { s } }) => {
       if (!sessionId) return;
+      const view = getTerminalInstance(sessionId)?.buffer.active;
+      if (s === "paused" && view && view.viewportY === view.baseY) atBottomAtLock.current.add(sessionId);
       forgetTunnels(sessionId);
       // A lock can come before the old screen has made room for the new one.
       reconnects.current.get(sessionId)?.cancel();

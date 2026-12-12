@@ -77,6 +77,8 @@ export interface ReconnectOptions {
   onMissed?: (missed: MissedOutput) => void;
   /** The screen is not the one that was left, or nobody could compare the two. */
   onChanged?: () => void;
+  /** The pane showed the newest rows when it was left, and nobody can have scrolled since. */
+  atBottom?: boolean;
   /** Another shell answers. */
   onNewShell?: () => void;
   onSettled?: () => void;
@@ -345,6 +347,9 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     const resized = terminal.cols !== size.cols || terminal.rows !== size.rows;
     const plan = planResync({ before, now, was, is, newShell, resized, mark });
 
+    // Its size has changed behind the lock screen and back. The view can stand
+    // some rows higher after that, and would stay there.
+    if (options.atBottom) terminal.scrollToBottom();
     makeRoom(terminal, plan);
     const drawn = plan.divider === null ? keepRowsOnClear(terminal) : () => undefined;
     if (newShell) options.onNewShell?.();
