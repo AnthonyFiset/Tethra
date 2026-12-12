@@ -8,7 +8,7 @@
  */
 export const SELECTORS = {
   /** A saved host on the launcher; a click opens a session on it. */
-  hostCard: '[role="button"][title^="Open session"]',
+  hostCard: "[data-tethra-host-card]",
   /** The command input below the terminal. */
   promptInput: "textarea[data-tethra-prompt-input]",
   /** The element a terminal is drawn into. */

@@ -651,6 +651,7 @@ function HostTile({
       }}
       role="button"
       tabIndex={0}
+      data-tethra-host-card
       title="Open session · ⌘/Ctrl-click for a new session"
     >
       <span
