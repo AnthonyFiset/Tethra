@@ -374,6 +374,23 @@ test("a choice stays on its blocks while the terminal scrolls and changes its wi
   assert.equal(page.one(".is-current").getAttribute("aria-label"), "ls nowhere, failed with exit status 2, 1 line of output");
 });
 
+test("a chosen block has no edge where the screen cuts it off", async (t) => {
+  const rows = Array.from({ length: 30 }, (_, row) => `${row}\r\n`).join("");
+  const { press, replay, layer, page } = await open(t, prompt + command("true", "") + command("count", rows));
+  press("Meta+ArrowUp");
+  const cut = (): string[] => {
+    layer.draw();
+    return page.one(".is-current").getAttribute("class")?.split(" ").filter((name) => name.startsWith("is-cut")) ?? [];
+  };
+  assert.deepEqual(cut(), ["is-cut-below"]);
+  replay.terminal.scrollLines(5);
+  assert.deepEqual(cut(), ["is-cut-above", "is-cut-below"]);
+  replay.terminal.scrollToBottom();
+  assert.deepEqual(cut(), ["is-cut-above"]);
+  press("ArrowUp");
+  assert.deepEqual(cut(), []);
+});
+
 test("a choice stays on its blocks when tmux draws its screen again", async (t) => {
   const { steps, ...rest } = TMUX_RESIZED;
   const { press, replay, layer, page } = await open(t, "", { ...rest, steps: [] });

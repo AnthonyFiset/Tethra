@@ -537,7 +537,7 @@ test("the end of a row says what there is room for: how the command ended, then 
   const at = formatBlockTime(65_000);
   const says = (room: number, over: Partial<BlockChromeEntry> = {}, tools = 0, cols = 80, size = 11) => {
     const block = entry({ ...RAW[1], exitCode: 127, meta, ...over });
-    const end = rowEnd({ block, firstRow: 0, lastRow: 0, cover: null, sticky: false, rail: { lastRow: 0 }, room }, tools, cols, size);
+    const end = rowEnd({ block, firstRow: 0, lastRow: 0, cut: { above: false, below: false }, cover: null, sticky: false, rail: { lastRow: 0 }, room }, tools, cols, size);
     return end && [end.status, end.took, end.at].filter((text) => text !== "");
   };
   // From plenty of room to none: the last one goes first, and whole, also

@@ -554,13 +554,15 @@ function writeOption(
   grid: GridReader,
 ): void {
   const { option } = parts;
-  const { block, firstRow, lastRow } = drawing;
+  const { block, firstRow, lastRow, cut } = drawing;
   const { choice } = snapshot;
   const number = blockNumber(block.id);
   const chosen = choice != null && choice.first <= number && number <= choice.last;
   const classes = ["tethra-block-option"];
   if (chosen) classes.push("is-chosen");
   if (choice?.focus === block.id) classes.push("is-current");
+  if (cut.above) classes.push("is-cut-above");
+  if (cut.below) classes.push("is-cut-below");
   option.set("class", classes.join(" "));
   option.set("id", optionId(snapshot.sessionId, block.id));
   option.set("aria-selected", String(chosen));

@@ -1336,6 +1336,8 @@ export interface BlockDrawing {
   firstRow: number;
   /** The last of its rows on screen, its output included. */
   lastRow: number;
+  /** Whether rows of it are above the screen, and below it. */
+  cut: { above: boolean; below: boolean };
   /** What stands in place of its prompt and typed line. */
   cover: { kind: "header" | "live" | "blank"; lastRow: number } | null;
   /** Its header stands on the first row of the screen, over its output: the
@@ -1413,6 +1415,7 @@ export function drawingsOf(
       block,
       firstRow,
       lastRow: Math.max(firstRow, coverRow, railRow, onScreen(block.endLine)),
+      cut: { above: top < view.viewportStart, below: block.endLine > view.viewportEnd },
       cover: item.cover && coverRow >= 0 ? { kind: item.cover.kind, lastRow: coverRow } : null,
       sticky: stays,
       rail: railRow >= 0 ? { lastRow: railRow } : null,
