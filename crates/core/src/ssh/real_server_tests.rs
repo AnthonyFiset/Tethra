@@ -811,7 +811,8 @@ async fn a_terminal_on_a_host_draws_again_when_its_size_changes_and_back() {
         let mut pty = server.shell(&client, name).await;
         let quiet = Duration::from_millis(600);
         until_quiet(&mut pty, quiet).await;
-        let full_screen = "sh -c \"trap 'printf DRAWN-%d 2' WINCH; while :; do sleep 0.05; done\"\n";
+        let full_screen =
+            "sh -c \"trap 'printf DRAWN-%d 2' WINCH; while :; do sleep 0.05; done\"\n";
         for (line, drawn) in [("", "ready> "), (full_screen, "DRAWN-2")] {
             pty.handle.write(line.as_bytes()).await.expect("type");
             until_quiet(&mut pty, quiet).await;
