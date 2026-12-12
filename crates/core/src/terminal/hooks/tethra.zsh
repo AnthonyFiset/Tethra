@@ -30,11 +30,12 @@ builtin unset __tethra_key
 typeset -gi __tethra_state=0 __tethra_detached=0
 typeset -g __tethra_B= __tethra_pwd= __tethra_gitdir= __tethra_gitat=
 
-# Every function zsh calls starts with these two lines. The options are the
-# user's again when it returns. all_export would put the key into the
-# environment, xtrace would print it.
+# Every function zsh calls starts with these three lines. The options and the
+# traps are the user's again when it returns. all_export would put the key into
+# the environment, xtrace would print it, and zsh runs traps in functions too.
 #   builtin emulate -L zsh
 #   builtin setopt no_all_export no_err_exit no_err_return no_xtrace
+#   builtin trap - DEBUG ZERR
 
 # To the terminal, not to standard output: `exec >file` must not collect
 # marks, nor silence them. Opened for each write, so no program inherits it.
@@ -158,6 +159,7 @@ __tethra_precmd() {
   [[ -o prompt_cr ]] && cr=1
   builtin emulate -L zsh
   builtin setopt no_all_export no_err_exit no_err_return no_xtrace
+  builtin trap - DEBUG ZERR
   local REPLY url text
   local -a marks
   __tethra_unwrap
@@ -220,6 +222,7 @@ __tethra_prompt() {
   [[ -o prompt_percent ]] && percent=1
   builtin emulate -L zsh
   builtin setopt no_all_export no_err_exit no_err_return no_xtrace
+  builtin trap - DEBUG ZERR
   local REPLY
   __tethra_marks "133;A;v=2;sh=zsh;bp=${+zle_bracketed_paste}$__tethra_k"
   # tmux passes a mark on at once, wherever it has left the cursor of its
@@ -254,6 +257,7 @@ __tethra_unwrap() {
 __tethra_preexec() {
   builtin emulate -L zsh
   builtin setopt no_all_export no_err_exit no_err_return no_xtrace
+  builtin trap - DEBUG ZERR
   # $1 is the line as typed; it is empty when the history is off.
   local REPLY text=${1:-$3} cut=
   __tethra_unwrap
@@ -275,6 +279,7 @@ __tethra_line_init() {
   [[ -o prompt_percent ]] && percent=1
   builtin emulate -L zsh
   builtin setopt no_all_export no_err_exit no_err_return no_xtrace
+  builtin trap - DEBUG ZERR
   [[ -n $__tethra_B && $PS1 == *"$__tethra_B" ]] && drawn=1
   if (( __tethra_state == 1 )); then
     local __tethra_late=

@@ -42,14 +42,16 @@ __tethra_none=()
 
 # The user's options, off while a function of the hook works. allexport would
 # put the key into the environment, xtrace would print it, errexit would end
-# the shell at the first test that says no.
+# the shell at the first test that says no, errtrace would run the user's ERR
+# trap for it.
 __tethra_enter() {
   __tethra_opts=$-
-  set +aeux
+  set +aeuxE
 }
 __tethra_leave() {
   case $__tethra_opts in *a*) set -a ;; esac
   case $__tethra_opts in *u*) set -u ;; esac
+  case $__tethra_opts in *E*) set -E ;; esac
   case $__tethra_opts in *e*) set -e ;; esac
   case $__tethra_opts in *x*) set -x ;; esac
 }
@@ -196,10 +198,12 @@ __tethra_branch() {
   esac
 }
 
-# Number and text of the newest entry of the history.
+# Number and text of the newest entry of the history. A time in front of the
+# text cannot be told from it, so where the host has locked the variable that
+# asks for one there is no entry.
 __tethra_newest() {
   local entry
-  entry=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null)
+  entry=$({ [ -z "${HISTTIMEFORMAT:-}" ] || builtin unset HISTTIMEFORMAT || builtin exit; builtin history 1; } 2>/dev/null)
   entry=${entry#"${entry%%[! ]*}"}
   __tethra_entry=${entry%%[!0-9]*}
   entry=${entry#"$__tethra_entry"}
@@ -243,11 +247,11 @@ __tethra_ended() {
     # keyboard protocol, bracketed paste, a hidden cursor, a colour. Only
     # modes are reset here. Nothing moves the cursor and nothing is erased,
     # because the shell cannot know what is on the screen around its prompt.
+    # Also when no command was seen: there are lines the hook learns nothing of.
     reset=$'\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[?2004l\033[>4m\033[<u'
     if __tethra_in_pane; then
       # Only tmux knows whether the pane is in the alternate screen: leave it
       # when tmux says so, and says that the pane is this shell's terminal. A
-    # Also when no command was seen: there are lines the hook learns nothing of.
       # terminal told to leave an alternate screen it is not in puts the
       # cursor back on an old position. tmux then redraws, and drops the marks
       # sent below unless a second round trip lets it finish first. The first
@@ -280,15 +284,14 @@ __tethra_ended() {
   __tethra_write "$__tethra_r"
 }
 
-# Last in PROMPT_COMMAND.
+# Last in PROMPT_COMMAND. Its own status is nobody's: bash gives the prompt
+# and the next command that of the last command again.
 __tethra_prompt_end() {
-  local status=$?
   __tethra_enter
   __tethra_prompt
   __tethra_order
   __tethra_leave
-  case $__tethra_opts in *e*) return 0 ;; esac
-  return "$status"
+  return 0
 }
 
 # Puts the marks of the prompt into PS1, after whatever has rebuilt it: A in
@@ -350,6 +353,7 @@ __tethra_command() {
 # Before every simple command. With a trap of the user's behind this one the
 # status goes on to it; the last one's status may tell bash to skip the
 # command (extdebug), so where there is none, this one's is never the last.
+# `&& :` in front of theirs is for their ERR trap, as in PROMPT_COMMAND.
 __tethra_debug() {
   local status=$?
   # Not in a subshell and not for what a function runs (functrace).
@@ -392,7 +396,7 @@ __tethra_before() {
     *) return ;;
   esac
   # The next prompt after an empty line, a completion, a key bound to a command.
-  [ "$BASH_COMMAND" = "$__tethra_first" ] && return
+  [ "$BASH_COMMAND && :" = "$__tethra_first" ] && return
   [ -n "${COMP_LINE:-}" ] || [ -n "${READLINE_LINE+x}" ] && return
   __tethra_newest
   if [ "$__tethra_number" != 0 ] && [ "$__tethra_entry" = "$__tethra_number" ]; then
@@ -426,7 +430,7 @@ __tethra_trap='
 __tethra_join() {
   case $__tethra_trap in
     *__tethra_debug*) __tethra_trap= ;;
-    "trap -- '"*) __tethra_trap="\\builtin trap -- '__tethra_debug \"\$_\""$'\n'${__tethra_trap#"trap -- '"} ;;
+    "trap -- '"*) __tethra_trap="\\builtin trap -- '__tethra_debug \"\$_\" && : \"\$_\""$'\n'${__tethra_trap#"trap -- '"} ;;
     *) __tethra_trap="\\builtin trap -- '__tethra_debug \"\$_\" || : \"\$_\"' DEBUG" ;;
   esac
 }
@@ -434,10 +438,17 @@ __tethra_join() {
 # The two parts of PROMPT_COMMAND. A bash started from here may inherit the
 # variable and not the functions: there they do nothing at all. The trap runs
 # before the first line of the last part. If that was not seen, something has
-# put another trap in its place.
-__tethra_first='${__tethra_v:+__tethra_precmd}'
+# put another trap in its place. `&& :` keeps the status that the first part
+# hands on and keeps the user's ERR trap from taking it for a failure.
+__tethra_first='${__tethra_v:+__tethra_precmd} && :'
 __tethra_last='[ "${__tethra_seen-1}" = 1 ] || eval "$__tethra_arm"
 ${__tethra_v:+__tethra_prompt_end}'
+
+# Whether the variable $1 cannot be changed, as on a host with rules for
+# audits. The hook stays out then: to try would print a message each time.
+__tethra_locked() {
+  ! (builtin unset "$1") 2>/dev/null
+}
 
 # Keeps them first and last, whatever else is there. New lines between the
 # parts: one of the user's may end in a semicolon or in a comment.
@@ -452,6 +463,7 @@ __tethra_order() {
       [ "${PROMPT_COMMAND[count - 1]}" = "$__tethra_last" ]; then
       return 0
     fi
+    __tethra_locked PROMPT_COMMAND && return 0
     case $(declare -p PROMPT_COMMAND 2>/dev/null) in 'declare -a'*)
       for part in "${PROMPT_COMMAND[@]}"; do
         case $part in "$__tethra_first" | "$__tethra_last" | '') ;; *) kept+=("$part") ;; esac
@@ -462,6 +474,7 @@ __tethra_order() {
   fi
   parts=${PROMPT_COMMAND:-}
   case $parts in "$__tethra_first$nl"*"$__tethra_last") return 0 ;; esac
+  __tethra_locked PROMPT_COMMAND || __tethra_locked PS1 && return 0
   parts=${parts//"$__tethra_first$nl"/}
   parts=${parts//"$nl$__tethra_last"/}
   parts=${parts//"$__tethra_last"/}

@@ -828,6 +828,60 @@ fn bash_hands_the_status_on_and_keeps_the_users_trap() {
     }
 }
 
+/// A trap for commands that fail runs for the user's, once each. What the
+/// hook looks at and finds missing is no failure, and neither is the status
+/// it hands on. zsh runs such traps inside functions too, and bash does with
+/// errtrace on.
+#[test]
+fn a_trap_for_failures_sees_the_users_only() {
+    for (shell, rc) in [
+        (Shell::Zsh, "TRAPZERR() { echo \"failed $?\" >> ~/log }\n"),
+        (Shell::Zsh, "trap 'echo \"failed $?\" >> ~/log' ZERR\n"),
+        (Shell::Bash, "trap 'echo \"failed $?\" >> ~/log' ERR\n"),
+        (
+            Shell::Bash,
+            "set -E\ntrap 'echo \"failed $?\" >> ~/log' ERR\nPROMPT_COMMAND='seen=$?'\ntrap 'count=1' DEBUG\n",
+        ),
+    ] {
+        for place in Place::ALL {
+            let Some(mut lab) = Lab::open(Setup {
+                rc,
+                ..keyed(Setup::new(shell, place))
+            }) else {
+                continue;
+            };
+            lab.run_line("echo start > ~/log");
+            lab.run_line("sh -c 'exit 7'");
+            lab.run_line("echo fine");
+            let log = fs::read_to_string(lab.home().join("log")).expect("the log");
+            assert_eq!(log, "start\nfailed 7\n", "{shell:?} {place:?} {rc:?}");
+        }
+    }
+}
+
+/// zsh runs a trap for every command inside functions too. The few commands
+/// before the hook can switch it off are all it sees of the hook.
+#[test]
+fn a_trap_for_every_command_stays_out_of_the_zsh_hook() {
+    let Some(mut lab) = Lab::open(Setup {
+        rc: "TRAPDEBUG() { (( seen++ )) }\n",
+        ..keyed(Setup::new(Shell::Zsh, Place::Direct))
+    }) else {
+        return;
+    };
+    lab.run_line("cd /tmp; seen=0");
+    lab.run_line("true");
+    lab.run_line("echo $seen > ~/seen");
+    let seen = fs::read_to_string(lab.home().join("seen")).expect("a number");
+    let seen: usize = seen.trim().parse().expect("a number");
+    // Without that it is some 300 in two prompts.
+    assert!((3..100).contains(&seen), "{seen}");
+    // It is the user's again when the hook is done.
+    lab.run_line("seen=0; true; true; echo $seen > ~/seen");
+    let seen = fs::read_to_string(lab.home().join("seen")).expect("a number");
+    assert_eq!(seen.trim(), "3");
+}
+
 /// A line that is a subshell gets no mark before it runs, and leaves the
 /// terminal's modes on like any other. Also one bash does not keep in its
 /// history a second time, of which the hook learns nothing.

@@ -374,3 +374,46 @@ fn a_start_up_file_that_goes_on_as_another_shell_leaves_no_file() {
         }
     }
 }
+
+/// Hosts with rules for audits make variables of bash read-only. The hook
+/// does without what it cannot have, and says nothing about it.
+#[test]
+fn variables_the_host_has_locked_cause_no_message() {
+    if !Path::new("/bin/bash").exists() {
+        return;
+    }
+    let commands = |heard: &[u8]| -> Vec<(String, bool)> {
+        let marks = read_marks(heard, KEY).into_iter();
+        marks
+            .filter_map(|mark| match mark {
+                ShellMark::OutputStart { command } => command.map(|line| (line.text, line.partial)),
+                _ => None,
+            })
+            .collect()
+    };
+    for (rc, first) in [
+        ("readonly HISTTIMEFORMAT\n", Some(("true; true", false))),
+        // The time is in front of the text then, as nobody knows how long.
+        ("readonly HISTTIMEFORMAT='%F %T '\n", Some(("true", true))),
+        ("readonly PROMPT_COMMAND\n", None),
+        (
+            "PROMPT_COMMAND='history -a'\nreadonly PROMPT_COMMAND\n",
+            None,
+        ),
+        ("readonly PS1='$ '\n", None),
+    ] {
+        let host = Host::new("/bin/bash");
+        fs::write(host.home().join(".bash_profile"), rc).expect("a start-up file");
+        let mut tab = host.connect(&ssh_default_wrapper_script());
+        answers(&mut tab, "true; true", "$ ").expect(rc);
+        answers(&mut tab, "echo mar\"\"ker", "marker").expect(rc);
+        let heard = tab.heard_since(0);
+        match first {
+            Some((text, partial)) => {
+                assert_eq!(commands(heard)[0], (text.to_owned(), partial), "{rc}");
+            }
+            None => assert!(find(heard, b"133;C").is_none(), "{rc}{}", show(heard)),
+        }
+        assert!(find(heard, b"readonly").is_none(), "{rc}{}", show(heard));
+    }
+}

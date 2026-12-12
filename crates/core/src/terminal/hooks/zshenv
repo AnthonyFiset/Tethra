@@ -40,6 +40,7 @@ if [[ -o interactive && -n $__tethra_hookfile ]]; then
     # The hook is read as it was written, whatever the user's files have set.
     builtin emulate -L zsh
     builtin setopt no_aliases no_all_export no_err_exit no_err_return no_xtrace
+    builtin trap - DEBUG ZERR
     # A start-up file that edits a line (vared) runs what is due while it
     # waits for a key. That is too early; precmd_functions still has us.
     builtin zle && return ec
@@ -58,8 +59,8 @@ if [[ -o interactive && -n $__tethra_hookfile ]]; then
     elif [[ -r $hookfile ]]; then
       builtin source "$hookfile"
     fi
-    (( ${+functions[__tethra_precmd]} )) || return ec
     builtin unset __tethra_key
+    (( ${+functions[__tethra_precmd]} )) || return ec
     __tethra_precmd
     __tethra_prompt
     return ec
