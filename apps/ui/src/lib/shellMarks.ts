@@ -3,10 +3,10 @@
  *
  * In the app the output pump (Rust) is the only reader of marks. It scans
  * each session's output, checks every mark against the session's key and
- * sends typed events beside the bytes, which it hands on unchanged. The mock
- * backend has no pump, so this module stands in for it: the same scanner, the
- * same verification and the same cut as
- * `crates/core/src/terminal/shell_marks.rs`, written to the same rules and
+ * sends typed events beside the bytes, which it hands on without that key. The
+ * mock backend has no pump, so this module stands in for it: the same scanner,
+ * the same verification and the same cut as
+ * `crates/core/src/terminal/shell_marks.rs` and `key_cutter.rs`, written to the same rules and
  * held to the same vector file
  * (`crates/core/tests/data/shell_marks_vectors.json`). A change to one of
  * the two that the other does not follow fails that file's tests.
@@ -27,6 +27,16 @@
  * and the ESC starts the next sequence) or `C2 9C`. CAN and SUB abort it,
  * other C0 controls inside it are dropped, and any other C1 control written
  * as UTF-8 aborts it. The OSC number is read as a number, so `0133` is 133.
+ *
+ * A shell that was given a key ends every mark with it. The two marks whose
+ * text is used for more than display, `C` with the command line and `G` with
+ * the directory, hold the key three times:
+ *
+ *     133;G;k=<key>;n=<6 digits>;k=<key>;<branch>[;d=1];cwd=<url>;k=<key>
+ *     133;C;k=<key>;n=<6 digits>;k=<key>;cmdline_url=<text>[;t=1][;p=1][;late=1];k=<key>
+ *
+ * `n` is the number of bytes between the second key and the third. The Rust
+ * parser says why.
  */
 import type { TerminalBlockPhase } from "./generated/TerminalBlockPhase";
 import type { TerminalEvent } from "./generated/TerminalEvent";
@@ -45,7 +55,7 @@ export interface IndexedMark {
 
 /** A piece of a chunk, in stream order. */
 export type MarkSegment =
-  /** Bytes to hand on unchanged: a view of the chunk given to `splitMarks`. */
+  /** Bytes to hand on. */
   | { kind: "data"; bytes: Uint8Array }
   /**
    * A mark. Every byte before it in the stream is in an earlier `data`
@@ -84,6 +94,13 @@ const KEY_FIELD_PREFIX = [0x3b, 0x6b, 0x3d];
 
 /** Length of the key field: the prefix and the digits. */
 const KEY_FIELD_LENGTH = KEY_FIELD_PREFIX.length + KEY_DIGITS;
+
+/** How many digits of the key `KeyCutter.release` gives up at most. */
+const RELEASED_AT_MOST = 7;
+
+/** What introduces the number of bytes of an enclosed text: `;n=`. */
+const LENGTH_PREFIX = [0x3b, 0x6e, 0x3d];
+const LENGTH_DIGITS = 6;
 
 // The scanner's states.
 /** Outside any string. */
@@ -124,8 +141,11 @@ function isOurs(number: number | null): boolean {
  * Streaming scanner and verifier. Feed it every chunk of one session's
  * output, in order.
  *
- * The shell integration ends each mark with `;k=` and the session's key. A
- * scanner without a key, and a scanner that has not yet seen its key, give
+ * The shell integration ends each mark with `;k=` and the session's key, and
+ * encloses the text of `C` and `G` in it (see the module). When such a text is
+ * not exactly what the keys enclose, or is the text of the other letter, the
+ * mark says nothing of it: a `G` gives no event, and a `C` only tells that a
+ * command starts. A scanner without a key, and a scanner that has not yet seen its key, give
  * every mark the legacy treatment: only the letter and `D`'s exit code are
  * read, working directory and branch are reported as unverified, and line
  * reports are ignored. The first mark that carries the key makes the session
@@ -137,6 +157,8 @@ function isOurs(number: number | null): boolean {
  * One write to a terminal is not atomic, so the bytes of another program can
  * land inside the hook's own write, directly in front of a keyed mark. The
  * verified working directory is the `cwd=` field of a keyed `133;G`.
+ *
+ * No event holds the key or one half of it, whatever the bytes are.
  */
 export class ShellMarkScanner {
   /**
@@ -167,6 +189,8 @@ export class ShellMarkScanner {
   /** The two halves of the key's digits; none for a session without a key. */
   private readonly keyHalves: string[];
   private seenKey = false;
+  /** Takes the key out of what is handed on; `null` without a key. */
+  readonly cutter: KeyCutter | null;
 
   /**
    * `key`: the key the session's shell was given, 32 lower-case hex digits.
@@ -177,6 +201,7 @@ export class ShellMarkScanner {
       throw new RangeError("a mark key is 32 lower-case hex digits");
     }
     this.key = key === null ? null : utf8Encoder.encode(key);
+    this.cutter = key === null ? null : new KeyCutter(key);
     const half = KEY_DIGITS / 2;
     this.keyHalves = key === null ? [] : [key.slice(0, half), key.slice(half)];
   }
@@ -369,10 +394,13 @@ export class ShellMarkScanner {
         : body;
       if (keyed) this.seenKey = true;
       if (keyed || !this.seenKey) {
-        for (const event of parseMark(this.number, fields, keyed)) {
-          if (event && (keyed || !this.showsKey(event))) {
-            out.push({ at: end, event });
-          }
+        const events =
+          keyed && this.number === PROMPT
+            ? this.parseKeyedPromptMark(fields)
+            : parseMark(this.number, fields, keyed);
+        for (const found of events) {
+          const event = found && this.withoutKey(found);
+          if (event) out.push({ at: end, event });
         }
       }
     }
@@ -381,33 +409,181 @@ export class ShellMarkScanner {
 
   /** Whether `body` ends with the key field of this session. */
   private endsWithKey(body: Uint8Array): boolean {
+    return this.isKeyAt(body, body.length - KEY_FIELD_LENGTH);
+  }
+
+  /** Whether the key field of this session starts at `at`. */
+  private isKeyAt(bytes: Uint8Array, at: number): boolean {
     const key = this.key;
-    if (key === null || body.length < KEY_FIELD_LENGTH) return false;
-    const field = body.subarray(body.length - KEY_FIELD_LENGTH);
+    if (key === null || at < 0 || bytes.length < at + KEY_FIELD_LENGTH) return false;
     let difference = 0;
     for (let i = 0; i < KEY_FIELD_PREFIX.length; i += 1) {
-      difference |= field[i] ^ KEY_FIELD_PREFIX[i];
+      difference |= bytes[at + i] ^ KEY_FIELD_PREFIX[i];
     }
     for (let i = 0; i < KEY_DIGITS; i += 1) {
-      difference |= field[KEY_FIELD_PREFIX.length + i] ^ key[i];
+      difference |= bytes[at + KEY_FIELD_PREFIX.length + i] ^ key[i];
     }
     return difference === 0;
   }
 
   /**
-   * Whether the event of a mark that does not carry the key shows the key or
-   * one half of it. Such an event is not reported.
+   * The events of an OSC 133 that ends with the key. `fields` is what follows
+   * the number, without that key.
+   */
+  private parseKeyedPromptMark(fields: Uint8Array): (MarkEvent | null)[] {
+    const letter = String.fromCharCode(...fields.subarray(0, 3));
+    if (!/^;[CG];?$/.test(letter)) return parseMark(PROMPT, fields, true);
+    const enclosed = this.enclosed(fields.subarray(2));
+    let content = enclosed === null ? null : decodeLossy(enclosed);
+    // Nothing between the keys says which letter was in front of them, and
+    // another program can put its own there. But only a `G` has a directory,
+    // and the first field may be a name somebody chose.
+    const hasDirectory = content
+      ?.split(";")
+      .slice(1)
+      .some((field) => field.startsWith("cwd="));
+    if (hasDirectory !== (letter[1] === "G")) content = null;
+    if (letter[1] === "C") return [parsePromptMark("C", content, true)];
+    if (content === null) return [];
+    return [parseBranchCwd(content), parsePromptMark("G", content, true)];
+  }
+
+  /**
+   * The content of `;k=<key>;n=<6 digits>;k=<key>;<content>`, or `null` if
+   * there are not exactly as many bytes of it as the digits say.
+   */
+  private enclosed(fields: Uint8Array): Uint8Array | null {
+    if (!this.isKeyAt(fields, 0)) return null;
+    let at = KEY_FIELD_LENGTH;
+    for (const byte of LENGTH_PREFIX) {
+      if (fields[at] !== byte) return null;
+      at += 1;
+    }
+    let length = 0;
+    for (let i = 0; i < LENGTH_DIGITS; i += 1) {
+      const digit = fields[at] - 0x30;
+      if (!(digit >= 0 && digit <= 9)) return null;
+      length = length * 10 + digit;
+      at += 1;
+    }
+    if (!this.isKeyAt(fields, at)) return null;
+    at += KEY_FIELD_LENGTH;
+    if (fields[at] !== 0x3b) return null;
+    const content = fields.subarray(at + 1);
+    return content.length === length ? content : null;
+  }
+
+  /**
+   * The event without the text that shows the key or one half of it, or
+   * nothing where the text is all it says.
    *
    * One write to a terminal is not atomic. A string that another program
    * leaves open inside the hook's write goes on to the end of the hook's
    * mark, and the key is there.
    */
-  private showsKey(event: MarkEvent): boolean {
-    let texts: string[] = [];
-    if (event.kind === "cwd") texts = [event.host, event.path];
-    if (event.kind === "branch") texts = [event.name ?? ""];
-    return texts.some((text) => this.keyHalves.some((half) => text.includes(half)));
+  private withoutKey(event: MarkEvent): MarkEvent | null {
+    const shown = (text: string) => this.keyHalves.some((half) => text.includes(half));
+    switch (event.kind) {
+      case "cwd":
+        return shown(event.host) || shown(event.path) ? null : event;
+      case "branch":
+        return shown(event.name ?? "") ? null : event;
+      case "lineReport":
+        return shown(event.body) ? null : event;
+      case "block":
+        if (event.command && shown(event.command.text)) return { ...event, command: null };
+        // A shell name is as long as one half of the key can be.
+        if (event.integration && shown(event.integration.shell)) return { ...event, integration: null };
+        return event;
+    }
   }
+}
+
+/**
+ * One session's output on its way out, without the session's key: the same
+ * rules as `crates/core/src/terminal/key_cutter.rs`.
+ *
+ * What it hands on is the output without every `;k=<key>` in it, for any input
+ * and any chunking. Other bytes can land inside that string, so the digits are
+ * taken out without what is in front of them as well, and each half of them
+ * without the other. What may be the start of a half at the end of a chunk is
+ * held back until the next chunk or until `release`.
+ */
+export class KeyCutter {
+  /** What a held-back piece is the start of. */
+  private readonly starts: string[];
+  /** Either half of the key, the first with what is in front of it. */
+  private readonly key: RegExp;
+  /**
+   * The end of the output so far, as far as it may be the start of a half.
+   * One character per byte.
+   */
+  private held = "";
+  /** How many characters of `held` were handed on already. */
+  private released = 0;
+
+  constructor(key: string) {
+    const first = key.slice(0, KEY_DIGITS / 2);
+    const second = key.slice(KEY_DIGITS / 2);
+    const prefix = latin1(Uint8Array.from(KEY_FIELD_PREFIX));
+    this.starts = [prefix + first, first, second];
+    this.key = new RegExp(`(?:${prefix})?${first}|${second}`, "g");
+  }
+
+  /** What is to be handed on now, in order. No piece is empty. */
+  push(data: Uint8Array): Uint8Array[] {
+    const text = this.held + latin1(data);
+    const out: Uint8Array[] = [];
+    // Everything before `sent` was handed on or taken out, and everything
+    // before `from` holds no more of the key.
+    let sent = this.released;
+    let from = 0;
+    const handOn = (end: number) => {
+      if (end <= sent) return;
+      const held = this.held.length;
+      out.push(sent >= held ? data.subarray(sent - held, end - held) : bytesOf(text.slice(sent, end)));
+      sent = end;
+    };
+    for (const found of text.matchAll(this.key)) {
+      handOn(found.index);
+      from = sent = found.index + found[0].length;
+    }
+    let end = Math.max(from, text.length - Math.max(...this.starts.map((start) => start.length)) + 1);
+    while (end < text.length && !this.starts.some((start) => start.startsWith(text.slice(end)))) end += 1;
+    handOn(end);
+    this.held = text.slice(end);
+    this.released = Math.max(0, sent - end);
+    return out;
+  }
+
+  /**
+   * What is held back and may be text that somebody waits for, when no more
+   * output came. Eight or more digits of the key stay held back: they are
+   * handed on only if other bytes follow them than the key's.
+   */
+  release(): Uint8Array {
+    if (this.held.replace(/[^0-9a-f]/g, "").length > RELEASED_AT_MOST) return NO_BYTES;
+    const piece = bytesOf(this.held.slice(this.released));
+    this.released = this.held.length;
+    return piece;
+  }
+}
+
+/** One character per byte. */
+function latin1(bytes: Uint8Array): string {
+  let text = "";
+  for (let start = 0; start < bytes.length; start += 4096) {
+    // `apply` takes the bytes as they lie. Spread into arguments they go
+    // through an iterator one by one, which costs more than all the rest.
+    const part = bytes.subarray(start, start + 4096) as unknown as number[];
+    text += String.fromCharCode.apply(null, part);
+  }
+  return text;
+}
+
+/** The bytes of a text that holds one character per byte. */
+function bytesOf(text: string): Uint8Array {
+  return Uint8Array.from(text, (character) => character.charCodeAt(0));
 }
 
 function block(phase: TerminalBlockPhase): Extract<MarkEvent, { kind: "block" }> {
@@ -425,11 +601,14 @@ function parseMark(
 ): (MarkEvent | null)[] {
   const text = decodeLossy(fields[0] === 0x3b ? fields.subarray(1) : fields);
   switch (number) {
-    case PROMPT:
+    case PROMPT: {
+      const end = text.indexOf(";");
       return [
-        keyed ? parseBranchCwd(text) : null,
-        parsePromptMark(text, keyed),
+        end < 0
+          ? parsePromptMark(text, null, keyed)
+          : parsePromptMark(text.slice(0, end), text.slice(end + 1), keyed),
       ];
+    }
     case CWD:
       return [parseCwd(text, false)];
     default:
@@ -438,17 +617,21 @@ function parseMark(
 }
 
 /**
- * `text` is what follows `133;`, without the key. Only a keyed mark has its
- * parameters read.
+ * `rest` is what follows the letter and its `;`, without the key. Only a keyed
+ * mark has its parameters read.
  */
-function parsePromptMark(text: string, keyed: boolean): MarkEvent | null {
-  const fields = text.split(";");
-  switch (fields[0]) {
+function parsePromptMark(
+  letter: string,
+  rest: string | null,
+  keyed: boolean,
+): MarkEvent | null {
+  const fields = rest === null ? [] : rest.split(";");
+  switch (letter) {
     case "A": {
       let version: number | null = null;
       let shell = "";
       let bracketedPaste: boolean | null = null;
-      for (const field of fields.slice(1)) {
+      for (const field of fields) {
         // kitty marks a continuation prompt this way: not a new prompt.
         if (field === "k=s") return null;
         if (!keyed) continue;
@@ -476,7 +659,7 @@ function parsePromptMark(text: string, keyed: boolean): MarkEvent | null {
       let partial = false;
       let late = false;
       if (keyed) {
-        for (const field of fields.slice(1)) {
+        for (const field of fields) {
           if (field.startsWith("cmdline_url=")) {
             command = percentDecode(field.slice("cmdline_url=".length));
           } else if (field === "t=1") {
@@ -496,16 +679,19 @@ function parsePromptMark(text: string, keyed: boolean): MarkEvent | null {
     }
     case "D": {
       const event = block("commandEnd");
-      if (fields.length > 1) event.exit_code = parseExitCode(fields[1]);
+      if (fields.length > 0) event.exit_code = parseExitCode(fields[0]);
       return event;
     }
     case "G": {
-      const decoded = percentDecode(fields.length > 1 ? fields[1] : "");
+      // Any key here: that is how the text of a `G` starts whose shell has a
+      // key when this session does not know it.
+      if (!keyed && /^k=[0-9a-f]{32}$/.test(fields[0] ?? "")) return null;
+      const decoded = percentDecode(fields[0] ?? "");
       const name = decoded === "" ? null : decoded;
       return {
         kind: "branch",
         name,
-        detached: name !== null && fields.slice(2).includes("d=1"),
+        detached: name !== null && fields.slice(1).includes("d=1"),
         verified: keyed,
       };
     }
@@ -515,16 +701,14 @@ function parsePromptMark(text: string, keyed: boolean): MarkEvent | null {
 }
 
 /**
- * The directory in the `cwd=` field of a keyed `133;G`. `text` is what
- * follows `133;`, without the key.
+ * The directory in the `cwd=` field of a keyed `133;G`. `content` is what its
+ * keys enclose.
  *
  * The first field is the branch, whatever it looks like. The hook sends the
- * field once. A mark with two holds bytes the hook did not write, and nothing
- * tells which of the two is the hook's, so it gives no directory.
+ * field once, so a mark with two gives no directory.
  */
-function parseBranchCwd(text: string): MarkEvent | null {
-  if (!text.startsWith("G;")) return null;
-  const fields = text.split(";").slice(2);
+function parseBranchCwd(content: string): MarkEvent | null {
+  const fields = content.split(";").slice(1);
   const urls = fields.filter((field) => field.startsWith("cwd="));
   if (urls.length !== 1) return null;
   return parseCwd(urls[0].slice("cwd=".length), true);
@@ -605,36 +789,54 @@ function hexValue(digit: number): number {
   return -1;
 }
 
+/** A scanner as far as `splitMarks` needs one. */
+type MarkReader = Pick<ShellMarkScanner, "push"> &
+  Partial<Pick<ShellMarkScanner, "cutter">>;
+
 /**
- * Cuts a chunk at its marks. The `data` segments are contiguous, start at
- * the first byte and end at the last: joined, they are `chunk`, for any
- * input and any chunking, by construction. Marks come in stream order, each
- * after every byte up to and including its terminator and before any byte
- * after it.
+ * Cuts a chunk at its marks. Marks come in stream order, each after every byte
+ * up to and including its terminator and before any byte after it.
+ *
+ * Without a key the `data` segments are contiguous, start at the first byte and
+ * end at the last: joined, they are `chunk`, for any input and any chunking, by
+ * construction, whatever offsets the scanner reports. With a key they are the
+ * same bytes without every `;k=<key>`, and what may be the start of one at the
+ * end of the chunk waits for the next (see `KeyCutter`).
  *
  * `scanner` holds the session's place in its stream: pass the same one for
  * every chunk of a session. Without one, `chunk` is read as the whole output
  * of a new session of the mock backend.
- *
- * Whatever offsets the scanner reports, the `data` segments cover the chunk
- * exactly once, so the bytes handed on never depend on where it saw a mark.
  */
 export function splitMarks(
   chunk: Uint8Array,
-  scanner: Pick<ShellMarkScanner, "push"> = new ShellMarkScanner(TEST_MARK_KEY),
+  scanner: MarkReader = new ShellMarkScanner(TEST_MARK_KEY),
 ): MarkSegment[] {
   const out: MarkSegment[] = [];
+  const handOn = (data: Uint8Array) => {
+    const bytes = scanner.cutter ? joined(scanner.cutter.push(data)) : data;
+    if (bytes.length > 0) out.push({ kind: "data", bytes });
+  };
   let cursor = 0;
   for (const mark of scanner.push(chunk)) {
     const end = Math.min(mark.at, chunk.length);
     if (end > cursor) {
-      out.push({ kind: "data", bytes: chunk.subarray(cursor, end) });
+      handOn(chunk.subarray(cursor, end));
       cursor = end;
     }
     out.push({ kind: "mark", event: mark.event });
   }
-  if (cursor < chunk.length) {
-    out.push({ kind: "data", bytes: chunk.subarray(cursor) });
+  if (cursor < chunk.length) handOn(chunk.subarray(cursor));
+  return out;
+}
+
+/** The pieces as one, without a copy where there is only one. */
+function joined(pieces: Uint8Array[]): Uint8Array {
+  if (pieces.length === 1) return pieces[0];
+  const out = new Uint8Array(pieces.reduce((length, piece) => length + piece.length, 0));
+  let at = 0;
+  for (const piece of pieces) {
+    out.set(piece, at);
+    at += piece.length;
   }
   return out;
 }
@@ -643,34 +845,30 @@ export function splitMarks(
  * What the output pump sends for one read of a session's output: the bytes
  * as base64 in `data` events, and each mark's event after every byte up to
  * the end of the mark and before any byte after it. The marks stay in the
- * bytes. `scanner` is as for `splitMarks`.
+ * bytes, the key does not. `scanner` is as for `splitMarks`.
+ *
+ * The pump waits a few milliseconds for the next read before it sends what may
+ * be the start of the key. Here every read is followed by such a wait.
  */
 export function pumpOutput(
   chunk: Uint8Array,
-  scanner: Pick<ShellMarkScanner, "push"> = new ShellMarkScanner(TEST_MARK_KEY),
+  scanner: MarkReader = new ShellMarkScanner(TEST_MARK_KEY),
 ): TerminalEvent[] {
   const events: TerminalEvent[] = [];
-  for (const segment of splitMarks(chunk, scanner)) {
-    if (segment.kind === "mark") {
-      events.push(segment.event);
-      continue;
-    }
-    const { bytes } = segment;
+  const sendData = (bytes: Uint8Array) => {
     for (let start = 0; start < bytes.length; start += MAX_DATA_EVENT) {
       const data = base64(bytes.subarray(start, start + MAX_DATA_EVENT));
       events.push({ kind: "data", data, dropped: false });
     }
+  };
+  for (const segment of splitMarks(chunk, scanner)) {
+    if (segment.kind === "mark") events.push(segment.event);
+    else sendData(segment.bytes);
   }
+  if (scanner.cutter) sendData(scanner.cutter.release());
   return events;
 }
 
 function base64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let start = 0; start < bytes.length; start += 4096) {
-    // `apply` takes the bytes as they lie. Spread into arguments they go
-    // through an iterator one by one, which costs more than all the rest.
-    const part = bytes.subarray(start, start + 4096) as unknown as number[];
-    binary += String.fromCharCode.apply(null, part);
-  }
-  return btoa(binary);
+  return btoa(latin1(bytes));
 }

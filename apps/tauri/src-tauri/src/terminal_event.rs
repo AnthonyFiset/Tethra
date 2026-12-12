@@ -15,7 +15,8 @@ use crate::AgentAttentionState;
 pub(crate) enum TerminalEvent {
     /// PTY bytes as standard base64 (JSON number arrays are too slow for PTY).
     /// The shell's marks stay in these bytes; the events below are read from
-    /// them and sent beside them, never instead of them.
+    /// them and sent beside them, never instead of them. `dropped` is always
+    /// `false`: no output is thrown away on this side.
     Data { data: String, dropped: bool },
     /// OSC 133 A, B, C or D. It is sent after every byte up to the end of its
     /// mark and before any byte after it.

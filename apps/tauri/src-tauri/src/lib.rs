@@ -37,7 +37,9 @@ mod local_fs;
 mod materials;
 mod mux;
 mod native_terminal;
+mod open_url;
 mod output_pump;
+mod pty_input;
 mod session_cmds;
 mod sftp;
 mod shell_integration;
@@ -1358,17 +1360,7 @@ async fn terminal_input(
         input.send(session_id, native_terminal::PtyMsg::Data(data));
         return input.written(session_id).await;
     }
-    {
-        let mut sessions = state.sessions.lock().await;
-        if let Some(handle) = sessions.get_mut(&session_id) {
-            return handle.write(&data).await.map_err(redacted_error);
-        }
-    }
-    let mut sessions = state.local_sessions.lock().await;
-    let handle = sessions
-        .get_mut(&session_id)
-        .ok_or_else(|| "terminal session not found".to_string())?;
-    handle.write(&data).map_err(|error| error.to_string())
+    pty_input::write(&state.sessions, &state.local_sessions, session_id, data).await
 }
 
 #[tauri::command]
@@ -1379,22 +1371,14 @@ async fn resize_terminal(
     rows: u32,
 ) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    {
-        let mut sessions = state.sessions.lock().await;
-        if let Some(handle) = sessions.get_mut(&session_id) {
-            return handle
-                .resize(PtySize::new(cols, rows))
-                .await
-                .map_err(redacted_error);
-        }
-    }
-    let mut sessions = state.local_sessions.lock().await;
-    let handle = sessions
-        .get_mut(&session_id)
-        .ok_or_else(|| "terminal session not found".to_string())?;
-    handle
-        .resize(platform::PtySize::new(cols, rows))
-        .map_err(|error| error.to_string())
+    pty_input::resize(
+        &state.sessions,
+        &state.local_sessions,
+        session_id,
+        cols,
+        rows,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1427,34 +1411,10 @@ async fn respond_host_key(
     state.prompts.respond(prompt_id, accepted).await
 }
 
-/// Open a URL in the system browser (Help menu / release notes).
+/// Open a web page in the system browser (links, Help menu, release notes).
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("only http(s) URLs can be opened".to_string());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(&url)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(&url)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    open_url::open(&url)
 }
 
 async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto, String> {
@@ -1915,6 +1875,7 @@ pub fn run() {
             // registers its new commands inside its own region, above "endregion".
 
             // region: pump
+            output_pump::terminal_ack,
             // endregion: pump
 
             // region: sessions
