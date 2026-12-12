@@ -380,6 +380,10 @@ export class SessionLine {
    */
   replaceLine(text: string): boolean {
     const { text: shown } = this.view;
+    // The shell has nothing yet of what was typed after a slash.
+    if (this.typedLocal !== null) {
+      return this.insertText({ start: 0, end: shown.length }, text, "api");
+    }
     if (text === shown) return this.moveTo(text.length);
     if (this.line.empty && this.waiting.length === 0) return this.insertText(null, text, "api");
     // What is there already need not be sent again.

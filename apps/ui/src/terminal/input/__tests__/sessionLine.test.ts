@@ -1206,6 +1206,24 @@ test("another command takes the place of the line, and nothing of it runs", asyn
   for (const { shell } of [longer, other, same, empty]) assert.deepEqual(shell.ran, []);
 });
 
+test("another command takes the place of what was typed after a slash", async (t) => {
+  for (const typed of ["/", "/c"]) {
+    const box = await Box.open(t);
+    box.type(typed);
+    assert.equal(box.line.local, typed);
+    assert.equal(box.line.replaceLine("ls /tmp"), true);
+    (await box.settle()).has("ls /tmp", 7);
+    assert.equal(box.shell.received, "ls /tmp");
+
+    const several = await Box.open(t);
+    several.type(typed);
+    several.line.replaceLine("ls /tmp\nls /etc");
+    await several.settle();
+    assert.equal(several.shell.received, "", "nothing of the slash is in front of it");
+    assert.deepEqual(several.pasted.map(({ text }) => text), ["ls /tmp\nls /etc"]);
+  }
+});
+
 test("a command of several lines goes the way of a paste", async (t) => {
   const script = "for x in 1 2\ndo echo $x\ndone";
   for (const line of ["", "git log"]) {
