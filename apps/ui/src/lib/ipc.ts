@@ -1138,6 +1138,31 @@ export async function readClipboardText(): Promise<string> {
 export function vaultNoteActivity(): Promise<void> {
   return invoke("vault_note_activity");
 }
+
+export type PaneState = import("./generated/PaneState").PaneState;
+export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
+
+/**
+ * What the tmux pane behind an SSH terminal is doing, asked of the host
+ * beside the terminal's PTY: nothing is typed into the pane. A tab that has
+ * just reattached asks, because tmux replays no shell marks.
+ *
+ * `unknown` when the host could not say (no tmux, no second channel, a
+ * timeout, a local terminal), and also when the shell is in the foreground
+ * without reading a line: it is asking a question, and a key typed then would
+ * answer it. The same when a program has taken the shell's place (`exec ssh
+ * box`) or tmux's copy mode has the pane's keys. `prompt` means the shell is
+ * reading a line with its editor. That is the host's best answer and not a
+ * promise: a program waiting for a single key it does not show looks the same
+ * from outside. `command` and `cwd` are chosen by programs on the host, so
+ * show them only through the display filter.
+ *
+ * The answer is about the moment it was asked. Only with `shellMarks` will the
+ * shell say what comes next; keep no answer without them, ask again instead.
+ */
+export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
+  return invoke("mux_pane_state", { sessionId });
+}
 // endregion: sessions
 
 // region: term-core

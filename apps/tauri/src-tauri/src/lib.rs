@@ -1904,6 +1904,7 @@ pub fn run() {
 
             // region: sessions
             session_cmds::vault_note_activity,
+            session_cmds::mux_pane_state,
             // endregion: sessions
 
             // region: term-core
