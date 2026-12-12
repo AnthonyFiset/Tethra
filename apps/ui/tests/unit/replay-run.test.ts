@@ -106,7 +106,7 @@ describe("node scripts/replay.mjs run", () => {
       const env = {
         TETHRA_REPLAY_CHROME: path.resolve("apps", "ui", "tests", "stubs", "fake-chrome.mjs"),
         FAKE_CHROME: JSON.stringify({ ...fake, pidFile }),
-        ...(fake.silentAt ? { REPLAY_CHROME_ANSWER_MS: "3000" } : {}),
+        ...(fake.silentAt ? { REPLAY_CHROME_ANSWER_MS: "1000" } : {}),
       };
       // The address is never opened: no page is.
       const done = runWith(t, env, "--engine", "chrome", "--root", root, "--url", "http://127.0.0.1:9/");
@@ -156,12 +156,20 @@ describe("node scripts/replay.mjs run", () => {
       for (const { pid } of [busy, held, hidden, wrong, broken]) assert.ok(isGone(pid), "the browser is gone");
     });
 
+    test("a run is over when its browser has closed", (t) => {
+      const before = performance.now();
+      const { status, output } = replay(t, { reports: [report(18)] });
+      assert.equal(status, 0, output);
+      // Three seconds is what the browser is given to close; this one closes at once.
+      assert.ok(performance.now() - before < 3000, "the run outlived its browser");
+    });
+
     test("a browser that stops answering is ended, and the run comes to its end", (t) => {
       const { status, output, left, pid } = replay(t, { reports: [report(18)], silentAt: "Page.enable" });
       assert.equal(status, 1, output);
       // The page is given its time, then the browser; the next scenario need not wait again.
-      assert.match(output, /^ERROR one .*\n {6}chrome: the answer to Page\.enable took more than 3 s$/m);
-      assert.match(output, /^ERROR two .*\n {6}chrome: the answer to Target\.closeTarget took more than 3 s; the browser was ended$/m);
+      assert.match(output, /^ERROR one .*\n {6}chrome: the answer to Page\.enable took more than 1 s$/m);
+      assert.match(output, /^ERROR two .*\n {6}chrome: the answer to Target\.closeTarget took more than 1 s; the browser was ended$/m);
       assert.match(output, /^replay: 2 scenarios in chrome: 0 passed, 2 could not be judged$/m);
       assert.ok(isGone(pid), "the browser is gone");
       assert.deepEqual(left, ["run"]);

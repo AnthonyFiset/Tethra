@@ -31,7 +31,9 @@ import { REPO, isRecorded, listScenarioFiles, notRecorded, readScenario, replayD
 const PAGE_SCRIPT = path.join(REPO, "scripts", "replay", "page.js");
 const PROBE_SOURCE = path.join(REPO, "scripts", "replay", "webkit-probe.swift");
 const SCENARIO_LIMIT_MS = 120000;
-// How long Chrome may take to answer one command; a test shortens it.
+// How long Chrome may take to start, and then to answer one command; a test
+// shortens the second.
+const START_LIMIT_MS = 30000;
 const ANSWER_LIMIT_MS = Number(process.env.REPLAY_CHROME_ANSWER_MS) || 30000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -338,7 +340,7 @@ async function chromeEngine(binary, profile) {
   };
 
   try {
-    await send("Browser.getVersion");
+    await send("Browser.getVersion", {}, undefined, START_LIMIT_MS);
   } catch (error) {
     await cleanUp();
     throw error;
@@ -395,7 +397,7 @@ async function chromeEngine(binary, profile) {
     },
     async close() {
       // Ask the browser to leave, wait until it has, then remove its profile.
-      await Promise.race([send("Browser.close").catch(() => {}), sleep(3000)]);
+      await send("Browser.close", {}, undefined, 3000).catch(() => {});
       await waitForExit(child, 5000);
       await cleanUp();
     },
