@@ -267,6 +267,8 @@ const LOCAL_COLOR = "#8B8B8B";
 
 /** How long "Load missed output" is offered, counted while the terminal is seen. */
 const MISSED_OFFER_MS = 5 * 60_000;
+/** And one that only says what has happened. */
+const NEW_SHELL_NOTICE_MS = 12_000;
 
 /**
  * A tmux session of its own for a new terminal on a host: the shell lives
@@ -1906,7 +1908,10 @@ function Workspace({
           size,
           deliver,
           isLive: () => isLive(sessionId),
-          onNewShell: () => shellsSince.current.set(sessionId, Date.now()),
+          onNewShell: (inView) => {
+            shellsSince.current.set(sessionId, Date.now());
+            if (!inView) sayNewShell(sessionId);
+          },
           onMissed: (missed) => offerMissedOutput(sessionId, missed),
           onSettled: () => reconnects.current.delete(sessionId),
         }),
@@ -1928,6 +1933,17 @@ function Workspace({
       reattachSeeds.current.set(sessionId, seeding);
     }
     void attachOutput(sessionId, pane.projectId);
+  }
+
+  /** Says what its divider says, where tmux has drawn a new screen over that. */
+  function sayNewShell(sessionId: string): void {
+    pushNotice({
+      sessionId,
+      key: "new-shell",
+      tone: "info",
+      text: "The session was gone from the host. This is a new shell. The earlier output is above.",
+      ttlMs: NEW_SHELL_NOTICE_MS,
+    });
   }
 
   /** Says above the terminal what its divider says, and offers to make up for it. */

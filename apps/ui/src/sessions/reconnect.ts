@@ -55,8 +55,8 @@ export interface ReconnectOptions {
   isLive: () => boolean;
   /** The old screen is in the scrollback, and there may be a gap behind it. */
   onMissed?: (missed: MissedOutput) => void;
-  /** Another shell answers. */
-  onNewShell?: () => void;
+  /** Another shell answers. `inView`: the line that says so stays on the screen. */
+  onNewShell?: (inView: boolean) => void;
   onSettled?: () => void;
   query?: (sessionId: string) => Promise<PaneStateDto>;
   now?: () => number;
@@ -130,6 +130,12 @@ async function drawnScreen(
   } finally {
     terminal.dispose();
   }
+}
+
+/** Whether a new shell empties the screen itself, as `clear` in its start-up files does. */
+function wipes(events: readonly TerminalEvent[]): boolean {
+  const output = events.map((event) => (event.kind === "data" ? atob(event.data) : "")).join("");
+  return output.includes(`${ESC}[2J`) || output.includes(`${ESC}[H${ESC}[J`) || output.includes(`${ESC}c`);
 }
 
 function shellMark(phase: BlockEvent["phase"]): BlockEvent {
@@ -234,7 +240,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
 
   function makeRoom(terminal: Terminal, plan: ResyncPlan): void {
     const bottom = terminal.rows - 1;
-    const { scroll, divider, end } = plan;
+    const { scroll, divider, end, row } = plan;
     let room = START_OVER;
     // Line feeds, and no scroll sequence: only they fill the scrollback.
     if (scroll > 0) room += at(bottom) + "\n".repeat(scroll);
@@ -245,7 +251,8 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     if (divider !== null) {
       const { cols } = terminal;
       const text = dividerText(divider, { cols, at: new Date(clock()) });
-      write(`${at(0)}${ESC}[2m${text}${ESC}[22m${ESC}[K${at(bottom)}\n${at(0)}`);
+      const line = `${at(row ?? 0)}${ESC}[2m${text}${ESC}[22m${ESC}[K`;
+      write(row === undefined ? `${line}${at(bottom)}\n${at(0)}` : `${line}\r\n`);
     }
   }
 
@@ -285,11 +292,12 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     const before = screenOf(terminal, terminal.buffer.normal.baseY);
     const mark = held.find((event): event is BlockEvent => event.kind === "block")?.phase ?? null;
     const resized = terminal.cols !== size.cols || terminal.rows !== size.rows;
-    const plan = planResync({ before, now, was, is, newShell, resized, mark });
+    const undrawn = host === "noTmux" && !wipes(held);
+    const plan = planResync({ before, now, was, is, newShell, undrawn, resized, mark });
 
     makeRoom(terminal, plan);
     const drawn = plan.divider === null ? keepRowsOnClear(terminal) : () => undefined;
-    if (newShell) options.onNewShell?.();
+    if (newShell) options.onNewShell?.(plan.row !== undefined);
     // What the shell does now, as far as the host says it, belongs behind the
     // drawing, and before what the shell says about it.
     const first = held.findIndex((event) => event.kind === "block");
