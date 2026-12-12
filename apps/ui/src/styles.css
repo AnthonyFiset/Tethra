@@ -13,6 +13,11 @@
  * terminal's font stack (terminalFontStack() in registry.ts); every other
  * character falls through to the user's font.
  *
+ * It is for the terminal's rows alone, which are cut off at their top and
+ * bottom. Lines and blocks are drawn far past both, so that they join at every
+ * line height; in any other text they cover the lines above and below. Text
+ * set like the terminal's has to leave this family out of its font list.
+ *
  * Two faces, each for every weight: where a family has no face for bold or
  * italic text, WebKit thickens or slants the glyphs itself, and lines no
  * longer join. Both name the same file, so they load together. xterm measures
