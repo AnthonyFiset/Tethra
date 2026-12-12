@@ -51,8 +51,17 @@ interface Session {
   sent: string[];
 }
 
-function openSession(t: TestContext): Session {
+function mockClock(t: TestContext): void {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: (clock += 100_000) });
+  // While another timer waits, Node's clock never comes to one that was set
+  // without a delay, and xterm parses its output in those.
+  const mocked = globalThis.setTimeout;
+  globalThis.setTimeout = ((run: () => void, delay = 0): unknown =>
+    mocked(run, delay)) as typeof setTimeout;
+}
+
+function openSession(t: TestContext): Session {
+  mockClock(t);
   clipboard.text = "what the user copied";
   clipboard.reads = 0;
   clipboard.writes = [];
@@ -197,7 +206,7 @@ function install(
   osc52: Osc52Pref,
   over: Partial<ClipboardAccess> = {},
 ): Installed {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: (clock += 100_000) });
+  mockClock(t);
   const sessionId = `osc52-${++opened}`;
   const terminal = new Terminal({ cols: 40, rows: 6, allowProposedApi: true });
   const sent: string[] = [];
@@ -494,7 +503,7 @@ test("a clipboard request stops here: no other handler of the terminal sees it",
     onDispose: (d) => disposables.push(d),
     clipboard: { readText: async () => "", writeText: async () => true },
   });
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: (clock += 100_000) });
+  mockClock(t);
   t.after(() => {
     for (const d of disposables) d.dispose();
     terminal.dispose();

@@ -34,6 +34,17 @@ function rail(item: Partial<RailRunningItem>): string {
   return renderToString(createElement(TooltipProvider, null, list));
 }
 
+test("sessions of one name are told apart by the directory they are in", () => {
+  const html = rail({ label: "Local", directory: "~/src/app" });
+  assert.match(html, /aria-label="Local, in app"/);
+  assert.ok(html.indexOf(">Local<") < html.indexOf(">app<"));
+  assert.match(rail({ label: "Local", directory: "~" }), /aria-label="Local, in ~"/);
+  // A project's directory has the project's name as a rule.
+  assert.match(rail({ label: "app · Build box", directory: "/srv/app" }), /aria-label="app · Build box"/);
+  // What a shell reports is drawn as text that hides nothing.
+  assert.match(rail({ directory: "/srv/a\u202eb" }), /in a\ufffdb"/);
+});
+
 test("a row names the session first, then its program, until the session has ended", async (t) => {
   const id = "left-rail-1";
   createTerminal(id, { onInput: () => undefined, onResize: () => undefined });

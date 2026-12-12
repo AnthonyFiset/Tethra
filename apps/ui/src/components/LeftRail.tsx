@@ -21,6 +21,8 @@ import type { AgentAttentionState } from "../lib/generated/AgentAttentionState";
 import { cn } from "../lib/cn";
 import { attentionDotClass } from "../lib/sessionAttention";
 import { DEFAULT_TINT, tintInk } from "../lib/tagColors";
+import { directoryName } from "../terminal/pure/homePath";
+import { displaySafe } from "../terminal/pure/displaySafe";
 import { useProgramTitle } from "../terminal/titles";
 import { Logo } from "./Logo";
 import { Tooltip } from "./ui/Tooltip";
@@ -45,6 +47,8 @@ export type RailRunningItem = {
   openSessionId?: string;
   /** The terminal session of that tab, whose program may have a title. */
   titleSessionId?: string;
+  /** The directory of that session, with `~` for its home. */
+  directory?: string;
   /** Vault running-session id when this row is agent-registered. */
   runningId?: string;
   attentionState?: AgentAttentionState;
@@ -102,37 +106,52 @@ const NAV: {
 ];
 
 /**
- * The name of a session and, beside it, the title of the program that runs
- * there. The name comes first and keeps its room: a program chooses its title
- * and could call itself anything, another session too. What has no room is in
- * the tooltip.
+ * The name of a session and, beside it, what runs there, or at its prompt the
+ * directory it is in: sessions of one computer have one name. The name comes
+ * first and keeps its room: a program chooses its title and could call itself
+ * anything, another session too. What has no room is in the tooltip.
  */
 function OpenSessionButton({
   item,
   tint,
   onOpen,
+  className,
+  children,
 }: {
   item: RailRunningItem;
   tint: string;
   onOpen: () => void;
+  className?: string;
+  children?: React.ReactNode;
 }): React.JSX.Element {
   // A program that was running when the connection ended has ended with it, and
   // no prompt comes that would say so.
   const title = useProgramTitle(item.offline ? undefined : item.titleSessionId);
+  const path = displaySafe(item.directory ?? "", 256);
+  const directory = directoryName(path);
+  // A project's session is in the directory of that name as a rule.
+  const place = item.label.split(" · ").includes(directory) ? "" : directory;
+  const beside = title || place;
   return (
     <Tooltip
       content={
         <>
           <span className="block">{item.label}</span>
           {title && <span className="block break-words text-fg-muted">{title}</span>}
+          {path && <span className="block break-words text-fg-muted">{path}</span>}
         </>
       }
     >
       <button
         type="button"
-        aria-label={title ? `${item.label}, running ${title}` : item.label}
+        aria-label={
+          title ? `${item.label}, running ${title}` : place ? `${item.label}, in ${place}` : item.label
+        }
         onClick={onOpen}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[12px]"
+        className={cn(
+          "flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[12px]",
+          className,
+        )}
       >
         <span className="grid size-5 shrink-0 place-items-center rounded-md bg-elevated">
           {item.kind === "files" ? (
@@ -141,12 +160,13 @@ function OpenSessionButton({
             <TerminalSquare size={11} strokeWidth={2.4} style={{ color: tint }} />
           )}
         </span>
-        <span className={cn("truncate", title ? "max-w-full shrink-0" : "min-w-0 flex-1")}>
+        <span className={cn("truncate", beside ? "max-w-full shrink-0" : "min-w-0 flex-1")}>
           {item.label}
         </span>
-        {title && (
-          <span className="min-w-0 flex-1 truncate text-micro text-fg-subtle">{title}</span>
+        {beside && (
+          <span className="min-w-0 flex-1 truncate text-micro text-fg-subtle">{beside}</span>
         )}
+        {children}
       </button>
     </Tooltip>
   );
@@ -427,32 +447,20 @@ export function LeftRail({
               const tint = tintInk(host?.color ?? DEFAULT_TINT);
               const state = item.attentionState ?? "running";
               return (
-                <button
+                <OpenSessionButton
                   key={item.key}
-                  type="button"
-                  aria-label={item.label}
-                  onClick={() => onOpenRunning(item)}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+                  item={item}
+                  tint={tint}
+                  onOpen={() => onOpenRunning(item)}
+                  className="w-full rounded-lg px-2.5 py-1.5 text-fg-muted transition-colors hover:bg-hover hover:text-fg"
                 >
-                  <span className="grid size-5 shrink-0 place-items-center rounded-md bg-elevated">
-                    {item.kind === "files" ? (
-                      <Folder size={11} strokeWidth={2.4} style={{ color: tint }} />
-                    ) : (
-                      <TerminalSquare
-                        size={11}
-                        strokeWidth={2.4}
-                        style={{ color: tint }}
-                      />
-                    )}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
                   <span
                     className={cn(
                       "size-[7px] shrink-0 rounded-full",
                       item.offline ? "bg-line-strong" : attentionDotClass(state),
                     )}
                   />
-                </button>
+                </OpenSessionButton>
               );
             })}
           </div>

@@ -1,5 +1,6 @@
 /**
- * The title a running program gives its terminal (OSC 0 and 2).
+ * The title a running program gives its terminal (OSC 0 and 2), and for a
+ * program that gives none the command that started it.
  *
  * It is shown beside the name the app has for the session, never in its
  * place, and only as `displaySafe` text: a program, or a file that is
@@ -16,6 +17,7 @@
  */
 
 import { useCallback, useSyncExternalStore } from "react";
+import { paneBusy } from "./blocks";
 import type { FeatureContext } from "./features";
 import { onPromptEvent } from "./promptState";
 import { displaySafe } from "./pure/displaySafe";
@@ -27,6 +29,9 @@ const MAX_TITLE = 256;
  * is over before that has shown none: the name does not flicker.
  */
 const SETTLE_MS = 400;
+
+/** How long a command runs before it is named. Most are over by then. */
+const COMMAND_MS = 1_000;
 
 interface TitleState {
   /** What is shown. */
@@ -42,43 +47,58 @@ const listeners = new Map<string, Set<() => void>>();
 
 export function installTitles(ctx: FeatureContext): void {
   const { sessionId, terminal } = ctx;
-  /** What the program has said. */
-  let said = "";
+  /** What the program has said, and the command that started it. */
+  let title = "";
+  let command = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let commandTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const show = (title: string): void => {
+  const show = (next: string): void => {
     clearTimeout(timer);
     timer = undefined;
-    if (state.title === title) return;
-    state.title = title;
+    if (state.title === next) return;
+    state.title = next;
     for (const listener of listeners.get(sessionId) ?? []) listener();
   };
   const state: TitleState = {
     title: "",
     shown: true,
     refresh: () => {
-      if (said === state.title || !state.shown) return;
-      timer ??= setTimeout(() => show(state.shown ? said : state.title), SETTLE_MS);
+      if ((title || command) === state.title || !state.shown) return;
+      timer ??= setTimeout(
+        () => show(state.shown ? title || command : state.title),
+        SETTLE_MS,
+      );
     },
   };
   states.set(sessionId, state);
 
   ctx.onDispose(
-    terminal.onTitleChange((title) => {
+    terminal.onTitleChange((said) => {
       if (ctx.prompt().phase === "prompt") return;
-      said = displaySafe(title, MAX_TITLE).trim();
+      title = displaySafe(said, MAX_TITLE).trim();
       state.refresh();
     }),
   );
   ctx.onDispose(
-    onPromptEvent(sessionId, () => {
+    onPromptEvent(sessionId, (phase) => {
+      clearTimeout(commandTimer);
+      if (phase === "outputStart") {
+        commandTimer = setTimeout(() => {
+          // Only a shell that signs its marks says what it runs.
+          const [line = ""] = (paneBusy(sessionId).command ?? "").split("\n", 1);
+          command = displaySafe(line, MAX_TITLE).trim();
+          state.refresh();
+        }, COMMAND_MS);
+      }
       if (ctx.prompt().phase !== "prompt") return;
-      said = "";
+      title = command = "";
       show("");
     }),
   );
   ctx.onDispose({
     dispose: () => {
+      clearTimeout(commandTimer);
       if (states.get(sessionId) === state) states.delete(sessionId);
       show("");
     },
@@ -93,7 +113,7 @@ export function setTitleShown(sessionId: string, shown: boolean): void {
   state.refresh();
 }
 
-/** The title of the program that runs in a session, safe to draw; empty without one. */
+/** What runs in a session, safe to draw; empty at its prompt. */
 export function getProgramTitle(sessionId: string): string {
   return states.get(sessionId)?.title ?? "";
 }

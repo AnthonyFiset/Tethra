@@ -4,6 +4,8 @@ import { test, type TestContext } from "node:test";
 
 import { createTerminal, disposeTerminal, scheduleFlushBlockPhases, writeTerminal } from "../registry";
 import { getProgramTitle, setTitleShown, subscribeProgramTitle } from "../titles";
+import { RECORDING_KEY } from "./blockRecordingsShell";
+import { openMarkedReplay } from "./blockReplay";
 
 let opened = 0;
 
@@ -106,3 +108,44 @@ test("a terminal that has gone has no title", async (t) => {
   disposeTerminal(id);
   assert.equal(getProgramTitle(id), "");
 });
+
+for (const [kind, key] of [
+  ["that signs its marks", RECORDING_KEY],
+  ["that does not", null],
+] as const) {
+  test(`a program without a title has the name of its command, from a shell ${kind}`, async (t) => {
+    const replay = await openMarkedReplay(
+      { shell: "zsh", cols: 80, rows: 24, key: RECORDING_KEY, steps: [] },
+      `titles-command-${key ? "signed" : "plain"}`,
+      { key },
+    );
+    t.after(() => replay.close());
+    const { sessionId } = replay;
+    const mark = (body: string): string => `\x1b]133;${body}${key ? `;k=${key}` : ""}\x07`;
+    const prompt = `${mark("A;v=2;sh=zsh")}$ ${mark("B")}`;
+    const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+    // The replay feeds the blocks; the prompt state has its own event.
+    const feed = async (bytes: string, phase: "promptStart" | "outputStart"): Promise<void> => {
+      await replay.feed(bytes);
+      scheduleFlushBlockPhases(sessionId, { phase });
+      await wait(20);
+    };
+
+    await feed(prompt, "promptStart");
+    const command = encodeURIComponent("make -j8\necho over");
+    await feed(`make -j8\r\n${mark(`C;cmdline_url=${command}`)}`, "outputStart");
+    await wait(600);
+    assert.equal(getProgramTitle(sessionId), "", "most commands are over by now");
+    await wait(950);
+    assert.equal(getProgramTitle(sessionId), key ? "make -j8" : "");
+    // The program's own title comes first, for as long as it has one.
+    await replay.feed("\x1b]2;linking\x07");
+    await wait(450);
+    assert.equal(getProgramTitle(sessionId), "linking");
+    await replay.feed("\x1b]2;\x07");
+    await wait(450);
+    assert.equal(getProgramTitle(sessionId), key ? "make -j8" : "");
+    await feed(`${mark("D;0")}${prompt}`, "promptStart");
+    assert.equal(getProgramTitle(sessionId), "");
+  });
+}

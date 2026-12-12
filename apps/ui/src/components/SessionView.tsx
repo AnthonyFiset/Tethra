@@ -12,6 +12,7 @@ import {
 } from "../terminal/blocks";
 import { settleSessionFocus } from "../terminal/input/focus";
 import { isNativeMetalSession } from "../terminal/nativeMetal";
+import { placeToShow } from "../terminal/sessionPlace";
 import { PaneNoticeView, usePaneNotice } from "../sessions/PaneNoticeView";
 import type { PaneActionId } from "../sessions/paneStatus";
 import type { PaneView } from "../sessions/paneView";
@@ -178,7 +179,7 @@ export function SessionView({
           <PromptPanel
             sessionId={sessionId}
             active={active && connected && (visible ?? true)}
-            cwd={cwd}
+            cwd={placeToShow(sessionId, cwd)}
             gitBranch={gitBranch}
             hostLabel={host?.label ?? host?.hostname}
             connection={connection}
@@ -189,7 +190,7 @@ export function SessionView({
       ) : (
         <SessionContextBar
           className="border-t border-line"
-          cwd={cwd}
+          cwd={placeToShow(sessionId, cwd)}
           gitBranch={gitBranch}
           hostLabel={host?.label ?? host?.hostname}
           connection={connection}

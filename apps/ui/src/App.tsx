@@ -218,7 +218,8 @@ import { SessionView } from "./components/SessionView";
 import { focusSessionInputAfterEvent } from "./terminal/input/focus";
 import { noteUserBytes } from "./terminal/inputLane";
 import { setSessionMultiplexed } from "./terminal/paste";
-import { setSessionLocal } from "./terminal/sessionPlace";
+import { homesOf } from "./terminal/pure/homePath";
+import { placeToShow, setSessionHome, setSessionLocal } from "./terminal/sessionPlace";
 import {
   currentWindowLabel,
   isMainWindow,
@@ -401,6 +402,10 @@ function Workspace({
   onStatus: (status: VaultStatusDto) => void;
 }): React.JSX.Element {
   const [hosts, setHosts] = useState<HostSummaryDto[]>([]);
+  const hostsRef = useRef(hosts);
+  hostsRef.current = hosts;
+  /** This computer's home directory, once it has been asked for. */
+  const localHomes = useRef<string[]>([]);
   const [projects, setProjects] = useState<ProjectSummaryDto[]>([]);
   // Session restore must not race the vault lists: a project tab restored
   // before `projects` arrived came back as a bare host shell.
@@ -583,6 +588,11 @@ function Workspace({
     listAgents()
       .then(setAgents)
       .catch((reason: unknown) => setError(String(reason)));
+    // Without it a path is written out.
+    localHome().then(
+      (home) => (localHomes.current[0] = home),
+      () => undefined,
+    );
     void refreshRunningSessions().catch((reason: unknown) =>
       setError(String(reason)),
     );
@@ -844,6 +854,13 @@ function Workspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status.unlocked, hostsLoaded, projectsLoaded]);
 
+  /** Say on which computer a session's shell runs, and as whom. */
+  function noteWhere(sessionId: string, hostId: string, local: boolean): void {
+    setSessionLocal(sessionId, local);
+    const user = hostsRef.current.find((host) => host.id === hostId)?.username ?? "";
+    setSessionHome(sessionId, local ? localHomes.current : homesOf(user));
+  }
+
   function adoptTransfer(transfer: WorkspaceTransfer): void {
     const { tabs: moved, active } = transfer;
     // The lock has closed the connections to hosts, also those of a tab that
@@ -852,7 +869,7 @@ function Workspace({
     for (const pane of panes) {
       if (pane.kind === "sftp" || pane.status.s !== "connected" || !pane.sessionId) continue;
       wireTerminal(pane.id, pane.sessionId);
-      setSessionLocal(pane.sessionId, pane.kind === "local");
+      noteWhere(pane.sessionId, pane.hostId, pane.kind === "local");
       if (pane.muxName || pane.projectId) setSessionMultiplexed(pane.sessionId, true);
       void attachOutput(pane.sessionId, pane.projectId);
     }
@@ -1735,11 +1752,11 @@ function Workspace({
     if (pane.projectId) return openProjectSession(pane, size, nativeOpts);
     if (pane.kind === "local") {
       const sessionId = await openLocalTerminal(size.cols, size.rows, undefined, nativeOpts);
-      setSessionLocal(sessionId, true);
+      noteWhere(sessionId, pane.hostId, true);
       return { sessionId, native, multiplexed: false, size };
     }
     const opened = await openTerminal(pane.hostId, size.cols, size.rows, pane.muxName, nativeOpts);
-    setSessionLocal(opened.sessionId, false);
+    noteWhere(opened.sessionId, pane.hostId, false);
     console.info(
       `[tethra-open] ${pane.title} open_terminal ${(performance.now() - t0).toFixed(0)}ms`,
     );
@@ -1981,7 +1998,7 @@ function Workspace({
         agentForwardHint: opened.agentForwardHint ?? undefined,
       };
     }
-    setSessionLocal(sessionId, location.kind === "local");
+    noteWhere(sessionId, location.kind === "local" ? "local" : location.hostId, location.kind === "local");
 
     // Probe the real machine (local or remote) — never the wrong OS. After
     // the terminal is open: a host that cannot be reached is asked only once.
@@ -2811,6 +2828,7 @@ function Workspace({
         hostId: tab.hostId,
         openSessionId: tab.id,
         titleSessionId: tab.kind === "sftp" ? undefined : tab.sessionId,
+        directory: tab.kind === "sftp" ? undefined : placeToShow(tab.sessionId, tab.cwd),
         runningId,
         attentionState:
           tab.kind === "sftp"

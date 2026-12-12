@@ -11,6 +11,7 @@
  */
 
 import type { TerminalEvent } from "../lib/generated/TerminalEvent";
+import { tildePath } from "./pure/homePath";
 
 export type PlaceEvent = Extract<TerminalEvent, { kind: "cwd" | "branch" }>;
 
@@ -26,6 +27,9 @@ const places = new Map<string, Place>();
 
 /** Whether each session's shell runs on this machine, as far as it was said. */
 const local = new Map<string, boolean>();
+
+/** Where the home of the account can be that each session logged in to. */
+const homes = new Map<string, readonly string[]>();
 
 /** Keep what a report says. Returns the text its session's owner is told. */
 export function notePlace(sessionId: string, event: PlaceEvent): string {
@@ -67,6 +71,16 @@ export function isSessionRemote(sessionId: string): boolean {
   return local.get(sessionId) === false;
 }
 
+/** Say where the home of a session's account can be. It is only ever shown. */
+export function setSessionHome(sessionId: string, dirs: readonly string[]): void {
+  homes.set(sessionId, dirs);
+}
+
+/** A directory of a session as it is shown: `~` stands for the home. */
+export function placeToShow(sessionId: string, cwd: string | undefined): string | undefined {
+  return cwd && tildePath(cwd, homes.get(sessionId) ?? []);
+}
+
 /**
  * The directory a new local shell may start in, or a path may be resolved
  * against, because this session is in it; undefined when there is none.
@@ -84,4 +98,5 @@ export function actionCwd(sessionId: string): string | undefined {
 export function forgetPlace(sessionId: string): void {
   places.delete(sessionId);
   local.delete(sessionId);
+  homes.delete(sessionId);
 }
