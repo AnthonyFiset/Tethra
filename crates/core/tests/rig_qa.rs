@@ -12,18 +12,17 @@
 //! asks of Linux containers. Only that suite has bash 5, Ubuntu's own programs
 //! and another file system behind the connection.
 
+mod tab;
+
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
 use std::time::Duration;
 
-use ssh_client_core::model::{Host, KnownHostKey, PtySize};
-use ssh_client_core::ssh::{
-    HostStore, InMemoryHostStore, PtyHandle, SessionManager, StaticAuthProvider,
-};
-use ssh_client_core::terminal::{BlockEvent, Osc133Parser, TMUX_INTEGRATION_VERSION};
-use tokio::sync::mpsc::Receiver;
-use tokio::time::{Instant, sleep, timeout, timeout_at};
+use ssh_client_core::model::{Host, KnownHostKey};
+use ssh_client_core::ssh::{PtyEnd, SessionManager, StaticAuthProvider};
+use ssh_client_core::terminal::{BlockEvent, TMUX_INTEGRATION_VERSION};
+use tab::{ALT_SCREEN_ENTER, KILLED_IN_ALT_SCREEN, ROWS, TOP_AND_PAGER, Tab, client_for, rows_of};
+use tokio::time::{Instant, sleep, timeout};
 use uuid::Uuid;
 
 /// How long a host may take over anything that is waited for here. Only a
@@ -38,11 +37,6 @@ async fn in_time<T>(patience: Duration, what: &str, answer: impl Future<Output =
         .await
         .unwrap_or_else(|_| panic!("{what}: no answer in {patience:?}"))
 }
-
-/// The height of every tab here.
-const ROWS: u32 = 30;
-
-const ALT_SCREEN_ENTER: &str = "\u{1b}[?1049h";
 
 #[derive(Clone, Copy)]
 enum Shell {
@@ -85,12 +79,7 @@ impl Rig {
             fingerprint_sha256: told("TETHRA_RIG_FINGERPRINT").replace("SHA256:", ""),
             openssh: String::new(),
         });
-        let hosts = Arc::new(InMemoryHostStore::new());
-        let host_id = hosts.insert(host).await;
-        let mgr = SessionManager::with_defaults(
-            hosts as Arc<dyn HostStore>,
-            Arc::new(StaticAuthProvider::private_key(key, None)),
-        );
+        let (host_id, mgr) = client_for(host, StaticAuthProvider::private_key(key, None)).await;
         let rig = Self {
             dir,
             shell,
@@ -151,7 +140,7 @@ impl Rig {
         let pane = self
             .tmux(&format!("capture-pane -p -t {session} -S - -E -"))
             .await;
-        pane.lines().map(|row| row.trim_end().to_owned()).collect()
+        rows_of(&pane)
     }
 
     /// `1` while the session's pane is in the alternate screen, else `0`.
@@ -164,17 +153,10 @@ impl Rig {
 
     /// Opens a tab, in the tmux session of this name or without tmux.
     async fn attach(&self, session: Option<&str>) -> Tab {
-        let size = PtySize::new(120, ROWS);
-        let opening = self.mgr.open_pty_named(self.host_id, size, session);
+        let opening = self.mgr.open_pty_named(self.host_id, Tab::size(), session);
         let opened = in_time(self.patience, "open a tab", opening).await;
         let opened = opened.unwrap_or_else(|err| panic!("open a tab: {err}"));
-        Tab {
-            handle: opened.handle,
-            output: opened.output,
-            raw: Vec::new(),
-            parser: Osc133Parser::new(),
-            marks: Vec::new(),
-        }
+        Tab::new(opened)
     }
 
     /// Opens a tab in a new session and waits for its first prompt.
@@ -206,58 +188,10 @@ impl Rig {
     }
 }
 
-/// One terminal tab: what the host prints into it, the marks that the app's
-/// parser reads in that, and the keyboard.
-struct Tab {
-    handle: PtyHandle,
-    output: Receiver<bytes::Bytes>,
-    raw: Vec<u8>,
-    parser: Osc133Parser,
-    marks: Vec<BlockEvent>,
-}
-
 impl Tab {
-    fn take(&mut self, chunk: &[u8]) {
-        self.raw.extend_from_slice(chunk);
-        self.marks.extend(self.parser.push(chunk));
-    }
-
-    /// The characters printed since the output had this many bytes.
-    fn printed_since(&self, start: usize) -> String {
-        characters(&self.raw[start..])
-    }
-
-    /// The letters of the marks so far: `A` a prompt, `B` its end, `C` a
-    /// command starts, `D` it ends.
-    fn letters(&self) -> String {
-        let letter = |mark: &BlockEvent| match mark {
-            BlockEvent::PromptStart => 'A',
-            BlockEvent::CommandStart => 'B',
-            BlockEvent::OutputStart => 'C',
-            BlockEvent::CommandEnd { .. } => 'D',
-        };
-        self.marks.iter().map(letter).collect()
-    }
-
-    /// Reads on until this holds. When it does not in time, or the tab ends
-    /// before, fails with all that was printed.
+    /// Reads on until this holds, or fails.
     async fn until(&mut self, what: &str, holds: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + PATIENCE;
-        while !holds(self) {
-            let why = match timeout_at(deadline, self.output.recv()).await {
-                Ok(Some(chunk)) => {
-                    self.take(&chunk);
-                    continue;
-                }
-                Ok(None) => "the tab ended",
-                Err(_) => "it took too long",
-            };
-            panic!(
-                "waiting for {what}: {why}. Marks: {}. Printed:\n{}",
-                self.letters(),
-                self.printed_since(0)
-            );
-        }
+        self.until_in(PATIENCE, what, holds).await;
     }
 
     async fn first_prompt(&mut self) {
@@ -274,16 +208,6 @@ impl Tab {
         }
     }
 
-    async fn press(&mut self, keys: &str) {
-        in_time(
-            PATIENCE,
-            "write to the tab",
-            self.handle.write(keys.as_bytes()),
-        )
-        .await
-        .expect("write to the tab");
-    }
-
     /// Types a command line and waits until it has printed this and ended.
     /// Gives back its exit code.
     async fn run(&mut self, line: &str, expect: &str) -> Option<i32> {
@@ -296,6 +220,29 @@ impl Tab {
         })
         .await;
         self.command_end(marks).await
+    }
+
+    /// Runs a program that waits for as many bytes as these keys have, presses
+    /// the keys, and waits until it has printed these numbers for them.
+    async fn a_program_reads(&mut self, keys: &str, numbers: &str) {
+        let (bytes, marks) = (self.raw.len(), self.marks.len());
+        let program = format!(
+            "stty -icanon -echo; dd bs=1 count={} 2>/dev/null | od -An -tu1 | \
+             awk '{{$1 = $1; print \"it read\", $0, \"and no more\"}}'; stty icanon echo",
+            keys.len()
+        );
+        self.press(&format!("{program}\r")).await;
+        self.until("the start of the command", |tab| {
+            tab.marks[marks..].contains(&BlockEvent::OutputStart)
+        })
+        .await;
+        // The mark is sent a moment before the program is started.
+        sleep(Duration::from_millis(300)).await;
+        self.press(keys).await;
+        let answer = format!("it read {numbers} and no more");
+        self.until(&answer, |tab| tab.printed_since(bytes).contains(&answer))
+            .await;
+        assert_eq!(self.command_end(marks).await, Some(0));
     }
 
     /// Waits for the end of the command that started after this many marks.
@@ -311,64 +258,31 @@ impl Tab {
         end(self).flatten()
     }
 
-    /// Whether the app is told, in time, that the tab has ended.
-    async fn ends(&mut self) -> bool {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            match timeout_at(deadline, self.output.recv()).await {
-                Ok(Some(chunk)) => self.take(&chunk),
-                Ok(None) => return true,
-                Err(_) => return false,
+    /// Reads on until the tab has ended. What the app is told about why.
+    async fn ends(&mut self) -> PtyEnd {
+        in_time(PATIENCE, "the end of the tab", async {
+            while let Some(chunk) = self.output.recv().await {
+                self.take(&chunk);
             }
-        }
+            (&mut self.end).await
+        })
+        .await
+        .expect("the app is told nothing about the end")
     }
-
-    async fn close(self) {
-        in_time(PATIENCE, "close the tab", self.handle.close())
-            .await
-            .expect("close the tab");
-    }
-}
-
-/// The characters in a piece of terminal output, without its escape
-/// sequences. tmux passes the shell's marks on as they come and draws the pane
-/// a moment later, so a mark can stand in the middle of a word.
-fn characters(raw: &[u8]) -> String {
-    let mut out = Vec::new();
-    let mut bytes = raw.iter().copied();
-    while let Some(byte) = bytes.next() {
-        if byte != 0x1b {
-            out.push(byte);
-            continue;
-        }
-        match bytes.next() {
-            // CSI: up to a byte from @ to ~.
-            Some(b'[') => while bytes.next().is_some_and(|b| !(0x40..=0x7e).contains(&b)) {},
-            // OSC and DCS: up to BEL or ESC \. No string here holds another
-            // ESC, so the one of that pair ends it, and its \ goes with it.
-            Some(b']' | b'P') => {
-                if bytes.find(|&b| b == 0x07 || b == 0x1b) == Some(0x1b) {
-                    bytes.next();
-                }
-            }
-            // ESC ( and one byte more. All others are complete.
-            Some(b'(') => {
-                bytes.next();
-            }
-            _ => {}
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// tmux lets the shell's marks through, and nothing of its own is seen.
 async fn assert_tmux_is_invisible(rig: &Rig, tab: &Tab) {
     assert!(
-        !String::from_utf8_lossy(&tab.raw).contains(ALT_SCREEN_ENTER),
+        !tab.text().contains(ALT_SCREEN_ENTER),
         "tmux drew into the alternate screen, where nothing scrolls back"
     );
     assert_eq!(rig.tmux("show -gv status").await, "off");
     assert_eq!(rig.tmux("show -gv allow-passthrough").await, "on");
+    // Nor does it take a key, or ring when a program has been silent.
+    assert_eq!(rig.tmux("show -gv prefix").await, "None");
+    assert_eq!(rig.tmux("show -gv prefix2").await, "None");
+    assert_eq!(rig.tmux("show -gv silence-action").await, "none");
 }
 
 /// The whole block model, end to end, in the first tab that this host has ever
@@ -427,7 +341,7 @@ async fn a_session_survives_a_connection_that_dies(shell: Shell) {
         .await;
 
     rig.drop_connections().await;
-    assert!(tab.ends().await, "the tab does not know that it is dead");
+    assert_eq!(tab.ends().await, PtyEnd::Lost);
 
     let mut tab = rig.attach(Some("cut")).await;
     let end = tab.run("echo \"again $TETHRA_QA\"", "again alive-77").await;
@@ -492,7 +406,7 @@ async fn attaching_at_the_same_size_leaves_one_copy_of_the_screen(shell: Shell) 
     })
     .await;
     tab.rest().await;
-    let stream = String::from_utf8_lossy(&tab.raw).replace("\u{1b}[1;1H", "\u{1b}[H");
+    let stream = tab.text().replace("\u{1b}[1;1H", "\u{1b}[H");
     for paint in stream.split("\u{1b}[H") {
         let copies = paint.matches("once-21").count();
         let breaks = paint.matches('\n').count();
@@ -510,21 +424,7 @@ async fn typing_echoes_without_a_stall(shell: Shell) {
     let mut tab = rig.open("echo").await;
     tab.rest().await;
 
-    let start = tab.raw.len();
-    let typed = "abcdefghijklmnopqrst";
-    let mut waits = Vec::new();
-    for end in 1..=typed.len() {
-        let pressed = Instant::now();
-        tab.press(&typed[end - 1..end]).await;
-        tab.until("the echo of a key", |tab| {
-            tab.printed_since(start).contains(&typed[..end])
-        })
-        .await;
-        waits.push(pressed.elapsed());
-    }
-    waits.sort();
-    let (median, worst) = (waits[waits.len() / 2], waits[waits.len() - 1]);
-    println!("a key to its echo: median {median:?}, worst {worst:?}");
+    let (median, _) = tab.echo_times().await;
     assert!(
         median < Duration::from_millis(250),
         "the median wait for an echo is {median:?}"
@@ -539,12 +439,7 @@ async fn typing_echoes_without_a_stall(shell: Shell) {
 async fn output_of_a_program_called_top_stays(shell: Shell) {
     let rig = Rig::behind(shell).await;
     let mut tab = rig.open("keep").await;
-    // Both stand for the real thing, which need not be installed: `top` has a
-    // name from that list, `pager` uses the alternate screen and leaves it.
-    let programs = "top() { printf 'TOP-LINE-%s\\n' 1 2 3 4 5; }; \
-                    pager() { printf '\\033[?1049h\\033[H\\033[2Jpage'; sleep 0.3; printf '\\033[?1049l'; }; \
-                    echo defined-$((40+2))";
-    tab.run(programs, "defined-42").await;
+    tab.run(TOP_AND_PAGER, "defined-42").await;
     tab.run("echo keep-$((3+4))", "keep-7").await;
     let marks = tab.marks.len();
     tab.press("pager\r").await;
@@ -570,11 +465,7 @@ async fn a_program_killed_in_the_alternate_screen_is_cleared_away(shell: Shell) 
     let mut tab = rig.open("killed").await;
     tab.run("echo keep-$((3+4))", "keep-7").await;
     let marks = tab.marks.len();
-    // The frame is spelled so that the typed line does not contain it.
-    tab.press(
-        "sh -c 'printf \"\\033[?1049h\\033[H\\033[2Jframe-$((6*7))\"; sleep 0.3; kill -9 $$'\r",
-    )
-    .await;
+    tab.press(&format!("{KILLED_IN_ALT_SCREEN}\r")).await;
     assert_eq!(tab.command_end(marks).await, Some(137));
     tab.run("echo after-$((11*3))", "after-33").await;
 
@@ -632,6 +523,76 @@ async fn ctrl_c_ends_a_program(shell: Shell) {
         assert_eq!(tab.command_end(marks).await, Some(130), "in {session:?}");
         assert_eq!(tab.run("echo next-$((5+5))", "next-10").await, Some(0));
     }
+}
+
+/// Ctrl-B is tmux's own key everywhere else. Here the program gets it.
+async fn the_key_that_tmux_would_take_reaches_the_program(shell: Shell) {
+    let rig = Rig::behind(shell).await;
+    let mut tab = rig.open("prefix").await;
+    tab.a_program_reads("\u{2}", "2").await;
+}
+
+/// A host whose logins name no language: text in UTF-8 gets through tmux all
+/// the same, in both directions. A tmux client that goes by the locale prints
+/// `_` for every character it does not know.
+async fn utf8_arrives_on_a_host_without_a_locale(shell: Shell) {
+    let rig = Rig::behind(shell).await;
+    let locale = rig.exec("echo \"locale=$LANG$LC_ALL$LC_CTYPE\"").await;
+    assert_eq!(locale, "locale=", "this host has a locale");
+    rig.tmux("kill-server 2>/dev/null || true").await;
+    let mut tab = rig.open("utf8").await;
+
+    // As bytes, so that the typed line is ASCII: an accented letter, two wide
+    // characters and an emoji.
+    let line = "printf 'caf\\303\\251 \\346\\227\\245\\346\\234\\254 \\360\\237\\232\\200-%s\\n' $((40+3))";
+    tab.run(line, "-43").await;
+    let wanted = "caf\u{e9} \u{65e5}\u{672c} \u{1f680}-43";
+    let printed = tab.printed_since(0);
+    assert!(printed.contains(wanted), "the tab is not UTF-8:\n{printed}");
+    // What is typed reaches a program byte for byte. (The line editors of the
+    // shells go by the locale themselves, with and without tmux.)
+    tab.a_program_reads("\u{e9}\u{65e5}", "195 169 230 151 165")
+        .await;
+    let rows = rig.rows("utf8").await;
+    assert!(rows.iter().any(|row| row == wanted), "{}", rows.join("\n"));
+}
+
+/// The app says one thing for a tab whose shell has ended and another for one
+/// whose connection was lost, and offers to connect again only for the second.
+async fn the_app_is_told_why_a_tab_ended(shell: Shell) {
+    let rig = Rig::behind(shell).await;
+    let exited = |status, signal: Option<&str>, mux_alive| PtyEnd::Exited {
+        status,
+        signal: signal.map(str::to_owned),
+        mux_alive,
+    };
+    // Without tmux the shell's own end is seen. In it, it is that of the tmux
+    // client, and the session is asked for.
+    for (typed, alone) in [
+        ("exit 3", exited(Some(3), None, None)),
+        ("kill -9 $$", exited(None, Some("KILL"), None)),
+    ] {
+        let mut tab = rig.attach(None).await;
+        tab.first_prompt().await;
+        tab.press(&format!("{typed}\r")).await;
+        assert_eq!(tab.ends().await, alone, "{typed} without tmux");
+
+        let mut tab = rig.open("ended").await;
+        tab.press(&format!("{typed}\r")).await;
+        let over = exited(Some(0), None, Some(false));
+        assert_eq!(tab.ends().await, over, "{typed} in tmux");
+    }
+    for session in [None, Some("ended")] {
+        let mut tab = rig.attach(session).await;
+        tab.first_prompt().await;
+        rig.drop_connections().await;
+        assert_eq!(tab.ends().await, PtyEnd::Lost, "in {session:?}");
+    }
+    // The shell in tmux has not noticed, and the next attempt finds it.
+    assert_eq!(
+        rig.tmux("has-session -t '=ended' && echo there").await,
+        "there"
+    );
 }
 
 /// A tab, a command beside it and the file browser are on the same host: the
@@ -709,6 +670,9 @@ on_both_hosts![
     a_program_killed_in_the_alternate_screen_is_cleared_away,
     a_password_is_read_and_not_shown,
     ctrl_c_ends_a_program,
+    the_key_that_tmux_would_take_reaches_the_program,
+    utf8_arrives_on_a_host_without_a_locale,
+    the_app_is_told_why_a_tab_ended,
     tab_command_and_files_are_on_the_same_host,
     a_host_that_gives_no_answer_is_not_waited_for,
 ];

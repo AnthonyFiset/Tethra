@@ -93,6 +93,10 @@ Docker suite asks of tmux, and also that
 - a tmux server that runs already gets the app's settings, and its other
   sessions go on;
 - a password is not shown, and Ctrl-C ends a program, in tmux and without it;
+- a program gets Ctrl-B, the key that is tmux's own elsewhere;
+- text in UTF-8 gets through in both directions though no login names a locale;
+- the app is told why a tab ended: the shell exited, it was killed, or the
+  connection was lost;
 - a tab, a command beside it and the file browser are on the same host.
 
 Beyond what a build needs, it asks only for tmux (`brew install tmux`). It
