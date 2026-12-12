@@ -181,7 +181,11 @@ impl Pump {
             self.flush_one(sink);
         }
 
-        for signal in self.attention.push(data) {
+        for mut signal in self.attention.push(data) {
+            if let AttentionKind::Notify { message } = &mut signal {
+                // Only the text is withheld: the program did ask for attention.
+                message.take_if(|text| self.marks.shows_key(text));
+            }
             sink.emit(attention_event(signal));
         }
     }
@@ -770,6 +774,48 @@ mod tests {
             }
         }
         assert!(keyed_events > 100, "{keyed_events}");
+    }
+
+    #[test]
+    fn no_event_carries_the_key_wherever_other_bytes_land() {
+        // One write to a terminal is not atomic. A string that another
+        // program leaves open inside what the hook writes goes on to the end
+        // of the hook's mark, and that is where the key is.
+        let (key, _) = vectors();
+        let halves = key.split_at(key.len() / 2);
+        let mark = |content: &str| format!("\x1b]133;{content};k={key}\x07");
+        let prompt = format!(
+            "\x1b]7;file://web1/srv/app\x07{}{}$ {}",
+            mark("G;main;cwd=file://web1/srv/app"),
+            mark("A;v=2;sh=zsh;bp=1"),
+            mark("B"),
+        );
+        let mut without_text = 0;
+        // The first prompt of a session, and one after a command.
+        for earlier in [String::new(), mark("D;0")] {
+            for opening in ["7;file://x/", "7;file://", "133;G;", "9;", "777;notify;x;"] {
+                for at in 0..=prompt.len() {
+                    let (head, tail) = prompt.split_at(at);
+                    let stream = format!("{earlier}{head}\x07\x1b]{opening}{tail}");
+                    let mut pump = pump_for(true, &key);
+                    let mut ui = Recorder::default();
+                    pump.push(stream.as_bytes(), &mut ui);
+                    for (_, event) in &ui.events {
+                        let shown = event.to_string();
+                        assert!(
+                            !shown.contains(halves.0) && !shown.contains(halves.1),
+                            "{opening} at {at}: {shown}"
+                        );
+                        without_text +=
+                            usize::from(event["source"] == "osc" && event["message"].is_null());
+                    }
+                }
+            }
+        }
+        assert!(
+            without_text > 100,
+            "the signal itself is kept: {without_text}"
+        );
     }
 
     struct Rng(u64);
