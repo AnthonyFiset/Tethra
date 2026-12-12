@@ -32,7 +32,7 @@ export class SyncClearFilter {
   push(input: Uint8Array): Uint8Array {
     if (this.state === "ground" && !input.includes(0x1b)) return input;
     // Output is never longer than the input plus what earlier chunks left pending:
-    // a held ESC (1 byte) or a held CSI ("ESC [" + up to 65 collected bytes).
+    // a held ESC (1 byte) or a held CSI ("ESC [" + up to 64 collected bytes).
     const out = new Uint8Array(input.length + this.csi.length + 3);
     let o = 0;
     const n = input.length;
@@ -114,8 +114,10 @@ export class SyncClearFilter {
             this.csi = "";
             o = this.handleCsi(params, byte, out, o);
           } else if (byte >= 0x20 && byte <= 0x3f) {
-            this.csi += String.fromCharCode(byte);
-            if (this.csi.length > 64) {
+            if (this.csi.length < 64) {
+              this.csi += String.fromCharCode(byte);
+            } else {
+              // Nothing the filter looks for is this long: the rest goes by as text.
               o = emit(this.csi, byte, out, o);
               this.state = "ground";
               this.csi = "";

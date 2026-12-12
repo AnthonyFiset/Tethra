@@ -80,8 +80,9 @@ export class ReferenceFilter {
             this.csi = "";
             this.handleCsi(params, final, out);
           } else if (byte >= 0x20 && byte <= 0x3f) {
-            this.csi += String.fromCharCode(byte);
-            if (this.csi.length > 64) {
+            if (this.csi.length < 64) {
+              this.csi += String.fromCharCode(byte);
+            } else {
               emitRawCsi(this.csi, byte, out);
               this.state = "ground";
               this.csi = "";

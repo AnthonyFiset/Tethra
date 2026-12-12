@@ -116,6 +116,16 @@ test("reset forgets a half-received sequence and an open frame", () => {
   assert.equal(pushAll(filter, ED3), ED3, "and not inside a frame");
 });
 
+test("a sequence with more parameters than the filter keeps passes through as it was sent", () => {
+  // Attributes and three full colors, as a program that styles underlines sends them.
+  const colors = [38, 48, 58].map((which) => `${which};2;255;255;255`).join(";");
+  for (const parameters of [`0;1;3;4;7;9;53;${colors}`, "1;".repeat(64), "1;".repeat(200)]) {
+    const text = `${ESC}[${parameters}mtext${ESC}[0m`;
+    assert.equal(filtered(text), text);
+    assert.equal(filtered(...text), text, "one byte at a time");
+  }
+});
+
 test("any output, in any pieces, gives the bytes and the modes of the plain byte-by-byte filter", () => {
   // Sequences that matter, sequences that look like them, and broken ones.
   const pieces = [
