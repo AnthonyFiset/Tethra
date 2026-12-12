@@ -12,7 +12,7 @@ import {
   writeClipboardText,
 } from "../lib/ipc";
 import {
-  DEFAULTS,
+  adjustFontSize,
   getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
@@ -22,7 +22,7 @@ import {
   getTerminalLigatures,
   getTerminalLineHeight,
   getTerminalScrollback,
-  setTerminalFontSize,
+  subscribePref,
 } from "../lib/prefs";
 import {
   debugBlockState,
@@ -38,6 +38,8 @@ import {
 } from "./blocks";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
+import { installFeatures } from "./features";
+import { createInputLane } from "./inputLane";
 import {
   applyNativeMetalPrefs,
   clearNativeMetalSearch,
@@ -55,6 +57,7 @@ import {
   searchNativeMetalSession,
   syncNativeMetalFrame,
 } from "./nativeMetal";
+import { applyPromptEvent, type PromptEvent } from "./promptState";
 import {
   SCROLLBACK_LINE_CAP,
   loadScrollbackSnapshot,
@@ -388,6 +391,13 @@ export function createTerminal(
   const search = new SearchAddon();
   terminal.loadAddon(search);
 
+  // Keys and xterm's replies go to the session's input callback; paste and
+  // insert bodies are written even while that callback's input is suppressed.
+  const lane = createInputLane(sessionId, {
+    user: (bytes) => inputHandlers.get(sessionId)?.onInput(bytes),
+    forced: (bytes) => sendTerminalInput(sessionId, bytes, { force: true }),
+  });
+
   // macOS native terminal keybindings + coding-agent Shift+Enter support.
   terminal.attachCustomKeyEventHandler((event) => {
     // Shift+Enter → ESC+CR (standard multi-line newline in Claude Code, Codex,
@@ -402,7 +412,7 @@ export function createTerminal(
       if (event.type === "keydown") {
         event.preventDefault();
         lastSelections.delete(sessionId);
-        inputHandlers.get(sessionId)?.onInput(encoder.encode("\x1b\r"));
+        lane.user("\x1b\r");
       }
       return false;
     }
@@ -413,21 +423,21 @@ export function createTerminal(
       if (event.key === "Backspace" && !event.shiftKey) {
         if (event.type === "keydown") {
           event.preventDefault();
-          inputHandlers.get(sessionId)?.onInput(new Uint8Array([0x15]));
+          lane.userBytes(new Uint8Array([0x15]));
         }
         return false;
       }
       if (event.key === "ArrowLeft" && !event.shiftKey) {
         if (event.type === "keydown") {
           event.preventDefault();
-          inputHandlers.get(sessionId)?.onInput(new Uint8Array([0x01]));
+          lane.userBytes(new Uint8Array([0x01]));
         }
         return false;
       }
       if (event.key === "ArrowRight" && !event.shiftKey) {
         if (event.type === "keydown") {
           event.preventDefault();
-          inputHandlers.get(sessionId)?.onInput(new Uint8Array([0x05]));
+          lane.userBytes(new Uint8Array([0x05]));
         }
         return false;
       }
@@ -435,24 +445,21 @@ export function createTerminal(
       if (event.key === "=" || event.key === "+") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(getTerminalFontSize() + 1);
-          applyTerminalPrefs();
+          adjustFontSize(1);
         }
         return false;
       }
       if (event.key === "-") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(getTerminalFontSize() - 1);
-          applyTerminalPrefs();
+          adjustFontSize(-1);
         }
         return false;
       }
       if (k === "0") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(DEFAULTS.fontSize);
-          applyTerminalPrefs();
+          adjustFontSize("reset");
         }
         return false;
       }
@@ -464,7 +471,7 @@ export function createTerminal(
     return true;
   });
 
-  const disposables: { dispose(): void }[] = [];
+  const disposables: { dispose(): void }[] = [lane];
   disposables.push(
     terminal.parser.registerOscHandler(7, (data) => {
       const cwd = parseOsc7(data);
@@ -560,7 +567,7 @@ export function createTerminal(
     if (looksLikeDeviceReport(payload)) return;
 
     lastSelections.delete(sessionId);
-    inputHandlers.get(sessionId)?.onInput(encoder.encode(payload));
+    lane.user(payload);
   });
   terminal.onSelectionChange(() => {
     const text = terminal.getSelection();
@@ -586,6 +593,13 @@ export function createTerminal(
     record.resizeTimer = window.setTimeout(() => {
       inputHandlers.get(sessionId)?.onResize(cols, rows);
     }, 60);
+  });
+
+  installFeatures({
+    sessionId,
+    terminal,
+    lane,
+    onDispose: (disposable) => disposables.push(disposable),
   });
 
   const record: TerminalRecord = {
@@ -743,14 +757,20 @@ export function writeTerminal(
 
 /**
  * Apply queued OSC 133 phases at the exact FIFO boundary after all preceding
- * `terminal.write` bytes have been parsed into the xterm buffer.
+ * `terminal.write` bytes have been parsed into the xterm buffer. When the
+ * caller passes the block event that the flush belongs to, the session's
+ * prompt state moves at the same boundary, so it is in step with the output.
  */
-export function scheduleFlushBlockPhases(sessionId: string): void {
+export function scheduleFlushBlockPhases(
+  sessionId: string,
+  event?: PromptEvent,
+): void {
   const term = getTerminalInstance(sessionId);
   if (!term) return;
   term.write("", () => {
     const live = getTerminalInstance(sessionId);
     if (!live) return;
+    if (event) applyPromptEvent(sessionId, event);
     flushBlockPhases(sessionId, live);
     if (getTerminalBlocksUi()) {
       refreshActiveBlock(sessionId, live);
@@ -809,8 +829,12 @@ export async function pasteTerminalText(
   }
 }
 
+/** A setting has changed and the terminals do not show it yet. */
+let prefsDue = false;
+
 /** Re-apply prefs from localStorage to every live terminal. */
 export function applyTerminalPrefs(): void {
+  prefsDue = false;
   applyNativeMetalPrefs();
   const fontSize = getTerminalFontSize();
   const fontFamily = terminalFontStack();
@@ -834,6 +858,31 @@ export function applyTerminalPrefs(): void {
     scheduleBlockOverlaySync(sessionId);
   }
 }
+
+// Every setting that applyTerminalPrefs reads. A change of one, in this window
+// or another, is applied when the code that made it has finished, so settings
+// that change together are applied once: Settings resets them one after
+// another, and every application fits each terminal again. A caller that calls
+// applyTerminalPrefs itself has its change applied there and then, not twice.
+subscribePref(
+  [
+    "fontSize",
+    "fontFamily",
+    "lineHeight",
+    "ligatures",
+    "cursorStyle",
+    "cursorBlink",
+    "scrollback",
+    "copyOnSelect",
+  ],
+  () => {
+    if (prefsDue) return;
+    prefsDue = true;
+    queueMicrotask(() => {
+      if (prefsDue) applyTerminalPrefs();
+    });
+  },
+);
 
 function applyTerminalFont(
   terminal: Terminal,
@@ -1099,6 +1148,9 @@ export async function copyTerminalSelection(
 export function disposeTerminal(sessionId: string): void {
   if (isNativeMetalSession(sessionId)) {
     disposeNativeMetalSession(sessionId);
+    // The app sets a rerun handler and a block context for every session,
+    // and either one makes it block state.
+    disposeBlockTracker(sessionId);
     return;
   }
   const record = terminals.get(sessionId);

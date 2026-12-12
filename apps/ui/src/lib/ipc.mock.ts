@@ -529,6 +529,8 @@ if (typeof window !== "undefined") {
             | "outputStart"
             | "commandEnd",
           exit_code: exit != null && Number.isNaN(exit) ? null : exit,
+          command: null,
+          integration: null,
         });
       }
     }
@@ -685,7 +687,13 @@ function emitMockSessionFixture(sessionId: string): void {
     phase: "promptStart" | "commandStart" | "outputStart" | "commandEnd",
     exit_code: number | null = null,
   ) => {
-    emitTerminal(sessionId, { kind: "block", phase, exit_code });
+    emitTerminal(sessionId, {
+      kind: "block",
+      phase,
+      exit_code,
+      command: null,
+      integration: null,
+    });
   };
 
   void (async () => {
@@ -1306,7 +1314,9 @@ export type NativeTerminalUiEvent =
   | { kind: "resized"; sessionId: string; cols: number; rows: number }
   | { kind: "cwd"; sessionId: string; cwd: string }
   | { kind: "gitBranch"; sessionId: string; branch: string }
-  | { kind: "action"; sessionId: string; action: NativeTerminalAction };
+  | { kind: "action"; sessionId: string; action: NativeTerminalAction }
+  /** The session's view stopped drawing; its terminal state is intact. */
+  | { kind: "renderFault"; sessionId: string };
 
 export function openTerminal(
   hostId: string,
@@ -1412,22 +1422,24 @@ export function openLocalTerminal(
 }
 
 export function nativeTerminalAvailable(): Promise<boolean> {
-  return Promise.resolve(false);
+  return Promise.resolve(mockNativeTerminalIsAvailable);
 }
 
 export function nativeTerminalAttach(
-  _sessionId: string,
-  _rect: NativeTerminalRect,
-  _visible: boolean,
+  sessionId: string,
+  rect: NativeTerminalRect,
+  visible: boolean,
 ): Promise<[number, number]> {
+  mockNativeTerminalFrames.push({ call: "attach", sessionId, rect, visible });
   return Promise.resolve([80, 24]);
 }
 
 export function nativeTerminalSetFrame(
-  _sessionId: string,
-  _rect: NativeTerminalRect,
-  _visible: boolean,
+  sessionId: string,
+  rect: NativeTerminalRect,
+  visible: boolean,
 ): Promise<[number, number]> {
+  mockNativeTerminalFrames.push({ call: "frame", sessionId, rect, visible });
   return Promise.resolve([80, 24]);
 }
 
@@ -1440,8 +1452,9 @@ export function nativeTerminalFocus(_sessionId: string): Promise<void> {
 }
 
 export function nativeTerminalUpdateConfig(
-  _config: NativeTerminalConfig,
+  config: NativeTerminalConfig,
 ): Promise<void> {
+  mockNativeTerminalConfigs.push(config);
   return Promise.resolve();
 }
 
@@ -1511,13 +1524,25 @@ export function onTerminalEvent(
   });
 }
 
-export function suppressPtyUserInput(_durationMs = 800): void {}
+// As in ipc.ts: while an insert is in flight, input that is not forced is
+// dropped.
+let ptyUserInputSuppressedUntil = 0;
+
+export function suppressPtyUserInput(durationMs = 800): void {
+  ptyUserInputSuppressedUntil = Math.max(
+    ptyUserInputSuppressedUntil,
+    Date.now() + durationMs,
+  );
+}
 
 export function sendTerminalInput(
   sessionId: string,
   data: Uint8Array,
-  _options?: { force?: boolean },
+  options?: { force?: boolean },
 ): Promise<void> {
+  if (!options?.force && Date.now() < ptyUserInputSuppressedUntil) {
+    return Promise.resolve();
+  }
   const text = new TextDecoder().decode(data);
   // Terminal data events carry base64 (matches the Tauri backend).
   emitTerminal(sessionId, {
@@ -1544,7 +1569,7 @@ export function resizeTerminal(
 }
 
 export function closeTerminal(sessionId: string): Promise<void> {
-  emitTerminal(sessionId, { kind: "closed" });
+  emitTerminal(sessionId, { kind: "closed", end: { kind: "closed" } });
   for (const key of [...state.tunnelRuntime.keys()]) {
     if (key.startsWith(`${sessionId}:`)) state.tunnelRuntime.delete(key);
   }
@@ -1975,6 +2000,17 @@ export async function readClipboardText(): Promise<string> {
 // endregion: pump
 
 // region: sessions
+let vaultActivityNotes = 0;
+
+export function vaultNoteActivity(): Promise<void> {
+  vaultActivityNotes += 1;
+  return Promise.resolve();
+}
+
+/** Mock only: how many times a window has reported user activity. */
+export function mockVaultActivityNotes(): number {
+  return vaultActivityNotes;
+}
 // endregion: sessions
 
 // region: term-core
@@ -1984,6 +2020,41 @@ export async function readClipboardText(): Promise<string> {
 // endregion: appearance
 
 // region: metal
+let mockNativeTerminalIsAvailable = false;
+
+/**
+ * Says whether this machine has the native engine. It has none until a test
+ * says so, which it must do before the app asks: the app asks once.
+ */
+export function setMockNativeTerminalAvailable(value: boolean): void {
+  mockNativeTerminalIsAvailable = value;
+}
+
+/** Every rectangle a native view was given, in order. */
+export const mockNativeTerminalFrames: Array<{
+  call: "attach" | "frame";
+  sessionId: string;
+  rect: NativeTerminalRect;
+  visible: boolean;
+}> = [];
+
+/** Every configuration the native engine was given, in order. */
+export const mockNativeTerminalConfigs: NativeTerminalConfig[] = [];
+
+/**
+ * What `nativeTerminalSetVisible` last asked for, per session. The mock has
+ * no native views, so this is all that a hide or a show leaves behind, and
+ * it is how a test sees what a module asked for.
+ */
+export const mockNativeTerminalVisibility = new Map<string, boolean>();
+
+export function nativeTerminalSetVisible(
+  sessionId: string,
+  visible: boolean,
+): Promise<void> {
+  mockNativeTerminalVisibility.set(sessionId, visible);
+  return Promise.resolve();
+}
 // endregion: metal
 
 // region: verification

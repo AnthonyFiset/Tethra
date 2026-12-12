@@ -23,6 +23,7 @@ import {
   surfaceForSettingsSection,
   type SettingsSectionId,
 } from "./components/SettingsModal";
+import { onOpenSettings, settingsTarget } from "./components/settings/openSettings";
 import { AgentsSurface } from "./surfaces/AgentsSurface";
 import { AssistSurface } from "./surfaces/AssistSurface";
 import { IdentitiesSurface } from "./surfaces/IdentitiesSurface";
@@ -44,12 +45,10 @@ import { HostFormModal } from "./hosts/HostFormModal";
 import { SshConfigImportModal } from "./hosts/SshConfigImportModal";
 import { SURFACE_NAV_EXPAND_MIN_PX } from "./lib/breakpoints";
 import {
-  DEFAULTS,
+  adjustFontSize,
   getIdleLockSecs,
   getLandingPref,
   getTerminalBlocksUi,
-  getTerminalFontSize,
-  setTerminalFontSize,
 } from "./lib/prefs";
 import {
   mergeAttention,
@@ -119,9 +118,9 @@ import {
 import { ProjectFormModal } from "./projects/ProjectFormModal";
 import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
 import { projectLaunchScript, sleep } from "./projects/launch";
+import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
 import { SftpBrowser } from "./sftp/SftpBrowser";
 import {
-  applyTerminalPrefs,
   markAgentLaunched,
   clearTerminal,
   copyTerminalSelection,
@@ -131,10 +130,8 @@ import {
   getTerminalInstance,
   pasteTerminalText,
   persistProjectScrollback,
-  recoverAtPromptBoundary,
   resetTerminal,
   restoreProjectScrollback,
-  scheduleFlushBlockPhases,
   writeTerminal,
   writeTerminalMessage,
 } from "./terminal/registry";
@@ -149,11 +146,11 @@ import {
   setNativeOverlayOccluded,
   shouldUseNativeMetal,
 } from "./terminal/nativeMetal";
+import { deliverBlockEvent } from "./terminal/blockEvents";
 import { injectShellText } from "./terminal/inject";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
 import {
   lastBlockCommand,
-  queueBlockPhase,
   sessionRunsAgentCommand,
   setBlockRerunHandler,
 } from "./terminal/blocks";
@@ -242,6 +239,10 @@ export default function App(): React.JSX.Element {
       setWorkspaceOpened(true);
     }
   }, [status?.unlocked]);
+
+  // The vault's idle lock counts from the last key press, click, scroll or
+  // paste in any window, typing in a terminal included.
+  useEffect(() => startActivityHeartbeat(window), []);
 
   if (bootError) {
     return (
@@ -867,13 +868,7 @@ function Workspace({
             : typeof exitRaw.exit_code === "number"
               ? exitRaw.exit_code
               : null;
-        if (event.phase === "commandEnd" || event.phase === "promptStart") {
-          recoverAtPromptBoundary(sessionId);
-        }
-        queueBlockPhase(sessionId, event.phase, exitCode);
-        // Flush only after preceding PTY writes for this session have landed.
-        // Immediate flush raced terminal.write and parked markers on output rows.
-        scheduleFlushBlockPhases(sessionId);
+        deliverBlockEvent(sessionId, event);
         if (typeof exitCode === "number") {
           lastExitCodes.current.set(sessionId, exitCode);
         }
@@ -1127,22 +1122,25 @@ function Workspace({
       openSurface(surface);
       return;
     }
-    const prefSections: SettingsSectionId[] = [
-      "general",
-      "appearance",
-      "terminal",
-      "shell",
-      "keyboard",
-      "advanced",
-    ];
-    setSettingsSection(
-      prefSections.includes(section as SettingsSectionId)
-        ? (section as SettingsSectionId)
-        : "general",
-    );
+    showSettings(settingsTarget(section).section);
+  }
+
+  function showSettings(section: SettingsSectionId): void {
+    setSettingsSection(section);
     setActiveSurface(null);
     setSettingsOpen(true);
   }
+
+  // Something in the app asked for a row of Settings while it was closed, a
+  // notice for example. The dialog goes to the row by itself once it is open.
+  useEffect(
+    () =>
+      onOpenSettings((target) => {
+        if (!status.unlocked) return false;
+        showSettings(target.section);
+      }),
+    [status.unlocked],
+  );
 
   function openSurface(surface: SurfaceId): void {
     setSettingsOpen(false);
@@ -1441,12 +1439,10 @@ function Workspace({
             menuHandlerRef.current("file.close_tab");
             break;
           case "zoomDelta":
-            setTerminalFontSize(getTerminalFontSize() + action.delta);
-            applyTerminalPrefs();
+            adjustFontSize(action.delta);
             break;
           case "zoomReset":
-            setTerminalFontSize(DEFAULTS.fontSize);
-            applyTerminalPrefs();
+            adjustFontSize("reset");
             break;
           case "switchTab": {
             const target = tabsRef.current[action.index];
@@ -3007,7 +3003,7 @@ function Workspace({
 
                   <section className="relative min-h-0 flex-1">
                     {zoomedId && inWorkspace && (
-                      <div className="pointer-events-none absolute top-2 right-2 z-30 rounded border border-line bg-elevated/90 px-2 py-0.5 text-micro text-fg-muted">
+                      <div className="pointer-events-none absolute top-2 left-1/2 z-30 -translate-x-1/2 rounded border border-line bg-elevated/90 px-2 py-0.5 text-micro text-fg-muted">
                         Zoomed — Esc to exit
                       </div>
                     )}

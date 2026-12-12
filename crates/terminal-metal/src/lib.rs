@@ -11,10 +11,15 @@
 //! - `renderer` (macOS): Metal GPU instanced cell/glyph/box-drawing renderer
 //!   targeting `CAMetalLayer` with dirty-driven vsync rendering.
 //! - `view` (macOS): Native AppKit `TethraMetalTerminalView : NSView` subclass
-//!   handling `CAMetalLayer` hosting, macOS keyboard & IME (`NSTextInputClient`),
-//!   mouse tracking & Option+drag selection, trackpad scroll, native `NSPasteboard`
-//!   copy/paste, and native `NSMenu` context menus.
+//!   handling `CAMetalLayer` hosting, the macOS keyboard, mouse tracking &
+//!   Option+drag selection, trackpad scroll, native `NSPasteboard` copy/paste,
+//!   and native `NSMenu` context menus. Keys are read straight from key
+//!   events: the view is not an `NSTextInputClient`, so there is no input
+//!   method support and composed input (Chinese, Japanese, Korean, dead keys)
+//!   does not reach the terminal.
 
+pub mod geometry;
+pub mod panic_guard;
 pub mod theme;
 pub mod vt;
 
@@ -30,14 +35,16 @@ mod view;
 #[cfg(not(target_os = "macos"))]
 mod stub;
 
+pub use geometry::TerminalRect;
+
 #[cfg(target_os = "macos")]
 pub use macos::{
     NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
-    TerminalRect, is_available,
+    is_available,
 };
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{
     NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
-    TerminalRect, is_available,
+    is_available,
 };

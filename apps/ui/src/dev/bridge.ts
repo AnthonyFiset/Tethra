@@ -18,6 +18,7 @@ import {
   getBlockChromeSnapshot,
   sessionScreenApp,
 } from "../terminal/blocks";
+import { getNotices } from "../terminal/notices";
 
 const PORT = 47811;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -128,6 +129,8 @@ const devApi = {
   snapshot: termSnapshot,
   blocks: debugBlockState,
   chrome: getBlockChromeSnapshot,
+  /** The notices on show in a session's corner, oldest first. */
+  notices: getNotices,
   /**
    * Dispatch a keyboard event the way a user keypress reaches the app —
    * to the focused element, with keyCode set (xterm keys off keyCode for
