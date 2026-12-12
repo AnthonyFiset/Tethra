@@ -488,6 +488,15 @@
 
 /* An agent waits for an answer. The one element with a tint of its own. */
 .tethra-block-overlay-root .tethra-block-waiting {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
   background: color-mix(in srgb, var(--term-warning) 12%, var(--term-bg));
   border: 1px solid color-mix(in srgb, var(--term-warning) 45%, var(--term-bg));
   box-shadow: none;
@@ -496,11 +505,28 @@
   z-index: 5;
 }
 
+.tethra-block-overlay-root .tethra-block-overlay-spacer {
+  flex: 0 0 0;
+  min-width: 0;
+}
+
 .tethra-block-overlay-root .tethra-block-waiting-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   background: var(--term-warning);
 }
 
 .tethra-block-overlay-root .tethra-block-review-btn {
+  appearance: none;
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
   color: var(--term-bg);
   background: var(--term-warning);
 }
