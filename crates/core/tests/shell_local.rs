@@ -1604,7 +1604,7 @@ fn server_option_problems(lab: &Lab, unknown: &[&str]) -> Vec<String> {
             (
                 "inline overrides",
                 "1",
-                overrides.matches("smcup@").count().to_string(),
+                overrides.matches("indn@").count().to_string(),
             ),
         ])
         .filter(|(_, wanted, found)| found != wanted)
@@ -1657,14 +1657,70 @@ fn a_tab_leaves_every_server_with_the_same_options() {
                 "{shell:?} {earlier:?}: tmux entered the alternate screen"
             );
 
+            let mut found = server_option_problems(&lab, &[]);
+            // What every later tab runs adds nothing to a list any more.
+            for line in override_lines() {
+                lab.run_line(&line);
+            }
+            found.extend(server_option_problems(&lab, &[]));
             problems.extend(
-                server_option_problems(&lab, &[]).iter().map(|problem| {
+                found.iter().map(|problem| {
                     format!("{shell:?}, server before the tab {earlier:?}: {problem}")
                 }),
             );
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// What a tab on a host runs to tell a server that is there what its
+/// `terminal-overrides` lack.
+fn override_lines() -> Vec<String> {
+    let script = ssh_persistent_wrapper_script("lab");
+    let lines: Vec<String> = script
+        .lines()
+        .filter(|line| line.contains("show -g terminal-overrides"))
+        .map(|line| line.trim().to_owned())
+        .collect();
+    assert_eq!(lines.len(), 2, "{script}");
+    lines
+}
+
+/// Every `CSI n S` in `bytes`: the terminal is told to scroll up by n rows.
+fn scrolls_at_once(bytes: &[u8]) -> usize {
+    bytes
+        .windows(2)
+        .enumerate()
+        .filter(|(_, two)| *two == b"\x1b[")
+        .filter(|(at, _)| {
+            let rest = &bytes[at + 2..];
+            let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            rest.get(digits) == Some(&b'S')
+        })
+        .count()
+}
+
+/// tmux scrolls with line feeds, also on a server that another build has
+/// started: for `CSI n S` the app's terminal deletes the rows at the top, and
+/// of a long output nearly nothing is left to scroll back to.
+#[test]
+fn long_output_is_scrolled_with_line_feeds() {
+    for shell in Shell::ALL {
+        for earlier in SERVERS {
+            let Some(mut lab) = Lab::open(persistent_tab(shell, earlier)) else {
+                return;
+            };
+            let from = lab.terminal().position();
+            lab.run_line("i=0; while [ $i -lt 3000 ]; do i=$((i+1)); echo \"line $i\"; done");
+            let last = |bytes: &[u8]| find(bytes, b"line 3000").is_some();
+            assert!(
+                lab.terminal().hears(from, PATIENCE, last),
+                "{shell:?} {earlier:?}"
+            );
+            let heard = lab.terminal().heard_since(from);
+            assert_eq!(scrolls_at_once(heard), 0, "{shell:?} {earlier:?}");
+        }
+    }
 }
 
 /// A tmux that does not know an option says so, and it says it in the tab:

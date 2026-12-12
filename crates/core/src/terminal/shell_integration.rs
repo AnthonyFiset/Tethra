@@ -289,14 +289,16 @@ const TMUX_SERVER_OPTIONS: &[TmuxOption] = &[
         },
     },
     // tmux draws inline and never takes the alternate screen of the app's
-    // terminal: the input box, the block chrome and the scrollback stay.
+    // terminal: the input box, the block chrome and the scrollback stay. And it
+    // scrolls with line feeds: for the sequence that scrolls several lines at
+    // once that terminal deletes the rows at the top instead of keeping them.
     TmuxOption {
-        set: "set -ga terminal-overrides \",*:smcup@:rmcup@\"",
+        set: "set -ga terminal-overrides \",*:smcup@:rmcup@:indn@\"",
         or_else: None,
         conf: InConf::Line,
         attach: OnAttach::AppendOnce {
             list: "terminal-overrides",
-            marker: "smcup@",
+            marker: "indn@",
         },
     },
     // Scrollback inside tmux, for restoring a tab.
@@ -999,7 +1001,7 @@ set -g focus-events on
 setw -g aggressive-resize on
 set -g default-terminal "tmux-256color"
 set -ga terminal-overrides ",*256col*:Tc"
-set -ga terminal-overrides ",*:smcup@:rmcup@"
+set -ga terminal-overrides ",*:smcup@:rmcup@:indn@"
 set -g history-limit 100000
 set -sq extended-keys on
 setw -gq monitor-bell on
@@ -1014,7 +1016,7 @@ run-shell -b 'tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/nu
 tmux -L tethra setw -gq monitor-bell on \; set -gq silence-action none 2>/dev/null || true
 tmux -L tethra set -gq allow-passthrough on 2>/dev/null || true
 tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q ':Tc' || tmux -L tethra set -ga terminal-overrides ",*256col*:Tc" 2>/dev/null || true
-tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'smcup@' || tmux -L tethra set -ga terminal-overrides ",*:smcup@:rmcup@" 2>/dev/null || true
+tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'indn@' || tmux -L tethra set -ga terminal-overrides ",*:smcup@:rmcup@:indn@" 2>/dev/null || true
 tmux -L tethra set -sq extended-keys on 2>/dev/null || true
 tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true"#
         );

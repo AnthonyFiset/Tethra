@@ -246,7 +246,7 @@ const LOAD = `tmux|-L|${TETHRA_TMUX_SOCKET}|source-file|CONF`;
 const ASK = `tmux|-L|${TETHRA_TMUX_SOCKET}|show|-g|terminal-overrides`;
 const add = (value: string) => `tmux|-L|${TETHRA_TMUX_SOCKET}|set|-ga|terminal-overrides|,${value}`;
 const TRUECOLOR = add("*256col*:Tc");
-const INLINE = add("*:smcup@:rmcup@");
+const INLINE = add("*:smcup@:rmcup@:indn@");
 /** What a server is told that has neither value in its list. */
 const SETTLE = [LOAD, ASK, TRUECOLOR, ASK, INLINE];
 /** The call that opens the project's session; `keys` is the file that takes its agent's keys there. */
@@ -284,12 +284,13 @@ for (const shell of SHELLS) {
 
   test(`${shell}: a server is told the values its list lacks, and only those`, (t) => {
     // Each telling adds to the list, so a server that has a value must not
-    // hear it again. The last one is how release 0.5.1 left a server that a
-    // tab without shell integration had started.
+    // hear it again. The last two are how release 0.5.1 left a server that a
+    // host tab had started, and one of a tab without shell integration.
     const servers: [string, string[]][] = [
-      ["*256col*:Tc,*:smcup@:rmcup@", [LOAD, ASK, ASK]],
+      ["*256col*:Tc,*:smcup@:rmcup@:indn@", [LOAD, ASK, ASK]],
       ["*256col*:Tc", [LOAD, ASK, ASK, INLINE]],
-      ["linux*:AX@,*:smcup@:rmcup@", [LOAD, ASK, TRUECOLOR, ASK]],
+      ["*256col*:Tc,*:smcup@:rmcup@", [LOAD, ASK, ASK, INLINE]],
+      ["linux*:AX@,*:smcup@:rmcup@:indn@", [LOAD, ASK, TRUECOLOR, ASK]],
     ];
     for (const [overrides, told] of servers) {
       const run = launch(t, { shell, have: "tmux", overrides });
@@ -456,9 +457,11 @@ test("the script arrives whole where it has to be typed", () => {
           assert.ok(length < TYPED_AHEAD, `a line of ${length} bytes: ${which}`);
         }
         // Text that is more than this behind a line end can be damaged, so
-        // every such line end is one more chance of it.
+        // every such line end is one more chance of it. Few hosts need this
+        // way, so a setting more may cost one; the script is not to grow
+        // without anybody noticing.
         const exposed = ends.filter((end) => bytes.length - (end + 1) > TYPED_AHEAD);
-        const most = remote && byokEnvPath ? 2 : 1;
+        const most = byokEnvPath ? 2 : 1;
         assert.ok(exposed.length <= most, `${exposed.length} line ends with that much text behind them: ${which}`);
         // A line that is a command of its own runs at once, and that damages
         // what waits behind it. No shell may take a part for the whole.
