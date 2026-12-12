@@ -27,8 +27,17 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use uuid::Uuid;
 
 /// How long a host may take over anything that is waited for here. Only a
-/// failure, or a Mac with a lot else to do, comes near it.
+/// failure, or a Mac with a lot else to do, comes near it. The app's client
+/// sets no limit to a command as long as the connection lives. With a tmux that
+/// hangs these tests would never end, and nobody would know what they wait for.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The host's answer to this, or a failure that names what did not come.
+async fn in_time<T>(patience: Duration, what: &str, answer: impl Future<Output = T>) -> T {
+    timeout(patience, answer)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: no answer in {patience:?}"))
+}
 
 /// The height of every tab here.
 const ROWS: u32 = 30;
@@ -47,6 +56,7 @@ struct Rig {
     shell: Shell,
     host_id: Uuid,
     mgr: SessionManager,
+    patience: Duration,
 }
 
 impl Rig {
@@ -86,6 +96,7 @@ impl Rig {
             shell,
             host_id,
             mgr,
+            patience: PATIENCE,
         };
 
         // The host is this Mac. If its sessions were not inside the rig, the
@@ -115,7 +126,7 @@ impl Rig {
     /// Runs a command without a terminal, as the app does beside its tabs.
     /// What it prints comes without the last line break.
     async fn exec(&self, command: &str) -> String {
-        let done = self.mgr.exec(self.host_id, command).await;
+        let done = in_time(self.patience, command, self.mgr.exec(self.host_id, command)).await;
         let done = done.unwrap_or_else(|err| panic!("{command}: {err}"));
         String::from_utf8_lossy(&done.stdout).trim_end().to_owned()
     }
@@ -154,7 +165,8 @@ impl Rig {
     /// Opens a tab, in the tmux session of this name or without tmux.
     async fn attach(&self, session: Option<&str>) -> Tab {
         let size = PtySize::new(120, ROWS);
-        let opened = self.mgr.open_pty_named(self.host_id, size, session).await;
+        let opening = self.mgr.open_pty_named(self.host_id, size, session);
+        let opened = in_time(self.patience, "open a tab", opening).await;
         let opened = opened.unwrap_or_else(|err| panic!("open a tab: {err}"));
         Tab {
             handle: opened.handle,
@@ -263,10 +275,13 @@ impl Tab {
     }
 
     async fn press(&mut self, keys: &str) {
-        self.handle
-            .write(keys.as_bytes())
-            .await
-            .expect("write to the tab");
+        in_time(
+            PATIENCE,
+            "write to the tab",
+            self.handle.write(keys.as_bytes()),
+        )
+        .await
+        .expect("write to the tab");
     }
 
     /// Types a command line and waits until it has printed this and ended.
@@ -309,7 +324,9 @@ impl Tab {
     }
 
     async fn close(self) {
-        self.handle.close().await.expect("close the tab");
+        in_time(PATIENCE, "close the tab", self.handle.close())
+            .await
+            .expect("close the tab");
     }
 }
 
@@ -634,10 +651,25 @@ async fn tab_command_and_files_are_on_the_same_host(shell: Shell) {
     tab.run("echo \"mux=${TMUX:+yes} $TERM\"", "mux=yes tmux-256color")
         .await;
 
-    let sftp = rig.mgr.sftp(rig.host_id).await.expect("the file browser");
-    let start = sftp.canonicalize(".").await.expect("its first directory");
-    assert_eq!(start, Path::new(&rig.home()));
-    sftp.close().await.expect("close the file browser");
+    in_time(PATIENCE, "the file browser", async {
+        let sftp = rig.mgr.sftp(rig.host_id).await.expect("the file browser");
+        let start = sftp.canonicalize(".").await.expect("its first directory");
+        assert_eq!(start, Path::new(&rig.home()));
+        sftp.close().await.expect("close the file browser");
+    })
+    .await;
+}
+
+/// A host that hangs fails the test that waits for it, and says what for.
+async fn a_host_that_gives_no_answer_is_not_waited_for(shell: Shell) {
+    let mut rig = Rig::behind(shell).await;
+    rig.patience = Duration::from_secs(1);
+    let asking = tokio::spawn(async move { rig.exec("sleep 15").await });
+    let failure = asking.await.expect_err("the test went on").into_panic();
+    assert_eq!(
+        failure.downcast_ref::<String>().map(String::as_str),
+        Some("sleep 15: no answer in 1s")
+    );
 }
 
 /// Each of these functions as a test of its own on both hosts.
@@ -678,4 +710,5 @@ on_both_hosts![
     a_password_is_read_and_not_shown,
     ctrl_c_ends_a_program,
     tab_command_and_files_are_on_the_same_host,
+    a_host_that_gives_no_answer_is_not_waited_for,
 ];
