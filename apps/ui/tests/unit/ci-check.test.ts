@@ -76,6 +76,9 @@ function sandbox(t: TestContext): string {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   write(root, SCRIPT, readFileSync(SCRIPT, "utf8"));
   write(root, "stand-ins.sh", STAND_INS);
+  // A script that a step starts is a stand-in as well, and records its call.
+  write(root, "scripts/qa-rig.sh", `#!/bin/bash\nstand_in scripts/qa-rig.sh "$@"\n`);
+  chmodSync(path.join(root, "scripts/qa-rig.sh"), 0o755);
   write(root, "apps/ui/src/lib/ipc.ts", `import { invoke } from "@tauri-apps/api/core";\n`);
   write(root, "apps/ui/src/lib/ipc.mock.ts", `export const mock = true;\n`);
   write(root, "apps/ui/src/App.tsx", `import { ping } from "./lib/ipc";\n`);
@@ -418,6 +421,24 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.match(lastLine(red.stdout), /^FAIL: replay-ui /);
   });
 
+  test("the terminal tests on the Mac's own sshd run on macOS, and off it the step says that they did not", async (t) => {
+    const root = sandbox(t);
+    const [linux, mac] = await Promise.all([
+      gate(root, ["--step", "rig-qa"], { STAND_IN_HOST: "Linux" }),
+      gate(root, ["--step", "rig-qa"], { STAND_IN_HOST: "Darwin" }),
+    ]);
+    assert.equal(linux.status, 0, linux.output);
+    assert.deepEqual(linux.calls, [], "no host is made off macOS");
+    assert.match(linux.stdout, /^note: this host is not macOS\b.*\n.*\n.*macos-terminal job/m);
+    assert.equal(mac.status, 0, mac.output);
+    assert.deepEqual(mac.calls, ["scripts/qa-rig.sh"]);
+    assert.doesNotMatch(mac.stdout, /note:/);
+    // What fails there, fails the step.
+    const red = await gate(root, ["--step", "rig-qa"], { STAND_IN_HOST: "Darwin", STAND_IN_FAIL: "scripts/qa-rig.sh" });
+    assert.equal(red.status, 1, red.output);
+    assert.match(lastLine(red.stdout), /^FAIL: rig-qa /);
+  });
+
   test("--step runs the named steps only, in the order given", async (t) => {
     const root = sandbox(t);
     const [one, both, joined] = await Promise.all([
@@ -582,8 +603,11 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
     assert.ok(job.lines.some((line) => /^\s+runs-on:\s+macos-/.test(line)));
     // clippy compiles every macOS-only module; the two test steps run the
     // tests in them: the renderer's, and those of the app crate that drives
-    // it. The replay needs WebKit, and off macOS its step only prints a note.
-    assert.deepEqual(job.steps, ["clippy", "test-metal", "test-tethra", "replay-ui"]);
+    // it. The replay needs WebKit and the rig the Mac's sshd: off macOS the
+    // steps of both only print a note.
+    assert.deepEqual(job.steps, ["clippy", "test-metal", "test-tethra", "replay-ui", "rig-qa"]);
+    // A hosted Mac has no tmux, and the rig starts nothing without one.
+    assert.ok(job.lines.some((line) => /^\s+run: brew install tmux$/.test(line)));
     // It builds the mock UI, so the job installs the frontend's packages.
     assert.ok(job.lines.some((line) => /^\s+run: npm ci --prefix apps\/ui$/.test(line)));
   });

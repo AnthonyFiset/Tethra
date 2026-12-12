@@ -73,8 +73,10 @@ Docker suite asks of tmux, and also that
 - a password is not shown, and Ctrl-C ends a program, in tmux and without it;
 - a tab, a command beside it and the file browser are on the same host.
 
-Beyond what a build needs, it asks only for tmux (`brew install tmux`). It
-does not take the place of the Docker run, for what it cannot show:
+Beyond what a build needs, it asks only for tmux (`brew install tmux`).
+`scripts/ci-check.sh` runs it on macOS (step `rig-qa`), and so does the
+`macos-terminal` job. It does not take the place of the Docker run, for what
+it cannot show:
 
 - Another machine. User, programs and disk are yours, so a file that the app
   should have copied to the host is there already. No Linux, no `apt`, no
