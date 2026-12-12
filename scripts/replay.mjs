@@ -200,7 +200,10 @@ function writeEvents(files) {
 
 function commandCapture(args) {
   const all = args.includes("--all");
-  const names = args.filter((arg) => !arg.startsWith("--"));
+  // Recording writes over what is there: not on a misread command line.
+  const unknown = args.find((arg) => arg.startsWith("-") && arg !== "--all");
+  if (unknown) fail(`capture: unknown option ${unknown}`);
+  const names = args.filter((arg) => arg !== "--all");
   if (!all && names.length === 0) fail("capture needs scenario names or --all");
   let failed = 0;
   const asked = selectScenarios(all ? [] : names).filter((file) => {

@@ -126,3 +126,10 @@ test("a recording does not use a directory in which somebody else keeps a tmux s
   for (const shared of ["/tmp", "/tmp/"]) assert.match(refusal(shared), /where every tmux keeps its socket/);
   assert.doesNotMatch(refusal(dir), /directory of its own/);
 });
+
+test("`capture` with an option it does not know records nothing", () => {
+  // Recording writes over the committed file, so a guess would cost one.
+  const { status, stdout, stderr } = spawnSync(process.execPath, ["scripts/replay.mjs", "capture", "--al"], { encoding: "utf8" });
+  assert.equal(status, 2, stdout + stderr);
+  assert.match(stderr, /^replay: capture: unknown option --al$/m);
+});
