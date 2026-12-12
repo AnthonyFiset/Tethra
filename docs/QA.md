@@ -311,6 +311,12 @@ for (let i = 0; i < raw.length; i += 1024) {
 }
 ```
 
+The mock reads marks with the fixed test key of
+`crates/core/tests/data/shell_marks_vectors.json`. A transcript recorded with
+another key replays like one from a shell without our integration: block
+events without the command's text, directory and branch unverified, no line
+reports.
+
 Preload the submitted commands with `__tethraNoteCmd(sid, cmd)` (that
 stands in for the input box) and feed at full speed, with no delays: burst
 timing is what broke attribution. Then every finished command must show a
