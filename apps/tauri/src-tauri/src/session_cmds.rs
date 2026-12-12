@@ -1,15 +1,18 @@
 //! Commands for the session as a whole rather than one terminal's bytes:
-//! telling the vault that a person is using the app, and asking a host what the
-//! pane behind a terminal is doing. The rest of the app's own commands on hosts
-//! run through [`run_on_host`].
+//! telling the vault that a person is using the app, asking a host what the
+//! pane behind a terminal is doing, and finding out whether a terminal's
+//! connection still works. The rest of the app's own commands on hosts run
+//! through [`run_on_host`].
 
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use ssh_client_core::ssh::{Action, ExecResult, SessionManager};
+use serde::Serialize;
+use ssh_client_core::ssh::{Action, ExecResult, ProbeAnswer, SessionManager};
 use ssh_client_core::vault::Vault;
 use tauri::State;
+use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::mux::{PaneReport, PaneState, PaneStateDto, mux_pane_state_script, parse_pane_state};
@@ -199,6 +202,57 @@ where
         Ok(answer) => parse_pane_state(&String::from_utf8_lossy(&answer.stdout)),
         Err(_) => unknown,
     }
+}
+
+/// What became of a terminal whose connection was asked for a sign of life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub enum SessionProbe {
+    /// It works.
+    Alive,
+    /// There was no sign of life, but the host cannot be reached anew either.
+    /// The terminal was left as it is: ask again later.
+    Unknown,
+    /// The terminal has ended, now or before. Its window hears of that the way
+    /// it always does.
+    Ended,
+}
+
+impl From<ProbeAnswer> for SessionProbe {
+    fn from(answer: ProbeAnswer) -> Self {
+        match answer {
+            ProbeAnswer::Alive => Self::Alive,
+            ProbeAnswer::Unknown => Self::Unknown,
+            ProbeAnswer::Ended => Self::Ended,
+        }
+    }
+}
+
+/// Find out whether a terminal's connection still works, and end the terminal
+/// if it does not and the host can be reached.
+///
+/// Asked after something that takes connections away without a word: the
+/// computer has slept, or the network has changed. A local terminal has no
+/// connection, and is alive for as long as it is open.
+#[tauri::command]
+pub async fn probe_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionProbe, String> {
+    ensure_unlocked(state.repo.vault(), &state.manager).await?;
+    let id = parse_uuid(&session_id, "session")?;
+    // This can take many seconds, and every key waits for the map.
+    let probe = state.sessions.lock().await.get(&id).map(|h| h.probe());
+    if let Some(probe) = probe {
+        let answer = state.manager.probe(&probe).await;
+        return answer.map(SessionProbe::from).map_err(host_error);
+    }
+    let local = state.local_sessions.lock().await;
+    Ok(match local.get(&id) {
+        Some(handle) if handle.is_open() => SessionProbe::Alive,
+        _ => SessionProbe::Ended,
+    })
 }
 
 #[cfg(test)]
@@ -395,7 +449,7 @@ mod tests {
     #[test]
     fn whatever_reaches_a_host_checks_the_lock_before_anything_else() {
         let source = include_str!("session_cmds.rs");
-        let steps: [(&str, &[&str]); 2] = [
+        let steps: [(&str, &[&str]); 3] = [
             (
                 "pub async fn mux_pane_state(",
                 &[
@@ -404,6 +458,15 @@ mod tests {
                     "state.local_sessions",
                     "side_exec()",
                     "pane_report(",
+                ],
+            ),
+            (
+                "pub async fn probe_session(",
+                &[
+                    "parse_uuid(",
+                    "state.sessions",
+                    "state.local_sessions",
+                    ".probe(",
                 ],
             ),
             (

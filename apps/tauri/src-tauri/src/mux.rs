@@ -1229,6 +1229,7 @@ pub fn export_bindings(cfg: &ts_rs::Config) {
     ToolsProbeDto::export_all(cfg).unwrap();
     SessionWatchDto::export_all(cfg).unwrap();
     PaneStateDto::export_all(cfg).unwrap();
+    session_cmds::SessionProbe::export_all(cfg).unwrap();
 }
 
 #[cfg(test)]
