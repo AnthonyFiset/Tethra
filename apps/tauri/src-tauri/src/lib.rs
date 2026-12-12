@@ -1905,6 +1905,7 @@ pub fn run() {
             // registers its new commands inside its own region, above "endregion".
 
             // region: pump
+            output_pump::terminal_ack,
             // endregion: pump
 
             // region: sessions

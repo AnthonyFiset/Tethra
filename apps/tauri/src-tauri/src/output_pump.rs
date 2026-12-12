@@ -12,6 +12,8 @@
 //! Events are broadcast on the app event bus so any OS window can attach to a
 //! session (multi-window presentation layer).
 
+mod flow;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,13 +21,14 @@ use bytes::Bytes;
 use ssh_client_core::terminal::{
     AttentionKind, AttentionParser, MarkKey, Segment, ShellMark, ShellMarkParser, segment,
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use terminal_metal::NativeTerminalManager;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::AgentAttentionState;
+use self::flow::{Flow, Registration};
 use crate::terminal_event::{TerminalEnd, TerminalEvent, TerminalEventEnvelope};
+use crate::{AgentAttentionState, AppState, LocalSessions, Sessions, parse_uuid};
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(6);
 const MAX_CHUNK: usize = 64 * 1024;
@@ -43,44 +46,72 @@ fn encode_b64(data: &[u8]) -> String {
 /// `mark_key` is the key this session's shell integration was given, if it
 /// was given one. Marks that carry it are trusted; without a key every mark
 /// gets the legacy treatment (see [`ShellMarkParser`]).
-pub async fn forward_output(
+///
+/// The session can be acknowledged as soon as this returns, before the future
+/// it returns has run.
+pub fn forward_output(
     session_id: Uuid,
     receiver: mpsc::Receiver<Bytes>,
     mark_key: Option<MarkKey>,
     app: AppHandle,
     native: Arc<NativeTerminalManager>,
-) {
+) -> impl Future<Output = ()> + Send {
     let sink = AppSink {
         app,
         native,
         session: session_id,
         session_id: session_id.to_string(),
     };
-    forward(receiver, mark_key, sink).await;
+    forward(session_id, receiver, mark_key, sink)
+}
+
+/// The window that calls has dealt with `bytes` more of a session's output:
+/// the bytes of its data events, decoded, as they were sent.
+///
+/// The first call, which may be one of 0 bytes, says that the window
+/// acknowledges at all. From then on the pump takes no more output while more
+/// than 4 MiB are unacknowledged, and goes on below 1 MiB; until then it takes
+/// everything there is. More bytes than were sent stand for all of them, and a
+/// session that is not there, or not any more, is no error.
+#[tauri::command]
+pub fn terminal_ack(window: WebviewWindow, session_id: String, bytes: u64) -> Result<(), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    flow::acknowledge(session_id, window.label(), bytes);
+    Ok(())
 }
 
 /// Moves a session's output to `sink` until it ends.
-async fn forward(
+fn forward(
+    session: Uuid,
     mut receiver: mpsc::Receiver<Bytes>,
     mark_key: Option<MarkKey>,
-    mut sink: impl Sink,
-) {
-    let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    mut sink: impl Sink + Send + Sync,
+) -> impl Future<Output = ()> + Send {
     let mut pump = Pump::new(mark_key);
-
-    loop {
-        tokio::select! {
-            message = receiver.recv() => {
-                match message {
-                    Some(data) => pump.push(&data, &mut sink),
-                    None => {
-                        pump.close(TerminalEnd::Closed, &mut sink);
-                        break;
+    let registration = Registration::new(session, Arc::clone(&pump.flow));
+    async move {
+        let _registration = registration;
+        let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            if pump.flow.is_full() {
+                // What was taken goes out, and no more is taken until the UI
+                // has caught up. The session's channel fills up behind it.
+                pump.flush_all(&mut sink);
+                pump.flow.room(|window| sink.is_shown_in(window)).await;
+            }
+            tokio::select! {
+                message = receiver.recv() => {
+                    match message {
+                        Some(data) => pump.push(&data, &mut sink),
+                        None => {
+                            pump.close(TerminalEnd::Closed, &mut sink);
+                            break;
+                        }
                     }
                 }
+                _ = ticker.tick(), if pump.has_pending() => pump.flush_one(&mut sink),
             }
-            _ = ticker.tick(), if pump.has_pending() => pump.flush_one(&mut sink),
         }
     }
 }
@@ -96,6 +127,9 @@ trait Sink {
     fn native_mark(&mut self, mark: &ShellMark);
     /// One event for the UI.
     fn emit(&mut self, event: TerminalEvent);
+    /// Whether the session is still open and `window` there to show it.
+    /// Without either nobody acknowledges its output.
+    fn is_shown_in(&self, window: &str) -> bool;
 }
 
 /// The app's event bus and the native engine.
@@ -133,6 +167,21 @@ impl Sink for AppSink {
             },
         );
     }
+
+    fn is_shown_in(&self, window: &str) -> bool {
+        let state = self.app.state::<AppState>();
+        is_open(self.session, &state.sessions, &state.local_sessions)
+            && self.app.get_webview_window(window).is_some()
+    }
+}
+
+/// Whether the app still has the session. Whoever closes one takes it out of
+/// its table first and waits for its end after that. A table that is in use
+/// tells nothing, and is asked again soon.
+fn is_open(session: Uuid, remote: &Sessions, local: &LocalSessions) -> bool {
+    let remote = remote.try_lock().map(|table| table.contains_key(&session));
+    let local = local.try_lock().map(|table| table.contains_key(&session));
+    remote.unwrap_or(true) || local.unwrap_or(true)
 }
 
 /// One session's output on its way to the UI: what was read and not yet
@@ -142,6 +191,7 @@ struct Pump {
     dropped: bool,
     marks: ShellMarkParser,
     attention: AttentionParser,
+    flow: Arc<Flow>,
 }
 
 impl Pump {
@@ -151,6 +201,7 @@ impl Pump {
             dropped: false,
             marks: ShellMarkParser::with_key(mark_key),
             attention: AttentionParser::new(),
+            flow: Arc::default(),
         }
     }
 
@@ -217,6 +268,7 @@ impl Pump {
         let split = self.pending.len().min(MAX_CHUNK);
         let remainder = self.pending.split_off(split);
         let data = std::mem::replace(&mut self.pending, remainder);
+        self.flow.sending(data.len());
         sink.emit(TerminalEvent::Data {
             data: encode_b64(&data),
             dropped: std::mem::take(&mut self.dropped),
@@ -384,6 +436,10 @@ mod tests {
             } else {
                 self.events.push((self.output.len(), event));
             }
+        }
+
+        fn is_shown_in(&self, _window: &str) -> bool {
+            true
         }
     }
 
