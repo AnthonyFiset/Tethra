@@ -21,7 +21,8 @@
 // started, also when the run is interrupted.
 
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
@@ -154,8 +155,11 @@ function webkitProbe() {
   if (process.platform !== "darwin") return { skip: "WebKit runs on macOS only" };
   if (spawnSync("swiftc", ["--version"], { stdio: "ignore" }).status !== 0) return { skip: "swiftc is not installed" };
   const dir = path.join(path.dirname(workDir()), "bin");
-  const binary = path.join(dir, "webkit-probe");
-  if (!existsSync(binary) || statSync(binary).mtimeMs < statSync(PROBE_SOURCE).mtimeMs) {
+  // Named after its source: checkouts that share a target directory each run
+  // their own probe, and no file date has to be right for that.
+  const version = createHash("sha256").update(readFileSync(PROBE_SOURCE)).digest("hex").slice(0, 12);
+  const binary = path.join(dir, `webkit-probe-${version}`);
+  if (!existsSync(binary)) {
     mkdirSync(dir, { recursive: true });
     // Built beside its place and moved there whole: another run that starts
     // now finds the old program or the new one, never half of one.
