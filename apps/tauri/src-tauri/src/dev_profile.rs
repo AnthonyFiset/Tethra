@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime};
 use base64::Engine;
 use serde::Serialize;
 use ssh_client_core::model::SecretString;
+use ssh_client_core::ssh::SessionManager;
 use ssh_client_core::vault::Vault;
 use tauri::ipc::{Invoke, InvokeBody};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -129,7 +130,7 @@ pub fn secrets() -> Arc<dyn platform::SecretStore> {
 
 /// Opens the profile's vault and hides the window. The last step of the app's
 /// own setup; when it fails, the app ends.
-pub fn start(app: &tauri::App, vault: &Arc<Vault>) -> Result<(), String> {
+pub fn start(app: &tauri::App, vault: &Vault, manager: &SessionManager) -> Result<(), String> {
     let profile = profile();
     let config = app.config();
     let page = config.build.dev_url.as_ref().map(tauri::Url::as_str);
@@ -142,6 +143,7 @@ pub fn start(app: &tauri::App, vault: &Arc<Vault>) -> Result<(), String> {
     let password = profile.secret("vault-password")?;
     tauri::async_runtime::block_on(vault.create(&password, false))
         .map_err(|error| error.to_string())?;
+    manager.set_locked(false);
     // A check may take longer than a person would look away.
     vault.set_idle_timeout_secs(0);
     if profile.visible {

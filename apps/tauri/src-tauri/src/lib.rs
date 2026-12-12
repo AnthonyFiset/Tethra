@@ -1659,7 +1659,7 @@ pub fn run() {
             }
 
             #[cfg(all(debug_assertions, feature = "dev-profile"))]
-            dev_profile::start(app, &vault)?;
+            dev_profile::start(app, &vault, &manager)?;
 
             Ok(())
         })

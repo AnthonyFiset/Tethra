@@ -2755,6 +2755,11 @@ function Workspace({
   }, [status.unlocked]);
 
   const inWorkspace = appMode === "workspace";
+  // The native terminal is drawn over the page, also over what lies on top of it.
+  const nativeInFront =
+    inWorkspace &&
+    Boolean(frontTab) &&
+    tabPaneIds(frontTab!).some((id) => isNativeMetalSession(workspace.panes[id]?.sessionId ?? ""));
 
   // Every terminal of a host shows the same tunnels.
   const activeTunnelCount = useMemo(
@@ -3251,7 +3256,15 @@ function Workspace({
             </>
           )}
 
-          <div className="pointer-events-none absolute right-4 bottom-16 z-30 flex w-96 max-w-[calc(100%-2rem)] flex-col items-end gap-2">
+          <div
+            data-notices
+            className={cn(
+              "flex flex-col items-end gap-2",
+              nativeInFront
+                ? "shrink-0 has-[button]:border-t has-[button]:border-line has-[button]:px-4 has-[button]:py-2"
+                : "pointer-events-none absolute right-4 bottom-16 z-30 w-96 max-w-[calc(100%-2rem)]",
+            )}
+          >
             {agentNotice && inWorkspace && (
               <button
                 type="button"
