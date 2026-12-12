@@ -8,6 +8,8 @@ import { placeMenu, terminalMenuGroups, type TerminalMenuActions } from "../Term
 const noop = (): void => undefined;
 
 const ALL: TerminalMenuActions = {
+  openLink: noop,
+  copyLink: noop,
   selection: "text",
   copy: noop,
   paste: noop,
@@ -25,6 +27,7 @@ const labels = (actions: TerminalMenuActions): string[][] =>
 
 test("the menu's lines, in order", () => {
   assert.deepEqual(labels(ALL), [
+    ["Open link", "Copy link address"],
     ["Copy", "Paste", "Select all", "Send selection to Assist"],
     ["Clear", "Find", "Split right", "Split down"],
     ["Close tab"],
@@ -37,6 +40,8 @@ test("the menu's lines, in order", () => {
   assert.equal(copy.disabled, true, "there is nothing to copy");
   assert.notEqual(paste.disabled, true);
   assert.deepEqual(labels({ ...bare, assist: noop })[0], ["Copy", "Paste", "Assist"]);
+  // A link that is not a web address.
+  assert.deepEqual(labels({ ...bare, copyLink: noop })[0], ["Copy link address"]);
 });
 
 test("each line does what it says", () => {
@@ -46,6 +51,8 @@ test("each line does what it says", () => {
   ) as unknown as TerminalMenuActions;
   for (const entry of terminalMenuGroups(recorded).flat()) entry.run();
   assert.deepEqual(done, [
+    "openLink",
+    "copyLink",
     "copy",
     "paste",
     "selectAll",

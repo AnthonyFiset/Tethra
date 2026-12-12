@@ -24,6 +24,7 @@ import {
 import { LinkConfirmDialog } from "./LinkConfirmDialog";
 import { PasteConfirmDialog } from "./PasteConfirmDialog";
 import { withholdKeyboard } from "./inject";
+import { getHoveredLink, linkActions, type HoveredLink } from "./links";
 import { middleClickPastes, pasteText } from "./paste";
 import { TerminalFindBar } from "./TerminalFindBar";
 import { TerminalMenu, terminalMenuGroups } from "./TerminalMenu";
@@ -55,6 +56,8 @@ interface MenuState {
   x: number;
   y: number;
   selection: string;
+  /** The link the menu was opened on. */
+  link?: HoveredLink;
 }
 
 /** Whether a mouse event landed on the terminal's own text area. */
@@ -245,6 +248,7 @@ export function TerminalView({
           x: event.clientX,
           y: event.clientY,
           selection: getTerminalSelectionForCopy(sessionId),
+          link: getHoveredLink(sessionId),
         });
       }}
     >
@@ -286,6 +290,7 @@ export function TerminalView({
           x={menu.x}
           y={menu.y}
           groups={terminalMenuGroups({
+            ...(menu.link && linkActions(menu.link, sessionId)),
             selection: menu.selection,
             copy: () => void copyTerminalSelection(sessionId, menu.selection),
             paste: () => void pasteFromClipboard(),

@@ -182,6 +182,19 @@ export function openTerminalLink(
   else void copyInstead(sessionId, verdict);
 }
 
+/** What a menu offers for a link: opening it only when it is a web address. */
+export function linkActions(
+  link: HoveredLink,
+  sessionId: string,
+): { openLink?: () => void; copyLink: () => void } {
+  const { source, target, verdict } = link;
+  return {
+    openLink:
+      verdict.kind === "open" ? () => openTerminalLink(target, { sessionId, source }) : undefined,
+    copyLink: () => void copyLinkAddress(link, sessionId),
+  };
+}
+
 // ------------------------------------------------------------ the pointer
 
 /** The delay of every tooltip in the app. */

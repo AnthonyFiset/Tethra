@@ -11,6 +11,7 @@ import {
   copyLinkAddress,
   getHoveredLink,
   getLinkQuestion,
+  linkActions,
   openTerminalLink,
   subscribeLinkQuestions,
 } from "../links";
@@ -502,9 +503,18 @@ test("the link under the pointer can be asked for, and its address copied", asyn
   await copyLinkAddress(other, sessionId);
   assert.deepEqual(clipboard.splice(0), ["https://example.com/", "ssh://host/"]);
 
+  // The same from a menu, which offers to open web addresses only. The user
+  // has asked for it there, so it needs no key.
+  linkActions(address, sessionId).openLink?.();
+  assert.deepEqual(opened, ["https://example.com/"]);
+  assert.equal(linkActions(other, sessionId).openLink, undefined);
+  for (const link of [address, other]) linkActions(link, sessionId).copyLink();
+  await settled();
+  assert.deepEqual(clipboard, ["https://example.com/", "ssh://host/"]);
   assert.deepEqual(said(session), []);
   clipboardFails = true;
-  await copyLinkAddress(address, sessionId);
+  linkActions(address, sessionId).copyLink();
+  await settled();
   assert.deepEqual(said(session), ["The address could not be copied."]);
 
   // A menu opened beside the link is not about it.

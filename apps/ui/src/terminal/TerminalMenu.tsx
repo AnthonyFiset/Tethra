@@ -11,6 +11,10 @@ export interface MenuEntry {
 
 /** What the terminal's menu can do. An action left out has no line. */
 export interface TerminalMenuActions {
+  /** With the pointer on a web address. */
+  openLink?: () => void;
+  /** With the pointer on any link. */
+  copyLink?: () => void;
   /** The text that Copy would take; empty when nothing is selected. */
   selection: string;
   copy: () => void;
@@ -32,6 +36,10 @@ export function terminalMenuGroups(actions: TerminalMenuActions): MenuEntry[][] 
     more: Partial<MenuEntry> = {},
   ): MenuEntry[] => (run ? [{ label, run, ...more }] : []);
   return [
+    [
+      ...entry("Open link", actions.openLink),
+      ...entry("Copy link address", actions.copyLink),
+    ],
     [
       ...entry("Copy", actions.copy, { shortcut: "⌘C", disabled: !actions.selection }),
       ...entry("Paste", actions.paste, { shortcut: "⌘V" }),
