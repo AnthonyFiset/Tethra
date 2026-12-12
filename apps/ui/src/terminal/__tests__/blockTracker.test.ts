@@ -232,17 +232,22 @@ for (const [how, late, inLine, kept] of [
   ["whole rows, as few as a prompt takes", 3, 0, 37],
 ] as const) {
   test(`output that arrives behind its own end is never under the next command's status: ${how}`, async (t) => {
-    const replay = await open(t, null);
-    const id = replay.sessionId;
     const [before, behind] = burst(late, inLine);
-    await replay.feed(prompt(null));
-    await replay.feed(started(null, "seq 1 40") + before);
-    await replay.feed(mark("D;0", null) + mark("A", null) + mark("B", null) + behind + "$ ");
-    await replay.feed(started(null, "false") + mark("D;1", null) + prompt(null));
-    // It is the rest of the output where it cannot be anything else; a few
-    // whole rows can be what the shell prints above a prompt.
-    assert.deepEqual(commands(id).map((b) => b.outputText), [ALL_ROWS.slice(0, kept).join("\n"), ""]);
-    assert.deepEqual(statusRails(id), [["ok", 0, kept], ["failed", 41, 41]]);
+    // In one piece, and cut within the second of the late rows.
+    for (const cut of [0, behind.indexOf("\n") + 4]) {
+      const replay = await open(t, null);
+      const id = replay.sessionId;
+      await replay.feed(prompt(null));
+      await replay.feed(started(null, "seq 1 40") + before);
+      await replay.feed(mark("D;0", null) + mark("A", null) + mark("B", null) + behind.slice(0, cut));
+      await replay.feed(behind.slice(cut) + "$ ");
+      await replay.feed(started(null, "false") + mark("D;1", null) + prompt(null));
+      // It is the rest of the output where it cannot be anything else; a few
+      // whole rows can be what the shell prints above a prompt.
+      assert.deepEqual(commands(id).map((b) => b.outputText), [ALL_ROWS.slice(0, kept).join("\n"), ""]);
+      assert.deepEqual(commands(id).map((b) => b.endLine), [kept, 41]);
+      assert.deepEqual(statusRails(id), [["ok", 0, kept], ["failed", 41, 41]]);
+    }
   });
 }
 

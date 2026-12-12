@@ -181,7 +181,9 @@ interface LiveCycle {
   /** Lines from the prompt-start mark to the end of the prompt; 0 while the
    * end is not known. */
   promptLines: number;
-  /** The marks came ahead of the last rows of the output before them. */
+  /** Rows below the marks that turned out not to be the prompt's. */
+  passed: number;
+  /** Those rows are the rest of the output before the marks. */
   outran: boolean;
   redraws: number;
   startedAt: number;
@@ -1126,6 +1128,7 @@ function newCycle(
     typedAhead: false,
     promptText: null,
     promptLines: 0,
+    passed: 0,
     outran: false,
     redraws: 0,
     startedAt: item.at,
@@ -1280,7 +1283,7 @@ function readPrompt(
   if (aRow === null) return null;
   const grid = gridOf(terminal);
   const text = regionText(grid, aRow, pos.row, pos.col);
-  const far = pos.row - aRow > PROMPT_MAX_ROWS;
+  const far = live.passed + pos.row - aRow > PROMPT_MAX_ROWS;
   const height = promptHeight(tracker, live, far);
   if (text.length > height && !live.verified) {
     // An old hook does not say where its prompt ends. Where one stands at the
@@ -1291,9 +1294,11 @@ function readPrompt(
   if (!far) live.promptLines = Math.max(live.promptLines, text.length);
   if (text.length <= height) return text;
   const top = topOfLines(grid, pos.row, height, aRow);
-  if (!inPlace && (far || live.aCol > 0 || live.outran)) {
-    live.outran = true;
-    extendOutput(terminal, tracker, aRow, top);
+  live.passed += top - aRow;
+  if (!inPlace && (far || live.aCol > 0)) live.outran = true;
+  if (live.outran) {
+    extendOutput(terminal, tracker, top - live.passed, top);
+    live.passed = 0;
   }
   if (!live.aTaken) live.a.dispose();
   live.a = markerAt(terminal, top);
