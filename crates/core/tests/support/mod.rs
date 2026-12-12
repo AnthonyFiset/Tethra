@@ -1,12 +1,12 @@
 //! Real shells for tests: interactive zsh and bash on a real pty.
 //!
 //! A [`Lab`] starts one shell the way the app starts one, as a local tab
-//! (same hook text, same launch arguments) or as a tab on an SSH host (the
-//! wrapper command the app sends, run by the login shell), but with nothing
-//! of the machine it runs on: the environment is cleared, HOME and TMPDIR
-//! are in a temporary directory, and tmux, when asked for, is a private
-//! server whose socket lives in that directory. The developer's dotfiles,
-//! history and tmux servers are never touched.
+//! (by the app's own plan: start-up files, launch arguments, variables) or as
+//! a tab on an SSH host (the wrapper command the app sends, run by the login
+//! shell), but with nothing of the machine it runs on: the environment is
+//! cleared, HOME and TMPDIR are in a temporary directory, and tmux, when
+//! asked for, is a private server whose socket lives in that directory. The
+//! developer's dotfiles, history and tmux servers are never touched.
 //!
 //! What a lab cannot keep out is the machine itself: the programs, the files
 //! under `/etc` that every shell reads before the user's own, the locales.
@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 use platform::{LocalPty, LocalPtySession, PtySize, ShellSpec};
 use platform_desktop::DesktopLocalPty;
 use ssh_client_core::terminal::{
-    BASH_INTEGRATION, ZSH_INTEGRATION, ssh_default_wrapper_command, ssh_persistent_plain_command,
-    ssh_persistent_wrapper_command,
+    BASH_INTEGRATION, HookShell, ZSH_INTEGRATION, local_shell_plan, ssh_default_wrapper_command,
+    ssh_persistent_plain_command, ssh_persistent_wrapper_command,
 };
 
 /// Terminal size of every lab.
@@ -101,9 +101,23 @@ impl Shell {
         }
     }
 
+    /// Where it is, or `None` (after saying so) when it is not installed.
+    pub fn program(self) -> Option<PathBuf> {
+        installed(self.name(), &SHELL_DIRS)
+    }
+
     /// For what a lab can do only with a shell that has hooks.
     fn has_no_hooks(self) -> ! {
         panic!("the app has no hooks for {}", self.name())
+    }
+
+    /// The user's rc file in a lab where the shell is a login shell.
+    fn login_rc_file(self) -> &'static str {
+        match self {
+            Shell::Zsh => ".zshrc",
+            Shell::Bash => ".bash_profile",
+            Shell::Dash => ".profile",
+        }
     }
 
     /// The prompt the lab's rc file sets, as it appears on screen.
@@ -141,8 +155,8 @@ impl Place {
 /// How a lab's shell is started.
 #[derive(Debug, Clone, Copy)]
 pub enum Tab {
-    /// As the app starts a local shell: the start-up files its wrapper
-    /// writes, with these hooks.
+    /// As the app starts a local shell, a login shell, but with these hooks.
+    /// The user's rc file is in HOME.
     Local(Hooks),
     /// As the app starts a shell on an SSH host: the user's login shell runs
     /// the command the app sends, the persistent one for [`Place::Tmux`].
@@ -542,6 +556,8 @@ pub struct Lab {
     place: Place,
     root: PathBuf,
     tmux: Option<PathBuf>,
+    /// What starts the shell of a local tab, as arguments of `env`.
+    local_start: Vec<String>,
     /// The terminal of the lab's tab.
     terminal: Option<Terminal>,
     /// The terminal of the tab that was there first: see [`Earlier`].
@@ -591,7 +607,7 @@ impl Lab {
             "the rc lines of a lab end their last line"
         );
         println!("{}", machine());
-        let program = installed(shell.name(), &SHELL_DIRS)?;
+        let program = shell.program()?;
         let tmux = match place {
             Place::Direct => None,
             Place::Tmux => Some(installed("tmux", &TMUX_DIRS)?),
@@ -650,38 +666,28 @@ impl Lab {
             }
         };
         let program = program.display().to_string();
+        let mut local_start = Vec::new();
         let command = match tab {
-            // Start-up files as the app's local wrapper writes them: the
-            // hook first, then the user's rc file. The launch arguments are
-            // the wrapper's too.
             Tab::Local(hooks) => {
-                let shell_args = match shell {
-                    Shell::Zsh => {
-                        let hook = home.join(".tethra_si");
-                        fs::write(&hook, hooks.zsh).expect("zsh hook");
-                        let rc = format!(
-                            "source {}\n{user_rc}",
-                            sh_quote(&hook.display().to_string())
-                        );
-                        fs::write(home.join(".zshrc"), rc).expect("zshrc");
-                        env.push(("ZDOTDIR", home.display().to_string()));
-                        vec!["-l".to_owned(), "-i".to_owned()]
-                    }
-                    Shell::Bash => {
-                        let rc = format!(
-                            "{}\n{user_rc}type __tethra_hook >/dev/null 2>&1 && __tethra_hook\n",
-                            hooks.bash
-                        );
-                        let rcfile = home.join(".tethra_bashrc");
-                        fs::write(&rcfile, rc).expect("bash rcfile");
-                        vec![
-                            "--rcfile".to_owned(),
-                            rcfile.display().to_string(),
-                            "-i".to_owned(),
-                        ]
-                    }
+                let (kind, hook) = match shell {
+                    Shell::Zsh => (HookShell::Zsh, hooks.zsh),
+                    Shell::Bash => (HookShell::Bash, hooks.bash),
                     Shell::Dash => shell.has_no_hooks(),
                 };
+                fs::write(home.join(shell.login_rc_file()), &user_rc).expect("user rc");
+                let start_up = root.join("start-up");
+                fs::create_dir(&start_up).expect("directory for start-up files");
+                let plan = local_shell_plan(kind, &start_up.display().to_string(), None, true);
+                for (name, content) in plan.files {
+                    let is_hook = [ZSH_INTEGRATION, BASH_INTEGRATION].contains(&content);
+                    let content = if is_hook { hook } else { content };
+                    fs::write(start_up.join(name), content).expect("start-up file");
+                }
+                let variables = plan.env.into_iter();
+                local_start.extend(variables.map(|(name, value)| format!("{name}={value}")));
+                local_start.push(program.clone());
+                local_start.extend(plan.args);
+
                 let mut command = Vec::new();
                 if let Some(tmux) = &tmux {
                     let conf = root.join("tmux.conf");
@@ -691,18 +697,16 @@ impl Lab {
                     command.push(conf.display().to_string());
                     command.extend(["new-session", "-s", TMUX_SESSION, "--"].map(str::to_owned));
                 }
-                command.push(program.clone());
-                command.extend(shell_args);
+                command.push("/usr/bin/env".to_owned());
+                command.extend(local_start.iter().cloned());
                 command
             }
             Tab::Ssh | Tab::SshPlain => {
                 let rc_file = match (shell, tab) {
-                    (Shell::Zsh, _) => ".zshrc",
-                    // The wrapper reads both files. Without it tmux starts a
-                    // login shell, and bash then reads only this one.
-                    (Shell::Bash, Tab::SshPlain) => ".bash_profile",
-                    (Shell::Bash, _) => ".bashrc",
-                    (Shell::Dash, _) => ".profile",
+                    // The wrapper reads both files of bash. Without it tmux
+                    // starts a login shell.
+                    (Shell::Bash, Tab::Ssh) => ".bashrc",
+                    _ => shell.login_rc_file(),
                 };
                 fs::write(home.join(rc_file), &user_rc).expect("user rc");
                 env.push(("SHELL", program.clone()));
@@ -730,6 +734,7 @@ impl Lab {
                 place,
                 root,
                 tmux,
+                local_start,
                 terminal: Some(terminal),
                 earlier: None,
                 _dir: dir,
@@ -804,6 +809,7 @@ impl Lab {
             place,
             root,
             tmux,
+            local_start,
             terminal: Some(Terminal::open(&env, first, &home)),
             earlier: None,
             _dir: dir,
@@ -1190,20 +1196,24 @@ impl Lab {
         self.root.join("tmux-calls")
     }
 
-    /// Replace the lab's shell by a new one, hooked the same way and with
-    /// the same start-up files. `env` is what stands behind `env` in the
-    /// command: `NAME=value` words. For what a shell has to find when it
-    /// starts. Returns what came up to its first prompt.
+    /// Add lines to the user's rc file of a local tab, for the next shell.
+    pub fn add_to_rc(&self, lines: &str) {
+        let path = self.home().join(self.shell.login_rc_file());
+        let rc = fs::read_to_string(&path).expect("the rc file of a local tab");
+        fs::write(&path, format!("{rc}{lines}\n")).expect("user rc");
+    }
+
+    /// Replace the shell of a local tab by a new one that is started the same
+    /// way. `env` is what stands behind `env` in the command: `NAME=value`
+    /// words. For what a shell has to find when it starts. Returns what came
+    /// up to its first prompt.
     pub fn restart_shell(&mut self, env: &str) -> Turn {
-        let shell = match self.shell {
-            Shell::Zsh => "zsh -l -i",
-            Shell::Bash => "bash --rcfile ~/.tethra_bashrc -i",
-            Shell::Dash => self.shell.has_no_hooks(),
-        };
-        // The hooks install once per tree of shells; this one starts anew.
-        self.run_line(&format!(
-            "exec env -u TETHRA_SHELL_INTEGRATION {env} {shell}"
-        ))
+        assert!(!self.local_start.is_empty(), "this lab is no local tab");
+        let start: Vec<String> = self.local_start.iter().map(|word| sh_quote(word)).collect();
+        // From a file: the line is too long to be typed safely.
+        let command = format!("exec /usr/bin/env {env} {}\n", start.join(" "));
+        fs::write(self.home().join("restart"), command).expect("command that starts a shell");
+        self.run_line(". ~/restart")
     }
 
     /// Close the lab's terminals and stop nothing else: what the end of a
