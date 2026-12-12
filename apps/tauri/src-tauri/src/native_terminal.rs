@@ -4,24 +4,23 @@
 //! this module stays 100% `#![forbid(unsafe_code)]`.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use ssh_client_core::model::PtySize;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use terminal_metal::paste::{PASTE_MAX_BYTES, PASTE_PIECE_BYTES, paste_pieces};
 use terminal_metal::{
     ClipboardNotice, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent,
     NativeTerminalManager, PasteOutcome, PasteReason, TerminalRect,
 };
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{mpsc, oneshot};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::{AppState, LocalSessions, Sessions, parse_uuid};
-
-/// Serialized per-session write channels so keystrokes / pastes from the
-/// AppKit view reach SSH/local PTYs strictly in order with zero JS IPC hops.
-type InputDispatchMap = Arc<Mutex<HashMap<Uuid, mpsc::UnboundedSender<Vec<u8>>>>>;
+use crate::{AppState, LocalSessions, Sessions, parse_uuid, redacted_error};
 
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -192,6 +191,13 @@ enum NativeUiEvent {
     RenderFault {
         session_id: String,
     },
+    /// Something typed, pasted or answered did not reach the PTY. What comes
+    /// after it may not either: this is not repeated until input gets through
+    /// again.
+    InputError {
+        session_id: String,
+        message: String,
+    },
     /// A program used the clipboard, or was refused.
     Clipboard {
         session_id: String,
@@ -207,97 +213,37 @@ pub fn build_manager(
     sessions: Sessions,
     local_sessions: LocalSessions,
 ) -> Arc<NativeTerminalManager> {
+    let events = app.clone();
     let ui: UiEvents = Arc::new(move |event| {
-        let _ = app.emit("native-terminal-event", event);
+        let _ = events.emit("native-terminal-event", event);
     });
-    NativeTerminalManager::new(event_sink(ui, sessions, local_sessions))
+    let ptys = SessionPtys {
+        remote: sessions,
+        local: local_sessions,
+    };
+    let input = InputRouter::new(Arc::clone(&ui), ptys);
+    // Commands that write to a native terminal take it from here.
+    app.manage(input.clone());
+    NativeTerminalManager::new(event_sink(ui, input))
 }
 
 /// What becomes of each event of a native terminal.
 fn event_sink(
     ui: UiEvents,
-    sessions: Sessions,
-    local_sessions: LocalSessions,
+    input: InputRouter,
 ) -> impl Fn(NativeTerminalEvent) + Send + Sync + 'static {
-    let input_queues: InputDispatchMap = Arc::new(Mutex::new(HashMap::new()));
-
     move |event| match event {
         NativeTerminalEvent::Input { session_id, data } => {
-            let queues = Arc::clone(&input_queues);
-            let sessions = Arc::clone(&sessions);
-            let local_sessions = Arc::clone(&local_sessions);
-            tauri::async_runtime::spawn(async move {
-                let tx = {
-                    let mut map = queues.lock().await;
-                    if let Some(existing) = map.get(&session_id)
-                        && !existing.is_closed()
-                    {
-                        existing.clone()
-                    } else {
-                        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-                        let s_ssh = Arc::clone(&sessions);
-                        let s_local = Arc::clone(&local_sessions);
-                        let q_cleanup = Arc::clone(&queues);
-                        tauri::async_runtime::spawn(async move {
-                            while let Some(chunk) = rx.recv().await {
-                                let wrote_ssh = {
-                                    let mut guard = s_ssh.lock().await;
-                                    if let Some(handle) = guard.get_mut(&session_id) {
-                                        let _ = handle.write(&chunk).await;
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                };
-                                if !wrote_ssh {
-                                    let mut guard = s_local.lock().await;
-                                    if let Some(handle) = guard.get_mut(&session_id) {
-                                        let _ = handle.write(&chunk);
-                                    } else {
-                                        break;
-                                    }
-                                }
-                            }
-                            q_cleanup.lock().await.remove(&session_id);
-                        });
-                        map.insert(session_id, tx.clone());
-                        tx
-                    }
-                };
-                let _ = tx.send(data);
-            });
+            input.send(session_id, PtyMsg::Data(data));
         }
         NativeTerminalEvent::Resize {
             session_id,
             cols,
             rows,
         } => {
-            let sessions = Arc::clone(&sessions);
-            let local_sessions = Arc::clone(&local_sessions);
-            let ui = Arc::clone(&ui);
-            tauri::async_runtime::spawn(async move {
-                let resized_ssh = {
-                    let mut guard = sessions.lock().await;
-                    if let Some(handle) = guard.get_mut(&session_id) {
-                        let _ = handle.resize(PtySize::new(cols, rows)).await;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if !resized_ssh {
-                    let mut guard = local_sessions.lock().await;
-                    if let Some(handle) = guard.get_mut(&session_id) {
-                        let _ = handle.resize(platform::PtySize::new(cols, rows));
-                    }
-                }
-                ui(NativeUiEvent::Resized {
-                    session_id: session_id.to_string(),
-                    cols,
-                    rows,
-                });
-            });
+            input.send(session_id, PtyMsg::Resize { cols, rows });
         }
+        NativeTerminalEvent::Disposed { session_id } => input.close(session_id),
         NativeTerminalEvent::Focused { session_id } => {
             ui(NativeUiEvent::Focused {
                 session_id: session_id.to_string(),
@@ -343,9 +289,383 @@ fn event_sink(
                 session_id: session_id.to_string(),
             });
         }
-        NativeTerminalEvent::Disposed { .. } => {}
     }
 }
+
+// ── Input ────────────────────────────────────────────────────────────────────
+
+/// The most input that waits for one PTY. Two of the largest pastes fit, so
+/// what a person sends stays below it. It is there for a program that asks
+/// the terminal questions without end and reads none of the answers: they
+/// would fill the memory, and every other session would go down with it.
+const MAX_WAITING_BYTES: usize = 2 * PASTE_MAX_BYTES;
+
+/// How long input waits for a session that is not in the tables yet.
+const OPENING: Duration = Duration::from_secs(2);
+
+/// The first and the longest pause before a PTY is tried again.
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
+const LONGEST_PAUSE: Duration = Duration::from_millis(20);
+
+/// Why input did not reach a PTY, for the UI to show. The first is what
+/// `terminal_input` answers in the same case.
+const NO_SESSION: &str = "terminal session not found";
+const NOT_READ: &str = "the program in the terminal is not reading its input";
+
+/// Something for a session's PTY.
+pub enum PtyMsg {
+    Data(Vec<u8>),
+    Resize {
+        cols: u32,
+        rows: u32,
+    },
+    /// Answered when everything before it has been dealt with. The error says
+    /// why the last input before it did not reach the PTY.
+    Written(oneshot::Sender<Result<(), String>>),
+}
+
+/// Carries what the native terminals have for their PTYs: keys, pastes, mouse
+/// and focus reports, the terminal's replies to programs, and new sizes.
+///
+/// Each session has one queue and one task that empties it. A message is in
+/// the queue when [`send`](Self::send) returns, so the order of the calls is
+/// the order of the writes. Nothing on the way to the queue may go through a
+/// task: the runtime runs tasks in whatever order suits it, and characters
+/// typed quickly have changed places that way.
+///
+/// Input that does not reach the PTY is not lost in silence: the UI hears of
+/// it through [`NativeUiEvent::InputError`], once until input gets through
+/// again.
+///
+/// There is no reply gate here. A reply is written when its turn comes, like
+/// a key, also when the program that asked for it has ended by then. Nothing
+/// in this queue holds such a reply back or drops it, so it can still end up
+/// typed at the prompt that follows.
+///
+/// A write says nothing about whether anybody is at the keyboard, because
+/// replies are written here as well. This is no place to count somebody as
+/// present: a program that asks for a reply now and then would keep the vault
+/// unlocked.
+#[derive(Clone)]
+pub struct InputRouter {
+    queues: Arc<Mutex<HashMap<Uuid, Queue>>>,
+    ptys: SessionPtys,
+    ui: UiEvents,
+    /// The most bytes that wait for one PTY: [`MAX_WAITING_BYTES`].
+    most: usize,
+}
+
+/// The sending end of one session's queue.
+struct Queue {
+    messages: mpsc::UnboundedSender<PtyMsg>,
+    /// How many bytes of input are in the queue or being written.
+    waiting: Arc<AtomicUsize>,
+    /// Input was turned away since the queue was last empty.
+    overflowed: bool,
+}
+
+impl InputRouter {
+    fn new(ui: UiEvents, ptys: SessionPtys) -> Self {
+        Self {
+            queues: Arc::default(),
+            ptys,
+            ui,
+            most: MAX_WAITING_BYTES,
+        }
+    }
+
+    /// Puts `msg` behind everything that was sent for the session before. It
+    /// waits for nothing, so the main thread can call it.
+    pub fn send(&self, session_id: Uuid, msg: PtyMsg) {
+        if let Some(reason) = self.queue(session_id, msg) {
+            report_lost_input(&self.ui, session_id, reason);
+        }
+    }
+
+    /// Queues `msg` and gives back what the UI has to hear about it: nothing,
+    /// unless it was turned away and that has not been said yet.
+    fn queue(&self, session_id: Uuid, msg: PtyMsg) -> Option<&'static str> {
+        let size = match &msg {
+            PtyMsg::Data(data) => data.len(),
+            PtyMsg::Resize { .. } | PtyMsg::Written(_) => 0,
+        };
+        let mut queues = self.queues();
+        let queue = queues
+            .entry(session_id)
+            .or_insert_with(|| self.open(session_id));
+        let waiting = queue.waiting.load(Ordering::Relaxed);
+        if waiting == 0 {
+            queue.overflowed = false;
+        }
+        if waiting.saturating_add(size) > self.most {
+            // Turned away whole: half a paste would do more harm than none.
+            let said = std::mem::replace(&mut queue.overflowed, true);
+            return (!said).then_some(NOT_READ);
+        }
+        queue.waiting.fetch_add(size, Ordering::Relaxed);
+        if queue.messages.send(msg).is_err() {
+            // The task is gone although the session is not. The next message
+            // starts another one.
+            queues.remove(&session_id);
+            return Some(NO_SESSION);
+        }
+        None
+    }
+
+    /// Waits until the PTY has taken everything that was sent for the session
+    /// before this call. The error says why some of it was not taken.
+    pub async fn written(&self, session_id: Uuid) -> Result<(), String> {
+        let answer = {
+            let queues = self.queues();
+            let queue = queues.get(&session_id).ok_or(NO_SESSION)?;
+            if queue.overflowed {
+                return Err(NOT_READ.into());
+            }
+            let (asked, answer) = oneshot::channel();
+            let _ = queue.messages.send(PtyMsg::Written(asked));
+            answer
+        };
+        answer.await.unwrap_or_else(|_| Err(NO_SESSION.into()))
+    }
+
+    /// Ends the session's queue. What is left in it is still written as long
+    /// as the PTY is there and has room; nothing is waited for any more.
+    fn close(&self, session_id: Uuid) {
+        self.queues().remove(&session_id);
+    }
+
+    fn open(&self, session_id: Uuid) -> Queue {
+        let (messages, queue) = mpsc::unbounded_channel();
+        let waiting = Arc::<AtomicUsize>::default();
+        let writer = QueueWriter {
+            session_id,
+            queue,
+            ahead: None,
+            waiting: Arc::clone(&waiting),
+            ptys: self.ptys.clone(),
+            ui: Arc::clone(&self.ui),
+            opening: Some(Instant::now() + OPENING),
+            failure: None,
+        };
+        tauri::async_runtime::spawn(writer.run());
+        Queue {
+            messages,
+            waiting,
+            overflowed: false,
+        }
+    }
+
+    fn queues(&self) -> MutexGuard<'_, HashMap<Uuid, Queue>> {
+        self.queues.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn report_lost_input(ui: &UiEvents, session_id: Uuid, reason: &str) {
+    tracing::warn!(%session_id, reason, "terminal input did not reach the PTY");
+    ui(NativeUiEvent::InputError {
+        session_id: session_id.to_string(),
+        message: reason.into(),
+    });
+}
+
+/// Empties one session's queue into its PTY.
+struct QueueWriter {
+    session_id: Uuid,
+    queue: mpsc::UnboundedReceiver<PtyMsg>,
+    /// A message that was taken out of the queue and is not dealt with yet.
+    ahead: Option<PtyMsg>,
+    waiting: Arc<AtomicUsize>,
+    ptys: SessionPtys,
+    ui: UiEvents,
+    /// Until when the session may still turn up in the tables. None once it
+    /// was there.
+    opening: Option<Instant>,
+    /// Why the last input did not reach the PTY, if it did not.
+    failure: Option<String>,
+}
+
+impl QueueWriter {
+    async fn run(mut self) {
+        while let Some(msg) = self.next().await {
+            match msg {
+                PtyMsg::Data(data) => {
+                    let written = self.write(&data).await;
+                    self.waiting.fetch_sub(data.len(), Ordering::Relaxed);
+                    self.keep(written);
+                }
+                PtyMsg::Resize { cols, rows } => {
+                    let told = self.hand_over(&PtyWork::Resize { cols, rows }).await;
+                    if self.queue.is_closed() {
+                        continue;
+                    }
+                    if let Err(reason) = told {
+                        let session_id = self.session_id;
+                        tracing::warn!(%session_id, reason, "a PTY did not take its new size");
+                    }
+                    // The terminal itself has the new size in either case.
+                    (self.ui)(NativeUiEvent::Resized {
+                        session_id: self.session_id.to_string(),
+                        cols,
+                        rows,
+                    });
+                }
+                PtyMsg::Written(asked) => {
+                    let _ = asked.send(self.failure.clone().map_or(Ok(()), Err));
+                }
+            }
+        }
+    }
+
+    /// The next message. Of sizes that follow each other only the last is
+    /// still true, so it stands for all of them.
+    async fn next(&mut self) -> Option<PtyMsg> {
+        let mut msg = match self.ahead.take() {
+            Some(msg) => msg,
+            None => self.queue.recv().await?,
+        };
+        while let PtyMsg::Resize { .. } = msg {
+            match self.queue.try_recv() {
+                Ok(later @ PtyMsg::Resize { .. }) => msg = later,
+                other => {
+                    self.ahead = other.ok();
+                    break;
+                }
+            }
+        }
+        Some(msg)
+    }
+
+    /// Writes `data` in pieces, so that the other sessions get their turn in
+    /// between.
+    async fn write(&mut self, data: &[u8]) -> Result<(), String> {
+        for piece in paste_pieces(data, PASTE_PIECE_BYTES) {
+            self.hand_over(&PtyWork::Write(piece.to_vec())).await?;
+        }
+        Ok(())
+    }
+
+    /// Hands `work` to the PTY and waits until there is room for it, or until
+    /// the session is there. Once the queue is closed it waits for neither.
+    async fn hand_over(&mut self, work: &PtyWork) -> Result<(), String> {
+        let mut pause = FIRST_PAUSE;
+        loop {
+            match self.ptys.hand_over(self.session_id, work).await {
+                Handed::Over => {
+                    self.opening = None;
+                    return Ok(());
+                }
+                Handed::Failed(reason) => return Err(reason),
+                Handed::NoRoom => {}
+                Handed::NoSession => {
+                    if self.opening.is_none_or(|until| until <= Instant::now()) {
+                        return Err(NO_SESSION.into());
+                    }
+                }
+            }
+            if self.queue.is_closed() {
+                return Err(NO_SESSION.into());
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(LONGEST_PAUSE);
+        }
+    }
+
+    /// Keeps what came of a write. The UI hears of the first one that fails
+    /// and not of each key after it. After a close nobody is told: whoever
+    /// closes a terminal knows that it takes no more input.
+    fn keep(&mut self, written: Result<(), String>) {
+        let told = self.failure.is_some();
+        self.failure = written.err();
+        if let Some(reason) = &self.failure
+            && !told
+            && !self.queue.is_closed()
+        {
+            report_lost_input(&self.ui, self.session_id, reason);
+        }
+    }
+}
+
+/// One thing to do with a PTY.
+#[derive(Clone)]
+enum PtyWork {
+    Write(Vec<u8>),
+    Resize { cols: u32, rows: u32 },
+}
+
+/// What came of handing work to a PTY.
+enum Handed {
+    Over,
+    /// There was no room, and nothing of it was taken.
+    NoRoom,
+    NoSession,
+    Failed(String),
+}
+
+/// The PTYs of the open sessions, remote and local.
+#[derive(Clone)]
+struct SessionPtys {
+    remote: Sessions,
+    local: LocalSessions,
+}
+
+impl SessionPtys {
+    /// Hands `work` to the session's PTY.
+    ///
+    /// Every session is in these tables, and opening and closing one needs
+    /// them as well. So the table is not kept locked until a remote PTY has
+    /// room: the caller comes back. A local PTY does not say whether it has
+    /// room. Its table stays locked until the program has read enough.
+    async fn hand_over(&self, session_id: Uuid, work: &PtyWork) -> Handed {
+        if let Some(pty) = self.remote.lock().await.get_mut(&session_id) {
+            // Each of these puts one command into the PTY's own queue and
+            // waits for nothing else, so a call that is dropped because it
+            // has to wait has sent nothing.
+            let handed = match work {
+                PtyWork::Write(data) => if_ready(pty.write(data)).await,
+                PtyWork::Resize { cols, rows } => {
+                    if_ready(pty.resize(PtySize::new(*cols, *rows))).await
+                }
+            };
+            return match handed {
+                Some(Ok(())) => Handed::Over,
+                Some(Err(error)) => Handed::Failed(redacted_error(error)),
+                None => Handed::NoRoom,
+            };
+        }
+
+        let mut local = Arc::clone(&self.local).lock_owned().await;
+        if !local.contains_key(&session_id) {
+            return Handed::NoSession;
+        }
+        // This blocks for as long as the program does not read, so it does
+        // not run on a thread that other sessions need.
+        let work = work.clone();
+        let handed = tauri::async_runtime::spawn_blocking(move || {
+            let pty = local.get_mut(&session_id)?;
+            Some(match work {
+                PtyWork::Write(data) => pty.write(&data),
+                PtyWork::Resize { cols, rows } => pty.resize(platform::PtySize::new(cols, rows)),
+            })
+        });
+        match handed.await {
+            Ok(Some(Ok(()))) => Handed::Over,
+            Ok(Some(Err(error))) => Handed::Failed(error.to_string()),
+            Ok(None) => Handed::NoSession,
+            Err(error) => Handed::Failed(error.to_string()),
+        }
+    }
+}
+
+/// What `future` gives if it is ready at once. Otherwise it is dropped.
+async fn if_ready<F: Future>(future: F) -> Option<F::Output> {
+    tokio::select! {
+        biased;
+        output = future => Some(output),
+        () = std::future::ready(()) => None,
+    }
+}
+
+// ── Commands ─────────────────────────────────────────────────────────────────
 
 #[tauri::command]
 pub fn native_terminal_available() -> bool {
@@ -449,6 +769,18 @@ pub fn native_terminal_paste(
         .into())
 }
 
+/// Waits until the PTY has taken everything that was sent to it from a native
+/// terminal so far, a paste included. Whoever types after a paste by another
+/// way waits for this, or the two can change places.
+#[tauri::command]
+pub async fn native_terminal_input_written(
+    input: State<'_, InputRouter>,
+    session_id: String,
+) -> Result<(), String> {
+    let session_id = parse_uuid(&session_id, "session")?;
+    input.written(session_id).await
+}
+
 #[tauri::command]
 pub fn native_terminal_get_selection(
     state: State<'_, AppState>,
@@ -539,7 +871,13 @@ pub fn export_bindings(cfg: &ts_rs::Config) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Condvar;
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
+
+    /// How long a test waits for something that is to happen.
+    const PATIENCE: Duration = Duration::from_secs(20);
 
     #[test]
     fn a_held_paste_tells_the_ui_what_to_ask() {
@@ -613,6 +951,17 @@ mod tests {
                     branch: "main".into(),
                 },
                 serde_json::json!({ "kind": "gitBranch", "sessionId": "s-1", "branch": "main" }),
+            ),
+            (
+                NativeUiEvent::InputError {
+                    session_id: "s-1".into(),
+                    message: NO_SESSION.into(),
+                },
+                serde_json::json!({
+                    "kind": "inputError",
+                    "sessionId": "s-1",
+                    "message": "terminal session not found",
+                }),
             ),
             (
                 NativeUiEvent::Action {
@@ -702,5 +1051,541 @@ mod tests {
         }))
         .unwrap();
         assert!(!off.confirm_multiline_paste);
+    }
+
+    /// What a PTY was told, in the order it was told.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Told {
+        Data(Vec<u8>),
+        Size(u16, u16),
+    }
+
+    fn data(bytes: &[u8]) -> Told {
+        Told::Data(bytes.to_vec())
+    }
+
+    /// The bytes among what a PTY was told.
+    fn bytes(told: &[Told]) -> Vec<u8> {
+        told.iter()
+            .flat_map(|told| match told {
+                Told::Data(data) => data.as_slice(),
+                Told::Size(..) => &[],
+            })
+            .copied()
+            .collect()
+    }
+
+    /// A list that another thread adds to.
+    struct Log<T>(Arc<(Mutex<Vec<T>>, Condvar)>);
+
+    impl<T> Clone for Log<T> {
+        fn clone(&self) -> Self {
+            Self(Arc::clone(&self.0))
+        }
+    }
+
+    impl<T> Default for Log<T> {
+        fn default() -> Self {
+            Self(Arc::new((Mutex::new(Vec::new()), Condvar::new())))
+        }
+    }
+
+    impl<T: std::fmt::Debug> Log<T> {
+        fn add(&self, entry: T) {
+            self.0.0.lock().unwrap().push(entry);
+            self.0.1.notify_all();
+        }
+
+        /// What was added since the last call, once `enough` says so.
+        fn wait(&self, enough: impl Fn(&[T]) -> bool) -> Vec<T> {
+            let entries = self.0.0.lock().unwrap();
+            let (mut entries, waited) = self
+                .0
+                .1
+                .wait_timeout_while(entries, PATIENCE, |entries| !enough(entries))
+                .unwrap();
+            assert!(!waited.timed_out(), "there is only {entries:?}");
+            std::mem::take(&mut entries)
+        }
+
+        fn take(&self) -> Vec<T> {
+            std::mem::take(&mut self.0.0.lock().unwrap())
+        }
+    }
+
+    /// A local PTY that keeps what it is told.
+    #[derive(Clone, Default)]
+    struct FakePty {
+        told: Log<Told>,
+        /// While locked, the program reads nothing: a call does not return.
+        reading: Arc<Mutex<()>>,
+        /// While set, every call fails.
+        broken: Arc<AtomicBool>,
+    }
+
+    impl FakePty {
+        fn tell(&self, what: Told) -> platform::Result<()> {
+            let _reading = self.reading.lock();
+            if self.broken.load(Ordering::SeqCst) {
+                return Err(platform::PlatformError::LocalPty("gone".into()));
+            }
+            self.told.add(what);
+            Ok(())
+        }
+    }
+
+    impl platform::LocalPtySession for FakePty {
+        fn write(&mut self, data: &[u8]) -> platform::Result<()> {
+            self.tell(Told::Data(data.to_vec()))
+        }
+
+        fn resize(&mut self, size: platform::PtySize) -> platform::Result<()> {
+            self.tell(Told::Size(size.cols, size.rows))
+        }
+
+        fn close(self: Box<Self>) -> platform::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The handling of the native terminal's events, over a session table
+    /// that a test fills.
+    struct Bench {
+        handle: Arc<dyn Fn(NativeTerminalEvent) + Send + Sync>,
+        input: InputRouter,
+        local: LocalSessions,
+        /// What the UI was told, as it reads it.
+        ui: Log<serde_json::Value>,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            Self::with_room_for(MAX_WAITING_BYTES)
+        }
+
+        fn with_room_for(most: usize) -> Self {
+            let local = LocalSessions::default();
+            let told = Log::default();
+            let log = told.clone();
+            let ui: UiEvents = Arc::new(move |event| log.add(serde_json::to_value(event).unwrap()));
+            let ptys = SessionPtys {
+                remote: Sessions::default(),
+                local: Arc::clone(&local),
+            };
+            let input = InputRouter {
+                most,
+                ..InputRouter::new(Arc::clone(&ui), ptys)
+            };
+            Self {
+                handle: Arc::new(event_sink(ui, input.clone())),
+                input,
+                local,
+                ui: told,
+            }
+        }
+
+        /// Puts a session into the table, as opening a terminal does.
+        fn add(&self, id: Uuid, session: impl platform::LocalPtySession + 'static) {
+            tauri::async_runtime::block_on(self.local.lock()).insert(id, Box::new(session));
+        }
+
+        fn open(&self) -> (Uuid, FakePty) {
+            let (id, pty) = (Uuid::now_v7(), FakePty::default());
+            self.add(id, pty.clone());
+            (id, pty)
+        }
+
+        fn type_in(&self, session_id: Uuid, data: &[u8]) {
+            let data = data.to_vec();
+            (self.handle)(NativeTerminalEvent::Input { session_id, data });
+        }
+
+        fn resize(&self, session_id: Uuid, cols: u32, rows: u32) {
+            (self.handle)(NativeTerminalEvent::Resize {
+                session_id,
+                cols,
+                rows,
+            });
+        }
+
+        fn dispose(&self, session_id: Uuid) {
+            (self.handle)(NativeTerminalEvent::Disposed { session_id });
+        }
+
+        fn written(&self, session_id: Uuid) -> Result<(), String> {
+            tauri::async_runtime::block_on(async {
+                tokio::time::timeout(PATIENCE, self.input.written(session_id))
+                    .await
+                    .expect("an answer")
+            })
+        }
+
+        /// What the UI is told when input for `session_id` is lost.
+        fn lost(session_id: Uuid, reason: &str) -> serde_json::Value {
+            serde_json::json!({
+                "kind": "inputError",
+                "sessionId": session_id.to_string(),
+                "message": reason,
+            })
+        }
+
+        /// Waits until no queue is left and every task that emptied one has
+        /// ended: each of them holds the session table.
+        fn wait_until_idle(&self) {
+            let since = Instant::now();
+            while Arc::strong_count(&self.local) > 3 || !self.input.queues().is_empty() {
+                assert!(since.elapsed() < PATIENCE, "a queue was left behind");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_burst_reaches_the_pty_in_the_order_it_was_sent() {
+        let bench = Bench::new();
+        let (id, pty) = bench.open();
+        let burst: Vec<u8> = (b'a'..b'a' + 25).collect();
+        let mut wrong = 0;
+        for _ in 0..2_000 {
+            for key in &burst {
+                bench.type_in(id, &[*key]);
+            }
+            let told = pty.told.wait(|told| bytes(told).len() >= burst.len());
+            wrong += usize::from(bytes(&told) != burst);
+        }
+        assert_eq!(wrong, 0, "of 2000 bursts arrived in another order");
+    }
+
+    #[test]
+    fn replies_sent_by_a_runtime_task_keep_their_order() {
+        // The output pump is such a task, and it can hand over a reply for
+        // each piece of output it feeds to the terminal.
+        let bench = Bench::new();
+        let (id, pty) = bench.open();
+        let mut wrong = 0;
+        for _ in 0..2_000 {
+            let handle = Arc::clone(&bench.handle);
+            tauri::async_runtime::spawn(async move {
+                for reply in [b"\x1b[?62c".to_vec(), b"\x1b[0n".to_vec()] {
+                    handle(NativeTerminalEvent::Input {
+                        session_id: id,
+                        data: reply,
+                    });
+                }
+            });
+            let told = pty.told.wait(|told| bytes(told).len() >= 10);
+            wrong += usize::from(bytes(&told) != b"\x1b[?62c\x1b[0n");
+        }
+        assert_eq!(wrong, 0, "of 2000 pairs of replies were swapped");
+    }
+
+    #[test]
+    fn a_new_size_keeps_its_place_among_the_keys() {
+        let bench = Bench::new();
+        let (id, pty) = bench.open();
+        let mut wrong = 0;
+        for _ in 0..2_000 {
+            bench.type_in(id, b"a");
+            bench.resize(id, 100, 30);
+            bench.type_in(id, b"b");
+            let told = pty.told.wait(|told| told.len() >= 3);
+            wrong += usize::from(told != [data(b"a"), Told::Size(100, 30), data(b"b")]);
+        }
+        assert_eq!(
+            wrong, 0,
+            "of 2000 sizes were told before or after their turn"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_real_pty_gets_what_was_typed_and_pasted() {
+        use platform::LocalPty;
+        // `cat` gives back what it reads, and a raw terminal changes nothing
+        // on the way.
+        let spec = platform::ShellSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "stty raw -echo; printf ready; exec cat".into()],
+            cwd: None,
+            env: Vec::new(),
+        };
+        let (session, mut output) = platform_desktop::DesktopLocalPty
+            .spawn(spec, platform::PtySize::new(80, 24))
+            .unwrap();
+        let mut read = move |count: usize| {
+            let mut got = Vec::new();
+            while got.len() < count {
+                let next = tauri::async_runtime::block_on(async {
+                    tokio::time::timeout(PATIENCE, output.recv()).await
+                });
+                match next {
+                    Ok(Some(piece)) => got.extend_from_slice(&piece),
+                    end => panic!("{end:?} after {} of {count} bytes", got.len()),
+                }
+            }
+            got
+        };
+        assert_eq!(read(5), b"ready");
+
+        let bench = Bench::new();
+        let id = Uuid::now_v7();
+        tauri::async_runtime::block_on(bench.local.lock()).insert(id, session);
+        let keys: Vec<u8> = (0..2_000).map(|n| b'!' + (n % 94) as u8).collect();
+        let paste: Vec<u8> = (0..20_000)
+            .flat_map(|n| format!("{n:09}\r").into_bytes())
+            .collect();
+        for key in &keys {
+            bench.type_in(id, &[*key]);
+        }
+        bench.type_in(id, &paste);
+        bench.type_in(id, b"\x04end");
+        let sent = [keys.as_slice(), &paste, b"\x04end"].concat();
+        let got = read(sent.len());
+        let first_wrong = got.iter().zip(&sent).position(|(got, sent)| got != sent);
+        assert_eq!(first_wrong, None, "the first byte out of its place");
+        assert_eq!(got.len(), sent.len());
+        assert_eq!(bench.written(id), Ok(()));
+        assert_eq!(bench.ui.take(), Vec::<serde_json::Value>::new());
+    }
+
+    #[test]
+    fn a_large_message_is_cut_into_pieces_that_stay_together() {
+        let bench = Bench::new();
+        let (id, pty) = bench.open();
+        let paste = "0123456789\u{20ac}".repeat(10_000).into_bytes();
+        bench.type_in(id, &paste);
+        bench.type_in(id, b"\r");
+        assert_eq!(bench.written(id), Ok(()));
+        let told = pty.told.take();
+        assert_eq!(bytes(&told), [paste.as_slice(), b"\r"].concat());
+        assert_eq!(told.last(), Some(&data(b"\r")));
+        assert!(
+            told.iter()
+                .all(|told| matches!(told, Told::Data(piece) if piece.len() <= PASTE_PIECE_BYTES)),
+            "a piece is too large for a PTY"
+        );
+        // Nothing is held for what has been written.
+        let queues = bench.input.queues();
+        assert_eq!(queues[&id].waiting.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn of_sizes_in_a_row_the_last_one_is_told() {
+        let bench = Bench::new();
+        let (id, pty) = bench.open();
+        {
+            let _not_reading = pty.reading.lock();
+            bench.type_in(id, b"a");
+            bench.resize(id, 81, 24);
+            bench.resize(id, 82, 24);
+            bench.resize(id, 83, 25);
+            bench.type_in(id, b"b");
+            bench.resize(id, 84, 25);
+        }
+        assert_eq!(bench.written(id), Ok(()));
+        assert_eq!(
+            pty.told.take(),
+            [
+                data(b"a"),
+                Told::Size(83, 25),
+                data(b"b"),
+                Told::Size(84, 25)
+            ]
+        );
+        let resized = |cols: u32, rows: u32| {
+            serde_json::json!({
+                "kind": "resized",
+                "sessionId": id.to_string(),
+                "cols": cols,
+                "rows": rows,
+            })
+        };
+        assert_eq!(bench.ui.take(), [resized(83, 25), resized(84, 25)]);
+    }
+
+    #[test]
+    fn input_waits_for_a_session_that_is_about_to_open() {
+        let bench = Bench::new();
+        let (id, pty) = (Uuid::now_v7(), FakePty::default());
+        bench.resize(id, 90, 30);
+        bench.type_in(id, b"ls\r");
+        std::thread::sleep(Duration::from_millis(100));
+        bench.add(id, pty.clone());
+        assert_eq!(bench.written(id), Ok(()));
+        assert_eq!(pty.told.take(), [Told::Size(90, 30), data(b"ls\r")]);
+        let told = bench.ui.take();
+        assert!(
+            told.iter().all(|event| event["kind"] == "resized"),
+            "input that arrived was reported as lost: {told:?}"
+        );
+    }
+
+    #[test]
+    fn input_that_finds_no_session_is_reported_once() {
+        let bench = Bench::new();
+        let id = Uuid::now_v7();
+        let since = Instant::now();
+        for key in [b"a", b"b", b"c"] {
+            bench.type_in(id, key);
+        }
+        assert_eq!(bench.written(id), Err(NO_SESSION.into()));
+        assert!(
+            since.elapsed() >= OPENING,
+            "the session was given {:?} to open",
+            since.elapsed()
+        );
+        bench.type_in(id, b"d");
+        assert_eq!(bench.written(id), Err(NO_SESSION.into()));
+        assert!(
+            since.elapsed() < OPENING * 2,
+            "later keys waited for it as well"
+        );
+        assert_eq!(bench.ui.take(), [Bench::lost(id, NO_SESSION)]);
+
+        // Should it turn up after all, input goes through again.
+        let pty = FakePty::default();
+        bench.add(id, pty.clone());
+        bench.type_in(id, b"e");
+        assert_eq!(bench.written(id), Ok(()));
+        assert_eq!(pty.told.take(), [data(b"e")]);
+    }
+
+    #[test]
+    fn a_session_that_went_away_is_not_waited_for() {
+        let bench = Bench::new();
+        let (id, _) = bench.open();
+        bench.type_in(id, b"a");
+        assert_eq!(bench.written(id), Ok(()));
+        tauri::async_runtime::block_on(bench.local.lock()).remove(&id);
+        let since = Instant::now();
+        bench.type_in(id, b"b");
+        assert_eq!(bench.written(id), Err(NO_SESSION.into()));
+        assert!(since.elapsed() < OPENING / 2, "it does not come back");
+        assert_eq!(bench.ui.take(), [Bench::lost(id, NO_SESSION)]);
+    }
+
+    #[test]
+    fn a_pty_that_fails_is_reported_once_until_it_works_again() {
+        let bench = Bench::new();
+        let (id, pty) = bench.open();
+        let gone = "local PTY error: gone";
+        pty.broken.store(true, Ordering::SeqCst);
+        // The rest of a paste does not follow a piece that was lost.
+        bench.type_in(id, &[b'x'; 3 * PASTE_PIECE_BYTES]);
+        bench.type_in(id, b"a");
+        assert_eq!(bench.written(id), Err(gone.into()));
+        assert_eq!(bench.ui.take(), [Bench::lost(id, gone)]);
+
+        pty.broken.store(false, Ordering::SeqCst);
+        bench.type_in(id, b"b");
+        assert_eq!(bench.written(id), Ok(()));
+        assert_eq!(pty.told.take(), [data(b"b")]);
+        assert!(bench.ui.take().is_empty());
+
+        pty.broken.store(true, Ordering::SeqCst);
+        bench.type_in(id, b"c");
+        assert_eq!(bench.written(id), Err(gone.into()));
+        assert_eq!(bench.ui.take(), [Bench::lost(id, gone)]);
+        // Nothing of it counts as waiting.
+        let queues = bench.input.queues();
+        assert_eq!(queues[&id].waiting.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn waiting_for_the_input_ends_when_the_pty_has_taken_it() {
+        let bench = Bench::new();
+        let (id, pty) = bench.open();
+        let not_reading = pty.reading.lock();
+        bench.type_in(id, b"echo hi");
+        let input = bench.input.clone();
+        let answer = tauri::async_runtime::spawn(async move { input.written(id).await });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!answer.inner().is_finished(), "nothing was written yet");
+        drop(not_reading);
+        assert_eq!(tauri::async_runtime::block_on(answer).unwrap(), Ok(()));
+        assert_eq!(pty.told.take(), [data(b"echo hi")]);
+        // A session that nothing was sent for, or that is closed, has none.
+        assert_eq!(bench.written(Uuid::now_v7()), Err(NO_SESSION.into()));
+    }
+
+    #[test]
+    fn a_call_into_a_remote_pty_waits_before_it_sends_and_not_after() {
+        // `SessionPtys::hand_over` drops a call that has to wait and makes it
+        // again later. Were there anything to wait for once the bytes are on
+        // their way, they would be sent a second time.
+        let source = include_str!("../../../../crates/core/src/ssh/session.rs");
+        for call in ["pub async fn write(", "pub async fn resize("] {
+            let (_, body) = source.split_once(call).expect(call);
+            let (body, _) = body.split_once("\n    }\n").expect(call);
+            assert!(
+                body.contains(".send(") && body.matches(".await").count() == 1,
+                "`{call}` is no longer a single send: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn closing_a_session_ends_its_queue() {
+        let bench = Bench::new();
+        // Queues come and go with their sessions.
+        let sessions: Vec<_> = (0..50).map(|_| bench.open()).collect();
+        for (id, _) in &sessions {
+            bench.type_in(*id, b"exit\r");
+            bench.dispose(*id);
+        }
+        bench.wait_until_idle();
+        for (_, pty) in &sessions {
+            assert_eq!(
+                pty.told.take(),
+                [data(b"exit\r")],
+                "typed before the session was closed"
+            );
+        }
+
+        // One that never opened is not waited for, and nobody is told that
+        // its input is lost: the user closed it.
+        let id = Uuid::now_v7();
+        bench.resize(id, 90, 30);
+        bench.type_in(id, b"x");
+        let since = Instant::now();
+        bench.dispose(id);
+        bench.wait_until_idle();
+        assert!(since.elapsed() < OPENING, "it was waited for");
+        assert_eq!(bench.ui.take(), Vec::<serde_json::Value>::new());
+        assert_eq!(bench.written(id), Err(NO_SESSION.into()));
+    }
+
+    #[test]
+    fn input_that_nobody_reads_does_not_pile_up_without_end() {
+        let bench = Bench::with_room_for(100);
+        let (id, pty) = bench.open();
+        let not_reading = pty.reading.lock();
+        bench.type_in(id, &[b'r'; 60]);
+        bench.type_in(id, &[b'r'; 40]);
+        // Full: what comes now is turned away whole, and the UI hears of it.
+        bench.type_in(id, &[b'p'; 50]);
+        bench.type_in(id, b"k");
+        assert_eq!(bench.ui.take(), [Bench::lost(id, NOT_READ)]);
+        assert_eq!(bench.written(id), Err(NOT_READ.into()));
+
+        // Another session has room of its own.
+        let other = Uuid::now_v7();
+        assert_eq!(bench.input.queue(other, PtyMsg::Data(vec![0; 100])), None);
+        bench.dispose(other);
+
+        drop(not_reading);
+        let told = pty.told.wait(|told| bytes(told).len() >= 100);
+        assert_eq!(bytes(&told), [b'r'; 100]);
+        // With the queue empty again, input goes through, and the next time
+        // it is full the UI is told again.
+        let since = Instant::now();
+        while bench.input.queues()[&id].waiting.load(Ordering::SeqCst) > 0 {
+            assert!(since.elapsed() < PATIENCE, "the queue is empty by now");
+        }
+        bench.type_in(id, b"k");
+        assert_eq!(bench.written(id), Ok(()));
+        assert_eq!(pty.told.take(), [data(b"k")]);
+        bench.type_in(id, &[b'p'; 101]);
+        assert_eq!(bench.ui.take(), [Bench::lost(id, NOT_READ)]);
     }
 }
