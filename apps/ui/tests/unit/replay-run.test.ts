@@ -183,11 +183,17 @@ describe("node scripts/replay.mjs run", () => {
       [["--engines", "chrome"], /^replay: unknown option --engines$/m],
       [["--engine", "chrome", "no-such-scenario"], /^replay: no scenario named no-such-scenario$/m],
       [["--engine"], /^replay: --engine needs a value$/m],
+      [["--port", "152l4"], /^replay: --port must be a port number, not "152l4"$/m],
+      [["--port", "0"], /^replay: --port must be a port number, not "0"$/m],
+      [["--port", "99999"], /^replay: --port must be a port number, not "99999"$/m],
     ] as const) {
       const { status, output, left } = run(t, ...args);
       assert.equal(status, 1, `${args.join(" ")}\n${output}`);
       assert.match(output, message);
       assert.deepEqual(left, []);
     }
+    const { status, output } = runWith(t, { TETHRA_REPLAY_PORT: "any" });
+    assert.equal(status, 1, output);
+    assert.match(output, /^replay: TETHRA_REPLAY_PORT must be a port number, not "any"$/m);
   });
 });

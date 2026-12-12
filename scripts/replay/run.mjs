@@ -410,14 +410,22 @@ async function chromeEngine(binary, profile) {
 
 // ------------------------------------------------------------ the run
 
+/** The port a person named, in an option or in the environment. */
+function portNumber(where, text) {
+  const port = Number(text);
+  if (!/^\d+$/.test(text) || port < 1 || port > 65535) throw new Error(`${where} must be a port number, not ${JSON.stringify(text)}`);
+  return port;
+}
+
 function parseArgs(args) {
+  const named = process.env.TETHRA_REPLAY_PORT;
   const options = {
     engine: "all",
     url: null,
     serve: "bundle",
     // The port of the server this command starts: --port, TETHRA_REPLAY_PORT,
     // or one that is free.
-    port: Number(process.env.TETHRA_REPLAY_PORT) || null,
+    port: named ? portNumber("TETHRA_REPLAY_PORT", named) : null,
     out: null,
     root: null,
     require: [],
@@ -435,7 +443,7 @@ function parseArgs(args) {
     else if (arg === "--dev") options.serve = "dev";
     else if (arg === "--require") options.require.push(value());
     else if (arg === "--root") options.root = value();
-    else if (arg === "--port") options.port = Number(value());
+    else if (arg === "--port") options.port = portNumber(arg, value());
     else if (arg === "--out") options.out = path.resolve(value());
     else if (arg.startsWith("--")) throw new Error(`unknown option ${arg}`);
     else options.names.push(arg.replace(/\.json$/, ""));
