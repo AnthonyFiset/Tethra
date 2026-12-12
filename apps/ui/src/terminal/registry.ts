@@ -574,6 +574,13 @@ export function createTerminal(
     lastSelections.delete(sessionId);
     lane.user(payload);
   });
+  // Mouse reports in the encoding of mode 1000 without 1006. Beyond column 95
+  // they hold bytes that are not text, so xterm delivers them apart from the
+  // rest, one character per byte.
+  terminal.onBinary((data) => {
+    if (inputIsSuppressed(sessionId)) return;
+    lane.userBytes(Uint8Array.from(data, (char) => char.charCodeAt(0) & 0xff));
+  });
   terminal.onSelectionChange(() => {
     const text = terminal.getSelection();
     if (text) {
