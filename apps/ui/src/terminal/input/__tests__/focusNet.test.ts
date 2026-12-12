@@ -457,3 +457,49 @@ test("a terminal behind a dialog is left to the dialog", () => {
   assert.equal(page.key("keydown", "Enter").reachesTarget, true);
   assert.equal(ws.focus(), "terminal");
 });
+
+test("a program that goes full screen takes the keyboard from its own session or from nobody", () => {
+  // The panel goes away with the editor that had the keyboard.
+  ws.closePanel();
+  assert.equal(ws.focus(), "nobody");
+  assert.equal(settleSessionFocus("s1", true), "terminal");
+  assert.equal(ws.focus(), "terminal");
+  // Choosing the pane by its tab takes it from the tab, as with a panel.
+  ws.more.focus();
+  assert.equal(settleSessionFocus("s1"), "none");
+  assert.equal(settleSessionFocus("s1", true), "terminal");
+});
+
+test("a program that goes full screen leaves the keyboard with Find, Assist and the palette", () => {
+  ws.running = true;
+  ws.terminal.focus();
+  ws.closePanel();
+  const { bar, field } = openBar(ws.surface);
+  assert.equal(settleSessionFocus("s1", true), "none");
+  assert.equal(ws.focus(), "bar");
+  // Also while the field is switched off and nobody has the keyboard.
+  field.setDisabled(true);
+  assert.equal(settleSessionFocus("s1", true), "none");
+  assert.equal(ws.focus(), "nobody");
+  bar.remove();
+
+  const palette = page.body.add("div", { role: "dialog" });
+  palette.add("input", { "aria-label": "palette" }).focus();
+  assert.equal(settleSessionFocus("s1", true), "none");
+  assert.equal(ws.focus(), "palette");
+});
+
+test("a program that went full screen behind the palette has the keyboard once the palette closes", async () => {
+  // The palette was opened at the prompt: the terminal never had the keyboard,
+  // and the editor that had it is gone when the palette closes.
+  const palette = page.body.add("div", { role: "dialog" });
+  palette.add("input", { "aria-label": "palette" }).focus();
+  ws.closePanel();
+  assert.equal(settleSessionFocus("s1", true), "none");
+  assert.equal(ws.focus(), "palette");
+  page.key("keydown", "Escape");
+  palette.remove();
+  assert.equal(ws.focus(), "nobody");
+  page.key("keyup", "Escape");
+  assert.equal(ws.focus(), "terminal");
+});

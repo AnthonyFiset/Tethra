@@ -234,23 +234,31 @@ export function settleDecision(s: SettleState): "take" | "leave" {
  * The session's phase changed, or, with `activated`, its pane became the
  * active one: the keyboard follows to the session's input target when
  * `settleDecision` allows it.
+ *
+ * Nothing here knows whether a session without a panel is the active pane's
+ * (a full-screen program has the screen, the panel is turned off). The caller
+ * does, and calls only when it is. When something else has the keyboard then,
+ * the net gives it to that session's terminal once the other thing is gone; a
+ * session that has a panel the net finds by itself.
  */
 export function settleSessionFocus(sessionId: string, activated = false): InputFocusTarget {
+  if (typeof document === "undefined") return "none";
   const entry = editors.get(sessionId);
-  if (!entry || typeof document === "undefined") return "none";
   const active = document.activeElement;
   const bar = openBarField();
   const decision = settleDecision({
-    active: entry.isActive(),
+    active: entry ? entry.isActive() : true,
     focusIsOwn:
-      active !== null && (active === entry.el || active === terminals.textarea(sessionId)),
+      active !== null && (active === entry?.el || active === terminals.textarea(sessionId)),
     focusIsNowhere: bar === null && nobodyHasFocus(),
     overlayOpen: overlayOpen(),
     pageSelection: pageSelection(),
     activated,
     focusInOtherField: bar !== null || (isTextEntryTarget(active) && !isTerminalTarget(active)),
   });
-  return decision === "take" ? focusSessionInput(sessionId) : "none";
+  if (decision === "take") return focusSessionInput(sessionId);
+  if (!entry) remembered = terminals.textarea(sessionId) ?? remembered;
+  return "none";
 }
 
 // ---------------------------------------------------- whose key press it is
