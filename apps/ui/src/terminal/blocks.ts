@@ -18,7 +18,6 @@ import {
   joinOutput,
   placeCommand,
   planChrome,
-  redrawnPromptTop,
   regionText,
   rightPromptAt,
   screenInput,
@@ -1344,12 +1343,8 @@ function moveToRedrawnPrompt(
   if (aRow !== null && aRow > pos.row) aRow = null;
   // Nothing to tell the prompt by: it stays where the shell said it starts.
   if (aRow !== null && !live.promptText) return;
-  const top = redrawnPromptTop(
-    grid,
-    live.promptText ?? [""],
-    pos.row,
-    aRow ?? terminal.buffer.normal.baseY,
-  );
+  const lines = live.promptText?.length ?? 1;
+  const top = topOfLines(grid, pos.row, lines, aRow ?? terminal.buffer.normal.baseY);
   if (top === aRow) return;
   if (live.promptText && aRow !== null && verifyRegion(grid, aRow, live.promptText, true) !== null) {
     endPromptWithoutCommand(terminal, tracker, live, top, Date.now());

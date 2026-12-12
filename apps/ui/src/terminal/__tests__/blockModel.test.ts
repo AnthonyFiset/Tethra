@@ -11,12 +11,12 @@ import {
   joinOutput,
   placeCommand,
   planChrome,
-  redrawnPromptTop,
   regionText,
   rightPromptAt,
   screenInput,
   statusText,
   tailBlank,
+  topOfLines,
   typedLine,
   verifyRegion,
   type ChromeView,
@@ -260,20 +260,17 @@ test("a region is recognised by its text, across a reflow, and not once it reads
   assert.equal(verifyRegion(narrow, start, region), start + 3);
 });
 
-test("a prompt drawn again is found by its text, else by its number of lines, and never above what was there before it", () => {
+test("a prompt drawn again has as many lines as it had, none above what was there before it", () => {
   const rows = ["out", "~/proj main", "❯ ls", "a  b", "~/proj main", "❯ "];
   const grid = gridOfRows(rows);
-  const prompt = ["~/projmain", "❯"];
-  assert.equal(redrawnPromptTop(grid, prompt, 5, 0), 4);
-  assert.equal(redrawnPromptTop(grid, prompt, 2, 0), 1);
-  // Its first row read differently before: it has as many lines as it had.
-  assert.equal(redrawnPromptTop(grid, ["12:01", "❯"], 5, 0), 4);
+  assert.equal(topOfLines(grid, 5, 2, 0), 4);
+  assert.equal(topOfLines(grid, 2, 2, 0), 1);
   // It has one line now, on the row the old one started on: the row above is
   // output.
-  assert.equal(redrawnPromptTop(grid, ["12:01", "❯"], 4, 4), 4);
+  assert.equal(topOfLines(grid, 4, 2, 4), 4);
   // Rows the terminal wrapped are one line of it.
   const wrapped = gridOfRows(["out", "a rather long dire", "ctory", "❯ "], [2]);
-  assert.equal(redrawnPromptTop(wrapped, ["12:01", "❯"], 3, 0), 1);
+  assert.equal(topOfLines(wrapped, 3, 2, 0), 1);
 });
 
 test("output is read as lines of text", async (t) => {

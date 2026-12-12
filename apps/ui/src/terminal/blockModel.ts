@@ -504,8 +504,13 @@ export function verifyRegion(
   return row - 1;
 }
 
-/** First row of the last `lines` lines that end on `endRow` (the rows a line
- * is wrapped onto count as one), not above `floor`. */
+/**
+ * First row of the last `lines` lines that end on `endRow`; the rows the
+ * terminal wrapped a line onto count as one. A prompt that is drawn again has
+ * as many lines as it had, also where its own text changed (a clock, the mode
+ * of the line editor). Never above `floor`: what is there was on screen before
+ * the prompt was.
+ */
 export function topOfLines(grid: GridReader, endRow: number, lines: number, floor: number): number {
   let top = endRow;
   for (let left = lines; top > floor; top--) {
@@ -517,25 +522,6 @@ export function topOfLines(grid: GridReader, endRow: number, lines: number, floo
 
 /** A prompt taller than this is not believed. */
 export const PROMPT_MAX_ROWS = 8;
-
-/**
- * First row of a prompt that was drawn again and now ends on `endRow`.
- * `before` is what the prompt read until then. Where it reads the same it is
- * found by its text; where its own text changed (a clock, the mode of the line
- * editor) it is taken to have as many lines as it had. It never starts above
- * `floor`: what is there was on screen before the prompt was.
- */
-export function redrawnPromptTop(
-  grid: GridReader,
-  before: readonly string[],
-  endRow: number,
-  floor: number,
-): number {
-  for (let top = endRow; top >= Math.max(floor, endRow - PROMPT_MAX_ROWS); top--) {
-    if (verifyRegion(grid, top, before, true) === endRow) return top;
-  }
-  return topOfLines(grid, endRow, before.length, floor);
-}
 
 /**
  * A command's output as text: rows outStart..dRow-1, plus the part of row
