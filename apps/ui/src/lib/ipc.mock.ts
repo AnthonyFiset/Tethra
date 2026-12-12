@@ -1195,10 +1195,10 @@ export function terminalSessionAlive(sessionId: string): Promise<boolean> {
 }
 
 export function killMuxSession(
-  _hostId: string | undefined,
-  _muxSession: string,
+  hostId: string | undefined,
+  muxSession: string,
 ): Promise<void> {
-  return Promise.resolve();
+  return mockKillMux(hostId, muxSession);
 }
 
 export function pruneStaleRunningSessions(): Promise<number> {
@@ -2045,6 +2045,29 @@ export function mockSetPaneState(
   else paneAnswers.set(sessionId, answer);
 }
 
+export type MuxSessionDto = import("./generated/MuxSessionDto").MuxSessionDto;
+
+/** What each host goes on with, by host; an `Error` for one that cannot say. */
+const muxSessions = new Map<string, MuxSessionDto[] | Error>();
+const muxCalls: string[] = [];
+
+export function listMuxSessions(hostId: string): Promise<MuxSessionDto[]> {
+  muxCalls.push(`list ${hostId}`);
+  const answer = muxSessions.get(hostId) ?? [];
+  return answer instanceof Error ? Promise.reject(answer) : Promise.resolve([...answer]);
+}
+
+function mockKillMux(hostId: string | undefined, name: string): Promise<void> {
+  muxCalls.push(`end ${name}`);
+  const there = muxSessions.get(hostId ?? "") ?? [];
+  if (there instanceof Error) return Promise.reject(there);
+  muxSessions.set(
+    hostId ?? "",
+    there.filter((session) => session.name !== name),
+  );
+  return Promise.resolve();
+}
+
 /** Mock only: the sessions whose pane the app has asked about, in order. */
 export function mockPaneStateQueries(): string[] {
   return [...paneStateQueries];
@@ -2091,6 +2114,12 @@ if (typeof window !== "undefined") {
     hostSessions.delete(sessionId);
     emitTerminal(sessionId, (end ? { kind: "closed", end } : { kind: "closed" }) as TerminalEvent);
   };
+  /** What a terminal's machine says runs in it, and the sessions of a host. */
+  w.__tethraPaneState = mockSetPaneState;
+  w.__tethraMuxSessions = (hostId: string, answer: MuxSessionDto[] | string) =>
+    muxSessions.set(hostId, typeof answer === "string" ? new Error(answer) : answer);
+  /** Every list the app asked a host for and every session it ended, in order. */
+  w.__tethraMuxCalls = () => [...muxCalls];
   /** A connection meets a host key nobody has seen before. */
   w.__tethraAskHostKey = (prompt: HostKeyPrompt) => {
     for (const listener of hostKeyListeners) listener(prompt);
