@@ -300,7 +300,7 @@ function writeBlock(
     group.style("height", px(heightTo(cover.lastRow)));
     tag(group, block);
     const rows = cover.lastRow - firstRow + 1;
-    const { tone, meta, label, more } = headerText(block, rows, cols, now);
+    const { tone, meta, label, more, title } = headerText(block, rows, cols, now);
     const classes = ["tethra-block-overlay-header", "is-region"];
     if (block.entry === "promptOnly") classes.push("is-idle");
     if (cols < NARROW_COLS) classes.push("is-narrow");
@@ -309,11 +309,11 @@ function writeBlock(
     header.meta.text(meta);
     if (label) {
       header.text.text([label.text, ...label.rest].join("\n"));
-      header.text.set("title", label.title);
       header.text.style("--block-rows", String(rows));
       header.more.text(more);
-      header.more.set("title", label.title);
     }
+    // On the group: the header lets the pointer through to it.
+    group.set("title", title === "" ? null : title);
     header.command.hold(header.mark, label && header.text, more === "" ? null : header.more);
     header.el.hold(meta === "" ? null : header.meta, header.command);
     group.hold(header.el, tools && tools.el);

@@ -620,6 +620,18 @@ test("the menu of one block ends when another one opens, and when nothing shows 
   assert.deepEqual(shown, ["open", "open"]);
 });
 
+test("every line of a command is listed where the pointer meets its header", async (t) => {
+  const { page, replay, changed } = await open(t, "z04_multiline");
+  await replay.play();
+  changed();
+  const [loop, ls] = page.all(".tethra-block-chrome-group");
+  assert.equal(loop.getAttribute("title"), "for i in 1 2 3; do\necho $i\ndone");
+  assert.equal(ls.getAttribute("title"), null, "the header shows all of it");
+  // The header's own parts let the pointer through (styles.css): a title on
+  // one of them would never be seen.
+  for (const part of page.all("span")) assert.equal(part.getAttribute("title"), null);
+});
+
 test("the wheel over a header, a rail or a button is the terminal's", async (t) => {
   class Wheel {
     constructor(

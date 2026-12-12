@@ -703,6 +703,17 @@ test("a header's text: how it ended, where and when, the command and what is lef
   assert.equal(headerText(entry({ commandText: "a\nb" }), 1, 100, 0).more, "+1 line");
   assert.equal(headerText(entry({ commandText: "ls" }), 1, 100, 0).more, "");
 
+  // A tooltip has the whole command where the header may not.
+  const title = (commandText: string, cols: number, over: Partial<BlockChromeEntry> = {}) =>
+    headerText(entry({ commandText, meta: where, ...over }), 3, cols, 70_000).title;
+  assert.equal(title("ls", 80), "");
+  assert.equal(title("cat <<E\none\nE", 80), "cat <<E\none\nE", "even if its rows hold all lines");
+  const long = "git log --oneline --decorate --graph --all";
+  assert.equal(title(long, 80), long);
+  assert.equal(title(long, 200), "");
+  assert.equal(title("make", 80, { incomplete: true }), "make\n(the shell reported only part of this command)");
+  assert.equal(title(long, 80, { entry: "live" }), "");
+
   const tone = (over: Partial<BlockChromeEntry>) => headerText(entry(over), 1, 100, 70_000).tone;
   assert.equal(tone({ status: "failed", exitCode: 1 }), "failed");
   assert.equal(tone({ status: "unknown", exitCode: null }), "none");

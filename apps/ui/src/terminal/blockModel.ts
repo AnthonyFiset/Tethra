@@ -792,6 +792,8 @@ export interface HeaderText {
   label: BlockLabel | null;
   /** In words, how many lines of the command the label leaves out. */
   more: string;
+  /** Every line of the command, where the header may not show all of it. */
+  title: string;
 }
 
 /** The text of a header over `rows` rows of a terminal `cols` wide. */
@@ -815,7 +817,11 @@ export function headerText(
   if (label && label.moreLines > 0) {
     more = label.moreLines === 1 ? "+1 line" : `+${label.moreLines} lines`;
   }
-  return { tone, meta: headerMeta(block, cols < NARROW_COLS, now).join(" · "), label, more };
+  const meta = headerMeta(block, cols < NARROW_COLS, now).join(" · ");
+  // What takes less than half of a row is shown whole.
+  const long = label !== null && meta.length + label.text.length > cols / 2;
+  const title = label && (long || label.title !== label.text) ? label.title : "";
+  return { tone, meta, label, more, title };
 }
 
 /** The first column of a row from which on there is nothing on it. */
