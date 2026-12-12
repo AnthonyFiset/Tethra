@@ -356,7 +356,7 @@ test("the next prompt begins somewhere else", async (t) => {
   early.is("");
 });
 
-test("a prompt at the right edge leaves the line empty", async (t) => {
+test("a prompt at the right edge is not part of the line", async (t) => {
   const grid = Grid.blank(t);
   const RIGHT = "        main";
   const BACK = `\x1b[${ONE_ROW.length + 1}G`;
@@ -367,8 +367,10 @@ test("a prompt at the right edge leaves the line empty", async (t) => {
   await grid.write(BACK);
   grid.is("", "main");
 
+  // What is read of the row has it, or has not: the block tracker can know better.
   await grid.type("l");
-  grid.is(`l${RIGHT.slice(1)}`, `l${RIGHT.slice(1)}`, RIGHT.slice(1));
+  grid.is("l", `l${RIGHT.slice(1)}`);
+  grid.is("l");
   await grid.type("\b \b");
   grid.is("", "main");
   // A key that does nothing there changes nothing here.
@@ -376,7 +378,194 @@ test("a prompt at the right edge leaves the line empty", async (t) => {
   grid.is("", "main");
   // A key can also put text behind the cursor, and that is the line.
   await grid.key(`ls${BACK}`);
-  grid.is(`ls${RIGHT.slice(2)}`, `ls${RIGHT.slice(2)}`, `ls${RIGHT.slice(2)}`);
+  grid.is("ls", `ls${RIGHT.slice(2)}`, "ls");
+  // The blank before the cursor was typed, the ones behind it were not.
+  await grid.key("\x1b[2C");
+  await grid.type(" ");
+  grid.is("ls ", `ls${RIGHT.slice(2)}`);
+  // The shell leaves it there while a blank is left between the two.
+  await grid.type("-all");
+  grid.is("ls -all", "ls -all main");
+  await grid.key(BACK);
+  grid.is("ls -all", "ls -all main", "ls -all");
+  // It takes it away when the line gets there.
+  await grid.key(`ls -all\x1b[K`);
+  await grid.type("x");
+  grid.is("ls -allx");
+
+  // It stays at the edge when the terminal changes its width.
+  grid.place.prompted();
+  await grid.write(`\r\n${ONE_ROW}\x1b[16Gmain${BACK}`);
+  grid.is("", "main");
+  grid.terminal.resize(30, 8);
+  await grid.write(`\r\x1b[J${ONE_ROW}\x1b[26Gmain${BACK}`);
+  await grid.type("ls");
+  grid.is("ls", `ls${" ".repeat(16)}main`);
+  // And this is a command that ends in the same word.
+  await grid.type(" main");
+  grid.is("ls main", "ls main           main");
+});
+
+test("the same words as at the right edge can be typed", async (t) => {
+  const grid = Grid.blank(t);
+  const right = `\x1b[16Gmain\x1b[${ONE_ROW.length + 1}G`;
+  const again = `\x1b[${ONE_ROW.length + 1}G\x1b[K`;
+  grid.place.prompted();
+  // Typed ahead of it.
+  await grid.write(`${ONE_ROW}${right}main`);
+  grid.is("main");
+  grid.is("main", "main    main");
+  await grid.key(`${again}${right}`);
+  grid.is("", "main");
+  // They stand where the prompt stood, with the cursor behind or on them.
+  await grid.type("git add \x1b[Kmain");
+  grid.is("git add main");
+  await grid.key("\x1b[4D");
+  grid.is("git add main", "git add main", "main");
+  // They are the end of a word there.
+  await grid.key(`${again}ls -a domain\x1b[6D`);
+  grid.is("ls -a domain", "ls -a domain", "domain");
+  // They stand somewhere else.
+  await grid.key(`${again}ls main\x1b[7D`);
+  grid.is("ls main", "ls main", "ls main");
+});
+
+test("what is set off from the cursor is the line's once a key was sent", async (t) => {
+  const grid = await Grid.open(t, ONE_ROW);
+  await grid.type("a   b");
+  grid.is("a   b");
+  await grid.key("\x1b[4D");
+  grid.is("a   b", "a   b", "   b");
+  // So is the blank that keeps a command out of the history.
+  await grid.key("\r\x1b[K");
+  await grid.type(`${ONE_ROW} ls`);
+  grid.is(" ls");
+  await grid.key("\b\b\b");
+  grid.is(" ls", " ls", " ls");
+});
+
+test("a prompt at the right edge that takes the last column too", async (t) => {
+  const grid = Grid.blank(t);
+  const prompt = (left: string): string => `${left}\x1b[17Gmain\x1b[${left.length + 1}G`;
+  grid.place.prompted();
+  await grid.write(prompt(ONE_ROW));
+  grid.is("", "main");
+  await grid.type("ls");
+  grid.is("ls", "ls       main");
+  assert.equal(grid.place.nothingBelow(), true);
+  // A menu below the line.
+  await grid.key(`\r\nnotes  src\x1b[A\x1b[${ONE_ROW.length + 3}G`);
+  grid.is("ls", "ls       main");
+  assert.equal(grid.place.nothingBelow(), false);
+  await grid.key(`\r\x1b[J${prompt(ONE_ROW)}cd src`);
+  grid.is("cd src", "cd src   main");
+  const row = grid.terminal.buffer.active.baseY + grid.terminal.buffer.active.cursorY;
+  // The command prints nothing, and the next prompt stands right below.
+  grid.place.keySent();
+  await grid.write("\r\n");
+  assert.equal(grid.place.rowsBelow(row), 1);
+  grid.place.prompted();
+  await grid.write(prompt("dev:~/src% "));
+  grid.is("", "main");
+  await grid.type("ls");
+  grid.is("ls", "ls   main");
+});
+
+test("a prompt at the right edge that comes up behind what was typed ahead", async (t) => {
+  const grid = Grid.blank(t);
+  for (const clock of ["12:01", "12:02"]) {
+    // It is another one each time, and the line is never seen without text.
+    grid.place.prompted();
+    await grid.write(`\r\n${ONE_ROW}ls\x1b[15G${clock}\x1b[${ONE_ROW.length + 3}G`);
+    grid.is("ls", `ls     ${clock}`);
+    await grid.type(" ");
+    grid.is("ls ", `ls     ${clock}`);
+    await grid.key("\b");
+    grid.is("ls", `ls     ${clock}`);
+  }
+  // A key that was sent ahead as well has moved the cursor. Nothing is hidden
+  // of the line then: words in it can be set off from the cursor too.
+  grid.place.prompted();
+  await grid.write(`\r\n${ONE_ROW}ls -a\x1b[15G12:03\x1b[${ONE_ROW.length + 3}G`);
+  grid.is("ls -a  12:03", "ls -a  12:03", " -a  12:03");
+});
+
+test("a prompt at the right edge that is right behind an empty line", async (t) => {
+  const grid = Grid.blank(t);
+  const right = ` main 12:00\x1b[${ONE_ROW.length + 1}G`;
+  grid.place.prompted();
+  await grid.write(ONE_ROW + right);
+  grid.is("", "main 12:00");
+  // The shell takes it away for the first character.
+  await grid.type("l\x1b[K");
+  grid.is("l");
+  await grid.type(`\b\x1b[K${right}`);
+  grid.is("", "main 12:00");
+});
+
+test("the prompts at the right edge of two lines, in the last column", async (t) => {
+  const grid = Grid.blank(t, 30);
+  const prompt = (left: string, right: string): string =>
+    `${left}\x1b[${31 - right.length}G${right}\x1b[${left.length + 1}G`;
+  grid.place.prompted();
+  await grid.write(prompt(ONE_ROW, "12:01"));
+  grid.is("", "12:01");
+  // Each command leaves another one above the next prompt, which is another
+  // one too. Text can have been typed ahead of it.
+  const steps = [
+    ["cd src", "dev:~/src% ", ""],
+    ["cd a", "dev:/a% ", "ls"],
+    ["cd /", "dev:/% ", ""],
+  ];
+  for (const [at, [command, left, ahead]] of steps.entries()) {
+    await grid.type(command);
+    grid.is(command, `${command} `);
+    grid.place.keySent();
+    grid.place.prompted();
+    const clock = `12:0${at + 2}`;
+    await grid.write(`\r\n${prompt(left + ahead, clock)}`);
+    const read = ahead ? ahead + clock.padStart(30 - left.length - ahead.length) : clock;
+    grid.is(ahead, read);
+    grid.place.prompted();
+    grid.is(ahead, read);
+    await grid.key(`\r\x1b[K${prompt(left, clock)}`);
+    grid.is("", clock);
+  }
+});
+
+test("a prompt at the right edge where the other one cannot be told", async (t) => {
+  const grid = Grid.blank(t);
+  const typed = (clock: string): string => `box: ls        ${clock}`;
+  for (const clock of ["12:01", "12:02", "12:03"]) {
+    grid.place.prompted();
+    await grid.write(`\r\nbox: \x1b[16G${clock}\x1b[6G`);
+    grid.isPart(`box:           ${clock}`);
+    grid.place.prompted();
+    grid.isPart(`box:           ${clock}`);
+    await grid.type("ls");
+    // What was read is shown, and the cursor does not stand at the end of that.
+    // The row above has one in its last column too, and does not go on here.
+    grid.is(typed(clock), typed(clock), `        ${clock}`);
+    grid.place.keySent();
+  }
+  // Once somebody can tell, it is the line alone.
+  grid.place.prompted();
+  await grid.write("\r\nbox: \x1b[16G12:04\x1b[6G");
+  grid.isPart("box:           12:04");
+  await grid.type("ls");
+  grid.is("ls");
+});
+
+test("the next prompt begins like the one before", async (t) => {
+  const grid = await Grid.open(t, "> ");
+  await grid.type("sub");
+  grid.is("sub");
+  grid.place.keySent();
+  grid.place.prompted();
+  await grid.write("\r\n> sub> ");
+  grid.is("");
+  await grid.type("ls");
+  grid.is("ls");
 });
 
 test("the cursor at the start of the line leaves the line as it is", async (t) => {

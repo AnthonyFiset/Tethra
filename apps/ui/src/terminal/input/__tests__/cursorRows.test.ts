@@ -6,6 +6,9 @@ import { Terminal } from "@xterm/xterm";
 
 import {
   cursorLine,
+  edgePrompt,
+  lastRowStarting,
+  mayGoOn,
   nothingBelow,
   rowsBelow,
   textBeforeCursor,
@@ -108,6 +111,50 @@ test("a character that is two columns wide leaves no blank where the line wraps"
   // zsh takes the mark of a wrapped row off when the blank is the line's own.
   const own = await open(t, "% echo aaaaaaaaaaaa  \r\x1b[K漢字");
   assert.equal(cursorLine(own, 0)?.text, "% echo aaaaaaaaaaaa 漢字");
+});
+
+test("a prompt that reaches the last column does not join the rows", async (t) => {
+  const edges = [{ text: "src", columns: 3 }, { text: "main", columns: 4 }];
+  // The command printed nothing, and the next prompt stands right below.
+  const terminal = await open(t, "% cd src        main\r\n% ");
+  assert.equal(cursorLine(terminal, 0, edges), null);
+  assert.equal(lastRowStarting(terminal, "% cd", edges), null);
+  assert.equal(mayGoOn(terminal, 0, edges), false);
+  assert.equal(rowsBelow(terminal, 0, edges), 1);
+  // A menu below the line, with the cursor back on it.
+  await write(terminal, "\x1b[2J\x1b[H% ls            main\r\nnotes src\x1b[A\x1b[5G");
+  assert.deepEqual(cursorLine(terminal, 0, edges), { rows: 1, text: "% ls", behind: "" });
+  assert.equal(nothingBelow(terminal, edges), false);
+  // A row that is full of the line itself goes on as ever.
+  assert.equal(cursorLine(terminal, 0)?.rows, 2);
+  for (const line of ["% git checkout  mail", "% git checkoutdomain"]) {
+    const full = await open(t, drawn("zsh", `${line}x`));
+    assert.equal(cursorLine(full, 0, edges)?.text, `${line}x`);
+    assert.equal(lastRowStarting(full, "% git", edges), 0);
+    assert.equal(mayGoOn(full, 0, edges), true);
+    assert.equal(rowsBelow(full, 0, edges), 0);
+  }
+});
+
+test("edgePrompt is what is set off from the cursor on its row", async (t) => {
+  const terminal = await open(t, "% \x1b[14Gmain 日\x1b[3G");
+  const found = { text: "main 日", columns: 7 };
+  assert.deepEqual(edgePrompt(terminal, 2), found);
+  assert.deepEqual(edgePrompt(terminal, 11), found);
+  assert.equal(edgePrompt(terminal, 12), null);
+  // It stands as far from the edge when the terminal has another width.
+  terminal.resize(26, 8);
+  await write(terminal, "\r\x1b[K% ls\x1b[20Gmain 日\x1b[5G");
+  assert.deepEqual(cursorLine(terminal, 0, [found]), { rows: 1, text: "% ls", behind: "" });
+  // Nothing is there, and nothing but what was typed.
+  await write(terminal, "\r\x1b[K% ls");
+  assert.equal(edgePrompt(terminal, 0), null);
+  await write(terminal, "\b\b");
+  assert.equal(edgePrompt(terminal, 1), null);
+  // Too far from the edge for a terminal that is this narrow.
+  terminal.resize(6, 8);
+  await write(terminal, "\x1b[2J\x1b[H% ls\b\b");
+  assert.equal(cursorLine(terminal, 0, [found])?.text, "% ls");
 });
 
 test("a line that goes on and on is not followed to its end", async (t) => {

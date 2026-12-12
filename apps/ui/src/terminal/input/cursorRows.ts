@@ -34,6 +34,50 @@ export function textBeforeCursor(terminal: Terminal): string {
   return text;
 }
 
+/** What stands on the cursor's row from column `from` on, without blanks at the end. */
+export function cursorRowText(terminal: Terminal, from = 0): string {
+  const line = terminal.buffer.active.getLine(cursorRow(terminal));
+  return line?.translateToString(false, from).trimEnd() ?? "";
+}
+
+/** A prompt that the shell draws at the right edge of the row its line begins on. */
+export interface EdgePrompt {
+  text: string;
+  /** How many columns before the edge it begins. */
+  columns: number;
+}
+
+/** What stands behind the cursor on its row, when that many blanks or more set it off. */
+export function edgePrompt(terminal: Terminal, blanks: number): EdgePrompt | null {
+  const { cursorX } = terminal.buffer.active;
+  const behind = cursorRowText(terminal, cursorX);
+  const text = behind.trimStart();
+  const before = behind.length - text.length;
+  if (text === "" || before < blanks) return null;
+  return { text, columns: terminal.cols - cursorX - before };
+}
+
+/**
+ * The column at which one of `edges` stands on row `y`, or null. The shell
+ * takes it away before the line gets there. So the same words in another place,
+ * right behind others or in front of the cursor, were typed.
+ */
+function edgeColumn(
+  terminal: Terminal,
+  y: number,
+  edges: readonly EdgePrompt[],
+): number | null {
+  const line = terminal.buffer.active.getLine(y);
+  const cursor = y === cursorRow(terminal) ? terminal.buffer.active.cursorX : 0;
+  for (const { text, columns } of edges) {
+    const at = terminal.cols - columns;
+    if (!line || at <= cursor) continue;
+    if (line.translateToString(false, at).trimEnd() !== text) continue;
+    if (line.translateToString(false, at - 1, at) === " ") return at;
+  }
+  return null;
+}
+
 /** A line with the cursor on it, and all the rows it takes. */
 export interface CursorLine {
   rows: number;
@@ -44,10 +88,15 @@ export interface CursorLine {
 }
 
 /**
- * The line that begins on row `from`. Null when the cursor is on another
- * line, or when the line goes on for longer than anybody's command.
+ * The line that begins on row `from`, without a prompt at the right edge that
+ * is one of `edges`. Null when the cursor is on another line, or when the line
+ * goes on for longer than anybody's command.
  */
-export function cursorLine(terminal: Terminal, from: number): CursorLine | null {
+export function cursorLine(
+  terminal: Terminal,
+  from: number,
+  edges: readonly EdgePrompt[] = [],
+): CursorLine | null {
   const buffer = terminal.buffer.active;
   const cursor = cursorRow(terminal);
   if (from < 0 || from > cursor || cursor - from > LINE_ROWS) return null;
@@ -57,11 +106,12 @@ export function cursorLine(terminal: Terminal, from: number): CursorLine | null 
   for (;;) {
     const line = buffer.getLine(y);
     if (!line) return null;
-    const end = terminal.cols - (leavesLastColumn(terminal, y) ? 1 : 0);
+    const full = terminal.cols - (leavesLastColumn(terminal, y) ? 1 : 0);
+    const end = edgeColumn(terminal, y, edges) ?? full;
     const split = y < cursor ? end : y > cursor ? 0 : Math.min(buffer.cursorX, end);
     before += line.translateToString(false, 0, split);
     behind += line.translateToString(false, split, end);
-    if (!goesOn(terminal, y, y < cursor)) break;
+    if (!goesOn(terminal, y, y < cursor, edges)) break;
     y += 1;
   }
   if (y < cursor) return null;
@@ -79,20 +129,25 @@ export function textBehindCursor(terminal: Terminal): string {
  * one above wrapped onto, but zsh clears each row it reaches, and that takes
  * the mark off. It does so only when the row above is full to its last
  * column. `certain`: the cursor is further down, so there is a next row.
- * Otherwise a full row can also have a prompt at its right edge.
  */
-function goesOn(terminal: Terminal, y: number, certain: boolean): boolean {
-  const buffer = terminal.buffer.active;
-  const next = buffer.getLine(y + 1);
+function goesOn(
+  terminal: Terminal,
+  y: number,
+  certain: boolean,
+  edges: readonly EdgePrompt[],
+): boolean {
+  const next = terminal.buffer.active.getLine(y + 1);
   if (!next) return false;
   if (next.isWrapped) return true;
-  return isFullRow(terminal, y) && (certain || next.translateToString(true).trim() !== "");
+  if (!isFullRow(terminal, y, edges)) return false;
+  return certain || next.translateToString(true).trim() !== "";
 }
 
-/** Something stands in the row's last column. */
-function isFullRow(terminal: Terminal, y: number): boolean {
+/** Something stands in the row's last column, and that is not a prompt. */
+function isFullRow(terminal: Terminal, y: number, edges: readonly EdgePrompt[]): boolean {
   const last = terminal.buffer.active.getLine(y)?.getCell(terminal.cols - 1);
-  return last !== undefined && (last.getChars() !== "" || last.getWidth() === 0);
+  if (!last || (last.getChars() === "" && last.getWidth() !== 0)) return false;
+  return edgeColumn(terminal, y, edges) === null;
 }
 
 /**
@@ -100,9 +155,13 @@ function isFullRow(terminal: Terminal, y: number): boolean {
  * it ends in blanks: zsh fills the row of unfinished output with them before it
  * draws its prompt below.
  */
-export function mayGoOn(terminal: Terminal, y: number): boolean {
+export function mayGoOn(
+  terminal: Terminal,
+  y: number,
+  edges: readonly EdgePrompt[] = [],
+): boolean {
   const text = terminal.buffer.active.getLine(y)?.translateToString(false) ?? "";
-  return isFullRow(terminal, y) && !text.endsWith("  ");
+  return isFullRow(terminal, y, edges) && !text.endsWith("  ");
 }
 
 /**
@@ -131,21 +190,28 @@ export function rowsWrapped(terminal: Terminal): number {
  * The last row that starts with `text` and from which the line goes on to the
  * cursor, the cursor's own row included. Null when there is none.
  */
-export function lastRowStarting(terminal: Terminal, text: string): number | null {
+export function lastRowStarting(
+  terminal: Terminal,
+  text: string,
+  edges: readonly EdgePrompt[] = [],
+): number | null {
   const buffer = terminal.buffer.active;
   const cursor = cursorRow(terminal);
   for (let y = cursor; y >= 0 && cursor - y <= LINE_ROWS; y--) {
-    if (y < cursor && !goesOn(terminal, y, true)) return null;
+    if (y < cursor && !goesOn(terminal, y, true, edges)) return null;
     if (buffer.getLine(y)?.translateToString(false).startsWith(text)) return y;
   }
   return null;
 }
 
 /** Nothing is on the screen below the cursor's line: no menu and no picker. */
-export function nothingBelow(terminal: Terminal): boolean {
+export function nothingBelow(
+  terminal: Terminal,
+  edges: readonly EdgePrompt[] = [],
+): boolean {
   const buffer = terminal.buffer.active;
   const cursor = cursorRow(terminal);
-  const below = cursor + (cursorLine(terminal, cursor)?.rows ?? 1);
+  const below = cursor + (cursorLine(terminal, cursor, edges)?.rows ?? 1);
   for (let y = below; y < buffer.baseY + terminal.rows; y++) {
     if (buffer.getLine(y)?.translateToString(true).trim()) return false;
   }
@@ -156,12 +222,16 @@ export function nothingBelow(terminal: Terminal): boolean {
  * How many rows the cursor stands below `row`. The rows that only carry on a
  * line from the row above are not counted. Negative when it stands above.
  */
-export function rowsBelow(terminal: Terminal, row: number): number {
+export function rowsBelow(
+  terminal: Terminal,
+  row: number,
+  edges: readonly EdgePrompt[] = [],
+): number {
   const cursor = cursorRow(terminal);
   if (cursor <= row) return cursor - row;
   let count = 0;
   for (let y = row; y < cursor; y++) {
-    if (!goesOn(terminal, y, true)) count += 1;
+    if (!goesOn(terminal, y, true, edges)) count += 1;
   }
   return count;
 }

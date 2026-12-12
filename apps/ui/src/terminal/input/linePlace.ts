@@ -16,11 +16,16 @@ import type { IMarker, Terminal } from "@xterm/xterm";
 import {
   cursorLine,
   cursorRow,
+  cursorRowText,
+  edgePrompt,
   lastRowStarting,
   mayGoOn,
+  nothingBelow,
+  rowsBelow,
   rowsWrapped,
   textBehindCursor,
   type CursorLine,
+  type EdgePrompt,
 } from "./cursorRows";
 
 export interface SeenLine {
@@ -41,13 +46,15 @@ export class LinePlace {
   private settled = false;
   /** Nothing was sent since the shell's report: the line is as the shell began it. */
   private untouched = true;
-  /** What the shell draws behind the cursor of an empty line: a prompt at the right edge. */
-  private edge = "";
+  /** The prompts at the right edge: this line's, and the one of the line before. */
+  private edges: EdgePrompt[] = [];
 
   constructor(private readonly terminal: Terminal) {}
 
   /** The shell has reported something: a new prompt may be on its way. */
   prompted(): void {
+    // The row above can still have it, and this line gets another one.
+    if (!this.untouched) this.edges = this.edges.slice(0, 1);
     this.settled = false;
     this.untouched = true;
   }
@@ -76,6 +83,7 @@ export class LinePlace {
   see(read: string | null): SeenLine {
     if (read !== null) {
       if (!this.settled) this.follow(read);
+      if (this.untouched) this.learnEdge(2);
       const here = this.find();
       const line = here && this.behindPrompt(here, read);
       if (line) {
@@ -85,10 +93,20 @@ export class LinePlace {
       // No prompt can be told from the line. On a single row, what was read is
       // all there is to know, once something of it was typed.
       if (here?.rows === 1 && !this.untouched) {
-        return { text: read, behind: here.behind, whole: true };
+        return { text: read, behind: textBehindCursor(this.terminal), whole: true };
       }
     }
     return { text: read, behind: textBehindCursor(this.terminal), whole: false };
+  }
+
+  /** How many rows the cursor stands below `row`, the rows of one line taken as one. */
+  rowsBelow(row: number): number {
+    return rowsBelow(this.terminal, row, this.edges);
+  }
+
+  /** Nothing is on the screen below the line: no menu and no picker. */
+  nothingBelow(): boolean {
+    return nothingBelow(this.terminal, this.edges);
   }
 
   /** Nothing but characters was sent since the report. */
@@ -98,7 +116,7 @@ export class LinePlace {
     if (read !== "" && known) return;
     const row = cursorRow(this.terminal) - rowsWrapped(this.terminal);
     // Text at first sight may begin on the row above.
-    if (read !== "" && mayGoOn(this.terminal, row - 1)) this.dispose();
+    if (read !== "" && mayGoOn(this.terminal, row - 1, this.edges)) this.dispose();
     else this.begin(row);
   }
 
@@ -109,7 +127,8 @@ export class LinePlace {
   }
 
   private fromItsRow(): CursorLine | null {
-    return this.row?.isDisposed === false ? cursorLine(this.terminal, this.row.line) : null;
+    if (this.row?.isDisposed !== false) return null;
+    return cursorLine(this.terminal, this.row.line, this.edges);
   }
 
   /**
@@ -123,7 +142,7 @@ export class LinePlace {
     const { prompt, row } = this;
     const here = this.fromItsRow();
     const from = row?.isDisposed === false ? row.line : null;
-    const again = prompt.trim() ? lastRowStarting(this.terminal, prompt) : null;
+    const again = prompt.trim() ? lastRowStarting(this.terminal, prompt, this.edges) : null;
     if (again === null || again === from) return here;
     if (from !== null && from < again && prompt.trim().length < 2) return null;
     this.begin(again);
@@ -144,11 +163,20 @@ export class LinePlace {
     if (here.rows === 1) this.learnPrompt(text, before, read);
     const { prompt } = this;
     if (!prompt.trim() || !text.startsWith(prompt)) return null;
-    if (before === prompt) {
-      if (this.untouched) this.edge = behind;
-      if (behind === this.edge) return { text: "", behind: "" };
-    }
+    // Nothing has been typed yet, so a single blank is enough to tell.
+    if (this.untouched && before === prompt && this.learnEdge(1)) return { text: "", behind: "" };
     return { text: text.slice(prompt.length), behind };
+  }
+
+  /**
+   * As long as nothing was sent since the report, what is set off from the
+   * cursor is a prompt at the right edge. Text that was typed ahead ends at the
+   * cursor, or has one blank there where a key has moved it.
+   */
+  private learnEdge(blanks: number): boolean {
+    const found = edgePrompt(this.terminal, blanks);
+    if (found) this.edges = [found, ...this.edges.slice(-1)];
+    return found !== null;
   }
 
   /**
@@ -159,9 +187,10 @@ export class LinePlace {
    * it, and so does the one of the command before when this one cannot be told.
    */
   private learnPrompt(text: string, before: string, read: string): void {
-    const end = text.trimEnd();
     const typed = read.trimEnd();
-    if (!end.endsWith(typed)) return;
+    // What was read may still have the prompt at the right edge in it.
+    const end = [text.trimEnd(), cursorRowText(this.terminal)].find((row) => row.endsWith(typed));
+    if (end === undefined) return;
     // It reaches as far as the cursor and no further.
     const inFront = typed === "" ? before : end.slice(0, end.length - typed.length);
     const found = inFront.slice(0, before.length);

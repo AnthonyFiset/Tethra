@@ -16,7 +16,7 @@ import { getInputLane } from "../terminal/inputLane";
 import { getPromptState, type PromptState } from "../terminal/promptState";
 import { clearTerminalViewport, getTerminalInstance } from "../terminal/registry";
 import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
-import { nothingBelow, rowsBelow, textBeforeCursor } from "../terminal/input/cursorRows";
+import { textBeforeCursor } from "../terminal/input/cursorRows";
 import {
   isUnclaimedKey,
   registerEditor,
@@ -354,7 +354,7 @@ export function PromptPanel({
       place.prompted();
     }
     const seen = seeLine(place);
-    if (line.waiting) lookAfterEnter(terminal, reported, seen.text);
+    if (line.waiting) lookAfterEnter(terminal, place, reported, seen.text);
     if (!line.waiting) {
       line.read(seen.text, seen.behind, writesRef.current !== readWritesRef.current);
       readWritesRef.current = writesRef.current;
@@ -374,6 +374,7 @@ export function PromptPanel({
   /** Shows the line what the last Enter has led to so far, and comes back when it asks. */
   function lookAfterEnter(
     terminal: Terminal,
+    place: LinePlace,
     reported: PromptState,
     seen: string | null,
   ): void {
@@ -386,7 +387,7 @@ export function PromptPanel({
         reported.commandEpoch !== entered.reported.commandEpoch,
       prompted: reported !== entered.reported,
       wrote: writesRef.current !== entered.writes,
-      rowsBelow: row === null ? 0 : rowsBelow(terminal, row),
+      rowsBelow: row === null ? 0 : place.rowsBelow(row),
       column: terminal.buffer.active.cursorX,
       line: seen,
     });
@@ -433,8 +434,7 @@ export function PromptPanel({
     const place = placeRef.current;
     const reported = getPromptState(sessionId);
     const watched = line.waiting;
-    const whole =
-      terminal !== undefined && place !== null && seeLine(place).whole && nothingBelow(terminal);
+    const whole = place !== null && seeLine(place).whole && place.nothingBelow();
     const name = line.enter(reported.phase === "prompt", whole);
     if (name !== null) noteSubmittedCommand(sessionId, name);
     if (terminal && line.waiting && !watched) {
