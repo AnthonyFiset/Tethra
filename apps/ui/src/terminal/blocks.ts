@@ -181,6 +181,9 @@ interface LiveCycle {
   /** Lines from the prompt-start mark to the end of the prompt; 0 while the
    * end is not known. */
   promptLines: number;
+  /** Rows from the prompt's first row down to the cursor, as of the last
+   * chunk the terminal parsed (see `reanchorIfLost`). */
+  toCursor: number | null;
   /** Rows below the marks that turned out not to be the prompt's. */
   passed: number;
   /** Those rows are the rest of the output before the marks. */
@@ -1153,6 +1156,7 @@ function newCycle(
     typedAhead: false,
     promptText: null,
     promptLines: 0,
+    toCursor: null,
     passed: 0,
     outran: false,
     redraws: 0,
@@ -1455,6 +1459,8 @@ function moveToRedrawnPrompt(
 function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): void {
   if (tracker.state === "prompt" || tracker.state === "input") {
     reanchorIfLost(terminal, tracker, live);
+    const aRow = lineOf(live.a);
+    if (aRow !== null) live.toCursor = cursorOf(terminal).row - aRow;
     if (live.bPending && tracker.state === "input") {
       const pos = cursorOf(terminal);
       if (!lineUntouched(tracker, live) || Date.now() - live.bAt > SETTLE_MS) {
@@ -1496,31 +1502,29 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
 
 /**
  * The marker on the live prompt's first row is dropped when the row is
- * erased as a whole and by `terminal.clear()`, which keeps the row itself.
- * The prompt is then looked for by its own text, on the rows that end at the
- * cursor. An old hook's prompt is wherever the cursor is.
+ * erased as a whole and by `terminal.clear()`, which keeps the cursor's row
+ * and nothing above it. The prompt is as far above the cursor as it was
+ * before, and it is taken to be there only while that row reads as it did:
+ * no other row is looked at, however much it looks like the prompt. An old
+ * hook's prompt is wherever the cursor is.
  */
 function reanchorIfLost(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): void {
   if (tracker.state !== "prompt" && tracker.state !== "input") return;
   if (!live.a.isDisposed || terminal.buffer.active.type !== "normal") return;
   const cursor = cursorOf(terminal);
-  if (live.verified && live.promptText) {
-    const grid = gridOf(terminal);
-    for (let top = cursor.row; top >= Math.max(0, cursor.row - PROMPT_MAX_ROWS); top--) {
-      const end = verifyRegion(grid, top, live.promptText, true);
-      if (end === null || end > cursor.row) continue;
-      live.a = markerAt(terminal, top);
-      live.aTaken = false;
-      if (live.b && live.b.marker.isDisposed) {
-        live.b = { marker: markerAt(terminal, end), col: live.b.col, quality: live.b.quality };
-      }
-      return;
-    }
-    return;
-  }
   if (!live.verified) {
     live.a = markerAt(terminal, cursor.row);
     live.aTaken = false;
+    return;
+  }
+  if (!live.promptText || live.toCursor === null) return;
+  const top = cursor.row - live.toCursor;
+  const end = verifyRegion(gridOf(terminal), top, live.promptText, true);
+  if (end === null || end > cursor.row) return;
+  live.a = markerAt(terminal, top);
+  live.aTaken = false;
+  if (live.b?.marker.isDisposed) {
+    live.b = { marker: markerAt(terminal, end), col: live.b.col, quality: live.b.quality };
   }
 }
 

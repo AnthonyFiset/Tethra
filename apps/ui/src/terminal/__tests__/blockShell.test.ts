@@ -27,6 +27,7 @@ import {
   statusRails,
   type SeenBlock,
 } from "./blockInspect";
+import { PASTED_LINES } from "./blockRecordingsOutput";
 import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
 import {
   openMarkedReplay,
@@ -620,6 +621,47 @@ test("the terminal's own clear keeps the live prompt", async (t) => {
   assert.deepEqual(screenText(replay.terminal).slice(0, 2), ["rig@rig proj %", ""]);
   assert.deepEqual(replacedRows(replay.sessionId), [["live", 0, 0]]);
   assert.equal(readActiveShellInputLine(replay.sessionId), "");
+});
+
+test("after the terminal's own clear a line that reads like the prompt is not taken for it", async (t) => {
+  const replay = await openMarkedReplay(PASTED_LINES, `shell-${++sessions}`);
+  t.after(() => replay.close());
+  await replay.play();
+  const { terminal } = replay;
+  const second = "rig@rig proj % echo two";
+  // Two lines were pasted; the second one begins as the prompt does.
+  assert.deepEqual(screenText(terminal).slice(2, 4), ["rig@rig proj % echo one", second]);
+  assert.equal(cursorRow(terminal), 3);
+
+  // Only the cursor's row is left. The prompt was on the row above it.
+  terminal.clear();
+  assert.deepEqual(screenText(terminal).slice(0, 2), [second, ""]);
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+  // The next prompt is drawn again where the shell says it is.
+  await replay.feed(`\r\n\x1b]133;C;cmdline_url=echo one%0Aecho two;k=${RECORDING_KEY}\x07one\r\ntwo\r\n`);
+  await replay.feed(`\x1b]133;D;0;k=${RECORDING_KEY}\x07\x1b]133;A;v=2;sh=zsh;k=${RECORDING_KEY}\x07`);
+  await replay.feed(`rig@rig proj % \x1b]133;B;k=${RECORDING_KEY}\x07`);
+  assert.deepEqual(replacedRows(replay.sessionId), [["live", 3, 3]]);
+});
+
+test("a screen that is drawn anew as it was keeps the live prompt, and no other row becomes it", async (t) => {
+  const replay = await open(t, "z13_twoline");
+  await replay.play();
+  const { terminal } = replay;
+  const cursor = cursorRow(terminal);
+  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", cursor - 1, cursor]);
+  // tmux does this: it erases the screen and prints its rows. The shell is
+  // not asked, so it marks nothing again.
+  const rows = screenText(terminal).slice(0, cursor + 1);
+  const anew = (lines: string[]) => replay.feed(`\x1b[H\x1b[2J${lines.join("\r\n")} `);
+  await anew(rows);
+  assert.deepEqual(screenText(terminal).slice(0, cursor + 1), rows);
+  assert.deepEqual(replacedRows(replay.sessionId), [["live", cursor - 1, cursor]]);
+
+  // Drawn anew with another row below the prompt: the prompt is not where it
+  // was, and the row that reads like it one row higher is left alone.
+  await anew([...rows, "a menu"]);
+  assert.deepEqual(replacedRows(replay.sessionId), []);
 });
 
 /** What tmux does to the end-of-prompt mark: it reaches the terminal before
