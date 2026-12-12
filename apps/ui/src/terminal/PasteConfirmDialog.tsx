@@ -390,7 +390,8 @@ export function PastePreviewView({
         role="group"
         aria-label={label}
         tabIndex={0}
-        className="rounded-md border border-line bg-base px-3 py-2 font-mono text-ui text-fg"
+        // The font would join "->" into an arrow, the mark of a tab.
+        className="rounded-md border border-line bg-base px-3 py-2 font-mono text-ui text-fg [font-variant-ligatures:none]"
       >
         <div className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3">
           {preview.head.map(row)}

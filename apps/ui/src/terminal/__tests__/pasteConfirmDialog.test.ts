@@ -182,6 +182,14 @@ test("an opened line is drawn in sections, its tabs and stand-ins as in any othe
   assert.doesNotMatch(markup("x".repeat(2000)), /w-full/);
 });
 
+test("the font joins no characters: an arrow is a tab, never a dash and an angle", () => {
+  const html = markup("a->b\tc != d");
+  const [group] = html.match(/^<div role="group"[^>]*>/) ?? [];
+  assert.ok(group);
+  assert.match(group, /\[font-variant-ligatures:none\]/);
+  assert.match(textIn(html), /a-&gt;b\u2192c != d/);
+});
+
 test("text is drawn as text, never as markup", () => {
   const html = markup('<img src=x onerror="alert(1)">&amp;');
   assert.ok(html.includes("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&amp;amp;"), html);
