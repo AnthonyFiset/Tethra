@@ -91,10 +91,11 @@ it cannot show:
 Because the host is your own Mac, the rig is kept apart from what is yours.
 It lets in one key, made for it. Its sessions have a `HOME`, a `TMPDIR` and
 tmux servers of their own, in one directory, and when one turns out not to,
-nothing is run in it. It reads and writes nothing in `~/.ssh`. At the end it
-stops what it started, by process and never by name, and deletes that
-directory. (A program that asks the system where your home is, instead of
-reading `$HOME`, gets the real one. `ssh` does: do not run it in the rig.)
+nothing is run in it. It reads and writes nothing in `~/.ssh`. At the end, and
+also when you press Ctrl-C, it stops what it started, by process and never by
+name, and deletes that directory. (A program that asks the system where your
+home is, instead of reading `$HOME`, gets the real one. `ssh` does: do not run
+it in the rig.)
 
 The rig is also a host to try the app on:
 

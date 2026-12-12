@@ -22,26 +22,50 @@ if [[ $# -gt 0 ]]; then
     echo "qa-rig: no test has a name with: $*" >&2
     exit 2
   }
-else
-  echo "==> the rig: what it keeps apart, and what it leaves behind"
-  TETHRA_TEST_RIG=1 npm --prefix apps/ui test -- --filter host-rig
 fi
 
-# A rig of its own. The tests end its tmux servers, and the one of this
-# checkout may be in use with the app.
-rig="${TMPDIR:-/tmp}"
-rig="${rig%/}/rig-qa-$$"
+base="${TMPDIR:-/tmp}"
+base="${base%/}"
+# A rig of its own for the terminal tests. They end its tmux servers, and the
+# one of this checkout may be in use with the app.
+rig="$base/rig-qa-$$"
+# Where the rig's own tests have theirs, once there is such a directory.
+theirs=""
+
+# However this ends, no rig is left.
 finish() {
-  local code=$?
+  local code=$? tries marker
+  # Another Ctrl-C would leave the rest of them.
+  trap '' INT TERM HUP
   trap - EXIT
+  if [[ -n "$theirs" ]]; then
+    # When the tests were ended halfway, the script that they had called last
+    # may still be at work on a rig.
+    for ((tries = 0; tries < 300; tries++)); do
+      pgrep -f "host-rig\.sh .*--dir $theirs/" >/dev/null || break
+      sleep 0.1
+    done
+    for marker in "$theirs"/*/.tethra-host-rig; do
+      [[ ! -e "$marker" ]] || scripts/host-rig.sh down --dir "${marker%/*}" || code=1
+    done
+    rm -rf -- "$theirs"
+  fi
   # It fails when something is left of the rig, and then so does this.
-  scripts/host-rig.sh down --dir "$rig" || code=1
+  [[ ! -e "$rig" ]] || scripts/host-rig.sh down --dir "$rig" || code=1
   exit "$code"
 }
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+
+if [[ $# -eq 0 ]]; then
+  echo "==> the rig: what it keeps apart, and what it leaves behind"
+  # A short name: a tmux socket in there has to fit into 103 bytes.
+  theirs="$(mktemp -d "$base/hr-XXXXXX")"
+  # They take a minute, and more than the usual two when the Mac is busy.
+  TETHRA_TEST_RIG="$theirs" npm --prefix apps/ui test -- --filter host-rig --timeout 600
+fi
 
 echo "==> the terminal, through ssh and tmux"
 scripts/host-rig.sh up --dir "$rig"

@@ -3,7 +3,9 @@
 // directories it takes and deletes, and which processes it ends.
 //
 // The tests at the end start the Mac's sshd on 127.0.0.1. They run when
-// TETHRA_TEST_RIG=1, which scripts/qa-rig.sh sets, and not in every `npm test`.
+// TETHRA_TEST_RIG names a directory for their rigs, and not in every `npm
+// test`. scripts/qa-rig.sh names one, and takes down what is left in there when
+// these tests do not get to their end.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
@@ -28,9 +30,11 @@ const SCRIPT = path.resolve("scripts/host-rig.sh");
 const MARKER = ".tethra-host-rig";
 const noBash = spawnSync("bash", ["-c", "true"]).status === 0 ? false : "there is no bash here";
 
+const given = process.env.TETHRA_TEST_RIG || undefined;
 // Short names: a tmux socket inside a rig has to fit into 103 bytes.
-const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), "hr-")));
-after(() => rmSync(scratch, { recursive: true, force: true }));
+const scratch = realpathSync(given ?? mkdtempSync(path.join(os.tmpdir(), "hr-")));
+// Whoever gave it looks into it once more before it is deleted.
+if (given === undefined) after(() => rmSync(scratch, { recursive: true, force: true }));
 let made = 0;
 /** A directory name that nothing has used yet. */
 const freshDir = (): string => path.join(scratch, `r${++made}`);
@@ -198,8 +202,7 @@ describe("scripts/host-rig.sh", { skip: noBash }, () => {
 
 // ------------------------------------------------- with the Mac's own sshd
 
-const notAsked =
-  process.env.TETHRA_TEST_RIG === "1" ? false : "starts an sshd on this Mac: scripts/qa-rig.sh runs these";
+const notAsked = given === undefined ? "starts an sshd on this Mac: scripts/qa-rig.sh runs these" : false;
 
 interface Rig {
   dir: string;
@@ -220,9 +223,15 @@ function readEnv(text: string): Rig {
   return { dir, port: Number(port), bashPort: Number(bashPort), user, key, fingerprint };
 }
 
+/** Nothing of a rig may be left after a test, and so that is tested as well. */
+function clearAway(dir: string): void {
+  const { code, all } = rig(["down", "--dir", dir]);
+  assert.equal(code, 0, all);
+}
+
 function up(t: TestContext, dir = freshDir(), more: string[] = [], env: Record<string, string> = {}): Rig {
   // Before anything else: whatever goes wrong, the rig goes.
-  t.after(() => rig(["down", "--dir", dir]));
+  t.after(() => clearAway(dir));
   const port = FIRST_PORT === undefined ? [] : ["--port", FIRST_PORT];
   const started = rig(["up", "--dir", dir, ...port, ...more], env);
   assert.equal(started.code, 0, started.all);
@@ -433,7 +442,7 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
 
   test("an up that is interrupted takes back the sshd that it has only just started", async (t) => {
     const dir = freshDir();
-    t.after(() => rig(["down", "--dir", dir]));
+    t.after(() => clearAway(dir));
     // sshd writes its number down when it has read its key. Here it does not
     // get to that: it waits for somebody to write the key into a pipe.
     const bin = freshDir();
