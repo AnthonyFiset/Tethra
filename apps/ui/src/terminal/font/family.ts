@@ -1,6 +1,6 @@
 // Font names as CSS takes them, and the lists a terminal's text is set in.
 // Pure text work: nothing here asks a browser.
-import { DEFAULTS } from "../../lib/prefs";
+import { DEFAULTS, plainFontName } from "../../lib/prefs";
 
 /** The font that comes with the app, by the name its faces are declared under. */
 export const BUNDLED_FAMILY = DEFAULTS.fontFamily;
@@ -20,8 +20,7 @@ export const familyName = (family: string): string =>
  * field and may hold anything, so what could end the string is taken out.
  */
 export function quoteFamily(family: string): string {
-  // eslint-disable-next-line no-control-regex
-  return `"${family.replace(/["\\\u0000-\u001f\u007f]/g, "").trim()}"`;
+  return `"${plainFontName(family)}"`;
 }
 
 /**

@@ -83,6 +83,9 @@ test("a typed name is taken when the terminal can have that very font, and refus
   assert.deepEqual(findFont("JetBrains Mono", choices, mac), { family: PREFS.fontFamily.def });
   assert.deepEqual(findFont("Some Mono", choices, mac), { family: "Some Mono" }, "installed, not listed");
 
+  assert.deepEqual(findFont('"Menlo"', choices, mac), { family: "Menlo" }, "copied with its quotes");
+  assert.deepEqual(findFont('Some Mono"\\', choices, mac), { family: "Some Mono" }, "kept without them");
+
   const refusal = (name: string) => {
     const answer = findFont(name, choices, mac);
     assert.ok("refused" in answer, `${name} was taken`);
@@ -91,6 +94,7 @@ test("a typed name is taken when the terminal can have that very font, and refus
   assert.match(refusal("No Such Mono"), /^No Such Mono is not installed/);
   assert.match(refusal("Georgia"), /fixed-width/);
   assert.match(refusal("   "), /name of a font/);
+  assert.match(refusal('""'), /name of a font/);
   assert.match(refusal("monospace"), /not installed/, "a keyword is no font");
   assert.match(refusal("ui-monospace"), /not installed/, "also where it is drawn as one");
   assert.ok("refused" in findFont("Some Mono", choices, undefined), "nothing to measure in");

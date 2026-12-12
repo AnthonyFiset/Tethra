@@ -1,5 +1,6 @@
 // The fonts to choose from for the terminal, and what to say to a name that is
 // typed in. Pure: what is installed and how text is measured are passed in.
+import { plainFontName } from "../../lib/prefs";
 import { BUNDLED_FAMILY, BUNDLED_NAME, familyName } from "./family";
 import { isFixedWidth, isFontInstalled, type MeasureText } from "./installed";
 
@@ -78,7 +79,9 @@ export function findFont(
   choices: readonly FontChoice[],
   measure: MeasureText | undefined,
 ): FontAnswer {
-  const name = typed.trim();
+  // As it will be stored: a name is measured without its quotes, and is not to
+  // be kept with them.
+  const name = plainFontName(typed);
   if (name === "") return { refused: "Type the name of a font." };
   const same = (other: string) => other.toLowerCase() === name.toLowerCase();
   const known = choices.find(({ family, label }) => same(family) || same(label));
