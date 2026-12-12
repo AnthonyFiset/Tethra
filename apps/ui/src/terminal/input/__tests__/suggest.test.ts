@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { Terminal } from "@xterm/xterm";
 import type { KeyAction } from "../keymap";
 import { CommandHistory, historyOf } from "../history";
-import { suggest, takenBy } from "../suggest";
+import { hasRoom, suggest, takenBy } from "../suggest";
 
 function ran(...lines: string[]): readonly string[] {
   const history = new CommandHistory();
@@ -107,4 +107,11 @@ test("the keys that go right take all of it, and Option+Right a word", () => {
     { kind: "text", text: " " },
   ];
   for (const key of others) assert.equal(takenBy(key, rest), "", JSON.stringify(key));
+});
+
+test("there is room for a suggestion that takes two rows more than the line", () => {
+  assert.ok(hasRoom("ls", "x".repeat(118), 40));
+  assert.ok(!hasRoom("ls", "x".repeat(119), 40));
+  assert.ok(hasRoom("x".repeat(100), "x".repeat(100), 40), "the shell has the rows of the line");
+  assert.ok(!hasRoom("ls", "漢".repeat(60), 40), "each of them is two columns wide");
 });

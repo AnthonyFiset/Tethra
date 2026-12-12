@@ -1029,6 +1029,19 @@ test("only what the user's own Enter runs at a prompt is ever suggested", async 
   assert.deepEqual(keeps(local), []);
 });
 
+test("a suggestion does not cover what the last command has printed", async (t) => {
+  const short = `echo ${"x".repeat(3 * COLS - 5)}`;
+  const box = await after(t, short, `make ${"x".repeat(3 * COLS)}`);
+  await box.type("ec").answer();
+  assert.equal(box.line.view.suggestion, short.slice(2));
+  box.key("\x15").type("ma");
+  await box.settle();
+  box.has("ma", 2);
+  assert.equal(box.line.view.suggestion, "", "it takes more rows than there is room for");
+  box.key(RIGHT);
+  assert.equal(box.shell.received.slice(-5), `ma${RIGHT}`);
+});
+
 test("the one of two that was run last is suggested", async (t) => {
   const box = await after(t, "git push", "git pull", "git push");
   await box.type("git pu").answer();

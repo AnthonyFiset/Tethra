@@ -39,7 +39,7 @@ import { LinePlace, type SeenLine } from "./linePlace";
 import { asTyped, edited, type LineEdit } from "./lineText";
 import { localStep, matchLocal, type LocalCommand } from "./localCommands";
 import { outcomeOfKey, PromptLine } from "./promptLine";
-import { suggest, takenBy } from "./suggest";
+import { hasRoom, suggest, takenBy } from "./suggest";
 
 const BACKSPACE = "\x7f";
 const TO_START = "\x15";
@@ -377,6 +377,7 @@ export class SessionLine {
     if (this.typedLocal !== null || !this.atPrompt || !this.sees || !line.certain) return null;
     const { at, certain } = this.ahead;
     const rest = certain ? suggest(at.text, history.commands) : "";
+    if (!hasRoom(at.text, rest, terminal.cols)) return null;
     // What stands below the line is a menu, and the keys go through that.
     return rest !== "" && place.nothingBelow() ? { line: at.text, rest } : null;
   }

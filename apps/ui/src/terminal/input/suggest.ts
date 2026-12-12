@@ -28,6 +28,23 @@ export function suggest(line: string, commands: readonly string[]): string {
   return "";
 }
 
+/**
+ * How many rows the box may grow by for a suggestion. It grows over the
+ * terminal, and there the shell has only the line. Its own row and the room
+ * below that are behind two rows of the box, and behind more is the output of
+ * the last command, which the user may be reading while they type.
+ */
+const MOST_ROWS = 2;
+/** Characters of one unit that are drawn two columns wide, for the most part. */
+const WIDE = /[\u1100-\ud7ff\uf900-\uffef]/g;
+
+/** Whether `rest` can be shown behind `line` without hiding what the terminal shows. */
+export function hasRoom(line: string, rest: string, columns: number): boolean {
+  const rows = (text: string) =>
+    Math.max(1, Math.ceil((text.length + (text.match(WIDE)?.length ?? 0)) / columns));
+  return rows(line + rest) - rows(line) <= MOST_ROWS;
+}
+
 /** Keys that go to the right by a character, and Control+E. The end of the line has no use for them. */
 const TAKE_ALL: ReadonlySet<string> = new Set(["\x1b[C", "\x1bOC", "\x05", "\x06"]);
 const TAKE_WORD = "\x1bf";
