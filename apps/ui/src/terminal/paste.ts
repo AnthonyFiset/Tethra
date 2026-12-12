@@ -355,8 +355,17 @@ async function sendInWindows(
   // Text meant for a running program must not go on to the shell once that
   // program has ended: there, outside any paste, its lines would run. Text
   // pasted at a prompt is the shell's own, whatever it runs meanwhile.
+  //
+  // Where no shell reports its commands, a program that was told of a paste
+  // still shows that it has let go: it switches bracketed paste off. The mode
+  // itself does not tell, since a shell may have it on again at once.
+  let letGo = false;
+  const watch = ctx.terminal.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => {
+    if (wrap && params.includes(2004)) letGo = true;
+    return false;
+  });
   const programEnded = (): boolean =>
-    start.phase === "running" && ctx.prompt().commandEpoch !== start.commandEpoch;
+    letGo || (start.phase === "running" && ctx.prompt().commandEpoch !== start.commandEpoch);
 
   // Keys typed meanwhile wait, and leave in order once the paste is over.
   const release = lane.beginExclusive();
@@ -371,6 +380,14 @@ async function sendInWindows(
         // unless its terminal is gone: that is one of the ways a paste stops.
         if (!over && live() && wrap) {
           await lane.payload(new TextEncoder().encode(PASTE_END_MARKER));
+        }
+        // The user stopped the one kind; the other happened to them.
+        if (!stopped) {
+          ctx.notify({
+            key: "paste-stopped",
+            tone: "warning",
+            text: `The paste stopped after ${sizeText(done)} of ${sizeText(total)}: its program has ended.`,
+          });
         }
         return "cancelled";
       }
@@ -387,6 +404,7 @@ async function sendInWindows(
     }
     return "sent";
   } finally {
+    watch.dispose();
     port.stopSending = undefined;
     ctx.dismissNotice(PROGRESS_KEY);
     release();

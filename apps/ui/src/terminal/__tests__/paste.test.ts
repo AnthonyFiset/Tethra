@@ -895,7 +895,32 @@ test("a large paste into a running program stops when that program has ended", a
   await turns();
   assert.equal(await pasted, "cancelled");
   assert.equal(log.length, 64, "the rest is not typed at the shell's prompt, and no marker follows it there");
-  assert.deepEqual(getNotices(sessionId), []);
+  // In place of the progress: only part of the text was pasted.
+  assert.deepEqual(shown(sessionId), [
+    ["paste-stopped", "warning", "The paste stopped after 256 KB of 1.5 MB: its program has ended."],
+  ]);
+});
+
+test("a large paste stops when its program switches bracketed paste off, also where no shell reports anything", async (t) => {
+  // The shell that takes over may switch it on again for itself before the
+  // next window is due. It was never told that a paste began.
+  for (const after of ["", `${ESC}[?2004h`]) {
+    const session = bare(t);
+    const { sessionId, log } = session;
+    await output(t, session.terminal, `${ESC}[?2004h`);
+    const { pasted } = await startLarge(session);
+
+    await output(t, session.terminal, `${ESC}[?1049;2004l$ ${after}`);
+    session.release();
+    await turns();
+    assert.equal(log.length, 64, "the rest is not typed at the shell's prompt, and no marker follows it there");
+    assert.equal(await pasted, "cancelled");
+    assert.deepEqual(shown(sessionId), [
+      ["paste-stopped", "warning", "The paste stopped after 256 KB of 1.5 MB: its program has ended."],
+    ]);
+    session.dispose();
+    t.mock.timers.reset();
+  }
 });
 
 test("a large paste at the prompt goes on while the shell runs what it was given", async (t) => {
