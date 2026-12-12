@@ -282,7 +282,12 @@ mod tests {
             program: PathBuf::from("/bin/sh"),
             args: Vec::new(),
             cwd: None,
-            env: Vec::new(),
+            // An interactive sh is bash on macOS: without these it reads the
+            // history file of whoever runs the test and rewrites it on exit.
+            env: vec![
+                ("HISTFILE".to_string(), "/dev/null".to_string()),
+                ("ENV".to_string(), String::new()),
+            ],
         };
         let (mut session, mut output) = local.spawn(spec, PtySize::new(80, 24)).expect("spawn");
         session
