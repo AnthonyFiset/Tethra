@@ -6,17 +6,20 @@
 //! [`stay_unseen`] comes before the first use of AppKit. From then on this
 //! process cannot become the active application, has no Dock icon, and every
 //! window it shows is fully transparent and lets clicks through, whatever the
-//! rest of the app asks for. [`keep_painting`] makes WebKit draw all the same:
+//! rest of the app asks for. Open, save and alert panels answer "cancel" and do
+//! not come up, and the general pasteboard is one that nobody else has.
+//! [`keep_painting`] makes WebKit draw all the same:
 //! it stops drawing a page that cannot be seen.
 
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
-use block2::RcBlock;
+use block2::{Block, RcBlock};
 use objc2::ffi::NSInteger;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{class, msg_send, sel};
+use objc2_foundation::NSString;
 
 /// `NSApplicationActivationPolicyProhibited`: no Dock icon, no menu bar, and
 /// the system does not make the process the active one.
@@ -31,6 +34,17 @@ type OrderRelative = unsafe extern "C-unwind" fn(&AnyObject, Sel, NSInteger, NSI
 type SetPolicy = unsafe extern "C-unwind" fn(&AnyObject, Sel, NSInteger) -> Bool;
 type SetAlpha = unsafe extern "C-unwind" fn(&AnyObject, Sel, f64);
 type SetFlag = unsafe extern "C-unwind" fn(&AnyObject, Sel, Bool);
+type Run = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> NSInteger;
+type Answer = Block<dyn Fn(NSInteger)>;
+type Begin = unsafe extern "C-unwind" fn(&AnyObject, Sel, Option<&Answer>);
+type BeginSheet = unsafe extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject, Option<&Answer>);
+type General = unsafe extern "C-unwind" fn(&AnyClass, Sel) -> *mut AnyObject;
+type Named = unsafe extern "C-unwind" fn(&AnyClass, Sel, &NSString) -> *mut AnyObject;
+
+/// `NSModalResponseCancel`.
+const CANCEL: NSInteger = 0;
+/// `NSPasteboardNameGeneral`: what the person who sits there has copied.
+const GENERAL: &str = "Apple CFPasteboard general";
 
 /// The methods of AppKit that are replaced, as AppKit has them.
 struct Originals {
@@ -41,6 +55,7 @@ struct Originals {
     front: Order,
     front_regardless: OrderRegardless,
     relative: OrderRelative,
+    pasteboard: Named,
 }
 
 static ORIGINALS: OnceLock<Originals> = OnceLock::new();
@@ -124,6 +139,49 @@ unsafe extern "C-unwind" fn relative(
     unsafe { (originals().relative)(window, cmd, place, other) }
 }
 
+// A panel is drawn by a process of the system, which knows nothing of `fade`,
+// and it would wait for an answer that nobody gives.
+unsafe extern "C-unwind" fn cancelled(_panel: &AnyObject, _cmd: Sel) -> NSInteger {
+    CANCEL
+}
+
+unsafe extern "C-unwind" fn begin(_panel: &AnyObject, _cmd: Sel, answer: Option<&Answer>) {
+    if let Some(answer) = answer {
+        answer.call((CANCEL,));
+    }
+}
+
+unsafe extern "C-unwind" fn begin_sheet(
+    panel: &AnyObject,
+    cmd: Sel,
+    _window: *mut AnyObject,
+    answer: Option<&Answer>,
+) {
+    // SAFETY: the function above, which takes any receiver.
+    unsafe { begin(panel, cmd, answer) }
+}
+
+unsafe extern "C-unwind" fn named_pasteboard(
+    class: &AnyClass,
+    _cmd: Sel,
+    name: &NSString,
+) -> *mut AnyObject {
+    let own;
+    let name = if name.to_string() == GENERAL {
+        own = NSString::from_str(&format!("app.tethra.dev-profile.{}", std::process::id()));
+        &*own
+    } else {
+        name
+    };
+    // SAFETY: as in `set_policy`, on the class.
+    unsafe { (originals().pasteboard)(class, sel!(pasteboardWithName:), name) }
+}
+
+unsafe extern "C-unwind" fn general_pasteboard(class: &AnyClass, cmd: Sel) -> *mut AnyObject {
+    // SAFETY: the function above.
+    unsafe { named_pasteboard(class, cmd, &NSString::from_str(GENERAL)) }
+}
+
 /// The implementation of a method, or the name of what is missing.
 fn implementation(class: &AnyClass, selector: Sel) -> Result<Imp, String> {
     class
@@ -152,6 +210,8 @@ unsafe fn replace(class: &AnyClass, selector: Sel, with: Imp) -> Result<(), Stri
 pub fn stay_unseen() -> Result<(), String> {
     let app = class!(NSApplication);
     let window = class!(NSWindow);
+    // The class of the class has the methods that make an object.
+    let pasteboards = class!(NSPasteboard).metaclass();
     // SAFETY: the types are those of the AppKit headers for these selectors.
     let kept = unsafe {
         Originals {
@@ -179,6 +239,10 @@ pub fn stay_unseen() -> Result<(), String> {
             relative: std::mem::transmute::<Imp, OrderRelative>(implementation(
                 window,
                 sel!(orderWindow:relativeTo:),
+            )?),
+            pasteboard: std::mem::transmute::<Imp, Named>(implementation(
+                pasteboards,
+                sel!(pasteboardWithName:),
             )?),
         }
     };
@@ -247,6 +311,37 @@ pub fn stay_unseen() -> Result<(), String> {
             sel!(orderWindow:relativeTo:),
             std::mem::transmute::<OrderRelative, Imp>(relative),
         )?;
+        replace(
+            pasteboards,
+            sel!(pasteboardWithName:),
+            std::mem::transmute::<Named, Imp>(named_pasteboard),
+        )?;
+        replace(
+            pasteboards,
+            sel!(generalPasteboard),
+            std::mem::transmute::<General, Imp>(general_pasteboard),
+        )?;
+        // Each class of its own: the one for files to open is a kind of the one
+        // for files to save, and may have a method that the other has too.
+        for panel in [class!(NSSavePanel), class!(NSOpenPanel), class!(NSAlert)] {
+            replace(
+                panel,
+                sel!(runModal),
+                std::mem::transmute::<Run, Imp>(cancelled),
+            )?;
+            replace(
+                panel,
+                sel!(beginSheetModalForWindow:completionHandler:),
+                std::mem::transmute::<BeginSheet, Imp>(begin_sheet),
+            )?;
+        }
+        for panel in [class!(NSSavePanel), class!(NSOpenPanel)] {
+            replace(
+                panel,
+                sel!(beginWithCompletionHandler:),
+                std::mem::transmute::<Begin, Imp>(begin),
+            )?;
+        }
     }
     Ok(())
 }
@@ -386,5 +481,101 @@ pub fn snapshot_png(wk_webview: usize, done: impl FnOnce(Result<Vec<u8>, String>
         let whole: *mut AnyObject = std::ptr::null_mut();
         let _: () =
             msg_send![web, takeSnapshotWithConfiguration: whole, completionHandler: &*handler];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The class and all that are made from it, as far as they are loaded.
+    fn family(of: &AnyClass) -> Vec<&'static AnyClass> {
+        AnyClass::classes()
+            .iter()
+            .copied()
+            .filter(|class| {
+                std::iter::successors(Some(*class), |class| class.superclass())
+                    .any(|class| class == of)
+            })
+            .collect()
+    }
+
+    fn pasteboard_name(board: *mut AnyObject) -> String {
+        // SAFETY: a pasteboard that AppKit returned has a name.
+        unsafe {
+            let name: *mut NSString = msg_send![board, name];
+            (*name).to_string()
+        }
+    }
+
+    // One test: what it calls changes the whole process and works only once.
+    #[test]
+    fn no_panel_comes_up_and_the_pasteboard_is_nobody_elses() {
+        let run = sel!(runModal);
+        let begin = sel!(beginWithCompletionHandler:);
+        let begin_sheet = sel!(beginSheetModalForWindow:completionHandler:);
+        let panels = [
+            (class!(NSSavePanel), vec![run, begin, begin_sheet]),
+            (class!(NSAlert), vec![run, begin_sheet]),
+        ];
+        let mut before = Vec::new();
+        for (panel, selectors) in &panels {
+            for class in family(panel) {
+                for selector in selectors {
+                    let method = implementation(class, *selector).unwrap() as usize;
+                    before.push((class, *selector, method));
+                }
+            }
+        }
+        assert!(before.len() >= 8, "{before:?}");
+
+        stay_unseen().unwrap();
+
+        for (class, selector, method) in before {
+            let now = implementation(class, selector).unwrap() as usize;
+            assert_ne!(
+                now,
+                method,
+                "{} still has {selector}",
+                class.name().to_string_lossy()
+            );
+        }
+        // SAFETY: class methods of NSPasteboard; nothing is read or written.
+        let [general, by_name, other] = unsafe {
+            let class = class!(NSPasteboard);
+            let general = NSString::from_str("Apple CFPasteboard general");
+            let find = NSString::from_str("Apple CFPasteboard find");
+            [
+                msg_send![class, generalPasteboard],
+                msg_send![class, pasteboardWithName: &*general],
+                msg_send![class, pasteboardWithName: &*find],
+            ]
+        };
+        let own = pasteboard_name(general);
+        assert_ne!(own, "Apple CFPasteboard general");
+        assert_eq!(pasteboard_name(by_name), own);
+        assert_eq!(pasteboard_name(other), "Apple CFPasteboard find");
+    }
+
+    #[test]
+    fn who_asks_a_panel_is_told_at_once_that_it_was_cancelled() {
+        let answers = std::rc::Rc::new(Cell::new(Vec::new()));
+        let heard = std::rc::Rc::clone(&answers);
+        let answer = RcBlock::new(move |response: NSInteger| {
+            let mut all = heard.take();
+            all.push(response);
+            heard.set(all);
+        });
+        // SAFETY: the stand-ins use neither the panel nor the window.
+        unsafe {
+            let panel: objc2::rc::Retained<AnyObject> = msg_send![class!(NSObject), new];
+            let none = std::ptr::null_mut();
+            assert_eq!(cancelled(&panel, sel!(runModal)), 0);
+            begin(&panel, sel!(beginWithCompletionHandler:), Some(&answer));
+            let selector = sel!(beginSheetModalForWindow:completionHandler:);
+            begin_sheet(&panel, selector, none, Some(&answer));
+            begin_sheet(&panel, selector, none, None);
+        }
+        assert_eq!(answers.take(), [0, 0]);
     }
 }

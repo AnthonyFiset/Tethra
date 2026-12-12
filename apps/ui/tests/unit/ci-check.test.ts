@@ -274,6 +274,7 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.deepEqual(mac.calls, [
       "cargo clippy -p tethra -p terminal-metal --features tethra/dev-profile --all-targets --locked -- -D warnings",
       "cargo test -p tethra --features dev-profile --locked dev_profile",
+      "cargo test -p terminal-metal --features dev-harness --lib --locked dev_harness",
     ]);
   });
 

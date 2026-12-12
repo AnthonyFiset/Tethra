@@ -254,6 +254,7 @@ step_dev_profile() {
   fi
   cargo clippy -p tethra -p terminal-metal --features tethra/dev-profile --all-targets --locked -- -D warnings
   run_named_tests -p tethra --features dev-profile --locked dev_profile
+  run_named_tests -p terminal-metal --features dev-harness --lib --locked dev_harness
 }
 
 step_test_shells() {
