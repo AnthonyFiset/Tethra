@@ -83,6 +83,7 @@ import {
   onHostKeyPrompt,
   onHostKeyPromptOver,
   onMenuCommand,
+  onOsFileDrag,
   onSyncCompleted,
   onTerminalEvent,
   onTunnelChanged,
@@ -151,7 +152,7 @@ import {
 import { lookInto, seemsToRun } from "./sessions/paneLook";
 import type { Place } from "./terminal/sessionQuestion";
 import { displaySafe } from "./terminal/pure/displaySafe";
-import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
+import { personActed, startActivityHeartbeat } from "./sessions/activityHeartbeat";
 import { startConnectionNudge } from "./sessions/connectionNudge";
 import { HostKeyPrompts } from "./sessions/hostKeyPrompts";
 import { type PaneActionId, paneDot } from "./sessions/paneStatus";
@@ -357,7 +358,16 @@ export default function App(): React.JSX.Element {
 
   // The vault's idle lock counts from the last key press, click, scroll or
   // paste in any window, typing in a terminal included.
-  useEffect(() => startActivityHeartbeat(window), []);
+  useEffect(() => {
+    const stop = startActivityHeartbeat(window);
+    const drags = onOsFileDrag(({ type }) => {
+      if (type !== "leave") personActed();
+    });
+    return () => {
+      stop();
+      void drags.then((end) => end()).catch(() => undefined);
+    };
+  }, []);
 
   if (bootError) {
     return (
@@ -1673,6 +1683,7 @@ function Workspace({
       // currently focused window (either WKWebView or a native Metal NSView
       // inside this window) should act on Copy/Paste, Close Tab, etc.
       if (!document.hasFocus() && !isNativeMetalFocusedInWindow()) return;
+      personActed();
       if (!commandEcho.current.accept(commandId, "menu", performance.now())) return;
       menuHandlerRef.current(commandId);
     }).then((fn) => {
@@ -2358,6 +2369,7 @@ function Workspace({
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     void onAgentNotificationAction((runningSessionId) => {
+      personActed();
       const session = runningSessionsRef.current.find(
         (s) => s.id === runningSessionId,
       );

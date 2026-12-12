@@ -1,8 +1,9 @@
 // Tells the vault when a person is using this window, so that its idle lock
-// counts from the last key press, click, scroll or paste rather than from the
-// last time a host was opened.
+// counts from the last thing they did rather than from the last time a host was
+// opened.
 //
-// Only events the browser marks as trusted count. Nothing a program can cause
+// Only events the browser marks as trusted count, and what the system itself
+// passes on from a person (`personActed`). Nothing a program can cause
 // does: not terminal output, not the answers a terminal writes on its own
 // (cursor position, device attributes, focus and mouse reports), not an event
 // dispatched by script. If those counted, a remote program that prints a query
@@ -16,8 +17,35 @@ import { vaultNoteActivity } from "../lib/ipc";
  */
 export const ACTIVITY_REPORT_INTERVAL_MS = 15_000;
 
-/** What a person does to a window. Moving the pointer is not on the list. */
-export const ACTIVITY_EVENTS = ["keydown", "pointerdown", "wheel", "paste"] as const;
+/**
+ * What a person does to a window. Moving the pointer is not on the list.
+ *
+ * The last four come without any of the first four. Dictation, the character
+ * viewer and an input method that has the keys to itself put text in with no
+ * key press; VoiceOver and other helpers press a button with nothing but a
+ * click; and something is dropped with the press long ago or in another app.
+ */
+export const ACTIVITY_EVENTS = [
+  "keydown",
+  "pointerdown",
+  "wheel",
+  "paste",
+  "beforeinput",
+  "compositionupdate",
+  "click",
+  "drop",
+] as const;
+
+const beating = new Set<() => void>();
+
+/**
+ * A person has done something that comes from the system, and not as an event
+ * of the page: chosen from the menu bar, clicked a notification, dragged files
+ * over the window. Never call it for what a program can cause.
+ */
+export function personActed(): void {
+  for (const note of beating) note();
+}
 
 /** The part of `window` the heartbeat uses. */
 export interface ActivitySource {
@@ -52,7 +80,10 @@ export function startActivityHeartbeat(
   let lastReport = Number.NEGATIVE_INFINITY;
 
   const onEvent = (event: Event): void => {
-    if (!event.isTrusted) return;
+    if (event.isTrusted) note();
+  };
+
+  const note = (): void => {
     const at = now();
     if (at - lastReport < ACTIVITY_REPORT_INTERVAL_MS) return;
     lastReport = at;
@@ -70,7 +101,9 @@ export function startActivityHeartbeat(
   // cancels anything and must not hold up scrolling.
   const options = { capture: true, passive: true } as const;
   for (const type of ACTIVITY_EVENTS) source.addEventListener(type, onEvent, options);
+  beating.add(note);
   return () => {
+    beating.delete(note);
     for (const type of ACTIVITY_EVENTS) source.removeEventListener(type, onEvent, options);
   };
 }
