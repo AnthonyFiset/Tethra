@@ -159,6 +159,7 @@ import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
 import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
 import { focusSessionInputAfterEvent } from "./terminal/input/focus";
+import { setSessionMultiplexed } from "./terminal/paste";
 import {
   type LayoutNode,
   leaf,
@@ -715,6 +716,9 @@ function Workspace({
     for (const tab of transfer.tabs) {
       if (tab.kind === "terminal" || tab.kind === "local") {
         wireTerminal(tab.sessionId);
+        if ((tab as Tab).muxName || tab.projectId) {
+          setSessionMultiplexed(tab.sessionId, true);
+        }
         void attachOutput(
           tab.sessionId,
           tab.kind === "local" ? "Local shell closed." : "Connection closed.",
@@ -1588,6 +1592,8 @@ function Workspace({
       );
       const sessionId = opened.sessionId;
       wireTerminal(sessionId, nativeOpts.nativeEngine);
+      // tmux keeps bracketed paste on for this terminal, whatever its pane wants.
+      setSessionMultiplexed(sessionId, true);
       if (opts?.muxName && getTerminalBlocksUi()) {
         // Reattach (restore/reconnect): tmux redraws the screen and replays no
         // shell mark, so the host is asked what the pane is doing. Nothing is
@@ -1806,6 +1812,8 @@ function Workspace({
       }
 
       wireTerminal(sessionId, nativeOpts.nativeEngine);
+      // The launch script starts a persistent agent inside tmux or zellij.
+      if (agent?.persistent && muxOnHost) setSessionMultiplexed(sessionId, true);
       await attachOutput(sessionId, "Connection closed.", {
         restoreProjectId: project.id,
       });
