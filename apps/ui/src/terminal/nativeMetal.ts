@@ -52,6 +52,7 @@ import {
 import { currentTerminalFont } from "./font";
 import { currentPalette, onPaletteChange, type TerminalPalette } from "./theme";
 import type { TerminalEngineCallbacks } from "./engine";
+import { installNotices, pushNotice } from "./notices";
 
 interface NativeSessionRecord {
   callbacks: TerminalEngineCallbacks;
@@ -61,6 +62,10 @@ interface NativeSessionRecord {
   attached: boolean;
   cwd?: string;
   gitBranch?: string;
+  /** The user was told that this terminal is no longer drawn. */
+  faultSaid?: boolean;
+  /** Takes the terminal's notices away. */
+  endNotices?: () => void;
 }
 
 const nativeSessions = new Map<string, NativeSessionRecord>();
@@ -401,11 +406,19 @@ export function registerNativeMetalSession(
     existing.callbacks = callbacks;
     return;
   }
-  nativeSessions.set(sessionId, {
+  const rec: NativeSessionRecord = {
     callbacks,
     visible: false,
     topInsetPx: 0,
     attached: false,
+  };
+  nativeSessions.set(sessionId, rec);
+  // What is said of a terminal is dropped unless it may have notices.
+  installNotices({
+    sessionId,
+    onDispose: (notices) => {
+      rec.endNotices = () => notices.dispose();
+    },
   });
   ensureGlobalEventListener();
   ensurePortalOcclusionObserver();
@@ -656,7 +669,10 @@ export function disposeNativeMetalSession(sessionId: string): void {
   if (focusedNativeSessionId === sessionId) {
     focusedNativeSessionId = null;
   }
-  if (!nativeSessions.delete(sessionId)) return;
+  const rec = nativeSessions.get(sessionId);
+  if (!rec) return;
+  nativeSessions.delete(sessionId);
+  rec.endNotices?.();
   searchListeners.delete(sessionId);
   void nativeTerminalDispose(sessionId).catch(() => undefined);
 }
@@ -762,6 +778,20 @@ export function handleNativeTerminalEvent(
         rec.gitBranch = event.branch;
         rec.callbacks.onGitBranch?.(event.branch);
       }
+      break;
+    case "renderFault":
+      // The engine tries again when the pane or the font changes, and says so
+      // each time it gives up. Once is enough.
+      if (!rec || rec.faultSaid) break;
+      rec.faultSaid = true;
+      console.warn("[tethra:metal] a terminal is no longer drawn", event.sessionId);
+      pushNotice({
+        sessionId: event.sessionId,
+        key: "render-fault",
+        tone: "warning",
+        text: "This terminal can no longer be drawn. Its program is still running. Resize the window to try again, or open a new tab.",
+        ttlMs: 20_000,
+      });
       break;
     case "action":
       // Every window hears every event, and an action works on the tab that
