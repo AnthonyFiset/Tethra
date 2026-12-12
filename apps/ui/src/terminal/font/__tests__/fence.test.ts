@@ -112,6 +112,7 @@ function openTerminal() {
   const terminal = {
     element: {
       querySelector: (selector: string) => (renderer.rows && selector === ".xterm-rows" ? {} : null),
+      querySelectorAll: () => [],
     },
     options: {},
     registerDecoration: () => undefined,

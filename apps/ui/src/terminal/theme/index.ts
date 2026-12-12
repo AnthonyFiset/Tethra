@@ -73,9 +73,10 @@ export function applyAppearanceToDocument(): void {
 
 /**
  * Keep `terminal` on the theme in use, now and whenever the choice changes,
- * and its right-to-left text between the lines drawn around it. Call it once
- * the terminal is open; call the returned function when the terminal is
- * disposed. Attaching the same terminal again is harmless.
+ * its right-to-left text between the lines drawn around it, and its boxes as
+ * wide as the text in them. Call it once the terminal is open; call the
+ * returned function when the terminal is disposed. Attaching the same terminal
+ * again is harmless.
  */
 export function attachTerminalAppearance(terminal: Terminal): () => void {
   return appearance.attach(terminal);
