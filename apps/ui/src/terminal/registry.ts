@@ -54,12 +54,14 @@ import {
   getNativeMetalCwd,
   getNativeMetalGitBranch,
   isNativeMetalSession,
+  nativeCellsIn,
   onNativeSearchResults,
   resetNativeMetalSession,
   searchNativeMetalSession,
   syncNativeMetalFrame,
 } from "./nativeMetal";
 import { applyPromptEvent, type PromptEvent } from "./promptState";
+import { cellsIn, type Cells } from "./pure/cellsIn";
 import { cleanCopiedText } from "./pure/copyText";
 import {
   SCROLLBACK_LINE_CAP,
@@ -74,6 +76,7 @@ import {
 } from "./sessionPlace";
 import { createOutputFlow, type OutputFlow } from "./outputFlow";
 import { sizeText } from "./pure/sizeText";
+import { pixels } from "./sizeReports";
 import { createSizeHold, type Handover, type SizeHold } from "./sizeHold";
 import { SyncClearFilter } from "./syncFilter";
 import { widthsOpened } from "./unicode";
@@ -813,6 +816,38 @@ export function attachTerminal(
   } catch {
     // ignore
   }
+}
+
+/** What the fit addon leaves free for a scrollbar unless it is told otherwise. */
+const SCROLLBAR_ROOM = 14;
+
+/**
+ * The size that the terminal of a pane will have, asked before there is one.
+ * The pane is on the page already. A shell that starts with another width
+ * draws its first prompt for that width, and in a narrower pane zsh leaves a
+ * "%" in the first row that nobody has printed.
+ *
+ * Every terminal has the same font and the same margins, so any other one
+ * tells how large a cell is. Null when there is none, or when the pane is not
+ * laid out.
+ */
+export function sizeForPane(id: string, native: boolean): Cells | null {
+  const surface = document.querySelector(`[data-terminal-surface][data-session-id="${CSS.escape(id)}"]`);
+  const room = surface?.firstElementChild;
+  if (!(room instanceof HTMLElement)) return null;
+  if (native) return nativeCellsIn(room);
+  for (const { terminal } of terminals.values()) {
+    const cell = pixels(terminal)?.cell;
+    if (!cell || !terminal.element) continue;
+    const { paddingTop, paddingRight, paddingBottom, paddingLeft } = getComputedStyle(terminal.element);
+    const sum = (...sides: string[]) => sides.reduce((all, side) => all + Number.parseInt(side, 10), 0);
+    const margin = {
+      width: sum(paddingLeft, paddingRight) + SCROLLBAR_ROOM,
+      height: sum(paddingTop, paddingBottom),
+    };
+    return cellsIn(room.getBoundingClientRect(), margin, cell);
+  }
+  return null;
 }
 
 export function fitTerminal(sessionId: string): void {

@@ -136,6 +136,18 @@ test("what is opened again within the ten seconds is the tab that was closed", (
   assert.match(app, /\n    hidden: \(\{ projectId, sessionId \}\) => \{\s*if \(projectId && sessionId\) void persistProjectScrollback\(sessionId, projectId\);/);
 });
 
+test("an unlock leads back to the tab that the lock came down on, if that is still there", () => {
+  const effect = app.slice(app.indexOf("const tabAtLock = useRef"));
+  const [locked, unlocked] = effect.split("} else {");
+  assert.match(locked, /tabAtLock\.current = appMode === "workspace" \? store\.getState\(\)\.active : undefined;[^]*store\.dispatch\(\{ t: "lock" \}\);/);
+  assert.match(unlocked, /active !== undefined && active === tabAtLock\.current;\s*if \(back \|\| [^)]*\(\) === "workspace"\) setAppMode\("workspace"\);/);
+});
+
+test("a shell starts with the size its pane has, where that can be told", () => {
+  const open = app.slice(app.indexOf("async function openSession("));
+  assert.match(open, /paneSizes\.current\.get\(pane\.id\) \?\? sizeForPane\(pane\.id, native\) \?\? readLastPtySize\(\)/);
+});
+
 test("a question about a tab goes away with a lock and with its window, unanswered", () => {
   const lock = app.slice(app.indexOf('store.dispatch({ t: "lock" })'));
   assert.match(lock.slice(0, lock.indexOf("} else {")), /closer\.cancel\(\);\s*setSessionsHost\(undefined\);/);

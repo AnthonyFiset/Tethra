@@ -51,8 +51,23 @@ function change(update: (known: KnownSession[]) => KnownSession[]): void {
   for (const listener of [...listeners]) listener();
 }
 
+/** Hosts that have said that they have no tmux. A shell there ends with its tab. */
+const withoutTmux = new Set<string>();
+
+export const lacksTmux = (hostId: string): boolean => withoutTmux.has(hostId);
+
+/** The host has said whether it has tmux. */
+export function noteTmux(hostId: string, has: boolean): void {
+  if (has === !withoutTmux.has(hostId)) return;
+  if (has) withoutTmux.delete(hostId);
+  else withoutTmux.add(hostId);
+  if (!has) replaceKnown(hostId, []);
+  for (const listener of [...listeners]) listener();
+}
+
 /** A tab is connected to the session. */
 export function noteKnown(hostId: string, name: string): void {
+  if (withoutTmux.has(hostId)) return;
   change((known) =>
     known.some((entry) => entry.name === name) ? known : [...known, { hostId, name }],
   );

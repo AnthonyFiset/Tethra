@@ -142,6 +142,7 @@ import {
   forgetKnown,
   knownSnapshot,
   noteKnown,
+  noteTmux,
   parseKnown,
   replaceKnown,
   subscribeKnown,
@@ -189,6 +190,7 @@ import {
   resetTerminal,
   restoreProjectScrollback,
   selectAllInTerminal,
+  sizeForPane,
   writeTerminal,
   writeTerminalMessage,
   zoomTerminal,
@@ -744,8 +746,10 @@ function Workspace({
     };
   }, [status.unlocked]);
 
+  const tabAtLock = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!status.unlocked) {
+      tabAtLock.current = appMode === "workspace" ? store.getState().active : undefined;
       // Local shells live on behind the lock screen. Their tabs stay, and so
       // do their terminals: nothing would give them new ones.
       store.dispatch({ t: "lock" });
@@ -763,10 +767,13 @@ function Workspace({
       setDrawerOpen(false);
     } else {
       void vaultSetIdleLockSecs(getIdleLockSecs()).catch(() => undefined);
-      if (getLandingPref() === "workspace") {
-        setAppMode("workspace");
-      }
+      // Back to the tab the lock came down on, if it is still there.
+      const { active } = store.getState();
+      const back = active !== undefined && active === tabAtLock.current;
+      if (back || getLandingPref() === "workspace") setAppMode("workspace");
     }
+    // Only a change of the lock is of interest, whatever the mode is then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status.unlocked, store, hostKeyPrompts, closer]);
 
   // Without a tab there is nothing to see but the launcher. Sessions that
@@ -1826,9 +1833,10 @@ function Workspace({
 
   async function openSession(pane: Pane): Promise<Opened> {
     const t0 = performance.now();
-    const size = paneSizes.current.get(pane.id) ?? readLastPtySize();
     let nativeOpts = await resolveNativeOpenOpts();
     let native = nativeOpts.nativeEngine;
+    const size =
+      paneSizes.current.get(pane.id) ?? sizeForPane(pane.id, native) ?? readLastPtySize();
     if (pane.projectId) return openProjectSession(pane, size, nativeOpts);
     if (pane.kind === "local") {
       const sessionId = await openLocalTerminal(size.cols, size.rows, undefined, nativeOpts);
@@ -2039,6 +2047,8 @@ function Workspace({
   ): Promise<void> {
     try {
       const probe = await probeHostTools(hostId, agentCommands);
+      // An answer that was cut short names no system either.
+      if (hostId !== undefined && probe.uname) noteTmux(hostId, probe.hasTmux);
       if (shouldShowToolsHint(probe)) {
         setMuxHint({ probe, sessionId });
       }

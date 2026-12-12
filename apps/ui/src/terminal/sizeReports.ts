@@ -33,7 +33,7 @@ interface Size {
 }
 
 /** What xterm has measured; nothing before it has been drawn. */
-function pixels(terminal: Terminal): { canvas: Size; cell: Size } | undefined {
+export function pixels(terminal: Terminal): { canvas: Size; cell: Size } | undefined {
   const css = (
     terminal as unknown as {
       _core?: { _renderService?: { dimensions?: { css?: { canvas: Size; cell: Size } } } };

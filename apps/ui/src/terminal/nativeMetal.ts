@@ -53,6 +53,7 @@ import { currentTerminalFont } from "./font";
 import { currentPalette, onPaletteChange, type TerminalPalette } from "./theme";
 import type { TerminalEngineCallbacks } from "./engine";
 import { installNotices, pushNotice } from "./notices";
+import { cellsLike, type Box, type Cells } from "./pure/cellsIn";
 
 interface NativeSessionRecord {
   callbacks: TerminalEngineCallbacks;
@@ -60,6 +61,8 @@ interface NativeSessionRecord {
   visible: boolean;
   topInsetPx: number;
   attached: boolean;
+  /** The frame it has, and what the engine made of it. */
+  fitted?: Box & Cells;
   cwd?: string;
   gitBranch?: string;
   /** The user was told that this terminal is no longer drawn. */
@@ -447,12 +450,33 @@ export function attachNativeMetalSession(
   void nativeTerminalAttach(sessionId, rect, visible)
     .then(([cols, rows]) => {
       if (cols >= 2 && rows >= 1) {
+        noteFitted(rec, cols, rows);
         rec.callbacks.onResize(cols, rows);
       }
     })
     .catch((err) => {
       console.warn("[tethra:metal] attach failed", err);
     });
+}
+
+function noteFitted(rec: NativeSessionRecord, cols: number, rows: number): void {
+  if (!rec.container || !rec.visible) return;
+  const { width, height } = measureRect(rec.container, rec.topInsetPx);
+  rec.fitted = { width, height, cols, rows };
+}
+
+/** What the engine keeps free around its cells: crates/terminal-metal/src/geometry.rs. */
+const MARGIN: Box = { width: 2 * 10, height: 2 * 8 };
+
+/**
+ * The size that a native terminal will have in `container`, or a little less,
+ * asked before there is one. Null while no other one tells.
+ */
+export function nativeCellsIn(container: HTMLElement): Cells | null {
+  for (const { fitted } of nativeSessions.values()) {
+    if (fitted) return cellsLike(measureRect(container, 0), MARGIN, fitted);
+  }
+  return null;
 }
 
 /** What a frame sync sends to the native side. */
@@ -772,7 +796,9 @@ export function handleNativeTerminalEvent(
       }
       break;
     case "resized":
-      rec?.callbacks.onResize(event.cols, event.rows);
+      if (!rec) break;
+      noteFitted(rec, event.cols, event.rows);
+      rec.callbacks.onResize(event.cols, event.rows);
       break;
     case "cwd":
       if (rec) {

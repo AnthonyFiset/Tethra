@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { SessionContextBar } from "./SessionContextBar";
 import type { HostSummaryDto } from "../lib/ipc";
 import {
@@ -13,6 +13,7 @@ import {
 import { settleSessionFocus } from "../terminal/input/focus";
 import { isNativeMetalSession } from "../terminal/nativeMetal";
 import { placeToShow } from "../terminal/sessionPlace";
+import { lacksTmux, subscribeKnown } from "../sessions/keptSessions";
 import { PaneNoticeView, usePaneNotice } from "../sessions/PaneNoticeView";
 import type { PaneActionId } from "../sessions/paneStatus";
 import type { PaneView } from "../sessions/paneView";
@@ -82,9 +83,10 @@ export function SessionView({
       : status.s === "waiting"
         ? "reconnecting"
         : "closed";
+  const noTmux = useSyncExternalStore(subscribeKnown, () => lacksTmux(of.hostId));
   const metaParts: string[] = [];
   if (isNativeMetalSession(sessionId)) metaParts.push("Metal");
-  if (connected && (of.muxName || of.keepsSession)) metaParts.push("tmux");
+  if (connected && (of.muxName || of.keepsSession) && !noTmux) metaParts.push("tmux");
   if (sessionStartedAt) {
     metaParts.push(`up ${formatUptime(sessionStartedAt)}`);
   }
