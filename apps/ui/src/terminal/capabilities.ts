@@ -59,7 +59,7 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
 
   // The command editor
   promptCaretStyle: true,
-  inputSuggestions: false,
+  inputSuggestions: true,
   inputCompletionMenu: false,
 
   // Tabs and sessions
