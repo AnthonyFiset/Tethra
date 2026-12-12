@@ -255,6 +255,9 @@ step_dev_profile() {
   cargo clippy -p tethra -p terminal-metal --features tethra/dev-profile --all-targets --locked -- -D warnings
   run_named_tests -p tethra --features dev-profile --locked dev_profile
   run_named_tests -p terminal-metal --features dev-harness --lib --locked dev_harness
+  # The search of a release has to find in this build what it looks for there.
+  cargo build -p tethra --bin tethra --features dev-profile --locked
+  node scripts/check-release.mjs --harness "${CARGO_TARGET_DIR:-target}/debug"
 }
 
 step_test_shells() {

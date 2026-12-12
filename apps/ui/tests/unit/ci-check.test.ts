@@ -275,6 +275,8 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
       "cargo clippy -p tethra -p terminal-metal --features tethra/dev-profile --all-targets --locked -- -D warnings",
       "cargo test -p tethra --features dev-profile --locked dev_profile",
       "cargo test -p terminal-metal --features dev-harness --lib --locked dev_harness",
+      "cargo build -p tethra --bin tethra --features dev-profile --locked",
+      "node scripts/check-release.mjs --harness target/debug",
     ]);
   });
 
@@ -651,6 +653,15 @@ function workflowProblems(text: string, gateSteps: string[]): string[] {
 }
 
 describe(".github/workflows/release.yml", () => {
+  test("a release is built without debug assertions, which would bring the test harness in, and can catch a panic", () => {
+    // Cargo reads profiles from these two places; a crate's own are ignored.
+    const settings = ["Cargo.toml", ".cargo/config.toml"].map((file) => (existsSync(file) ? readFileSync(file, "utf8") : "")).join("\n");
+    assert.doesNotMatch(settings, /^\s*(?:profile\S*\.)?debug-assertions\s*=\s*true/m);
+    assert.doesNotMatch(settings, /^\s*(?:profile\S*\.)?panic\s*=\s*"abort"/m);
+    const release = readFileSync(".github/workflows/release.yml", "utf8");
+    assert.doesNotMatch(release, /--debug\b|DEBUG_ASSERTIONS|dev-profile/);
+  });
+
   test("the app that was built is searched for the test harness, before the release is made public", () => {
     const text = readFileSync(".github/workflows/release.yml", "utf8");
     const publish = workflowJobs(text).get("publish");

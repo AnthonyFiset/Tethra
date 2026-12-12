@@ -57,6 +57,27 @@ test("the bridge in a script that ships is found, and the test profile in the ap
   assert.match(app.stdout, /^FAIL: target\/release\/tethra has "TETHRA_DEV_PROFILE_DIR"/m);
 });
 
+test("the build for tests has to have every trace, or the search is blind", (t) => {
+  const { check, write, program } = repository(t);
+  const traces = [
+    "TETHRA_DEV_PROFILE_DIR",
+    ".tethra-dev-profile",
+    "vault-password",
+    "_setWindowOcclusionDetectionEnabled",
+    "takeSnapshotWithConfiguration",
+  ];
+  write("target/debug/tethra", program(traces.join("\0")));
+  assert.equal(check("--harness", "target/debug").status, 0, check("--harness", "target/debug").stdout);
+  for (const missing of traces) {
+    write("target/debug/tethra", program(traces.filter((text) => text !== missing).join("\0")));
+    const { status, stdout } = check("--harness", "target/debug");
+    assert.equal(status, 1, stdout);
+    assert.ok(stdout.includes(`"${missing}" is not in it`), stdout);
+  }
+  assert.equal(check("--harness", "target/nowhere").status, 1);
+  assert.equal(check("--harness").status, 1);
+});
+
 test("what could not be looked at does not pass", (t) => {
   const { root, check, write } = repository(t);
   assert.match(check("target/debug").stdout, /^FAIL: no app in target\/debug$/m);

@@ -4,6 +4,11 @@
 //   node scripts/check-release.mjs          the built frontend, apps/ui/dist
 //   node scripts/check-release.mjs DIR      and the app that cargo wrote into
 //                                           DIR, such as target/release
+//   node scripts/check-release.mjs --harness DIR
+//                                           that the app in DIR, a build with
+//                                           the feature dev-profile, has all of
+//                                           it: what is not found there would
+//                                           not be found in a release either
 //
 // A development build runs whatever its driver sends it, and the build for
 // tests leaves the keychain alone and hides its windows. Conditions at compile
@@ -54,21 +59,37 @@ function search(file, traces) {
   }
 }
 
+const appIn = (directory) =>
+  ["tethra", "tethra.exe"].map((name) => path.join(directory, name)).find((file) => existsSync(path.resolve(REPO, file)));
+
+function finish(verdict) {
+  for (const problem of problems) console.log(`FAIL: ${problem}`);
+  if (problems.length === 0) console.log(`check-release: ${verdict}`);
+  process.exit(problems.length === 0 ? 0 : 1);
+}
+
+const args = process.argv.slice(2);
+if (args[0] === "--harness") {
+  const app = args[1] !== undefined && appIn(args[1]);
+  const content = app ? readFileSync(path.resolve(REPO, app)) : undefined;
+  if (!content) problems.push(`no app in ${args[1]}`);
+  for (const [text, source] of content ? inApp : []) {
+    if (!content.includes(text)) problems.push(`${app} was built with ${source}, and ${JSON.stringify(text)} is not in it: this check is blind`);
+  }
+  finish(`the app in ${args[1]} has every trace of the test harness`);
+}
+
 const scripts = existsSync(path.join(REPO, DIST))
   ? readdirSync(path.join(REPO, DIST), { recursive: true, encoding: "utf8" }).filter((file) => /\.(html|js)$/.test(file))
   : [];
 if (!scripts.some((file) => file.endsWith(".js"))) problems.push(`no script in ${DIST}: build the frontend first`);
 for (const file of scripts) search(path.join(DIST, file), inFrontend);
 
-const directory = process.argv[2];
+const [directory] = args;
 if (directory !== undefined) {
-  const app = ["tethra", "tethra.exe"].map((name) => path.join(directory, name)).find((file) => existsSync(path.resolve(REPO, file)));
+  const app = appIn(directory);
   if (app) search(app, inApp);
   else problems.push(`no app in ${directory}`);
 }
 
-for (const problem of problems) console.log(`FAIL: ${problem}`);
-if (problems.length === 0) {
-  console.log(`check-release: nothing of the test harness in ${directory === undefined ? DIST : `${DIST} and in ${directory}`}`);
-}
-process.exit(problems.length === 0 ? 0 : 1);
+finish(`nothing of the test harness in ${directory === undefined ? DIST : `${DIST} and in ${directory}`}`);
