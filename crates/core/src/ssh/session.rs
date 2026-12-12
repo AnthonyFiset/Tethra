@@ -426,10 +426,8 @@ fn attach_command(name: &str, former: Option<MuxClient>) -> String {
 /// The command for a tab in the tmux session `name`: `script`, after it has told
 /// which client this is and has ended the `former` one.
 fn in_tmux(name: &str, former: Option<MuxClient>, script: &str) -> String {
-    let ends = former.map_or_else(String::new, |former| {
-        format!("{PATH_PRELUDE}{}", former.end_script(name))
-    });
-    crate::terminal::stage0_encode(&format!("{TELL_CLIENT}{ends}{script}"))
+    let ends = former.map_or_else(String::new, |former| former.end_script(name));
+    crate::terminal::stage0_encode(&format!("{PATH_PRELUDE}{TELL_CLIENT}{ends}{script}"))
 }
 
 /// What a terminal on a host is opened for.

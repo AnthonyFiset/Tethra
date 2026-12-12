@@ -32,9 +32,10 @@ const LONGEST: usize = BEGIN.len() + 22;
 /// comes after this many bytes is the command's own output.
 const LOOKED_AT: usize = 16 * 1024;
 
-/// Tells [`ClientInOutput`] who this is.
-pub(super) const TELL_CLIENT: &str =
-    "printf '\\033]7701;tethra-client;%s.%s\\007' \"$$\" \"$PPID\"\n";
+/// Tells [`ClientInOutput`] who this is, where there is a tmux to be a client of.
+/// `tmux` is on the `PATH` by then, if it is there.
+pub(super) const TELL_CLIENT: &str = "command -v tmux >/dev/null 2>&1 && \
+     printf '\\033]7701;tethra-client;%s.%s\\007' \"$$\" \"$PPID\"\n";
 
 /// The parent of a process, as a function for `sh`.
 pub const PARENT_OF: &str = r#"_parent() {
@@ -213,6 +214,26 @@ mod tests {
         assert_eq!(through(&[&long, late]), ([&long, late].concat(), None));
         let mut none = ClientInOutput::new(false);
         assert_eq!(none.take(Bytes::from_static(late)).0, late);
+    }
+
+    /// What runs there is a shell of its own then, which ends with its
+    /// connection: nobody may take it for a client that comes and goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_host_without_tmux_has_no_client() {
+        let said = |tmux: &str| {
+            let script = TELL_CLIENT.replace("tmux", tmux) + "echo begins";
+            let shell = std::process::Command::new("/bin/sh");
+            let ran = { shell }.args(["-c", &script]).output().expect("a shell");
+            through(&[&ran.stdout])
+        };
+        // Something that is there on every computer stands in for it.
+        let (out, client) = said("ls");
+        assert_eq!(
+            (out.as_slice(), client.is_some()),
+            (b"begins\n".as_slice(), true)
+        );
+        assert_eq!(said("no-such-program"), (b"begins\n".to_vec(), None));
     }
 
     #[test]

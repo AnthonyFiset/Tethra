@@ -9,9 +9,11 @@ import {
   type RevivalFacts,
   type WindowRecord,
   dropRecords,
+  leftOver,
   parseRecord,
   readRecords,
   revive,
+  startsIn,
   workspaceRecord,
   writeRecord,
 } from "../workspaceRecord";
@@ -233,4 +235,80 @@ test("a shell that has ended is not noted", () => {
   });
   assert.equal(ws.panes.b.status.s, "ended");
   assert.deepEqual(parseRecord(write(ws))!.panes.map(({ id }) => id), ["a", "c", "d"]);
+});
+
+test("a tab that was opened before the notes were read keeps its session", () => {
+  const open = (sessionId?: string): WorkspaceState => {
+    const pane = { id: "new", kind: "local" as const, hostId: "local", title: "x" };
+    const ws = tabsReducer(emptyWorkspace, { t: "openTab", tabId: "t9", at: 1, pane });
+    if (!sessionId) return ws;
+    return tabsReducer(ws, { t: "opened", id: "new", gen: 1, at: 1, sessionId, facts: {} });
+  };
+  const there = [session("mine", { kind: "local" }), session("old", { kind: "local" })];
+  const { unclaimed } = revive([], facts(there));
+  const left = (ws: WorkspaceState): string[] => leftOver(unclaimed, ws).map(({ id }) => id);
+  assert.deepEqual(left(emptyWorkspace), ["mine", "old"]);
+  assert.deepEqual(left(open("mine")), ["old"]);
+  // It may be any of them, so none is closed.
+  assert.deepEqual(left(open()), []);
+  // A tab that was closed a moment ago can still come back.
+  const closed = tabsReducer(open("mine"), { t: "closePanes", ids: ["new"], undo: { id: "u", until: 9, verdicts: {} } });
+  assert.equal(closed.closed?.length, 1);
+  assert.deepEqual(left(closed), ["old"]);
+});
+
+test("only a shell on this computer begins where it was", () => {
+  const { a, b, c, d } = workspace().panes;
+  const told = (): string => "/told";
+  assert.deepEqual([a, b, c, d].map((pane) => startsIn(pane, told)), [undefined, "/told", undefined, undefined]);
+  const before = { ...b, startIn: "/before" };
+  assert.equal(startsIn(before, () => undefined), "/before", "its shell has not said anything in this window yet");
+  assert.equal(startsIn({ ...before, projectId: "p1" }, told), undefined);
+});
+
+test("a tab in the notes of two windows, changed in one of them, gives no two tabs of one name", () => {
+  // The old window ended before it had noted that the tab had gone.
+  const before = workspace();
+  const pane = { id: "z", kind: "terminal" as const, hostId: "h1", title: "x", muxName: "tethra-z" };
+  const after = tabsReducer(before, { t: "splitPane", besideId: "a", orientation: "vertical", splitId: "sp9", at: 2, pane });
+  const records = [write(before), write(after)].map((note) => parseRecord(note)!);
+  const { tabs: found, panes, active } = revive(records, facts());
+  const { tabs } = tabsReducer(emptyWorkspace, { t: "adopt", tabs: found, panes, active });
+  assert.equal(new Set(tabs.map(({ id }) => id)).size, tabs.length);
+  const placed = tabs.flatMap((tab) => collectSessionIds(tab.layout));
+  assert.deepEqual([...placed].sort(), panes.map(({ id }) => id).sort());
+  assert.equal(new Set(placed).size, placed.length);
+});
+
+test("a note that is broken anywhere is read without a fault", () => {
+  const whole = JSON.parse(write(workspace())) as object;
+  const odd: unknown[] = [null, 7, "", "x".repeat(300), [], {}, true, -1, "a", "t1"];
+  let seed = 1;
+  const next = (below: number): number => (seed = (seed * 48271) % 2147483647) % below;
+  for (let nth = 0; nth < 3000; nth++) {
+    const note = structuredClone(whole);
+    for (let change = 0; change <= next(3); change++) {
+      let at = note as Record<string, unknown>;
+      for (;;) {
+        const keys = Object.keys(at);
+        if (keys.length === 0) break;
+        const key = keys[next(keys.length)];
+        if (typeof at[key] === "object" && at[key] !== null && next(5) > 0) {
+          at = at[key] as Record<string, unknown>;
+          continue;
+        }
+        at[key] = odd[next(odd.length)];
+        break;
+      }
+    }
+    const record = parseRecord(JSON.stringify(note));
+    if (!record) continue;
+    const { tabs, panes, active } = revive([record], facts());
+    const ws = tabsReducer(emptyWorkspace, { t: "adopt", tabs, panes, active });
+    planEffects(emptyWorkspace, ws);
+    const placed = ws.tabs.flatMap((tab) => collectSessionIds(tab.layout));
+    assert.deepEqual([...placed].sort(), Object.keys(ws.panes).sort());
+    assert.ok(ws.tabs.length === 0 || ws.tabs.some(({ id }) => id === ws.active));
+    for (const tab of ws.tabs) assert.ok(collectSessionIds(tab.layout).includes(tab.focus));
+  }
 });

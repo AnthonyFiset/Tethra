@@ -59,6 +59,8 @@ type Message =
 export const READY_LIMIT_MS = 30_000;
 /** A window that closes waits no longer than this for another to take its tabs. */
 export const ADOPTED_LIMIT_MS = 10_000;
+/** How long both windows wait for what the terminals of a tab showed before. */
+const CONTENT_LIMIT_MS = 10_000;
 
 export function currentWindowLabel(): string {
   try {
@@ -157,16 +159,21 @@ export async function sendTabs(
     return false;
   }
   let texts: Record<string, TerminalText> = {};
+  let limit: ReturnType<typeof setTimeout> | undefined;
   try {
     const content = new Promise<typeof texts>((resolve) => {
       marks.set(id, () => resolve(source.content()));
     });
-    await markTerminalEvents(id);
-    texts = await content;
+    // The tab would stay in both windows, and a window that closes would not.
+    const late = new Promise<never>((_, reject) => {
+      limit = setTimeout(() => reject(new Error("no answer")), CONTENT_LIMIT_MS);
+    });
+    texts = await Promise.race([late, markTerminalEvents(id).then(() => content)]);
   } catch (reason) {
     // The other window has the tabs. Their terminals begin empty there.
     console.warn("[tethra] a tab has moved without what it showed", reason);
   }
+  clearTimeout(limit);
   marks.delete(id);
   post({ type: "content", id, toLabel: to.toLabel ?? "main", texts });
   return true;
@@ -180,9 +187,6 @@ export interface TabTarget {
   /** What they showed before. Without any when it has not come. */
   content(transfer: WorkspaceTransfer, texts: Record<string, TerminalText>): void;
 }
-
-/** How long a tab waits for what it showed before. */
-const CONTENT_LIMIT_MS = 10_000;
 
 let inbox: BroadcastChannel | undefined;
 let hearsMarks: Promise<void> | undefined;

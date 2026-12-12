@@ -1792,6 +1792,7 @@ pub fn run() {
             session_cmds::attach_terminal,
             session_cmds::open_kept_terminal,
             session_cmds::end_other_clients,
+            session_cmds::terminal_client,
             open_sessions::note_shown_sessions,
             open_sessions::open_sessions,
             open_sessions::redraw_terminal,

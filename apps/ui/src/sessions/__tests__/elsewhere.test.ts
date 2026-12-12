@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { PaneStateDto } from "../../lib/ipc.mock";
-import { getNotices, installNotices } from "../../terminal/notices";
-import { Elsewhere, LOOK_AGAIN_MS } from "../elsewhere";
+import { dismissNotice, getNotices, installNotices } from "../../terminal/notices";
+import { ELSEWHERE_KEY, Elsewhere, LOOK_AGAIN_MS } from "../elsewhere";
 
 const SESSION = "0190aaaa-0000-7000-8000-000000000001";
 
@@ -83,4 +83,46 @@ test("one line says it, ends the others when asked, and goes when they do", asyn
   live = false;
   await later();
   assert.ok(!lines().some(([text]) => text?.startsWith("Also open")), "its connection is gone");
+});
+
+test("a line that the user has put away stays away while nothing is new", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  installNotices({ sessionId: SESSION, onDispose: (it) => t.after(() => it.dispose()) });
+  let there = said([[100, 30]]);
+  let asked = 0;
+  const elsewhere = new Elsewhere({
+    inView: () => true,
+    isLive: () => true,
+    ask: () => {
+      asked += 1;
+      return Promise.resolve(there);
+    },
+    endOthers: () => Promise.reject(new Error("no")),
+  });
+  const lines = () => getNotices(SESSION).filter(({ key }) => key === ELSEWHERE_KEY);
+  elsewhere.heard(SESSION, there);
+  dismissNotice(SESSION, ELSEWHERE_KEY);
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(LOOK_AGAIN_MS);
+    await settle();
+  }
+  assert.deepEqual([lines().length, asked], [0, 0]);
+  elsewhere.heard(SESSION, there);
+  assert.equal(lines().length, 0, "the host was asked for another reason, and says the same");
+  there = said([[80, 24]]);
+  elsewhere.heard(SESSION, there);
+  assert.equal(lines().length, 1, "this is another window");
+
+  // The row goes with the click on its button, before anybody has answered.
+  const { action } = lines()[0];
+  dismissNotice(SESSION, ELSEWHERE_KEY);
+  action?.run();
+  await settle();
+  assert.equal(lines().length, 1, "it did not work, and can be tried again");
+
+  dismissNotice(SESSION, ELSEWHERE_KEY);
+  elsewhere.heard(SESSION, said([]));
+  elsewhere.heard(SESSION, there);
+  assert.equal(lines().length, 1, "they were gone, and one has come back");
+  elsewhere.stop();
 });

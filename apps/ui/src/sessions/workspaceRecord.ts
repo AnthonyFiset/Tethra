@@ -14,7 +14,7 @@
  */
 import type { HostSummaryDto, OpenSessionsDto, ProjectSummaryDto } from "../lib/ipc";
 import { type LayoutNode, collectSessionIds, leaf, removeSession } from "../terminal/layout";
-import type { Pane, PaneKind, TabState, WorkspaceState } from "./tabState";
+import { type Pane, type PaneKind, type TabState, type WorkspaceState, closedPanes } from "./tabState";
 
 const KEY = "tethra.workspace.v2.";
 /** What versions before this one wrote: a flat list, for all windows. */
@@ -82,14 +82,23 @@ export function workspaceRecord(
         sessionId,
         client,
         size: facts.sizeOf(id),
-        startIn:
-          kind === "local" && !projectId
-            ? ((sessionId && facts.directoryOf(sessionId)) ?? pane.startIn)
-            : undefined,
+        startIn: startsIn(pane, facts.directoryOf),
       });
     }
   }
   return JSON.stringify({ run, tabs, panes, active: ws.active } satisfies WindowRecord);
+}
+
+/**
+ * Where a pane begins when it is opened again: the directory that its own shell
+ * on this computer has vouched for, or what is known of that from before.
+ */
+export function startsIn(
+  { kind, projectId, sessionId, startIn }: Pane,
+  directoryOf: (sessionId: string) => string | undefined,
+): string | undefined {
+  if (kind !== "local" || projectId) return undefined;
+  return (sessionId && directoryOf(sessionId)) || startIn;
 }
 
 export function writeRecord(label: string, text: string, store: Store = localStorage): void {
@@ -337,6 +346,20 @@ export function revive(records: readonly WindowRecord[], facts: RevivalFacts): R
   result.active ??= result.tabs.at(-1)?.id;
   result.unclaimed = [...sessions.values()];
   return result;
+}
+
+/**
+ * Which of the sessions that no tab has come back to are closed. The user may
+ * have opened a tab before the notes were read: its session is open as well,
+ * and while one is being opened nobody here can tell it from the others.
+ */
+export function leftOver(
+  unclaimed: Revival["unclaimed"],
+  ws: WorkspaceState,
+): Revival["unclaimed"] {
+  const panes = [...Object.values(ws.panes), ...closedPanes(ws)];
+  if (panes.some(({ status }) => status.s === "connecting")) return [];
+  return unclaimed.filter(({ id }) => !panes.some((pane) => pane.sessionId === id));
 }
 
 /** What the vault calls it. Without a name there, the pane has nothing to show. */

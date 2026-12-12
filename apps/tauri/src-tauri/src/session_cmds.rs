@@ -306,11 +306,12 @@ async fn serve_with_history(
 /// from [`mux_pane_state`], also one of an earlier run.
 ///
 /// Within one run of the app the terminal does not have to say it: its last
-/// connection is remembered by the terminal's id.
+/// connection is remembered by the terminal's id, until the next one has ended.
+/// The first try to connect again often fails, and the next one needs it too.
 fn former_client(told: Option<&str>, session_id: Option<&str>) -> Option<MuxClient> {
     let remembered = || {
         let id = Uuid::parse_str(session_id?).ok()?;
-        left_behind().remove(&id)
+        left_behind().get(&id).copied()
     };
     remembered().or_else(|| told.and_then(MuxClient::parse))
 }
@@ -375,6 +376,19 @@ pub async fn open_kept_terminal(
             .then(|| native_config.unwrap_or_default()),
     };
     serve_with_history(&app, &state, terminal, opened, history_rows.unwrap_or(0)).await
+}
+
+/// The client that a terminal is at its tmux session, for the note of its window:
+/// the tab may have to end it in a later run. Asks nobody.
+#[tauri::command]
+pub async fn terminal_client(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<String>, String> {
+    let id = parse_uuid(&session_id, "session")?;
+    let sessions = state.sessions.lock().await;
+    let client = sessions.get(&id).and_then(|handle| handle.client());
+    Ok(client.map(|client| client.to_string()))
 }
 
 /// Ends the other clients of the session that a terminal shows: other computers
@@ -1195,6 +1209,20 @@ mod tests {
 
     /// Once the vault is locked nothing may reach a host: whatever could looks
     /// at the vault before it looks at a session or runs anything.
+    /// The network is often not back yet when a tab tries again for the first time.
+    #[test]
+    fn a_client_left_behind_is_known_for_as_many_tries_as_it_takes() {
+        let id = Uuid::now_v7();
+        let client = |text| MuxClient::parse(text).expect("a client");
+        left_behind().insert(id, client("40.7"));
+        for told in [None, Some("30.7"), None] {
+            let former = former_client(told, Some(&id.to_string()));
+            assert_eq!(former, Some(client("40.7")));
+        }
+        assert_eq!(former_client(Some("30.7"), None), Some(client("30.7")));
+        left_behind().remove(&id);
+    }
+
     #[test]
     fn whatever_reaches_a_host_checks_the_lock_before_anything_else() {
         let source = include_str!("session_cmds.rs");
