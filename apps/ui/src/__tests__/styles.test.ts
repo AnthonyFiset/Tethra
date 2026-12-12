@@ -45,3 +45,11 @@ test("every excluded path exists, so that a renamed folder is noticed", () => {
     );
   }
 });
+
+test("what scrolls takes exactly the scrollbar out of its right padding", () => {
+  const bar = /^ {2}::-webkit-scrollbar \{\s*width: (\d+)px;/m.exec(css)?.[1];
+  const taken = /@utility scroll-y-\* \{[^}]*padding-right: calc\([^;]* - (\d+)px\);/.exec(css)?.[1];
+  assert.ok(bar, "the scrollbar has a width of its own");
+  assert.equal(taken, bar, "or a page would be out of line with its heading");
+  assert.match(css, /@utility scroll-y-\* \{\s*overflow-y: scroll;/, "its room is always taken");
+});

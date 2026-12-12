@@ -18,12 +18,20 @@ export const RIG_HOME = "/home/rig";
 const latin1 = (text) => Buffer.from(text, "utf8").toString("latin1");
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Names too common to say anything about a machine or a person.
+// Names too common to say anything about a machine or a person, and the ones
+// that examples are written with.
 const GENERIC = new Set([
   "rig", "root", "runner", "ubuntu", "debian", "user", "admin", "test", "tester",
   "localhost", "local", "home", "build", "builder", "ci", "docker", "vagrant", "mac", "macbook",
+  "alice", "bob", "carol",
 ]);
 const telling = (name) => typeof name === "string" && name.length >= 4 && !GENERIC.has(name.toLowerCase());
+// Such a name counts wherever it stands, also right behind other letters: the
+// end of a colour sequence, output without a line break. A short one is the
+// start of other words, though, "mark" of "market" and of the "markKey" in every
+// scenario: it does not count where a letter follows, unless that is the "s" at
+// the end of a word, as in the name macOS gives its owner's machine.
+const named = (name) => escapeRe(latin1(name)) + (name.length < 8 ? "(?!(?!s(?![a-z]))[a-z])" : "");
 // Two or three letters say as much, but turn up inside other words: such a
 // name is replaced where it is a word of its own, and the gate, which would
 // trip over every command of that name, does not look for it.
@@ -91,12 +99,11 @@ export function replacementsFor(identity) {
 export function scrubBytes(buffer, replacements, counts = {}) {
   let text = buffer.toString("latin1");
   for (const item of replacements) {
-    const name = escapeRe(latin1(item.from));
+    const from = escapeRe(latin1(item.from));
+    let pattern = new RegExp(from, "g");
+    if (item.anyCase) pattern = new RegExp(named(item.from), "gi");
     // The last letter of a colour sequence is not part of the word after it.
-    const pattern = new RegExp(
-      item.word ? `(?:(?<![A-Za-z0-9_])|(?<=\\x1b\\[[0-9;]*m))${name}(?![A-Za-z0-9_])` : name,
-      item.anyCase ? "gi" : "g",
-    );
+    if (item.word) pattern = new RegExp(`(?:(?<![A-Za-z0-9_])|(?<=\\x1b\\[[0-9;]*m))${from}(?![A-Za-z0-9_])`, "g");
     text = text.replace(pattern, () => {
       counts[item.what] = (counts[item.what] ?? 0) + 1;
       return item.to;
@@ -211,12 +218,12 @@ export function findLeaks(buffer, { markKey = null, identity = null } = {}) {
   }
   if (identity) {
     const own = [];
-    if (identity.home && identity.home !== "/" && identity.home !== RIG_HOME) own.push(["this machine's home path", identity.home]);
-    if (telling(identity.login)) own.push(["this machine's login", identity.login]);
-    if (telling(identity.fullName)) own.push(["the name of this machine's user", identity.fullName]);
-    for (const host of identity.hosts ?? []) if (telling(host)) own.push(["this machine's host name", host]);
-    for (const [why, value] of own) {
-      for (const match of text.matchAll(new RegExp(escapeRe(latin1(value)), "gi"))) {
+    if (identity.home && identity.home !== "/" && identity.home !== RIG_HOME) own.push(["this machine's home path", escapeRe(latin1(identity.home))]);
+    if (telling(identity.login)) own.push(["this machine's login", named(identity.login)]);
+    if (telling(identity.fullName)) own.push(["the name of this machine's user", named(identity.fullName)]);
+    for (const host of identity.hosts ?? []) if (telling(host)) own.push(["this machine's host name", named(host)]);
+    for (const [why, pattern] of own) {
+      for (const match of text.matchAll(new RegExp(pattern, "gi"))) {
         add("this-machine", why, match.index, match[0]);
       }
     }

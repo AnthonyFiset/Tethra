@@ -14,6 +14,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "tethra"
 path = "src/main.rs"
 
+[features]
+# The app as scripts/dev-app.mjs starts it for tests: src/dev_profile.rs. Such
+# a build runs from that launcher only, and never on the data of a person.
+dev-profile = ["terminal-metal/dev-harness"]
+
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }
 
@@ -42,6 +47,19 @@ tauri-plugin-decoration = "2.1.4"
 window-vibrancy = "=0.6.0"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-notification = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSFontManager",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSString",
+    "NSValue",
+] }
 
 [target."cfg(windows)".dependencies]
 windows-version = "0.1"

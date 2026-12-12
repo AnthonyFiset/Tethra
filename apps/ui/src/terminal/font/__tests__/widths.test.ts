@@ -123,6 +123,9 @@ function openTerminal(
       },
     },
     registerDecoration: () => undefined,
+    refresh: () => undefined,
+    onRender: () => ({ dispose: () => undefined }),
+    write: () => undefined,
     registerCharacterJoiner: () => 0,
     deregisterCharacterJoiner: () => undefined,
     _core: { _renderService: { dimensions: { css, device } } } as unknown,
@@ -469,9 +472,10 @@ test("an attached terminal measures exactly until it is detached", (t) => {
   const appearance = createAppearance({
     themes: [TETHRA_DARK],
     themeId: () => TETHRA_DARK.id,
+    contrast: () => "named",
     document: () => undefined,
   });
-  const { terminal, elements, weights } = openTerminal(t, { fontSize: 13 });
+  const { terminal, elements, weights } = openTerminal(t, { fontSize: 13, fontWeightBold: 700 });
   const whole = measured(elements[0], "W");
   const detach = appearance.attach(terminal);
   appearance.attach(terminal);

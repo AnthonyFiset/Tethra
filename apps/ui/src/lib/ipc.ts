@@ -1,4 +1,4 @@
-import { getVersion } from "@tauri-apps/api/app";
+import { getVersion, setTheme } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -764,28 +764,6 @@ export function onVaultStatus(
   );
 }
 
-/** OS file drag over/onto the window (Finder → SFTP upload). */
-export type OsFileDropEvent =
-  | { type: "enter" | "over" }
-  | { type: "drop"; paths: string[] }
-  | { type: "leave" };
-
-/**
- * Subscribe to native file drags on the current webview. Resolves with the
- * unlisten fn; the web harness has no OS drags (mock resolves a no-op).
- */
-export async function onOsFileDrop(
-  handler: (event: OsFileDropEvent) => void,
-): Promise<UnlistenFn> {
-  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
-  return getCurrentWebview().onDragDropEvent((event) => {
-    const p = event.payload;
-    if (p.type === "drop") handler({ type: "drop", paths: p.paths });
-    else if (p.type === "enter" || p.type === "over") handler({ type: p.type });
-    else handler({ type: "leave" });
-  });
-}
-
 export function onVaultLocked(handler: () => void): Promise<UnlistenFn> {
   return listen("vault-locked", () => handler());
 }
@@ -1161,12 +1139,14 @@ export type PaneState = import("./generated/PaneState").PaneState;
 export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
 
 /**
- * What the tmux pane behind an SSH terminal is doing, asked of the host
- * beside the terminal's PTY: nothing is typed into the pane. A tab that has
- * just reattached asks, because tmux replays no shell marks.
+ * What a terminal is doing, asked of its machine beside the terminal's PTY:
+ * nothing is typed into it. For a host that is the tmux pane behind the
+ * terminal. A tab that has just reattached asks, because tmux replays no shell
+ * marks, and so does one that is about to close.
  *
- * `unknown` when the host could not say (no tmux, no second channel, a
- * timeout, a local terminal), and also when the shell is in the foreground
+ * `noTmux` when the host has none: the shell ends with its terminal.
+ * `unknown` when the machine could not say (no second channel, a timeout),
+ * and also when the shell is in the foreground
  * without reading a line: it is asking a question, and a key typed then would
  * answer it. The same when a program has taken the shell's place (`exec ssh
  * box`) or tmux's copy mode has the pane's keys. `prompt` means the shell is
@@ -1180,6 +1160,25 @@ export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
  */
 export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
   return invoke("mux_pane_state", { sessionId });
+}
+
+export type MuxSessionDto = import("./generated/MuxSessionDto").MuxSessionDto;
+
+/**
+ * The sessions a host goes on with, whoever has them open. Connects to the
+ * host when there is no connection, so only ask when the user wants to know.
+ * Rejects when the host gave no whole answer: that is not an empty list.
+ */
+export function listMuxSessions(hostId: string): Promise<MuxSessionDto[]> {
+  return invoke("list_mux_sessions", { hostId });
+}
+
+/**
+ * Ends the session of a tab that was closed at its prompt, unless the host
+ * sees more in it than that prompt. Resolves to `false` when it goes on.
+ */
+export function endIdleMuxSession(hostId: string, muxSession: string): Promise<boolean> {
+  return invoke("end_idle_mux_session", { hostId, muxSession });
 }
 
 export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
@@ -1198,12 +1197,96 @@ export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
 export function probeSession(sessionId: string): Promise<SessionProbe> {
   return invoke("probe_session", { sessionId });
 }
+
+export type LaunchFileDto = import("./generated/LaunchFileDto").LaunchFileDto;
+
+/**
+ * Put the text that starts a project's agent into a private file on the
+ * machine of the project. The file removes itself when a shell reads it. The
+ * text must hold no secret.
+ *
+ * Fails while the vault is locked, and where the file cannot be made: on a
+ * full disk, or on a host that runs no command beside the terminal.
+ */
+export function writeLaunchScript(projectId: string, script: string): Promise<LaunchFileDto> {
+  // On this machine the shell of the tab is the one openLocalTerminal asks for.
+  return invoke("write_launch_script", { projectId, script, shell: getDefaultShell() || null });
+}
+
+/**
+ * Remove the files of a launch that does not happen: the one with the script
+ * and the one with the keys. Works while the vault is locked, and leaves every
+ * file alone that the app has not made.
+ */
+export function discardLaunchFiles(paths: string[]): Promise<void> {
+  return invoke("discard_launch_files", { paths });
+}
+
+/**
+ * A question about a host key is over: answered in this window or another, or
+ * nobody waits for the answer any more. The handler gets its `promptId`.
+ */
+export function onHostKeyPromptOver(
+  handler: (promptId: string) => void,
+): Promise<UnlistenFn> {
+  return listen<string>("host-key-prompt-over", (event) => handler(event.payload));
+}
 // endregion: sessions
 
 // region: term-core
+/** Files the user drags over the window, and where, in CSS pixels of the page. */
+export type OsFileDragEvent =
+  | { type: "over"; x: number; y: number }
+  | { type: "drop"; x: number; y: number; paths: string[] }
+  | { type: "leave" };
+
+/** Follow files that are dragged over this window from outside the app. */
+export async function onOsFileDrag(
+  handler: (event: OsFileDragEvent) => void,
+): Promise<UnlistenFn> {
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  // The position is typed as physical pixels. It is that on Windows alone: the
+  // web views of macOS and Linux report it in the units of the page.
+  const scale = navigator.platform.startsWith("Win") ? window.devicePixelRatio : 1;
+  return getCurrentWebview().onDragDropEvent(({ payload }) => {
+    if (payload.type === "leave") {
+      handler({ type: "leave" });
+      return;
+    }
+    const x = payload.position.x / scale;
+    const y = payload.position.y / scale;
+    if (payload.type === "drop") handler({ type: "drop", x, y, paths: payload.paths });
+    else handler({ type: "over", x, y });
+  });
+}
 // endregion: term-core
 
 // region: appearance
+/** A fixed-width font family of this machine. */
+export type FontFamily = import("./generated/FontFamilyDto").FontFamilyDto;
+
+/**
+ * The fixed-width fonts that are installed, by name. Empty where the system
+ * cannot be asked.
+ */
+export function listFixedWidthFonts(): Promise<FontFamily[]> {
+  return invoke<FontFamily[]>("list_fixed_width_fonts");
+}
+
+/**
+ * Gives the frame, the buttons and the native menus of every window an
+ * appearance of the app's own, or, with null, the system's.
+ */
+export async function setAppAppearance(appearance: "light" | "dark" | null): Promise<void> {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  await setTheme(appearance);
+}
+
+/** The colour of this window behind the page, "#rrggbb". */
+export async function setWindowBackground(colour: string): Promise<void> {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  await getCurrentWindow().setBackgroundColor(colour);
+}
 // endregion: appearance
 
 // region: metal
@@ -1279,6 +1362,13 @@ export type NativeClipboardEvent = {
 // endregion: metal
 
 // region: verification
+/**
+ * A command that only an app started by scripts/dev-app.mjs has. Every other
+ * app rejects it.
+ */
+export function devInvoke<T = unknown>(command: string): Promise<T> {
+  return invoke<T>(command);
+}
 // endregion: verification
 
 // region: other

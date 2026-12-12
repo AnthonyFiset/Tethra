@@ -4,7 +4,7 @@
 // them and the overlay draws what `planChrome` returns.
 
 import type { Terminal } from "@xterm/xterm";
-import type { BlockChromeEntry, BlockChromeSnapshot, BlockText } from "./blocks";
+import type { BlockChromeEntry, BlockChromeSnapshot, BlocksText, BlockText } from "./blocks";
 import { displaySafe } from "./pure/displaySafe";
 
 /** Where a block's label came from. */
@@ -576,6 +576,42 @@ export function topOfLines(grid: GridReader, endRow: number, lines: number, floo
   return top;
 }
 
+/** How far apart two rows are. */
+export interface Distance {
+  /** In rows, in a terminal of `cols` columns. */
+  rows: number;
+  cols: number;
+  /** In lines of text, which are as many at every width. */
+  lines: number;
+}
+
+export function distanceBetween(grid: GridReader, from: number, to: number): Distance {
+  let lines = 0;
+  for (let row = from + 1; row <= to; row++) if (!grid.isWrapped(row)) lines += 1;
+  return { rows: to - from, cols: grid.cols, lines };
+}
+
+/** Both distances one after the other. */
+export function together(one: Distance, other: Distance): Distance {
+  // Rows of two widths do not add up, and no terminal has 0 columns.
+  const cols = one.cols === other.cols ? one.cols : 0;
+  return { rows: one.rows + other.rows, cols, lines: one.lines + other.lines };
+}
+
+/** The row that is `distance` above `row`; null when that is above the first
+ * one. At another width than it was measured at: the first row of the line. */
+export function rowAbove(grid: GridReader, row: number, distance: Distance): number | null {
+  let at = row;
+  if (distance.cols === grid.cols) at -= distance.rows;
+  else {
+    for (let left = distance.lines; ; left--, at--) {
+      while (at > 0 && grid.isWrapped(at)) at -= 1;
+      if (left === 0 || at < 0) break;
+    }
+  }
+  return at < 0 ? null : at;
+}
+
 /** A prompt taller than this is not believed. */
 export const PROMPT_MAX_ROWS = 8;
 
@@ -664,6 +700,10 @@ export function formatDuration(ms: number): string {
   const mrem = minutes % 60;
   return mrem > 0 ? `${hours}h ${mrem}m` : `${hours}h`;
 }
+
+/** What a clock shows that was started then: the seconds that are over. */
+const runningFor = (startedAt: number, now: number): string =>
+  formatDuration(Math.floor((now - startedAt) / 1000) * 1000);
 
 function shortenPath(cwd: string | undefined): string {
   if (!cwd) return "";
@@ -762,7 +802,7 @@ export function statusText(block: BlockChromeEntry, now: number): string {
   switch (block.status) {
     case "running":
       return startedAt != null && now - startedAt >= 1000
-        ? `Running for ${formatDuration(now - startedAt)}`
+        ? `Running for ${runningFor(startedAt, now)}`
         : "Running";
     case "ok":
       return took ? `Succeeded in ${took}` : "Succeeded";
@@ -782,41 +822,70 @@ export function exitTag(block: BlockChromeEntry): string {
   return block.status === "failed" ? `exit ${block.exitCode}` : "";
 }
 
-/** A terminal of fewer columns is narrow: in a header's row there is room for
- * the command and how it ended, not for where and when it ran. */
+/** A terminal of fewer columns is narrow: what stands at the end of a row says
+ * how a command ended, not when. */
 export const NARROW_COLS = 40;
 
-/**
- * What a header says beside the command: where it ran, how it ended, how long
- * it took and when. A program chose the directory and the branch, so they
- * pass the display filter.
- */
-export function headerMeta(block: BlockChromeEntry, narrow: boolean, now: number): string[] {
-  const ended = exitTag(block);
-  if (narrow) return ended ? [ended] : [];
+/** Columns of what a header says beside its command, in characters of its own
+ * size, none of which is wider than a cell. The stylesheet has the same
+ * numbers: times stand under each other, and the buttons stand in one place on
+ * every block, over where it ran. */
+const META = { gap: 2, dot: 2, place: 16, took: 7, at: 8 };
+const TIMES = META.gap + META.took + META.gap + META.at;
+
+/** The glyph's columns, and the room between a command and what follows it. */
+const GLYPH_CELLS = 2;
+const COMMAND_GAP = 2;
+
+/** What a header says beside the command; "" for what it does not say. */
+export interface HeaderMeta {
+  /** The exit status of a command that failed. */
+  status: string;
+  /** Where it ran. A program chose both, so they pass the display filter. */
+  cwd: string;
+  branch: string;
+  /** How long it took, or has been running. */
+  took: string;
+  /** When it ended, or that it has not. */
+  at: string;
+}
+
+/** Everything there is to say beside a command. A command that took no time to
+ * speak of is not timed, and a prompt has no duration. */
+export function headerMeta(block: BlockChromeEntry, now: number): HeaderMeta {
+  const said: HeaderMeta = { status: exitTag(block), cwd: "", branch: "", took: "", at: "" };
+  if (block.entry !== "command") return said;
   const { cwd, gitBranch, startedAt, endedAt } = block.meta;
-  const items = [displaySafe(headerPath(cwd), 80), displaySafe(gitBranch ?? "", 60), ended];
-  if (block.running) {
-    if (startedAt != null) items.push(formatDuration(now - startedAt));
-  } else if (block.entry === "command" && endedAt != null) {
-    if (startedAt != null) items.push(formatDuration(endedAt - startedAt));
-    items.push(formatBlockTime(endedAt));
+  said.cwd = displaySafe(headerPath(cwd), 80);
+  said.branch = displaySafe(gitBranch ?? "", 28);
+  const until = block.running ? now : endedAt;
+  if (startedAt != null && until != null && until - startedAt >= 1000) {
+    // A clock counts the seconds that are over.
+    said.took = block.running ? runningFor(startedAt, now) : formatDuration(until - startedAt);
   }
-  return items.filter((item) => item !== "");
+  if (block.running) said.at = "running";
+  else if (endedAt != null) said.at = formatBlockTime(endedAt);
+  return said;
 }
 
 /** What a header says. */
 export interface HeaderText {
-  /** How the command ended, as the colour of the glyph. */
+  /** How the command ended. Its glyph has another colour and, where it failed,
+   * another shape. */
   tone: "active" | "ok" | "failed" | "none";
-  /** Where it ran, how it ended, how long it took and when. */
-  meta: string;
+  /** What it says beside the command, where there is room for it. */
+  meta: HeaderMeta;
+  /** The first of the rows is the meta's own; the command is on the last. */
+  ownRow: boolean;
   /** null: the glyph stands alone. */
   label: BlockLabel | null;
   /** In words, how many lines of the command the header may not show. */
   more: string;
-  /** Every line of the command, where the header may not show all of it. */
+  /** Every line of the command, where the header may not show all of it, and
+   * what there was no room for. */
   title: string;
+  /** Characters of the meta that stay to the right of the block's buttons. */
+  afterTools: number;
 }
 
 /** Cells a text takes, or fewer than this: what may be wide counts as two. */
@@ -826,7 +895,38 @@ function cellsAtMost(text: string): number {
   return cells;
 }
 
-/** The text of a header over `rows` rows of a terminal `cols` wide. */
+const widthOf = (text: string): number => (text === "" ? 0 : cellsAtMost(text) + META.gap);
+
+const placeWidth = ({ cwd, branch }: HeaderMeta): number =>
+  cwd === "" && branch === "" ? 0 : Math.max(META.place + META.gap, widthOf(cwd) + widthOf(branch));
+
+const statusCells = ({ status }: HeaderMeta): number =>
+  status === "" ? 0 : widthOf(status) + META.dot;
+
+/** Beside the command. */
+const metaWidth = (meta: HeaderMeta): number =>
+  statusCells(meta) + placeWidth(meta) + (meta.at === "" ? 0 : TIMES);
+
+/** In a row of its own, with the buttons between the place and the times. */
+const rowWidth = (meta: HeaderMeta): number =>
+  metaWidth(meta) - placeWidth(meta) + widthOf(meta.cwd) + widthOf(meta.branch) + META.place;
+
+/** Rows that lines take in a column of `width` cells, broken at any character. */
+function rowsTaken(lines: readonly string[], width: number): number {
+  let rows = 0;
+  for (const line of lines) rows += Math.max(1, Math.ceil(cellsAtMost(line) / Math.max(1, width)));
+  return rows;
+}
+
+/**
+ * The text of a header over `rows` rows of a terminal `cols` wide.
+ *
+ * The command comes first: it was typed on these rows and is on screen nowhere
+ * else. What else there is to say goes beside it, or on the first row where the
+ * command leaves that free. Where there is too little room the directory goes
+ * first, then the branch, the time and the duration. Nothing is cut short, and
+ * the tooltip has what is left out. How a failed command ended always stays.
+ */
 export function headerText(
   block: BlockChromeEntry,
   rows: number,
@@ -843,16 +943,46 @@ export function headerText(
   let tone: HeaderText["tone"] = "none";
   if (live || block.running) tone = "active";
   else if (block.status === "ok" || block.status === "failed") tone = block.status;
-  const meta = headerMeta(block, cols < NARROW_COLS, now).join(" · ");
-  // What takes less than half of a row is shown whole, on one row.
-  const long = (line: string): boolean => cellsAtMost(meta) + cellsAtMost(line) > cols / 2;
-  const title = label && (long(label.text) || label.title !== label.text) ? label.title : "";
+
+  const all = headerMeta(block, now);
+  const meta = { ...all };
+  const lines = label ? [label.text, ...label.rest] : [];
+  const width = cols - GLYPH_CELLS;
+  const ownRow = rows > Math.max(1, rowsTaken(lines, width));
+  const cut = label ? lines.length <= label.moreLines : false;
+  const moreCells = cut ? "+99 lines".length + COMMAND_GAP : 0;
+  const beside = (): number => width - moreCells - COMMAND_GAP - metaWidth(meta);
+  const fits = (): boolean =>
+    ownRow ? rowWidth(meta) <= cols : rowsTaken(lines, beside()) <= rows;
+  for (const item of ["cwd", "branch", "at", "took"] as const) {
+    if (fits()) break;
+    meta[item] = "";
+    // How long it took has no column without the time.
+    if (item === "at") meta.took = "";
+  }
+
   let left = label?.moreLines ?? 0;
-  // Lines with a row of their own are there to read, unless one of them may
-  // take the row of another.
-  if (label && ![label.text, ...label.rest].some(long)) left -= label.rest.length;
+  // What has rows of its own is there to read, unless one of the lines may take
+  // the row of another.
+  if (label && rowsTaken(lines, ownRow ? width - moreCells : beside()) <= (ownRow ? rows - 1 : rows)) {
+    left -= label.rest.length;
+  }
   const more = left === 0 ? "" : left === 1 ? "+1 line" : `+${left} lines`;
-  return { tone, meta, label, more, title };
+  const title: string[] = [];
+  if (label) {
+    // The buttons may stand over the end of a long line.
+    const long = cellsAtMost(label.text) + COMMAND_GAP + TIMES + META.place > width;
+    if (long || label.title !== label.text) title.push(label.title);
+  }
+  const missing = (["cwd", "branch", "took", "at"] as const).filter((item) => all[item] !== meta[item]);
+  if (missing.length > 0) title.push(missing.map((item) => all[item]).join("  "));
+  // The buttons stand over the directory. Where that is not shown they stand
+  // over the times, and else before the exit status. On a row of its own the
+  // exit status is at the other end.
+  let afterTools = 0;
+  if (meta.at !== "" && (ownRow || placeWidth(meta) > 0)) afterTools = TIMES;
+  else if (meta.at === "" && !ownRow) afterTools = statusCells(meta);
+  return { tone, meta, ownRow, label, more, title: title.join("\n"), afterTools };
 }
 
 /** The first column of a row from which on there is nothing on it. */
@@ -916,6 +1046,75 @@ export function blockActions(block: BlockChromeEntry): BlockActions {
   };
 }
 
+/** What can be done with several blocks together. Nothing is inserted from more
+ * than one: that would be a script nobody wrote. */
+export function severalActions(blocks: readonly BlockChromeEntry[]): BlockActions {
+  const { length } = blocks;
+  const known = blocks.some((block) => block.commandText.trim() !== "");
+  const some = blocks.some((block) => block.output === "some");
+  const items: BlockAction[] = [];
+  if (known) items.push({ id: "copyCommand", label: `Copy ${length} commands`, blocked: null });
+  const nothing = "There is no output of these commands to copy.";
+  items.push({ id: "copyOutput", label: `Copy ${length} outputs`, blocked: some ? null : nothing });
+  if (known) items.push({ id: "copyBlock", label: `Copy ${length} blocks`, blocked: null });
+  return { items, note: null };
+}
+
+/** Rows up to which the lines of an output are counted. Above it every row
+ * counts as one. */
+const COUNTED_ROWS = 2000;
+
+/** Lines a command has printed: rows that only go on with the row above them
+ * are no lines of their own. null when that cannot be told any more. */
+export function outputLines(grid: GridReader, block: BlockChromeEntry): number | null {
+  if (block.output !== "some") return block.output === "none" ? 0 : null;
+  const first = Math.max(0, block.commandLine + 1);
+  const rows = block.endLine - first + 1;
+  if (rows > COUNTED_ROWS) return rows;
+  let lines = 0;
+  for (let row = first; row <= block.endLine; row += 1) {
+    if (row === first || !grid.isWrapped(row)) lines += 1;
+  }
+  return lines;
+}
+
+/**
+ * What a block is called in the list, for a person who hears it: the command,
+ * how it ended and how much it printed. `lines` as `outputLines` says.
+ */
+export function describeBlock(block: BlockChromeEntry, lines: number | null): string {
+  const label = labelOf(block.commandText, block.incomplete);
+  const parts = [block.commandText.trim() === "" ? "Command not known" : label.text];
+  if (label.moreLines === 1) parts.push("1 more line");
+  if (label.moreLines > 1) parts.push(`${label.moreLines} more lines`);
+  const ended: Record<BlockChromeEntry["status"], string> = {
+    running: "running",
+    ok: "finished",
+    failed: `failed with exit status ${block.exitCode}`,
+    unknown: "ended, exit status not known",
+    none: "not run",
+  };
+  parts.push(ended[block.status]);
+  if (block.entry === "command" && !block.running && lines !== null) {
+    const count = lines === 1 ? "1 line of output" : `${lines.toLocaleString()} lines of output`;
+    parts.push(lines === 0 ? "no output" : count);
+  }
+  return parts.join(", ");
+}
+
+/** A command that ended after this long is worth saying so. */
+const LONG_MS = 10_000;
+
+/** What is said of a command that just ended; null when nobody has to be told:
+ * one that was over at once and went well speaks for itself. */
+export function endedText(block: BlockChromeEntry): string | null {
+  const { startedAt, endedAt } = block.meta;
+  const took = startedAt != null && endedAt != null ? endedAt - startedAt : 0;
+  if (block.running || (block.status !== "failed" && took < LONG_MS)) return null;
+  const { text } = labelOf(block.commandText, block.incomplete);
+  return `${text === "" ? "Command" : text}. ${statusText(block, 0)}`;
+}
+
 /** What is said once text of a block is on the clipboard. `whole` is false
  * where that is not all there is of it, or was: the text says what is left out. */
 export function copiedText({ command, output }: BlockText): { text: string; whole: boolean } {
@@ -934,6 +1133,20 @@ export function copiedText({ command, output }: BlockText): { text: string; whol
   if (endGone) text += "; the lines after them were cleared";
   return { text, whole: command !== "part" && !growing && !startGone && !endGone };
 }
+
+/** What is said once the text of several blocks is on the clipboard. */
+export function copiedTexts(
+  { blocks, without, partly, soFar }: BlocksText,
+  what: "command" | "output" | "both",
+): { text: string; whole: boolean } {
+  const count = (noun: string): string => (blocks === 1 ? `1 ${noun}` : `${blocks} ${noun}s`);
+  let text = `Copied ${count(what === "both" ? "block" : what)}`;
+  if (soFar) text += " so far";
+  if (without > 0) text += `; ${without} could not be read in full`;
+  if (partly) text += "; some of it is missing";
+  return { text, whole: without === 0 && !partly && !soFar };
+}
+
 const NO_OUTPUT = { lines: 0, soFar: false, startGone: false, endGone: false };
 
 /** A button of the toolbar. "more" opens the block's menu. */
@@ -968,6 +1181,9 @@ export interface ChromeView {
   /** First and last row on screen. */
   viewportStart: number;
   viewportEnd: number;
+  /** First row of the screen the program draws on; what is above it has left
+   * that screen and is never written again. */
+  screenStart: number;
   /** Row the cursor is on in the normal screen. */
   cursorRow: number;
   grid: GridReader;
@@ -985,6 +1201,7 @@ export function chromeViewOf(
   return {
     viewportStart: active.viewportY,
     viewportEnd: active.viewportY + terminal.rows - 1,
+    screenStart: normal.baseY,
     cursorRow: normal.baseY + normal.cursorY,
     grid,
     screenApp: screenApp || active.type !== "normal",
@@ -1044,6 +1261,15 @@ function planBlock(
   const first = block.promptLine;
   const screenRows = view.viewportEnd - view.viewportStart + 1;
   if (first > view.viewportEnd) return null;
+
+  if (block.startGone) {
+    // Rows of its output are left, from the first row of the scrollback on.
+    // Its header has no rows to stand on.
+    const railEnd = Math.min(block.endLine, floor - 1, view.cursorRow - 1);
+    if (railEnd < view.viewportStart) return null;
+    const rail = block.running ? null : { firstRow: first, lastRow: railEnd };
+    return { blockId: block.id, cover: null, rail };
+  }
 
   if (block.entry === "live") {
     if (!block.verified || !block.coverable || snapshot.uncoverLivePrompt) return null;
@@ -1111,8 +1337,13 @@ export interface BlockDrawing {
   firstRow: number;
   /** The last of its rows on screen, its output included. */
   lastRow: number;
+  /** Whether rows of it are above the screen, and below it. */
+  cut: { above: boolean; below: boolean };
   /** What stands in place of its prompt and typed line. */
   cover: { kind: "header" | "live" | "blank"; lastRow: number } | null;
+  /** Its header stands on the first row of the screen, over its output: the
+   * rows it was typed on are above (see `staysInView`). */
+  sticky: boolean;
   /** Last row the status rail runs along. */
   rail: { lastRow: number } | null;
   /**
@@ -1122,41 +1353,80 @@ export interface BlockDrawing {
   room: number;
 }
 
-/** The plan as it is seen on screen: cut to the rows in view, top to bottom. */
+/**
+ * Whether the header of a block whose prompt rows are above the screen stays at
+ * the top of it, over a row of its output.
+ *
+ * That row has to be readable without the header: one step up in the
+ * scrollback brings it out from under it, so the block's own rows have to be
+ * there still. A command that runs may be drawing on the program's screen, and
+ * what it put on the first row of it is then not to be covered. Output that
+ * just goes on pushes the start of the command further and further up: one
+ * screen above the program's own, nothing but that has happened, unless it
+ * went back to the first row since.
+ */
+function staysInView(
+  view: ChromeView,
+  painted: boolean,
+  block: BlockChromeEntry,
+  plan: BlockChrome,
+): boolean {
+  if (plan.cover?.kind !== "header" || block.entry !== "command") return false;
+  if (block.commandText.trim() === "" || plan.cover.lastRow >= view.viewportStart) return false;
+  if (view.cursorRow === view.viewportStart) return false;
+  if (painted && view.viewportStart >= view.screenStart) return false;
+  const screenRows = view.viewportEnd - view.viewportStart + 1;
+  return (
+    !block.running ||
+    view.viewportStart < view.screenStart ||
+    plan.cover.firstRow <= view.screenStart - screenRows
+  );
+}
+
+/** The plan as it is seen on screen: cut to the rows in view, top to bottom.
+ * `sticky`: the header of a long command stays in view. */
 export function drawingsOf(
   view: ChromeView,
   snapshot: BlockChromeSnapshot,
   cellWidth: number,
+  sticky = false,
 ): BlockDrawing[] {
   const blocks = new Map(snapshot.blocks.map((block) => [block.id, block]));
   const onScreen = (row: number): number => Math.min(row, view.viewportEnd) - view.viewportStart;
   const drawings: BlockDrawing[] = [];
   for (const item of planChrome(view, snapshot)) {
     const block = blocks.get(item.blockId);
-    const top = (item.cover ?? item.rail)?.firstRow;
-    if (!block || top === undefined) continue;
+    if (!block) continue;
+    const top = (item.cover ?? item.rail)?.firstRow ?? block.promptLine;
     const firstRow = Math.max(onScreen(top), 0);
     // The rows of a block end where the next one starts.
     const before = drawings[drawings.length - 1];
     if (before) before.lastRow = Math.min(before.lastRow, firstRow - 1);
-    // What ends above the screen is not drawn.
     const coverRow = item.cover ? onScreen(item.cover.lastRow) : -1;
     const railRow = item.rail ? onScreen(item.rail.lastRow) : -1;
-    if (coverRow < 0 && railRow < 0) continue;
+    const stays = sticky && staysInView(view, snapshot.painted, block, item);
+    // What ends above the screen is not drawn.
+    if (coverRow < 0 && railRow < 0 && !stays) continue;
     // A command whose rows stay has no header. How it ended is said at the end
     // of the row it was typed on, one cell from the text there.
-    const ownRow = !item.cover && !block.running && top >= view.viewportStart;
+    const ownRow =
+      !item.cover && !block.running && !block.startGone && top >= view.viewportStart;
     const blank = ownRow ? view.grid.cols - blankFrom(view.grid, top) - 1 : 0;
     drawings.push({
       block,
       firstRow,
       lastRow: Math.max(firstRow, coverRow, railRow, onScreen(block.endLine)),
+      cut: { above: top < view.viewportStart, below: block.endLine > view.viewportEnd },
       cover: item.cover && coverRow >= 0 ? { kind: item.cover.kind, lastRow: coverRow } : null,
+      sticky: stays,
       rail: railRow >= 0 ? { lastRow: railRow } : null,
       room: Math.max(0, blank * cellWidth),
     });
   }
-  return drawings;
+  // Of a single row of output nothing would be left.
+  const first = drawings[0];
+  if (first?.sticky && first.lastRow === first.firstRow) first.sticky = false;
+  return drawings.filter((drawing) => drawing.cover || drawing.rail || drawing.sticky);
 }
 
 /** The block a row of the screen belongs to. */
@@ -1164,12 +1434,24 @@ export function drawingAt(drawings: readonly BlockDrawing[], row: number): Block
   return drawings.find((drawing) => drawing.firstRow <= row && row <= drawing.lastRow) ?? null;
 }
 
-/** Sizes of what stands at the end of a row, in pixels. Text there is 11 px
- * high in a fixed-width font, and none of those has wider characters. */
-const ROW_END = { character: 7, dot: 12, button: 24, gap: 10, padding: 12 };
+/** Sizes of what stands at the end of a row, in pixels. Text there is in a
+ * fixed-width font of `metaSize` pixels, and none of those has characters wider
+ * than 7 at 11. */
+const ROW_END = { character: 7 / 11, dot: 12, button: 24, gap: 10, padding: 12 };
 
-const textWidth = (text: string): number => cellsAtMost(text) * ROW_END.character;
-const statusWidth = (text: string): number => (text === "" ? 0 : textWidth(text) + ROW_END.dot);
+/**
+ * Size of what chrome says beside a command, for a terminal whose text is
+ * `fontSize` pixels: somewhat smaller, no smaller than the app's smallest text,
+ * and never larger than the terminal's own.
+ */
+export function metaSize(fontSize: number): number {
+  return Math.min(fontSize, Math.max(11, Math.round(fontSize * 1.76) / 2));
+}
+
+const textWidth = (text: string, size: number): number =>
+  cellsAtMost(text) * ROW_END.character * size;
+const statusWidth = (text: string, size: number): number =>
+  text === "" ? 0 : textWidth(text, size) + ROW_END.dot;
 const toolsWidth = (count: number): number =>
   count === 0 ? 0 : count * ROW_END.button + ROW_END.gap;
 
@@ -1182,28 +1464,29 @@ export interface RowEnd {
 }
 
 /**
- * What the end of a drawing's first row has room for beside `tools` buttons.
+ * What the end of a drawing's first row has room for beside `tools` buttons,
+ * with text of `size` pixels.
  * Where there is too little, the time goes first and then how long the command
  * took; nothing is cut short. null: there is nothing to write.
  */
-export function rowEnd(drawing: BlockDrawing, tools: number, cols: number): RowEnd | null {
+export function rowEnd(drawing: BlockDrawing, tools: number, cols: number, size = 11): RowEnd | null {
   const { startedAt, endedAt } = drawing.block.meta;
   let room = drawing.room - ROW_END.padding - toolsWidth(tools);
   const status = exitTag(drawing.block);
-  if (statusWidth(status) > room) return null;
+  if (statusWidth(status, size) > room) return null;
   const end: RowEnd = { status, took: "", at: "" };
-  if (status !== "") room -= statusWidth(status) + ROW_END.gap;
+  if (status !== "") room -= statusWidth(status, size) + ROW_END.gap;
 
   if (cols >= NARROW_COLS && endedAt != null) {
     // A command that took no time to speak of is not timed.
     const timed = startedAt != null && endedAt - startedAt >= 1000;
     const took = timed ? formatDuration(endedAt - startedAt) : "";
     const at = formatBlockTime(endedAt);
-    if (took !== "" && textWidth(took) <= room) {
+    if (took !== "" && textWidth(took, size) <= room) {
       end.took = took;
-      room -= textWidth(took) + ROW_END.gap;
+      room -= textWidth(took, size) + ROW_END.gap;
     }
-    if (end.took === took && textWidth(at) <= room) end.at = at;
+    if (end.took === took && textWidth(at, size) <= room) end.at = at;
   }
   return end.status || end.took || end.at ? end : null;
 }
@@ -1229,6 +1512,7 @@ export function toolsPlace(
   context: BlockChromeSnapshot["context"],
   held: string | null,
   asking: readonly (string | null)[],
+  size = 11,
 ): ToolsPlace | null {
   const on = (drawing: BlockDrawing | undefined, resting: boolean): ToolsPlace | null => {
     if (!drawing || drawing.cover?.kind === "blank") return null;
@@ -1236,8 +1520,8 @@ export function toolsPlace(
     if (tools.length === 0) return null;
     // Where the rows stay the buttons stand on a blank end of the first one,
     // beside the exit status. Without the room the rail's menu has them.
-    const needed = ROW_END.padding + toolsWidth(tools.length) + statusWidth(exitTag(drawing.block));
-    if (!drawing.cover && drawing.room < needed) return null;
+    const needed = ROW_END.padding + toolsWidth(tools.length) + statusWidth(exitTag(drawing.block), size);
+    if (!drawing.cover && !drawing.sticky && drawing.room < needed) return null;
     return { drawing, tools, resting };
   };
   const byId = (id: string | null) => drawings.find((drawing) => drawing.block.id === id);

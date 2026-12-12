@@ -39,6 +39,16 @@ export function themeProblems(def: TerminalThemeDef): string[] {
   if (ansi.length !== 16) problems.push(`ansi has ${ansi.length} colours, not 16`);
   ansi.forEach((value, index) => colour(`ansi[${index}]`, value));
 
+  for (const [index, value] of Object.entries(def.textSubstitutes ?? {})) {
+    if (!/^(?:[0-9]|1[0-5])$/.test(index)) {
+      problems.push(`textSubstitutes has ${index}, which is not an ANSI colour`);
+    }
+    colour(`textSubstitutes[${index}]`, value);
+  }
+  if (def.dim !== undefined && !(def.dim > 0 && def.dim < 1)) {
+    problems.push(`dim is ${JSON.stringify(def.dim)}, not a share between 0 and 1`);
+  }
+
   for (const [name, value] of Object.entries(def.ui ?? {})) {
     if (!(TERM_DERIVED_VARS as readonly string[]).includes(name)) {
       problems.push(`ui states ${name}, which is not a derived theme variable`);

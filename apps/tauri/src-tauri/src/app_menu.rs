@@ -77,7 +77,7 @@ fn build_macos<R: Runtime>(
         .item(&item(
             "file.new_local",
             "New Local Tab",
-            Some("CmdOrCtrl+Shift+T"),
+            Some("CmdOrCtrl+Shift+N"),
         )?)
         .item(&item("file.new_window", "New Window", Some("CmdOrCtrl+N"))?)
         .separator()
@@ -89,10 +89,15 @@ fn build_macos<R: Runtime>(
         .item(&item("file.import_ssh", "Import ~/.ssh/config…", None)?)
         .separator()
         .item(&item("file.close_tab", "Close Tab", Some("CmdOrCtrl+W"))?)
+        .item(&item(
+            "file.reopen_tab",
+            "Reopen Closed Tab",
+            Some("CmdOrCtrl+Shift+T"),
+        )?)
         .build()?;
 
-    // Custom Copy/Paste so terminal selections (xterm) work; predefined
-    // items only copy the WebView's empty textarea selection.
+    // Custom Copy/Paste/Select All so they work in a terminal (xterm); the
+    // predefined items only know the WebView's empty textarea.
     let edit = SubmenuBuilder::new(app, "Edit")
         .undo()
         .redo()
@@ -100,7 +105,7 @@ fn build_macos<R: Runtime>(
         .cut()
         .item(&item("edit.copy", "Copy", Some("CmdOrCtrl+C"))?)
         .item(&item("edit.paste", "Paste", Some("CmdOrCtrl+V"))?)
-        .select_all()
+        .item(&item("edit.select_all", "Select All", Some("CmdOrCtrl+A"))?)
         .build()?;
 
     let view = SubmenuBuilder::new(app, "View")
@@ -129,6 +134,22 @@ fn build_macos<R: Runtime>(
             "view.zoom_pane",
             "Zoom Pane",
             Some("CmdOrCtrl+Shift+Enter"),
+        )?)
+        .separator()
+        .item(&item(
+            "view.text_bigger",
+            "Bigger Text",
+            Some("CmdOrCtrl+="),
+        )?)
+        .item(&item(
+            "view.text_smaller",
+            "Smaller Text",
+            Some("CmdOrCtrl+-"),
+        )?)
+        .item(&item(
+            "view.text_actual_size",
+            "Actual Size",
+            Some("CmdOrCtrl+0"),
         )?)
         .build()?;
 

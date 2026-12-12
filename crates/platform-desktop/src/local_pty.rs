@@ -13,7 +13,9 @@ use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use platform::{LocalPty, LocalPtySession, PlatformError, PtyEnd, PtySize, Result, ShellSpec};
+use platform::{
+    LocalPty, LocalPtySession, PlatformError, PtyEnd, PtySize, Result, ShellPlace, ShellSpec,
+};
 use portable_pty::{CommandBuilder, MasterPty, PtySize as PortableSize, native_pty_system};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
@@ -40,6 +42,7 @@ struct DesktopLocalPtySession {
     /// session is closing.
     open: Option<mpsc::Sender<Infallible>>,
     end: Option<oneshot::Receiver<PtyEnd>>,
+    place: Option<ShellPlace>,
 }
 
 impl LocalPty for DesktopLocalPty {
@@ -68,6 +71,9 @@ impl LocalPty for DesktopLocalPty {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("TETHRA", "1");
+        // The key of another tab's marks, if the app was started from one. A
+        // tab has the one in `spec.env` or none.
+        command.env_remove("TETHRA_MARK_KEY");
         for (key, value) in spec.env {
             command.env(key, value);
         }
@@ -82,6 +88,7 @@ impl LocalPty for DesktopLocalPty {
         let child = pair.slave.spawn_command(command).map_err(local_error)?;
         drop(pair.slave);
 
+        let place = shell_place(child.as_ref(), pair.master.as_ref());
         let reader = pair.master.try_clone_reader().map_err(local_error)?;
         let writer = pair.master.take_writer().map_err(local_error)?;
         let master = pair.master;
@@ -103,10 +110,24 @@ impl LocalPty for DesktopLocalPty {
                 worker: Some(worker),
                 open: Some(open),
                 end: Some(end_rx),
+                place,
             }),
             output_rx,
         ))
     }
+}
+
+#[cfg(unix)]
+fn shell_place(shell: &dyn portable_pty::Child, terminal: &dyn MasterPty) -> Option<ShellPlace> {
+    Some(ShellPlace {
+        pid: shell.process_id()?,
+        tty: terminal.tty_name()?,
+    })
+}
+
+#[cfg(not(unix))]
+fn shell_place(_: &dyn portable_pty::Child, _: &dyn MasterPty) -> Option<ShellPlace> {
+    None
 }
 
 /// Pass on what the terminal prints until it ends.
@@ -295,6 +316,10 @@ impl LocalPtySession for DesktopLocalPtySession {
 
     fn take_end(&mut self) -> Option<oneshot::Receiver<PtyEnd>> {
         self.end.take()
+    }
+
+    fn place(&self) -> Option<ShellPlace> {
+        self.place.clone().filter(|_| self.is_open())
     }
 
     fn is_open(&self) -> bool {
@@ -542,7 +567,8 @@ mod tests {
     /// The app can be started from a pane of tmux (`tauri dev`, `open`), and
     /// then has the two variables that say "this terminal is that pane". A
     /// shell that inherits them sends its marks to a tmux that is not there,
-    /// and a tmux command typed in it acts on the other terminal.
+    /// and a tmux command typed in it acts on the other terminal. Nor does a
+    /// tab have the key of the one the app was started from.
     #[cfg(unix)]
     #[test]
     fn a_local_shell_is_not_in_the_tmux_pane_the_app_was_started_from() {
@@ -557,6 +583,7 @@ mod tests {
                 ])
                 .env("TMUX", "/nonexistent/tethra-test,1,0")
                 .env("TMUX_PANE", PANE)
+                .env("TETHRA_MARK_KEY", "of-another-tab")
                 .output()
                 .expect("run this test again");
             let report = String::from_utf8_lossy(&run.stdout);
@@ -567,20 +594,42 @@ mod tests {
             );
             return;
         }
-        let spec = ShellSpec {
-            program: PathBuf::from("/bin/sh"),
-            args: vec![
-                "-c".into(),
-                "echo \"in tmux: <${TMUX-}${TMUX_PANE-}>\"".into(),
-            ],
-            cwd: None,
-            env: Vec::new(),
+        let found = |env: Vec<(String, String)>| {
+            let spec = ShellSpec {
+                program: PathBuf::from("/bin/sh"),
+                args: vec![
+                    "-c".into(),
+                    "echo \"found: <${TMUX-}${TMUX_PANE-}${TETHRA_MARK_KEY-}>\"".into(),
+                ],
+                cwd: None,
+                env,
+            };
+            let (_session, output) = DesktopLocalPty
+                .spawn(spec, PtySize::new(80, 24))
+                .expect("spawn");
+            read_until(output, ">")
         };
-        let (_session, output) = DesktopLocalPty
-            .spawn(spec, PtySize::new(80, 24))
-            .expect("spawn");
-        let received = read_until(output, ">");
-        assert!(received.contains("in tmux: <>"), "{received}");
+        let received = found(Vec::new());
+        assert!(received.contains("found: <>"), "{received}");
+        let received = found(vec![("TETHRA_MARK_KEY".into(), "its-own".into())]);
+        assert!(received.contains("found: <its-own>"), "{received}");
+    }
+
+    /// The text of the error goes to the window.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_does_not_start_says_nothing_of_its_environment() {
+        let spec = ShellSpec {
+            program: PathBuf::from("/nonexistent/zsh"),
+            args: vec!["-l".into()],
+            cwd: None,
+            env: vec![("TETHRA_MARK_KEY".into(), "secret-digits".into())],
+        };
+        let failed = DesktopLocalPty.spawn(spec, PtySize::new(80, 24));
+        let error = failed.err().expect("there is no such shell").to_string();
+        assert!(error.contains("/nonexistent/zsh"), "{error}");
+        assert!(!error.contains("secret-digits"), "{error}");
+        assert!(!error.contains("TETHRA_MARK_KEY"), "{error}");
     }
 
     /// What a session writes, up to and including the read that holds `text`;

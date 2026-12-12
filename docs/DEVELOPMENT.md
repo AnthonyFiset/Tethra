@@ -180,7 +180,11 @@ the [iOS compile check](#ios). It runs:
 - Frontend build (`npm run build --prefix apps/ui`) + Tailwind utilities check
 - A check that no class that only a test names is in the built stylesheet
 - Frontend unit tests (`npm --prefix apps/ui test`)
-- `cargo test -p tethra` (the Tauri app crate)
+- Recorded terminal sessions hold nothing private
+  (`node scripts/replay.mjs check`), and the production parser reads them as
+  they say
+- `cargo test -p tethra` (the Tauri app crate) and
+  `cargo test -p platform-desktop` (local terminals)
 - `cargo test -p core --lib --bins` (portable core unit tests)
 - `cargo test -p core --test ssh_integration` (the tests of that target that
   need no server; the ones that need the Docker sshd are ignored here and run
@@ -190,6 +194,10 @@ the [iOS compile check](#ios). It runs:
   compiled and run on macOS only)
 - `cargo test -p core --test shell_local` (the shell hooks in real zsh and bash,
   on their own and inside tmux)
+- On macOS, `scripts/qa-rig.sh`: terminal tabs over ssh and tmux, against the
+  Mac's own sshd ([QA.md](QA.md))
+- On macOS, the recorded sessions replayed into the UI in WebKit, and in Chrome
+  when it is installed (`node scripts/replay.mjs run`)
 - Core-must-not-depend-on-Tauri guard (`cargo tree -p core` must not list
   `tauri`, `wry`, or `tao`)
 
@@ -220,8 +228,11 @@ cargo test -p core --bins
 # scripts/qa-terminal.sh)
 cargo test -p core --test ssh_integration
 
-# Shell hooks in real zsh and bash (no Docker; about half a minute)
+# Shell hooks in real zsh and bash (no Docker; about two minutes)
 cargo test -p core --test shell_local
+
+# Terminal tabs over ssh and tmux, on a Mac (no Docker; about a minute and a half)
+scripts/qa-rig.sh
 
 # Tauri app tests
 cargo test -p tethra

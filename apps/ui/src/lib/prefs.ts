@@ -71,7 +71,10 @@ export type LinkOpenPref = (typeof LINK_OPENS)[number];
 export type UnicodeWidthsPref = (typeof UNICODE_WIDTHS)[number];
 /** Whether the native terminal view sits above or below the web view. */
 export type MetalLayerPref = (typeof METAL_LAYERS)[number];
-/** Close the tab when its shell ends: after a clean exit, always, or never. */
+/**
+ * Close the tab when its shell ends: after a clean exit or when the user left
+ * it, always, or never.
+ */
 export type CloseTabOnExitPref = (typeof CLOSE_TAB_ON_EXIT)[number];
 /** Closing a tab whose program is still running: ask, keep it running, end it. */
 export type CloseRunningPref = (typeof CLOSE_RUNNING)[number];
@@ -342,13 +345,25 @@ function text(key: string, def: string): PrefSpec<string> {
   };
 }
 
-const FONT_NAME_MAX = 80;
+/** The longest font name that is stored, in characters. */
+export const FONT_NAME_MAX = 80;
 
 /**
- * A font family name. Written trimmed and cut to 80 characters; an empty
- * name means the default. What is stored is read back as it is: whether the
- * font exists is decided where it is used, so a choice starts working when
- * the font is installed.
+ * `name` without what could end a quoted string: quotes, backslashes and
+ * control characters. Font names go into lists of names in quotes, and one
+ * that breaks out of its quotes takes the whole list with it, the app's own
+ * fonts behind it included.
+ */
+export function plainFontName(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  return name.replace(/["\\\u0000-\u001f\u007f]/g, "").trim();
+}
+
+/**
+ * A font family name, written plain; an empty name means the default. One
+ * longer than FONT_NAME_MAX is not stored: a part of it names another font. What is stored is read back as it is: whether the font
+ * exists is decided where it is used, so a choice starts working when the
+ * font is installed.
  */
 function fontName(key: string, def: string): PrefSpec<string> {
   return {
@@ -357,7 +372,8 @@ function fontName(key: string, def: string): PrefSpec<string> {
     decode: (raw) => (raw === "" ? undefined : raw),
     encode(value) {
       if (typeof value !== "string") return undefined;
-      const name = Array.from(value.trim()).slice(0, FONT_NAME_MAX).join("").trim();
+      const name = plainFontName(value);
+      if (Array.from(name).length > FONT_NAME_MAX) return undefined;
       return name === "" ? def : name;
     },
   };
@@ -1030,9 +1046,11 @@ export function setTerminalOpacity(value: number): void {
   setPref("terminalOpacity", value);
 }
 
+/** Every preference of the terminal that Settings has a control for, back to what it ships with. */
 export function resetTerminalPrefs(): void {
   setTerminalFontSize(DEFAULTS.fontSize);
   setTerminalFontFamily(DEFAULTS.fontFamily);
+  resetPref("fontWeight");
   setTerminalLineHeight(DEFAULTS.lineHeight);
   setTerminalLigatures(DEFAULTS.ligatures);
   setTerminalCursorBlink(DEFAULTS.cursorBlink);
@@ -1042,4 +1060,12 @@ export function resetTerminalPrefs(): void {
   setTerminalBlocksUi(DEFAULTS.blocksUi);
   setTerminalEnginePref(DEFAULTS.terminalEngine);
   setTerminalBell(DEFAULTS.bell);
+  resetPref("confirmMultilinePaste");
+  resetPref("osc52");
+  resetPref("optionKey");
+  resetPref("linkOpen");
+  resetPref("closeTabOnExit");
+  resetPref("closeRunning");
+  resetPref("blockStickyHeader");
+  resetPref("screenReaderMode");
 }

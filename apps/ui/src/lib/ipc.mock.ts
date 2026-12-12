@@ -631,96 +631,71 @@ function b64Terminal(text: string): string {
   return btoa(binary);
 }
 
+/** What the shell integration sends for a mark of a session with a key. */
+function signedMark(body: string): string {
+  return `\x1b]133;${body};k=${TEST_MARK_KEY}\x07`;
+}
+
+/** The same for a mark whose text is used for more than display: the key stands
+ * on both sides of that text, which is as long as the mark says. */
+function enclosedMark(letter: "C" | "G", text: string): string {
+  const key = `k=${TEST_MARK_KEY}`;
+  return signedMark(`${letter};${key};n=${String(text.length).padStart(6, "0")};${key};${text}`);
+}
+
+/**
+ * What a session shows when it opens: a shell that proves who it is ran a
+ * command that worked, one that failed and one with a lot of output, and a
+ * script that asked an agent waits for an answer. The marks are in the bytes, as the shell
+ * integration sends them, and are read from there as the output pump reads
+ * them: without the key there would be no block headers to look at.
+ */
 function emitMockSessionFixture(sessionId: string): void {
-  const cwdOsc = "\x1b]7;file://tethra-vm/home/anthony/srv/tethra\x07";
-  const branchOsc = "\x1b]133;G;main\x07";
-  // No leading \r\n — promptStart binds to this same line before the command.
+  const url = "file://tethra-vm/home/dev/srv/tethra";
+  // The branch once more as the first hooks send it: where the terminal reads
+  // the branch from its own stream, it takes the first field for the name.
+  const branch = `${enclosedMark("G", `main;cwd=${url}`)}\x1b]133;G;main\x07`;
   const prompt =
-    "\x1b[32manthony@tethra-vm\x1b[0m:\x1b[34m~/srv/tethra\x1b[0m$ ";
+    `\x1b]7;${url}\x07${branch}${signedMark("A;v=2;sh=bash;bp=1")}` +
+    `\x1b[32mdev@tethra-vm\x1b[0m:\x1b[34m~/srv/tethra\x1b[0m$ ${signedMark("B")}`;
 
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const scanner = new ShellMarkScanner(TEST_MARK_KEY);
-  const data = (text: string) => {
+  const send = (text: string) => {
     for (const event of pumpOutput(new TextEncoder().encode(text), scanner)) {
       emitTerminal(sessionId, event);
     }
   };
-  const block = (
-    phase: "promptStart" | "commandStart" | "outputStart" | "commandEnd",
-    exit_code: number | null = null,
-  ) => {
-    emitTerminal(sessionId, {
-      kind: "block",
-      phase,
-      exit_code,
-      command: null,
-      integration: null,
-    });
+  /** Types a command at the prompt, runs it and shows what it prints. */
+  const run = async (command: string, output: string) => {
+    await sleep(60);
+    send(command);
+    await sleep(60);
+    send(`\r\n${enclosedMark("C", `cmdline_url=${encodeURIComponent(command)}`)}${output}`);
+  };
+  /** The command ends and the shell asks for the next one. */
+  const end = async (exitCode: number, after: number) => {
+    await sleep(after);
+    send(`${signedMark(`D;${exitCode}`)}${prompt}`);
   };
 
   void (async () => {
-    await sleep(80);
-    data(`${cwdOsc}${branchOsc}`);
-    await sleep(40);
-
-    // Finished ok — A+B at prompt (matches bash integration), then command, then C/D.
-    data(`\r\n${prompt}`);
     await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("git status\r\n");
-    await sleep(80);
-    block("outputStart");
-    data("On branch main\r\nnothing to commit, working tree clean\r\n");
-    await sleep(80);
-    block("commandEnd", 0);
-
-    // Finished failed
-    await sleep(60);
-    data(`\r\n${prompt}`);
-    await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("npm test\r\n");
-    await sleep(80);
-    block("outputStart");
-    data("FAIL src/app.test.ts\r\nTests: 0 passed, 1 failed\r\n");
-    await sleep(80);
-    block("commandEnd", 1);
-
-    // Long finished block (full output visible — no collapse in v0.5)
-    await sleep(60);
-    data(`\r\n${prompt}`);
-    await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("npm install\r\n");
-    await sleep(80);
-    block("outputStart");
-    data(
-      Array.from(
-        { length: 85 },
-        (_, i) => `added package-${i + 1}@1.0.0\r\n`,
-      ).join(""),
+    send(prompt);
+    await run("git status", "On branch main\r\nnothing to commit, working tree clean\r\n");
+    await end(0, 80);
+    await run("npm test", "FAIL src/app.test.ts\r\nTests: 0 passed, 1 failed\r\n");
+    await end(1, 80);
+    await run(
+      "npm install",
+      Array.from({ length: 85 }, (_, i) => `added package-${i + 1}@1.0.0\r\n`).join(""),
     );
-    await sleep(150);
-    block("commandEnd", 0);
-
-    // Active block + agent waiting
-    await sleep(60);
-    data(`\r\n${prompt}`);
-    await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("claude\r\n");
-    await sleep(80);
-    block("outputStart");
+    // Long enough for its header to say how long it took.
+    await end(0, 1100);
+    // A script, not `claude` itself: an agent draws the whole session, and
+    // none of the blocks before it would be in view.
     // Keep buffer free of the banner copy — chrome owns that string.
-    data("Agent running — waiting for approval…\r\n");
+    await run("npm run agent", "Agent running — waiting for approval…\r\n");
     await sleep(100);
     emitTerminal(sessionId, {
       kind: "attention",
@@ -1195,10 +1170,10 @@ export function terminalSessionAlive(sessionId: string): Promise<boolean> {
 }
 
 export function killMuxSession(
-  _hostId: string | undefined,
-  _muxSession: string,
+  hostId: string | undefined,
+  muxSession: string,
 ): Promise<void> {
-  return Promise.resolve();
+  return mockKillMux(hostId, muxSession);
 }
 
 export function pruneStaleRunningSessions(): Promise<number> {
@@ -1563,18 +1538,6 @@ export function onVaultStatus(
   return Promise.resolve(() => {
     vaultListeners.delete(handler);
   });
-}
-
-export type OsFileDropEvent =
-  | { type: "enter" | "over" }
-  | { type: "drop"; paths: string[] }
-  | { type: "leave" };
-
-/** Browser harness: no OS drags. */
-export async function onOsFileDrop(
-  _handler: (event: OsFileDropEvent) => void,
-): Promise<UnlistenFn> {
-  return () => undefined;
 }
 
 export function onVaultLocked(handler: () => void): Promise<UnlistenFn> {
@@ -2045,6 +2008,41 @@ export function mockSetPaneState(
   else paneAnswers.set(sessionId, answer);
 }
 
+export type MuxSessionDto = import("./generated/MuxSessionDto").MuxSessionDto;
+
+/** What each host goes on with, by host; an `Error` for one that cannot say. */
+const muxSessions = new Map<string, MuxSessionDto[] | Error>();
+const muxCalls: string[] = [];
+
+export function listMuxSessions(hostId: string): Promise<MuxSessionDto[]> {
+  muxCalls.push(`list ${hostId}`);
+  const answer = muxSessions.get(hostId) ?? [];
+  return answer instanceof Error ? Promise.reject(answer) : Promise.resolve([...answer]);
+}
+
+function mockKillMux(hostId: string | undefined, name: string): Promise<void> {
+  muxCalls.push(`end ${name}`);
+  const there = muxSessions.get(hostId ?? "") ?? [];
+  if (there instanceof Error) return Promise.reject(there);
+  muxSessions.set(
+    hostId ?? "",
+    there.filter((session) => session.name !== name),
+  );
+  return Promise.resolve();
+}
+
+/** One whose list entry names a program that is no shell goes on. */
+export async function endIdleMuxSession(hostId: string, muxSession: string): Promise<boolean> {
+  const there = muxSessions.get(hostId) ?? [];
+  const listed = Array.isArray(there) && there.find(({ name }) => name === muxSession);
+  if (listed && !/^(ba|z|fi)?sh$/.test(listed.command)) {
+    muxCalls.push(`keep ${muxSession}`);
+    return false;
+  }
+  await mockKillMux(hostId, muxSession);
+  return true;
+}
+
 /** Mock only: the sessions whose pane the app has asked about, in order. */
 export function mockPaneStateQueries(): string[] {
   return [...paneStateQueries];
@@ -2064,12 +2062,109 @@ export function probeSession(sessionId: string): Promise<SessionProbe> {
 export function mockProbedSessions(): string[] {
   return [...probedSessions];
 }
+
+export type LaunchFileDto = import("./generated/LaunchFileDto").LaunchFileDto;
+
+let launchFiles = 0;
+
+export function writeLaunchScript(_projectId: string, _script: string): Promise<LaunchFileDto> {
+  launchFiles += 1;
+  return Promise.resolve({ path: `/tmp/tethra-launch.mock${launchFiles}`, shell: "zsh" });
+}
+
+export function discardLaunchFiles(_paths: string[]): Promise<void> {
+  return Promise.resolve();
+}
+
+const hostKeyOverListeners = new Set<(promptId: string) => void>();
+
+export function onHostKeyPromptOver(
+  handler: (promptId: string) => void,
+): Promise<UnlistenFn> {
+  hostKeyOverListeners.add(handler);
+  return Promise.resolve(() => {
+    hostKeyOverListeners.delete(handler);
+  });
+}
+
+/**
+ * For a test: the terminals on hosts, oldest first, and a way to end any
+ * session as its host would. Without a reason the event has none, as from a
+ * backend that cannot say why.
+ */
+if (typeof window !== "undefined") {
+  const w = window as unknown as Record<string, unknown>;
+  w.__tethraHostSessions = () => [...hostSessions];
+  w.__tethraEndSession = (
+    sessionId: string,
+    end?: import("./generated/TerminalEnd").TerminalEnd,
+  ) => {
+    hostSessions.delete(sessionId);
+    emitTerminal(sessionId, (end ? { kind: "closed", end } : { kind: "closed" }) as TerminalEvent);
+  };
+  /** What a terminal's machine says runs in it, and the sessions of a host. */
+  w.__tethraPaneState = mockSetPaneState;
+  w.__tethraMuxSessions = (hostId: string, answer: MuxSessionDto[] | string) =>
+    muxSessions.set(hostId, typeof answer === "string" ? new Error(answer) : answer);
+  /** Every list the app asked a host for and every session it ended, in order. */
+  w.__tethraMuxCalls = () => [...muxCalls];
+  /** A connection meets a host key nobody has seen before. */
+  w.__tethraAskHostKey = (prompt: HostKeyPrompt) => {
+    for (const listener of hostKeyListeners) listener(prompt);
+  };
+  w.__tethraHostKeyOver = (promptId: string) => {
+    for (const listener of hostKeyOverListeners) listener(promptId);
+  };
+}
 // endregion: sessions
 
 // region: term-core
+/** Files the user drags over the window, and where, in CSS pixels of the page. */
+export type OsFileDragEvent =
+  | { type: "over"; x: number; y: number }
+  | { type: "drop"; x: number; y: number; paths: string[] }
+  | { type: "leave" };
+
+const fileDragListeners = new Set<(event: OsFileDragEvent) => void>();
+
+export function onOsFileDrag(
+  handler: (event: OsFileDragEvent) => void,
+): Promise<UnlistenFn> {
+  fileDragListeners.add(handler);
+  return Promise.resolve(() => void fileDragListeners.delete(handler));
+}
+
+/** Mock only: a page gets no file drags from the system, so a test plays them. */
+export function mockFileDrag(event: OsFileDragEvent): void {
+  for (const listener of [...fileDragListeners]) listener(event);
+}
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__tethraFileDrag = mockFileDrag;
+}
 // endregion: term-core
 
 // region: appearance
+/** What a Mac as it comes has. A font that is missing is left out by the picker. */
+export async function listFixedWidthFonts(): Promise<import("./ipc").FontFamily[]> {
+  return [
+    { family: "Andale Mono", weights: [400], italic: false },
+    { family: "Courier New", weights: [400, 700], italic: true },
+    { family: "Menlo", weights: [400, 700], italic: true },
+    { family: "Monaco", weights: [400], italic: false },
+    { family: "PT Mono", weights: [400, 700], italic: false },
+  ];
+}
+
+/** What the window frame was last given; undefined until it is. */
+export const mockWindowFrame: { appearance?: "light" | "dark" | null; background?: string } = {};
+
+export async function setAppAppearance(appearance: "light" | "dark" | null): Promise<void> {
+  mockWindowFrame.appearance = appearance;
+}
+
+export async function setWindowBackground(colour: string): Promise<void> {
+  mockWindowFrame.background = colour;
+}
 // endregion: appearance
 
 // region: metal
@@ -2176,6 +2271,11 @@ export type NativeClipboardEvent = {
 // endregion: metal
 
 // region: verification
+/** The mock is no app that scripts/dev-app.mjs has started. */
+export function devInvoke<T = unknown>(command: string): Promise<T> {
+  return Promise.reject(new Error(`${command}: not in the mock`));
+}
+
 /**
  * What the app sent to each shell, and a switch for a test that feeds the
  * shell's own output: while it is off, input is neither echoed nor answered.

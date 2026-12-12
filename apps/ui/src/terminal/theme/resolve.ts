@@ -16,13 +16,13 @@ import {
 import { themeProblems } from "./validate";
 
 /**
- * Width of the bar cursor the grid draws, in CSS pixels. The terminal is
- * created without a `cursorWidth` option, so this is xterm's default; a caret
- * drawn beside the grid reads it from `--term-cursor-width` to match.
+ * Width of the bar cursor, in CSS pixels: what xterm is told (apply.ts) and
+ * what the native engine draws. A caret drawn beside the grid reads it from
+ * `--term-cursor-width`. It lies on the cell and takes no room from it.
  */
-const CURSOR_BAR_WIDTH = 1;
+export const CURSOR_BAR_WIDTH = 2;
 
-/** Text on a surface needs this contrast; a shape or a status colour needs less. */
+/** Text needs this contrast with what it is on; a shape needs less. */
 const TEXT_CONTRAST = 4.5;
 const SHAPE_CONTRAST = 3;
 
@@ -32,6 +32,15 @@ const SHAPE_CONTRAST = 3;
  * read, and a veil three times as strong takes grey text below 4.5:1.
  */
 const PANE_VEIL = 0.06;
+
+/**
+ * The share dim text keeps of its colour. With these, default text in Tethra
+ * Dark and Tethra Light has the same contrast when it is dim, 4.7:1.
+ */
+const DIM_SHARE = { dark: 0.5, light: 0.62 } as const;
+
+/** An inactive selection that differs less than this from the background cannot be seen. */
+const SELECTION_CONTRAST = 1.15;
 
 /** xterm's name for each ANSI colour, by index. */
 const ANSI_KEYS = [
@@ -55,6 +64,24 @@ const ANSI_KEYS = [
 
 const resolved = new WeakMap<TerminalThemeDef, ResolvedTheme>();
 
+/** `colour`, with at least `ratio` contrast to every one of `backs`. */
+function readableOn(backs: readonly Hex[], colour: Hex, ratio: number): Hex {
+  return backs.reduce((moved, back) => ensureContrast(back, moved, ratio), colour);
+}
+
+/**
+ * The text colour at `share` over the background, thinner where text would
+ * lose too much on it: text keeps 4.5:1, or nearly all the contrast it has on
+ * the background where a theme has less.
+ */
+function surface(def: TerminalThemeDef, share: number): Hex {
+  const { foreground: fg, background: bg } = def;
+  const least = Math.min(TEXT_CONTRAST, 0.95 * contrastRatio(fg, bg));
+  let thinned = share;
+  while (thinned > 0.01 && contrastRatio(fg, mix(fg, bg, thinned)) < least) thinned -= 0.01;
+  return mix(fg, bg, Math.max(thinned, 0.01));
+}
+
 /**
  * Find colours come from the theme's yellow, so a match never looks like the
  * selection, and are bounded so default text stays readable on the active
@@ -71,9 +98,9 @@ function searchColors(def: TerminalThemeDef): SearchColors {
   while (share > 0.12 && contrastRatio(fg, mix(yellow, bg, share)) < target) share -= 0.02;
   return {
     match: mix(yellow, bg, share * 0.55),
-    matchBorder: mix(yellow, bg, 0.6),
+    matchBorder: ensureContrast(bg, mix(yellow, bg, 0.6), SHAPE_CONTRAST),
     active: mix(yellow, bg, share),
-    activeBorder: yellow,
+    activeBorder: ensureContrast(bg, yellow, SHAPE_CONTRAST),
   };
 }
 
@@ -115,39 +142,68 @@ export function resolveTheme(def: TerminalThemeDef): ResolvedTheme {
   vars["--term-bg"] = bg;
   vars["--term-fg"] = fg;
   vars["--term-selection"] = def.selection;
-  vars["--term-cursor"] = def.cursor;
-  vars["--term-cursor-accent"] = def.cursorAccent ?? bg;
   def.ansi.forEach((colour, index) => {
     vars[`--term-ansi-${index}` as TermVarName] = colour;
   });
 
-  // Chrome drawn on the terminal's background: text, surfaces and lines are
-  // the text colour thinned towards the background.
-  derived("--term-fg-muted", () => ensureContrast(bg, mix(fg, bg, 0.72), TEXT_CONTRAST));
-  derived("--term-fg-subtle", () => ensureContrast(bg, mix(fg, bg, 0.55), TEXT_CONTRAST));
-  derived("--term-surface", () => mix(fg, bg, 0.05));
-  derived("--term-surface-hover", () => mix(fg, bg, 0.09));
+  // Chrome drawn on the terminal's background. Surfaces and lines are the text
+  // colour thinned towards the background, and what is written on them can be
+  // read on every one.
+  const accentAsked = def.ui?.["--term-accent"] ?? def.accent ?? def.ansi[4];
+  const surfaces = [
+    bg,
+    derived("--term-surface", () => surface(def, 0.05)),
+    derived("--term-surface-hover", () => surface(def, 0.09)),
+    // Fills of command blocks, opaque so they can sit over scrolling text. A
+    // failed block is marked by its edge alone: it has no fill.
+    derived("--term-block-hover-bg", () => surface(def, 0.04)),
+    derived("--term-block-active-bg", () => {
+      const tinted = mix(accentAsked, bg, 0.07);
+      const least = Math.min(TEXT_CONTRAST, 0.95 * contrastRatio(fg, bg));
+      return contrastRatio(fg, tinted) < least ? surface(def, 0.04) : tinted;
+    }),
+  ];
+  derived("--term-fg-muted", () => readableOn(surfaces, mix(fg, bg, 0.72), TEXT_CONTRAST));
+  derived("--term-fg-subtle", () => readableOn(surfaces, mix(fg, bg, 0.55), TEXT_CONTRAST));
   derived("--term-line", () => mix(fg, bg, 0.14));
   derived("--term-line-strong", () => mix(fg, bg, 0.24));
 
   const accent = derived("--term-accent", () =>
-    ensureContrast(bg, def.accent ?? def.ansi[4], SHAPE_CONTRAST),
+    readableOn(surfaces, accentAsked, SHAPE_CONTRAST),
   );
   derived("--term-accent-fg", () =>
-    contrastRatio(bg, accent) >= contrastRatio(fg, accent) ? bg : fg,
+    ensureContrast(
+      accent,
+      contrastRatio(bg, accent) >= contrastRatio(fg, accent) ? bg : fg,
+      TEXT_CONTRAST,
+    ),
   );
-  derived("--term-accent-soft", () => ensureContrast(bg, mix(accent, fg, 0.5), TEXT_CONTRAST));
-  derived("--term-success", () => ensureContrast(bg, def.ansi[2], SHAPE_CONTRAST));
-  const danger = derived("--term-danger", () => ensureContrast(bg, def.ansi[1], SHAPE_CONTRAST));
-  derived("--term-warning", () => ensureContrast(bg, def.ansi[3], SHAPE_CONTRAST));
-  const selectionInactive = derived("--term-selection-inactive", () => mix(def.selection, bg, 0.55));
+  derived("--term-accent-soft", () =>
+    readableOn(surfaces, mix(accent, fg, 0.5), TEXT_CONTRAST),
+  );
+  // Status colours are dots and rails, which any surface can carry. On the
+  // terminal's background they are words as well, or the other way round: a
+  // fill with words in the background colour.
+  const status = (index: number) =>
+    readableOn(surfaces, ensureContrast(bg, def.ansi[index], TEXT_CONTRAST), SHAPE_CONTRAST);
+  derived("--term-success", () => status(2));
+  const danger = derived("--term-danger", () => status(1));
+  derived("--term-warning", () => status(3));
 
-  // Command blocks. Fills are opaque so they can sit over scrolling text. A
-  // failed block is marked by its edge alone: it has no fill.
-  derived("--term-block-active-bg", () => mix(accent, bg, 0.07));
+  const selectionInactive = derived("--term-selection-inactive", () => {
+    const thinned = mix(def.selection, bg, 0.55);
+    return contrastRatio(thinned, bg) < SELECTION_CONTRAST ? def.selection : thinned;
+  });
+
+  // The cursor is the one mark nobody may lose sight of.
+  const cursor = readableOn(surfaces, def.cursor, SHAPE_CONTRAST);
+  vars["--term-cursor"] = cursor;
+  vars["--term-cursor-accent"] =
+    def.cursorAccent ?? (contrastRatio(bg, cursor) >= contrastRatio(fg, cursor) ? bg : fg);
+
+  // Command blocks.
   derived("--term-block-active-edge", () => accent);
   derived("--term-block-active-outline", () => mix(accent, bg, 0.5));
-  derived("--term-block-hover-bg", () => mix(fg, bg, 0.04));
   derived("--term-block-divider", () => mix(fg, bg, 0.1));
   derived("--term-block-fail-edge", () => danger);
 
@@ -174,7 +230,7 @@ export function resolveTheme(def: TerminalThemeDef): ResolvedTheme {
   const xterm: ITheme = {
     background: bg,
     foreground: fg,
-    cursor: def.cursor,
+    cursor,
     cursorAccent: vars["--term-cursor-accent"],
     selectionBackground: def.selection,
     selectionInactiveBackground: selectionInactive,
@@ -192,6 +248,7 @@ export function resolveTheme(def: TerminalThemeDef): ResolvedTheme {
     vars: Object.freeze(vars),
     css: styleText(vars),
     search: Object.freeze(search),
+    dim: def.dim ?? DIM_SHARE[def.appearance],
   });
   resolved.set(def, result);
   return result;

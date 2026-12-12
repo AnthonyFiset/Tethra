@@ -28,7 +28,7 @@ function render(layout: LayoutNode, options: RenderOptions = {}): string {
       zoomedId: options.zoomedId,
       narrow: options.narrow ?? false,
       onFocus: () => undefined,
-      onLayoutChange: () => undefined,
+      onRatioChange: () => undefined,
       renderPane: (sessionId: string) => createElement("pane-content", { id: sessionId }),
     }),
   );

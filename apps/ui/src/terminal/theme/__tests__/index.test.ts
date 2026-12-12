@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
-import { getPref, setPref } from "../../../lib/prefs";
+import { getPref, resetPref, setPref } from "../../../lib/prefs";
 import { resolveTheme } from "../resolve";
 import { BUILT_IN_THEMES } from "../themes";
 import { TETHRA_DARK } from "../themes/tethra-dark";
@@ -20,6 +20,8 @@ interface FakeElement {
   textContent: string | null;
 }
 const head: FakeElement[] = [];
+/** The element that carries the theme. */
+const carrier = (): FakeElement => head.find(({ id }) => id === "tethra-theme")!;
 Object.defineProperty(globalThis, "document", {
   configurable: true,
   value: {
@@ -48,11 +50,11 @@ function createTerminal(t: TestContext): Terminal {
 }
 
 test("loading the module is enough for the document to carry the theme", () => {
-  assert.equal(head.length, 1);
-  assert.equal(head[0].tagName, "STYLE");
-  assert.equal(head[0].id, "tethra-theme");
-  assert.equal(head[0].id, theme.THEME_STYLE_ID);
-  assert.equal(head[0].textContent, DARK.css);
+  // The other one holds the font (terminal/font).
+  assert.deepEqual(head.map(({ id }) => id).sort(), ["tethra-font", "tethra-theme"]);
+  assert.equal(carrier().tagName, "STYLE");
+  assert.equal(carrier().id, theme.THEME_STYLE_ID);
+  assert.equal(carrier().textContent, DARK.css);
 });
 
 test("the module gives the rest of the app these functions", () => {
@@ -62,15 +64,21 @@ test("the module gives the rest of the app these functions", () => {
       .sort(),
     [
       "appearanceDebugState",
+      "appearanceMode",
       "applyAppearanceToDocument",
       "attachTerminalAppearance",
+      "currentPalette",
       "currentTheme",
       "currentXtermTheme",
       "listThemes",
       "onAppearanceChange",
+      "onPaletteChange",
       "refreshTerminalAppearance",
       "searchDecorations",
+      "setAppearanceMode",
+      "setTheme",
       "themeFromAppTokens",
+      "themePair",
     ],
   );
   assert.deepEqual(theme.listThemes(), BUILT_IN_THEMES);
@@ -97,6 +105,16 @@ test("a terminal attached to the app's appearance is on the theme, until it is d
   assert.equal(theme.appearanceDebugState().terminals, before);
 });
 
+test("an open terminal takes another weight at once", (t) => {
+  t.after(() => resetPref("fontWeight"));
+  const terminal = createTerminal(t);
+  t.after(theme.attachTerminalAppearance(terminal));
+  assert.equal(terminal.options.fontWeight, 400);
+  setPref("fontWeight", 600);
+  assert.equal(terminal.options.fontWeight, 600);
+  assert.equal(terminal.options.fontWeightBold, 800);
+});
+
 test("a stored choice that names no theme is left alone and Tethra Dark is used", () => {
   const heard: string[] = [];
   const stop = theme.onAppearanceChange((changed) => heard.push(changed.def.id));
@@ -107,6 +125,8 @@ test("a stored choice that names no theme is left alone and Tethra Dark is used"
     themeId: "tethra-dark",
     storedThemeId: "not-shipped-yet",
     appearance: "dark",
+    contrast: "named",
+    textColouring: "not open",
     vars: { bg: "#0d0d0d", fg: "#ededee", accent: "#3d8ef0" },
     styleElement: "current",
     terminals: 0,
@@ -118,6 +138,23 @@ test("a stored choice that names no theme is left alone and Tethra Dark is used"
   setPref("terminalTheme", "tethra-dark");
 });
 
+test("light is light also when the light theme that was chosen is not there any more", (t) => {
+  t.after(() => {
+    for (const name of ["terminalTheme", "terminalThemeDark", "terminalThemeLight", "followSystemTheme"] as const) {
+      resetPref(name);
+    }
+  });
+  for (const gone of ["not-shipped-yet", "dracula"]) {
+    setPref("terminalThemeLight", gone);
+    theme.setAppearanceMode("light");
+    assert.equal(theme.appearanceMode(), "light", gone);
+    assert.equal(theme.currentTheme().def.id, "tethra-light", gone);
+    assert.equal(theme.themePair().light, "tethra-light", gone);
+    theme.setAppearanceMode("dark");
+    assert.equal(theme.currentTheme(), DARK);
+  }
+});
+
 test("a listener is registered with the app's appearance until it is stopped", () => {
   const before = theme.appearanceDebugState().listeners;
   const stop = theme.onAppearanceChange(() => undefined);
@@ -127,31 +164,31 @@ test("a listener is registered with the app's appearance until it is stopped", (
 });
 
 test("a change of the stored choice brings the document back to the theme", () => {
-  head[0].textContent = "/* something else */";
+  carrier().textContent = "/* something else */";
   assert.equal(theme.appearanceDebugState().styleElement, "stale");
   // Reading the theme does not write.
   theme.currentTheme();
   theme.currentXtermTheme();
-  assert.equal(head[0].textContent, "/* something else */");
+  assert.equal(carrier().textContent, "/* something else */");
 
   setPref("terminalTheme", "some-other-theme");
-  assert.equal(head[0].textContent, DARK.css);
-  assert.equal(head.length, 1);
+  assert.equal(carrier().textContent, DARK.css);
+  assert.equal(head.length, 2);
   setPref("terminalTheme", "tethra-dark");
 });
 
 test("refreshing and applying both write the theme again when the document lost it", () => {
-  head[0].textContent = "";
+  carrier().textContent = "";
   theme.refreshTerminalAppearance();
-  assert.equal(head[0].textContent, DARK.css);
+  assert.equal(carrier().textContent, DARK.css);
 
-  head[0].textContent = "";
+  carrier().textContent = "";
   theme.applyAppearanceToDocument();
-  assert.equal(head[0].textContent, DARK.css);
+  assert.equal(carrier().textContent, DARK.css);
 
   // An element removed from the document is made again.
   head.length = 0;
   theme.applyAppearanceToDocument();
   assert.equal(head.length, 1);
-  assert.equal(head[0].textContent, DARK.css);
+  assert.equal(carrier().textContent, DARK.css);
 });

@@ -131,6 +131,35 @@ describe("the leak list", () => {
     assert.deepEqual(findLeaksInStream(bytes("runner@ubuntu:~$ "), { identity: { home: "/home/runner", login: "runner", hosts: ["ubuntu"] } }), []);
   });
 
+  test("a short name is not looked for at the start of another word", () => {
+    const identity = { home: "/home/" + "mark", login: "mark", hosts: [] };
+    const own = (text: string) => findLeaksInStream(bytes(text), { identity }).filter((leak) => leak.rule === "this-machine").length;
+    const scrub = (text: string) => scrubBytes(bytes(text), replacementsFor(identity)).toString("latin1");
+    for (const text of ['{"markKey":null}', "paid at the market", "Markdown", "MARKER"]) {
+      assert.equal(own(text), 0, text);
+      assert.equal(scrub(text), text);
+    }
+    // In front of it anything may stand: the end of a colour sequence, output
+    // without a line break. Behind it, an "s" that ends the word.
+    const seen: [string, string][] = [
+      ["mark@", "rig@"],
+      ["\x1b[1mmark\x1b[0m", "\x1b[1mrig\x1b[0m"],
+      ["donemark ", "donerig "],
+      ["marks-mini", "rigs-mini"],
+      ["Mark's", "rig's"],
+      ["MARK2", "rig2"],
+      ["mark", "rig"],
+    ];
+    for (const [text, scrubbed] of seen) {
+      assert.ok(own(text) > 0, text);
+      assert.equal(scrub(text), scrubbed);
+    }
+    // A long one starts no other word: there it counts whatever follows.
+    const long = { home: "/home/" + "mfarrower", login: "mfarrower", hosts: [] };
+    assert.equal(scrubBytes(bytes("git@example.com:mfarrowerlabs/x"), replacementsFor(long)).toString("latin1"), "git@example.com:riglabs/x");
+    assert.equal(findLeaksInStream(bytes("mfarrowerlabs"), { identity: long }).length, 1);
+  });
+
   test("every name the system knows the machine and its user by is looked for, and replaced", () => {
     const names: Record<string, string> = {
       ComputerName: "Someone\u2019s Mac mini",
@@ -199,6 +228,8 @@ describe("recipes and expectations", () => {
       ],
     );
     assert.deepEqual(steps.map((step) => Boolean(step.local)), [false, false, false, true, true, false, false]);
+    // A label is a name for the reader of a report, not a second copy of a long paste.
+    assert.equal(expandRecipe([{ pty: "z".repeat(5000) }])[0].label, `to the shell "${"z".repeat(40)}..."`);
     assert.throws(() => expandRecipe([{ dance: true }]), /unknown item/);
   });
 
@@ -302,6 +333,17 @@ describe("node scripts/replay.mjs check", () => {
     assert.match(output, new RegExp(`^replay check: ${names.length} scenarios are stamped and clean$`, "m"));
   });
 
+  test("they pass for whoever runs the gate", () => {
+    // The login of the person is on the leak list: here one that a field of
+    // every scenario starts with, one in "March" and two that examples use.
+    for (const login of ["mark", "marc", "alice", "carol"]) {
+      const preload = `import os from "node:os"; const { userInfo } = os; os.userInfo = () => ({ ...userInfo(), username: "${login}" });`;
+      const args = ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, "scripts/replay.mjs", "check"];
+      const done = spawnSync(process.execPath, args, { encoding: "utf8" });
+      assert.equal(done.status, 0, `the gate fails for a person whose login is ${login}:\n${done.stdout}${done.stderr}`);
+    }
+  });
+
   test("an untouched copy passes; each way of spoiling it fails and is named", (t) => {
     const clean = check(tree(t, () => {}));
     assert.equal(clean.status, 0, clean.output);
@@ -354,8 +396,11 @@ describe("node scripts/replay.mjs check", () => {
         /^FAIL fixtures\/plain\/home\/\.linked\n\s+home-path: /m,
         tree(t, (_scenario, root) => symlinkSync(`${HOME}/.zshrc`, path.join(root, "fixtures", "plain", "home", ".linked"))),
       ],
+      // An expectation under a mistyped name is one that nothing judges.
+      [/unknown field "expect\.exit": nothing judges it/, tree(t, (scenario) => Object.assign(scenario.expect, { exit: [7, 7, 7, 7, 7] }))],
       // Bytes this gate would not decode: in a field it has not heard of, in a
       // folder below scenarios/, in a file of another kind.
+      [/unknown field "original": nothing reads it/, tree(t, (scenario) => Object.assign(scenario, { original: bytes(`${HOME}/x`).toString("base64") }))],
       [
         /step 3: unknown field "before"/,
         tree(t, (scenario) => Object.assign(scenario.steps[3], { before: bytes(`${HOME}/x`).toString("base64") })),

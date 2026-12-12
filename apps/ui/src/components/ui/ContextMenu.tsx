@@ -28,7 +28,7 @@ export function ContextMenu({
         <RadixContextMenu.Content
           className={cn(
             "z-[2147483001] min-w-44 overflow-hidden rounded-md border border-line-strong bg-elevated p-1",
-            "shadow-xl shadow-black/50 outline-none",
+            "shadow-xl shadow-shade/85 outline-none",
           )}
           onCloseAutoFocus={(event) => event.preventDefault()}
         >

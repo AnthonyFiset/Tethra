@@ -4,7 +4,17 @@
 // request. Nothing is compiled, so a run of the whole gate takes milliseconds.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -15,7 +25,8 @@ const SCRIPT = "scripts/ci-check.sh";
  * cargo, npm, git and node inside a sandbox, as shell functions that bash
  * reads from $BASH_ENV before it runs the script. Each call is appended to
  * $STAND_IN_LOG as one line, and succeeds unless $STAND_IN_FAIL is that line.
- * `cargo tree` prints $STAND_IN_TREE, the others print nothing of interest.
+ * `cargo tree` prints $STAND_IN_TREE, and `cargo test` that as many tests passed
+ * as $STAND_IN_PASSED says; the others print nothing of interest.
  * (Functions, not programs on PATH: macOS takes about 70 ms to vet a program
  * file the first time it runs, and every sandbox would bring four new ones.)
  * A call made with $TETHRA_REQUIRE_SHELLS set says so at the end of its line.
@@ -32,6 +43,7 @@ stand_in() {
   case "$*" in
     "node -v") echo v22.0.0 ;;
     "cargo tree "*) printf '%s' "\${STAND_IN_TREE:-}" ;;
+    "cargo test "*) echo "test result: ok. \${STAND_IN_PASSED:-3} passed; 0 failed; 0 ignored; 0 measured; 5 filtered out" ;;
   esac
   return 0
 }
@@ -67,6 +79,9 @@ function sandbox(t: TestContext): string {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   write(root, SCRIPT, readFileSync(SCRIPT, "utf8"));
   write(root, "stand-ins.sh", STAND_INS);
+  // A script that a step starts is a stand-in as well, and records its call.
+  write(root, "scripts/qa-rig.sh", `#!/bin/bash\nstand_in scripts/qa-rig.sh "$@"\n`);
+  chmodSync(path.join(root, "scripts/qa-rig.sh"), 0o755);
   write(root, "apps/ui/src/lib/ipc.ts", `import { invoke } from "@tauri-apps/api/core";\n`);
   write(root, "apps/ui/src/lib/ipc.mock.ts", `export const mock = true;\n`);
   write(root, "apps/ui/src/App.tsx", `import { ping } from "./lib/ipc";\n`);
@@ -172,15 +187,97 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.ok(calls.includes("npm --prefix apps/ui test"));
     assert.ok(calls.includes("node scripts/replay.mjs check"));
     assert.ok(calls.includes("cargo run -q -p core --example scenario_events --locked -- --check apps/ui/tests/replay/scenarios"));
-    assert.ok(calls.includes("cargo test -p tethra --locked"));
-    assert.ok(calls.includes("cargo test -p core --lib --bins --locked"));
+    assert.ok(calls.includes("node scripts/check-release.mjs"));
     assert.ok(calls.includes("cargo test -p core --test ssh_integration --locked"));
     assert.ok(calls.includes("cargo test -p tethra-sync-server --locked"));
     assert.ok(calls.includes("cargo test -p terminal-metal --locked"));
-    // A shell that is not installed fails this one, where `cargo test` alone
-    // would skip its tests and pass.
+    // A shell that is not installed fails these, where `cargo test` alone
+    // would skip the tests that need it and pass.
+    assert.ok(calls.includes("cargo test -p tethra --locked [TETHRA_REQUIRE_SHELLS=1]"));
+    assert.ok(calls.includes("cargo test -p core --lib --bins --features sync-http --locked [TETHRA_REQUIRE_SHELLS=1]"));
     assert.ok(calls.includes("cargo test -p core --test shell_local --locked [TETHRA_REQUIRE_SHELLS=1]"));
     assert.equal(calls.includes("npm ci --prefix apps/ui"), false, "dependencies on disk are left alone");
+  });
+
+  test("the gate runs the tests of every crate in the workspace that has some", async (t) => {
+    const { calls } = await gate(sandbox(t));
+    const list = /^members = \[([^\]]*)\]/m.exec(readFileSync("Cargo.toml", "utf8"))?.[1] ?? "";
+    const members: string[] = list.match(/[^\s",]+/g) ?? [];
+    assert.ok(members.includes("crates/core"), "the members of the workspace were read");
+    const untested = members.filter((member) => {
+      const hasTests = readdirSync(member, { recursive: true, encoding: "utf8" })
+        .filter((file) => file.endsWith(".rs"))
+        .some((file) => /^\s*#\[(tokio::)?test\b/m.test(readFileSync(path.join(member, file), "utf8")));
+      const name = /^name = "(.+)"$/m.exec(readFileSync(path.join(member, "Cargo.toml"), "utf8"))?.[1];
+      return hasTests && !calls.some((call) => call.startsWith("cargo test ") && call.split(" ").includes(name ?? ""));
+    });
+    assert.deepEqual(untested, []);
+  });
+
+  test("the gate runs the tests behind every feature of a crate in the workspace", async (t) => {
+    // Off macOS the build for tests is not made, so this host is a Mac.
+    const { calls } = await gate(sandbox(t), [], { STAND_IN_HOST: "Darwin" });
+    const list = /^members = \[([^\]]*)\]/m.exec(readFileSync("Cargo.toml", "utf8"))?.[1] ?? "";
+    const manifests = (list.match(/[^\s",]+/g) ?? []).map((member) => {
+      const text = readFileSync(path.join(member, "Cargo.toml"), "utf8");
+      const table = /^\[features\]\n((?:(?!\[).*\n)*)/m.exec(text)?.[1] ?? "";
+      const features = new Map([...table.matchAll(/^([\w-]+) = \[(.*)\]$/gm)].map(([, feature, turnsOn]) => [feature, turnsOn]));
+      // One that no source names has nothing behind it but a dependency.
+      const sources = readdirSync(path.join(member, "src"), { recursive: true, encoding: "utf8" })
+        .filter((file) => file.endsWith(".rs"))
+        .map((file) => readFileSync(path.join(member, "src", file), "utf8"))
+        .join("\n");
+      for (const feature of features.keys()) if (!sources.includes(`feature = "${feature}"`)) features.delete(feature);
+      return { name: /^name = "(.+)"$/m.exec(text)?.[1] ?? "", features };
+    });
+    const all = manifests.flatMap(({ name, features }) => [...features.keys()].map((feature) => `${name}/${feature}`));
+    assert.ok(all.includes("core/sync-http"), `the features were read: ${all.join(" ")}`);
+    const tested = (crate: string, feature: string): boolean =>
+      calls.some((call) => {
+        const words = call.split(" ");
+        const given = words[words.indexOf("--features") + 1]?.split(",") ?? [];
+        return call.startsWith("cargo test ") && words.includes(crate) && words.includes("--features") && given.includes(feature);
+      }) ||
+      // Or another feature that is tested turns it on.
+      manifests.some(({ name, features }) =>
+        [...features].some(([other, turnsOn]) => turnsOn.includes(`"${crate}/${feature}"`) && tested(name, other)),
+      );
+    assert.deepEqual(all.filter((id) => !tested(...(id.split("/") as [string, string]))), []);
+  });
+
+  test("a step that picks its tests by name fails when no test has the name", async (t) => {
+    const root = sandbox(t);
+    for (const step of ["bindings", "dev-profile"]) {
+      const none = await gate(root, ["--step", step], { STAND_IN_HOST: "Darwin", STAND_IN_PASSED: "0" });
+      assert.equal(none.status, 1, `no test ran and ${step} passed:\n${none.output}`);
+      assert.match(none.stdout, /^FAIL: no test ran\b/m);
+      const some = await gate(root, ["--step", step], { STAND_IN_HOST: "Darwin" });
+      assert.equal(some.status, 0, some.output);
+    }
+    // What a test that failed has said is not kept back.
+    const command = "cargo test -p tethra --locked export_bindings";
+    const red = await gate(root, ["--step", "bindings"], { STAND_IN_FAIL: command });
+    assert.equal(red.status, 1, red.output);
+    assert.doesNotMatch(red.stdout, /no test ran/);
+  });
+
+  test("the build for tests is checked on macOS, where it exists, and off it the step says that it was not", async (t) => {
+    const root = sandbox(t);
+    const [linux, mac] = await Promise.all([
+      gate(root, ["--step", "dev-profile"], { STAND_IN_HOST: "Linux" }),
+      gate(root, ["--step", "dev-profile"], { STAND_IN_HOST: "Darwin" }),
+    ]);
+    assert.equal(linux.status, 0, linux.output);
+    assert.deepEqual(linux.calls, []);
+    assert.match(linux.stdout, /^note: this host is not macOS\b.*\n.*macos-terminal job/m);
+    assert.equal(mac.status, 0, mac.output);
+    assert.deepEqual(mac.calls, [
+      "cargo clippy -p tethra -p terminal-metal --features tethra/dev-profile --all-targets --locked -- -D warnings",
+      "cargo test -p tethra --features dev-profile --locked dev_profile",
+      "cargo test -p terminal-metal --features dev-harness --lib --locked dev_harness",
+      "cargo build -p tethra --bin tethra --features dev-profile --locked",
+      "node scripts/check-release.mjs --harness target/debug",
+    ]);
   });
 
   test("the frontend build installs the dependencies first when there are none", async (t) => {
@@ -394,6 +491,24 @@ describe("scripts/ci-check.sh", { skip: noBash }, () => {
     assert.match(lastLine(red.stdout), /^FAIL: replay-ui /);
   });
 
+  test("the terminal tests on the Mac's own sshd run on macOS, and off it the step says that they did not", async (t) => {
+    const root = sandbox(t);
+    const [linux, mac] = await Promise.all([
+      gate(root, ["--step", "rig-qa"], { STAND_IN_HOST: "Linux" }),
+      gate(root, ["--step", "rig-qa"], { STAND_IN_HOST: "Darwin" }),
+    ]);
+    assert.equal(linux.status, 0, linux.output);
+    assert.deepEqual(linux.calls, [], "no host is made off macOS");
+    assert.match(linux.stdout, /^note: this host is not macOS\b.*\n.*\n.*macos-terminal job/m);
+    assert.equal(mac.status, 0, mac.output);
+    assert.deepEqual(mac.calls, ["scripts/qa-rig.sh"]);
+    assert.doesNotMatch(mac.stdout, /note:/);
+    // What fails there, fails the step.
+    const red = await gate(root, ["--step", "rig-qa"], { STAND_IN_HOST: "Darwin", STAND_IN_FAIL: "scripts/qa-rig.sh" });
+    assert.equal(red.status, 1, red.output);
+    assert.match(lastLine(red.stdout), /^FAIL: rig-qa /);
+  });
+
   test("--step runs the named steps only, in the order given", async (t) => {
     const root = sandbox(t);
     const [one, both, joined] = await Promise.all([
@@ -537,6 +652,28 @@ function workflowProblems(text: string, gateSteps: string[]): string[] {
   return problems;
 }
 
+describe(".github/workflows/release.yml", () => {
+  test("a release is built without debug assertions, which would bring the test harness in, and can catch a panic", () => {
+    // Cargo reads profiles from these two places; a crate's own are ignored.
+    const settings = ["Cargo.toml", ".cargo/config.toml"].map((file) => (existsSync(file) ? readFileSync(file, "utf8") : "")).join("\n");
+    assert.doesNotMatch(settings, /^\s*(?:profile\S*\.)?debug-assertions\s*=\s*true/m);
+    assert.doesNotMatch(settings, /^\s*(?:profile\S*\.)?panic\s*=\s*"abort"/m);
+    const release = readFileSync(".github/workflows/release.yml", "utf8");
+    assert.doesNotMatch(release, /--debug\b|DEBUG_ASSERTIONS|dev-profile/);
+  });
+
+  test("the app that was built is searched for the test harness, before the release is made public", () => {
+    const text = readFileSync(".github/workflows/release.yml", "utf8");
+    const publish = workflowJobs(text).get("publish");
+    assert.ok(publish, "release.yml has a job publish");
+    const line = (pattern: RegExp) => publish.lines.findIndex((each) => pattern.test(each));
+    const build = line(/uses: tauri-apps\/tauri-action@/);
+    const check = line(/run: node scripts\/check-release\.mjs target\/\$\{\{ matrix\.rust_target \}\}\/release$/);
+    assert.ok(build >= 0 && check > build, "the check comes after the build");
+    assert.ok(workflowJobs(text).get("publish-release")?.lines.some((each) => /^\s+needs: publish$/.test(each)));
+  });
+});
+
 describe(".github/workflows/ci.yml", { skip: noBash }, () => {
   test("the lint-test job runs every step of the gate, in order, and no check of its own", async (t) => {
     const steps = await listedSteps(sandbox(t));
@@ -558,10 +695,20 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
     assert.ok(job.lines.some((line) => /^\s+runs-on:\s+macos-/.test(line)));
     // clippy compiles every macOS-only module; the test steps run the tests
     // in them: the renderer's, those of the app crate that drives it, and
-    // those of local terminals. The replay needs WebKit, and off macOS its
-    // step only prints a note.
-    const steps = ["clippy", "test-metal", "test-tethra", "test-platform", "replay-ui"];
+    // those of local terminals. The replay needs WebKit and the rig the Mac's
+    // sshd: off macOS the steps of both only print a note.
+    const steps = [
+      "clippy",
+      "test-metal",
+      "test-tethra",
+      "test-platform",
+      "dev-profile",
+      "replay-ui",
+      "rig-qa",
+    ];
     assert.deepEqual(job.steps, steps);
+    // A hosted Mac has no tmux, and the rig starts nothing without one.
+    assert.ok(job.lines.some((line) => /^\s+run: brew install tmux$/.test(line)));
     // It builds the mock UI, so the job installs the frontend's packages.
     assert.ok(job.lines.some((line) => /^\s+run: npm ci --prefix apps\/ui$/.test(line)));
   });

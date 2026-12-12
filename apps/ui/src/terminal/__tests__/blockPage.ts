@@ -62,6 +62,7 @@ export class Page {
     const page = this;
     define("document", {
       createElement: (tag: string) => new FakeElement(page, tag),
+      createElementNS: (_: string, tag: string) => new FakeElement(page, tag),
       get activeElement() {
         return page.activeElement;
       },
@@ -212,6 +213,10 @@ export class FakeElement extends Target {
     child.parentElement = this;
   }
 
+  appendChild(child: FakeElement): void {
+    this.insertBefore(child, null);
+  }
+
   remove(): void {
     if (!this.parentElement) return;
     this.page.note("remove");
@@ -258,6 +263,10 @@ export class FakeElement extends Target {
   toString(): string {
     const tag = [this.tag, this.attributes.get("class")].filter(Boolean).join(" ");
     return [`<${tag}>`, this.attributes.get("data-button")].filter(Boolean).join(" ");
+  }
+
+  blur(): void {
+    if (this.page.activeElement === this) this.page.focus(null);
   }
 
   focus(): void {

@@ -36,6 +36,11 @@ CI runs this script too, in the `terminal-qa` job of
 runners, a failure there does not fail the workflow: run the script locally
 before shipping a terminal change.
 
+It needs a running Docker, the ports 2222 to 2224 and the network: it pulls
+two images, installs packages into them and runs `apt`. No other run has
+bash 5, Ubuntu's own `apt` and `sudo` and a file system that is not this
+Mac's behind an ssh connection.
+
 The shell hooks have a suite of their own that needs no Docker:
 
 ```bash
@@ -55,52 +60,176 @@ to the tmux settings.**
 is not installed is a failure, where the command above skips its tests and
 says so.
 
+How a local tab starts has tests of its own, which need no Docker either:
+
+```bash
+cargo test -p tethra shell_integration
+```
+
+They open each tab twice on a real pty, as the app does and as the system's
+own terminal does, with a HOME of their own that holds every start-up file,
+and compare which files ran in which order, where the history went and what
+the shell says about itself. **Required for any change to
+`crates/core/src/terminal/shell_startup.rs` or to
+`apps/tauri/src-tauri/src/shell_integration.rs`.** The step `test-tethra` runs
+them.
+
+### On a Mac without Docker
+
+```bash
+scripts/qa-rig.sh                   # everything, about a minute and a half
+scripts/qa-rig.sh zsh:: password    # only the tests whose name contains one of these
+```
+
+The Mac is its own host here: `scripts/host-rig.sh` starts the `sshd` of
+macOS, as you, on two ports of 127.0.0.1, with zsh behind the first and the
+bash 3.2 of macOS behind the second. `crates/core/tests/rig_qa.rs` opens tabs
+on both through the app's SSH client and its tmux wrapper. It asks what the
+Docker suite asks of tmux, and also that
+
+- a tab without tmux has the same marks;
+- a session survives a connection that is cut, and the app learns of the cut;
+- nothing is typed into a session when it is attached again;
+- a tmux server that runs already gets the app's settings, and its other
+  sessions go on;
+- a password is not shown, and Ctrl-C ends a program, in tmux and without it;
+- a tab, a command beside it and the file browser are on the same host.
+
+Beyond what a build needs, it asks only for tmux (`brew install tmux`). It
+does not run in a sandbox, such as coding tools run their commands in:
+neither `ps` nor `sshd` does. `scripts/ci-check.sh` runs it on macOS (step
+`rig-qa`), and so does the `macos-terminal` job. It does not take the place of
+the Docker run, for what it cannot show:
+
+- Another machine. User, programs and disk are yours, so a file that the app
+  should have copied to the host is there already. No Linux, no `apt`, no
+  `sudo`.
+- A newer bash: the one of macOS has no `PS0` and no arrays in
+  `PROMPT_COMMAND`.
+- A slow or silent network. Nothing is further away than the next process,
+  and a connection that is cut is closed: the app hears of it at once, and
+  not only when an answer fails to come.
+- Any way in but a key: no password, no jump host, no forwarded agent.
+
+Because the host is your own Mac, the rig is kept apart from what is yours.
+It lets in one key, made for it. Its sessions have a `HOME`, a `TMPDIR` and
+tmux servers of their own, in one directory, and when one turns out not to,
+nothing is run in it. It reads and writes nothing in `~/.ssh`. At the end, and
+also when you press Ctrl-C, it stops what it started, by process and never by
+name, and deletes that directory. (A program that asks the system where your
+home is, instead of reading `$HOME`, gets the real one. `ssh` does: do not run
+it in the rig.)
+
+The rig is also a host to try the app on:
+
+```bash
+scripts/host-rig.sh up              # prints the ports, the user, the key and the host key's fingerprint
+eval "$(scripts/host-rig.sh env)"   # the same as variables: TETHRA_RIG_PORT, TETHRA_RIG_KEY, ...
+scripts/host-rig.sh status          # each rig, with its connections and tmux sessions
+scripts/host-rig.sh drop [PID]      # cut all connections, or one
+scripts/host-rig.sh down
+```
+
+Every checkout has a rig and ports of its own. Ports that are taken are
+passed over; `--dir` and `--port` choose others. A run of the tests that was
+killed outright could not clean up: `status` shows what it has left, and the
+command that takes it down.
+
 ## 1a. Real Mac app drive (WKWebView + tmux + PTY truth) — REQUIRED for TUI/agent work
 
 The mock harness fakes IPC. It cannot show WKWebView paint, tmux inline
 redraws, the typed launch script echo, or the prompt panel's real focus
 routing — Claude Code "warped, lines everywhere" shipped through it. Every
 change touching agent sessions, TUI handling, the prompt panel, or block
-chrome is verified in the REAL app before it is called done:
+chrome is verified in the REAL app before it is called done.
 
 ```bash
-# terminal 1 — the app (dev build; the UI bridge is compiled in only for DEV)
-cd apps/tauri/src-tauri && npx --prefix ../../ui tauri dev
-# terminal 2 — the driver (keep it running)
-node scripts/app-drive.mjs serve
-# then, from anywhere:
-node scripts/app-drive.mjs status                      # app connected?
+node scripts/app-qa.mjs           # start the app, check it, stop it
+node scripts/app-qa.mjs --final   # and take what it cannot do yet for a failure
+```
+
+Checks with a real zsh, the real IPC and the real WebKit: the app unlocks a
+vault of its own, a local shell draws its first prompt, a command gets a block
+with its exact text, status and output, a failing one is marked, vim gives the
+screen back, a paste of two lines does not run unasked, Cmd+click opens an
+address, of two tabs only the one in front has the keys, a lock and an unlock
+keep the tab, `exit` closes it. Each line is `PASS`, `FAIL` (with a picture in `target/dev/app-qa/`) or `MISSING`:
+the app says itself that it does not do this yet. A `MISSING` is never a pass.
+
+To look at anything else, start the app and drive it:
+
+```bash
+node scripts/dev-app.mjs up                            # build, start, unlock; --visible to see it
+node scripts/app-drive.mjs status                      # does the page answer?
 node scripts/app-drive.mjs eval 'return dev.sessions()'
 node scripts/app-drive.mjs snapshot <sessionId> 80     # viewport + 80 scrollback rows,
                                                        #   overlay DOM, block state
-node scripts/app-drive.mjs eval 'dev.clickText("Local terminal"); await new Promise(r=>setTimeout(r,2000)); dev.type("claude"); dev.key("Enter"); return dev.layout()'
-node scripts/app-drive.mjs shot out.png                # window pixels (needs Screen Recording
-                                                       #   permission for the terminal app)
-node scripts/app-drive.mjs keys 'text'                 # native keystrokes (Accessibility)
+node scripts/app-drive.mjs eval 'dev.clickText("Local terminal"); await new Promise(r=>setTimeout(r,2000)); dev.type("vim"); dev.key("Enter"); return dev.layout()'
+node scripts/app-drive.mjs shot out.png                # the page as WebKit draws it
+node scripts/app-qa.mjs --running                      # the checks on this app; closes its tabs
+node scripts/dev-app.mjs down                          # stop it, delete all it had
 ```
+
+This app is not your Tethra, and meets nothing of it:
+
+- It has its data, its vault and the home of its shells in a directory of its
+  own in `$TMPDIR`, and its secrets in memory. It does not touch the keychain,
+  your dotfiles or `~/.ssh`. So no agent is signed in there, and a program is
+  found only in the system's directories and those of Homebrew.
+- Without `--visible` nobody sees it: no Dock icon, never the active app, a
+  window that is transparent and lets clicks through. It needs no permission
+  of macOS. The clipboard, dialogs, notifications and the updater are
+  stand-ins, and an address that is opened goes into the file `opened` of the
+  directory, not to a browser. With `--visible` the window, the clipboard and
+  the dialogs are real.
+- Only the driver reaches it. The two prove to each other that they hold a
+  token from a file that only you can read, and all of it is on 127.0.0.1.
+- It ends with its launcher, and after two hours at the latest.
+- Every checkout has ports and a directory of its own (`--port`, `--dir`).
+
+A plain `tauri dev` cannot be driven any more: it has no token, so its page
+asks nobody for work. `scripts/app-drive.mjs serve` and `keys` are gone.
+
+For a host to connect to, `scripts/host-rig.sh up` makes one on this Mac.
 
 `dev` inside `eval` (see `apps/ui/src/dev/bridge.ts`): `sessions()`,
 `snapshot(id, {scrollback})`, `screenApp(id)`, `blocks(id)`, `chrome(id)`,
-`layout()`, `key(k)` / `type(text)` (dispatched to the focused element with
-keyCode, so xterm and the prompt panel both accept them), `click(sel)`,
-`clickText(text)`, `console()`.
+`blockText(id, blockId, "command" | "output")`, `caps()`, `layout()`,
+`key(k)` / `type(text)` (dispatched to the focused element with keyCode, so
+xterm and the prompt panel both accept them), `paste(text)`, `click(sel)`,
+`clickText(text)`, `clickCell(id, col, row, {metaKey})`, `lock()`, `unlock()`,
+`picture()`, `console()`.
 
 Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
 1. **Launch `claude` in a local shell**: after the first frame `screenApp` is
    true, `layout().promptPanel` is null (panel hidden), `snapshot().overlay`
    is empty, and the viewport holds ONLY the app's frame — no PS1 row, no
-   previous output bleeding through (`syncFilter` ED2 rewrite).
-2. **Project launch on a remote host**: the scrollback must NOT contain the
-   typed launch script (`for _p in …`, `set -g status off`, `tethra-tmux.`)
-   — `launch.ts` wipes screen + scrollback before the mux starts. Block
-   state must not list `done` / `export PATH` / `fi` blocks. Do it once with
-   zsh and once with bash as the login shell: bash on macOS can damage typed
-   text, see `typedLines` in `launch.ts`. With two projects that have
-   different keys, check that each agent has its own.
+   previous output bleeding through.
+2. **Project launch on a remote host**: the app puts the launch script into a
+   file on the host and types one line that reads it (` . '…/tethra-launch.…'`).
+   The scrollback must NOT contain that line, nor the script (`for _p in …`,
+   `set -g status off`, `tethra-tmux.`) — `launch.ts` wipes screen +
+   scrollback before the mux starts. Block state must list no block for the
+   launch. Do it once with zsh and once with bash as the login shell. With two
+   projects that have different keys, check that each agent has its own.
+   Afterwards the host's temporary directory must hold no `tethra-launch.*`
+   and no `tethra-byok.*`, also a minute after a tab that was closed while it
+   was starting. (A `tethra-tmux.*` with two dots in its name held keys and must
+   be gone too. One with a single dot has tmux settings only; it stays until the
+   agent ends, and for good when the tab is closed before that.) Once on a host
+   whose `.bashrc` prints a line: the agent has its key there as well. A host
+   with no room for a file (`TMPDIR=/nowhere`) gets the script typed, and the
+   agent runs there without tmux.
 3. **Exit the app** (`/exit`, Ctrl+C): the next shell prompt brings the
    prompt panel and block chrome back; `screenApp` false.
-4. Vault stays locked → the driver can only reach the lock screen. Never
-   use "Recover with keyring" from automation: it sets a NEW master password.
+4. Never use "Recover with keyring" from automation: it sets a NEW master
+   password.
+
+After a change to how local shells start, compare a local tab with a window of
+the system's own terminal. The prompt is the same, and so is `echo "$ZDOTDIR"`.
+`echo "$HISTFILE"` names `~/.zsh_history`, or the file your own start-up files
+name (Terminal.app shows one per window and adds it to that file later). After
+a restart of the app `fc -l` lists what was typed before it.
 
 ## 1b. Real-stream UI replay (renderer truth)
 
@@ -182,8 +311,9 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    command is running" agrees with the recording. Checks `audit-mid` (after
    every fifth step and at every named look) and `audit-end`.
 4. **Header consistency**: every finished command that is still on screen
-   shows a header with its own text and its own exit colour, on its own
-   prompt. Check `headers-match`; scenarios `plain-commands-*` (local,
+   shows a header with its own text (a long one may be cut if it ends in an
+   ellipsis) and its own exit colour, on its own prompt. Check
+   `headers-match`; scenarios `plain-commands-*` (local,
    through the SSH wrapper and inside tmux). The recorded Ubuntu `apt`
    session is not converted yet: replay it by hand, see below.
 5. **Torture replay**: not converted yet; by hand, see below.
@@ -200,19 +330,20 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    text and never a finished block's header. Check `cursor-row`; scenarios
    `qa8-retype-*`.
 9. **Output stays, whatever the program is called**: a program whose name
-   sounds full-screen but which prints inline keeps its rows. Not recorded
-   yet: feed A+B+PS1, the echo of `top -l 1`, C, six plain rows, D;0 and a
-   fresh A+B+PS1. The command row and all six rows are in the buffer after
-   the second prompt. (0.5.1 went by the name and erased them.)
-10. **A program killed in the alternate screen**: not recorded yet: feed C,
-    `ESC[?1049h` and a frame, then, with no `ESC[?1049l`, D;137 and a fresh
-    prompt. `__tethraDev.term(sid).buffer.active.type` is `normal` after that
-    prompt, and the output from before the program is still there.
+   sounds full-screen but which prints inline keeps its rows, and so does
+   the command that started it. (0.5.1 went by the name and erased them.)
+   Check `screen-text`; scenarios `qa9-inline-top-*`.
+10. **A program killed in the alternate screen**: it never sent the end of
+    that screen, and the next prompt is on the normal one all the same, with
+    the output from before the program and without its last picture. Checks
+    `screen-text`, `tui-owns-screen`; scenarios
+    `qa10-killed-in-alternate-screen-*`.
 
 Three more checks came out of building the corpus. `keys-sent`: what the UI
 sends to the shell for each key is what the recording was made with (Enter
-is a carriage return, not a line feed), and nothing goes there without a key
-except the terminal's own answers to a program. `no-output-cover`: no opaque
+is a carriage return, not a line feed), nothing goes there without a key
+except the terminal's own answers to a program, and the UI writes nothing
+into the terminal that the shell did not print. `no-output-cover`: no opaque
 chrome sits on a row that holds output. `fresh-frames` is judged for every
 replay whether the scenario names it or not.
 
@@ -275,8 +406,11 @@ path, a host name or a token ends up. Three things keep them out:
   the machine in its settings), refuses to write a recording in which a
   leak rule still fires, and stamps what it wrote. A login or host name of
   two or three letters is replaced only where it stands as a word of its
-  own, and the gate does not look for it. What was recorded before the
-  scrub stays in `target/` and is deleted once the scenario is written.
+  own, and the gate does not look for it. One of up to seven letters does
+  not count where it starts a longer word (`mark` in `market`), and the
+  example names the fixtures use (`alice`, `bob`, `carol`) never count: the
+  gate must pass for whoever runs it. What was recorded before the scrub
+  stays in `target/` and is deleted once the scenario is written.
   Bytes from elsewhere go through `node scripts/replay.mjs scrub <file>`;
   it knows the names of the machine it runs on, not of the one they came
   from, so read those with `show`.
@@ -292,19 +426,21 @@ path, a host name or a token ends up. Three things keep them out:
   escape sequences removed (a colour change in the middle of a path does
   not hide it), the bytes that were typed, and the file's own text. A file
   in the folder that is neither a scenario nor part of a fixture, and a
-  field of a recorded step that it does not know, are refused: nothing
-  would decode them. What it finds is not printed whole.
+  field that it does not know, of a scenario, its `expect` or a recorded
+  step, are refused: nothing would decode or judge them. What it finds is
+  not printed whole.
 
 To add a scenario, write `apps/ui/tests/replay/scenarios/<name>.json` with
 `format`, `name`, `covers`, `shell` (`zsh` or `bash`), `via` (`direct`,
 `ssh` or `tmux`), `fixture`, `cols`, `rows`, a `recipe` (the items are
-listed in `scripts/replay/scenario.mjs`) and `expect`, then run `capture`
-on it and read `show` before committing. `capture` names what is wrong with
-the file before it starts a shell. Prompts in fixtures spell `rig@rig` out:
-zsh and bash read the login name from the system, not from the environment.
-The size is free: a replay keeps the terminal at the recorded one, whatever
-the pane has, and lets a full-screen program have the rows of the input box
-on top, as the app does.
+listed in `scripts/replay/scenario.mjs`), `expect` and, where the shell
+needs variables of its own, `env`. Then run `capture` on it and read `show`
+before committing. `capture` names what is wrong with the file before it
+starts a shell. Prompts in fixtures spell `rig@rig` out: zsh and bash read
+the login name from the system, not from the environment. The size is free:
+a replay keeps the terminal at the recorded one, whatever the pane has, and
+lets a full-screen program have the rows of the input box on top, as the
+app does.
 
 **After a change to the shell hooks**, record everything again with the one
 command `node scripts/replay.mjs capture --all`, read the diff, and run the

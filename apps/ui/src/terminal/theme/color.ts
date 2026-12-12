@@ -118,3 +118,25 @@ export function ensureContrast(background: Hex, colour: Hex, ratio: number): Hex
   const b = second(bg, fg, ratio);
   return toHex(aRatio > ratioOf(bgL, luminanceOf(b)) ? a : b);
 }
+
+/** Below this, the way to black or to white is too short to end in text that stands out. */
+const ROOM = 4.5;
+
+/**
+ * `ink` as text on a fill that is a colour of its own: `ink` itself where the
+ * two have `ratio`, moved away from the fill until they have `aim` otherwise.
+ *
+ * Unlike `ensureContrast` it turns back where the way ahead is short. Dark
+ * text on a medium red gets its ratio just before it is black, and is hard to
+ * read all the same; white has twice the contrast there.
+ */
+export function inkOnFill(fill: Hex, ink: Hex, ratio: number, aim = ratio): Hex {
+  if (contrastRatio(fill, ink) >= ratio) return ink;
+  const toBlack = contrastRatio(fill, "#000000");
+  const toWhite = contrastRatio(fill, "#ffffff");
+  const darker = luminance(ink) < luminance(fill);
+  const ahead = darker ? toBlack : toWhite;
+  const dark = ahead >= ROOM ? darker : toBlack > toWhite;
+  const step = dark ? darken : lighten;
+  return toHex(step(parseHex(fill), parseHex(ink), aim));
+}

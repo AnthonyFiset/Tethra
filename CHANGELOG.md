@@ -18,12 +18,18 @@
 - **The prompt box has the shell's line and nothing else:** the line a search has found instead of a mix of both, the whole of a command that wraps, and no longer the clock that some prompts have at the right edge.
 - **What is typed ahead stays hidden:** on a slow connection a password typed right after Enter could appear in the prompt box.
 - **Running a command scrolls down to it.**
+- **The shell says which command ran, and proves that it is the shell:** Tethra read the command off the screen, which went wrong for lines that wrap, come out of the history or are completed, and a file shown with `cat` could make up commands, their results and the directory. zsh and bash now send the exact line with every message signed, in local tabs and on hosts, with and without tmux, also in a tab that comes back to its session. Where a shell cannot do that, a block offers nothing that would need the command.
 - **Insert and Re-run leave a command as it was:** `echo hi >copy.txt` arrived as `echo hi opy.txt`.
 - **Re-run cannot run several lines by itself:** in a shell that does not tell a paste from typing, such as the Mac's own bash, each line of the command ran as it arrived. The app now shows every line and asks first.
 - **Copy output takes all of it:** it stopped at the last 20,000 rows and did not say so. It also works while the command runs, and the app says how many lines it copied and whether older ones had already left the scrollback.
 - **"Share block" is called "Copy block":** it goes to the clipboard and nowhere else.
 - **Commands keep their status and buttons while `ssh` or `mosh` runs:** the ones before it lost them for as long as it did.
 - **The wheel over a command's header scrolls the terminal,** and the header's tooltip shows every line of a long command.
+- **Blocks are easier to tell apart:** a line stands between commands, and each header shows the directory, branch, duration and time in columns, at the terminal's font size. A failed command has its own sign and its exit status in words, not only a colour. In a narrow window what does not fit is left out whole and is in the tooltip.
+- **The header of a long command stays in view** while its output is scrolled, and one press goes back to its start. It can be switched off.
+- **Commands can be chosen with the keyboard:** Cmd+Up goes from the prompt to the last command, the arrows go on from there and Shift takes more; a click on a header does the same. Cmd+C copies what is chosen as plain text, Enter puts the command at the prompt without running it, Shift+F10 opens the menu and Esc goes back. What is typed always goes to the prompt. On Windows and Linux it is Ctrl+Shift+Up. Screen readers get the commands as a list that says how each one ended.
+- **Every command keeps its header** as long as its rows are in the scrollback. Only the last 80 had one.
+- **Headers stay on their own command in persistent tabs:** after the window changed its size or the tab was connected again, a header could stand on an older run of the same command. Where the app cannot tell, it shows none.
 - **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window. Keys typed meanwhile wait until it is over; from the prompt box they used to land in the middle of it.
 - **A paste no longer stops the other tabs:** while a program did not read what was pasted into it, other tabs could take no input, and tabs could not be opened or closed.
 - **Links on Windows no longer pass through a command shell:** an address is checked again before it is opened and goes to the browser as it is.
@@ -31,30 +37,70 @@
 - **zsh prompts on hosts:** options that start-up files such as oh-my-zsh set were undone, so a prompt could show the text `$(git_prompt_info)` and `auto_cd` did nothing.
 - **Accents on hosts without a locale:** persistent tabs showed `_` for every letter outside ASCII.
 - **A quiet agent is not waiting for you:** thirty seconds without output rang the bell of a project's tab.
+- **Local tabs start like the Mac's own Terminal:** zsh reads `~/.zshenv` and then your other start-up files in their usual order, also when `ZDOTDIR` keeps them elsewhere, and its history is the one in your home directory. It used to be a file of its own in a temporary directory, where what you typed in earlier versions stays. bash starts as a login shell: it reads `/etc/profile` and the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile`, once, and `~/.bash_logout` when you leave. A `~/.bashrc` that none of these reads is no longer read, unless "Login shell" is switched off in Settings. bash tabs on a host are login shells in the same way.
+- **The "Login shell" setting works:** it did nothing for zsh and bash.
+- **Accents in local bash tabs:** `ls` printed `??` for a letter with an accent.
+- **A prompt costs less:** the app no longer starts git for each one to know the branch.
+- **Option+Left and Option+Right move by words** also with the command bar switched off; they typed `;3D`.
+- **Links open with Cmd+click,** or Ctrl+click on Windows and Linux. Pointing at one shows where it leads, with the host on a line of its own, and says when the text names another host or the link signs in with a user name; that one asks first. Only web addresses open, any other link is copied. The menu of the terminal has "Open link" and "Copy link address". Settings can make a plain click enough.
+- **Option types the characters that a keyboard has only there,** such as @, |, { and [ on a German one, which never reached the shell. In Settings Option can also type symbols on both sides or on one.
+- **Cmd+A selects everything in the terminal,** and so does "Select all" in its menu. Copied text no longer ends in the blanks that only fill up a row.
+- **A full-screen program shows its whole first screen:** vim, less or htop could lose the top lines of it when they started slowly.
+- **The mouse works in older programs too:** one that uses the first form of mouse reports never got a click. And an Option+click no longer types arrow keys into the shell.
 - **Boxes and prompt symbols join:** boxes, trees and bars are closed from row to row and have straight sides at every font size and line height, in bold and italic text too. Powerline separators, the branch mark and the padlock appear without a Nerd Font.
+- **A flood of output loses nothing:** when more than 50 MB of it waited to be drawn, lines were dropped without a word, and in a window out of sight the program crawled. It now waits for the terminal instead, and a tab behind another one costs no drawing.
+- **Files dropped on a terminal** or on its prompt box become their paths, quoted for the shell. Nothing runs, and on a host the app says that they are paths of this computer.
+- **A link can be opened without the pointer:** Shift+Cmd+O, or Ctrl+Shift+O on Windows and Linux, opens the menu at the link nearest to the cursor.
+- **Several full colors in one sequence** came out wrong: a digit in the middle of it was doubled.
+- **Emoji keep their row in order:** a family, a flag or a skin tone, which is several characters drawn as one, pushed the rest of its line aside. In persistent tabs every emoji now takes the cells that tmux gives it.
+- **No character is lost between two pieces of output:** a dash, a bullet or a quotation mark could be missing where the output happened to be cut in the middle of it.
+- **A screen reader can read the terminal:** VoiceOver and others get its rows and hear new output. Settings has the switch, under Terminal.
 
 ### Hosts
 
 - **Coming back to a persistent session types nothing:** reattaching used to press Enter in it, which could run a half-typed command or answer a waiting question. The app now asks the host what the session is doing, beside the terminal and on the same connection.
-- **Starting a project on a Mac:** the typed launch script could arrive damaged, and the agent did not start: in zsh every time the project had a key, in bash often. In zsh that is over, in bash it is rare. Agents draw inline now, as host tabs do, so what they printed stays in the scrollback.
+- **Starting a project:** the launch script was typed into the new shell, and on a Mac it could arrive damaged: the agent did not start, in zsh every time the project had a key, in bash often. The script now goes into a private file on the machine where the shell runs, which the shell removes as it reads it, and one short line is typed. It is typed as soon as the prompt is there. A host where that is not possible gets the script typed as before, and one with no room for any file no longer closes the tab. If the tab is closed before the agent starts, the file with its keys is removed, on a host too. Agents draw inline now, as host tabs do, so what they printed stays in the scrollback, and the input box comes back when an agent that runs without tmux ends. Projects start in fish, csh and nu as well.
+- **Scrollback of persistent tabs:** of a long output on a host with tmux, and of what an agent printed, nearly nothing was left to scroll back to: of 3,000 lines some 50 to 100. Nearly all of it stays now. In a tab that is open during the update, from the next time it connects.
 - **Keys per project:** an agent could work with the key of another project, or with none, depending on what had been opened before. Each project's agent now gets its own key, and no other session gets it. A tmux server that 0.5.1 started keeps the key it has until it ends. On their way to a host the keys no longer stand on a command line, where other users of that host could read them.
-- **Hosts where the login shell is dash:** the terminal closed as soon as it opened.
+- **Hosts with another login shell than zsh or bash:** with dash the terminal closed as soon as it opened. csh, tcsh, dash and ksh open now, also on a host where tmux cannot start.
 - **Hosts with a tmux older than 3.3:** the first tab opened on a page with a tmux error, and what was typed went nowhere until that page was closed.
 - **A dead connection is noticed within seconds** after the computer wakes up or the network changes.
 - **Ending a tmux session cannot end another one** whose name begins the same.
 - **One host out of reach no longer silences the others:** sessions on every other host can ask for attention again, and an agent that began to wait while the computer slept is reported after it wakes up.
+- **Tunnels that start with a host** start once, with its first terminal, and stop with its last. Each further tab on the host tried to start them again.
 - **A tab can be closed while its program floods the screen** or does not read what was pasted into it.
 - **Fewer logins:** the commands the app runs on a host share one connection instead of logging in each time.
+
+### Tabs
+
+- **`exit` closes its tab, and no other:** a tab on a host connected again instead, and when one of several tabs ended, the others could lose their sessions. Ctrl-D does the same, also after a command that failed. A shell that something else ends with an error keeps its tab, so that its last lines can be read. Settings has the choice: after a clean exit, always or never.
+- **A tab says what became of its session:** a connection that fails keeps its tab and says what went wrong and what helps, with "Try again" and "Edit host". One that is lost is tried again after 1, 2, 5, 10, 20 and 30 seconds, with a countdown and "Connect now", and what was on the screen stays readable meanwhile. A persistent session that was detached can be reattached or ended.
+- **Two new hosts at once:** the question about an unknown host key waits for the one before it and names its host. The second one used to take the place of the first while it was being read.
+- **Cmd+W closes one tab,** and none behind an open dialog.
+- **A closed tab can be taken back:** Shift+Cmd+T, or "Reopen" in the notice, brings it back for ten seconds, with the same shell, place and scrollback. New Local Tab, which had that key, is now Shift+Cmd+N.
+- **Closing a tab asks when something runs in it.** On a host with tmux the program can go on without the tab, and the host's card lists what is kept there, to come back to or to end. A shell at its prompt is ended with its tab: it used to stay on the host for good. Settings can answer the question once for all.
+- **Tabs of one computer can be told apart:** beside its name the list shows what runs in a tab, in the words of the program if it has a title, and at the prompt the directory it is in.
 
 ### Splits
 
 - **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its label, now at the top centre, names the keys that end the zoom.
+
+### Light mode, themes and fonts
+
+- **Light mode:** Settings has Light, Dark and Match system. The window, its menus and the terminal change together, and each side keeps the theme chosen for it.
+- **Themes for the terminal:** eleven, four of them light: Tethra, Catppuccin, Gruvbox and Solarized in dark and light, Dracula, Nord and Tokyo Night.
+- **Fonts:** Settings lists the fixed-width fonts of this computer, and any other can be typed by its name; size, line height and weight are beside it. A font that is not installed, or whose letters differ in width, is refused with the reason.
+- **Text that cannot be read is corrected:** the terminal's own sixteen colors keep a minimum contrast, also in front of each other, as in a black `FAIL` on red. Settings has the strength.
+- **Italic text** has the italic letters of JetBrains Mono. It was drawn slanted.
+- **A caret that can be seen:** the bar is two pixels wide instead of one, and the scrollbar widens under the pointer.
+- **SF Mono,** the Mac's own terminal font, can be chosen by its name.
 
 ### Settings
 
 - **Font size 13 and line height 1.25 can be chosen again:** both were turned into 12.5 and 1 every time they were read. Settings also shows the values in use, after a zoom with the keyboard too, and line height moves in steps of 0.05.
 - **Changes reach every open terminal, in every window:** a terminal in another window kept its old font, line height, cursor and scrollback until something there applied the settings again.
 - **Settings keeps the keyboard while it works:** checking for updates or changing the window material used to drop the focus, and the next key could land in the terminal behind the dialog.
+- **Narrow windows give the terminal their whole width:** the list of sessions lies over it when it is asked for, with Cmd+B or its button, and goes again with a choice, Esc or a click beside it. The window goes down to 420 pixels.
 
 ### Vault
 
@@ -69,6 +115,7 @@
 
 ### Native macOS Terminal Engine
 
+- **It looks like the other engine:** a native terminal has the theme, the light or dark mode, the contrast, and the font, weight and size from Settings, and follows them while it is open. It always had the colors of one dark theme and the system's own font.
 - **A drawing fault no longer closes the app:** a native terminal that cannot draw stops after three failed frames and tries again when its size or font changes, while its session goes on. One such fault is gone: jumping to a search result in a pane less than 40 points tall.
 - **History survives a split:** splitting, unsplitting or moving a tab cut a native terminal's scrollback to a few hundred lines and cleared a full-screen program.
 - **A new terminal starts at its real size:** on a display that is not Retina it was told a wrong one first.
@@ -78,6 +125,11 @@
 - **Right characters on a full screen:** a screen with many different Chinese or Japanese characters or emoji showed blanks and wrong ones, and stalled while scrolling.
 - **Reading back stays in place:** text in the scrollback moved away by itself while a program scrolled or deleted lines in part of the screen, above all in persistent tabs, and what was selected there could turn into other lines.
 - **Full-screen programs behave as in other terminals:** the older alternate screens (modes 47 and 1047), a soft reset and redraws in one piece work, and a program that dies in the middle of a redraw no longer leaves the pane frozen until its next output.
+
+### Development
+
+- **The real app is tested with `scripts/dev-app.mjs` and `scripts/app-qa.mjs`,** on data, a vault and a home of its own, without a window on the screen. `scripts/app-drive.mjs` drives that copy; a plain `tauri dev` can no longer be driven.
+- **A development build keeps to itself:** it ran the JavaScript that any program on the computer sent to port 47811, its dev server answered the whole network, and it served every variable that starts with `TAURI_`, where the key that signs updates is kept.
 
 ## v0.5.1 — 2026-12-08
 

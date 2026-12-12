@@ -6,6 +6,10 @@ license.workspace = true
 description = "Native macOS Metal GPU + CoreText + AppKit terminal engine for Tethra"
 publish = false
 
+[features]
+# For the app's dev-profile build, and for nothing else: see src/dev_harness.rs.
+dev-harness = []
+
 [dependencies]
 alacritty_terminal = "0.26"
 base64 = { workspace = true }
@@ -55,6 +59,7 @@ objc2-core-graphics = { version = "0.3", features = [
 objc2-core-text = { version = "0.3", features = [
     "CTFont",
     "CTFontDescriptor",
+    "CTFontManager",
     "CTFontTraits",
     "CTLine",
     "CTRun",
@@ -92,6 +97,9 @@ objc2-quartz-core = { version = "0.3", features = [
     "CAMetalLayer",
     "CATransaction",
 ] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 # Drives the real AppKit view in windows that are never shown; it needs the
 # main thread and its run loop, so it runs without the libtest harness.

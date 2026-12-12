@@ -125,7 +125,7 @@ export function TunnelsPanel({
     <div className={cn("border-b border-line bg-elevated/40", className)}>
       <button
         type="button"
-        className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-micro text-fg-muted hover:bg-hover/60"
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-micro text-fg-muted hover:bg-hover/60 active:bg-active"
         onClick={() => setOpen((value) => !value)}
       >
         <span className="font-medium text-fg">

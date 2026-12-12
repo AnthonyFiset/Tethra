@@ -6,6 +6,9 @@
 //! ```text
 //! dump_shell_integration zsh                    the zsh hook script
 //! dump_shell_integration bash                   the bash hook script
+//! dump_shell_integration local-zsh <dir>        how a local zsh tab starts, with its start-up
+//!                                               files in <dir>: files, args and env as JSON
+//! dump_shell_integration local-bash <dir>       the same for bash
 //! dump_shell_integration ssh-default            the command an SSH session runs
 //! dump_shell_integration ssh-zsh                the same, forcing zsh
 //! dump_shell_integration ssh-bash               the same, forcing bash
@@ -17,24 +20,37 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use ssh_client_core::terminal::{
-    BASH_INTEGRATION, TMUX_INTEGRATION_VERSION, ZSH_INTEGRATION, ssh_bash_wrapper_command,
-    ssh_default_wrapper_command, ssh_persistent_wrapper_command, ssh_zsh_wrapper_command,
+    BASH_INTEGRATION, HookShell, TMUX_INTEGRATION_VERSION, ZSH_INTEGRATION, local_shell_plan,
+    ssh_bash_wrapper_command, ssh_default_wrapper_command, ssh_persistent_wrapper_command,
+    ssh_zsh_wrapper_command,
 };
 
 const USAGE: &str = "usage: dump_shell_integration \
-zsh | bash | ssh-default | ssh-zsh | ssh-bash | ssh-persistent <name> | tmux-version";
+zsh | bash | local-zsh <dir> | local-bash <dir> | ssh-default | ssh-zsh | ssh-bash \
+| ssh-persistent <name> | tmux-version";
+
+/// What the app does to open a local tab: a login shell, and no `ZDOTDIR` of
+/// the user's.
+fn local_plan(shell: HookShell, dir: Option<&str>) -> Result<String, String> {
+    let dir = dir.ok_or("a local tab needs a directory for its start-up files")?;
+    let plan = local_shell_plan(shell, dir, None, true);
+    let plan = serde_json::json!({ "files": plan.files, "args": plan.args, "env": plan.env });
+    Ok(plan.to_string())
+}
 
 /// The script for one request. The single place that names the functions the
 /// app calls, so a change to their arguments is made once here.
-fn script_for(what: &str, session_name: Option<&str>) -> Result<String, String> {
+fn script_for(what: &str, argument: Option<&str>) -> Result<String, String> {
     match what {
         "zsh" => Ok(ZSH_INTEGRATION.to_string()),
         "bash" => Ok(BASH_INTEGRATION.to_string()),
+        "local-zsh" => local_plan(HookShell::Zsh, argument),
+        "local-bash" => local_plan(HookShell::Bash, argument),
         "ssh-default" => Ok(ssh_default_wrapper_command()),
         "ssh-zsh" => Ok(ssh_zsh_wrapper_command()),
         "ssh-bash" => Ok(ssh_bash_wrapper_command()),
         "ssh-persistent" => {
-            let name = session_name.ok_or("ssh-persistent needs a session name")?;
+            let name = argument.ok_or("ssh-persistent needs a session name")?;
             let valid = !name.is_empty()
                 && name
                     .bytes()

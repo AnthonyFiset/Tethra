@@ -12,15 +12,17 @@ import {
 } from "../terminal/blocks";
 import { settleSessionFocus } from "../terminal/input/focus";
 import { isNativeMetalSession } from "../terminal/nativeMetal";
+import { placeToShow } from "../terminal/sessionPlace";
+import { PaneNoticeView, usePaneNotice } from "../sessions/PaneNoticeView";
+import type { PaneActionId } from "../sessions/paneStatus";
+import type { PaneView } from "../sessions/paneView";
 import { PromptPanel } from "./PromptPanel";
 import { TerminalView } from "../terminal/TerminalView";
 
 interface SessionViewProps {
-  sessionId: string;
+  /** The pane whose session this is. */
+  of: PaneView;
   host?: HostSummaryDto;
-  cwd?: string;
-  gitBranch?: string;
-  connected: boolean;
   active: boolean;
   visible?: boolean;
   color: string;
@@ -38,15 +40,14 @@ interface SessionViewProps {
   onSplitDown?: () => void;
   onClose?: () => void;
   onAssist?: () => void;
+  /** The user chose one of the things the pane's notice offers. */
+  onNoticeAction: (action: PaneActionId) => void;
   sessionStartedAt?: string;
 }
 
 export function SessionView({
-  sessionId,
+  of,
   host,
-  cwd,
-  gitBranch,
-  connected,
   active,
   visible,
   color,
@@ -64,11 +65,26 @@ export function SessionView({
   onSplitDown,
   onClose,
   onAssist,
+  onNoticeAction,
   sessionStartedAt,
 }: SessionViewProps): React.JSX.Element {
+  const { sessionId, cwd, gitBranch, connected, status } = of;
+  const place = of.kind === "local" ? "this computer" : (host?.label ?? host?.hostname ?? of.title);
+  const notice = usePaneNotice(of, place);
+  // Nothing was ever printed here: the notice has the pane to itself.
+  const empty = of.sessionId === of.id;
+  const connection = connected
+    ? "connected"
+    : status.s === "connecting"
+      ? of.everConnected
+        ? "reconnecting"
+        : "connecting"
+      : status.s === "waiting"
+        ? "reconnecting"
+        : "closed";
   const metaParts: string[] = [];
   if (isNativeMetalSession(sessionId)) metaParts.push("Metal");
-  if (connected) metaParts.push("tmux");
+  if (connected && (of.muxName || of.keepsSession)) metaParts.push("tmux");
   if (sessionStartedAt) {
     metaParts.push(`up ${formatUptime(sessionStartedAt)}`);
   }
@@ -87,10 +103,10 @@ export function SessionView({
     });
   }, [sessionId]);
   useEffect(() => {
-    if ((!blocksUi || screenApp) && active && (visible ?? true)) {
+    if ((!blocksUi || screenApp) && connected && active && (visible ?? true)) {
       settleSessionFocus(sessionId, true);
     }
-  }, [blocksUi, screenApp, active, visible, sessionId]);
+  }, [blocksUi, screenApp, connected, active, visible, sessionId]);
 
   useEffect(() => {
     setBlockSessionContext(sessionId, {
@@ -114,6 +130,7 @@ export function SessionView({
       <div className="relative min-h-0 flex-1 overflow-visible">
         <TerminalView
           sessionId={sessionId}
+          label={of.title}
           active={active}
           visible={visible}
           color={color}
@@ -128,23 +145,44 @@ export function SessionView({
           onAssist={onAssist}
           chrome="session"
         />
-        {!connected ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-base/70">
-            <p className="font-mono text-[13px] text-fg-muted">
-              Connecting to {host?.label ?? host?.hostname ?? "host"}…
+        {notice && empty ? (
+          <PaneNoticeView
+            notice={notice}
+            shape="page"
+            inert={visible === false}
+            onAction={onNoticeAction}
+          />
+        ) : null}
+        {status.s === "connecting" && empty && of.kind !== "local" ? (
+          <div
+            className="pointer-events-none absolute inset-0 flex items-center justify-center"
+            style={{ background: "color-mix(in srgb, var(--term-bg) 70%, transparent)" }}
+          >
+            <p className="font-mono text-[13px]" style={{ color: "var(--term-fg-muted)" }} role="status">
+              Connecting to {place}…
             </p>
           </div>
         ) : null}
       </div>
+      {notice && !empty ? (
+        <PaneNoticeView
+          notice={notice}
+          shape="strip"
+          inert={visible === false}
+          onAction={onNoticeAction}
+        />
+      ) : null}
       {blocksUi ? (
-        screenApp ? null : (
+        // Nothing can be typed while the notice stands there, so it takes the
+        // place of the editor.
+        screenApp || notice ? null : (
           <PromptPanel
             sessionId={sessionId}
             active={active && connected && (visible ?? true)}
-            cwd={cwd}
+            cwd={placeToShow(sessionId, cwd)}
             gitBranch={gitBranch}
             hostLabel={host?.label ?? host?.hostname}
-            connection={connected ? "connected" : "connecting"}
+            connection={connection}
             meta={metaParts.length > 0 ? metaParts.join(" · ") : undefined}
             onPaste={onPaste}
           />
@@ -152,10 +190,10 @@ export function SessionView({
       ) : (
         <SessionContextBar
           className="border-t border-line"
-          cwd={cwd}
+          cwd={placeToShow(sessionId, cwd)}
           gitBranch={gitBranch}
           hostLabel={host?.label ?? host?.hostname}
-          connection={connected ? "connected" : "connecting"}
+          connection={connection}
           meta={metaParts.length > 0 ? metaParts.join(" · ") : undefined}
         />
       )}

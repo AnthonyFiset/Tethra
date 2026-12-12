@@ -8,13 +8,15 @@ mod links;
 #[cfg(test)]
 mod links_tests;
 #[cfg(all(test, unix))]
+mod mark_key_tests;
+#[cfg(all(test, unix))]
 mod real_server_tests;
 mod session;
 #[cfg(test)]
 mod session_end_tests;
 mod sftp;
 #[cfg(test)]
-mod test_server;
+pub(crate) mod test_server;
 mod tunnel;
 
 pub use agent_forward::AgentForwardStatus;

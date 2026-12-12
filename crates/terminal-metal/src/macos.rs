@@ -34,6 +34,7 @@ use crate::clipboard::{
 use crate::geometry::TerminalRect;
 use crate::panic_guard::contained;
 use crate::paste::{PasteOutcome, PasteReason};
+use crate::theme::NativePalette;
 use crate::view::{SessionShared, SystemClipboard, TethraMetalTerminalView};
 use crate::vt::{ClipboardRead, CursorStylePref, TerminalEngine, VtFeedOutcome};
 
@@ -42,7 +43,17 @@ pub type EventSink = Arc<dyn Fn(NativeTerminalEvent) + Send + Sync>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeTerminalConfig {
+    /// A family of the system, or the font that comes with the engine. A name
+    /// that cannot be used gives that one.
     pub font_family: String,
+    /// A second family, for signs the first lacks. Empty for none.
+    #[serde(default)]
+    pub font_fallback: String,
+    /// As CSS counts them: 400 is regular, 700 is bold.
+    #[serde(default = "regular")]
+    pub font_weight: u16,
+    #[serde(default = "bold")]
+    pub font_weight_bold: u16,
     pub font_size: f64,
     pub line_height: f64,
     pub cursor_style: String,
@@ -58,6 +69,18 @@ pub struct NativeTerminalConfig {
     /// value.
     #[serde(default = "osc52_write")]
     pub osc52: String,
+    /// The colors to draw in. Without them, or where they cannot be read, a
+    /// terminal keeps those it has: the default theme's when it is new.
+    #[serde(default)]
+    pub palette: Option<NativePalette>,
+}
+
+fn regular() -> u16 {
+    400
+}
+
+fn bold() -> u16 {
+    700
 }
 
 fn enabled() -> bool {
@@ -72,6 +95,9 @@ impl Default for NativeTerminalConfig {
     fn default() -> Self {
         Self {
             font_family: "JetBrains Mono".into(),
+            font_fallback: String::new(),
+            font_weight: regular(),
+            font_weight_bold: bold(),
             font_size: 13.0,
             line_height: 1.0,
             cursor_style: "bar".into(),
@@ -80,6 +106,7 @@ impl Default for NativeTerminalConfig {
             copy_on_select: false,
             confirm_multiline_paste: true,
             osc52: osc52_write(),
+            palette: None,
         }
     }
 }
@@ -153,6 +180,9 @@ pub enum NativeTerminalEvent {
         session_id: Uuid,
     },
 }
+
+/// What a pane is told that asks for the view of a terminal that is gone.
+const CLOSED: &str = "the terminal is closed";
 
 /// What a caller is told when the main-thread half of a call panicked.
 const VIEW_FAILED: &str = "the native terminal view failed; the error is in the log";
@@ -393,6 +423,7 @@ impl NativeTerminalManager {
         let config = self.config.lock().clone().unwrap_or(config);
         if let Some(existing) = sessions.get(&session_id) {
             existing.set_osc52_policy(Osc52Policy::from_pref(&config.osc52));
+            set_palette(&mut existing.engine.lock(), &config);
             *existing.config.lock() = config;
             return;
         }
@@ -410,6 +441,7 @@ impl NativeTerminalManager {
         let mut engine = TerminalEngine::new(cols, rows, config.scrollback);
         engine.set_cursor_style(CursorStylePref::from_str_pref(&config.cursor_style));
         engine.set_osc52_policy(Osc52Policy::from_pref(&config.osc52));
+        set_palette(&mut engine, &config);
         Arc::new(SessionShared {
             session_id,
             engine: Mutex::new(engine),
@@ -512,17 +544,10 @@ impl NativeTerminalManager {
             return Err("null NSWindow pointer".into());
         }
         rect.check_finite().map_err(|err| err.to_string())?;
-        let shared = {
-            let mut map = self.sessions.lock();
-            if let Some(s) = map.get(&session_id) {
-                Arc::clone(s)
-            } else {
-                let cfg = self.config.lock().clone().unwrap_or_default();
-                let s = self.new_session(session_id, 100, 32, cfg);
-                map.insert(session_id, Arc::clone(&s));
-                s
-            }
-        };
+        // A terminal is opened before its pane asks for a view, so one that is
+        // not there is closed.
+        let shared = self.sessions.lock().get(&session_id).map(Arc::clone);
+        let shared = shared.ok_or(CLOSED)?;
 
         on_main_sync("attach", Err(VIEW_FAILED.into()), move |mtm| {
             let window: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
@@ -531,6 +556,11 @@ impl NativeTerminalManager {
             };
             let scale = (window.backingScaleFactor() as f32).max(1.0);
 
+            // Closed while this was on its way. The removal of its view has
+            // been and gone; one that is still to come finds the view.
+            if *shared.ended.lock() {
+                return Err(CLOSED.into());
+            }
             let mut guard = main_views().lock();
             let globally_hidden = guard.globally_hidden;
             if let Some(entry) = guard.map.get_mut(&session_id) {
@@ -685,14 +715,30 @@ impl NativeTerminalManager {
     }
 
     /// Takes the settings as they are now, for the terminals there are and
-    /// for every one that is made after this.
-    pub fn update_config(&self, config: NativeTerminalConfig) {
-        *self.config.lock() = Some(config.clone());
+    /// for every one that is made after this. A palette that cannot be read is
+    /// refused and the one before it stays. The other settings hold all the
+    /// same: one of them says what programs may do with the clipboard.
+    pub fn update_config(&self, mut config: NativeTerminalConfig) -> Result<(), String> {
+        let palette = config.palette.as_ref().map(NativePalette::resolve);
+        let (palette, taken) = match palette.transpose() {
+            Ok(palette) => (palette, Ok(())),
+            Err(error) => (None, Err(error)),
+        };
+        {
+            let mut current = self.config.lock();
+            if taken.is_err() {
+                config.palette = current.take().and_then(|before| before.palette);
+            }
+            *current = Some(config.clone());
+        }
         let sessions: Vec<Arc<SessionShared>> = self.sessions.lock().values().cloned().collect();
         let osc52 = Osc52Policy::from_pref(&config.osc52);
         for s in sessions {
             // The clipboard setting holds from the next byte of output on.
             s.set_osc52_policy(osc52);
+            if let Some(palette) = &palette {
+                s.engine.lock().set_palette(palette.clone());
+            }
             *s.config.lock() = config.clone();
         }
         on_main_async("apply config", move |_mtm| {
@@ -707,6 +753,7 @@ impl NativeTerminalManager {
                 contained("apply config to one view", (), || v.apply_config(&config));
             }
         });
+        taken
     }
 
     /// Pastes `text`, or what is on the clipboard when `text` is empty.
@@ -826,6 +873,16 @@ impl NativeTerminalManager {
                 entry.view.removeFromSuperview();
             }
         });
+    }
+}
+
+/// Gives `engine` the colors of `config`. A terminal is opened whatever its
+/// colors are: ones that cannot be read are left out.
+fn set_palette(engine: &mut TerminalEngine, config: &NativeTerminalConfig) {
+    match config.palette.as_ref().map(NativePalette::resolve) {
+        Some(Ok(palette)) => engine.set_palette(palette),
+        Some(Err(error)) => tracing::warn!(%error, "a terminal keeps the colors it has"),
+        None => {}
     }
 }
 
@@ -1162,7 +1219,9 @@ mod tests {
 
         // The next terminal is asked for, and its host takes its time.
         let when_asked = settings("readWrite", 13.0);
-        manager.update_config(settings("off", 15.0));
+        manager
+            .update_config(settings("off", 15.0))
+            .expect("settings");
         manager.create_session(connecting, 80, 24, when_asked);
         for id in [open, connecting] {
             assert_eq!(settings_of(id), (Osc52Policy::Off, 15.0), "{id}");

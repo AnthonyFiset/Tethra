@@ -15,6 +15,8 @@
 //! session (multi-window presentation layer).
 
 mod flow;
+#[cfg(all(test, unix))]
+mod shells;
 
 use std::sync::Arc;
 use std::time::Duration;

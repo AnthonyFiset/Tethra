@@ -2,6 +2,7 @@
 // (../validate.ts). The registry is plain data: this file loads and checks
 // every theme with no browser at all.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { PREFS } from "../../../lib/prefs";
@@ -70,7 +71,17 @@ test("on every shipped theme, text is readable on whatever it is drawn on", () =
     "--term-fg-subtle",
     "--term-accent-soft",
   ];
-  assert.deepEqual(tooClose(text, SURFACES, 4.5), []);
+  // Solarized's author drew its text at 4.1 and 4.7:1. The app leaves it at
+  // that, and sees to it that a surface takes next to nothing away.
+  const own = new Map(BUILT_IN_THEMES.map((def) => [def.id, contrastRatio(def.foreground, def.background)]));
+  const least = Math.min(...own.values());
+  assert.equal(least.toFixed(2), "4.13");
+  assert.deepEqual([...own].filter(([, ratio]) => ratio < 4.5), [["solarized-light", least]]);
+  assert.deepEqual(tooClose(["--term-fg"], SURFACES, 0.95 * least), []);
+  assert.deepEqual(
+    tooClose(text, SURFACES, 4.5).filter((pair) => !pair.startsWith("solarized-light: --term-fg on")),
+    [],
+  );
   assert.deepEqual(tooClose(["--term-accent-fg"], ["--term-accent"], 4.5), []);
   // What a command printed, while it is selected or found.
   const highlights: TermVarName[] = [
@@ -79,7 +90,50 @@ test("on every shipped theme, text is readable on whatever it is drawn on", () =
     "--term-search-match",
     "--term-search-active",
   ];
-  assert.deepEqual(tooClose(["--term-fg"], highlights, 4.5), []);
+  // The theme's own text, before textColours.ts looks after it.
+  assert.deepEqual(tooClose(["--term-fg"], highlights, 3), []);
+  // Words on a status colour, and status colours as words.
+  const status: TermVarName[] = ["--term-success", "--term-danger", "--term-warning"];
+  assert.deepEqual(tooClose(status, ["--term-bg"], 4.5), []);
+  // The character under a block cursor.
+  assert.deepEqual(tooClose(["--term-cursor-accent"], ["--term-cursor"], 3), []);
+});
+
+test("on every shipped theme, a selection and a find match can be told from the background", () => {
+  // Solarized's matches are told by their border, which every match has.
+  const fills: TermVarName[] = [
+    "--term-selection",
+    "--term-selection-inactive",
+    "--term-search-active",
+  ];
+  assert.deepEqual(tooClose(fills, ["--term-bg"], 1.1), []);
+  // The one a search stands on is not taken for the others.
+  assert.deepEqual(tooClose(["--term-search-active"], ["--term-search-match"], 1.05), []);
+});
+
+test("every theme says whose work it is, and one that is not Tethra's says where it is published", () => {
+  const notice = readFileSync("apps/ui/src/terminal/theme/themes/NOTICE.md", "utf8").split("\n");
+  for (const { id, name, source } of BUILT_IN_THEMES) {
+    if (source.author === "Tethra") continue;
+    const line = notice.find((row) => row.startsWith("|") && row.includes(name));
+    assert.ok(line?.includes(source.author) && line.includes(`${source.url} `), `${name} in NOTICE.md`);
+    assert.equal(source.licence, "MIT", id);
+    assert.match(source.url ?? "", /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/, id);
+  }
+});
+
+test("there are light themes to choose from, Tethra's own among them", () => {
+  const light = BUILT_IN_THEMES.filter((def) => def.appearance === "light").map((def) => def.id);
+  assert.ok(light.includes("tethra-light"));
+  assert.ok(light.length > 1);
+});
+
+test("an ink and a dim share are checked too", () => {
+  assert.deepEqual(themeProblems(broken({ textSubstitutes: { 0: "grey", 16: "#000000" } })), [
+    'textSubstitutes[0] is "grey", not "#rrggbb" in lower case',
+    "textSubstitutes has 16, which is not an ANSI colour",
+  ]);
+  assert.deepEqual(themeProblems(broken({ dim: 1 })), ["dim is 1, not a share between 0 and 1"]);
 });
 
 test("on every shipped theme, a mark that says something by its colour can be seen", () => {

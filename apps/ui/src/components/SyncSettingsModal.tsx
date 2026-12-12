@@ -326,7 +326,7 @@ function ModeChip({
         "h-7 cursor-pointer rounded-md border px-2.5 text-micro transition-colors",
         active
           ? "border-accent bg-accent/15 text-fg"
-          : "border-line text-fg-muted hover:bg-hover",
+          : "border-line text-fg-muted hover:bg-hover active:bg-active",
       )}
     >
       {children}

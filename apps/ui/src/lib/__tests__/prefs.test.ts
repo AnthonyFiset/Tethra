@@ -457,11 +457,25 @@ test("a stored string that cannot be read gives the default and stays in storage
   }
 });
 
-test("a theme id nobody has is still a preference, and a font name is cut to 80 characters", () => {
+test("a font name cannot end the quotes it is put in", () => {
+  const key = PREFS.fontFamily.key;
+  setPref("fontFamily", 'Menlo"');
+  assert.equal(localStorage.getItem(key), "Menlo");
+  setPref("fontFamily", '"\\');
+  assert.equal(getPref("fontFamily"), DEFAULTS.fontFamily, "nothing left of the name");
+  setPref("fontFamily", 'Men"lo\\\u0000');
+  assert.equal(getPref("fontFamily"), "Menlo");
+  localStorage.removeItem(key);
+});
+
+test("a theme id nobody has is still a preference, and a font name too long to store changes nothing", () => {
   setPref("terminalTheme", "a-theme-from-a-later-version");
   assert.equal(getPref("terminalTheme"), "a-theme-from-a-later-version");
 
-  setPref("fontFamily", `  ${"M".repeat(120)}  `);
+  setPref("fontFamily", `  ${"M".repeat(80)}  `);
+  assert.equal(getPref("fontFamily"), "M".repeat(80));
+  // Cut to size it would be the name of another font, or of none.
+  setPref("fontFamily", `Menlo ${"M".repeat(80)}`);
   assert.equal(getPref("fontFamily"), "M".repeat(80));
   setPref("fontFamily", "   ");
   assert.equal(getPref("fontFamily"), DEFAULTS.fontFamily);
@@ -698,7 +712,14 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
   setPref("blocksUi", false);
   setPref("terminalEngine", "xterm");
   setPref("bellMode", "visual");
+  setPref("confirmMultilinePaste", false);
   setPref("osc52", "off");
+  setPref("optionKey", "compose");
+  setPref("linkOpen", "click");
+  setPref("closeTabOnExit", "never");
+  setPref("blockStickyHeader", false);
+  setPref("closeRunning", "end");
+  setPref("landing", "workspace");
   const told = recorder();
   const stop = subscribePref("*", told.listener);
   resetTerminalPrefs();
@@ -715,10 +736,17 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
     "blocksUi",
     "terminalEngine",
     "bellMode",
+    "confirmMultilinePaste",
+    "osc52",
+    "optionKey",
+    "linkOpen",
+    "closeTabOnExit",
+    "closeRunning",
+    "blockStickyHeader",
   ];
   assert.deepEqual(told.names, reset);
   for (const name of reset) assert.equal(getPref(name), DEFAULTS[name], name);
-  assert.equal(getPref("osc52"), "off", "a preference outside the list is left alone");
+  assert.equal(getPref("landing"), "workspace", "a preference outside the list is left alone");
 });
 
 test("usePref gives a component the current value", () => {

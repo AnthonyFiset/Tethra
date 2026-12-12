@@ -7,7 +7,10 @@
 //!   search, OSC 52). The shell's marks come from the app's output pump.
 //! - `prefilter`: rewrites the few sequences that the emulator takes otherwise
 //!   than xterm does, before it reads them.
-//! - `theme`: Tethra color palette, 256-color table, cursor & selection styling.
+//! - `theme`: the colors the UI sends: the ANSI colors, the cursor, highlights.
+//! - `text_colors`: which color a character is drawn in, so that it can be read.
+//! - `fonts` (macOS): JetBrains Mono, which comes with the crate, and the fonts
+//!   of the system, with the cell they are drawn in.
 //! - `atlas` (macOS): CoreText + CoreGraphics Retina glyph rasterizer and
 //!   dynamic texture atlas (grayscale text + BGRA color emoji + font fallback).
 //! - `renderer` (macOS): Metal GPU instanced cell/glyph/box-drawing renderer
@@ -25,11 +28,16 @@ pub mod geometry;
 pub mod panic_guard;
 pub mod paste;
 pub mod prefilter;
+pub mod text_colors;
 pub mod theme;
 pub mod vt;
 
 #[cfg(target_os = "macos")]
 mod atlas;
+#[cfg(all(target_os = "macos", debug_assertions, feature = "dev-harness"))]
+pub mod dev_harness;
+#[cfg(target_os = "macos")]
+mod fonts;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -43,6 +51,7 @@ mod stub;
 pub use clipboard::{Clipboard, ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
 pub use geometry::TerminalRect;
 pub use paste::{PasteOutcome, PasteReason};
+pub use theme::NativePalette;
 
 #[cfg(target_os = "macos")]
 pub use macos::{

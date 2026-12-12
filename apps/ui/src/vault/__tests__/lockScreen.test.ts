@@ -24,11 +24,17 @@ test("the menu commands that work behind a locked vault are these and no others"
     "app.check_updates",
     "edit.copy",
     "edit.paste",
+    "edit.select_all",
     "file.new_window",
     "help.docs",
     "help.issue",
     "help.release_notes",
   ]);
+});
+
+test("a tab that was closed cannot be brought back from behind the lock screen", () => {
+  assert.ok(menuIds.includes("file.reopen_tab"));
+  assert.equal(worksWhileLocked("file.reopen_tab"), false);
 });
 
 test("a command nobody has thought about is refused", () => {

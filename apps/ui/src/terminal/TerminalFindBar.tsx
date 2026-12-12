@@ -86,7 +86,7 @@ export function TerminalFindBar({
 
   return (
     <div
-      className="absolute top-2 right-2 z-40 flex items-center gap-1 rounded-md border border-line-strong bg-elevated px-1.5 py-1 shadow-lg shadow-black/40"
+      className="absolute top-2 right-2 z-40 flex max-w-[calc(100%-16px)] items-center gap-1 rounded-md border border-line-strong bg-elevated px-1.5 py-1 shadow-lg shadow-shade/65"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -109,7 +109,7 @@ export function TerminalFindBar({
         onChange={(event) => setQuery(event.target.value)}
         placeholder="Find"
         aria-label="Find in terminal"
-        className="h-7 w-40 rounded border border-line bg-base px-2 text-ui text-fg outline-none focus:border-accent"
+        className="h-7 w-40 min-w-0 shrink rounded border border-line bg-base px-2 text-ui text-fg outline-none focus:border-accent"
       />
       <span
         className={cn(

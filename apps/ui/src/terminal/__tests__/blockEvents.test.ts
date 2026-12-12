@@ -114,6 +114,26 @@ test("a command that died in the alternate screen ends on the normal one", async
   assert.deepEqual(finished(sessionId).map((block) => block.exit), [137]);
 });
 
+test("so does one that started in the same burst of output as the prompt before it", async (t) => {
+  const { sessionId, terminal } = openSession(t);
+  // The marks take effect when xterm has parsed what came before them. By
+  // then the output after them has been handed over as well.
+  mark(sessionId, "promptStart");
+  output(sessionId, "$ ");
+  mark(sessionId, "commandStart");
+  output(sessionId, "top\r\n");
+  mark(sessionId, "outputStart");
+  output(sessionId, `${ESC}[?1049hload average`);
+  await parsed(terminal);
+  assert.equal(terminal.buffer.active.type, "alternate");
+
+  mark(sessionId, "commandEnd", { exit_code: 137 });
+  mark(sessionId, "promptStart");
+  output(sessionId, "$ ");
+  await parsed(terminal);
+  assert.equal(terminal.buffer.active.type, "normal");
+});
+
 test("a session that has no terminal here keeps no block state", () => {
   // The native engine draws its sessions itself, and their events reach the
   // app all the same. Nothing would ever apply a phase queued for one.

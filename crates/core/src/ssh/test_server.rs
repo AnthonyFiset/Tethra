@@ -375,6 +375,20 @@ impl TestServer {
         (manager, host_id)
     }
 
+    /// Somebody who may start tunnels on this server.
+    pub(crate) async fn tunnels(&self) -> (super::TunnelOpener, uuid::Uuid) {
+        let hosts = Arc::new(InMemoryHostStore::new());
+        let host = Host::new("test server", "127.0.0.1", "tester").with_port(self.port);
+        let host_id = hosts.insert(host).await;
+        let opener = super::TunnelOpener::new(
+            hosts,
+            Arc::new(StaticAuthProvider::password(&*self.password)),
+            Arc::new(super::TofuHostKeyPolicy),
+            Arc::new(super::AlwaysApprove),
+        );
+        (opener, host_id)
+    }
+
     async fn client_with(
         &self,
         password: &str,
@@ -596,6 +610,24 @@ impl Handler for Connection {
     async fn auth_succeeded(&mut self, session: &mut Session) -> Result<(), Self::Error> {
         self.reach.calls.lock().await.push(session.handle());
         Ok(())
+    }
+
+    async fn tcpip_forward(
+        &mut self,
+        _address: &str,
+        _port: &mut u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        _address: &str,
+        _port: u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        Ok(true)
     }
 
     async fn channel_open_session(

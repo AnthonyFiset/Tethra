@@ -150,6 +150,16 @@ function roundCells(terminal: Terminal): () => void {
 }
 
 /**
+ * Have xterm forget the widths it has measured and size its grid again, which
+ * it does when a font option changes.
+ */
+export function measureAgain(terminal: Terminal): void {
+  const { fontWeightBold } = terminal.options;
+  terminal.options.fontWeightBold = fontWeightBold === 600 ? 700 : 600;
+  terminal.options.fontWeightBold = fontWeightBold;
+}
+
+/**
  * Keep the columns of `terminal` straight from now on. Returns the way to stop;
  * what has been worked out by then stays in use until the font or the size
  * changes. Before a terminal is open it has nothing to measure in, and is left
@@ -160,11 +170,7 @@ export function alignColumns(terminal: Terminal): () => void {
   if (elements.length === 0) return () => {};
   const measureAsBefore = measureExactly(elements);
   const sizeAsBefore = roundCells(terminal);
-  // When a font option changes, xterm forgets what it has measured and sizes
-  // its grid again.
-  const { fontWeightBold } = terminal.options;
-  terminal.options.fontWeightBold = fontWeightBold === 600 ? 700 : 600;
-  terminal.options.fontWeightBold = fontWeightBold;
+  measureAgain(terminal);
   return () => {
     measureAsBefore();
     sizeAsBefore();

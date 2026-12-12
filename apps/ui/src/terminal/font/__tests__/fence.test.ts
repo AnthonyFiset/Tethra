@@ -116,6 +116,9 @@ function openTerminal() {
     },
     options: {},
     registerDecoration: () => undefined,
+    refresh: () => undefined,
+    onRender: () => ({ dispose: () => undefined }),
+    write: () => undefined,
     registerCharacterJoiner(handler: (text: string) => Array<[number, number]>) {
       joiners.set(next, handler);
       return next++;
@@ -129,6 +132,7 @@ test("an attached terminal has its lines fenced, once, until it is detached", ()
   const appearance = createAppearance({
     themes: [TETHRA_DARK],
     themeId: () => TETHRA_DARK.id,
+    contrast: () => "named",
     document: () => undefined,
   });
   const { terminal, joiners } = openTerminal();

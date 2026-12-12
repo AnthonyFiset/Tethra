@@ -35,6 +35,9 @@ export const TETHRA_DARK: TerminalThemeDef = {
     "#76e3ea", // bright cyan
     "#ededee", // bright white: the chrome's text
   ],
+  // Black is a fill here: as text it has a grey of its own, quieter than
+  // bright black.
+  textSubstitutes: { 0: "#7a7c82" },
   // The chrome's tokens, in place of the values that would be worked out from
   // the background and the text colour.
   ui: {

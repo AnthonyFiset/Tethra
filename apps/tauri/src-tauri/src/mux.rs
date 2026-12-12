@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use ssh_client_core::ssh::{Action, PATH_PRELUDE};
+use ssh_client_core::terminal::{SessionSecret, TMUX_INTEGRATION_VERSION};
 use tauri::State;
 use ts_rs::TS;
 
@@ -600,14 +601,57 @@ pub async fn kill_mux_session(
 ) -> Result<(), String> {
     let name = mux_name(&mux_session)?;
     let script = mux_kill_script(name);
-    if let Some(id) = host_id {
+    let said = if let Some(id) = host_id {
         let host_id = parse_uuid(&id, "host")?;
         let what = format!("kill_mux:{name}");
-        run_on_host(&state, host_id, &what, &script, MUX_LIMIT).await?;
+        run_on_host(&state, host_id, &what, &script, MUX_LIMIT).await?
     } else {
-        run_local_script(&script).await?;
+        run_local_script(&script).await?
+    };
+    mux_killed(&said)
+}
+
+/// Ends the session of a tab that was closed at its prompt, if there is still
+/// nothing in it but that prompt. `false`: it goes on.
+///
+/// A tab shows one pane. What runs in another window of the session, or what
+/// somebody has started since from another computer, only the host knows.
+#[tauri::command]
+pub async fn end_idle_mux_session(
+    state: State<'_, AppState>,
+    host_id: String,
+    mux_session: String,
+) -> Result<bool, String> {
+    let host_id = parse_uuid(&host_id, "host")?;
+    let name = mux_name(&mux_session)?;
+    let look = mux_pane_state_script(name)?;
+    let seen = run_on_host(&state, host_id, "mux_pane_state", &look, MUX_LIMIT).await?;
+    match parse_pane_state(&seen).state {
+        PaneState::Gone | PaneState::NoTmux => return Ok(true),
+        PaneState::Prompt => {}
+        PaneState::Running | PaneState::Tui | PaneState::Unknown => return Ok(false),
     }
-    Ok(())
+    let what = format!("kill_mux:{name}");
+    let script = mux_kill_single_script(name);
+    let said = run_on_host(&state, host_id, &what, &script, MUX_LIMIT).await?;
+    mux_killed(&said).map(|()| !said.lines().any(|line| line == MUX_KEPT))
+}
+
+/// What tmux says when there is nothing it could have done something to. Every
+/// other complaint means that it did not do it: after an update, for one, it
+/// cannot talk to the sessions that were started before.
+const NOTHING_THERE: &str = r#"*"no server running"*|*"No such file or directory"*|*"Connection refused"*|*"can't find session"*"#;
+
+const MUX_KILL_FAILED: &str = "TETHRA_KILL_FAILED ";
+const MUX_KEPT: &str = "TETHRA_KEPT";
+
+/// Read what [`mux_kill_script`] or [`mux_kill_single_script`] printed.
+fn mux_killed(stdout: &str) -> Result<(), String> {
+    let mut lines = stdout.lines();
+    match lines.find_map(|line| line.strip_prefix(MUX_KILL_FAILED)) {
+        Some(why) => Err(format!("tmux: {}", clip(why, 200))),
+        None => Ok(()),
+    }
 }
 
 /// A script that ends the session `name` and no other.
@@ -617,12 +661,30 @@ pub async fn kill_mux_session(
 fn mux_kill_script(name: &str) -> String {
     format!(
         r#"{PATH_PRELUDE}if command -v tmux >/dev/null 2>&1; then
-  tmux -L tethra kill-session -t '={name}' 2>/dev/null || true
+  _e=$(LC_ALL=C tmux -L tethra kill-session -t '={name}' 2>&1) || case "$_e" in
+    {NOTHING_THERE}) ;;
+    *) echo "{MUX_KILL_FAILED}$_e" ;;
+  esac
 fi
 if command -v zellij >/dev/null 2>&1; then
   zellij kill-session '{name}' 2>/dev/null || zellij delete-session -f '{name}' 2>/dev/null || true
 fi
 "#
+    )
+}
+
+/// The same, but a session with more than one pane, in whichever window, is
+/// left alone and the script says so.
+fn mux_kill_single_script(name: &str) -> String {
+    let kill = mux_kill_script(name);
+    let kill = kill.strip_prefix(PATH_PRELUDE).unwrap_or(&kill);
+    format!(
+        r#"{PATH_PRELUDE}_n=$(tmux -L tethra list-panes -s -t '={name}' -F x 2>/dev/null | wc -l)
+if [ "$((_n))" -gt 1 ]; then
+  echo {MUX_KEPT}
+  exit 0
+fi
+{kill}"#
     )
 }
 
@@ -653,6 +715,79 @@ fn parse_mux_alive(stdout: &str) -> Option<bool> {
         "alive=0" => Some(false),
         _ => None,
     }
+}
+
+/// One of the sessions that go on at a host, whoever has them open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub struct MuxSessionDto {
+    name: String,
+    /// When it was made, in seconds since the epoch.
+    #[ts(type = "number")]
+    created: u64,
+    /// Whether a terminal shows it at the moment, on any machine.
+    attached: bool,
+    /// Name of the program in its pane. The program chose it, so it is shown
+    /// only through the display filter.
+    command: String,
+}
+
+/// The sessions of this app that a host has. Asked when somebody wants to see
+/// them, and never on a timer.
+#[tauri::command]
+pub async fn list_mux_sessions(
+    state: State<'_, AppState>,
+    host_id: String,
+) -> Result<Vec<MuxSessionDto>, String> {
+    let host_id = parse_uuid(&host_id, "host")?;
+    let script = mux_list_script();
+    let answer = run_on_host(&state, host_id, "list_mux_sessions", &script, MUX_LIMIT).await?;
+    parse_mux_list(&answer).ok_or_else(|| "the host did not say which sessions it has".into())
+}
+
+/// A script that lists the host's sessions, one line each. A program chooses
+/// the name at the end of its line. There is no last line when tmux could not
+/// say what there is.
+fn mux_list_script() -> String {
+    format!(
+        r#"{PATH_PRELUDE}echo TETHRA_LIST_BEGIN
+if command -v tmux >/dev/null 2>&1; then
+  if _l=$(LC_ALL=C tmux -u -L tethra list-sessions -F '#{{session_name}}|#{{session_created}}|#{{session_attached}}|#{{pane_current_command}}' 2>&1); then
+    printf '%s\n' "$_l"
+  else
+    case "$_l" in
+      {NOTHING_THERE}) ;;
+      *) exit 0 ;;
+    esac
+  fi
+fi
+echo TETHRA_LIST_END
+"#
+    )
+}
+
+/// Read the answer of [`mux_list_script`]. `None`: that was not a whole answer,
+/// and it must not pass for a host without sessions.
+fn parse_mux_list(stdout: &str) -> Option<Vec<MuxSessionDto>> {
+    let lines: Vec<&str> = stdout.lines().collect();
+    let start = lines.iter().position(|line| *line == "TETHRA_LIST_BEGIN")?;
+    let end = lines.iter().rposition(|line| *line == "TETHRA_LIST_END")?;
+    let entry = |line: &&str| {
+        let mut parts = line.splitn(4, '|');
+        let name = parts.next()?;
+        if !name.starts_with("tethra-") || mux_name(name).ok()? != name {
+            return None;
+        }
+        Some(MuxSessionDto {
+            name: name.to_owned(),
+            created: parts.next()?.parse().ok()?,
+            attached: parts.next()?.parse::<u32>().ok()? > 0,
+            command: clip(parts.next()?, PANE_COMMAND_MAX),
+        })
+    };
+    let listed = lines.get(start + 1..end)?;
+    Some(listed.iter().filter_map(entry).collect())
 }
 
 async fn run_local_script(script: &str) -> Result<String, String> {
@@ -904,8 +1039,8 @@ pub async fn set_dock_badge(app: tauri::AppHandle, count: u32) -> Result<(), Str
     Ok(())
 }
 
-/// What a tmux pane is doing, as far as the host can tell without anything
-/// being typed into it.
+/// What a pane is doing, as far as its machine can tell without anything being
+/// typed into it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../ui/src/lib/generated/")]
@@ -918,14 +1053,16 @@ pub enum PaneState {
     Running,
     /// As `Running`, and the program has switched to the alternate screen.
     Tui,
-    /// The host could not say: no tmux, an answer cut short, a timeout, a
-    /// shell in the foreground that is not reading a line (it is asking a
-    /// question with one of its builtins, or it has no line editor), a program
-    /// that took the shell's place (`exec ssh box`), or a shell at its prompt
-    /// behind tmux's copy mode, where keys go to tmux.
+    /// The host could not say: an answer cut short, a timeout, a shell in the
+    /// foreground that is not reading a line (it is asking a question with one
+    /// of its builtins, or it has no line editor), a program that took the
+    /// shell's place (`exec ssh box`), or a shell at its prompt behind tmux's
+    /// copy mode, where keys go to tmux.
     Unknown,
     /// tmux has no session of that name.
     Gone,
+    /// The host has no tmux, so nothing there outlives the terminal.
+    NoTmux,
 }
 
 /// A tmux pane at the moment it was asked. `command` and `cwd` are chosen by
@@ -969,6 +1106,9 @@ pub(crate) struct PaneReport {
     session_created: u64,
     bracketed_paste: Option<bool>,
     shell_marks: bool,
+    /// What the shell in the pane was given to sign its marks with. It never
+    /// reaches a window.
+    pub(crate) secret: Option<SessionSecret>,
 }
 
 impl PaneReport {
@@ -984,6 +1124,7 @@ impl PaneReport {
             session_created: 0,
             bracketed_paste: None,
             shell_marks: false,
+            secret: None,
         }
     }
 
@@ -1023,6 +1164,15 @@ const PANE_FACTS: [&str; 13] = [
 
 const PANE_ANSWER: &str = "tethra-pane|";
 const PANE_ANSWER_END: &str = "tethra-pane|end";
+
+/// Whether the shell in the foreground of the terminal `$_tty` reads a line with
+/// its editor, for [`mux_pane_state_script`] and [`local_pane_script`].
+const READS_A_LINE: &str = r#"    _m=" $( { stty -a <"$_tty" | tr ';\n' '  '; } 2>/dev/null ) "
+    case "$_m" in
+      *" -icanon "*) case "$_m" in *" -echo "*) _fg=shell ;; *) _fg=wait ;; esac ;;
+      *" icanon "*) _fg=wait ;;
+    esac
+"#;
 
 /// The longest process name and directory a report keeps.
 const PANE_COMMAND_MAX: usize = 256;
@@ -1065,13 +1215,18 @@ fn is_shell(command: &str) -> bool {
 /// be read stays `unknown`. Whether that first process is a shell at all the
 /// script does not judge: [`parse_pane_state`] goes by its name.
 ///
-/// The status line ends with `hooks` when the first process is zsh or bash as
+/// The status line goes on with `hooks` when the first process is zsh or bash as
 /// `ssh_default_wrapper_command` starts the two with their hooks, and with
 /// `none` otherwise. The process table tells them from every other shell a
 /// pane can hold: one the wrapper has no hooks for, a `sh` (bash reads no
 /// `--rcfile` under that name), a shell that a start-up file put in the place
 /// of the first, and one that tmux started by itself, in a second window or on
 /// a host whose shell integration is switched off.
+///
+/// It ends with what the session keeps: the stamp of its integration and the
+/// secret its shell was given, a dot behind each. Every program in the pane
+/// can set the two options, to any text. With its line breaks gone that text
+/// stays on this line, and [`kept_secret`] reads nothing but a secret.
 pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
     let name = mux_name(name)?;
     let facts = PANE_FACTS
@@ -1120,22 +1275,84 @@ if [ -n "$_a" ] && [ -n "$_b" ]; then
   if [ "$_a" != "$_b" ]; then
     _fg=job
   else
-    _m=" $( {{ stty -a <"$_tty" | tr ';\n' '  '; }} 2>/dev/null ) "
-    case "$_m" in
-      *" -icanon "*) case "$_m" in *" -echo "*) _fg=shell ;; *) _fg=wait ;; esac ;;
-      *" icanon "*) _fg=wait ;;
-    esac
-  fi
+{READS_A_LINE}  fi
 fi
 case "$_c" in
   *"/zsh -l -i"|*"/bash --rcfile "*"/tethra-si."*" -i") _h=hooks ;;
   *) _h=none ;;
 esac
-echo "{PANE_ANSWER}ok|$_fg|$_h"
+_k=$(tmux -u -L tethra show-options -qv -t "$_t" @tethra_iv \; show-options -qv -t "$_t" @tethra_k 2>/dev/null | tr '\n' '.')
+printf '%s\n' "{PANE_ANSWER}ok|$_fg|$_h|$_k"
 printf '%s\n' "$_o"
 echo '{PANE_ANSWER_END}'
 "#
     ))
+}
+
+/// A script that asks this machine what the terminal `tty` is doing whose shell
+/// is the process `pid`. Its first line is the foreground, in the words of
+/// [`mux_pane_state_script`]; the second is the name of the program there.
+///
+/// The name is that of any process of the foreground group: the first command
+/// of a pipeline leads the group, and may have ended long ago.
+#[cfg(unix)]
+fn local_pane_script(pid: u32, tty: &str) -> String {
+    format!(
+        r#"_tty='{tty}'
+read -r _a _b <<TETHRA_PANE_EOF
+$(ps -o pgid= -o tpgid= -p {pid} 2>/dev/null)
+TETHRA_PANE_EOF
+_fg=unknown
+if [ "${{_a:-0}}" -gt 0 ] && [ "${{_b:-0}}" -gt 0 ]; then
+  if [ "$_a" != "$_b" ]; then
+    _fg=job
+  else
+{READS_A_LINE}  fi
+fi
+echo "$_fg"
+ps -A -o pgid= -o comm= 2>/dev/null | while read -r _g _n; do
+  if [ "$_g" = "$_b" ]; then echo "$_n"; break; fi
+done
+"#
+    )
+}
+
+/// What a terminal on this machine is doing, as [`PaneReport`] says it for one
+/// on a host. Takes a few hundredths of a second, so not on an async thread.
+#[cfg(unix)]
+pub(crate) fn local_pane_report(shell: &platform::ShellPlace) -> PaneReport {
+    let unknown = || PaneReport::bare(PaneState::Unknown);
+    let tty = shell.tty.to_string_lossy();
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.');
+    if !tty.starts_with("/dev/") || !tty.chars().all(plain) {
+        return unknown();
+    }
+    let mut asked = Command::new("/bin/sh");
+    asked.arg("-c").arg(local_pane_script(shell.pid, &tty));
+    let Ok(answer) = asked.stderr(std::process::Stdio::null()).output() else {
+        return unknown();
+    };
+    parse_local_pane(&String::from_utf8_lossy(&answer.stdout))
+}
+
+/// Read the answer of [`local_pane_script`].
+#[cfg(unix)]
+fn parse_local_pane(stdout: &str) -> PaneReport {
+    let mut lines = stdout.lines();
+    let foreground = lines.next().unwrap_or_default();
+    // A path on macOS, and a login shell has a `-` in front of its name.
+    let program = lines.next().unwrap_or_default();
+    let program = program.rsplit('/').next().unwrap_or_default();
+    let program = program.strip_prefix('-').unwrap_or(program);
+    let state = match foreground {
+        "shell" if is_shell(program) => PaneState::Prompt,
+        "job" => PaneState::Running,
+        _ => PaneState::Unknown,
+    };
+    PaneReport {
+        command: clip(program, PANE_COMMAND_MAX),
+        ..PaneReport::bare(state)
+    }
 }
 
 /// Read the answer of [`mux_pane_state_script`]. Anything that is not a whole,
@@ -1156,13 +1373,12 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
     if end <= start {
         return unknown();
     }
-    let (foreground, shell_marks) = match lines[start][PANE_ANSWER.len()..]
-        .split('|')
-        .collect::<Vec<_>>()[..]
-    {
+    let status: Vec<&str> = lines[start][PANE_ANSWER.len()..].splitn(4, '|').collect();
+    let (foreground, hooks, kept) = match status[..] {
         ["gone"] => return PaneReport::bare(PaneState::Gone),
-        ["ok", foreground, "hooks"] => (foreground, true),
-        ["ok", foreground, "none"] => (foreground, false),
+        ["notmux"] => return PaneReport::bare(PaneState::NoTmux),
+        ["ok", foreground, hooks @ ("hooks" | "none")] => (foreground, hooks, ""),
+        ["ok", foreground, hooks @ ("hooks" | "none"), kept] => (foreground, hooks, kept),
         _ => return unknown(),
     };
     // tmux prints nothing for a name or a directory it does not know, and the
@@ -1211,8 +1427,17 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
             Some("0") => Some(false),
             _ => None,
         },
-        shell_marks,
+        shell_marks: hooks == "hooks",
+        secret: kept_secret(kept),
     }
+}
+
+/// The secret in what a session keeps: the stamp of its integration and the 64
+/// digits, a dot behind each. A session with another stamp is about to be
+/// replaced by the tab that asks, and its shell goes with it.
+fn kept_secret(kept: &str) -> Option<SessionSecret> {
+    let digits = kept.strip_prefix(TMUX_INTEGRATION_VERSION)?;
+    SessionSecret::from_hex(digits.strip_prefix('.')?.strip_suffix('.')?)
 }
 
 /// The first `max` characters of `text`.
@@ -1225,6 +1450,7 @@ pub fn export_bindings(cfg: &ts_rs::Config) {
     MuxEnsureResultDto::export_all(cfg).unwrap();
     MissingToolDto::export_all(cfg).unwrap();
     ToolsProbeDto::export_all(cfg).unwrap();
+    MuxSessionDto::export_all(cfg).unwrap();
     SessionWatchDto::export_all(cfg).unwrap();
     PaneStateDto::export_all(cfg).unwrap();
     SessionProbe::export_all(cfg).unwrap();
@@ -1255,8 +1481,9 @@ mod pane_state_tests {
         let script = script();
         assert!(script.starts_with(PATH_PRELUDE));
         assert!(script.contains("_t='=tethra-ab12cd34:'"));
-        // tmux runs once, and every command it is given reads that one target.
-        assert_eq!(script.matches("tmux -").count(), 1);
+        // One run of tmux says what the pane is doing and one what the session
+        // keeps, and every command they are given reads that one target.
+        assert_eq!(script.matches("tmux -").count(), 2);
         assert_eq!(
             script
                 .matches("tmux -u -L tethra has-session -t \"$_t\" ")
@@ -1264,7 +1491,13 @@ mod pane_state_tests {
             1
         );
         assert_eq!(script.matches("display-message -p -t \"$_t\"").count(), 3);
-        assert_eq!(script.matches(" -t ").count(), 4);
+        assert_eq!(
+            script
+                .matches("show-options -qv -t \"$_t\" @tethra_")
+                .count(),
+            2
+        );
+        assert_eq!(script.matches(" -t ").count(), 6);
     }
 
     #[test]
@@ -1366,6 +1599,7 @@ mod pane_state_tests {
             session_created: 1_796_936_561,
             bracketed_paste: Some(false),
             shell_marks: false,
+            secret: None,
         }
     }
 
@@ -1553,14 +1787,14 @@ mod pane_state_tests {
     }
 
     #[test]
-    fn a_missing_session_is_gone_and_a_missing_tmux_is_unknown() {
+    fn a_missing_session_and_a_missing_tmux_are_told_apart() {
         assert_eq!(
             parse_pane_state("tethra-pane|gone\ntethra-pane|end\n"),
             PaneReport::bare(PaneState::Gone)
         );
         assert_eq!(
             parse_pane_state("tethra-pane|notmux\ntethra-pane|end\n"),
-            PaneReport::bare(PaneState::Unknown)
+            PaneReport::bare(PaneState::NoTmux)
         );
     }
 
@@ -1625,7 +1859,7 @@ mod pane_state_tests {
             "tethra-pane|ok|shell\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
             "tethra-pane|ok|shell|\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
             "tethra-pane|ok|shell|surprise\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
-            "tethra-pane|ok|shell|none|extra\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
+            "tethra-pane|ok|shell|nonesuch\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
             "tethra-pane|surprise\ntethra-pane|end\n",
             "tethra-pane|ok|shell|none\nnot|numbers|at|all\nbash\n/\ntethra-pane|end\n",
             "tethra-pane|ok|shell|none\n1|0|-5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
@@ -1648,6 +1882,40 @@ mod pane_state_tests {
         assert_eq!(parsed.command, "c".repeat(PANE_COMMAND_MAX));
         assert_eq!(parsed.cwd.chars().count(), PANE_CWD_MAX);
         assert_eq!(parsed.state, PaneState::Running);
+    }
+
+    fn digits() -> String {
+        "0123456789abcdef".repeat(4)
+    }
+
+    #[test]
+    fn the_secret_is_in_the_report_and_in_nothing_that_leaves_this_process() {
+        let secret = SessionSecret::from_hex(&digits()).expect("64 digits");
+        let kept = format!("hooks|{TMUX_INTEGRATION_VERSION}.{}.", digits());
+        let report = parse_pane_state(&AT_PROMPT.replacen("hooks", &kept, 1));
+        let expected = PaneReport {
+            secret: Some(secret),
+            ..at_prompt()
+        };
+        assert_eq!(report, expected);
+        let json = serde_json::to_string(&report.dto()).expect("serializes");
+        let without = serde_json::to_string(&at_prompt().dto()).expect("serializes");
+        assert_eq!(json, without);
+        assert!(!format!("{report:?}").contains("0123456789abcdef"));
+
+        for kept in [
+            "hooks|",
+            "hooks|.",
+            "hooks|..",
+            &format!("hooks|{TMUX_INTEGRATION_VERSION}."),
+            &format!("hooks|{}.", digits()),
+            &format!("hooks|{TMUX_INTEGRATION_VERSION}.{}", digits()),
+            &format!("hooks|{TMUX_INTEGRATION_VERSION}.{}..", digits()),
+            &format!("hooks|{TMUX_INTEGRATION_VERSION}.{}|.", digits()),
+        ] {
+            let report = parse_pane_state(&AT_PROMPT.replacen("hooks", kept, 1));
+            assert_eq!(report, at_prompt(), "{kept}");
+        }
     }
 
     #[test]
@@ -2197,6 +2465,57 @@ mod pane_state_tests {
         assert!(lab.screen("tethra-lab0").trim_end().ends_with("any key"));
     }
 
+    /// A session keeps the secret that its first shell was given, for whoever
+    /// attaches to it later. Nothing else that a program may put in its place
+    /// is taken for one, nor for anything else the pane could be doing.
+    #[test]
+    fn the_secret_a_session_keeps_is_read_and_nothing_else_is() {
+        let Some(lab) = Lab::start() else { return };
+        let Some(bash) = installed("bash") else {
+            return;
+        };
+        lab.session("tethra-lab0", &bash, &lab.home());
+        let keep = |option: &str, value: &str| {
+            lab.tmux(&["set-option", "-t", "=tethra-lab0:", option, value]);
+        };
+        let digits = digits();
+        let other_stamp = format!("{TMUX_INTEGRATION_VERSION}0");
+        let ours = TMUX_INTEGRATION_VERSION;
+        for login in login_shells() {
+            let shell = login.display();
+            lab.tmux(&["set-option", "-u", "-t", "=tethra-lab0:", "@tethra_k"]);
+            let before = lab.ask_with(&login, "tethra-lab0");
+            assert_eq!(before.state, PaneState::Prompt, "{shell}");
+            assert_eq!(before.secret, None, "{shell}");
+            for (stamp, kept, is_one) in [
+                (ours, &*digits, true),
+                (&*other_stamp, &*digits, false),
+                (ours, &digits[1..], false),
+                (ours, &format!("{digits}0"), false),
+                (ours, &digits.to_uppercase(), false),
+                (ours, &format!("{digits}\n"), false),
+                (ours, &format!("x\n{digits}"), false),
+                (ours, "x|y|z\ntethra-pane|gone\ntethra-pane|end", false),
+                (
+                    ours,
+                    r"x\ntethra-pane|gone\ntethra-pane|end\033[c %s",
+                    false,
+                ),
+            ] {
+                keep("@tethra_iv", stamp);
+                keep("@tethra_k", kept);
+                let report = lab.ask_with(&login, "tethra-lab0");
+                let secret = is_one.then(|| SessionSecret::from_hex(&digits).expect("a secret"));
+                assert_eq!(report.secret, secret, "{shell}: {kept:?}");
+                let others = PaneReport {
+                    secret: None,
+                    ..report
+                };
+                assert_eq!(others, before, "{shell}: {kept:?}");
+            }
+        }
+    }
+
     /// Without the terminal's modes a prompt cannot be told from a question,
     /// and then the answer is not a guess.
     #[test]
@@ -2678,7 +2997,7 @@ mod pane_state_tests {
     }
 
     #[test]
-    fn a_host_where_tmux_is_not_installed_is_unknown() {
+    fn a_host_where_tmux_is_not_installed_says_so() {
         let Some(lab) = Lab::start() else { return };
         if ["/usr/bin/tmux", "/bin/tmux"]
             .iter()
@@ -2695,7 +3014,7 @@ mod pane_state_tests {
         for login in login_shells() {
             assert_eq!(
                 lab.run(&login, &script),
-                PaneReport::bare(PaneState::Unknown),
+                PaneReport::bare(PaneState::NoTmux),
                 "{}",
                 login.display()
             );

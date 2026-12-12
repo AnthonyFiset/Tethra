@@ -6,18 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use platform::AppPaths;
 use serde::{Deserialize, Serialize};
-use ssh_client_core::Result as CoreResult;
-use ssh_client_core::model::{KnownHostKey, ProjectLocation, PtySize, SecretString};
+use ssh_client_core::model::{ProjectLocation, PtySize, SecretString};
 use ssh_client_core::ssh::{
-    Action, AlwaysApprove, ApprovalGate, HostKeyDecision, HostKeyPolicy, PresentedHostKey,
-    PtyHandle, SessionManager,
+    Action, AlwaysApprove, ApprovalGate, HostKeyPolicy, PtyHandle, SessionManager,
 };
 use ssh_client_core::ssh_config::{
     SshConfigHost as CoreSshConfigHost, SshConfigPreview as CoreSshConfigPreview, parse_ssh_config,
 };
+use ssh_client_core::terminal::SessionSecret;
 use ssh_client_core::vault::{
     CreateHostRequest, CreateProjectRequest, HostSummary as CoreHostSummary,
     IdentityDeleteResult as CoreIdentityDeleteResult, IdentitySummary as CoreIdentitySummary,
@@ -33,6 +31,11 @@ use uuid::Uuid;
 mod accent;
 mod app_menu;
 mod assist;
+#[cfg(all(debug_assertions, feature = "dev-profile"))]
+mod dev_profile;
+mod fonts;
+mod host_key_prompts;
+mod launch_files;
 mod local_fs;
 mod materials;
 mod mux;
@@ -69,7 +72,7 @@ pub(crate) struct AppState {
     active_transfers: sftp::ActiveTransfers,
     tunnels: tunnel::TunnelRuntimes,
     session_hosts: tunnel::SessionHosts,
-    prompts: Arc<PromptBroker>,
+    prompts: Arc<host_key_prompts::PromptBroker>,
     sync_settings: Arc<Mutex<sync::SyncSettings>>,
     sync_engine: Arc<Mutex<Option<Arc<ssh_client_core::sync::SyncEngine>>>>,
     http_backend: Arc<Mutex<Option<Arc<ssh_client_core::sync::HttpBackend>>>>,
@@ -460,68 +463,6 @@ struct ProjectMutation {
     default_agent: Option<String>,
     #[serde(default)]
     assist_key_id: Option<String>,
-}
-
-struct PromptBroker {
-    app: AppHandle,
-    pending: Mutex<HashMap<Uuid, oneshot::Sender<bool>>>,
-}
-
-impl PromptBroker {
-    async fn respond(&self, prompt_id: Uuid, accepted: bool) -> Result<(), String> {
-        let sender = self
-            .pending
-            .lock()
-            .await
-            .remove(&prompt_id)
-            .ok_or_else(|| "host-key prompt expired or was already answered".to_string())?;
-        sender
-            .send(accepted)
-            .map_err(|_| "connection no longer awaits this prompt".to_string())
-    }
-
-    async fn clear(&self) {
-        self.pending.lock().await.clear();
-    }
-}
-
-#[async_trait]
-impl HostKeyPolicy for PromptBroker {
-    async fn decide(
-        &self,
-        host_id: Uuid,
-        presented: &PresentedHostKey,
-        _known: Option<&KnownHostKey>,
-    ) -> CoreResult<HostKeyDecision> {
-        let prompt_id = Uuid::now_v7();
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(prompt_id, tx);
-
-        let payload = HostKeyPrompt {
-            prompt_id: prompt_id.to_string(),
-            host_id: host_id.to_string(),
-            algorithm: presented.algorithm.clone(),
-            fingerprint: format!("SHA256:{}", presented.fingerprint_sha256),
-        };
-
-        if self.app.emit("host-key-prompt", payload).is_err() {
-            self.pending.lock().await.remove(&prompt_id);
-            return Ok(HostKeyDecision::Reject);
-        }
-
-        let accepted = tokio::time::timeout(Duration::from_secs(60), rx)
-            .await
-            .ok()
-            .and_then(|result| result.ok())
-            .unwrap_or(false);
-        self.pending.lock().await.remove(&prompt_id);
-
-        Ok(if accepted {
-            HostKeyDecision::AcceptAndRemember
-        } else {
-            HostKeyDecision::Reject
-        })
-    }
 }
 
 #[tauri::command]
@@ -1239,6 +1180,8 @@ async fn open_terminal(
         .await
         .map_err(redacted_error)?;
 
+    let side = opened.handle.side_exec();
+
     // Best-effort: stamp recency for Arrange-by Recent (ignore vault write errors).
     let _ = state.repo.touch_host_connected(host_id).await;
 
@@ -1247,15 +1190,14 @@ async fn open_terminal(
         .lock()
         .await
         .insert(session_id, opened.handle);
-    // Tunnels must not block first paint — spawn beside the live PTY.
-    {
-        let app2 = app.clone();
-        let host_id2 = host_id;
-        tauri::async_runtime::spawn(async move {
-            // Re-borrow AppState via app — use the same helper with cloned handles.
-            // auto_start_for_session needs State; call through a thin wrapper.
-            tunnel::auto_start_for_session_spawned(app2, session_id, host_id2).await;
-        });
+    // Counted here and now, so that a terminal that ends at once is counted
+    // before it is gone. The tunnels must not block first paint.
+    if tunnel::terminal_opened(&state, session_id, host_id).await {
+        tauri::async_runtime::spawn(tunnel::auto_start_for_host(
+            app.clone(),
+            session_id,
+            host_id,
+        ));
     }
     if native_engine.unwrap_or(false) && terminal_metal::is_available() {
         state.native_terminal.create_session(
@@ -1270,13 +1212,14 @@ async fn open_terminal(
             .native_terminal
             .set_multiplexed(session_id, mux_session.is_some());
     }
+    let (mark_key, output) =
+        session_cmds::mark_key(side, mux_session.as_deref(), opened.secret, opened.output).await;
     let pump = output_pump::forward_output(
         session_id,
-        opened.output,
+        output,
         Some(opened.end),
-        // No shell is given a mark key, so its marks are not trusted.
-        None,
-        app,
+        mark_key,
+        app.clone(),
         Arc::clone(&state.native_terminal),
     );
     let sessions = Arc::clone(&state.sessions);
@@ -1284,6 +1227,7 @@ async fn open_terminal(
         pump.await;
         // Its tab may stay, but there is no terminal behind it any more.
         sessions.lock().await.remove(&session_id);
+        tunnel::stop_session_tunnels(&app.state::<AppState>(), session_id).await;
     });
     Ok(OpenTerminalResultDto {
         session_id: session_id.to_string(),
@@ -1326,6 +1270,7 @@ async fn open_local_terminal(
         }
     }
     let spec = shell_integration::wrap_local_shell(spec);
+    let secret = SessionSecret::in_environment(&spec.env);
     state
         .approval_gate
         .approve(&Action::OpenLocalPty {
@@ -1353,8 +1298,7 @@ async fn open_local_terminal(
         session_id,
         receiver,
         end,
-        // No shell is given a mark key, so its marks are not trusted.
-        None,
+        secret.map(|secret| secret.mark_key().clone()),
         app,
         Arc::clone(&state.native_terminal),
     );
@@ -1430,7 +1374,7 @@ async fn respond_host_key(
     accepted: bool,
 ) -> Result<(), String> {
     let prompt_id = parse_uuid(&prompt_id, "prompt")?;
-    state.prompts.respond(prompt_id, accepted).await
+    state.prompts.respond(prompt_id, accepted)
 }
 
 /// Open a web page in the system browser (links, Help menu, release notes).
@@ -1483,7 +1427,7 @@ async fn close_behind_lock(state: &AppState) {
     sftp::close_all_sftp(state).await;
     tunnel::close_all_tunnels(state).await;
     state.manager.drain_pool(None).await;
-    state.prompts.clear().await;
+    state.prompts.clear();
 }
 
 pub(crate) fn parse_uuid(value: &str, kind: &str) -> Result<Uuid, String> {
@@ -1529,6 +1473,10 @@ pub(crate) fn redacted_error(error: ssh_client_core::Error) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything uses AppKit or looks for the data of a person.
+    #[cfg(all(debug_assertions, feature = "dev-profile"))]
+    dev_profile::prepare();
+
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_target(false)
@@ -1546,11 +1494,17 @@ pub fn run() {
             app.set_menu(app_menu::build(app)?)?;
             app_menu::wire_menu_events(app.handle());
             webview_chrome::harden_all_webviews(app.handle());
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            let paths = dev_profile::paths();
+            #[cfg(not(all(debug_assertions, feature = "dev-profile")))]
             let paths = Arc::new(
                 platform_desktop::DesktopAppPaths::new()
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
             let sync_settings = sync::load_settings(&paths.data_dir());
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            let secrets = dev_profile::secrets();
+            #[cfg(not(all(debug_assertions, feature = "dev-profile")))]
             let secrets: Arc<dyn platform::SecretStore> =
                 Arc::new(platform_desktop::KeyringSecretStore::new());
             let vault = Arc::new(
@@ -1585,10 +1539,7 @@ pub fn run() {
                     }
                 });
             }
-            let prompts = Arc::new(PromptBroker {
-                app: app_handle.clone(),
-                pending: Mutex::new(HashMap::new()),
-            });
+            let prompts = Arc::new(host_key_prompts::PromptBroker::new(app_handle.clone()));
             let approval_gate: Arc<dyn ApprovalGate> = Arc::new(AlwaysApprove);
             let manager = Arc::new(SessionManager::new(
                 Arc::clone(&repo) as Arc<dyn ssh_client_core::ssh::HostStore>,
@@ -1706,6 +1657,9 @@ pub fn run() {
                     }
                 });
             }
+
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::start(app, &vault, &manager)?;
 
             Ok(())
         })
@@ -1840,12 +1794,17 @@ pub fn run() {
             session_cmds::vault_note_activity,
             session_cmds::mux_pane_state,
             session_cmds::probe_session,
+            launch_files::write_launch_script,
+            launch_files::discard_launch_files,
+            mux::list_mux_sessions,
+            mux::end_idle_mux_session,
             // endregion: sessions
 
             // region: term-core
             // endregion: term-core
 
             // region: appearance
+            fonts::list_fixed_width_fonts,
             // endregion: appearance
 
             // region: metal
@@ -1854,6 +1813,14 @@ pub fn run() {
             // endregion: metal
 
             // region: verification
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_bridge,
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_unlock,
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_picture,
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_presence,
             // endregion: verification
 
             // region: other

@@ -5,8 +5,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { themeTokens } from "../../__tests__/stylesheet";
-import { applyMaterialCss, materialTokens } from "../materials";
+import { lightTokens, themeTokens } from "../../__tests__/stylesheet";
+import { contrastRatio, toHex } from "../../terminal/theme/color";
+import type { Hex } from "../../terminal/theme/types";
+import { applyMaterialCss, materialTokens, SOLID } from "../materials";
 
 const SURFACE_STEPS = [
   "--color-active",
@@ -16,11 +18,41 @@ const SURFACE_STEPS = [
   "--color-surface",
 ];
 
-test("an opaque window is given the surface colours the stylesheet names", () => {
-  const tokens = themeTokens();
-  const written = materialTokens("opaque", 92);
-  for (const step of SURFACE_STEPS) {
-    assert.equal(written[step], tokens[step], step);
+test("the surface colours are the ones the stylesheet names, dark and light", () => {
+  for (const [side, tokens] of [["dark", themeTokens()], ["light", lightTokens()]] as const) {
+    assert.deepEqual(
+      Object.fromEntries(Object.entries(SOLID[side]).map(([step, colour]) => [`--color-${step}`, colour])),
+      Object.fromEntries(SURFACE_STEPS.map((step) => [step, tokens[step]])),
+      side,
+    );
+  }
+});
+
+test("an opaque window is left to the stylesheet, which knows light from dark", () => {
+  assert.deepEqual(materialTokens("opaque", 92, "dark"), {});
+  assert.deepEqual(materialTokens("opaque", 92, "light"), {});
+});
+
+test("text on a see-through light window can be read whatever is behind it", () => {
+  // The material the system puts there is light itself. Black is worse than
+  // anything it lets through.
+  const tokens = lightTokens();
+  const over = (rgba: string): Hex => {
+    const [r, g, b, a] = rgba.match(/[\d.]+/g)!.map(Number);
+    return toHex([r * a, g * a, b * a].map(Math.round) as [number, number, number]);
+  };
+  for (const opacity of [85, 92, 100]) {
+    for (const [step, value] of Object.entries(materialTokens("vibrant", opacity, "light"))) {
+      const back = over(value);
+      const ratio = (ink: string) => contrastRatio(tokens[`--color-${ink}`] as Hex, back);
+      const where = `${step} at ${opacity}, ${back}`;
+      assert.ok(ratio("fg") >= 7, `${where}: text ${ratio("fg").toFixed(2)}`);
+      if (step === "--color-active") continue;
+      assert.ok(ratio("fg-muted") >= 4.5, `${where}: muted ${ratio("fg-muted").toFixed(2)}`);
+      for (const ink of ["fg-subtle", "accent", "danger"]) {
+        assert.ok(ratio(ink) >= 3, `${where}: ${ink} ${ratio(ink).toFixed(2)}`);
+      }
+    }
   }
 });
 
@@ -71,7 +103,7 @@ test("a see-through window gets the same surface colours with an alpha", () => {
 test("a material sets the chrome's surface steps and nothing else", () => {
   // In particular not the terminal's background: a value set on the root
   // element beats every stylesheet, the theme's included.
-  for (const kind of ["opaque", "vibrant", "custom", "acrylic"] as const) {
+  for (const kind of ["vibrant", "custom", "acrylic"] as const) {
     assert.deepEqual(Object.keys(materialTokens(kind, 92)).sort(), SURFACE_STEPS, kind);
   }
 });
@@ -86,6 +118,9 @@ function fakeDocument() {
       style: {
         setProperty(name: string, value: string) {
           properties[name] = value;
+        },
+        removeProperty(name: string) {
+          delete properties[name];
         },
       },
     },
@@ -103,8 +138,8 @@ test("applying a material writes those steps to the root element and no other pr
     applyMaterialCss(kind, 92);
     assert.deepEqual(doc.properties, materialTokens(kind, 92), kind);
     assert.equal(doc.documentElement.dataset.material, kind);
-    // Behind the chrome is the window's material, or the base colour.
-    const behind = kind === "opaque" ? themeTokens()["--color-base"] : "transparent";
+    // Behind the chrome is the window's material, or what the stylesheet says.
+    const behind = kind === "opaque" ? "" : "transparent";
     assert.equal(doc.body.style.backgroundColor, behind, kind);
   }
 });

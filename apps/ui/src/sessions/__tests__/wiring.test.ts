@@ -1,0 +1,151 @@
+// How the app component uses the store of its tabs. It cannot be run here, so
+// its text is read: each of these has been a way to lose tabs.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+
+const app = readFileSync(path.join("apps", "ui", "src", "App.tsx"), "utf8");
+
+/** The text of a function of the component, its name and its end included. */
+function body(name: string): string {
+  const start = app.search(new RegExp(`\\n  (async )?function ${name}\\(`));
+  assert.notEqual(start, -1, `${name}() not found: point this check at its new place`);
+  return app.slice(start, app.indexOf("\n  }\n", start));
+}
+
+test("the tabs, the layout and the active pane are kept in the store and nowhere else", () => {
+  // Two copies got out of step: a tab whose session ended was dropped from a
+  // list that was some renders old, and every later tab went with it.
+  assert.equal(app.match(/new WorkspaceStore/g)?.length, 1);
+  assert.doesNotMatch(app, /\[(tabs|activeId|layout|zoomedId), set\w+\] = useState/);
+  assert.doesNotMatch(app, /\b(tabsRef|activeIdRef|layoutRef|zoomedIdRef)\b/);
+});
+
+test("the shortcuts ask the handler of the last render, and do what the menu does", () => {
+  const listener = app.slice(app.indexOf("const onKeyDown = (event: KeyboardEvent) => {"));
+  assert.match(listener.slice(0, listener.indexOf("};")), /keyHandlerRef\.current\(event\);/);
+  assert.match(app, /\n  keyHandlerRef\.current = handleAppKey;\n/);
+  const keys = body("handleAppKey");
+  for (const command of ["file.close_tab", "file.reopen_tab", "file.new_local", "view.split_right", "view.split_down", "view.zoom_pane"]) {
+    assert.match(keys, new RegExp(`runMenuShortcut\\([^)]*"${command.replace(".", "\\.")}"`));
+  }
+  assert.doesNotMatch(keys, /closePane\(|splitPane\(|toggleZoom\(/);
+  assert.match(body("runMenuShortcut"), /commandEcho[\s\S]*menuHandlerRef\.current\(commandId\)/);
+});
+
+test("the end of a session is told to the store, with its reason, and decided there", () => {
+  const handler = body("attachOutput");
+  const closed = handler.slice(handler.indexOf('event.kind === "closed"'));
+  assert.match(closed, /t: "ended",\s*sessionId,[\s\S]*end: event\.end,[\s\S]*closeOnExit: getPref\("closeTabOnExit"\)/);
+  assert.doesNotMatch(closed, /setTimeout|openTerminal\(|connect\(/);
+});
+
+test("an exit status is read from the field the backend sends", () => {
+  assert.doesNotMatch(app, /\bevent\.exitCode\b|exitRaw/);
+  assert.match(body("attachOutput"), /const exitCode = event\.exit_code;/);
+});
+
+test("nothing is sent to a session that is gone", () => {
+  const wire = body("wireTerminal");
+  for (const callback of ["onInput", "onResize"]) {
+    const text = wire.slice(wire.indexOf(`${callback}:`));
+    assert.match(text, /^[^]*?if \(!isLive\(sessionId\)\) return;/);
+    assert.ok(
+      text.indexOf("isLive(sessionId)") < text.search(/sendTerminalInput|saveLastPtySize/),
+      `${callback} asks first`,
+    );
+  }
+  for (const name of ["pasteIntoTerminal", "insertToolCommand"]) {
+    assert.match(body(name), /^[^]*?\{\n    if \(!isLive\(sessionId\)\) return;/);
+  }
+  assert.equal(app.match(/\binjectShellText\(/g)?.length, 1, "only insertToolCommand types a command");
+});
+
+test("Close Tab ends no shell that a dialog or another page hides", () => {
+  const menu = body("handleMenuCommand");
+  const close = menu.slice(menu.indexOf('case "file.close_tab"'), menu.indexOf('case "edit.copy"'));
+  assert.match(close, /if \(active && panesVisible && !dialogOpen\) closePane\(active\.id\);/);
+});
+
+test("while the vault is locked, another window's tabs come without their hosts' terminals", () => {
+  const adopting = body("adoptTransfer");
+  assert.match(adopting, /transfer\.panes\.filter\(\(pane\) => !lockedRef\.current \|\| pane\.kind === "local"\)/);
+  assert.equal(adopting.match(/transfer\.panes/g)?.length, 1, "nothing goes by the list as it came");
+});
+
+test("a terminal has the size its session was opened with before anything is written to it", () => {
+  // Behind a zoomed pane it is not measured, and what tmux drew for another
+  // size stayed scrambled: the size that came later was no news to tmux.
+  const show = body("showSession");
+  const sized = show.indexOf("getTerminalInstance(sessionId)?.resize(size.cols, size.rows);");
+  assert.ok(sized > show.indexOf("wireTerminal("), "once it is there");
+  assert.ok(sized < show.indexOf("attachOutput("), "and before its output");
+  assert.match(show, /paneSizes\.current\.set\(pane\.id, size\);/);
+});
+
+test("the tunnels of a session that has ended by itself give their ports back at once", () => {
+  // Their connection is their own and outlives the terminal's. The session
+  // that followed found the ports taken, and after `exit` they stayed open.
+  // Which of them have to stop is known where all windows meet.
+  const backend = readFileSync("apps/tauri/src-tauri/src/lib.rs", "utf8");
+  const open = backend.slice(backend.indexOf("async fn open_terminal("));
+  assert.match(
+    open.slice(0, open.indexOf("\n}\n")),
+    /pump\.await;[\s\S]*tunnel::stop_session_tunnels\([^;]*session_id\)\.await;/,
+  );
+  // And this window counts them no longer.
+  assert.match(app, /\n    over: \(\{ sessionId \}\) => sessionId && forgetTunnels\(sessionId\)/);
+});
+
+test("every way to close a tab looks first what runs in it", () => {
+  assert.match(body("closePane"), /void closer\.close\(\[paneId\], wish\);/);
+  // What goes at once, without that look, has lost its host or its project, or
+  // was ended by the user in so many words.
+  const atOnce = [...app.matchAll(/t: "closePanes"/g)].length;
+  const places = ["killRunningSession", "noticeAction", "confirmDelete", "confirmDeleteProject"];
+  for (const name of places) assert.match(body(name), /t: "closePanes"/, name);
+  assert.equal(atOnce, places.length + 1, "and a vault that was replaced");
+  assert.match(app, /onCloseOtherTabs=\{[^]*?void closer\.close\(/);
+});
+
+test("a session is ended on a host in two places, and both forget it only when that worked", () => {
+  assert.equal(app.match(/\bkillMuxSession\(/g)?.length, 2);
+  assert.match(body("endHostSession"), /await killMuxSession\(hostId, name\);\s*forgetKnown\(name\);/);
+  assert.match(body("killRunningSession"), /killMuxSession\(/);
+});
+
+test("a session that the user was not asked about ends only if its host sees nothing in it", () => {
+  assert.match(app, /endShell: \(pane, onlyIdle\) => ports\.current!\.endShell\(pane, onlyIdle\),/);
+  const end = app.slice(app.indexOf("    endShell: (pane, onlyIdle) => {"));
+  const text = end.slice(0, end.indexOf("\n    },\n"));
+  assert.match(text, /onlyIdle\s*\? endIdleMuxSession\([\s\S]*: endHostSession\(/);
+  assert.match(text, /if \(ended\) forgetKnown\(muxName\);\s*else \{[\s\S]*Session kept on/, "and it says so");
+});
+
+test("what is opened again within the ten seconds is the tab that was closed", () => {
+  // A second terminal on the same project showed the scrollback of the time
+  // before, and reopening the tab then put two of them side by side.
+  const opens = body("openProject");
+  const held = opens.indexOf("if (returnToClosed((pane) => pane.projectId === project.id)) return;");
+  assert.ok(held > 0 && held < opens.indexOf("openTab({"));
+  assert.match(body("reattachHostSession"), /if \(returnToClosed\(\(pane\) => pane\.muxName === name\)\) return;/);
+  assert.match(body("returnToClosed"), /t: "reopen", pane: held\.id/, "and none that was closed with it");
+  // The app may be quit before the ten seconds are over.
+  assert.match(app, /\n    hidden: \(\{ projectId, sessionId \}\) => \{\s*if \(projectId && sessionId\) void persistProjectScrollback\(sessionId, projectId\);/);
+});
+
+test("a question about a tab goes away with a lock and with its window, unanswered", () => {
+  const lock = app.slice(app.indexOf('store.dispatch({ t: "lock" })'));
+  assert.match(lock.slice(0, lock.indexOf("} else {")), /closer\.cancel\(\);\s*setSessionsHost\(undefined\);/);
+  const closing = app.slice(app.indexOf("onCurrentWebviewCloseRequested(async"));
+  assert.match(closing.slice(0, closing.indexOf("await destroy()")), /closer\.cancel\(\);\s*for \(const \{ id \} of store\.getState\(\)\.closed \?\? \[\]\) store\.dispatch\(\{ t: "letGo", id \}\);/);
+  assert.match(app, /const pageDialogOpen =[^;]*Boolean\(closeAsked\)/);
+});
+
+test("a host is asked for its sessions only by the dialog the user opens", () => {
+  assert.doesNotMatch(app, /listMuxSessions/);
+  const dialog = readFileSync(path.join("apps", "ui", "src", "sessions", "HostSessionsDialog.tsx"), "utf8");
+  assert.equal(dialog.match(/listMuxSessions\(/g)?.length, 1);
+  assert.doesNotMatch(dialog, /setInterval|setTimeout|addEventListener/);
+});

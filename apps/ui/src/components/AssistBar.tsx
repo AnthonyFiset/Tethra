@@ -7,6 +7,7 @@ import {
   type AssistContextPayload,
 } from "../lib/ipc";
 import { armShellInjectGate } from "../terminal/inject";
+import { displaySafe } from "../terminal/pure/displaySafe";
 import { Button } from "./ui/Button";
 import { ErrorBanner, inputClass } from "./ui/Field";
 
@@ -80,7 +81,7 @@ export function AssistBar({
         </span>
         <span className="truncate text-micro text-fg-muted">
           {context.hostLabel}
-          {context.cwd ? ` · ${context.cwd}` : ""}
+          {context.cwd ? ` · ${displaySafe(context.cwd)}` : ""}
         </span>
         <button
           type="button"

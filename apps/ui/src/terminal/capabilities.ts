@@ -47,12 +47,12 @@ export interface TerminalCaps {
 
 export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
   // The terminal itself
-  optionKey: false,
+  optionKey: true,
   osc52: true,
   confirmPaste: true,
-  linkOpen: false,
+  linkOpen: true,
   bell: false,
-  screenReaderMode: false,
+  screenReaderMode: true,
   kittyKeyboard: false,
 
   // The command editor
@@ -61,12 +61,12 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
   inputCompletionMenu: false,
 
   // Tabs and sessions
-  closeTabOnExit: false,
-  closeRunning: false,
+  closeTabOnExit: true,
+  closeRunning: true,
   restoreWorkspace: false,
   restoreHistoryRows: false,
   clearTerminalsOnLock: false,
 
   // Command blocks
-  blockStickyHeader: false,
+  blockStickyHeader: true,
 };

@@ -60,7 +60,9 @@ export default defineConfig({
     port: useMock ? 5173 : 1420,
     strictPort: true,
   },
-  envPrefix: ["VITE_", "TAURI_"],
+  // Not "TAURI_" as well: whatever has the prefix is served to everybody who
+  // asks, and the key that signs updates is in TAURI_SIGNING_PRIVATE_KEY.
+  envPrefix: ["VITE_"],
   build: {
     target: "es2022",
     minify: process.env.TAURI_DEBUG ? false : "esbuild",

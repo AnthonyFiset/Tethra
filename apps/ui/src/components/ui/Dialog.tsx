@@ -73,13 +73,13 @@ export function Dialog({
           }}
           className={cn(
             "fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-32px)] max-h-[85vh] min-h-0 -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden",
-            "rounded-panel border border-line-strong bg-elevated shadow-2xl shadow-black/60",
+            "rounded-panel border border-line-strong bg-elevated shadow-2xl shadow-shade",
             WIDTHS[width],
             contentClassName,
           )}
         >
           {showChrome && (
-            <div className="relative shrink-0 px-5 pt-5">
+            <div className={cn("relative shrink-0 px-5 pt-5", !children && footer && "pb-4")}>
               {kicker && (
                 <span className="mb-1.5 block pr-8 text-micro font-semibold tracking-[0.1em] text-fg-subtle uppercase">
                   {kicker}
@@ -121,7 +121,7 @@ export function Dialog({
               className={cn(
                 "min-h-0",
                 scrollBody
-                  ? "flex-1 overflow-y-auto overscroll-contain px-5 py-4"
+                  ? "flex-1 scroll-y-5 overscroll-contain py-4 pl-5"
                   : "flex-1 overflow-hidden",
                 !showChrome && scrollBody && "pt-5",
               )}
@@ -137,7 +137,7 @@ export function Dialog({
           {dismissible && (
             <RadixDialog.Close
               aria-label="Close"
-              className="absolute top-4 right-4 z-10 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+              className="absolute top-4 right-4 z-10 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg"
             >
               <X size={14} />
             </RadixDialog.Close>

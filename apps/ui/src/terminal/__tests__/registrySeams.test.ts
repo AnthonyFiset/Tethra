@@ -1,7 +1,6 @@
 // What registry.ts promises the modules around it: block events reach the
-// prompt state in stream order, the reports a shell prints for the working
-// directory and the branch still reach the session, and no export that other
-// modules import has gone.
+// prompt state in stream order, and no export that other modules import has
+// gone.
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { Terminal } from "@xterm/xterm";
@@ -26,22 +25,16 @@ let created = 0;
 interface Session {
   sessionId: string;
   terminal: Terminal;
-  cwds: string[];
-  branches: string[];
 }
 
 function openSession(t: TestContext): Session {
   const sessionId = `seams-${++created}`;
-  const cwds: string[] = [];
-  const branches: string[] = [];
   const { terminal } = registry.createTerminal(sessionId, {
     onInput: () => undefined,
     onResize: () => undefined,
-    onCwd: (cwd) => cwds.push(cwd),
-    onGitBranch: (branch) => branches.push(branch),
   });
   t.after(() => registry.disposeTerminal(sessionId));
-  return { sessionId, terminal, cwds, branches };
+  return { sessionId, terminal };
 }
 
 /** Resolves once xterm has parsed everything written to it so far. */
@@ -141,16 +134,6 @@ test("marks printed into the output stream do not move the prompt state", async 
   });
 });
 
-test("the working directory and branch a shell reports still reach the session's callbacks", async (t) => {
-  const { sessionId, terminal, cwds, branches } = openSession(t);
-  output(sessionId, `${ESC}]7;file://build-host/srv/app%20one${BEL}${ESC}]133;G;main${BEL}`);
-  await parsed(terminal);
-  assert.deepEqual(cwds, ["/srv/app one"]);
-  assert.deepEqual(branches, ["main"]);
-  assert.equal(registry.getTerminalCwd(sessionId), "/srv/app one");
-  assert.equal(registry.getTerminalGitBranch(sessionId), "main");
-});
-
 test("disposing a terminal forgets its prompt state", async (t) => {
   const { sessionId, terminal } = openSession(t);
   registry.scheduleFlushBlockPhases(sessionId, { phase: "outputStart" });
@@ -184,6 +167,7 @@ test("registry.ts still exports every name other modules import from it", () => 
     "clearTerminalViewport",
     "copyTerminalSelection",
     "createTerminal",
+    "deliverPlace",
     "disposeAllTerminals",
     "disposeTerminal",
     "findTerminalNext",
@@ -208,11 +192,13 @@ test("registry.ts still exports every name other modules import from it", () => 
     "resetTuiState",
     "restoreProjectScrollback",
     "scheduleFlushBlockPhases",
+    "selectAllInTerminal",
     "suppressAllTerminalUserInput",
     "suppressTerminalUserInput",
     "writeTerminal",
     "writeTerminalMessage",
     "xtermEngineAdapter",
+    "zoomTerminal",
   ];
   const actual = new Set(Object.keys(registry));
   assert.deepEqual(

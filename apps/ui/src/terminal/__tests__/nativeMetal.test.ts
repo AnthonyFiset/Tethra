@@ -24,6 +24,7 @@ import {
   attachNativeMetalSession,
   bindNativeGlobalHandlers,
   currentNativeTerminalConfig,
+  disposeNativeMetalSession,
   getNativeMetalCwd,
   getNativeMetalGitBranch,
   handleNativeTerminalEvent,
@@ -42,6 +43,7 @@ import {
   type EngineResolution,
   type NativePasteQuestion,
 } from "../nativeMetal";
+import { dismissNotice, getNotices, pushNotice } from "../notices";
 
 const PREFS: TerminalEnginePref[] = ["auto", "native-metal", "xterm"];
 const NATIVE: EngineResolution = { engine: "native-metal", reason: "ok" };
@@ -787,4 +789,49 @@ test("a terminal in a split that has left the page measures nothing", () => {
 
   assert.equal(mockNativeTerminalVisibility.get("split-2"), false);
   assert.equal(framesOf("split-2").length, 1);
+});
+
+test("a terminal that can no longer be drawn is told of once", () => {
+  const sessionId = "native-render-fault";
+  registerNativeMetalSession(sessionId, { onInput() {}, onResize() {} });
+  const said = () => getNotices(sessionId).map(({ key, tone }) => `${key} ${tone}`);
+
+  handleNativeTerminalEvent({ kind: "renderFault", sessionId });
+  assert.deepEqual(said(), ["render-fault warning"]);
+  dismissNotice(sessionId, "render-fault");
+  // It is tried again after a change of size, and may fail again.
+  handleNativeTerminalEvent({ kind: "renderFault", sessionId });
+  assert.deepEqual(said(), []);
+
+  // Every window hears the event; only the one that shows the terminal says it.
+  handleNativeTerminalEvent({ kind: "renderFault", sessionId: "somewhere-else" });
+  assert.deepEqual(getNotices("somewhere-else"), []);
+  disposeNativeMetalSession(sessionId);
+});
+
+test("what nobody saw before does not crowd out that a terminal is no longer drawn", () => {
+  const sessionId = "native-old-notices";
+  registerNativeMetalSession(sessionId, { onInput() {}, onResize() {} });
+  // The native view covers the page, so these wait for as long as it is drawn.
+  for (const key of ["osc52-read", "osc52-write"]) {
+    pushNotice({ sessionId, key, tone: "info", text: "A program used the clipboard" });
+  }
+  handleNativeTerminalEvent({ kind: "renderFault", sessionId });
+  assert.deepEqual(
+    getNotices(sessionId).map(({ key }) => key),
+    ["render-fault"],
+  );
+  disposeNativeMetalSession(sessionId);
+  assert.deepEqual(getNotices(sessionId), []);
+});
+
+test("what is said of a native terminal goes with it", () => {
+  const sessionId = "native-notices";
+  registerNativeMetalSession(sessionId, { onInput() {}, onResize() {} });
+  pushNotice({ sessionId, key: "osc52-read", tone: "info", text: "A program read the clipboard" });
+  assert.equal(getNotices(sessionId).length, 1);
+  disposeNativeMetalSession(sessionId);
+  assert.deepEqual(getNotices(sessionId), []);
+  pushNotice({ sessionId, key: "osc52-read", tone: "info", text: "A program read the clipboard" });
+  assert.deepEqual(getNotices(sessionId), []);
 });
