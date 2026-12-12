@@ -6,11 +6,17 @@ import { test, type TestContext } from "node:test";
 
 import { createBlockLayer, measureRows, type BlockLayer } from "../blockChrome";
 import { requestBlockMenu, setBlockMenuListener, type BlockMenuRequest } from "../blockMenuBridge";
+import { formatBlockTime } from "../blockModel";
 import { getBlockChromeSnapshot, sessionFullScreen, setBlockSessionContext } from "../blocks";
 import { cursorRow, replacedRows, rowText, statusRails } from "./blockInspect";
 import { FakeElement, Page, rowsAt } from "./blockPage";
 import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
-import { openMarkedReplay, type MarkedRecording, type MarkedReplay } from "./blockReplay";
+import {
+  openMarkedReplay,
+  type MarkedRecording,
+  type MarkedReplay,
+  type MarkedReplayOptions,
+} from "./blockReplay";
 
 const ROW = 17;
 const TOP = 8;
@@ -28,10 +34,14 @@ interface Open {
   seen: { shown: boolean };
 }
 
-async function open(t: TestContext, recording: string | MarkedRecording = "z24_failed_then_ok"): Promise<Open> {
+async function open(
+  t: TestContext,
+  recording: string | MarkedRecording = "z24_failed_then_ok",
+  options?: MarkedReplayOptions,
+): Promise<Open> {
   const sessionId = `chrome-${++sessions}`;
   const from = typeof recording === "string" ? SHELL_RECORDINGS[recording] : recording;
-  const replay = await openMarkedReplay(from, sessionId);
+  const replay = await openMarkedReplay(from, sessionId, options);
   const page = new Page().enter();
   let asks = 0;
   const seen = { shown: true };
@@ -426,6 +436,82 @@ test("a line that was typed and left is within reach of the keyboard", async (t)
     page.one(".tethra-block-tools").children.map((button) => button.getAttribute("aria-label")),
     ["Copy command", "More"],
   );
+});
+
+/** What is written at the ends of rows: [row, what it says], top to bottom. */
+const rowEnds = (page: Page): [number, string[]][] =>
+  page.all(".tethra-block-row-end").map((end) => {
+    const [first, last] = rowsOf(end);
+    assert.equal(first, last);
+    return [first, end.children.filter((el) => !el.matches(".tethra-block-tools")).map((el) => el.textContent)];
+  });
+
+test("where a command's rows stay, the end of its own row says how it ended and has its buttons", async (t) => {
+  let clock = Date.UTC(2026, 0, 5, 12, 0);
+  const tick = { by: 0 };
+  // The shell of this session proves nothing: no row may be replaced, and
+  // which command ran is not known.
+  const { page, replay, changed, layer } = await open(t, "z24_failed_then_ok", {
+    key: null,
+    clock: () => (clock += tick.by),
+  });
+  await replay.play();
+  changed();
+  const at = formatBlockTime(clock);
+  assert.deepEqual(page.all(".tethra-block-chrome-group"), []);
+  assert.deepEqual(rowEnds(page), [[0, ["exit 1", at]], [1, [at]], [2, ["exit 3", at]]]);
+
+  const toolbar = (): [number, (string | null)[]] | null => {
+    const [tools] = page.all(".tethra-block-tools");
+    return tools ? [rowsOf(tools)[0], tools.children.map((el) => el.getAttribute("data-tool"))] : null;
+  };
+  assert.equal(toolbar(), null);
+  page.fire(page.surface, "pointermove", { clientY: 100 + TOP + ROW });
+  layer.draw();
+  assert.deepEqual(toolbar(), [1, ["copyOutput", "more"]]);
+  page.all(".tethra-block-rail")[2].focus();
+  assert.deepEqual(toolbar(), [2, ["copyOutput", "more"]]);
+  page.focus(null);
+
+  // One that took its time says so, on the row it was typed on and not below
+  // it; and nothing while it runs.
+  tick.by = 4000;
+  await replay.feed("seq 3\r\n\x1b]133;C\x07");
+  changed();
+  assert.equal(rowEnds(page).length, 3);
+  page.fire(page.surface, "pointermove", { clientY: 100 + TOP + 3 * ROW });
+  layer.draw();
+  assert.equal(toolbar(), null);
+  await replay.feed("1\r\n2\r\n3\r\n\x1b]133;D;0\x07\x1b]133;A\x07rig@rig proj % \x1b]133;B\x07");
+  changed();
+  assert.equal(rowText(replay.terminal, 3), "rig@rig proj % seq 3");
+  assert.deepEqual(rowEnds(page).at(-1), [3, ["4s", formatBlockTime(clock - 4000)]]);
+  // Its output rows are its own: the pointer there finds the same buttons.
+  page.fire(page.surface, "pointermove", { clientY: 100 + TOP + 5 * ROW });
+  layer.draw();
+  assert.deepEqual(toolbar(), [3, ["copyOutput", "more"]]);
+});
+
+test("what is written at the end of a row never reaches over its text", async (t) => {
+  let seen = 0;
+  for (const name of Object.keys(SHELL_RECORDINGS)) {
+    const { page, replay, changed } = await open(t, name, { key: null });
+    while (replay.left() > 0) {
+      await replay.play(1);
+      page.fire(page.surface, "pointermove", { clientY: 100 + TOP + cursorRow(replay.terminal) * ROW - 1 });
+      changed();
+      const { cols, buffer } = replay.terminal;
+      for (const end of page.all(".tethra-block-row-end")) {
+        const row = rowsOf(end)[0] + buffer.active.viewportY;
+        const cells = Math.floor(Number.parseFloat(end.style.getPropertyValue("max-width")) / (1000 / cols));
+        assert.ok(cells > 0);
+        const under = buffer.normal.getLine(row)!.translateToString(false, cols - cells);
+        assert.equal(under.trim(), "", `${name}, row ${row}`);
+        seen += 1;
+      }
+    }
+  }
+  assert.ok(seen > 200, `${seen} row ends`);
 });
 
 test("a button acts on the block it was pressed for, whatever moves under it meanwhile", async (t) => {

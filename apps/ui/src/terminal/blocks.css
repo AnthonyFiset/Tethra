@@ -83,9 +83,9 @@
 }
 
 /* What can be done with a block. One for a terminal: it stands at the end of
-   the header of the block that the pointer or the keyboard is at. The header
-   cuts off what reaches past its rows, so a button is no taller than the row
-   and its focus ring lies inside it. */
+   the header, or of the first row, of the block that the pointer or the
+   keyboard is at. What reaches past the row is cut off, so a button is no
+   taller than the row and its focus ring lies inside it. */
 .tethra-block-tools {
   position: absolute;
   top: 0;
@@ -203,28 +203,45 @@
   border-left-width: 4px;
 }
 
-/* A failed command's exit status, where no header says it: a dot and plain
-   text at the end of the command's row, over cells that are blank. */
-.tethra-block-status-tag {
+/* What is said about a command, and can be done with it, where its rows stay:
+   at the end of the row it was typed on, over cells that are blank. The
+   overlay gives it no more width than those have. */
+.tethra-block-row-end {
   position: absolute;
   top: 0;
   right: 0;
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  gap: 10px;
   padding: 0 6px;
+  overflow: hidden;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-micro);
   color: var(--color-fg-muted);
   white-space: nowrap;
   pointer-events: none;
   z-index: 1;
 }
 
+.tethra-block-row-end > * {
+  flex-shrink: 0;
+}
+
+.tethra-block-row-end > .tethra-block-tools {
+  position: static;
+}
+
+/* A failed command's exit status: a dot and plain text. */
+.tethra-block-status-tag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .tethra-block-status-tag::before {
   content: "";
-  flex-shrink: 0;
   width: 6px;
   height: 6px;
   border-radius: 50%;

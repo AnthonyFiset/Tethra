@@ -818,11 +818,17 @@ export function headerText(
   return { tone, meta: headerMeta(block, cols < NARROW_COLS, now).join(" · "), label, more };
 }
 
-/** Whether the last `cells` cells of a row are blank, so that text drawn
- * over them hides nothing. */
-export function tailBlank(grid: GridReader, row: number, cells: number): boolean {
-  if (cells <= 0 || cells > grid.cols) return false;
-  return grid.rowText(row, grid.cols - cells) === "";
+/** The first column of a row from which on there is nothing on it. */
+export function blankFrom(grid: GridReader, row: number): number {
+  let low = 0;
+  let high = grid.cols;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (grid.rowText(row, middle) === "") high = middle;
+    else low = middle + 1;
+  }
+  // The second cell of a wide character reads as nothing.
+  return low < grid.cols && !isBlankCell(grid.cell(row, low)) ? low + 1 : low;
 }
 
 export type BlockActionId = "copyCommand" | "copyOutput" | "shareBlock" | "rerun";
@@ -1039,10 +1045,6 @@ function planBlock(
   return { blockId: block.id, cover, rail };
 }
 
-/** Cells at the end of a row that must be blank for the exit status to be
- * written there ("exit 255" and the dot before it). */
-const STATUS_CELLS = 12;
-
 /**
  * What is drawn for one block. Rows are counted from the top of the screen,
  * and everything starts on the first of the block's rows that is on screen.
@@ -1056,12 +1058,19 @@ export interface BlockDrawing {
   cover: { kind: "header" | "live" | "blank"; lastRow: number } | null;
   /** Last row the status rail runs along. */
   rail: { lastRow: number } | null;
-  /** The exit status, written at the end of the first row; "" for none. */
-  status: string;
+  /**
+   * Width in pixels at the end of the first row that something can be written
+   * on: the row stays, the command has ended, and nothing is there. 0: none.
+   */
+  room: number;
 }
 
 /** The plan as it is seen on screen: cut to the rows in view, top to bottom. */
-export function drawingsOf(view: ChromeView, snapshot: BlockChromeSnapshot): BlockDrawing[] {
+export function drawingsOf(
+  view: ChromeView,
+  snapshot: BlockChromeSnapshot,
+  cellWidth: number,
+): BlockDrawing[] {
   const blocks = new Map(snapshot.blocks.map((block) => [block.id, block]));
   const onScreen = (row: number): number => Math.min(row, view.viewportEnd) - view.viewportStart;
   const drawings: BlockDrawing[] = [];
@@ -1077,17 +1086,17 @@ export function drawingsOf(view: ChromeView, snapshot: BlockChromeSnapshot): Blo
     const coverRow = item.cover ? onScreen(item.cover.lastRow) : -1;
     const railRow = item.rail ? onScreen(item.rail.lastRow) : -1;
     if (coverRow < 0 && railRow < 0) continue;
-    // A failed command whose rows stay has no header to say its exit status
-    // in. It is said at the end of the row the command was typed on, while
-    // that row is in view and blank there.
-    const status = item.cover || top < view.viewportStart ? "" : exitTag(block);
+    // A command whose rows stay has no header. How it ended is said at the end
+    // of the row it was typed on, one cell from the text there.
+    const ownRow = !item.cover && !block.running && top >= view.viewportStart;
+    const blank = ownRow ? view.grid.cols - blankFrom(view.grid, top) - 1 : 0;
     drawings.push({
       block,
       firstRow,
       lastRow: Math.max(firstRow, coverRow, railRow, onScreen(block.endLine)),
       cover: item.cover && coverRow >= 0 ? { kind: item.cover.kind, lastRow: coverRow } : null,
       rail: railRow >= 0 ? { lastRow: railRow } : null,
-      status: status !== "" && tailBlank(view.grid, top, STATUS_CELLS) ? status : "",
+      room: Math.max(0, blank * cellWidth),
     });
   }
   return drawings;
@@ -1096,6 +1105,55 @@ export function drawingsOf(view: ChromeView, snapshot: BlockChromeSnapshot): Blo
 /** The block a row of the screen belongs to. */
 export function drawingAt(drawings: readonly BlockDrawing[], row: number): BlockDrawing | null {
   return drawings.find((drawing) => drawing.firstRow <= row && row <= drawing.lastRow) ?? null;
+}
+
+/** Sizes of what stands at the end of a row, in pixels. Text there is 11 px
+ * high in a fixed-width font, and none of those has wider characters. */
+const ROW_END = { character: 7, dot: 12, button: 24, gap: 10, padding: 12 };
+
+function textWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) width += ch > "\u00ff" ? 2 * ROW_END.character : ROW_END.character;
+  return width;
+}
+
+const statusWidth = (text: string): number => (text === "" ? 0 : textWidth(text) + ROW_END.dot);
+const toolsWidth = (count: number): number =>
+  count === 0 ? 0 : count * ROW_END.button + ROW_END.gap;
+
+/** What is written at the end of a command's own row; "" for what is not. */
+export interface RowEnd {
+  /** The exit status of a command that failed. */
+  status: string;
+  took: string;
+  at: string;
+}
+
+/**
+ * What the end of a drawing's first row has room for beside `tools` buttons.
+ * Where there is too little, the time goes first and then how long the command
+ * took; nothing is cut short. null: there is nothing to write.
+ */
+export function rowEnd(drawing: BlockDrawing, tools: number, cols: number): RowEnd | null {
+  const { startedAt, endedAt } = drawing.block.meta;
+  let room = drawing.room - ROW_END.padding - toolsWidth(tools);
+  const status = exitTag(drawing.block);
+  if (statusWidth(status) > room) return null;
+  const end: RowEnd = { status, took: "", at: "" };
+  if (status !== "") room -= statusWidth(status) + ROW_END.gap;
+
+  if (cols >= NARROW_COLS && endedAt != null) {
+    // A command that took no time to speak of is not timed.
+    const timed = startedAt != null && endedAt - startedAt >= 1000;
+    const took = timed ? formatDuration(endedAt - startedAt) : "";
+    const at = formatBlockTime(endedAt);
+    if (took !== "" && textWidth(took) <= room) {
+      end.took = took;
+      room -= textWidth(took) + ROW_END.gap;
+    }
+    if (end.took === took && textWidth(at) <= room) end.at = at;
+  }
+  return end.status || end.took || end.at ? end : null;
 }
 
 export interface ToolsPlace {
@@ -1121,9 +1179,14 @@ export function toolsPlace(
   asking: readonly (string | null)[],
 ): ToolsPlace | null {
   const on = (drawing: BlockDrawing | undefined, resting: boolean): ToolsPlace | null => {
-    if (!drawing?.cover || drawing.cover.kind === "blank") return null;
+    if (!drawing || drawing.cover?.kind === "blank") return null;
     const tools = blockTools(drawing.block, context);
-    return tools.length > 0 ? { drawing, tools, resting } : null;
+    if (tools.length === 0) return null;
+    // Where the rows stay the buttons stand on a blank end of the first one,
+    // beside the exit status. Without the room the rail's menu has them.
+    const needed = ROW_END.padding + toolsWidth(tools.length) + statusWidth(exitTag(drawing.block));
+    if (!drawing.cover && drawing.room < needed) return null;
+    return { drawing, tools, resting };
   };
   const byId = (id: string | null) => drawings.find((drawing) => drawing.block.id === id);
   if (held !== null) return on(byId(held), false);

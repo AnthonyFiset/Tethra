@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
 import {
+  blankFrom,
   blockTools,
   cachedGrid,
   drawingAt,
@@ -22,9 +23,9 @@ import {
   planChrome,
   regionText,
   rightPromptAt,
+  rowEnd,
   screenInput,
   statusText,
-  tailBlank,
   toolsPlace,
   topOfLines,
   typedLine,
@@ -457,49 +458,117 @@ test("the plan: below its own rows the live prompt takes only rows the typed lin
 
 test("the drawing: what the plan has in view, cut to the screen and counted from its top", () => {
   const brief = (over: Partial<ChromeView>, blocks = BLOCKS) =>
-    drawingsOf({ ...view(ROWS, 5), ...over }, snapshot(blocks)).map((d) => [
-      d.block.id, d.firstRow, d.lastRow, d.cover && [d.cover.kind, d.cover.lastRow], d.rail && d.rail.lastRow, d.status,
+    drawingsOf({ ...view(ROWS, 5), ...over }, snapshot(blocks), 10).map((d) => [
+      d.block.id, d.firstRow, d.lastRow, d.cover && [d.cover.kind, d.cover.lastRow], d.rail && d.rail.lastRow, d.room,
     ]);
   assert.deepEqual(brief({}), [
-    ["block-1", 0, 1, ["header", 0], 1, ""],
-    ["block-2", 2, 2, ["header", 2], 2, ""],
-    ["block-3", 3, 4, ["header", 3], 4, ""],
-    ["active", 5, 5, ["live", 5], null, ""],
+    ["block-1", 0, 1, ["header", 0], 1, 0],
+    ["block-2", 2, 2, ["header", 2], 2, 0],
+    ["block-3", 3, 4, ["header", 3], 4, 0],
+    ["active", 5, 5, ["live", 5], null, 0],
   ]);
   // The first command's own row is above the screen, its output is not; the
   // prompt is below it.
   assert.deepEqual(brief({ viewportStart: 1, viewportEnd: 4 }), [
-    ["block-1", 0, 0, null, 0, ""],
-    ["block-2", 1, 1, ["header", 1], 1, ""],
-    ["block-3", 2, 3, ["header", 2], 3, ""],
+    ["block-1", 0, 0, null, 0, 0],
+    ["block-2", 1, 1, ["header", 1], 1, 0],
+    ["block-3", 2, 3, ["header", 2], 3, 0],
   ]);
   // A running command whose rows went by has nothing in view.
   const running = entry({ id: "r", kind: "active", status: "running", running: true, promptLine: 0, commandLine: 0, endLine: 5, regionLogical: ["$ls"] });
   assert.deepEqual(brief({ viewportStart: 2 }, [running]), []);
-  assert.deepEqual(brief({}, [running]), [["r", 0, 5, ["header", 0], 0, ""]]);
-
-  // Where the rows stay, a failed command's exit status is written at the end
-  // of its first row: while that row is in view, and blank there.
-  const raw = BLOCKS.map((b) => ({ ...b, verified: false, coverable: false, regionLogical: null }));
-  assert.deepEqual(brief({}, raw)[1], ["block-2", 2, 2, null, 2, "exit 1"]);
-  const filled = [...ROWS];
-  filled[2] = "$ false # a comment up to the edge";
-  assert.deepEqual(brief({ grid: gridOfRows(filled) }, raw)[1], ["block-2", 2, 2, null, 2, ""]);
-  const long = [entry({ ...raw[1], endLine: 4 })];
-  assert.deepEqual(brief({ viewportStart: 3 }, long), [["block-2", 0, 1, null, 1, ""]]);
+  assert.deepEqual(brief({}, [running]), [["r", 0, 5, ["header", 0], 0, 0]]);
 
   // Every row belongs to one block: output to the command above it, and the
   // row on which a prompt follows unfinished output to that prompt.
   for (const endLine of [1, 2]) {
-    const drawings = drawingsOf(view(ROWS, 5), snapshot([{ ...BLOCKS[0], endLine }, ...BLOCKS.slice(1)]));
+    const drawings = drawingsOf(view(ROWS, 5), snapshot([{ ...BLOCKS[0], endLine }, ...BLOCKS.slice(1)]), 10);
     assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((row) => drawingAt(drawings, row)?.block.id ?? null), [
       "block-1", "block-1", "block-2", "block-3", "block-3", "active", null,
     ]);
   }
 });
 
+/** The blocks of a session whose shell proves nothing: every row stays. */
+const RAW = BLOCKS.slice(0, 3).map((b) => ({
+  ...b, verified: false, coverable: false, regionLogical: null, commandText: "", source: "none" as const,
+}));
+
+test("where the rows stay, the blank end of a command's first row can be written on, once it has ended", async (t) => {
+  // Rows of 40 cells, 10 pixels each, one of them left free after the text.
+  const rooms = (over: Partial<ChromeView>, blocks = RAW) =>
+    drawingsOf({ ...view(ROWS, 5), ...over }, snapshot(blocks), 10).map((d) => [d.block.id, d.firstRow, d.room]);
+  assert.deepEqual(rooms({}), [["block-1", 0, 350], ["block-2", 2, 320], ["block-3", 3, 320]]);
+  for (const [text, room] of [
+    ["$ false # a comment that ends near it", 20],
+    ["$ false # a comment that ends at the en", 0],
+    ["$ false # a comment that fills the row..", 0],
+    // A prompt that begins with an empty line.
+    ["", 390],
+  ] as const) {
+    const rows = [...ROWS];
+    rows[2] = text;
+    assert.deepEqual(rooms({ grid: gridOfRows(rows) })[1], ["block-2", 2, room], text);
+  }
+  // Not while it runs, and not on an output row once its own has scrolled away.
+  assert.deepEqual(rooms({}, [{ ...RAW[0], running: true, status: "running" }]), [["block-1", 0, 0]]);
+  assert.deepEqual(rooms({ viewportStart: 4 }), [["block-3", 0, 0]]);
+
+  const right = await gridAfter(t, "z12_rprompt");
+  // Row 0 ends in the right prompt, row 1 is the command's output.
+  assert.ok(right.rowText(0).endsWith("[right]"));
+  assert.ok(right.cols - blankFrom(right, 0) <= 1);
+  assert.equal(right.rowText(1), "rp");
+  assert.equal(blankFrom(right, 1), 2);
+  // A wide character takes two cells; the second one reads as nothing.
+  const wide = await openMarkedReplay(SHELL_RECORDINGS.z24_failed_then_ok, `model-${++sessions}`);
+  t.after(() => wide.close());
+  await wide.feed("\x1b[2J\x1b[Hab\u{6f22}\r\n");
+  assert.equal(blankFrom(gridOf(wide.terminal), 0), 4);
+  assert.equal(blankFrom(gridOf(wide.terminal), 1), 0);
+});
+
+test("the end of a row says what there is room for: how the command ended, then how long it took, then when", () => {
+  const meta = { startedAt: 60_000, endedAt: 65_000 };
+  const at = formatBlockTime(65_000);
+  const says = (room: number, over: Partial<BlockChromeEntry> = {}, tools = 0, cols = 80) => {
+    const block = entry({ ...RAW[1], exitCode: 127, meta, ...over });
+    const end = rowEnd({ block, firstRow: 0, lastRow: 0, cover: null, rail: { lastRow: 0 }, room }, tools, cols);
+    return end && [end.status, end.took, end.at].filter((text) => text !== "");
+  };
+  // From plenty of room to none: the last one goes first, and whole, also
+  // where it is shorter than the one before it.
+  for (const [over, took] of [
+    [{}, "5s"],
+    [{ meta: { startedAt: 65_000 - 10_000 * 3_600_000, endedAt: 65_000 } }, "10000h"],
+    [{ meta: { startedAt: 65_000 - 10_000 * 3_600_000 - 59 * 60_000, endedAt: 65_000 } }, "10000h 59m"],
+  ] as const) {
+    const seen: string[] = [];
+    for (let room = 400; room >= 0; room--) {
+      const now = JSON.stringify(says(room, over));
+      if (seen.at(-1) !== now) seen.push(now);
+    }
+    assert.deepEqual(seen, [
+      JSON.stringify(["exit 127", took, at]),
+      JSON.stringify(["exit 127", took]),
+      JSON.stringify(["exit 127"]),
+      "null",
+    ]);
+  }
+  // Buttons take their part of the room.
+  assert.deepEqual(says(200), ["exit 127", "5s", at]);
+  assert.deepEqual(says(200, {}, 2), ["exit 127", "5s"]);
+
+  assert.deepEqual(says(400, {}, 0, 39), ["exit 127"], "a narrow terminal");
+  assert.equal(says(400, { status: "ok", exitCode: 0 }, 0, 39), null);
+  assert.deepEqual(says(400, { status: "ok", exitCode: 0 }), ["5s", at]);
+  assert.deepEqual(says(400, { status: "ok", meta: { startedAt: 64_500, endedAt: 65_000 } }), [at]);
+  assert.deepEqual(says(400, { status: "unknown", exitCode: null, meta: { startedAt: null, endedAt: 65_000 } }), [at]);
+  assert.equal(says(400, { status: "ok", meta: { startedAt: null } }), null);
+});
+
 test("the toolbar stands where the pointer or the keyboard is, and stays where it is held", () => {
-  const drawings = drawingsOf(view(ROWS, 5), snapshot(BLOCKS));
+  const drawings = drawingsOf(view(ROWS, 5), snapshot(BLOCKS), 10);
   const on = (held: string | null, asking: (string | null)[], context: BlockChromeSnapshot["context"] = {}) => {
     const place = toolsPlace(drawings, context, held, asking);
     return place && `${place.drawing.block.id}${place.resting ? " resting" : ""}: ${place.tools.map((tool) => tool.id).join(" ")}`;
@@ -517,6 +586,20 @@ test("the toolbar stands where the pointer or the keyboard is, and stays where i
   assert.equal(on(null, [null], agent), "active resting: more");
   assert.equal(on(null, ["active"], agent), "active: more");
   assert.equal(on(null, ["block-1"], agent), `block-1: ${all}`);
+
+  // Where the rows stay it needs a blank end of the first one, and leaves the
+  // exit status its place.
+  const room = (text: string) => {
+    const rows = [...ROWS];
+    rows[2] = text;
+    const raw = drawingsOf({ ...view(rows, 5) }, snapshot(RAW), 10);
+    return toolsPlace(raw, {}, null, ["block-2"])?.tools.map((tool) => tool.id).join(" ") ?? null;
+  };
+  assert.equal(room("$ false"), "copyOutput more");
+  assert.equal(room("$ false # a long comment"), "copyOutput more");
+  // Room for the buttons or for the exit status, not for both.
+  assert.equal(room("$ false # a much longer comme"), null);
+  assert.equal(room("$ false # a comment that fills the row.."), null);
 
   // What cannot be used says why. A prompt that was left empty has no buttons.
   const running = entry({ running: true, status: "running", rerunBlocked: "Not now." });
@@ -654,18 +737,6 @@ test("a header shows as much of a command as the rows it replaces hold", () => {
   // The tooltip stays a tooltip, and each line in the header is filtered.
   assert.ok(label.title.endsWith("line 23\n… and 9 more lines"));
   assert.deepEqual(labelOf("a\nb\u202ec", false, { rows: 2, cols: 10 }).rest, ["b\uFFFDc"]);
-});
-
-test("text is drawn at the end of a row only where the row is blank", async (t) => {
-  const grid = await gridAfter(t, "z12_rprompt");
-  // Row 0 ends in the right prompt, row 1 is the command's output.
-  assert.ok(grid.rowText(0).endsWith("[right]"));
-  assert.equal(tailBlank(grid, 0, 12), false);
-  assert.equal(grid.rowText(1), "rp");
-  assert.equal(tailBlank(grid, 1, 12), true);
-  assert.equal(tailBlank(grid, 1, grid.cols - 1), false);
-  assert.equal(tailBlank(grid, 1, grid.cols + 1), false);
-  assert.equal(tailBlank(grid, 1, 0), false);
 });
 
 test("a long path keeps its end, where the directory the shell is in is named", () => {

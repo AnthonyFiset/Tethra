@@ -20,6 +20,7 @@ import {
   labelOf,
   NARROW_COLS,
   placeBanner,
+  rowEnd,
   statusText,
   toolsPlace,
   type BlockActionId,
@@ -190,7 +191,7 @@ interface BlockParts {
   blank: Part;
   group: Part;
   header: HeaderParts;
-  status: Part;
+  end: RowEndParts;
 }
 
 interface HeaderParts {
@@ -200,6 +201,14 @@ interface HeaderParts {
   mark: Part;
   text: Part;
   more: Part;
+}
+
+/** What stands at the end of a command's own row where that row stays. */
+interface RowEndParts {
+  el: Part;
+  status: Part;
+  took: Part;
+  at: Part;
 }
 
 function makeBlock(id: string): BlockParts {
@@ -221,7 +230,12 @@ function makeBlock(id: string): BlockParts {
       text: make("span", "tethra-block-header-cmd-text"),
       more: make("span", "tethra-block-header-more"),
     },
-    status: make("span", "tethra-block-status-tag"),
+    end: {
+      el: make("div", "tethra-block-row-end"),
+      status: make("span", "tethra-block-status-tag"),
+      took: make("span", "tethra-block-row-meta"),
+      at: make("span", "tethra-block-row-meta"),
+    },
   };
 }
 
@@ -245,6 +259,10 @@ const RAIL_INSET = 2;
  * chose passes the display filter first. A command of several lines shows its
  * first line and says how many more there are; the later lines take the rows
  * below where the region has them, and the tooltip lists them.
+ *
+ * Where the rows stay, because nothing proves what is on them, what the header
+ * would say about how the command ended stands at the end of its first row,
+ * over nothing.
  */
 function writeBlock(
   parts: BlockParts,
@@ -252,10 +270,10 @@ function writeBlock(
   frame: RowFrame,
   cols: number,
   now: number,
-  tools: Part | null,
+  tools: { el: Part; count: number } | null,
 ): void {
   const { block, firstRow, cover, rail } = drawing;
-  const { box, group, blank, header, status } = parts;
+  const { box, group, blank, header, end } = parts;
   const top = frame.edges[firstRow];
   const heightTo = (row: number): number => frame.edges[row + 1] - top;
   box.style("left", px(frame.left));
@@ -298,20 +316,31 @@ function writeBlock(
     }
     header.command.hold(header.mark, label && header.text, more === "" ? null : header.more);
     header.el.hold(meta === "" ? null : header.meta, header.command);
-    group.hold(header.el, tools);
+    group.hold(header.el, tools && tools.el);
   }
 
-  if (drawing.status !== "") {
-    status.text(drawing.status);
-    status.style("height", px(heightTo(firstRow)));
-    tag(status, block);
+  const says = cover ? null : rowEnd(drawing, tools?.count ?? 0, cols);
+  const ends = !cover && (says !== null || tools !== null);
+  if (ends) {
+    end.el.style("height", px(heightTo(firstRow)));
+    end.el.style("max-width", px(drawing.room));
+    tag(end.el, block);
+    end.status.text(says?.status ?? "");
+    end.took.text(says?.took ?? "");
+    end.at.text(says?.at ?? "");
+    end.el.hold(
+      tools && tools.el,
+      says?.status ? end.status : null,
+      says?.took ? end.took : null,
+      says?.at ? end.at : null,
+    );
   }
 
-  // The rail comes first: from it, Tab goes on to the toolbar in the header.
+  // The rail comes first: from it, Tab goes on to the toolbar.
   box.hold(
     rail && parts.rail,
     cover && (cover.kind === "blank" ? blank : group),
-    drawing.status === "" ? null : status,
+    ends ? end.el : null,
   );
 }
 
@@ -322,8 +351,8 @@ const TOOL_GLYPH: Record<BlockTool["id"], string> = {
   more: "⋯",
 };
 
-/** The one toolbar of a terminal. It stands in the header of the block that
- * the pointer or the keyboard is at. */
+/** The one toolbar of a terminal. It stands on the block that the pointer or
+ * the keyboard is at: in its header, or at the end of its first row. */
 interface Toolbar {
   el: Part;
   buttons: Record<BlockTool["id"], Part<HTMLButtonElement>>;
@@ -459,7 +488,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       return;
     }
 
-    const drawings = drawingsOf(view, snapshot);
+    const drawings = drawingsOf(view, snapshot, frame.width / terminal.cols);
     last = { snapshot, drawings, frame };
     hovered = blockAtPointer();
     const focused = focusedBlock();
@@ -482,7 +511,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
         parts = makeBlock(id);
         pool.set(id, parts);
       }
-      const tools = place?.drawing === drawing ? toolbar.el : null;
+      const tools =
+        place?.drawing === drawing ? { el: toolbar.el, count: place.tools.length } : null;
       writeBlock(parts, drawing, frame, terminal.cols, now, tools);
       return parts.box;
     });
