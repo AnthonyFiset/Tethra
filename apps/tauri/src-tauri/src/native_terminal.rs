@@ -335,7 +335,8 @@ pub enum PtyMsg {
 ///
 /// Input that does not reach the PTY is not lost in silence: the UI hears of
 /// it through [`NativeUiEvent::InputError`], once until input gets through
-/// again.
+/// again. What was sent behind it without knowing of the loss is lost with
+/// it: an Enter is not written when the paste before it was cut short.
 ///
 /// There is no reply gate here. A reply is written when its turn comes, like
 /// a key, also when the program that asked for it has ended by then. Nothing
@@ -497,7 +498,11 @@ impl QueueWriter {
                 PtyMsg::Data(data) => {
                     let written = self.write(&data).await;
                     self.waiting.fetch_sub(data.len(), Ordering::Relaxed);
+                    let lost = written.is_err();
                     self.keep(written);
+                    if lost {
+                        self.lose_what_follows().await;
+                    }
                 }
                 PtyMsg::Resize { cols, rows } => {
                     let told = self.hand_over(&PtyWork::Resize { cols, rows }).await;
@@ -515,11 +520,30 @@ impl QueueWriter {
                         rows,
                     });
                 }
-                PtyMsg::Written(asked) => {
-                    let _ = asked.send(self.failure.clone().map_or(Ok(()), Err));
-                }
+                PtyMsg::Written(asked) => self.answer(asked),
             }
         }
+    }
+
+    /// Takes what is in the queue out of it, because input before it is lost.
+    /// Whoever sent it did not know that yet: an Enter would run what has
+    /// arrived of a paste. Only a size is as true as before, and stays.
+    async fn lose_what_follows(&mut self) {
+        for _ in 0..self.queue.len() {
+            match self.queue.recv().await {
+                Some(PtyMsg::Data(data)) => {
+                    self.waiting.fetch_sub(data.len(), Ordering::Relaxed);
+                }
+                Some(size @ PtyMsg::Resize { .. }) => self.ahead = Some(size),
+                Some(PtyMsg::Written(asked)) => self.answer(asked),
+                None => return,
+            }
+        }
+    }
+
+    /// Tells whoever waited for the input before this what came of it.
+    fn answer(&self, asked: oneshot::Sender<Result<(), String>>) {
+        let _ = asked.send(self.failure.clone().map_or(Ok(()), Err));
     }
 
     /// The next message. Of sizes that follow each other only the last is
@@ -1133,12 +1157,17 @@ mod tests {
         reading: Arc<Mutex<()>>,
         /// While set, every call fails.
         broken: Arc<AtomicBool>,
+        /// After how many more calls a single one fails.
+        fails_after: Arc<Mutex<Option<usize>>>,
     }
 
     impl FakePty {
         fn tell(&self, what: Told) -> platform::Result<()> {
             let _reading = self.reading.lock();
-            if self.broken.load(Ordering::SeqCst) {
+            let mut fails_after = self.fails_after.lock().unwrap();
+            let fails = *fails_after == Some(0);
+            *fails_after = fails_after.and_then(|calls| calls.checked_sub(1));
+            if fails || self.broken.load(Ordering::SeqCst) {
                 return Err(platform::PlatformError::LocalPty("gone".into()));
             }
             self.told.add(what);
@@ -1501,6 +1530,56 @@ mod tests {
         // Nothing of it counts as waiting.
         let queues = bench.input.queues();
         assert_eq!(queues[&id].waiting.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn what_was_sent_behind_lost_input_is_lost_with_it() {
+        for closed in [false, true] {
+            let bench = Bench::new();
+            let (id, pty) = bench.open();
+            let (asked, answer) = oneshot::channel();
+            {
+                let _not_reading = pty.reading.lock();
+                // Of the three pieces of this paste the second does not
+                // arrive. The Enter behind it would run the first.
+                *pty.fails_after.lock().unwrap() = Some(1);
+                bench.type_in(id, &[b'x'; 3 * PASTE_PIECE_BYTES]);
+                bench.type_in(id, b"\r");
+                bench.resize(id, 90, 30);
+                bench.type_in(id, b"\r");
+                let _ = bench.input.queues()[&id]
+                    .messages
+                    .send(PtyMsg::Written(asked));
+                if closed {
+                    bench.dispose(id);
+                }
+            }
+            let gone = "local PTY error: gone";
+            let answer = tauri::async_runtime::block_on(answer).unwrap();
+            assert_eq!(answer, Err(gone.into()), "closed: {closed}");
+            // A size is as true as before.
+            let told = pty.told.wait(|told| told.len() >= 2);
+            assert_eq!(
+                told,
+                [data(&[b'x'; PASTE_PIECE_BYTES]), Told::Size(90, 30)],
+                "closed: {closed}"
+            );
+            if closed {
+                bench.wait_until_idle();
+                assert_eq!(pty.told.take(), []);
+                assert_eq!(bench.ui.take(), Vec::<serde_json::Value>::new());
+                continue;
+            }
+            // What is sent from now on goes through.
+            bench.type_in(id, b"ls\r");
+            assert_eq!(bench.written(id), Ok(()));
+            assert_eq!(pty.told.take(), [data(b"ls\r")]);
+            let mut told = bench.ui.take();
+            told.retain(|event| event["kind"] == "inputError");
+            assert_eq!(told, [Bench::lost(id, gone)]);
+            let queues = bench.input.queues();
+            assert_eq!(queues[&id].waiting.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[test]
