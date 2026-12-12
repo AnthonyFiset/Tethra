@@ -108,6 +108,7 @@
 - **The tabs come back as they were:** after a relaunch a split was two tabs in a list. Order, splits, zoom, the tab in front and the directories of local tabs are restored, for every window. No command and no output is stored for it. "Open the last tabs again" in Settings switches it off.
 - **A page that loads anew keeps its sessions:** when macOS ended the page's process for want of memory, the shells and connections went on with nobody to see or close them, and each tab opened a second one. The tabs take back what is still there.
 - **A tab moved to a new window keeps its output,** and cannot get lost when the window is slow to open. Closing that window brings its tabs back to the main one.
+- **A further window has one title bar:** on a Mac the system's own stood above the one of the app.
 - **Nothing happens to a terminal you cannot see:** with the overview or a dialog in front, Cmd+V pasted into the tab behind it, and "Clear" and "Re-run last command" acted on it.
 - **A closed tab can be taken back:** Shift+Cmd+T, or "Reopen" in the notice, brings it back for ten seconds, with the same shell, place and scrollback. New Local Tab, which had that key, is now Shift+Cmd+N.
 - **Closing a tab asks when something runs in it.** On a host with tmux the program can go on without the tab, and the host's card lists what is kept there, to come back to or to end. A shell at its prompt is ended with its tab: it used to stay on the host for good. Settings can answer the question once for all.
@@ -155,6 +156,7 @@
 - **It looks like the other engine:** a native terminal has the theme, the light or dark mode, the contrast, and the font, weight and size from Settings, and follows them while it is open. It always had the colors of one dark theme and the system's own font.
 - **A drawing fault no longer closes the app:** a native terminal that cannot draw stops after three failed frames and tries again when its size or font changes, while its session goes on. One such fault is gone: jumping to a search result in a pane less than 40 points tall.
 - **History survives a split:** splitting, unsplitting or moving a tab cut a native terminal's scrollback to a few hundred lines and cleared a full-screen program.
+- **A connection that is lost and made again leaves no second copy of the screen** in the scrollback of a persistent tab. Where output may be missing, a line says so.
 - **A new terminal starts at its real size:** on a display that is not Retina it was told a wrong one first.
 - **The same rules for pastes and the clipboard as in the other engine,** and a notice when input did not reach the program.
 - **Cmd+V on every keyboard layout:** it was recognised by the letter the key types, so it did nothing on Cyrillic, Greek, Arabic, Hebrew, Thai and other layouts.

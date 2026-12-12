@@ -89,6 +89,14 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 > - **tmux** is an invisible keeper: prefix off, settings in `TMUX_SERVER_OPTIONS` (copied to `projects/tmuxConf.ts`,
 >   a test compares them). Two clients of different sizes on one tmux session make tmux redraw instead of scroll,
 >   for both: lines never reach the scrollback.
+> - **A tab that comes back** (`ssh/kept_history.rs`, `sessions/reattach.ts`): tmux draws one screen for a new client
+>   and nothing else, so the rows above it are asked for beside the terminal and put in front of that drawing.
+>   After a lost connection the page keeps its own rows and compares the two screens (`sessions/resync.ts`).
+>   The native engine has the same rule in `crates/terminal-metal/src/resync.rs`: **change both or neither.**
+> - **One client per computer:** what a lost connection leaves behind at the host is ended by the tab that comes back
+>   (`ssh/mux_client.rs`). A host without tmux has no such client, and nobody may be told one.
+> - **The tabs of a window** are noted in `localStorage` (`sessions/workspaceRecord.ts`): order, splits, directories,
+>   never a command or output. Events of a session that the page does not know yet wait in `sessions/sessionEvents.ts`.
 > - Real shells, a real sshd and tmux are tested without Docker: `scripts/qa-rig.sh`, `scripts/host-rig.sh`. The
 >   real app is tested with `scripts/app-qa.mjs` in an invisible copy with a vault and a home of its own.
 > - **Completion** in zsh 5.9 and later: Tab asks the shell (`completeLine`, `input/completion.ts`), the shell answers with
