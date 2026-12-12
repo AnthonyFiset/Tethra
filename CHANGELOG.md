@@ -22,6 +22,9 @@
 - **Input methods, emoji and dictation work at the prompt:** text composed in Japanese, Chinese or Korean never reached the shell, while the letters typed for it did. It now arrives once, when it is accepted. So does what the emoji picker, dictation and the menu of accents enter, and a correction replaces what it corrects.
 - **Selected text in the prompt box can be edited:** typing, Delete, Cmd+X and Cmd+V act on it, and Cmd+C copies it.
 - **Text dropped into the prompt box runs nothing:** text with several lines, tabs or hidden characters asks first, as a paste does.
+- **The prompt box suggests what you ran before:** the rest of a command from the same tab stands dimmed behind the cursor. The Right arrow, End or Ctrl+E takes it, Option+Right takes a word of it, and Enter never does. The commands are kept in memory until the tab closes and nowhere else; one that begins with a space is not kept. It can be switched off, and stays out of the way where the shell suggests something itself.
+- **The parts of a command are told apart:** command, options, strings, paths, variables and operators have colours from the terminal's theme, and a quote or bracket that is still open is underlined.
+- **A space and a click could freeze the app:** when the shell had not shown the space yet, the prompt box pressed an arrow key for ever.
 - **What is typed ahead stays hidden:** on a slow connection a password typed right after Enter could appear in the prompt box.
 - **Running a command scrolls down to it.**
 - **The shell says which command ran, and proves that it is the shell:** Tethra read the command off the screen, which went wrong for lines that wrap, come out of the history or are completed, and a file shown with `cat` could make up commands, their results and the directory. zsh and bash now send the exact line with every message signed, in local tabs and on hosts, with and without tmux, also in a tab that comes back to its session. Where a shell cannot do that, a block offers nothing that would need the command.
@@ -76,6 +79,7 @@
 - **Hosts with a tmux older than 3.3:** the first tab opened on a page with a tmux error, and what was typed went nowhere until that page was closed.
 - **A dead connection is noticed within seconds** after the computer wakes up or the network changes.
 - **A persistent tab stays as it was when its connection is lost:** after the computer slept or the network changed, its scrollback and every command in it were gone. The tab now goes on where it was, with a half-typed line and what still runs, and says when output may be missing; "Load missed output" shows it.
+- **On a host without tmux the old output stays on the screen** when the connection is made again, with a line that says that the shell below it is a new one.
 - **Ending a tmux session cannot end another one** whose name begins the same.
 - **One host out of reach no longer silences the others:** sessions on every other host can ask for attention again, and an agent that began to wait while the computer slept is reported after it wakes up.
 - **Tunnels that start with a host** start once, with its first terminal, and stop with its last. Each further tab on the host tried to start them again.
@@ -88,6 +92,7 @@
 - **A tab says what became of its session:** a connection that fails keeps its tab and says what went wrong and what helps, with "Try again" and "Edit host". One that is lost is tried again after 1, 2, 5, 10, 20 and 30 seconds, with a countdown and "Connect now", and what was on the screen stays readable meanwhile. A persistent session that was detached can be reattached or ended.
 - **Two new hosts at once:** the question about an unknown host key waits for the one before it and names its host. The second one used to take the place of the first while it was being read.
 - **Cmd+W closes one tab,** and none behind an open dialog.
+- **Nothing happens to a terminal you cannot see:** with the overview or a dialog in front, Cmd+V pasted into the tab behind it, and "Clear" and "Re-run last command" acted on it.
 - **A closed tab can be taken back:** Shift+Cmd+T, or "Reopen" in the notice, brings it back for ten seconds, with the same shell, place and scrollback. New Local Tab, which had that key, is now Shift+Cmd+N.
 - **Closing a tab asks when something runs in it.** On a host with tmux the program can go on without the tab, and the host's card lists what is kept there, to come back to or to end. A shell at its prompt is ended with its tab: it used to stay on the host for good. Settings can answer the question once for all.
 - **Tabs of one computer can be told apart:** beside its name the list shows what runs in a tab, in the words of the program if it has a title, and at the prompt the directory it is in.
@@ -144,6 +149,7 @@
 
 - **The real app is tested with `scripts/dev-app.mjs` and `scripts/app-qa.mjs`,** on data, a vault and a home of its own, without a window on the screen. `scripts/app-drive.mjs` drives that copy; a plain `tauri dev` can no longer be driven.
 - **A development build keeps to itself:** it ran the JavaScript that any program on the computer sent to port 47811, its dev server answered the whole network, and it served every variable that starts with `TAURI_`, where the key that signs updates is kept.
+- **Output no longer doubles in a development build:** a listener that was set up and replaced before the page knew of it stayed, and every event came twice. All of a terminal's output stood there twice then, and text that was typed came out garbled.
 
 ## v0.5.1 — 2026-12-08
 

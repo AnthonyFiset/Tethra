@@ -15,13 +15,14 @@ use platform_desktop::DesktopLocalPty;
 use serde_json::{Value, json};
 use ssh_client_core::ssh::ExecResult;
 use ssh_client_core::terminal::{
-    MarkKey, SessionSecret, ShellMark, fill_mark_key, ssh_persistent_wrapper_command,
+    LineOp, SessionSecret, ShellMark, fill_mark_key, ssh_persistent_wrapper_command,
 };
 use uuid::Uuid;
 
 use super::{Sink, forward};
-use crate::session_cmds::{key_in_force, pane_report};
+use crate::session_cmds::{pane_report, secret_in_force};
 use crate::shell_integration::wrap_local_shell;
+use crate::shell_line;
 use crate::terminal_event::TerminalEvent;
 
 /// How long a shell may take to do something it must do. Only a test that
@@ -140,7 +141,7 @@ struct Shown {
 }
 
 #[derive(Clone, Default)]
-struct Window(Arc<Mutex<Shown>>);
+struct Window(Arc<Mutex<Shown>>, Option<Arc<shell_line::Registration>>);
 
 impl Sink for Window {
     fn is_native(&self) -> bool {
@@ -153,6 +154,9 @@ impl Sink for Window {
 
     fn emit(&mut self, event: TerminalEvent) {
         use base64::Engine;
+        if let Some(line) = &self.1 {
+            line.heard(&event);
+        }
         let mut shown = self.0.lock().expect("the window");
         let event = serde_json::to_value(event).expect("it can be sent");
         if event["kind"] == "data" {
@@ -171,22 +175,26 @@ impl Sink for Window {
 
 /// A terminal as the app has it: a shell, the pump, and the window.
 struct Tab {
+    id: Uuid,
     shell: Box<dyn LocalPtySession>,
     window: Window,
 }
 
 impl Tab {
-    /// Start `spec`, find out which key its shell has, and only then read what
-    /// it prints.
-    async fn open(spec: ShellSpec, key: impl Future<Output = Option<MarkKey>>) -> Self {
+    /// Start `spec`, find out which secret its shell has, and only then read
+    /// what it prints.
+    async fn open(spec: ShellSpec, secret: impl Future<Output = Option<SessionSecret>>) -> Self {
         let (mut shell, output) = DesktopLocalPty
             .spawn(spec, PtySize::new(120, 30))
             .expect("a terminal");
-        let window = Window::default();
         let end = shell.take_end();
-        let key = key.await;
-        tokio::spawn(forward(Uuid::now_v7(), output, end, key, window.clone()));
-        Self { shell, window }
+        let secret = secret.await;
+        let key = secret.as_ref().map(|secret| secret.mark_key().clone());
+        let id = Uuid::now_v7();
+        let line = secret.map(|secret| Arc::new(shell_line::Registration::new(id, secret)));
+        let window = Window(Arc::default(), line);
+        tokio::spawn(forward(id, output, end, key, window.clone()));
+        Self { id, shell, window }
     }
 
     fn events(&self) -> Vec<Value> {
@@ -347,9 +355,8 @@ async fn a_local_tab(test: &str, shell: &str) {
     let secret = SessionSecret::in_environment(&spec.env).expect("a secret");
     let own = spec.env.iter().find(|(name, _)| name == "TETHRA_MARK_KEY");
     let digits = own.expect("the variable").1.clone();
-    let key = Some(secret.mark_key().clone());
 
-    let mut tab = Tab::open(spec, std::future::ready(key)).await;
+    let mut tab = Tab::open(spec, std::future::ready(Some(secret))).await;
     let at_home = tab.prompt(true).await;
     assert_eq!(directory(&at_home), (&*home, true));
     let prompt = tab.until(0, |events| first(events, "block")).await;
@@ -431,8 +438,8 @@ async fn tab_on_host(home: &Home, shell: &Path) -> (Tab, SessionSecret) {
         })
     });
     let offered = Some(given.clone());
-    let key = async { key_in_force(report.await, offered) };
-    (Tab::open(home.host(shell, &command), key).await, given)
+    let secret = async { secret_in_force(report.await, offered) };
+    (Tab::open(home.host(shell, &command), secret).await, given)
 }
 
 /// The tab of a tmux session is closed and opened again, as after a restart of
@@ -497,6 +504,70 @@ async fn a_zsh_in_tmux_is_believed_again_when_its_tab_comes_back() {
 #[tokio::test]
 async fn a_bash_in_tmux_is_believed_again_when_its_tab_comes_back() {
     a_tab_that_comes_back("bash").await;
+}
+
+/// The app asks a shell what there is to complete and has it put one of that
+/// on the line, also after the tab was closed and opened again: the shell still
+/// listens to the token it got when the session was made.
+#[tokio::test]
+async fn a_zsh_in_tmux_is_asked_what_there_is_to_complete() {
+    let (Some(shell), Some(_)) = (installed("zsh"), installed("tmux")) else {
+        return;
+    };
+    let home = Home::new();
+    let rc = "autoload -Uz compinit && compinit -u -D\nPS1='ready> '\n";
+    fs::write(home.0.join(".zshrc"), rc).expect("a start-up file");
+    for name in ["first.txt", "first one.txt"] {
+        fs::write(home.0.join(name), "").expect("a file");
+    }
+    for comes_back in [false, true] {
+        let (mut tab, _) = tab_on_host(&home, &shell).await;
+        tab.pane().await;
+        if comes_back {
+            // What a prompt offers is said with the prompt.
+            assert!(shell_line::ask(tab.id, LineOp::Complete).is_none());
+        }
+        let from = tab.events().len();
+        tab.run("true").await;
+        tab.until(from, |events| {
+            let end = events.iter().rposition(|one| is(one, "commandEnd"))?;
+            events[end..]
+                .iter()
+                .find(|one| is(one, "commandStart"))
+                .cloned()
+        })
+        .await;
+
+        let answer = async |tab: &mut Tab, op| {
+            let asked = shell_line::ask(tab.id, op).expect("the shell reads its line");
+            let from = tab.events().len();
+            tab.shell.write(&asked).expect("ask");
+            let report = |one: &Value| {
+                let body = one["body"].as_str()?.strip_prefix("C;")?;
+                Some(body.to_owned())
+            };
+            tab.until(from, |events| events.iter().find_map(report))
+                .await
+        };
+        tab.write("cat fir");
+        let said = answer(&mut tab, LineOp::Complete).await;
+        let (line, names) = ("2;4;9;9;cat first;", ["first one.txt;", "first.txt;"]);
+        assert!(said.starts_with(line), "{said}");
+        let at = names.map(|name| said[line.len()..].find(name));
+        assert!(at[0].is_some() && at[0] < at[1], "{said}");
+        let said = answer(&mut tab, LineOp::Choose(2)).await;
+        assert!(said.starts_with("1;4;14;14;cat first.txt "), "{said}");
+
+        // Nobody else reads the token: not once the line is entered.
+        shell_line::typed(tab.id, b"\r");
+        assert!(shell_line::ask(tab.id, LineOp::Complete).is_none());
+        let output = tab.output();
+        assert!(!output.contains("7701~"), "{output}");
+        tab.write("\r");
+        tokio::task::spawn_blocking(move || tab.shell.close().expect("close"))
+            .await
+            .expect("closed");
+    }
 }
 
 /// A session that release 0.5.1 made. Its shell has that release's hook, which

@@ -743,14 +743,13 @@ export function formatDuration(ms: number): string {
 }
 
 /** What a clock shows that was started then: the seconds that are over. */
-const runningFor = (startedAt: number, now: number): string =>
+export const runningFor = (startedAt: number, now: number): string =>
   formatDuration(Math.floor((now - startedAt) / 1000) * 1000);
 
-function shortenPath(cwd: string | undefined): string {
-  if (!cwd) return "";
-  const home = cwd.replace(/^\/Users\/[^/]+/, "~");
-  return home.replace(/^\/home\/[^/]+/, "~");
-}
+/** How long until that clock shows another second. Every clock of a command
+ * waits for it, so that two of them never differ. */
+export const untilNextSecond = (startedAt: number, now: number): number =>
+  1005 - (Math.max(0, now - startedAt) % 1000);
 
 /** Room a path gets in a block header, in characters. */
 const HEADER_PATH_MAX = 32;
@@ -762,7 +761,7 @@ const HEADER_PATH_MAX = 32;
  * at a separator where there is one.
  */
 export function headerPath(cwd: string | undefined): string {
-  const chars = Array.from(shortenPath(cwd));
+  const chars = Array.from(cwd ?? "");
   if (chars.length <= HEADER_PATH_MAX) return chars.join("");
   let tail = chars.slice(chars.length - (HEADER_PATH_MAX - 1));
   const separator = tail.indexOf("/");
@@ -896,8 +895,8 @@ export interface HeaderMeta {
 export function headerMeta(block: BlockChromeEntry, now: number): HeaderMeta {
   const said: HeaderMeta = { status: exitTag(block), cwd: "", branch: "", took: "", at: "" };
   if (block.entry !== "command") return said;
-  const { cwd, gitBranch, startedAt, endedAt } = block.meta;
-  said.cwd = displaySafe(headerPath(cwd), 80);
+  const { cwd, shownCwd, gitBranch, startedAt, endedAt } = block.meta;
+  said.cwd = displaySafe(headerPath(shownCwd ?? cwd), 80);
   said.branch = displaySafe(gitBranch ?? "", 28);
   const until = block.running ? now : endedAt;
   if (startedAt != null && until != null && until - startedAt >= 1000) {

@@ -58,9 +58,11 @@ pub use macos::{
     NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
     is_available,
 };
+#[cfg(target_os = "macos")]
+pub use view::SystemClipboard;
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{
     NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager,
-    is_available,
+    SystemClipboard, is_available,
 };

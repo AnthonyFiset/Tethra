@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  formatElapsed,
   isSecretPrompt,
   middleTruncate,
   panelView,
@@ -257,79 +256,43 @@ test("a hostile row cannot stall the check", () => {
   assert.ok(Date.now() - started < 1000, "each check is linear in the row length");
 });
 
-test("elapsed time reads as seconds, then minutes and seconds, then hours and minutes", () => {
-  const second = 1000;
-  const minute = 60 * second;
-  const hour = 60 * minute;
-  const table: Array<[number, string]> = [
-    [0, "0s"],
-    [999, "0s"],
-    [8 * second, "8s"],
-    [59 * second + 999, "59s"],
-    [minute, "1m 00s"],
-    [minute + 4 * second, "1m 04s"],
-    [12 * minute + 34 * second, "12m 34s"],
-    [59 * minute + 59 * second, "59m 59s"],
-    [hour, "1h 00m"],
-    [hour + 2 * minute + 59 * second, "1h 02m"],
-    [26 * hour + 15 * minute, "26h 15m"],
-  ];
-  for (const [ms, want] of table) {
-    assert.equal(formatElapsed(ms), want, `${ms} ms`);
-  }
-});
-
-test("elapsed time never shows a negative or broken value", () => {
-  assert.equal(formatElapsed(-5000), "0s");
-  assert.equal(formatElapsed(Number.NaN), "0s");
-  assert.equal(formatElapsed(Number.POSITIVE_INFINITY), "0s");
-});
-
-test("a path that fits is shown whole, with the home directory as ~ when it is known", () => {
-  assert.equal(shortenPath("/home/dev/src/tethra/apps/ui", "/home/dev", 80), "~/src/tethra/apps/ui");
-  assert.equal(shortenPath("/home/dev", "/home/dev", 80), "~");
-  assert.equal(shortenPath("/home/dev/", "/home/dev", 80), "~");
-  assert.equal(shortenPath("/home/dev/src", "/home/dev/", 80), "~/src");
-  assert.equal(shortenPath("/srv/app", "/home/dev", 80), "/srv/app");
-  assert.equal(shortenPath("/", undefined, 80), "/");
-  assert.equal(shortenPath("", undefined, 80), "");
-});
-
-test("the home directory is never guessed", () => {
-  assert.equal(shortenPath("/home/dev/src/tethra", undefined, 80), "/home/dev/src/tethra");
-  assert.equal(shortenPath("/Users/dev/src", "", 80), "/Users/dev/src");
-  // A directory whose name merely starts like the home directory is not inside it.
-  assert.equal(shortenPath("/home/developer/src", "/home/dev", 80), "/home/developer/src");
-  // Home at the root would turn every path into ~.
-  assert.equal(shortenPath("/srv/app", "/", 80), "/srv/app");
+test("a path that fits is shown whole", () => {
+  assert.equal(shortenPath("~/src/tethra/apps/ui", 80), "~/src/tethra/apps/ui");
+  assert.equal(shortenPath("~", 80), "~");
+  assert.equal(shortenPath("~/", 80), "~");
+  assert.equal(shortenPath("/srv/app/", 80), "/srv/app");
+  assert.equal(shortenPath("/", 80), "/");
+  assert.equal(shortenPath("", 80), "");
+  // Whose home a directory is, the session knows: it is not guessed here.
+  assert.equal(shortenPath("/home/dev/src/tethra", 80), "/home/dev/src/tethra");
 });
 
 test("a path that does not fit loses whole leading segments, so its end stays readable", () => {
-  const path = "/home/dev/src/tethra/apps/ui";
-  assert.equal(shortenPath(path, "/home/dev", 20), "~/src/tethra/apps/ui");
-  assert.equal(shortenPath(path, "/home/dev", 19), "…/tethra/apps/ui");
-  assert.equal(shortenPath(path, "/home/dev", 16), "…/tethra/apps/ui");
-  assert.equal(shortenPath(path, "/home/dev", 15), "…/apps/ui");
-  assert.equal(shortenPath(path, "/home/dev", 9), "…/apps/ui");
-  assert.equal(shortenPath(path, "/home/dev", 8), "…/ui");
-  assert.equal(shortenPath(path, undefined, 20), "…/src/tethra/apps/ui");
-  assert.equal(shortenPath("/var/log/nginx", undefined, 12), "…/log/nginx");
+  const path = "~/src/tethra/apps/ui";
+  assert.equal(shortenPath(path, 20), "~/src/tethra/apps/ui");
+  assert.equal(shortenPath(path, 19), "…/tethra/apps/ui");
+  assert.equal(shortenPath(path, 16), "…/tethra/apps/ui");
+  assert.equal(shortenPath(path, 15), "…/apps/ui");
+  assert.equal(shortenPath(path, 9), "…/apps/ui");
+  assert.equal(shortenPath(path, 8), "…/ui");
+  assert.equal(shortenPath("/home/dev/src/tethra/apps/ui", 20), "…/src/tethra/apps/ui");
+  assert.equal(shortenPath("/var/log/nginx", 12), "…/log/nginx");
 });
 
 test("the last segment is always kept, however small the room", () => {
-  assert.equal(shortenPath("/home/dev/src/tethra/apps/ui", "/home/dev", 1), "…/ui");
-  assert.equal(shortenPath("/home/dev/src/tethra/apps/ui", "/home/dev", 0), "…/ui");
-  assert.equal(shortenPath("/home/dev/src/tethra/apps/ui", "/home/dev", Number.NaN), "…/ui");
-  assert.equal(shortenPath("/a/very-long-directory-name", undefined, 5), "…/very-long-directory-name");
+  assert.equal(shortenPath("/home/dev/src/tethra/apps/ui", 1), "…/ui");
+  assert.equal(shortenPath("/home/dev/src/tethra/apps/ui", 0), "…/ui");
+  assert.equal(shortenPath("/home/dev/src/tethra/apps/ui", Number.NaN), "…/ui");
+  assert.equal(shortenPath("/a/very-long-directory-name", 5), "…/very-long-directory-name");
   // Nothing to drop: one segment is shown as it is.
-  assert.equal(shortenPath("/usr", undefined, 2), "/usr");
-  assert.equal(shortenPath("~", undefined, 0), "~");
+  assert.equal(shortenPath("/usr", 2), "/usr");
+  assert.equal(shortenPath("~", 0), "~");
 });
 
 test("path lengths are counted in characters, not in UTF-16 units", () => {
   // Six characters after the marker; each emoji is two UTF-16 units.
-  assert.equal(shortenPath("/data/😀😀/ab", undefined, 7), "…/😀😀/ab");
-  assert.equal(shortenPath("/data/😀😀/ab", undefined, 6), "…/ab");
+  assert.equal(shortenPath("/data/😀😀/ab", 7), "…/😀😀/ab");
+  assert.equal(shortenPath("/data/😀😀/ab", 6), "…/ab");
 });
 
 test("a long name is cut in the middle and keeps both ends", () => {

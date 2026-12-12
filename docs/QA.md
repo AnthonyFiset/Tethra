@@ -373,7 +373,9 @@ sends to the shell for each key is what the recording was made with (Enter
 is a carriage return, not a line feed), nothing goes there without a key
 except the terminal's own answers to a program, and the UI writes nothing
 into the terminal that the shell did not print. `no-output-cover`: no opaque
-chrome sits on a row that holds output. `fresh-frames` is judged for every
+chrome sits on a row that holds output. Of a prompt that has rows of its own
+above the command, `no-raw-prompt` wants the row with the command covered and
+`no-output-cover` the rows above it readable. `fresh-frames` is judged for every
 replay whether the scenario names it or not.
 
 What the checks on block chrome ask depends on the recording's marks. Any

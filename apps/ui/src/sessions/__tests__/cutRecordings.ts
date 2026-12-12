@@ -27,7 +27,7 @@ export interface CutRecording extends MarkedRecording {
   /** The size of the new client, if it has another one. */
   size?: { cols: number; rows: number };
   /** What the host said about the pane then. */
-  pane: "prompt" | "running" | "tui";
+  pane: "prompt" | "running" | "tui" | "noTmux";
   after: readonly (readonly [keys: string, output: string])[];
 }
 

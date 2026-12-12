@@ -10,17 +10,19 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use ssh_client_core::model::PtySize;
+use ssh_client_core::ssh::SessionManager;
 use ssh_client_core::vault::Vault;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use terminal_metal::paste::{PASTE_MAX_BYTES, PASTE_PIECE_BYTES, paste_pieces};
 use terminal_metal::{
-    ClipboardNotice, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent,
-    NativeTerminalManager, PasteOutcome, PasteReason, TerminalRect,
+    Clipboard, ClipboardNotice, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent,
+    NativeTerminalManager, PasteOutcome, PasteReason, SystemClipboard, TerminalRect,
 };
 use tokio::sync::{mpsc, oneshot};
 use ts_rs::TS;
 use uuid::Uuid;
 
+use crate::session_cmds::{may_be_written, refuse_locked};
 use crate::{AppState, LocalSessions, Sessions, parse_uuid, redacted_error};
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -226,22 +228,63 @@ pub fn build_manager(
     // Commands that write to a native terminal take it from here.
     app.manage(input.clone());
     // The app's state is put together after this, and around the manager.
+    let behind = app.clone();
+    let locks: Locks = Arc::new(move || {
+        let state = behind.try_state::<AppState>()?;
+        Some(Arc::clone(&state.manager))
+    });
     let vault = move || {
         let state = app.try_state::<AppState>()?;
         Some(Arc::clone(state.repo.vault()))
     };
-    NativeTerminalManager::new(event_sink(ui, input, vault))
+    let clipboard = ShutByLock {
+        clipboard: SystemClipboard,
+        locks: Arc::clone(&locks),
+    };
+    NativeTerminalManager::with_clipboard(event_sink(ui, input, vault, locks), Arc::new(clipboard))
 }
 
-/// What becomes of each event of a native terminal.
+/// Gives what knows whether the vault is locked, once there is something.
+type Locks = Arc<dyn Fn() -> Option<Arc<SessionManager>> + Send + Sync>;
+
+fn is_locked(locks: &Locks) -> bool {
+    locks().is_some_and(|manager| manager.is_locked())
+}
+
+/// The clipboard as the native terminals have it. The shells of this computer
+/// live on behind the lock screen, and what runs in them could read it there
+/// and change it.
+struct ShutByLock<C> {
+    clipboard: C,
+    locks: Locks,
+}
+
+impl<C: Clipboard> Clipboard for ShutByLock<C> {
+    fn read(&self) -> Option<String> {
+        if is_locked(&self.locks) {
+            return None;
+        }
+        self.clipboard.read()
+    }
+
+    fn write(&self, text: &str) -> bool {
+        !is_locked(&self.locks) && self.clipboard.write(text)
+    }
+}
+
+/// What becomes of each event of a native terminal. Behind the lock screen
+/// nothing that was typed reaches a shell, only a terminal's own answers do.
 fn event_sink(
     ui: UiEvents,
     input: InputRouter,
     vault: impl Fn() -> Option<Arc<Vault>> + Send + Sync + 'static,
+    locks: Locks,
 ) -> impl Fn(NativeTerminalEvent) + Send + Sync + 'static {
     move |event| match event {
         NativeTerminalEvent::Input { session_id, data } => {
-            input.send(session_id, PtyMsg::Data(data));
+            if locks().is_none_or(|manager| may_be_written(&manager, &data).is_ok()) {
+                input.send(session_id, PtyMsg::Data(data));
+            }
         }
         NativeTerminalEvent::Resize {
             session_id,
@@ -284,11 +327,14 @@ fn event_sink(
         }
         NativeTerminalEvent::Clipboard { session_id, notice } => {
             // The clipboard itself is the engine's business. The UI is told,
-            // so that the user can be.
-            ui(NativeUiEvent::Clipboard {
-                session_id: session_id.to_string(),
-                notice: notice.into(),
-            });
+            // so that the user can be: not behind the lock screen, where it
+            // was shut and nobody is to hear what runs there.
+            if !is_locked(&locks) {
+                ui(NativeUiEvent::Clipboard {
+                    session_id: session_id.to_string(),
+                    notice: notice.into(),
+                });
+            }
         }
         NativeTerminalEvent::Action { session_id, action } => {
             ui(NativeUiEvent::Action {
@@ -774,12 +820,16 @@ pub fn native_terminal_set_all_hidden(
     state: State<'_, AppState>,
     hidden: bool,
 ) -> Result<(), String> {
+    if !hidden {
+        refuse_locked(&state.manager)?;
+    }
     state.native_terminal.set_all_hidden(hidden);
     Ok(())
 }
 
 #[tauri::command]
 pub fn native_terminal_focus(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    refuse_locked(&state.manager)?;
     let session_id = parse_uuid(&session_id, "session")?;
     state.native_terminal.focus(session_id);
     Ok(())
@@ -809,6 +859,7 @@ pub fn native_terminal_paste(
     text: Option<String>,
     confirmed: Option<Vec<NativePasteReasonDto>>,
 ) -> Result<NativePasteOutcomeDto, String> {
+    refuse_locked(&state.manager)?;
     let session_id = parse_uuid(&session_id, "session")?;
     let confirmed: Vec<PasteReason> = confirmed
         .unwrap_or_default()
@@ -839,6 +890,7 @@ pub fn native_terminal_get_selection(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<String, String> {
+    refuse_locked(&state.manager)?;
     let session_id = parse_uuid(&session_id, "session")?;
     Ok(state.native_terminal.get_selection(session_id))
 }
@@ -848,12 +900,14 @@ pub fn native_terminal_copy_selection(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<bool, String> {
+    refuse_locked(&state.manager)?;
     let session_id = parse_uuid(&session_id, "session")?;
     Ok(state.native_terminal.copy_selection(session_id))
 }
 
 #[tauri::command]
 pub fn native_terminal_clear(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    refuse_locked(&state.manager)?;
     let session_id = parse_uuid(&session_id, "session")?;
     state.native_terminal.clear(session_id);
     Ok(())
@@ -861,6 +915,7 @@ pub fn native_terminal_clear(state: State<'_, AppState>, session_id: String) -> 
 
 #[tauri::command]
 pub fn native_terminal_reset(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    refuse_locked(&state.manager)?;
     let session_id = parse_uuid(&session_id, "session")?;
     state.native_terminal.reset(session_id);
     Ok(())
@@ -874,6 +929,7 @@ pub fn native_terminal_search(
     case_sensitive: bool,
     forward: bool,
 ) -> Result<NativeSearchResultDto, String> {
+    refuse_locked(&state.manager)?;
     let session_id = parse_uuid(&session_id, "session")?;
     let (active_index, total) =
         state
@@ -901,6 +957,7 @@ pub fn native_terminal_recent_text(
     session_id: String,
     max_lines: usize,
 ) -> Result<String, String> {
+    refuse_locked(&state.manager)?;
     let session_id = parse_uuid(&session_id, "session")?;
     Ok(state.native_terminal.recent_text(session_id, max_lines))
 }
@@ -1232,6 +1289,8 @@ mod tests {
         vault: Arc<Mutex<Option<Arc<Vault>>>>,
         /// How often the vault was looked for.
         vault_looked_for: Arc<AtomicUsize>,
+        /// What is asked whether the vault is locked.
+        manager: Arc<ssh_client_core::ssh::SessionManager>,
     }
 
     impl Bench {
@@ -1259,8 +1318,15 @@ mod tests {
                 looked_for.fetch_add(1, Ordering::SeqCst);
                 has.lock().unwrap().clone()
             };
+            let manager = Arc::new(ssh_client_core::ssh::SessionManager::with_defaults(
+                Arc::new(ssh_client_core::ssh::InMemoryHostStore::new()),
+                Arc::new(ssh_client_core::ssh::StaticAuthProvider::password("none")),
+            ));
+            let asked = Arc::clone(&manager);
+            let locks: Locks = Arc::new(move || Some(Arc::clone(&asked)));
             Self {
-                handle: Arc::new(event_sink(ui, input.clone(), look)),
+                handle: Arc::new(event_sink(ui, input.clone(), look, locks)),
+                manager,
                 input,
                 local,
                 ui: told,
@@ -1362,6 +1428,62 @@ mod tests {
         // An app that has no vault yet is no reason to fail.
         (bench.handle)(NativeTerminalEvent::UserActivity);
         assert_eq!(bench.vault_looked_for.load(Ordering::SeqCst), 1);
+    }
+
+    /// The views are hidden while the vault is locked, and a key that was on
+    /// its way there does not reach the shell of this computer. An answer of
+    /// the terminal does, or the program that has asked would hang.
+    #[test]
+    fn a_key_that_comes_after_the_lock_reaches_no_shell() {
+        let bench = Bench::new();
+        let (session_id, pty) = bench.open();
+        bench.manager.set_locked(true);
+        bench.type_in(session_id, b"rm -rf x\r");
+        bench.type_in(session_id, b"\x1b[12;40R");
+        let told = pty.told.wait(|told| !told.is_empty());
+        assert!(matches!(&told[..], [Told::Data(a)] if a == b"\x1b[12;40R"));
+        bench.manager.set_locked(false);
+        bench.type_in(session_id, b"ls\r");
+        let told = pty.told.wait(|told| !told.is_empty());
+        assert!(matches!(&told[..], [Told::Data(a)] if a == b"ls\r"));
+    }
+
+    /// A program in a shell of this computer reads nothing and changes nothing
+    /// there, and nothing is said about it.
+    #[test]
+    fn the_clipboard_is_shut_behind_the_lock_screen() {
+        struct Held(Mutex<String>);
+        impl Clipboard for Held {
+            fn read(&self) -> Option<String> {
+                Some(self.0.lock().unwrap().clone())
+            }
+            fn write(&self, text: &str) -> bool {
+                text.clone_into(&mut self.0.lock().unwrap());
+                true
+            }
+        }
+        let bench = Bench::new();
+        let (session_id, _pty) = bench.open();
+        let asked = Arc::clone(&bench.manager);
+        let clipboard = ShutByLock {
+            clipboard: Held(Mutex::new("mine".into())),
+            locks: Arc::new(move || Some(Arc::clone(&asked))),
+        };
+        let says = |notice| {
+            (bench.handle)(NativeTerminalEvent::Clipboard { session_id, notice });
+            bench.ui.take().len()
+        };
+
+        bench.manager.set_locked(true);
+        assert_eq!(clipboard.read(), None);
+        assert!(!clipboard.write("theirs"));
+        assert_eq!(says(ClipboardNotice::WriteFailed { bytes: 6 }), 0);
+
+        bench.manager.set_locked(false);
+        assert_eq!(clipboard.read().as_deref(), Some("mine"));
+        assert!(clipboard.write("theirs"));
+        assert_eq!(clipboard.read().as_deref(), Some("theirs"));
+        assert_eq!(says(ClipboardNotice::Written { chars: 6, bytes: 6 }), 1);
     }
 
     /// From the view's event to the idle timer of a real vault, in real time.

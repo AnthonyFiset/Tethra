@@ -28,6 +28,7 @@ import path from "node:path";
 
 import { judge } from "./checks.mjs";
 import { REPO, isRecorded, listScenarioFiles, notRecorded, readScenario, replayDirs, workDir } from "./scenario.mjs";
+import { RIG_HOME } from "./scrub.mjs";
 
 const PAGE_SCRIPT = path.join(REPO, "scripts", "replay", "page.js");
 const PROBE_SOURCE = path.join(REPO, "scripts", "replay", "webkit-probe.swift");
@@ -486,6 +487,8 @@ function pageArgument(scenario) {
       via: scenario.via,
       cols: scenario.cols,
       rows: scenario.rows,
+      // The home of the recorded account: the app writes `~` for that one only.
+      home: RIG_HOME,
       // What the shell was sent and how long the recorder waited is not the
       // page's business; every other field is, also one this file has not heard of.
       steps: scenario.steps.map(({ sent: _sent, wait: _wait, ...step }) => step),

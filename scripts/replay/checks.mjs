@@ -16,6 +16,8 @@
 // on a row that now shows something else. A prompt whose first row a later
 // prompt has taken is dropped; any other repaint needs "screen-text".
 
+import { RIG_HOME } from "./scrub.mjs";
+
 const text = (value) => JSON.stringify(value);
 // Bytes as a person reads them: as UTF-8 where they are that, else one by one.
 const decode = (b64) => {
@@ -359,10 +361,10 @@ function placesOf(scenario) {
   return places;
 }
 
-/** The directory as a header shows it: the home as a tilde, and of a long
- * path the end. */
+/** The directory as a header shows it: the recorded account's home as a tilde,
+ * anybody else's written out, and of a long path the end. */
 function showsPath(meta, cwd) {
-  const shown = cwd.replace(/^\/home\/[^/]+/, "~");
+  const shown = cwd === RIG_HOME || cwd.startsWith(`${RIG_HOME}/`) ? `~${cwd.slice(RIG_HOME.length)}` : cwd;
   if ([...shown].length <= 32) return meta.split(" ").includes(shown);
   return meta.includes("\u2026") && meta.includes(shown.slice(shown.lastIndexOf("/")));
 }

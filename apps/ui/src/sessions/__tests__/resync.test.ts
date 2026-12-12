@@ -158,9 +158,25 @@ test("another shell begins below the old screen, whatever it shows", () => {
   assert.deepEqual(anew, { scroll: 1, divider: "newShell", end: { at: "above" }, next: null });
 });
 
+test("a shell that nobody draws a screen for begins below the rows that were there", () => {
+  const plain = (rows: string[]) => {
+    const before = screen(rows);
+    return plan({ before, now: screen(["% "]), was: "prompt", is: "unknown", newShell: true, undrawn: true });
+  };
+  const short = { scroll: 0, divider: "noTmux", row: 4, end: { at: "row", row: 4 }, next: null };
+  assert.deepEqual(plain(["% make", "ok", "% ls", "a"]), short);
+  // The line and the prompt below it need two rows of the eight.
+  for (const [filled, scroll, row] of [[6, 0, 6], [7, 1, 6], [8, 2, 6]]) {
+    assert.deepEqual(plain(lines(1, filled)), { ...short, scroll, row, end: { at: "row", row } });
+  }
+  const tiny = { rows: ["% "], cursor: { row: 0, col: 2 } };
+  const one = plan({ before: tiny, now: tiny, newShell: true, undrawn: true });
+  assert.ok(one.row === 0 && one.scroll >= 1, "a terminal of one row");
+});
+
 test("the line between two screens takes one row, however narrow it is", () => {
   const at = new Date(2026, 0, 2, 14, 2);
-  for (const kind of ["missed", "newShell"] as const) {
+  for (const kind of ["missed", "newShell", "noTmux"] as const) {
     for (let cols = 2; cols < 120; cols++) {
       const text = dividerText(kind, { cols, at });
       assert.ok(text.length < cols && text.length > 0, `${kind} in ${cols} columns: ${text}`);
@@ -168,6 +184,7 @@ test("the line between two screens takes one row, however narrow it is", () => {
   }
   assert.match(dividerText("missed", { cols: 80, at }), /^Reconnected .*2.* Output may be missing here\.$/);
   assert.match(dividerText("newShell", { cols: 100, at }), /gone from the host\. This is a new shell\.$/);
+  assert.match(dividerText("noTmux", { cols: 100, at }), /^Reconnected .* new shell: without tmux the host keeps no session\.$/);
 });
 
 test("what was missed is what the host has kept between the two screens", () => {

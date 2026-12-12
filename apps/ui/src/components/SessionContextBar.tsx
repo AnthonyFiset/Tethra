@@ -10,15 +10,13 @@ import { displaySafe } from "../terminal/pure/displaySafe";
 import "../terminal/input/input.css";
 
 interface SessionContextBarProps {
-  /** The session's working directory, as an absolute path. */
+  /** The session's working directory as it is shown, `~` for the home directory. */
   cwd?: string;
   gitBranch?: string;
   /** Name of the host the session runs on. */
   hostLabel?: string;
   /** State of the link to the host. A status dot is drawn only when it is passed. */
   connection?: PanelConnection;
-  /** Home directory of the session's user. The path shows it as `~` only when it is passed. */
-  homeDir?: string;
   /** Transport and uptime, shown at the right exactly as given. */
   meta?: string;
   className?: string;
@@ -53,7 +51,6 @@ export function SessionContextBar({
   gitBranch,
   hostLabel,
   connection,
-  homeDir,
   meta,
   className,
 }: SessionContextBarProps): React.JSX.Element {
@@ -63,9 +60,8 @@ export function SessionContextBar({
   const [budget, setBudget] = useState(PATH_BUDGET);
 
   const path = cwd ? displaySafe(cwd, PATH_MAX) : "";
-  const home = homeDir ? displaySafe(homeDir, PATH_MAX) : undefined;
-  const wholePath = path ? shortenPath(path, home, Number.MAX_SAFE_INTEGER) : "";
-  const shownPath = path ? shortenPath(path, home, budget) : "";
+  const wholePath = path ? shortenPath(path, Number.MAX_SAFE_INTEGER) : "";
+  const shownPath = path ? shortenPath(path, budget) : "";
   const branch = gitBranch ? displaySafe(gitBranch, BRANCH_MAX) : "";
   const shownBranch = middleTruncate(branch, BRANCH_SHOWN);
   const host = hostLabel ? displaySafe(hostLabel, HOST_MAX) : "";

@@ -1,7 +1,7 @@
 /**
  * What the prompt panel shows, decided without touching the DOM: which state
- * the panel is in, whether the running program is asking for a secret, how
- * elapsed time reads, and how a long path or branch name is shortened.
+ * the panel is in, whether the running program is asking for a secret, and how a
+ * long path or branch name is shortened.
  */
 
 export type PanelConnection = "connected" | "connecting" | "reconnecting" | "closed";
@@ -104,18 +104,6 @@ export function isSecretPrompt(rowText: string): boolean {
   return tail.length <= SECRET_TAIL_MAX && !tail.includes(":");
 }
 
-/** Elapsed time as `8s`, `1m 04s` or `1h 02m`. */
-export function formatElapsed(ms: number): string {
-  const total = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
-  const seconds = total % 60;
-  const minutes = Math.floor(total / 60) % 60;
-  const hours = Math.floor(total / 3600);
-  const two = (value: number) => String(value).padStart(2, "0");
-  if (hours > 0) return `${hours}h ${two(minutes)}m`;
-  if (minutes > 0) return `${minutes}m ${two(seconds)}s`;
-  return `${seconds}s`;
-}
-
 const ELLIPSIS = "…";
 
 function length(text: string): number {
@@ -123,18 +111,13 @@ function length(text: string): number {
 }
 
 /**
- * A path for a narrow place. The home directory becomes `~`, but only when
- * `home` is given. When the result is longer than `maxChars`, whole leading
- * segments are replaced by `…/` until it fits, so the end of the path stays
- * readable. The last segment is never dropped.
+ * A path for a narrow place, with `~` for the home directory already in it
+ * (`placeToShow`). When it is longer than `maxChars`, whole leading segments
+ * are replaced by `…/` until it fits, so the end of the path stays readable.
+ * The last segment is never dropped.
  */
-export function shortenPath(path: string, home: string | undefined, maxChars: number): string {
-  const trimmed = path.length > 1 ? path.replace(/\/+$/, "") || "/" : path;
-  const base = home ? home.replace(/\/+$/, "") : "";
-  let shown = trimmed;
-  if (base && (trimmed === base || trimmed.startsWith(`${base}/`))) {
-    shown = `~${trimmed.slice(base.length)}`;
-  }
+export function shortenPath(path: string, maxChars: number): string {
+  const shown = path.length > 1 ? path.replace(/\/+$/, "") || "/" : path;
   const room = Number.isFinite(maxChars) ? Math.floor(maxChars) : 0;
   if (length(shown) <= room) return shown;
 

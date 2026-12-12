@@ -4,6 +4,7 @@
 // the app asks here first, and goes on to the terminal when the answer is no.
 
 import { CommandEcho } from "../../sessions/commandEcho";
+import type { PasteSource } from "../paste";
 
 export type EditorCommand = "copy" | "cut" | "paste" | "selectAll";
 
@@ -21,6 +22,27 @@ export function registerEditorCommands(
   return () => {
     if (editors.get(sessionId) === run) editors.delete(sessionId);
   };
+}
+
+type InsertText = (text: string, source: PasteSource) => boolean;
+
+const lines = new Map<string, InsertText>();
+
+/** Called by the prompt box while it is on the page. Returns how to take it back. */
+export function registerPromptLine(sessionId: string, insert: InsertText): () => void {
+  lines.set(sessionId, insert);
+  return () => {
+    if (lines.get(sessionId) === insert) lines.delete(sessionId);
+  };
+}
+
+/**
+ * Puts text at the cursor of the line in the session's prompt box, behind all
+ * that stands there and the shell may not have yet. False when there is no
+ * line: the session has no box, or a program runs in it.
+ */
+export function promptInsertText(sessionId: string, text: string, source: PasteSource): boolean {
+  return lines.get(sessionId)?.(text, source) ?? false;
 }
 
 /** False when the menu has just carried out what this press of a key asks for. */

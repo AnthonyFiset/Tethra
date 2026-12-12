@@ -1,15 +1,21 @@
-// The layer over the prompt box's text field that draws what a field cannot:
-// the terminal's own cursor, and what the shell suggests behind the line.
+// The layer over the prompt box's text field. It is what the user sees of the
+// line: the field draws one colour and its own caret, and the line has the
+// terminal's cursor, its parts told apart, and what is suggested behind it.
 //
-// It repeats the field's text, unseen, in the same type and with the same line
-// breaks, so the cursor stands where the character is. It is also what gives
-// the box its height: a field does not grow with its text.
+// The field under it has the same text, unseen, in the same type and with the
+// same line breaks, so that a click and a selection are where the characters
+// are. The layer is also what gives the box its height: a field does not grow
+// with its text.
+
+import { tokenize, type Token, type TokenKind } from "./highlight";
 
 export interface LayerText {
   text: string;
   /** Null while an input method shows a caret of its own. */
   caret: number | null;
   suggestion: string;
+  /** It is a command line, and its parts are told apart. */
+  command?: boolean;
 }
 
 export interface LayerParts {
@@ -53,43 +59,105 @@ export function layerParts({ text, caret, suggestion }: LayerText): LayerParts {
   };
 }
 
+/** A run of characters that are drawn alike. */
+export interface LayerPiece {
+  kind: TokenKind | "suggestion";
+  caret: boolean;
+  text: string;
+}
+
+/** Everything the layer draws, in order. `tokens` are those of the line. */
+export function layerPieces(shown: LayerText, tokens: readonly Token[]): LayerPiece[] {
+  const { before, at, atSuggested, after, suggestion } = layerParts(shown);
+  const pieces: LayerPiece[] = [];
+  const add = (kind: LayerPiece["kind"], text: string, caret = false) => {
+    if (text !== "") pieces.push({ kind, caret, text });
+  };
+  const caret = before.length;
+  const behind = caret + at.length;
+  let drawn = false;
+  const cursor = (kind: LayerPiece["kind"]) => {
+    if (!drawn) add(kind, at, true);
+    drawn = true;
+  };
+  for (const { start, end, kind } of tokens) {
+    add(kind, shown.text.slice(start, Math.min(end, caret)));
+    if (end > caret) cursor(kind);
+    if (after !== "") add(kind, shown.text.slice(Math.max(start, behind), Math.max(end, behind)));
+  }
+  cursor(atSuggested ? "suggestion" : "text");
+  add("suggestion", suggestion);
+  return pieces;
+}
+
+const sameAs = (a: LayerPiece) => (b: LayerPiece | undefined) =>
+  b !== undefined && a.kind === b.kind && a.caret === b.caret && a.text === b.text;
+
 export class CaretLayer {
   private shown: LayerText = { text: "", caret: null, suggestion: "" };
+  private tokens: readonly Token[] = [];
+  /** What is drawn, each piece with its element at the same place. */
+  private pieces: LayerPiece[] = [];
+  private elements: HTMLElement[] = [];
   private cursor: HTMLElement | null = null;
 
   constructor(
     private readonly layer: HTMLElement,
     /** What scrolls when the text has more rows than the box grows to. */
     private readonly scroller: HTMLElement,
-  ) {}
+  ) {
+    // Another one may have drawn here before.
+    layer.replaceChildren();
+  }
 
   draw(next: LayerText): void {
     const { shown } = this;
     if (
       next.text === shown.text &&
       next.caret === shown.caret &&
-      next.suggestion === shown.suggestion
+      next.suggestion === shown.suggestion &&
+      next.command === shown.command
     ) {
       return;
     }
+    if (next.text !== shown.text || next.command !== shown.command) {
+      const { text } = next;
+      this.tokens = next.command ? tokenize(text) : [{ start: 0, end: text.length, kind: "text" }];
+    }
     this.shown = { ...next };
-    const parts = layerParts(next);
+    this.put(layerPieces(next, this.tokens));
+    this.reveal();
+  }
+
+  /**
+   * Draws `pieces`. What stands in front of the change and behind it keeps its
+   * elements: a character typed into a long line is the work of one piece.
+   */
+  private put(pieces: LayerPiece[]): void {
+    const { pieces: was, elements } = this;
+    const most = Math.min(pieces.length, was.length);
+    let front = 0;
+    // A new element for the cursor each time: it is lit when it has moved.
+    while (front < most && !pieces[front].caret && sameAs(pieces[front])(was[front])) front += 1;
+    let back = 0;
+    while (back < most - front) {
+      const piece = pieces[pieces.length - 1 - back];
+      if (piece.caret || !sameAs(piece)(was[was.length - 1 - back])) break;
+      back += 1;
+    }
     const page = this.layer.ownerDocument;
-    const piece = (name: string, text: string): HTMLElement => {
+    const made = pieces.slice(front, pieces.length - back).map(({ kind, caret, text }) => {
       const span = page.createElement("span");
-      span.className = name;
+      span.dataset.kind = kind;
+      if (caret) span.className = "tin-caret";
       span.textContent = text;
       return span;
-    };
-    // A new element for the cursor each time: it is lit when it has moved.
-    this.cursor = parts.at === "" ? null : piece("tin-caret", parts.at);
-    if (parts.atSuggested) this.cursor?.setAttribute("data-suggested", "true");
-    const pieces: (HTMLElement | string)[] = [parts.before];
-    if (this.cursor) pieces.push(this.cursor);
-    pieces.push(parts.after);
-    if (parts.suggestion !== "") pieces.push(piece("tin-suggestion", parts.suggestion));
-    this.layer.replaceChildren(...pieces);
-    this.reveal();
+    });
+    const behind = elements[was.length - back] ?? null;
+    for (const old of elements.splice(front, was.length - back - front, ...made)) old.remove();
+    for (const span of made) this.layer.insertBefore(span, behind);
+    this.pieces = pieces;
+    this.cursor = elements[pieces.findIndex(({ caret }) => caret)] ?? null;
   }
 
   /** Brings the cursor's row into view, or the last one when there is no cursor. */

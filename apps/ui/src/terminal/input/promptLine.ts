@@ -338,6 +338,15 @@ export class PromptLine {
     return this.known && this.guesses.length === 0;
   }
 
+  /**
+   * What is shown is the line: nothing contradicts it, and no key is on its
+   * way that could make another one of it. Not so on a further line of a
+   * command, where it is only a part of that.
+   */
+  get certain(): boolean {
+    return this.reachable && !this.continued && !this.doubted && !this.awaits(UNANSWERED_MS);
+  }
+
   /** The shell is asked for a command from its history, and what is typed is what to look for. */
   get searches(): boolean {
     return this.searching;

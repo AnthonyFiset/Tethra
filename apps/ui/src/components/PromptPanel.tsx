@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Lock } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
 import { readClipboardText, writeClipboardText } from "../lib/ipc";
 import { adjustFontSize, getPref, usePref } from "../lib/prefs";
+import { runningFor, untilNextSecond } from "../terminal/blockModel";
 import {
   getBlockChromeSnapshot,
   noteSubmittedCommand,
@@ -25,6 +26,7 @@ import { CaretLayer } from "../terminal/input/caretLayer";
 import {
   acceptEditorKey,
   registerEditorCommands,
+  registerPromptLine,
   type EditorCommand,
 } from "../terminal/input/commands";
 import { textBeforeCursor } from "../terminal/input/cursorRows";
@@ -44,7 +46,6 @@ import {
   type InputMetrics,
 } from "../terminal/input/metrics";
 import {
-  formatElapsed,
   isSecretPrompt,
   panelView,
   type PanelConnection,
@@ -56,8 +57,10 @@ import {
   runStartedAt,
 } from "../terminal/input/runClock";
 import { registerLine, SessionLine, type LineHost } from "../terminal/input/sessionLine";
+import { syntaxColours } from "../terminal/input/syntaxColours";
 import { trackOption, type OptionState } from "../terminal/pure/optionKey";
 import { displaySafe } from "../terminal/pure/displaySafe";
+import { currentPalette, onPaletteChange } from "../terminal/theme";
 import { SessionContextBar } from "./SessionContextBar";
 import "../terminal/input/input.css";
 
@@ -71,8 +74,6 @@ interface PromptPanelProps {
   hostLabel?: string;
   /** State of the link to the host. Not passed: the session is taken to be up. */
   connection?: PanelConnection;
-  /** Home directory of the session's user; the path shows it as `~`. */
-  homeDir?: string;
   meta?: string;
   onPaste?: (text: string) => void;
 }
@@ -135,7 +136,6 @@ export function PromptPanel({
   gitBranch,
   hostLabel,
   connection,
-  homeDir,
   meta,
   onPaste,
 }: PromptPanelProps): React.JSX.Element {
@@ -279,6 +279,7 @@ export function PromptPanel({
       send: (bytes) => void send(bytes),
       paste: pasteIntoSession,
       named: (command) => noteSubmittedCommand(sessionId, command),
+      suggests: () => getPref("inputSuggestions"),
       uncover: (uncovered) => {
         setUncover(uncovered);
         setUncoverLivePrompt(sessionId, uncovered);
@@ -318,7 +319,7 @@ export function PromptPanel({
     const view = lineRef.current?.view;
     if (!view) return;
     setBelow(view.below);
-    surfaceRef.current?.render(view.text, view.caret, view.suggestion);
+    surfaceRef.current?.render(view.text, view.caret, view.suggestion, view.command);
   }
 
   const onPasteRef = useRef(onPaste);
@@ -353,6 +354,10 @@ export function PromptPanel({
     // syncMetrics reads nothing but sessionId.
   }, [sessionId]);
 
+  /** The colours of the parts of the line, from the terminal's theme. */
+  const palette = useSyncExternalStore(onPaletteChange, currentPalette);
+  const syntax = useMemo(() => syntaxColours(palette), [palette]);
+
   /** The editor's textarea has the keyboard: the rail shows it. */
   const [focused, setFocused] = useState(false);
 
@@ -379,6 +384,7 @@ export function PromptPanel({
       setRun(null);
       return;
     }
+    let next: number;
     const tick = () => {
       // The command the tracker has lost sight of is still the one that was
       // being counted: it keeps its start and the name it was last seen under.
@@ -392,10 +398,10 @@ export function PromptPanel({
           : { command, since },
       );
       setNow(at);
+      next = window.setTimeout(tick, untilNextSecond(since, at));
     };
     tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
+    return () => window.clearTimeout(next);
     // A command that starts while another was still shown is shown at once.
   }, [sessionId, busyWithApp, runStarts]);
 
@@ -594,6 +600,14 @@ export function PromptPanel({
     () => registerEditorCommands(sessionId, (command) => editCommandRef.current(command)),
     [sessionId],
   );
+  useEffect(
+    () =>
+      registerPromptLine(
+        sessionId,
+        (text, source) => lineRef.current?.insertText(null, text, source) ?? false,
+      ),
+    [sessionId],
+  );
 
   /** Which Option keys are down, for a setting that gives each of them its own job. */
   const optionRef = useRef<OptionState>({ left: false, right: false });
@@ -733,14 +747,15 @@ export function PromptPanel({
       data-composing={composing ? "true" : undefined}
       data-below={below ? "true" : undefined}
       style={
-        metrics
-          ? ({
-              "--tin-font": metrics.font,
-              "--tin-size": `${metrics.size}px`,
-              "--tin-cell": `${metrics.cell}px`,
-              "--tin-liga": metrics.ligatures,
-            } as React.CSSProperties)
-          : undefined
+        {
+          ...syntax,
+          ...(metrics && {
+            "--tin-font": metrics.font,
+            "--tin-size": `${metrics.size}px`,
+            "--tin-cell": `${metrics.cell}px`,
+            "--tin-liga": metrics.ligatures,
+          }),
+        } as React.CSSProperties
       }
     >
       <div className="tin-body">
@@ -749,7 +764,6 @@ export function PromptPanel({
           gitBranch={gitBranch}
           hostLabel={hostLabel}
           connection={connection}
-          homeDir={homeDir}
           meta={meta}
         />
         <div className="tin-line">
@@ -803,7 +817,7 @@ export function PromptPanel({
               ) : null}
               {run ? (
                 <span className="tin-status-time" role="timer" aria-live="off">
-                  {formatElapsed(now - run.since)}
+                  {runningFor(run.since, now)}
                 </span>
               ) : null}
               <span className="tin-status-end">⌃C stops it</span>

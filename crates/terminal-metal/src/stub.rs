@@ -139,6 +139,19 @@ pub fn is_available() -> bool {
     false
 }
 
+/// There is no native terminal here to reach the clipboard from.
+pub struct SystemClipboard;
+
+impl Clipboard for SystemClipboard {
+    fn read(&self) -> Option<String> {
+        None
+    }
+
+    fn write(&self, _text: &str) -> bool {
+        false
+    }
+}
+
 pub struct NativeTerminalManager;
 
 impl NativeTerminalManager {

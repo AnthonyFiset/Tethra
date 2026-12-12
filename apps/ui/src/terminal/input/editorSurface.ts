@@ -13,6 +13,7 @@
 // are not text yet. So the field is left alone until the composition is over,
 // and nobody else may write to it: it must not have a `value` from React.
 
+import type { LayerText } from "./caretLayer";
 import { editBetween, type LineEdit } from "./lineText";
 
 /** What the text field reports. */
@@ -52,7 +53,7 @@ export type SurfaceArea = Pick<
 
 /** What is drawn over the field. See CaretLayer. */
 export interface SurfaceLayer {
-  draw(shown: { text: string; caret: number | null; suggestion: string }): void;
+  draw(shown: LayerText): void;
   selecting(on: boolean): void;
 }
 
@@ -64,6 +65,7 @@ export class EditorSurface {
   private text = "";
   private caret = 0;
   private suggestion = "";
+  private command = false;
   private active = false;
   /** What the composition takes the place of. */
   private replaced = { start: 0, end: 0 };
@@ -149,11 +151,15 @@ export class EditorSurface {
     return ended && event.keyCode === TAKEN;
   }
 
-  /** Shows `text` with the caret at `caret`, once nothing is being composed. */
-  render(text: string, caret: number, suggestion = ""): void {
+  /**
+   * Shows `text` with the caret at `caret`, once nothing is being composed.
+   * `command`: it is a command line, and its parts are told apart.
+   */
+  render(text: string, caret: number, suggestion = "", command = false): void {
     this.text = text;
     this.caret = caret;
     this.suggestion = suggestion;
+    this.command = command;
     this.paint();
   }
 
@@ -168,7 +174,8 @@ export class EditorSurface {
     if (this.active) return;
     const { area, caret: at } = this;
     const focused = this.focused;
-    this.layer?.draw({ text: this.text, caret: at, suggestion: this.suggestion });
+    const { text, suggestion, command } = this;
+    this.layer?.draw({ text, caret: at, suggestion, command });
     if (area.value !== this.text) {
       area.value = this.text;
       if (focused) area.setSelectionRange(at, at);

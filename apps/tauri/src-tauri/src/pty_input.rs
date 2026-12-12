@@ -15,7 +15,7 @@ use ssh_client_core::ssh::PtyHandle;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::{LocalSessions, Sessions, redacted_error};
+use crate::{LocalSessions, Sessions, redacted_error, shell_line};
 
 const NO_SESSION: &str = "terminal session not found";
 
@@ -30,6 +30,7 @@ pub(crate) async fn write(
     session: Uuid,
     data: Vec<u8>,
 ) -> Result<(), String> {
+    shell_line::typed(session, &data);
     if let Some(written) = ask(remote, session, Request::Write(&data)).await {
         return written.map_err(redacted_error);
     }

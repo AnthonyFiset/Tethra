@@ -34,6 +34,7 @@ import {
   statusText,
   toolsInHeader,
   toolsPlace,
+  untilNextSecond,
   type BlockActionId,
   type BlockDrawing,
   type BlockTool,
@@ -221,6 +222,10 @@ export function heightAt({ edges }: RowFrame, at: number): number {
   const dpr = window.devicePixelRatio || 1;
   return Math.round((edges[row] + (edges[row + 1] - edges[row]) * (at - row)) * dpr) / dpr;
 }
+
+/** How far down a pinned header reaches, for what else stands at the top of a
+ * terminal. */
+const PINNED_HEIGHT = "--block-pinned-h";
 
 const px = (value: number): string => `${Math.round(value * 1000) / 1000}px`;
 
@@ -662,6 +667,10 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   const { terminal } = options;
   const root = new Part(options.root);
   const surface = options.root.parentElement;
+  /** Where the notices stand too. They begin below a pinned header: its right
+   * end has the time and the way back to the start. */
+  const around = surface && new Part(surface);
+  const pinnedTo = (bottom: number): void => around?.style(PINNED_HEIGHT, px(bottom));
   const shown = options.shown ?? (() => isShown(options.root));
   const measure = options.measure ?? (() => measureRows(options.root, terminal));
   const grid = cachedGrid(gridOf(terminal));
@@ -787,10 +796,11 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     // The list comes first: from it, Tab goes on to the toolbar.
     const some = listed.length > 0 || snapshot.choice != null;
     root.hold(some ? list : null, ...boxes, writeBanner(snapshot, frame, view.viewportStart), spoken);
+    pinnedTo(drawings[0]?.sticky ? frame.edges[1] : 0);
     const timed = drawings.find(({ block, cover, sticky }) => block.running && (cover || sticky));
     const startedAt = timed?.block.meta.startedAt;
     if (startedAt != null) {
-      clock = setTimeout(options.request, 1005 - (Math.max(0, now - startedAt) % 1000));
+      clock = setTimeout(options.request, untilNextSecond(startedAt, now));
     }
   }
 
@@ -856,6 +866,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     stopClock();
     const had = root.el.contains(document.activeElement);
     root.hold();
+    pinnedTo(0);
     if (had) options.leave?.();
     ran = null;
     pool.clear();

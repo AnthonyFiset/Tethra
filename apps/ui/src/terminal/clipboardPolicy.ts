@@ -14,6 +14,7 @@
  * - a program can never empty the clipboard.
  */
 
+import { vaultIsLocked } from "../sessions/lockState";
 import type { FeatureContext } from "./features";
 import { decideOsc52, encodeOsc52Reply } from "./pure/osc52";
 import { characterCount, countText, sizeText } from "./pure/sizeText";
@@ -117,6 +118,9 @@ export function installOsc52(ctx: FeatureContext): void {
 
   ctx.onDispose(
     ctx.terminal.parser.registerOscHandler(52, (data) => {
+      // Nobody sees it, and what a program reads or changes then would get past
+      // the lock screen. No notice either: it would tell what runs behind it.
+      if (vaultIsLocked()) return true;
       const decision = decideOsc52(data, ctx.pref("osc52"));
       switch (decision.op) {
         case "write":

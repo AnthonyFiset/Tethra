@@ -19,8 +19,9 @@ import {
   setBlockRerunHandler,
   shellWasLeft,
 } from "../blocks";
-import { chromeViewOf, planChrome } from "../blockModel";
-import { markAgentLaunched } from "../registry";
+import { chromeViewOf, headerMeta, planChrome } from "../blockModel";
+import { deliverPlace, markAgentLaunched } from "../registry";
+import { forgetPlace, setSessionHome } from "../sessionPlace";
 import { outputs, replacedRows, rowText, seenBlocks, statusRails } from "./blockInspect";
 import { RECORDING_KEY } from "./blockRecordingsShell";
 import { openMarkedReplay, type MarkedReplay } from "./blockReplay";
@@ -79,6 +80,23 @@ for (const [line, left] of [
     assert.equal(shellWasLeft(replay.sessionId), left);
   });
 }
+
+test("a directory is shown with ~ in the home of the session's own account, and in no other", async (t) => {
+  const replay = await open(t, RECORDING_KEY);
+  t.after(() => forgetPlace(replay.sessionId));
+  setSessionHome(replay.sessionId, ["/home/rig"]);
+  for (const [path, shown] of [
+    ["/home/rig/proj", "~/proj"],
+    ["/home/other/proj", "/home/other/proj"],
+  ] as const) {
+    deliverPlace(replay.sessionId, { kind: "cwd", host: "rig", path, verified: true });
+    await replay.feed(prompt(RECORDING_KEY));
+    await replay.feed(ran(RECORDING_KEY, "true", "", 0));
+    const { meta } = commands(replay.sessionId).at(-1)!;
+    assert.deepEqual([meta.cwd, meta.shownCwd], [path, shown]);
+    assert.equal(headerMeta(commands(replay.sessionId).at(-1)!, 0).cwd, shown);
+  }
+});
 
 test("a mark that waits for the terminal says why a shell ended before it is applied", async (t) => {
   const replay = await open(t, RECORDING_KEY);

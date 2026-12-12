@@ -16,6 +16,7 @@ import {
   sessionScreenApp,
 } from "../terminal/blocks";
 import { getTerminalInstance, listTerminalSessionIds } from "../terminal/registry";
+import { setSessionHome } from "../terminal/sessionPlace";
 import { SELECTORS } from "./selectors";
 
 /** One block as the block model reports it, without its output text. */
@@ -65,6 +66,8 @@ export interface ReplayHooks {
   state(sessionId: string): ReplayState | null;
   /** What the input box does when a command is submitted. */
   noteCommand(sessionId: string, text: string): void;
+  /** Say which directory is the home of the recorded account. */
+  atHome(sessionId: string, home: string): void;
 }
 
 function readState(sessionId: string): ReplayState | null {
@@ -110,6 +113,7 @@ const hooks: ReplayHooks = {
   terminal: getTerminalInstance,
   state: readState,
   noteCommand: noteSubmittedCommand,
+  atHome: (sessionId, home) => setSessionHome(sessionId, [home]),
 };
 
 export function installReplayHooks(): void {

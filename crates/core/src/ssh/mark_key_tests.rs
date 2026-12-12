@@ -346,3 +346,29 @@ async fn a_host_without_hooks_is_sent_no_key() {
     let commands = server.seen().commands().await;
     assert!(commands.iter().all(|one| !one.contains("MARK_KEY")));
 }
+
+/// The row between two commands is asked for with the shell's start.
+#[tokio::test]
+async fn a_host_is_asked_for_the_empty_row() {
+    for row in [false, true] {
+        let server = TestServer::start().await;
+        let (manager, host_id, _hosts) = server.client_and_hosts().await;
+        for name in [None, Some(NAME)] {
+            let size = PtySize::new(80, 24);
+            let opened = manager.open_pty_spaced(host_id, size, name, row).await;
+            opened.expect("open");
+        }
+        let mut shells = 0;
+        for command in server.seen().commands().await {
+            // Its quotes are written as numbers, and one for tmux stands in
+            // quotes of its own.
+            let plain = command.replace("\\047", "").replace(['\'', '\\'], "");
+            for piece in plain.split("TETHRA_PROMPT_ROW=").skip(1) {
+                let asked = piece.starts_with(if row { '1' } else { '0' });
+                assert!(asked, "{row}: {command}");
+                shells += 1;
+            }
+        }
+        assert!(shells >= 2, "{shells}");
+    }
+}

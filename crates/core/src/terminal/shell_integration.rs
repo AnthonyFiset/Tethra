@@ -830,9 +830,11 @@ mod tests {
             // No erase from the start of the line, no screen clear.
             assert!(!hook.contains(r"\r\033[J"));
             assert!(!hook.contains(r"\033[2J"));
-            // No cleanup chosen by the name of the program that ran.
+            // No cleanup chosen by the name of the program that ran. (A plugin
+            // that draws the list of completions itself is no such program.)
+            let programs = hook.replace("fzf-tab", "");
             for name in ["claude", "nvim", "htop", "lazygit", "fzf"] {
-                assert!(!hook.contains(name), "{name} is named in a hook");
+                assert!(!programs.contains(name), "{name} is named in a hook");
             }
             // The alternate screen is left in one place, and synchronized
             // output is ended in one place: the two sides of the tmux test.

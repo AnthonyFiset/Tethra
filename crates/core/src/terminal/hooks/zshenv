@@ -6,9 +6,10 @@
 # What the app hands to this shell alone. It leaves the environment here,
 # before a file of the user's runs: neither those files nor any program this
 # shell starts get to see it. Of the key's 64 digits the marks use the first
-# 32; anything that is not such a key is none.
+# 32, and what the app asks of the line editor carries the others; anything
+# that is not such a key is none.
 typeset -g +x __tethra_hookfile=${TETHRA_ZSH_HOOK-} __tethra_remove=${TETHRA_HOOK_RM-}
-typeset -g +x __tethra_key=${TETHRA_MARK_KEY-} __tethra_row=${TETHRA_PROMPT_ROW-}
+typeset -g +x __tethra_key=${TETHRA_MARK_KEY-} __tethra_token= __tethra_row=${TETHRA_PROMPT_ROW-}
 if (( ${+TETHRA_USER_ZDOTDIR} )); then
   export ZDOTDIR=$TETHRA_USER_ZDOTDIR
 else
@@ -16,6 +17,7 @@ else
 fi
 unset TETHRA_ZSH_HOOK TETHRA_USER_ZDOTDIR TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW
 if [[ ${#__tethra_key} == 64 && $__tethra_key != *[^0123456789abcdef]* ]]; then
+  __tethra_token=${__tethra_key[33,64]}
   __tethra_key=${__tethra_key[1,32]}
 else
   __tethra_key=
@@ -59,7 +61,7 @@ if [[ -o interactive && -n $__tethra_hookfile ]]; then
     elif [[ -r $hookfile ]]; then
       builtin source "$hookfile"
     fi
-    builtin unset __tethra_key __tethra_row
+    builtin unset __tethra_key __tethra_token __tethra_row
     (( ${+functions[__tethra_precmd]} )) || return ec
     __tethra_precmd
     __tethra_prompt
@@ -71,7 +73,7 @@ if [[ -o interactive && -n $__tethra_hookfile ]]; then
   precmd_functions+=(__tethra_boot)
   zmodload zsh/sched 2>/dev/null && sched +0 __tethra_boot due
 else
-  unset __tethra_hookfile __tethra_remove __tethra_key __tethra_row
+  unset __tethra_hookfile __tethra_remove __tethra_key __tethra_token __tethra_row
 fi
 
 # Last, and at the top level: what it declares has to be global, and zsh has

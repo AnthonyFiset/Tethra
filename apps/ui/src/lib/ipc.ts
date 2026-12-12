@@ -1,6 +1,6 @@
 import { getVersion, setTheme } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen as listenInPage, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   WebviewWindow,
@@ -39,6 +39,7 @@ import type { TerminalEvent } from "./generated/TerminalEvent";
 import type { TerminalEventEnvelope } from "./generated/TerminalEventEnvelope";
 import type { TestProviderResultDto } from "./generated/TestProviderResultDto";
 import type { ToolsProbeDto } from "./generated/ToolsProbeDto";
+import { listenUntilStopped, stopForGood } from "./listening";
 import { getDefaultShell, getLoginShell, getPromptRow } from "./prefs";
 import type { UpdateInfoDto } from "./generated/UpdateInfoDto";
 import type { TransferEvent } from "./generated/TransferEvent";
@@ -102,6 +103,11 @@ export interface HostMutation {
   forwardAgent?: boolean;
   /** Connect with the machine's default SSH keys (~/.ssh/id_*). */
   useDefaultKeys?: boolean;
+}
+
+/** As Tauri's, and the listener can be taken away at any moment. */
+function listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<UnlistenFn> {
+  return listenUntilStopped<{ payload: T }>((each) => listenInPage<T>(event, each), handler);
 }
 
 export function vaultStatus(): Promise<VaultStatusDto> {
@@ -530,6 +536,7 @@ export function openTerminal(
     muxSession: muxSession ?? null,
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
+    promptRow: getPromptRow(),
   });
 }
 
@@ -728,6 +735,17 @@ export function sendTerminalInput(
     }
   });
   return next;
+}
+
+/**
+ * Asks the shell of a session to complete the line at its prompt as Tab does,
+ * or, with `choice`, to put that candidate of its last answer on the line (1 is
+ * the first). The answer comes as the event `lineReport`, `C;…`. False: the
+ * shell cannot be asked, or not at this moment. Then nothing was typed, and Tab
+ * is the key to send.
+ */
+export function completeLine(sessionId: string, choice?: number): Promise<boolean> {
+  return invoke<boolean>("complete_line", { sessionId, choice: choice ?? null });
 }
 
 export function resizeTerminal(
@@ -953,12 +971,14 @@ export function onCurrentWebviewCloseRequested(
   }) => void | Promise<void>,
 ): Promise<UnlistenFn> {
   const win = getCurrentWebviewWindow();
-  return win.onCloseRequested(async (event) => {
-    await handler({
-      preventDefault: () => event.preventDefault(),
-      destroy: () => win.destroy(),
-    });
-  });
+  return win
+    .onCloseRequested(async (event) => {
+      await handler({
+        preventDefault: () => event.preventDefault(),
+        destroy: () => win.destroy(),
+      });
+    })
+    .then((stop) => () => void stopForGood(stop));
 }
 
 export type CreateWebviewWindowOptions = {
@@ -1183,6 +1203,7 @@ export function reopenTerminal(
     muxSession,
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
+    promptRow: getPromptRow(),
     sessionId,
   });
 }
@@ -1307,7 +1328,8 @@ export async function onOsFileDrag(
   // The position is typed as physical pixels. It is that on Windows alone: the
   // web views of macOS and Linux report it in the units of the page.
   const scale = navigator.platform.startsWith("Win") ? window.devicePixelRatio : 1;
-  return getCurrentWebview().onDragDropEvent(({ payload }) => {
+  const view = getCurrentWebview();
+  return listenUntilStopped(view.onDragDropEvent.bind(view), ({ payload }) => {
     if (payload.type === "leave") {
       handler({ type: "leave" });
       return;

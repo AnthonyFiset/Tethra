@@ -26,12 +26,14 @@ import {
   regionText,
   rightPromptAt,
   rowEnd,
+  runningFor,
   screenInput,
   statusText,
   toolsInHeader,
   toolsPlace,
   topOfLines,
   typedLine,
+  untilNextSecond,
   verifyRegion,
   type BlockDrawing,
   type ChromeView,
@@ -803,6 +805,23 @@ test("rows are read from the terminal once, until they may have changed", async 
   assert.equal(reads, 18);
 });
 
+test("the clocks of a running command show the same second, and change together", () => {
+  const started = 10_250;
+  const shows = (ms: number): string => runningFor(started, started + ms);
+  const minute = 60_000;
+  assert.deepEqual(
+    [-5_000, 0, 999, 1_000, 59_999, minute, minute + 4_999, 62 * minute].map(shows),
+    ["0s", "0s", "0s", "1s", "59s", "1m", "1m 4s", "1h 2m"],
+  );
+  // Whenever a clock was drawn, it is drawn again as the next second begins.
+  for (const ms of [0, 1, 500, 999, 1_000, 1_004, 59_990, -3_000]) {
+    const next = ms + untilNextSecond(started, started + ms);
+    if (ms >= 0) assert.notEqual(shows(next), shows(ms), `drawn after ${ms} ms`);
+    assert.ok(next - ms > 0 && next - ms <= 1_005);
+    assert.ok(Math.max(0, next) % 1_000 <= 5, `and not late: ${next}`);
+  }
+});
+
 test("a command's status in words, for its rail", () => {
   const at = (status: BlockChromeEntry["status"], over: Partial<BlockChromeEntry> = {}) =>
     statusText(entry({ status, ...over }), 70_000);
@@ -849,7 +868,7 @@ test("what is said of a copy: what it holds, and what it leaves out", () => {
   );
 });
 
-const WHERE = { cwd: "/home/rig/proj", gitBranch: "main" };
+const WHERE = { cwd: "/home/rig/proj", shownCwd: "~/proj", gitBranch: "main" };
 const AT = formatBlockTime(65_000);
 
 test("a header says how a command ended, where it ran, how long it took and when", () => {
@@ -992,7 +1011,8 @@ test("a header shows as much of a command as the rows it replaces hold", () => {
 });
 
 test("a long path keeps its end, where the directory the shell is in is named", () => {
-  assert.equal(headerPath("/home/rig/proj"), "~/proj");
+  // Whose home it is, the session knows: nothing is guessed from the path.
+  assert.equal(headerPath("/home/rig/proj"), "/home/rig/proj");
   assert.equal(headerPath(undefined), "");
   const deep = "/srv/www/releases/2026-12-10T15-27-04Z/app/services/billing/src";
   // Cut at a separator, so no directory name is shown in part.

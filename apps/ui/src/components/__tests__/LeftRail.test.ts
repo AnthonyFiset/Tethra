@@ -51,9 +51,12 @@ test("a row names the session first, then its program, until the session has end
   t.after(() => disposeTerminal(id));
   scheduleFlushBlockPhases(id, { phase: "outputStart" });
   writeTerminal(id, new TextEncoder().encode("\u001b]2;notes.md - editor\u0007"));
-  await new Promise((done) => setTimeout(done, 500));
-
-  const live = rail({ titleSessionId: id });
+  // A title is told once it has stood for a moment.
+  let live = "";
+  for (let i = 0; i < 200 && !live.includes("notes.md"); i += 1) {
+    await new Promise((done) => setTimeout(done, 50));
+    live = rail({ titleSessionId: id });
+  }
   assert.match(live, /aria-label="Build box, running notes\.md - editor"/);
   assert.ok(live.indexOf(">Build box<") < live.indexOf(">notes.md - editor<"));
 
