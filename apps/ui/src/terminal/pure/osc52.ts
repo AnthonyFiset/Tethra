@@ -63,6 +63,8 @@ export function decideOsc52(data: string, pref: Osc52Pref): Osc52Decision {
       return { op: "writeBlocked", why: "tooLarge", bytes: bytes.length };
     }
     const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    // Decoding drops a byte order mark, which can be all there was.
+    if (text === "") return { op: "ignore", why: "empty" };
     return { op: "write", selection, text, bytes: bytes.length };
   } catch {
     return { op: "writeBlocked", why: "notBase64", bytes: approx };

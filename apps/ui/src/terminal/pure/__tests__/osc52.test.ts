@@ -42,6 +42,7 @@ test("OSC 52 policy: reads need the read setting, writes are bounded, a program 
   assert.equal(decideOsc52("garbage", "write").op, "ignore");
   // "Clear the clipboard" is not carried out.
   assert.deepEqual(decideOsc52("c;", "write"), { op: "ignore", why: "empty" });
+  assert.deepEqual(decideOsc52(`c;${b64("\ufeff")}`, "write"), { op: "ignore", why: "empty" });
   assert.equal(decideOsc52("zz;?", "readWrite").op, "ignore");
 });
 

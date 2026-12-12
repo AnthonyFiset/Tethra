@@ -146,6 +146,8 @@ test("a program cannot empty the clipboard", async (t) => {
   await output(t, terminal, `${ESC}]52;c;${BEL}`);
   await output(t, terminal, `${ESC}]52;c;!${BEL}`);
   await output(t, terminal, `${ESC}]52;c;not base64 at all${BEL}`);
+  // A byte order mark is dropped when text is decoded, and here it is all there is.
+  await output(t, terminal, `${ESC}]52;c;${b64("\ufeff")}${BEL}`);
   assert.deepEqual(clipboard.writes, []);
   assert.equal(clipboard.text, "what the user copied");
   assert.deepEqual(shown(sessionId), []);
