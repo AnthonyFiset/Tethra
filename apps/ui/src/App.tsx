@@ -538,7 +538,7 @@ function Workspace({
   // Terminals that have just reattached to a tmux session and do not know yet
   // what their pane is doing.
   const reattachSeeds = useRef(new Map<string, ReattachSeeding>());
-  /** Terminals that go on with a new connection and are being brought up to date. */
+  /** Terminals that go on with a new connection. What it brings goes through here for as long as it lasts. */
   const reconnects = useRef(new Map<string, Reconnecting>());
   /** When each session's shell was first seen. Another one is younger than that. */
   const shellsSince = useRef(new Map<string, number>());
@@ -769,6 +769,8 @@ function Workspace({
     };
   }, [status.unlocked]);
 
+  /** Terminals on hosts that showed their newest rows when the vault was locked. */
+  const atBottomAtLock = useRef(new Set<string>());
   /** Sizes that a shell behind the lock screen could not be told. */
   const sizesAtLock = useRef(new Map<string, { cols: number; rows: number }>());
 
@@ -1140,6 +1142,7 @@ function Workspace({
     };
 
     if (inPlace) reconnects.current.set(sessionId, inPlace(handle));
+    else reconnects.current.delete(sessionId);
     store.events.listen(sessionId, (event) => {
       if (!ready) {
         pending.push(event);
@@ -1987,6 +1990,7 @@ function Workspace({
         reconnectInPlace(sessionId, {
           shellSince: shellsSince.current.get(sessionId) ?? Date.now(),
           size,
+          atBottom: atBottomAtLock.current.delete(sessionId),
           deliver,
           isLive: () => isLive(sessionId),
           onNewShell: (inView) => {
@@ -1995,7 +1999,6 @@ function Workspace({
           },
           onChanged: noLongerWaits,
           onMissed: (missed) => offerMissedOutput(sessionId, missed),
-          onSettled: () => reconnects.current.delete(sessionId),
         }),
       );
       return;
@@ -2083,9 +2086,11 @@ function Workspace({
     if (!store.getState().panes[pane.id]) paneSizes.current.delete(pane.id);
     reattachSeeds.current.get(sessionId)?.cancel();
     reconnects.current.get(sessionId)?.cancel();
+    reconnects.current.delete(sessionId);
     shellsSince.current.delete(sessionId);
     neverDrawn.current.delete(sessionId);
     sizesAtLock.current.delete(sessionId);
+    atBottomAtLock.current.delete(sessionId);
     setMissedOutput((current) => (current?.sessionId === sessionId ? undefined : current));
     transcripts.current.delete(sessionId);
     lastExitCodes.current.delete(sessionId);
@@ -2103,7 +2108,14 @@ function Workspace({
 
   ports.current = {
     // The backend stops a host's tunnels with its last terminal.
-    over: ({ sessionId }) => sessionId && forgetTunnels(sessionId),
+    over: ({ sessionId, status: { s } }) => {
+      if (!sessionId) return;
+      const view = getTerminalInstance(sessionId)?.buffer.active;
+      if (s === "paused" && view && view.viewportY === view.baseY) atBottomAtLock.current.add(sessionId);
+      forgetTunnels(sessionId);
+      // A lock can come before the old screen has made room for the new one.
+      reconnects.current.get(sessionId)?.cancel();
+    },
     open: openSession,
     show: showSession,
     shown: sessionShown,

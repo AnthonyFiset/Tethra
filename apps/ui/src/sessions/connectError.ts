@@ -35,6 +35,11 @@ export function sessionIsGone(reason: unknown): boolean {
   return /^(Error:\s*)?E_GONE\b/.test(words(reason));
 }
 
+/** True when the vault was locked, and so nobody has asked the host. */
+export function refusedByLock(reason: unknown): boolean {
+  return /^(Error:\s*)?(E_LOCKED\b|vault is locked$)/i.test(words(reason));
+}
+
 /** True when only the user can do something about it, so nothing is tried again by itself. */
 export function connectErrorIsPermanent(reason: unknown): boolean {
   const text = words(reason).replace(/^Error:\s*/, "");

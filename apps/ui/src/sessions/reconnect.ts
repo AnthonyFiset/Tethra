@@ -77,6 +77,8 @@ export interface ReconnectOptions {
   onMissed?: (missed: MissedOutput) => void;
   /** The screen is not the one that was left, or nobody could compare the two. */
   onChanged?: () => void;
+  /** The pane showed the newest rows when it was left, and nobody can have scrolled since. */
+  atBottom?: boolean;
   /** Another shell answers. `inView`: the line that says so stays on the screen. */
   onNewShell?: (inView: boolean) => void;
   onSettled?: () => void;
@@ -239,7 +241,11 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
   /** The new connection is over as well, and not by accident. */
   let ended = false;
   let over = false;
+  /** Nobody wants this connection any more, and it may go on for a moment. */
+  let cancelled = false;
   let settledAt = 0;
+  /** tmux may still draw the screen once more. */
+  let drawsAgain = true;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
 
@@ -349,6 +355,9 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     const undrawn = host === "noTmux" && !wipes(held);
     const plan = planResync({ before, now, was, is, newShell, undrawn, resized, mark });
 
+    // Its size has changed behind the lock screen and back. The view can stand
+    // some rows higher after that, and would stay there.
+    if (options.atBottom) terminal.scrollToBottom();
     makeRoom(terminal, plan);
     const drawn = plan.divider === null ? keepRowsOnClear(terminal) : () => undefined;
     if (newShell) options.onNewShell?.(plan.row !== undefined);
@@ -389,7 +398,13 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
 
   return {
     take(event) {
-      if (over) return deliver(clock() - settledAt < DRAWS_AGAIN_MS ? drawnOnceMore(event) : event);
+      if (cancelled && (event.kind === "data" || event.kind === "block")) return;
+      if (over) {
+        // Another command draws its own screen, and tmux hands that on in the same way.
+        if (event.kind === "block" && event.phase === "outputStart") drawsAgain = false;
+        drawsAgain &&= clock() - settledAt < DRAWS_AGAIN_MS;
+        return deliver(drawsAgain ? drawnOnceMore(event) : event);
+      }
       held.push(event);
       if (event.kind === "closed") {
         // It was gone again before the screen was whole, or a lock has closed
@@ -432,6 +447,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     },
     cancel() {
       if (over) return;
+      cancelled = true;
       letGo(() => false);
       settle();
     },

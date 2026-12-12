@@ -241,7 +241,7 @@ export function TerminalNotices({
         "pointer-events-none absolute z-30 @container flex flex-col items-end gap-1.5",
         // Below the find bar, the rows share its right edge. They stand below
         // a pinned header as well (blockChrome.ts says how far it reaches).
-        findOpen ? "inset-x-2 top-13" : "inset-x-3 top-[calc(var(--block-pinned-h,0px)+0.5rem)]",
+        findOpen ? "inset-x-2 top-13" : "inset-x-3 top-2 mt-(--block-pinned-h)",
       )}
     >
       {visible &&

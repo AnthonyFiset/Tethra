@@ -9,7 +9,7 @@
  * Everything that reaches a terminal or the backend goes through the ports,
  * so the rules here run without either.
  */
-import { connectErrorIsPermanent, connectErrorText } from "./connectError";
+import { connectErrorIsPermanent, connectErrorText, refusedByLock } from "./connectError";
 import { SessionEvents } from "./sessionEvents";
 import {
   type CloseVerdict,
@@ -291,6 +291,7 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
         at: this.#now(),
         error: connectErrorText(reason),
         permanent: connectErrorIsPermanent(reason),
+        behindLock: refusedByLock(reason),
       });
       return;
     } finally {

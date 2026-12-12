@@ -58,6 +58,8 @@ export type PaneStatus =
       /** True: another attempt only when the user asks for one. */
       permanent: boolean;
       attempts: number;
+      /** The vault was locked, and this window had not heard of it yet. */
+      behindLock?: true;
     };
 
 export interface Pane {
@@ -191,6 +193,8 @@ export type WorkspaceAction =
       error: string;
       /** Asking again the same way cannot help. */
       permanent?: boolean;
+      /** The vault is locked: nobody has asked the host. */
+      behindLock?: boolean;
     }
   /** The output of a session ended. No `end`: whoever reports it cannot say why. */
   | {
@@ -346,7 +350,13 @@ function paused(ws: WorkspaceState): WorkspaceState {
   let next = ws;
   for (const pane of Object.values(ws.panes)) {
     const { s } = pane.status;
-    const waits = s === "connecting" || s === "waiting" || (s === "connected" && pane.kind !== "local");
+    const waits =
+      s === "connecting" ||
+      s === "waiting" ||
+      (s === "connected" && pane.kind !== "local") ||
+      // Its attempt was what the lock met first, and is answered before the
+      // window is told.
+      (pane.status.s === "failed" && pane.status.behindLock);
     if (waits) next = withStatus(next, pane, { s: "paused" });
   }
   return next;
@@ -770,6 +780,7 @@ function changed(ws: WorkspaceState, action: WorkspaceAction): WorkspaceState {
           error: action.error,
           permanent: Boolean(action.permanent),
           attempts: attempt,
+          ...(action.behindLock ? { behindLock: true } : {}),
         });
       }
       return waitOrGiveUp(ws, pane, attempt, action.at, action.error);

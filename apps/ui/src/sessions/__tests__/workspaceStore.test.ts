@@ -253,6 +253,29 @@ test("after the unlock a pane gets its session back in the terminal it has", asy
   assert.deepEqual([...win.terminals], [a]);
 });
 
+test("an attempt that was refused because of a lock goes on after the unlock", async (t) => {
+  // The vault locks itself when a retry asks for it after a night, and that
+  // retry is told so before the window is.
+  const win = aWindow(t);
+  for (const id of ["a", "new", "wrong"]) win.openTab(id);
+  const a = await win.last("a").answer();
+  win.end(a, LOST);
+  await win.pass(BACKOFF_MS[0]);
+  await win.last("a").refuse("vault is locked");
+  await win.last("new").refuse("E_LOCKED: vault is locked");
+  await win.last("wrong").refuse("E_AUTH: authentication failed");
+  const asked = win.asked.length;
+  win.store.dispatch({ t: "lock" });
+  await win.pass(3_600_000);
+  const states = (): string[] => ["a", "new", "wrong"].map((id) => win.store.getState().panes[id].status.s);
+  assert.deepEqual(states(), ["paused", "paused", "failed"]);
+  assert.equal(win.asked.length, asked);
+  win.store.dispatch({ t: "unlock" });
+  assert.deepEqual(states(), ["connecting", "connecting", "failed"]);
+  assert.equal(win.last("a").pane.sessionId, a);
+  assert.deepEqual(win.last("a").pane.status, { s: "connecting", attempt: 1 }, "one that fails is tried again");
+});
+
 test("an attempt from before a lock is over before the next one begins", async (t) => {
   const win = aWindow(t);
   win.openTab("a");

@@ -61,6 +61,7 @@ interface Host {
   query?: () => Promise<PaneStateDto>;
   age?: number | null;
   isLive?: () => boolean;
+  atBottom?: boolean;
 }
 
 let opened = 0;
@@ -104,6 +105,7 @@ async function cutOff(recording: CutRecording, host: Host = {}): Promise<Back & 
       else said.push(event.kind);
     },
     isLive: host.isLive ?? (() => true),
+    atBottom: host.atBottom,
     query: host.query ?? (() => Promise.resolve(pane)),
     onMissed: () => said.push("missed"),
     onNewShell: (inView) => said.push(inView ? "new shell, in view" : "new shell"),
@@ -282,6 +284,26 @@ test("the header of a command that still runs stays at the top after its output 
   back.connection.take(data("\u001b[H"));
   await print();
   assert.equal(pinned(), undefined);
+  back.replay.close();
+});
+
+test("a program that is started right after a reconnect has the screen to itself", async () => {
+  // tmux draws it in the very way in which it draws a screen once more, and
+  // the name of this one does not say that it takes the screen.
+  const back = await reconnected(cut.TUIBEFORE);
+  const [, start = ""] = cut.TUIBEFORE.steps.find(([, output]) => output.includes("cmdline_url=less")) ?? [];
+  assert.match(start, /\u001b\[1;14r\u001b\[14;1H\u001b\[\?25l\u001b\[H/);
+  const { key, after } = cut.TUIBEFORE;
+  for (const [keys, output] of [...after, ["show", start.replaceAll("less", "show")]]) {
+    if (keys !== "") noteUserInput(back.id);
+    for (const event of eventsOf(output, key)) back.connection.take(event);
+    await back.parsed();
+  }
+  assert.match(rowText(back.replay.terminal, back.replay.terminal.buffer.active.baseY), /^num /);
+  const view = chromeViewOf(back.replay.terminal, sessionFullScreen(back.id));
+  const snapshot = getBlockChromeView(back.id, view.viewportStart, view.viewportEnd);
+  const drawn = snapshot ? drawingsOf(view, snapshot, 8, true).map(({ block }) => block.commandText) : [];
+  assert.ok(!drawn.includes("show nums"), "no header lies over its first row");
   back.replay.close();
 });
 
@@ -551,11 +573,31 @@ test("after a lock or a closed pane nothing of the new connection is shown", asy
       for (let i = 0; i < 20; i++) await Promise.resolve();
     }
     back.connection.cancel();
+    // It is closed a moment later, and tmux goes on until then.
+    back.connection.take(data("\x1b[H\x1b[2Jdrawn after the lock"));
+    back.connection.take({ kind: "block", phase: "promptStart", exit_code: null, command: null, integration: null });
+    back.connection.take({ kind: "closed", end: { kind: "closed" } });
     answer(said);
     await new Promise((resolve) => setTimeout(resolve, 30));
     await back.parsed();
     assert.deepEqual(back.rows(), back.before, when);
-    assert.deepEqual(back.said, [], when);
+    assert.deepEqual(back.said, ["closed"], when);
+    back.replay.close();
+  }
+});
+
+test("a view that has slipped behind the lock screen shows the newest rows again", async () => {
+  for (const atBottom of [true, false]) {
+    const back = await cutOff(cut.MUCH, { atBottom });
+    const { terminal } = back.replay;
+    const { active } = terminal.buffer;
+    terminal.scrollLines(-1);
+    assert.equal(active.baseY - active.viewportY, 1);
+    for (const event of eventsOf(cut.MUCH.drawn, cut.MUCH.key)) back.connection.take(event);
+    await back.done;
+    await back.parsed();
+    // Who has scrolled up to read is not disturbed.
+    assert.equal(active.viewportY === active.baseY, atBottom);
     back.replay.close();
   }
 });
