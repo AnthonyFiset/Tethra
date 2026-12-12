@@ -144,14 +144,20 @@ mod probe {
     /// Key codes: the place of a key on the keyboard.
     const KEY_V: u16 = 9;
     const KEY_X: u16 = 7;
+    const KEY_PERIOD: u16 = 47;
 
     /// Presses a key in `window` and hands it out as AppKit does: with
     /// Command held it is offered to the window's views, and goes on to the
     /// menu bar when none of them takes it. Any other key goes to the first
     /// responder. True when a view took it.
     fn press(window: usize, held: usize, key: u16, types: &str) -> bool {
+        press_on_layout(window, held, key, types, types)
+    }
+
+    /// The same for a key that types `alone` when nothing is held with it.
+    fn press_on_layout(window: usize, held: usize, key: u16, types: &str, alone: &str) -> bool {
         let window = window as *mut AnyObject;
-        let types = NSString::from_str(types);
+        let (types, alone) = (NSString::from_str(types), NSString::from_str(alone));
         unsafe {
             let number: isize = msg_send![window, windowNumber];
             let event: *mut AnyObject = msg_send![
@@ -163,7 +169,7 @@ mod probe {
                 windowNumber: number,
                 context: std::ptr::null_mut::<AnyObject>(),
                 characters: &*types,
-                charactersIgnoringModifiers: &*types,
+                charactersIgnoringModifiers: &*alone,
                 isARepeat: false,
                 keyCode: key
             ];
@@ -1345,6 +1351,30 @@ mod probe {
                 format!(
                     "Command-V was taken by the view: {taken}; with a key right behind it, what \
                      was written: {in_turn:?}; the app was asked for {no_action:?}"
+                ),
+            );
+
+            // Which key it is depends on the layout, and what counts is what
+            // the key types with Command held. Alone the same key can type
+            // another letter, and another key a "v".
+            let mut layouts = Vec::new();
+            for (layout, key, types, alone, pastes) in [
+                ("Russian", KEY_V, "v", "\u{43c}", true),
+                ("Greek", KEY_V, "v", "\u{3c9}", true),
+                ("Dvorak – QWERTY ⌘", KEY_V, "v", "k", true),
+                ("Dvorak – QWERTY ⌘", KEY_PERIOD, ".", "v", false),
+            ] {
+                let taken = press_on_layout(self.window, COMMAND, key, types, alone);
+                let written = desk.take_input();
+                let right = taken == pastes && written.len() == usize::from(pastes);
+                layouts.push((right, layout, types, alone, taken, written));
+            }
+            self.check(
+                "paste/on-other-layouts",
+                layouts.iter().all(|(right, ..)| *right),
+                format!(
+                    "right, layout, what the key types with Command and alone, taken, what was \
+                     written: {layouts:?}"
                 ),
             );
 

@@ -386,7 +386,13 @@ define_class!(
                 // ⌘V: a paste that is sent from here has its place before a key
                 // typed right behind it. One the user has to be asked or told
                 // about goes on to the menu bar, which has the app see to it.
-                if lower == "v" && !shift {
+                //
+                // The key is the one that types a "v" while Command is held.
+                // Many layouts turn to Latin letters then: alone the same key
+                // types another letter on a Cyrillic, Greek or Arabic one, and
+                // on "Dvorak – QWERTY ⌘" the one that types a "v" is elsewhere.
+                let with_command = event.characters().map(|s| s.to_string());
+                if with_command.is_some_and(|s| s.eq_ignore_ascii_case("v")) && !shift {
                     let pasted = self.paste_clipboard();
                     return Bool::new(matches!(pasted, PasteOutcome::Sent { .. }));
                 }
