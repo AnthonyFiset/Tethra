@@ -528,6 +528,20 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     assert.ok(isAlive(innocent));
   });
 
+  test("down does not end the session that it is called in", (t) => {
+    const host = up(t);
+    const down = `bash ${SCRIPT} down --dir ${host.dir} 2>&1; echo "code $?"`;
+    const refused = /^host-rig: this is a session of the rig: .+\ncode 1\n$/;
+    assert.match(ask(host, host.port, down), refused);
+    // Nor the tmux server that it is called in.
+    const inTmux = `tmux -L tethra new-session -d -s one '(${down}) >said; tmux -L tethra wait-for -S done'; tmux -L tethra wait-for done`;
+    ask(host, host.port, inTmux);
+    assert.match(readFileSync(path.join(host.dir, "home", "said"), "utf8"), refused);
+    // The rig is as it was.
+    assert.equal(ask(host, host.port, "echo in"), "in\n");
+    assert.equal(rig(["down", "--dir", host.dir]).code, 0);
+  });
+
   test("down goes on to its end when it is interrupted", async (t) => {
     const host = up(t);
     // A program that does not end when it is asked to, but takes note of it:

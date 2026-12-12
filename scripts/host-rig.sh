@@ -275,6 +275,8 @@ known() { [[ ! -f "$dir/env" ]] || sed -n "s/^export $1='\\(.*\\)'\$/\\1/p" "$di
 # Ends everything that came from the rig and deletes its directory.
 take_down() {
   local pid programs strays looks ended=0
+  # It would end itself halfway.
+  [[ "${HOME-}" != "$dir/home" ]] || die "this is a session of the rig: call it outside of $dir"
   # Another Ctrl-C would leave the rest of it, and less to find that by.
   trap '' INT TERM HUP
   # Programs started from here would otherwise count as working in the rig.
