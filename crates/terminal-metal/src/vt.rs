@@ -343,6 +343,13 @@ pub struct RenderSnapshot {
     pub alt_screen: bool,
 }
 
+/// How far the history goes back and how far up in it the view is, in lines.
+#[derive(Clone, Copy, Default)]
+struct View {
+    history: usize,
+    offset: usize,
+}
+
 /// Complete per-session VT state machine.
 pub struct TerminalEngine {
     term: Term<TethraEventProxy>,
@@ -355,6 +362,9 @@ pub struct TerminalEngine {
     cursor_pref: CursorStylePref,
     /// When the DEC 2026 frame began that the parser is holding back.
     frame_since: Option<Instant>,
+    /// While the alternate screen is there, how the main one was looked at when
+    /// it went. See [`TerminalEngine::keeping_the_view`].
+    main_view: View,
     /// Active search state.
     search_query: String,
     search_case_sensitive: bool,
@@ -414,6 +424,7 @@ impl TerminalEngine {
             palette: TerminalPalette::default(),
             cursor_pref: CursorStylePref::Bar,
             frame_since: None,
+            main_view: View::default(),
             search_query: String::new(),
             search_case_sensitive: false,
             search_matches: Vec::new(),
@@ -546,20 +557,38 @@ impl TerminalEngine {
     /// a part of the screen that begins below the first row, no line does, and
     /// the view would creep up and in the end beyond the first line there is.
     ///
+    /// A program can do so and go to the alternate screen in one step. That one
+    /// has no history and hides the other, so the view is put back once the
+    /// program has left it.
+    ///
     /// A history that is full does not tell how many lines have come, and the
     /// view goes where alacritty moves it.
     fn keeping_the_view(&mut self, step: impl FnOnce(&mut Processor, &mut Term<TethraEventProxy>)) {
-        let history_and_offset = |term: &Term<TethraEventProxy>| {
-            let grid = term.grid();
-            (grid.history_size(), grid.display_offset())
+        let before = if self.in_alt_screen() {
+            self.main_view
+        } else {
+            self.view()
         };
-        let (history_before, offset_before) = history_and_offset(&self.term);
         step(&mut self.processor, &mut self.term);
-        let (history, offset) = history_and_offset(&self.term);
-        let stays = offset_before + history.saturating_sub(history_before);
+        if self.in_alt_screen() {
+            self.main_view = before;
+            return;
+        }
+        let View { history, offset } = self.view();
+        // It gets shorter too: a window that grows under the alternate screen
+        // takes lines back out of it.
+        let stays = (before.offset + history).saturating_sub(before.history);
         if offset > stays && history < self.most_history {
             let back = i32::try_from(offset - stays).unwrap_or(i32::MAX);
             self.term.scroll_display(Scroll::Delta(-back));
+        }
+    }
+
+    fn view(&self) -> View {
+        let grid = self.term.grid();
+        View {
+            history: grid.history_size(),
+            offset: grid.display_offset(),
         }
     }
 
@@ -665,8 +694,9 @@ impl TerminalEngine {
         let mut changed = self.release_frame();
         self.prefilter.end_redraw();
         if self.in_alt_screen() {
-            self.processor
-                .advance(&mut self.term, b"\x1b[?1049l\x1b[?25h");
+            self.keeping_the_view(|processor, term| {
+                processor.advance(term, b"\x1b[?1049l\x1b[?25h");
+            });
             changed = true;
         }
         // Whatever the mode is now: only a request read after this prompt
@@ -2593,15 +2623,17 @@ mod tests {
         assert_eq!(seen(&engine), [true, false, true, true]);
     }
 
+    /// The text at the top of the view.
+    fn first_row(engine: &TerminalEngine) -> String {
+        let cells = engine.snapshot(true, true).cells;
+        let row: String = cells.iter().filter(|c| c.row == 0).map(|c| c.ch).collect();
+        row.trim_end().to_string()
+    }
+
     /// Whoever reads back in the history sees the same text until they scroll,
     /// whatever part of the screen a program scrolls meanwhile.
     #[test]
     fn a_view_that_is_scrolled_up_stays_with_its_text() {
-        let first_row = |engine: &TerminalEngine| {
-            let cells = engine.snapshot(true, true).cells;
-            let row: String = cells.iter().filter(|c| c.row == 0).map(|c| c.ch).collect();
-            row.trim_end().to_string()
-        };
         for (what, start, again) in [
             ("lines on the whole screen", "\x1b[8H", "\r\nbody"),
             ("lines below a header", "\x1b[2;8r\x1b[8H", "\r\nbody"),
@@ -2641,6 +2673,50 @@ mod tests {
         for _ in 0..200 {
             engine.feed(b"body\r\n");
             assert_eq!(first_row(&engine), "line 673");
+        }
+    }
+
+    /// The same when the alternate screen hides the view before it could be put
+    /// back. What was scrolled comes to light when the program has left it.
+    #[test]
+    fn a_view_that_is_scrolled_up_stays_behind_the_alternate_screen() {
+        let scrolled = [&b"\x1b[3;8r\x1b[8H"[..], &b"\n".repeat(200)].concat();
+        let scrolled = scrolled.as_slice();
+        let (there, back) = (&b"\x1b[?1049hpager"[..], &b"\x1b[r\x1b[?1049l"[..]);
+        let in_the_history = |reads: &[&[&[u8]]]| {
+            let mut engine = TerminalEngine::new(30, 8, 10_000);
+            for i in 0..100 {
+                engine.feed(format!("line {i}\r\n").as_bytes());
+            }
+            engine.scroll_display(20);
+            for read in reads {
+                engine.feed(&read.concat());
+            }
+            engine
+        };
+        for (what, reads) in [
+            ("on the way there", &[&[scrolled, there][..], &[back]][..]),
+            ("on the way back", &[&[there], &[back, scrolled]]),
+            ("on both, all in one", &[&[scrolled, there, back, scrolled]]),
+            (
+                "in a frame",
+                &[&[b"\x1b[?2026h", scrolled, there, b"\x1b[?2026l"], &[back]],
+            ),
+            (
+                "in a frame nobody ends",
+                &[&[b"\x1b[?2026h", scrolled, there]],
+            ),
+        ] {
+            let mut engine = in_the_history(reads);
+            let _ = engine.on_shell_mark(&ShellMark::CommandEnd { exit_code: None });
+            assert_eq!(first_row(&engine), "line 73", "{what}");
+        }
+        // The window gets smaller or larger while the other screen is there.
+        for rows in [5, 12] {
+            let mut engine = in_the_history(&[&[scrolled, there]]);
+            engine.resize(30, rows);
+            engine.feed(back);
+            assert_eq!(first_row(&engine), "line 73", "{rows} rows");
         }
     }
 }
