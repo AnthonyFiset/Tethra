@@ -1,91 +1,156 @@
-//! Local shell wrapper that injects OSC 133 / OSC 7 integration without
-//! editing user dotfiles.
+//! Starts a shell of this machine with the app's hook in it, and otherwise as
+//! the system's own terminal would. What the shell is told to do comes from
+//! the core (`local_shell_plan`); here are the parts that need this machine:
+//! its environment, and a directory to put the start-up files into.
 
+use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 use platform::ShellSpec;
-use ssh_client_core::terminal::{BASH_INTEGRATION, ZSH_INTEGRATION};
+use ssh_client_core::terminal::{HookShell, LocalShellPlan, local_shell_plan};
+use uuid::Uuid;
 
-/// Wrap a local [`ShellSpec`] so the interactive shell loads Tethra integration.
-/// On I/O failure, returns the original spec unchanged.
+/// Wrap a local [`ShellSpec`] so that the shell loads the app's hook.
+///
+/// A shell without a hook (`sh`, `fish`) is started as asked, and so is any
+/// shell whose start-up files cannot be written: it then reports no commands,
+/// and nothing else is missing.
 pub fn wrap_local_shell(spec: ShellSpec) -> ShellSpec {
-    match wrap_inner(&spec) {
-        Ok(wrapped) => wrapped,
-        Err(_) => spec,
+    let home = platform_desktop::home_dir().ok();
+    wrap(spec, home.as_deref(), &|name| std::env::var_os(name))
+}
+
+/// `inherited` is what the shell would find in its environment, were it not
+/// for `spec.env`.
+fn wrap(
+    mut spec: ShellSpec,
+    home: Option<&Path>,
+    inherited: &dyn Fn(&str) -> Option<OsString>,
+) -> ShellSpec {
+    add_to_environment(&mut spec.env, inherited);
+    let Some(shell) = hook_shell(&spec.program) else {
+        return spec;
+    };
+    match prepare(shell, &spec, home, inherited) {
+        Ok(plan) => {
+            spec.args = plan.args;
+            spec.env.extend(plan.env);
+        }
+        Err(error) => tracing::warn!(%error, "the shell starts without its hook"),
+    }
+    spec
+}
+
+/// The shell `program` is, if there is a hook for it.
+fn hook_shell(program: &Path) -> Option<HookShell> {
+    let name = program.file_name()?.to_str()?.to_ascii_lowercase();
+    if name.contains("zsh") {
+        Some(HookShell::Zsh)
+    } else if name.contains("bash") {
+        Some(HookShell::Bash)
+    } else {
+        None
     }
 }
 
-fn wrap_inner(spec: &ShellSpec) -> std::io::Result<ShellSpec> {
-    let name = spec
-        .program
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+/// Make the plan for `shell` and write its files.
+fn prepare(
+    shell: HookShell,
+    spec: &ShellSpec,
+    home: Option<&Path>,
+    inherited: &dyn Fn(&str) -> Option<OsString>,
+) -> io::Result<LocalShellPlan> {
+    let home = home.ok_or_else(|| io::Error::other("no home directory"))?;
+    let app_dir = home.join(".tethra");
+    let dir = app_dir.join("shell");
 
-    let mut env = spec.env.clone();
-    if !env.iter().any(|(k, _)| k == "COLORTERM") {
+    let zdotdir = variable(&spec.env, inherited, "ZDOTDIR")
+        .filter(|value| !is_start_up_directory(Path::new(value), &dir))
+        .map(text)
+        .transpose()?;
+    let login = spec.args.iter().any(|arg| arg == "-l" || arg == "--login");
+    let dir_text = text(dir.clone().into_os_string())?;
+    let plan = local_shell_plan(shell, &dir_text, zdotdir.as_deref(), login);
+
+    private_directory(&app_dir, OpenToOthers::Close)?;
+    private_directory(&dir, OpenToOthers::Refuse)?;
+    for (name, content) in &plan.files {
+        private_file(&dir, name, content)?;
+    }
+    Ok(plan)
+}
+
+/// Whether `path` is a directory of start-up files the app made: the one it
+/// uses, or the one releases up to 0.5.1 made. Those left it in `ZDOTDIR`, so
+/// an app started from one of their tabs has it from there.
+fn is_start_up_directory(path: &Path, dir: &Path) -> bool {
+    path == dir || path.ends_with("tethra-shell-integration/zdot")
+}
+
+/// A shell's environment is made of strings here.
+fn text(value: OsString) -> io::Result<String> {
+    value
+        .into_string()
+        .map_err(|_| io::Error::other("a path is not valid Unicode"))
+}
+
+/// What the shell will find under `name`.
+fn variable(
+    env: &[(String, String)],
+    inherited: &dyn Fn(&str) -> Option<OsString>,
+    name: &str,
+) -> Option<OsString> {
+    let own = env.iter().rev().find(|(key, _)| key == name);
+    own.map(|(_, value)| value.into())
+        .or_else(|| inherited(name))
+}
+
+/// What every shell is told, with a hook or without.
+fn add_to_environment(
+    env: &mut Vec<(String, String)>,
+    inherited: &dyn Fn(&str) -> Option<OsString>,
+) {
+    if !env.iter().any(|(key, _)| key == "COLORTERM") {
         env.push(("COLORTERM".into(), "truecolor".into()));
     }
-    // GUI apps on macOS often start with a minimal PATH; prepend Homebrew so
-    // detect/install helpers and child shells see the same tools as Terminal.app.
-    prepend_common_path(&mut env);
-
-    if name.contains("zsh") {
-        let dir = write_zsh_zdotdir()?;
-        env.push(("ZDOTDIR".into(), dir.to_string_lossy().into_owned()));
-        // Always login+interactive so ~/.zprofile (Homebrew) loads.
-        let args = vec!["-l".into(), "-i".into()];
-        return Ok(ShellSpec {
-            program: spec.program.clone(),
-            args,
-            cwd: spec.cwd.clone(),
-            env,
-        });
-    }
-
-    if name.contains("bash") || name == "sh" {
-        let rcfile = write_bash_rcfile()?;
-        let args = vec![
-            "--rcfile".into(),
-            rcfile.to_string_lossy().into_owned(),
-            "-i".into(),
-        ];
-        let program = if name == "sh" {
-            PathBuf::from("bash")
+    // An app that was started from another terminal inherits that one's name,
+    // and start-up files act on it: macOS has some for Terminal.app alone.
+    env.push(("TERM_PROGRAM".into(), "Tethra".into()));
+    env.push((
+        "TERM_PROGRAM_VERSION".into(),
+        env!("CARGO_PKG_VERSION").into(),
+    ));
+    // An app started from the Dock inherits no locale, and without one a
+    // program takes every letter outside ASCII for a byte it cannot print.
+    let has_locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .any(|name| variable(env, inherited, name).is_some_and(|value| !value.is_empty()));
+    if cfg!(unix) && !has_locale {
+        let locale = if cfg!(target_os = "macos") {
+            "en_US.UTF-8"
         } else {
-            spec.program.clone()
+            "C.UTF-8"
         };
-        return Ok(ShellSpec {
-            program,
-            args,
-            cwd: spec.cwd.clone(),
-            env,
-        });
+        env.push(("LANG".into(), locale.into()));
     }
-
-    Ok(ShellSpec {
-        program: spec.program.clone(),
-        args: spec.args.clone(),
-        cwd: spec.cwd.clone(),
-        env,
-    })
+    // Its PATH is minimal as well: prepend Homebrew, so that detect/install
+    // helpers and child shells see the same tools as in Terminal.app.
+    prepend_common_path(env, inherited);
 }
 
-fn prepend_common_path(env: &mut Vec<(String, String)>) {
+fn prepend_common_path(
+    env: &mut Vec<(String, String)>,
+    inherited: &dyn Fn(&str) -> Option<OsString>,
+) {
     let extras = [
         "/opt/homebrew/bin",
         "/opt/homebrew/sbin",
         "/usr/local/bin",
         "/usr/local/sbin",
     ];
-    let current = env
-        .iter()
-        .find(|(k, _)| k == "PATH")
-        .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var("PATH").ok())
-        .unwrap_or_default();
+    let current = variable(env, inherited, "PATH").unwrap_or_default();
     let mut parts: Vec<String> = extras
         .iter()
         .filter(|p| PathBuf::from(p).is_dir())
@@ -105,66 +170,101 @@ fn prepend_common_path(env: &mut Vec<(String, String)>) {
     }
 }
 
-fn write_bash_rcfile() -> std::io::Result<PathBuf> {
-    let dir = std::env::temp_dir().join("tethra-shell-integration");
-    fs::create_dir_all(&dir)?;
-    let path = dir.join("bashrc");
-    let mut body = String::from(BASH_INTEGRATION);
-    body.push('\n');
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        for name in [".bash_profile", ".profile", ".bashrc"] {
-            let rc = home.join(name);
-            if rc.is_file() {
-                body.push_str(&format!(
-                    "[ -f '{}' ] && . '{}'\n",
-                    rc.display(),
-                    rc.display()
-                ));
-            }
-        }
-    }
-    body.push_str("type __tethra_hook >/dev/null 2>&1 && __tethra_hook\n");
-    fs::write(&path, body)?;
-    Ok(path)
+/// What to do about a directory that others can write to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenToOthers {
+    /// Take that right from them. Scripts of the app make this directory too,
+    /// with the permissions the user's umask gives.
+    Close,
+    /// Do not use it. Only this module makes it, and never like that.
+    Refuse,
 }
 
-fn write_zsh_zdotdir() -> std::io::Result<PathBuf> {
-    let dir = std::env::temp_dir().join("tethra-shell-integration/zdot");
-    fs::create_dir_all(&dir)?;
-    let si = dir.join(".tethra_si");
-    fs::write(&si, ZSH_INTEGRATION)?;
+/// Make sure that `path` is a directory of the user's that nobody else can
+/// write to. Shells execute what is in there: whoever can add a file to it,
+/// or put another directory in its place, can act as the user.
+#[cfg(unix)]
+fn private_directory(path: &Path, open_to_others: OpenToOthers) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
-    // Capture the user's real config dir BEFORE we override ZDOTDIR.
-    let user_zdot = std::env::var_os("ZDOTDIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-
-    let mut zprofile = String::new();
-    if let Some(ref home) = user_zdot {
-        for name in [".zprofile", ".zlogin"] {
-            let file = home.join(name);
-            if file.is_file() {
-                zprofile.push_str(&format!(
-                    "[ -f '{}' ] && source '{}'\n",
-                    file.display(),
-                    file.display()
-                ));
-            }
-        }
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
     }
-    fs::write(dir.join(".zprofile"), zprofile)?;
-
-    let mut zshrc = format!("source '{}'\n", si.display());
-    if let Some(home) = user_zdot {
-        let user_rc = home.join(".zshrc");
-        if user_rc.is_file() {
-            zshrc.push_str(&format!(
-                "[ -f '{}' ] && source '{}'\n",
-                user_rc.display(),
-                user_rc.display()
-            ));
-        }
+    // The user may keep the app's directory elsewhere and link to it. The one
+    // inside is this module's own, and a link in its place is somebody else's.
+    let found = match open_to_others {
+        OpenToOthers::Close => fs::metadata(path)?,
+        OpenToOthers::Refuse => fs::symlink_metadata(path)?,
+    };
+    if !found.is_dir() || found.uid() != current_user()? {
+        return Err(io::Error::other("not a directory of the user's"));
     }
-    fs::write(dir.join(".zshrc"), zshrc)?;
-    Ok(dir)
+    let mode = found.mode() & 0o7777;
+    if mode & 0o022 != 0 {
+        if open_to_others == OpenToOthers::Refuse {
+            return Err(io::Error::other("others can write to the directory"));
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(mode & !0o022))?;
+    }
+    Ok(())
 }
+
+/// Elsewhere a directory in the user's profile is the user's alone.
+#[cfg(not(unix))]
+fn private_directory(path: &Path, _open_to_others: OpenToOthers) -> io::Result<()> {
+    fs::create_dir_all(path)
+}
+
+/// The user this process acts as: the owner of a pipe it has just made. The
+/// standard library has no call that says it.
+#[cfg(unix)]
+fn current_user() -> io::Result<u32> {
+    use std::os::{fd::OwnedFd, unix::fs::MetadataExt};
+
+    let (reader, _writer) = io::pipe()?;
+    Ok(fs::File::from(OwnedFd::from(reader)).metadata()?.uid())
+}
+
+/// Make sure that the file `name` of `dir` holds `content` and that nobody but
+/// the user can change it. One that is right stays. Any other is replaced in
+/// one step: a shell that starts meanwhile reads the old one or the new one,
+/// never half of one.
+fn private_file(dir: &Path, name: &str, content: &str) -> io::Result<()> {
+    let path = dir.join(name);
+    if is_the_users_alone(&path).unwrap_or(false)
+        && fs::read(&path).is_ok_and(|now| now == content.as_bytes())
+    {
+        return Ok(());
+    }
+    let new = dir.join(format!(".new-{}", Uuid::now_v7()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options
+        .open(&new)
+        .and_then(|mut file| file.write_all(content.as_bytes()))
+        .and_then(|()| fs::rename(&new, &path));
+    if written.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    written
+}
+
+/// Whether `path` is a file, no link to one, that only the user can write to.
+#[cfg(unix)]
+fn is_the_users_alone(path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let found = fs::symlink_metadata(path)?;
+    Ok(found.is_file() && found.uid() == current_user()? && found.mode() & 0o022 == 0)
+}
+
+#[cfg(not(unix))]
+fn is_the_users_alone(_path: &Path) -> io::Result<bool> {
+    Ok(true)
+}
+
+#[cfg(all(test, unix))]
+mod tests;
