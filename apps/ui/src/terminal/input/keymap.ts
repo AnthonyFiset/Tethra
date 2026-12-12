@@ -12,6 +12,9 @@
 // - Function keys and modified arrows are sent only to a shell that knows them.
 //   A line editor without a binding drops the part of the sequence it can read
 //   and types the rest: Control+Up leaves ";5A" in the line.
+// - Home and End, Command with Left or Right, and Command with Backspace or
+//   Delete go to an end of the line or delete up to there. The box does that
+//   itself, with keys that every shell has.
 // - Shift with an arrow, Home or End selects text in the box.
 // - Page Up and Page Down scroll the terminal, and Command with plus, minus or
 //   zero changes the size of its text.
@@ -58,6 +61,13 @@ export type KeyAction =
   | { kind: "text"; text: string }
   /** Any other key that goes to the shell. */
   | { kind: "send"; bytes: string }
+  /**
+   * The cursor goes to one end of the line, or the line is deleted up to there.
+   * Shells have no key for that in every editing mode, so the box makes it out
+   * of arrows and Backspace. `bytes` is the key to send where it cannot.
+   */
+  | { kind: "goTo"; end: "start" | "end"; bytes: string | null }
+  | { kind: "deleteTo"; end: "start" | "end"; bytes: string | null }
   /** Enter: the shell takes the line. */
   | { kind: "submit"; bytes: "\r" | "\n" }
   | { kind: "scroll"; pages: 1 | -1 }
@@ -229,16 +239,16 @@ function commandKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   if (event.shiftKey) return NONE;
   switch (event.key) {
     case "Backspace":
-      return send("\x15");
+      return { kind: "deleteTo", end: "start", bytes: "\x15" };
+    case "Delete":
+      return { kind: "deleteTo", end: "end", bytes: null };
+    case "ArrowLeft":
+      return { kind: "goTo", end: "start", bytes: null };
+    case "ArrowRight":
+      return { kind: "goTo", end: "end", bytes: null };
     case "z":
     case "Z":
       return send("\x1f");
-    // The text field would move or delete at its own caret while the shell's
-    // stays where it is, and the two would no longer show the same line.
-    case "ArrowLeft":
-    case "ArrowRight":
-    case "Delete":
-      return SWALLOW;
     default:
       return NONE;
   }
@@ -273,7 +283,11 @@ function namedKey(event: KeyEventLike, ctx: KeyContext): KeyAction | null {
     case "Home":
     case "End": {
       const final = event.key === "Home" ? "H" : "F";
-      if (!ctrl && !alt) return shift ? NONE : cursorKey(final, ctx);
+      if (!ctrl && !alt) {
+        if (shift) return NONE;
+        const bytes = cursorKey(final, ctx);
+        return { kind: "goTo", end: event.key === "Home" ? "start" : "end", bytes };
+      }
       return shift && !ctrl ? NONE : modified(event, ctx, (held) => `${ESC}[1;${held}${final}`);
     }
     case "PageUp":
@@ -296,7 +310,7 @@ function arrowKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   const final = ARROWS[event.key];
   const word =
     event.key === "ArrowLeft" ? WORD_LEFT : event.key === "ArrowRight" ? WORD_RIGHT : null;
-  if (!ctrl && !alt && !shift) return cursorKey(final, ctx);
+  if (!ctrl && !alt && !shift) return send(cursorKey(final, ctx));
   // Shift selects text in the box.
   if (shift && !ctrl) return NONE;
   if (alt && !ctrl && word) return send(word);
@@ -305,8 +319,8 @@ function arrowKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
 }
 
 /** An unmodified arrow, Home or End, in the form the shell asked for. */
-function cursorKey(final: string, ctx: KeyContext): KeyAction {
-  return send(`${ESC}${ctx.appCursor ? "O" : "["}${final}`);
+function cursorKey(final: string, ctx: KeyContext): string {
+  return `${ESC}${ctx.appCursor ? "O" : "["}${final}`;
 }
 
 function functionKey(n: number, event: KeyEventLike, ctx: KeyContext): KeyAction {

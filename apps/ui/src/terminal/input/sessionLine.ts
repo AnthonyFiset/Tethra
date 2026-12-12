@@ -1,0 +1,671 @@
+// The shell's line as one session's prompt box has it: what the terminal shows
+// of it, and every way there is to change it.
+//
+// The shell owns the line. What is shown comes from the terminal and from the
+// keys that were sent (PromptLine), found on the screen by LinePlace. When the
+// terminal shows something that cannot be told from the rest of the screen, a
+// command of several lines for one, this says so, and the shell's own prompt
+// is shown instead.
+//
+// A change to the line anywhere but at the cursor is made of keys that every
+// shell has: arrows up to the place, Backspace, and typed characters. That is
+// only right in a line that is known. So a change waits until the terminal
+// shows everything that was typed before it, and where a key may do more or
+// less than is certain, it looks where each step has led. What is typed in the
+// meantime waits behind it, in order. A change that cannot be made is given up
+// as a whole, and an Enter behind it is not sent: nobody wanted that line run.
+//
+// Text reaches the line through `insertText`, wherever it comes from. A
+// character that a shell acts on is never typed for anyone but the user's own
+// keys: text that has one goes the way of a paste, as it is.
+
+import type { IMarker, Terminal } from "@xterm/xterm";
+import type { PasteSource } from "../paste";
+import type { PromptState } from "../promptState";
+import { PASTE_START_MARKER } from "../pure/ptyText";
+import type { KeyAction } from "./keymap";
+import { editedAt, plainBefore, shows, steps, typedAt, type LineAt, type Steps } from "./lineModel";
+import { LinePlace, type SeenLine } from "./linePlace";
+import { asTyped, edited, type LineEdit } from "./lineText";
+import { localStep, matchLocal, type LocalCommand } from "./localCommands";
+import { outcomeOfKey, PromptLine } from "./promptLine";
+
+const BACKSPACE = "\x7f";
+const TO_START = "\x15";
+
+/** Up and Down, and Control+P and Control+N. */
+const CLIMBS: ReadonlySet<string> = new Set([
+  "\x1b[A",
+  "\x1b[B",
+  "\x1bOA",
+  "\x1bOB",
+  "\x10",
+  "\x0e",
+]);
+
+/** How long a redraw may make the line look like something else. */
+const LOST_MS = 150;
+/** How long a change waits for the terminal to show what it is about. */
+const PATIENCE_MS = 3000;
+/** How long a key that changes nothing is taken to be on its way. */
+const ANSWER_MS = 1000;
+/** Time between two looks at the terminal while something is waited for. */
+const LOOK_MS = 40;
+
+/** Where text comes from. These are the user's pastes: they always go that way. */
+const PASTES: ReadonlySet<PasteSource> = new Set([
+  "shortcut",
+  "menu",
+  "contextMenu",
+  "domPaste",
+  "middleClick",
+]);
+
+/** The keys at the prompt that are about the line. */
+export type LineAction = Extract<
+  KeyAction,
+  { kind: "text" | "send" | "submit" | "goTo" | "deleteTo" }
+>;
+
+/** The session the line belongs to. */
+export interface LineHost {
+  terminal(): Terminal | null;
+  /** The line on the cursor's row, without its prompt. Null when it cannot be told. */
+  readLine(): string | null;
+  /** What the shell has reported last. A new object for every report. */
+  reported(): PromptState;
+  /** A program has the keyboard. */
+  runs(): boolean;
+  /** Bytes for the shell. They arrive in the order of the calls. */
+  send(bytes: string): void;
+  /**
+   * The way of a paste: the text is cleaned, and the user is asked before
+   * anything could run. `prepare` runs once it is settled that it goes ahead.
+   */
+  paste(text: string, source: PasteSource, prepare?: () => Promise<void>): void;
+  /** The command that is about to run. */
+  named(command: string): void;
+  /** Puts the shell's own prompt in view, or covers it again. */
+  uncover(uncovered: boolean): void;
+  /** One of the app's own commands was entered. */
+  runLocal(command: LocalCommand): void;
+  /** A change was given up. `unsent`: an Enter behind it was not sent. */
+  gaveUp(unsent: boolean): void;
+  /** What the box shows may have changed. */
+  changed(): void;
+}
+
+/** What the box shows. */
+export interface LineView extends LineAt {
+  /** What the shell suggests behind the line. */
+  suggestion: string;
+  /**
+   * The shell shows something below the line, a menu as a rule. Nothing may
+   * cover that. Only told of a line that may take more than one row.
+   */
+  below: boolean;
+}
+
+/** A change that waits for its turn, or is being made. */
+interface Change extends LineEdit {
+  kind: "change";
+  /** The line it is to be made in, and what it makes of that. */
+  from: string;
+  goal: LineAt;
+  /** When it was asked for, or when the last key was pressed for it. */
+  since: number;
+  begun: boolean;
+  /** The line before the keys whose effect has to be looked at. */
+  before: LineAt | null;
+  /** Where the cursor has to stand, one after the other, before anything is deleted. */
+  stops: number[];
+  /** The way it is going to the next of them. */
+  forward: boolean | null;
+  settle(made: boolean): void;
+}
+
+type Waiting = Change | { kind: "action"; action: LineAction };
+
+const NOWHERE: SeenLine = { text: null, behind: "", whole: false, sure: false, faint: 0 };
+
+export class SessionLine {
+  private readonly line: PromptLine;
+  /** Finds the line on the terminal. */
+  private place: LinePlace | null = null;
+  private seen: SeenLine = NOWHERE;
+  /** What the shell had reported when the line was read last. */
+  private reported: PromptState | null = null;
+  /**
+   * The Enter whose outcome is being looked for: the row it was pressed on,
+   * and what the shell had reported and the terminal had received by then.
+   */
+  private entered: { row: IMarker | undefined; reported: PromptState; writes: number } | null =
+    null;
+  /** Counts the writes the terminal has parsed, and how many there were at the last read. */
+  private writes = 0;
+  private readWrites = 0;
+  /** Since when what the terminal shows is not the line as a whole. */
+  private lostSince: number | null = null;
+  private isUncovered = false;
+  /** The last key goes through the history, or through the lines of a command. */
+  private climbs = false;
+  /** What was typed of one of the app's own commands ("/clear"). The shell has none of it. */
+  private typedLocal: string | null = null;
+  private waiting: Waiting[] = [];
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private readonly host: LineHost,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.line = new PromptLine(now);
+  }
+
+  dispose(): void {
+    clearTimeout(this.timer);
+    this.drop();
+    this.place?.dispose();
+    this.entered?.row?.dispose();
+    this.place = this.entered = null;
+  }
+
+  /** What the box shows, with the changes that are still to be made. */
+  get view(): LineView {
+    const { typedLocal: local, line } = this;
+    if (local !== null) return { text: local, caret: local.length, suggestion: "", below: false };
+    const { at } = this.ahead;
+    const suggestion = this.waiting.length > 0 ? "" : line.suggestion;
+    const columns = this.host.terminal()?.cols ?? 0;
+    const tall = 2 * (at.text.length + suggestion.length) >= columns;
+    return { ...at, suggestion, below: tall && this.place?.nothingBelow() === false };
+  }
+
+  /** What was typed of one of the app's own commands. */
+  get local(): string | null {
+    return this.typedLocal;
+  }
+
+  /** The shell's own prompt is in view, because the line cannot be told. */
+  get uncovered(): boolean {
+    return this.isUncovered;
+  }
+
+  /** The command the box sent last. */
+  get name(): string {
+    return this.line.name;
+  }
+
+  /** See PromptLine. */
+  get presumed(): string {
+    return this.line.presumed;
+  }
+
+  /** Whether a program has the keyboard. While one has, the box holds nothing. */
+  program(runs: boolean): void {
+    if (runs) this.drop();
+    this.line.program(runs);
+  }
+
+  /** The terminal has parsed something. */
+  wrote(): void {
+    this.writes += 1;
+    this.refresh();
+  }
+
+  /** Takes over what the terminal shows of the line now. */
+  refresh(): void {
+    const terminal = this.host.terminal();
+    if (!terminal) return;
+    const { line } = this;
+    const place = (this.place ??= new LinePlace(terminal));
+    const reported = this.host.reported();
+    if (this.reported !== reported) {
+      this.reported = reported;
+      line.marked();
+      place.prompted();
+    }
+    this.seen = place.see(this.host.readLine());
+    if (line.waiting) this.lookAfterEnter(terminal, place, reported);
+    if (!line.waiting) this.read(place);
+    this.uncover(line.unreadable || this.lost(LOST_MS));
+    this.advance();
+    if (line.doubted || this.lostSince !== null || this.waiting.length > 0) this.lookAgain(LOOK_MS);
+    this.host.changed();
+  }
+
+  /** Carries out a key pressed at the prompt. */
+  perform(action: LineAction): void {
+    if (action.kind === "text" && asTyped(action.text) === null) {
+      this.insertText(null, action.text, "api");
+      return;
+    }
+    // A slash at the start of a line may begin one of the app's own commands.
+    // Until that is settled the shell gets nothing of it.
+    const typed = this.typedLocal;
+    if (typed !== null) {
+      const step = localStep(typed, action);
+      this.typedLocal = step.kind === "keep" ? step.typed : null;
+      if (step.kind === "run") this.host.runLocal(step.command);
+      if (step.kind === "shell") {
+        this.act({ kind: "text", text: step.typed });
+        if (step.key) this.act(step.key as LineAction);
+      }
+    } else if (
+      action.kind === "text" &&
+      this.waiting.length === 0 &&
+      this.line.empty &&
+      matchLocal(action.text).commands.length > 0
+    ) {
+      this.typedLocal = action.text;
+    } else {
+      this.act(action);
+    }
+    this.host.changed();
+  }
+
+  /**
+   * Puts `text` in the place of a part of the line, or where the cursor is.
+   * False when that cannot be done. Then nothing was sent.
+   */
+  insertText(
+    range: { start: number; end: number } | null,
+    text: string,
+    source: PasteSource,
+  ): boolean {
+    if (this.host.runs()) return false;
+    if (text !== "" && (PASTES.has(source) || asTyped(text) === null)) {
+      this.paste(range, text, source);
+      return true;
+    }
+    if (!range) {
+      if (text !== "") this.perform({ kind: "text", text });
+      return true;
+    }
+    const local = this.typedLocal;
+    if (local !== null) {
+      const next = edited(local, { ...range, text });
+      this.typedLocal = null;
+      if (next !== "") this.perform({ kind: "text", text: next });
+      this.host.changed();
+      return true;
+    }
+    return this.change({ ...range, text });
+  }
+
+  /** Puts the shell's cursor at `offset` in the line. False when that cannot be done. */
+  moveTo(offset: number): boolean {
+    if (this.typedLocal !== null) return false;
+    const { at } = this.ahead;
+    return at.caret === offset || this.change({ start: offset, end: offset, text: "" });
+  }
+
+  /** Text that does not go as typed characters. */
+  private paste(
+    range: { start: number; end: number } | null,
+    text: string,
+    source: PasteSource,
+  ): void {
+    // What was typed after a slash is the beginning of the line the text goes
+    // into.
+    const typed = this.typedLocal;
+    if (typed !== null) {
+      this.typedLocal = null;
+      const rest = range ? edited(typed, { ...range, text: "" }) : typed;
+      if (rest !== "") this.act({ kind: "text", text: rest });
+    }
+    const comes = () => {
+      this.line.key(PASTE_START_MARKER);
+      this.place?.keySent();
+    };
+    const replaces = typed === null && range !== null && range.end > range.start;
+    if (!replaces && this.waiting.length === 0) {
+      comes();
+      this.host.paste(text, source);
+      return;
+    }
+    // The text it replaces goes when the paste comes, and it may not: the user
+    // can be asked first, and say no.
+    const { text: shown, caret } = this.view;
+    const gone = replaces ? range : { start: caret, end: caret };
+    this.host.paste(text, source, async () => {
+      if (this.view.text === shown) {
+        await new Promise<boolean>((settle) => {
+          if (!this.change({ ...gone, text: "" }, settle)) settle(false);
+        });
+      }
+      comes();
+    });
+  }
+
+  /** The line once all that waits is done, as far as that can be told. */
+  private get ahead(): { at: LineAt; certain: boolean } {
+    let at = this.line.shown;
+    for (const held of this.waiting) {
+      const next = held.kind === "change" ? held.goal : outcomeOf(held.action, at);
+      if (!next) return { at, certain: false };
+      at = next;
+    }
+    return { at, certain: this.waiting.length > 0 || this.line.reachable };
+  }
+
+  private change(edit: LineEdit, settle: (made: boolean) => void = () => undefined): boolean {
+    const { at, certain } = this.ahead;
+    if (!certain || edit.start > edit.end || edit.end > at.text.length) return false;
+    if (!this.reaches(edit, at)) return false;
+    this.waiting.push({
+      ...edit,
+      kind: "change",
+      from: at.text,
+      goal: editedAt(at, edit),
+      since: this.now(),
+      begun: false,
+      before: null,
+      // Where one key may delete more than is wanted, the cursor is first seen
+      // to stand where the deleted part begins. Arrows do no harm.
+      stops: steps(at.text, edit.start, edit.end).exact ? [edit.end] : [edit.start, edit.end],
+      forward: null,
+      settle,
+    });
+    this.advance();
+    this.host.changed();
+    return true;
+  }
+
+  /**
+   * The keys that make `edit` get to its place. A line that is shown in part,
+   * or whose prompt is not known, may begin with a piece of the prompt, which
+   * they do not reach. The one character in front of the cursor they do.
+   */
+  private reaches(edit: LineEdit, at: LineAt): boolean {
+    if (this.seen.whole && this.seen.sure) return true;
+    return edit.end === at.caret && steps(at.text, edit.start, edit.end).least <= 1;
+  }
+
+  /** Goes on with what waits, in order. */
+  private advance(): void {
+    while (this.waiting.length > 0) {
+      const [first] = this.waiting;
+      const made = first.kind === "change" ? this.make(first) : true;
+      if (made === null) {
+        this.lookAgain(LOOK_MS);
+        return;
+      }
+      this.waiting.shift();
+      if (first.kind === "action") {
+        this.carryOut(first.action);
+        continue;
+      }
+      if (!made) this.giveUp(first);
+      first.settle(made);
+    }
+  }
+
+  /** What waits behind a change that was not made. Characters and keys still go to the shell. */
+  private giveUp(failed: Change): void {
+    const rest = this.waiting;
+    const enter = rest.findIndex((held) => held.kind === "action" && held.action.kind === "submit");
+    const goes = enter < 0 ? rest : rest.slice(0, enter);
+    this.waiting = goes.filter((held) => held.kind === "action");
+    for (const held of rest) if (held.kind === "change") held.settle(false);
+    // The cursor is seen to be where it was. That needs no words.
+    const moves = failed.start === failed.end && failed.text === "";
+    if (!moves || enter >= 0) this.host.gaveUp(enter >= 0);
+  }
+
+  private drop(): void {
+    const { waiting } = this;
+    this.waiting = [];
+    for (const held of waiting) if (held.kind === "change") held.settle(false);
+  }
+
+  /** Goes on with `change`. Null while there is something to wait for, and then whether it was made. */
+  private make(change: Change): boolean | null {
+    const { line } = this;
+    const moves = change.start === change.end && change.text === "";
+    for (;;) {
+      if (!line.reachable || !this.reaches(change, line.shown)) return false;
+      const { before } = change;
+      if (before || !change.begun) {
+        if (!line.settled || line.doubted) {
+          return this.now() - change.since < PATIENCE_MS ? null : false;
+        }
+        const at = line.shown;
+        if (before && before.caret === at.caret && before.text === at.text) {
+          // Either the answer is still on its way, or the keys did nothing.
+          return this.now() - change.since < ANSWER_MS ? null : moves;
+        }
+        change.begun = true;
+        change.before = null;
+      }
+      const at = line.shown;
+      if (change.stops.length > 0) {
+        if (!shows({ text: change.from, caret: at.caret }, at)) return false;
+        const [stop] = change.stops;
+        if (at.caret === stop) {
+          change.stops.shift();
+          change.forward = null;
+          continue;
+        }
+        const forward = at.caret < stop;
+        // Past it, and no nearer from the other side: no cursor can stand there.
+        if (change.forward === !forward) return moves;
+        change.forward = forward;
+        const way = forward ? steps(at.text, at.caret, stop) : steps(at.text, stop, at.caret);
+        this.press(this.arrow(forward ? "C" : "D"), way, change);
+        continue;
+      }
+      const left = change.from.slice(0, change.start);
+      if (at.caret > change.start) {
+        this.press(BACKSPACE, steps(at.text, change.start, at.caret), change);
+        continue;
+      }
+      const tail = change.from.slice(change.end);
+      if (!shows({ text: left + tail, caret: at.caret }, at) || at.caret < change.start) return false;
+      if (change.text !== "") this.carryOut({ kind: "text", text: change.text });
+      return true;
+    }
+  }
+
+  /** Presses `key` as often as is certain not to be too much. */
+  private press(key: string, way: Steps, change: Change): void {
+    const { line } = this;
+    const before = line.shown;
+    for (let i = 0; i < way.least; i += 1) {
+      if (key === BACKSPACE) line.erase();
+      else line.key(key);
+    }
+    if (key === BACKSPACE) this.place?.typed();
+    else this.place?.keySent();
+    this.host.send(key.repeat(way.least));
+    if (!way.exact || !line.known) change.before = before;
+    change.since = this.now();
+  }
+
+  private arrow(final: "C" | "D"): string {
+    const appCursor = this.host.terminal()?.modes.applicationCursorKeysMode ?? false;
+    return `\x1b${appCursor ? "O" : "["}${final}`;
+  }
+
+  /** An action on the shell's line: now, or after what waits. */
+  private act(action: LineAction): void {
+    if (action.kind === "goTo" || action.kind === "deleteTo") {
+      if (this.toEnd(action)) return;
+      if (action.bytes !== null) this.act({ kind: "send", bytes: action.bytes });
+    } else if (this.waiting.length > 0 && !(action.kind === "send" && action.bytes === "\x03")) {
+      this.waiting.push({ kind: "action", action });
+    } else {
+      // Control+C drops the line, and with it what was to become of it.
+      this.drop();
+      this.carryOut(action);
+    }
+  }
+
+  /** The cursor, or everything up to there, to one end of the line. False when its key is to be sent. */
+  private toEnd(action: Extract<LineAction, { kind: "goTo" | "deleteTo" }>): boolean {
+    const { at, certain } = this.ahead;
+    const end = action.end === "start" ? 0 : at.text.length;
+    if (action.kind === "goTo") {
+      // At the end the key may have a use: taking over what the shell suggests.
+      return (at.caret !== end || end === 0) && this.moveTo(end);
+    }
+    // At the end of the line, every shell deletes all of it with this one.
+    if (action.bytes === TO_START && at.caret === at.text.length) return false;
+    if (at.caret === end) return certain;
+    const { caret } = at;
+    return this.change({ start: Math.min(caret, end), end: Math.max(caret, end), text: "" });
+  }
+
+  private carryOut(action: LineAction): void {
+    const { line, place } = this;
+    this.climbs = action.kind === "send" && CLIMBS.has(action.bytes);
+    switch (action.kind) {
+      case "text": {
+        const typed = asTyped(action.text);
+        if (typed === null) return;
+        line.type(typed);
+        place?.typed();
+        this.host.send(typed);
+        break;
+      }
+      case "send":
+        if (action.bytes === BACKSPACE) {
+          line.erase();
+          place?.typed();
+        } else {
+          line.key(action.bytes);
+          place?.keySent();
+        }
+        this.host.send(action.bytes);
+        break;
+      case "submit":
+        this.submit(action.bytes);
+        break;
+    }
+  }
+
+  private submit(bytes: string): void {
+    const { line, place } = this;
+    const terminal = this.host.terminal();
+    const reported = this.host.reported();
+    const watched = line.waiting;
+    const whole =
+      place !== null && place.see(this.host.readLine()).whole && place.nothingBelow();
+    const name = line.enter(reported.phase === "prompt", whole);
+    if (name !== null) this.host.named(name);
+    if (terminal && line.waiting && !watched) {
+      this.entered?.row?.dispose();
+      this.entered = { row: terminal.registerMarker(0), reported, writes: this.writes };
+    }
+    place?.keySent();
+    // What the command prints appears at the bottom.
+    terminal?.scrollToBottom();
+    this.host.send(bytes);
+  }
+
+  private read(place: LinePlace): void {
+    const { seen, line } = this;
+    // Only the row of the cursor can be told, and the line does not reach it:
+    // a command of several lines, or a screen that is being drawn again. In
+    // such a command the cursor can go to the first line, and that is not all
+    // of it either. What stands below may also be a menu, though.
+    const suspect = this.isUncovered || line.mayObey || (this.lostSince !== null && this.climbs);
+    const several = suspect && !place.nothingBelow();
+    const lost = seen.text !== null && place.touched && (!seen.whole || several);
+    if (!lost) this.lostSince = null;
+    else this.lostSince ??= this.now();
+    if (lost && !this.lost(LOST_MS)) return;
+    const wrote = this.writes !== this.readWrites;
+    this.readWrites = this.writes;
+    if (lost) {
+      line.read(null, "", wrote);
+    } else if (seen.sure && !seen.whole) {
+      // Nothing was typed yet. What stands below was left there by something else.
+      line.read(inFrontOf(seen), "", wrote);
+    } else {
+      line.read(seen.text, seen.behind, wrote, seen.faint);
+    }
+  }
+
+  private lost(ms: number): boolean {
+    return this.lostSince !== null && this.now() - this.lostSince >= ms;
+  }
+
+  private uncover(uncovered: boolean): void {
+    if (uncovered === this.isUncovered) return;
+    this.isUncovered = uncovered;
+    this.host.uncover(uncovered);
+  }
+
+  /** Shows the line what the last Enter has led to so far, and comes back when it asks. */
+  private lookAfterEnter(terminal: Terminal, place: LinePlace, reported: PromptState): void {
+    const { entered, line } = this;
+    if (!entered) return;
+    const row = entered.row?.isDisposed === false ? entered.row.line : null;
+    const again = line.look({
+      ran:
+        reported.phase === "running" ||
+        reported.commandEpoch !== entered.reported.commandEpoch,
+      prompted: reported !== entered.reported,
+      wrote: this.writes !== entered.writes,
+      rowsBelow: row === null ? 0 : place.rowsBelow(row),
+      column: terminal.buffer.active.cursorX,
+      line: this.seen.text,
+    });
+    if (again !== null) {
+      this.lookAgain(again);
+    } else if (line.goesOn) {
+      // The command goes on in a line of its own, with a prompt of its own.
+      place.prompted();
+      this.seen = place.see(this.host.readLine());
+    }
+  }
+
+  /** Looks at the terminal again after `ms`, whatever happens until then. */
+  private lookAgain(ms: number): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.refresh(), ms);
+  }
+}
+
+function inFrontOf({ text, behind }: SeenLine): string | null {
+  return text && text.slice(0, text.length - behind.length);
+}
+
+/** What `action` makes of the line. Null when only the shell can tell. */
+function outcomeOf(action: LineAction, at: LineAt): LineAt | null {
+  if (action.kind === "text") return typedAt(at, action.text);
+  if (action.kind !== "send") return null;
+  if (action.bytes !== BACKSPACE) return outcomeOfKey(action.bytes, at);
+  const { caret } = at;
+  const gone = plainBefore(at);
+  return gone === null ? null : editedAt(at, { start: caret - gone.length, end: caret, text: "" });
+}
+
+const lines = new Map<string, SessionLine>();
+
+/** Names the line that text for a session goes into. Returns what takes it back. */
+export function registerLine(sessionId: string, line: SessionLine): () => void {
+  lines.set(sessionId, line);
+  return () => {
+    if (lines.get(sessionId) === line) lines.delete(sessionId);
+  };
+}
+
+/**
+ * Puts `text` into a session's line, in the place of `range` or at the cursor.
+ * Everything that has text for the line and is not a key goes through here:
+ * a suggestion that was accepted, an entry of the history, a file that was
+ * dropped. Nothing in it can run: text with a control character takes the way
+ * of a paste, unchanged, where it is cleaned and the user is asked.
+ *
+ * False when the session has no line to put it into, or the change cannot be
+ * made with certainty. Then nothing was sent.
+ */
+export function insertText(
+  sessionId: string,
+  range: { start: number; end: number } | null,
+  text: string,
+  source: PasteSource,
+): boolean {
+  return lines.get(sessionId)?.insertText(range, text, source) ?? false;
+}

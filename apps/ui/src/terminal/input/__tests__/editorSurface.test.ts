@@ -15,15 +15,14 @@ class Field {
   #value = "";
   selectionStart = 0;
   selectionEnd = 0;
-  scrollTop = 0;
-  scrollHeight = 24;
   /** How often the surface wrote the text or the selection. */
   writes = 0;
   readonly #listeners = new Map<string, Listener[]>();
+  readonly #page = new Map<string, () => void>();
   readonly ownerDocument = {
     activeElement: null as unknown,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
+    addEventListener: (type: string, listener: () => void) => void this.#page.set(type, listener),
+    removeEventListener: (type: string) => void this.#page.delete(type),
   };
   constructor() {
     this.ownerDocument.activeElement = this;
@@ -45,6 +44,10 @@ class Field {
   }
   removeEventListener(type: string, listener: Listener): void {
     this.#listeners.set(type, (this.#listeners.get(type) ?? []).filter((one) => one !== listener));
+  }
+  /** The mouse button comes up. */
+  release(): void {
+    this.#page.get("mouseup")?.();
   }
   /** The browser changes the field. */
   browser(text: string, start = text.length, end = start): void {
@@ -72,11 +75,16 @@ function box(line = "echo ") {
     surface.render(next, next.length);
   };
   const surface: EditorSurface = new EditorSurface(field as unknown as SurfaceArea, {
-    insert: (text) => take(["insert", text], state.line + text),
+    insert: (text, dropped) =>
+      take(dropped ? ["insert", text, "dropped"] : ["insert", text], state.line + text),
     replace: (edit: LineEdit, chosen) => take(["replace", edit, chosen], edited(state.line, edit)),
     erase: () => take(["erase"], state.line.slice(0, -1)),
     paste: (text) => calls.push(["paste", text]),
     undo: () => calls.push(["undo"]),
+    place: (offset) => {
+      calls.push(["place", offset]);
+      surface.render(state.line, offset);
+    },
     accepts: (leaving) => state.accepts(leaving),
   });
   surface.render(line, line.length);
@@ -230,7 +238,8 @@ test("emoji, dictation and the accent menu", () => {
 
 test("a correction that was not made leaves nothing selected", () => {
   const field = new Field();
-  const host = { insert() {}, replace() {}, erase() {}, paste() {}, undo() {}, accepts: () => true };
+  const host = { insert() {}, replace() {}, erase() {}, paste() {}, undo() {},
+    place() {}, accepts: () => true };
   const surface = new EditorSurface(field as unknown as SurfaceArea, host);
   surface.render("echo cafe", 9);
   field.setSelectionRange(5, 9);
@@ -247,7 +256,7 @@ test("a drop goes in at the shell's caret, and the box's own text cannot be drag
     inputType: "insertFromDrop",
     dataTransfer: { getData: (type: string) => (type === "text/plain" ? "c" : "") },
   });
-  assert.deepEqual(it.calls, [["insert", "a\nb"], ["insert", "c"]]);
+  assert.deepEqual(it.calls, [["insert", "a\nb", "dropped"], ["insert", "c", "dropped"]]);
   assert.equal(it.field.send("dragstart"), false);
 });
 
@@ -305,9 +314,6 @@ test("the caret stands where the shell's does, and a selection is left alone", (
   const it = box("echo one");
   it.surface.render("echo one", 5);
   assert.deepEqual([it.field.selectionStart, it.field.selectionEnd], [5, 5]);
-  // Where nobody knows, it stands at the end.
-  it.surface.render("echo one", null);
-  assert.equal(it.field.selectionStart, 8);
   it.field.setSelectionRange(0, 4);
   it.surface.render("echo one", 5);
   assert.deepEqual(it.surface.selection, { start: 0, end: 4 });
@@ -319,6 +325,71 @@ test("the caret stands where the shell's does, and a selection is left alone", (
   it.field.setSelectionRange(2, 2);
   it.surface.render("echo one", 5);
   assert.equal(it.field.selectionStart, 2);
+});
+
+test("a click asks for the shell's cursor, and a selection does not", () => {
+  const it = box("echo one");
+  const click = (start: number, end = start) => {
+    it.field.send("mousedown");
+    it.field.setSelectionRange(start, end);
+    it.field.release();
+    it.field.send("click");
+  };
+  click(3);
+  assert.deepEqual(it.calls, [["place", 3]]);
+  assert.equal(it.field.selectionStart, 3);
+  // Where it stands already, and over a word.
+  click(3);
+  click(0, 4);
+  assert.equal(it.calls.length, 1);
+  assert.deepEqual(it.surface.selection, { start: 0, end: 4 });
+  // The click that gives up the selection is one like any other.
+  click(6);
+  assert.deepEqual(it.calls[1], ["place", 6]);
+  // While something is composed the field is the input method's.
+  compose(it, "に");
+  click(1);
+  assert.equal(it.calls.length, 2);
+});
+
+test("a cursor that cannot go there goes back to where the shell has it", () => {
+  const field = new Field();
+  const none = () => undefined;
+  const surface = new EditorSurface(field as unknown as SurfaceArea, {
+    insert: none,
+    replace: none,
+    erase: none,
+    paste: none,
+    undo: none,
+    place: none,
+    accepts: () => true,
+  });
+  surface.render("echo one", 8);
+  field.setSelectionRange(2, 2);
+  field.send("click");
+  assert.equal(field.selectionStart, 8);
+});
+
+test("the layer has the line, or what is being composed and no cursor", () => {
+  const field = new Field();
+  const none = () => undefined;
+  const drawn: unknown[] = [];
+  const surface = new EditorSurface(
+    field as unknown as SurfaceArea,
+    { insert: none, replace: none, erase: none, paste: none, undo: none, place: none, accepts: () => true },
+    none,
+    { draw: ({ text, caret, suggestion }) => drawn.push([text, caret, suggestion]), selecting: none },
+  );
+  surface.render("git", 3, " status");
+  assert.deepEqual(drawn.pop(), ["git", 3, " status"]);
+  field.send("compositionstart", { data: "" });
+  field.browser("gitに");
+  field.send("input", { inputType: "insertCompositionText", data: "に" });
+  assert.deepEqual(drawn.pop(), ["gitに", null, ""]);
+  surface.render("git", 3, " status");
+  assert.deepEqual(drawn.pop(), ["git", null, ""]);
+  field.send("compositionend", { data: "に" });
+  assert.deepEqual(drawn.pop(), ["git", 3, " status"]);
 });
 
 test("a field without the keyboard gets the text and no caret", () => {

@@ -2,8 +2,9 @@
 //
 // The shell has the line and the terminal shows it, so the box shows what the
 // terminal shows. A key and its echo can be a long way apart, though. What is
-// typed at the end of the line is therefore shown at once, as a guess that the
-// terminal confirms or corrects.
+// typed, deleted or passed with an arrow is therefore shown at once, as a guess
+// that the terminal confirms or corrects. The terminal is always right: a guess
+// is dropped, what it shows never.
 //
 // A guess is made only where the outcome is certain, and so is the name that
 // a command's block gets from the box. Two things must not happen:
@@ -14,8 +15,32 @@
 //   picker's input, or a line the shell has changed and not drawn yet. The
 //   block tracker then reads the name off the screen.
 //
-// Pure: the prompt box tells it what was typed and what the terminal shows.
+// Pure: it is told what was typed and what the terminal shows.
 
+import {
+  EMPTY_LINE,
+  editedAt,
+  plainBefore,
+  plainBehind,
+  shows,
+  typedAt,
+  type LineAt,
+} from "./lineModel";
+
+/**
+ * How long the terminal may contradict the guesses. Shells and tmux redraw a
+ * row piece by piece, and text in the middle of it with the cursor elsewhere.
+ */
+const REDRAWN_MS = 50;
+/** The longest time that characters are shown which the terminal does not. */
+const SILENCE_MS = 10_000;
+/** The least time a key has to show what it does, when the shell is known to be quick. */
+const LEAST_PATIENCE_MS = 500;
+/**
+ * A key that does something else than was guessed this often in a row has
+ * another use in this shell. Once can be a redraw that took its time.
+ */
+const TIMES_ASTRAY = 2;
 /** How long a key that changes nothing holds back the guesses behind it. */
 const SETTLED_MS = 300;
 /** After this long without an answer, a key has changed nothing, and an Enter has gone astray. */
@@ -38,10 +63,12 @@ const CLEAR_AFTER_MS = {
 } as const;
 
 const CTRL_C = "\x03";
+const CTRL_K = "\x0b";
 const CTRL_R = "\x12";
 const CTRL_S = "\x13";
 const CTRL_U = "\x15";
 const ESCAPE = "\x1b";
+const DELETE = "\x1b[3~";
 
 /**
  * Keys that begin a history search. Option+N and Option+P do in bash, which
@@ -95,11 +122,58 @@ const LEAVE_EMPTY: ReadonlySet<string> = new Set([
 /** Keys that leave the cursor at the end of the line if it was there. */
 const STAY_AT_END: ReadonlySet<string> = new Set(["\t", "\x0b", "\x0c", CTRL_U, "\x17", "\x16\n"]);
 
+/** Keys that do nothing but move the cursor to the left. */
+const MOVE_LEFT: ReadonlySet<string> = new Set([
+  "\x01", // Control+A
+  "\x02", // Control+B
+  "\x1b[D",
+  "\x1bOD",
+  "\x1b[H",
+  "\x1bOH",
+  "\x1bb",
+]);
+
 /**
- * A character that Backspace deletes as one, in every shell. Accents of their
- * own, emoji, flags and skin tones do not match: there the shells differ.
+ * What a key makes of the line. Null when that is not certain. At the end of
+ * the line the keys that go right take over what the shell suggests there.
  */
-const DELETED_AS_ONE = /^[\p{L}\p{N}\p{P}\p{S} ]$/u;
+export function outcomeOfKey(bytes: string, at: LineAt): LineAt | null {
+  const { text, caret } = at;
+  switch (bytes) {
+    case "\x02":
+    case "\x1b[D":
+    case "\x1bOD": {
+      if (caret === 0) return at;
+      const passed = plainBefore(at);
+      return passed === null ? null : { text, caret: caret - passed.length };
+    }
+    case "\x06":
+    case "\x1b[C":
+    case "\x1bOC": {
+      const passed = plainBehind(at);
+      return passed === null ? null : { text, caret: caret + passed.length };
+    }
+    case DELETE: {
+      const gone = plainBehind(at);
+      return gone === null ? null : editedAt(at, { start: caret, end: caret + gone.length, text: "" });
+    }
+    case "\x01":
+      return { text, caret: 0 };
+    case "\x05":
+      return caret < text.length ? { text, caret: text.length } : null;
+    case CTRL_K:
+      return { text: text.slice(0, caret), caret };
+    case CTRL_U:
+      // In bash what stands behind the cursor stays, in zsh it goes too.
+      return caret === text.length ? EMPTY_LINE : null;
+    default:
+      return null;
+  }
+}
+
+function between(least: number, value: number, most: number): number {
+  return Math.min(most, Math.max(least, value));
+}
 
 /** What the terminal shows after an Enter. */
 export interface AfterEnter {
@@ -122,10 +196,16 @@ export interface AfterEnter {
 
 type Outcome = keyof typeof CLEAR_AFTER_MS;
 
+interface Guess extends LineAt {
+  at: number;
+  /** The key it was made for. None for characters and Backspace. */
+  key?: string;
+}
+
 interface Entered {
   at: number;
   /** What the box showed, and goes on showing. */
-  shown: string;
+  shown: LineAt;
   /** What the terminal shows while it still echoes what was typed before the Enter. */
   echoes: readonly (string | null)[];
   outcome: Outcome | null;
@@ -134,21 +214,28 @@ interface Entered {
 }
 
 export class PromptLine {
-  /** The line as the terminal showed it last, and the part of it behind the cursor. */
-  private line = "";
-  private behind = "";
+  /** The line as the terminal showed it last, with the blanks that were typed at its end. */
+  private seen: LineAt = EMPTY_LINE;
+  /** What the shell suggests behind the line, as it was shown last. */
+  private suggested = "";
   private readable = false;
   /** What the line becomes with each key that is on its way, in order. */
-  private guesses: { line: string; at: number }[] = [];
+  private guesses: Guess[] = [];
   /** The guesses from before a key that has no certain outcome. Their echo comes before its answer. */
-  private echoes: string[] = [];
+  private echoes: LineAt[] = [];
   /** How long the echoes are waited for. Shorter once something came in that was none of them. */
   private echoMs = UNANSWERED_MS;
-  /** Reads in a row that contradicted the guesses. */
-  private contradictions = 0;
+  /** Since when the terminal has contradicted the guesses. */
+  private contradicted: number | null = null;
+  /** Keys that did something else than was guessed, and how often in a row. */
+  private readonly astray = new Map<string, number>();
+  /** How long the shell takes to answer a key, at the slowest. 0 while that is not known. */
+  private slowest = 0;
   /** Keys whose effect on the line is not known yet, and when the last one was sent. */
   private awaited = 0;
   private awaitedAt = 0;
+  /** Since the line was seen last, the cursor has gone to the left and nothing else was done. */
+  private onlyLeft = true;
 
   private searching = false;
   /** Letters may be commands: the line editor can be in vi mode. */
@@ -173,9 +260,21 @@ export class PromptLine {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** What the box shows. */
-  get text(): string {
-    return this.entered ? this.entered.shown : this.expected;
+  /** What the box shows, and where in it the shell's cursor stands. */
+  get shown(): LineAt {
+    const { text, caret } = this.entered ? this.entered.shown : this.expected;
+    return { text, caret };
+  }
+
+  /** What the shell suggests behind the line. No part of it. */
+  get suggestion(): string {
+    if (!this.editing) return "";
+    const { text } = this.expected;
+    const ahead = this.seen.text + this.suggested;
+    if (text === this.seen.text) return this.suggested;
+    return this.suggested !== "" && text.startsWith(this.seen.text) && ahead.startsWith(text)
+      ? ahead.slice(text.length)
+      : "";
   }
 
   /** An Enter was sent, and what it did is not clear yet. */
@@ -211,15 +310,42 @@ export class PromptLine {
     );
   }
 
+  /** Keys do to the line what is expected of them, once those on their way are done. */
+  get reachable(): boolean {
+    return this.editing && !this.searching && !this.blind && this.endsHere;
+  }
+
   /**
-   * Where in `text` the next character goes. Null while that is not certain:
-   * a key is on its way that may have moved it, or the keyboard is not on the
-   * line at all.
+   * The next key does to the line what is expected of it: the keyboard is on
+   * the line, and no key is on its way whose effect is not known.
    */
-  get caret(): number | null {
-    if (!this.editing || this.searching || this.blind || this.awaits(SETTLED_MS)) return null;
-    if (this.guesses.length > 0) return this.expected.length;
-    return this.line.endsWith(this.behind) ? this.line.length - this.behind.length : null;
+  get known(): boolean {
+    return this.reachable && !this.awaits(SETTLED_MS);
+  }
+
+  /** The same, and the terminal shows everything that was typed so far. */
+  get settled(): boolean {
+    return this.known && this.guesses.length === 0;
+  }
+
+  /** What is typed now is a further line of a command. */
+  get goesOn(): boolean {
+    return this.continued;
+  }
+
+  /** Letters may be commands: the line editor can be in vi mode. */
+  get mayObey(): boolean {
+    return this.blind;
+  }
+
+  /** As far as is known, the key does in this shell what it does in others. */
+  trusts(bytes: string): boolean {
+    return (this.astray.get(bytes) ?? 0) < TIMES_ASTRAY;
+  }
+
+  /** The terminal contradicts what is guessed. Until it is looked at again, nobody knows who is right. */
+  get doubted(): boolean {
+    return this.contradicted !== null;
   }
 
   /**
@@ -234,55 +360,69 @@ export class PromptLine {
   /**
    * The terminal shows `line`, with the cursor in front of `behind`. Null when
    * the line cannot be told from the rest of the screen. `wrote`: something
-   * was written to the terminal since the last read.
+   * was written to the terminal since the last read. `faint`: how much of
+   * `behind`, at its end, is drawn the way shells draw a suggestion.
    */
-  read(line: string | null, behind = "", wrote = true): void {
+  read(line: string | null, behind = "", wrote = true, faint = 0): void {
     if (this.running) return;
     if (line) this.misses = 0;
-    else if (wrote && this.unechoed >= 2 && this.expected.trim() !== "") this.misses += 1;
+    else if (wrote && this.unechoed >= 2 && this.expected.text.trim() !== "") this.misses += 1;
     if (wrote) this.unechoed = 0;
     this.readable = line !== null && !this.unreadable;
     if (line === null || this.unreadable) {
       this.forgetKeys();
-      this.line = this.behind = "";
+      this.seen = EMPTY_LINE;
+      this.suggested = "";
       return;
     }
 
-    if (line === this.line) {
-      this.contradictions = 0;
-      if (behind !== this.behind) this.answer();
-      this.behind = behind;
+    const full = { text: line, caret: inFrontOf(line, behind).length };
+    const suggested = this.suggestedIn(full, faint);
+    const now = { text: line.slice(0, line.length - suggested.length), caret: full.caret };
+    // With a suggestion behind it, the end of the line is in plain sight.
+    const exact = suggested !== "";
+    this.suggested = suggested;
+
+    if (shows(now, this.seen, exact)) {
+      this.contradicted = null;
       // What was typed and deleted again may have come and gone unseen.
       if (wrote) this.echoMs = SETTLED_MS;
       const last = this.guesses[this.guesses.length - 1];
-      if (last?.line === line && this.now() - last.at >= SETTLED_MS) this.guesses = [];
-      // Control+U can have another use in the user's shell.
-      if (last?.line === "" && this.now() - last.at >= UNANSWERED_MS) this.guesses = [];
+      if (last && shows(now, last, exact) && this.now() - last.at >= SETTLED_MS) {
+        this.seen = { text: last.text, caret: last.caret };
+        this.guesses = [];
+      }
+      this.giveUpOnGuesses(wrote);
+      this.settle();
       return;
     }
-    const typed = inFrontOf(line, behind);
-    const guess = this.guesses.findIndex((g) => g.line === line || g.line === typed);
+    const guess = this.guesses.findIndex((g) => shows(now, g, exact) || this.isInFront(now, g));
     if (guess >= 0) {
+      const { text, caret, key, at } = this.guesses[guess];
+      this.slowest = Math.max(this.now() - at, this.slowest * 0.8);
+      if (key !== undefined) this.astray.delete(key);
       this.guesses.splice(0, guess + 1);
       // The shell takes its keys in order, so it is done with those before too.
       this.awaited = 0;
-    } else if (this.guesses.length > 0 && this.contradictions === 0) {
-      // Shells and tmux redraw a row piece by piece. One read proves nothing.
-      this.contradictions = 1;
+      this.seen = shows(now, { text, caret }, exact) ? { text, caret } : now;
+    } else if (this.guesses.length > 0 && !this.contradictedFor(REDRAWN_MS)) {
+      this.contradicted ??= this.now();
       return;
     } else {
+      const { key } = this.guesses[0] ?? {};
+      if (key !== undefined) this.wentAstray(key);
       this.guesses = [];
-      const echo = this.echoes.indexOf(line);
+      const echo = this.echoes.findIndex((e) => shows(now, e, exact));
       if (echo >= 0) {
         this.echoes.splice(0, echo + 1);
         this.echoMs = UNANSWERED_MS;
       } else {
         this.answer();
       }
+      this.seen = now;
     }
-    this.contradictions = 0;
-    this.line = line;
-    this.behind = behind;
+    this.contradicted = null;
+    this.settle();
   }
 
   /** Characters were typed. */
@@ -290,17 +430,24 @@ export class PromptLine {
     this.sent = true;
     if (!this.editing) return;
     this.unechoed += 1;
-    if (this.certain) this.guess(this.expected + text);
+    this.onlyLeft = false;
+    if (this.known) this.guess(typedAt(this.expected, text));
     else this.await();
   }
 
   /** Backspace. */
   erase(): void {
     if (!this.editing) return;
-    const line = this.expected;
-    if (line === "" && !this.searching) return;
-    if (this.certain && DELETED_AS_ONE.test(line.slice(-1))) this.guess(line.slice(0, -1));
-    else this.await();
+    const at = this.expected;
+    if (at.text === "" && !this.searching) return;
+    this.onlyLeft = false;
+    const gone = this.known ? plainBefore(at) : null;
+    if (gone === null) {
+      if (at.caret > 0 || !this.known) this.await();
+      return;
+    }
+    const { caret } = at;
+    this.guess(editedAt(at, { start: caret - gone.length, end: caret, text: "" }));
   }
 
   /** Any other key, by the bytes it sent. Enter has its own function. */
@@ -311,7 +458,8 @@ export class PromptLine {
 
     this.unechoed = 0;
     this.misses = 0;
-    const empty = this.expected === "";
+    const at = this.expected;
+    const empty = at.text === "";
     if (bytes === CTRL_C) {
       // The shell drops the line and draws a prompt.
       this.beginPrompt();
@@ -322,9 +470,11 @@ export class PromptLine {
     else if (!SEARCH_KEYS.has(bytes)) this.searching = false;
     if (bytes === ESCAPE) this.blind = true;
     if (empty && !this.searching && LEAVE_EMPTY.has(bytes)) return;
+    const next = this.known && this.trusts(bytes) ? outcomeOfKey(bytes, at) : null;
+    if (!MOVE_LEFT.has(bytes)) this.onlyLeft = false;
     if (!STAY_AT_END.has(bytes)) this.moved = true;
-    if (bytes === CTRL_U && this.certain) this.guess("");
-    else this.await();
+    if (!next) this.await();
+    else if (next.caret !== at.caret || next.text !== at.text) this.guess(next, bytes);
   }
 
   /**
@@ -345,11 +495,13 @@ export class PromptLine {
       whole &&
       !this.searching &&
       // In vi mode these ask for the text of a search.
-      !(this.blind && /^[/?]/.test(shown)) &&
-      this.contradictions === 0 &&
+      !(this.blind && /^[/?]/.test(shown.text)) &&
+      this.contradicted === null &&
       !this.awaits(UNANSWERED_MS) &&
       // Typed text that does not appear was not typed into the line.
-      !(this.guesses.length > 0 && now - this.guesses[0].at >= UNANSWERED_MS);
+      !(this.guesses.length > 0 && now - this.guesses[0].at >= UNANSWERED_MS) &&
+      // Not every shell cuts off what these two do.
+      !this.guesses.some(({ key }) => key === CTRL_K || key === DELETE);
     const typed = known ? this.own.trim() : "";
     this.searching = false;
     if (known && typed === "" && !this.continued) {
@@ -359,11 +511,11 @@ export class PromptLine {
     if (!this.continued) this.nextName = typed;
 
     if (marks && this.unansweredEnters < UNANSWERED_ENTERS) {
-      const echoes = this.guesses.map((guess) => guess.line);
+      const echoes = this.guesses.map((guess) => guess.text);
       this.entered = {
         at: now,
         shown,
-        echoes: echoes.length > 0 ? [this.line, ...echoes] : echoes,
+        echoes: echoes.length > 0 ? [this.seen.text, ...echoes] : echoes,
         outcome: null,
         since: now,
       };
@@ -410,8 +562,8 @@ export class PromptLine {
       return null;
     }
     this.entered = null;
-    this.line = after.line ?? "";
-    this.behind = "";
+    this.seen = { text: after.line ?? "", caret: after.line?.length ?? 0 };
+    this.suggested = "";
     if (left <= 0 && outcome === "continued") {
       this.continued = true;
       return null;
@@ -432,7 +584,8 @@ export class PromptLine {
   program(runs: boolean): void {
     if (runs === this.running) return;
     this.beginPrompt();
-    this.line = this.behind = "";
+    this.seen = EMPTY_LINE;
+    this.suggested = "";
     this.running = runs;
   }
 
@@ -442,12 +595,12 @@ export class PromptLine {
   }
 
   /** The line with everything typed so far, whether the terminal shows it yet or not. */
-  private get expected(): string {
-    if (this.guesses.length > 0) return this.guesses[this.guesses.length - 1].line;
+  private get expected(): LineAt {
+    if (this.guesses.length > 0) return this.guesses[this.guesses.length - 1];
     if (this.echoes.length > 0 && this.awaits(this.echoMs)) {
       return this.echoes[this.echoes.length - 1];
     }
-    return this.line;
+    return this.seen;
   }
 
   /**
@@ -456,14 +609,47 @@ export class PromptLine {
    * prompt at the right edge.
    */
   private get own(): string {
-    if (this.guesses.length > 0 || this.moved) return this.expected;
-    return inFrontOf(this.line, this.behind);
+    const { text, caret } = this.expected;
+    return this.endsHere ? text : text.slice(0, caret);
   }
 
-  /** What is typed now stands at the end of the line. */
-  private get certain(): boolean {
+  /** The line ends where the box thinks, and not where something of the shell's begins. */
+  private get endsHere(): boolean {
+    const { text, caret } = this.expected;
+    return this.moved || this.guesses.length > 0 || caret === text.length;
+  }
+
+  /**
+   * What of `full`, the line and all that stands behind it, the shell only
+   * suggests. Its colour tells, unless the user's own text is in that colour:
+   * a comment, with the cursor in front of it. And what comes up behind a
+   * cursor that stands at the end of the line is no part of the line, unless it
+   * was a moment ago: then only the cursor has moved.
+   */
+  private suggestedIn(full: LineAt, faint: number): string {
+    const { text, caret } = full;
+    if (caret === text.length) return "";
+    const behind = text.slice(caret);
+    const own = [this.seen, ...this.guesses];
+    if (!this.moved) {
+      if (faint === 0 && text === this.seen.text) return "";
+      const atEnd = own.some((at) => at.text !== "" && this.isInFront(full, at));
+      return atEnd ? behind : text.slice(text.length - faint);
+    }
+    if (this.onlyLeft && shows(full, { text: this.seen.text, caret })) return "";
+    if (this.guesses.some((at) => shows(full, at))) return "";
+    const before = this.seen.text + this.suggested;
+    if (this.suggested !== "" && text === before) return this.suggested;
+    return text.slice(text.length - faint);
+  }
+
+  /** `line`, with the cursor at its end, is what stands in front of the cursor. */
+  private isInFront(shown: LineAt, line: LineAt): boolean {
     return (
-      !this.searching && !this.blind && this.behind === "" && !this.awaits(SETTLED_MS)
+      !this.moved &&
+      line.caret === line.text.length &&
+      shown.caret === line.caret &&
+      shown.text.startsWith(line.text)
     );
   }
 
@@ -472,8 +658,38 @@ export class PromptLine {
     return this.awaited > 0 && this.now() - this.awaitedAt < ms;
   }
 
-  private guess(line: string): void {
-    this.guesses.push({ line, at: this.now() });
+  /**
+   * Lets go of what was guessed when the terminal does not come to show it. A
+   * key may do nothing here. Characters are kept much longer while the terminal
+   * is silent: the way to the host may have got long, and they would seem to be
+   * lost. But what it shows well after they were typed, and without them, is
+   * the line.
+   */
+  private giveUpOnGuesses(wrote: boolean): void {
+    const [first] = this.guesses;
+    if (!first) return;
+    const { key, at } = first;
+    const { slowest } = this;
+    let patience = UNANSWERED_MS;
+    if (key !== undefined && slowest > 0) patience = between(LEAST_PATIENCE_MS, 4 * slowest, UNANSWERED_MS);
+    if (key === undefined && !wrote) {
+      patience = slowest > 0 ? between(UNANSWERED_MS, 20 * slowest, SILENCE_MS) : SILENCE_MS;
+    }
+    if (this.now() - at < patience) return;
+    if (key !== undefined) this.wentAstray(key);
+    this.guesses = [];
+  }
+
+  private wentAstray(key: string): void {
+    this.astray.set(key, (this.astray.get(key) ?? 0) + 1);
+  }
+
+  private contradictedFor(ms: number): boolean {
+    return this.contradicted !== null && this.now() - this.contradicted >= ms;
+  }
+
+  private guess({ text, caret }: LineAt, key?: string): void {
+    this.guesses.push({ text, caret, at: this.now(), key });
   }
 
   /** A key was sent, and only the terminal can tell what it makes of the line. */
@@ -482,10 +698,10 @@ export class PromptLine {
       this.echoes = [];
       this.awaited = 0;
     }
-    this.echoes.push(...this.guesses.map((guess) => guess.line));
+    this.echoes.push(...this.guesses);
     this.echoMs = UNANSWERED_MS;
     this.guesses = [];
-    this.contradictions = 0;
+    this.contradicted = null;
     this.awaited += 1;
     this.awaitedAt = this.now();
   }
@@ -496,11 +712,19 @@ export class PromptLine {
     if (this.awaited > 0) this.awaited -= 1;
   }
 
+  /** The terminal shows the line, and nothing is on its way that could change it. */
+  private settle(): void {
+    if (this.guesses.length > 0 || this.awaits(UNANSWERED_MS)) return;
+    this.onlyLeft = true;
+    if (this.seen.caret === this.seen.text.length) this.moved = false;
+  }
+
   private forgetKeys(): void {
     this.guesses = [];
     this.echoes = [];
-    this.contradictions = 0;
+    this.contradicted = null;
     this.awaited = 0;
+    this.onlyLeft = true;
   }
 
   /** The line ahead is a new one. What the terminal shows is left for the next read. */

@@ -98,6 +98,8 @@ const none: KeyAction = { kind: "none" };
 const nothing: KeyAction = { kind: "swallow" };
 const text = (typed: string): KeyAction => ({ kind: "text", text: typed });
 const send = (bytes: string): KeyAction => ({ kind: "send", bytes });
+const goTo = (end: "start" | "end", bytes: string | null): KeyAction => ({ kind: "goTo", end, bytes });
+const deleteTo = (end: "start" | "end", bytes: string | null): KeyAction => ({ kind: "deleteTo", end, bytes });
 const submit = (bytes: "\r" | "\n"): KeyAction => ({ kind: "submit", bytes });
 
 type Row = [chord: string, expected: KeyAction, key?: string, keyCode?: number];
@@ -135,8 +137,8 @@ test("a key without a modifier sends what a terminal sends", () => {
       ["Down", send("\x1b[B")],
       ["Right", send("\x1b[C")],
       ["Left", send("\x1b[D")],
-      ["Home", send("\x1b[H")],
-      ["End", send("\x1b[F")],
+      ["Home", goTo("start", "\x1b[H")],
+      ["End", goTo("end", "\x1b[F")],
       ["F1", send("\x1bOP")],
       ["F2", send("\x1bOQ")],
       ["F3", send("\x1bOR")],
@@ -153,8 +155,8 @@ test("a shell that asks for application cursor keys gets them", () => {
       ["Down", send("\x1bOB")],
       ["Right", send("\x1bOC")],
       ["Left", send("\x1bOD")],
-      ["Home", send("\x1bOH")],
-      ["End", send("\x1bOF")],
+      ["Home", goTo("start", "\x1bOH")],
+      ["End", goTo("end", "\x1bOF")],
       // The mode is about the plain keys. These do not change with it.
       ["opt+Left", send("\x1bb")],
       ["ctrl+Right", send("\x1bf")],
@@ -414,7 +416,7 @@ test("Command", () => {
   for (const ctx of [MAC, APP_CURSOR, KNOWS_KEYS]) {
     check(
       [
-        ["cmd+Backspace", send("\x15")],
+        ["cmd+Backspace", deleteTo("start", "\x15")],
         ["cmd+z", send("\x1f")],
         // Caps Lock.
         ["cmd+z", send("\x1f"), "Z"],
@@ -423,10 +425,10 @@ test("Command", () => {
         ["cmd++", { kind: "zoom", step: 1 }],
         ["cmd+-", { kind: "zoom", step: -1 }],
         ["cmd+0", { kind: "zoom", step: "reset" }],
-        // The text field would move its own caret, and the shell's would stay.
-        ["cmd+Left", nothing],
-        ["cmd+Right", nothing],
-        ["cmd+Delete", nothing],
+        // Without the box there is no key for these that every shell has.
+        ["cmd+Left", goTo("start", null)],
+        ["cmd+Right", goTo("end", null)],
+        ["cmd+Delete", deleteTo("end", null)],
       ],
       ctx,
     );

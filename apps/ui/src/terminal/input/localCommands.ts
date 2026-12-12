@@ -83,6 +83,8 @@ export function localStep(
           }
       }
       return { kind: "shell", typed, key: action };
+    case "deleteTo":
+      return action.end === "start" ? { kind: "leave" } : { kind: "keep", typed };
     default:
       return { kind: "keep", typed };
   }

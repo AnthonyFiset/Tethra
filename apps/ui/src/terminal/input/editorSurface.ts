@@ -5,7 +5,8 @@
 // the ways text reaches a field without a key of its own: an input method,
 // a dead key, the emoji picker, dictation, the accent menu and a drop. This
 // class turns each of them into one call to its host, at the moment the text
-// is final, and puts the shell's line back into the field.
+// is final, and puts the shell's line back into the field. A click becomes a
+// call as well: the caret is the shell's cursor, and goes where that goes.
 //
 // While something is being composed the field belongs to the input method.
 // Writing to it then would end the composition, and the letters typed for it
@@ -16,8 +17,8 @@ import { editBetween, type LineEdit } from "./lineText";
 
 /** What the text field reports. */
 export interface SurfaceHost {
-  /** `text` was entered where the caret is. */
-  insert(text: string): void;
+  /** `text` was entered where the caret is. `dropped`: it was dragged here. */
+  insert(text: string, dropped: boolean): void;
   /**
    * A part of the line gives way to other text. `chosen` when the user had
    * selected that part; otherwise the system corrects what it entered before.
@@ -28,6 +29,8 @@ export interface SurfaceHost {
   /** Text was pasted. */
   paste(text: string): void;
   undo(): void;
+  /** The caret is wanted at `offset` in the line. */
+  place(offset: number): void;
   /**
    * Whether text may go to the shell now. Text that may not is dropped.
    * `leaving`: the field is losing the keyboard, and the text was not accepted.
@@ -42,20 +45,25 @@ export type SurfaceArea = Pick<
   | "selectionStart"
   | "selectionEnd"
   | "setSelectionRange"
-  | "scrollTop"
-  | "scrollHeight"
   | "addEventListener"
   | "removeEventListener"
   | "ownerDocument"
 >;
 
+/** What is drawn over the field. See CaretLayer. */
+export interface SurfaceLayer {
+  draw(shown: { text: string; caret: number | null; suggestion: string }): void;
+  selecting(on: boolean): void;
+}
+
 /** The key code of a key that an input method has had. */
 const TAKEN = 229;
 
 export class EditorSurface {
-  /** The shell's line, and the caret in it. Null while nobody knows where that is. */
+  /** The shell's line, the caret in it, and what the shell suggests behind it. */
   private text = "";
-  private caret: number | null = null;
+  private caret = 0;
+  private suggestion = "";
   private active = false;
   /** What the composition takes the place of. */
   private replaced = { start: 0, end: 0 };
@@ -69,6 +77,7 @@ export class EditorSurface {
     private readonly host: SurfaceHost,
     /** Called when a composition begins and when it is over. */
     private readonly onComposing: (composing: boolean) => void = () => undefined,
+    private readonly layer?: SurfaceLayer,
   ) {
     this.listen("compositionstart", () => this.begin());
     this.listen("compositionend", (event) => this.finish(event.data));
@@ -82,13 +91,19 @@ export class EditorSurface {
     this.listen("mousedown", () => {
       this.pointerDown = true;
     });
+    this.listen("click", () => this.clicked());
     this.listen("focus", () => this.paint());
     const up = () => {
       this.pointerDown = false;
     };
+    const selected = () => this.layer?.selecting(this.selection !== null);
     const page = area.ownerDocument;
     page.addEventListener("mouseup", up, true);
-    this.off.push(() => page.removeEventListener("mouseup", up, true));
+    page.addEventListener("selectionchange", selected);
+    this.off.push(() => {
+      page.removeEventListener("mouseup", up, true);
+      page.removeEventListener("selectionchange", selected);
+    });
   }
 
   dispose(): void {
@@ -117,8 +132,8 @@ export class EditorSurface {
   /** Gives up the selection, if there is one. The caret goes back to its place. */
   deselect(): void {
     if (!this.selection) return;
-    const at = this.caret ?? this.text.length;
-    this.area.setSelectionRange(at, at);
+    this.area.setSelectionRange(this.caret, this.caret);
+    this.layer?.selecting(false);
   }
 
   /**
@@ -133,15 +148,11 @@ export class EditorSurface {
   }
 
   /** Shows `text` with the caret at `caret`, once nothing is being composed. */
-  render(text: string, caret: number | null): void {
+  render(text: string, caret: number, suggestion = ""): void {
     this.text = text;
     this.caret = caret;
+    this.suggestion = suggestion;
     this.paint();
-  }
-
-  /** Brings the last row of a text that wraps into view. */
-  showEnd(): void {
-    this.area.scrollTop = this.area.scrollHeight;
   }
 
   /** Gives up what is being composed. No text comes of it. */
@@ -153,13 +164,13 @@ export class EditorSurface {
 
   private paint(): void {
     if (this.active) return;
-    const { area } = this;
-    const at = this.caret ?? this.text.length;
+    const { area, caret: at } = this;
     const focused = this.focused;
+    this.layer?.draw({ text: this.text, caret: at, suggestion: this.suggestion });
     if (area.value !== this.text) {
       area.value = this.text;
       if (focused) area.setSelectionRange(at, at);
-      this.showEnd();
+      this.layer?.selecting(false);
       return;
     }
     // A selection stays, and so does one the user is about to make. In a field
@@ -168,10 +179,19 @@ export class EditorSurface {
     if (area.selectionStart !== at) area.setSelectionRange(at, at);
   }
 
+  /** The pointer has put the field's caret somewhere, or has selected something. */
+  private clicked(): void {
+    const { selectionStart: start, selectionEnd: end } = this.area;
+    if (this.active || start !== end || this.area.value !== this.text) return;
+    if (start !== this.caret) this.host.place(start);
+    this.paint();
+  }
+
   private begin(): void {
     const { selectionStart: start, selectionEnd: end } = this.area;
     this.replaced = { start, end };
     this.setActive(true);
+    this.layer?.draw({ text: this.area.value, caret: null, suggestion: "" });
   }
 
   private finish(data: string): void {
@@ -218,7 +238,7 @@ export class EditorSurface {
       if (text !== "") this.host.paste(text);
     } else if (type === "insertFromDrop") {
       // The shell has one caret, and it is not where the pointer is.
-      if (text !== "") this.host.insert(text);
+      if (text !== "") this.host.insert(text, true);
     } else if (type === "insertLineBreak" || type === "insertParagraph") {
       // Only Enter itself runs a line.
     } else if (type.startsWith("insert")) {
@@ -236,13 +256,17 @@ export class EditorSurface {
   }
 
   private enter(range: { start: number; end: number }, text: string, chosen: boolean): void {
-    if (range.start === range.end) this.host.insert(text);
+    if (range.start === range.end) this.host.insert(text, false);
     else this.host.replace({ ...range, text }, chosen);
   }
 
   /** The field was changed in a way that could not be prevented. */
   private changed(): void {
-    if (this.active) return;
+    if (this.active) {
+      // The box is as high as what is being composed needs.
+      this.layer?.draw({ text: this.area.value, caret: null, suggestion: "" });
+      return;
+    }
     const edit = editBetween(this.text, this.area.value);
     if (!edit) return;
     if (this.host.accepts(false)) this.enter(edit, edit.text, false);
