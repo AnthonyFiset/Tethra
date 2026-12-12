@@ -1,0 +1,203 @@
+//! The scripts that end a tmux session on a host, look for one and watch some:
+//! their text, how their answers are read, and the scripts themselves run by
+//! real shells against a tmux server of the test's own, where the name of one
+//! session is the start of another's.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use super::pane_state_tests::{LAB_LABEL, Lab, WAIT, installed, login_shells};
+use super::*;
+
+const SHORT: &str = "tethra-lab0";
+/// tmux alone would take `SHORT` for the start of this name.
+const LONG: &str = "tethra-lab0-longer";
+
+fn watch_script(names: &[&str]) -> String {
+    let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+    mux_watch_script(&names)
+}
+
+/// Run one of the scripts as an SSH server does and return what it printed.
+fn run(lab: &Lab, login_shell: &Path, script: &str) -> String {
+    let script = script.replace("-L tethra ", &format!("-L {LAB_LABEL} "));
+    assert!(!script.contains("-L tethra"), "{script}");
+    let mut shell = std::process::Command::new(login_shell);
+    shell.arg("-c").arg(script);
+    let (ended_well, stdout, stderr) = lab.printed(&mut shell, WAIT);
+    assert!(
+        ended_well && stderr.is_empty(),
+        "{} said {stderr:?} and printed {stdout:?}",
+        login_shell.display(),
+    );
+    stdout
+}
+
+fn has_session(lab: &Lab, name: &str) -> bool {
+    let names = lab.tmux(&["list-sessions", "-F", "#{session_name}"]);
+    names.lines().any(|line| line == name)
+}
+
+/// The alerts of `names`, as a window gets them.
+fn alerts(lab: &Lab, login_shell: &Path, names: &[&str]) -> Vec<String> {
+    let want: Vec<String> = names.iter().map(ToString::to_string).collect();
+    let said = run(lab, login_shell, &mux_watch_script(&want));
+    let watches = parse_watch(&said, &want);
+    assert!(watches.iter().all(|watch| watch.watch_supported), "{said}");
+    watches.into_iter().map(|watch| watch.alert).collect()
+}
+
+/// An option of the window of `name`, if it has one of its own.
+fn window_option(lab: &Lab, name: &str, option: &str) -> String {
+    let target = format!("={name}:");
+    let value = lab.tmux(&["show-options", "-w", "-v", "-t", &target, option]);
+    value.trim().to_owned()
+}
+
+#[test]
+fn every_script_finds_tmux_and_names_its_sessions_exactly() {
+    let pane_state = mux_pane_state_script(SHORT).expect("a plain name");
+    assert!(pane_state.contains("_t='=tethra-lab0:'"));
+    let watch = watch_script(&[SHORT, LONG]);
+    assert!(watch.contains("for _s in 'tethra-lab0' 'tethra-lab0-longer'; do"));
+    let scripts = [
+        ("kill", mux_kill_script(SHORT), vec!["'=tethra-lab0'"]),
+        ("alive", mux_alive_script(SHORT), vec!["'=tethra-lab0'"]),
+        ("watch", watch, vec!["\"=$_s\"", "\"=$_s:\""]),
+        ("pane state", pane_state, vec!["\"$_t\""]),
+    ];
+    for (what, script, exact) in scripts {
+        assert!(script.starts_with(PATH_PRELUDE), "{what}: {script}");
+        let targets: Vec<&str> = script
+            .split(" -t ")
+            .skip(1)
+            .filter_map(|rest| rest.split_whitespace().next())
+            .collect();
+        assert!(!targets.is_empty(), "{what} names no session");
+        for target in targets {
+            assert!(exact.contains(&target), "{what} has the target {target}");
+        }
+    }
+    assert!(probe_script(&["claude".into()]).starts_with(PATH_PRELUDE));
+}
+
+#[test]
+fn a_session_is_not_ended_by_the_start_of_its_name() {
+    let Some(lab) = Lab::start() else { return };
+    let Some(bash) = installed("bash") else {
+        return;
+    };
+    for login in login_shells() {
+        lab.session(LONG, &bash, &lab.home());
+
+        run(&lab, &login, &mux_kill_script(SHORT));
+        assert!(has_session(&lab, LONG), "{}", login.display());
+
+        lab.session(SHORT, &bash, &lab.home());
+        run(&lab, &login, &mux_kill_script(LONG));
+        assert!(!has_session(&lab, LONG), "{}", login.display());
+        assert!(has_session(&lab, SHORT), "{}", login.display());
+        run(&lab, &login, &mux_kill_script(SHORT));
+        assert!(!has_session(&lab, SHORT), "{}", login.display());
+    }
+}
+
+/// A session that has gone is struck off the list of those that run. It must
+/// be, even while there is another whose name starts the same.
+#[test]
+fn a_session_is_not_found_by_the_start_of_its_name() {
+    let Some(lab) = Lab::start() else { return };
+    let Some(bash) = installed("bash") else {
+        return;
+    };
+    lab.session(LONG, &bash, &lab.home());
+    let there =
+        |login: &Path, name: &str| parse_mux_alive(&run(&lab, login, &mux_alive_script(name)));
+    for login in login_shells() {
+        assert_eq!(there(&login, SHORT), Some(false), "{}", login.display());
+        assert_eq!(there(&login, LONG), Some(true), "{}", login.display());
+    }
+    lab.tmux(&["kill-server"]);
+    for login in login_shells() {
+        assert_eq!(there(&login, LONG), Some(false), "{}", login.display());
+    }
+}
+
+#[test]
+fn a_session_is_watched_under_its_own_name_only() {
+    let Some(lab) = Lab::start() else { return };
+    let Some(bash) = installed("bash") else {
+        return;
+    };
+    for login in login_shells() {
+        lab.session(LONG, &bash, &lab.home());
+
+        assert_eq!(alerts(&lab, &login, &[SHORT]), ["none"]);
+        assert_eq!(window_option(&lab, LONG, "monitor-silence"), "");
+
+        assert_eq!(alerts(&lab, &login, &[LONG]), ["none"]);
+        assert_eq!(window_option(&lab, LONG, "monitor-silence"), "30");
+        assert_eq!(window_option(&lab, LONG, "monitor-bell"), "on");
+
+        lab.type_text(LONG, r"printf '\a'");
+        lab.press(LONG, "Enter");
+        let rang = || {
+            let target = format!("={LONG}:");
+            let flag = lab.tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                &target,
+                "#{window_bell_flag}",
+            ]);
+            flag.trim() == "1"
+        };
+        let started = Instant::now();
+        while !rang() {
+            assert!(started.elapsed() < WAIT, "the bell never rang");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Asked of each alone: the question about one clears nothing of the
+        // other's.
+        assert_eq!(alerts(&lab, &login, &[SHORT]), ["none"]);
+        assert_eq!(alerts(&lab, &login, &[SHORT, LONG]), ["none", "waiting"]);
+
+        lab.tmux(&["kill-session", "-t", &format!("={LONG}")]);
+    }
+}
+
+/// The marker of a running session is dropped when the host says that the
+/// session has gone, and for nothing less.
+#[test]
+fn only_a_whole_answer_says_that_a_session_has_gone() {
+    let answer = |line: &str| format!("TETHRA_MUX_BEGIN\n{line}\nTETHRA_MUX_END\n");
+    assert_eq!(parse_mux_alive(&answer("alive=1")), Some(true));
+    assert_eq!(parse_mux_alive(&answer("alive=0")), Some(false));
+    let greeting = format!("Welcome!\nalive=1\n{}", answer("alive=0"));
+    assert_eq!(parse_mux_alive(&greeting), Some(false));
+    for nothing in [
+        "",
+        "alive=0\n",
+        "TETHRA_MUX_BEGIN\n",
+        "TETHRA_MUX_BEGIN\nTETHRA_MUX_END\n",
+        "TETHRA_MUX_BEGIN\nalive=",
+        "sh: command not found\n",
+        "This account is currently not available.\n",
+    ] {
+        assert_eq!(parse_mux_alive(nothing), None, "{nothing:?}");
+    }
+}
+
+#[test]
+fn a_name_goes_into_a_script_only_if_it_could_have_been_opened() {
+    for name in ["tethra-ab12cd34", " tethra-ab12cd34 ", "a.b_c-D9"] {
+        assert_eq!(mux_name(name), Ok(name.trim()));
+    }
+    assert!(mux_name(&"n".repeat(64)).is_ok());
+    assert!(mux_name(&"n".repeat(65)).is_err());
+    for name in [
+        "", " ", "a'b", "a\"b", "a b", "a:b", "a/../b", "a$b", "a\nb", "=a", "é",
+    ] {
+        assert!(mux_name(name).is_err(), "{name:?} was accepted");
+    }
+}

@@ -1373,9 +1373,13 @@ async fn mux_has_session(
 /// channel.
 const REFUSED_PAUSE: Duration = Duration::from_millis(100);
 
-/// The first lines of every script run without a login shell. sshd starts such
-/// a script with a bare `PATH` that leaves out where package managers put tmux.
-pub const PATH_PRELUDE: &str = r#"for _p in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do
+/// The first lines of every script that runs on a host without a login shell.
+/// sshd starts such a script with a bare `PATH` that leaves out where package
+/// managers put tmux.
+///
+/// The directories are those of the command a terminal starts with, in the same
+/// order: where there are two versions of tmux, both have to find the same one.
+pub const PATH_PRELUDE: &str = r#"for _p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/sbin "$HOME/.local/bin"; do
   [ -d "$_p" ] || continue
   case ":$PATH:" in *":$_p:"*) ;; *) PATH="$_p:$PATH" ;; esac
 done
@@ -1451,6 +1455,19 @@ mod tests {
     /// How long a test waits for what must happen. Long, because the machine
     /// may be busy with something else.
     const LIMIT: Duration = Duration::from_secs(60);
+
+    /// tmux may refuse to talk to a server of another version, so a script has
+    /// to find the one that the terminal's session was started with.
+    #[test]
+    fn scripts_look_for_tmux_where_terminals_do() {
+        let directories = |script: &str| {
+            let list = script.lines().find(|line| line.starts_with("for _"));
+            let (_, list) = list.expect("a list").split_once(" in ").expect("a list");
+            list.to_owned()
+        };
+        let terminal = crate::terminal::ssh_persistent_wrapper_command("tethra-ab12cd34");
+        assert_eq!(directories(PATH_PRELUDE), directories(&terminal));
+    }
 
     async fn open(manager: &SessionManager, host_id: Uuid, name: Option<&str>) -> PtyOpenResult {
         manager
