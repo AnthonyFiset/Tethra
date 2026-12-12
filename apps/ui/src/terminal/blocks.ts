@@ -1190,6 +1190,8 @@ function endPromptWithoutCommand(
   if (bRow < aRow || bRow >= nextRow) return;
   const grid = gridOf(terminal);
   const typed = screenInput(grid, bRow, live.b.col, nextRow - 1, live.right);
+  // Nothing was typed at it: a program in the background printed that.
+  if (typed.text !== "" && tracker.inputReported && tracker.inputSeq === live.inputSeqAtB) return;
   const end = typed.text === "" ? bRow : typed.end;
   live.aTaken = true;
   pushBlock(tracker, {

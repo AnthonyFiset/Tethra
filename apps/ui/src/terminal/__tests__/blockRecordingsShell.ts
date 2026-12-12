@@ -428,6 +428,19 @@ export const SHELL_RECORDINGS: Record<string, MarkedRecording> = {
       ["\r", "\x1b[?2004l\x1b[1B\r\r\n\x1b]133;C;cmdline_url=xecho one two three four five six seven" + K + "zsh: command not found: xecho\r\n" + EOL + sp(39) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;127" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
     ],
   },
+  z34_printed: {
+    shell: "zsh",
+    cols: 100,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["( sleep 0.5; echo copied one; echo copied two ) &\r", "(\x08( sleep 0.5; echo copied one; echo copied two ) &\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=( sleep 0.5%3B echo copied one%3B echo copied two ) &" + K + "[1] 4242\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["", "copied one\r\ncopied two\r\n\r\r\n[1]  + done       ( sleep 0.5; echo copied one; echo copied two; )\r\n\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K"],
+      ["true", "t\x08true"],
+      ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=true" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+    ],
+  },
   b01_comment: {
     shell: "bash",
     cols: 100,

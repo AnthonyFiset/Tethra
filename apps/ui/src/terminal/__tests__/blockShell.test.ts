@@ -167,6 +167,12 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
     blocks: [ran("for i in 1 2; do\necho $i\ndone", [0, 2], 0), left("", [5, 5]), left("half typed", [6, 6]), ran("true", [7, 7], 0)],
     replaced: [["header", 0, 2], ["blank", 5, 5], ["header", 6, 6], ["header", 7, 7], ["live", 8, 8]],
   },
+  // A job in the background prints at a prompt nothing was typed at, then zsh
+  // says it is done and draws the prompt again below. That prompt is no entry.
+  z34_printed: {
+    blocks: [ran("( sleep 0.5; echo copied one; echo copied two ) &", [0, 0], 0), ran("true", [6, 6], 0)],
+    replaced: [["header", 0, 0], ["header", 6, 6], ["live", 7, 7]],
+  },
   // bash runs nothing for a comment line.
   b01_comment: {
     blocks: [left("# hello", [0, 0]), ran("echo after", [1, 1], 0)],
@@ -469,6 +475,7 @@ const READABLE: Record<string, string[]> = {
   // there (bash) and in the middle of one (zsh).
   b14_background: ["rig@box:~/proj$ copied one", "copied two", "[1]+  Done"],
   z29_background: ["rig@rig proj % trcopied one", "copied two"],
+  z34_printed: ["rig@rig proj % copied one", "copied two", "[1]  + done"],
   // What the shell left out of its report.
   b12_heredoc: ["> body", "> EOF"],
   b16_space: ["rig@box:~/proj$  echo a; echo b", "rig@box:~/proj$  echo a | cat"],
