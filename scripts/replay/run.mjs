@@ -545,10 +545,19 @@ export async function commandRun(args) {
             for (const name of made) rmSync(path.join(outDir, name), { force: true });
             writeFileSync(argFile, pageArgument(scenario));
             const started = Date.now();
+            const replay = async () =>
+              judge(scenario, await engine.run(url, PAGE_SCRIPT, argFile, path.join(own, made[0]), path.join(own, made[1])));
             let verdict;
+            let first = null;
             try {
-              const report = await engine.run(url, PAGE_SCRIPT, argFile, path.join(own, made[0]), path.join(own, made[1]));
-              verdict = judge(scenario, report);
+              verdict = await replay();
+              // The machine was too busy to paint the page for a moment, at the
+              // start or at the end: nothing was judged, so the replay is made
+              // once more. What was judged stands, pass or fail.
+              if (verdict.starved && !stopping) {
+                first = verdict.reasons[0];
+                verdict = await replay();
+              }
             } catch (error) {
               verdict = { verdict: "ERROR", reasons: [error.message] };
             } finally {
@@ -559,13 +568,14 @@ export async function commandRun(args) {
               }
               rmSync(argFile, { force: true });
             }
-            return { engine: engine.name, verdict, ms: Date.now() - started };
+            return { engine: engine.name, verdict, first, ms: Date.now() - started };
           }),
         );
         if (stopping) break;
-        for (const { engine, verdict, ms } of results) {
+        for (const { engine, verdict, first, ms } of results) {
           count[verdict.verdict] += 1;
           console.log(`${verdict.verdict.padEnd(5)} ${scenario.name.padEnd(34)} ${engine.padEnd(6)} ${String(ms).padStart(6)} ms`);
+          if (first) console.log(`      second try; the first: ${first}`);
           for (const reason of verdict.reasons.slice(0, 8)) console.log(`      ${reason}`);
         }
       }

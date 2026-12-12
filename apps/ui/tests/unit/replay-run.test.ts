@@ -130,6 +130,25 @@ describe("node scripts/replay.mjs run", () => {
       }
     };
 
+    test("a replay that the page was not painted for is made once more; what was judged stands", (t) => {
+      const busy = replay(t, { reports: [report(3), report(18)] });
+      assert.equal(busy.status, 0, busy.output);
+      assert.match(busy.output, /^PASS {2}one .*\n {6}second try; the first: fresh-frames: .* 3 and 18 frames in 300 ms/m);
+      assert.match(busy.output, /^replay: 2 scenarios in chrome: 2 passed$/m);
+
+      // Never painted: an ERROR, not a pass and not a third try.
+      const hidden = replay(t, { reports: [report(3), report(3), report(3), report(3), report(18)] });
+      assert.equal(hidden.status, 1, hidden.output);
+      assert.match(hidden.output, /^replay: 2 scenarios in chrome: 0 passed, 2 could not be judged$/m);
+
+      // A failure is a failure the first time.
+      const wrong = replay(t, { reports: [report(18, "x"), report(18)] });
+      assert.equal(wrong.status, 1, wrong.output);
+      assert.match(wrong.output, /^FAIL {2}one .*\n {6}keys-sent: /m);
+      assert.match(wrong.output, /^replay: 2 scenarios in chrome: 1 passed, 1 failed$/m);
+      assert.ok(isGone(busy.pid) && isGone(hidden.pid) && isGone(wrong.pid), "the browser is gone");
+    });
+
     test("a browser that stops answering is ended, and the run comes to its end", (t) => {
       const { status, output, left, pid } = replay(t, { reports: [report(18)], silentAt: "Page.enable" });
       assert.equal(status, 1, output);

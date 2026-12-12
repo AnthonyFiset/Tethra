@@ -392,7 +392,9 @@ export const CHECK_NAMES = Object.keys(CHECKS);
 /**
  * The verdict on one replay.
  *   ERROR  the replay could not be judged (it broke off, or the page was not
- *          being painted): never a pass
+ *          being painted): never a pass. `starved` is set when it was the
+ *          painting, which says something about the machine and nothing about
+ *          the UI.
  *   PASS   every named check passed
  *   FAIL   a check failed, or a known defect is not what it was
  *   KNOWN  the scenario is a known defect and fails as recorded
@@ -405,7 +407,7 @@ export const CHECK_NAMES = Object.keys(CHECKS);
 export function judge(scenario, report) {
   if (report.error) return { verdict: "ERROR", reasons: [report.error] };
   const stale = freshFrames(scenario, report);
-  if (stale.length > 0) return { verdict: "ERROR", reasons: stale.map((reason) => `fresh-frames: ${reason}`) };
+  if (stale.length > 0) return { verdict: "ERROR", starved: true, reasons: stale.map((reason) => `fresh-frames: ${reason}`) };
   // A look in passing ("mid") is judged as it was; a named look and the last
   // one must have come to rest.
   const named = report.snaps.filter((look) => look.settled === false && look.kind !== "mid");
