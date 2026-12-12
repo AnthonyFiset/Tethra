@@ -22,7 +22,10 @@ const report = {
   term: null,
   steps: [],
   snaps: [],
+  // What the UI sent to the shell with no key pressed, and what it wrote into
+  // the terminal by itself.
   stray: [],
+  drawn: [],
   error: null,
   // Set with `error` when the replay broke off because the page was not painted.
   starved: false,
@@ -67,39 +70,53 @@ const bytesOf = (data) => {
 };
 
 /**
- * What the UI sends to the shell, and the mock backend's answer to it.
+ * What the UI sends to the shell, from the mock backend's own record of it.
  *
- * The mock backend has no shell: it writes typed bytes back to the terminal
- * as if echoed, followed by "\r\nok\r\n$ " after a line end. A replay brings
- * the real shell's echo with it, so the mock's must not reach the terminal.
- * This is the one place that knows about that: while a key is being pressed,
- * every write to the terminal is the mock's echo; it is kept out of the
- * terminal and recorded as what was sent.
+ * The mock backend has no shell: left to itself it writes typed bytes back to
+ * the terminal as if echoed, and a prompt of its own after a line end. A
+ * replay brings the real shell's echo with it, so the mock keeps the record
+ * and stays silent.
+ *
+ * The record is read from its beginning: a tab that nobody has typed in yet
+ * has sent nothing.
  */
-function tapShellInput(term) {
+function watchShellInput(sessionId) {
+  const writes = window.__tethraPtyWrites;
+  const answerInput = window.__tethraAnswerInput;
+  if (typeof writes !== "function" || typeof answerInput !== "function") {
+    throw new Error("the page keeps no record of what is sent to the shell: not a mock UI");
+  }
+  answerInput(false);
+  let seen = 0;
+  /** What was sent since the last call, one string of bytes per write. */
+  return () => {
+    const all = writes();
+    const fresh = all.slice(seen);
+    seen = all.length;
+    return fresh.filter((sent) => sent.sessionId === sessionId && sent.data !== "").map((sent) => atob(sent.data));
+  };
+}
+
+/**
+ * Writes the shell's bytes to the terminal, and notes everything else that is
+ * written there: with the mock backend silent, that is the UI's own doing.
+ */
+function watchTerminalWrites(term, feed) {
   const write = term.write.bind(term);
-  const tap = { feeding: false, pressing: false, sent: [] };
+  let feeding = false;
   term.write = (data, done) => {
     const text = bytesOf(data);
-    if (tap.feeding || text.length === 0) return write(data, done);
-    if (tap.pressing) {
-      tap.sent.push(text);
-      if (done) write("", done);
-      return undefined;
-    }
-    report.stray.push(text.slice(0, 160));
+    if (!feeding && text.length > 0) report.drawn.push(text.slice(0, 160));
     return write(data, done);
   };
-  tap.take = () => {
-    const writes = tap.sent;
-    tap.sent = [];
-    const last = writes[writes.length - 1];
-    if (writes.length > 1 && last === "\r\nok\r\n$ " && /[\r\n]/.test(writes[writes.length - 2])) {
-      writes.pop();
+  return (bytes) => {
+    feeding = true;
+    try {
+      feed(bytes);
+    } finally {
+      feeding = false;
     }
-    return writes.join("");
   };
-  return tap;
 }
 
 /** Where the shell's marks landed, read by this script's own handler: the
@@ -211,7 +228,8 @@ try {
   term.resize(natural.cols, natural.rows);
   report.term = { natural, cols: term.cols, rows: term.rows };
 
-  const tap = tapShellInput(term);
+  const sentToShell = watchShellInput(sessionId);
+  const feedShellOutput = watchTerminalWrites(term, feed);
   const prompts = watchMarks(term);
   // Resolves when xterm has parsed everything written before this call.
   const parsed = (what) =>
@@ -405,25 +423,17 @@ try {
           shiftKey: Boolean(step.key.shiftKey),
           metaKey: Boolean(step.key.metaKey),
         };
-        tap.pressing = true;
+        report.stray.push(...sentToShell());
         target.dispatchEvent(new KeyboardEvent("keydown", init));
         target.dispatchEvent(new KeyboardEvent("keyup", init));
         // Anything the key handler deferred by a task still belongs to the key.
         await Promise.resolve();
         await pause(0);
-        tap.pressing = false;
-        record.sent = btoa(tap.take());
+        record.sent = btoa(sentToShell().join(""));
       }
     }
 
-    if (step.out) {
-      tap.feeding = true;
-      try {
-        feed(step.out);
-      } finally {
-        tap.feeding = false;
-      }
-    }
+    if (step.out) feedShellOutput(step.out);
     await parsed(`step ${index} (${step.label})`);
 
     if (step.key && typeof step.box === "string" && !record.noBox) {
@@ -455,9 +465,13 @@ try {
 
   const settled = await quiet(limits.still);
   report.snaps.push({ ...snapshot("end", scenario.steps.length - 1, "end"), settled });
+  report.stray.push(...sentToShell());
 
   if (term.cols !== scenario.cols || term.rows !== scenario.rows) {
-    throw new Error(`the terminal changed size during the replay: ${term.cols}x${term.rows}, recorded at ${scenario.cols}x${scenario.rows}`);
+    // The usual reason: there is no input box beside a full-screen program, and
+    // the terminal has its rows.
+    const why = term.buffer.active.type === "alternate" ? ", and it is still in the alternate screen" : "";
+    throw new Error(`the terminal changed size during the replay: ${term.cols}x${term.rows}, recorded at ${scenario.cols}x${scenario.rows}${why}`);
   }
 } catch (error) {
   report.error = String(error && error.message ? error.message : error);

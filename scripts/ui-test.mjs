@@ -25,11 +25,20 @@
 // a Tauri package is refused. A file that is named like a test but sits where
 // neither pattern collects it is refused too, rather than silently skipped.
 //
-// Exit code: 0 all passed; 1 a test failed, timed out or could not be bundled;
-// 2 usage or setup error (nothing was run).
+// Exit code: 0 all passed; 1 a test failed, timed out or could not be bundled,
+// or the report of the tests broke off before its end; 2 usage or setup error
+// (nothing was run).
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, watch as watchTree } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  watch as watchTree,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -409,12 +418,27 @@ const bundleRef = new RegExp(
   `(?:file://)?(?:(?:\\.\\./)+|/)${escapeRegExp(outDir.slice(1))}/([^\\s:]+)\\.mjs(?::1:1(?!\\d))?(?!:\\d)`,
   "g",
 );
-function forward(from, to) {
+function forward(from, to, look = () => {}) {
   const lines = createInterface({ input: from, crlfDelay: Infinity });
-  lines.on("line", (line) => to.write(`${line.replace(bundleRef, "apps/ui/$1.ts")}\n`));
+  lines.on("line", (line) => {
+    look(line);
+    to.write(`${line.replace(bundleRef, "apps/ui/$1.ts")}\n`);
+  });
   return new Promise((resolve) => lines.on("close", resolve));
 }
 const flushed = (stream) => new Promise((resolve) => stream.write("", resolve));
+
+/** The last line of the summary, which only the details of failures follow. */
+const SUMMARY_END = /^(?:\x1b\[\d+m)*ℹ duration_ms \d/;
+
+/**
+ * Runs first in the process that runs the test files and in that of each file.
+ * All of them end as soon as the last test is done, and what is still queued
+ * for a pipe then is lost: on macOS, whatever the reader was too slow to take.
+ * With blocking writes nothing is ever queued.
+ */
+const blockingOutput = path.join(outDir, "blocking-output.cjs");
+writeFileSync(blockingOutput, "process.stdout._handle?.setBlocking?.(true);\n");
 
 let status = 0;
 if (built.length > 0) {
@@ -423,6 +447,8 @@ if (built.length > 0) {
   child = spawn(
     process.execPath,
     [
+      "--require",
+      blockingOutput,
       "--test",
       // A module under test may leave a timer running: do not wait for it.
       "--test-force-exit",
@@ -443,11 +469,18 @@ if (built.length > 0) {
     });
     child.on("close", (code) => resolve(code ?? 1));
   });
+  let complete = false;
   [status] = await Promise.all([
     exited,
-    forward(child.stdout, process.stdout),
+    forward(child.stdout, process.stdout, (line) => (complete ||= SUMMARY_END.test(line))),
     forward(child.stderr, process.stderr),
   ]);
+  if (!complete) {
+    // The exit code may say that all is well. But nobody can tell from this
+    // report what ran, and a failure in it may have lost its name.
+    process.stderr.write(`ui-test: the report above breaks off before its summary\n`);
+    status = status || 1;
+  }
 }
 if (broken.length > 0) {
   process.stderr.write(

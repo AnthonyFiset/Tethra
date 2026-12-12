@@ -17,12 +17,15 @@
 5. **Run the full local check before pushing.** `scripts/ci-check.sh` runs
    every check of CI's `lint-test` job, as named steps: formatting, clippy,
    IPC export, Tauri import confinement, frontend build, the two checks of the
-   built stylesheet, frontend unit tests, `cargo test -p tethra`,
-   `cargo test -p core --lib --bins`,
+   built stylesheet, frontend unit tests, the recorded terminal sessions (that
+   they hold nothing private, that the production parser reads them as they
+   say, and on macOS a replay into the UI), `cargo test -p tethra`,
+   `cargo test -p platform-desktop`, `cargo test -p core --lib --bins`,
    `cargo test -p core --test ssh_integration`,
    `cargo test -p tethra-sync-server`, `cargo test -p terminal-metal`,
    `cargo test -p core --test shell_local` (the shell hooks in real zsh and
-   bash), and the core-must-not-depend-on-Tauri guard.
+   bash), on macOS `scripts/qa-rig.sh` (terminal tabs over the Mac's own
+   sshd), and the core-must-not-depend-on-Tauri guard.
    `scripts/ci-check.sh --list` prints the steps;
    `scripts/ci-check.sh --step <name>` runs one.
 6. **Install git hooks once per clone:** `scripts/install-git-hooks.sh` wires

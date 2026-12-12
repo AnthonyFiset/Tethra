@@ -200,7 +200,10 @@ function writeEvents(files) {
 
 function commandCapture(args) {
   const all = args.includes("--all");
-  const names = args.filter((arg) => !arg.startsWith("--"));
+  // Recording writes over what is there: not on a misread command line.
+  const unknown = args.find((arg) => arg.startsWith("-") && arg !== "--all");
+  if (unknown) fail(`capture: unknown option ${unknown}`);
+  const names = args.filter((arg) => arg !== "--all");
   if (!all && names.length === 0) fail("capture needs scenario names or --all");
   let failed = 0;
   const asked = selectScenarios(all ? [] : names).filter((file) => {
@@ -324,11 +327,26 @@ const isBase64 = (text) => typeof text === "string" && Buffer.from(text, "base64
 // data; bytes in a field this gate has not heard of would go unread.
 const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out"]);
 
+// What a scenario holds around its steps (scripts/replay/scenario.mjs says what
+// each field is for). A mistyped one would be skipped without a word, and
+// nobody would know that what it expects is not judged.
+const FIELDS = new Set([
+  ...["format", "name", "covers", "shell", "via", "fixture", "cols", "rows", "env", "recipe", "expect"],
+  ...["markKey", "captured", "scrub", "events", "steps"],
+]);
+const EXPECT_FIELDS = new Set(["status", "fails", "model", "commands", "exits", "blocks", "checks", "screen"]);
+
 const STATUS = /^(required|known-defect:[A-Za-z0-9._-]+)$/;
 
 /** What is wrong with the part of a scenario that a person writes. */
 function headProblems(scenario, base, fixtures) {
   const problems = [];
+  for (const field of Object.keys(scenario)) {
+    if (!FIELDS.has(field)) problems.push(`unknown field ${JSON.stringify(field)}: nothing reads it`);
+  }
+  for (const field of Object.keys(scenario.expect ?? {})) {
+    if (!EXPECT_FIELDS.has(field)) problems.push(`unknown field "expect.${field}": nothing judges it; known are ${[...EXPECT_FIELDS].join(", ")}`);
+  }
   if (scenario.format !== FORMAT) problems.push(`"format" is ${scenario.format}, expected ${FORMAT}`);
   if (scenario.name !== base) problems.push(`"name" is ${JSON.stringify(scenario.name)}, the file is ${base}.json`);
   if (!/^[a-z0-9][a-z0-9-]*$/.test(base)) problems.push("the name must be lower-case letters, digits and dashes");
