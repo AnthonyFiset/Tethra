@@ -30,7 +30,7 @@
 // scripts/replay/scenario.mjs.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -301,6 +301,10 @@ function commandCapture(args) {
 
 const isBase64 = (text) => typeof text === "string" && Buffer.from(text, "base64").toString("base64") === text;
 
+// What a recorded step holds. "sent" and "out" are decoded and read for private
+// data; bytes in a field this gate has not heard of would go unread.
+const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out"]);
+
 /** Problems with one scenario file; an empty list means it may be committed. */
 function scenarioProblems(file, identity, fixtures) {
   const problems = [];
@@ -321,6 +325,9 @@ function scenarioProblems(file, identity, fixtures) {
   scenario.steps.forEach((step, index) => {
     if (!isBase64(step.out ?? "")) problems.push(`step ${index}: "out" is not base64`);
     if (!isBase64(step.sent ?? "")) problems.push(`step ${index}: "sent" is not base64`);
+    for (const field of Object.keys(step)) {
+      if (!STEP_FIELDS.has(field)) problems.push(`step ${index}: unknown field ${JSON.stringify(field)}; only "sent" and "out" are decoded and read`);
+    }
   });
   if (problems.length > 0) return problems;
   if (!Number.isInteger(scenario.cols) || !Number.isInteger(scenario.rows)) problems.push('"cols" and "rows" must be whole numbers');
@@ -372,15 +379,19 @@ function scenarioProblems(file, identity, fixtures) {
   return problems;
 }
 
+/** Every file below a directory that a commit could hold, links included. */
 function filesUnder(dir) {
   const found = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) found.push(...filesUnder(full));
-    else if (entry.isFile()) found.push(full);
+    else if ((entry.isFile() || entry.isSymbolicLink()) && entry.name !== ".DS_Store") found.push(full);
   }
   return found.sort();
 }
+
+/** What git keeps of a file: its bytes, or for a link the path it points to. */
+const committedBytes = (file) => (lstatSync(file).isSymbolicLink() ? Buffer.from(readlinkSync(file), "utf8") : readFileSync(file));
 
 function commandCheck(args) {
   let strictStale = false;
@@ -409,15 +420,18 @@ function commandCheck(args) {
       console.error(`FAIL ${name}\n  ${problems.join("\n  ")}`);
     }
   }
-  if (existsSync(dirs.fixtures)) {
-    for (const file of filesUnder(dirs.fixtures)) {
-      const leaks = findLeaksInStream(readFileSync(file), { identity });
-      if (leaks.length === 0) continue;
-      bad += 1;
-      // Named from the tree that was asked for, or from the repository.
-      const shown = path.relative(root ? path.resolve(root) : REPO, file);
-      console.error(`FAIL ${shown}\n  ${leaks.map(describeLeak).join("\n  ")}`);
-    }
+  // Everything else in the folder goes public with it: the fixtures, which are
+  // read as they are, and nothing that this gate would not have read.
+  for (const file of filesUnder(dirs.base)) {
+    if (files.includes(file)) continue;
+    const problems = file.startsWith(`${dirs.fixtures}${path.sep}`)
+      ? findLeaksInStream(committedBytes(file), { identity }).map(describeLeak)
+      : ["neither a scenario (scenarios/<name>.json) nor part of a fixture, so nothing reads it for private data"];
+    if (problems.length === 0) continue;
+    bad += 1;
+    // Named from the tree that was asked for, or from the repository.
+    const shown = path.relative(root ? path.resolve(root) : REPO, file);
+    console.error(`FAIL ${shown}\n  ${problems.join("\n  ")}`);
   }
   if (stale.length > 0) {
     console.log(

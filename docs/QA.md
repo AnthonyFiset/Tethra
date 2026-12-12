@@ -222,13 +222,15 @@ path, a host name or a token ends up. Three things keep them out:
   than the rig's, a per-user temp path, a working-directory report from
   another host than `rig`, a key, token, password assignment (quoted or
   not, eight characters or more), credential in a URL or an HTTP header,
-  private network address, mail address outside the example domains
-  or UUID, a mark that carries another key than the fixed test key, the
-  names of the machine it runs on and of its user, bytes that changed after
-  the scrub, and a missing stamp. It reads the bytes as recorded and with their escape
-  sequences removed (a colour change in the middle of a path does not hide
-  it), the bytes that were typed, and the file's own text. What it finds
-  is not printed whole.
+  private network address, mail address outside the example domains or
+  UUID, a mark that carries another key than the fixed test key, the names
+  of the machine it runs on and of its user, bytes that changed after the
+  scrub, and a missing stamp. It reads the bytes as recorded and with their
+  escape sequences removed (a colour change in the middle of a path does
+  not hide it), the bytes that were typed, and the file's own text. A file
+  in the folder that is neither a scenario nor part of a fixture, and a
+  field of a recorded step that it does not know, are refused: nothing
+  would decode them. What it finds is not printed whole.
 
 To add a scenario, write `apps/ui/tests/replay/scenarios/<name>.json` with
 `format`, `name`, `covers`, `shell` (`zsh` or `bash`), `via` (`direct`,

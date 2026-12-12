@@ -6,7 +6,7 @@
 // together from pieces at run time, so that this file holds none.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -299,6 +299,28 @@ describe("node scripts/replay.mjs check", () => {
         tree(t, (_scenario, root) => {
           writeFileSync(path.join(root, "fixtures", "plain", "home", ".netrc"), "machine example.com pass" + "word=hunter2hunter2\n");
         }),
+      ],
+      // git keeps the path a link points to.
+      [
+        /^FAIL fixtures\/plain\/home\/\.linked\n\s+home-path: /m,
+        tree(t, (_scenario, root) => symlinkSync(`${HOME}/.zshrc`, path.join(root, "fixtures", "plain", "home", ".linked"))),
+      ],
+      // Bytes this gate would not decode: in a field it has not heard of, in a
+      // folder below scenarios/, in a file of another kind.
+      [
+        /step 3: unknown field "before"/,
+        tree(t, (scenario) => Object.assign(scenario.steps[3], { before: bytes(`${HOME}/x`).toString("base64") })),
+      ],
+      [
+        /^FAIL scenarios\/drafts\/mine\.json\n\s+neither a scenario \(scenarios\/<name>\.json\) nor part of a fixture/m,
+        tree(t, (scenario, root) => {
+          mkdirSync(path.join(root, "scenarios", "drafts"));
+          writeFileSync(path.join(root, "scenarios", "drafts", "mine.json"), JSON.stringify(scenario));
+        }),
+      ],
+      [
+        /^FAIL session\.b64\n\s+neither a scenario/m,
+        tree(t, (_scenario, root) => writeFileSync(path.join(root, "session.b64"), bytes(`${HOME}/x`).toString("base64"))),
       ],
     ];
     for (const [pattern, root] of spoiled) {

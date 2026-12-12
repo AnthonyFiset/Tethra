@@ -59,7 +59,7 @@ export function workDir() {
  */
 export function replayDirs(root) {
   const base = root ? path.resolve(root) : REPLAY_DIR;
-  return { scenarios: path.join(base, "scenarios"), fixtures: path.join(base, "fixtures") };
+  return { base, scenarios: path.join(base, "scenarios"), fixtures: path.join(base, "fixtures") };
 }
 
 export function listScenarioFiles(dir = SCENARIO_DIR) {
