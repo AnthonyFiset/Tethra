@@ -45,7 +45,7 @@
 - **Locking does not wait for a host:** the vault is locked first and its connections are closed after that. A host that took nothing in could keep the vault open, on sleep and screen lock too.
 - **A local tab comes back after an unlock:** its shell lived on, but the pane was black and the prompt box typed into a shell nobody could see.
 - **Nothing behind the lock screen can be reached:** from the master password, Tab led to the terminal behind it, and a shell of this Mac took what was typed there. The app's shortcuts and menu commands worked as well, among them Settings, the command palette and new terminals, and a form that was open when the vault locked by itself stayed in front.
-- **The lock button leaves local terminals running,** as the idle lock always did. It used to end their shells.
+- **The lock button** locks at once, whatever the hosts do, and leaves local terminals running, as the idle lock always did. It used to end their shells.
 
 ### Native macOS Terminal Engine
 

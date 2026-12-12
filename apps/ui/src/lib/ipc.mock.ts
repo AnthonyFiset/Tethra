@@ -456,6 +456,8 @@ const state: {
 
 const vaultListeners = new Set<(s: VaultStatusDto) => void>();
 const vaultLockedListeners = new Set<() => void>();
+/** The terminals on hosts, which do not outlive a lock. */
+const hostSessions = new Set<string>();
 const syncListeners = new Set<(r: SyncReportDto) => void>();
 const terminalListeners = new Set<
   (sessionId: string, event: TerminalEvent) => void
@@ -767,11 +769,13 @@ export function vaultChangePassword(
   return Promise.resolve();
 }
 
-export function vaultLock(): Promise<VaultStatusDto> {
+/** As in the backend, where the app hears of the lock before the hosts are gone. */
+export async function vaultLock(): Promise<VaultStatusDto> {
   state.vault = { ...state.vault, unlocked: false };
   emitVault();
   for (const listener of vaultLockedListeners) listener();
-  return Promise.resolve({ ...state.vault });
+  for (const sessionId of [...hostSessions]) await closeTerminal(sessionId);
+  return { ...state.vault };
 }
 
 export function vaultGetIdleLockSecs(): Promise<number> {
@@ -1288,6 +1292,7 @@ export function openTerminal(
   _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<OpenTerminalResultDto> {
   const sessionId = uid("term");
+  hostSessions.add(sessionId);
   lastTerminalSession = sessionId;
   feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
   claimReplayHooks();
@@ -1527,6 +1532,7 @@ export function resizeTerminal(
 }
 
 export function closeTerminal(sessionId: string): Promise<void> {
+  hostSessions.delete(sessionId);
   emitTerminal(sessionId, { kind: "closed", end: { kind: "closed" } });
   for (const key of [...state.tunnelRuntime.keys()]) {
     if (key.startsWith(`${sessionId}:`)) state.tunnelRuntime.delete(key);

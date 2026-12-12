@@ -2352,33 +2352,15 @@ function Workspace({
     });
   }
 
+  /**
+   * Only the order to lock. The keys go first, and the connections are closed
+   * after that: nothing here may wait for a host before the vault is locked.
+   * What becomes of the tabs is the same however the vault came to be locked.
+   */
   async function lockNow(): Promise<void> {
     setError(undefined);
     try {
-      for (const tab of tabs) {
-        if (tab.kind === "terminal") {
-          if (tab.projectId) {
-            await persistProjectScrollback(tab.sessionId, tab.projectId);
-          }
-          disposeTerminal(tab.sessionId);
-          outputHandlers.current.delete(tab.sessionId);
-          await closeTerminal(tab.sessionId).catch(() => undefined);
-        } else if (tab.kind === "sftp") {
-          await closeSftp(tab.sessionId).catch(() => undefined);
-        }
-      }
-      // Local shells live on, as they do when the vault locks by itself.
-      const localTabs = tabs.filter((tab) => tab.kind === "local");
-      setTabs(localTabs);
-      setLayout(null);
-      setZoomedId(undefined);
-      setActiveId((active) =>
-        localTabs.some((tab) => tab.sessionId === active)
-          ? active
-          : localTabs[0]?.sessionId,
-      );
-      const next = await vaultLock();
-      onStatus(next);
+      onStatus(await vaultLock());
     } catch (reason) {
       setError(String(reason));
     }
