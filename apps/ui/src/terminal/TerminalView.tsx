@@ -21,6 +21,7 @@ import {
   setBlockOverlayHost,
 } from "./blockOverlay";
 import { TerminalFindBar } from "./TerminalFindBar";
+import { TerminalNotices } from "./TerminalNotices";
 
 interface TerminalViewProps {
   sessionId: string;
@@ -286,6 +287,16 @@ export function TerminalView({
         open={findOpen}
         onClose={() => onFindClose?.()}
       />
+
+      {/* The native view covers the webview, so a strip drawn here would
+          not be seen on a Metal session. */}
+      {!nativeMetal && (
+        <TerminalNotices
+          sessionId={sessionId}
+          visible={visible}
+          findOpen={findOpen}
+        />
+      )}
 
       {menu &&
         createPortal(

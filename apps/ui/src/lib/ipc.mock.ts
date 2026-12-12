@@ -529,6 +529,8 @@ if (typeof window !== "undefined") {
             | "outputStart"
             | "commandEnd",
           exit_code: exit != null && Number.isNaN(exit) ? null : exit,
+          command: null,
+          integration: null,
         });
       }
     }
@@ -685,7 +687,13 @@ function emitMockSessionFixture(sessionId: string): void {
     phase: "promptStart" | "commandStart" | "outputStart" | "commandEnd",
     exit_code: number | null = null,
   ) => {
-    emitTerminal(sessionId, { kind: "block", phase, exit_code });
+    emitTerminal(sessionId, {
+      kind: "block",
+      phase,
+      exit_code,
+      command: null,
+      integration: null,
+    });
   };
 
   void (async () => {
@@ -1544,7 +1552,7 @@ export function resizeTerminal(
 }
 
 export function closeTerminal(sessionId: string): Promise<void> {
-  emitTerminal(sessionId, { kind: "closed" });
+  emitTerminal(sessionId, { kind: "closed", end: { kind: "closed" } });
   for (const key of [...state.tunnelRuntime.keys()]) {
     if (key.startsWith(`${sessionId}:`)) state.tunnelRuntime.delete(key);
   }
@@ -2039,6 +2047,20 @@ export function mockPaneStateQueries(): string[] {
 // endregion: appearance
 
 // region: metal
+/**
+ * What `nativeTerminalSetVisible` last asked for, per session. The mock has
+ * no native views, so this is all that a hide or a show leaves behind, and
+ * it is how a test sees what a module asked for.
+ */
+export const mockNativeTerminalVisibility = new Map<string, boolean>();
+
+export function nativeTerminalSetVisible(
+  sessionId: string,
+  visible: boolean,
+): Promise<void> {
+  mockNativeTerminalVisibility.set(sessionId, visible);
+  return Promise.resolve();
+}
 // endregion: metal
 
 // region: verification

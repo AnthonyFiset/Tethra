@@ -38,6 +38,7 @@ russh-sftp = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+subtle = "2"
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
