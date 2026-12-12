@@ -67,3 +67,9 @@ test("Close Tab ends no shell that a dialog or another page hides", () => {
   const close = menu.slice(menu.indexOf('case "file.close_tab"'), menu.indexOf('case "edit.copy"'));
   assert.match(close, /if \(active && panesVisible && !dialogOpen\) closePane\(active\.id\);/);
 });
+
+test("while the vault is locked, another window's tabs come without their hosts' terminals", () => {
+  const adopting = body("adoptTransfer");
+  assert.match(adopting, /transfer\.panes\.filter\(\(pane\) => !lockedRef\.current \|\| pane\.kind === "local"\)/);
+  assert.equal(adopting.match(/transfer\.panes/g)?.length, 1, "nothing goes by the list as it came");
+});

@@ -740,13 +740,16 @@ function Workspace({
   }, [status.unlocked, hostsLoaded, projectsLoaded]);
 
   function adoptTransfer(transfer: WorkspaceTransfer): void {
-    for (const pane of transfer.panes) {
+    const { tabs: moved, active } = transfer;
+    // The lock has closed the connections to hosts, also those of a tab that
+    // was on its way here, and nothing may connect again by itself.
+    const panes = transfer.panes.filter((pane) => !lockedRef.current || pane.kind === "local");
+    for (const pane of panes) {
       if (pane.kind === "sftp" || pane.status.s !== "connected" || !pane.sessionId) continue;
       wireTerminal(pane.id, pane.sessionId);
       if (pane.muxName || pane.projectId) setSessionMultiplexed(pane.sessionId, true);
       void attachOutput(pane.sessionId, pane.projectId);
     }
-    const { tabs: moved, panes, active } = transfer;
     store.dispatch({ t: "adopt", tabs: moved, panes, active });
   }
 
