@@ -166,6 +166,7 @@ function QuestionDialog({ question, place }: QuestionDialogProps): React.JSX.Ele
   // draws it late, and the Enter it must not take for a yes is waiting by then.
   // That key is handled before this timer, or right after it.
   const drawn = useRef<{ id: number; at: number }>(undefined);
+  const confirmButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       drawn.current = { id, at: Date.now() };
@@ -175,7 +176,20 @@ function QuestionDialog({ question, place }: QuestionDialogProps): React.JSX.Ele
       // the button had it before the dialog began to look. So it is told.
       document.activeElement?.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
     }, 0);
-    return () => window.clearTimeout(timer);
+    // The palette or Settings can be opened over the question, by a shortcut.
+    // When that is closed nobody has the keyboard, and the prompt box sends a
+    // key that is nobody's to the shell. So the question takes it, and is on
+    // show from now: an Enter meant for the other one is no yes to this.
+    const closed = new MutationObserver(() => {
+      if (document.activeElement !== document.body) return;
+      drawn.current = { id, at: Date.now() };
+      confirmButton.current?.focus({ preventScroll: true });
+    });
+    closed.observe(document.body, { childList: true });
+    return () => {
+      window.clearTimeout(timer);
+      closed.disconnect();
+    };
   }, [id]);
 
   const cancel = (): void => answerPasteQuestion(sessionId, id, { go: false });
@@ -223,6 +237,7 @@ function QuestionDialog({ question, place }: QuestionDialogProps): React.JSX.Ele
           {question.kind === "insert" && <CopyButton key={id} text={text} />}
           <Button onClick={cancel}>Cancel</Button>
           <Button
+            ref={confirmButton}
             variant="primary"
             autoFocus
             onClick={confirm}
