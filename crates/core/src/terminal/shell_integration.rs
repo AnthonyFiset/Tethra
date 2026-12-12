@@ -1078,11 +1078,10 @@ tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L 
             "{FIX}: the file of a new server"
         );
 
-        // What a running server may lack in such a list. Truecolor is left
-        // out: every release that had this server started it with that.
+        // What a running server may lack in such a list.
         let guarded: Vec<String> = tmux_attach_lines()
             .into_iter()
-            .filter(|line| line.contains("| grep -q ") && !line.contains("| grep -q ':Tc'"))
+            .filter(|line| line.contains("| grep -q "))
             .collect();
         assert_eq!(
             ts_string_array(&source, "TETHRA_TMUX_ATTACH"),

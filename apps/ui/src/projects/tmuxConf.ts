@@ -44,11 +44,12 @@ export const TETHRA_TMUX_CONF_NEW = [
 ];
 
 /**
- * Shell lines for the value of that list a running server can lack: a
- * project tab of release 0.5.1 started it without. The other value was in
- * the file of every release.
+ * Shell lines for the values of that list a running server can lack. A
+ * project tab of release 0.5.1 started it without the second, and a tab on a
+ * host whose shell integration is switched off without either.
  */
 export const TETHRA_TMUX_ATTACH = [
+  "tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q ':Tc' || tmux -L tethra set -ga terminal-overrides \",*256col*:Tc\" 2>/dev/null || true",
   "tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'smcup@' || tmux -L tethra set -ga terminal-overrides \",*:smcup@:rmcup@\" 2>/dev/null || true",
 ];
 

@@ -163,7 +163,11 @@ function launch(t: TestContext, setup: Setup): Run {
 
 const LOAD = `tmux|-L|${TETHRA_TMUX_SOCKET}|source-file|CONF`;
 const ASK = `tmux|-L|${TETHRA_TMUX_SOCKET}|show|-g|terminal-overrides`;
-const ADD = `tmux|-L|${TETHRA_TMUX_SOCKET}|set|-ga|terminal-overrides|,*:smcup@:rmcup@`;
+const add = (value: string) => `tmux|-L|${TETHRA_TMUX_SOCKET}|set|-ga|terminal-overrides|,${value}`;
+const TRUECOLOR = add("*256col*:Tc");
+const INLINE = add("*:smcup@:rmcup@");
+/** What a server is told that has neither value in its list. */
+const SETTLE = [LOAD, ASK, TRUECOLOR, ASK, INLINE];
 const attach = (directory: string) =>
   `tmux|-L|${TETHRA_TMUX_SOCKET}|-u|-f|CONF|new-session|-A|-s|${muxSessionName(PROJECT)}|-c|${directory}|--|agent|--resume|two words|then`;
 
@@ -180,7 +184,7 @@ for (const shell of SHELLS) {
 
     test(`${shell} ${where}: a running server gets the settings, a new one starts with all of them`, (t) => {
       const run = launch(t, { shell, remote, have: "tmux zellij brew" });
-      assert.deepEqual(run.calls, [LOAD, ASK, ADD, attach(run.directory)]);
+      assert.deepEqual(run.calls, [...SETTLE, attach(run.directory)]);
       // Loading the file twice must not add to a list twice, so the lines
       // that append to one are not in it yet when a running server loads it.
       assert.equal(run.seen("loaded"), text(TETHRA_TMUX_CONF));
@@ -192,9 +196,19 @@ for (const shell of SHELLS) {
     });
   }
 
-  test(`${shell}: a server that draws inline is not told again`, (t) => {
-    const run = launch(t, { shell, have: "tmux", overrides: "xterm*:Tc,*:smcup@:rmcup@" });
-    assert.deepEqual(run.calls, [LOAD, ASK, attach(run.directory)]);
+  test(`${shell}: a server is told the values its list lacks, and only those`, (t) => {
+    // Each telling adds to the list, so a server that has a value must not
+    // hear it again. The last one is how release 0.5.1 left a server that a
+    // tab without shell integration had started.
+    const servers: [string, string[]][] = [
+      ["*256col*:Tc,*:smcup@:rmcup@", [LOAD, ASK, ASK]],
+      ["*256col*:Tc", [LOAD, ASK, ASK, INLINE]],
+      ["linux*:AX@,*:smcup@:rmcup@", [LOAD, ASK, TRUECOLOR, ASK]],
+    ];
+    for (const [overrides, told] of servers) {
+      const run = launch(t, { shell, have: "tmux", overrides });
+      assert.deepEqual(run.calls, [...told, attach(run.directory)], overrides);
+    }
   });
 
   test(`${shell}: without tmux the agent runs in zellij, and without either on its own`, (t) => {
@@ -214,28 +228,28 @@ for (const shell of SHELLS) {
     const name = "d\u00e9j\u00e0 \u65e5\u672c 100% `it's` \\101\t!x";
     const tmux = launch(t, { shell, have: "tmux", name });
     assert.equal(path.basename(tmux.directory), name);
-    assert.deepEqual(tmux.calls, [LOAD, ASK, ADD, attach(tmux.directory)]);
+    assert.deepEqual(tmux.calls, [...SETTLE, attach(tmux.directory)]);
     const alone = launch(t, { shell, have: "", name });
     assert.equal(alone.seen("directory"), `${alone.directory}\n`);
   });
 
   test(`${shell}: a host without a multiplexer gets tmux from Homebrew if it has that`, (t) => {
     const run = launch(t, { shell, remote: true, have: "brew" });
-    assert.deepEqual(run.calls, ["brew|install|tmux", LOAD, ASK, ADD, attach(run.directory)]);
+    assert.deepEqual(run.calls, ["brew|install|tmux", ...SETTLE, attach(run.directory)]);
     const without = launch(t, { shell, remote: true, have: "" });
     assert.deepEqual(without.calls, ["agent|--resume|two words|then"]);
   });
 
   test(`${shell}: the agent gets the keys, and their file is gone`, (t) => {
     const run = launch(t, { shell, have: "tmux", keys: "TEST_KEY='a b'\n" });
-    assert.deepEqual(run.calls, [LOAD, ASK, ADD, attach(run.directory)]);
+    assert.deepEqual(run.calls, [...SETTLE, attach(run.directory)]);
     assert.equal(run.seen("key"), "a b");
     assert.deepEqual(run.left, []);
   });
 
   test(`${shell}: a key file that is not there does not stop the launch`, (t) => {
     const run = launch(t, { shell, have: "tmux", keys: null });
-    assert.deepEqual(run.calls, [LOAD, ASK, ADD, attach(run.directory)]);
+    assert.deepEqual(run.calls, [...SETTLE, attach(run.directory)]);
   });
 }
 
