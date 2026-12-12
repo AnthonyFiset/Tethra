@@ -2023,11 +2023,18 @@ export async function reopenTerminal(
   const drawn = redraws.get(sessionId) ?? [];
   redraws.delete(sessionId);
   hostSessions.add(sessionId);
+  ensureSessionTunnels(sessionId, hostId);
   lastTerminalSession = sessionId;
   // Marks and all, as a read of the backend.
   const feed = (window as unknown as { __tethraFeedB64: (b64: string) => boolean }).__tethraFeedB64;
   queueMicrotask(() => drawn.forEach(feed));
   return { sessionId, agentForward: "off", agentForwardHint: null };
+}
+
+export function attachTerminal(
+  ...asked: Parameters<typeof reopenTerminal>
+): Promise<OpenTerminalResultDto> {
+  return reopenTerminal(...asked);
 }
 
 const keptOutput = new Map<string, string[]>();

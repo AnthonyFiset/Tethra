@@ -1188,6 +1188,30 @@ export function reopenTerminal(
 }
 
 /**
+ * Attaches a terminal that has lost its connection to the tmux session
+ * `muxSession` as it is, such as that of a project's agent: nothing is typed
+ * and nothing is started. Fails with `E_GONE` when the host has no such
+ * session. The answer names another session if the old id was not free yet.
+ */
+export function attachTerminal(
+  sessionId: string,
+  hostId: string,
+  size: { cols: number; rows: number },
+  muxSession: string,
+  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+): Promise<OpenTerminalResultDto> {
+  return invoke<OpenTerminalResultDto>("attach_terminal", {
+    hostId,
+    cols: size.cols,
+    rows: size.rows,
+    muxSession,
+    nativeEngine: opts?.nativeEngine ?? false,
+    nativeConfig: opts?.nativeConfig ?? null,
+    sessionId,
+  });
+}
+
+/**
  * The newest lines that the tmux session behind a terminal has kept, down to
  * the bottom of its screen, oldest first. They are text: the backend lets no
  * control character through. Asked beside the PTY, and only for a user who
