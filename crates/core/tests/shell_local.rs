@@ -897,6 +897,7 @@ fn a_shell_in_a_pane_that_cannot_ask_tmux_keeps_the_envelope() {
         let restart = match shell {
             Shell::Zsh => "PATH= /bin/zsh -i",
             Shell::Bash => "PATH= /bin/bash --rcfile ~/.tethra_bashrc -i",
+            Shell::Dash => unreachable!("not one of Shell::ALL"),
         };
         // A prompt is seen when its marks have come through tmux.
         lab.run_line(&format!(
@@ -1245,6 +1246,40 @@ fn head_in_a_git_directory_others_can_write_is_not_read() {
 // ---------------------------------------------------------------------------
 // Tabs on an SSH host: the command the app sends, and the hidden tmux server
 // ---------------------------------------------------------------------------
+
+/// An account whose login shell is `/bin/sh`, on a host where that is dash.
+/// dash ends at once, and the tab with it, at an option it does not know, so
+/// nothing that only bash takes may be in the command that starts it. It gets
+/// a plain terminal: a login shell, and no hooks.
+#[test]
+fn a_login_shell_that_is_dash_opens_at_its_prompt() {
+    for place in Place::ALL {
+        // Its prompt is set in `.profile`, which only a login shell reads.
+        let Some(mut lab) = Lab::open(Setup::ssh_dash(place)) else {
+            return;
+        };
+        let turn = lab.run_line(
+            "echo \"answer=$((40+2)) bash=${BASH_VERSION:-no} hooks=${TETHRA_SHELL_INTEGRATION:-none}\"",
+        );
+        assert_eq!(turn.sequence(), "A", "{place:?}");
+        let answer = "answer=42 bash=no hooks=none";
+        match place {
+            Place::Direct => assert!(
+                turn.text().contains(&format!("{answer}\r\n")),
+                "no answer in\n{}",
+                show(&turn.bytes)
+            ),
+            Place::Tmux => {
+                let screen = lab.screen();
+                assert!(
+                    screen.iter().any(|row| row == answer),
+                    "no answer in\n{}",
+                    screen.join("\n")
+                );
+            }
+        }
+    }
+}
 
 /// What a prompt framework does in the user's rc file: it sets its options
 /// inside a function, and its prompt calls a function. The app's start-up

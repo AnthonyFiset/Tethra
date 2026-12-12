@@ -266,7 +266,9 @@ unset _tethra_p
 /// user's login shell (`$SHELL`), not a hardcoded bash.
 ///
 /// Detects zsh vs bash from `$SHELL` / passwd; unknown shells get COLORTERM
-/// only and `exec` the real shell so we never force `bash-3.2` on macOS.
+/// only and `exec` the real shell so we never force `bash-3.2` on macOS. `sh`
+/// is one of those, whatever it is on the host: dash ends at once when it is
+/// started with `--rcfile`, and bash under that name does not read the file.
 ///
 /// Important: when we set a temporary `ZDOTDIR` for integration, we must still
 /// source the user's real `~/.zprofile` / `~/.zshrc` (Homebrew's `brew shellenv`
@@ -307,7 +309,7 @@ case "$_base" in
     export ZDOTDIR="$_td"
     exec "$_shell" -l -i
     ;;
-  bash|sh)
+  bash)
     _t=$(mktemp "${{TMPDIR:-/tmp}}/tethra-si.XXXXXX") || exit 1
     if command -v base64 >/dev/null 2>&1; then
       echo '{bash_b64}' | base64 -d > "$_t"
@@ -746,7 +748,7 @@ mod tests {
         let cmd = ssh_default_wrapper_command();
         assert!(cmd.contains("basename \"$_shell\""));
         assert!(cmd.contains("zsh)"));
-        assert!(cmd.contains("bash|sh)"));
+        assert!(cmd.contains("\n  bash)\n"));
         assert!(cmd.contains("COLORTERM"));
         assert!(cmd.contains("/opt/homebrew/bin"));
         assert!(cmd.contains("_user_zdot"));

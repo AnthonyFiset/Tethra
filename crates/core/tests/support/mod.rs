@@ -60,16 +60,27 @@ static SERIAL: Mutex<()> = Mutex::new(());
 pub enum Shell {
     Zsh,
     Bash,
+    /// The `sh` of a host where that is dash, as Debian and what is built on
+    /// it have it. The app has no hooks for it: see [`Setup::ssh_dash`].
+    Dash,
 }
 
 impl Shell {
+    /// The shells the app has hooks for.
     pub const ALL: [Shell; 2] = [Shell::Zsh, Shell::Bash];
 
+    /// The program, by the name it is installed under.
     pub fn name(self) -> &'static str {
         match self {
             Shell::Zsh => "zsh",
             Shell::Bash => "bash",
+            Shell::Dash => "dash",
         }
+    }
+
+    /// For what a lab can do only with a shell that has hooks.
+    fn has_no_hooks(self) -> ! {
+        panic!("the app has no hooks for {}", self.name())
     }
 
     /// The prompt the lab's rc file sets, as it appears on screen.
@@ -77,6 +88,7 @@ impl Shell {
         match self {
             Shell::Zsh => "zp% ",
             Shell::Bash => "bp$ ",
+            Shell::Dash => "dp$ ",
         }
     }
 
@@ -85,6 +97,7 @@ impl Shell {
         match self {
             Shell::Zsh => "zp%% ",
             Shell::Bash => "bp\\$ ",
+            Shell::Dash => "dp$ ",
         }
     }
 }
@@ -216,11 +229,30 @@ impl Setup {
             rc: match shell {
                 Shell::Zsh => "PS1=$'%{\\ePtmux;\\e\\e]133;A\\a\\e\\\\%}zp%% '\n",
                 Shell::Bash => "PS1='\\[\\ePtmux;\\e\\e]133;A\\a\\e\\\\\\]bp\\$ '\n",
+                Shell::Dash => DASH_PROMPT_IN_TMUX,
             },
             ..Setup::new(shell, Place::Tmux)
         }
     }
+
+    /// A tab on an SSH host where the login shell of the account is `/bin/sh`
+    /// and that is dash. There are no hooks for it, so here too the user's
+    /// own prompt sends the mark.
+    pub fn ssh_dash(place: Place) -> Setup {
+        Setup {
+            rc: match place {
+                Place::Direct => DASH_PROMPT,
+                Place::Tmux => DASH_PROMPT_IN_TMUX,
+            },
+            ..Setup::ssh(Shell::Dash, place)
+        }
+    }
 }
+
+/// Prompts of dash that send the prompt mark themselves.
+const DASH_PROMPT: &str = "PS1=$(printf '\\033]133;A\\007dp$ ')\n";
+const DASH_PROMPT_IN_TMUX: &str =
+    "PS1=$(printf '\\033Ptmux;\\033\\033]133;A\\007\\033\\134dp$ ')\n";
 
 /// The integration scripts a lab shell loads.
 #[derive(Clone, Copy)]
@@ -579,6 +611,15 @@ impl Lab {
             sh_quote(shell.ps1()),
             sh_quote(&bin.display().to_string())
         );
+        let program = match shell {
+            Shell::Zsh | Shell::Bash => program,
+            // The command goes by the name of the login shell.
+            Shell::Dash => {
+                let sh = bin.join("sh");
+                std::os::unix::fs::symlink(&program, &sh).expect("link to dash");
+                sh
+            }
+        };
         let program = program.display().to_string();
         let command = match tab {
             // Start-up files as the app's local wrapper writes them: the
@@ -610,6 +651,7 @@ impl Lab {
                             "-i".to_owned(),
                         ]
                     }
+                    Shell::Dash => shell.has_no_hooks(),
                 };
                 let mut command = Vec::new();
                 if let Some(tmux) = &tmux {
@@ -631,6 +673,7 @@ impl Lab {
                     // login shell, and bash then reads only this one.
                     (Shell::Bash, Tab::SshPlain) => ".bash_profile",
                     (Shell::Bash, _) => ".bashrc",
+                    (Shell::Dash, _) => ".profile",
                 };
                 fs::write(home.join(rc_file), &user_rc).expect("user rc");
                 env.push(("SHELL", program.clone()));
@@ -713,6 +756,7 @@ impl Lab {
                             sh_quote(&rcfile.display().to_string())
                         )
                     }
+                    Shell::Dash => shell.has_no_hooks(),
                 };
                 // The variable is the lab's: it tells this shell from one a
                 // later tab starts.
@@ -1116,6 +1160,7 @@ impl Lab {
         let shell = match self.shell {
             Shell::Zsh => "zsh -l -i",
             Shell::Bash => "bash --rcfile ~/.tethra_bashrc -i",
+            Shell::Dash => self.shell.has_no_hooks(),
         };
         // The hooks install once per tree of shells; this one starts anew.
         self.run_line(&format!(
@@ -1363,7 +1408,7 @@ pub fn check_prompt_reset(shell: Shell, bytes: &[u8], rules: ResetRules) -> Resu
     ];
     let bytes = match shell {
         Shell::Zsh => skip_zsh_end_of_line_mark(bytes),
-        Shell::Bash => bytes,
+        Shell::Bash | Shell::Dash => bytes,
     };
     let fail = |what: &str| Err(format!("{what} in {}", show(bytes)));
     let mut erases = 0;
