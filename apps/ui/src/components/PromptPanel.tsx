@@ -54,6 +54,7 @@ import {
   releaseSessionFocus,
   settleSessionFocus,
 } from "../terminal/input/focus";
+import { Handed } from "../terminal/input/handed";
 import { historyOf, type PastCommand } from "../terminal/input/history";
 import { InputMenu, menuRowId, type MenuRow } from "../terminal/input/InputMenu";
 import { clipboardKey, deletesSelection, resolveKey, type KeyAction } from "../terminal/input/keymap";
@@ -250,8 +251,7 @@ export function PromptPanel({
       setBusy(false);
     };
   }, [asks]);
-  /** Settles once the session has all that was sent to it from here. */
-  const handedRef = useRef<Promise<unknown>>(Promise.resolve());
+  const handedRef = useRef(new Handed());
   const menuId = useId();
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
@@ -367,8 +367,9 @@ export function PromptPanel({
   ): void {
     if (source === "shortcut" && !prepare && onPasteRef.current) onPasteRef.current(text);
     else {
-      const pasted = pasteTerminalText(sessionId, text, { source, prepare }).catch(() => undefined);
-      handedRef.current = Promise.all([handedRef.current, pasted]);
+      const start = (prepare?: () => Promise<void>) =>
+        pasteTerminalText(sessionId, text, { source, prepare }).catch(() => undefined);
+      handedRef.current.paste(start, prepare);
     }
   }
 
@@ -397,10 +398,12 @@ export function PromptPanel({
       send: (bytes) => void send(bytes),
       offers: () => getPref("inputCompletionMenu") && offersCompletion(sessionId),
       complete: async (choice) => {
-        await handedRef.current;
+        const handed = handedRef.current;
+        await handed.arrived();
         // In pieces, with keys waiting behind them. The shell would take the
-        // question for a part of the text.
-        return pasteBusy(sessionId) ? false : completeLine(sessionId, choice);
+        // question for a part of the text. Not so one that waits behind it.
+        const among = pasteBusy(sessionId) && !handed.holdsPaste;
+        return among ? false : completeLine(sessionId, choice);
       },
       choices: (answer, again) => {
         const { view } = line();
@@ -740,7 +743,7 @@ export function PromptPanel({
     try {
       const lane = getInputLane(sessionId);
       const sent = lane ? lane.typed(data) : sendBody(sessionId, data);
-      handedRef.current = Promise.allSettled([handedRef.current, sent]);
+      handedRef.current.add(sent);
       await sent;
     } catch {
       // The session took no input: its line is what the terminal shows.
