@@ -47,7 +47,7 @@ function record(t: TestContext, rc: string, steps: Sent[]) {
       rows: 24,
       fixtureDir: path.join(dir, "fixture"),
       rigDir: path.join(dir, "rig"),
-      scripts: { bash: rc },
+      local: { files: [["rc", rc]], args: ["--rcfile", "@START_UP@/rc", "-i"], env: [] },
       startup: { until: "ready", quiet: 50, max: 10000 },
       steps: steps.map(({ send, wait }, index) => ({ label: `step ${index + 1}`, sent: Buffer.from(send).toString("base64"), wait })),
     }),
@@ -112,7 +112,7 @@ test("a recording does not use a directory in which somebody else keeps a tmux s
   const refusal = (tmpdir: string) =>
     python(
       [
-        "job = {'tmux': {'tmpdir': sys.argv[1]}, 'scripts': {'wrapper': ''}}",
+        "job = {'tmux': {'tmpdir': sys.argv[1]}, 'wrapper': ''}",
         "exec('try:\\n  capture.tmux_rig(job, sys.argv[2])\\nexcept capture.CaptureError as error:\\n  print(error)')",
       ].join("; "),
       tmpdir,
