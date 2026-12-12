@@ -137,8 +137,13 @@ interface Block {
    * whether a full-screen program or an agent is running. Never shown.
    */
   hint: string;
-  /** Positions placement reads, kept while it may be tried again. */
-  anchors: { b: { marker: IMarker; col: number } | null; c: IMarker | null } | null;
+  /** What placement reads, kept while it may be tried again. */
+  anchors: {
+    b: { marker: IMarker; col: number } | null;
+    c: IMarker | null;
+    prompt: string[] | null;
+    cut: boolean;
+  } | null;
   rule: Placement["rule"];
   disagrees: boolean;
   settle: { until: number; left: number } | null;
@@ -200,7 +205,7 @@ interface BlockTracker {
   seed: { state: "prompt" | "running" | "tui"; command?: string } | null;
   /** A mark was applied: the shell has spoken. */
   marksSeen: boolean;
-  /** Finished commands whose label is not the text the shell reported. */
+  /** Finished commands whose rows show another text than the shell reported. */
   disagreements: number;
 }
 
@@ -1420,6 +1425,8 @@ function commandStarted(
     anchors: {
       b: live.b && bRow !== null ? { marker: markerAt(terminal, bRow), col: live.b.col } : null,
       c: cUsable ? markerAt(terminal, pos.row) : null,
+      prompt: live.promptText,
+      cut: Boolean(report?.truncated),
     },
     rule: "none",
     disagrees: false,
@@ -1475,9 +1482,9 @@ function place(terminal: Terminal, block: Block): void {
       b: b && bRow !== null ? { row: bRow, col: b.col } : null,
       cRow,
       lastRow: grid.rowCount - 1,
+      prompt: block.anchors?.prompt,
       text: block.shellText,
-      incomplete: block.incomplete,
-      late: block.late,
+      cut: block.anchors?.cut,
     });
     block.command = placed.label;
     block.source = placed.source;
@@ -1487,8 +1494,9 @@ function place(terminal: Terminal, block: Block): void {
     if (placed.end !== null) {
       end = placed.end;
       // The row after the typed line, not the row the command started on:
-      // output printed before a late report is then part of the output.
-      out = end + 1;
+      // output printed before a late report is then part of the output. The
+      // rows between are more of the typed line where the report is partial.
+      if (!block.incomplete || block.late || cRow === null) out = end + 1;
     }
   }
   block.regionRows = end - aRow + 1;

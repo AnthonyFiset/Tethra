@@ -106,14 +106,65 @@ function withoutSpace(text: string): string {
 }
 
 /**
- * Whether the rows from (startRow, startCol) down to maxRow show `text` (a
- * squeezed command line), read greedily. Returns the last row holding part of
- * it, or null.
+ * Where a right prompt starts on a row, looked for from `fromCol` on: text
+ * that ends at the right margin (zsh keeps one cell free there) behind the
+ * widest gap of the row. null: there is none.
+ */
+export function rightPromptCol(grid: GridReader, row: number, fromCol: number): number | null {
+  let last = grid.cols - 1;
+  while (last >= fromCol && isBlankCell(grid.cell(row, last))) last -= 1;
+  if (last < fromCol || last < grid.cols - 2) return null;
+  let start: number | null = null;
+  let widest = 0;
+  let gap = 0;
+  for (let col = fromCol; col <= last; col++) {
+    gap = isBlankCell(grid.cell(row, col)) ? gap + 1 : 0;
+    if (gap <= widest) continue;
+    widest = gap;
+    start = col + 1;
+  }
+  return start;
+}
+
+/** The ways the text of a row may be read as part of a command line; none
+ * for a blank row. */
+function readingsOf(grid: GridReader, row: number, fromCol: number): string[] {
+  const all = squeeze(grid.rowText(row, fromCol));
+  if (all === "") return [];
+  const readings = [all];
+  const right = rightPromptCol(grid, row, fromCol);
+  if (right !== null) readings.push(squeeze(grid.rowText(row, fromCol, true, right)));
+  // bash joins lines that end in a backslash and reports them without it.
+  if (all.endsWith("\\")) readings.push(all.slice(0, -1));
+  return readings;
+}
+
+/** A continuation prompt, or a prompt drawn again in a short form, is not
+ * longer than this (white space not counted). */
+const SHORT_PROMPT = 24;
+
+/** The places in the squeezed `text` where white space or `;` was left out. */
+function gapsOf(text: string): Set<number> {
+  const gaps = new Set<number>();
+  let at = 0;
+  for (const part of text.split(/[\s;]+/)) {
+    at += part.length;
+    gaps.add(at);
+  }
+  return gaps;
+}
+
+/**
+ * Whether the rows from (startRow, startCol) down to maxRow show the command
+ * line `text` and nothing else. Returns the last row holding part of it, or
+ * null.
  *
- * A short prefix may be skipped on every row after the first (a continuation
- * prompt such as `for> `); with `freeFirst`, any prefix of the first row too
- * (the prompt itself, when the end of the prompt is not known). The rest of
- * the row on which the text ends may hold something else (a right prompt).
+ * Passed over are a short prefix on every row after the first (a continuation
+ * prompt such as `for> `), a right prompt, and on the first row what `before`
+ * accepts (the prompt, where its end is not known). The line may break
+ * between two rows only where it has white space, where the row is full, or
+ * after a backslash. With `cut`, `text` is only the beginning of the line and
+ * the row it ends on may go on.
  */
 export function flowMatch(
   grid: GridReader,
@@ -121,36 +172,37 @@ export function flowMatch(
   startCol: number,
   maxRow: number,
   text: string,
-  freeFirst: boolean,
+  before: ((prefix: string) => boolean) | null,
+  cut = false,
 ): number | null {
-  let rest = text;
-  let last = -1;
-  for (let row = startRow; row <= maxRow && rest !== ""; row++) {
-    const shown = squeeze(grid.rowText(row, row === startRow ? startCol : 0));
-    if (shown === "") {
-      if (row === startRow && !freeFirst) return null;
+  const gaps = gapsOf(text);
+  const total = squeeze(text).length;
+  let rest = squeeze(text);
+  let mayBreak = true;
+  for (let row = startRow; row <= maxRow; row++) {
+    const first = row === startRow;
+    const readings = readingsOf(grid, row, first ? startCol : 0);
+    if (readings.length === 0) {
+      if (first && !before) return null;
       continue;
     }
-    const maxSkip =
-      row === startRow ? (freeFirst ? shown.length - 1 : 0) : Math.min(24, shown.length - 1);
-    let matched = false;
-    for (let skip = 0; skip <= maxSkip; skip++) {
-      const tail = skip === 0 ? shown : shown.slice(skip);
-      if (rest.startsWith(tail)) {
-        rest = rest.slice(tail.length);
-        matched = true;
-        break;
+    if (!mayBreak && !lineContinues(grid, row)) return null;
+    let matched: string | null = null;
+    for (const shown of readings) {
+      const maxSkip = first && !before ? 0 : Math.min(first ? shown.length : SHORT_PROMPT, shown.length - 1);
+      for (let skip = 0; skip <= maxSkip && matched === null; skip++) {
+        if (first && before && skip > 0 && !before(shown.slice(0, skip))) continue;
+        const tail = shown.slice(skip);
+        if (tail === rest || (cut && tail.startsWith(rest))) return row;
+        if (rest.startsWith(tail)) matched = tail;
       }
-      if (tail.startsWith(rest)) {
-        rest = "";
-        matched = true;
-        break;
-      }
+      if (matched !== null) break;
     }
-    if (!matched) return null;
-    last = row;
+    if (matched === null) return null;
+    rest = rest.slice(matched.length);
+    mayBreak = gaps.has(total - rest.length) || readings[0].endsWith("\\");
   }
-  return rest === "" && last >= 0 ? last : null;
+  return null;
 }
 
 /**
@@ -182,12 +234,13 @@ export interface PlacementInput {
   cRow: number | null;
   /** The last row that exists. */
   lastRow: number;
+  /** What the prompt read when the shell had drawn it (`regionText`); null or
+   * left out when that is not known. */
+  prompt?: readonly string[] | null;
   /** The command line the shell reported; null when it reported none. */
   text: string | null;
-  /** The reported text is not the whole line (cut, or only its first part). */
-  incomplete: boolean;
-  /** Reported after the command ran: the rows above cRow hold its output too. */
-  late: boolean;
+  /** The reported text was cut at the hook's length limit. */
+  cut?: boolean;
 }
 
 export interface Placement {
@@ -197,108 +250,116 @@ export interface Placement {
   end: number | null;
   /**
    * Which rule decided. "shell": the text follows the end of the prompt.
-   * "prefix": it follows something on the prompt's row. "relocated": it is on
-   * a later row. "screen": the rows after the prompt show other text, which
-   * became the label. "empty": they show nothing yet. "none": nothing could
-   * be placed.
+   * "prefix": it follows what is left of the prompt. "relocated": it is the
+   * expansion of what was typed, echoed below. "screen": what the rows show
+   * after the prompt became the label. "empty": they show nothing yet.
+   * "none": nothing could be placed.
    */
   rule: "shell" | "prefix" | "relocated" | "screen" | "empty" | "none";
-  /** The shell reported a text and the label is not it. */
+  /** The shell reported a text and the rows show another one. */
   disagrees: boolean;
 }
+
+/** What zsh asks, below the typed line, about a word it does not know. */
+const CORRECTION = /^zsh: correct .* \[nyae\]\?/;
+/** A line the shell may have expanded from its history: `!!`, `!$`, `^a^b`. */
+const FROM_HISTORY = /!|^\^/;
 
 /**
  * Finds the rows a command's prompt and typed line occupy, and its label.
  *
- * The label is the shell's own text whenever the screen does not contradict
- * it. The region always starts on the row the shell marked as the start of
- * its prompt and never reaches the row the command started on.
+ * The label is the shell's own text whenever it reported one. The region
+ * starts on the row the shell marked as the start of its prompt, never
+ * reaches the row the command started on, and is given only where every row
+ * in it is accounted for: the prompt, the typed line, a right prompt. Rows
+ * that show anything else (what a job in the background printed, a line the
+ * shell reported only in part) are not replaced.
+ *
+ * One label is not the shell's text: zsh may run a corrected line after it
+ * has asked. The header then says what the row it replaces says, the line as
+ * it was typed, and the question below it stays.
  */
 export function placeCommand(grid: GridReader, input: PlacementInput): Placement {
   const { aRow, aCol, cRow } = input;
+  const cut = input.cut ?? false;
+  const prompt = input.prompt ?? null;
   const reported = input.text !== null && input.text.trim() !== "" ? input.text : null;
-  const want = reported === null ? "" : squeeze(reported);
-  const unplaced: Placement = {
-    label: reported ?? "",
+  const label = reported ?? "";
+  const unplaced = (disagrees: boolean): Placement => ({
+    label,
     source: reported === null ? "none" : "shell",
     end: null,
     rule: "none",
-    disagrees: false,
-  };
+    disagrees,
+  });
   // A prompt that starts in the middle of a row shares it with the output
   // before it: replacing the row would hide that output.
-  if (aCol !== 0) return unplaced;
+  if (aCol !== 0) return unplaced(false);
   // An end-of-prompt position at or below the row the command started on is
   // left over from a prompt that was drawn again in fewer rows.
-  const b =
+  const marked =
     input.b && input.b.row >= aRow && (cRow === null || input.b.row < cRow) ? input.b : null;
-  const maxRow = cRow !== null ? cRow - 1 : Math.min(input.lastRow, (b ? b.row : aRow) + 40);
-  if (maxRow < aRow) return unplaced;
+  const maxRow = cRow !== null ? cRow - 1 : Math.min(input.lastRow, (marked?.row ?? aRow) + 40);
+  if (maxRow < aRow) return unplaced(false);
+  // It is used while the prompt before it still reads as it was drawn. A
+  // prompt that fills its row ends there, and the typed line starts below.
+  let b =
+    marked && (prompt === null || verifyRegion(grid, aRow, prompt, true) === marked.row)
+      ? marked
+      : null;
+  if (b && b.col >= grid.cols && b.row < maxRow) b = { row: b.row + 1, col: 0 };
 
-  const widen = (end: number): number => {
-    if (!input.incomplete) return end;
-    // The rest of the line is on the rows before the command started.
-    if (cRow !== null && !input.late) return maxRow;
-    let last = end;
-    while (last + 1 <= maxRow && lineContinues(grid, last + 1)) last += 1;
-    return last;
-  };
+  if (reported !== null) {
+    const placed = (end: number, rule: "shell" | "prefix"): Placement => {
+      let last = end;
+      while (cut && last < maxRow && lineContinues(grid, last + 1)) last += 1;
+      return { label, source: "shell", end: last, rule, disagrees: false };
+    };
+    // Where the prompt stands the typed line follows its end. Where it was
+    // drawn again in another form, or its end is not known, the line is on
+    // the prompt's first row, behind what is there of a prompt.
+    const end = b
+      ? flowMatch(grid, b.row, b.col, maxRow, reported, null, cut)
+      : flowMatch(
+          grid,
+          aRow,
+          0,
+          maxRow,
+          reported,
+          (prefix) => prompt === null || prefix.length <= SHORT_PROMPT,
+          cut,
+        );
+    if (end !== null) return placed(end, b ? "shell" : "prefix");
+  }
 
-  if (reported !== null && want !== "") {
-    if (b) {
-      const end = flowMatch(grid, b.row, b.col, maxRow, want, false);
-      if (end !== null) {
-        return { label: reported, source: "shell", end: widen(end), rule: "shell", disagrees: false };
-      }
-    }
-    const from = b ? b.row : aRow;
-    if (from === aRow || cRow !== null) {
-      const end = flowMatch(grid, from, 0, maxRow, want, true);
-      if (end !== null) {
-        return { label: reported, source: "shell", end: widen(end), rule: "prefix", disagrees: false };
-      }
-    }
-    if (cRow !== null) {
-      // A history expansion is echoed on its own row before it runs. All
-      // rows up to the command's start were drawn before it ran.
-      for (let row = aRow; row <= maxRow; row++) {
-        const end = flowMatch(grid, row, 0, maxRow, want, true);
-        if (end === null) continue;
-        let blankBelow = true;
-        for (let y = end + 1; y <= maxRow; y++) {
-          if (grid.rowText(y) !== "") {
-            blankBelow = false;
-            break;
-          }
-        }
-        if (blankBelow) {
-          return {
-            label: reported,
-            source: "shellRelocated",
-            end: maxRow,
-            rule: "relocated",
-            disagrees: false,
-          };
-        }
-      }
-    }
+  const typed = b ? screenInput(grid, b.row, b.col, maxRow) : screenInput(grid, aRow, 0, maxRow);
+  // A history expansion is echoed below the typed line before it runs.
+  if (
+    reported !== null &&
+    cRow !== null &&
+    FROM_HISTORY.test(typed.text) &&
+    flowMatch(grid, typed.end + 1, 0, maxRow, reported, null) === maxRow
+  ) {
+    return { label, source: "shellRelocated", end: maxRow, rule: "relocated", disagrees: false };
   }
-  if (b) {
-    const shown = screenInput(grid, b.row, b.col, maxRow);
-    if (shown.text !== "") {
-      return {
-        label: shown.text,
-        source: "screen",
-        end: shown.end,
-        rule: "screen",
-        disagrees: reported !== null,
-      };
-    }
-    if (reported !== null) {
-      return { label: reported, source: "shell", end: b.row, rule: "empty", disagrees: false };
-    }
+  if (!b) return unplaced(false);
+  if (typed.text === "") {
+    if (reported === null) return unplaced(false);
+    return { label, source: "shell", end: b.row, rule: "empty", disagrees: false };
   }
-  return unplaced;
+  if (
+    reported === null ||
+    (typed.end < maxRow && CORRECTION.test(grid.rowText(typed.end + 1)))
+  ) {
+    return {
+      label: typed.text,
+      source: "screen",
+      end: typed.end,
+      rule: "screen",
+      disagrees: reported !== null,
+    };
+  }
+  return unplaced(true);
 }
 
 /**

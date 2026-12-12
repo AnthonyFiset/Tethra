@@ -151,6 +151,12 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
     blocks: [ran("false", [0, 0], 1), ran("true", [1, 1], 0), ran("sh -c 'exit 3'", [2, 2], 3)],
     replaced: [["header", 0, 0], ["header", 1, 1], ["header", 2, 2], ["live", 3, 3]],
   },
+  // A job in the background prints into the line being typed: the rows hold
+  // both, and stay.
+  z29_background: {
+    blocks: [ran("( sleep 0.6; echo copied one; echo copied two ) &!", [0, 0], 0), ran("true", [1, 3], 0), ran("echo after", [4, 4], 0)],
+    replaced: [["header", 0, 0], ["header", 4, 4], ["live", 6, 6]],
+  },
   // bash runs nothing for a comment line.
   b01_comment: {
     blocks: [left("# hello", [0, 0]), ran("echo after", [1, 1], 0)],
@@ -188,15 +194,26 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
     replaced: [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]],
   },
   // bash 3.2 does not keep a here-document's body: it reports the first line
-  // and says the report is partial. The header still replaces all three rows.
+  // and says the report is partial. The two rows it leaves out stay.
   b12_heredoc: {
-    blocks: [ran("cat <<EOF", [0, 2], 0), ran("echo after", [4, 4], 0)],
-    replaced: [["header", 0, 2], ["header", 4, 4], ["live", 6, 6]],
+    blocks: [ran("cat <<EOF", [0, 0], 0), ran("echo after", [4, 4], 0)],
+    replaced: [["header", 0, 0], ["header", 4, 4], ["live", 6, 6]],
   },
   // histverify: readline shows the expansion on a fresh prompt below.
   b13_histverify: {
     blocks: [ran("echo hi", [0, 0], 0), left("!!", [2, 2]), ran("echo hi", [3, 3], 0), ran("echo there", [5, 5], 0)],
     replaced: [["header", 0, 0], ["header", 2, 2], ["header", 3, 3], ["header", 5, 5], ["live", 7, 7]],
+  },
+  // Three rows joined by a backslash at the end of each.
+  b15_backslash: {
+    blocks: [ran("echo run   --name x   image", [0, 2], 0), ran("true", [4, 4], 0)],
+    replaced: [["header", 0, 2], ["header", 4, 4], ["live", 5, 5]],
+  },
+  // HISTCONTROL=ignoreboth again: of a line that starts with a space bash
+  // reports the first command. Rows that show more than that stay.
+  b16_space: {
+    blocks: [ran("echo a", [0, 0], 0), ran("echo a", [3, 3], 0), ran("echo c", [5, 5], 0), ran("true", [7, 7], 0)],
+    replaced: [["header", 5, 5], ["header", 7, 7], ["live", 8, 8]],
   },
 };
 
@@ -386,6 +403,13 @@ const READABLE: Record<string, string[]> = {
   // The window is made wider while a prompt that took two rows is open: the
   // prompt takes one row now, right below the same output.
   z25_widen: ["first line", "last line"],
+  // A job in the background prints at the prompt, before a command is typed
+  // there (bash) and in the middle of one (zsh).
+  b14_background: ["rig@box:~/proj$ copied one", "copied two"],
+  z29_background: ["rig@rig proj % trcopied one", "copied two"],
+  // What the shell left out of its report.
+  b12_heredoc: ["> body", "> EOF"],
+  b16_space: ["rig@box:~/proj$  echo a; echo b", "rig@box:~/proj$  echo a | cat"],
 };
 
 for (const [name, printed] of Object.entries(READABLE)) {

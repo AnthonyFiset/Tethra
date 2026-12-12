@@ -14,7 +14,6 @@ import {
   redrawnPromptTop,
   regionText,
   screenInput,
-  squeeze,
   statusText,
   tailBlank,
   verifyRegion,
@@ -37,7 +36,7 @@ async function gridAfter(t: TestContext, name: string): Promise<GridReader> {
 
 const place = (
   grid: GridReader,
-  input: { a: number; b?: [number, number]; c?: number; text?: string; aCol?: number; incomplete?: boolean; late?: boolean },
+  input: { a: number; b?: [number, number]; c?: number; text?: string; aCol?: number; prompt?: string[]; cut?: boolean },
 ) =>
   placeCommand(grid, {
     aRow: input.a,
@@ -45,16 +44,16 @@ const place = (
     b: input.b ? { row: input.b[0], col: input.b[1] } : null,
     cRow: input.c ?? null,
     lastRow: grid.rowCount - 1,
+    prompt: input.prompt,
     text: input.text ?? null,
-    incomplete: input.incomplete ?? false,
-    late: input.late ?? false,
+    cut: input.cut,
   });
 
 test("the shell's text is found after the end of the prompt, over hard breaks, continuation prompts and a right prompt", async (t) => {
   const wrapped = await gridAfter(t, "z02_wrapped");
   const long = SHELL_RECORDINGS.z02_wrapped.steps[1][0];
   assert.equal(wrapped.isWrapped(1), false, "zle broke the line itself");
-  assert.equal(flowMatch(wrapped, 0, 15, 1, squeeze(long), false), 1);
+  assert.equal(flowMatch(wrapped, 0, 15, 1, long, null), 1);
   assert.deepEqual(place(wrapped, { a: 0, b: [0, 15], c: 2, text: long }), {
     label: long, source: "shell", end: 1, rule: "shell", disagrees: false,
   });
@@ -72,7 +71,45 @@ test("the shell's text is found after the end of the prompt, over hard breaks, c
     label: "echo rp", source: "shell", end: 0, rule: "shell", disagrees: false,
   });
   // Another command is not found there.
-  assert.equal(flowMatch(right, 0, 15, 0, squeeze("echo rpm"), false), null);
+  assert.equal(flowMatch(right, 0, 15, 0, "echo rpm", null), null);
+});
+
+test("bash reports lines joined by a backslash without it", async (t) => {
+  const grid = await gridAfter(t, "b15_backslash");
+  assert.equal(grid.rowText(0), "rig@box:~/proj$ echo run \\");
+  assert.equal(place(grid, { a: 0, b: [0, 16], c: 3, text: "echo run   --name x   image" }).end, 2);
+});
+
+test("rows that show more than the prompt and the command are not replaced", () => {
+  // A job in the background printed at the prompt, then `echo hi` was typed.
+  const at = (rows: string[], over: Partial<Parameters<typeof place>[1]> = {}) =>
+    place(gridOfRows([...rows, "hi"]), { a: 0, b: [0, 2], c: rows.length, prompt: ["$"], text: "echo hi", ...over }).end;
+  assert.equal(at(["$ echo hi"]), 0);
+  assert.equal(at(["$ copied one", "echo hi"]), null);
+  // What it printed begins like the command, or ends like its beginning.
+  assert.equal(at(["$ e", "echo hi"]), null);
+  assert.equal(at(["$ copied one, echo hi"]), null);
+  assert.equal(at(["$ echo hi there"]), null);
+  // The prompt is not there any more: the command may follow a short one.
+  assert.equal(at(["> echo hi"]), 0);
+  assert.equal(at(["copied one", "echo hi"]), null);
+  assert.equal(at(["a progress bar that takes the row 45% echo hi"]), null);
+  // It was never known: whatever precedes the command is taken for it.
+  assert.equal(at(["a prompt of some length, with words % echo hi"], { b: undefined, prompt: undefined }), 0);
+  // Only a line recalled from the history is echoed on a row of its own.
+  assert.equal(at(["$ !e", "echo hi"]), 1);
+  assert.equal(at(["> !e", "echo hi"]), 1);
+  assert.equal(at(["$ !e", "copied one", "echo hi"]), null);
+});
+
+test("a prompt that fills its row has the command on the next one", () => {
+  const prompt = "a prompt that is exactly 40 cells wide $ ";
+  assert.equal(prompt.length, 41);
+  const grid = gridOfRows([prompt.slice(0, 40), "echo hi", "hi"]);
+  assert.deepEqual(
+    place(grid, { a: 0, b: [0, 40], c: 2, prompt: ["apromptthatisexactly40cellswide$"], text: "echo hi" }),
+    { label: "echo hi", source: "shell", end: 1, rule: "shell", disagrees: false },
+  );
 });
 
 test("without a usable end of prompt the text is still found on the prompt's rows", async (t) => {
@@ -100,7 +137,7 @@ test("a history expansion echoed below the prompt takes every row up to the comm
   }
 });
 
-test("where the rows show other text than the shell reported, the label is what the rows show", async (t) => {
+test("a corrected line is labelled with what was typed; other text on the rows never becomes a label", async (t) => {
   const grid = await gridAfter(t, "z20_correct");
   assert.deepEqual(place(grid, { a: 0, b: [0, 15], c: 2, text: "git status -sb" }), {
     label: "gti status -sb", source: "screen", end: 0, rule: "screen", disagrees: true,
@@ -110,6 +147,11 @@ test("where the rows show other text than the shell reported, the label is what 
     label: "gti status -sb", source: "screen", end: 0, rule: "screen", disagrees: false,
   });
   assert.deepEqual(screenInput(grid, 5, 15, 5), { text: "echo done", end: 5 });
+  // The same rows without zsh's question below them.
+  const rows = gridOfRows(["$ gti status", "git status", ""]);
+  assert.deepEqual(place(rows, { a: 0, b: [0, 2], c: 2, text: "git status" }), {
+    label: "git status", source: "shell", end: null, rule: "none", disagrees: true,
+  });
 });
 
 test("nothing is placed where the prompt starts in the middle of a row, or where no position is known", async (t) => {
@@ -124,14 +166,21 @@ test("nothing is placed where the prompt starts in the middle of a row, or where
   });
 });
 
-test("a partial report takes the rows up to the command's start; a late one only its own", async (t) => {
+test("a report of part of the line takes only rows it explains; one cut at its limit takes the whole line", async (t) => {
   const heredoc = await gridAfter(t, "b12_heredoc");
-  assert.equal(place(heredoc, { a: 0, b: [0, 16], c: 3, text: "cat <<EOF", incomplete: true }).end, 2);
+  // The two rows below were typed too, and the report does not have them.
   assert.equal(place(heredoc, { a: 0, b: [0, 16], c: 3, text: "cat <<EOF" }).end, 0);
+  const space = await gridAfter(t, "b16_space");
+  assert.equal(space.rowText(0), "rig@box:~/proj$  echo a; echo b");
+  assert.equal(place(space, { a: 0, b: [0, 16], c: 1, text: "echo a" }).end, null);
+  const wrapped = await gridAfter(t, "z02_wrapped");
+  const long = SHELL_RECORDINGS.z02_wrapped.steps[1][0];
+  assert.equal(place(wrapped, { a: 0, b: [0, 15], c: 2, text: long.slice(0, 40) }).end, null);
+  assert.equal(place(wrapped, { a: 0, b: [0, 15], c: 2, text: long.slice(0, 40), cut: true }).end, 1);
   // Reported after it ran: row 1 is its output.
   const late = await gridAfter(t, "b02_subshell");
   assert.equal(late.rowText(1), "sub");
-  assert.equal(place(late, { a: 0, b: [0, 16], c: 2, text: "( cd /tmp; echo sub )", late: true }).end, 0);
+  assert.equal(place(late, { a: 0, b: [0, 16], c: 2, text: "( cd /tmp; echo sub )" }).end, 0);
 });
 
 test("a region is recognised by its text, across a reflow, and not once it reads differently", async (t) => {

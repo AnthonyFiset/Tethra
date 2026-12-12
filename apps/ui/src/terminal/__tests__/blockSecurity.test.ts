@@ -265,13 +265,29 @@ test("text a program left on the prompt's row is shown, never inserted as a comm
   assert.ok(snapshot);
   const [cat, ls] = snapshot.blocks;
   assert.deepEqual([cat.commandText, cat.source, cat.rerunBlocked], ["cat notes.txt", "shell", null]);
-  // The label of `ls` was read from its rows: the shell did not vouch for it.
-  assert.equal(ls.source, "screen");
+  // The row keeps standing as it is, and the command is the one the shell
+  // reported: that text alone goes back to the shell.
+  assert.deepEqual([ls.commandText, ls.source, ls.coverable], ["ls", "shell", false]);
+  assert.ok(!replacedRows(replay.sessionId).some(([, first, last]) => first <= ls.promptLine && ls.promptLine <= last));
+  assert.equal(rerunBlock(replay.sessionId, ls.id), true);
+  assert.equal(lastBlockCommand(replay.sessionId), "ls");
+  assert.deepEqual(inserted, ["ls"]);
+});
+
+test("a label read from the rows is never inserted as a command", async (t) => {
+  // zsh asked and ran a corrected line: the header says what the row says.
+  const replay = await open(t, "z20_correct");
+  const inserted: string[] = [];
+  setBlockRerunHandler(replay.sessionId, (command) => inserted.push(command));
+  await replay.play();
+  const snapshot = getBlockChromeSnapshot(replay.sessionId);
+  assert.ok(snapshot);
+  const corrected = snapshot.blocks[0];
+  assert.deepEqual([corrected.commandText, corrected.source], ["gti status -sb", "screen"]);
   const why = "This text was read from the screen, not reported by the shell.";
-  assert.equal(ls.rerunBlocked, why);
-  assert.equal(blockActions(ls).items.find((action) => action.id === "rerun")?.blocked, why);
-  assert.equal(runBlockAction("rerun", ls, snapshot), false);
-  assert.equal(rerunBlock(replay.sessionId, ls.id), false);
-  assert.equal(lastBlockCommand(replay.sessionId), undefined);
+  assert.equal(corrected.rerunBlocked, why);
+  assert.equal(blockActions(corrected).items.find((action) => action.id === "rerun")?.blocked, why);
+  assert.equal(runBlockAction("rerun", corrected, snapshot), false);
+  assert.equal(rerunBlock(replay.sessionId, corrected.id), false);
   assert.deepEqual(inserted, []);
 });

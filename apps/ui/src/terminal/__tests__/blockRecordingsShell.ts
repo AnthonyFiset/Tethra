@@ -3,8 +3,9 @@
 // command end with the exit status; every mark carries the session's key).
 // Each shell ran under a pty with an empty home directory and a made-up user
 // and host. A recording is the keys sent and every byte the terminal received
-// in answer, in order; the only change to the bytes is the home directory
-// inside the OSC 7 marks, which reads /home/rig.
+// in answer, in order; the only changes to the bytes are the home directory
+// inside the OSC 7 marks, which reads /home/rig, and the process number in a
+// job's notice, which reads 4242.
 //
 // zsh's prompt is `rig@rig proj % `, bash's is `rig@box:~/proj$ `, unless a
 // recording's name says otherwise. Each says how large its window was; two
@@ -359,6 +360,21 @@ export const SHELL_RECORDINGS: Record<string, MarkedRecording> = {
       ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=echo %E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5" + K + "\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\r\n" + EOL + sp(20) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J> \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
     ],
   },
+  z29_background: {
+    shell: "zsh",
+    cols: 100,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["( sleep 0.6; echo copied one; echo copied two ) &!\r", "(\x08( sleep 0.6; echo copied one; echo copied two ) &!\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=( sleep 0.6%3B echo copied one%3B echo copied two ) &!" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["tr", "t\x08tr"],
+      ["", "copied one\r\ncopied two\r\n"],
+      ["ue", "ue"],
+      ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=true" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["echo after\r", "e\x08echo after\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=echo after" + K + "after\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+    ],
+  },
   b01_comment: {
     shell: "bash",
     cols: 100,
@@ -494,6 +510,46 @@ export const SHELL_RECORDINGS: Record<string, MarkedRecording> = {
       ["\r", "\r\n\x1b]133;C;cmdline_url=echo hi" + K + "hi\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
       ["echo there", "echo there"],
       ["\r", "\r\n\x1b]133;C;cmdline_url=echo there" + K + "there\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+    ],
+  },
+  b14_background: {
+    shell: "bash",
+    cols: 100,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", RESET + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "\x1b[?1034hrig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      ["( sleep 0.5; echo copied one; echo copied two ) &\r", "( sleep 0.5; echo copied one; echo copied two ) &\r\n[1] 4242\r\n" + RESET + "\x1b]133;C;cmdline_url=( sleep 0.5%3B echo copied one%3B echo copied two ) &;late=1" + K + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      ["", "copied one\r\ncopied two\r\n"],
+      ["true", "true"],
+      ["\r", "\r\n\x1b]133;C;cmdline_url=true" + K + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "[1]+  Done" + sp(20) + "( sleep 0.5; echo copied one; echo copied two )\r\nrig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      ["echo after\r", "echo after\r\n\x1b]133;C;cmdline_url=echo after" + K + "after\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+    ],
+  },
+  b15_backslash: {
+    shell: "bash",
+    cols: 100,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", RESET + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "\x1b[?1034hrig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      ["echo run \\\r", "echo run \\\r\n> "],
+      ["  --name x \\\r", "  --name x \\\r\n> "],
+      ["  image\r", "  image\r\n\x1b]133;C;cmdline_url=echo run   --name x   image" + K + "run --name x image\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      ["true\r", "true\r\n\x1b]133;C;cmdline_url=true" + K + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+    ],
+  },
+  b16_space: {
+    shell: "bash",
+    cols: 100,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", RESET + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "\x1b[?1034hrig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      [" echo a; echo b\r", " echo a; echo b\r\n\x1b]133;C;cmdline_url=echo a;p=1" + K + "a\r\nb\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      [" echo a | cat\r", " echo a | cat\r\n\x1b]133;C;cmdline_url=echo a;p=1" + K + "a\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      [" echo c\r", " echo c\r\n\x1b]133;C;cmdline_url=echo c;p=1" + K + "c\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      ["true\r", "true\r\n\x1b]133;C;cmdline_url=true" + K + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
     ],
   },
 };
