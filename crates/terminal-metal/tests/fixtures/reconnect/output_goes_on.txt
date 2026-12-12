@@ -1,0 +1,195 @@
+> \e[?1h\e=\e[H\e[2J\e[?12l\e[?25h\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?1005l\e[?2004h\e[?2031h\e[?996n\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[c\e[>c\e[>q\e]10;?\e\\\e]11;?\e\\\e[1;1H
+> \e]0;\a\e[?25l\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[?12l\e[?25h\e[H\e[18t\e[14t\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[1;1H\e[?25l\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[?12l\e[?25h\e[H
+> \e[?1004h\e[?7727h\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[?1004h\e[?7727h\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[1;1H
+> \e[?25l\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[?12l\e[?25h\e[H
+> \r\n\e[J\e[H\e[K% \e[K
+> for i in {1..24}; do echo old $i; sle
+> e\e[2;1H\e[Kp .02;
+>  
+> d
+> o
+> ne
+> \r\n
+> old 1\r\n
+> old 2\r\n
+> old 3\r\n
+> old 4\r\n
+> old 5\r\n
+> old 6\r\n
+> old 7\r\n
+> \e[?25l\e[?12l\e[?25h
+> \n\e[Aold 8\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 9\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 10\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 11\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 12\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 13\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 14\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 15\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 16\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 17\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 18\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 19\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 20\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 21\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 22\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 23\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 24\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \e[K% \e[K
+> \e[?25l\e[?12l\e[?25h
+running for
+connect 40 10 running
+> \e[?1h\e=\e[H\e[2J\e[?12l\e[?25h\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?1005l\e[?2004h\e[?2031h\e[?996n\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[c\e[>c\e[>q\e]10;?\e\\\e]11;?\e\\\e[10;1H\e]0;\a\e[?25l\e[Hold 18\e[K\r\nold 19\e[K\r\nold 20\e[K\r\nold 21\e[K\r\nold 22\e[K\r\nold 23\e[K\r\nold 24\e[K\r\n% sleep .2; for i in {1..60}; do echo on\e[9;1H $i; sleep .02; done\e[K\r\n\e[K\e[?12l\e[?25h
+> \e[18t\e[14t\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[10;1H\e[?1004h\e[?7727h\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[?1004h\e[?7727h\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[10;1H\e[?25l\e[Hold 18\e[K\r\nold 19\e[K\r\nold 20\e[K\r\nold 21\e[K\r\nold 22\e[K\r\nold 23\e[K\r\nold 24\e[K\r\n% sleep .2; for i in {1..60}; do echo on\e[9;1H $i; sleep .02; done\e[K\r\n\e[K\e[?12l\e[?25h
+> \n\e[Aon 1\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 2\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 3\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 4\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 5\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 6\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 7\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 8\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 9\r\n\e[K
+> \e[?25l\e[?12l\e[?25h
+> \n\e[Aon 10\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 11\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 12\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 13\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 14\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 15\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 16\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 17\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 18\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 19\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 20\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 21\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 22\r\n\e[K
+> \e[?25l\e[?12l\e[?25h
+> \n\e[Aon 23\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 24\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 25\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 26\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 27\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 28\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 29\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 30\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 31\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 32\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 33\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 34\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 35\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 36\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 37\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 38\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 39\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 40\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 41\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 42\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 43\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 44\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 45\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 46\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 47\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 48\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 49\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 50\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 51\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 52\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 53\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 54\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 55\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 56\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 57\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 58\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 59\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aon 60\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \e[K% \e[K
+| % for i in {1..24}; do echo old $i; slee
+| p .02; done
+| old 1
+| old 2
+| old 3
+| old 4
+| old 5
+| old 6
+| old 7
+| old 8
+| old 9
+| old 10
+| old 11
+| old 12
+| old 13
+| old 14
+| old 15
+| old 16
+| old 17
+| old 18
+| old 19
+| old 20
+| old 21
+| old 22
+| old 23
+| old 24
+| % sleep .2; for i in {1..60}; do echo on
+|  $i; sleep .02; done
+| on 1
+| on 2
+| on 3
+| on 4
+| on 5
+| on 6
+| on 7
+| on 8
+| on 9
+| on 10
+| on 11
+| on 12
+| on 13
+| on 14
+| on 15
+| on 16
+| on 17
+| on 18
+| on 19
+| on 20
+| on 21
+| on 22
+| on 23
+| on 24
+| on 25
+| on 26
+| on 27
+| on 28
+| on 29
+| on 30
+| on 31
+| on 32
+| on 33
+| on 34
+| on 35
+| on 36
+| on 37
+| on 38
+| on 39
+| on 40
+| on 41
+| on 42
+| on 43
+| on 44
+| on 45
+| on 46
+| on 47
+| on 48
+| on 49
+| on 50
+| on 51
+| on 52
+| on 53
+| on 54
+| on 55
+| on 56
+| on 57
+| on 58
+| on 59
+| on 60
+| %

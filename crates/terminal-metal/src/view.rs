@@ -84,7 +84,7 @@ impl SessionShared {
     /// keyboard from the view to remove it: a program that asked to hear
     /// about focus would be sent a report. The lock is kept while the sink
     /// takes the event, so none gets there after the session's last one.
-    fn emit_to_pty(&self, event: NativeTerminalEvent) {
+    pub fn emit_to_pty(&self, event: NativeTerminalEvent) {
         let ended = self.ended.lock();
         if !*ended {
             self.emit(event);

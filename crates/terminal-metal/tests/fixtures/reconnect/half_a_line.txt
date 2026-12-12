@@ -1,0 +1,71 @@
+> \e[?1h\e=\e[H\e[2J\e[?12l\e[?25h\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?1005l\e[?2004h\e[?2031h\e[?996n\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[c\e[>c\e[>q\e]10;?\e\\\e]11;?\e\\\e[1;1H
+> \e]0;\a\e[?25l\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[?12l\e[?25h\e[H\e[18t\e[14t\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[?25l\e[1;1H\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[?12l\e[?25h\e[H
+> \e[?1004h\e[?7727h\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[?1004h\e[?7727h\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[1;1H
+> \e[?25l\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\r\n\e[K\e[?12l\e[?25h\e[H
+> \r\n\e[J\e[H\e[K% \e[K
+> for i in {1..24}; do 
+> ec
+> ho 
+> old $i; sl
+> ee 
+> \rp .02; done\e[K\r\n
+> old 1\r\n
+> old 2\r\n
+> old 3\r\n
+> old 4\r\n
+> old 5\r\n
+> old 6\r\n
+> old 7\r\n
+> \n\e[Aold 8\r\n\e[K
+> \e[?25l\e[?12l\e[?25h
+> \n\e[Aold 9\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 10\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 11\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 12\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 13\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 14\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 15\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 16\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 17\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 18\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 19\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 20\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 21\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 22\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 23\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \n\e[Aold 24\r\n\e[K\e[?25l\e[?12l\e[?25h
+> \e[K% \e[K
+> \e[?25l\e[?12l\e[?25h
+> e\x08echo hel
+connect 40 10 prompt
+> \e[?1h\e=\e[H\e[2J\e[?12l\e[?25h\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?1005l\e[?2004h\e[?2031h\e[?996n\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[c\e[>c\e[>q\e]10;?\e\\\e]11;?\e\\\e[10;11H
+> \e]0;\a\e[?25l\e[Hold 16\e[K\r\nold 17\e[K\r\nold 18\e[K\r\nold 19\e[K\r\nold 20\e[K\r\nold 21\e[K\r\nold 22\e[K\r\nold 23\e[K\r\nold 24\e[K\r\n% echo hel\e[K\e[?12l\e[?25h\e[18t\e[14t\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[?25l\e[1;1Hold 16\e[K\r\nold 17\e[K\r\nold 18\e[K\r\nold 19\e[K\r\nold 20\e[K\r\nold 21\e[K\r\nold 22\e[K\r\nold 23\e[K\r\nold 24\e[K\r\n% echo hel\e[K\e[?12l\e[?25h
+> \e[?1004h\e[?7727h\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[?1004h\e[?7727h\e(B\e[m\e[?12l\e[?25h\e[?1006l\e[?1000l\e[?1002l\e[?1003l\e[1;1H\e[1;10r\e[10;11H
+> \e[?25l\e[Hold 16\e[K\r\nold 17\e[K\r\nold 18\e[K\r\nold 19\e[K\r\nold 20\e[K\r\nold 21\e[K\r\nold 22\e[K\r\nold 23\e[K\r\nold 24\e[K\r\n% echo hel\e[K\e[?12l\e[?25h
+| % for i in {1..24}; do echo old $i; slee
+| p .02; done
+| old 1
+| old 2
+| old 3
+| old 4
+| old 5
+| old 6
+| old 7
+| old 8
+| old 9
+| old 10
+| old 11
+| old 12
+| old 13
+| old 14
+| old 15
+| old 16
+| old 17
+| old 18
+| old 19
+| old 20
+| old 21
+| old 22
+| old 23
+| old 24
+| % echo hel

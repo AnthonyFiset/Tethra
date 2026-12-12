@@ -1071,7 +1071,7 @@ pub enum PaneState {
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../ui/src/lib/generated/")]
 pub struct PaneStateDto {
-    state: PaneState,
+    pub(crate) state: PaneState,
     /// Name of the foreground program, or of the shell at its prompt.
     command: String,
     cwd: String,
@@ -1086,7 +1086,7 @@ pub struct PaneStateDto {
     /// How many seconds ago that was, by the host's own clock. Null when the
     /// host does not say what time it has.
     #[ts(type = "number | null")]
-    session_age: Option<u64>,
+    pub(crate) session_age: Option<u64>,
     /// Whether the program in the pane has bracketed paste switched on. Null
     /// when the host's tmux does not report it.
     bracketed_paste: Option<bool>,

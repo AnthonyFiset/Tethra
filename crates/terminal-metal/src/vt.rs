@@ -19,7 +19,7 @@
 //!   and prompt-boundary recovery.
 //! - Produce lock-free `RenderSnapshot` frames for the Metal GPU renderer.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
@@ -39,7 +39,10 @@ use crate::paste::{
     PasteDecision, PasteReason, PasteTarget, PasteText, count_lines, decide_paste, encode_paste,
     sanitize_paste,
 };
-use crate::prefilter::Prefilter;
+use crate::prefilter::{Prefilter, SOFT_RESET};
+pub use crate::reconnect::PaneFacts;
+use crate::reconnect::{Held, Reconnecting, Step, screen_of, text_of};
+use crate::resync::{PaneActivity, ResyncInput, ResyncPlan, divider_text, plan_resync};
 use crate::text_colors::{BACKGROUND_INK, DEFAULT_INK, Glyph, Rgb8, TextColors, is_shape};
 use crate::theme::{BACKGROUND, CURSOR, FOREGROUND, NUMBERED, Rgba, TerminalPalette};
 
@@ -74,7 +77,7 @@ impl CursorStylePref {
 }
 
 /// Grid dimensions passed to `alacritty_terminal::Term`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridSize {
     pub cols: usize,
     pub rows: usize,
@@ -127,6 +130,36 @@ pub struct VtFeedOutcome {
     pub git_branch: Option<String>,
     pub title: Option<String>,
     pub bell: bool,
+    /// The session has its connection back, and somebody has to find out what
+    /// its pane is doing and tell [`TerminalEngine::pane_is`].
+    pub asks_about_pane: bool,
+}
+
+impl VtFeedOutcome {
+    /// What came of this step and of the one after it.
+    fn and(mut self, later: Self) -> Self {
+        if self.clipboard_read.is_none() {
+            let before = self.pty_writes.len();
+            self.clipboard_read = later.clipboard_read.map(|read| ClipboardRead {
+                after: before + read.after,
+                // A copy from the step before comes first as well.
+                copied_before: read.copied_before.or_else(|| self.clipboard_store.take()),
+                ..read
+            });
+        }
+        self.pty_writes.extend(later.pty_writes);
+        self.clipboard_notices.extend(later.clipboard_notices);
+        Self {
+            dirty: self.dirty || later.dirty,
+            clipboard_store: later.clipboard_store.or(self.clipboard_store),
+            cwd: later.cwd.or(self.cwd),
+            git_branch: later.git_branch.or(self.git_branch),
+            title: later.title.or(self.title),
+            bell: self.bell || later.bell,
+            asks_about_pane: self.asks_about_pane || later.asks_about_pane,
+            ..self
+        }
+    }
 }
 
 /// Turns clipboard text into the reply to the OSC 52 request that asked for it.
@@ -414,6 +447,16 @@ pub struct TerminalEngine {
     multiplexed: bool,
     /// How many prompt boundaries the terminal has been told of.
     prompt_epoch: u64,
+    /// The session has its connection back, and what it sends is held.
+    reconnecting: Option<Box<Reconnecting>>,
+    /// Since when the session has had the shell it has.
+    shell_since: SystemTime,
+    /// What the shell said last that it does, or the host for it.
+    activity: PaneActivity,
+    /// The command that runs, if the shell said which.
+    command: String,
+    /// It draws in frames, as full-screen programs do.
+    draws_frames: bool,
 }
 
 /// What a paste would do, before anything is written.
@@ -470,6 +513,11 @@ impl TerminalEngine {
             paste_mode_unvouched: false,
             multiplexed: false,
             prompt_epoch: 0,
+            reconnecting: None,
+            shell_since: SystemTime::now(),
+            activity: PaneActivity::Unknown,
+            command: String::new(),
+            draws_frames: false,
         }
     }
 
@@ -550,11 +598,20 @@ impl TerminalEngine {
         if bytes.is_empty() {
             return VtFeedOutcome::default();
         }
+        if let Some(reconnecting) = &mut self.reconnecting {
+            reconnecting.output(bytes, Instant::now());
+            return self.go_on_reconnecting();
+        }
+        self.show(bytes)
+    }
+
+    fn show(&mut self, bytes: &[u8]) -> VtFeedOutcome {
         let late = self.release_late_frame();
         let filtered = self.prefilter.rewrite(bytes);
         if filtered.asked_for_bracketed_paste {
             self.paste_mode_unvouched = false;
         }
+        self.draws_frames |= filtered.began_a_frame;
         if let Some(size) = filtered.oversized_copy {
             self.proxy.inner.lock().turn_away_copy(size);
         }
@@ -697,8 +754,16 @@ impl TerminalEngine {
             && self.release_frame()
     }
 
-    /// When [`Self::flush_stale_sync`] has to be called, if a frame is open.
-    pub fn frame_deadline(&self) -> Option<Instant> {
+    /// When [`Self::flush_stale_sync`] has to be called, if a frame is open or
+    /// the output is held.
+    pub fn deadline(&self) -> Option<Instant> {
+        match &self.reconnecting {
+            Some(reconnecting) => reconnecting.deadline(),
+            None => self.frame_deadline(),
+        }
+    }
+
+    fn frame_deadline(&self) -> Option<Instant> {
         self.frame_since.map(|since| since + SYNC_UPDATE_TIMEOUT)
     }
 
@@ -733,9 +798,13 @@ impl TerminalEngine {
         outcome
     }
 
-    /// Lets go of a DEC 2026 frame whose time is up.
+    /// Lets go of a DEC 2026 frame whose time is up, or of output that has been
+    /// held for long enough.
     #[must_use = "programs wait for the replies in it"]
     pub fn flush_stale_sync(&mut self) -> VtFeedOutcome {
+        if self.reconnecting.is_some() {
+            return self.go_on_reconnecting();
+        }
         let late = self.release_late_frame();
         self.outcome(late)
     }
@@ -744,6 +813,30 @@ impl TerminalEngine {
     /// of the mark has been fed, and none after it.
     #[must_use = "what a program copied is in it"]
     pub fn on_shell_mark(&mut self, mark: &ShellMark) -> VtFeedOutcome {
+        if let Some(reconnecting) = &mut self.reconnecting {
+            reconnecting.mark(mark.clone());
+            return self.go_on_reconnecting();
+        }
+        self.take_in(mark)
+    }
+
+    fn take_in(&mut self, mark: &ShellMark) -> VtFeedOutcome {
+        match mark {
+            ShellMark::OutputStart { command } => {
+                self.activity = PaneActivity::Running;
+                let text = command.as_ref().map(|command| command.text.trim());
+                self.command = text.unwrap_or_default().into();
+                self.draws_frames = false;
+            }
+            ShellMark::PromptStart { .. }
+            | ShellMark::CommandStart { .. }
+            | ShellMark::CommandEnd { .. } => {
+                self.activity = PaneActivity::Prompt;
+                self.command.clear();
+                self.draws_frames = false;
+            }
+            _ => {}
+        }
         match mark {
             // A command ended or a prompt starts: whatever a program left
             // behind is over.
@@ -794,6 +887,12 @@ impl TerminalEngine {
             });
             changed = true;
         }
+        self.forget_the_program(changed)
+    }
+
+    /// Whoever wrote to the terminal so far is gone: what it asked and is not
+    /// answered yet gets no reply. `changed`: the screen is another one.
+    fn forget_the_program(&mut self, changed: bool) -> VtFeedOutcome {
         // Whatever the mode is now: only a request read after this prompt
         // began gives the trust back.
         self.paste_mode_unvouched = true;
@@ -814,6 +913,9 @@ impl TerminalEngine {
             return false;
         }
         self.term.resize(next);
+        if let Some(reconnecting) = &mut self.reconnecting {
+            reconnecting.resized(next);
+        }
         self.forget_the_oldest_lines();
         if !self.search_query.is_empty() {
             self.recompute_search();
@@ -864,6 +966,206 @@ impl TerminalEngine {
         self.term.selection = None;
         self.search_active = None;
         self.outcome(true)
+    }
+
+    // ── A connection made anew ──────────────────────────────────────────────
+
+    /// The session has another connection from here on, in the place of the one
+    /// it had. tmux draws the whole screen for it, whose rows are the ones that
+    /// stand here already, or those and some more. So what comes is held until
+    /// that can be told: see [`crate::reconnect`].
+    ///
+    /// `told`: the size the host knows. `time`: now, as the user reads a clock.
+    ///
+    /// A host that draws nothing is waited for as well, which is why this is
+    /// not for the first connection of a terminal.
+    #[must_use = "what a program copied is in it"]
+    pub fn begin_connection(&mut self, told: GridSize, time: String) -> VtFeedOutcome {
+        // What the old one left half sent has no end any more.
+        let shown = self.release_frame();
+        self.processor = Processor::new();
+        self.prefilter = Prefilter::default();
+        let misfit = told.cols != self.cols() || told.rows != self.rows();
+        self.reconnecting = Some(Box::new(Reconnecting::new(told, misfit, time)));
+        self.forget_the_program(shown)
+    }
+
+    /// What the app has found out, after [`VtFeedOutcome::asks_about_pane`].
+    #[must_use = "programs wait for the replies in it"]
+    pub fn pane_is(&mut self, facts: PaneFacts) -> VtFeedOutcome {
+        let Some(reconnecting) = &mut self.reconnecting else {
+            return VtFeedOutcome::default();
+        };
+        reconnecting.answer(facts);
+        self.go_on_reconnecting()
+    }
+
+    fn go_on_reconnecting(&mut self) -> VtFeedOutcome {
+        let Some(mut reconnecting) = self.reconnecting.take() else {
+            return VtFeedOutcome::default();
+        };
+        match reconnecting.next(Instant::now()) {
+            step @ (Step::Wait | Step::Ask) => {
+                self.reconnecting = Some(reconnecting);
+                VtFeedOutcome {
+                    asks_about_pane: step == Step::Ask,
+                    ..VtFeedOutcome::default()
+                }
+            }
+            Step::Forget => VtFeedOutcome::default(),
+            Step::HandOn => self.show_held(*reconnecting),
+            Step::Compare => self.resync(*reconnecting),
+        }
+    }
+
+    /// What the pane was doing before its connection was lost, where its host
+    /// says that it does `is` now.
+    fn activity_before(&self, is: PaneActivity) -> PaneActivity {
+        let picture = self.in_alt_screen() || runs_a_screen_program(&self.command);
+        let full_screen = picture
+            || runs_an_agent(&self.command)
+            || self.draws_frames
+            || self.mouse_mode_active()
+            || self.activity == PaneActivity::Tui;
+        // Where it has ended meanwhile, the picture of a pager goes with it. An
+        // agent writes below the prompt like any other command, and a frame or
+        // the mouse left on tells nothing about the rows: those are output, and
+        // output stays.
+        if full_screen && (picture || is != PaneActivity::Prompt) {
+            return PaneActivity::Tui;
+        }
+        match self.activity {
+            PaneActivity::Tui => PaneActivity::Running,
+            other => other,
+        }
+    }
+
+    /// Puts the new screen in the place of the old one.
+    fn resync(&mut self, mut reconnecting: Reconnecting) -> VtFeedOutcome {
+        let facts = reconnecting.facts;
+        let shell_age = self.shell_since.elapsed().unwrap_or_default();
+        let new_shell = facts.no_tmux
+            || facts
+                .session_age
+                .is_some_and(|age| age + SHELL_AGE_SLACK < shell_age);
+        let was = self.activity_before(facts.activity);
+        if self.in_alt_screen() {
+            self.write(b"\x1b[?1049l");
+        }
+        let plan = plan_resync(&ResyncInput {
+            before: &screen_of(&self.term, 0),
+            now: &reconnecting.screen(),
+            was,
+            is: facts.activity,
+            new_shell,
+            undrawn: facts.no_tmux && !reconnecting.wipes(),
+            resized: reconnecting.misfit || reconnecting.rows() != self.rows(),
+        });
+
+        let selected = self.term.selection.clone();
+        let selected_text = self.selected_text();
+        let history = self.view().history;
+        self.make_room(&plan, &reconnecting.time);
+        if new_shell {
+            self.shell_since = SystemTime::now();
+        }
+        if new_shell || facts.activity != PaneActivity::Unknown {
+            self.activity = facts.activity;
+            self.draws_frames = false;
+            if facts.activity != was {
+                self.command.clear();
+            }
+        }
+        // The place is empty. tmux clears it all the same before it draws.
+        self.prefilter.clears_in_place = usize::from(!facts.no_tmux);
+        let outcome = self.show_held(reconnecting);
+        self.prefilter.clears_in_place = 0;
+
+        // The same text is selected as before, where it is still there.
+        if selected_text.is_some() && self.selected_text() != selected_text {
+            let come = self.view().history as i32 - history as i32;
+            let screen = Line(0)..Line(self.rows() as i32);
+            let moved = selected.and_then(|it| it.rotate(&self.term, &screen, come));
+            self.term.selection = moved;
+            if self.selected_text() != selected_text {
+                self.term.selection = None;
+            }
+        }
+        outcome
+    }
+
+    /// Takes the old screen out of the way of the new one, and with it what the
+    /// old connection had switched on.
+    fn make_room(&mut self, plan: &ResyncPlan, time: &str) {
+        let bottom = self.rows();
+        let mut room = b"\x1b[?1000;1002;1003;1005;1006l".to_vec();
+        room.extend_from_slice(SOFT_RESET);
+        // Line feeds, and no scroll sequence: they fill the scrollback.
+        room.extend_from_slice(format!("\x1b[{bottom}H").as_bytes());
+        room.extend(std::iter::repeat_n(b'\n', plan.scroll));
+        if let Some(divider) = plan.divider {
+            let text = divider_text(divider, self.cols(), time);
+            let row = plan.row.unwrap_or(0) + 1;
+            room.extend_from_slice(format!("\x1b[{row}H\x1b[2m{text}\x1b[m\x1b[K").as_bytes());
+        }
+        room.extend_from_slice(
+            match plan {
+                // The shell goes on below the line.
+                ResyncPlan { row: Some(_), .. } => b"\r\n".to_vec(),
+                // The line leaves with the old screen.
+                ResyncPlan {
+                    divider: Some(_), ..
+                } => format!("\x1b[{bottom}H\n\x1b[H\x1b[J").into_bytes(),
+                // The rows that stay are drawn anew. Nothing is left for tmux to
+                // clear, which would push it up into the scrollback.
+                _ => b"\x1b[H\x1b[J".to_vec(),
+            }
+            .as_slice(),
+        );
+        self.write(&room);
+    }
+
+    /// Writes what the terminal itself has to say.
+    fn write(&mut self, bytes: &[u8]) {
+        self.keeping_the_view(|processor, term| processor.advance(term, bytes));
+    }
+
+    /// Shows what was held as if it came now.
+    fn show_held(&mut self, reconnecting: Reconnecting) -> VtFeedOutcome {
+        let (misfits, rest) = reconnecting.into_held();
+        let mut outcome = VtFeedOutcome {
+            dirty: true,
+            ..VtFeedOutcome::default()
+        };
+        // What was drawn for another size is drawn where it leaves no trace. What
+        // it switched on and asked for counts all the same.
+        if !misfits.is_empty() {
+            let mut marks = Vec::new();
+            self.write(b"\x1b[?1049h");
+            for held in misfits {
+                match held {
+                    Held::Output(bytes) => outcome = outcome.and(self.show(&bytes)),
+                    Held::Mark(mark) => marks.push(mark),
+                    Held::Resized => {}
+                }
+            }
+            self.release_frame();
+            self.processor = Processor::new();
+            let clears = self.prefilter.clears_in_place;
+            self.prefilter = Prefilter::clearing_in_place(clears);
+            self.write(b"\x1b[?1049l");
+            for mark in marks {
+                outcome = outcome.and(self.take_in(&mark));
+            }
+        }
+        for held in rest {
+            match held {
+                Held::Output(bytes) => outcome = outcome.and(self.show(&bytes)),
+                Held::Mark(mark) => outcome = outcome.and(self.take_in(&mark)),
+                Held::Resized => {}
+            }
+        }
+        outcome
     }
 
     // ── Selection ──────────────────────────────────────────────────────────
@@ -1131,25 +1433,9 @@ impl TerminalEngine {
         let history = grid.history_size() as i32;
         let rows = grid.screen_lines() as i32;
         let start = (rows - max_lines as i32).max(-history);
-        let cols = grid.columns();
-        let mut lines = Vec::new();
-        for y in start..rows {
-            let row = &grid[Line(y)];
-            let mut s = String::with_capacity(cols);
-            for x in 0..cols {
-                let cell = &row[Column(x)];
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    continue;
-                }
-                s.push(cell.c);
-                if let Some(zw) = cell.zerowidth() {
-                    for &c in zw {
-                        s.push(c);
-                    }
-                }
-            }
-            lines.push(s.trim_end().to_string());
-        }
+        let mut lines: Vec<String> = (start..rows)
+            .map(|line| text_of(&self.term, line).trim_end().to_owned())
+            .collect();
         while lines.last().is_some_and(|l| l.is_empty()) {
             lines.pop();
         }
@@ -1376,6 +1662,43 @@ impl TerminalEngine {
             alt_screen,
         }
     }
+}
+
+/// A session and the clock of its host count in whole seconds, and a shell takes
+/// a while to start.
+const SHELL_AGE_SLACK: Duration = Duration::from_secs(3);
+
+/// The command's first word, without `sudo` and its options before it and
+/// without the directory that the program is in.
+fn program_of(command: &str) -> &str {
+    let mut words = command.split_whitespace().peekable();
+    if words.next_if_eq(&"sudo").is_some() {
+        while words.next_if(|word| word.starts_with('-')).is_some() {}
+    }
+    let program = words.next().unwrap_or_default();
+    program.rsplit('/').next().unwrap_or_default()
+}
+
+/// An agent of the command line: `AGENT_COMMAND_RE` in
+/// `apps/ui/src/terminal/blocks.ts`.
+fn runs_an_agent(command: &str) -> bool {
+    let program = command.split_whitespace().next().unwrap_or_default();
+    ["claude", "codex", "gemini", "agy", "opencode", "aider"].contains(&program)
+}
+
+/// A program that takes the whole screen and says nothing of it that comes
+/// through tmux: `SCREEN_COMMAND_RE` in `apps/ui/src/terminal/blocks.ts`.
+fn runs_a_screen_program(command: &str) -> bool {
+    #[rustfmt::skip]
+    const PROGRAMS: &[&str] = &[
+        "vi", "vim", "nvim", "vimdiff", "nano", "pico", "emacs", "micro", "helix", "hx", "less",
+        "more", "most", "man", "htop", "btop", "top", "atop", "glances", "nmon", "iotop", "iftop",
+        "nethogs", "ranger", "mc", "lazygit", "lazydocker", "tig", "k9s", "tmux", "screen",
+        "zellij", "watch", "journalctl", "ncdu", "cmus", "mutt", "neomutt", "weechat", "irssi",
+        "nvtop",
+    ];
+    let program = program_of(command);
+    PROGRAMS.contains(&program)
 }
 
 /// What of a cell's flags its colors depend on.
@@ -3197,5 +3520,123 @@ mod tests {
         engine.resize(30, 2);
         engine.feed(b"\x1b[?1049l");
         assert_eq!(kept(&engine), 500);
+    }
+
+    // ── A connection made anew ──────────────────────────────────────────────
+    //
+    // What tmux really sends is in `tests/reconnect.rs`.
+
+    /// What tmux draws for a client of 20 columns and 6 rows.
+    fn drawing(rows: &[&str]) -> Vec<u8> {
+        let mut rows = rows.to_vec();
+        let cursor = rows.len();
+        rows.resize(6, "");
+        let rows = rows.join("\x1b[K\r\n");
+        format!("\x1b[?1h\x1b=\x1b[H\x1b[2J\x1b[1;6r\x1b[H{rows}\x1b[K\x1b[{cursor};3H")
+            .into_bytes()
+    }
+
+    /// Opens the connection anew, draws `rows` and answers `facts`.
+    fn reconnect(eng: &mut TerminalEngine, rows: &[&str], facts: PaneFacts) {
+        let _ = eng.begin_connection(GridSize::new(20, 6), "14:02".into());
+        let held = eng.feed(&drawing(rows));
+        assert!(held.asks_about_pane && !held.dirty);
+        let _ = eng.pane_is(facts);
+        while let Some(deadline) = eng.deadline() {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            let _ = eng.flush_stale_sync();
+        }
+    }
+
+    fn facts(activity: PaneActivity, age: u64) -> PaneFacts {
+        PaneFacts {
+            activity,
+            session_age: Some(Duration::from_secs(age)),
+            ..PaneFacts::default()
+        }
+    }
+
+    #[test]
+    fn another_shell_begins_below_the_old_screen_and_a_line() {
+        let mut eng = TerminalEngine::with_defaults(20, 6);
+        let _ = eng.feed(b"% make\r\nok\r\n% ");
+        // As old as the terminal's shell: it is that one.
+        eng.shell_since = SystemTime::now() - Duration::from_secs(100);
+        reconnect(
+            &mut eng,
+            &["% make", "ok", "% "],
+            facts(PaneActivity::Prompt, 98),
+        );
+        assert_eq!(eng.recent_text(100), "% make\nok\n%");
+        // This one is younger. It has the same on its screen, by chance.
+        reconnect(
+            &mut eng,
+            &["% make", "ok", "% "],
+            facts(PaneActivity::Prompt, 90),
+        );
+        let anew = "% make\nok\n%\nThis is a new shell\n% make\nok\n%";
+        assert_eq!(eng.recent_text(100), anew, "cut where the terminal ends");
+        // From now on it is the one that the terminal has.
+        reconnect(
+            &mut eng,
+            &["% make", "ok", "% "],
+            facts(PaneActivity::Prompt, 2),
+        );
+        assert_eq!(eng.recent_text(100), anew);
+    }
+
+    #[test]
+    fn a_full_screen_program_is_known_by_its_command_or_by_what_it_switched_on() {
+        use PaneActivity::{Prompt, Running, Tui, Unknown};
+        let command = |text: &str| ShellMark::OutputStart {
+            command: Some(ssh_client_core::terminal::CommandLine {
+                text: text.into(),
+                truncated: false,
+                partial: false,
+                late: false,
+            }),
+        };
+        let before = |mark: Option<ShellMark>, output: &[u8], is| {
+            let mut eng = TerminalEngine::with_defaults(20, 6);
+            if let Some(mark) = mark {
+                let _ = eng.on_shell_mark(&mark);
+            }
+            let _ = eng.feed(output);
+            eng.activity_before(is)
+        };
+        assert_eq!(before(None, b"", Tui), Unknown);
+        assert_eq!(before(None, b"\x1b[?1000h", Tui), Tui);
+        assert_eq!(before(None, b"\x1b[?1049h", Prompt), Tui);
+        for program in ["vi a", "sudo -E /usr/bin/less b", "nvtop"] {
+            assert_eq!(before(Some(command(program)), b"", Tui), Tui, "{program}");
+            assert_eq!(before(Some(command(program)), b"", Prompt), Tui);
+        }
+        assert_eq!(before(Some(command("lessen a")), b"", Tui), Running);
+        // What an agent has written stays, also when it has ended meanwhile.
+        let frame = b"\x1b[?2026h\x1b[?2026l";
+        assert_eq!(before(Some(command("claude")), b"", Running), Tui);
+        assert_eq!(before(Some(command("claude")), frame, Prompt), Running);
+        assert_eq!(before(Some(command("./run")), frame, Tui), Tui);
+        let over = ShellMark::CommandEnd { exit_code: None };
+        assert_eq!(before(Some(over), b"", Prompt), Prompt);
+        // A prompt ends what the program before it has switched on.
+        let mut eng = TerminalEngine::with_defaults(20, 6);
+        let _ = eng.on_shell_mark(&command("claude"));
+        let _ = eng.feed(frame);
+        let _ = eng.on_shell_mark(&ShellMark::PromptStart { integration: None });
+        assert_eq!(eng.activity_before(Running), Prompt);
+    }
+
+    #[test]
+    fn what_the_host_says_holds_until_the_shell_says_something() {
+        let mut eng = TerminalEngine::with_defaults(20, 6);
+        let _ = eng.on_shell_mark(&ShellMark::PromptStart { integration: None });
+        let _ = eng.feed(b"% ");
+        reconnect(&mut eng, &["~", "~"], facts(PaneActivity::Tui, 50));
+        // Its program draws its own screen, so nothing of it is kept.
+        let before = eng.recent_text(100);
+        assert!(before.contains("Output may be"), "{before}");
+        reconnect(&mut eng, &["~ a", "~ b"], facts(PaneActivity::Tui, 50));
+        assert_eq!(eng.recent_text(100), before.replace("~\n~", "~ a\n~ b"));
     }
 }

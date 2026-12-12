@@ -61,7 +61,7 @@ const FRAME: u16 = 2026;
 /// and the character sets go there with it. They are the first ones by then,
 /// so `ESC 8` brings none of the old ones back. But with no `ESC 7` since the
 /// reset it goes to that place, and not to the top left corner.
-const SOFT_RESET: &[u8] = b"\x1b[!p\x1b[4l\x1b[?1;6;1004;2004l\x1b[?7;25h\x1b>\x1b[0 q\
+pub(crate) const SOFT_RESET: &[u8] = b"\x1b[!p\x1b[4l\x1b[?1;6;1004;2004l\x1b[?7;25h\x1b>\x1b[0 q\
 \x1b[m\x1b(B\x1b)B\x0f\x1b7\x1b[r\x1b8";
 
 /// Clears the screen and leaves the scrollback and the cursor alone: erases what
@@ -73,6 +73,11 @@ const SOFT_RESET: &[u8] = b"\x1b[!p\x1b[4l\x1b[?1;6;1004;2004l\x1b[?7;25h\x1b>\x
 /// erases come first because they also undo the selection of what they erase,
 /// and the scroll would move it on.
 const CLEAR_IN_PLACE: &[u8] = b"\x1b[1J\x1b[J\x1b[65535T";
+
+/// Clears the screen for tmux, which is in the first place of it then. The
+/// erase that the core has for this takes the screen up into the scrollback,
+/// and one empty row where there is nothing at all.
+const CLEAR_BEFORE_A_DRAWING: &[u8] = b"\x1b[1J\x1b[J";
 
 /// Ends an operating system command so that nothing comes of it: no text and
 /// no base64 has this byte in it.
@@ -88,6 +93,8 @@ pub struct Filtered<'a> {
     /// The size of a text that was to go on the clipboard and is so large
     /// that the parser did not get it.
     pub oversized_copy: Option<usize>,
+    /// A frame began somewhere in this read.
+    pub began_a_frame: bool,
 }
 
 /// See the module's documentation.
@@ -100,9 +107,21 @@ pub struct Prefilter {
     redraw_since: Option<Instant>,
     /// The operating system command that the output is in the middle of.
     osc: Option<OscString>,
+    /// How many more times a clear of the screen leaves the scrollback alone.
+    /// For tmux, which clears the screen when a client attaches and then draws
+    /// every row of it.
+    pub(crate) clears_in_place: usize,
 }
 
 impl Prefilter {
+    /// One whose first `clears` of the screen leave the scrollback alone.
+    pub(crate) fn clearing_in_place(clears: usize) -> Self {
+        Self {
+            clears_in_place: clears,
+            ..Self::default()
+        }
+    }
+
     /// Says what the parser is to get for `read`, the next bytes of a
     /// program's output.
     pub fn rewrite<'a>(&mut self, read: &'a [u8]) -> Filtered<'a> {
@@ -112,6 +131,7 @@ impl Prefilter {
 
         let mut asked_for_bracketed_paste = false;
         let mut oversized_copy = None;
+        let mut began_a_frame = false;
         // What was rewritten, and how much of the input has gone into it.
         let mut out = Vec::new();
         let mut taken = 0;
@@ -147,7 +167,10 @@ impl Prefilter {
             if at >= looked_over {
                 looked_over = at + BLOCK;
                 if let Some(ahead) = input.get(at..looked_over + LONGEST_SEQUENCE)
-                    && !may_need_rewriting(ahead, self.redraw_since.is_some())
+                    && !may_need_rewriting(
+                        ahead,
+                        self.redraw_since.is_some() || self.clears_in_place > 0,
+                    )
                 {
                     at = looked_over;
                     continue;
@@ -175,6 +198,7 @@ impl Prefilter {
                 Sequence::PrivateModes { modes, set, length } => {
                     asked_for_bracketed_paste |= set && contains(modes, BRACKETED_PASTE);
                     if contains(modes, FRAME) {
+                        began_a_frame |= set;
                         self.redraw_since = set.then(Instant::now);
                     }
                     (length, private_modes(modes, set))
@@ -206,6 +230,7 @@ impl Prefilter {
             bytes,
             asked_for_bracketed_paste,
             oversized_copy,
+            began_a_frame,
         }
     }
 
@@ -214,8 +239,17 @@ impl Prefilter {
         self.redraw_since = None;
     }
 
+    /// The last read was cut off in the middle of a sequence.
+    pub(crate) fn is_inside_a_sequence(&self) -> bool {
+        self.osc.is_some() || self.cut_off.first() == Some(&ESC)
+    }
+
     /// What to do instead of an erase of the screen.
-    fn erase(&self, what: u16) -> Option<Cow<'static, [u8]>> {
+    fn erase(&mut self, what: u16) -> Option<Cow<'static, [u8]>> {
+        if what == 2 && self.clears_in_place > 0 {
+            self.clears_in_place -= 1;
+            return Some(Cow::Borrowed(CLEAR_BEFORE_A_DRAWING));
+        }
         let redraws = || {
             self.redraw_since
                 .is_some_and(|since| since.elapsed() < LONGEST_REDRAW)
