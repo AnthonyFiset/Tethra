@@ -239,6 +239,51 @@ fn only_a_whole_answer_says_that_a_session_has_gone() {
 }
 
 #[test]
+fn a_host_lists_its_sessions_and_who_shows_them() {
+    let Some(lab) = Lab::start() else { return };
+    let Some(bash) = installed("bash") else {
+        return;
+    };
+    let listed = |login: &Path| parse_mux_list(&run(&lab, login, &mux_list_script()));
+    for login in login_shells() {
+        assert_eq!(listed(&login), Some(vec![]), "{}", login.display());
+    }
+    lab.session(LONG, &bash, &lab.home());
+    lab.session("somebody-elses", &bash, &lab.home());
+    for login in login_shells() {
+        let sessions = listed(&login).expect("a whole answer");
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        let session = &sessions[0];
+        assert_eq!((session.name.as_str(), session.attached), (LONG, false));
+        assert_eq!(session.command, "bash");
+        assert!(session.created > 1_700_000_000, "{session:?}");
+    }
+}
+
+/// A host that is cut short must not pass for one where nothing runs.
+#[test]
+fn only_a_whole_list_of_sessions_counts() {
+    let whole = "motd\nTETHRA_LIST_BEGIN\ntethra-a|1|2|a|b\ntethra-b|x|0|sh\nother|1|0|sh\ntethra-c\ntethra-d'|1|0|sh\nTETHRA_LIST_END\n";
+    let sessions = parse_mux_list(whole).expect("a whole answer");
+    assert_eq!(
+        sessions,
+        [MuxSessionDto {
+            name: "tethra-a".into(),
+            created: 1,
+            attached: true,
+            command: "a|b".into(),
+        }]
+    );
+    for nothing in [
+        "",
+        "TETHRA_LIST_BEGIN\ntethra-a|1|0|sh\n",
+        "TETHRA_LIST_END\n",
+    ] {
+        assert_eq!(parse_mux_list(nothing), None, "{nothing:?}");
+    }
+}
+
+#[test]
 fn a_name_goes_into_a_script_only_if_it_could_have_been_opened() {
     for name in ["tethra-ab12cd34", " tethra-ab12cd34 ", "a.b_c-D9"] {
         assert_eq!(mux_name(name), Ok(name.trim()));
@@ -260,5 +305,66 @@ fn no_command_here_reaches_a_host_by_itself() {
     for way in [".manager", "side_exec(", ".exec(", ".exec_within("] {
         assert!(!source.contains(way), "mux.rs uses `{way}`");
     }
-    assert_eq!(source.matches("run_on_host(").count(), 4);
+    assert_eq!(source.matches("run_on_host(").count(), 5);
+}
+
+/// What runs in a terminal on this machine is read off the system, whatever
+/// shell it has and whether or not that shell reports anything itself.
+#[cfg(unix)]
+#[test]
+fn a_local_terminal_says_what_runs_in_it() {
+    use platform::{LocalPty, PtySize, ShellSpec};
+
+    let home = std::env::temp_dir().join(format!("tethra-local-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).expect("a home of its own");
+    let shells = [("zsh", vec!["-f", "-i"]), ("bash", vec!["--norc", "-i"])];
+    for (name, args) in shells {
+        let Some(program) = installed(name) else {
+            continue;
+        };
+        let spec = ShellSpec {
+            program,
+            args: args.into_iter().map(String::from).collect(),
+            cwd: Some(home.clone()),
+            env: vec![
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+                ("ZDOTDIR".into(), home.to_string_lossy().into_owned()),
+                ("BASH_SILENCE_DEPRECATION_WARNING".into(), "1".into()),
+            ],
+        };
+        let pty = platform_desktop::DesktopLocalPty;
+        let (mut session, mut output) = pty
+            .spawn(spec, PtySize::new(80, 24))
+            .expect("a local shell");
+        let reader = std::thread::spawn(move || while output.blocking_recv().is_some() {});
+        let place = session.place().expect("a shell has a place");
+        let becomes = |state: PaneState, program: &str| {
+            let by = Instant::now() + Duration::from_secs(10);
+            loop {
+                let report = local_pane_report(&place);
+                if report.state == state && report.command == program {
+                    return;
+                }
+                assert!(Instant::now() < by, "{name}: {report:?}, not {program}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        becomes(PaneState::Prompt, name);
+        session.write(b"sleep 60\n").expect("a line");
+        becomes(PaneState::Running, "sleep");
+        session.write(b"\x03").expect("an interrupt");
+        becomes(PaneState::Prompt, name);
+        // The first command leads the group and is gone at once.
+        session.write(b"true | sleep 60\n").expect("a line");
+        becomes(PaneState::Running, "sleep");
+        session.write(b"\x03").expect("an interrupt");
+        becomes(PaneState::Prompt, name);
+        // The shell itself is busy: nobody can tell from outside with what.
+        session.write(b"read answer\n").expect("a line");
+        becomes(PaneState::Unknown, name);
+        session.close().expect("closed");
+        reader.join().expect("read to the end");
+        assert_eq!(local_pane_report(&place).state, PaneState::Unknown);
+    }
+    let _ = std::fs::remove_dir_all(&home);
 }

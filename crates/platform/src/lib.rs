@@ -13,7 +13,7 @@ use thiserror::Error;
 pub use local_pty::LocalPtyInput;
 
 mod local_pty;
-pub use local_pty::{LocalPty, LocalPtySession, PtyEnd, PtySize, ShellSpec};
+pub use local_pty::{LocalPty, LocalPtySession, PtyEnd, PtySize, ShellPlace, ShellSpec};
 
 /// Errors originating from platform adapters.
 #[derive(Debug, Error)]

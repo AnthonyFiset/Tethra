@@ -82,6 +82,14 @@ pub trait LocalPtyInput: Send {
     fn resize(&self, size: PtySize) -> Result<()>;
 }
 
+/// The shell of a local terminal, for asking the system what it is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellPlace {
+    pub pid: u32,
+    /// The device of its terminal.
+    pub tty: PathBuf,
+}
+
 pub trait LocalPtySession: Send {
     /// A way to write to the terminal without holding on to the session for as
     /// long as it takes. `None` where there is none: `write` is the only way
@@ -93,6 +101,11 @@ pub trait LocalPtySession: Send {
     fn write(&mut self, data: &[u8]) -> Result<()>;
     fn resize(&mut self, size: PtySize) -> Result<()>;
     fn close(self: Box<Self>) -> Result<()>;
+
+    /// Where the shell runs. `None` where the platform cannot tell.
+    fn place(&self) -> Option<ShellPlace> {
+        None
+    }
 
     /// Whether the shell is still there. Where the platform cannot tell, it is.
     fn is_open(&self) -> bool {

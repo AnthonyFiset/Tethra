@@ -13,7 +13,9 @@ use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use platform::{LocalPty, LocalPtySession, PlatformError, PtyEnd, PtySize, Result, ShellSpec};
+use platform::{
+    LocalPty, LocalPtySession, PlatformError, PtyEnd, PtySize, Result, ShellPlace, ShellSpec,
+};
 use portable_pty::{CommandBuilder, MasterPty, PtySize as PortableSize, native_pty_system};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
@@ -40,6 +42,7 @@ struct DesktopLocalPtySession {
     /// session is closing.
     open: Option<mpsc::Sender<Infallible>>,
     end: Option<oneshot::Receiver<PtyEnd>>,
+    place: Option<ShellPlace>,
 }
 
 impl LocalPty for DesktopLocalPty {
@@ -85,6 +88,7 @@ impl LocalPty for DesktopLocalPty {
         let child = pair.slave.spawn_command(command).map_err(local_error)?;
         drop(pair.slave);
 
+        let place = shell_place(child.as_ref(), pair.master.as_ref());
         let reader = pair.master.try_clone_reader().map_err(local_error)?;
         let writer = pair.master.take_writer().map_err(local_error)?;
         let master = pair.master;
@@ -106,10 +110,24 @@ impl LocalPty for DesktopLocalPty {
                 worker: Some(worker),
                 open: Some(open),
                 end: Some(end_rx),
+                place,
             }),
             output_rx,
         ))
     }
+}
+
+#[cfg(unix)]
+fn shell_place(shell: &dyn portable_pty::Child, terminal: &dyn MasterPty) -> Option<ShellPlace> {
+    Some(ShellPlace {
+        pid: shell.process_id()?,
+        tty: terminal.tty_name()?,
+    })
+}
+
+#[cfg(not(unix))]
+fn shell_place(_: &dyn portable_pty::Child, _: &dyn MasterPty) -> Option<ShellPlace> {
+    None
 }
 
 /// Pass on what the terminal prints until it ends.
@@ -298,6 +316,10 @@ impl LocalPtySession for DesktopLocalPtySession {
 
     fn take_end(&mut self) -> Option<oneshot::Receiver<PtyEnd>> {
         self.end.take()
+    }
+
+    fn place(&self) -> Option<ShellPlace> {
+        self.place.clone().filter(|_| self.is_open())
     }
 
     fn is_open(&self) -> bool {
