@@ -26,6 +26,7 @@ use super::handler::ClientHandler;
 use super::links::{ANSWER_LIMIT, Door, Link, Links, Tried, VaultLock, client_config, dial};
 use super::sftp::SftpSession;
 use crate::model::{AuthMaterial, Host, KnownHostKey, PtySize, SecretBytes, SecretString};
+use crate::terminal::{SessionSecret, fill_mark_key};
 use crate::{Error, Result};
 
 /// Lookup / update host records (including known-host keys after TOFU).
@@ -277,6 +278,10 @@ pub struct PtyOpenResult {
     pub handle: PtyHandle,
     pub output: mpsc::Receiver<Bytes>,
     pub agent_forward: AgentForwardStatus,
+    /// What the shell can sign its marks with, if the command that starts it
+    /// had a place for that. A tmux session that was there before has a
+    /// secret of its own, or none, and never sees this one.
+    pub secret: Option<SessionSecret>,
     /// Why the terminal ended: sent once, after `output` has ended.
     pub end: oneshot::Receiver<PtyEnd>,
 }
@@ -579,12 +584,15 @@ impl SessionManager {
             )
             .await?;
 
+        let mut secret = None;
         if integrate {
             let wrapper = match mux_session {
                 Some(name) => crate::terminal::ssh_persistent_wrapper_command(name),
                 None => crate::terminal::ssh_default_wrapper_command(),
             };
-            channel.exec(true, wrapper.as_str()).await?;
+            secret = SessionSecret::for_command(&wrapper);
+            let command = fill_mark_key(&wrapper, secret.as_ref());
+            channel.exec(true, command.as_str()).await?;
         } else if let Some(name) = mux_session {
             let cmd = crate::terminal::ssh_persistent_plain_command(name);
             channel.exec(true, cmd.as_str()).await?;
@@ -643,6 +651,7 @@ impl SessionManager {
             },
             output: out_rx,
             agent_forward: agent_status,
+            secret,
             end: end_rx,
         })
     }

@@ -4,6 +4,9 @@
 //! from the shell integration when it ends with this key. The app gives the
 //! key to the shell out of band (its environment, or a tmux session option);
 //! the shell appends it as the last field of every mark it writes.
+//!
+//! The key travels as one half of a [`SessionSecret`]. A shell only gets one
+//! when what starts it is known to take it out of the environment again.
 
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -93,6 +96,134 @@ impl std::fmt::Debug for MarkKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("MarkKey([REDACTED])")
     }
+}
+
+impl PartialEq for MarkKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ct_eq(&other.0).into()
+    }
+}
+
+impl Eq for MarkKey {}
+
+/// The variable that hands a [`SessionSecret`] to a shell.
+pub(super) const MARK_KEY_VARIABLE: &str = "TETHRA_MARK_KEY";
+
+/// Where the digits of a [`SessionSecret`] go in a command for a host.
+pub(super) const MARK_KEY_PLACEHOLDER: &str = "__TETHRA_MARK_KEY__";
+
+/// What the app and one shell know and nobody else does: the key of the
+/// shell's marks, and a token of the same kind for what the app asks the
+/// shell's line editor to do. They are two because a program that reads the
+/// terminal at the wrong moment sees the token.
+///
+/// The shell gets both at once, as 64 hex digits: the key, then the token.
+/// Like the key alone, they stay in Rust.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct SessionSecret {
+    mark_key: MarkKey,
+    op_token: MarkKey,
+}
+
+impl SessionSecret {
+    /// Number of hex digits in a secret.
+    pub const LEN: usize = 2 * MarkKey::LEN;
+
+    /// A new secret from the operating system's random source.
+    pub fn generate() -> Result<Self> {
+        Ok(Self {
+            mark_key: MarkKey::generate()?,
+            op_token: MarkKey::generate()?,
+        })
+    }
+
+    /// A secret that was kept outside the app, in the option of a tmux
+    /// session. `None` unless `text` is exactly 64 lower-case hex digits.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let (mark_key, op_token) = text.split_at_checked(MarkKey::LEN)?;
+        Some(Self {
+            mark_key: MarkKey::from_hex(mark_key)?,
+            op_token: MarkKey::from_hex(op_token)?,
+        })
+    }
+
+    /// The key that the shell's marks carry.
+    pub fn mark_key(&self) -> &MarkKey {
+        &self.mark_key
+    }
+
+    /// The 64 digits, for the one place that hands them to the shell.
+    fn expose(&self) -> Zeroizing<String> {
+        let mut digits = Zeroizing::new(String::with_capacity(Self::LEN));
+        digits.push_str(self.mark_key.expose());
+        digits.push_str(self.op_token.expose());
+        digits
+    }
+
+    /// A new secret for the shell that `command` starts on a host, to be put
+    /// in with [`fill_mark_key`]. `None` if the command has no place for one.
+    pub(crate) fn for_command(command: &str) -> Option<Self> {
+        command
+            .contains(MARK_KEY_PLACEHOLDER)
+            .then(Self::generate_or_warn)?
+    }
+
+    /// The variable with a new secret for a shell of this machine that starts
+    /// with `files` (name and content).
+    ///
+    /// `None` unless one of them takes the variable out of the environment
+    /// again. It would stay there otherwise, and every program of the tab
+    /// could read it and sign marks of its own.
+    pub fn variable_for(files: &[(&str, &str)]) -> Option<(String, String)> {
+        let takes_it_out = |line: &str| {
+            let mut words = line.split_whitespace();
+            words.next() == Some("unset") && words.any(|word| word == MARK_KEY_VARIABLE)
+        };
+        files
+            .iter()
+            .any(|(_, content)| content.lines().any(takes_it_out))
+            .then(Self::generate_or_warn)?
+            .map(|secret| (MARK_KEY_VARIABLE.to_owned(), secret.expose().to_string()))
+    }
+
+    /// The secret that a shell gets with the environment `env`, if it gets
+    /// one.
+    pub fn in_environment(env: &[(String, String)]) -> Option<Self> {
+        let own = env.iter().rev().find(|(name, _)| name == MARK_KEY_VARIABLE);
+        own.and_then(|(_, digits)| Self::from_hex(digits))
+    }
+
+    /// A terminal without a key works. One that does not open does not.
+    fn generate_or_warn() -> Option<Self> {
+        Self::generate()
+            .inspect_err(|error| tracing::warn!(%error, "the shell gets no key for its marks"))
+            .ok()
+    }
+}
+
+impl std::fmt::Debug for SessionSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SessionSecret([REDACTED])")
+    }
+}
+
+/// `command` with the digits of `secret` in every place that is left for
+/// them, or with nothing there, which a shell takes for no key.
+///
+/// The result is wiped when it is dropped. Do not log it.
+pub fn fill_mark_key(command: &str, secret: Option<&SessionSecret>) -> Zeroizing<String> {
+    let digits = secret.map(SessionSecret::expose).unwrap_or_default();
+    let places = command.matches(MARK_KEY_PLACEHOLDER).count();
+    // As long as it will get: a string that grows leaves its beginnings, with
+    // digits in them, behind in memory.
+    let mut filled = Zeroizing::new(String::with_capacity(command.len() + places * digits.len()));
+    for (index, piece) in command.split(MARK_KEY_PLACEHOLDER).enumerate() {
+        if index > 0 {
+            filled.push_str(&digits);
+        }
+        filled.push_str(piece);
+    }
+    filled
 }
 
 #[cfg(test)]
@@ -199,5 +330,145 @@ mod tests {
         let mut key = MarkKey::from_hex(DIGITS).unwrap();
         key.zeroize();
         assert_eq!(key.0, [0u8; MarkKey::LEN]);
+    }
+
+    /// Two halves that cannot be taken for each other.
+    fn secret() -> (String, SessionSecret) {
+        let digits = format!("{DIGITS}{}", DIGITS.replace('0', "f"));
+        let secret = SessionSecret::from_hex(&digits).expect("64 digits");
+        (digits, secret)
+    }
+
+    #[test]
+    fn a_secret_is_the_key_of_the_marks_and_then_the_token() {
+        let (digits, secret) = secret();
+        assert_eq!(secret.mark_key().expose(), DIGITS);
+        assert_eq!(secret.op_token.expose(), DIGITS.replace('0', "f"));
+        assert_eq!(*secret.expose(), digits);
+        for bad in [
+            String::new(),
+            DIGITS.to_owned(),
+            digits[..63].to_owned(),
+            format!("{digits}0"),
+            format!("{digits}\n"),
+            format!(" {}", &digits[1..]),
+            digits.to_uppercase(),
+            format!("{}g", &digits[..63]),
+            // 64 bytes, and the middle of them is inside a letter.
+            format!("{}\u{e9}{}", &digits[..31], &digits[33..]),
+        ] {
+            assert!(SessionSecret::from_hex(&bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn every_new_secret_is_four_numbers_nobody_has_seen() {
+        let secrets = [(); 8].map(|()| SessionSecret::generate().expect("random bytes"));
+        let mut halves: Vec<&str> = secrets
+            .iter()
+            .flat_map(|secret| [secret.mark_key.expose(), secret.op_token.expose()])
+            .flat_map(|digits| [&digits[..16], &digits[16..]])
+            .collect();
+        halves.sort_unstable();
+        halves.dedup();
+        assert_eq!(halves.len(), 32);
+        assert_eq!(
+            SessionSecret::from_hex(&secrets[0].expose()).as_ref(),
+            Some(&secrets[0])
+        );
+        assert_ne!(secrets[0], secrets[1]);
+    }
+
+    #[test]
+    fn a_secret_is_wiped_and_never_printed() {
+        fn wiped_when_dropped<T: ZeroizeOnDrop>() {}
+        wiped_when_dropped::<SessionSecret>();
+
+        let (_, mut secret) = secret();
+        assert_eq!(format!("{secret:?}"), "SessionSecret([REDACTED])");
+        secret.zeroize();
+        assert_eq!(secret.mark_key.0, [0u8; MarkKey::LEN]);
+        assert_eq!(secret.op_token.0, [0u8; MarkKey::LEN]);
+    }
+
+    #[test]
+    fn a_command_gets_the_digits_in_every_place_or_nothing_there() {
+        let (digits, secret) = secret();
+        let command = "a='__TETHRA_MARK_KEY__'; b=1 c='__TETHRA_MARK_KEY__' __TETHRA_MARK_KEY";
+        let filled = fill_mark_key(command, Some(&secret));
+        assert_eq!(
+            *filled,
+            format!("a='{digits}'; b=1 c='{digits}' __TETHRA_MARK_KEY")
+        );
+        // It never had to grow.
+        assert_eq!(filled.capacity(), command.len() + 2 * SessionSecret::LEN);
+        assert_eq!(
+            *fill_mark_key(command, None),
+            "a=''; b=1 c='' __TETHRA_MARK_KEY"
+        );
+        for plain in ["", "exec sh"] {
+            assert_eq!(*fill_mark_key(plain, Some(&secret)), plain);
+        }
+        assert!(SessionSecret::for_command(command).is_some());
+        assert!(SessionSecret::for_command("exec sh").is_none());
+    }
+
+    /// A key that stays in the environment is one that every program has.
+    #[test]
+    fn a_local_shell_gets_a_secret_only_if_a_start_up_file_takes_it_away() {
+        let variable_for = |content| SessionSecret::variable_for(&[("hook", "# hook"), content]);
+        for content in [
+            "",
+            "# unset TETHRA_MARK_KEY",
+            "k=$TETHRA_MARK_KEY\nexport TETHRA_MARK_KEY",
+            "unset TETHRA_MARK_KEY_2 TETHRA_ZSH_HOOK",
+        ] {
+            assert_eq!(variable_for((".zshenv", content)), None, "{content:?}");
+        }
+        let content = "k=${TETHRA_MARK_KEY-}\nunset TETHRA_ZSH_HOOK TETHRA_MARK_KEY\n";
+        let (name, value) = variable_for((".zshenv", content)).expect("it is taken away");
+        assert_eq!(name, "TETHRA_MARK_KEY");
+
+        let env = |value: &str| [("TERM", "xterm"), (&*name, value)].map(owned);
+        let given = SessionSecret::in_environment(&env(&value)).expect("the shell has it");
+        assert_eq!(*given.expose(), value);
+        assert_eq!(SessionSecret::in_environment(&env("")), None);
+        assert_eq!(SessionSecret::in_environment(&[]), None);
+    }
+
+    fn owned((name, value): (&str, &str)) -> (String, String) {
+        (name.to_owned(), value.to_owned())
+    }
+
+    /// The scripts say where the key goes, and here is what is looked for.
+    /// Both have to mean the same, or no shell gets a key and nobody notices.
+    #[test]
+    fn the_scripts_that_know_the_key_are_given_one() {
+        use crate::terminal::{
+            HookShell, local_shell_plan, ssh_default_wrapper_command, ssh_persistent_plain_command,
+            ssh_persistent_wrapper_command,
+        };
+
+        for shell in [HookShell::Zsh, HookShell::Bash] {
+            let plan = local_shell_plan(shell, "/dir", None, true);
+            let mentions = |(_, text): &(_, &str)| text.contains(MARK_KEY_VARIABLE);
+            assert_eq!(
+                SessionSecret::variable_for(&plan.files).is_some(),
+                plan.files.iter().any(mentions),
+                "{shell:?}"
+            );
+        }
+        let (digits, secret) = secret();
+        for command in [
+            ssh_default_wrapper_command(),
+            ssh_persistent_wrapper_command("tethra-test1"),
+        ] {
+            let filled = fill_mark_key(&command, Some(&secret));
+            let knows_it = command.contains(MARK_KEY_VARIABLE);
+            assert_eq!(SessionSecret::for_command(&command).is_some(), knows_it);
+            assert_eq!(filled.contains(&digits), knows_it);
+        }
+        let plain = ssh_persistent_plain_command("tethra-test1");
+        assert!(SessionSecret::for_command(&plain).is_none());
     }
 }
