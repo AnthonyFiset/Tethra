@@ -238,7 +238,7 @@ export function TerminalView({
     };
   }
 
-  return (
+  const surface = (
     <div
       className={cn(
         "relative min-h-0",
@@ -324,9 +324,6 @@ export function TerminalView({
         />
       )}
 
-      {/* A dialog of the app's own, above everything: both engines ask here. */}
-      <PasteConfirmDialog sessionId={sessionId} />
-
       {menu &&
         createPortal(
           <div
@@ -400,5 +397,16 @@ export function TerminalView({
           document.body,
         )}
     </div>
+  );
+
+  return (
+    <>
+      {surface}
+      {/* A dialog of the app's own, above everything: both engines ask here.
+          It stands beside the surface because React hands every event in a
+          dialog to the elements that hold it. Inside, a right-click on the
+          text of the question opened the terminal's menu over it. */}
+      <PasteConfirmDialog sessionId={sessionId} />
+    </>
   );
 }

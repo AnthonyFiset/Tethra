@@ -2,9 +2,10 @@
 // of. Only the parts whose presence depends on the session are checked here.
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { createElement } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server.browser";
 
+import { PasteConfirmDialog } from "../PasteConfirmDialog";
 import { TerminalView } from "../TerminalView";
 import { disposeNativeMetalSession, registerNativeMetalSession } from "../nativeMetal";
 import { pushNotice } from "../notices";
@@ -64,4 +65,41 @@ test("a Metal session's view has no strip: the native view would cover it", (t) 
   const html = markup(sessionId);
   assert.match(html, /data-terminal-engine="native-metal"/);
   assert.equal(strip(html), null);
+});
+
+type AnyElement = ReactElement<Record<string, unknown> & { children?: ReactNode }>;
+
+/** The elements `component` returns for `props`, as React is given them. */
+function tree<P extends object>(component: (props: P) => ReactNode, props: P): ReactNode {
+  let returned: ReactNode;
+  // Called inside another component, so that its hooks have somewhere to live.
+  renderToStaticMarkup(
+    createElement(() => {
+      returned = component(props);
+      return null;
+    }),
+  );
+  return returned;
+}
+
+/** Every element in `node`, itself included, down to the components it names. */
+function elementsIn(node: ReactNode): AnyElement[] {
+  if (Array.isArray(node)) return node.flatMap(elementsIn);
+  if (!isValidElement(node)) return [];
+  const element = node as AnyElement;
+  return [element, ...elementsIn(element.props.children)];
+}
+
+test("the question about a paste stands beside the surface, so a click in it is not one on the terminal", (t) => {
+  const all = elementsIn(
+    tree(TerminalView, { sessionId: xtermSession(t), active: true, color: "transparent" }),
+  );
+  const surface = all.find((element) => "data-terminal-surface" in element.props);
+  assert.ok(surface?.props.onContextMenu, "the surface opens the terminal's menu");
+
+  // React hands what happens in a dialog to the elements that hold it in the
+  // tree, wherever on the page the dialog is drawn.
+  const questions = all.filter((element) => element.type === PasteConfirmDialog);
+  assert.equal(questions.length, 1);
+  assert.ok(!elementsIn(surface).includes(questions[0]), "the surface does not hold the question");
 });
