@@ -499,8 +499,8 @@ function claimReplayHooks(): void {
   w.__tethraFeedB64 = (b64: string) => {
     if (!lastTerminalSession) return false;
     // What the Rust backend (output_pump.rs) does with a read: the bytes go
-    // on unchanged, marks included, and each mark's event follows the last
-    // byte of its mark.
+    // on, marks included and the session's key left out, and each mark's event
+    // follows the last byte of its mark.
     const text = atob(b64);
     const chunk = new Uint8Array(text.length);
     for (let i = 0; i < text.length; i += 1) chunk[i] = text.charCodeAt(i);
