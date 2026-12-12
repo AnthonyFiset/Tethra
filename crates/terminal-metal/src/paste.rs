@@ -13,8 +13,9 @@ pub const PASTE_CONFIRM_BYTES: usize = 1024 * 1024;
 /// A paste larger than this is refused.
 pub const PASTE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// A paste is written to the PTY in pieces of at most this many bytes, so
-/// that a large one does not overflow the buffers on the way.
+/// A paste leaves the terminal in one message and is written to the PTY in
+/// pieces of at most this many bytes, so that a large one does not overflow
+/// the buffers on the way.
 pub const PASTE_PIECE_BYTES: usize = 4096;
 
 /// How much text the rounds of sequence removal may read in all, for one
@@ -384,7 +385,7 @@ pub fn paste_pieces(bytes: &[u8], size: usize) -> impl Iterator<Item = &[u8]> {
 /// What became of a request to paste.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasteOutcome {
-    /// Written to the PTY.
+    /// On its way to the PTY, behind everything that was sent before it.
     Sent { bytes: usize },
     /// Held: nothing was written. `text` is what would be written, with LF
     /// line ends: what the user is shown and what is pasted when they agree.

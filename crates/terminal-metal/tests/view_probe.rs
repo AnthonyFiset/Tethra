@@ -359,6 +359,18 @@ mod probe {
             std::mem::take(&mut *self.input.lock().unwrap())
         }
 
+        /// The replies among them, each on its own: one Input event can carry
+        /// several. Every reply these checks ask for has one ESC, its first
+        /// byte.
+        fn take_replies(&self) -> Vec<Vec<u8>> {
+            self.take_input()
+                .concat()
+                .split(|byte| *byte == 0x1b)
+                .skip(1)
+                .map(|rest| [b"\x1b", rest].concat())
+                .collect()
+        }
+
         fn take_actions(&self) -> Vec<String> {
             pump();
             std::mem::take(&mut *self.actions.lock().unwrap())
@@ -1136,30 +1148,25 @@ mod probe {
             desk.manager.update_config(NativeTerminalConfig::default());
 
             // A program that asked for bracketed paste itself gets the block
-            // unasked, in pieces of at most 4096 bytes and in order.
+            // unasked. It travels as one message, so nothing that is typed
+            // meanwhile can get into the middle of it.
             let editor = desk.session();
             desk.manager.feed_output(editor, b"\x1b[?2004h");
             let long = format!("{}\n{}\n", "中".repeat(2000), "y".repeat(6000));
             let sent = desk.manager.paste_text(editor, &long, &[]);
-            let pieces = desk.take_input();
-            let joined: Vec<u8> = pieces.concat();
+            let messages = desk.take_input();
             let mut expected = b"\x1b[200~".to_vec();
             expected.extend_from_slice(long.replace('\n', "\r").as_bytes());
             expected.extend_from_slice(b"\x1b[201~");
             self.check(
-                "paste/chunks",
+                "paste/one-message",
                 sent == PasteOutcome::Sent {
                     bytes: expected.len(),
-                } && joined == expected
-                    && pieces.len() == 3
-                    && pieces.iter().all(|piece| piece.len() <= 4096)
-                    && pieces
-                        .iter()
-                        .all(|piece| std::str::from_utf8(piece).is_ok()),
+                } && messages == [expected],
                 format!(
                     "12002 bytes into a program that asked for bracketed paste -> {sent:?} in \
-                     pieces of {:?} bytes, each of them whole characters",
-                    pieces.iter().map(Vec::len).collect::<Vec<_>>()
+                     messages of {:?} bytes",
+                    messages.iter().map(Vec::len).collect::<Vec<_>>()
                 ),
             );
 
@@ -1388,6 +1395,29 @@ mod probe {
             );
         }
 
+        /// What a program gets for the questions it asks the terminal.
+        fn replies(&mut self) {
+            let desk = Desk::new();
+            let id = desk.session();
+            let shown = |messages: &[Vec<u8>]| -> Vec<String> {
+                let text =
+                    |message: &Vec<u8>| String::from_utf8_lossy(message).replace('\x1b', "^");
+                messages.iter().map(text).collect()
+            };
+
+            // One write asks four things: what the terminal is, how it does,
+            // where the cursor is, and whether bracketed paste is on.
+            desk.feed_off_main(id, b"ab\x1b[c\x1b[5n\x1b[6n\x1b[?2004$p", false);
+            let messages = shown(&desk.take_input());
+            self.check(
+                "replies/one-message",
+                messages == ["^[?6c^[0n^[1;3R^[?2004;2$y"],
+                format!("four questions in one piece of output: {messages:?}"),
+            );
+            desk.manager.dispose_all();
+            pump();
+        }
+
         /// What a program may do with the clipboard through OSC 52: from the
         /// bytes it writes to what reaches the clipboard, the PTY and the app.
         fn osc52(&mut self) {
@@ -1464,9 +1494,9 @@ mod probe {
             );
 
             desk.clipboard.set("secret");
-            let (reads_before, _) = (reads(&desk), desk.take_input());
+            let (reads_before, _) = (reads(&desk), desk.take_replies());
             desk.feed_off_main(id, QUERY, false);
-            let (written, told) = (desk.take_input(), desk.take_notices());
+            let (written, told) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/read-refused",
                 written.len() == 2
@@ -1485,7 +1515,7 @@ mod probe {
             desk.set_osc52("off");
             desk.manager.feed_output(id, &write("c", b"nope!"));
             desk.manager.feed_output(id, b"\x1b]52;c;?\x07");
-            let (written, told) = (desk.take_input(), desk.take_notices());
+            let (written, told) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/off",
                 written.is_empty()
@@ -1506,7 +1536,7 @@ mod probe {
             // A value that is not one of the three is `write`.
             desk.set_osc52("everything");
             desk.manager.feed_output(id, b"\x1b]52;c;?\x07");
-            let (written, told) = (desk.take_input(), desk.take_notices());
+            let (written, told) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/unknown-setting",
                 written.is_empty()
@@ -1517,7 +1547,7 @@ mod probe {
 
             desk.set_osc52("readWrite");
             desk.feed_off_main(id, QUERY, false);
-            let (written, told) = (desk.take_input(), desk.take_notices());
+            let (written, told) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/read-allowed",
                 written.len() == 3
@@ -1539,7 +1569,7 @@ mod probe {
 
             desk.clipboard.set(&"z".repeat(1024 * 1024 + 1));
             desk.manager.feed_output(id, b"\x1b]52;c;?\x07");
-            let (written, told) = (desk.take_input(), desk.take_notices());
+            let (written, told) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/read-too-large",
                 written == [b"\x1b]52;c;\x07".to_vec()]
@@ -1561,10 +1591,10 @@ mod probe {
             desk.clipboard.set("secret");
             let reads_before = reads(&desk);
             desk.feed_off_main(id, b"\x1b]52;c;?\x07\x1b]133;D;0\x07", true);
-            let (after_prompt, told_prompt) = (desk.take_input(), desk.take_notices());
+            let (after_prompt, told_prompt) = (desk.take_replies(), desk.take_notices());
             desk.feed_off_main(id, b"\x1b]52;c;?\x07", false);
             desk.set_osc52("write");
-            let (after_change, told_change) = (desk.take_input(), desk.take_notices());
+            let (after_change, told_change) = (desk.take_replies(), desk.take_notices());
             self.check(
                 "osc52/read-overtaken",
                 after_prompt.is_empty()
@@ -1622,9 +1652,9 @@ mod probe {
             // few wait at a time. The replies around them all go out.
             desk.set_osc52("readWrite");
             let reads_before = reads(&desk);
-            let _ = desk.take_input();
+            let _ = desk.take_replies();
             desk.feed_all_off_main(busy, vec![QUERY.to_vec(); 2000]);
-            let written = desk.take_input();
+            let written = desk.take_replies();
             let reports = written.iter().filter(|w| is_cursor_report(w)).count();
             let answered = written.len() - reports;
             let _ = desk.take_notices();
@@ -1647,7 +1677,7 @@ mod probe {
                     write("c", b"second"),
                 ],
             );
-            let written = desk.take_input();
+            let written = desk.take_replies();
             let told = desk.take_notices();
             self.check(
                 "osc52/copy-read-copy",
@@ -1672,7 +1702,7 @@ mod probe {
             in_one.extend_from_slice(b"\x1b]52;c;?\x07");
             in_one.extend_from_slice(&write("c", b"fourth"));
             desk.feed_all_off_main(busy, vec![in_one]);
-            let written = desk.take_input();
+            let written = desk.take_replies();
             let _ = desk.take_notices();
             self.check(
                 "osc52/copy-read-copy-in-one-write",
@@ -1693,7 +1723,7 @@ mod probe {
             // for the clipboard, then for a report every terminal answers, to
             // know that there is nothing more to wait for.
             desk.feed_all_off_main(busy, vec![b"\x1b]52;c;?\x07".to_vec(), b"\x1b[6n".to_vec()]);
-            let written = desk.take_input();
+            let written = desk.take_replies();
             let _ = desk.take_notices();
             self.check(
                 "osc52/report-after-read",
@@ -1726,10 +1756,10 @@ mod probe {
             // wait for it nor those that come later.
             desk.clipboard.read_fails.store(true, Ordering::SeqCst);
             desk.feed_all_off_main(busy, vec![QUERY.to_vec(), b"\x1b[6n".to_vec()]);
-            let waited = desk.take_input();
+            let waited = desk.take_replies();
             desk.clipboard.read_fails.store(false, Ordering::SeqCst);
             desk.manager.feed_output(busy, b"\x1b[6n");
-            let later = desk.take_input();
+            let later = desk.take_replies();
             let _ = desk.take_notices();
             self.check(
                 "osc52/answer-fails",
@@ -1836,6 +1866,10 @@ mod probe {
         }
         if selected("paste") {
             probe.paste();
+            groups += 1;
+        }
+        if selected("replies") {
+            probe.replies();
             groups += 1;
         }
         if selected("osc52") {

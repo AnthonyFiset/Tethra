@@ -72,7 +72,7 @@ impl From<NativePasteReasonDto> for PasteReason {
 #[serde(rename_all = "camelCase", tag = "kind")]
 #[ts(export, export_to = "../../../ui/src/lib/generated/")]
 pub enum NativePasteOutcomeDto {
-    /// Written to the terminal.
+    /// On its way to the PTY, behind everything that was sent before it.
     Sent { bytes: usize },
     /// Nothing was written: the user has to agree first. `text` is what
     /// would be written, with LF line ends: what they are shown and what is

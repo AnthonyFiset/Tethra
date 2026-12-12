@@ -804,9 +804,7 @@ fn carry_out_clipboard_request(shared: &Arc<SessionShared>) {
                 // owed as well.
                 contained("clipboard answer", (), || send_answer(&shared, &read));
                 let mut queue = shared.clipboard_queue.lock();
-                for reply in queue.finish_read() {
-                    shared.send_input(reply);
-                }
+                shared.send_input(queue.finish_read().concat());
             }
             None => {}
         }

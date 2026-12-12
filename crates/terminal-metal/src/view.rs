@@ -47,9 +47,7 @@ use uuid::Uuid;
 use crate::clipboard::{Clipboard, ClipboardQueue, Osc52Policy, RefusalLimit};
 use crate::macos::{EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent};
 use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
-use crate::paste::{
-    PASTE_PIECE_BYTES, PasteOutcome, PasteReason, is_oversized, paste_pieces, sanitize_paste,
-};
+use crate::paste::{PasteOutcome, PasteReason, is_oversized, sanitize_paste};
 use crate::renderer::MetalRenderer;
 use crate::vt::{PastePlan, TerminalEngine};
 
@@ -109,19 +107,16 @@ impl SessionShared {
         }
     }
 
-    /// Sends replies to what a program asked the terminal for. Behind a read
-    /// of the clipboard that is not answered yet they wait for its answer.
+    /// Sends replies to what a program asked the terminal for, in one
+    /// message. Behind a read of the clipboard that is not answered yet they
+    /// wait for its answer.
     pub fn send_replies(&self, replies: Vec<Vec<u8>>) {
         // The lock is kept: the main thread sends those that waited under it
         // as well, so none of these overtakes them.
         let mut queue = self.clipboard_queue.lock();
         match queue.behind_last_read() {
             Some(waiting) => waiting.extend(replies),
-            None => {
-                for reply in replies {
-                    self.send_input(reply);
-                }
-            }
+            None => self.send_input(replies.concat()),
         }
     }
 
@@ -135,9 +130,9 @@ impl SessionShared {
         engine.set_osc52_policy(policy);
     }
 
-    /// Pastes `text` into the session: cleans it, then writes it to the PTY,
-    /// or holds it when the user has to agree first. `confirmed` are the
-    /// reasons the user has already agreed to.
+    /// Pastes `text` into the session: cleans it, then sends it to the PTY in
+    /// one message, or holds it when the user has to agree first. `confirmed`
+    /// are the reasons the user has already agreed to.
     pub fn paste(&self, text: &str, confirmed: &[PasteReason]) -> PasteOutcome {
         if is_oversized(text) {
             return PasteOutcome::TooLarge { bytes: text.len() };
@@ -155,10 +150,9 @@ impl SessionShared {
                     eng.clear_selection();
                     eng.scroll_to_bottom();
                 }
-                for piece in paste_pieces(&bytes, PASTE_PIECE_BYTES) {
-                    self.send_input(piece.to_vec());
-                }
-                PasteOutcome::Sent { bytes: bytes.len() }
+                let sent = PasteOutcome::Sent { bytes: bytes.len() };
+                self.send_input(bytes);
+                sent
             }
             PastePlan::Confirm {
                 text,
