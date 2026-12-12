@@ -81,6 +81,17 @@ test("an action is a button that says what it does", (t) => {
   assert.match(row, /<button[^>]*\bfocus-visible:ring-2\b/, "keyboard focus on it is visible");
 });
 
+test("a long label is held to half of the strip, so the text beside it keeps room in a narrow terminal", (t) => {
+  const { push, markup } = open(t);
+  push({ key: "long", tone: "info", text: "A program asked for something", action: { label: "W".repeat(24), run: () => undefined } });
+  const html = markup();
+  // The limit is counted in the strip's width, so the strip has to be the
+  // container it is counted in; without one it would be the window's width.
+  assert.match(html, /^<div role="status"[^>]* class="[^"]*@container/);
+  const [row] = rows(html);
+  assert.match(row, /<button type="button" class="[^"]*\bmax-w-\[50cqw\][^"]*\bwrap-anywhere\b[^"]*">W{24}<\/button>/);
+});
+
 test("progress is drawn as a bar with the share done, and its row is not read out again as it moves", (t) => {
   const { push, markup } = open(t);
   push({

@@ -159,7 +159,11 @@ function NoticeRow({ notice, leaving }: DrawnNotice): React.JSX.Element {
           // Negative margins make the target as tall as a one-line row,
           // border included, without making the row taller. The focus ring
           // is drawn inside the button so that it stays inside the row.
-          className="-my-1.75 -mr-1 shrink-0 cursor-pointer rounded px-1 py-1.75 text-accent outline-none hover:text-accent-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+          //
+          // A label takes at most half of the strip and goes on in a second
+          // line after that. In a narrow terminal a long one would leave the
+          // text no room otherwise.
+          className="-my-1.75 -mr-1 max-w-[50cqw] shrink-0 cursor-pointer rounded px-1 py-1.75 text-left wrap-anywhere text-accent outline-none hover:text-accent-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
           onClick={() => {
             if (leaving) return;
             // Dismiss first: the action may show a new notice under this key.
@@ -231,7 +235,7 @@ export function TerminalNotices({
       aria-atomic="false"
       data-terminal-notices
       className={cn(
-        "pointer-events-none absolute z-30 flex flex-col items-end gap-1.5",
+        "pointer-events-none absolute z-30 @container flex flex-col items-end gap-1.5",
         // Below the find bar, the rows share its right edge.
         findOpen ? "inset-x-2 top-13" : "inset-x-3 top-2",
       )}
