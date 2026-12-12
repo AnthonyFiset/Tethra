@@ -24,7 +24,6 @@ import {
   nothingBelow,
   rowsBelow,
   rowsWrapped,
-  textBehindCursor,
   type CursorLine,
   type EdgePrompt,
 } from "./cursorRows";
@@ -36,6 +35,13 @@ export interface SeenLine {
   behind: string;
   /** This is the line and all of it, not only what stands on the cursor's row. */
   whole: boolean;
+  /**
+   * The line stands behind its prompt, so `text` begins where it does. If not,
+   * something has changed the prompt, and `text` may have a part of it.
+   */
+  sure: boolean;
+  /** How much of `behind`, at its end, looks like a suggestion of the shell. */
+  faint: number;
 }
 
 export class LinePlace {
@@ -90,15 +96,26 @@ export class LinePlace {
       if (here && line) {
         if (line.text !== "" && !this.untouched) this.settled = true;
         const from = this.row?.line ?? -1;
-        return { ...line, whole: !mayBreak(this.terminal, from, here.rows) };
+        const whole = !mayBreak(this.terminal, from, here.rows);
+        return { ...line, whole, sure: true, faint: Math.min(here.faint, line.behind.length) };
       }
       // No prompt can be told from the line. On a single row, what was read is
       // all there is to know, once something of it was typed.
       if (here?.rows === 1 && !this.untouched) {
-        return { text: read, behind: textBehindCursor(this.terminal), whole: true };
+        return { text: read, whole: true, sure: false, ...this.behindCursor() };
       }
     }
-    return { text: read, behind: textBehindCursor(this.terminal), whole: false };
+    return { text: read, whole: false, sure: false, ...this.behindCursor() };
+  }
+
+  /** Something was sent since the shell's report, so the line has had its chance to be found. */
+  get touched(): boolean {
+    return !this.untouched;
+  }
+
+  private behindCursor(): { behind: string; faint: number } {
+    const here = cursorLine(this.terminal, cursorRow(this.terminal));
+    return { behind: here?.behind ?? "", faint: here?.faint ?? 0 };
   }
 
   /** How many rows the cursor stands below `row`, the rows of one line taken as one. */
