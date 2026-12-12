@@ -966,7 +966,7 @@ function Workspace({
       if (location.kind === "remote") void clearScrollbackSnapshot(id);
     }
     const { records, gone } = readRecords(label, open.windows);
-    const { tabs, panes, active, taken, unclaimed } = revive(records, {
+    const { tabs, panes, active, taken, sizes, unclaimed } = revive(records, {
       open,
       hosts: hostsRef.current,
       projects: projectsRef.current,
@@ -976,21 +976,33 @@ function Workspace({
       now: Date.now(),
     });
     for (const { id, kind } of unclaimed) ports.current?.close(kind, id);
+    // A pane that is not in view is not measured before it is seen.
+    for (const [paneId, size] of Object.entries(sizes)) paneSizes.current.set(paneId, size);
     const drawAgain: (() => void)[] = [];
-    for (const { paneId, sessionId, native, size } of taken) {
+    for (const { paneId, sessionId, native } of taken) {
       const pane = panes.find(({ id }) => id === paneId);
       if (!pane || pane.kind === "sftp") continue;
       wireTerminal(paneId, sessionId, native);
       beginHere(pane, sessionId);
       if (native) continue;
-      const { cols, rows } = size ?? readLastPtySize();
+      const { cols, rows } = sizes[paneId] ?? readLastPtySize();
       getTerminalInstance(sessionId)?.resize(cols, rows);
-      paneSizes.current.set(paneId, { cols, rows });
       seedSoon(sessionId);
-      drawAgain.push(() => void redrawTerminal(sessionId, cols, rows).catch(() => undefined));
+      drawAgain.push(() => {
+        void redrawTerminal(sessionId, cols, rows)
+          .catch(() => undefined)
+          .then(() => {
+            // The pane may have got its place, and its size, in between.
+            const now = paneSizes.current.get(paneId);
+            if (now && (now.cols !== cols || now.rows !== rows) && isLive(sessionId)) {
+              tellSize(paneId, sessionId, now);
+            }
+          });
+      });
     }
     store.dispatch({ t: "adopt", tabs, panes, active });
     for (const draw of drawAgain) draw();
+    if (tabs.length > 0 && !lockedRef.current) enterWorkspace();
     goneWindows.current = gone;
     tabsBegin.current = "done";
     setRun(open.run);
@@ -1013,7 +1025,7 @@ function Workspace({
   }
 
   function adoptTransfer(transfer: WorkspaceTransfer): void {
-    const { tabs: moved, active } = transfer;
+    const { tabs: moved, active, type } = transfer;
     const panes = heldByLock(transfer);
     for (const pane of panes) {
       const { sessionId } = pane;
@@ -1030,6 +1042,8 @@ function Workspace({
       onTheirWay.current.set(sessionId, undefined);
     }
     store.dispatch({ t: "adopt", tabs: moved, panes, active });
+    // The new window is there for this tab. The main one shows what it showed.
+    if (type === "adopt" && !lockedRef.current) enterWorkspace();
   }
 
   /** The other window has written down what its terminals showed. It goes first. */

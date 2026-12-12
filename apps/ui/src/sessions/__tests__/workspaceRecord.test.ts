@@ -112,10 +112,11 @@ test("a page that loads anew takes back what is open, and what no tab wants is n
   ];
   const revived = revive([record], facts(open, { restore: false }));
   assert.deepEqual(revived.taken, [
-    { paneId: "b", sessionId: "s-b", native: false, size: { cols: 90, rows: 30 } },
-    { paneId: "c", sessionId: "s-c", native: false, size: undefined },
-    { paneId: "d", sessionId: "s-d", native: false, size: undefined },
+    { paneId: "b", sessionId: "s-b", native: false },
+    { paneId: "c", sessionId: "s-c", native: false },
+    { paneId: "d", sessionId: "s-d", native: false },
   ]);
+  assert.deepEqual(revived.sizes, { b: { cols: 90, rows: 30 } });
   const state = Object.fromEntries(revived.panes.map((p) => [p.id, [p.status.s, p.sessionId]]));
   assert.deepEqual(state, {
     // Its host gives it the history with a new client. The old one goes.

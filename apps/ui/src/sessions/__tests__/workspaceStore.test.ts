@@ -741,3 +741,20 @@ test("an error that only the user can do something about is told from one that m
   assert.equal(connectErrorText(new Error("E_AUTH: authentication failed")), "authentication failed");
   assert.equal(connectErrorText("Error: session closed"), "session closed");
 });
+
+test("what the other window has shown of a held session is dropped, and its end is not", () => {
+  const events = new SessionEvents();
+  const got: string[] = [];
+  const said = (text: string): TerminalEvent => ({ kind: "data", data: text, dropped: false });
+  events.listen("s", (event) => got.push(event.kind === "data" ? event.data : event.kind));
+  events.hold("s");
+  events.deliver("s", said("before"));
+  events.deliver("s", { kind: "closed", end: { kind: "lost" } } as TerminalEvent);
+  events.dropHeld("s");
+  events.dropHeld("nobody");
+  events.deliver("s", said("after"));
+  assert.deepEqual(got, []);
+  events.handOver("s");
+  events.deliver("s", said("later"));
+  assert.deepEqual(got, ["closed", "after", "later"]);
+});

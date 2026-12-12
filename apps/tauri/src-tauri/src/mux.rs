@@ -2859,6 +2859,84 @@ tethra-pane|end
         assert_eq!(off.bracketed_paste, Some(false));
     }
 
+    /// A terminal attached to the session `s1` as the app's tab is, and what its
+    /// command says about itself before tmux takes over.
+    fn attached(
+        lab: &Lab,
+        cols: u32,
+        rows: u32,
+    ) -> (Box<dyn platform::LocalPtySession>, MuxClient) {
+        use platform::{LocalPty as _, PtySize, ShellSpec};
+        let spec = ShellSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("echo \"me=$$.$PPID.\"; tmux -u -L {LAB_LABEL} attach-session -t =s1"),
+            ],
+            cwd: Some(lab.home()),
+            env: vec![
+                ("TMUX_TMPDIR".into(), lab.root.display().to_string()),
+                ("HOME".into(), lab.home().display().to_string()),
+                ("PATH".into(), lab.path()),
+                ("TERM".into(), "xterm-256color".into()),
+            ],
+        };
+        let size = PtySize::new(cols, rows);
+        let (pty, mut output) = platform_desktop::DesktopLocalPty
+            .spawn(spec, size)
+            .expect("a terminal");
+        let mut said = String::new();
+        let me = loop {
+            said.push_str(&String::from_utf8_lossy(
+                &output.blocking_recv().expect("it says who it is"),
+            ));
+            if let Some((me, _)) = said
+                .split_once("me=")
+                .and_then(|(_, rest)| rest.split_once(".\r"))
+            {
+                break MuxClient::parse(me).expect("two processes");
+            }
+        };
+        std::thread::spawn(move || while output.blocking_recv().is_some() {});
+        (pty, me)
+    }
+
+    #[test]
+    fn the_host_says_who_else_looks_at_the_session_and_how_large_their_window_is() {
+        let Some(lab) = Lab::start() else { return };
+        let Some(sh) = installed("sh") else { return };
+        lab.session("s1", &sh, &lab.home());
+        let count = |wanted: usize| {
+            let started = Instant::now();
+            loop {
+                let report = lab.ask_with(&sh, "s1");
+                if report.clients.len() == wanted {
+                    return report;
+                }
+                assert!(started.elapsed() < WAIT, "{:?}", report.clients);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        assert!(count(0).dto_for(None).elsewhere.is_empty());
+        let (mine, me) = attached(&lab, 80, 24);
+        assert!(
+            count(1).dto_for(Some(me)).elsewhere.is_empty(),
+            "it is alone"
+        );
+        let (same, _) = attached(&lab, 80, 24);
+        assert!(
+            count(2).dto_for(Some(me)).elsewhere.is_empty(),
+            "one of the same size"
+        );
+        let (other, them) = attached(&lab, 100, 30);
+        let report = count(3);
+        assert_eq!(report.dto_for(Some(me)).elsewhere, [[100, 30]]);
+        assert_eq!(report.dto_for(Some(them)).elsewhere, [[80, 24], [80, 24]]);
+        for pty in [other, same, mine] {
+            pty.close().expect("it closes");
+        }
+    }
+
     /// A tmux that does not know a fact prints nothing in its place. The
     /// facts after it keep theirs, for the script as for the report.
     #[test]

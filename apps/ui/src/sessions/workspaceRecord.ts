@@ -277,7 +277,9 @@ export interface Revival {
   panes: Pane[];
   active?: string;
   /** The panes among them that go on with the session they had. */
-  taken: { paneId: string; sessionId: string; native: boolean; size?: Size }[];
+  taken: { paneId: string; sessionId: string; native: boolean }[];
+  /** The size that each pane's terminal had, by pane. */
+  sizes: Record<string, Size>;
   /** Sessions that this window had and that no tab goes on with. */
   unclaimed: OpenSessionsDto["sessions"];
 }
@@ -290,7 +292,7 @@ export interface Revival {
  */
 export function revive(records: readonly WindowRecord[], facts: RevivalFacts): Revival {
   const { open, home, now } = facts;
-  const result: Revival = { tabs: [], panes: [], taken: [], unclaimed: [] };
+  const result: Revival = { tabs: [], panes: [], taken: [], sizes: {}, unclaimed: [] };
   const sessions = new Map(open.sessions.filter(({ ours }) => ours).map((one) => [one.id, one]));
   const seen = new Set<string>();
   for (const record of records) {
@@ -307,8 +309,9 @@ export function revive(records: readonly WindowRecord[], facts: RevivalFacts): R
       const { sessionId, size, ...noted } = pane;
       if (takes) {
         sessions.delete(session.id);
-        result.taken.push({ paneId: pane.id, sessionId: session.id, native: session.native, size });
+        result.taken.push({ paneId: pane.id, sessionId: session.id, native: session.native });
       }
+      if (size) result.sizes[pane.id] = size;
       const keeps = pane.kind === "terminal" && Boolean(pane.muxName || pane.keepsSession);
       made.set(pane.id, {
         ...filled(noted),

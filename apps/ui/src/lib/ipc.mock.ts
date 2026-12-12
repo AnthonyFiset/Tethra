@@ -1874,8 +1874,10 @@ export function getAppVersion(): Promise<string> {
   return Promise.resolve("0.4.0-mock");
 }
 
+/** `?window=` makes a page of the mock another window of the app than the main one. */
 export function currentWebviewLabel(): string {
-  return "main";
+  const asked = typeof location === "undefined" ? undefined : location.search;
+  return new URLSearchParams(asked).get("window") ?? "main";
 }
 
 export function onCurrentWebviewCloseRequested(
@@ -2042,17 +2044,14 @@ export type OpenSessionsDto = import("./generated/OpenSessionsDto").OpenSessions
 
 /** Mock only: the page is the whole app, so each load of it is a new run. */
 const run = crypto.randomUUID();
-let openNow: OpenSessionsDto | undefined;
 const shownNow: string[][] = [];
 const redrawn: string[] = [];
 
 export function openSessions(): Promise<OpenSessionsDto> {
-  return Promise.resolve(openNow ?? { run, windows: [currentWebviewLabel()], sessions: [] });
-}
-
-/** Mock only: what a page that is loaded anew finds in the backend. */
-export function mockSetOpenSessions(answer: OpenSessionsDto | undefined): void {
-  openNow = answer;
+  // A test says here what the page finds when it is loaded anew.
+  const given = sessionStorage.getItem("tethra.mock.openSessions");
+  const nothing = { run, windows: [currentWebviewLabel()], sessions: [] };
+  return Promise.resolve(given ? (JSON.parse(given) as OpenSessionsDto) : nothing);
 }
 
 export function noteShownSessions(sessionIds: string[]): Promise<void> {
@@ -2224,6 +2223,8 @@ if (typeof window !== "undefined") {
     hostSessions.delete(sessionId);
     emitTerminal(sessionId, (end ? { kind: "closed", end } : { kind: "closed" }) as TerminalEvent);
   };
+  w.__tethraOpenedWindows = mockOpenedWindows;
+  w.__tethraRedrawn = mockRedrawn;
   /** What a terminal's machine says runs in it, and the sessions of a host. */
   w.__tethraPaneState = mockSetPaneState;
   /** What tmux draws when the session gets its next connection, and what it has kept. */

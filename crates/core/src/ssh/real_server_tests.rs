@@ -798,3 +798,32 @@ async fn a_shell_behind_a_real_server_proves_what_it_says() {
         pty.handle.close().await.expect("close");
     }
 }
+
+/// A page that is loaded anew has nothing of what a terminal shows. The same
+/// connection goes on, and what runs at its end draws again when its size
+/// changes and changes back.
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_terminal_on_a_host_draws_again_when_its_size_changes_and_back() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    for name in [None, Some("redraw")] {
+        let mut pty = server.shell(&client, name).await;
+        let quiet = Duration::from_millis(600);
+        until_quiet(&mut pty, quiet).await;
+        let full_screen = "sh -c \"trap 'printf DRAWN-%d 2' WINCH; while :; do sleep 0.05; done\"\n";
+        for (line, drawn) in [("", "ready> "), (full_screen, "DRAWN-2")] {
+            pty.handle.write(line.as_bytes()).await.expect("type");
+            until_quiet(&mut pty, quiet).await;
+            for rows in [23, 24] {
+                let size = PtySize::new(80, rows);
+                pty.handle.resize(size).await.expect("a new size");
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            let again = until_quiet(&mut pty, quiet).await;
+            let again = String::from_utf8_lossy(&again);
+            assert!(again.contains(drawn), "{name:?} {line:?} drew {again:?}");
+        }
+        pty.handle.close().await.expect("close");
+    }
+}
