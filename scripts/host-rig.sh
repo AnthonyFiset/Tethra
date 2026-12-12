@@ -274,18 +274,20 @@ known() { [[ ! -f "$dir/env" ]] || sed -n "s/^export $1='\\(.*\\)'\$/\\1/p" "$di
 
 # Ends everything that came from the rig and deletes its directory.
 take_down() {
-  local pid="" programs strays looks ended=0
+  local pid programs strays looks ended=0
   # Another Ctrl-C would leave the rest of it, and less to find that by.
   trap '' INT TERM HUP
   # Programs started from here would otherwise count as working in the rig.
   cd /
+  # One that `up` has only just started may not have written its number down.
+  pid="$(listener)" || pid="$(jobs -p)"
   # Held still, sshd lets nobody in while its connections are looked up.
-  if pid="$(listener)"; then kill -STOP "$pid" 2>/dev/null || true; fi
+  [[ -z "$pid" ]] || kill -STOP $pid 2>/dev/null || true
   programs="$(families $pid $(connections) $(session_programs) $(tmux_servers))"
   if [[ -n "$pid" ]]; then
-    kill -KILL "$pid" 2>/dev/null || true
+    kill -KILL $pid 2>/dev/null || true
     # When it was started from here, bash would report its end otherwise.
-    wait "$pid" 2>/dev/null || true
+    wait $pid 2>/dev/null || true
   fi
   end_processes <<<"$programs" || ended=1
   # One may have been started while its parent was being ended, and end in a

@@ -233,6 +233,14 @@ function up(t: TestContext, dir = freshDir(), more: string[] = [], env: Record<s
   return told;
 }
 
+/** The script in a process group of its own. A signal to the group reaches
+ * what the script has called as well, as Ctrl-C does in a terminal. */
+function startInGroup(args: string[], env: Record<string, string> = {}) {
+  const child = spawn("bash", [SCRIPT, ...args], { detached: true, stdio: "ignore", env: { ...process.env, ...env } });
+  const ended = new Promise((resolve) => child.on("exit", (code, signal) => resolve(signal ?? code)));
+  return { child, ended, signal: (name: NodeJS.Signals) => process.kill(-child.pid!, name) };
+}
+
 /** The options of a client that looks at nothing of the person who runs it. */
 const clientOptions = (host: Rig): string[] => [
   ...["-F", "/dev/null", "-i", host.key],
@@ -423,6 +431,33 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     assert.equal(existsSync(dir), false);
   });
 
+  test("an up that is interrupted takes back the sshd that it has only just started", async (t) => {
+    const dir = freshDir();
+    t.after(() => rig(["down", "--dir", dir]));
+    // sshd writes its number down when it has read its key. Here it does not
+    // get to that: it waits for somebody to write the key into a pipe.
+    const bin = freshDir();
+    mkdirSync(bin);
+    const keygen = `#!/bin/bash
+      /usr/bin/ssh-keygen "$@" || exit
+      if [[ "\${!#}" == */host_ed25519 ]]; then rm "\${!#}"; mkfifo -m 600 "\${!#}"; fi\n`;
+    writeFileSync(path.join(bin, "ssh-keygen"), keygen, { mode: 0o755 });
+
+    const port = FIRST_PORT === undefined ? [] : ["--port", FIRST_PORT];
+    const starting = startInGroup(["up", "--dir", dir, ...port], { PATH: `${bin}:${process.env.PATH}` });
+    const sshd = (): number =>
+      Number(spawnSync("pgrep", ["-f", `^/usr/sbin/sshd .*${dir}/etc/sshd_config`], { encoding: "utf8" }).stdout);
+    await until("the sshd", () => sshd() !== 0);
+    const pid = sshd();
+    t.after(() => isAlive(pid) && process.kill(pid, "SIGKILL"));
+    assert.equal(existsSync(path.join(dir, "sshd.pid")), false);
+
+    starting.signal("SIGINT");
+    assert.equal(await starting.ended, 130);
+    assert.equal(isAlive(pid), false, "the sshd is still there");
+    assert.equal(existsSync(dir), false);
+  });
+
   test("drop cuts the connections and nothing else", async (t) => {
     const host = up(t);
     // Not every program ends when its terminal is gone, and these do not.
@@ -503,12 +538,10 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     await until("the program", () => /^\d+\r\n$/.test(held.out()));
     const pids = [Number(held.out()), ...connectionsOf(host), listenerOf(host)];
 
-    // In a process group of its own: Ctrl-C reaches what down has called as well.
-    const down = spawn("bash", [SCRIPT, "down", "--dir", host.dir], { detached: true, stdio: "ignore" });
-    const ended = new Promise((resolve) => down.on("exit", (code, signal) => resolve(signal ?? code)));
-    await until("down to be halfway", () => existsSync(asked) || down.exitCode !== null);
-    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.kill(-down.pid!, signal);
-    assert.equal(await ended, 0);
+    const down = startInGroup(["down", "--dir", host.dir]);
+    await until("down to be halfway", () => existsSync(asked));
+    for (const name of ["SIGINT", "SIGTERM", "SIGHUP"] as const) down.signal(name);
+    assert.equal(await down.ended, 0);
     assert.deepEqual(pids.filter(isAlive), []);
     assert.equal(existsSync(host.dir), false);
   });
