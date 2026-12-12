@@ -20,17 +20,25 @@ import type { Terminal } from "@xterm/xterm";
 const RIGHT_TO_LEFT =
   /[\u0590-\u08ff\u200f\u202b\u202e\u2067\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
 
-/** Neighbouring characters of the glyph font: lines, blocks and separators. */
-const LINES = /[\u2500-\u259f\ue0a0-\ue0a3\ue0b0-\ue0b7]+/g;
+/**
+ * Neighbouring characters of the glyph font (lines, blocks and separators),
+ * and a space that begins or ends a piece.
+ *
+ * A row arrives in pieces of one look each. While they are selected, xterm
+ * draws pieces that differ only in their background as one element: a
+ * highlighted cell and its borders. The space around its text keeps it apart
+ * from them.
+ */
+const EDGES = /^ |[\u2500-\u259f\ue0a0-\ue0a3\ue0b0-\ue0b7]+| $/g;
 
 /**
- * Where a piece of a row has to be divided: the first character of every line
- * in it, as ranges of string indexes. Nowhere, if all of it reads from left to
- * right.
+ * Where a piece of a row has to be divided: at the first character of every
+ * line in it and at a space on either end, as ranges of string indexes.
+ * Nowhere, if all of it reads from left to right.
  */
 export function fences(text: string): Array<[start: number, end: number]> {
   if (!RIGHT_TO_LEFT.test(text)) return [];
-  return Array.from(text.matchAll(LINES), ({ index }) => [index, index + 1]);
+  return Array.from(text.matchAll(EDGES), ({ index }) => [index, index + 1]);
 }
 
 /**

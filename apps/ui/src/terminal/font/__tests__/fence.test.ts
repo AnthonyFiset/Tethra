@@ -58,13 +58,24 @@ test("a longer line is divided once, at its start", () => {
   assert.deepEqual(elements(`└── ${MARYAM}`), ["└", `── ${MARYAM}`]);
 });
 
+test("a cell with a background of its own keeps to itself", () => {
+  // While it is selected, xterm draws it and its borders as one element.
+  assert.deepEqual(elements(` ${DANIEL}   `), [" ", `${DANIEL}  `, " "]);
+  assert.deepEqual(elements(` ${MARYAM} 42`), [" ", `${MARYAM} 42`]);
+  // Letters at the end stay with the others: Arabic ones are joined.
+  assert.deepEqual(elements(CAIRO), [CAIRO]);
+  // And so does a character of two code units, which a range of its last one
+  // would miss.
+  assert.deepEqual(elements(`${HAIFA} \u{1f44d}`), [`${HAIFA} \u{1f44d}`]);
+});
+
 test("every character of the glyph font is a line, and no other", () => {
   const font = readTrueType("apps/ui/src/assets/fonts/TethraBlocks.ttf");
   const missed: string[] = [];
   const extra: string[] = [];
   for (let code = 0; code <= 0xffff; code++) {
     if (code >= 0xd800 && code <= 0xdfff) continue;
-    const fenced = fences(DANIEL + String.fromCharCode(code)).length > 0;
+    const fenced = fences(DANIEL + String.fromCharCode(code) + HAIFA).length > 0;
     if (fenced === font.characters.has(code)) continue;
     (fenced ? extra : missed).push(code.toString(16));
   }
