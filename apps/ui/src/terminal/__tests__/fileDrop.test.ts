@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 
 import { droppedText, getDropTarget, handleFileDrag, subscribeDropTarget } from "../fileDrop";
+import { registerPromptLine } from "../input/commands";
 import { getNotices } from "../notices";
 import { askBeforeWriting, cancelPasteQuestion, getPasteQuestion } from "../paste";
 import { sanitizePtyText } from "../pure/ptyText";
@@ -100,6 +101,30 @@ test("the terminal under the pointer is marked until the files are dropped or le
   await handleFileDrag({ type: "drop", x: 1, y: 0, paths: ["/tmp/a"] }, at, unlocked);
   await handleFileDrag({ type: "over", x: 1, y: 0 }, at, () => true);
   assert.deepEqual(seen, [sessionId, undefined, sessionId, undefined, sessionId, undefined]);
+});
+
+test("a drop goes into the line of the session's prompt box, and past a box that has none", async (t) => {
+  const { sessionId, log } = await openSession(t);
+  const entered: string[] = [];
+  let atPrompt = true;
+  t.after(
+    registerPromptLine(sessionId, (text, source) => {
+      if (atPrompt) entered.push(`${source}: ${text}`);
+      return atPrompt;
+    }),
+  );
+  const drop = (): Promise<void> =>
+    handleFileDrag({ type: "drop", x: 0, y: 0, paths: ["/tmp/a"] }, () => sessionId, unlocked);
+  await drop();
+  await settled();
+  assert.deepEqual(entered, ["drop: /tmp/a "]);
+  assert.equal(forced(log), "");
+  // A program runs.
+  atPrompt = false;
+  await drop();
+  await settled();
+  assert.equal(entered.length, 1);
+  assert.equal(forced(log), "/tmp/a ");
 });
 
 test("in a session on another machine the user is told whose paths they are", async (t) => {

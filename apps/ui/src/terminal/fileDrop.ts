@@ -9,6 +9,7 @@
  */
 
 import { onOsFileDrag, type OsFileDragEvent } from "../lib/ipc";
+import { promptInsertText } from "./input/commands";
 import { pushNotice } from "./notices";
 import { pasteText } from "./paste";
 import { shellQuotePath } from "./pure/ptyText";
@@ -68,8 +69,12 @@ export async function handleFileDrag(
   const sessionId = event.type === "leave" || locked() ? undefined : at(event.x, event.y);
   aimAt(event.type === "over" ? sessionId : undefined);
   if (event.type !== "drop" || !sessionId || event.paths.length === 0) return;
-  const result = await pasteText(sessionId, droppedText(event.paths), { source: "drop" });
-  if (result !== "sent" || !isSessionRemote(sessionId)) return;
+  const text = droppedText(event.paths);
+  if (!promptInsertText(sessionId, text, "drop")) {
+    const result = await pasteText(sessionId, text, { source: "drop" });
+    if (result !== "sent") return;
+  }
+  if (!isSessionRemote(sessionId)) return;
   pushNotice({
     sessionId,
     key: "dropped-paths",

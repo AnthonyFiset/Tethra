@@ -196,6 +196,7 @@ try {
   else card.click();
   let sessionId = await until("a session", () => hooks.sessions()[0], limits.ready);
   let term = await until("the terminal of the session", () => hooks.terminal(sessionId), limits.ready);
+  hooks.atHome(sessionId, scenario.home);
   await until("the terminal on screen", () => document.querySelector(sel.xtermScreen), limits.ready);
   await until("the input box", () => document.querySelector(sel.promptInput), limits.ready);
   if (local) {
@@ -270,6 +271,7 @@ try {
     });
     for (const prompt of prompts) prompt.a = prompt.b = prompt.c = prompt.d = null;
     term = hooks.terminal(sessionId);
+    hooks.atHome(sessionId, scenario.home);
     holdSize(term);
     sentToShell = watchShellInput(sessionId);
     feedShellOutput = watchTerminalWrites(term, feed);

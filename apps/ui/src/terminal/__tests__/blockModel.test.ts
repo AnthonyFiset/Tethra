@@ -849,7 +849,7 @@ test("what is said of a copy: what it holds, and what it leaves out", () => {
   );
 });
 
-const WHERE = { cwd: "/home/rig/proj", gitBranch: "main" };
+const WHERE = { cwd: "/home/rig/proj", shownCwd: "~/proj", gitBranch: "main" };
 const AT = formatBlockTime(65_000);
 
 test("a header says how a command ended, where it ran, how long it took and when", () => {
@@ -992,7 +992,8 @@ test("a header shows as much of a command as the rows it replaces hold", () => {
 });
 
 test("a long path keeps its end, where the directory the shell is in is named", () => {
-  assert.equal(headerPath("/home/rig/proj"), "~/proj");
+  // Whose home it is, the session knows: nothing is guessed from the path.
+  assert.equal(headerPath("/home/rig/proj"), "/home/rig/proj");
   assert.equal(headerPath(undefined), "");
   const deep = "/srv/www/releases/2026-12-10T15-27-04Z/app/services/billing/src";
   // Cut at a separator, so no directory name is shown in part.

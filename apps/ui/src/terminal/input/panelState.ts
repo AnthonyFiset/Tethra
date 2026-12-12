@@ -123,18 +123,13 @@ function length(text: string): number {
 }
 
 /**
- * A path for a narrow place. The home directory becomes `~`, but only when
- * `home` is given. When the result is longer than `maxChars`, whole leading
- * segments are replaced by `…/` until it fits, so the end of the path stays
- * readable. The last segment is never dropped.
+ * A path for a narrow place, with `~` for the home directory already in it
+ * (`placeToShow`). When it is longer than `maxChars`, whole leading segments
+ * are replaced by `…/` until it fits, so the end of the path stays readable.
+ * The last segment is never dropped.
  */
-export function shortenPath(path: string, home: string | undefined, maxChars: number): string {
-  const trimmed = path.length > 1 ? path.replace(/\/+$/, "") || "/" : path;
-  const base = home ? home.replace(/\/+$/, "") : "";
-  let shown = trimmed;
-  if (base && (trimmed === base || trimmed.startsWith(`${base}/`))) {
-    shown = `~${trimmed.slice(base.length)}`;
-  }
+export function shortenPath(path: string, maxChars: number): string {
+  const shown = path.length > 1 ? path.replace(/\/+$/, "") || "/" : path;
   const room = Number.isFinite(maxChars) ? Math.floor(maxChars) : 0;
   if (length(shown) <= room) return shown;
 

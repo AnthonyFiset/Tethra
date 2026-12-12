@@ -9,6 +9,7 @@ import {
   markAgentLaunched,
   resetTuiState,
 } from "./registry";
+import { placeToShow } from "./sessionPlace";
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
 import {
   blockId,
@@ -99,6 +100,8 @@ export interface BlockPhaseDetail {
 
 interface BlockMeta {
   cwd?: string;
+  /** The same as it is shown: `~` stands for the home of the session's account. */
+  shownCwd?: string;
   gitBranch?: string;
   /** null: the command was reported after it ran, its start is not known. */
   startedAt: number | null;
@@ -2181,8 +2184,11 @@ function snapshotOf(
   const over = drawnOver(tracker);
   unplaced(terminal, tracker, over);
   const gone = { count: 0, over };
-  const entry = (block: Block, index: number): BlockChromeEntry =>
-    entryOf(terminal, tracker, block, index, cursorRow, gone);
+  const entry = (block: Block, index: number): BlockChromeEntry => {
+    const made = entryOf(terminal, tracker, block, index, cursorRow, gone);
+    made.meta.shownCwd = placeToShow(sessionId, block.cwd);
+    return made;
+  };
   const blocks = pick(tracker, entry, terminal);
   if (live?.block) {
     blocks.push(entry(live.block, tracker.blocks.length));
@@ -2223,6 +2229,7 @@ function snapshotOf(
       exitCode: null,
       meta: {
         cwd: getTerminalCwd(sessionId),
+        shownCwd: placeToShow(sessionId, getTerminalCwd(sessionId)),
         gitBranch: getTerminalGitBranch(sessionId),
         startedAt: live.startedAt,
       },

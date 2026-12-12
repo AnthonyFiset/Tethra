@@ -867,6 +867,14 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           labels={{ comfortable: "One row", compact: "None" }}
         />
       )}
+      {TERMINAL_CAPS.inputSuggestions && (
+        <FlagRow
+          row="terminal.suggestions"
+          title="Suggest commands in the prompt box"
+          detail="From those you ran in the same tab. The Right arrow takes one. They are kept in memory until the tab closes; a command that begins with a space is not."
+          pref="inputSuggestions"
+        />
+      )}
       {TERMINAL_CAPS.blockStickyHeader && (
         <FlagRow
           row="terminal.stickyHeader"

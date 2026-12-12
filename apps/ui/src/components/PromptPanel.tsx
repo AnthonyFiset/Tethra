@@ -25,6 +25,7 @@ import { CaretLayer } from "../terminal/input/caretLayer";
 import {
   acceptEditorKey,
   registerEditorCommands,
+  registerPromptLine,
   type EditorCommand,
 } from "../terminal/input/commands";
 import { textBeforeCursor } from "../terminal/input/cursorRows";
@@ -73,8 +74,6 @@ interface PromptPanelProps {
   hostLabel?: string;
   /** State of the link to the host. Not passed: the session is taken to be up. */
   connection?: PanelConnection;
-  /** Home directory of the session's user; the path shows it as `~`. */
-  homeDir?: string;
   meta?: string;
   onPaste?: (text: string) => void;
 }
@@ -137,7 +136,6 @@ export function PromptPanel({
   gitBranch,
   hostLabel,
   connection,
-  homeDir,
   meta,
   onPaste,
 }: PromptPanelProps): React.JSX.Element {
@@ -601,6 +599,14 @@ export function PromptPanel({
     () => registerEditorCommands(sessionId, (command) => editCommandRef.current(command)),
     [sessionId],
   );
+  useEffect(
+    () =>
+      registerPromptLine(
+        sessionId,
+        (text, source) => lineRef.current?.insertText(null, text, source) ?? false,
+      ),
+    [sessionId],
+  );
 
   /** Which Option keys are down, for a setting that gives each of them its own job. */
   const optionRef = useRef<OptionState>({ left: false, right: false });
@@ -757,7 +763,6 @@ export function PromptPanel({
           gitBranch={gitBranch}
           hostLabel={hostLabel}
           connection={connection}
-          homeDir={homeDir}
           meta={meta}
         />
         <div className="tin-line">
