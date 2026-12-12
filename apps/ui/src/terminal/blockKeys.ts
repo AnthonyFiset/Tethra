@@ -185,7 +185,8 @@ export interface BlockKeyPlace {
   /** What has the keyboard. */
   at: "list" | "tools" | "prompt";
   mac: boolean;
-  /** Text is selected, in the terminal or in the prompt box. Copy means that. */
+  /** Text is selected, in the terminal, in the prompt box or beside them. Copy
+   * means that. */
   selection: boolean;
 }
 

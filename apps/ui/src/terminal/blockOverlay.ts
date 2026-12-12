@@ -73,12 +73,14 @@ const ROOT = ".tethra-block-overlay-root";
 function keyPlace(host: OverlayHost, at: BlockKeyPlace["at"]): BlockKeyPlace {
   const box = document.activeElement;
   const inBox = box instanceof HTMLTextAreaElement && box.selectionStart !== box.selectionEnd;
+  // Beside the terminal, like the answer of Assist.
+  const onPage = window.getSelection()?.isCollapsed === false;
   return {
     sessionId: host.sessionId,
     surface: host.layer,
     at,
     mac: /mac/i.test(navigator.platform || navigator.userAgent),
-    selection: host.terminal.hasSelection() || inBox,
+    selection: host.terminal.hasSelection() || inBox || onPage,
   };
 }
 
