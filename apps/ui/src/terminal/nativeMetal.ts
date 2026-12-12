@@ -477,6 +477,12 @@ export function focusNativeMetalSession(sessionId: string): void {
   void nativeTerminalFocus(sessionId).catch(() => undefined);
 }
 
+/**
+ * Tells the native engine the settings as they are now. Every change of one
+ * that `currentNativeTerminalConfig` reads has to come through here: from the
+ * first call on, a new terminal gets what was told last and not what it was
+ * opened with, which is out of date when its host took long to answer.
+ */
 export function applyNativeMetalPrefs(): void {
   if (!metalAvailable) return;
   void nativeTerminalUpdateConfig(currentNativeTerminalConfig()).catch(

@@ -2035,7 +2035,12 @@ mod probe {
                 ),
             );
 
-            // A session takes the setting it is created with.
+            desk.manager.dispose_all();
+
+            // A session takes the setting it is created with, at a desk where
+            // none has been changed yet.
+            let desk = Desk::new();
+            desk.clipboard.set("secret");
             let closed = Uuid::now_v7();
             desk.manager.create_session(
                 closed,

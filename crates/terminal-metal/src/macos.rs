@@ -269,7 +269,8 @@ fn place_view(
 
 pub struct NativeTerminalManager {
     sessions: Mutex<HashMap<Uuid, Arc<SessionShared>>>,
-    config: Mutex<NativeTerminalConfig>,
+    /// The settings as the app last told them, and None until it does.
+    config: Mutex<Option<NativeTerminalConfig>>,
     sink: EventSink,
     clipboard: Arc<dyn Clipboard>,
 }
@@ -290,7 +291,7 @@ impl NativeTerminalManager {
     {
         let mgr = Arc::new(Self {
             sessions: Mutex::new(HashMap::new()),
-            config: Mutex::new(NativeTerminalConfig::default()),
+            config: Mutex::default(),
             sink: Arc::new(sink),
             clipboard,
         });
@@ -326,6 +327,11 @@ impl NativeTerminalManager {
         mgr
     }
 
+    /// Makes the engine of a terminal that has been opened.
+    ///
+    /// `config` is what the settings were when the terminal was asked for,
+    /// and its host may have taken long to answer. Settings that were told
+    /// to `update_config` hold instead: they are as new, or newer.
     pub fn create_session(
         &self,
         session_id: Uuid,
@@ -333,8 +339,10 @@ impl NativeTerminalManager {
         rows: usize,
         config: NativeTerminalConfig,
     ) {
-        *self.config.lock() = config.clone();
         let mut sessions = self.sessions.lock();
+        // Looked up with the sessions locked: a change that is not told yet
+        // will find this session among them.
+        let config = self.config.lock().clone().unwrap_or(config);
         if let Some(existing) = sessions.get(&session_id) {
             existing.set_osc52_policy(Osc52Policy::from_pref(&config.osc52));
             *existing.config.lock() = config;
@@ -416,7 +424,7 @@ impl NativeTerminalManager {
             if let Some(s) = map.get(&session_id) {
                 Arc::clone(s)
             } else {
-                let cfg = self.config.lock().clone();
+                let cfg = self.config.lock().clone().unwrap_or_default();
                 let s = self.new_session(session_id, 100, 32, cfg);
                 map.insert(session_id, Arc::clone(&s));
                 s
@@ -583,8 +591,10 @@ impl NativeTerminalManager {
         });
     }
 
+    /// Takes the settings as they are now, for the terminals there are and
+    /// for every one that is made after this.
     pub fn update_config(&self, config: NativeTerminalConfig) {
-        *self.config.lock() = config.clone();
+        *self.config.lock() = Some(config.clone());
         let sessions: Vec<Arc<SessionShared>> = self.sessions.lock().values().cloned().collect();
         let osc52 = Osc52Policy::from_pref(&config.osc52);
         for s in sessions {
@@ -920,5 +930,33 @@ mod tests {
             [("the step is taken", true), ("the reply is sent", true)]
         );
         assert!(!shared.clipboard_queue.is_locked());
+    }
+
+    #[test]
+    fn a_setting_changed_while_a_host_connects_reaches_its_terminal() {
+        let settings = |osc52: &str, font_size| NativeTerminalConfig {
+            osc52: osc52.into(),
+            font_size,
+            ..NativeTerminalConfig::default()
+        };
+        let manager = NativeTerminalManager::with_clipboard(|_| {}, Arc::new(NoClipboard));
+        let settings_of = |id| {
+            let shared = Arc::clone(&manager.sessions.lock()[&id]);
+            let policy = shared.engine.lock().osc52_policy();
+            let font_size = shared.config.lock().font_size;
+            (policy, font_size)
+        };
+
+        let [open, connecting] = [1, 2].map(Uuid::from_u128);
+        manager.create_session(open, 80, 24, settings("readWrite", 13.0));
+        assert_eq!(settings_of(open), (Osc52Policy::ReadWrite, 13.0));
+
+        // The next terminal is asked for, and its host takes its time.
+        let when_asked = settings("readWrite", 13.0);
+        manager.update_config(settings("off", 15.0));
+        manager.create_session(connecting, 80, 24, when_asked);
+        for id in [open, connecting] {
+            assert_eq!(settings_of(id), (Osc52Policy::Off, 15.0), "{id}");
+        }
     }
 }
