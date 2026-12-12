@@ -28,7 +28,7 @@ mod probe {
 
     use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
     use objc2::{class, msg_send, sel};
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use terminal_metal::{
         Clipboard, ClipboardNotice, NativeTerminalAction, NativeTerminalConfig,
         NativeTerminalEvent, NativeTerminalManager, PasteOutcome, PasteReason, TerminalRect,
@@ -135,6 +135,44 @@ mod probe {
                     ];
                 }
             }
+        }
+    }
+
+    const NS_EVENT_TYPE_KEY_DOWN: usize = 10;
+    const SHIFT: usize = 1 << 17;
+    const COMMAND: usize = 1 << 20;
+    /// Key codes: the place of a key on the keyboard.
+    const KEY_V: u16 = 9;
+    const KEY_X: u16 = 7;
+
+    /// Presses a key in `window` and hands it out as AppKit does: with
+    /// Command held it is offered to the window's views, and goes on to the
+    /// menu bar when none of them takes it. Any other key goes to the first
+    /// responder. True when a view took it.
+    fn press(window: usize, held: usize, key: u16, types: &str) -> bool {
+        let window = window as *mut AnyObject;
+        let types = NSString::from_str(types);
+        unsafe {
+            let number: isize = msg_send![window, windowNumber];
+            let event: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                keyEventWithType: NS_EVENT_TYPE_KEY_DOWN,
+                location: NSPoint::new(0.0, 0.0),
+                modifierFlags: held,
+                timestamp: 0.0f64,
+                windowNumber: number,
+                context: std::ptr::null_mut::<AnyObject>(),
+                characters: &*types,
+                charactersIgnoringModifiers: &*types,
+                isARepeat: false,
+                keyCode: key
+            ];
+            if held & COMMAND != 0 {
+                return msg_send![window, performKeyEquivalent: event];
+            }
+            let view: *mut AnyObject = msg_send![window, firstResponder];
+            let _: () = msg_send![view, keyDown: event];
+            true
         }
     }
 
@@ -1276,6 +1314,55 @@ mod probe {
                      app for {actions:?}; of one line wrote {one_line:?} and asked for \
                      {no_action:?}"
                 ),
+            );
+
+            // Command-V with a key typed right behind it. What can go out at
+            // once has its place before the key. By way of the menu bar and
+            // the app it would come after it.
+            desk.manager.focus(id);
+            pump();
+            desk.take_input();
+            let taken = press(self.window, COMMAND, KEY_V, "v");
+            press(self.window, 0, KEY_X, "x");
+            let (in_turn, no_action) = (desk.take_input(), desk.take_actions());
+            self.check(
+                "paste/from-the-keyboard",
+                taken
+                    && in_turn == [b"\x1b[200~ls -la\x1b[201~".to_vec(), b"x".to_vec()]
+                    && no_action.is_empty(),
+                format!(
+                    "Command-V was taken by the view: {taken}; with a key right behind it, what \
+                     was written: {in_turn:?}; the app was asked for {no_action:?}"
+                ),
+            );
+
+            // Everything else about Command-V stays with the menu bar: the
+            // app asks about the paste, or says what is wrong with it.
+            let mut left = Vec::new();
+            for (what, held, text) in [
+                ("two lines", COMMAND, Some(two_lines)),
+                ("an empty text", COMMAND, Some("")),
+                ("no text", COMMAND, None),
+                ("with Shift", COMMAND | SHIFT, Some("ls -la")),
+            ] {
+                *desk.clipboard.text.lock().unwrap() = text.map(str::to_string);
+                let taken = press(self.window, held, KEY_V, "v");
+                left.push((what, taken, desk.take_input(), desk.take_actions()));
+            }
+            // The keyboard is elsewhere in the window.
+            unsafe {
+                let nobody = std::ptr::null_mut::<AnyObject>();
+                let _: bool = msg_send![self.window as *mut AnyObject, makeFirstResponder: nobody];
+            }
+            desk.take_input();
+            let taken = press(self.window, COMMAND, KEY_V, "v");
+            left.push(("elsewhere", taken, desk.take_input(), desk.take_actions()));
+            self.check(
+                "paste/left-to-the-menu-bar",
+                left.iter().all(|(_, taken, written, actions)| {
+                    !taken && written.is_empty() && actions.is_empty()
+                }),
+                format!("Command-V: taken, what was written, what the app was asked for: {left:?}"),
             );
             desk.manager.dispose_all();
             pump();

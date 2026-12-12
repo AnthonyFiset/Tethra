@@ -383,7 +383,15 @@ define_class!(
                     return Bool::YES;
                 }
 
-                // Let all other ⌘ chords (⌘C, ⌘V, ⌘K, ⌘T, ⌘W, ⌘F, ⌘B, ⌘I, ⌘\, ⇧⌘K,
+                // ⌘V: a paste that is sent from here has its place before a key
+                // typed right behind it. One the user has to be asked or told
+                // about goes on to the menu bar, which has the app see to it.
+                if lower == "v" && !shift {
+                    let pasted = self.paste_clipboard();
+                    return Bool::new(matches!(pasted, PasteOutcome::Sent { .. }));
+                }
+
+                // Let all other ⌘ chords (⌘C, ⌘K, ⌘T, ⌘W, ⌘F, ⌘B, ⌘I, ⌘\, ⇧⌘K,
                 // ⌘,, ⌘Esc, ⌘Q, ⌘N, …) flow straight to Tethra's native macOS menu bar!
                 Bool::NO
             })
@@ -589,30 +597,20 @@ define_class!(
 
         #[unsafe(method(tethraMenuPaste:))]
         fn menu_paste(&self, _sender: Option<&AnyObject>) {
-            contained("tethraMenuPaste:", (), || {
-                let ivars = self.ivars();
-                let Some(text) = ivars.shared.clipboard.read() else {
-                    return;
-                };
-                match ivars.shared.paste(&text, &[]) {
-                    PasteOutcome::Sent { .. } => {
-                        ivars.last_activity.set(Instant::now());
-                        ivars.cursor_blink_on.set(true);
-                        self.render_now();
-                    }
-                    // The user has to agree first, and the app's window is
-                    // where they are asked: the paste is handed over to it.
-                    PasteOutcome::NeedsConfirm { .. } => {
-                        ivars.shared.emit(NativeTerminalEvent::Action {
-                            session_id: ivars.shared.session_id,
-                            action: NativeTerminalAction::Paste,
-                        });
-                    }
-                    PasteOutcome::TooLarge { bytes } => {
-                        tracing::warn!(bytes, "a paste from the context menu was too large");
-                    }
-                    PasteOutcome::Empty | PasteOutcome::NoSession => {}
+            contained("tethraMenuPaste:", (), || match self.paste_clipboard() {
+                // The user has to agree first, and the app's window is where
+                // they are asked: the paste is handed over to it.
+                PasteOutcome::NeedsConfirm { .. } => {
+                    let shared = &self.ivars().shared;
+                    shared.emit(NativeTerminalEvent::Action {
+                        session_id: shared.session_id,
+                        action: NativeTerminalAction::Paste,
+                    });
                 }
+                PasteOutcome::TooLarge { bytes } => {
+                    tracing::warn!(bytes, "a paste from the context menu was too large");
+                }
+                PasteOutcome::Sent { .. } | PasteOutcome::Empty | PasteOutcome::NoSession => {}
             });
         }
 
@@ -991,6 +989,22 @@ impl TethraMetalTerminalView {
         }
         ivars.shared.send_input(bytes);
         self.render_now();
+    }
+
+    /// Pastes the clipboard, unless the user has to be asked or told about it
+    /// first: then nothing is written, and the outcome says why.
+    fn paste_clipboard(&self) -> PasteOutcome {
+        let ivars = self.ivars();
+        let Some(text) = ivars.shared.clipboard.read() else {
+            return PasteOutcome::Empty;
+        };
+        let outcome = ivars.shared.paste(&text, &[]);
+        if matches!(outcome, PasteOutcome::Sent { .. }) {
+            ivars.last_activity.set(Instant::now());
+            ivars.cursor_blink_on.set(true);
+            self.render_now();
+        }
+        outcome
     }
 
     fn event_to_cell(&self, event: &NSEvent) -> (usize, usize, bool) {
