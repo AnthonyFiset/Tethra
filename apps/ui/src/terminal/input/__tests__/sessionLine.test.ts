@@ -296,6 +296,20 @@ test("a change is given up when the line has become another one", async (t) => {
   assert.deepEqual([box.shell.received, box.shell.ran, box.gaveUp], ["!", [], [true]]);
 });
 
+test("while a line of several rows cannot be found, only what the cursor stands on is changed", async (t) => {
+  const line = "abcdefgh ".repeat(6).trimEnd();
+  const box = await Box.open(t, line);
+  // The shell draws it again, and its first row is still to come.
+  await box.write(`\x1b[A\r\x1b[J[N] ${line}`);
+  box.shows(line, line.length);
+  assert.equal(box.put(0, 8, "X"), false);
+  assert.equal(box.line.moveTo(3), false);
+  assert.equal(box.shell.received, "");
+  // The character in front of the cursor is the line's, whatever comes above it.
+  assert.equal(box.put(line.length - 1, line.length, "X"), true);
+  assert.equal(box.shell.received, `${BACKSPACE}X`);
+});
+
 test("a change that gets no answer is given up", async (t) => {
   const box = await Box.open(t);
   box.type("ls");

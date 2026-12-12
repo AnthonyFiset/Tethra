@@ -442,7 +442,8 @@ export class SessionLine {
     const { line } = this;
     const moves = change.start === change.end && change.text === "";
     for (;;) {
-      if (!line.reachable || !this.reaches(change, line.shown)) return false;
+      const there = change.stops.length === 0 && line.shown.caret === change.start;
+      if (!line.reachable || !(there || this.reaches(change, line.shown))) return false;
       const { before } = change;
       if (before || !change.begun) {
         if (!line.settled || line.doubted) {
