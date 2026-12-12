@@ -247,6 +247,8 @@ async function chromeEngine(binary, profile) {
     // name but localhost, and every other address goes to a closed local port.
     "--disable-background-networking",
     "--disable-component-update",
+    // Google Chrome wakes its updater, a program of its own, after a while.
+    "--disable-updater-scheduler",
     "--disable-sync",
     "--disable-default-apps",
     "--disable-extensions",
@@ -275,6 +277,9 @@ async function chromeEngine(binary, profile) {
 
   const cleanUp = async () => {
     await stop(child);
+    // What the browser has started may have its stderr and live on. This process
+    // would not end before that does.
+    for (const pipe of [errors, toChrome, fromChrome]) pipe.destroy();
     rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   };
 
