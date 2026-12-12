@@ -19,7 +19,7 @@ import {
 import { Button } from "../components/ui/Button";
 import { Dialog } from "../components/ui/Dialog";
 import { cn } from "../lib/cn";
-import { writeClipboardText } from "../lib/ipc";
+import { onVaultLocked, onVaultStatus, writeClipboardText } from "../lib/ipc";
 import {
   CONFIRM_DELAY_MS,
   answerPasteQuestion,
@@ -153,14 +153,30 @@ function QuestionDialog({ question, place }: QuestionDialogProps): React.JSX.Ele
       // mounts twice; then the dialog is still up and keeps the keyboard.
       window.setTimeout(() => {
         if (shown.current || !takesKeyboardBack(placeThen, place.current)) return;
+        if (document.activeElement !== document.body) return; // something else has it by now
         if (returnTo instanceof HTMLElement && returnTo !== document.body && returnTo.isConnected) {
           returnTo.focus({ preventScroll: true });
-        } else if (document.activeElement === document.body) {
+        } else {
           focusTerminal(sessionId);
         }
       }, 0);
     };
   }, [returnTo, sessionId, placeThen, place]);
+
+  // The lock screen comes up over the terminal and takes the keyboard for the
+  // password. A question that is still there would take it back.
+  useEffect(() => {
+    const lock = (): void => cancelPasteQuestion(sessionId);
+    const watches = [
+      onVaultStatus((status) => {
+        if (!status.unlocked) lock();
+      }),
+      onVaultLocked(lock),
+    ];
+    return () => {
+      for (const watch of watches) void watch.then((stop) => stop());
+    };
+  }, [sessionId]);
 
   // When the question was on show, which is not when it was put: a busy window
   // draws it late, and the Enter it must not take for a yes is waiting by then.
