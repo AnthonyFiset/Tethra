@@ -1439,13 +1439,39 @@ fn open_external(url: String) -> Result<(), String> {
     open_url::open(&url)
 }
 
+/// Locks the vault and closes what a locked vault may not leave open. The lock
+/// button, a Mac that goes to sleep and one that locks its screen all end here;
+/// the idle lock takes the same steps when the vault has locked itself.
+///
+/// The order matters. To close a session is to wait for its host, and a host
+/// that takes nothing in may keep neither the vault open nor the app on screen.
 async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto, String> {
     // First of all: from here on nothing reaches a host, not even on a
     // connection that is open, and a terminal that closes leaves none behind.
     state.manager.set_locked(true);
-    // Then the keys go. To close a session is to wait for its host, and a
-    // host that takes nothing in would keep the vault open.
     let locked = state.repo.vault().lock().await;
+    let told = tell_vault_status(app, state).await;
+    close_behind_lock(state).await;
+    locked.map_err(redacted_error)?;
+    told
+}
+
+/// Tells every window how the vault stands, and that it is locked if it is.
+async fn tell_vault_status(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto, String> {
+    let status = state.repo.vault().status().await.map_err(redacted_error)?;
+    let dto = VaultStatusDto::from(&status);
+    let _ = app.emit("vault-status", dto.clone());
+    if !dto.unlocked {
+        let _ = app.emit("vault-locked", ());
+    }
+    Ok(dto)
+}
+
+/// Closes the terminals on hosts, the file browsers, the tunnels and the
+/// connections they used, and hides the native terminals of this computer,
+/// which live on.
+async fn close_behind_lock(state: &AppState) {
+    state.native_terminal.set_all_hidden(true);
     let sessions = {
         let mut guard = state.sessions.lock().await;
         std::mem::take(&mut *guard)
@@ -1458,12 +1484,6 @@ async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto,
     tunnel::close_all_tunnels(state).await;
     state.manager.drain_pool(None).await;
     state.prompts.clear().await;
-    locked.map_err(redacted_error)?;
-    let status = state.repo.vault().status().await.map_err(redacted_error)?;
-    let dto = VaultStatusDto::from(&status);
-    let _ = app.emit("vault-status", dto.clone());
-    let _ = app.emit("vault-locked", ());
-    Ok(dto)
 }
 
 pub(crate) fn parse_uuid(value: &str, kind: &str) -> Result<Uuid, String> {
@@ -1641,73 +1661,30 @@ pub fn run() {
 
             // Periodic idle-lock watcher.
             let idle_app = app_handle.clone();
-            let idle_vault = Arc::clone(&vault);
-            let idle_manager = Arc::clone(&manager);
-            let idle_sessions = Arc::clone(&sessions);
-            let idle_native = Arc::clone(&native_terminal);
-            let idle_sftp_sessions = Arc::clone(&sftp_sessions);
-            let idle_active_transfers = Arc::clone(&active_transfers);
-            let idle_tunnels = Arc::clone(&tunnels);
-            let idle_session_hosts = Arc::clone(&session_hosts);
-            let idle_prompts = Arc::clone(&prompts);
             tauri::async_runtime::spawn(async move {
+                let state = idle_app.state::<AppState>();
+                let vault = state.repo.vault();
                 let mut ticker = tokio::time::interval(IDLE_CHECK);
+                let mut was_unlocked = false;
                 loop {
                     ticker.tick().await;
-                    if idle_vault.is_unlocked().await.unwrap_or(false) {
+                    // Asking is what locks a vault that has been idle.
+                    if vault.is_unlocked().await.unwrap_or(false) {
+                        was_unlocked = true;
                         continue;
                     }
-                    // Vault auto-locked via idle timeout inside status/is_unlocked.
-                    idle_manager.set_locked(true);
-                    if idle_vault.is_unlocked().await.unwrap_or(false) {
+                    state.manager.set_locked(true);
+                    if vault.is_unlocked().await.unwrap_or(false) {
                         // Unlocked in between, and the word of that came first.
-                        idle_manager.set_locked(false);
+                        state.manager.set_locked(false);
                         continue;
                     }
-                    let sessions = {
-                        let mut guard = idle_sessions.lock().await;
-                        std::mem::take(&mut *guard)
-                    };
-                    let had_sessions = !sessions.is_empty();
-                    if !sessions.is_empty() {
-                        for (id, handle) in sessions {
-                            idle_native.dispose_session(id);
-                            let _ = handle.close().await;
-                        }
+                    // A lock is news even when there is nothing to close: with
+                    // only local terminals open the app went on as before.
+                    if std::mem::take(&mut was_unlocked) {
+                        let _ = tell_vault_status(&idle_app, &state).await;
                     }
-                    for transfer in idle_active_transfers.lock().await.values() {
-                        transfer.cancel();
-                    }
-                    idle_active_transfers.lock().await.clear();
-                    let sftp_taken = {
-                        let mut guard = idle_sftp_sessions.lock().await;
-                        std::mem::take(&mut *guard)
-                    };
-                    let had_sftp = !sftp_taken.is_empty();
-                    for (_id, browser) in sftp_taken {
-                        let sftp = browser.session.into_inner();
-                        let _ = sftp.close().await;
-                    }
-                    let tunnel_taken = {
-                        let mut guard = idle_tunnels.lock().await;
-                        std::mem::take(&mut *guard)
-                    };
-                    let had_tunnels = !tunnel_taken.is_empty();
-                    for (_key, live) in tunnel_taken {
-                        live.handle.stop().await;
-                    }
-                    idle_session_hosts.lock().await.clear();
-                    idle_manager.drain_pool(None).await;
-                    if had_sessions || had_sftp || had_tunnels {
-                        idle_prompts.clear().await;
-                        let status = idle_vault.status().await.unwrap_or(VaultStatus {
-                            exists: true,
-                            unlocked: false,
-                            recovery_available: false,
-                        });
-                        let _ = idle_app.emit("vault-status", VaultStatusDto::from(&status));
-                        let _ = idle_app.emit("vault-locked", ());
-                    }
+                    close_behind_lock(&state).await;
                 }
             });
 
@@ -1717,71 +1694,14 @@ pub fn run() {
                 && let Ok(rx) = platform::PowerMonitor::subscribe(&power)
             {
                 let power_app = app_handle.clone();
-                let power_vault = Arc::clone(&vault);
-                let power_manager = Arc::clone(&manager);
-                let power_sessions = Arc::clone(&sessions);
-                let power_native = Arc::clone(&native_terminal);
-                let power_sftp_sessions = Arc::clone(&sftp_sessions);
-                let power_active_transfers = Arc::clone(&active_transfers);
-                let power_tunnels = Arc::clone(&tunnels);
-                let power_session_hosts = Arc::clone(&session_hosts);
-                let power_prompts = Arc::clone(&prompts);
                 std::thread::spawn(move || {
                     while let Ok(event) = rx.recv() {
                         if matches!(
                             event,
                             platform::PowerEvent::Suspend | platform::PowerEvent::ScreenLocked
                         ) {
-                            let app = power_app.clone();
-                            let vault = Arc::clone(&power_vault);
-                            let manager = Arc::clone(&power_manager);
-                            let sessions = Arc::clone(&power_sessions);
-                            let native = Arc::clone(&power_native);
-                            let sftp_sessions = Arc::clone(&power_sftp_sessions);
-                            let active_transfers = Arc::clone(&power_active_transfers);
-                            let tunnels = Arc::clone(&power_tunnels);
-                            let session_hosts = Arc::clone(&power_session_hosts);
-                            let prompts = Arc::clone(&power_prompts);
-                            tauri::async_runtime::block_on(async move {
-                                // In the order of `lock_vault`.
-                                manager.set_locked(true);
-                                let _ = vault.lock().await;
-                                let taken = {
-                                    let mut guard = sessions.lock().await;
-                                    std::mem::take(&mut *guard)
-                                };
-                                for (id, handle) in taken {
-                                    native.dispose_session(id);
-                                    let _ = handle.close().await;
-                                }
-                                native.set_all_hidden(true);
-                                for transfer in active_transfers.lock().await.values() {
-                                    transfer.cancel();
-                                }
-                                active_transfers.lock().await.clear();
-                                let sftp_taken = {
-                                    let mut guard = sftp_sessions.lock().await;
-                                    std::mem::take(&mut *guard)
-                                };
-                                for (_id, browser) in sftp_taken {
-                                    let sftp = browser.session.into_inner();
-                                    let _ = sftp.close().await;
-                                }
-                                let tunnel_taken = {
-                                    let mut guard = tunnels.lock().await;
-                                    std::mem::take(&mut *guard)
-                                };
-                                for (_key, live) in tunnel_taken {
-                                    live.handle.stop().await;
-                                }
-                                session_hosts.lock().await.clear();
-                                manager.drain_pool(None).await;
-                                prompts.clear().await;
-                                if let Ok(status) = vault.status().await {
-                                    let _ = app.emit("vault-status", VaultStatusDto::from(&status));
-                                    let _ = app.emit("vault-locked", ());
-                                }
-                            });
+                            let state = power_app.state::<AppState>();
+                            let _ = tauri::async_runtime::block_on(lock_vault(&power_app, &state));
                         }
                     }
                 });
@@ -1959,6 +1879,48 @@ pub fn run() {
 mod tests {
     use super::*;
     use ssh_client_core::model::SecretString;
+
+    /// The lock button, sleep and the idle lock once had a copy each of what
+    /// is closed. Only one of them hid the native terminals, and the idle lock
+    /// told the app nothing when there was nothing to close.
+    #[test]
+    fn every_lock_takes_the_same_steps() {
+        let source = include_str!("lib.rs");
+        let source = &source[..source.find("#[cfg(test)]\nmod tests {").unwrap()];
+        for once in [
+            ".vault().lock().await",
+            "emit(\"vault-locked\"",
+            "set_all_hidden(true)",
+            "drain_pool(None)",
+            "close_all_sftp(",
+            "close_all_tunnels(",
+        ] {
+            assert_eq!(source.matches(once).count(), 1, "{once}");
+        }
+        let body = |head: &str| {
+            let start = source.find(head).expect(head);
+            let end = source[start..].find("\n}\n").expect(head);
+            &source[start..start + end]
+        };
+        // Nothing is waited for before the keys are gone and the app knows.
+        let lock = body("async fn lock_vault(");
+        let steps = [
+            "set_locked(true)",
+            ".lock().await",
+            "tell_vault_status(",
+            "close_behind_lock(",
+        ];
+        let found: Vec<usize> = steps
+            .iter()
+            .map(|step| lock.find(step).expect(step))
+            .collect();
+        assert!(found.is_sorted(), "{found:?}");
+        assert!(body("async fn vault_lock(").contains("lock_vault(&app, &state).await"));
+        let watchers = &source[source.find("// Periodic idle-lock watcher.").unwrap()..];
+        assert!(watchers.contains("tell_vault_status(&idle_app, &state).await"));
+        assert!(watchers.contains("close_behind_lock(&state).await"));
+        assert!(watchers.contains("block_on(lock_vault(&power_app, &state))"));
+    }
 
     #[test]
     fn export_bindings() {

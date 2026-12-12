@@ -40,6 +40,11 @@
 - **Keys per project:** an agent could work with the key of another project, or with none, depending on what had been opened before. Each project's agent now gets its own key, and no other session gets it. A tmux server that 0.5.1 started keeps the key it has until it ends. On their way to a host the keys no longer stand on a command line, where other users of that host could read them.
 - **Hosts where the login shell is dash:** the terminal closed as soon as it opened.
 - **Hosts with a tmux older than 3.3:** the first tab opened on a page with a tmux error, and what was typed went nowhere until that page was closed.
+- **A dead connection is noticed within seconds** after the computer wakes up or the network changes.
+- **Ending a tmux session cannot end another one** whose name begins the same.
+- **One host out of reach no longer silences the others:** sessions on every other host can ask for attention again, and an agent that began to wait while the computer slept is reported after it wakes up.
+- **A tab can be closed while its program floods the screen** or does not read what was pasted into it.
+- **Fewer logins:** the commands the app runs on a host share one connection instead of logging in each time.
 
 ### Splits
 
@@ -59,6 +64,8 @@
 - **A local tab comes back after an unlock:** its shell lived on, but the pane was black and the prompt box typed into a shell nobody could see.
 - **Nothing behind the lock screen can be reached:** from the master password, Tab led to the terminal behind it, and a shell of this Mac took what was typed there. The app's shortcuts and menu commands worked as well, among them Settings, the command palette and new terminals, and a form that was open when the vault locked by itself stayed in front.
 - **The lock button** locks at once, whatever the hosts do, and leaves local terminals running, as the idle lock always did. It used to end their shells.
+- **The app locks when the vault does:** with only local terminals open, an idle lock closed the vault but showed no lock screen.
+- **A locked vault reaches no host:** a connection that was still open could serve the app's own commands for a while after the lock.
 
 ### Native macOS Terminal Engine
 
