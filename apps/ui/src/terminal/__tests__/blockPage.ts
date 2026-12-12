@@ -3,6 +3,8 @@
 // is no layout: a test says where the terminal's rows are, and reads back where
 // an element is from what was written to it. Every write is counted.
 
+import assert from "node:assert/strict";
+
 import type { RowFrame } from "../blockChrome";
 
 type Listener = (event: Event) => void;
@@ -252,6 +254,12 @@ export class FakeElement extends Target {
     ]);
   }
 
+  /** What it is, for a message. */
+  toString(): string {
+    const tag = [this.tag, this.attributes.get("class")].filter(Boolean).join(" ");
+    return [`<${tag}>`, this.attributes.get("data-button")].filter(Boolean).join(" ");
+  }
+
   focus(): void {
     this.page.focus(this);
   }
@@ -279,6 +287,12 @@ export class FakeElement extends Target {
     }
     return [top, top + this.px("height")];
   }
+}
+
+/** Fails unless both are one and the same element. `assert.equal` would say so
+ * by printing the whole page from each of them, which takes minutes. */
+export function sameElement(found: FakeElement | null, wanted: FakeElement | null): void {
+  assert.ok(found === wanted, `found ${found}, not ${wanted}`);
 }
 
 /** Rows of a whole number of pixels, under each other. */

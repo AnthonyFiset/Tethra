@@ -10,7 +10,7 @@ import { formatBlockTime } from "../blockModel";
 import { getBlockChromeSnapshot, sessionFullScreen, setBlockSessionContext } from "../blocks";
 import { getNotices } from "../notices";
 import { cursorRow, replacedRows, rowText, statusRails } from "./blockInspect";
-import { FakeElement, Page, rowsAt } from "./blockPage";
+import { FakeElement, Page, rowsAt, sameElement } from "./blockPage";
 import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
 import {
   openMarkedReplay,
@@ -331,7 +331,7 @@ test("a button keeps the focus while output arrives and its block moves", async 
   for (let i = 0; i < 3; i++) {
     await replay.feed(run(`echo ${i}`, `${i}\r\n`) + prompt(i));
     changed();
-    assert.equal(page.activeElement, rail);
+    sameElement(page.activeElement, rail);
   }
   // So does one in the toolbar, which stays with its block.
   const more = page.one('[data-tool="more"]');
@@ -339,8 +339,8 @@ test("a button keeps the focus while output arrives and its block moves", async 
   page.fire(page.surface, "pointermove", { clientY: 100 + TOP });
   await replay.feed(run("echo last", "last\r\n") + prompt(0));
   changed();
-  assert.equal(page.activeElement, more);
-  assert.equal(page.one(".tethra-block-tools").closest("[data-block-id]"), rail.parentElement!.children[1]);
+  sameElement(page.activeElement, more);
+  sameElement(page.one(".tethra-block-tools").closest("[data-block-id]"), rail.parentElement!.children[1]);
 });
 
 /** The block a test finds the toolbar on: its command, "" for the live prompt. */
@@ -601,7 +601,7 @@ test("a rail opens its block's menu, and the toolbar stays with the block until 
   assert.equal(requests.length, 3);
   page.focus(null);
   requests[2].returnFocus?.();
-  assert.equal(page.activeElement, rails[2]);
+  sameElement(page.activeElement, rails[2]);
   asked();
   requests[2].onClosed?.();
   assert.equal(asked(), true);
