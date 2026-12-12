@@ -503,8 +503,9 @@ fn only_the_app_is_listened_to() {
         fs::write(lab.home().join(name), "").expect("a file");
     }
     let stranger = format!("{KEY};m");
+    let chooses = format!("{KEY};p;1");
     let after = format!("{TOKEN};m;x");
-    for text in ["", "m", ";m", "*;m", "p;1", &stranger, &after] {
+    for text in ["", "m", ";m", "*;m", "p;1", &stranger, &chooses, &after] {
         type_line(&mut lab, "cat on");
         ask(&mut lab, "m");
         let from = lab.type_keys(&op(text));
@@ -550,7 +551,12 @@ fn an_old_answer_is_not_chosen_from() {
     for name in ["one", "only"] {
         fs::write(lab.home().join(name), "").expect("a file");
     }
-    for (keys, line) in [("l", "cat onl"), ("\x1b[D", "cat on"), ("\x18k", "")] {
+    for (keys, line) in [
+        ("l", "cat onl"),
+        ("\x1b[D", "cat on"),
+        ("\x7fz", "cat oz"),
+        ("\x18k", ""),
+    ] {
         type_line(&mut lab, "cat on");
         assert_eq!(ask(&mut lab, "m").total, 2);
         lab.type_keys(keys.as_bytes());
