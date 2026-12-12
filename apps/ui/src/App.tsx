@@ -119,6 +119,7 @@ import { ProjectFormModal } from "./projects/ProjectFormModal";
 import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
 import { projectLaunchScript, sleep } from "./projects/launch";
 import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
+import { startConnectionNudge } from "./sessions/connectionNudge";
 import { seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
 import { WATCH_INTERVAL_MS, WatchPoll } from "./sessions/watchPoll";
 import { SftpBrowser } from "./sftp/SftpBrowser";
@@ -2056,6 +2057,17 @@ function Workspace({
   useEffect(() => {
     watchPoll.current?.round();
   }, [status.unlocked, runningSessions, tabs]);
+
+  useEffect(
+    () =>
+      startConnectionNudge(window, {
+        sessions: () =>
+          tabsRef.current
+            .filter((tab) => tab.kind === "terminal" && tab.connected)
+            .map((tab) => tab.sessionId),
+      }),
+    [],
+  );
 
   async function killRunningSession(
     session: RunningSessionSummaryDto,
