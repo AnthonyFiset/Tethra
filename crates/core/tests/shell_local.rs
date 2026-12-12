@@ -13,6 +13,8 @@ mod support;
 mod hosts;
 #[path = "shell_local/marks.rs"]
 mod marks;
+#[path = "shell_local/rows.rs"]
+mod rows;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -333,7 +335,10 @@ fn the_prompt_reset_check_allows_mode_resets_only() {
     const ENVELOPE: &str = "\x1bPtmux;\x1b\x1b]133;D;0\x07\x1b\x1b]133;A\x07\x1b\\";
     const ZSH_MARK: &str = "\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m   \r \r";
     let plain = ResetRules::default();
-    let after_signal = ResetRules { erase_below: true };
+    let after_signal = ResetRules {
+        erase_below: true,
+        row: false,
+    };
 
     let allowed: [(Shell, String, ResetRules); 7] = [
         (Shell::Bash, String::new(), plain),
@@ -641,7 +646,7 @@ fn scenarios() -> Vec<Scenario> {
             name: "after an alternate-screen program",
             steps: vec![
                 ("altprog".into(), b"\x1b[?1049l".to_vec()),
-                ("seq 1 8".into(), b"8\r\n".to_vec()),
+                ("seq 1 8".into(), b"7\r\n8\r\n".to_vec()),
                 ("claude -p hi".into(), b"CLAUDE-LINE-6\r\n".to_vec()),
             ],
             rows: after_alternate_screen,
@@ -656,6 +661,10 @@ fn scenarios() -> Vec<Scenario> {
 /// tmux, any output row or command row that is no longer in the pane.
 /// `None` when the shell is not installed.
 fn inline_output_problems(shell: Shell, place: Place, hooks: Hooks) -> Option<Vec<String>> {
+    let rules = ResetRules {
+        row: hooks.zsh == Hooks::CURRENT.zsh,
+        ..ResetRules::default()
+    };
     let mut problems = Vec::new();
     for scenario in scenarios() {
         // bash still resets the scroll region before its prompt, which costs
@@ -679,8 +688,7 @@ fn inline_output_problems(shell: Shell, place: Place, hooks: Hooks) -> Option<Ve
             Place::Direct => {
                 for ((line, tail), turn) in steps.iter().zip(&turns) {
                     let written = turn.after_output(tail);
-                    if let Err(problem) = check_prompt_reset(shell, written, ResetRules::default())
-                    {
+                    if let Err(problem) = check_prompt_reset(shell, written, rules) {
                         found.push(format!("after `{line}`: {problem}"));
                     }
                 }
@@ -781,14 +789,19 @@ fn output_survives_after_an_alternate_screen_program_in_tmux() {
             format!("{prompt}echo KEEP-1; echo KEEP-2"),
             "KEEP-1".to_owned(),
             "KEEP-2".to_owned(),
+            // One empty row between a command and the next prompt.
+            String::new(),
             format!("{prompt}altprog"),
+            String::new(),
             format!("{prompt}seq 1 3"),
             "1".to_owned(),
             "2".to_owned(),
             "3".to_owned(),
+            String::new(),
             format!("{prompt}claude -p hi"),
         ];
         expected.extend(numbered("CLAUDE", 6));
+        expected.push(String::new());
         expected.push(prompt.trim_end().to_owned());
         assert_eq!(lab.screen(), expected, "{shell:?}");
         assert_eq!(lab.pane("#{alternate_on}"), "0", "{shell:?}");
@@ -1022,7 +1035,7 @@ fn mouse_modes_left_on_are_reset() {
             match place {
                 Place::Direct => {
                     let written = turn.after_output(b"\x1b[31m");
-                    check_prompt_reset(shell, written, ResetRules::default())
+                    check_prompt_reset(shell, written, ResetRules::ROW)
                         .unwrap_or_else(|problem| panic!("{shell:?}: {problem}"));
                     for reset in [
                         "\x1b[0m",
@@ -1083,7 +1096,7 @@ fn synchronized_output_left_on_is_ended_without_losing_marks() {
             match place {
                 Place::Direct => {
                     let written = turn.after_output(b"\x1b[?2026h");
-                    check_prompt_reset(shell, written, ResetRules::default())
+                    check_prompt_reset(shell, written, ResetRules::ROW)
                         .unwrap_or_else(|problem| panic!("{shell:?}: {problem}"));
                     assert!(
                         written.windows(8).any(|bytes| bytes == b"\x1b[?2026l"),
@@ -1126,7 +1139,7 @@ fn zsh_without_prompt_cr_keeps_a_full_width_line() {
         match place {
             Place::Direct => {
                 let written = turn.after_output(full_row.as_bytes());
-                check_prompt_reset(Shell::Zsh, written, ResetRules::default())
+                check_prompt_reset(Shell::Zsh, written, ResetRules::ROW)
                     .unwrap_or_else(|problem| panic!("{problem}"));
                 assert!(
                     !written.windows(2).any(|bytes| bytes == b"\x1b8"),
@@ -1185,6 +1198,7 @@ fn killed_inline_program_leaves_no_rows_under_the_prompt() {
             );
             let rules = ResetRules {
                 erase_below: shell == Shell::Bash,
+                row: true,
             };
             let written = turn.after_last_line();
             check_prompt_reset(shell, written, rules)
@@ -1202,7 +1216,7 @@ fn killed_inline_program_leaves_no_rows_under_the_prompt() {
 
             // A command that merely fails gets no erase.
             let turn = lab.run_line("false");
-            check_prompt_reset(shell, turn.after_last_line(), ResetRules::default())
+            check_prompt_reset(shell, turn.after_last_line(), ResetRules::ROW)
                 .unwrap_or_else(|problem| panic!("{shell:?} after `false`: {problem}"));
         }
     }
@@ -1229,8 +1243,10 @@ fn full_width_line_keeps_its_last_cell_in_bash() {
         install_programs(&lab);
         let turn = lab.run_line(&format!("fullrow {COLS}"));
         let written = turn.after_output(full_row.as_bytes());
+        // Unless a line end comes behind it, which is as good as the wrap.
+        let without_row = written.strip_suffix(b"\x1b8\r\n").unwrap_or(written);
         assert!(
-            !written.windows(2).any(|bytes| bytes == b"\x1b8"),
+            !without_row.windows(2).any(|bytes| bytes == b"\x1b8"),
             "a cursor restore before the prompt drops the pending wrap: {}",
             show(written)
         );

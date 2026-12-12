@@ -6,7 +6,8 @@
 #   precmd, first  133;D;<status>                       a command ended
 #                  7;file://<host><path>                the directory
 #                  133;G;<branch>[;d=1]                 d=1: a detached HEAD
-#   precmd, last   133;A;v=2;sh=zsh;bp=<0 or 1>         bp: takes bracketed paste
+#   precmd, last   an empty row, where the app asks for one
+#                  133;A;v=2;sh=zsh;bp=<0 or 1>         bp: takes bracketed paste
 #   in the prompt  133;B                                the command line starts
 #   preexec        133;C;cmdline_url=<text>[;t=1]       t=1: cut
 #
@@ -28,6 +29,9 @@ typeset -g __tethra_k=${__tethra_key:+;k=$__tethra_key}
 builtin unset __tethra_key
 # 1 while a command runs, 2 from its end until the prompt's mark is sent.
 typeset -gi __tethra_state=0 __tethra_detached=0
+# An empty row above a prompt: 0 never, 1 not yet, 2 from now on.
+typeset -gi __tethra_rows=0
+[[ ${__tethra_row-} == 1 ]] && __tethra_rows=1
 typeset -g __tethra_B= __tethra_pwd= __tethra_gitdir= __tethra_gitat=
 
 # Every function zsh calls starts with these three lines. The options and the
@@ -218,8 +222,10 @@ __tethra_precmd() {
 # The last of the precmd functions: what the others print is above the prompt,
 # and a theme has built PS1.
 __tethra_prompt() {
-  local -i ec=$? percent=0
+  local -i ec=$? percent=0 subst=0 blanks=0
   [[ -o prompt_percent ]] && percent=1
+  [[ -o prompt_subst ]] && subst=1
+  [[ -o prompt_cr && -o prompt_sp ]] && blanks=1
   builtin emulate -L zsh
   builtin setopt no_all_export no_err_exit no_err_return no_xtrace
   builtin trap - DEBUG ZERR
@@ -230,10 +236,69 @@ __tethra_prompt() {
   # erase the cell that the prompt is about to take it goes to the cursor of
   # the pane.
   __tethra_in_pane && REPLY=$'\e[X'$REPLY
+  # The row between two commands belongs to neither: it comes after the end of
+  # the one and before the prompt of the other. Not while the line is being
+  # edited, where the editor knows the rows below its prompt by number: it
+  # runs these functions late, and so do widgets that change the directory.
+  if (( __tethra_rows == 2 )) && ! builtin zle && ! __tethra_has_row $subst; then
+    REPLY=$'\n'$REPLY
+    # With these options zsh has just filled this row with blanks to find out
+    # whether the output ended its line, and has gone back to the start of it.
+    # A row of blanks would become two in a window made narrower.
+    (( blanks )) && REPLY=$'\e[K'$REPLY
+  fi
+  (( __tethra_rows )) && __tethra_rows=2
   __tethra_write "$REPLY"
   __tethra_state=0
   __tethra_wrap $percent
   return $ec
+}
+
+# Whether there is an empty row above the prompt without us: the prompt begins
+# with a line end, or something prints one before it. This reads the prompt and
+# does not draw it, so it can be wrong. A row it does not see coming makes two
+# of them, one that does not come makes none. $1: the prompt is substituted.
+__tethra_has_row() {
+  builtin setopt local_options extended_glob
+  local text=$PS1 config MATCH MBEGIN MEND
+  local -a match mbegin mend
+  # What shows nothing: %{...%}, attributes and colours.
+  while :; do
+    case $text in
+      (%\{*%\}*) text=${text#*%\}} ;;
+      (%[FK]\{*\}*) text=${text#*\}} ;;
+      (%[BbUuSsfk]*) text=${text[3,-1]} ;;
+      (*) break ;;
+    esac
+  done
+  [[ $text == $'\n'* ]] && return 0
+  if (( $1 )); then
+    [[ $text == (#b)\$(\{|)([[:IDENT:]]##)* && ${(P)match[2]} == $'\n'* ]] && return 0
+    case $text in
+      (*starship*)
+        config=${STARSHIP_CONFIG:-${HOME-}/.config/starship.toml}
+        if [[ $config != ${__tethra_starship-} ]]; then
+          typeset -g __tethra_starship=$config __tethra_starship_row=1
+          [[ -f $config && $'\n'$(<$config) == *$'\n'[[:blank:]]#add_newline[[:blank:]]#=[[:blank:]]#false* ]] &&
+            __tethra_starship_row=0
+        fi
+        (( __tethra_starship_row )) && return 0 ;;
+      (*spaceship*) [[ ${SPACESHIP_PROMPT_ADD_NEWLINE-true} == true ]] && return 0 ;;
+    esac
+  fi
+  (( ${precmd_functions[(Ie)prompt_pure_precmd]} )) && return 0
+  (( ${precmd_functions[(Ie)_p9k_precmd]} )) &&
+    [[ ${POWERLEVEL9K_PROMPT_ADD_NEWLINE-} == (true|1|yes|on) ]] && return 0
+  # `precmd() { echo }`, with a condition or without: read once for a list.
+  local names="$precmd_functions ${functions[precmd]-}"
+  if [[ $names != ${__tethra_printed-} ]]; then
+    typeset -g __tethra_printed=$names __tethra_prints=0
+    for text in precmd ${precmd_functions:#__tethra_*}; do
+      [[ $'\n'${functions[$text]-}$'\n' == *[[:space:]](print|echo|printf)([[:blank:]]##(\'\'|\"\"|\'\\n\'|\"\\n\"))#[[:blank:]]#$'\n'* ]] &&
+        __tethra_prints=1
+    done
+  fi
+  (( __tethra_prints ))
 }
 
 # Puts the end-of-prompt mark at the end of PS1, where zsh writes it itself,

@@ -1309,6 +1309,7 @@ async fn open_local_terminal(
     cwd: Option<String>,
     shell: Option<String>,
     login_shell: Option<bool>,
+    prompt_row: Option<bool>,
     native_engine: Option<bool>,
     native_config: Option<terminal_metal::NativeTerminalConfig>,
 ) -> Result<String, String> {
@@ -1332,7 +1333,7 @@ async fn open_local_terminal(
             spec.cwd = Some(path);
         }
     }
-    let spec = shell_integration::wrap_local_shell(spec);
+    let spec = shell_integration::wrap_local_shell(spec, prompt_row.unwrap_or(false));
     let secret = SessionSecret::in_environment(&spec.env);
     state
         .approval_gate
