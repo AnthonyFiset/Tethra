@@ -456,7 +456,7 @@ fn what_a_session_has_kept_comes_back_as_text() {
     lab.session(SHORT, &bash, &lab.home());
     lab.type_text(
         SHORT,
-        r"for i in $(seq 1 60); do echo line $i; done; printf 'C1:\302\235133;A;v=2\302\234:\302\233?2004h:\303\251 end\n'",
+        r"for i in $(seq 1 60); do echo line $i; done; printf 'a\tbcd\tefghijkl\tm\n'; printf 'C1:\302\235133;A;v=2\302\234:\302\233?2004h:\303\251 end\n'",
     );
     lab.press(SHORT, "Enter");
     let by = Instant::now() + WAIT;
@@ -480,6 +480,9 @@ fn what_a_session_has_kept_comes_back_as_text() {
             kept.contains(&"C1:133;A;v=2:?2004h:\u{e9} end".to_owned()),
             "{kept:?}"
         );
+        // A tab is as wide as it is on the screen.
+        let tabs = "a       bcd     efghijkl        m";
+        assert!(kept.iter().any(|line| line == tabs), "{kept:?}");
         for i in 1..=60 {
             let line = format!("line {i}");
             assert_eq!(

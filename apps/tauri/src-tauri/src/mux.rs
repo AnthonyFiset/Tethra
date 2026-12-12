@@ -1322,19 +1322,27 @@ tmux -u -L tethra capture-pane -p -S -{KEPT_LINES} -t '={name}:' 2>/dev/null && 
 /// are: those of one byte are gone, but a sequence can also begin with one that
 /// has two bytes in UTF-8 (U+009B, U+009D). A terminal that such a line is
 /// shown in again would take orders from it. So no control character gets
-/// past here.
+/// past here. A tab, which tmux keeps as well, becomes the spaces that the
+/// screen has for it.
 pub(crate) fn parse_kept(stdout: &str) -> Option<Vec<String>> {
     let lines: Vec<&str> = stdout.split('\n').collect();
     let start = lines.iter().position(|line| *line == KEPT_ANSWER)?;
     let end = lines.iter().rposition(|line| *line == KEPT_ANSWER_END)?;
     let kept = lines.get(start + 1..end)?;
     let plain = |line: &&str| {
-        line.chars()
-            .map(|c| if c == '\t' { ' ' } else { c })
-            .filter(|c| !c.is_control())
-            .collect::<String>()
-            .trim_end()
-            .to_owned()
+        let mut text = String::with_capacity(line.len());
+        let mut column = 0;
+        for c in line.chars() {
+            if c == '\t' {
+                let stop = column / 8 * 8 + 8;
+                text.extend(std::iter::repeat_n(' ', stop - column));
+                column = stop;
+            } else if !c.is_control() {
+                text.push(c);
+                column += 1;
+            }
+        }
+        text.trim_end().to_owned()
     };
     Some(kept.iter().map(plain).collect())
 }
