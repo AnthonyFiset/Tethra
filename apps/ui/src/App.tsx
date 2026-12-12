@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { AssistBar } from "./components/AssistBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { FilesView } from "./components/FilesView";
@@ -12,6 +13,7 @@ import {
   type RailNavId,
   type RailRunningItem,
 } from "./components/LeftRail";
+import { staysInDrawer } from "./components/RailDrawer";
 import { HostAvatar, DEFAULT_HOST_COLOR } from "./components/HostAvatar";
 import { Logo } from "./components/Logo";
 import {
@@ -215,7 +217,7 @@ import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
 import { bindSettingsOpener } from "./terminal/features";
 import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
-import { focusSessionInputAfterEvent } from "./terminal/input/focus";
+import { focusSessionInput, focusSessionInputAfterEvent } from "./terminal/input/focus";
 import { noteUserBytes } from "./terminal/inputLane";
 import { setSessionMultiplexed } from "./terminal/paste";
 import { homesOf } from "./terminal/pure/homePath";
@@ -534,6 +536,9 @@ function Workspace({
   const [railHidden, setRailHidden] = useState(
     () => localStorage.getItem("tethra.railHidden") === "1",
   );
+  /** The sidebar of a narrow window lies over the content, on request. */
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerFrom = useRef<HTMLElement | null>(null);
   /** Home filter: overview, hosts-only, or projects-only. */
   const [launcherSection, setLauncherSection] = useState<
     "all" | "hosts" | "projects"
@@ -684,7 +689,10 @@ function Workspace({
 
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 767px)");
-    const onChange = () => setNarrow(mq.matches);
+    const onChange = () => {
+      setNarrow(mq.matches);
+      setDrawerOpen(false);
+    };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
@@ -738,6 +746,7 @@ function Workspace({
       setPendingDelete(undefined);
       setPaletteOpen(false);
       setSettingsOpen(false);
+      setDrawerOpen(false);
     } else {
       void vaultSetIdleLockSecs(getIdleLockSecs()).catch(() => undefined);
       if (getLandingPref() === "workspace") {
@@ -941,6 +950,13 @@ function Workspace({
   }, []);
 
   function toggleRail(): void {
+    // What a narrow window shows for a moment is not the choice for a wide one.
+    if (narrow) {
+      const from = document.activeElement;
+      if (!drawerOpen) drawerFrom.current = from instanceof HTMLElement ? from : null;
+      setDrawerOpen(!drawerOpen);
+      return;
+    }
     // Warp-style: ⌘B / titlebar button fully shows or hides the sidebar.
     setRailHidden((value) => {
       localStorage.setItem("tethra.railHidden", value ? "0" : "1");
@@ -1329,7 +1345,7 @@ function Workspace({
     railNav !== "files";
 
   /** A dialog is in front of everything else. */
-  const dialogOpen =
+  const pageDialogOpen =
     paletteOpen ||
     settingsOpen ||
     aboutOpen ||
@@ -1341,9 +1357,44 @@ function Workspace({
     Boolean(pendingDelete) ||
     Boolean(pendingDeleteProject) ||
     importOpen;
+  const dialogOpen = drawerOpen || pageDialogOpen;
+
+  // A dialog that opens takes the drawer's place.
+  useEffect(() => {
+    if (pageDialogOpen) setDrawerOpen(false);
+  }, [pageDialogOpen]);
+
+  // When the drawer closes, the session on screen gets the keyboard; on the
+  // other pages it goes back to where it was before the drawer opened. A
+  // dialog that has just opened keeps it.
+  const drawerWasOpen = useRef(false);
+  useEffect(() => {
+    const closed = drawerWasOpen.current && !drawerOpen;
+    drawerWasOpen.current = drawerOpen;
+    if (!closed || pageDialogOpen || !status.unlocked) return;
+    const pane = appMode === "workspace" ? currentPane() : undefined;
+    if (pane && pane.kind !== "sftp") {
+      // Once the click or key is over, and not from a field that has opened
+      // meanwhile: Find and Assist take the keyboard for themselves.
+      setTimeout(() => {
+        if (!isEditableField(document.activeElement)) focusSessionInput(pane.sessionId);
+      }, 0);
+    } else if (drawerFrom.current?.isConnected) drawerFrom.current.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawerOpen]);
+
+  /**
+   * For a command that opens a field under the drawer. The drawer closes at
+   * once, not with the next rendering: as long as it is open it takes the
+   * keyboard back from a field that asks for it.
+   */
+  function leaveDrawer(): void {
+    if (drawerOpen) flushSync(() => setDrawerOpen(false));
+  }
 
   function handleMenuCommand(commandId: string): void {
     if (!status.unlocked && !worksWhileLocked(commandId)) return;
+    if (!staysInDrawer(commandId)) setDrawerOpen(false);
     // Behind the lock screen no session is the one the user works in.
     const active = status.unlocked ? currentPane() : undefined;
     const terminalActive =
@@ -1510,12 +1561,14 @@ function Workspace({
         if (terminalActive && active) clearTerminal(active.sessionId);
         break;
       case "terminal.find":
+        leaveDrawer();
         if (terminalActive && active) setFindSessionId(active.sessionId);
         break;
       case "terminal.reset":
         if (terminalActive && active) resetTerminal(active.sessionId);
         break;
       case "terminal.assist":
+        leaveDrawer();
         if (terminalActive) setAssistOpen(true);
         break;
       case "terminal.rerun_last":
@@ -1633,6 +1686,7 @@ function Workspace({
     if (!pane) return;
     activatePane(paneId);
     enterWorkspace();
+    setDrawerOpen(false);
     if (pane.kind !== "sftp") focusTerminal(viewOf(pane).sessionId);
   }
 
@@ -2673,6 +2727,7 @@ function Workspace({
       const wantFind = isMac ? !event.shiftKey : event.shiftKey;
       if (wantFind) {
         event.preventDefault();
+        leaveDrawer();
         setFindSessionId(terminal.sessionId);
         return;
       }
@@ -2728,6 +2783,7 @@ function Workspace({
     if (event.key.toLowerCase() === "i") {
       if (terminal) {
         event.preventDefault();
+        leaveDrawer();
         setAssistOpen(true);
       }
     }
@@ -2977,17 +3033,22 @@ function Workspace({
           setLauncherSection("all");
           goLauncher();
         }}
-        railHidden={railHidden}
+        railHidden={narrow ? !drawerOpen : railHidden}
         onToggleRail={toggleRail}
       />
 
       <UpdateBanner />
 
       <div className="flex min-h-0 flex-1">
-        {!railHidden && (
+        {(narrow || !railHidden) && (
           <LeftRail
             variant={inWorkspace ? "sessions" : "nav"}
             collapsed={inWorkspace ? false : railCollapsed}
+            drawer={
+              narrow
+                ? { open: drawerOpen, onClose: () => setDrawerOpen(false) }
+                : undefined
+            }
             vaultStatus={status}
             syncStatus={syncInfo}
             hostCount={hosts.length}

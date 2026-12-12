@@ -25,6 +25,7 @@ import { directoryName } from "../terminal/pure/homePath";
 import { displaySafe } from "../terminal/pure/displaySafe";
 import { useProgramTitle } from "../terminal/titles";
 import { Logo } from "./Logo";
+import { RailDrawer } from "./RailDrawer";
 import { Tooltip } from "./ui/Tooltip";
 
 export type RailNavId =
@@ -114,12 +115,15 @@ const NAV: {
 function OpenSessionButton({
   item,
   tint,
+  current,
   onOpen,
   className,
   children,
 }: {
   item: RailRunningItem;
   tint: string;
+  /** Its terminal is the one in front. */
+  current?: boolean;
   onOpen: () => void;
   className?: string;
   children?: React.ReactNode;
@@ -147,9 +151,10 @@ function OpenSessionButton({
         aria-label={
           title ? `${item.label}, running ${title}` : place ? `${item.label}, in ${place}` : item.label
         }
+        aria-current={current || undefined}
         onClick={onOpen}
         className={cn(
-          "flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[12px]",
+          "flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[12px] focus-visible:-outline-offset-2",
           className,
         )}
       >
@@ -179,6 +184,11 @@ interface LeftRailProps {
    * plus new-session and Settings (Warp-style; toggled from the titlebar).
    */
   variant?: "nav" | "sessions";
+  /**
+   * In a narrow window the rail is a drawer over the content: as wide as the
+   * drawer, never collapsed, and gone once something in it was chosen.
+   */
+  drawer?: { open: boolean; onClose: () => void };
   collapsed: boolean;
   vaultStatus: VaultStatusDto;
   syncStatus?: SyncStatusDto | null;
@@ -215,8 +225,34 @@ function vaultStateLine(
   return { text: "unlocked", dotClass: "bg-success" };
 }
 
-export function LeftRail({
+export function LeftRail(props: LeftRailProps): React.JSX.Element {
+  const { drawer } = props;
+  if (!drawer) return <Rail {...props} />;
+  const thenClose =
+    <T extends unknown[]>(act: (...args: T) => void) =>
+    (...args: T) => {
+      act(...args);
+      drawer.onClose();
+    };
+  return (
+    <RailDrawer open={drawer.open} onClose={drawer.onClose}>
+      <Rail
+        {...props}
+        collapsed={false}
+        onNav={thenClose(props.onNav)}
+        onGoHome={thenClose(props.onGoHome)}
+        onOpenVault={thenClose(props.onOpenVault)}
+        onSettings={thenClose(props.onSettings)}
+        onOpenRunning={thenClose(props.onOpenRunning)}
+        onNewSession={props.onNewSession && thenClose(props.onNewSession)}
+      />
+    </RailDrawer>
+  );
+}
+
+function Rail({
   variant = "nav",
+  drawer,
   collapsed,
   vaultStatus,
   syncStatus,
@@ -239,11 +275,16 @@ export function LeftRail({
 
   if (variant === "sessions") {
     return (
-      <aside className="flex w-rail shrink-0 flex-col border-r border-elevated bg-rail px-2.5 py-3">
+      <aside
+        className={cn(
+          "flex flex-col border-r border-line bg-rail px-2.5 py-3",
+          drawer ? "min-h-0 flex-1" : "w-rail shrink-0",
+        )}
+      >
         <div className="flex shrink-0 items-center px-2.5 pb-1.5 text-[10px] font-semibold tracking-[0.09em] text-fg-subtle uppercase">
           Sessions
           <span className="flex-1" />
-          <span>{runningItems.length}</span>
+          <span className="tracking-normal">{runningItems.length}</span>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {runningItems.map((item) => {
@@ -260,13 +301,18 @@ export function LeftRail({
                   "group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors",
                   isActive
                     ? "bg-hover text-fg"
-                    : "text-fg-muted hover:bg-hover hover:text-fg",
+                    : "text-fg-muted hover:bg-hover active:bg-active hover:text-fg",
                 )}
               >
-                <OpenSessionButton item={item} tint={tint} onOpen={() => onOpenRunning(item)} />
+                <OpenSessionButton
+                  item={item}
+                  tint={tint}
+                  current={isActive}
+                  onOpen={() => onOpenRunning(item)}
+                />
                 <span
                   className={cn(
-                    "size-[7px] shrink-0 rounded-full group-hover:hidden",
+                    "size-[7px] shrink-0 rounded-full group-focus-within:hidden group-hover:hidden",
                     item.offline ? "bg-line-strong" : attentionDotClass(state),
                   )}
                 />
@@ -275,12 +321,12 @@ export function LeftRail({
                     type="button"
                     aria-label={`Close ${item.label}`}
                     onClick={() => onCloseSession(item.openSessionId!)}
-                    className="hidden size-4 shrink-0 cursor-pointer place-items-center rounded text-fg-subtle group-hover:grid hover:text-fg"
+                    className="hidden size-4 shrink-0 cursor-pointer place-items-center rounded text-fg-subtle group-focus-within:grid group-hover:grid hover:text-fg"
                   >
                     <X size={11} strokeWidth={2.5} />
                   </button>
                 ) : (
-                  <span className="hidden size-4 shrink-0 group-hover:block" />
+                  <span className="hidden size-4 shrink-0 group-focus-within:block group-hover:block" />
                 )}
               </div>
             );
@@ -289,7 +335,7 @@ export function LeftRail({
             <button
               type="button"
               onClick={onNewSession}
-              className="mt-1 flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+              className="mt-1 flex w-full cursor-pointer focus-visible:-outline-offset-2 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg"
             >
               <span className="grid size-5 shrink-0 place-items-center rounded-md border border-dashed border-line-strong">
                 <Plus size={11} strokeWidth={2.4} />
@@ -303,7 +349,7 @@ export function LeftRail({
             type="button"
             aria-label="Settings"
             onClick={onSettings}
-            className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+            className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg"
           >
             <Settings size={15} strokeWidth={2} />
             <span>Settings</span>
@@ -316,8 +362,12 @@ export function LeftRail({
   return (
     <aside
       className={cn(
-        "flex shrink-0 flex-col border-r border-elevated bg-rail py-3 transition-[width] duration-150",
-        collapsed ? "w-rail-collapsed px-1.5" : "w-rail px-2.5",
+        "flex flex-col border-r border-line bg-rail py-3 transition-[width] duration-150",
+        drawer
+          ? "min-h-0 flex-1 px-2.5"
+          : collapsed
+            ? "w-rail-collapsed shrink-0 px-1.5"
+            : "w-rail shrink-0 px-2.5",
       )}
     >
       {collapsed ? (
@@ -327,7 +377,7 @@ export function LeftRail({
               type="button"
               aria-label="Home"
               onClick={onGoHome}
-              className="grid size-9 cursor-pointer place-items-center rounded-[9px] border border-line bg-surface text-fg transition-colors hover:border-line-strong hover:bg-hover"
+              className="grid size-9 cursor-pointer place-items-center rounded-[9px] border border-line bg-surface text-fg transition-colors hover:border-line-strong hover:bg-hover active:bg-active"
             >
               <Logo size={18} />
             </button>
@@ -337,7 +387,7 @@ export function LeftRail({
               type="button"
               aria-label="Vault"
               onClick={onOpenVault}
-              className="grid size-9 cursor-pointer place-items-center rounded-lg text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+              className="grid size-9 cursor-pointer place-items-center rounded-lg text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg"
             >
               <Lock size={15} strokeWidth={2} />
             </button>
@@ -349,7 +399,7 @@ export function LeftRail({
             type="button"
             aria-label="Vault"
             onClick={onOpenVault}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-line-strong hover:bg-hover"
+            className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-line-strong hover:bg-hover active:bg-active"
           >
             <Logo size={18} className="shrink-0" />
             <span className="flex min-w-0 flex-1 flex-col">
@@ -388,13 +438,14 @@ export function LeftRail({
               key={item.id}
               type="button"
               aria-label={item.label}
+              aria-current={active ? "page" : undefined}
               onClick={() => onNav(item.id)}
               className={cn(
                 "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
                 collapsed && "w-9 justify-center px-0",
                 active
                   ? "bg-hover font-medium text-fg"
-                  : "text-fg-muted hover:bg-hover hover:text-fg",
+                  : "text-fg-muted hover:bg-hover active:bg-active hover:text-fg",
               )}
             >
               <span
@@ -439,7 +490,7 @@ export function LeftRail({
           <div className="flex shrink-0 items-center px-2.5 pb-1.5 text-[10px] font-semibold tracking-[0.09em] text-fg-subtle uppercase">
             Running
             <span className="flex-1" />
-            <span>{runningItems.length}</span>
+            <span className="tracking-normal">{runningItems.length}</span>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {runningItems.map((item) => {
@@ -452,7 +503,7 @@ export function LeftRail({
                   item={item}
                   tint={tint}
                   onOpen={() => onOpenRunning(item)}
-                  className="w-full rounded-lg px-2.5 py-1.5 text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+                  className="w-full rounded-lg px-2.5 py-1.5 text-fg-muted transition-colors hover:bg-hover active:bg-active hover:text-fg"
                 >
                   <span
                     className={cn(
@@ -485,7 +536,7 @@ export function LeftRail({
             aria-label="Settings"
             onClick={onSettings}
             className={cn(
-              "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-fg-subtle transition-colors hover:bg-hover hover:text-fg",
+              "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg",
               collapsed && "w-9 justify-center px-0",
             )}
           >

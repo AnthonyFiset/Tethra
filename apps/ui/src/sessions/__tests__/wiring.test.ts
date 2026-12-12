@@ -140,7 +140,7 @@ test("a question about a tab goes away with a lock and with its window, unanswer
   assert.match(lock.slice(0, lock.indexOf("} else {")), /closer\.cancel\(\);\s*setSessionsHost\(undefined\);/);
   const closing = app.slice(app.indexOf("onCurrentWebviewCloseRequested(async"));
   assert.match(closing.slice(0, closing.indexOf("await destroy()")), /closer\.cancel\(\);\s*for \(const \{ id \} of store\.getState\(\)\.closed \?\? \[\]\) store\.dispatch\(\{ t: "letGo", id \}\);/);
-  assert.match(app, /const dialogOpen =[^;]*Boolean\(closeAsked\)/);
+  assert.match(app, /const pageDialogOpen =[^;]*Boolean\(closeAsked\)/);
 });
 
 test("a host is asked for its sessions only by the dialog the user opens", () => {

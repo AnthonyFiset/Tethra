@@ -345,7 +345,8 @@ function text(key: string, def: string): PrefSpec<string> {
   };
 }
 
-const FONT_NAME_MAX = 80;
+/** The longest font name that is stored, in characters. */
+export const FONT_NAME_MAX = 80;
 
 /**
  * `name` without what could end a quoted string: quotes, backslashes and
@@ -359,8 +360,8 @@ export function plainFontName(name: string): string {
 }
 
 /**
- * A font family name. Written plain and cut to 80 characters; an empty name
- * means the default. What is stored is read back as it is: whether the font
+ * A font family name, written plain; an empty name means the default. One
+ * longer than FONT_NAME_MAX is not stored: a part of it names another font. What is stored is read back as it is: whether the font
  * exists is decided where it is used, so a choice starts working when the
  * font is installed.
  */
@@ -371,7 +372,8 @@ function fontName(key: string, def: string): PrefSpec<string> {
     decode: (raw) => (raw === "" ? undefined : raw),
     encode(value) {
       if (typeof value !== "string") return undefined;
-      const name = Array.from(plainFontName(value)).slice(0, FONT_NAME_MAX).join("").trim();
+      const name = plainFontName(value);
+      if (Array.from(name).length > FONT_NAME_MAX) return undefined;
       return name === "" ? def : name;
     },
   };

@@ -149,7 +149,7 @@ function FontByName({
           placeholder="Name as Font Book shows it"
           spellCheck={false}
           autoComplete="off"
-          className={cn(inputClass, "min-w-40 flex-1", refused && "border-danger")}
+          className={cn(inputClass, "min-w-40 flex-1", refused && "border-danger!")}
           value={name}
           onChange={(event) => {
             setName(event.target.value);

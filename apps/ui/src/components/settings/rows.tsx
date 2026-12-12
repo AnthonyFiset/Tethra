@@ -23,7 +23,7 @@ export const RowTarget = createContext<{ target?: SettingsTarget; leave: () => v
 
 /** The look of a drop-down list in Settings. */
 export const SELECT =
-  "h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent";
+  "h-8 max-w-full min-w-0 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent";
 
 export function PrefRow({
   row,
@@ -80,7 +80,9 @@ export function PrefRow({
         wanted && "ring-2 ring-accent/50",
       )}
     >
-      <div className="min-w-0 flex-1">
+      {/* In a narrow window the text keeps a readable width, and a control
+          that does not fit beside it goes under it. */}
+      <div className="min-w-0 flex-1 max-md:basis-44">
         <div className="text-ui font-medium text-fg">{title}</div>
         <div className="text-micro text-fg-subtle">{detail}</div>
         {defaultLabel && (
@@ -102,7 +104,10 @@ export function PrefRow({
       </div>
       <div
         data-settings-control
-        className={cn("flex items-center gap-2", below && "w-full min-w-0")}
+        className={cn(
+          "flex min-w-0 max-w-full items-center gap-2",
+          below && "w-full",
+        )}
       >
         {children}
       </div>
@@ -142,7 +147,9 @@ export function ToggleRow({
         onClick={() => onChange(!checked)}
         className={cn(
           "relative h-6 w-10 cursor-pointer rounded-full border transition-colors",
-          checked ? "border-accent bg-accent" : "border-line-strong bg-active",
+          checked
+            ? "border-accent bg-accent hover:border-accent-hover hover:bg-accent-hover active:bg-accent"
+            : "border-line-strong bg-active hover:border-fg-subtle",
         )}
       >
         <span

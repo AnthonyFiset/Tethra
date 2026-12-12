@@ -9,7 +9,7 @@ import { fenceLines } from "../font/fence";
 import { alignColumns, measureAgain } from "../font/widths";
 import { keepTextColoured, type TextColouring, type TextKeeper } from "./drawText";
 import { paletteOf, type TerminalPalette } from "./palette";
-import { resolveTheme } from "./resolve";
+import { CURSOR_BAR_WIDTH, resolveTheme } from "./resolve";
 import { textColours, type TextColours } from "./textColours";
 import type { ResolvedTheme, TerminalThemeDef } from "./types";
 
@@ -242,6 +242,7 @@ export function createAppearance(source: AppearanceSource): Appearance {
   /** Start keeping `terminal` on the theme; returns the way to stop. */
   function follow(terminal: Terminal): { readonly detach: () => void; readonly text: TextKeeper } {
     const ref = new WeakRef(terminal);
+    terminal.options.cursorWidth = CURSOR_BAR_WIDTH;
     const lowerActiveMatch = liftActiveMatch(terminal, current);
     const removeFences = fenceLines(terminal);
     const leaveColumns = alignColumns(terminal);

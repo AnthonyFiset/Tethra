@@ -81,10 +81,11 @@ export function AppearanceRow(): React.JSX.Element {
                 "flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-ui transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
                 on
                   ? "border-line-strong bg-elevated text-fg"
-                  : "border-transparent text-fg-muted hover:bg-hover hover:text-fg",
+                  : "border-transparent text-fg-muted hover:bg-hover active:bg-active hover:text-fg",
               )}
             >
-              {each.icon}
+              {/* The three words fit on one line of a narrow window; the icons do not. */}
+              <span className="shrink-0 max-[400px]:hidden">{each.icon}</span>
               {each.label}
             </button>
           );

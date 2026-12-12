@@ -468,11 +468,14 @@ test("a font name cannot end the quotes it is put in", () => {
   localStorage.removeItem(key);
 });
 
-test("a theme id nobody has is still a preference, and a font name is cut to 80 characters", () => {
+test("a theme id nobody has is still a preference, and a font name too long to store changes nothing", () => {
   setPref("terminalTheme", "a-theme-from-a-later-version");
   assert.equal(getPref("terminalTheme"), "a-theme-from-a-later-version");
 
-  setPref("fontFamily", `  ${"M".repeat(120)}  `);
+  setPref("fontFamily", `  ${"M".repeat(80)}  `);
+  assert.equal(getPref("fontFamily"), "M".repeat(80));
+  // Cut to size it would be the name of another font, or of none.
+  setPref("fontFamily", `Menlo ${"M".repeat(80)}`);
   assert.equal(getPref("fontFamily"), "M".repeat(80));
   setPref("fontFamily", "   ");
   assert.equal(getPref("fontFamily"), DEFAULTS.fontFamily);

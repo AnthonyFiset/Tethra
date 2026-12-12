@@ -632,3 +632,12 @@ test("another contrast is heard of by those who draw the palette, and is no chan
   appearance.refresh();
   assert.equal(palettes.length, 1);
 });
+
+test("a bar cursor is as wide as the one the stylesheets are told of", (t) => {
+  const { appearance } = setup();
+  const terminal = createTerminal(t);
+  assert.equal(terminal.options.cursorWidth, 1, "xterm's own");
+  appearance.attach(terminal);
+  assert.equal(`${terminal.options.cursorWidth}px`, appearance.currentTheme().vars["--term-cursor-width"]);
+  assert.equal(terminal.options.cursorWidth, 2);
+});

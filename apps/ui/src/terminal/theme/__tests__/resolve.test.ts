@@ -94,7 +94,7 @@ test("a theme's own colours are published as they are", () => {
     assert.equal(vars[`--term-ansi-${index}` as keyof typeof vars], colour);
   });
   // The grid draws its bar cursor one pixel wide.
-  assert.equal(vars["--term-cursor-width"], "1px");
+  assert.equal(vars["--term-cursor-width"], "2px");
 });
 
 test("the veil over panes without the keyboard leaves their text readable", () => {

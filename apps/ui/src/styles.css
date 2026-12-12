@@ -248,6 +248,18 @@
     width: 4px !important;
     left: 3px !important;
     border-radius: 99px;
+    transition:
+      width 120ms ease-out,
+      left 120ms ease-out;
+  }
+
+  /* Wider while the pointer is on the bar or drags the thumb, so that it is
+     easy to take hold of. It widens inside its 10 px, which are in the
+     padding beside the last column and never over it. */
+  [data-terminal-surface] .xterm .xterm-scrollable-element > .scrollbar.vertical:hover > .slider,
+  [data-terminal-surface] .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+    width: 8px !important;
+    left: 1px !important;
   }
 
   [data-terminal-surface] .xterm .xterm-scrollable-element > .scrollbar.horizontal {
@@ -302,6 +314,20 @@
   ::-webkit-scrollbar-thumb:hover {
     background-color: var(--color-scrollbar-thumb-hover);
   }
+}
+
+/*
+ * Scrolls downwards, with a right padding in steps of the spacing scale that
+ * has the scrollbar in it. A scrollbar takes 10 px (::-webkit-scrollbar above),
+ * and with `auto` only while there is something to scroll: the content would
+ * change its width with its length and be out of line with a heading that does
+ * not scroll. Its room is therefore always taken, and empty while nothing
+ * scrolls. Not with scrollbar-gutter: WebKit keeps 17 px free for a scrollbar
+ * that is then 10 px wide.
+ */
+@utility scroll-y-* {
+  overflow-y: scroll;
+  padding-right: calc(--spacing(--value(integer)) - 10px);
 }
 
 @layer utilities {
