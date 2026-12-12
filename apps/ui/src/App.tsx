@@ -1028,6 +1028,11 @@ function Workspace({
     }
     store.dispatch({ t: "adopt", tabs, panes, active });
     for (const draw of drawAgain) draw();
+    // A host that has no tmux said so to the page that is gone.
+    const hostsOfTaken = panes.filter(({ kind, sessionId }) => kind === "terminal" && sessionId);
+    for (const hostId of new Set(hostsOfTaken.map((pane) => pane.hostId))) {
+      void askTools(hostId, []).catch(() => undefined);
+    }
     if (tabs.length > 0 && !lockedRef.current) enterWorkspace();
     goneWindows.current = gone;
     tabsBegin.current = "done";
@@ -2443,15 +2448,24 @@ function Workspace({
     forgetKnown(name);
   }
 
+  /** What a host has. Whether it has tmux is remembered. */
+  async function askTools(
+    hostId: string | undefined,
+    agentCommands: string[],
+  ): Promise<ToolsProbeDto> {
+    const probe = await probeHostTools(hostId, agentCommands);
+    // An answer that was cut short names no system either.
+    if (hostId !== undefined && probe.uname) noteTmux(hostId, probe.hasTmux);
+    return probe;
+  }
+
   async function maybeShowToolsHint(
     sessionId: string,
     hostId: string | undefined,
     agentCommands: string[],
   ): Promise<void> {
     try {
-      const probe = await probeHostTools(hostId, agentCommands);
-      // An answer that was cut short names no system either.
-      if (hostId !== undefined && probe.uname) noteTmux(hostId, probe.hasTmux);
+      const probe = await askTools(hostId, agentCommands);
       if (shouldShowToolsHint(probe)) {
         setMuxHint({ probe, sessionId });
       }

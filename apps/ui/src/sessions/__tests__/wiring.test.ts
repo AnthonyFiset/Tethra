@@ -376,3 +376,11 @@ test("the directory and the branch come the way of the output", () => {
   const registry = readFileSync(path.join("apps", "ui", "src", "terminal", "registry.ts"), "utf8");
   assert.doesNotMatch(registry, /onTerminalEvent/, "and not past it");
 });
+
+test("a page that loads anew asks the hosts again whether they have tmux", () => {
+  // The status row said "tmux" for a shell that ends with its tab.
+  const begins = body("beginTabs");
+  const asks = begins.indexOf("askTools(hostId, [])");
+  assert.ok(asks > begins.indexOf('t: "adopt"'), "once the tabs are there");
+  assert.match(body("askTools"), /noteTmux\(hostId, probe\.hasTmux\)/);
+});
