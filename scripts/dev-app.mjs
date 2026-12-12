@@ -155,7 +155,9 @@ export async function startUi({ port, dir }) {
   });
   // Rejects when the port is taken: whoever has it is not asked for anything.
   await server.listen();
-  return server;
+  // Vite waits for ever when it is closed while it looks through the first
+  // modules of a page. Whoever closes this goes on, and ends soon after.
+  return { httpServer: server.httpServer, close: () => Promise.race([server.close(), pause(2000)]) };
 }
 
 const commandOf = (pid) => spawnSync("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();

@@ -179,4 +179,14 @@ describe("the server of the dev app's page", () => {
     }
     await assert.rejects(devApp.startUi({ port: at, dir }), /already in use/, "it takes nobody else's port for its own");
   });
+
+  test("closes also in the middle of the first load of the page", async (t) => {
+    const dir = directory(t);
+    devApp.createProfile(dir);
+    const ui = await devApp.startUi({ port, dir });
+    // The launcher deletes the directory, with the token in it, after this.
+    await get((ui.httpServer.address() as { port: number }).port, "/src/main.tsx");
+    const late = new Promise((resolve) => setTimeout(resolve, 10_000, "never"));
+    assert.notEqual(await Promise.race([ui.close(), late]), "never");
+  });
 });
