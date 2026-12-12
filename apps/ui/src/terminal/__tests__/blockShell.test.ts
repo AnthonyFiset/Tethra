@@ -16,6 +16,7 @@ import {
   sessionHasRunningCommand,
   sessionRunsScreenCommand,
   sessionScreenApp,
+  sessionWantsRawInput,
   setBlockRerunHandler,
 } from "../blocks";
 import {
@@ -755,6 +756,44 @@ test("Re-run inserts a command only where the shell is at a prompt and would not
   assert.equal(rerunBlock(busy.sessionId, id), false);
   assert.equal(lastBlockCommand(busy.sessionId), undefined);
   assert.deepEqual(inserted, ["ls", LOOP, "false"]);
+});
+
+test("while a shell on another machine runs the commands before it keep their headers", async (t) => {
+  for (const line of ["ssh web1", "sudo -E /usr/bin/mosh web1", "ssh -p 2222 deploy@web1"]) {
+    const replay = await open(t, "z24_failed_then_ok");
+    await replay.play();
+    const cursor = cursorRow(replay.terminal);
+    const before = replacedRows(replay.sessionId).slice(0, -1);
+    assert.equal(before.length, 3);
+    await replay.feed(`${line}\r\n\x1b]133;C;cmdline_url=${encodeURIComponent(line)};k=${RECORDING_KEY}\x07`);
+    await replay.feed("Last login: Mon\r\nroot@web1:~# ");
+
+    // Its own header stands on the row it was typed on; what the other
+    // machine shows is readable.
+    assert.deepEqual(replacedRows(replay.sessionId), [...before, ["header", cursor, cursor]], line);
+    assert.deepEqual(statusRails(replay.sessionId).at(-1), ["running", cursor, cursor], line);
+    // The keys are that shell's.
+    assert.equal(sessionWantsRawInput(replay.sessionId), true, line);
+
+    // A full-screen program over there takes the whole screen.
+    await replay.feed("\x1b[?1049h\x1b[H~ notes.txt");
+    assert.deepEqual(replacedRows(replay.sessionId), [], line);
+    assert.equal(sessionWantsRawInput(replay.sessionId), true, line);
+    await replay.feed("\x1b[?1049l");
+    assert.equal(replacedRows(replay.sessionId).length, 4, line);
+  }
+  // A full-screen program here hides them all, and reads every key too.
+  const replay = await open(t, "z24_failed_then_ok");
+  await replay.play();
+  assert.equal(sessionWantsRawInput(replay.sessionId), false);
+  await replay.feed(`vim x\r\n\x1b]133;C;cmdline_url=vim x;k=${RECORDING_KEY}\x07`);
+  assert.deepEqual(replacedRows(replay.sessionId), []);
+  assert.equal(sessionWantsRawInput(replay.sessionId), true);
+  // So does nothing else that merely runs.
+  const plain = await open(t, "z24_failed_then_ok");
+  await plain.play();
+  await plain.feed(`sleep 9\r\n\x1b]133;C;cmdline_url=sleep 9;k=${RECORDING_KEY}\x07`);
+  assert.equal(sessionWantsRawInput(plain.sessionId), false);
 });
 
 test("what the app knew of a pane before its first mark is replaced by that mark", async (t) => {

@@ -346,9 +346,8 @@ export function notifyTuiChange(sessionId: string): void {
 }
 
 /**
- * True while a full-screen program owns the session: Claude Code, Codex,
- * vim, htop… Block chrome must not paint and the prompt panel must get out
- * of the way — the terminal is the app's whole UI.
+ * Whether a full-screen program draws the session: Claude Code, Codex, vim,
+ * htop… Every cell is the program's then, and block chrome must not paint.
  *
  * Signals, any one suffices:
  * - xterm alternate buffer (plain vim/htop without tmux),
@@ -364,7 +363,7 @@ export function notifyTuiChange(sessionId: string): void {
  * for progress bars, and toggling the prompt panel on every build would be
  * a layout jump on ordinary commands.
  */
-export function sessionScreenApp(sessionId: string): boolean {
+export function sessionFullScreen(sessionId: string): boolean {
   const terminal = getTerminalInstance(sessionId);
   if (terminal?.buffer.active.type === "alternate") return true;
   if (trackers.get(sessionId)?.seed?.state === "tui") return true;
@@ -372,6 +371,22 @@ export function sessionScreenApp(sessionId: string): boolean {
   if (!tui) return false;
   if (tui.agentLaunched || tui.sync || tui.mouse) return true;
   return sessionRunsScreenCommand(sessionId);
+}
+
+/**
+ * Whether every key is for the program that runs: a full-screen program, or
+ * a shell on another machine. That shell has its own line editor, so a line
+ * cannot be composed in the prompt box for it. What it prints is output like
+ * any other: the commands that ran before it keep their headers.
+ */
+export function sessionWantsRawInput(sessionId: string): boolean {
+  return sessionFullScreen(sessionId) || sessionRunsRemoteShell(sessionId);
+}
+
+/** True while the prompt panel must get out of the way: the terminal is the
+ * whole UI then. */
+export function sessionScreenApp(sessionId: string): boolean {
+  return sessionWantsRawInput(sessionId);
 }
 
 function lineOf(marker: IMarker | null | undefined): number | null {
@@ -748,7 +763,7 @@ export function debugBlockState(sessionId: string): Record<string, unknown> {
   const snapshot = getBlockChromeSnapshot(sessionId);
   let chrome: BlockChrome[] = [];
   if (terminal && snapshot) {
-    chrome = planChrome(chromeViewOf(terminal, sessionScreenApp(sessionId)), snapshot);
+    chrome = planChrome(chromeViewOf(terminal, sessionFullScreen(sessionId)), snapshot);
   }
   const describe = (block: Block) => ({
     id: block.id,
@@ -1832,7 +1847,10 @@ const AGENT_COMMAND_RE = /^(claude|codex|gemini|agy|opencode|aider)(\s|$)/;
  * mux). Optional `sudo` prefix and an absolute path are tolerated.
  */
 const SCREEN_COMMAND_RE =
-  /^(?:sudo\s+(?:-\S+\s+)*)?(?:\S*\/)?(vim?|nvim|vimdiff|nano|pico|emacs|micro|helix|hx|less|more|most|man|htop|btop|top|atop|glances|nmon|iotop|iftop|nethogs|ranger|mc|lazygit|lazydocker|tig|k9s|tmux|screen|zellij|ssh|mosh|watch|journalctl|ncdu|cmus|mutt|neomutt|weechat|irssi|nvtop)(\s|$)/;
+  /^(?:sudo\s+(?:-\S+\s+)*)?(?:\S*\/)?(vim?|nvim|vimdiff|nano|pico|emacs|micro|helix|hx|less|more|most|man|htop|btop|top|atop|glances|nmon|iotop|iftop|nethogs|ranger|mc|lazygit|lazydocker|tig|k9s|tmux|screen|zellij|watch|journalctl|ncdu|cmus|mutt|neomutt|weechat|irssi|nvtop)(\s|$)/;
+
+/** Programs that run a shell on another machine. */
+const REMOTE_SHELL_RE = /^(?:sudo\s+(?:-\S+\s+)*)?(?:\S*\/)?(ssh|mosh)(\s|$)/;
 
 /**
  * The command that is running, as far as it is known: the shell's own text
@@ -1859,6 +1877,10 @@ function currentCommandText(sessionId: string): string {
 export function sessionRunsScreenCommand(sessionId: string): boolean {
   const cmd = currentCommandText(sessionId);
   return AGENT_COMMAND_RE.test(cmd) || SCREEN_COMMAND_RE.test(cmd);
+}
+
+function sessionRunsRemoteShell(sessionId: string): boolean {
+  return REMOTE_SHELL_RE.test(currentCommandText(sessionId));
 }
 
 /**

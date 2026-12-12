@@ -1,7 +1,7 @@
 import type { Terminal } from "@xterm/xterm";
 import { getTerminalBlocksUi } from "../lib/prefs";
 import type { BlockChromeSnapshot, BlockChromeEntry } from "./blocks";
-import { getBlockChromeSnapshot, sessionScreenApp } from "./blocks";
+import { getBlockChromeSnapshot, sessionFullScreen } from "./blocks";
 import { focusButton, focusedButton, pressFocusedButton } from "./blockKeys";
 import { requestBlockMenu, runBlockAction } from "./blockMenuBridge";
 import {
@@ -215,7 +215,7 @@ function syncBlockOverlay(sessionId: string): void {
   // Which rows are replaced and where a rail runs is decided without the DOM
   // (blockModel.ts); this file only draws the answer. The plan is empty while
   // a full-screen program owns the session: the app owns every cell then.
-  const view = chromeViewOf(terminal, sessionScreenApp(sessionId));
+  const view = chromeViewOf(terminal, sessionFullScreen(sessionId));
   if (view.screenApp) return;
   root.style.setProperty("--block-row-h", `${measureCellHeight(terminal)}px`);
 
