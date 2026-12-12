@@ -201,6 +201,8 @@ mod probe {
         writes: AtomicUsize,
         /// Makes reading it panic.
         read_fails: AtomicBool,
+        /// Makes writing it fail, as when another app takes it over halfway.
+        write_fails: AtomicBool,
     }
 
     impl OwnClipboard {
@@ -220,6 +222,9 @@ mod probe {
 
         fn write(&self, text: &str) -> bool {
             self.writes.fetch_add(1, Ordering::SeqCst);
+            if self.write_fails.load(Ordering::SeqCst) {
+                return false;
+            }
             *self.text.lock().unwrap() = Some(text.to_string());
             true
         }
@@ -1633,6 +1638,18 @@ mod probe {
                 ),
             );
             desk.clipboard.set("secret");
+
+            // A copy the system does not carry out is not passed over in
+            // silence: the user would paste something else without knowing.
+            desk.clipboard.write_fails.store(true, Ordering::SeqCst);
+            desk.feed_all_off_main(busy, vec![b"\x1b]52;c;bmV3\x07".to_vec()]);
+            let told = desk.take_notices();
+            desk.clipboard.write_fails.store(false, Ordering::SeqCst);
+            self.check(
+                "osc52/write-fails",
+                told == [ClipboardNotice::WriteFailed { bytes: 3 }],
+                format!("a copy of 3 bytes that the system refused: the app was told {told:?}"),
+            );
 
             // An answer that fails holds up nothing: neither the replies that
             // wait for it nor those that come later.

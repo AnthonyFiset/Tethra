@@ -778,15 +778,19 @@ fn carry_out_clipboard_request(shared: &Arc<SessionShared>) {
         let request = shared.clipboard_queue.lock().start();
         match request {
             Some(ClipboardRequest::Copy(text)) => {
-                if shared.clipboard.write(&text) {
-                    shared.emit(NativeTerminalEvent::Clipboard {
-                        session_id: shared.session_id,
-                        notice: ClipboardNotice::Written {
-                            chars: text.encode_utf16().count(),
-                            bytes: text.len(),
-                        },
-                    });
-                }
+                let bytes = text.len();
+                let notice = if shared.clipboard.write(&text) {
+                    ClipboardNotice::Written {
+                        chars: text.encode_utf16().count(),
+                        bytes,
+                    }
+                } else {
+                    ClipboardNotice::WriteFailed { bytes }
+                };
+                shared.emit(NativeTerminalEvent::Clipboard {
+                    session_id: shared.session_id,
+                    notice,
+                });
             }
             Some(ClipboardRequest::Read(read)) => {
                 // Whatever becomes of the answer, the replies behind it are

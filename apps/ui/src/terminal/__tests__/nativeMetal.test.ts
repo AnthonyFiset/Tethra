@@ -440,6 +440,7 @@ test("what a program did with the clipboard is passed on to be shown", () => {
     { kind: "written", chars: 5, bytes: 5 },
     { kind: "writeRefused", bytes: 5 },
     { kind: "writeTooLarge", bytes: 10_000_000 },
+    { kind: "writeFailed", bytes: 5 },
     { kind: "read", bytes: 6 },
     { kind: "readTooLarge", bytes: 2_000_000 },
     { kind: "readRefused" },

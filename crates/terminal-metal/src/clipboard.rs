@@ -62,6 +62,8 @@ pub enum ClipboardNotice {
     WriteRefused { bytes: usize },
     /// A write was refused: it was larger than [`OSC52_MAX_BYTES`].
     WriteTooLarge { bytes: usize },
+    /// A write was allowed, but the system did not carry it out.
+    WriteFailed { bytes: usize },
     /// The clipboard was read.
     Read { bytes: usize },
     /// A read was answered with nothing: the clipboard held more than

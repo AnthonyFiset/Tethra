@@ -130,6 +130,8 @@ pub enum NativeClipboardNoticeDto {
     WriteRefused { bytes: usize },
     /// A write was refused: it was larger than 1 MiB.
     WriteTooLarge { bytes: usize },
+    /// A write was allowed, but the system did not carry it out.
+    WriteFailed { bytes: usize },
     /// The clipboard was read, which the setting allows.
     Read { bytes: usize },
     /// A read was answered with nothing: the clipboard held more than 1 MiB.
@@ -144,6 +146,7 @@ impl From<ClipboardNotice> for NativeClipboardNoticeDto {
             ClipboardNotice::Written { chars, bytes } => Self::Written { chars, bytes },
             ClipboardNotice::WriteRefused { bytes } => Self::WriteRefused { bytes },
             ClipboardNotice::WriteTooLarge { bytes } => Self::WriteTooLarge { bytes },
+            ClipboardNotice::WriteFailed { bytes } => Self::WriteFailed { bytes },
             ClipboardNotice::Read { bytes } => Self::Read { bytes },
             ClipboardNotice::ReadTooLarge { bytes } => Self::ReadTooLarge { bytes },
             ClipboardNotice::ReadRefused => Self::ReadRefused,
@@ -649,6 +652,10 @@ mod tests {
             (
                 ClipboardNotice::WriteTooLarge { bytes: 10_000_000 },
                 serde_json::json!({ "kind": "writeTooLarge", "bytes": 10_000_000 }),
+            ),
+            (
+                ClipboardNotice::WriteFailed { bytes: 4 },
+                serde_json::json!({ "kind": "writeFailed", "bytes": 4 }),
             ),
             (
                 ClipboardNotice::Read { bytes: 7 },

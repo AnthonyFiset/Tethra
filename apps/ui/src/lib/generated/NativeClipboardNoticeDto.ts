@@ -4,4 +4,4 @@
  * What a program in a native terminal did with the clipboard through OSC 52,
  * or tried to. It carries sizes and never the text.
  */
-export type NativeClipboardNoticeDto = { "kind": "written", chars: number, bytes: number, } | { "kind": "writeRefused", bytes: number, } | { "kind": "writeTooLarge", bytes: number, } | { "kind": "read", bytes: number, } | { "kind": "readTooLarge", bytes: number, } | { "kind": "readRefused" };
+export type NativeClipboardNoticeDto = { "kind": "written", chars: number, bytes: number, } | { "kind": "writeRefused", bytes: number, } | { "kind": "writeTooLarge", bytes: number, } | { "kind": "writeFailed", bytes: number, } | { "kind": "read", bytes: number, } | { "kind": "readTooLarge", bytes: number, } | { "kind": "readRefused" };
