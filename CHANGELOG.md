@@ -26,6 +26,7 @@
 - **Commands keep their status and buttons while `ssh` or `mosh` runs:** the ones before it lost them for as long as it did.
 - **The wheel over a command's header scrolls the terminal,** and the header's tooltip shows every line of a long command.
 - **Blocks are easier to tell apart:** a line stands between commands, and each header shows the directory, branch, duration and time in columns, at the terminal's font size. A failed command has its own sign and its exit status in words, not only a colour. In a narrow window what does not fit is left out whole and is in the tooltip.
+- **An empty row between commands:** each command stands apart from the one above it, in zsh and bash, unless your prompt brings a row of its own. "Space between commands" in Settings switches it off for new tabs.
 - **The header of a long command stays in view** while its output is scrolled, and one press goes back to its start. It can be switched off.
 - **Every command keeps its header** as long as its rows are in the scrollback. Only the last 80 had one.
 - **Headers stay on their own command in persistent tabs:** after the window changed its size or the tab was connected again, a header could stand on an older run of the same command. Where the app cannot tell, it shows none.
