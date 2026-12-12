@@ -258,11 +258,12 @@ async fn mux_marks_arrive_and_tmux_stays_invisible() {
     assert!(silence.contains("none"), "silence rings: {silence}");
 
     // The tab is UTF-8 even where the login has no locale: a tmux client
-    // that is not prints `_` for the last letter.
+    // that is not prints `_` for the accented letter. Only the letter is
+    // looked for: a mark that tmux passes on can land inside the word.
     pty.run("printf 'caf\\303\\251-%s\\n' $((40+3))", "-43")
         .await;
     assert!(
-        String::from_utf8_lossy(&pty.raw).contains("caf\u{e9}-43"),
+        String::from_utf8_lossy(&pty.raw).contains('\u{e9}'),
         "the tab is not UTF-8:\n{}",
         pty.all
     );

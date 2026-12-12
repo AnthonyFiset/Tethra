@@ -36,8 +36,12 @@ use ssh_client_core::terminal::{
 pub const COLS: u16 = 100;
 pub const ROWS: u16 = 24;
 
-/// How long a prompt may take before the test gives up.
-const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long something that must happen may take before the test gives up: a
+/// prompt, a key that comes back, a state of tmux. Only a test that fails
+/// waits this long. A busy machine needs some of it: the hooks run git at a
+/// prompt, and the first git in a new TMPDIR, as every lab has, makes macOS
+/// look for the tool behind its stub, which has taken 6 s.
+pub const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Label of the lab's tmux socket. Together with a private `TMUX_TMPDIR` it
 /// keeps every lab on a server of its own; it is never the app's `tethra`.
@@ -614,7 +618,7 @@ impl Lab {
                 _dir: dir,
                 _serial: serial,
             };
-            if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PROMPT_TIMEOUT) {
+            if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PATIENCE) {
                 panic!("{} never reached its first prompt: {problem}", shell.name());
             }
             return Some(lab);
@@ -700,12 +704,12 @@ impl Lab {
         };
         match earlier {
             Earlier::HostTab => {
-                if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PROMPT_TIMEOUT) {
+                if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PATIENCE) {
                     panic!("the earlier tab never reached its first prompt: {problem}");
                 }
             }
             Earlier::ProjectTab => assert!(
-                lab.wait_until(PROMPT_TIMEOUT, |lab| attached(lab, "1")),
+                lab.wait_until(PATIENCE, |lab| attached(lab, "1")),
                 "the earlier tab never attached"
             ),
         }
@@ -738,7 +742,7 @@ impl Lab {
                 let started = Instant::now();
                 while !attached(&lab, "2") {
                     assert!(
-                        started.elapsed() < PROMPT_TIMEOUT,
+                        started.elapsed() < PATIENCE,
                         "the tab never attached to the session of the earlier one; received:\n{}",
                         show(lab.terminal().heard_since(0))
                     );
@@ -746,7 +750,7 @@ impl Lab {
                 }
             }
             Earlier::ProjectTab => {
-                if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PROMPT_TIMEOUT) {
+                if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PATIENCE) {
                     panic!("{} never reached its first prompt: {problem}", shell.name());
                 }
             }
@@ -769,7 +773,7 @@ impl Lab {
 
     /// Type a line, press Enter and wait for the next prompt.
     pub fn run_line(&mut self, line: &str) -> Turn {
-        self.try_run_line(line, PROMPT_TIMEOUT)
+        self.try_run_line(line, PATIENCE)
             .unwrap_or_else(|problem| panic!("`{line}` in {}: {problem}", self.shell.name()))
     }
 
@@ -800,7 +804,7 @@ impl Lab {
     /// Wait for the next prompt after keys sent with [`Lab::type_keys`],
     /// which returned `from`.
     pub fn prompt_after(&mut self, from: usize) -> Turn {
-        self.wait_for_prompt(from, Instant::now(), PROMPT_TIMEOUT)
+        self.wait_for_prompt(from, Instant::now(), PATIENCE)
             .unwrap_or_else(|problem| panic!("{}: {problem}", self.shell.name()))
     }
 
@@ -1019,7 +1023,7 @@ impl Lab {
         let started = Instant::now();
         while self.pane_of(SESSION, ready) != "1" {
             assert!(
-                started.elapsed() < PROMPT_TIMEOUT,
+                started.elapsed() < PATIENCE,
                 "the pane elsewhere never reached {ready}"
             );
             std::thread::sleep(POLL);

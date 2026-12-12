@@ -18,8 +18,8 @@ use ssh_client_core::terminal::{
     BlockEvent, Osc133Parser, TMUX_INTEGRATION_VERSION, ssh_persistent_wrapper_command,
 };
 use support::{
-    COLS, Earlier, Hooks, Lab, Place, ROWS, ResetRules, Setup, Shell, bells, check_prompt_reset,
-    find, show,
+    COLS, Earlier, Hooks, Lab, PATIENCE, Place, ROWS, ResetRules, Setup, Shell, bells,
+    check_prompt_reset, find, show,
 };
 
 // ---------------------------------------------------------------------------
@@ -152,7 +152,7 @@ fn tmux_server_of_a_lab_ends_with_its_terminal() {
         lab.run_line("echo still-here");
         lab.close_terminal();
         assert!(
-            lab.tmux_server_ends_within(Duration::from_secs(5)),
+            lab.tmux_server_ends_within(PATIENCE),
             "the tmux server outlived the terminals of the lab {setup:?}"
         );
     }
@@ -168,7 +168,7 @@ fn program_reads(lab: &mut Lab, keys: &[u8], shown: &str) -> bool {
     let from = lab.type_keys(b"show-keys\r");
     let ready = |bytes: &[u8]| find(bytes, b"ready").is_some();
     assert!(
-        lab.terminal().hears(from, Duration::from_secs(10), ready),
+        lab.terminal().hears(from, PATIENCE, ready),
         "show-keys never started:\n{}",
         show(lab.terminal().heard_since(from))
     );
@@ -180,7 +180,7 @@ fn program_reads(lab: &mut Lab, keys: &[u8], shown: &str) -> bool {
             .count()
             >= 2
     };
-    let came_back = lab.terminal().hears(typed, Duration::from_secs(3), twice);
+    let came_back = lab.terminal().hears(typed, PATIENCE, twice);
     if came_back {
         // End of input ends the program; the prompt returns.
         lab.type_keys(b"\x04");
@@ -756,7 +756,7 @@ fn alternate_screen_of_a_pane_the_shell_is_not_in_is_left_alone() {
         };
         // A full-screen program in a pane elsewhere; it ends by itself.
         let Some(pane) = lab.pane_elsewhere(
-            "printf '\\033[?1049h'; exec /bin/sleep 30",
+            "printf '\\033[?1049h'; exec /bin/sleep 120",
             "#{alternate_on}",
         ) else {
             return;
@@ -799,12 +799,12 @@ fn a_shell_in_no_pane_sends_its_marks_bare() {
             let Some(mut lab) = Lab::start(shell, Place::Direct) else {
                 continue;
             };
-            let Some(pane) = lab.pane_elsewhere("exec /bin/sleep 60", "1") else {
+            let Some(pane) = lab.pane_elsewhere("exec /bin/sleep 120", "1") else {
                 return;
             };
             if !server_runs {
                 lab.tmux(&["kill-server"]);
-                assert!(lab.tmux_server_ends_within(Duration::from_secs(10)));
+                assert!(lab.tmux_server_ends_within(PATIENCE));
             }
             let variables = format!("TMUX='{}' TMUX_PANE='{}'", pane.tmux, pane.id);
             let what = format!("{shell:?}, server runs: {server_runs}");
@@ -858,7 +858,7 @@ fn a_shell_asks_tmux_once_which_pane_it_is_in() {
             let variables = match place {
                 Place::Tmux => String::new(),
                 Place::Direct => {
-                    let Some(pane) = lab.pane_elsewhere("exec /bin/sleep 60", "1") else {
+                    let Some(pane) = lab.pane_elsewhere("exec /bin/sleep 120", "1") else {
                         return;
                     };
                     format!("TMUX='{}' TMUX_PANE='{}'", pane.tmux, pane.id)
@@ -1316,7 +1316,6 @@ fn alert_file(lab: &Lab, session: &str) -> Option<String> {
 /// started, tmux must run the hook that leaves a note for the app.
 #[test]
 fn program_bell_still_reaches_the_client() {
-    const LIMIT: Duration = Duration::from_secs(5);
     const SETTLE: Duration = Duration::from_millis(300);
     let rang = |bytes: &[u8]| bells(bytes) > 0;
     for shell in Shell::ALL {
@@ -1327,7 +1326,7 @@ fn program_bell_still_reaches_the_client() {
         let from = lab.terminal().position();
         lab.run_line("printf '\\a'");
         assert!(
-            lab.terminal().hears(from, LIMIT, rang),
+            lab.terminal().hears(from, PATIENCE, rang),
             "{shell:?}: the bell did not reach the tab's terminal"
         );
         lab.terminal().listen(SETTLE);
@@ -1346,22 +1345,22 @@ fn program_bell_still_reaches_the_client() {
         let project_from = lab.earlier_tab().position();
         lab.run_line("printf '\\a'");
         assert!(
-            lab.terminal().hears(from, LIMIT, rang),
+            lab.terminal().hears(from, PATIENCE, rang),
             "{shell:?}: the bell did not reach the tab's terminal on a project tab's server"
         );
         assert!(
-            lab.wait_until(LIMIT, |lab| alert_file(lab, "lab").as_deref()
+            lab.wait_until(PATIENCE, |lab| alert_file(lab, "lab").as_deref()
                 == Some("bell")),
             "{shell:?}: no note for the app about the bell in the tab's session"
         );
         // The agent in the project tab rings when it reads a line.
         lab.tmux(&["send-keys", "-t", project, "Enter"]);
         assert!(
-            lab.earlier_tab().hears(project_from, LIMIT, rang),
+            lab.earlier_tab().hears(project_from, PATIENCE, rang),
             "{shell:?}: the agent's bell did not reach the project tab's terminal"
         );
         assert!(
-            lab.wait_until(LIMIT, |lab| alert_file(lab, project).as_deref()
+            lab.wait_until(PATIENCE, |lab| alert_file(lab, project).as_deref()
                 == Some("bell")),
             "{shell:?}: no note for the app about the agent's bell"
         );
@@ -1399,10 +1398,10 @@ fn server_option(lab: &Lab, name: &str) -> String {
 }
 
 /// A new server makes two of its settings from jobs in the background: they
-/// land a moment after it starts. Give them that moment, and no more than a
-/// few seconds, before looking at the server or typing at it.
+/// land a moment after it starts. Give them that moment before looking at
+/// the server or typing at it.
 fn wait_for_server_jobs(lab: &Lab) {
-    lab.wait_until(Duration::from_secs(5), |lab| {
+    lab.wait_until(PATIENCE, |lab| {
         server_option(lab, "prefix") == "None" && server_option(lab, "extended-keys") == "on"
     });
 }
@@ -1571,6 +1570,18 @@ fn where_tmux_keeps_its_prefix_ctrl_b_twice_reaches_the_program() {
     }
 }
 
+/// Whether a letter outside ASCII that a program prints arrives in the tab's
+/// terminal. The typed line spells it in octal, so its bytes can only come
+/// from the output. Only the letter is looked for: tmux passes the marks of
+/// the next prompt on at once, and they can land inside the printed word.
+fn shows_an_accent(lab: &mut Lab) -> bool {
+    let from = lab.terminal().position();
+    lab.run_line("printf 'caf\\303\\251-ok\\n'");
+    lab.terminal().hears(from, PATIENCE, |bytes| {
+        find(bytes, "\u{e9}".as_bytes()).is_some()
+    })
+}
+
 /// The app's terminal is UTF-8 whatever the host says. A host without a
 /// locale made the tmux client treat it as ASCII and print `_` for every
 /// other character.
@@ -1586,9 +1597,7 @@ fn utf8_without_a_locale() {
                 return;
             };
             let from = lab.terminal().position();
-            lab.run_line("printf 'caf\\303\\251-ok\\n'");
-            let accent = |bytes: &[u8]| find(bytes, "caf\u{e9}-ok".as_bytes()).is_some();
-            if !lab.terminal().hears(from, Duration::from_secs(3), accent) {
+            if !shows_an_accent(&mut lab) {
                 problems.push(format!(
                     "{shell:?}, server before the tab {earlier:?}: the terminal received\n{}",
                     show(lab.terminal().heard_since(from))
@@ -1608,7 +1617,6 @@ fn utf8_without_a_locale() {
 #[test]
 fn silence_sends_no_bell() {
     const QUIET: Duration = Duration::from_millis(2500);
-    const LIMIT: Duration = Duration::from_secs(10);
     let Some(shell) = Shell::ALL
         .into_iter()
         .find(|&shell| Lab::start(shell, Place::Direct).is_some())
@@ -1674,18 +1682,19 @@ fn silence_sends_no_bell() {
             ])
         };
         assert!(
-            lab.wait_until(LIMIT, |lab| flag(lab).trim() == "1"),
+            lab.wait_until(PATIENCE, |lab| flag(lab).trim() == "1"),
             "server before the tab {earlier:?}: the silence flag of a session in the background was never raised"
         );
         // The clock ran all that time: once silence may ring, it does.
         lab.tmux(&["set", "-g", "silence-action", "any"]);
         assert!(
-            lab.terminal().hears(from, LIMIT, |bytes| bells(bytes) > 0),
+            lab.terminal()
+                .hears(from, PATIENCE, |bytes| bells(bytes) > 0),
             "server before the tab {earlier:?}: no bell even with silence-action any, so the quiet above proves nothing"
         );
         if earlier.is_some() {
             assert!(
-                lab.wait_until(LIMIT, |lab| !noted(lab).is_empty()),
+                lab.wait_until(PATIENCE, |lab| !noted(lab).is_empty()),
                 "no note even with silence-action any, so the missing note above proves nothing"
             );
         }
