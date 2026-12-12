@@ -434,6 +434,13 @@ async function main() {
 
 let code = 2;
 const ours = !options.has("--running");
+// The app is no child of this process, and would stay up without it.
+for (const [signal, number] of [["SIGINT", 2], ["SIGTERM", 15]]) {
+  process.once(signal, () => {
+    if (ours) devApp("down");
+    process.exit(128 + number);
+  });
+}
 try {
   // `up` cleans up after itself, and does not touch an app that is up already.
   if (ours && devApp("up") !== 0) process.exit(2);
