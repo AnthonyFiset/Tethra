@@ -86,9 +86,10 @@ export function plainBehind({ text, caret }: LineAt): string | null {
 
 /**
  * Where the terminal may show one character of the line as several: a tab as up
- * to eight blanks, a control character as `^A`, one without a shape as `<200b>`.
+ * to eight blanks, a control character as `^A`, one without a shape as `<200b>`,
+ * and a byte that is no character in the shell's locale as `\303`.
  */
-const DRAWN_AS_SEVERAL = / {2,}|\^[@-_?]|<[0-9a-fA-F]{2,8}>/g;
+const DRAWN_AS_SEVERAL = / {2,}|\^[@-_?]|<[0-9a-fA-F]{2,8}>|\\[0-7]{3}/g;
 
 export interface Steps {
   /** It takes this many keys, or more. */

@@ -383,6 +383,20 @@ test("a tab takes one key, and the terminal shows blanks", async (t) => {
   (await typed.settle()).has("a b", 2);
 });
 
+test("a byte that the shell shows as a number takes one key", async (t) => {
+  // Where the shell does not know the characters of a file's name.
+  const box = await Box.open(t, "ls z");
+  box.shell.text.push("\\303", "\\251", "a");
+  box.shell.caret = 7;
+  await box.write(box.shell.draw());
+  box.wait(400);
+  box.shows("ls z\\303\\251a", 13);
+  assert.equal(box.put(3, 13, "src"), true);
+  box.do({ kind: "submit", bytes: "\r" });
+  await box.settle();
+  assert.deepEqual([box.shell.ran, box.gaveUp], [["ls src"], []]);
+});
+
 test("a blank at the end of a row in front of a wide character is not lost", async (t) => {
   const front = "x".repeat(COLS - PROMPT.length - 1);
   // Typed there, or none was and the terminal leaves the column empty.

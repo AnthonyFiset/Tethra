@@ -53,6 +53,8 @@ test("as many keys as it certainly takes, and whether that is enough", () => {
     // What cannot be shown is shown as something else.
     ["a^Cb", 0, 4, 3, false],
     ["a<0301>b", 0, 8, 3, false],
+    ["z\\303\\251a", 0, 10, 4, false],
+    ["\\n \\30", 0, 6, 6, true],
     ["a<b> c", 0, 6, 6, true],
     ["a < b", 0, 5, 5, true],
   ];
