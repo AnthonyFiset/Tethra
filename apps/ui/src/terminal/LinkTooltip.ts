@@ -59,7 +59,8 @@ const BOX =
 
 const MONO = "font-mono [font-variant-ligatures:none]";
 
-const LINE: Record<TooltipLine["kind"], string> = {
+/** How each kind of line looks. */
+export const TOOLTIP_LINE: Record<TooltipLine["kind"], string> = {
   host: `${MONO} break-all`,
   rest: `${MONO} truncate text-fg-muted`,
   // In logical order, left to right, whatever the script.
@@ -76,8 +77,8 @@ function element(tag: string, className: string, text?: string): HTMLElement {
 }
 
 function lineElement({ kind, text }: TooltipLine): HTMLElement {
-  if (kind !== "warning") return element("div", LINE[kind], text);
-  const line = element("div", LINE.warning);
+  if (kind !== "warning") return element("div", TOOLTIP_LINE[kind], text);
+  const line = element("div", TOOLTIP_LINE.warning);
   const mark = element("span", "flex h-[1.4em] shrink-0 items-center");
   mark.append(element("span", "size-1.5 rounded-full bg-warning"));
   line.append(mark, element("span", "min-w-0 wrap-anywhere", text));

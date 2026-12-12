@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { placeMenu, terminalMenuGroups, type TerminalMenuActions } from "../TerminalMenu";
+import { menuKeyTarget, placeMenu, terminalMenuGroups, type TerminalMenuActions } from "../TerminalMenu";
 
 const noop = (): void => undefined;
 
@@ -76,4 +76,14 @@ test("the menu stays inside the window, whatever its height", () => {
   assert.deepEqual(placeMenu({ x: 100, y: 200 }, size, { width: 1000, height: 400 }), { left: 100, top: 62 });
   // A window smaller than the menu: the first lines are on screen.
   assert.deepEqual(placeMenu({ x: 5, y: 60 }, size, { width: 150, height: 200 }), { left: 8, top: 8 });
+});
+
+test("the arrows go round the lines, and other keys are left alone", () => {
+  const go = (key: string, at: number): number | undefined => menuKeyTarget(key, at, 3);
+  assert.deepEqual([go("ArrowDown", 0), go("ArrowDown", 2), go("ArrowUp", 0), go("ArrowUp", 2)], [1, 0, 2, 1]);
+  // No line has the keyboard yet.
+  assert.deepEqual([go("ArrowDown", -1), go("ArrowUp", -1)], [0, 2]);
+  assert.deepEqual([go("Home", 2), go("End", 0)], [0, 2]);
+  assert.equal(go("a", 0), undefined);
+  assert.equal(menuKeyTarget("ArrowDown", -1, 0), undefined);
 });

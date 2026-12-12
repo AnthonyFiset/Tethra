@@ -9,13 +9,15 @@
  * follows a link.
  */
 
+import type { ILinkProvider, Terminal } from "@xterm/xterm";
+
 import { detectChromeStyle } from "../lib/chrome";
 import { openExternal, writeClipboardText } from "../lib/ipc";
 import { getPref } from "../lib/prefs";
 import { createLinkTooltip } from "./LinkTooltip";
 import type { FeatureContext } from "./features";
 import { pushNotice } from "./notices";
-import { copyOnlyNotice, linkTooltipLines, signsIn } from "./pure/linkMessages";
+import { copyOnlyNotice, linkTooltipLines, signsIn, type TooltipLine } from "./pure/linkMessages";
 import {
   classifyTarget,
   otherHostShown,
@@ -193,6 +195,97 @@ export function linkActions(
       verdict.kind === "open" ? () => openTerminalLink(target, { sessionId, source }) : undefined,
     copyLink: () => void copyLinkAddress(link, sessionId),
   };
+}
+
+// ------------------------------------------------------------ the keyboard
+
+/** A link on screen, found without the pointer. */
+export interface NearbyLink {
+  link: HoveredLink;
+  /** What the pointer would be told about it, but for how to follow it. */
+  about: TooltipLine[];
+  /** Where it begins, or the top left where that is off screen: the row and column, from 0. */
+  row: number;
+  column: number;
+}
+
+/** Links of a line as the pointer would find them; `y` counts the buffer's lines from 1. */
+function linksOnLine(terminal: Terminal, y: number): Array<TerminalLink & { range: CellRange }> {
+  // Hyperlinks come from a provider of xterm's own, which it keeps with the
+  // others. Where that list has gone, the addresses in the text are left.
+  const core = (
+    terminal as unknown as {
+      _core?: { _linkProviderService?: { linkProviders?: readonly ILinkProvider[] } };
+    }
+  )._core;
+  const found: Array<TerminalLink & { range: CellRange }> = [];
+  for (const provider of core?._linkProviderService?.linkProviders?.slice(0, 1) ?? []) {
+    provider.provideLinks(y, (links) => {
+      for (const { text, range } of links ?? []) found.push({ source: "osc8", target: text, range });
+    });
+  }
+  const none = { activate: () => undefined };
+  for (const { text, range } of provideLinksFor(terminal, y, none) ?? []) {
+    found.push({ source: "detected", target: text, range });
+  }
+  return found;
+}
+
+/**
+ * The link on screen that is nearest to the selection, or to the cursor when
+ * nothing is selected. Rows count first; of two as near, the upper one is
+ * taken, because output stands above the prompt.
+ */
+export function findNearbyLink(sessionId: string): NearbyLink | undefined {
+  const terminal = ports.get(sessionId)?.ctx.terminal;
+  if (!terminal) return undefined;
+  const { viewportY, baseY, cursorX, cursorY } = terminal.buffer.active;
+  const selected = terminal.getSelectionPosition()?.start;
+  const anchor = selected ?? { x: cursorX, y: baseY + cursorY };
+  const row = Math.min(terminal.rows - 1, Math.max(0, anchor.y - viewportY));
+  for (let distance = 0; distance < terminal.rows; distance++) {
+    for (const at of distance === 0 ? [row] : [row - distance, row + distance]) {
+      if (at < 0 || at >= terminal.rows) continue;
+      const y = viewportY + at + 1;
+      // How many cells lie between the anchor's column and the link on this row.
+      const away = ({ start, end }: CellRange): number => {
+        const from = start.y === y ? start.x - 1 : 0;
+        const to = end.y === y ? end.x - 1 : terminal.cols - 1;
+        return Math.max(from - anchor.x, anchor.x - to, 0);
+      };
+      // Sorting keeps a hyperlink ahead of an address in its own text, as the pointer does.
+      const [nearest] = linksOnLine(terminal, y).sort((a, b) => away(a.range) - away(b.range));
+      if (!nearest) continue;
+      const { source, target, range } = nearest;
+      const verdict = classifyTarget(target);
+      const firstRow = range.start.y - 1 - viewportY;
+      return {
+        link: { source, target, verdict },
+        about: linkTooltipLines({
+          verdict,
+          shownHost:
+            verdict.kind === "open" ? otherHostShown(terminal, range, verdict.host) : undefined,
+          gesture: "",
+        }).filter(({ kind }) => kind !== "hint"),
+        row: Math.max(0, firstRow),
+        column: firstRow < 0 ? 0 : range.start.x - 1,
+      };
+    }
+  }
+  return undefined;
+}
+
+/** Whether a key press asks for the link nearest to the cursor: Cmd+Shift+O, or Ctrl+Shift+O elsewhere. */
+export function isLinkKey(event: KeyboardEvent): boolean {
+  if (event.code !== "KeyO" || !event.shiftKey || event.altKey) return false;
+  return detectChromeStyle() === "mac"
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
+}
+
+/** That key, as a menu shows it. */
+export function linkKeyLabel(): string {
+  return detectChromeStyle() === "mac" ? "⇧⌘O" : "Ctrl+Shift+O";
 }
 
 // ------------------------------------------------------------ the pointer
