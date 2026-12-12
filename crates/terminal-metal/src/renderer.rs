@@ -1584,16 +1584,23 @@ mod tests {
                 let frame = engine.snapshot(focused, true);
                 let w = (pad_x * 2.0 + m.width_px * 6.0) as u32;
                 let px = render_offscreen(&mut r, &frame, w, (pad_y * 2.0 + m.height_px) as u32);
-                // The last row of the cell: no character reaches down there.
-                let y = (pad_y + m.height_px) as usize - 1;
                 let color = frame.cursor_color.to_rgb8();
-                let drawn = (0..w as usize).filter(|x| {
-                    let at = (y * w as usize + x) * 4;
-                    px[at..at + 3] == [color[2], color[1], color[0]]
-                });
-                let drawn: Vec<usize> = drawn.collect();
-                assert_eq!(drawn.first(), Some(&(pad_x as usize)));
-                assert_eq!(drawn.len() as f32, m.width_px * columns, "{text} {focused}");
+                // The first and the last row of the cell: no character reaches
+                // that far.
+                let (top, bottom) = (pad_y as usize, (pad_y + m.height_px) as usize - 1);
+                for y in [top, bottom] {
+                    let drawn = (0..w as usize).filter(|x| {
+                        let at = (y * w as usize + x) * 4;
+                        px[at..at + 3] == [color[2], color[1], color[0]]
+                    });
+                    let drawn: Vec<usize> = drawn.collect();
+                    if shape == CursorStylePref::Underline && y == top {
+                        assert!(drawn.is_empty());
+                        continue;
+                    }
+                    assert_eq!(drawn.first(), Some(&(pad_x as usize)));
+                    assert_eq!(drawn.len() as f32, m.width_px * columns, "{text} {shape:?}");
+                }
             }
         }
     }
