@@ -586,6 +586,20 @@ test("a composition keeps its keys", () => {
   );
 });
 
+test("the key that ends a composition does nothing to the shell's line", () => {
+  // WebKit does not call it part of one. Only the key code says that the input
+  // method had it.
+  for (const chord of ["Enter", "Escape", "Tab", "Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown", "shift+Enter"]) {
+    for (const ctx of [MAC, APP_CURSOR, PC]) {
+      assert.deepEqual(resolveKey(press(chord, undefined, 229), ctx), none, chord);
+      assert.notDeepEqual(resolveKey(press(chord), ctx), none, `${chord} by itself`);
+    }
+  }
+  // An input method that has nothing to offer hands on what is typed.
+  assert.deepEqual(resolveKey(press("a", "a", 229), MAC), text("a"));
+  assert.deepEqual(resolveKey(press("Backspace", undefined, 229), MAC), send("\x7f"));
+});
+
 test("keys that are not for typing are left alone", () => {
   for (const ctx of [MAC, PC, KNOWS_KEYS]) {
     for (const name of ["Shift", "Control", "Option", "Command", "CapsLock", "Clear"]) {

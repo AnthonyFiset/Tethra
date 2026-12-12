@@ -148,12 +148,38 @@ const KEY_CODES: ReadonlyMap<string, number> = new Map([
   ["Quote", 222],
 ]);
 
+/** The key code of a key that an input method has had. */
+const TAKEN = 229;
+
+/**
+ * Keys an input method takes for what it has on offer: Enter accepts it,
+ * Escape drops it, the others choose. WebKit ends the composition first, so
+ * the event does not say that the key is part of one. The shell would run the
+ * line on that Enter, and on that Escape take the next letter for a command.
+ * When the input method has nothing on offer it leaves these keys alone, and
+ * they come with their own key codes.
+ */
+const CHOOSES: ReadonlySet<string> = new Set([
+  "Enter",
+  "Escape",
+  "Tab",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
+
 /** What `event` does at the prompt. */
 export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   // A key pressed during a composition belongs to it. One that waits for its
   // letter has only begun one by now: where Option is Meta, it is a chord like
   // any other.
   if (event.isComposing && event.key !== "Dead") return NONE;
+  if (event.keyCode === TAKEN && CHOOSES.has(event.key)) return NONE;
 
   if (event.metaKey) return commandKey(event, ctx);
   const named = namedKey(event, ctx);
