@@ -30,6 +30,7 @@ import {
   registerNativeMetalSession,
   resolveTerminalEngine,
   setNativeClipboardNoticeHandler,
+  setNativeInputErrorHandler,
   setNativeMetalSafetyPrefsSource,
   setNativePasteConfirm,
   shouldUseNativeMetal,
@@ -487,6 +488,35 @@ test("the engine is told to ask about several lines unless that is switched off"
   });
   assert.equal(currentNativeTerminalConfig().confirmMultilinePaste, true);
   setNativeMetalSafetyPrefsSource(null);
+});
+
+// ------------------------------------------------------------- lost input
+
+test("input that did not reach the PTY is passed on to be shown", (t) => {
+  const id = pasteSession("input-1");
+  const lost = { kind: "inputError", sessionId: id, message: "the PTY is gone" } as const;
+  const logged = t.mock.method(console, "warn", (..._said: unknown[]) => undefined);
+
+  // With nothing named to show it, it is not dropped without a word.
+  setNativeInputErrorHandler(null);
+  handleNativeTerminalEvent(lost);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.ok(logged.mock.calls[0]!.arguments.includes("the PTY is gone"));
+
+  const shown: Array<[string, string]> = [];
+  setNativeInputErrorHandler((sessionId, message) => shown.push([sessionId, message]));
+  handleNativeTerminalEvent(lost);
+  // Every window hears it, and the one that shows the session tells the user.
+  handleNativeTerminalEvent({ ...lost, sessionId: "input-elsewhere" });
+  assert.deepEqual(shown, [[id, "the PTY is gone"]]);
+  assert.equal(logged.mock.callCount(), 1);
+
+  // A message that cannot be shown does not stop the events behind it.
+  setNativeInputErrorHandler(() => {
+    throw new Error("the message could not be shown");
+  });
+  handleNativeTerminalEvent(lost);
+  setNativeInputErrorHandler(null);
 });
 
 // -------------------------------------------------------------- clipboard

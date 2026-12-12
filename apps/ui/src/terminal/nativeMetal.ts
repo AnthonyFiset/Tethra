@@ -28,6 +28,7 @@ import {
   onNativeTerminalEvent,
   type NativeClipboardEvent,
   type NativeClipboardNotice,
+  type NativeInputErrorEvent,
   type NativeOsc52Policy,
   type NativePasteOutcome,
   type NativePasteReason,
@@ -162,6 +163,41 @@ function noteNativeClipboardUse(
     clipboardNoticeHandler?.(sessionId, notice);
   } catch {
     // A notice that cannot be shown must not stop the events behind it.
+  }
+}
+
+/** Tells the user why what they typed or pasted did not reach the program. */
+export type NativeInputErrorHandler = (
+  sessionId: string,
+  message: string,
+) => void;
+
+let inputErrorHandler: NativeInputErrorHandler | null = null;
+
+/**
+ * Names what tells the user that input for a native terminal was lost. It is
+ * called once, and again only when input has got through in between. Null
+ * takes it away again.
+ */
+export function setNativeInputErrorHandler(
+  handler: NativeInputErrorHandler | null,
+): void {
+  inputErrorHandler = handler;
+}
+
+/**
+ * The one place the loss of input is passed on to be shown. While nothing is
+ * named to show it, it goes to the log.
+ */
+function noteNativeInputError(sessionId: string, message: string): void {
+  if (!inputErrorHandler) {
+    console.warn("[tethra:metal] terminal input was lost", message);
+    return;
+  }
+  try {
+    inputErrorHandler(sessionId, message);
+  } catch {
+    // A message that cannot be shown must not stop the events behind it.
   }
 }
 
@@ -626,7 +662,7 @@ function measureRect(
 
 /** Acts on one event from the native engine. */
 export function handleNativeTerminalEvent(
-  event: NativeTerminalUiEvent | NativeClipboardEvent,
+  event: NativeTerminalUiEvent | NativeClipboardEvent | NativeInputErrorEvent,
 ): void {
   const rec = nativeSessions.get(event.sessionId);
   switch (event.kind) {
@@ -678,6 +714,9 @@ export function handleNativeTerminalEvent(
       // Every window hears every event: the one that shows the session
       // tells the user.
       if (rec) noteNativeClipboardUse(event.sessionId, event.notice);
+      break;
+    case "inputError":
+      if (rec) noteNativeInputError(event.sessionId, event.message);
       break;
   }
 }

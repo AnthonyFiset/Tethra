@@ -2063,6 +2063,12 @@ export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
   return mockNativeInputWritten.answers.shift()?.() ?? Promise.resolve();
 }
 
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
+
 export type NativeOsc52Policy = "off" | "write" | "readWrite";
 export type NativeClipboardNotice =
   import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
