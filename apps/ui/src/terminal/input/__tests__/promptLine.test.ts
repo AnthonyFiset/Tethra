@@ -539,6 +539,27 @@ test("what stands behind the cursor is the user's only if the cursor was moved",
   assert.deepEqual(empty.enter().names, ["l"]);
 });
 
+test("a cursor that goes into a line it stood at the end of leaves the line as it is", () => {
+  const box = new Box();
+  box.type("ls -la").shows("ls -la");
+  box.key(LEFT).key(LEFT).shows("ls -la", "la");
+  // tmux draws the row again, and is seen before it puts the cursor back.
+  box.wait(3000).shows("ls -la").shows("ls -la", "la");
+  assert.deepEqual(box.line.shown, { text: "ls -la", caret: 4 });
+  assert.deepEqual(box.enter().names, ["ls -la"]);
+
+  // The same without any key: the shell moves its cursor when it wants to.
+  const other = new Box();
+  other.type("cp a b").shows("cp a b").wait(3000).shows("cp a b", " a b");
+  assert.deepEqual(other.enter().names, ["cp a b"]);
+
+  // And with a suggestion behind it all.
+  const third = new Box("ls").key(WORD_LEFT).type("a");
+  third.suggests("ls -la", "ls -la", 4).suggests("als -la", " -la", 4).suggests("als -la", "ls -la", 4);
+  assert.deepEqual(third.line.shown, { text: "als", caret: 1 });
+  assert.deepEqual(third.enter().names, ["als"]);
+});
+
 test("a search names nothing: its line is not the command", () => {
   const bash = new Box().key(CTRL_R).type("fix").shows("(reverse-i-search)`fix': echo fixed", "echo fixed");
   assert.deepEqual(bash.wait(5000).enter().names, []);

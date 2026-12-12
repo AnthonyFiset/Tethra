@@ -382,6 +382,7 @@ export class PromptLine {
     // With a suggestion behind it, the end of the line is in plain sight.
     const exact = suggested !== "";
     this.suggested = suggested;
+    const { text: was, caret: stood } = this.seen;
 
     if (shows(now, this.seen, exact)) {
       this.contradicted = null;
@@ -421,6 +422,11 @@ export class PromptLine {
       }
       this.seen = now;
     }
+    // The line ended at the cursor, and is the same with the cursor further in
+    // front. The terminal may come to show that without a key: tmux draws the
+    // row anew and puts the cursor back afterwards.
+    const { text, caret } = this.seen;
+    if (text === was && stood === was.length && caret < stood) this.moved = true;
     this.contradicted = null;
     this.settle();
   }
