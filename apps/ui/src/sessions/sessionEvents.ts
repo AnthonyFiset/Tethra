@@ -76,7 +76,13 @@ export class SessionEvents {
     while (kept.events.length > 0) {
       const event = kept.events.shift();
       // The session may be given up because of what it said.
-      if (event && this.#handlers.get(sessionId) === handler) handler(event);
+      if (!event || this.#handlers.get(sessionId) !== handler) continue;
+      try {
+        handler(event);
+      } catch (reason) {
+        // As for an event that comes later: it is lost, the next ones are not.
+        console.error("[tethra] a terminal event could not be handled", reason);
+      }
     }
     this.#kept.delete(sessionId);
   }

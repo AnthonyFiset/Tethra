@@ -396,6 +396,22 @@ test("events are kept only while an answer is outstanding, and come in order", (
   assert.deepEqual(got, ["a:1", "a:2", "a:3"]);
 });
 
+test("an event that cannot be handled does not hold up the ones behind it", (t) => {
+  t.mock.method(console, "error", () => undefined);
+  const events = new SessionEvents();
+  events.expect();
+  for (const text of ["1", "bad", "2"]) events.deliver("a", data(text));
+  const got: string[] = [];
+  events.listen("a", (event) => {
+    if (event.kind !== "data") return;
+    if (event.data === "bad") throw new Error("not base64");
+    got.push(event.data);
+  });
+  events.handOver("a");
+  events.deliver("a", data("3"));
+  assert.deepEqual(got, ["1", "2", "3"]);
+});
+
 test("another window's flood is not collected, and an end is never lost with it", () => {
   const events = new SessionEvents();
   events.expect();
