@@ -37,6 +37,10 @@ Usage, with the Python package fonttools installed:
                                                 script writes
 
 Output: apps/ui/src/assets/fonts/TethraBlocks.ttf
+
+Exit code: 0 done; 1 the font is not fit to ship, or --check found another one
+in the repository; 2 usage error; 3 fonttools is not installed, and nothing was
+written or compared.
 """
 
 import argparse
@@ -47,13 +51,17 @@ from calendar import timegm
 from io import BytesIO
 from pathlib import Path
 
-from fontTools import version as FONTTOOLS_VERSION
-from fontTools.fontBuilder import FontBuilder
-from fontTools.misc.timeTools import epoch_diff
-from fontTools.pens.pointInsidePen import PointInsidePen
-from fontTools.pens.ttGlyphPen import TTGlyphPen
-from fontTools.ttLib import TTFont
-from fontTools.ttLib.tables._g_l_y_f import flagOverlapSimple
+try:
+    from fontTools import version as FONTTOOLS_VERSION
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.misc.timeTools import epoch_diff
+    from fontTools.pens.pointInsidePen import PointInsidePen
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.tables._g_l_y_f import flagOverlapSimple
+except ImportError as error:
+    print(f"this script needs the Python package fonttools: {error}", file=sys.stderr)
+    sys.exit(3)
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = Path("apps/ui/src/assets/fonts/TethraBlocks.ttf")
