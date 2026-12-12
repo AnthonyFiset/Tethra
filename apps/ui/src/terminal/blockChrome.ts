@@ -11,7 +11,12 @@ import type { Terminal } from "@xterm/xterm";
 import { BLOCK_ICON_BOX, BLOCK_ICONS, blockIconWidth, type BlockIconName } from "./blockIcons";
 import { blockNumber } from "./blockChoice";
 import { focusButton, type BlockSurface } from "./blockKeys";
-import { actionsOnSeveral, requestBlockMenu, runBlockAction } from "./blockMenuBridge";
+import {
+  actionsOnSeveral,
+  requestBlockMenu,
+  runBlockAction,
+  type SeveralActions,
+} from "./blockMenuBridge";
 import {
   cachedGrid,
   chromeViewOf,
@@ -30,7 +35,6 @@ import {
   toolsInHeader,
   toolsPlace,
   type BlockActionId,
-  type BlockActions,
   type BlockDrawing,
   type BlockTool,
   type GridReader,
@@ -899,7 +903,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     block: BlockChromeEntry,
     at: MenuPlace,
     returnFocus: (() => void) | undefined,
-    several?: BlockActions,
+    several?: SeveralActions,
   ): void {
     if (!last) return;
     const opened = { blockId: block.id };

@@ -3,7 +3,7 @@ import { MoreHorizontal } from "lucide-react";
 import { BLOCK_ICON_BOX, BLOCK_ICONS, blockIconWidth } from "./blockIcons";
 import {
   blockMenuClosed,
-  copyChosen,
+  copyBlocks,
   dismissBlockMenu,
   runBlockAction,
   setBlockMenuListener,
@@ -72,7 +72,7 @@ export function BlockMenuHost(): React.JSX.Element {
   }
 
   function carryOut(sessionId: string, blockId: string, id: BlockActionId): void {
-    if (request?.several && id !== "rerun") void copyChosen(sessionId, id);
+    if (request?.several && id !== "rerun") void copyBlocks(sessionId, request.several.ids, id);
     else void runBlockAction(sessionId, blockId, id);
   }
 
