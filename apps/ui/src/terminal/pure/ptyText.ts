@@ -237,6 +237,10 @@ export function chunkBytes(bytes: Uint8Array, size = 4096): Uint8Array[] {
  * zsh). A plain name stays bare, most names get single quotes, and a name that
  * holds a control character is written in $'...' form with escapes, so the
  * result is always printable text.
+ *
+ * In that form a quote and an exclamation mark are escapes too. bash 3.2 looks
+ * for `!` before it looks at quotes, and takes an escaped quote for the end of
+ * them: it would put an earlier command in the place of what follows the `!`.
  */
 export function shellQuotePath(path: string): string {
   if (path === "") return "''";
@@ -248,7 +252,8 @@ export function shellQuotePath(path: string): string {
   for (const ch of path) {
     const c = ch.codePointAt(0) as number;
     if (ch === "\\") out += "\\\\";
-    else if (ch === "'") out += "\\'";
+    else if (ch === "'") out += "\\x27";
+    else if (ch === "!") out += "\\x21";
     else if (ch === "\n") out += "\\n";
     else if (ch === "\t") out += "\\t";
     else if (ch === "\r") out += "\\r";

@@ -8,7 +8,7 @@ import * as ipc from "../../lib/ipc";
 import { TEST_MARK_KEY } from "../../lib/shellMarks";
 import { deliverBlockEvent } from "../blockEvents";
 import { getBlockChromeSnapshot } from "../blocks";
-import { createTerminal, disposeTerminal, noteShellPlace, writeTerminal } from "../registry";
+import { createTerminal, deliverPlace, disposeTerminal, writeTerminal } from "../registry";
 import { replacedRows, rowText } from "./blockInspect";
 
 test("the mock's own session has signed marks: its commands have headers", async (t) => {
@@ -20,8 +20,8 @@ test("the mock's own session has signed marks: its commands have headers", async
       if (id !== sessionId) return;
       if (event.kind === "data") writeTerminal(id, Uint8Array.from(atob(event.data), (c) => c.charCodeAt(0)));
       else if (event.kind === "block") deliverBlockEvent(id, event);
-      else if (event.kind === "cwd" || event.kind === "branch") noteShellPlace(id, event);
       else if (event.kind === "attention") seen();
+      else deliverPlace(id, event);
     }),
   );
   ({ sessionId } = await ipc.openTerminal("no-such-host", 100, 30));

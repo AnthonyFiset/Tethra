@@ -5,8 +5,8 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { onTerminalEvent, writeClipboardText } from "../lib/ipc";
 import type { TerminalEvent } from "../lib/generated/TerminalEvent";
-import { writeClipboardText } from "../lib/ipc";
 import {
   getTerminalBlocksUi,
   getTerminalCopyOnSelect,
@@ -66,8 +66,22 @@ import {
   loadScrollbackSnapshot,
   saveScrollbackSnapshot,
 } from "./scrollback";
+import {
+  forgetPlace,
+  notePlace,
+  shownBranch,
+  shownCwd,
+} from "./sessionPlace";
+import { createOutputFlow, type OutputFlow } from "./outputFlow";
+import { sizeText } from "./pure/sizeText";
 import { createSizeHold, type Handover, type SizeHold } from "./sizeHold";
 import { SyncClearFilter } from "./syncFilter";
+import {
+  cancelPendingFocus,
+  focusWhenShown,
+  installSelectionRenderGuard,
+  isParked,
+} from "./visibility";
 import {
   attachTerminalAppearance,
   currentXtermTheme,
@@ -99,10 +113,8 @@ interface TerminalRecord {
   fitDue?: boolean;
   /** Where the cursor was when a full-screen program started inside tmux. */
   startRow?: number;
-  /** The shell's directory, where it reports one. */
-  cwd?: string;
-  /** The git branch there, where the shell reports one. */
-  gitBranch?: string;
+  /** Where the session's output and the app's own sequences enter xterm. */
+  flow: OutputFlow;
   /** Strips ED3 inside DEC 2026 sync blocks. */
   syncFilter: SyncClearFilter;
   /** Full-screen-app signals parsed from the output stream. */
@@ -174,7 +186,7 @@ export function recoverAtPromptBoundary(sessionId: string): void {
     (wasInAlt ? "\u001b[?1049l" : "") +
     (wasInSync ? "\u001b[?2026l" : "") +
     "\u001b[?25h";
-  record.terminal.write(seq);
+  record.flow.control(seq);
 }
 
 /**
@@ -278,9 +290,9 @@ const inputHandlers = new Map<string, TerminalCallbacks>();
 export interface TerminalCallbacks {
   onInput: (data: Uint8Array) => void;
   onResize: (cols: number, rows: number) => void;
-  /** The shell reports its directory. */
+  /** The shell reports its working directory. It is for display only. */
   onCwd?: (cwd: string) => void;
-  /** The shell reports the git branch there; "" when there is none. */
+  /** The shell reports its git branch: empty outside a repository. */
   onGitBranch?: (branch: string) => void;
 }
 
@@ -414,6 +426,7 @@ export function createTerminal(
   });
 
   const disposables: { dispose(): void }[] = [lane];
+
   // DECSET / DECRST: full-screen-app signals. Handlers return false so
   // xterm still applies the mode itself.
   const onDecMode = (set: boolean) => (params: (number | number[])[]) => {
@@ -545,7 +558,7 @@ export function createTerminal(
   const afterInput = (): void => {
     lastSelections.delete(sessionId);
   };
-  installFeatures({
+  const { notify } = installFeatures({
     sessionId,
     terminal,
     lane,
@@ -558,8 +571,35 @@ export function createTerminal(
     },
   });
 
+  const flow = createOutputFlow({
+    sessionId,
+    terminal,
+    onSkipped: (bytes) => {
+      leaveSkippedModes();
+      notify({
+        key: "outputSkipped",
+        tone: "warning",
+        text: `${sizeText(bytes)} of output is missing here: it came faster than it could be shown.`,
+        ttlMs: 15_000,
+      });
+    },
+  });
+
+  // The output filter has seen what xterm refused. Where a full-screen program
+  // gave the screen back in it, the prompt would find nothing left open, and
+  // the terminal would stay on that program's screen.
+  const leaveSkippedModes = (): void => {
+    const { inSync, inAlt } = record.syncFilter.openModes();
+    const alt = !inAlt && terminal.buffer.active.type === "alternate";
+    const sync = !inSync && terminal.modes.synchronizedOutputMode;
+    if (alt || sync) {
+      flow.control((alt ? "\u001b[?1049l" : "") + (sync ? "\u001b[?2026l" : "") + "\u001b[?25h");
+    }
+  };
+
   const record: TerminalRecord = {
     terminal,
+    flow,
     fit,
     search,
     serialize,
@@ -572,6 +612,29 @@ export function createTerminal(
   terminals.set(sessionId, record);
   return record;
 }
+
+/**
+ * The directory and the branch a session's shell reports, from the output
+ * pump, which reads them from every session's output and checks who wrote
+ * them. They change once the terminal has parsed the output before the
+ * report, like the blocks of the prompt that follows.
+ */
+export function deliverPlace(sessionId: string, event: TerminalEvent): void {
+  if (event.kind !== "cwd" && event.kind !== "branch") return;
+  if (isNativeMetalSession(sessionId)) {
+    // That engine tells the session's owner itself.
+    notePlace(sessionId, event);
+    return;
+  }
+  terminals.get(sessionId)?.flow.after(() => {
+    const told = notePlace(sessionId, event);
+    const owner = inputHandlers.get(sessionId);
+    if (event.kind === "cwd") owner?.onCwd?.(told);
+    else owner?.onGitBranch?.(told);
+  });
+}
+
+void onTerminalEvent(deliverPlace).catch(() => undefined);
 
 /** Tell the PTY the size the terminal has now. */
 function sendSize(sessionId: string, record: TerminalRecord): void {
@@ -656,6 +719,7 @@ export function attachTerminal(
   } else {
     container.replaceChildren();
     record.terminal.open(container);
+    installSelectionRenderGuard(record.terminal);
     applyFontFeatures(record.terminal);
     record.disposables.push({
       dispose: attachTerminalAppearance(record.terminal),
@@ -782,26 +846,23 @@ export function writeTerminal(
   if (!record) return;
   const raw = data instanceof Uint8Array ? data : Uint8Array.from(data);
   const bytes = record.syncFilter.push(raw);
-  if (bytes.length === 0) return;
-
-  // Feed xterm's native FIFO WriteBuffer directly — avoids stalling every
-  // chunk behind a JS Promise/timeout round trip under heavy agent streaming.
-  if (getTerminalBlocksUi() || import.meta.env.DEV) {
-    record.terminal.write(bytes, () => {
-      if (import.meta.env.DEV) {
-        const tail = new TextDecoder()
-          .decode(bytes.slice(-40))
-          .replace(/\u001b/g, "~");
-        recordOpLog("W", `${bytes.length}b tail=${JSON.stringify(tail)}`);
-      }
-      if (getTerminalBlocksUi()) {
-        refreshActiveBlock(sessionId, record.terminal);
-        scheduleBlockOverlaySync(sessionId);
-      }
-    });
-  } else {
-    record.terminal.write(bytes);
+  const blocks = getTerminalBlocksUi();
+  if (!blocks && !import.meta.env.DEV) {
+    record.flow.write(bytes, raw.length);
+    return;
   }
+  record.flow.write(bytes, raw.length, () => {
+    if (import.meta.env.DEV) {
+      const tail = new TextDecoder()
+        .decode(bytes.slice(-40))
+        .replace(/\u001b/g, "~");
+      recordOpLog("W", `${bytes.length}b tail=${JSON.stringify(tail)}`);
+    }
+    if (getTerminalBlocksUi()) {
+      refreshActiveBlock(sessionId, record.terminal);
+      scheduleBlockOverlaySync(sessionId);
+    }
+  });
 }
 
 /**
@@ -814,11 +875,10 @@ export function scheduleFlushBlockPhases(
   sessionId: string,
   event?: PromptEvent,
 ): void {
-  const term = getTerminalInstance(sessionId);
-  if (!term) return;
-  term.write("", () => {
-    const live = getTerminalInstance(sessionId);
-    if (!live) return;
+  const record = terminals.get(sessionId);
+  if (!record) return;
+  const { terminal: live, flow } = record;
+  flow.after(() => {
     if (event) applyPromptEvent(sessionId, event);
     const hadScreen = sessionScreenApp(sessionId);
     flushBlockPhases(sessionId, live);
@@ -827,34 +887,6 @@ export function scheduleFlushBlockPhases(
     if (getTerminalBlocksUi()) {
       refreshActiveBlock(sessionId, live);
       scheduleBlockOverlaySync(sessionId);
-    }
-  });
-}
-
-/** The directory the session's shell is in, or the git branch there. */
-export type PlaceEvent = Extract<TerminalEvent, { kind: "cwd" | "branch" }>;
-
-/**
- * Note where the shell is. The backend reads it out of the shell's marks and
- * has checked who wrote them, which nothing can do once they are in the
- * output: a file shown with `cat` can hold the same bytes. It takes effect, as
- * a block event does, once the terminal has parsed the output before it: the
- * block of the prompt before this one still needs the old directory.
- */
-export function noteShellPlace(sessionId: string, event: PlaceEvent): void {
-  terminals.get(sessionId)?.terminal.write("", () => {
-    const record = terminals.get(sessionId);
-    if (!record) return;
-    const callbacks = inputHandlers.get(sessionId);
-    if (event.kind === "cwd") {
-      // A directory of Windows arrives as /C:/Users/...
-      const path = /^\/[A-Za-z]:\//.test(event.path) ? event.path.slice(1) : event.path;
-      record.cwd = path;
-      callbacks?.onCwd?.(path);
-    } else {
-      // Without a name the directory is in no repository.
-      record.gitBranch = event.name ?? undefined;
-      callbacks?.onGitBranch?.(event.name ?? "");
     }
   });
 }
@@ -1087,7 +1119,7 @@ export function refreshTerminalTheme(): void {
 }
 
 export function writeTerminalMessage(sessionId: string, message: string): void {
-  terminals.get(sessionId)?.terminal.write(`\r\n${message}\r\n`);
+  terminals.get(sessionId)?.flow.control(`\r\n${message}\r\n`);
 }
 
 /** /clear: wipe viewport AND scrollback (shell `clear` keeps scrollback). */
@@ -1098,7 +1130,7 @@ export function clearTerminalViewport(sessionId: string): void {
   }
   const record = terminals.get(sessionId);
   if (!record) return;
-  record.terminal.write("", () => {
+  record.flow.after(() => {
     record.terminal.clear();
     scheduleBlockOverlaySync(sessionId);
   });
@@ -1109,7 +1141,15 @@ export function focusTerminal(sessionId: string): void {
     focusNativeMetalSession(sessionId);
     return;
   }
-  terminals.get(sessionId)?.terminal.focus();
+  const terminal = getTerminalInstance(sessionId);
+  if (!terminal) return;
+  // A tab is given the keyboard before the page shows it.
+  if (isParked(terminal)) {
+    focusWhenShown(terminal);
+    return;
+  }
+  cancelPendingFocus();
+  terminal.focus();
 }
 
 bindInjectGates({
@@ -1119,18 +1159,19 @@ bindInjectGates({
   focus: focusTerminal,
 });
 
+/** The directory to show for a session. To act on one, ask `actionCwd`. */
 export function getTerminalCwd(sessionId: string): string | undefined {
   if (isNativeMetalSession(sessionId)) {
     return getNativeMetalCwd(sessionId);
   }
-  return terminals.get(sessionId)?.cwd;
+  return shownCwd(sessionId);
 }
 
 export function getTerminalGitBranch(sessionId: string): string | undefined {
   if (isNativeMetalSession(sessionId)) {
     return getNativeMetalGitBranch(sessionId);
   }
-  return terminals.get(sessionId)?.gitBranch;
+  return shownBranch(sessionId);
 }
 
 export function getTerminalInstance(sessionId: string): Terminal | undefined {
@@ -1199,6 +1240,7 @@ export async function copyTerminalSelection(
 }
 
 export function disposeTerminal(sessionId: string): void {
+  forgetPlace(sessionId);
   if (isNativeMetalSession(sessionId)) {
     disposeNativeMetalSession(sessionId);
     // The app sets a rerun handler and a block context for every session,
@@ -1216,6 +1258,7 @@ export function disposeTerminal(sessionId: string): void {
   lastSelections.delete(sessionId);
   disposeBlockTracker(sessionId);
   record.syncFilter.reset();
+  record.flow.dispose();
   for (const disposable of record.disposables) {
     disposable.dispose();
   }

@@ -8,7 +8,7 @@ import {
   localMkdir,
   localRemove,
   localRename,
-  onOsFileDrop,
+  onOsFileDrag,
   sftpRemoteCanonicalize,
   sftpRemoteCreateDirEntry,
   sftpRemoteList,
@@ -53,6 +53,7 @@ export function SftpBrowser({
   remotePathRef.current = remotePath;
   const activeRef = useRef(active);
   activeRef.current = active || pane;
+  const rootRef = useRef<HTMLDivElement>(null);
 
   const queue = useMemo(
     () =>
@@ -182,20 +183,24 @@ export function SftpBrowser({
   }
 
   // OS-level drag-in: drop files/folders from Finder anywhere on the
-  // browser to upload them into the current REMOTE directory. The Tauri
-  // webview reports real filesystem paths; the web harness has no OS drags,
-  // so the dynamic import fails silently there.
+  // browser to upload them into the current REMOTE directory. The window
+  // reports every drag over it, so one that is over a terminal beside the
+  // browser, or over a dialog, is none of its business.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
     void (async () => {
       try {
-        const stop = await onOsFileDrop((event) => {
-          if (!activeRef.current) return;
-          const kind = event.type;
-          if (kind === "over" || kind === "enter") {
+        const stop = await onOsFileDrag((event) => {
+          const here =
+            activeRef.current &&
+            event.type !== "leave" &&
+            rootRef.current?.contains(document.elementFromPoint(event.x, event.y));
+          if (!here) {
+            setOsDragActive(false);
+          } else if (event.type === "over") {
             setOsDragActive(true);
-          } else if (event.type === "drop") {
+          } else {
             setOsDragActive(false);
             for (const path of event.paths) {
               const name =
@@ -208,8 +213,6 @@ export function SftpBrowser({
                 label: name,
               });
             }
-          } else {
-            setOsDragActive(false);
           }
         });
         if (disposed) stop();
@@ -255,6 +258,7 @@ export function SftpBrowser({
 
   return (
     <div
+      ref={rootRef}
       className={cn(
         "relative flex flex-col bg-base",
         pane

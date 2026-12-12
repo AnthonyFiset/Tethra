@@ -313,7 +313,9 @@ test("dropped file paths are quoted for the shell", () => {
   assert.equal(shellQuotePath("/tmp/it's $HOME;rm -rf `x`"), "'/tmp/it'\\''s $HOME;rm -rf `x`'");
   assert.equal(shellQuotePath("/tmp/naïve"), "'/tmp/naïve'");
   assert.equal(shellQuotePath("/tmp/a\nb"), "$'/tmp/a\\nb'");
-  assert.equal(shellQuotePath("/tmp/it's\u0007x\\y"), "$'/tmp/it\\'s\\x07x\\\\y'");
+  assert.equal(shellQuotePath("/tmp/it's\u0007x\\y"), "$'/tmp/it\\x27s\\x07x\\\\y'");
+  // bash 3.2 would read this one as `!echo`, an earlier command, in the old form.
+  assert.equal(shellQuotePath("/tmp/a\u0001'!echo x"), "$'/tmp/a\\x01\\x27\\x21echo x'");
   // Whatever the name, the quoted form is printable, so the sanitiser passes
   // it through untouched.
   for (const path of ["/tmp/a\nb", `/tmp/${ESC}[31mred`, "/tmp/c1\u0085x", "/tmp/tab\there"]) {

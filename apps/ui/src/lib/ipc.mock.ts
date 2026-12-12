@@ -1540,18 +1540,6 @@ export function onVaultStatus(
   });
 }
 
-export type OsFileDropEvent =
-  | { type: "enter" | "over" }
-  | { type: "drop"; paths: string[] }
-  | { type: "leave" };
-
-/** Browser harness: no OS drags. */
-export async function onOsFileDrop(
-  _handler: (event: OsFileDropEvent) => void,
-): Promise<UnlistenFn> {
-  return () => undefined;
-}
-
 export function onVaultLocked(handler: () => void): Promise<UnlistenFn> {
   vaultLockedListeners.add(handler);
   return Promise.resolve(() => {
@@ -2063,6 +2051,28 @@ if (typeof window !== "undefined") {
 // endregion: sessions
 
 // region: term-core
+/** Files the user drags over the window, and where, in CSS pixels of the page. */
+export type OsFileDragEvent =
+  | { type: "over"; x: number; y: number }
+  | { type: "drop"; x: number; y: number; paths: string[] }
+  | { type: "leave" };
+
+const fileDragListeners = new Set<(event: OsFileDragEvent) => void>();
+
+export function onOsFileDrag(
+  handler: (event: OsFileDragEvent) => void,
+): Promise<UnlistenFn> {
+  fileDragListeners.add(handler);
+  return Promise.resolve(() => void fileDragListeners.delete(handler));
+}
+
+/** Mock only: a page gets no file drags from the system, so a test plays them. */
+export function mockFileDrag(event: OsFileDragEvent): void {
+  for (const listener of [...fileDragListeners]) listener(event);
+}
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__tethraFileDrag = mockFileDrag;
+}
 // endregion: term-core
 
 // region: appearance
