@@ -541,8 +541,9 @@ impl SessionManager {
                 self.links.keep(host.id, &link);
                 None
             }
-            _dead => {
-                link.cut();
+            _silent => {
+                // A command may still run on it, and the line may come back.
+                self.links.retire(host.id, &link);
                 None
             }
         }

@@ -317,6 +317,38 @@ async fn a_connection_that_has_gone_silent_holds_a_command_up_for_seconds() {
     assert_eq!(server.seen().logins(), 2);
 }
 
+/// A line that moves nothing for some seconds may come back. A terminal does
+/// not wait for that. What runs on the connection already does.
+#[tokio::test]
+async fn a_terminal_that_goes_elsewhere_leaves_a_running_command_alone() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    ask(&manager, host_id, "true").await;
+    let terminal = async {
+        let asked = Instant::now();
+        while server.seen().commands().await.len() < 2 {
+            assert!(asked.elapsed() < LIMIT, "the command never ran");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        server.set_line(0, Line::Silent).await;
+        let mut pty = open(&manager, host_id).await;
+        still_echoes(&mut pty, "here").await;
+        server.set_line(0, Line::Up).await;
+        pty
+    };
+
+    let (said, _pty) = tokio::join!(ask(&manager, host_id, "sleep 1; echo done"), terminal);
+
+    assert_eq!(said, "done\n");
+    assert_eq!(server.seen().logins(), 2);
+    // The first connection had nothing else to stay for.
+    let done = Instant::now();
+    while server.seen().connections() > 1 {
+        assert!(done.elapsed() < SOON, "it stays open");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_connection_that_has_ended_is_not_tried() {
     let server = TestServer::start().await;
