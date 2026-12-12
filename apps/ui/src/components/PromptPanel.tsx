@@ -12,6 +12,7 @@ import {
   subscribeBlockChanges,
 } from "../terminal/blocks";
 import { getInputLane, sendBody } from "../terminal/inputLane";
+import { stopPasteInFlight } from "../terminal/paste";
 import { getPromptState, type PromptState } from "../terminal/promptState";
 import { clearTerminalViewport, getTerminalInstance } from "../terminal/registry";
 import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
@@ -419,7 +420,7 @@ export function PromptPanel({
     const data = encoder.encode(bytes);
     try {
       const lane = getInputLane(sessionId);
-      await (lane ? lane.payload(data) : sendBody(sessionId, data));
+      await (lane ? lane.typed(data) : sendBody(sessionId, data));
     } catch {
       // The session took no input: its line is what the terminal shows.
     }
@@ -519,6 +520,12 @@ export function PromptPanel({
     if (action.kind === "none") return false;
     event.preventDefault();
     event.stopPropagation();
+
+    // While a large paste is going out, Esc stops it, as it does in the
+    // terminal. The shell does not get the key.
+    if (action.kind === "send" && action.bytes === "\x1b" && stopPasteInFlight(sessionId)) {
+      return true;
+    }
 
     // A slash at the start of a line may begin one of the app's own commands.
     // Until that is settled the shell gets nothing of it.

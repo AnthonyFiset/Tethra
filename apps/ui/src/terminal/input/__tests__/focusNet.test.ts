@@ -382,6 +382,12 @@ test("no key is typed into the shell while a dialog, a menu or a password field 
     assert.equal(ws.focus(), "nobody");
     layer.remove();
   }
+  // The lock screen, also while it shows no password field.
+  const lock = page.body.add("dialog", { open: "" });
+  ws.editor.blur();
+  assert.deepEqual(typedByPanel(...KEYS), []);
+  assert.equal(ws.focus(), "nobody");
+  lock.remove();
   const secret = page.body.add("input", { type: "password" });
   ws.editor.blur();
   assert.deepEqual(typedByPanel(...KEYS), []);
