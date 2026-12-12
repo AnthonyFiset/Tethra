@@ -330,6 +330,40 @@
   }
 }
 
+/*
+ * What is drawn for a command block stands on the terminal's background, so
+ * its colours are the terminal theme's and not the window's. The rules below
+ * and those of terminal/blocks.css name the window's; here those names stand
+ * for the theme's. A rule that names a --term-* colour itself is not affected.
+ */
+.tethra-block-overlay-root {
+  --color-base: var(--term-bg);
+  --color-hover: var(--term-surface-hover);
+  --color-line: var(--term-line);
+  --color-line-strong: var(--term-line-strong);
+  --color-fg: var(--term-fg);
+  --color-fg-muted: var(--term-fg-muted);
+  --color-fg-subtle: var(--term-fg-subtle);
+  --color-accent: var(--term-accent);
+  --color-success: var(--term-success);
+  --color-warning: var(--term-warning);
+  --color-danger: var(--term-danger);
+}
+
+.tethra-block-overlay-root .tethra-block-header-prompt.is-ok {
+  color: var(--term-success);
+}
+
+.tethra-block-overlay-root .tethra-block-header-prompt.is-active {
+  color: var(--term-accent);
+}
+
+.tethra-block-overlay-root .tethra-block-waiting {
+  background: color-mix(in srgb, var(--term-warning) 12%, var(--term-bg));
+  border-color: color-mix(in srgb, var(--term-warning) 45%, var(--term-bg));
+  box-shadow: none;
+}
+
 /* M12 — OSC 133 block chrome via viewport overlay (Warp anatomy) */
 .tethra-block-overlay-root {
   z-index: 2;
