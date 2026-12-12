@@ -169,10 +169,13 @@ export interface XLink {
 }
 
 /**
- * The rows of one logical (soft-wrapped) line are scanned at most this far in
- * each direction.
+ * How many rows of one logical (soft-wrapped) line are read in each direction.
+ * The longest address that is opened fits in, also when every character is two
+ * cells wide. So one that is cut off here is too long, and never opened cut.
  */
-export const MAX_WRAP_ROWS = 64;
+function wrapRows(cols: number): number {
+  return Math.ceil((2 * MAX_URL_LENGTH) / cols) + 1;
+}
 
 export interface LogicalLine {
   text: string;
@@ -193,14 +196,15 @@ export interface LogicalLine {
 export function readLogicalLine(term: XTerm, y: number): LogicalLine | undefined {
   const buf = term.buffer.active;
   if (!buf.getLine(y)) return undefined;
+  const most = wrapRows(term.cols);
   let first = y;
-  while (first > 0 && y - first < MAX_WRAP_ROWS && buf.getLine(first)?.isWrapped) {
+  while (first > 0 && y - first < most && buf.getLine(first)?.isWrapped) {
     first -= 1;
   }
   let last = y;
   while (
     last + 1 < buf.length &&
-    last - y < MAX_WRAP_ROWS &&
+    last - y < most &&
     buf.getLine(last + 1)?.isWrapped
   ) {
     last += 1;
@@ -219,7 +223,12 @@ export function readLogicalLine(term: XTerm, y: number): LogicalLine | undefined
       if (!cell) break;
       const w = cell.getWidth();
       if (w === 0) continue; // the second half of a wide character
-      const chars = cell.getChars() || " ";
+      const written = cell.getChars();
+      // The last cell stays empty when the next character is too wide for it.
+      if (!written && x === n - 1 && r < last && buf.getLine(r + 1)?.getCell(0)?.getWidth() === 2) {
+        continue;
+      }
+      const chars = written || " ";
       parts.push(chars);
       for (let k = 0; k < chars.length; k++) {
         rows.push(r);

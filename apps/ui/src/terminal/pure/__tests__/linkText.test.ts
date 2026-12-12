@@ -277,3 +277,31 @@ test("a row full of closing brackets costs no more than other text", () => {
   const took = performance.now() - started;
   assert.ok(took < 200, `${took.toFixed(0)} ms`);
 });
+
+test("a wide character that did not fit into a row leaves no gap in an address", async (t) => {
+  const terminal = createTerminal(t, 20, 6);
+  // 19 columns are taken: the first wide character goes to the next row.
+  await write(terminal, "https://a.test/wiki日本語 end");
+
+  assert.equal(terminal.buffer.active.getLine(1)?.isWrapped, true);
+  for (const row of [1, 2]) {
+    const link = provideLinksFor(terminal, row, ignore)?.[0];
+    assert.equal(link?.text, "https://a.test/wiki日本語", `asked about row ${row}`);
+    assert.deepEqual(link?.range, { start: { x: 1, y: 1 }, end: { x: 6, y: 2 } });
+  }
+});
+
+test("a long address in a narrow terminal is found whole or not at all", async (t) => {
+  const terminal = createTerminal(t, 20, 10);
+  const address = `https://a.test/${"x".repeat(3000)}/end`;
+  await write(terminal, `${address}\r\n`);
+  const rows = Math.ceil(address.length / 20);
+  for (const row of [1, 75, rows]) {
+    assert.equal(provideLinksFor(terminal, row, ignore)?.[0].text, address, `row ${row}`);
+  }
+
+  // Longer than what is opened: no piece of it is offered either.
+  const tooLong = createTerminal(t, 20, 10);
+  await write(tooLong, `https://a.test/${"x".repeat(20_000)}`);
+  for (const row of [1, 100]) assert.equal(provideLinksFor(tooLong, row, ignore), undefined);
+});
