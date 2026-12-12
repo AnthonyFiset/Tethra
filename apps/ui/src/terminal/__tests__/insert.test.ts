@@ -52,12 +52,17 @@ const SEQUENCE_MS = 100;
 
 /** How long each click shield was asked to stay up. */
 const shields: number[] = [];
+/** How often an insert took the keyboard from every terminal. */
+let blurs = 0;
 
 // The real gates, except the click shield, which is a DOM element.
 bindInjectGates({
   suppressAll: suppressAllTerminalUserInput,
   armShield: (ms) => shields.push(ms),
-  blurAll: blurAllTerminals,
+  blurAll: () => {
+    blurs += 1;
+    blurAllTerminals();
+  },
   focus: focusTerminal,
 });
 
@@ -168,18 +173,23 @@ test("the keyboard is not taken from a terminal the user has gone to meanwhile",
   assert.deepEqual(log, [], "what they type now is for the other terminal");
   back();
 
-  // They leave while a command is being inserted. It arrives all the same.
+  // They leave while a command is being inserted. It arrives all the same,
+  // and takes the keyboard from nobody.
   injectShellText(sessionId, "ls");
   await advance(t, 10);
+  assert.ok(blurs > 0, "until then no terminal had it");
   back = withholdKeyboard(sessionId);
+  blurs = 0;
   await advance(t, SEQUENCE_MS);
   assert.deepEqual(log, [["forced", CTRL_U], ["forced", `${CTRL_U}ls`]]);
+  assert.equal(blurs, 0, "the terminal they have gone to keeps it");
   back();
 
   log.length = 0;
   injectShellText(sessionId, "ls");
   await advance(t, SEQUENCE_MS);
   assert.deepEqual(log, cleared("ls"), "back in this terminal, all is as before");
+  assert.equal(blurs, 4);
 
   // The word about one terminal says nothing about another.
   back = withholdKeyboard(sessionId);

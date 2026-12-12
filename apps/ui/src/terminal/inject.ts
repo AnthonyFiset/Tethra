@@ -163,13 +163,14 @@ export function sanitizeShellPayload(text: string): string {
   return sanitizePtyText(text).text;
 }
 
-function armGates(suppressMs: number): void {
+function armGates(suppressMs: number, sessionId?: string): void {
   suppressPtyUserInput(suppressMs);
   gates?.suppressAll(suppressMs);
   // Keep the full-screen click shield for most of the suppress window so
   // dialog close cannot click-through into xterm and re-fire DA replies.
   gates?.armShield(Math.min(1200, suppressMs));
-  gates?.blurAll?.();
+  // The terminal a user has gone to meanwhile keeps the keyboard.
+  if (sessionId === undefined || !leftAlone.has(sessionId)) gates?.blurAll?.();
   dropDeviceReportsUntil = Math.max(
     dropDeviceReportsUntil,
     Date.now() + suppressMs,
@@ -341,24 +342,24 @@ async function insertNow(insert: Insert, agreed: boolean): Promise<InsertResult>
       return { kind: "inserted" };
     }
 
-    armGates(SUPPRESS_MS);
+    armGates(SUPPRESS_MS, sessionId);
     // Wait for the dialog to go, and for the focus and the reports that go
     // with it. The gates stay closed the whole time, so none of that reaches
     // the PTY.
     await nextFrame();
     await nextFrame();
-    armGates(SUPPRESS_MS);
+    armGates(SUPPRESS_MS, sessionId);
     // Clears what is already on the line.
     await forceInput(sessionId, CTRL_U);
     await delay(50);
-    armGates(SUPPRESS_MS - 300);
+    armGates(SUPPRESS_MS - 300, sessionId);
     // The shell may have left its prompt meanwhile, or switched bracketed
     // paste off. Nothing is awaited between this look and the write.
     const late = objectionTo(insert, agreed);
     if (late) return late;
     await writeCommand(insert);
     // The focus that comes back is reported too.
-    armGates(1200);
+    armGates(1200, sessionId);
     return { kind: "inserted" };
   } catch {
     // The session went away under the write.
