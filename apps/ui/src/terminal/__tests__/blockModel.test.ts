@@ -10,6 +10,7 @@ import {
   gridOf,
   headerMeta,
   joinOutput,
+  labelOf,
   placeCommand,
   planChrome,
   regionText,
@@ -486,6 +487,31 @@ test("a header says where and when a command ran; in a narrow terminal only how 
   // Both names come from the session's programs.
   const odd = entry({ meta: { cwd: "/srv/a\u202eb", gitBranch: "x\u200by", startedAt: null } });
   assert.deepEqual(headerMeta(odd, false, 70_000), ["/srv/a\ufffdb", "x\ufffdy"]);
+});
+
+test("a header shows as much of a command as the rows it replaces hold", () => {
+  const line = `echo ${Array.from({ length: 100 }, (_, i) => `word${i}`).join(" ")}`;
+  // Where a label has no rows of its own it is short.
+  assert.equal(Array.from(labelOf(line).text).length, 160);
+  // Over the rows the line was typed on it is the line, to its end.
+  assert.equal(labelOf(line, false, { rows: 7, cols: 100 }).text, line);
+  const partly = labelOf(line, false, { rows: 2, cols: 100 }).text;
+  assert.equal(Array.from(partly).length, 200);
+  assert.ok(partly.endsWith("…"));
+  // One row of a narrow terminal is no reason to show less than anywhere else.
+  assert.equal(Array.from(labelOf(line, false, { rows: 1, cols: 40 }).text).length, 160);
+
+  // A command of many lines: one line per row, down to the last of them.
+  const doc = ["cat <<E", ...Array.from({ length: 30 }, (_, i) => `line ${i + 1}`), line, "E"];
+  const label = labelOf(doc.join("\n"), false, { rows: 40, cols: 100 });
+  assert.equal(label.text, "cat <<E");
+  assert.equal(label.moreLines, 32);
+  assert.deepEqual(label.rest, doc.slice(1));
+  assert.deepEqual(labelOf(doc.join("\n"), false, { rows: 3, cols: 100 }).rest, doc.slice(1, 3));
+  assert.deepEqual(labelOf(doc.join("\n"), false, { rows: 1, cols: 100 }).rest, []);
+  // The tooltip stays a tooltip, and each line in the header is filtered.
+  assert.ok(label.title.endsWith("line 23\n… and 9 more lines"));
+  assert.deepEqual(labelOf("a\nb\u202ec", false, { rows: 2, cols: 10 }).rest, ["b\uFFFDc"]);
 });
 
 test("text is drawn at the end of a row only where the row is blank", async (t) => {

@@ -502,10 +502,10 @@ function buildHeader(
   // The live prompt shows the glyph alone: what is typed at it is in the
   // prompt box, and showing it twice would read as an echo.
   if (!isLive && block.commandText.trim() !== "") {
-    const label = labelOf(block.commandText, block.incomplete);
+    const label = labelOf(block.commandText, block.incomplete, { rows, cols });
     const cmd = document.createElement("span");
     cmd.className = "tethra-block-header-cmd-text";
-    cmd.textContent = [label.text, ...label.rest.slice(0, Math.max(0, rows - 1))].join("\n");
+    cmd.textContent = [label.text, ...label.rest].join("\n");
     cmd.title = label.title;
     cmd.style.setProperty("--block-rows", String(Math.max(1, rows)));
     cmdWrap.appendChild(cmd);

@@ -561,6 +561,8 @@ export function joinOutput(
   return lines.join("\n");
 }
 
+/** Characters of a command's line that are shown where it has no rows of its
+ * own, and how much of the command a tooltip lists. */
 const LABEL_MAX = 160;
 const TITLE_LINE_MAX = 200;
 const TITLE_LINES = 24;
@@ -574,9 +576,10 @@ export function hasLineBreak(text: string): boolean {
 export interface BlockLabel {
   /** One line, safe to draw in chrome. */
   text: string;
-  /** Lines of the command the label does not show. */
+  /** Lines of the command after the one in `text`. */
   moreLines: number;
-  /** The lines after the one in `text` (up to a cap), each safe to draw. */
+  /** The lines after the one in `text`, one for each row below it (without
+   * `room`, up to a cap), each safe to draw. */
   rest: string[];
   /** Every line (up to a cap that is stated), each safe to draw. */
   title: string;
@@ -587,18 +590,30 @@ export interface BlockLabel {
  * part passes the display filter, so nothing in it is invisible or reorders
  * what is around it. A command of several lines shows its first line and
  * says how many more there are; a label that is not the whole command says so.
+ *
+ * `room` is the rows a header replaces. The command was typed on them and is
+ * on screen nowhere else, so the label is not cut short of what they hold.
  */
-export function labelOf(command: string, incomplete = false): BlockLabel {
+export function labelOf(
+  command: string,
+  incomplete = false,
+  room?: { rows: number; cols: number },
+): BlockLabel {
   const lines = command.split(LINE_BREAK);
   while (lines.length > 1 && lines[lines.length - 1].trim() === "") lines.pop();
   const shownIndex = Math.max(0, lines.findIndex((line) => line.trim() !== ""));
-  let text = displaySafe(lines[shownIndex].trim(), LABEL_MAX);
+  const cells = room ? room.rows * room.cols : 0;
+  let text = displaySafe(lines[shownIndex].trim(), Math.max(LABEL_MAX, cells));
   if (incomplete && !text.endsWith("…")) text += "…";
   const titleLines = lines.slice(0, TITLE_LINES).map((line) => displaySafe(line, TITLE_LINE_MAX));
   if (lines.length > TITLE_LINES) {
     titleLines.push(`… and ${lines.length - TITLE_LINES} more lines`);
   }
-  const rest = titleLines.slice(shownIndex + 1, TITLE_LINES);
+  const rest = room
+    ? lines
+        .slice(shownIndex + 1, shownIndex + Math.max(1, room.rows))
+        .map((line) => displaySafe(line, Math.max(TITLE_LINE_MAX, cells)))
+    : titleLines.slice(shownIndex + 1, TITLE_LINES);
   if (incomplete) titleLines.push("(the shell reported only part of this command)");
   return { text, moreLines: lines.length - 1, rest, title: titleLines.join("\n") };
 }
