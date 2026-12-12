@@ -248,6 +248,7 @@ pub(crate) async fn serve_terminal(
     }
     let (mark_key, output) =
         mark_key(side, mux_session.as_deref(), opened.secret, opened.output).await;
+    let speaking = Speaking::begins(session_id);
     let pump = output_pump::forward_output(
         session_id,
         output,
@@ -263,6 +264,7 @@ pub(crate) async fn serve_terminal(
         // Its tab may stay, but there is no terminal behind it any more. Last:
         // a connection made anew takes the id over once it is free.
         sessions.lock().await.remove(&session_id);
+        drop(speaking);
     });
     Ok(OpenTerminalResultDto {
         session_id: session_id.to_string(),
@@ -274,14 +276,11 @@ pub(crate) async fn serve_terminal(
 /// How long a host gets to say whether it has a session, with the login.
 const HAS_SESSION_LIMIT: Duration = Duration::from_secs(30);
 
-/// What a window is told when the session it wants back is not there any more.
-/// The word in front tells it from a host that cannot be reached.
-const GONE: &str = "E_GONE: the session on the host has ended";
-
 /// Gives a terminal the tmux session back that its agent runs in. The line
 /// that started the agent has made that session, so it is attached to as it is
-/// and nothing is typed. Fails when the host does not have it: a new shell
-/// would be no substitute, and to start an agent is for the user to decide.
+/// and nothing is typed. Fails with `E_GONE` when the host does not have it: a
+/// new shell would be no substitute, and to start an agent is for the user to
+/// decide.
 ///
 /// `session_id`: the id that the terminal had, see [`session_to_open`].
 #[tauri::command]
@@ -306,8 +305,10 @@ pub async fn attach_terminal(
         .has_session(host_id, &name, HAS_SESSION_LIMIT)
         .await
         .map_err(host_error)?;
-    if !there {
-        return Err(GONE.into());
+    match there {
+        Some(true) => {}
+        Some(false) => return Err("E_GONE: the session on the host has ended".into()),
+        None => return Err("E_GONE: the host has no tmux to find the session with".into()),
     }
     let id = session_to_open(session_id.as_deref(), |id| {
         let sessions = Arc::clone(&state.sessions);
@@ -438,6 +439,30 @@ fn taken_again() -> MutexGuard<'static, HashSet<Uuid>> {
 /// How long the end of a session may take to be dealt with.
 const LAST_ONE_GONE: Duration = Duration::from_secs(2);
 
+/// The sessions whose output is still on its way to the windows, also after a
+/// lock has taken them out of every table. The last that they say is their end,
+/// and the window would take it for that of a session that has the id by then.
+static SPEAKING: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(Mutex::default);
+
+struct Speaking(Uuid);
+
+impl Speaking {
+    fn begins(id: Uuid) -> Self {
+        Self::all().insert(id);
+        Self(id)
+    }
+
+    fn all() -> MutexGuard<'static, HashSet<Uuid>> {
+        SPEAKING.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Speaking {
+    fn drop(&mut self) {
+        Self::all().remove(&self.0);
+    }
+}
+
 /// The id for a session that is about to be opened. Nobody else gets the same
 /// one while this is there.
 pub(crate) struct SessionId(Uuid);
@@ -472,7 +497,7 @@ where
         if taken_again().insert(id) {
             let claimed = SessionId(id);
             let since = tokio::time::Instant::now();
-            while in_use(id).await {
+            while Speaking::all().contains(&id) || in_use(id).await {
                 if since.elapsed() >= LAST_ONE_GONE {
                     drop(claimed);
                     return Ok(SessionId(Uuid::now_v7()));
@@ -773,6 +798,16 @@ mod tests {
     async fn a_session_that_is_open_keeps_its_id() {
         let open = Uuid::now_v7();
         let wanted = open.to_string();
+        // A lock has taken it out of the table, and it has not said its last.
+        let old = Uuid::parse_str(&wanted).unwrap();
+        let speaking = Speaking::begins(old);
+        let waits = session_to_open(Some(&wanted), |_| async { false });
+        tokio::pin!(waits);
+        let moment = Duration::from_millis(100);
+        assert!(tokio::time::timeout(moment, &mut waits).await.is_err());
+        drop(speaking);
+        assert_eq!(waits.await.unwrap().get(), old);
+
         let id = session_to_open(Some(&wanted), |_| async { true }).await;
         assert_ne!(id.unwrap().get(), open);
     }

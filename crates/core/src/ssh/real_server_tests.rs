@@ -483,7 +483,10 @@ async fn a_session_that_a_project_has_made_is_attached_to_and_left_alone() {
     let (manager, host_id) = &client;
     let (size, name) = (PtySize::new(80, 24), "tethra-0190aaaa-bbbb-7ccc-8ddd");
     let limit = Duration::from_secs(10);
-    assert!(!manager.has_session(*host_id, name, limit).await.unwrap());
+    assert_eq!(
+        manager.has_session(*host_id, name, limit).await.unwrap(),
+        Some(false)
+    );
     let nothing = manager.attach_pty(*host_id, size, name).await;
     let nothing = nothing.expect("the host runs the command");
     let end = nothing.end.await.expect("an end");
@@ -510,14 +513,13 @@ async fn a_session_that_a_project_has_made_is_attached_to_and_left_alone() {
         "#{pane_pid}",
     ];
     let before = server.tmux(&pane);
-    assert!(manager.has_session(*host_id, name, limit).await.unwrap());
-    // Not the beginning of a name either.
-    assert!(
-        !manager
-            .has_session(*host_id, "tethra-0190", limit)
-            .await
-            .unwrap()
+    assert_eq!(
+        manager.has_session(*host_id, name, limit).await.unwrap(),
+        Some(true)
     );
+    // Not the beginning of a name either.
+    let part = manager.has_session(*host_id, "tethra-0190", limit).await;
+    assert_eq!(part.unwrap(), Some(false));
     for _ in 0..2 {
         let mut pty = manager.attach_pty(*host_id, size, name).await.unwrap();
         let mut seen = String::new();

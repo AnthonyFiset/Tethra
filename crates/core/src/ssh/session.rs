@@ -513,18 +513,25 @@ impl SessionManager {
         self.links.vault.unless_set(open).await
     }
 
-    /// Whether a host has a tmux session of this name.
-    pub async fn has_session(&self, host_id: Uuid, name: &str, limit: Duration) -> Result<bool> {
+    /// Whether a host has a tmux session of this name. `None`: it has no tmux
+    /// that could tell.
+    pub async fn has_session(
+        &self,
+        host_id: Uuid,
+        name: &str,
+        limit: Duration,
+    ) -> Result<Option<bool>> {
         let script = format!(
-            "{PATH_PRELUDE}command -v tmux >/dev/null 2>&1 || {{ echo none; exit 0; }}\n\
+            "{PATH_PRELUDE}command -v tmux >/dev/null 2>&1 || {{ echo bare; exit 0; }}\n\
              if tmux -L tethra has-session -t '={name}' 2>/dev/null; then echo there; \
              else echo none; fi\n"
         );
         let command = crate::terminal::stage0_encode(&script);
         let answer = self.exec_within(host_id, &command, limit).await?;
         match String::from_utf8_lossy(&answer.stdout).trim() {
-            "there" => Ok(true),
-            "none" => Ok(false),
+            "there" => Ok(Some(true)),
+            "none" => Ok(Some(false)),
+            "bare" => Ok(None),
             _ => Err(Error::Other("the host did not say what it has".into())),
         }
     }
