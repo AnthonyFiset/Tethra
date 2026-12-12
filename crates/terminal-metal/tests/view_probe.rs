@@ -1,0 +1,872 @@
+//! Drives the real `NativeTerminalManager` and its AppKit view inside windows
+//! that are never put on screen.
+//!
+//! The process first sets its activation policy to "prohibited": it has no
+//! Dock icon, takes no focus and receives no user events. The windows are
+//! created deferred and never ordered in, so nothing is drawn on a display.
+//! Every call goes straight to the manager, exactly as the app's commands do.
+//!
+//! This runs without the libtest harness because AppKit views live on the
+//! main thread and need its run loop to drain the main dispatch queue.
+//! Arguments that are not flags select checks by name: `cargo test -p
+//! terminal-metal --test view_probe -- containment`.
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    probe::run();
+}
+
+#[cfg(target_os = "macos")]
+mod probe {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use terminal_metal::{
+        NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager, TerminalRect,
+    };
+    use uuid::Uuid;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopDefaultMode: *const std::ffi::c_void;
+        fn CFRunLoopRunInMode(
+            mode: *const std::ffi::c_void,
+            seconds: f64,
+            return_after_source_handled: u8,
+        ) -> i32;
+        fn CFRelease(object: *const std::ffi::c_void);
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
+    }
+
+    /// Lets the main dispatch queue and the run loop do their pending work.
+    fn pump() {
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0) };
+    }
+
+    /// True when this process can talk to the window server at all.
+    fn has_window_server() -> bool {
+        let session = unsafe { CGSessionCopyCurrentDictionary() };
+        if session.is_null() {
+            return false;
+        }
+        unsafe { CFRelease(session) };
+        true
+    }
+
+    const NS_WINDOW_STYLE_MASK_TITLED: usize = 1;
+    const NS_BACKING_STORE_BUFFERED: usize = 2;
+    const NS_APPLICATION_ACTIVATION_POLICY_PROHIBITED: isize = 2;
+
+    /// A window with a 1440 x 900 pt content area that is never ordered in.
+    fn hidden_window() -> usize {
+        unsafe {
+            let rect = NSRect::new(NSPoint::new(60.0, 60.0), NSSize::new(1440.0, 900.0));
+            let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+            let window: *mut AnyObject = msg_send![
+                window,
+                initWithContentRect: rect,
+                styleMask: NS_WINDOW_STYLE_MASK_TITLED,
+                backing: NS_BACKING_STORE_BUFFERED,
+                defer: true
+            ];
+            let _: () = msg_send![window, setReleasedWhenClosed: false];
+            window as usize
+        }
+    }
+
+    /// One such window on each attached screen, with the backing scale it
+    /// has there. `hidden_window` always gets the scale of the main display.
+    fn hidden_window_per_screen() -> Vec<(usize, f64)> {
+        unsafe {
+            let rect = NSRect::new(NSPoint::new(60.0, 60.0), NSSize::new(1440.0, 900.0));
+            let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+            let count: usize = msg_send![screens, count];
+            (0..count)
+                .map(|index| {
+                    let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+                    let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+                    let window: *mut AnyObject = msg_send![
+                        window,
+                        initWithContentRect: rect,
+                        styleMask: NS_WINDOW_STYLE_MASK_TITLED,
+                        backing: NS_BACKING_STORE_BUFFERED,
+                        defer: true,
+                        screen: screen
+                    ];
+                    let _: () = msg_send![window, setReleasedWhenClosed: false];
+                    let scale: f64 = msg_send![window, backingScaleFactor];
+                    (window as usize, scale)
+                })
+                .collect()
+        }
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> TerminalRect {
+        TerminalRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Lines of `text` that start with a marker written by `numbered_lines`.
+    fn marked_lines(text: &str, tag: u8) -> usize {
+        text.lines()
+            .filter(|line| {
+                let bytes = line.as_bytes();
+                bytes.len() >= 7 && bytes[0] == tag && bytes[1..7].iter().all(u8::is_ascii_digit)
+            })
+            .count()
+    }
+
+    /// `count` lines of 80 characters, each starting with `tag` and its number.
+    fn numbered_lines(tag: char, count: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for i in 0..count {
+            out.extend_from_slice(format!("{tag}{i:06} {}\r\n", "x".repeat(72)).as_bytes());
+        }
+        out
+    }
+
+    struct Probe {
+        manager: Arc<NativeTerminalManager>,
+        window: usize,
+        /// `resize CxR` for every Resize event the manager emitted.
+        resizes: Arc<Mutex<Vec<String>>>,
+        /// While set, the event sink panics on a Resize event.
+        sink_fails: Arc<AtomicBool>,
+        /// How often the sink has panicked.
+        sink_panics: Arc<AtomicUsize>,
+        /// RenderFault events the manager emitted.
+        render_faults: Arc<AtomicUsize>,
+        failures: Vec<String>,
+    }
+
+    impl Probe {
+        fn new() -> Self {
+            let resizes = Arc::new(Mutex::new(Vec::new()));
+            let sink_fails = Arc::new(AtomicBool::new(false));
+            let sink_panics = Arc::new(AtomicUsize::new(0));
+            let render_faults = Arc::new(AtomicUsize::new(0));
+            let (log, fails) = (Arc::clone(&resizes), Arc::clone(&sink_fails));
+            let (panics, faults) = (Arc::clone(&sink_panics), Arc::clone(&render_faults));
+            let manager = NativeTerminalManager::new(move |event| match event {
+                NativeTerminalEvent::Resize { cols, rows, .. } => {
+                    if fails.load(Ordering::SeqCst) {
+                        panics.fetch_add(1, Ordering::SeqCst);
+                        panic!("probe: the event sink failed on purpose");
+                    }
+                    log.lock().unwrap().push(format!("resize {cols}x{rows}"));
+                }
+                NativeTerminalEvent::RenderFault { .. } => {
+                    faults.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {}
+            });
+            Self {
+                manager,
+                window: hidden_window(),
+                resizes,
+                sink_fails,
+                sink_panics,
+                render_faults,
+                failures: Vec::new(),
+            }
+        }
+
+        fn check(&mut self, name: &str, passed: bool, detail: String) {
+            if passed {
+                println!("ok   {name}: {detail}");
+            } else {
+                println!("FAIL {name}: {detail}");
+                self.failures.push(name.to_string());
+            }
+        }
+
+        fn take_resizes(&self) -> Vec<String> {
+            pump();
+            std::mem::take(&mut *self.resizes.lock().unwrap())
+        }
+
+        fn session(&self, cols: usize, rows: usize) -> Uuid {
+            let id = Uuid::now_v7();
+            self.manager
+                .create_session(id, cols, rows, NativeTerminalConfig::default());
+            id
+        }
+
+        /// How many views the window holds.
+        fn view_count(&self) -> usize {
+            unsafe {
+                let window = self.window as *mut AnyObject;
+                let content: *mut AnyObject = msg_send![window, contentView];
+                let subviews: *mut AnyObject = msg_send![content, subviews];
+                msg_send![subviews, count]
+            }
+        }
+
+        /// The view added to the window last: its frame as `[x, y, width,
+        /// height]` in the content view's coordinates, whose origin is the
+        /// bottom-left corner, and whether it is hidden.
+        fn newest_view(&self) -> Option<([f64; 4], bool)> {
+            unsafe {
+                let window = self.window as *mut AnyObject;
+                let content: *mut AnyObject = msg_send![window, contentView];
+                let subviews: *mut AnyObject = msg_send![content, subviews];
+                let view: *mut AnyObject = msg_send![subviews, lastObject];
+                if view.is_null() {
+                    return None;
+                }
+                let frame: NSRect = msg_send![view, frame];
+                let hidden: bool = msg_send![view, isHidden];
+                Some((
+                    [
+                        frame.origin.x,
+                        frame.origin.y,
+                        frame.size.width,
+                        frame.size.height,
+                    ],
+                    hidden,
+                ))
+            }
+        }
+
+        /// What the UI sends when a pane is unmounted and mounted again (a
+        /// split, an unsplit, a tab move): a real frame, then a hidden 0 x 0
+        /// frame measured on the detached element, then a real frame.
+        fn frames(&mut self) {
+            let id = self.session(120, 40);
+            let mut output = numbered_lines('L', 3000);
+            output.extend_from_slice(b"$ ");
+            self.manager.feed_output(id, &output);
+
+            let first = self.manager.attach_to_window(
+                id,
+                self.window,
+                rect(224.0, 68.0, 608.0, 717.0),
+                true,
+            );
+            pump();
+            let before = marked_lines(&self.manager.recent_text(id, 2_000_000), b'L');
+            let placed = self.newest_view();
+            let unmounted = self.manager.set_frame(id, rect(0.0, 0.0, 0.0, 0.0), false);
+            let left = self.newest_view();
+            let second = self.manager.attach_to_window(
+                id,
+                self.window,
+                rect(224.0, 40.0, 1216.0, 745.0),
+                true,
+            );
+            let after = marked_lines(&self.manager.recent_text(id, 2_000_000), b'L');
+            let resizes = self.take_resizes();
+
+            self.check(
+                "frames/hidden-0x0-keeps-grid",
+                first.is_ok() && unmounted == first,
+                format!("attach {first:?}, set_frame(0x0, hidden) {unmounted:?}"),
+            );
+            self.check(
+                "frames/unmounted-pane-is-only-hidden",
+                matches!(
+                    (placed, left),
+                    (Some((at, false)), Some((still, true))) if at == still
+                ),
+                format!("view (frame, hidden) {placed:?}, after set_frame(0x0, hidden) {left:?}"),
+            );
+            self.check(
+                "frames/scrollback-survives",
+                before == 3000 && after == 3000,
+                format!("history lines {before} -> {after}"),
+            );
+            let real_sizes: Vec<String> = [&first, &second]
+                .iter()
+                .filter_map(|size| size.as_ref().ok())
+                .map(|(cols, rows)| format!("resize {cols}x{rows}"))
+                .collect();
+            self.check(
+                "frames/pty-sees-only-real-sizes",
+                resizes == real_sizes,
+                format!("Resize events {resizes:?}, real sizes {real_sizes:?}"),
+            );
+
+            // The alternate screen has no scrollback to reflow from: rows cut
+            // by a shrink are gone for good.
+            let alt = self.session(120, 40);
+            let frame = rect(224.0, 68.0, 608.0, 717.0);
+            let size = self.manager.attach_to_window(alt, self.window, frame, true);
+            let rows = size.as_ref().map(|s| s.1 as usize).unwrap_or(0);
+            let mut screen = b"\x1b[?1049h\x1b[H".to_vec();
+            for i in 0..rows {
+                if i > 0 {
+                    screen.extend_from_slice(b"\r\n");
+                }
+                screen.extend_from_slice(format!("A{i:06} alternate screen").as_bytes());
+            }
+            self.manager.feed_output(alt, &screen);
+            let before = marked_lines(&self.manager.recent_text(alt, 1000), b'A');
+            let _ = self.manager.set_frame(alt, rect(0.0, 0.0, 0.0, 0.0), false);
+            let _ = self.manager.attach_to_window(alt, self.window, frame, true);
+            let after = marked_lines(&self.manager.recent_text(alt, 1000), b'A');
+            self.check(
+                "frames/alternate-screen-survives",
+                rows > 1 && before == rows && after == rows,
+                format!("alternate screen rows {before} -> {after} of {rows}"),
+            );
+            let _ = self.take_resizes();
+            self.manager.dispose_session(id);
+            self.manager.dispose_session(alt);
+
+            // A new view is fitted once before it is in its window. The size
+            // it reports must be the one that window gives it, whatever the
+            // backing scale of the screen the window is on.
+            let mut seen = Vec::new();
+            let mut one_real_size_each = true;
+            for (window, scale) in hidden_window_per_screen() {
+                let fresh = self.session(120, 40);
+                let size = self.manager.attach_to_window(fresh, window, frame, true);
+                pump();
+                let resizes = self.take_resizes();
+                let real: Vec<String> = size
+                    .iter()
+                    .map(|(cols, rows)| format!("resize {cols}x{rows}"))
+                    .collect();
+                one_real_size_each &= size.is_ok() && resizes == real;
+                seen.push(format!(
+                    "scale {scale}: attach {size:?}, Resize events {resizes:?}"
+                ));
+                self.manager.dispose_session(fresh);
+            }
+            if seen.is_empty() {
+                seen.push("no screen is attached".to_string());
+            }
+            self.check(
+                "frames/first-size-is-real-on-every-screen",
+                one_real_size_each,
+                format!(
+                    "a new terminal in a window on each attached screen: {}",
+                    seen.join("; ")
+                ),
+            );
+        }
+
+        /// Frames that are not pane sizes, and frames that cannot be trusted.
+        fn frame_guard(&mut self) {
+            let pane = rect(224.0, 68.0, 608.0, 717.0);
+
+            // A view whose first frame is empty keeps the grid the session
+            // was created with, and the PTY hears nothing until a real frame.
+            let id = self.session(120, 40);
+            self.manager.feed_output(id, &numbered_lines('L', 500));
+            let empty_first =
+                self.manager
+                    .attach_to_window(id, self.window, rect(0.0, 0.0, 0.0, 0.0), false);
+            let quiet = self.take_resizes();
+            let waiting = self.newest_view();
+            let real = self.manager.set_frame(id, pane, true);
+            let resizes = self.take_resizes();
+            let placed = self.newest_view();
+            self.check(
+                "frame-guard/empty-first-frame",
+                empty_first == Ok((120, 40))
+                    && quiet.is_empty()
+                    && matches!(waiting, Some((_, true)))
+                    && real.is_ok()
+                    && real != Ok((120, 40))
+                    && resizes.len() == 1
+                    && placed == Some(([224.0, 115.0, 608.0, 717.0], false)),
+                format!(
+                    "attach(0x0, hidden) {empty_first:?} with Resize events {quiet:?}, view \
+                     {waiting:?}; then set_frame(608x717) {real:?} with {resizes:?}, view \
+                     {placed:?}"
+                ),
+            );
+
+            // A visible pane squeezed below one row keeps its grid and clips.
+            let squeezed = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 608.0, 12.0), true);
+            let resizes = self.take_resizes();
+            let lines = marked_lines(&self.manager.recent_text(id, 100_000), b'L');
+            let view = self.newest_view();
+            self.check(
+                "frame-guard/squeezed-pane-keeps-grid",
+                squeezed == real
+                    && resizes.is_empty()
+                    && lines == 500
+                    && view == Some(([224.0, 820.0, 608.0, 12.0], false)),
+                format!(
+                    "set_frame(608x12, visible) {squeezed:?}, Resize events {resizes:?}, \
+                     history lines {lines}, view {view:?}"
+                ),
+            );
+
+            // A hidden pane that is given a real frame still follows it.
+            let hidden = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 900.0, 500.0), false);
+            let resizes = self.take_resizes();
+            self.check(
+                "frame-guard/hidden-pane-follows-a-real-frame",
+                hidden.is_ok() && hidden != real && resizes.len() == 1,
+                format!("set_frame(900x500, hidden) {hidden:?}, Resize events {resizes:?}"),
+            );
+
+            // Showing and hiding by itself changes neither the frame nor the
+            // grid.
+            let frame = [224.0, 332.0, 900.0, 500.0];
+            let was = self.newest_view();
+            self.manager.set_visible(id, true);
+            pump();
+            let shown = self.newest_view();
+            self.manager.set_visible(id, false);
+            pump();
+            let hidden_again = self.newest_view();
+            let resizes = self.take_resizes();
+            let same = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 900.0, 500.0), true);
+            let after = self.take_resizes();
+            self.check(
+                "frame-guard/set-visible-only-shows-and-hides",
+                was == Some((frame, true))
+                    && shown == Some((frame, false))
+                    && hidden_again == Some((frame, true))
+                    && resizes.is_empty()
+                    && same == hidden
+                    && after.is_empty(),
+                format!(
+                    "view {was:?}, after set_visible(true) {shown:?}, after \
+                     set_visible(false) {hidden_again:?}; Resize events {resizes:?}; the \
+                     same frame again {same:?} with {after:?}"
+                ),
+            );
+
+            // A coordinate that is not a finite number is refused, whichever
+            // one it is and whichever call carries it.
+            let mut refused = Vec::new();
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                for field in 0..4 {
+                    let mut frame = pane;
+                    match field {
+                        0 => frame.x = bad,
+                        1 => frame.y = bad,
+                        2 => frame.width = bad,
+                        _ => frame.height = bad,
+                    }
+                    refused.push(self.manager.set_frame(id, frame, true));
+                    refused.push(self.manager.attach_to_window(id, self.window, frame, true));
+                    // A session that has no view yet gets none from such a frame.
+                    refused.push(self.manager.attach_to_window(
+                        Uuid::now_v7(),
+                        self.window,
+                        frame,
+                        true,
+                    ));
+                }
+            }
+            let resizes = self.take_resizes();
+            let views = self.view_count();
+            let view = self.newest_view();
+            let unchanged = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 900.0, 500.0), true);
+            let after = self.take_resizes();
+            self.check(
+                "frame-guard/non-finite-frame-is-refused",
+                refused.len() == 36
+                    && refused.iter().all(|r| {
+                        r.as_ref()
+                            .is_err_and(|message| message.contains("not a finite number"))
+                    })
+                    && resizes.is_empty()
+                    && views == 1
+                    && view == Some((frame, false))
+                    && unchanged == hidden
+                    && after.is_empty(),
+                format!(
+                    "{} of {} calls refused, first answer {:?}; Resize events {resizes:?}; \
+                     views in the window {views}, the view {view:?}; grid afterwards \
+                     {unchanged:?}",
+                    refused.iter().filter(|r| r.is_err()).count(),
+                    refused.len(),
+                    refused.first()
+                ),
+            );
+
+            // Such a frame is refused before anything else is done with the
+            // call: it opens no session, and it does not change whether the
+            // pane is meant to be shown. Hiding and showing all views puts
+            // each back the way it was last asked for, so that is where a
+            // changed answer would show.
+            let stranger = Uuid::now_v7();
+            let not_a_frame = TerminalRect {
+                width: f64::NAN,
+                ..pane
+            };
+            let _ = self
+                .manager
+                .attach_to_window(stranger, self.window, not_a_frame, true);
+            let _ = self.manager.set_frame(id, not_a_frame, false);
+            self.manager.set_all_hidden(true);
+            pump();
+            self.manager.set_all_hidden(false);
+            pump();
+            let opened = self.manager.has_session(stranger);
+            let view = self.newest_view();
+            self.check(
+                "frame-guard/refused-frame-changes-nothing",
+                !opened && view == Some((frame, false)),
+                format!(
+                    "a session opened by the refused attach: {opened}; the view after a \
+                     refused set_frame(hidden) and hiding and showing all views: {view:?}"
+                ),
+            );
+
+            // A frame larger than the window is cut to the window's content
+            // area (1440 x 900 here), so it is the same pane as the one that
+            // fills the window from its origin.
+            let absurd = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 1e12, 1e12), true);
+            let view = self.newest_view();
+            let filling = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 1216.0, 832.0), true);
+            let resizes = self.take_resizes();
+            self.check(
+                "frame-guard/oversize-frame-is-cut-to-the-window",
+                absurd.is_ok()
+                    && absurd == filling
+                    && resizes.len() == 1
+                    && view == Some(([224.0, 0.0, 1216.0, 832.0], false)),
+                format!(
+                    "set_frame(1e12 x 1e12) {absurd:?} with the view at {view:?}, \
+                     set_frame(1216x832) {filling:?}, Resize events {resizes:?}"
+                ),
+            );
+            self.manager.dispose_session(id);
+        }
+
+        /// A pane too short for the scrollbar thumb, scrolled into history by
+        /// Find. It is drawn from an AppKit callback when its frame changes
+        /// and from a main-queue block when output arrives.
+        fn short_pane(&mut self) {
+            let id = self.session(120, 40);
+            self.manager.feed_output(id, &numbered_lines('L', 400));
+            let _ = self.manager.attach_to_window(
+                id,
+                self.window,
+                rect(224.0, 68.0, 608.0, 300.0),
+                true,
+            );
+            let (_, matches) = self.manager.search(id, "L000007", true, true);
+            pump();
+
+            let shrunk = catch_unwind(AssertUnwindSafe(|| {
+                self.manager
+                    .set_frame(id, rect(224.0, 112.0, 608.0, 32.0), true)
+            }));
+            self.check(
+                "short-pane/frame-change-draws",
+                matches >= 1 && matches!(shrunk, Ok(Ok(_))),
+                format!(
+                    "Find matches {matches}, set_frame(608x32) while scrolled up {}",
+                    match &shrunk {
+                        Ok(size) => format!("returned {size:?}"),
+                        Err(_) => "PANICKED in the render path".to_string(),
+                    }
+                ),
+            );
+
+            // Output that does not scroll, fed from another thread the way the
+            // output pump does: each redraw runs in a main-queue block. Five
+            // of them is more than the fault limit, so a renderer that fails
+            // on this pane would have been stopped and reported by the end.
+            for _ in 0..5 {
+                let manager = Arc::clone(&self.manager);
+                std::thread::spawn(move || manager.feed_output(id, b"\x1b[0m"))
+                    .join()
+                    .unwrap();
+                pump();
+            }
+            let faults = self.render_faults.load(Ordering::SeqCst);
+            self.check(
+                "short-pane/output-draws",
+                faults == 0,
+                format!("5 redraws from the main queue, RenderFault events {faults}"),
+            );
+            let _ = self.take_resizes();
+            self.manager.dispose_session(id);
+        }
+
+        /// Feeds output that does not scroll, `times` over, from another
+        /// thread the way the output pump does. Each one asks for a redraw
+        /// in a main-queue block.
+        #[cfg(debug_assertions)]
+        fn redraw_from_output(&self, id: Uuid, times: usize) {
+            for _ in 0..times {
+                let manager = Arc::clone(&self.manager);
+                std::thread::spawn(move || manager.feed_output(id, b"\x1b[0m"))
+                    .join()
+                    .unwrap();
+                pump();
+            }
+        }
+
+        /// What a view does about frames that fail: after three in a row it
+        /// stops drawing and says so once, output still reaches the terminal,
+        /// and it tries again when the pane changes size or the font changes.
+        ///
+        /// No renderer fault is left to make a frame fail, so the frames are
+        /// made to fail, which only a debug build can do.
+        #[cfg(debug_assertions)]
+        fn render_faults(&mut self) {
+            let id = self.session(120, 40);
+            let _ = self.manager.attach_to_window(
+                id,
+                self.window,
+                rect(224.0, 68.0, 608.0, 717.0),
+                true,
+            );
+            let before = self.render_faults.load(Ordering::SeqCst);
+            let reported = |probe: &Self| probe.render_faults.load(Ordering::SeqCst) - before;
+
+            // Three failed frames stop the view. It then attempts no frame,
+            // so the three more it is asked to fail stay unused.
+            self.manager.fail_next_frames(id, 3);
+            self.redraw_from_output(id, 5);
+            let stopped = reported(self);
+            self.manager.fail_next_frames(id, 3);
+            self.redraw_from_output(id, 5);
+            let while_stopped = reported(self);
+            self.check(
+                "render-faults/stops-and-says-so-once",
+                stopped == 1 && while_stopped == 1,
+                format!(
+                    "RenderFault events after 3 failed frames in 5 redraws: {stopped}; \
+                     after 5 more redraws with 3 more frames to fail: {while_stopped}"
+                ),
+            );
+
+            let manager = Arc::clone(&self.manager);
+            std::thread::spawn(move || manager.feed_output(id, b"WHILE-STOPPED\r\n"))
+                .join()
+                .unwrap();
+            pump();
+            let text = self.manager.recent_text(id, 1000);
+            self.check(
+                "render-faults/output-still-arrives",
+                text.contains("WHILE-STOPPED"),
+                format!("the last lines of the terminal while its view is stopped: {text:?}"),
+            );
+
+            // A new pane size is another try. The three frames still waiting
+            // to fail are attempted now, so the view stops and says so again.
+            let resized = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 700.0, 500.0), true);
+            self.redraw_from_output(id, 5);
+            let after_resize = reported(self);
+            self.check(
+                "render-faults/new-size-tries-again",
+                resized.is_ok() && after_resize == 2,
+                format!("set_frame(700x500) {resized:?}; RenderFault events {after_resize}"),
+            );
+
+            // So is a new font, which Settings applies in a main-queue block:
+            // a fault can come from the glyphs a view draws.
+            self.manager.fail_next_frames(id, 3);
+            let manager = Arc::clone(&self.manager);
+            std::thread::spawn(move || {
+                manager.update_config(NativeTerminalConfig {
+                    font_size: 15.0,
+                    ..NativeTerminalConfig::default()
+                });
+            })
+            .join()
+            .unwrap();
+            pump();
+            self.redraw_from_output(id, 5);
+            let after_font = reported(self);
+            self.check(
+                "render-faults/new-font-tries-again",
+                after_font == 3,
+                format!("RenderFault events after the font size changed: {after_font}"),
+            );
+
+            let _ = self.take_resizes();
+            self.manager.dispose_session(id);
+            self.manager.update_config(NativeTerminalConfig::default());
+            pump();
+        }
+
+        /// A panic below an AppKit callback or a main-queue block must not
+        /// leave this crate: the first is undefined behaviour, the second
+        /// aborts the process.
+        fn containment(&mut self) {
+            let id = self.session(120, 40);
+            let _ = self.manager.attach_to_window(
+                id,
+                self.window,
+                rect(224.0, 68.0, 608.0, 717.0),
+                true,
+            );
+            let _ = self.take_resizes();
+
+            // setFrameSize: emits Resize, and the sink panics. That panic stops
+            // at the callback, so the call goes on to its own sync, which
+            // reports the size again and fails again: two panics, and the
+            // caller is told. One panic would mean the first unwound through
+            // AppKit and was only stopped by the guard around the whole call.
+            self.sink_fails.store(true, Ordering::SeqCst);
+            let in_callback = catch_unwind(AssertUnwindSafe(|| {
+                self.manager
+                    .set_frame(id, rect(224.0, 68.0, 700.0, 500.0), true)
+            }));
+            let panics = self.sink_panics.load(Ordering::SeqCst);
+            self.check(
+                "containment/appkit-callback",
+                matches!(in_callback, Ok(Err(_))) && panics == 2,
+                format!(
+                    "the sink panicked {panics} time(s); set_frame {}",
+                    match &in_callback {
+                        Ok(size) => format!("returned {size:?}"),
+                        Err(_) => "let the panic out through AppKit".to_string(),
+                    }
+                ),
+            );
+
+            // A font change from another thread is applied in a main-queue
+            // block; the new cell size changes the grid, which emits Resize.
+            let manager = Arc::clone(&self.manager);
+            std::thread::spawn(move || {
+                manager.update_config(NativeTerminalConfig {
+                    font_size: 18.0,
+                    ..NativeTerminalConfig::default()
+                });
+            })
+            .join()
+            .unwrap();
+            pump();
+            let panics = self.sink_panics.load(Ordering::SeqCst);
+            self.check(
+                "containment/main-queue-block",
+                panics == 3,
+                format!(
+                    "the sink panicked {panics} time(s); the last, inside a main-queue block, \
+                     did not abort the process"
+                ),
+            );
+
+            // A size the sink never took is not a size that was sent. It is
+            // reported at the next sync, here the same frame over again,
+            // instead of leaving the PTY at the old size until the pane
+            // changes once more.
+            self.sink_fails.store(false, Ordering::SeqCst);
+            let _ = self.take_resizes();
+            let again = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 700.0, 500.0), true);
+            let resizes = self.take_resizes();
+            let reported = again
+                .as_ref()
+                .is_ok_and(|(cols, rows)| resizes == [format!("resize {cols}x{rows}")]);
+            self.check(
+                "containment/unsent-size-is-reported-again",
+                reported,
+                format!(
+                    "the same frame with a working sink: set_frame {again:?}, \
+                     Resize events {resizes:?}"
+                ),
+            );
+
+            // The view keeps working afterwards.
+            let after = self
+                .manager
+                .set_frame(id, rect(224.0, 68.0, 608.0, 717.0), true);
+            let resizes = self.take_resizes();
+            self.check(
+                "containment/view-still-works",
+                after.is_ok() && resizes.len() == 1,
+                format!("set_frame {after:?}, Resize events {resizes:?}"),
+            );
+            self.manager.dispose_session(id);
+            self.manager.update_config(NativeTerminalConfig::default());
+            pump();
+        }
+    }
+
+    pub fn run() {
+        if !terminal_metal::is_available() {
+            println!("skipped: no Metal device");
+            return;
+        }
+        if !has_window_server() {
+            println!("skipped: no window server session");
+            return;
+        }
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let _: bool = msg_send![
+                app,
+                setActivationPolicy: NS_APPLICATION_ACTIVATION_POLICY_PROHIBITED
+            ];
+        }
+
+        // Flags meant for the standard test harness are not names.
+        let wanted: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|arg| !arg.starts_with('-'))
+            .collect();
+        let selected = |name: &str| wanted.is_empty() || wanted.iter().any(|w| name.contains(w));
+
+        let mut probe = Probe::new();
+        let mut groups = 0;
+        if selected("frames") {
+            probe.frames();
+            groups += 1;
+        }
+        if selected("frame-guard") {
+            probe.frame_guard();
+            groups += 1;
+        }
+        if selected("short-pane") {
+            probe.short_pane();
+            groups += 1;
+        }
+        #[cfg(debug_assertions)]
+        if selected("render-faults") {
+            probe.render_faults();
+            groups += 1;
+        }
+        if selected("containment") {
+            probe.containment();
+            groups += 1;
+        }
+
+        if groups == 0 {
+            println!("view probe: no check is named like {wanted:?}");
+        } else if probe.failures.is_empty() {
+            println!("view probe: all checks passed");
+        } else {
+            println!(
+                "view probe: {} failed: {:?}",
+                probe.failures.len(),
+                probe.failures
+            );
+            std::process::exit(1);
+        }
+    }
+}
