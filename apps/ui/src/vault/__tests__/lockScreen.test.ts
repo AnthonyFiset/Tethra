@@ -24,6 +24,7 @@ test("the menu commands that work behind a locked vault are these and no others"
     "app.check_updates",
     "edit.copy",
     "edit.paste",
+    "edit.select_all",
     "file.new_window",
     "help.docs",
     "help.issue",

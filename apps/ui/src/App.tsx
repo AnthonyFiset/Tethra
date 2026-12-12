@@ -50,7 +50,6 @@ import { HostFormModal } from "./hosts/HostFormModal";
 import { SshConfigImportModal } from "./hosts/SshConfigImportModal";
 import { SURFACE_NAV_EXPAND_MIN_PX } from "./lib/breakpoints";
 import {
-  adjustFontSize,
   getIdleLockSecs,
   getLandingPref,
   getTerminalBlocksUi,
@@ -139,8 +138,10 @@ import {
   persistProjectScrollback,
   resetTerminal,
   restoreProjectScrollback,
+  selectAllInTerminal,
   writeTerminal,
   writeTerminalMessage,
+  zoomTerminal,
 } from "./terminal/registry";
 import {
   bindNativeGlobalHandlers,
@@ -1359,6 +1360,26 @@ function Workspace({
         }
         break;
       }
+      case "edit.select_all": {
+        // In a field it means the text there, and so it does in the prompt box
+        // once something is typed.
+        const el = document.activeElement;
+        const field =
+          el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
+        if (document.hasFocus() && field && !field.closest(".xterm")) {
+          if (field.value || isEditableField(field)) {
+            field.select();
+            break;
+          }
+        }
+        const dialog = el?.closest('[role="dialog"], [role="alertdialog"]');
+        if (dialog) {
+          window.getSelection()?.selectAllChildren(dialog);
+          break;
+        }
+        if (terminalActive && active) selectAllInTerminal(active.sessionId);
+        break;
+      }
       case "view.toggle_sidebar":
         toggleRail();
         break;
@@ -1373,6 +1394,15 @@ function Workspace({
         break;
       case "view.zoom_pane":
         toggleZoom();
+        break;
+      case "view.text_bigger":
+        zoomTerminal(1);
+        break;
+      case "view.text_smaller":
+        zoomTerminal(-1);
+        break;
+      case "view.text_actual_size":
+        zoomTerminal(0);
         break;
       case "terminal.clear":
         if (terminalActive && active) clearTerminal(active.sessionId);
@@ -1484,10 +1514,10 @@ function Workspace({
             menuHandlerRef.current("file.close_tab");
             break;
           case "zoomDelta":
-            adjustFontSize(action.delta);
+            zoomTerminal(action.delta > 0 ? 1 : -1);
             break;
           case "zoomReset":
-            adjustFontSize("reset");
+            zoomTerminal(0);
             break;
           case "switchTab": {
             const target = tabsRef.current[action.index];

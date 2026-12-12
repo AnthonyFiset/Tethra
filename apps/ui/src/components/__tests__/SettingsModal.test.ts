@@ -22,7 +22,6 @@ import {
 /** Rows that are shown once the app does what they say, and what says that it does. */
 const WITH_CODE: ReadonlyArray<readonly [keyof TerminalCaps, string]> = [
   ["blockStickyHeader", "terminal.stickyHeader"],
-  ["optionKey", "terminal.optionKey"],
   ["linkOpen", "terminal.links"],
   ["bell", "terminal.bell"],
 ];
@@ -101,7 +100,8 @@ test("the rows Settings shows, by address", async () => {
     "appearance.chromeOpacity",
   ]);
   // The engine row (terminal.renderer) is shown only where the native engine
-  // answers, which it does not outside the app.
+  // answers, which it does not outside the app, and the one for the Option key
+  // (terminal.optionKey) only on a Mac: here Settings is a page of Windows.
   assert.deepEqual(await rowsOf("terminal"), [
     "terminal.font",
     "terminal.fontWeight",

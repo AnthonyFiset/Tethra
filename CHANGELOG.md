@@ -36,6 +36,11 @@
 - **Accents in local bash tabs:** `ls` printed `??` for a letter with an accent.
 - **A prompt costs less:** the app no longer starts git for each one to know the branch.
 - **Option+Left and Option+Right move by words** also with the command bar switched off; they typed `;3D`.
+- **Links open with Cmd+click,** or Ctrl+click on Windows and Linux. Pointing at one shows where it leads, with the host on a line of its own, and says when the text names another host or the link signs in with a user name; that one asks first. Only web addresses open, any other link is copied. The menu of the terminal has "Open link" and "Copy link address". Settings can make a plain click enough.
+- **Option types the characters that a keyboard has only there,** such as @, |, { and [ on a German one, which never reached the shell. In Settings Option can also type symbols on both sides or on one.
+- **Cmd+A selects everything in the terminal,** and so does "Select all" in its menu. Copied text no longer ends in the blanks that only fill up a row.
+- **A full-screen program shows its whole first screen:** vim, less or htop could lose the top lines of it when they started slowly.
+- **The mouse works in older programs too:** one that uses the first form of mouse reports never got a click. And an Option+click no longer types arrow keys into the shell.
 - **Boxes and prompt symbols join:** boxes, trees and bars are closed from row to row and have straight sides at every font size and line height, in bold and italic text too. Powerline separators, the branch mark and the padlock appear without a Nerd Font.
 
 ### Hosts

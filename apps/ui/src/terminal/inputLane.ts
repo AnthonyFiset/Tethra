@@ -39,6 +39,11 @@ export function isTerminalReport(data: string): boolean {
   return OWN_REPORTS.test(data);
 }
 
+/** A mouse report in its first form, `ESC [ M` and three bytes, which comes as raw bytes. */
+function isMouseReport(bytes: Uint8Array): boolean {
+  return bytes.length === 6 && bytes[0] === 0x1b && bytes[1] === 0x5b && bytes[2] === 0x4d;
+}
+
 /**
  * Write a body the app sends itself, a paste or an insert, to a session's
  * PTY. While an insert is in flight the app drops every write that is not
@@ -144,7 +149,7 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
       send(encoder.encode(data));
     },
     userBytes: (bytes) => {
-      noteUserBytes(sessionId);
+      if (!isMouseReport(bytes)) noteUserBytes(sessionId);
       send(bytes);
     },
     reply: (data) => {

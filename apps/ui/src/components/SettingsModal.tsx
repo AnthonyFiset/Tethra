@@ -120,7 +120,7 @@ const SECTIONS: Array<{
     id: "terminal",
     label: "Terminal",
     icon: <TerminalSquare size={14} />,
-    keywords: "font family size weight line height ligature cursor scrollback copy",
+    keywords: "font family size weight line height ligature cursor scrollback copy paste clipboard links option alt meta key",
   },
   {
     id: "shell",
@@ -866,11 +866,12 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           pref="blockStickyHeader"
         />
       )}
-      {TERMINAL_CAPS.optionKey ? (
+      {/* Elsewhere the key is Alt, and Alt is Meta already. */}
+      {TERMINAL_CAPS.optionKey && chrome === "mac" && (
         <ChoiceRow
           row="terminal.optionKey"
           title="Option key"
-          detail="Meta sends shortcuts to shells and editors. Characters types what is printed on the Option layer of your keyboard."
+          detail="Meta sends shortcuts to shells and agents, such as Option+B for one word back, and still types what your keyboard has only there, like @ or |. Characters types symbols and accents."
           pref="optionKey"
           labels={{
             meta: "Meta",
@@ -879,16 +880,12 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
             rightMeta: "Right is Meta, left types characters",
           }}
         />
-      ) : (
-        <p className="m-0 text-micro text-fg-subtle">
-          The Option key is Meta in the terminal, for shells, editors and agents.
-        </p>
       )}
       {TERMINAL_CAPS.linkOpen && (
         <ChoiceRow
           row="terminal.links"
           title="Open links with"
-          detail="Web addresses in the output. They open in your browser."
+          detail="Web addresses in the output open in your browser. Any other link is copied."
           pref="linkOpen"
           labels={{
             cmdClick: chrome === "mac" ? "Command-click" : "Ctrl-click",
@@ -994,6 +991,15 @@ function KeyboardSection({
     ["Zoom pane", chrome === "mac" ? "⇧⌘↩" : "Ctrl+Shift+Enter"],
     ["Copy", chrome === "mac" ? "⌘C" : "Ctrl+Shift+C"],
     ["Paste", chrome === "mac" ? "⌘V" : "Ctrl+Shift+V"],
+    ["Open a link", chrome === "mac" ? "⌘ click" : "Ctrl+click"],
+    ...(chrome === "mac"
+      ? [
+          ["Select all", "⌘A"],
+          ["Bigger text", "⌘+"],
+          ["Smaller text", "⌘-"],
+          ["Text at its standard size", "⌘0"],
+        ]
+      : []),
   ];
   const filtered = rows.filter(([label, shortcut]) => {
     const q = query.trim().toLowerCase();

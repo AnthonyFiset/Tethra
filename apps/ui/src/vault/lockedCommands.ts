@@ -7,15 +7,16 @@
  * behind it, or type into one. New commands are therefore refused until
  * somebody puts them here.
  *
- * Copy and Paste are for the fields of the lock screen. On the Mac the menu
- * takes Cmd+V before the page does, so a master password from a password
- * manager gets into its field in no other way. The handler gives them nothing
- * else to work on.
+ * Copy, Paste and Select All are for the fields of the lock screen. On the Mac
+ * the menu takes Cmd+V before the page does, so a master password from a
+ * password manager gets into its field in no other way. The handler gives them
+ * nothing else to work on.
  */
 const WORKS_WHILE_LOCKED: ReadonlySet<string> = new Set([
   "app.check_updates",
   "edit.copy",
   "edit.paste",
+  "edit.select_all",
   "file.new_window",
   "help.docs",
   "help.issue",
