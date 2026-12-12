@@ -10,7 +10,7 @@
 // window anybody can see, and needs macOS, swiftc and the frontend's packages.
 // It is not a step of the gate; docs/QA.md says when to run it. Exit status:
 // 0 all measured and right, 1 something is wrong, 2 nothing could be measured.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { freePort, startServer, stopAll, webkitEngine, webkitProbe } from "../replay/run.mjs";
@@ -68,7 +68,31 @@ function parse(args) {
   return options;
 }
 
+// In a folder that a run of the rig has made, and that the next may empty.
+const MADE = ".glyph-rig";
+
+/** A folder that holds anything else than an earlier run's pictures is left as
+ * it is: its name may be a mistake. */
+function checkFolder(dir) {
+  if (existsSync(dir) && readdirSync(dir).length > 0 && !existsSync(path.join(dir, MADE))) {
+    throw new Error(`${dir} holds files that the rig did not write; give --out a new or an empty folder`);
+  }
+}
+
+function emptyFolder(dir) {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, MADE), "");
+}
+
 const shown = (value) => (typeof value === "number" && !Number.isInteger(value) ? value.toFixed(3) : String(value));
+
+// What only this run reads and writes.
+let own = null;
+async function end() {
+  await stopAll();
+  if (own) rmSync(own, { recursive: true, force: true });
+}
 
 async function main() {
   const options = parse(process.argv.slice(2));
@@ -77,14 +101,14 @@ async function main() {
     for (const job of chosen) console.log(`${job.sheet.padEnd(11)} ${job.scale}x  ${job.label}`);
     return 0;
   }
+  checkFolder(options.out);
   const probe = webkitProbe();
   if (probe.skip) {
     console.log(`glyph rig: nothing was measured: ${probe.skip}. It needs a Mac with Xcode's command line tools (xcode-select --install).`);
     return 2;
   }
-  rmSync(options.out, { recursive: true, force: true });
-  mkdirSync(options.out, { recursive: true });
-  const own = mkdtempSync(path.join(options.out, "page-"));
+  emptyFolder(options.out);
+  own = mkdtempSync(path.join(options.out, "page-"));
   // The dev server: the page reaches for modules of the app by their names.
   const { url } = await startServer(options.port ?? (await freePort()), "dev");
   let wrong = 0;
@@ -108,13 +132,12 @@ async function main() {
     if (bad.length > 8) console.log(`      and ${bad.length - 8} more`);
     writeFileSync(path.join(folder, "measured.json"), JSON.stringify(found, null, 1));
   }
-  rmSync(own, { recursive: true, force: true });
   console.log(`glyph rig: ${wrong ? `${wrong} of ${total} measurements are wrong` : `all ${total} measurements are right`}; the pictures are in ${options.out}`);
   return wrong ? 1 : 0;
 }
 
 for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
-  process.once(signal, () => stopAll().finally(() => process.exit(code)));
+  process.once(signal, () => end().finally(() => process.exit(code)));
 }
 let status = 2;
 try {
@@ -122,6 +145,6 @@ try {
 } catch (error) {
   console.log(`glyph rig: ${error.message}`);
 } finally {
-  await stopAll();
+  await end();
 }
 process.exit(status);

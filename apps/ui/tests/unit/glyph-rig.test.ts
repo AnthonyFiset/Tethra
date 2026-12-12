@@ -2,7 +2,10 @@
 // a picture it would call right, spoil it, and see that it says so: a rig that
 // cannot fail would prove nothing when somebody runs it.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, test } from "node:test";
 import { deflateSync } from "node:zlib";
 
@@ -77,6 +80,18 @@ describe("what the glyph rig measures", () => {
     const colours = (...row: string[]) => measureColours({ colours: { 1: row } } as unknown as Report)[0].ok;
     assert.deepEqual([colours("grey", "grey"), colours("grey", "black"), colours("", "")], [true, false, false]);
   });
+});
+
+test("the rig empties no folder that it has not made", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "glyph-rig-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "holiday.txt");
+  writeFileSync(file, "keep");
+  // Not a port to listen on, so that no rig starts whatever the answer is.
+  const done = spawnSync(process.execPath, ["scripts/glyph-rig/rig.mjs", "joins", "--port", "0", "--out", dir], { encoding: "utf8", timeout: 60000 });
+  assert.equal(done.status, 2, done.stdout);
+  assert.match(done.stdout, /holds files that the rig did not write/);
+  assert.equal(readFileSync(file, "utf8"), "keep");
 });
 
 test("a picture is read as it was written, whatever way its rows are stored", () => {
