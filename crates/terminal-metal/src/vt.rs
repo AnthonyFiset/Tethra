@@ -118,6 +118,9 @@ type ClipboardReply = std::sync::Arc<dyn Fn(&str) -> String + Sync + Send>;
 pub struct ClipboardRead {
     /// How many of the feed's replies to the PTY were asked for before it.
     pub after: usize,
+    /// What the program put on the clipboard before it asked, in the same
+    /// output. The answer is made after it is there.
+    pub copied_before: Option<String>,
     /// The prompt count when the request was collected. Once
     /// [`TerminalEngine::prompt_epoch`] has moved on, the program that asked
     /// is gone and the reply would be typed at a prompt.
@@ -136,6 +139,10 @@ impl std::fmt::Debug for ClipboardRead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClipboardRead")
             .field("after", &self.after)
+            .field(
+                "copied_before",
+                &self.copied_before.as_ref().map(String::len),
+            )
             .field("prompt_epoch", &self.prompt_epoch)
             .finish_non_exhaustive()
     }
@@ -147,12 +154,20 @@ struct ProxyState {
     pty_writes: Vec<Vec<u8>>,
     osc52: Osc52Policy,
     clipboard_store: Option<String>,
-    /// The first allowed read of this feed, and how many replies were queued
-    /// before it.
-    clipboard_read: Option<(usize, ClipboardReply)>,
+    /// The first allowed read of this feed.
+    clipboard_read: Option<OwedRead>,
     clipboard_notices: Vec<ClipboardNotice>,
     title: Option<String>,
     bell: bool,
+}
+
+#[derive(Clone)]
+struct OwedRead {
+    /// How many replies were queued before it.
+    after: usize,
+    /// The copy that was asked for before it.
+    copied_before: Option<String>,
+    reply: ClipboardReply,
 }
 
 impl ProxyState {
@@ -194,7 +209,11 @@ impl ProxyState {
             self.note(ClipboardNotice::ReadRefused);
         } else if self.clipboard_read.is_none() {
             // One reply for a feed: each can be as large as the clipboard.
-            self.clipboard_read = Some((self.pty_writes.len(), reply));
+            self.clipboard_read = Some(OwedRead {
+                after: self.pty_writes.len(),
+                copied_before: self.clipboard_store.take(),
+                reply,
+            });
         }
     }
 }
@@ -672,11 +691,12 @@ impl TerminalEngine {
                 outcome.clipboard_store = st.clipboard_store.take();
             }
             outcome.clipboard_notices = std::mem::take(&mut st.clipboard_notices);
-            if let Some((after, reply)) = st.clipboard_read.take() {
+            if let Some(read) = st.clipboard_read.take() {
                 outcome.clipboard_read = Some(ClipboardRead {
-                    after: after.min(outcome.pty_writes.len()),
+                    after: read.after.min(outcome.pty_writes.len()),
+                    copied_before: read.copied_before,
                     prompt_epoch: self.prompt_epoch,
-                    reply,
+                    reply: read.reply,
                 });
             }
             if st.title.is_some() {
@@ -753,7 +773,14 @@ impl TerminalEngine {
         self.prompt_epoch = self.prompt_epoch.wrapping_add(1);
         // A read that was asked for before this prompt and has not been
         // handed out yet is not answered: the program that asked is gone.
-        self.proxy.inner.lock().clipboard_read = None;
+        // What it had copied before it asked is still copied.
+        {
+            let mut st = self.proxy.inner.lock();
+            let dropped = st.clipboard_read.take();
+            if st.clipboard_store.is_none() {
+                st.clipboard_store = dropped.and_then(|read| read.copied_before);
+            }
+        }
         changed
     }
 
@@ -1820,6 +1847,41 @@ mod tests {
         let out = eng.feed(b"$ ");
         assert!(out.clipboard_read.is_none());
         assert!(out.pty_writes.is_empty());
+    }
+
+    #[test]
+    fn a_read_comes_with_the_copy_the_program_made_before_it() {
+        let copy = |text: &str| osc52("c", text.as_bytes());
+        const READ: &[u8] = b"\x1b]52;c;?\x07";
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        eng.set_osc52_policy(Osc52Policy::ReadWrite);
+        let out = eng.feed(&[&copy("a"), &copy("b"), READ, &copy("c"), READ, &copy("d")].concat());
+        let read = out.clipboard_read.expect("the read is allowed");
+        assert_eq!(read.copied_before.as_deref(), Some("b"));
+        assert_eq!(out.clipboard_store.as_deref(), Some("d"));
+        // With nothing copied before it there is nothing to wait for.
+        let out = eng.feed(&[READ, &copy("e")].concat());
+        let read = out.clipboard_read.expect("the read is allowed");
+        assert_eq!(read.copied_before, None);
+        assert_eq!(out.clipboard_store.as_deref(), Some("e"));
+
+        // A prompt drops a read that was held back, not the copy before it.
+        for (held, copied) in [
+            ([&copy("f"), READ].concat(), "f"),
+            ([&copy("f"), READ, &copy("g")].concat(), "g"),
+        ] {
+            eng.feed(&[b"\x1b[?2026h", held.as_slice()].concat());
+            eng.recover_at_prompt_boundary();
+            let out = eng.feed(b"$ ");
+            assert!(out.clipboard_read.is_none());
+            assert_eq!(out.clipboard_store.as_deref(), Some(copied));
+        }
+
+        // A refused read takes nothing with it.
+        eng.set_osc52_policy(Osc52Policy::Write);
+        let out = eng.feed(&[&copy("h"), READ].concat());
+        assert!(out.clipboard_read.is_none());
+        assert_eq!(out.clipboard_store.as_deref(), Some("h"));
     }
 
     #[test]

@@ -44,7 +44,7 @@ use objc2_quartz_core::{CALayer, CAMetalLayer};
 use parking_lot::Mutex;
 use uuid::Uuid;
 
-use crate::clipboard::Clipboard;
+use crate::clipboard::{Clipboard, ClipboardQueue};
 use crate::macos::{EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent};
 use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
 use crate::paste::{
@@ -60,6 +60,8 @@ pub struct SessionShared {
     pub engine: Mutex<TerminalEngine>,
     pub config: Mutex<NativeTerminalConfig>,
     pub clipboard: Arc<dyn Clipboard>,
+    /// What programs asked of the clipboard and is not done yet.
+    pub clipboard_queue: Mutex<ClipboardQueue>,
     pub dirty: AtomicBool,
     pub render_scheduled: AtomicBool,
     pub focused: AtomicBool,
@@ -77,6 +79,22 @@ impl SessionShared {
                 session_id: self.session_id,
                 data,
             });
+        }
+    }
+
+    /// Sends replies to what a program asked the terminal for. Behind a read
+    /// of the clipboard that is not answered yet they wait for its answer.
+    pub fn send_replies(&self, replies: Vec<Vec<u8>>) {
+        // The lock is kept: the main thread sends those that waited under it
+        // as well, so none of these overtakes them.
+        let mut queue = self.clipboard_queue.lock();
+        match queue.behind_last_read() {
+            Some(waiting) => waiting.extend(replies),
+            None => {
+                for reply in replies {
+                    self.send_input(reply);
+                }
+            }
         }
     }
 

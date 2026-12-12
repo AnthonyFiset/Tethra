@@ -199,6 +199,8 @@ mod probe {
         text: Mutex<Option<String>>,
         reads: AtomicUsize,
         writes: AtomicUsize,
+        /// Makes reading it panic.
+        read_fails: AtomicBool,
     }
 
     impl OwnClipboard {
@@ -210,6 +212,9 @@ mod probe {
     impl Clipboard for OwnClipboard {
         fn read(&self) -> Option<String> {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.read_fails.load(Ordering::SeqCst) {
+                panic!("the clipboard cannot be read");
+            }
             self.text.lock().unwrap().clone()
         }
 
@@ -300,6 +305,20 @@ mod probe {
                 manager.feed_output(id, bytes);
                 if then_prompt {
                     manager.recover_at_prompt_boundary(id);
+                }
+            })
+            .join()
+            .expect("the feeding thread");
+        }
+
+        /// Feeds each of `outputs` on its own from another thread. The main
+        /// thread does nothing else until all of them have been fed, as when
+        /// it is busy with a menu or a drag.
+        fn feed_all_off_main(&self, id: Uuid, outputs: Vec<Vec<u8>>) {
+            let manager = Arc::clone(&self.manager);
+            std::thread::spawn(move || {
+                for output in outputs {
+                    manager.feed_output(id, &output);
                 }
             })
             .join()
@@ -1482,6 +1501,147 @@ mod probe {
                      {told_prompt:?}; by the setting going back to `write`: written \
                      {after_change:?}, told {told_change:?}; clipboard reads {}",
                     reads(&desk) - reads_before
+                ),
+            );
+
+            // A program can ask far faster than the main thread, which owns
+            // the clipboard, carries it out. Of copies that wait in a row
+            // only the newest is made.
+            let busy = desk.session();
+            let writes_before = writes(&desk);
+            desk.feed_all_off_main(
+                busy,
+                (0..2000)
+                    .map(|n| write("c", format!("copy {n}").as_bytes()))
+                    .collect(),
+            );
+            let told = desk.take_notices();
+            self.check(
+                "osc52/many-writes",
+                writes(&desk) - writes_before == 1
+                    && held(&desk).as_deref() == Some("copy 1999")
+                    && told == [ClipboardNotice::Written { chars: 9, bytes: 9 }],
+                format!(
+                    "2000 copies while the main thread was busy: {} write(s), the clipboard \
+                     holds {:?}, the app was told {} time(s)",
+                    writes(&desk) - writes_before,
+                    held(&desk),
+                    told.len()
+                ),
+            );
+
+            // Allowed reads: each answer can be as large as the clipboard, so
+            // few wait at a time. The replies around them all go out.
+            desk.set_osc52("readWrite");
+            let reads_before = reads(&desk);
+            let _ = desk.take_input();
+            desk.feed_all_off_main(busy, vec![QUERY.to_vec(); 2000]);
+            let written = desk.take_input();
+            let reports = written.iter().filter(|w| is_cursor_report(w)).count();
+            let answered = written.len() - reports;
+            let _ = desk.take_notices();
+            self.check(
+                "osc52/many-reads",
+                reports == 4000 && answered == 8 && reads(&desk) - reads_before == 8,
+                format!(
+                    "2000 allowed reads with 4000 cursor reports: {reports} reports, \
+                     {answered} answers, {} reads of the clipboard",
+                    reads(&desk) - reads_before
+                ),
+            );
+
+            // A read gets what the program had put there before it asked.
+            desk.feed_all_off_main(
+                busy,
+                vec![
+                    write("c", b"first"),
+                    b"\x1b]52;c;?\x07".to_vec(),
+                    write("c", b"second"),
+                ],
+            );
+            let written = desk.take_input();
+            let told = desk.take_notices();
+            self.check(
+                "osc52/copy-read-copy",
+                written == [b"\x1b]52;c;Zmlyc3Q=\x07".to_vec()]
+                    && held(&desk).as_deref() == Some("second")
+                    && told.len() == 3,
+                format!(
+                    "copy `first`, read, copy `second`: answered {:?}, the clipboard holds \
+                     {:?}, told {told:?}",
+                    written
+                        .iter()
+                        .map(|reply| String::from_utf8_lossy(reply).into_owned())
+                        .collect::<Vec<_>>(),
+                    held(&desk)
+                ),
+            );
+            desk.clipboard.set("secret");
+
+            // So does one that asks in the same breath, which is how a script
+            // finds out whether a terminal speaks OSC 52.
+            let mut in_one = write("c", b"third");
+            in_one.extend_from_slice(b"\x1b]52;c;?\x07");
+            in_one.extend_from_slice(&write("c", b"fourth"));
+            desk.feed_all_off_main(busy, vec![in_one]);
+            let written = desk.take_input();
+            let _ = desk.take_notices();
+            self.check(
+                "osc52/copy-read-copy-in-one-write",
+                written == [b"\x1b]52;c;dGhpcmQ=\x07".to_vec()]
+                    && held(&desk).as_deref() == Some("fourth"),
+                format!(
+                    "the same in one write, `third` then `fourth`: answered {:?}, the \
+                     clipboard holds {:?}",
+                    written
+                        .iter()
+                        .map(|reply| String::from_utf8_lossy(reply).into_owned())
+                        .collect::<Vec<_>>(),
+                    held(&desk)
+                ),
+            );
+
+            // Replies go out in the order they were asked for: a program asks
+            // for the clipboard, then for a report every terminal answers, to
+            // know that there is nothing more to wait for.
+            desk.feed_all_off_main(busy, vec![b"\x1b]52;c;?\x07".to_vec(), b"\x1b[6n".to_vec()]);
+            let written = desk.take_input();
+            let _ = desk.take_notices();
+            self.check(
+                "osc52/report-after-read",
+                written.len() == 2
+                    && written[0].starts_with(b"\x1b]52;c;")
+                    && is_cursor_report(&written[1]),
+                format!(
+                    "a read, then a cursor report in a later write: {:?}",
+                    written
+                        .iter()
+                        .map(|reply| String::from_utf8_lossy(reply).into_owned())
+                        .collect::<Vec<_>>()
+                ),
+            );
+            desk.clipboard.set("secret");
+
+            // An answer that fails holds up nothing: neither the replies that
+            // wait for it nor those that come later.
+            desk.clipboard.read_fails.store(true, Ordering::SeqCst);
+            desk.feed_all_off_main(busy, vec![QUERY.to_vec(), b"\x1b[6n".to_vec()]);
+            let waited = desk.take_input();
+            desk.clipboard.read_fails.store(false, Ordering::SeqCst);
+            desk.manager.feed_output(busy, b"\x1b[6n");
+            let later = desk.take_input();
+            let _ = desk.take_notices();
+            self.check(
+                "osc52/answer-fails",
+                waited.len() == 3
+                    && waited.iter().all(is_cursor_report)
+                    && later.len() == 1
+                    && later.iter().all(is_cursor_report),
+                format!(
+                    "reading the clipboard panicked: of 3 cursor reports {} came, and {} of 1 \
+                     asked for later",
+                    waited.len(),
+                    later.len()
                 ),
             );
 
