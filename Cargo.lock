@@ -6634,6 +6634,7 @@ dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
  "block2",
+ "core",
  "dispatch2",
  "objc2",
  "objc2-app-kit",

@@ -2139,6 +2139,11 @@ export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
   return mockNativeInputWritten.answers.shift()?.() ?? Promise.resolve();
 }
 
+/** Sends `event` to the window as the output pump does. */
+export function mockPumpEvent(sessionId: string, event: TerminalEvent): void {
+  emitTerminal(sessionId, event);
+}
+
 export type NativeInputErrorEvent = {
   kind: "inputError";
   sessionId: string;
