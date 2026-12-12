@@ -10,6 +10,7 @@ import {
   createTerminal,
   disposeTerminal,
   getTerminalSelectionForCopy,
+  selectAllInTerminal,
 } from "../registry";
 
 // The mock backend keeps its clipboard in the page's, which Node has none of.
@@ -77,4 +78,19 @@ test("a selection that holds nothing but blanks leaves the clipboard alone", asy
   await settled();
   assert.equal(await copyTerminalSelection(sessionId), false);
   assert.equal(await readClipboardText(), "kept");
+});
+
+test("Select all is for the session it is asked of, and nothing where there is no such terminal", (t) => {
+  const selected: string[] = [];
+  const ids = [1, 2].map((n) => {
+    const sessionId = `select-all-${n}`;
+    const { terminal } = createTerminal(sessionId, { onInput: () => undefined, onResize: () => undefined });
+    terminal.selectAll = () => selected.push(sessionId);
+    t.after(() => disposeTerminal(sessionId));
+    return sessionId;
+  });
+  selectAllInTerminal(ids[1]);
+  assert.deepEqual(selected, [ids[1]]);
+  selectAllInTerminal("no-such-session");
+  assert.deepEqual(selected, [ids[1]]);
 });

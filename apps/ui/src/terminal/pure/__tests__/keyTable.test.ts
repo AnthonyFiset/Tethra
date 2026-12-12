@@ -25,6 +25,8 @@ test("the chords of the terminal on a Mac", () => {
     "Cmd+Backspace": JSON.stringify("\u0015"),
     "Cmd+ArrowLeft": JSON.stringify("\u0001"),
     "Cmd+ArrowRight": JSON.stringify("\u0005"),
+    "Cmd+a": "selectAll",
+    "Cmd+A": "selectAll", // with Caps Lock on
 
     // xterm's own keys
     Enter: "terminal",
@@ -43,7 +45,6 @@ test("the chords of the terminal on a Mac", () => {
     "Cmd+Shift+Enter": "app",
     "Cmd+Shift+Backspace": "app",
     "Cmd+Shift+ArrowLeft": "app",
-    "Cmd+a": "app",
     "Cmd+Shift+a": "app",
     "Cmd+c": "app",
     "Cmd+v": "app",

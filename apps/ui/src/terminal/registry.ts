@@ -1037,6 +1037,12 @@ export function getTerminalSelectionForCopy(sessionId: string): string {
   return cleanCopiedText(currentSelection(sessionId));
 }
 
+/** Select everything in a session's terminal, scrollback included. */
+export function selectAllInTerminal(sessionId: string): void {
+  if (isNativeMetalSession(sessionId)) return;
+  terminals.get(sessionId)?.terminal.selectAll();
+}
+
 export async function copyTerminalSelection(
   sessionId: string,
   explicitText?: string,

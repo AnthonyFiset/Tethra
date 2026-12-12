@@ -187,9 +187,27 @@ test("Shift+Enter and the line-editing chords of macOS send what they always hav
     assert.equal(typed(session), bytes, name);
   }
   // Everything else with Cmd is the app's: it is neither sent nor kept from it.
-  for (const key of ["a", "c", "v", "k", "w", "1", "\\"]) {
+  for (const key of ["c", "v", "k", "w", "1", "\\"]) {
     assert.equal(press(session.terminal, { key, metaKey: true }).prevented, false, `Cmd+${key}`);
     assert.equal(typed(session), "", `Cmd+${key}`);
+  }
+});
+
+test("Cmd+A selects everything in the terminal, and the app's own Select All is not asked as well", async (t) => {
+  const session = await open(t);
+  let selected = 0;
+  session.terminal.selectAll = () => {
+    selected += 1;
+  };
+  const a: KeyPress = { key: "a", code: "KeyA", keyCode: 65, metaKey: true };
+  assert.equal(press(session.terminal, a).prevented, true);
+  assert.equal(selected, 1, "once per key press");
+  assert.equal(typed(session), "");
+  // With another modifier it is another chord.
+  for (const extra of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }]) {
+    press(session.terminal, { ...a, ...extra });
+    assert.equal(selected, 1, JSON.stringify(extra));
+    typed(session);
   }
 });
 

@@ -84,10 +84,14 @@ export function installKeys(ctx: FeatureContext): void {
 
     const action = keyAction(event, mac);
     if (action.kind === "terminal") return true;
-    if (action.kind === "send" && event.type === "keydown") {
+    if (action.kind !== "app" && event.type === "keydown") {
       event.preventDefault();
-      ctx.afterInput();
-      lane.user(action.data);
+      if (action.kind === "selectAll") {
+        terminal.selectAll();
+      } else {
+        ctx.afterInput();
+        lane.user(action.data);
+      }
     }
     return false;
   });

@@ -16,6 +16,8 @@ export interface ChordEvent {
 export type KeyAction =
   /** Type these characters. */
   | { kind: "send"; data: string }
+  /** Select everything in the terminal. */
+  | { kind: "selectAll" }
   /** A chord of the app: its menu or a shortcut of the window has it. */
   | { kind: "app" }
   /** A key like any other: xterm encodes it. */
@@ -45,6 +47,7 @@ export function keyAction(ev: ChordEvent, mac: boolean): KeyAction {
   if (!ev.shiftKey) {
     const data = COMMAND_SENDS.get(ev.key);
     if (data !== undefined) return { kind: "send", data };
+    if (ev.key.toLowerCase() === "a") return { kind: "selectAll" };
   }
   return { kind: "app" };
 }
