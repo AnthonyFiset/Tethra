@@ -96,21 +96,27 @@ __tethra_marks() {
 # $1 percent-encoded, byte by byte: what is left is printable ASCII without a
 # separator, so its length is the number of its bytes.
 __tethra_encode() {
-  local LC_ALL=C text=$1 out= byte code at=0 length
+  local LC_ALL=C text=$1 out= piece part byte code at
   text=${text//%/%25}; text=${text// /%20}; text=${text//;/%3B}
   text=${text//\#/%23}; text=${text//\?/%3F}; text=${text//$'\n'/%0A}
   case $text in *[!\!-~]*)
-    length=${#text}
-    while [ "$at" -lt "$length" ]; do
-      byte=${text:at:1}
-      case $byte in
-        [!\!-~])
-          builtin printf -v code %d "'$byte"
-          builtin printf -v code %%%02X "$((code & 255))"
-          out+=$code ;;
-        *) out+=$byte ;;
-      esac
-      at=$((at + 1))
+    # Piece by piece: each step on a string costs bash the length of it.
+    while [ -n "$text" ]; do
+      piece=${text:0:128} text=${text:128}
+      case $piece in *[!\!-~]*) ;; *) out+=$piece; continue ;; esac
+      at=0 part=
+      while [ "$at" -lt "${#piece}" ]; do
+        byte=${piece:at:1}
+        case $byte in
+          [!\!-~])
+            builtin printf -v code %d "'$byte"
+            builtin printf -v code %%%02X "$((code & 255))"
+            part+=$code ;;
+          *) part+=$byte ;;
+        esac
+        at=$((at + 1))
+      done
+      out+=$part
     done
     text=$out ;;
   esac
