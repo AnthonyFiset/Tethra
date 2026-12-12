@@ -47,7 +47,9 @@ use uuid::Uuid;
 use crate::clipboard::Clipboard;
 use crate::macos::{EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent};
 use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
-use crate::paste::{PasteOutcome, PasteReason, is_oversized, sanitize_paste};
+use crate::paste::{
+    PASTE_PIECE_BYTES, PasteOutcome, PasteReason, is_oversized, paste_pieces, sanitize_paste,
+};
 use crate::renderer::MetalRenderer;
 use crate::vt::{PastePlan, TerminalEngine};
 
@@ -98,10 +100,8 @@ impl SessionShared {
                     eng.clear_selection();
                     eng.scroll_to_bottom();
                 }
-                // 4 KiB at a time, so that a large paste does not overflow
-                // the buffers of the PTY or of an SSH channel.
-                for chunk in bytes.chunks(4096) {
-                    self.send_input(chunk.to_vec());
+                for piece in paste_pieces(&bytes, PASTE_PIECE_BYTES) {
+                    self.send_input(piece.to_vec());
                 }
                 PasteOutcome::Sent { bytes: bytes.len() }
             }

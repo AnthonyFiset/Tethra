@@ -1106,7 +1106,7 @@ mod probe {
             // unasked, in pieces of at most 4096 bytes and in order.
             let editor = desk.session();
             desk.manager.feed_output(editor, b"\x1b[?2004h");
-            let long = format!("{}\n{}\n", "x".repeat(6000), "y".repeat(6000));
+            let long = format!("{}\n{}\n", "中".repeat(2000), "y".repeat(6000));
             let sent = desk.manager.paste_text(editor, &long, &[]);
             let pieces = desk.take_input();
             let joined: Vec<u8> = pieces.concat();
@@ -1119,10 +1119,13 @@ mod probe {
                     bytes: expected.len(),
                 } && joined == expected
                     && pieces.len() == 3
-                    && pieces.iter().all(|piece| piece.len() <= 4096),
+                    && pieces.iter().all(|piece| piece.len() <= 4096)
+                    && pieces
+                        .iter()
+                        .all(|piece| std::str::from_utf8(piece).is_ok()),
                 format!(
                     "12002 bytes into a program that asked for bracketed paste -> {sent:?} in \
-                     pieces of {:?} bytes",
+                     pieces of {:?} bytes, each of them whole characters",
                     pieces.iter().map(Vec::len).collect::<Vec<_>>()
                 ),
             );

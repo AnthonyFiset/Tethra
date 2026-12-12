@@ -13,6 +13,10 @@ pub const PASTE_CONFIRM_BYTES: usize = 1024 * 1024;
 /// A paste larger than this is refused.
 pub const PASTE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
+/// A paste is written to the PTY in pieces of at most this many bytes, so
+/// that a large one does not overflow the buffers on the way.
+pub const PASTE_PIECE_BYTES: usize = 4096;
+
 /// How much text the rounds of sequence removal may read in all, for one
 /// paste.
 const SCAN_BUDGET: usize = 64 * 1024 * 1024;
@@ -355,6 +359,26 @@ pub fn encode_paste(paste: &PasteText, target: PasteTarget) -> Vec<u8> {
         out.extend_from_slice(b"\x1b[201~");
     }
     out
+}
+
+/// The bytes of a paste in the pieces they are written in: in order, each of
+/// at most `size` bytes, and none of them starting or ending in the middle of
+/// a character.
+pub fn paste_pieces(bytes: &[u8], size: usize) -> impl Iterator<Item = &[u8]> {
+    let mut rest = bytes;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let most = size.clamp(1, rest.len());
+        let mut end = most;
+        while end > 0 && rest.get(end).is_some_and(|b| b & 0xc0 == 0x80) {
+            end -= 1;
+        }
+        let (piece, after) = rest.split_at(if end == 0 { most } else { end });
+        rest = after;
+        Some(piece)
+    })
 }
 
 /// What became of a request to paste.
@@ -856,6 +880,25 @@ mod tests {
             decide_paste(&all, true, true),
             PasteDecision::Confirm(vec![Large])
         );
+    }
+
+    #[test]
+    fn pieces_never_cut_a_character_and_join_to_the_whole() {
+        let text = format!("{}end", "é€😀".repeat(3000));
+        let bytes = encode_paste(&sanitize_paste(&text), LINE_SAFE);
+        let pieces: Vec<&[u8]> = paste_pieces(&bytes, PASTE_PIECE_BYTES).collect();
+        assert_eq!(pieces.concat(), bytes);
+        for piece in &pieces {
+            assert!(!piece.is_empty() && piece.len() <= PASTE_PIECE_BYTES);
+            assert!(std::str::from_utf8(piece).is_ok(), "a character was cut");
+        }
+        // Full but for the character that did not fit.
+        assert!(pieces[..pieces.len() - 1].iter().all(|p| p.len() > 4092));
+
+        assert_eq!(paste_pieces(b"", 4096).count(), 0);
+        // Bytes that are no text at all move on as well.
+        let lengths: Vec<usize> = paste_pieces(&[0x80; 10], 4).map(<[u8]>::len).collect();
+        assert_eq!(lengths, [4, 4, 2]);
     }
 
     #[test]
