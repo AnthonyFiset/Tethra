@@ -44,12 +44,10 @@ import { HostFormModal } from "./hosts/HostFormModal";
 import { SshConfigImportModal } from "./hosts/SshConfigImportModal";
 import { SURFACE_NAV_EXPAND_MIN_PX } from "./lib/breakpoints";
 import {
-  DEFAULTS,
+  adjustFontSize,
   getIdleLockSecs,
   getLandingPref,
   getTerminalBlocksUi,
-  getTerminalFontSize,
-  setTerminalFontSize,
 } from "./lib/prefs";
 import {
   mergeAttention,
@@ -122,7 +120,6 @@ import { projectLaunchScript, sleep } from "./projects/launch";
 import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
 import { SftpBrowser } from "./sftp/SftpBrowser";
 import {
-  applyTerminalPrefs,
   markAgentLaunched,
   clearTerminal,
   copyTerminalSelection,
@@ -1438,12 +1435,10 @@ function Workspace({
             menuHandlerRef.current("file.close_tab");
             break;
           case "zoomDelta":
-            setTerminalFontSize(getTerminalFontSize() + action.delta);
-            applyTerminalPrefs();
+            adjustFontSize(action.delta);
             break;
           case "zoomReset":
-            setTerminalFontSize(DEFAULTS.fontSize);
-            applyTerminalPrefs();
+            adjustFontSize("reset");
             break;
           case "switchTab": {
             const target = tabsRef.current[action.index];

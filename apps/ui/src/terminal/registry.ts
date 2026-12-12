@@ -12,7 +12,7 @@ import {
   writeClipboardText,
 } from "../lib/ipc";
 import {
-  DEFAULTS,
+  adjustFontSize,
   getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
@@ -22,7 +22,7 @@ import {
   getTerminalLigatures,
   getTerminalLineHeight,
   getTerminalScrollback,
-  setTerminalFontSize,
+  subscribePref,
 } from "../lib/prefs";
 import {
   debugBlockState,
@@ -445,24 +445,21 @@ export function createTerminal(
       if (event.key === "=" || event.key === "+") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(getTerminalFontSize() + 1);
-          applyTerminalPrefs();
+          adjustFontSize(1);
         }
         return false;
       }
       if (event.key === "-") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(getTerminalFontSize() - 1);
-          applyTerminalPrefs();
+          adjustFontSize(-1);
         }
         return false;
       }
       if (k === "0") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(DEFAULTS.fontSize);
-          applyTerminalPrefs();
+          adjustFontSize("reset");
         }
         return false;
       }
@@ -832,8 +829,12 @@ export async function pasteTerminalText(
   }
 }
 
+/** A setting has changed and the terminals do not show it yet. */
+let prefsDue = false;
+
 /** Re-apply prefs from localStorage to every live terminal. */
 export function applyTerminalPrefs(): void {
+  prefsDue = false;
   applyNativeMetalPrefs();
   const fontSize = getTerminalFontSize();
   const fontFamily = terminalFontStack();
@@ -857,6 +858,31 @@ export function applyTerminalPrefs(): void {
     scheduleBlockOverlaySync(sessionId);
   }
 }
+
+// Every setting that applyTerminalPrefs reads. A change of one, in this window
+// or another, is applied when the code that made it has finished, so settings
+// that change together are applied once: Settings resets them one after
+// another, and every application fits each terminal again. A caller that calls
+// applyTerminalPrefs itself has its change applied there and then, not twice.
+subscribePref(
+  [
+    "fontSize",
+    "fontFamily",
+    "lineHeight",
+    "ligatures",
+    "cursorStyle",
+    "cursorBlink",
+    "scrollback",
+    "copyOnSelect",
+  ],
+  () => {
+    if (prefsDue) return;
+    prefsDue = true;
+    queueMicrotask(() => {
+      if (prefsDue) applyTerminalPrefs();
+    });
+  },
+);
 
 function applyTerminalFont(
   terminal: Terminal,
