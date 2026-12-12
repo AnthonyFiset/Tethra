@@ -13,7 +13,7 @@ use crate::model::PtySize;
 
 /// How long a test waits for what must happen. Long, because the machine may
 /// be busy with something else.
-const LIMIT: Duration = Duration::from_secs(60);
+pub(super) const LIMIT: Duration = Duration::from_secs(60);
 
 /// What has a limit of its own, of a few seconds at most, is done by then.
 const SOON: Duration = Duration::from_secs(15);
@@ -43,7 +43,7 @@ async fn read_to_the_end(pty: &mut PtyOpenResult) {
 }
 
 /// Why the terminal ended. The reason comes once the output has ended.
-async fn end_of(pty: &mut PtyOpenResult) -> PtyEnd {
+pub(super) async fn end_of(pty: &mut PtyOpenResult) -> PtyEnd {
     read_to_the_end(pty).await;
     tokio::time::timeout(LIMIT, &mut pty.end)
         .await
@@ -51,7 +51,7 @@ async fn end_of(pty: &mut PtyOpenResult) -> PtyEnd {
         .expect("there is a reason")
 }
 
-fn exited(status: Option<u32>, signal: Option<&str>, mux_alive: Option<bool>) -> PtyEnd {
+pub(super) fn exited(status: Option<u32>, signal: Option<&str>, mux_alive: Option<bool>) -> PtyEnd {
     PtyEnd::Exited {
         status,
         signal: signal.map(str::to_owned),

@@ -1,0 +1,326 @@
+//! The questions of the other tests, asked of the system's own SSH server with
+//! real shells and a real tmux. `TestServer` answers in every way a server
+//! may; this is how OpenSSH does.
+//!
+//! The server listens on loopback, takes one key that is made for it, and
+//! gives every command a home, a place for temporary files and a place for
+//! tmux sockets inside a folder of its own. Nothing of whoever runs the tests
+//! is read or reached.
+//!
+//! ```bash
+//! cargo test -p core --lib real_server -- --ignored --test-threads=1
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use platform::PtyEnd;
+use rand::RngCore;
+use russh::keys::ssh_key::LineEnding;
+use russh::keys::ssh_key::private::Ed25519Keypair;
+use russh::keys::{PrivateKey, PublicKeyBase64};
+use uuid::Uuid;
+
+use super::session_end_tests::{LIMIT, end_of, exited};
+use super::test_server::listen;
+use super::{HostStore, InMemoryHostStore, PtyOpenResult, SessionManager, StaticAuthProvider};
+use crate::model::{Host, PtySize};
+
+struct RealServer {
+    folder: tempfile::TempDir,
+    port: u16,
+    key: String,
+    sshd: Child,
+}
+
+/// Run a program of this machine to its end: whether it succeeded, and what it
+/// printed.
+fn run(command: &mut Command) -> (bool, String) {
+    let done = command.stdin(Stdio::null()).output().expect("run");
+    let printed = String::from_utf8_lossy(&done.stdout).trim().to_owned();
+    (done.status.success(), printed)
+}
+
+fn new_key() -> PrivateKey {
+    let mut seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut seed);
+    PrivateKey::from(Ed25519Keypair::from_seed(&seed))
+}
+
+fn write_private(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::write(path, text).expect("write a file");
+    let mode = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(path, mode).expect("keep a file private");
+}
+
+impl RealServer {
+    /// Start a server whose configuration has `more` in it.
+    async fn start(more: &str) -> Self {
+        let folder = tempfile::tempdir().expect("a folder for the server");
+        let at = |name: &str| folder.path().join(name);
+        std::fs::create_dir(at("home")).expect("a home");
+        std::fs::create_dir(at("tmp")).expect("a place for temporary files");
+        // Without a start-up file zsh asks a new user what to put in one.
+        for file in [".zshrc", ".bash_profile"] {
+            std::fs::write(at("home").join(file), "PS1='ready> '\n").expect("a start-up file");
+        }
+        let text = |key: &PrivateKey| key.to_openssh(LineEnding::LF).expect("a key").to_string();
+        let key = new_key();
+        write_private(&at("host_key"), &text(&new_key()));
+        let public = format!("ssh-ed25519 {}\n", key.public_key_base64());
+        write_private(&at("authorized_keys"), &public);
+
+        let home = at("home").display().to_string();
+        let (tmp, tmux) = (at("tmp"), folder.path());
+        // A port that is free now may be taken a moment later, so there are a
+        // few goes at it.
+        for _ in 0..20 {
+            let port = {
+                let held = listen().await;
+                held.local_addr().expect("an address").port()
+            };
+            let config = format!(
+                "Port {port}\n\
+                 ListenAddress 127.0.0.1\n\
+                 HostKey {folder}/host_key\n\
+                 PidFile none\n\
+                 AuthorizedKeysFile {folder}/authorized_keys\n\
+                 PasswordAuthentication no\n\
+                 KbdInteractiveAuthentication no\n\
+                 UsePAM no\n\
+                 StrictModes no\n\
+                 PermitUserRC no\n\
+                 PrintMotd no\n\
+                 PrintLastLog no\n\
+                 LogLevel VERBOSE\n\
+                 SetEnv HOME={home} ZDOTDIR={home} TMPDIR={tmp} TMUX_TMPDIR={tmux}\n\
+                 {more}\n",
+                folder = folder.path().display(),
+                tmp = tmp.display(),
+                tmux = tmux.display(),
+            );
+            std::fs::write(at("sshd_config"), config).expect("a configuration");
+            let log = std::fs::File::create(at("log")).expect("a log");
+            let mut sshd = Command::new("/usr/sbin/sshd")
+                .args(["-D", "-e", "-f"])
+                .arg(at("sshd_config"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .expect("start sshd");
+            let asked = Instant::now();
+            while asked.elapsed() < LIMIT {
+                let log = std::fs::read_to_string(at("log")).unwrap_or_default();
+                if log.contains("Server listening on 127.0.0.1") {
+                    let key = text(&key);
+                    return Self {
+                        folder,
+                        port,
+                        key,
+                        sshd,
+                    };
+                }
+                if sshd.try_wait().expect("ask for sshd").is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let _ = sshd.kill();
+            let _ = sshd.wait();
+        }
+        let log = std::fs::read_to_string(at("log")).unwrap_or_default();
+        panic!("sshd did not start: {log}");
+    }
+
+    async fn client(&self) -> (SessionManager, Uuid) {
+        let (_, user) = run(Command::new("/usr/bin/id").arg("-un"));
+        let hosts = Arc::new(InMemoryHostStore::new());
+        let host = Host::new("real server", "127.0.0.1", user).with_port(self.port);
+        let host_id = hosts.insert(host).await;
+        let manager = SessionManager::with_defaults(
+            hosts as Arc<dyn HostStore>,
+            Arc::new(StaticAuthProvider::private_key(self.key.as_bytes(), None)),
+        );
+        (manager, host_id)
+    }
+
+    /// A terminal whose shell has answered.
+    async fn shell(&self, client: &(SessionManager, Uuid), name: Option<&str>) -> PtyOpenResult {
+        let (manager, host_id) = client;
+        let mut pty = manager
+            .open_pty_named(*host_id, PtySize::new(80, 24), name)
+            .await
+            .expect("open a terminal");
+        pty.handle.write(b"echo up-$((1+1))\n").await.expect("type");
+        let mut seen = String::new();
+        while !seen.contains("up-2") {
+            let more = tokio::time::timeout(LIMIT, pty.output.recv()).await;
+            let more = more.expect("the shell answers").expect("it is open");
+            seen.push_str(&String::from_utf8_lossy(&more));
+        }
+        pty
+    }
+
+    /// tmux on the server's side. Whether it succeeded, and what it printed.
+    fn tmux(&self, args: &[&str]) -> (bool, String) {
+        let path = std::env::var("PATH").unwrap_or_default();
+        run(Command::new("tmux")
+            .args(["-L", "tethra"])
+            .args(args)
+            .env("PATH", format!("/opt/homebrew/bin:/usr/local/bin:{path}"))
+            .env("TMUX_TMPDIR", self.folder.path())
+            .env("HOME", self.folder.path().join("home"))
+            .env_remove("TMUX"))
+    }
+
+    fn log(&self) -> String {
+        let path: PathBuf = self.folder.path().join("log");
+        std::fs::read_to_string(path).expect("the server's log")
+    }
+
+    /// How many times somebody has logged in.
+    fn logins(&self) -> usize {
+        self.log().matches("Accepted publickey").count()
+    }
+
+    /// Send a signal to every process that serves a connection: the one that
+    /// the server starts for it, and the one that this starts for the user.
+    fn signal(&self, signal: &str) {
+        let children = |parent: &String| -> Vec<String> {
+            let (_, found) = run(Command::new("/usr/bin/pgrep").args(["-P", parent]));
+            found.lines().map(str::to_owned).collect()
+        };
+        let mut serving = children(&self.sshd.id().to_string());
+        serving.extend(serving.iter().flat_map(children).collect::<Vec<_>>());
+        for process in serving {
+            run(Command::new("/bin/kill").args([signal, &process]));
+        }
+    }
+}
+
+impl Drop for RealServer {
+    fn drop(&mut self) {
+        self.tmux(&["kill-server"]);
+        self.signal("-KILL");
+        let _ = self.sshd.kill();
+        let _ = self.sshd.wait();
+    }
+}
+
+/// The reason a terminal gives, and how long it took from `asked`.
+async fn told(what: &str, pty: &mut PtyOpenResult, asked: Instant) -> PtyEnd {
+    let end = end_of(pty).await;
+    println!("{what}: {end:?} after {:?}", asked.elapsed());
+    end
+}
+
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn the_ways_a_shell_ends() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    for (typed, end) in [
+        ("exit\n", exited(Some(0), None, None)),
+        ("exit 3\n", exited(Some(3), None, None)),
+        ("kill -9 $$\n", exited(None, Some("KILL"), None)),
+        (
+            "exec sh -c 'kill -HUP $$'\n",
+            exited(None, Some("HUP"), None),
+        ),
+    ] {
+        let mut pty = server.shell(&client, None).await;
+        let asked = Instant::now();
+        pty.handle.write(typed.as_bytes()).await.expect("type");
+        assert_eq!(told(typed.trim(), &mut pty, asked).await, end);
+    }
+    // Every shell was on the connection of the one before.
+    assert_eq!(server.logins(), 1, "{}", server.log());
+
+    let mut pty = server.shell(&client, None).await;
+    let asked = Instant::now();
+    server.signal("-KILL");
+    let end = told("the connection is killed", &mut pty, asked).await;
+    assert_eq!(end, PtyEnd::Lost);
+
+    let mut pty = server.shell(&client, None).await;
+    let asked = Instant::now();
+    pty.handle.close().await.expect("close");
+    let end = tokio::time::timeout(LIMIT, &mut pty.end).await;
+    println!("the app closes it: after {:?}", asked.elapsed());
+    assert_eq!(end.expect("in time"), Ok(PtyEnd::Closed));
+}
+
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn the_ways_a_tmux_session_ends() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    // Its name is the start of another one's, which is there all the time.
+    let name = "tethra-ab12";
+    let other = "tethra-ab12cd34";
+    let pty = server.shell(&client, Some(other)).await;
+    pty.handle.close().await.expect("close");
+    let is_there = |name: &str| server.tmux(&["has-session", "-t", &format!("={name}")]).0;
+    assert!(is_there(other));
+
+    let over = exited(Some(0), None, Some(false));
+    let left = exited(Some(0), None, Some(true));
+
+    let mut pty = server.shell(&client, Some(name)).await;
+    let asked = Instant::now();
+    pty.handle.write(b"exit\n").await.expect("type");
+    assert_eq!(told("exit in tmux", &mut pty, asked).await, over);
+    assert!(is_there(other));
+
+    let mut pty = server.shell(&client, Some(name)).await;
+    let asked = Instant::now();
+    server.tmux(&["detach-client", "-s", &format!("={name}")]);
+    assert_eq!(told("detach", &mut pty, asked).await, left);
+    assert!(is_there(name));
+
+    let mut pty = server.shell(&client, Some(name)).await;
+    let asked = Instant::now();
+    server.tmux(&["kill-session", "-t", &format!("={name}")]);
+    assert_eq!(told("kill-session", &mut pty, asked).await, over);
+    assert!(is_there(other));
+
+    // The connection goes and the session stays.
+    let mut pty = server.shell(&client, Some(name)).await;
+    let asked = Instant::now();
+    server.signal("-KILL");
+    let end = told("the connection is killed", &mut pty, asked).await;
+    assert_eq!(end, PtyEnd::Lost);
+    assert!(is_there(name));
+
+    // So it does when the app closes its tab.
+    let pty = server.shell(&client, Some(name)).await;
+    pty.handle.close().await.expect("close");
+    assert_eq!(pty.end.await, Ok(PtyEnd::Closed));
+    assert!(is_there(name));
+
+    let mut pty = server.shell(&client, Some(name)).await;
+    let asked = Instant::now();
+    server.tmux(&["kill-server"]);
+    let end = told("kill-server", &mut pty, asked).await;
+    assert_eq!(end, exited(Some(1), None, Some(false)));
+}
+
+/// A host that allows one channel on a connection has room for the question
+/// once the terminal's own channel has gone.
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_host_that_allows_one_channel_is_asked_too() {
+    let server = RealServer::start("MaxSessions 1").await;
+    let client = server.client().await;
+    let name = "tethra-ab12";
+    let mut pty = server.shell(&client, Some(name)).await;
+    let asked = Instant::now();
+    server.tmux(&["detach-client", "-s", &format!("={name}")]);
+    let end = told("detach with MaxSessions 1", &mut pty, asked).await;
+    assert_eq!(end, exited(Some(0), None, Some(true)));
+}

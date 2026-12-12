@@ -348,7 +348,8 @@ fn listen_on(port: u16) -> std::io::Result<TcpListener> {
     socket.listen(64)
 }
 
-async fn listen() -> TcpListener {
+/// A loopback port, inside `TETHRA_TEST_PORTS` when that is set.
+pub(super) async fn listen() -> TcpListener {
     let Ok(range) = std::env::var("TETHRA_TEST_PORTS") else {
         return listen_on(0).expect("a loopback port");
     };

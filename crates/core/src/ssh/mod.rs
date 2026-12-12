@@ -4,6 +4,8 @@ mod agent_forward;
 mod approval;
 mod fingerprint;
 mod handler;
+#[cfg(all(test, unix))]
+mod real_server_tests;
 mod session;
 #[cfg(test)]
 mod session_end_tests;
