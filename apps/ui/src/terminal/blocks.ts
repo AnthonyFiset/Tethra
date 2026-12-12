@@ -596,15 +596,16 @@ function lineUntouched(tracker: BlockTracker, live: LiveCycle): boolean {
  * `;cwd=` with the directory as a URL, `;k=` with the session's mark key).
  * Where the registry keeps the whole string, nothing after the name may
  * reach chrome, the key least of all.
- * A hook that appends fields also percent-encodes the name; the first hooks
- * send it as it is.
+ * A version 2 hook also percent-encodes the name. Its prompts are the
+ * verified ones; elsewhere its fields tell it from the first hooks, which
+ * send the name as it is.
  */
-function reportedBranch(sessionId: string): string | undefined {
+function reportedBranch(sessionId: string, verified: boolean): string | undefined {
   const raw = getTerminalGitBranch(sessionId);
   if (!raw) return undefined;
   const fields = /(?:;(?:d=1|cwd=[^;]*|k=[0-9a-fA-F]*))+$/.exec(raw);
-  const name = fields ? percentDecoded(raw.slice(0, fields.index)) : raw;
-  return name === "" ? undefined : name;
+  const name = fields ? raw.slice(0, fields.index) : raw;
+  return (fields || verified ? percentDecoded(name) : name) || undefined;
 }
 
 /** `%XX` is one byte of UTF-8; a `%` not followed by two hex digits stays. */
@@ -1009,7 +1010,7 @@ export function getBlockChromeSnapshot(
       exitCode: null,
       meta: {
         cwd: getTerminalCwd(sessionId),
-        gitBranch: reportedBranch(sessionId),
+        gitBranch: reportedBranch(sessionId, live.verified),
         startedAt: live.startedAt,
       },
       lineCount: Math.max(1, cursorRow - first + 1),
@@ -1556,7 +1557,7 @@ function commandStarted(
     running: true,
     // By now this prompt's directory and branch reports were parsed.
     cwd: getTerminalCwd(sessionId),
-    branch: reportedBranch(sessionId),
+    branch: reportedBranch(sessionId, live.verified),
     startedAt: late ? null : item.at,
     endedAt: null,
     a: live.a,
