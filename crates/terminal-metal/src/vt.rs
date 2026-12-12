@@ -2687,24 +2687,6 @@ mod tests {
         }
     }
 
-    /// The room there is for a step is not seen from outside.
-    #[test]
-    fn a_history_keeps_no_more_than_it_is_to() {
-        let mut engine = TerminalEngine::new(30, 8, 500);
-        let kept = |engine: &TerminalEngine| engine.snapshot(true, true).history_size;
-        for lines in [400, 400, 5_000] {
-            engine.feed(&b"line\r\n".repeat(lines));
-        }
-        assert_eq!(kept(&engine), 500);
-        // A window that gets smaller pushes lines up into it.
-        engine.resize(30, 3);
-        assert_eq!(kept(&engine), 500);
-        engine.feed(b"\x1b[?1049h");
-        engine.resize(30, 2);
-        engine.feed(b"\x1b[?1049l");
-        assert_eq!(kept(&engine), 500);
-    }
-
     /// The same when the alternate screen hides the view before it could be put
     /// back. What was scrolled comes to light when the program has left it.
     #[test]
@@ -2747,5 +2729,39 @@ mod tests {
             engine.feed(back);
             assert_eq!(first_row(&engine), "line 73", "{rows} rows");
         }
+    }
+
+    /// More lines in one read than a full history has room for: nothing tells
+    /// how many there were. On the whole screen the core knows, and it is right.
+    #[test]
+    fn a_read_of_very_many_lines_leaves_the_view_with_its_text() {
+        let most = 3 * SPARE_HISTORY;
+        let mut engine = TerminalEngine::new(30, 8, most);
+        for i in 0..most + 100 {
+            engine.feed(format!("line {i}\r\n").as_bytes());
+        }
+        engine.scroll_display(20);
+        let top = first_row(&engine);
+        assert_eq!(top, format!("line {}", most + 100 - 8 + 1 - 20));
+        engine.feed(&b"body\r\n".repeat(SPARE_HISTORY + 200));
+        assert_eq!(first_row(&engine), top);
+    }
+
+    /// The room there is for a step is not seen from outside.
+    #[test]
+    fn a_history_keeps_no_more_than_it_is_to() {
+        let mut engine = TerminalEngine::new(30, 8, 500);
+        let kept = |engine: &TerminalEngine| engine.snapshot(true, true).history_size;
+        for lines in [400, 400, 5_000] {
+            engine.feed(&b"line\r\n".repeat(lines));
+        }
+        assert_eq!(kept(&engine), 500);
+        // A window that gets smaller pushes lines up into it.
+        engine.resize(30, 3);
+        assert_eq!(kept(&engine), 500);
+        engine.feed(b"\x1b[?1049h");
+        engine.resize(30, 2);
+        engine.feed(b"\x1b[?1049l");
+        assert_eq!(kept(&engine), 500);
     }
 }
