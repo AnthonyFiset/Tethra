@@ -55,6 +55,8 @@ export interface ReconnectOptions {
   isLive: () => boolean;
   /** The old screen is in the scrollback, and there may be a gap behind it. */
   onMissed?: (missed: MissedOutput) => void;
+  /** The screen is not the one that was left, or nobody could compare the two. */
+  onChanged?: () => void;
   /** Another shell answers. */
   onNewShell?: () => void;
   onSettled?: () => void;
@@ -102,6 +104,15 @@ function screenOf(terminal: Terminal, top: number): Screen {
   }
   const row = Math.min(normal.baseY + normal.cursorY - top, terminal.rows - 1);
   return { rows, cursor: { row, col: normal.cursorX } };
+}
+
+/** What the pane shows, also where a program has the whole screen. */
+function rowsInView(terminal: Terminal): string {
+  const { active } = terminal.buffer;
+  const rows = Array.from({ length: terminal.rows }, (_, row) =>
+    (active.getLine(active.baseY + row)?.translateToString(true) ?? "").trimEnd(),
+  );
+  return rows.join("\n");
 }
 
 /**
@@ -205,8 +216,9 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     options.onSettled?.();
   };
   /** From here on nothing is held any more. */
-  const handOn = (): void => {
+  const handOn = (same = false): void => {
     settle();
+    if (!same) options.onChanged?.();
     for (const event of held.splice(0)) deliver(event);
   };
   const write = (text: string): void => writeTerminal(sessionId, encoder.encode(text));
@@ -275,6 +287,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     const host = pane?.state ?? "unknown";
     const is = host === "prompt" || host === "running" || host === "tui" ? host : "unknown";
     const was = activityOf(sessionId, is);
+    const left = rowsInView(terminal);
     if (terminal.buffer.active.type === "alternate") write(`${ESC}[?1049l`);
     const now = await drawnScreen(held, size);
     // Behind everything that the old connection brought.
@@ -294,7 +307,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     // drawing, and before what the shell says about it.
     const first = held.findIndex((event) => event.kind === "block");
     const rest = first < 0 ? [] : held.splice(first);
-    handOn();
+    handOn(!newShell && !ended && left === now.rows.join("\n"));
     catchUp(plan);
     for (const event of rest) deliver(event);
     terminal.write("", drawn);
@@ -329,11 +342,11 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
       if (over) return deliver(event);
       held.push(event);
       if (event.kind === "closed") {
-        // It was gone again before the screen was whole. The old one stays as
-        // it is, and the next connection draws it anew.
-        if (event.end?.kind === "lost") {
+        // It was gone again before the screen was whole, or a lock has closed
+        // it. The old one stays as it is, and the next connection draws it anew.
+        if (event.end?.kind === "lost" || event.end?.kind === "closed") {
           letGo(({ kind }) => kind !== "data" && kind !== "block");
-          handOn();
+          handOn(true);
           return;
         }
         // An end that is the shell's own may have said why. Where the screen

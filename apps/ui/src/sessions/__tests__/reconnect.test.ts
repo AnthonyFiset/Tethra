@@ -46,6 +46,8 @@ interface Back {
   id: string;
   connection: Reconnecting;
   said: string[];
+  /** How often it was said that the screen is another one. */
+  changes: { count: number };
   /** Every row of the buffer, from the first one to the cursor's. */
   rows: () => string[];
   /** The text of the rows that have a header. */
@@ -77,6 +79,7 @@ async function cutOff(recording: CutRecording, host: Host = {}): Promise<Back & 
   const size = recording.size ?? { cols: recording.cols, rows: recording.rows };
   terminal.resize(size.cols, size.rows);
   const said: string[] = [];
+  const changes = { count: 0 };
   let settled = (): void => undefined;
   const done = new Promise<void>((resolve) => (settled = resolve));
   const pane: PaneStateDto = {
@@ -103,6 +106,7 @@ async function cutOff(recording: CutRecording, host: Host = {}): Promise<Back & 
     query: host.query ?? (() => Promise.resolve(pane)),
     onMissed: () => said.push("missed"),
     onNewShell: () => said.push("new shell"),
+    onChanged: () => (changes.count += 1),
     onSettled: settled,
   });
   const parsed = async (): Promise<void> => {
@@ -114,7 +118,7 @@ async function cutOff(recording: CutRecording, host: Host = {}): Promise<Back & 
     replacedRows(id)
       .filter(([kind]) => kind === "header")
       .map(([, row]) => rowText(terminal, row));
-  return { replay, id, connection, said, before, rows, headed, done, parsed };
+  return { replay, id, connection, said, changes, before, rows, headed, done, parsed };
 }
 
 async function reconnected(recording: CutRecording, host: Host = {}): Promise<Back & { before: string[]; now: string[] }> {
@@ -280,6 +284,34 @@ test("a command that somebody else runs gets no header, and takes none away", as
   await goOn(running, cut.OTHERRUN);
   assertOnTheirRows(running);
   running.replay.close();
+});
+
+test("whoever waits for the user is known by a screen that has not changed", async () => {
+  const changed = async (recording: CutRecording, host: Host = {}): Promise<number> => {
+    const back = await reconnected(recording, host);
+    back.replay.close();
+    return back.changes.count;
+  };
+  assert.equal(await changed(cut.TYPED), 0);
+  assert.equal(await changed(cut.TUI), 0);
+  assert.equal(await changed(cut.BY3), 1);
+  assert.equal(await changed(cut.TUIBEFORE), 1);
+  assert.equal(await changed(cut.TYPED, { age: 1 }), 1, "another shell may look the same");
+  const gone = await cutOff(cut.TYPED);
+  gone.connection.take({ kind: "closed", end: { kind: "lost" } });
+  assert.equal(gone.changes.count, 0, "the next connection will tell");
+  gone.replay.close();
+});
+
+test("a lock in the middle of a reconnect leaves the old screen as it is", async () => {
+  const back = await cutOff(cut.BY3);
+  for (const event of eventsOf(cut.BY3.drawn, cut.BY3.key)) back.connection.take(event);
+  back.connection.take({ kind: "closed", end: { kind: "closed" } });
+  await back.done;
+  await back.parsed();
+  assert.deepEqual(back.rows(), back.before);
+  assert.deepEqual(back.said, ["closed"]);
+  back.replay.close();
 });
 
 test("a full-screen program before and after draws its screen, and nothing is said", async () => {
