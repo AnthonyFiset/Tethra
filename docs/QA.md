@@ -165,6 +165,8 @@ sits on a row that holds output. `fresh-frames` is judged for every replay
 whether the scenario names it or not.
 
 A check that had nothing to look at fails: no check passes by not looking.
+A scenario that names no check is an `ERROR`, and an item of
+`expect.screen` that asks nothing the check knows fails `screen-text`.
 Each check has a unit test in which it fails on the change it exists to
 catch (`apps/ui/tests/unit/replay-checks.test.ts`).
 

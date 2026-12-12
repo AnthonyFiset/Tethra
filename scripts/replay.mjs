@@ -59,7 +59,7 @@ import {
   replacementsFor,
   scrubBytes,
 } from "./replay/scrub.mjs";
-import { CHECK_NAMES } from "./replay/checks.mjs";
+import { CHECK_NAMES, screenItemProblem } from "./replay/checks.mjs";
 
 const SCRUB_VERSION = 1;
 
@@ -357,15 +357,24 @@ function scenarioProblems(file, identity, fixtures) {
       problems.push('"expect.blocks" must name commands of "expect.commands", in their order');
     }
   }
-  for (const name of expect.checks ?? []) {
+  const checks = Array.isArray(expect.checks) ? expect.checks : [];
+  if (checks.length === 0) problems.push('"expect.checks" must name the checks to judge: without one nothing is judged');
+  for (const name of checks) {
     if (!CHECK_NAMES.includes(name)) problems.push(`"expect.checks" names an unknown check ${JSON.stringify(name)}`);
+  }
+  if ("screen" in expect) {
+    if (!checks.includes("screen-text")) problems.push('"expect.screen" is judged by the check "screen-text", which "expect.checks" does not name');
+    for (const item of Array.isArray(expect.screen) ? expect.screen : [expect.screen]) {
+      const problem = screenItemProblem(item);
+      if (problem) problems.push(`"expect.screen" item ${problem}`);
+    }
   }
   // A known defect says which of its checks fail because of it; every other
   // check of the scenario stays a guard.
   const fails = expect.fails;
   if (expect.status === "required") {
     if ("fails" in expect) problems.push('"expect.fails" belongs to a known defect; a required scenario fails nothing');
-  } else if (!Array.isArray(fails) || fails.length === 0 || fails.some((name) => !(expect.checks ?? []).includes(name))) {
+  } else if (!Array.isArray(fails) || fails.length === 0 || fails.some((name) => !checks.includes(name))) {
     problems.push('a known defect must name in "expect.fails" the checks of "expect.checks" that fail because of it');
   }
   if (!Array.isArray(scenario.events)) problems.push('no "events" list: write it with `node scripts/replay.mjs events`');

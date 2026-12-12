@@ -316,23 +316,47 @@ function audit(report, kinds) {
   return reasons.slice(0, 4);
 }
 
+/**
+ * What is wrong with one item of "expect.screen", or null. An item says which
+ * look it is about and what must be, or must not be, on the screen there.
+ */
+export function screenItemProblem(item) {
+  const strange = Object.keys(item ?? {}).filter((field) => !["snap", "row", "text", "includes", "excludes"].includes(field));
+  if (strange.length > 0) return `${text(item)}: unknown field ${strange.map(text).join(", ")}`;
+  if (typeof item?.snap !== "string") return `${text(item)}: "snap" must name a look`;
+  if ("row" in item !== "text" in item) return `${text(item)}: "row" and "text" belong together`;
+  if ("row" in item && !(Number.isInteger(item.row) && typeof item.text === "string")) {
+    return `${text(item)}: "row" must be a whole number and "text" a string`;
+  }
+  for (const field of ["includes", "excludes"]) {
+    if (field in item && !(typeof item[field] === "string" && item[field] !== "")) return `${text(item)}: "${field}" must be a text`;
+  }
+  if (!("row" in item) && !("includes" in item) && !("excludes" in item)) return `${text(item)}: asks nothing of the screen`;
+  return null;
+}
+
 function screenText(scenario, report) {
   const reasons = [];
   const wanted = scenario.expect.screen ?? [];
   for (const item of wanted) {
+    const problem = screenItemProblem(item);
+    if (problem) {
+      reasons.push(`"expect.screen" item ${problem}`);
+      continue;
+    }
     const look = report.snaps.find((candidate) => candidate.label === item.snap);
     if (!look) {
       reasons.push(`no look named ${text(item.snap)}`);
       continue;
     }
     const screen = look.state.screen;
-    if (typeof item.row === "number" && screen[item.row] !== item.text) {
+    if ("row" in item && screen[item.row] !== item.text) {
       reasons.push(`${look.label}: row ${item.row} is ${text(screen[item.row])}, expected ${text(item.text)}`);
     }
-    if (typeof item.includes === "string" && !screen.some((row) => row.includes(item.includes))) {
+    if ("includes" in item && !screen.some((row) => row.includes(item.includes))) {
       reasons.push(`${look.label}: no row holds ${text(item.includes)}`);
     }
-    if (typeof item.excludes === "string") {
+    if ("excludes" in item) {
       const row = screen.findIndex((candidate) => candidate.includes(item.excludes));
       if (row >= 0) reasons.push(`${look.label}: row ${row} holds ${text(item.excludes)}: ${text(screen[row])}`);
     }
@@ -384,9 +408,12 @@ export function judge(scenario, report) {
     return { verdict: "ERROR", reasons: named.map((look) => `the page was still changing at "${look.label}" when the wait ran out`) };
   }
 
+  const names = scenario.expect.checks ?? [];
+  if (names.length === 0) return { verdict: "ERROR", reasons: ['the scenario names no check in "expect.checks": nothing was judged'] };
+
   // The checks that failed, each with its reasons.
   const failed = new Map();
-  for (const name of scenario.expect.checks ?? []) {
+  for (const name of names) {
     const check = CHECKS[name];
     const found = check ? check(scenario, report) : ["no such check"];
     if (found.length > 0) failed.set(name, found.map((reason) => `${name}: ${reason}`));

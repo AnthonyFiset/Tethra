@@ -229,7 +229,7 @@ interface Stored {
   covers: string[];
   markKey?: string | null;
   captured: { integration: string };
-  expect: { status: string; checks: string[]; fails?: string[] };
+  expect: { status: string; checks: string[]; fails?: string[]; screen?: Record<string, unknown>[] };
   scrub?: { version: number; digest: string };
   steps: { sent: string; out: string }[];
 }
@@ -283,6 +283,18 @@ describe("node scripts/replay.mjs check", () => {
       [/not scrubbed: scenario bytes are written by/, tree(t, (scenario) => delete scenario.scrub)],
       [/no "markKey"/, tree(t, (scenario) => delete scenario.markKey)],
       [/names an unknown check "looks-fine"/, tree(t, (scenario) => scenario.expect.checks.push("looks-fine"))],
+      [/"expect\.checks" must name the checks to judge/, tree(t, (scenario) => (scenario.expect.checks = []))],
+      [
+        /"expect\.screen" is judged by the check "screen-text", which "expect\.checks" does not name/,
+        tree(t, (scenario) => (scenario.expect.screen = [{ snap: "end", includes: "ls" }])),
+      ],
+      [
+        /"expect\.screen" item \{.*\}: unknown field "contains"/,
+        tree(t, (scenario) => {
+          scenario.expect.checks.push("screen-text");
+          scenario.expect.screen = [{ snap: "end", contains: "ls" }];
+        }),
+      ],
       // A known defect must say which checks it excuses, and only checks the
       // scenario asks for; a required scenario excuses none.
       [/a known defect must name in "expect\.fails"/, tree(t, (scenario) => (scenario.expect.status = "known-defect:x-1"))],

@@ -175,6 +175,14 @@ describe("the verdict", () => {
   test("a check nobody wrote fails the replay that names it", () => {
     failsWith(["looks-fine"], /^looks-fine: no such check$/, () => {});
   });
+
+  test("a scenario that names no check is never a pass", () => {
+    for (const change of [() => {}, (_r: Loose, s: Loose) => delete s.expect.checks]) {
+      const { verdict, reasons } = verdictAfter([], change);
+      assert.equal(verdict, "ERROR");
+      assert.match(reasons[0], /names no check .* nothing was judged/);
+    }
+  });
 });
 
 describe("each check fails on what it exists to catch", () => {
@@ -311,6 +319,12 @@ describe("each check fails on what it exists to catch", () => {
     failsWith(["screen-text"], /end: row 1 holds "file": "file"/, wants([{ snap: "end", excludes: "file" }]));
     failsWith(["screen-text"], /no look named "after pwd"/, wants([{ snap: "after pwd", row: 0, text: "" }]));
     failsWith(["screen-text"], /names no "expect.screen" rows/, () => {});
+    // An item that asks nothing the check knows must not read as fulfilled.
+    failsWith(["screen-text"], /unknown field "contains"/, wants([{ snap: "end", contains: "nothing like this" }]));
+    failsWith(["screen-text"], /"row" must be a whole number and "text" a string/, wants([{ snap: "end", row: "1", text: "wrong" }]));
+    failsWith(["screen-text"], /"row" and "text" belong together/, wants([{ snap: "end", row: 1 }]));
+    failsWith(["screen-text"], /"includes" must be a text/, wants([{ snap: "end", includes: "" }]));
+    failsWith(["screen-text"], /asks nothing of the screen/, wants([{ snap: "end" }]));
   });
 });
 
