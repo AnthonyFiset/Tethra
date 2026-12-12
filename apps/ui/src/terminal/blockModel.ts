@@ -576,6 +576,42 @@ export function topOfLines(grid: GridReader, endRow: number, lines: number, floo
   return top;
 }
 
+/** How far apart two rows are. */
+export interface Distance {
+  /** In rows, in a terminal of `cols` columns. */
+  rows: number;
+  cols: number;
+  /** In lines of text, which are as many at every width. */
+  lines: number;
+}
+
+export function distanceBetween(grid: GridReader, from: number, to: number): Distance {
+  let lines = 0;
+  for (let row = from + 1; row <= to; row++) if (!grid.isWrapped(row)) lines += 1;
+  return { rows: to - from, cols: grid.cols, lines };
+}
+
+/** Both distances one after the other. */
+export function together(one: Distance, other: Distance): Distance {
+  // Rows of two widths do not add up, and no terminal has 0 columns.
+  const cols = one.cols === other.cols ? one.cols : 0;
+  return { rows: one.rows + other.rows, cols, lines: one.lines + other.lines };
+}
+
+/** The row that is `distance` above `row`; null when that is above the first
+ * one. At another width than it was measured at: the first row of the line. */
+export function rowAbove(grid: GridReader, row: number, distance: Distance): number | null {
+  let at = row;
+  if (distance.cols === grid.cols) at -= distance.rows;
+  else {
+    for (let left = distance.lines; ; left--, at--) {
+      while (at > 0 && grid.isWrapped(at)) at -= 1;
+      if (left === 0 || at < 0) break;
+    }
+  }
+  return at < 0 ? null : at;
+}
+
 /** A prompt taller than this is not believed. */
 export const PROMPT_MAX_ROWS = 8;
 
