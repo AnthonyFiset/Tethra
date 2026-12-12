@@ -197,6 +197,24 @@ describe("scripts/host-rig.sh", { skip: noBash }, () => {
     assert.deepEqual(readdirSync(scratch).filter((name) => /^(x+|my rig|none)$/.test(name)), []);
   });
 
+  test("where ps does not run it says so, and leaves a rig as it is", () => {
+    // It does not in a sandbox on a Mac. A rig that is up would pass for one
+    // that is down: its directory would go and its sshd would stay.
+    const dir = freshDir();
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, MARKER), "");
+    const bin = freshDir();
+    mkdirSync(bin);
+    // Nor does ssh-keygen: should up go on, it gets to no sshd.
+    for (const name of ["ps", "ssh-keygen"]) writeFileSync(path.join(bin, name), "#!/bin/sh\nexit 71\n", { mode: 0o755 });
+    for (const command of ["up", "env", "status", "drop", "down"]) {
+      const { code, out, err } = rig([command, "--dir", dir], { PATH: `${bin}:${process.env.PATH}` });
+      assert.deepEqual([code, out], [1, ""], command);
+      assert.match(err, /^host-rig: ps does not run here/, command);
+    }
+    assert.deepEqual(readdirSync(dir), [MARKER]);
+  });
+
   test("down ends no process that only has a number the rig once had", (t) => {
     const dir = freshDir();
     mkdirSync(path.join(dir, "sessions"), { recursive: true });

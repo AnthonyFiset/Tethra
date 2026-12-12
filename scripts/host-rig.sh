@@ -713,6 +713,10 @@ fi
 parent="$(cd "$(dirname "$dir")" 2>/dev/null && pwd -P)" || die "there is no directory $(dirname "$dir")"
 dir="${parent%/}/$(basename "$dir")"
 
+# In a sandbox ps does not run. A rig that is up would pass for one that is down,
+# and `down` would delete its directory and leave its sshd.
+ps -o pid= -p $$ >/dev/null 2>&1 || die "ps does not run here, and without it nothing can be said of a rig: is this a sandbox?"
+
 case "$action" in
   env)
     need_rig
