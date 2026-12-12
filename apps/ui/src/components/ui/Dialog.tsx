@@ -79,14 +79,7 @@ export function Dialog({
           )}
         >
           {showChrome && (
-            <div
-              className={cn(
-                "relative shrink-0 px-5 pt-5",
-                // What follows brings its own distance; without it the text
-                // would stand on the line above the buttons.
-                !children && "pb-5",
-              )}
-            >
+            <div className={cn("relative shrink-0 px-5 pt-5", !children && footer && "pb-4")}>
               {kicker && (
                 <span className="mb-1.5 block pr-8 text-micro font-semibold tracking-[0.1em] text-fg-subtle uppercase">
                   {kicker}
