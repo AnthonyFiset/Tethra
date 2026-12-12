@@ -22,10 +22,10 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLCommandBuffer,
-    MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary,
-    MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
-    MTLResourceOptions, MTLStoreAction, MTLTexture, MTLViewport,
+    MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice,
+    MTLDevice, MTLLibrary, MTLLoadAction, MTLPixelFormat, MTLPrimitiveType,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLRenderPipelineState, MTLResourceOptions, MTLStoreAction, MTLTexture, MTLViewport,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
@@ -191,6 +191,8 @@ pub struct MetalRenderer {
     quad_cap: usize,
     glyph_buf: Option<Retained<ProtocolObject<dyn MTLBuffer>>>,
     glyph_cap: usize,
+    /// The frame that reads the two buffers.
+    last_frame: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     // Reusable CPU staging vectors to avoid per-frame allocations.
     bg_quads: Vec<QuadInstance>,
     fg_quads: Vec<QuadInstance>,
@@ -238,6 +240,7 @@ impl MetalRenderer {
             quad_cap: 0,
             glyph_buf: None,
             glyph_cap: 0,
+            last_frame: None,
             bg_quads: Vec::with_capacity(1024),
             fg_quads: Vec::with_capacity(512),
             glyphs: Vec::with_capacity(4096),
@@ -539,6 +542,8 @@ impl MetalRenderer {
             });
         }
 
+        self.leave_buffers_in_use();
+
         // Combine bg_quads + fg_quads into one GPU quad buffer (bg first, then fg).
         let bg_count = self.bg_quads.len();
         let fg_count = self.fg_quads.len();
@@ -675,7 +680,23 @@ impl MetalRenderer {
         }
 
         encoder.endEncoding();
+        self.last_frame = Some(cmd_buf.clone());
         Some(cmd_buf)
+    }
+
+    /// A busy GPU may not have read the buffers of the last frame yet. They are
+    /// left to that frame then, and this one gets its own.
+    fn leave_buffers_in_use(&mut self) {
+        let done = [
+            MTLCommandBufferStatus::Completed,
+            MTLCommandBufferStatus::Error,
+        ];
+        if let Some(last) = self.last_frame.take()
+            && !done.contains(&last.status())
+        {
+            (self.quad_buf, self.quad_cap) = (None, 0);
+            (self.glyph_buf, self.glyph_cap) = (None, 0);
+        }
     }
 
     fn ensure_quad_buffer(&mut self, needed: usize) {
@@ -914,6 +935,18 @@ mod tests {
     /// Draws `snap` through the production `encode()` into an offscreen
     /// texture of `w` x `h` device pixels and returns its BGRA bytes.
     fn render_offscreen(r: &mut MetalRenderer, snap: &RenderSnapshot, w: u32, h: u32) -> Vec<u8> {
+        let tex = offscreen_texture(r, w, h);
+        let cmd = r.encode(&tex, snap, w, h).expect("encode");
+        cmd.commit();
+        cmd.waitUntilCompleted();
+        pixels(&tex)
+    }
+
+    fn offscreen_texture(
+        r: &MetalRenderer,
+        w: u32,
+        h: u32,
+    ) -> Retained<ProtocolObject<dyn MTLTexture>> {
         let desc = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
                 MTLPixelFormat::BGRA8Unorm,
@@ -924,23 +957,25 @@ mod tests {
         };
         desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
         desc.setStorageMode(MTLStorageMode::Shared);
-        let tex = r.device().newTextureWithDescriptor(&desc).expect("texture");
-        let cmd = r.encode(&tex, snap, w, h).expect("encode");
-        cmd.commit();
-        cmd.waitUntilCompleted();
-        let mut px = vec![0u8; (w * h * 4) as usize];
+        r.device().newTextureWithDescriptor(&desc).expect("texture")
+    }
+
+    /// The BGRA bytes of a texture the GPU has drawn.
+    fn pixels(tex: &ProtocolObject<dyn MTLTexture>) -> Vec<u8> {
+        let (width, height) = (tex.width(), tex.height());
+        let mut px = vec![0u8; width * height * 4];
         let region = MTLRegion {
             origin: MTLOrigin { x: 0, y: 0, z: 0 },
             size: MTLSize {
-                width: w as usize,
-                height: h as usize,
+                width,
+                height,
                 depth: 1,
             },
         };
         unsafe {
             tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(
                 NonNull::new(px.as_mut_ptr().cast()).unwrap(),
-                (w * 4) as usize,
+                width * 4,
                 region,
                 0,
             );
@@ -1066,6 +1101,41 @@ mod tests {
             fastest < Duration::from_micros(200),
             "growing the glyph buffer took {fastest:?}"
         );
+    }
+
+    /// The GPU has not begun with a frame yet when the next one is made, as when
+    /// something else keeps it busy. Each shows its own text.
+    #[test]
+    fn a_frame_the_gpu_is_not_done_with_keeps_its_text() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let (w, h) = (900, 400);
+        let mut engine = TerminalEngine::new(50, 12, 100);
+        let frames = ["\x1b[44mfirst", "\x1b[2J\x1b[H\x1b[41m and then another"].map(|text| {
+            engine.feed(text.as_bytes());
+            engine.snapshot(true, true)
+        });
+        let alone = frames.each_ref().map(|f| render_offscreen(&mut r, f, w, h));
+        assert_ne!(alone[0], alone[1]);
+        let waiting = frames.each_ref().map(|frame| {
+            let tex = offscreen_texture(&r, w, h);
+            (r.encode(&tex, frame, w, h).expect("encode"), tex)
+        });
+        for (frame, _) in &waiting {
+            frame.commit();
+        }
+        for ((frame, tex), alone) in waiting.iter().zip(&alone) {
+            frame.waitUntilCompleted();
+            assert!(
+                pixels(tex) == *alone,
+                "a frame shows what another one is to"
+            );
+        }
+        // It takes new buffers only then.
+        let kept = r.glyph_buf.clone();
+        render_offscreen(&mut r, &frames[0], w, h);
+        assert!(kept.is_some() && r.glyph_buf == kept);
     }
 
     fn cell(col: u16, row: u16, ch: char, fg: Rgba, bg: Rgba) -> RenderCell {
