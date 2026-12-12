@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
+import { onTerminalEvent } from "../../lib/ipc";
 import { rerunLastBlock, runBlockAction } from "../blockMenuBridge";
 import { blockActions, type BlockActionId } from "../blockModel";
 import {
@@ -11,7 +12,11 @@ import {
   setBlockRerunHandler,
   type BlockChromeEntry,
 } from "../blocks";
+import { bindInjectGates, injectShellText } from "../inject";
 import { getNotices } from "../notices";
+import { getPasteQuestion } from "../paste";
+import { applyPromptEvent } from "../promptState";
+import { blurAllTerminals, focusTerminal, suppressAllTerminalUserInput } from "../registry";
 import { EXACT_COMMANDS } from "./blockRecordingsOutput";
 import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
 import { openMarkedReplay, type MarkedRecording, type MarkedReplay } from "./blockReplay";
@@ -163,21 +168,13 @@ test("a command goes back to the prompt exactly as it was run", async (t) => {
   assert.deepEqual(session.said(), []);
 });
 
-test("a command that a shell could act on by itself is never handed to it, and can be copied instead", async (t) => {
+test("a command that would lose characters on its way is not inserted, and can be copied instead", async (t) => {
   const board = clipboard(t);
-  const lines = "Nothing was inserted: this command has 2 lines, and the shell could run them as they arrive.";
-  const other = "Nothing was inserted: this command holds a tab or another control character, and the shell could act on it.";
-  for (const [command, says] of [
-    ["echo one\necho two", lines],
-    ["echo one\u2028echo two", lines],
-    ["echo a\tb", other],
-    ["echo \x1b[A", other],
-    ["echo one\n", other],
-  ]) {
+  const says =
+    "Nothing was inserted: this command holds control characters, which cannot be put at the prompt.";
+  for (const command of ["printf '\x1b[31mred'", "echo a\x7fb", "echo a\rb", "echo a\u009bb", "echo \x01\necho two"]) {
     const session = await open(t);
     await session.feed(ASK + ran(command, "x\r\n"));
-    const rerun = blockActions(session.commands()[0]).items.find((item) => item.id === "rerun");
-    assert.equal(rerun?.blocked, null);
     for (const ask of [
       () => runBlockAction(session.sessionId, session.commands()[0].id, "rerun"),
       () => rerunLastBlock(session.sessionId),
@@ -189,6 +186,43 @@ test("a command that a shell could act on by itself is never handed to it, and c
     assert.deepEqual(session.inserted, []);
     getNotices(session.sessionId)[0].action?.run();
     assert.equal(board.texts.pop(), command);
+  }
+});
+
+test("no line of a command reaches the shell before the user has seen them all", async (t) => {
+  // As the app inserts, but for the shield against clicks, which is an element.
+  bindInjectGates({
+    suppressAll: suppressAllTerminalUserInput,
+    armShield: () => undefined,
+    blurAll: blurAllTerminals,
+    focus: focusTerminal,
+  });
+  const decoder = new TextDecoder();
+  for (const command of ["echo one\necho two\necho three", "echo a\tb"]) {
+    for (const paste of [null, false, true]) {
+      const session = await open(t);
+      const { sessionId } = session;
+      setBlockRerunHandler(sessionId, (text) => void injectShellText(sessionId, text, { run: false }));
+      // A program can switch the terminal's mode on: that alone proves nothing.
+      await session.feed(`${ASK}${ran(command, "x\r\n")}\x1b[?2004${paste === false ? "l" : "h"}`);
+      applyPromptEvent(sessionId, { phase: "promptStart", integration: { bracketed_paste: paste } });
+      let written = "";
+      const stop = await onTerminalEvent((id, event) => {
+        if (id !== sessionId || event.kind !== "data") return;
+        written += decoder.decode(Uint8Array.from(atob(event.data), (c) => c.charCodeAt(0)));
+      });
+      t.after(stop);
+      assert.equal(await runBlockAction(sessionId, session.commands()[0].id, "rerun"), true);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const question = getPasteQuestion(sessionId);
+      if (paste) {
+        assert.equal(question, undefined);
+        assert.ok(written.startsWith(`\x15\x15\x1b[200~${command}\x1b[201~`), JSON.stringify(written));
+      } else {
+        assert.equal(question?.text, command);
+        assert.equal(written, "");
+      }
+    }
   }
 });
 

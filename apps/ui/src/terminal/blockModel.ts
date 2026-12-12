@@ -697,12 +697,12 @@ const TITLE_LINES = 24;
 const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 
 /**
- * Whether a shell could act on the text before the user has pressed Enter
- * behind it: a line break is an Enter, a tab asks for completions, and other
- * control characters are editing keys.
+ * Whether the text holds a control character besides tabs and line breaks.
+ * Nothing that puts text on a command line writes one: the shell would get
+ * another command than the one that ran.
  */
-export function actsOnItsOwn(text: string): boolean {
-  return LINE_BREAK.test(text) || /[\u0000-\u001f\u007f-\u009f]/.test(text);
+export function holdsControls(text: string): boolean {
+  return /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(text);
 }
 
 export interface BlockLabel {
@@ -935,14 +935,6 @@ export function copiedText({ command, output }: BlockText): { text: string; whol
   return { text, whole: command !== "part" && !growing && !startGone && !endGone };
 }
 const NO_OUTPUT = { lines: 0, soFar: false, startGone: false, endGone: false };
-
-/** Why a command that a shell could act on by itself was not inserted. */
-export function notInserted(command: string): string {
-  const lines = labelOf(command).moreLines + 1;
-  return lines > 1
-    ? `Nothing was inserted: this command has ${lines} lines, and the shell could run them as they arrive.`
-    : "Nothing was inserted: this command holds a tab or another control character, and the shell could act on it.";
-}
 
 /** A button of the toolbar. "more" opens the block's menu. */
 export interface BlockTool {

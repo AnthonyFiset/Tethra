@@ -2,7 +2,7 @@
  * and the one place a block action is carried out. */
 
 import { writeClipboardText } from "../lib/ipc";
-import { copiedText, notInserted, type BlockActionId } from "./blockModel";
+import { copiedText, type BlockActionId } from "./blockModel";
 import {
   getBlockChromeSnapshot,
   getBlockText,
@@ -65,7 +65,8 @@ const COPIES = { copyCommand: "command", copyOutput: "output", copyBlock: "both"
 
 /**
  * Carries out a block action for a button or a menu item. Resolves to whether
- * it was done. The block is looked up as it is now and the model decides what
+ * it was done; for a command, whether it went to what inserts it, which may
+ * still ask. The block is looked up as it is now and the model decides what
  * may be done with it, so a button that was drawn a while ago does nothing it
  * should not.
  */
@@ -123,5 +124,7 @@ async function copy(sessionId: string, found: BlockText | null): Promise<boolean
 function offerToCopy(sessionId: string, command: BlockText | null): void {
   if (!command) return;
   const run = (): void => void copy(sessionId, command);
-  say(sessionId, "warning", notInserted(command.text), { action: { label: "Copy command", run } });
+  const text =
+    "Nothing was inserted: this command holds control characters, which cannot be put at the prompt.";
+  say(sessionId, "warning", text, { action: { label: "Copy command", run } });
 }

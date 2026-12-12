@@ -231,17 +231,17 @@ test("a block's buttons and menu offer nothing that needs a command the shell di
     ["copyCommand", null],
     ["copyOutput", null],
     ["copyBlock", null],
-    // It has line breaks: the button answers with an offer to copy it.
+    // It has line breaks: what inserts it asks first.
     ["rerun", null],
   ]);
-  assert.equal(await runBlockAction(verified.sessionId, loop.id, "rerun"), false);
+  assert.equal(await runBlockAction(verified.sessionId, loop.id, "rerun"), true);
+  assert.deepEqual(inserted, [loop.commandText]);
   assert.deepEqual(blockActions(ls).items.map((a) => [a.id, a.blocked]), [
     ["copyCommand", null],
     ["copyOutput", null],
     ["copyBlock", null],
     ["rerun", null],
   ]);
-  assert.equal(inserted.length, 0);
   // The prompt being typed at has no actions of its own.
   assert.deepEqual(blockActions(live), { items: [], note: null });
 });

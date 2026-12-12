@@ -11,7 +11,7 @@ import {
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
 import {
   PROMPT_MAX_ROWS,
-  actsOnItsOwn,
+  holdsControls,
   beforeRightPrompt,
   chromeViewOf,
   gridOf,
@@ -965,9 +965,9 @@ function rerunBlockedBy(tracker: BlockTracker, block: Block): string | null {
 
 /** What came of a request to insert a block's command. */
 export type RerunOutcome =
+  /** It went to what inserts it, which may still ask the user. */
   | "inserted"
-  /** Not inserted: a shell could act on the text before the user has pressed
-   * Enter. It can be copied. */
+  /** Not inserted: control characters in it would be lost. It can be copied. */
   | "copyInstead"
   /** Not inserted: it may not be (`rerunBlocked` says why), or nobody is there
    * to insert it. */
@@ -976,13 +976,13 @@ export type RerunOutcome =
 /**
  * The one way from a block to the shell. A command is inserted, never run:
  * the user presses Enter. Text that a shell could act on before that (a line
- * break is an Enter) is not handed on: whether the shell would take it as one
- * piece at this moment is not known here, and nothing here can put every line
- * of it to the user first.
+ * break is an Enter, a tab completes) is put to the user first, every line of
+ * it, by what inserts it (inject.ts), unless the shell said at this prompt that
+ * it takes such text as one piece.
  */
 function insertAtPrompt(tracker: BlockTracker, command: string): RerunOutcome {
   if (!tracker.onRerun) return "refused";
-  if (actsOnItsOwn(command)) return "copyInstead";
+  if (holdsControls(command)) return "copyInstead";
   tracker.onRerun(command);
   return "inserted";
 }
@@ -2177,7 +2177,7 @@ export function lastBlockCommand(sessionId: string): string | undefined {
   for (let i = tracker.blocks.length - 1; i >= 0; i--) {
     const block = tracker.blocks[i];
     if (block.kind !== "command") continue;
-    const allowed = rerunBlockedBy(tracker, block) === null && !actsOnItsOwn(block.command);
+    const allowed = rerunBlockedBy(tracker, block) === null && !holdsControls(block.command);
     return allowed ? block.command : undefined;
   }
   return undefined;

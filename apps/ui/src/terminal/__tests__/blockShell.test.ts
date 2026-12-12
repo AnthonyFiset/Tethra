@@ -722,7 +722,7 @@ test("a line typed ahead is never read as the end of a prompt whose mark arrived
   assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", 5, 5]);
 });
 
-test("Re-run inserts a command only where the shell is at a prompt, and none with a line break in it", async (t) => {
+test("Re-run hands a command on only where the shell is at a prompt", async (t) => {
   const inserted: string[] = [];
   const run = async (name: string, paste: boolean | null) => {
     const replay = await open(t, name, {
@@ -740,14 +740,14 @@ test("Re-run inserts a command only where the shell is at a prompt, and none wit
   };
   const LOOP = "for i in 1 2 3; do\necho $i\ndone";
 
-  // Whatever the prompt said of bracketed paste, if it said anything.
+  // Whatever the prompt said of bracketed paste: what inserts it looks at that.
   for (const paste of [null, false, true]) {
     const { sessionId } = await run("z04_multiline", paste);
-    assert.equal(rerunBlock(sessionId, idOf(sessionId, LOOP)), "copyInstead");
+    assert.equal(rerunBlock(sessionId, idOf(sessionId, LOOP)), "inserted");
     assert.equal(rerunBlock(sessionId, idOf(sessionId, "ls")), "inserted");
     assert.equal(lastBlockCommand(sessionId), "ls");
   }
-  assert.deepEqual(inserted.splice(0), ["ls", "ls", "ls"]);
+  assert.deepEqual(inserted.splice(0), [LOOP, "ls", LOOP, "ls", LOOP, "ls"]);
 
   // A partial report is never inserted.
   const partial = await run("b12_heredoc", true);
