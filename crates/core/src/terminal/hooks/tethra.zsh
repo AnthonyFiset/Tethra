@@ -527,14 +527,15 @@ __tethra_c_begin() {
 # The last answer is none any more. What an asked completion notes: for each
 # match its word, what the list shows for it, what is said about it and the
 # call that added it; for each call how it puts a match into the line, and
-# the rest; and the groups in the order zsh has met them.
+# the rest, among it what it puts around a match; and the groups in the order
+# zsh has met them.
 __tethra_c_forget() {
   typeset -ga __tethra_c_word __tethra_c_show __tethra_c_text __tethra_c_call
-  typeset -ga __tethra_c_opts __tethra_c_quote __tethra_c_tag __tethra_c_in __tethra_c_dir
+  typeset -ga __tethra_c_opts __tethra_c_same __tethra_c_quote __tethra_c_tag __tethra_c_in __tethra_c_dir
   typeset -ga __tethra_c_groups __tethra_c_sent
   typeset -gA __tethra_c_about
   __tethra_c_word=() __tethra_c_show=() __tethra_c_text=() __tethra_c_call=()
-  __tethra_c_opts=() __tethra_c_quote=() __tethra_c_tag=() __tethra_c_in=() __tethra_c_dir=()
+  __tethra_c_opts=() __tethra_c_same=() __tethra_c_quote=() __tethra_c_tag=() __tethra_c_in=() __tethra_c_dir=()
   __tethra_c_groups=() __tethra_c_sent=() __tethra_c_about=()
   typeset -g __tethra_c_line=
   typeset -gi __tethra_c_cursor=0 __tethra_c_total=0 __tethra_c_start=-1 __tethra_c_tail=0
@@ -612,7 +613,7 @@ __tethra_c_word_at() {
 # In front of the builtin: notes what is about to be added. The words are
 # matched by the builtin as well, so that what is noted is what it adds.
 __tethra_c_compadd() {
-  local -a __tethra_args __tethra_keep __tethra_hits __tethra_shown
+  local -a __tethra_args __tethra_keep __tethra_hits __tethra_shown __tethra_same
   local -i __tethra_texts=0 __tethra_quoted=0
   local __tethra_group __tethra_dir
   if __tethra_c_parse "$@"; then
@@ -669,7 +670,8 @@ __tethra_c_parse() {
             ([PSpsWrR])
               __tethra_args+=(-$__tethra_l "$__tethra_v")
               __tethra_keep+=(-$__tethra_l "$__tethra_v")
-              [[ $__tethra_l == W ]] && __tethra_dir=$__tethra_v ;;
+              [[ $__tethra_l == W ]] && __tethra_dir=$__tethra_v
+              [[ $__tethra_l == [PSps] ]] && __tethra_same+=("$__tethra_l$__tethra_v") ;;
           esac ;;
         (o)
           if [[ -n $__tethra_o ]]; then
@@ -694,6 +696,7 @@ __tethra_c_parse() {
   (( ${__tethra_c_groups[(Ie)$__tethra_group]} )) || __tethra_c_groups+=("$__tethra_group")
   __tethra_before+=$__tethra_i __tethra_behind+=$__tethra_j
   __tethra_keep+=(-U -i "$__tethra_before" -I "$__tethra_behind")
+  __tethra_same+=("i$__tethra_before")
   (( __tethra_file )) && __tethra_dir=${__tethra_dir:-./} || __tethra_dir=
   __tethra_args+=(- "$@")
   (( $# ))
@@ -715,6 +718,7 @@ __tethra_c_note() {
     __tethra_c_text+=("${(@)__tethra_hits/*/}")
   fi
   __tethra_c_opts+=("${(j: :)${(@qq)__tethra_keep}}")
+  __tethra_c_same+=("${(j: :)${(@qqo)__tethra_same}}")
   # Whether the match comes with its quotes; how many quotes the word is in,
   # which another function may have gone into; and the last of them.
   __tethra_c_quote+=("$__tethra_quoted ${#compstate[all_quotes]} ${compstate[quote]}")
@@ -811,10 +815,15 @@ __tethra_c_sort_part() {
       key=$sorted[n]
       i=$members[${argv[(in:nth:e)$key]}]
     fi
-    id="$__tethra_c_opts[$__tethra_c_call[i]] $__tethra_c_word[i] $__tethra_c_show[i]"
+    # zsh drops a match that puts the same on the line as another one: a name
+    # that is a command and a builtin is there once. In a sorted group it looks
+    # at the one before, and what the list says about them does not count.
+    id=$__tethra_c_word[i]
+    [[ $__tethra_c_quote[$__tethra_c_call[i]] == 1* ]] || id=${(q)id}
+    id="$__tethra_c_same[$__tethra_c_call[i]] $id"
     if [[ $kind != *,2,* ]]; then
       (( ${+seen[$id]} )) && continue
-      [[ $kind == *,1,* ]] && seen=()
+      [[ $kind == *,1,* || $#sorted -gt 0 ]] && seen=()
       seen[$id]=1
     fi
     __tethra_c_sent+=($i)

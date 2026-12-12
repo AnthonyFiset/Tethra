@@ -379,6 +379,29 @@ fn the_candidates_come_with_what_is_said_about_them() {
     }
 }
 
+/// What zsh lists once is there once, though two functions add it: a name that
+/// is a command and a builtin, or an alias and a function.
+#[test]
+fn a_name_is_there_once() {
+    for (place, mut lab) in tabs() {
+        lab.run_line("alias zz-one=x zz-two=x; zz-one() :; compdef '_twice' twice");
+        lab.run_line("_twice() { compadd -- b a; compadd -d '(x y)' -- a b; compadd -Q -- b; compadd -V v -- d c d; compadd -S / -- a }");
+        for (line, listed) in [
+            ("zz-", &["zz-one", "zz-two"][..]),
+            ("twice ", &["x", "y", "a", "b", "a", "d", "c"]),
+        ] {
+            type_line(&mut lab, line);
+            let answer = ask(&mut lab, "m");
+            let mut sorted = names(&answer);
+            let mut expected = listed.to_vec();
+            sorted.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(sorted, expected, "{place:?} {line}");
+            assert_eq!(answer.total, listed.len(), "{place:?} {line}");
+        }
+    }
+}
+
 /// With nothing to choose from the line is what Tab makes of it.
 #[test]
 fn without_a_choice_it_is_tab() {
