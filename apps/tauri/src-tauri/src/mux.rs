@@ -863,7 +863,7 @@ pub struct SessionWatchDto {
 /// rule a name passes when its terminal is opened, so every session has one
 /// that does. It keeps `:` out, which ends the session part of a target, and
 /// `/`, because a session's alert is kept in a file of that name.
-fn mux_name(name: &str) -> Result<&str, String> {
+pub(crate) fn mux_name(name: &str) -> Result<&str, String> {
     let name = name.trim();
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
     if name.is_empty() || name.len() > 64 || !name.chars().all(plain) {
