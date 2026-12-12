@@ -242,6 +242,15 @@ function readEnv(text: string): Rig {
   return { dir, port: Number(port), bashPort: Number(bashPort), user, key, fingerprint };
 }
 
+const portOption = FIRST_PORT === undefined ? [] : ["--port", FIRST_PORT];
+
+/** The processes whose command line matches. */
+const processes = (pattern: string): number[] =>
+  spawnSync("pgrep", ["-f", pattern], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
+
+/** Every sshd that was started for this directory, whether the rig knows of it or not. */
+const sshdsOf = (dir: string): number[] => processes(`sshd -D -e -f ${dir}/etc/sshd_config`);
+
 /** Nothing of a rig may be left after a test, and so that is tested as well. */
 function clearAway(dir: string): void {
   const { code, all } = rig(["down", "--dir", dir]);
@@ -251,8 +260,7 @@ function clearAway(dir: string): void {
 function up(t: TestContext, dir = freshDir(), more: string[] = [], env: Record<string, string> = {}): Rig {
   // Before anything else: whatever goes wrong, the rig goes.
   t.after(() => clearAway(dir));
-  const port = FIRST_PORT === undefined ? [] : ["--port", FIRST_PORT];
-  const started = rig(["up", "--dir", dir, ...port, ...more], env);
+  const started = rig(["up", "--dir", dir, ...portOption, ...more], env);
   assert.equal(started.code, 0, started.all);
   const printed = rig(["env", "--dir", dir]);
   assert.equal(printed.code, 0, printed.err);
@@ -471,12 +479,9 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
       if [[ "\${!#}" == */host_ed25519 ]]; then rm "\${!#}"; mkfifo -m 600 "\${!#}"; fi\n`;
     writeFileSync(path.join(bin, "ssh-keygen"), keygen, { mode: 0o755 });
 
-    const port = FIRST_PORT === undefined ? [] : ["--port", FIRST_PORT];
-    const starting = startInGroup(["up", "--dir", dir, ...port], { PATH: `${bin}:${process.env.PATH}` });
-    const sshd = (): number =>
-      Number(spawnSync("pgrep", ["-f", `^/usr/sbin/sshd .*${dir}/etc/sshd_config`], { encoding: "utf8" }).stdout);
-    await until("the sshd", () => sshd() !== 0);
-    const pid = sshd();
+    const starting = startInGroup(["up", "--dir", dir, ...portOption], { PATH: `${bin}:${process.env.PATH}` });
+    await until("the sshd", () => sshdsOf(dir).length > 0);
+    const [pid] = sshdsOf(dir);
     t.after(() => isAlive(pid) && process.kill(pid, "SIGKILL"));
     assert.equal(existsSync(path.join(dir, "sshd.pid")), false);
 
@@ -484,6 +489,38 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     assert.equal(await starting.ended, 130);
     assert.equal(isAlive(pid), false, "the sshd is still there");
     assert.equal(existsSync(dir), false);
+  });
+
+  test("one call at a time works on a rig", async (t) => {
+    const dir = freshDir();
+    t.after(() => sshdsOf(dir).forEach((pid) => process.kill(pid, "SIGKILL")));
+    t.after(() => clearAway(dir));
+
+    // The first is held up where it makes the keys.
+    const bin = freshDir();
+    mkdirSync(bin);
+    const go = path.join(bin, "go");
+    t.after(() => writeFileSync(go, ""));
+    const keygen = `#!/bin/bash\nuntil [[ -e ${go} ]]; do sleep 0.02; done\nexec /usr/bin/ssh-keygen "$@"\n`;
+    writeFileSync(path.join(bin, "ssh-keygen"), keygen, { mode: 0o755 });
+    const first = startInGroup(["up", "--dir", dir, ...portOption], { PATH: `${bin}:${process.env.PATH}` });
+    await until("the first call", () => existsSync(path.join(dir, "etc")));
+    // Another up leaves it alone, and down waits until it is done.
+    const second = rig(["up", "--dir", dir, ...portOption]);
+    assert.deepEqual([second.err, second.code], [`host-rig: another call is at work in ${dir}\n`, 1]);
+    const down = startInGroup(["down", "--dir", dir]);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    writeFileSync(go, "");
+    assert.deepEqual(await Promise.all([first.ended, down.ended]), [0, 0]);
+    assert.deepEqual([existsSync(dir), sshdsOf(dir)], [false, []]);
+
+    // Two at the same moment. The second may be late, and find the rig up.
+    const codes = await Promise.all([1, 2].map(() => startInGroup(["up", "--dir", dir, ...portOption]).ended));
+    assert.ok(codes.includes(0), `${codes}`);
+    assert.equal(sshdsOf(dir).length, 1);
+    const end = rig(["down", "--dir", dir]);
+    assert.deepEqual([end.err, end.code], ["", 0]);
+    assert.deepEqual([existsSync(dir), sshdsOf(dir)], [false, []]);
   });
 
   test("drop cuts the connections and nothing else", async (t) => {
@@ -612,8 +649,7 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     // Twenty programs a second, from a loop that ends when it is asked to and
     // from one that has to be killed. None of them ends by itself in time.
     const loop = "echo $$; while :; do sleep 97.31 & sleep 0.05; done";
-    const started = (): number[] =>
-      spawnSync("pgrep", ["-f", "^sleep 97\\.31$"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
+    const started = () => processes("^sleep 97\\.31$");
     t.after(() => started().forEach((pid) => process.kill(pid, "SIGKILL")));
     for (const command of [loop, `trap '' HUP TERM; ${loop}`]) {
       const host = up(t);

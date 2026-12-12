@@ -41,7 +41,7 @@ SSHD=/usr/sbin/sshd
 SFTP_SERVER=/usr/libexec/sftp-server
 LSOF=/usr/sbin/lsof
 # What tells a rig's directory from any other. `down` deletes no directory
-# without it.
+# without it. It holds the number of the last call of `up` or `down`.
 MARKER=.tethra-host-rig
 # The path of a Unix socket has 104 bytes on macOS, a closing zero included.
 SOCKET_PATH_LIMIT=103
@@ -287,6 +287,14 @@ working_there() {
 
 is_rig() { [[ -d "$dir" && ! -L "$dir" && -O "$dir" && -f "$dir/$MARKER" ]]; }
 
+# Whether another call is still at work on this rig. The number that it has left
+# may belong to anybody by now.
+in_other_hands() {
+  local pid call='host-rig\.sh .*(up|down)'
+  pid="$(cat "$dir/$MARKER" 2>/dev/null)" && [[ "$pid" =~ ^[0-9]+$ && "$pid" -ne $$ ]] || return 1
+  [[ "$(ps -ww -o command= -p "$pid" 2>/dev/null)" =~ $call ]]
+}
+
 # The value of one of the variables that describe the rig, or nothing.
 known() { [[ ! -f "$dir/env" ]] || sed -n "s/^export $1='\\(.*\\)'\$/\\1/p" "$dir/env"; }
 
@@ -297,16 +305,16 @@ take_down() {
   [[ "${HOME-}" != "$dir/home" ]] || die "this is a session of the rig: call it outside of $dir"
   # Another Ctrl-C would leave the rest of it, and less to find that by.
   trap '' INT TERM HUP
+  { echo $$ >"$dir/$MARKER"; } 2>/dev/null || true
   # Programs started from here would otherwise count as working in the rig.
   cd /
-  # One that `up` has only just started may not have written its number down.
-  pid="$(listener)" || pid="$(jobs -p)"
+  # With the one that `up` itself has started: it may not have written its number
+  # down yet.
+  pid="$(jobs -p) $(listener || true)"
   programs="$(hold_still $pid $(connections) $(session_programs) $(tmux_servers))"
-  if [[ -n "$pid" ]]; then
-    kill -KILL $pid 2>/dev/null || true
-    # When it was started from here, bash would report its end otherwise.
-    wait $pid 2>/dev/null || true
-  fi
+  kill -KILL $pid 2>/dev/null || true
+  # When it was started from here, bash would report its end otherwise.
+  wait $pid 2>/dev/null || true
   end_processes <<<"$programs" || ended=1
   # One may have been started while its parent was being ended, and end in a
   # moment as well.
@@ -509,7 +517,7 @@ stay_whole() {
 up_is_done=0
 
 up() {
-  local first port try key
+  local first port try key at_work="another call is at work in $dir"
   if [[ -e "$dir" || -L "$dir" ]] && ! is_rig; then
     # An empty one may have been made for this.
     [[ -d "$dir" && ! -L "$dir" && -O "$dir" && -z "$(ls -A "$dir")" ]] ||
@@ -526,6 +534,7 @@ up() {
   command -v tmux >/dev/null || die "tmux is not installed: brew install tmux"
 
   if is_rig; then
+    ! in_other_hands || die "$at_work"
     if listener >/dev/null; then
       say "already up in $dir"
       print_how_to_reach_it
@@ -537,7 +546,8 @@ up() {
   umask 077
   mkdir -p "$dir"
   chmod 700 "$dir"
-  : >"$dir/$MARKER"
+  # Fails when there is one by now: of two calls, one goes on.
+  (set -o noclobber && echo $$ >"$dir/$MARKER") || die "$at_work"
   # From here on a failure, and a Ctrl-C, takes away what there is of it.
   trap '[[ $up_is_done -eq 1 ]] || take_down || true' EXIT
   trap 'exit 130' INT
@@ -635,12 +645,18 @@ drop() {
 }
 
 down() {
+  local tries
   if [[ ! -e "$dir" && ! -L "$dir" ]]; then
     say "there is no rig in $dir"
     return
   fi
   is_rig || die "$dir is not a rig: nothing was touched"
-  take_down || exit 1
+  # An `up` that is at work would start an sshd for a directory that is gone.
+  for ((tries = 0; tries < 300; tries++)); do
+    in_other_hands || break
+    sleep 0.1
+  done
+  if is_rig; then take_down || exit 1; fi
   say "down: $dir is gone"
 }
 
