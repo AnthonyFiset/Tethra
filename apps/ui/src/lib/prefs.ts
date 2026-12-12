@@ -140,10 +140,9 @@ export const DEFAULTS = {
   fontWeightBold: 700 as FontWeightBoldPref,
   fontSmoothing: "thin" as FontSmoothingPref,
   /**
-   * 1.0: xterm 6's core renderer draws block/box glyphs from the font, whose
-   * ink covers the em — not the lineHeight-padded cell. Any value above 1
-   * slices TUI art (agent logos, btop bars) with background stripes, and the
-   * WebGL addon's full-cell custom glyphs never paint reliably in WKWebView.
+   * 1.0: full-screen programs draw for rows without extra space. The glyph
+   * font joins lines and blocks from row to row at any value, but prompt
+   * separators, diagonals and eighth blocks are as tall as the row only at 1.0.
    */
   lineHeight: 1,
   ligatures: false,

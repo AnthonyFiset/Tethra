@@ -8,9 +8,15 @@
 @source not "../tests";
 
 /*
- * Generated block-element face (scripts/gen-blocks-font.py) — leads the
- * terminal font stack so U+2580–259F fill the whole cell; every other glyph
- * falls through to the user's font. See terminalFontStack() in registry.ts.
+ * The generated glyph font (scripts/gen-blocks-font.py): box drawing, block
+ * elements and powerline shapes that join at every cell edge. It leads the
+ * terminal's font stack (terminalFontStack() in registry.ts); every other
+ * character falls through to the user's font.
+ *
+ * It must not get a unicode-range. The first font of a stack whose range
+ * includes the space gives a row its height. Limited to its own characters,
+ * this font would leave that to the user's font, and the height of the cell
+ * would change with it.
  */
 @font-face {
   font-family: "Tethra Blocks";
