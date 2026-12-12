@@ -165,11 +165,14 @@ export function recoverAtPromptBoundary(sessionId: string): void {
  * land after the launch script was sent (slow SSH shell start), which
  * would drop the flag while the agent is still running. The launch
  * compound's OSC 133;D (block tracker `commandEnd`) is the exit signal.
+ *
+ * This runs when xterm has parsed the output before the mark. The filter has
+ * read on by then, and what it knows may belong to the next program, so its
+ * stuck modes are left to `recoverAtPromptBoundary`.
  */
 export function resetTuiState(sessionId: string): void {
   const record = terminals.get(sessionId);
   if (!record) return;
-  record.syncFilter.consumeStuckModes();
   const t = record.tui;
   if (!t.sync && !t.mouse && !t.cursorHidden) return;
   t.sync = false;
