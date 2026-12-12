@@ -169,7 +169,7 @@ test("a command that a shell could act on by itself is never handed to it, and c
   const other = "Nothing was inserted: this command holds a tab or another control character, and the shell could act on it.";
   for (const [command, says] of [
     ["echo one\necho two", lines],
-    ["echo one echo two", lines],
+    ["echo one\u2028echo two", lines],
     ["echo a\tb", other],
     ["echo \x1b[A", other],
     ["echo one\n", other],

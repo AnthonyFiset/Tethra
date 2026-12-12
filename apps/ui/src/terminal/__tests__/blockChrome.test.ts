@@ -680,7 +680,7 @@ test("an agent's session always offers its menu on the live prompt, and says whe
     onJumpToAgent: () => asked.push("jump"),
     onReview: () => asked.push("review"),
     waiting: true,
-    waitingMessage: "Allow ‮git push?",
+    waitingMessage: "Allow \u202egit push?",
   });
   await replay.play();
   changed();
