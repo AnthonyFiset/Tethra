@@ -13,7 +13,13 @@
  * terminal's font stack (terminalFontStack() in registry.ts); every other
  * character falls through to the user's font.
  *
- * It must not get a unicode-range. The first font of a stack whose range
+ * Two faces, each for every weight: where a family has no face for bold or
+ * italic text, WebKit thickens or slants the glyphs itself, and lines no
+ * longer join. Both name the same file, so they load together. xterm measures
+ * a character where it first appears and keeps the width; an italic face that
+ * loads later would have the first italic text measured in another font.
+ *
+ * Neither may get a unicode-range. The first font of a stack whose range
  * includes the space gives a row its height. Limited to its own characters,
  * this font would leave that to the user's font, and the height of the cell
  * would change with it.
@@ -21,6 +27,16 @@
 @font-face {
   font-family: "Tethra Blocks";
   src: url("./assets/fonts/TethraBlocks.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 1 1000;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Tethra Blocks";
+  src: url("./assets/fonts/TethraBlocks.ttf") format("truetype");
+  font-style: italic;
+  font-weight: 1 1000;
   font-display: block;
 }
 
