@@ -111,6 +111,11 @@ const EXAMPLE_DOMAIN = /(?:^|\.)(?:example\.(?:com|org|net)|example|invalid|test
 // echo of a key, or the last letter of a colour sequence. So no rule asks for
 // a word boundary in front; where a prefix alone would match inside ordinary
 // words, the rule names the characters that may not come before it.
+//
+// What a rule lets stand in front of the part it is looking for has an upper
+// length. Without one it is tried again from every byte of a long word to its
+// end: a line of 128 KB without a space took the gate 40 seconds, and a line
+// twice as long four times that.
 const RULES = [
   { id: "home-path", why: "a path under /Users/", re: /\/Users\/[^\s"'\x00-\x1f]*/g },
   {
@@ -133,7 +138,7 @@ const RULES = [
   { id: "github-token", why: "a GitHub token", re: /(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})/g },
   { id: "api-key", why: "an API key", re: /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g },
   { id: "slack-token", why: "a Slack token", re: /xox[abeprs]-[A-Za-z0-9-]{10,}/g },
-  { id: "jwt", why: "a signed web token", re: /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
+  { id: "jwt", why: "a signed web token", re: /eyJ[A-Za-z0-9_-]{8,2000}\.eyJ[A-Za-z0-9_-]{8,8000}\.[A-Za-z0-9_-]{8,}/g },
   {
     id: "service-token",
     why: "a token of a hosting, package, payment or network service",
@@ -141,7 +146,7 @@ const RULES = [
   },
   { id: "bearer", why: "a bearer token", re: /[Bb]earer\s+[A-Za-z0-9._~+/-]{20,}/g },
   { id: "basic-auth", why: "a login in an HTTP header", re: /authorization["']?\s*[:=]\s*["']?basic\s+[A-Za-z0-9+/=]{6,}/gi },
-  { id: "url-credentials", why: "a URL with credentials", re: /[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/:@]+@/g },
+  { id: "url-credentials", why: "a URL with credentials", re: /[a-z][a-z0-9+.-]{0,20}:\/\/[^\s/:@]{1,200}:[^\s/:@]{1,400}@/g },
   {
     id: "connection-secret",
     why: "a connection string secret",
@@ -152,7 +157,7 @@ const RULES = [
     why: "a value assigned to a password, secret or token name",
     // As a shell, a .env file, YAML, JSON or a script spells it: the name may
     // be quoted, and so may the value, which then runs to the next quote.
-    re: /[A-Za-z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY)[A-Za-z0-9_-]*["']?\s*(?:=>?|:)\s*(?:"[^"\r\n]{8,}|'[^'\r\n]{8,}|[^\s'"]{8,})/gi,
+    re: /[A-Za-z0-9_]{0,40}(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY)[A-Za-z0-9_-]{0,40}["']?\s*(?:=>?|:)\s*(?:"[^"\r\n]{8,}|'[^'\r\n]{8,}|[^\s'"]{8,})/gi,
   },
   {
     id: "private-address",
@@ -195,7 +200,7 @@ export function findLeaks(buffer, { markKey = null, identity = null } = {}) {
   for (const match of text.matchAll(/;k=([0-9a-f]{32})/g)) {
     if (match[1] !== markKey) add("mark-key", "a mark key other than the fixed test key", match.index, match[1]);
   }
-  for (const match of text.matchAll(/[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/g)) {
+  for (const match of text.matchAll(/[A-Za-z0-9._%+-]{1,64}@([A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+)/g)) {
     if (!EXAMPLE_DOMAIN.test(match[1])) add("address", "a mail or login address outside the example domains", match.index, match[0]);
   }
   if (identity) {

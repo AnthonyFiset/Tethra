@@ -307,6 +307,13 @@ describe("node scripts/replay.mjs check", () => {
     assert.match(output, /github-token: .*: ghp_a1\.\.\. \(40 bytes\)/);
   });
 
+  test("a recording with one very long word in it is read in a moment", (t) => {
+    const root = tree(t, written(`${"aB3_".repeat(64 * 1024)}\r\n`));
+    const args = ["scripts/replay.mjs", "check", "--root", root];
+    const done = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30000 });
+    assert.equal(done.status, 0, done.error?.message ?? done.stderr);
+  });
+
   test("a recording made with other shell hooks is named, and fails only with --strict-stale", (t) => {
     const root = tree(t, (scenario) => (scenario.captured.integration = "0".repeat(40)));
     const named = check(root);
