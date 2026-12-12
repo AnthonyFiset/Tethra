@@ -500,6 +500,92 @@ fn another_size_while_the_drawing_is_held_waits_for_the_drawing_of_that_size() {
     }
 }
 
+/// What tmux sends to a client that has got another size.
+fn drawing_for(it: &Recording) -> Vec<u8> {
+    let all = it.after.concat();
+    let region = format!("\x1b[1;{}r", it.size.1).into_bytes();
+    let at = all.windows(region.len()).rposition(|bytes| bytes == region);
+    all[at.unwrap()..].to_vec()
+}
+
+#[test]
+fn a_drawing_for_a_larger_size_leaves_no_trace_in_a_smaller_one() {
+    let small = recording("nothing_changed");
+    let large = recording("another_size");
+    let mut tab = Tab::of(&small);
+    tab.connect(large.size);
+    let _ = tab.engine.feed(&large.after.concat());
+    // The view was never larger, and the host hears of that now.
+    tab.engine.resize(41, 10);
+    tab.engine.resize(40, 10);
+    tab.feed(&drawing_for(&small));
+    tab.wait();
+    assert_eq!(tab.rows(), small.kept);
+}
+
+#[test]
+fn a_sequence_goes_on_behind_another_size() {
+    let small = recording("nothing_changed");
+    let large = recording("another_size");
+    let mut tab = Tab::of(&small);
+    tab.feed(b"\x1b[?2004l");
+    tab.connect(small.size);
+    let all = small.after.concat();
+    let mode = b"\x1b[?2004h";
+    let at = all.windows(mode.len()).position(|bytes| bytes == mode);
+    let (begun, rest) = all.split_at(at.unwrap() + 4);
+    tab.feed(begun);
+    tab.engine.resize(50, 14);
+    tab.feed(&rest[..4]);
+    tab.feed(&drawing_for(&large));
+    tab.wait();
+    assert!(tab.engine.bracketed_paste_active());
+    assert_eq!(tab.rows()[2..], large.kept[2..]);
+}
+
+/// `count` rows of output.
+fn output(count: usize) -> (String, Vec<String>) {
+    let rows: Vec<String> = (1..=count).map(|it| format!("more {it}")).collect();
+    (format!("\r{}\r\n% ", rows.join("\x1b[K\r\n")), rows)
+}
+
+#[test]
+fn any_amount_of_output_can_follow_the_drawing() {
+    let it = recording("nothing_changed");
+    let mut tab = Tab::of(&it);
+    tab.connect(it.size);
+    let (text, more) = output(3_000);
+    tab.feed(&[it.after.concat(), text.into_bytes()].concat());
+    tab.wait();
+    let rows = tab.rows();
+    let old = it.kept.len() - 1;
+    assert_eq!(rows[..old], it.kept[..old]);
+    assert_eq!(rows[old..old + 3_000], more);
+    assert_eq!(rows.len(), old + 3_001);
+}
+
+#[test]
+fn output_of_a_connection_that_is_lost_again_stays_where_its_screen_was_whole() {
+    let it = recording("nothing_changed");
+    let mut tab = Tab::of(&it);
+    tab.connect(it.size);
+    tab.feed(&it.after.concat());
+    let (text, more) = output(4);
+    tab.feed(text.as_bytes());
+    assert_eq!(tab.rows(), it.kept, "it is held, as more may come");
+    let replies = tab.replies.len();
+    tab.connect(it.size);
+    assert_eq!(tab.replies.len(), replies, "nobody is there to be answered");
+    let old = it.kept.len() - 1;
+    assert_eq!(tab.rows()[old..old + 4], more);
+    let rows = [&it.kept[old - 5..old], &more[..], &["% ".into()]].concat();
+    let drawing = rows.join("\x1b[K\r\n");
+    tab.feed(format!("\x1b[H\x1b[2J\x1b[1;10r\x1b[H{drawing}\x1b[K").as_bytes());
+    tab.wait();
+    assert_eq!(tab.rows()[old..old + 4], more);
+    assert_eq!(tab.rows().len(), old + 5);
+}
+
 #[test]
 fn another_size_that_nothing_is_drawn_for_hides_no_output() {
     let it = recording("nothing_changed");
@@ -595,6 +681,30 @@ fn a_view_that_is_scrolled_up_stays_at_what_is_read() {
     let next = tab.engine.search("old 2", true, false);
     assert_eq!(next.total, found.total, "nothing stands there twice");
     assert_eq!(next.active_index, found.active_index - 1);
+}
+
+#[test]
+fn a_selection_stays_when_tmux_draws_the_screen_once_more() {
+    use alacritty_terminal::index::Side;
+    for name in ["nothing_changed", "rows_added"] {
+        let it = recording(name);
+        let mut tab = Tab::of(&it);
+        let (seen, _) = tab.view();
+        let row = seen.iter().position(|row| row == "old 22").unwrap();
+        tab.engine.start_selection(0, row, 1, Side::Left);
+        tab.engine.update_selection(5, row + 1, Side::Right);
+        tab.connect(it.size);
+        tab.feed(&it.after.concat());
+        tab.wait();
+        let selected = |tab: &Tab| tab.engine.selected_text();
+        assert_eq!(selected(&tab).as_deref(), Some("old 22\nold 23"));
+        // It has its answers now.
+        tab.feed(&drawing_for(&it));
+        assert_eq!(selected(&tab).as_deref(), Some("old 22\nold 23"), "{name}");
+        // Other text in its place is not what was selected.
+        tab.feed(b"\x1b[H\x1b[Jsomething else");
+        assert_eq!(selected(&tab), None);
+    }
 }
 
 #[test]

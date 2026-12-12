@@ -239,6 +239,11 @@ impl Reconnecting {
         }
     }
 
+    /// Whether the screens can be compared, also if more was to come.
+    pub(crate) fn can_be_shown(&self) -> bool {
+        self.whole_since.is_some() && self.answered && !self.facts.lost
+    }
+
     /// The screen that was drawn. Where output follows at once and scrolls it,
     /// the first screen still counts: the rest moves the real terminal as it
     /// does this one.

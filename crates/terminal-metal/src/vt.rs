@@ -449,6 +449,9 @@ pub struct TerminalEngine {
     prompt_epoch: u64,
     /// The session has its connection back, and what it sends is held.
     reconnecting: Option<Box<Reconnecting>>,
+    /// Until then tmux may draw the screen of a new connection once more. It
+    /// does so when it has the answers to what it asked the terminal.
+    draws_again_until: Option<Instant>,
     /// Since when the session has had the shell it has.
     shell_since: SystemTime,
     /// What the shell said last that it does, or the host for it.
@@ -514,6 +517,7 @@ impl TerminalEngine {
             multiplexed: false,
             prompt_epoch: 0,
             reconnecting: None,
+            draws_again_until: None,
             shell_since: SystemTime::now(),
             activity: PaneActivity::Unknown,
             command: String::new(),
@@ -606,6 +610,8 @@ impl TerminalEngine {
     }
 
     fn show(&mut self, bytes: &[u8]) -> VtFeedOutcome {
+        self.draws_again_until = self.draws_again_until.filter(|end| Instant::now() < *end);
+        let selected = self.draws_again_until.and_then(|_| self.what_is_selected());
         let late = self.release_late_frame();
         let filtered = self.prefilter.rewrite(bytes);
         if filtered.asked_for_bracketed_paste {
@@ -616,6 +622,9 @@ impl TerminalEngine {
             self.proxy.inner.lock().turn_away_copy(size);
         }
         let shown = self.parse(&filtered.bytes);
+        if let Some(selected) = selected {
+            self.select_again(selected);
+        }
         self.outcome(late || shown)
     }
 
@@ -981,13 +990,24 @@ impl TerminalEngine {
     /// not for the first connection of a terminal.
     #[must_use = "what a program copied is in it"]
     pub fn begin_connection(&mut self, told: GridSize, time: String) -> VtFeedOutcome {
+        // The connection before this one may have drawn its screen already, and
+        // gone on with output that is nowhere else. Its programs hear nothing.
+        let held = match self.reconnecting.take() {
+            Some(held) if held.can_be_shown() => VtFeedOutcome {
+                pty_writes: Vec::new(),
+                clipboard_read: None,
+                asks_about_pane: false,
+                ..self.resync(*held)
+            },
+            _ => VtFeedOutcome::default(),
+        };
         // What the old one left half sent has no end any more.
         let shown = self.release_frame();
         self.processor = Processor::new();
         self.prefilter = Prefilter::default();
         let misfit = told.cols != self.cols() || told.rows != self.rows();
         self.reconnecting = Some(Box::new(Reconnecting::new(told, misfit, time)));
-        self.forget_the_program(shown)
+        held.and(self.forget_the_program(shown))
     }
 
     /// What the app has found out, after [`VtFeedOutcome::asks_about_pane`].
@@ -1062,9 +1082,7 @@ impl TerminalEngine {
             resized: reconnecting.misfit || reconnecting.rows() != self.rows(),
         });
 
-        let selected = self.term.selection.clone();
-        let selected_text = self.selected_text();
-        let history = self.view().history;
+        let selected = self.what_is_selected();
         self.make_room(&plan, &reconnecting.time);
         if new_shell {
             self.shell_since = SystemTime::now();
@@ -1081,17 +1099,34 @@ impl TerminalEngine {
         let outcome = self.show_held(reconnecting);
         self.prefilter.clears_in_place = 0;
 
-        // The same text is selected as before, where it is still there.
-        if selected_text.is_some() && self.selected_text() != selected_text {
-            let come = self.view().history as i32 - history as i32;
-            let screen = Line(0)..Line(self.rows() as i32);
-            let moved = selected.and_then(|it| it.rotate(&self.term, &screen, come));
-            self.term.selection = moved;
-            if self.selected_text() != selected_text {
-                self.term.selection = None;
-            }
+        if let Some(selected) = selected {
+            self.select_again(selected);
         }
+        self.draws_again_until = Some(Instant::now() + DRAWS_AGAIN);
         outcome
+    }
+
+    fn what_is_selected(&self) -> Option<Selected> {
+        Some(Selected {
+            text: self.selected_text()?,
+            selection: self.term.selection.clone()?,
+            history: self.view().history,
+        })
+    }
+
+    /// Selects the same text as before, where it still stands after its rows
+    /// were drawn anew. Elsewhere nothing is selected.
+    fn select_again(&mut self, before: Selected) {
+        let text = Some(before.text);
+        if self.selected_text() == text {
+            return;
+        }
+        let come = self.view().history as i32 - before.history as i32;
+        let screen = Line(0)..Line(self.rows() as i32);
+        self.term.selection = before.selection.rotate(&self.term, &screen, come);
+        if self.selected_text() != text {
+            self.term.selection = None;
+        }
     }
 
     /// Takes the old screen out of the way of the new one, and with it what the
@@ -1667,6 +1702,17 @@ impl TerminalEngine {
 /// A session and the clock of its host count in whole seconds, and a shell takes
 /// a while to start.
 const SHELL_AGE_SLACK: Duration = Duration::from_secs(3);
+
+/// How long after a connection was made anew its screen may be drawn again.
+const DRAWS_AGAIN: Duration = Duration::from_secs(10);
+
+/// What was selected before rows were drawn anew.
+struct Selected {
+    text: String,
+    selection: Selection,
+    /// How long the history was then.
+    history: usize,
+}
 
 /// The command's first word, without `sudo` and its options before it and
 /// without the directory that the program is in.
