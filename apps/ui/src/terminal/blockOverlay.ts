@@ -2,7 +2,7 @@ import type { Terminal } from "@xterm/xterm";
 import { getTerminalBlocksUi } from "../lib/prefs";
 import type { BlockChromeSnapshot, BlockChromeEntry } from "./blocks";
 import { getBlockChromeSnapshot, sessionScreenApp } from "./blocks";
-import { focusButton, focusedButton, keepButtonKeys } from "./blockKeys";
+import { focusButton, focusedButton, pressFocusedButton } from "./blockKeys";
 import { requestBlockMenu, runBlockAction } from "./blockMenuBridge";
 import {
   blockActions,
@@ -31,7 +31,7 @@ const hosts = new Map<string, OverlayHost>();
 const pendingSync = new Map<string, number>();
 
 // When this module loads, so that it comes before the prompt box's listener.
-window.addEventListener("keydown", keepButtonKeys, true);
+window.addEventListener("keydown", pressFocusedButton, true);
 
 /** Right pad for hover action cluster. */
 const ACTIONS_WIDTH = 108;
