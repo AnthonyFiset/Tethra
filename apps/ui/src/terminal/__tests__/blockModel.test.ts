@@ -551,6 +551,28 @@ test("space between two blocks belongs to each of them by half, and the line sta
   ]);
 });
 
+test("at the foot of the screen nothing stands over a prompt's own rows while its command is below", () => {
+  const rows = ["$ ls", "a b", "", "~/p", "$ false", "", "~/p", "$ "];
+  const left = { commandLine: 4, endLine: 4, regionLogical: ["", "~/p", "$false"], headLines: 2 };
+  const waits = { entry: "live", status: "none", commandText: "", commandLine: 7, endLine: 7 } as const;
+  const blocks = [
+    entry({ id: "block-1", promptLine: 0, endLine: 1, regionLogical: ["$ls"] }),
+    entry({ id: "block-2", promptLine: 2, ...left }),
+    entry({ id: "live", promptLine: 5, ...waits, regionLogical: ["", "~/p", "$"], headLines: 2 }),
+  ];
+  const at = (first: number, last: number, all = blocks) =>
+    drawingsOf({ ...view(rows, 7), viewportStart: first, viewportEnd: last }, snapshot(all), 10)
+      .filter((d) => d.block.id !== "block-1")
+      .map((d) => [d.block.id, d.top, d.divided, d.cover, d.rail, d.room]);
+  // The empty row alone, then the prompt's first text, then the command.
+  assert.deepEqual(at(0, 2), [["block-2", 2.5, true, null, null, 0]]);
+  assert.deepEqual(at(0, 3), [["block-2", 2.5, true, null, { firstRow: 3, lastRow: 3 }, 0]]);
+  assert.deepEqual(at(0, 4), [["block-2", 2.5, true, { kind: "header", lastRow: 4 }, { firstRow: 3, lastRow: 4 }, 0]]);
+  // The prompt that waits is the same, and keeps the line above it.
+  for (const last of [5, 6]) assert.deepEqual(at(3, last).at(-1), ["live", 2.5, true, null, null, 0]);
+  assert.deepEqual(at(3, 7).at(-1), ["live", 2.5, true, { kind: "live", lastRow: 4 }, null, 0]);
+});
+
 test("a prompt that was left has a line above it only where a row of it can be read", () => {
   const rows = ["$ ls", "a b", "", "~/p", "$", "", "$", ""];
   const left = (at: number, head: string[]) =>

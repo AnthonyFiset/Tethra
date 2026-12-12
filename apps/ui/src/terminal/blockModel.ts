@@ -1424,7 +1424,8 @@ export interface BlockDrawing {
   firstRow: number;
   lastRow: number;
   /** The first row on screen that says what the command is: its header's, or
-   * the first row where its rows stay. What is said about it stands there. */
+   * the first row where its rows stay. What is said about it stands there. The
+   * last row of the screen while that one is below it. */
   row: number;
   /** Whether rows of it are above the screen, and below it. */
   cut: { above: boolean; below: boolean };
@@ -1504,11 +1505,14 @@ export function drawingsOf(
     // What ends above the screen is not drawn.
     if (coverRow < 0 && railRow < 0 && !stays) continue;
     const textRow = cover?.firstRow ?? rail?.firstRow ?? item.firstRow;
+    // Of a tall prompt the first rows can be in view alone, at the foot of the
+    // screen: nothing stands over them in place of a line that is below it.
+    const begins = cover !== null && cover.firstRow <= view.viewportEnd;
     const row = stays ? 0 : Math.max(onScreen(textRow), 0);
     // A command whose rows stay has no header. How it ended is said at the end
     // of the row it was typed on, one cell from the text there.
     const ownRow =
-      !cover && !block.running && !block.startGone && textRow >= view.viewportStart;
+      !cover && !block.running && !block.startGone && textRow >= view.viewportStart && textRow <= view.viewportEnd;
     const blank = ownRow ? view.grid.cols - blankFrom(view.grid, textRow) - 1 : 0;
     const lastRow = Math.max(firstRow, coverRow, railRow, onScreen(block.endLine));
     drawings.push({
@@ -1523,16 +1527,19 @@ export function drawingsOf(
       lastRow,
       row,
       cut: { above: item.firstRow < view.viewportStart, below: block.endLine > view.viewportEnd },
-      cover: cover && coverRow >= 0 ? { kind: cover.kind, lastRow: coverRow } : null,
+      cover: begins && coverRow >= 0 ? { kind: cover.kind, lastRow: coverRow } : null,
       sticky: stays,
-      rail: rail && railRow >= 0 ? { firstRow: Math.max(onScreen(rail.firstRow), 0), lastRow: railRow } : null,
+      rail:
+        rail && railRow >= 0 && rail.firstRow <= view.viewportEnd
+          ? { firstRow: Math.max(onScreen(rail.firstRow), 0), lastRow: railRow }
+          : null,
       room: Math.max(0, blank * cellWidth),
     });
   }
   // Of a single row of output nothing would be left.
   const first = drawings[0];
   if (first?.sticky && first.lastRow === first.firstRow) first.sticky = false;
-  return drawings.filter((drawing) => drawing.cover || drawing.rail || drawing.sticky);
+  return drawings.filter(({ cover, rail, sticky, divided }) => cover || rail || sticky || divided);
 }
 
 /** The block at a height of the screen, in rows as `BlockDrawing.top` is. */
