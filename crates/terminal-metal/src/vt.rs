@@ -1067,7 +1067,7 @@ impl TerminalEngine {
         let new_shell = facts.no_tmux
             || facts
                 .session_age
-                .is_some_and(|age| age + SHELL_AGE_SLACK < shell_age);
+                .is_some_and(|age| age.saturating_add(SHELL_AGE_SLACK) < shell_age);
         let was = self.activity_before(facts.activity);
         if self.in_alt_screen() {
             self.write(b"\x1b[?1049l");
@@ -1076,7 +1076,9 @@ impl TerminalEngine {
             before: &screen_of(&self.term, 0),
             now: &reconnecting.screen(),
             was,
-            is: facts.activity,
+            // Nobody was there to say it. A program that had the whole screen
+            // has drawn it, and one that it has no longer is seen next time.
+            is: if facts.lost { was } else { facts.activity },
             new_shell,
             undrawn: facts.no_tmux && !reconnecting.wipes(),
             resized: reconnecting.misfit || reconnecting.rows() != self.rows(),

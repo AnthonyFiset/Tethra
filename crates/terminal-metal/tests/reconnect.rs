@@ -751,6 +751,40 @@ fn the_marks_of_the_shell_keep_their_place_among_the_output() {
     assert_eq!(rows[rows.len() - 2..], ["from a frame", "%"]);
 }
 
+#[test]
+fn a_program_whose_drawing_is_the_last_of_a_connection_leaves_no_copy_of_it() {
+    let it = recording("full_screen_program");
+    let rows = reconnected(&it);
+    let mut tab = Tab::of(&it);
+    let facts = tab.facts.replace(PaneFacts {
+        lost: true,
+        ..PaneFacts::default()
+    });
+    tab.connect(it.size);
+    tab.feed(&it.after.concat());
+    tab.wait();
+    assert_eq!(tab.rows(), rows, "nobody is left to say what the pane does");
+    tab.facts = facts;
+    tab.connect(it.size);
+    tab.feed(&it.after.concat());
+    tab.wait();
+    assert_eq!(tab.rows(), rows);
+}
+
+#[test]
+fn a_host_can_say_any_age_of_its_session() {
+    let it = recording("nothing_changed");
+    let mut tab = Tab::of(&it);
+    tab.facts = tab.facts.map(|facts| PaneFacts {
+        session_age: Some(Duration::from_secs(u64::MAX)),
+        ..facts
+    });
+    tab.connect(it.size);
+    tab.feed(&it.after.concat());
+    tab.wait();
+    assert_eq!(tab.rows(), it.kept);
+}
+
 /// The way through the app: the terminal is opened again under its id.
 #[cfg(target_os = "macos")]
 #[test]
