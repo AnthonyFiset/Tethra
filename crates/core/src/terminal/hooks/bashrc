@@ -20,6 +20,16 @@ esac
 # has it from that tab, and it would keep the hook of 0.5.1 out of a shell.
 unset TETHRA_SHELL_INTEGRATION
 
+# On a host the files were made for this shell alone, which has read this one.
+# They go before a file of the user's can end this shell or go on as another.
+__tethra_hooktext=
+case $__tethra_remove$__tethra_hookfile in 1*/tethra-si.*/tethra.bash)
+  [ -r "$__tethra_hookfile" ] && __tethra_hooktext=$(<"$__tethra_hookfile")
+  command rm -f -- "$__tethra_hookfile" "${__tethra_hookfile%/*}/bashrc" 2>/dev/null
+  command rmdir -- "${__tethra_hookfile%/*}" 2>/dev/null ;;
+esac
+unset __tethra_remove
+
 # Loads the hook, once, without the user's aliases in its functions and
 # without the options that would end the shell at a test that says no, or put
 # what the hook sets into the environment.
@@ -29,13 +39,13 @@ __tethra_load() {
   shopt -q expand_aliases && aliases=1
   shopt -u expand_aliases
   set +aeux
-  [ -r "$__tethra_hookfile" ] && . "$__tethra_hookfile"
-  # On a host the files were made for this shell alone.
-  case $__tethra_remove$__tethra_hookfile in 1*/tethra-si.*/tethra.bash)
-    command rm -f -- "$__tethra_hookfile" "${__tethra_hookfile%/*}/bashrc" 2>/dev/null
-    command rmdir -- "${__tethra_hookfile%/*}" 2>/dev/null ;;
-  esac
-  unset __tethra_hookfile __tethra_remove __tethra_key
+  if [ -n "$__tethra_hooktext" ]; then
+    __tethra_read
+  elif [ -r "$__tethra_hookfile" ]; then
+    . "$__tethra_hookfile"
+  fi
+  unset -f __tethra_read
+  unset __tethra_hookfile __tethra_hooktext __tethra_key
   [ -n "$aliases" ] && shopt -s expand_aliases
   case $options in *a*) set -a ;; esac
   case $options in *u*) set -u ;; esac
@@ -43,6 +53,8 @@ __tethra_load() {
   case $options in *e*) set -e ;; esac
   return 0
 }
+# A function of its own, which is what the hook returns from.
+__tethra_read() { eval "$__tethra_hooktext"; }
 # The hook binds a few keys. They go over the user's inputrc, which the first
 # `bind` makes bash read and which a start-up file may name, and under the
 # keys the start-up files bind themselves. So the hook is loaded before their

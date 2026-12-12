@@ -25,6 +25,15 @@ fi
 unset TETHRA_SHELL_INTEGRATION
 
 if [[ -o interactive && -n $__tethra_hookfile ]]; then
+  # On a host the files were made for this shell alone. They go before a file
+  # of the user's can end this shell or go on as another one.
+  typeset -g +x __tethra_hooktext=
+  if [[ -n $__tethra_remove && $__tethra_hookfile == */tethra-si.*/tethra.zsh && -r $__tethra_hookfile ]]; then
+    __tethra_hooktext="$(<$__tethra_hookfile)"
+    command rm -f -- "$__tethra_hookfile" "${__tethra_hookfile:h}/.zshenv" 2>/dev/null
+    command rmdir -- "${__tethra_hookfile:h}" 2>/dev/null
+  fi
+  unset __tethra_remove
   # Loads the hook at the first prompt, when every start-up file has run.
   __tethra_boot() {
     local -i ec=$?
@@ -40,17 +49,17 @@ if [[ -o interactive && -n $__tethra_hookfile ]]; then
     [[ ${1-} != due ]] && (( pending )) && return ec
     (( pending )) && builtin sched -$pending
     precmd_functions=(${precmd_functions:#__tethra_boot})
-    local hookfile=$__tethra_hookfile remove=$__tethra_remove
-    builtin unset __tethra_hookfile __tethra_remove
+    local hookfile=$__tethra_hookfile hooktext=$__tethra_hooktext
+    builtin unset __tethra_hookfile __tethra_hooktext
     builtin unfunction __tethra_boot
-    [[ -r $hookfile ]] && builtin source "$hookfile"
-    builtin unset __tethra_key
-    # On a host the files were made for this shell alone.
-    if [[ -n $remove && $hookfile == */tethra-si.*/tethra.zsh ]]; then
-      command rm -f -- "$hookfile" "${hookfile:h}/.zshenv" 2>/dev/null
-      command rmdir -- "${hookfile:h}" 2>/dev/null
+    if [[ -n $hooktext ]]; then
+      # In a function of its own, which is what the hook returns from.
+      () { builtin eval "$1" } "$hooktext"
+    elif [[ -r $hookfile ]]; then
+      builtin source "$hookfile"
     fi
     (( ${+functions[__tethra_precmd]} )) || return ec
+    builtin unset __tethra_key
     __tethra_precmd
     __tethra_prompt
     return ec

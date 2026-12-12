@@ -351,3 +351,26 @@ fn the_key_is_in_no_argument_list_of_an_open_tab() {
         assert_eq!(with_key, Vec::<String>::new(), "{place}");
     }
 }
+
+/// An account whose start-up file goes on as another shell, which is how one
+/// gets the shell one wants where `chsh` is not allowed. The hook's turn never
+/// comes, and its files do not pile up, two with every tab.
+#[test]
+fn a_start_up_file_that_goes_on_as_another_shell_leaves_no_file() {
+    for (shell, rc) in [("/bin/bash", ".bash_profile"), ("/bin/zsh", ".zshrc")] {
+        if !Path::new(shell).exists() {
+            continue;
+        }
+        for (place, script) in both_scripts() {
+            let host = Host::new(shell);
+            fs::write(host.home().join(rc), "exec /bin/sh\n").expect("a start-up file");
+            let mut tab = host.connect(&script);
+            answers(&mut tab, "echo mar\"\"ker", "marker").expect(place);
+            assert_eq!(
+                Host::files(&host.tmp),
+                Vec::<String>::new(),
+                "{shell} {place}"
+            );
+        }
+    }
+}
