@@ -419,9 +419,7 @@ impl SessionManager {
             };
             channel.exec(true, wrapper.as_str()).await?;
         } else if let Some(name) = mux_session {
-            let cmd = format!(
-                "if command -v tmux >/dev/null 2>&1; then exec tmux -L tethra new-session -A -s '{name}'; fi; exec \"${{SHELL:-/bin/sh}}\" -l -i"
-            );
+            let cmd = crate::terminal::ssh_persistent_plain_command(name);
             channel.exec(true, cmd.as_str()).await?;
         } else {
             channel.request_shell(true).await?;
