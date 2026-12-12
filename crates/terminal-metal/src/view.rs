@@ -31,10 +31,14 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{DeclaredClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSCursor, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem, NSPasteboard,
-    NSPasteboardTypeString, NSView,
+    NSPasteboardTypeString, NSView, NSWindowDidBecomeKeyNotification,
+    NSWindowDidResignKeyNotification,
 };
 use objc2_core_foundation::CGSize;
-use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString,
+};
 use objc2_metal::MTLPixelFormat;
 use objc2_quartz_core::{CALayer, CAMetalLayer};
 use parking_lot::Mutex;
@@ -154,24 +158,9 @@ define_class!(
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> Bool {
             contained("becomeFirstResponder", Bool::YES, || {
-                let ivars = self.ivars();
-                ivars.shared.focused.store(true, Ordering::Relaxed);
-                ivars.cursor_blink_on.set(true);
-                ivars.last_activity.set(Instant::now());
-                ivars.shared.emit(NativeTerminalEvent::Focused {
-                    session_id: ivars.shared.session_id,
-                });
-                // Report focus-in if the running TUI requested DEC 1004 focus events.
-                if ivars
-                    .shared
-                    .engine
-                    .lock()
-                    .mode()
-                    .contains(TermMode::FOCUS_IN_OUT)
-                {
-                    ivars.shared.send_input(b"\x1b[I".to_vec());
-                }
-                self.render_now();
+                // In a window the user is not working in, the view waits for
+                // that window to get the keyboard.
+                self.set_has_keyboard(self.is_in_key_window());
                 Bool::YES
             })
         }
@@ -179,23 +168,35 @@ define_class!(
         #[unsafe(method(resignFirstResponder))]
         fn resign_first_responder(&self) -> Bool {
             contained("resignFirstResponder", Bool::YES, || {
-                let ivars = self.ivars();
-                ivars.shared.focused.store(false, Ordering::Relaxed);
-                ivars.shared.emit(NativeTerminalEvent::Blurred {
-                    session_id: ivars.shared.session_id,
-                });
-                if ivars
-                    .shared
-                    .engine
-                    .lock()
-                    .mode()
-                    .contains(TermMode::FOCUS_IN_OUT)
-                {
-                    ivars.shared.send_input(b"\x1b[O".to_vec());
-                }
-                self.render_now();
+                self.set_has_keyboard(false);
                 Bool::YES
             })
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn view_did_move_to_window(&self) {
+            unsafe {
+                let _: () = msg_send![super(self), viewDidMoveToWindow];
+            }
+            contained("viewDidMoveToWindow", (), || {
+                self.watch_window();
+                self.set_has_keyboard(self.is_in_key_window() && self.is_focused_responder());
+            });
+        }
+
+        // AppKit says nothing to the first responder when its window stops
+        // or starts being the one that gets the keys; the view listens for it.
+
+        #[unsafe(method(tethraWindowDidBecomeKey:))]
+        fn window_did_become_key(&self, _about: &NSNotification) {
+            contained("window became key", (), || {
+                self.set_has_keyboard(self.is_focused_responder());
+            });
+        }
+
+        #[unsafe(method(tethraWindowDidResignKey:))]
+        fn window_did_resign_key(&self, _about: &NSNotification) {
+            contained("window resigned key", (), || self.set_has_keyboard(false));
         }
 
         #[unsafe(method(resetCursorRects))]
@@ -665,6 +666,63 @@ impl TethraMetalTerminalView {
         Ok(view)
     }
 
+    /// Records whether this view has the keyboard: it does while it is the
+    /// first responder of the key window. The app hears of a change once, and
+    /// so does the program in the terminal if it asked to (DEC 1004).
+    fn set_has_keyboard(&self, has: bool) {
+        let ivars = self.ivars();
+        let shared = &ivars.shared;
+        if shared.focused.swap(has, Ordering::Relaxed) == has {
+            return;
+        }
+        let session_id = shared.session_id;
+        let report: &[u8] = if has {
+            ivars.cursor_blink_on.set(true);
+            ivars.last_activity.set(Instant::now());
+            shared.emit(NativeTerminalEvent::Focused { session_id });
+            b"\x1b[I"
+        } else {
+            shared.emit(NativeTerminalEvent::Blurred { session_id });
+            b"\x1b[O"
+        };
+        let wanted = shared.engine.lock().mode().contains(TermMode::FOCUS_IN_OUT);
+        if wanted {
+            shared.send_input(report.to_vec());
+        }
+        self.render_now();
+    }
+
+    /// Listens to the window the view is in now, and to no other.
+    fn watch_window(&self) {
+        let center = NSNotificationCenter::defaultCenter();
+        unsafe {
+            for (name, action) in [
+                (
+                    NSWindowDidBecomeKeyNotification,
+                    sel!(tethraWindowDidBecomeKey:),
+                ),
+                (
+                    NSWindowDidResignKeyNotification,
+                    sel!(tethraWindowDidResignKey:),
+                ),
+            ] {
+                center.removeObserver_name_object(self, Some(name), None);
+                if let Some(window) = self.window() {
+                    center.addObserver_selector_name_object(
+                        self,
+                        action,
+                        Some(name),
+                        Some(&window),
+                    );
+                }
+            }
+        }
+    }
+
+    fn is_in_key_window(&self) -> bool {
+        self.window().is_some_and(|window| window.isKeyWindow())
+    }
+
     pub fn is_focused_responder(&self) -> bool {
         let Some(window) = self.window() else {
             return false;
@@ -784,16 +842,19 @@ impl TethraMetalTerminalView {
 
     pub fn tick_blink(&self) {
         let ivars = self.ivars();
-        if self.isHidden() || !ivars.shared.focused.load(Ordering::Relaxed) {
+        if self.isHidden() {
             return;
         }
-        // Also flush any timed-out DEC 2026 sync frame.
+        // A DEC 2026 frame whose time is up is drawn wherever the keyboard
+        // is: the user may be looking on from another window.
         let flushed = ivars.shared.engine.lock().flush_stale_sync();
-        let blink_enabled = ivars.shared.config.lock().cursor_blink;
-        if blink_enabled && ivars.last_activity.get().elapsed() >= Duration::from_millis(530) {
+        let blinks = ivars.shared.focused.load(Ordering::Relaxed)
+            && ivars.shared.config.lock().cursor_blink
+            && ivars.last_activity.get().elapsed() >= Duration::from_millis(530);
+        if blinks {
             ivars.cursor_blink_on.set(!ivars.cursor_blink_on.get());
-            self.render_now();
-        } else if flushed {
+        }
+        if blinks || flushed {
             self.render_now();
         }
     }

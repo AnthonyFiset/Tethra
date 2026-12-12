@@ -458,34 +458,36 @@ test("what a program did with the clipboard is passed on to be shown", () => {
 
 // ------------------------------------------------------------------ focus
 
-test("a native pane has the keyboard only while its window is the active one", () => {
+test("a native pane counts as focused from the view's word, whatever the page says", () => {
   const id = "focus-1";
   registerNativeMetalSession(id, {
     onInput: () => undefined,
     onResize: () => undefined,
   });
   bindNativeGlobalHandlers({});
-  // The page of a window, as far as the controller asks: whether the window
-  // is the active one, and which field has the caret.
-  let windowActive = true;
+  // What WebKit tells the page while a native view beside the web view has
+  // the keyboard: the page is not focused, though its window is the one the
+  // user is working in. The menu commands of that window rest on this answer.
   const page = globalThis as { document?: unknown };
-  page.document = { activeElement: null, body: null, hasFocus: () => windowActive };
+  page.document = { activeElement: null, body: null, hasFocus: () => false };
   try {
     assert.equal(isNativeMetalFocusedInWindow(), false);
     handleNativeTerminalEvent({ kind: "focused", sessionId: id });
     assert.equal(isNativeMetalFocusedInWindow(), true);
 
-    // The user goes to another window. The view keeps the keyboard inside
-    // its own window and says nothing, and a menu command chosen in the
-    // other window must not be taken up here as well.
-    windowActive = false;
-    assert.equal(isNativeMetalFocusedInWindow(), false);
-    // Back in this window the pane still has the keyboard.
-    windowActive = true;
-    assert.equal(isNativeMetalFocusedInWindow(), true);
-
+    // The view says so when it loses the keyboard, also when its window does:
+    // a menu command chosen in another window is not for this one.
     handleNativeTerminalEvent({ kind: "blurred", sessionId: id });
     assert.equal(isNativeMetalFocusedInWindow(), false);
+
+    // Every window hears of every view. One this window does not show is
+    // not its own, and losing it does not take the keyboard from its own.
+    handleNativeTerminalEvent({ kind: "focused", sessionId: "focus-elsewhere" });
+    assert.equal(isNativeMetalFocusedInWindow(), false);
+    handleNativeTerminalEvent({ kind: "focused", sessionId: id });
+    handleNativeTerminalEvent({ kind: "blurred", sessionId: "focus-elsewhere" });
+    assert.equal(isNativeMetalFocusedInWindow(), true);
+    handleNativeTerminalEvent({ kind: "blurred", sessionId: id });
   } finally {
     delete page.document;
   }

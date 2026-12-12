@@ -25,8 +25,8 @@ mod probe {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+    use objc2::{class, msg_send, sel};
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use terminal_metal::{
         Clipboard, ClipboardNotice, NativeTerminalAction, NativeTerminalConfig,
@@ -71,9 +71,13 @@ mod probe {
 
     /// A window with a 1440 x 900 pt content area that is never ordered in.
     fn hidden_window() -> usize {
+        hidden_window_of(class!(NSWindow))
+    }
+
+    fn hidden_window_of(kind: &AnyClass) -> usize {
         unsafe {
             let rect = NSRect::new(NSPoint::new(60.0, 60.0), NSSize::new(1440.0, 900.0));
-            let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+            let window: *mut AnyObject = msg_send![kind, alloc];
             let window: *mut AnyObject = msg_send![
                 window,
                 initWithContentRect: rect,
@@ -83,6 +87,53 @@ mod probe {
             ];
             let _: () = msg_send![window, setReleasedWhenClosed: false];
             window as usize
+        }
+    }
+
+    /// The window that says it is the key window, or 0.
+    static KEY_WINDOW: AtomicUsize = AtomicUsize::new(0);
+
+    /// Two hidden windows that can be told to say they are the key window.
+    /// The system makes no window key that is not on screen, and one that is
+    /// would take the keyboard from whoever is using this computer.
+    fn two_windows_that_can_be_key() -> (usize, usize) {
+        extern "C" fn is_key(this: &AnyObject, _cmd: Sel) -> Bool {
+            let this = std::ptr::from_ref(this) as usize;
+            Bool::new(KEY_WINDOW.load(Ordering::SeqCst) == this)
+        }
+        let mut kind = ClassBuilder::new(c"TethraProbeWindow", class!(NSWindow))
+            .expect("the class is made once");
+        unsafe { kind.add_method(sel!(isKeyWindow), is_key as extern "C" fn(_, _) -> _) };
+        let kind = kind.register();
+        (hidden_window_of(kind), hidden_window_of(kind))
+    }
+
+    /// Hands the keyboard to `window`, or to another app for 0, and posts
+    /// what AppKit posts about that.
+    fn make_key(window: usize) {
+        #[link(name = "AppKit", kind = "framework")]
+        unsafe extern "C" {
+            static NSWindowDidBecomeKeyNotification: *const AnyObject;
+            static NSWindowDidResignKeyNotification: *const AnyObject;
+        }
+        let before = KEY_WINDOW.swap(window, Ordering::SeqCst);
+        if before == window {
+            return;
+        }
+        unsafe {
+            let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+            for (about, name) in [
+                (before, NSWindowDidResignKeyNotification),
+                (window, NSWindowDidBecomeKeyNotification),
+            ] {
+                if about != 0 {
+                    let _: () = msg_send![
+                        center,
+                        postNotificationName: name,
+                        object: about as *mut AnyObject
+                    ];
+                }
+            }
         }
     }
 
@@ -179,6 +230,8 @@ mod probe {
         actions: Arc<Mutex<Vec<String>>>,
         /// What the app was told about programs using the clipboard.
         notices: Arc<Mutex<Vec<ClipboardNotice>>>,
+        /// Every time a view said it gained or lost the keyboard.
+        keyboard: Arc<Mutex<Vec<&'static str>>>,
     }
 
     impl Desk {
@@ -187,8 +240,9 @@ mod probe {
             let input = Arc::new(Mutex::new(Vec::new()));
             let actions = Arc::new(Mutex::new(Vec::new()));
             let notices = Arc::new(Mutex::new(Vec::new()));
+            let keyboard = Arc::new(Mutex::new(Vec::new()));
             let (sent, asked) = (Arc::clone(&input), Arc::clone(&actions));
-            let told = Arc::clone(&notices);
+            let (told, moved) = (Arc::clone(&notices), Arc::clone(&keyboard));
             let manager = NativeTerminalManager::with_clipboard(
                 move |event| match event {
                     NativeTerminalEvent::Input { data, .. } => sent.lock().unwrap().push(data),
@@ -202,6 +256,12 @@ mod probe {
                     NativeTerminalEvent::Clipboard { notice, .. } => {
                         told.lock().unwrap().push(notice);
                     }
+                    NativeTerminalEvent::Focused { .. } => {
+                        moved.lock().unwrap().push("gained");
+                    }
+                    NativeTerminalEvent::Blurred { .. } => {
+                        moved.lock().unwrap().push("lost");
+                    }
                     _ => {}
                 },
                 Arc::clone(&clipboard) as Arc<dyn Clipboard>,
@@ -212,7 +272,18 @@ mod probe {
                 input,
                 actions,
                 notices,
+                keyboard,
             }
+        }
+
+        /// What became of the keyboard since the last call: what the app was
+        /// told, and the focus reports the program in the terminal got.
+        fn take_keyboard(&self) -> (Vec<&'static str>, String) {
+            let reports = self.take_input().concat();
+            (
+                std::mem::take(&mut *self.keyboard.lock().unwrap()),
+                String::from_utf8_lossy(&reports).replace('\x1b', "^"),
+            )
         }
 
         fn take_notices(&self) -> Vec<ClipboardNotice> {
@@ -1109,6 +1180,103 @@ mod probe {
             pump();
         }
 
+        /// A view has the keyboard while it is the first responder of the key
+        /// window, and it says when that begins and when it ends.
+        fn keyboard(&mut self) {
+            let desk = Desk::new();
+            let (here, elsewhere) = two_windows_that_can_be_key();
+            let pane = rect(40.0, 40.0, 640.0, 480.0);
+            let id = desk.session();
+            let attached = desk.manager.attach_to_window(id, here, pane, true);
+            // Another pane of the same window, which never has the keyboard.
+            let beside = desk.session();
+            let next_to_it = rect(700.0, 40.0, 640.0, 480.0);
+            let split = desk
+                .manager
+                .attach_to_window(beside, here, next_to_it, true);
+            pump();
+            // The programs in both asked to hear about focus.
+            for pane in [id, beside] {
+                desk.manager.feed_output(pane, b"\x1b[?1004h");
+            }
+            desk.take_keyboard();
+
+            let told = |gone: &(Vec<&'static str>, String), words: &[&str], reports: &str| {
+                gone.0 == words && gone.1 == reports
+            };
+            desk.manager.focus(id);
+            let behind = desk.take_keyboard();
+            make_key(here);
+            let came = desk.take_keyboard();
+            make_key(elsewhere);
+            let left = desk.take_keyboard();
+            make_key(here);
+            let back = desk.take_keyboard();
+            self.check(
+                "keyboard/follows-the-window",
+                attached.is_ok()
+                    && split.is_ok()
+                    && told(&behind, &[], "")
+                    && told(&came, &["gained"], "^[I")
+                    && told(&left, &["lost"], "^[O")
+                    && told(&back, &["gained"], "^[I"),
+                format!(
+                    "attach {attached:?}; first responder of a window that is not the key \
+                     window: {behind:?}; the window becomes key: {came:?}; the user goes to \
+                     another window: {left:?}; and comes back: {back:?}"
+                ),
+            );
+
+            // Moved to a window that is not the key window, the view has the
+            // keyboard no longer, and the window it left is nothing to it.
+            let moved = desk.manager.attach_to_window(id, elsewhere, pane, true);
+            let moved_out = desk.take_keyboard();
+            desk.manager.focus(id);
+            make_key(0);
+            make_key(here);
+            let old_window = desk.take_keyboard();
+            make_key(elsewhere);
+            let new_window = desk.take_keyboard();
+            self.check(
+                "keyboard/follows-the-view",
+                moved.is_ok()
+                    && told(&moved_out, &["lost"], "^[O")
+                    && told(&old_window, &[], "")
+                    && told(&new_window, &["gained"], "^[I"),
+                format!(
+                    "moved to another window: {moved_out:?}; the old window loses and gains the \
+                     keyboard: {old_window:?}; the new one gains it: {new_window:?}"
+                ),
+            );
+
+            // A frame that is never closed is drawn when its time is up, also
+            // where the user is looking on from another window.
+            make_key(0);
+            desk.take_keyboard();
+            desk.manager.feed_output(id, b"\x1b[?2026hoverdue");
+            let held = desk.manager.recent_text(id, 200);
+            for _ in 0..20 {
+                pump();
+            }
+            let drawn = desk.manager.recent_text(id, 200);
+            self.check(
+                "keyboard/open-frame-in-the-background",
+                held.is_empty() && drawn == "overdue",
+                format!("an open frame shows {held:?} at once and {drawn:?} a second later"),
+            );
+
+            desk.manager.dispose_all();
+            pump();
+            make_key(here);
+            make_key(0);
+            let after = desk.take_keyboard();
+            self.check(
+                "keyboard/disposed",
+                told(&after, &[], ""),
+                format!("windows come and go after the view is gone: {after:?}"),
+            );
+        }
+
         /// What a program may do with the clipboard through OSC 52: from the
         /// bytes it writes to what reaches the clipboard, the PTY and the app.
         fn osc52(&mut self) {
@@ -1394,6 +1562,10 @@ mod probe {
         }
         if selected("osc52") {
             probe.osc52();
+            groups += 1;
+        }
+        if selected("keyboard") {
+            probe.keyboard();
             groups += 1;
         }
 
