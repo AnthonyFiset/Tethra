@@ -1900,6 +1900,7 @@ pub fn run() {
             // endregion: pump
 
             // region: sessions
+            mux::session_cmds::vault_note_activity,
             // endregion: sessions
 
             // region: term-core
