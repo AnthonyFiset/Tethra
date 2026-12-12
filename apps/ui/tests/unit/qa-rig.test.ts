@@ -3,7 +3,16 @@
 // not get to its end.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -15,14 +24,16 @@ const noBash = spawnSync("bash", ["-c", "true"]).status === 0 ? false : "there i
 function start(t: TestContext, npm: string) {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "qr-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const dir of ["bin", "scripts", "tmp"]) mkdirSync(path.join(root, dir));
+  for (const dir of ["bin", "scripts", "real"]) mkdirSync(path.join(root, dir));
   for (const name of ["qa-rig.sh", "host-rig.sh"]) {
     copyFileSync(path.resolve("scripts", name), path.join(root, "scripts", name));
   }
   writeFileSync(path.join(root, "bin/cargo"), "#!/bin/bash\n", { mode: 0o755 });
   writeFileSync(path.join(root, "bin/npm"), `#!/bin/bash\n${npm}`, { mode: 0o755 });
 
+  // The way to it is a link, as the way to $TMPDIR is on a Mac: /var is one.
   const tmp = path.join(root, "tmp");
+  symlinkSync("real", tmp);
   const child = spawn("bash", [path.join(root, "scripts/qa-rig.sh")], {
     // A process group of its own, which is whom a Ctrl-C in a terminal reaches.
     detached: true,
@@ -90,10 +101,10 @@ describe("scripts/qa-rig.sh", { skip: noBash, concurrency: true }, () => {
 
   test("a rig that comes up after its tests were ended is taken down too", async (t) => {
     // As when the tests reach their time limit: they are ended, and the script
-    // that they have called goes on.
+    // that they have called goes on. They call it with the real path.
     const run = start(
       t,
-      `bash -c 'sleep 0.5; mkdir -p "$3"; : >"$3/.tethra-host-rig"' scripts/host-rig.sh up --dir "$TETHRA_TEST_RIG/r1" &
+      `bash -c 'sleep 0.5; mkdir -p "$3"; : >"$3/.tethra-host-rig"' scripts/host-rig.sh up --dir "$(cd "$TETHRA_TEST_RIG" && pwd -P)/r1" &
        exit 1`,
     );
     assert.equal(await run.ended, 1, run.said());

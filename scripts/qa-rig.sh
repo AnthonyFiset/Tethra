@@ -24,8 +24,8 @@ if [[ $# -gt 0 ]]; then
   }
 fi
 
-base="${TMPDIR:-/tmp}"
-base="${base%/}"
+# The real path: finish looks for processes by it, and $TMPDIR goes by a link.
+base="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
 # A rig of its own for the terminal tests. They end its tmux servers, and the
 # one of this checkout may be in use with the app.
 rig="$base/rig-qa-$$"
