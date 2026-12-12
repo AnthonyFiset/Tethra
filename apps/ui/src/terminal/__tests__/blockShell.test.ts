@@ -332,6 +332,24 @@ test("the box mirrors the line the shell holds, read from the end of the prompt"
   await right.playThrough("half typed");
   assert.ok(rowText(right.terminal, cursorRow(right.terminal)).endsWith("[right]"));
   assert.equal(readActiveShellInputLine(right.sessionId), "half typed");
+
+  // Typed while the command before it ran, the first key a space: the line is
+  // on the row before anything could be read there without it.
+  const ahead = await open(t, "z36_ahead");
+  await ahead.playThrough(" ls");
+  await ahead.play(1);
+  assert.match(rowText(ahead.terminal, cursorRow(ahead.terminal)), /^rig@rig proj %  ls {20,}\[right\]$/);
+  assert.equal(readActiveShellInputLine(ahead.sessionId), " ls");
+  await ahead.playThrough(" -p");
+  assert.equal(readActiveShellInputLine(ahead.sessionId), " ls -p");
+
+  // A typed line that ends in the right prompt's own words, where it stood.
+  const same = await open(t, "z37_rightsame");
+  await same.play(1);
+  assert.equal(rowText(same.terminal, 0), "rig@rig proj %".padEnd(35) + "main");
+  await same.playThrough("echo 12345678901234 main");
+  assert.equal(rowText(same.terminal, 0), "rig@rig proj % echo 12345678901234 main");
+  assert.equal(readActiveShellInputLine(same.sessionId), "echo 12345678901234 main");
 });
 
 test("while a command of several lines is typed, the lines before the cursor's stay on screen", async (t) => {

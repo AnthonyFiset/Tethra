@@ -110,10 +110,15 @@ function withoutSpace(text: string): string {
  * that ends at the right margin (zsh keeps one cell free there) behind the
  * widest gap of the row. null: there is none.
  */
-export function rightPromptCol(grid: GridReader, row: number, fromCol: number): number | null {
+export function rightPromptCol(
+  grid: GridReader,
+  row: number,
+  fromCol: number,
+  freeCells = 1,
+): number | null {
   let last = grid.cols - 1;
   while (last >= fromCol && isBlankCell(grid.cell(row, last))) last -= 1;
-  if (last < fromCol || last < grid.cols - 2) return null;
+  if (last < fromCol || last < grid.cols - 1 - freeCells) return null;
   let start: number | null = null;
   let widest = 0;
   let gap = 0;
@@ -134,30 +139,33 @@ export interface RightPrompt {
 }
 
 /**
- * The right prompt on the row a prompt ends on, read while nothing is typed
- * at it: text near the right margin, apart from the prompt. What a program
- * prints starts at the cursor, so it is not taken for one.
+ * The right prompt on the row a prompt ends on, as long as nothing else
+ * follows the prompt: text that ends at the right margin, or a few cells
+ * before it (its own spaces), well apart from the prompt. What a program
+ * prints starts at the cursor; what was typed ahead is nearer to the prompt
+ * than to the right prompt.
  */
 export function rightPromptAt(grid: GridReader, row: number, endCol: number): RightPrompt | null {
-  const text = grid.rowText(row, endCol);
-  const start = endCol + (text.length - text.trimStart().length);
-  if (text === "" || start === endCol) return null;
-  // It ends at the margin, or a few cells before it.
-  if (grid.rowText(row, grid.cols - 4) === "") return null;
-  return { text: text.trimStart(), fromRight: grid.cols - start };
+  const col = rightPromptCol(grid, row, endCol, 3);
+  if (col === null || col - endCol < 4 || grid.rowText(row, endCol, true, col) !== "") return null;
+  return { text: grid.rowText(row, col), fromRight: grid.cols - col };
 }
 
-/** Where the typed text on a row has to end because `right` still stands
- * there; undefined: it does not. */
-function beforeRightPrompt(
+/**
+ * Where the typed text on a row has to end because `right` still stands there;
+ * undefined: it does not. zsh takes the right prompt away when the line comes
+ * near it, so behind a single blank the same text is more likely typed.
+ */
+export function beforeRightPrompt(
   grid: GridReader,
   row: number,
   fromCol: number,
   right: RightPrompt | null | undefined,
+  gap = 2,
 ): number | undefined {
   if (!right) return undefined;
   const col = grid.cols - right.fromRight;
-  if (col <= fromCol || !isBlankCell(grid.cell(row, col - 1))) return undefined;
+  if (col - gap < fromCol || grid.rowText(row, col - gap, true, col) !== "") return undefined;
   return grid.rowText(row, col) === right.text ? col : undefined;
 }
 
@@ -172,7 +180,7 @@ function readingsOf(
   const all = squeeze(grid.rowText(row, fromCol));
   if (all === "") return [];
   const readings = [all];
-  const end = beforeRightPrompt(grid, row, fromCol, right) ?? rightPromptCol(grid, row, fromCol);
+  const end = beforeRightPrompt(grid, row, fromCol, right, 1) ?? rightPromptCol(grid, row, fromCol);
   if (end !== null) readings.push(squeeze(grid.rowText(row, fromCol, true, end)));
   // bash joins lines that end in a backslash and reports them without it.
   if (all.endsWith("\\")) readings.push(all.slice(0, -1));
@@ -285,7 +293,9 @@ export function typedLine(
   let toCursor = 0;
   for (let row = from.row, more = true; more; row++) {
     const start = row === from.row ? from.col : 0;
-    const until = row === from.row ? beforeRightPrompt(grid, row, start, right) : undefined;
+    let until = row === from.row ? beforeRightPrompt(grid, row, start, right) : undefined;
+    // The cursor is beyond its start: the same text was typed there.
+    if (until !== undefined && row === cursor.row && cursor.col > until) until = undefined;
     more = until === undefined && row + 1 < grid.rowCount && lineContinues(grid, row + 1);
     let end = until ?? grid.cols;
     // zsh fills the cell a wide character did not fit with an inverse space.

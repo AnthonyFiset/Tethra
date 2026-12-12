@@ -455,6 +455,33 @@ export const SHELL_RECORDINGS: Record<string, MarkedRecording> = {
       ["false\r", "f\x08false\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=false" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;1" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[75Cat 12:01 \x1b[84D\x1b[?2004h"],
     ],
   },
+  z36_ahead: {
+    shell: "zsh",
+    cols: 100,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[77C[right]\x1b[84D\x1b[?2004h"],
+      ["sleep 0.8\r", "s\x08sleep 0.8\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=sleep 0.8" + K],
+      [" ls", " ls"],
+      ["", EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[77C[right]\x1b[84D\x1b[?2004h \x08 ls"],
+      [" -p", " -p"],
+      ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url= ls -p" + K + "README.md\tsrc/\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[77C[right]\x1b[84D\x1b[?2004h"],
+      ["true\r", "t\x08true\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=true" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[77C[right]\x1b[84D\x1b[?2004h"],
+    ],
+  },
+  z37_rightsame: {
+    shell: "zsh",
+    cols: 40,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(39) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[20Cmain\x1b[24D\x1b[?2004h"],
+      ["echo 12345678901234 main", "e\x08echo 12345678901234\x1b[K\x1b[1Cmain"],
+      ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=echo 12345678901234 main" + K + "12345678901234 main\r\n" + EOL + sp(39) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[20Cmain\x1b[24D\x1b[?2004h"],
+      ["true\r", "t\x08true\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=true" + K + EOL + sp(39) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[20Cmain\x1b[24D\x1b[?2004h"],
+    ],
+  },
   b01_comment: {
     shell: "bash",
     cols: 100,

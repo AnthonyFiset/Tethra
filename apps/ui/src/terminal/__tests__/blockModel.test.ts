@@ -119,6 +119,10 @@ test("a right prompt is what stands apart from the prompt near the right margin"
   assert.equal(rightPromptAt(grid, 2, 4), null);
   assert.equal(rightPromptAt(grid, 3, 4), null);
   assert.equal(rightPromptAt(gridOfRows(["~ $ " + "x".repeat(35)]), 0, 4), null);
+  // Typed ahead, with or without a space first: not a part of it.
+  assert.equal(rightPromptAt(grid, 1, 4), null);
+  assert.equal(rightPromptAt(gridOfRows([at("~ $  ls", 39)]), 0, 4), null);
+  assert.equal(rightPromptAt(gridOfRows(["~ $  echo one two three four five six"]), 0, 4), null);
   // It is left out of what was typed while it stands there, and only then.
   assert.deepEqual(screenInput(grid, 1, 4, 1, found), { text: "ls", end: 1 });
   const typed = "x".repeat(28) + " " + right.slice(3);
@@ -142,6 +146,14 @@ test("the typed line is read from the end of the prompt to its own end", () => {
   assert.equal(line([3, 2], [4, 7]), null);
   assert.equal(line([3, 2], [1, 0]), null);
   assert.equal(line([3, 2], [3, 5]), "cd ");
+  // The right prompt is left out; where the cursor is behind it, and where one
+  // blank is before it, the same words were typed.
+  const right = { text: "main", fromRight: 5 };
+  const beside = (text: string, cursor: number) =>
+    typedLine(gridOfRows([`$ ${text}`]), { row: 0, col: 2 }, { row: 0, col: cursor }, right);
+  assert.equal(beside("ls".padEnd(33) + "main", 4), "ls");
+  assert.equal(beside("git  switch".padEnd(33) + "main", 39), "git  switch".padEnd(33) + "main");
+  assert.equal(beside("x".repeat(32) + " main", 5), "x".repeat(32) + " main");
 });
 
 test("a prompt that fills its row has the command on the next one", () => {

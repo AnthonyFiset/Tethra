@@ -11,6 +11,7 @@ import {
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
 import {
   PROMPT_MAX_ROWS,
+  beforeRightPrompt,
   chromeViewOf,
   gridOf,
   hasLineBreak,
@@ -175,8 +176,6 @@ interface LiveCycle {
   /** Lines from the prompt-start mark to the end of the prompt; 0 while the
    * end is not known. */
   promptLines: number;
-  /** The right prompt, read while nothing was typed. */
-  right: RightPrompt | null;
   redraws: number;
   startedAt: number;
   /** The command this cycle started, while it runs. */
@@ -216,6 +215,8 @@ interface BlockTracker {
   marksSeen: boolean;
   /** How many lines the last prompts took, newest last (see `promptHeight`). */
   promptLines: { shell: string; counts: number[] };
+  /** The right prompt, as it was last seen beside a prompt. */
+  right: RightPrompt | null;
   /** Finished commands whose rows show another text than the shell reported. */
   disagreements: number;
 }
@@ -301,6 +302,7 @@ function ensure(sessionId: string): BlockTracker {
       seed: null,
       marksSeen: false,
       promptLines: { shell: "", counts: [] },
+      right: null,
       disagreements: 0,
     };
     trackers.set(sessionId, tracker);
@@ -800,7 +802,7 @@ export function readActiveShellInputLine(sessionId: string): string | null {
   const cursorAbs = buf.baseY + buf.cursorY;
 
   const grid = gridOf(terminal);
-  const { promptText, right } = tracker.live;
+  const { promptText } = tracker.live;
   const aRow = lineOf(tracker.live.a);
   const origin = mirrorOrigin(tracker, tracker.live);
   // While something else stands where the prompt was (bash's history search
@@ -810,7 +812,7 @@ export function readActiveShellInputLine(sessionId: string): string | null {
     (promptText === null ||
       (aRow !== null && verifyRegion(grid, aRow, promptText, true) === origin.row));
   if (origin && standing) {
-    const line = typedLine(grid, origin, { row: cursorAbs, col: buf.cursorX }, right);
+    const line = typedLine(grid, origin, { row: cursorAbs, col: buf.cursorX }, tracker.right);
     if (line !== null) return line;
   }
 
@@ -1110,7 +1112,6 @@ function newCycle(
     inputSeqAtB: tracker.inputSeq,
     promptText: null,
     promptLines: 0,
-    right: null,
     redraws: 0,
     startedAt: item.at,
     block: null,
@@ -1190,7 +1191,7 @@ function endPromptWithoutCommand(
   if (!live.verified || live.aCol !== 0 || aRow === null || !live.b || bRow === null) return;
   if (bRow < aRow || bRow >= nextRow) return;
   const grid = gridOf(terminal);
-  const typed = screenInput(grid, bRow, live.b.col, nextRow - 1, live.right);
+  const typed = screenInput(grid, bRow, live.b.col, nextRow - 1, tracker.right);
   // Nothing was typed at it: a program in the background printed that.
   if (typed.text !== "" && tracker.inputReported && tracker.inputSeq === live.inputSeqAtB) return;
   const end = typed.text === "" ? bRow : typed.end;
@@ -1368,10 +1369,15 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
         }
       }
     }
-    // The shell draws its right prompt after the end of the prompt.
+    // The shell draws its right prompt after the end of the prompt. Until
+    // it is seen there, the one of the prompt before is expected: what was
+    // typed ahead may be on the row already.
     const bRow = lineOf(live.b?.marker);
-    if (live.b && bRow !== null && !live.right && lineUntouched(tracker, live)) {
-      live.right = rightPromptAt(gridOf(terminal), bRow, live.b.col);
+    if (live.b && bRow !== null && lineUntouched(tracker, live)) {
+      const grid = gridOf(terminal);
+      if (beforeRightPrompt(grid, bRow, live.b.col, tracker.right) === undefined) {
+        tracker.right = rightPromptAt(grid, bRow, live.b.col) ?? tracker.right;
+      }
     }
     return;
   }
@@ -1478,7 +1484,7 @@ function commandStarted(
       b: live.b && bRow !== null ? { marker: markerAt(terminal, bRow), col: live.b.col } : null,
       c: cUsable ? markerAt(terminal, pos.row) : null,
       prompt: live.promptText,
-      right: live.right,
+      right: tracker.right,
       cut: Boolean(report?.truncated),
     },
     rule: "none",
