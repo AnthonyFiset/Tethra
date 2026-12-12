@@ -14,7 +14,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::Duration;
 
-use ssh_client_core::terminal::{TMUX_INTEGRATION_VERSION, ssh_persistent_wrapper_command};
+use ssh_client_core::terminal::{
+    BlockEvent, Osc133Parser, TMUX_INTEGRATION_VERSION, ssh_persistent_wrapper_command,
+};
 use support::{
     COLS, Earlier, Hooks, Lab, Place, ROWS, ResetRules, Setup, Shell, bells, check_prompt_reset,
     find, show,
@@ -780,6 +782,134 @@ fn alternate_screen_of_a_pane_the_shell_is_not_in_is_left_alone() {
                 show(&turn.bytes)
             );
         }
+    }
+}
+
+/// What starts the envelope that makes tmux hand a string on to its client.
+const ENVELOPE: &[u8] = b"\x1bPtmux;";
+
+/// The envelope is for a shell in a pane: tmux takes it off. A shell that has
+/// `TMUX` and `TMUX_PANE` only because the app that started it ran in a pane
+/// writes to a terminal of the app's own, where nothing does, so it sends its
+/// marks bare, from its first prompt on. The same when that tmux is gone.
+#[test]
+fn a_shell_in_no_pane_sends_its_marks_bare() {
+    for shell in Shell::ALL {
+        for server_runs in [true, false] {
+            let Some(mut lab) = Lab::start(shell, Place::Direct) else {
+                continue;
+            };
+            let Some(pane) = lab.pane_elsewhere("exec /bin/sleep 60", "1") else {
+                return;
+            };
+            if !server_runs {
+                lab.tmux(&["kill-server"]);
+                assert!(lab.tmux_server_ends_within(Duration::from_secs(10)));
+            }
+            let variables = format!("TMUX='{}' TMUX_PANE='{}'", pane.tmux, pane.id);
+            let what = format!("{shell:?}, server runs: {server_runs}");
+
+            let started = lab.restart_shell(&variables);
+            let set = lab.run_line("echo \"inherited=${TMUX:+yes}${TMUX_PANE:+yes}\"");
+            assert!(
+                set.text().contains("inherited=yesyes\r\n"),
+                "{what}: the new shell has no TMUX:\n{}",
+                show(&set.bytes)
+            );
+            let failed = lab.run_line("false");
+            for turn in [&started, &set, &failed] {
+                assert!(
+                    find(&turn.bytes, ENVELOPE).is_none(),
+                    "{what}: a mark in an envelope nothing takes off:\n{}",
+                    show(&turn.bytes)
+                );
+            }
+            // What the app makes of the bytes.
+            assert_eq!(
+                Osc133Parser::new().push(&failed.bytes),
+                [
+                    BlockEvent::OutputStart,
+                    BlockEvent::CommandEnd { exit_code: Some(1) },
+                    BlockEvent::PromptStart,
+                    BlockEvent::CommandStart,
+                ],
+                "{what}"
+            );
+            // Outside tmux the hook ends synchronized output itself.
+            assert!(
+                find(failed.after_last_line(), b"\x1b[?2026l").is_some(),
+                "{what}: treated as a shell in tmux:\n{}",
+                show(&failed.bytes)
+            );
+        }
+    }
+}
+
+/// Which pane a shell is in does not change, so it asks tmux that once. A
+/// prompt starts no process for it: in a pane only the question about the
+/// alternate screen is left, after a command, and outside of one nothing.
+#[test]
+fn a_shell_asks_tmux_once_which_pane_it_is_in() {
+    for shell in Shell::ALL {
+        for place in Place::ALL {
+            let Some(mut lab) = Lab::start(shell, place) else {
+                continue;
+            };
+            let variables = match place {
+                Place::Tmux => String::new(),
+                Place::Direct => {
+                    let Some(pane) = lab.pane_elsewhere("exec /bin/sleep 60", "1") else {
+                        return;
+                    };
+                    format!("TMUX='{}' TMUX_PANE='{}'", pane.tmux, pane.id)
+                }
+            };
+            lab.count_tmux_calls();
+            lab.restart_shell(&variables);
+            let at_start = lab.tmux_calls();
+            assert_eq!(at_start.len(), 1, "{shell:?} {place:?}: {at_start:?}");
+            assert!(at_start[0].contains("#{pane_tty}"), "{at_start:?}");
+
+            for _ in 0..3 {
+                assert_eq!(lab.run_line("true").sequence(), "CDAB");
+            }
+            lab.run_line("");
+            let after: Vec<String> = lab.tmux_calls().split_off(at_start.len());
+            let commands = match place {
+                Place::Direct => 0,
+                Place::Tmux => 3,
+            };
+            assert_eq!(after.len(), commands, "{shell:?} {place:?}: {after:?}");
+        }
+    }
+}
+
+/// A shell in a pane whose PATH has no tmux cannot ask. It keeps the
+/// envelope: without it tmux would drop every mark.
+#[test]
+fn a_shell_in_a_pane_that_cannot_ask_tmux_keeps_the_envelope() {
+    for shell in Shell::ALL {
+        let Some(mut lab) = Lab::start(shell, Place::Tmux) else {
+            continue;
+        };
+        // All that this shell finds is the lab's own directory of programs.
+        lab.add_program("tty", "exec /usr/bin/tty");
+        let restart = match shell {
+            Shell::Zsh => "PATH= /bin/zsh -i",
+            Shell::Bash => "PATH= /bin/bash --rcfile ~/.tethra_bashrc -i",
+        };
+        // A prompt is seen when its marks have come through tmux.
+        lab.run_line(&format!(
+            "exec /usr/bin/env -u TETHRA_SHELL_INTEGRATION {restart}"
+        ));
+        let turn = lab.run_line("type tmux >/dev/null 2>&1 || echo no-tmux-here");
+        assert_eq!(turn.sequence(), "CDAB", "{shell:?}");
+        let screen = lab.screen();
+        assert!(
+            screen.iter().any(|row| row == "no-tmux-here"),
+            "{shell:?}: the shell finds tmux, so this shows nothing:\n{}",
+            screen.join("\n")
+        );
     }
 }
 

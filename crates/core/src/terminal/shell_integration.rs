@@ -10,10 +10,28 @@ pub const BASH_INTEGRATION: &str = r#"
 # Tethra shell integration (bash) — OSC 133 + OSC 7
 export COLORTERM="${COLORTERM:-truecolor}"
 __tethra_has_cmd=0
-# Inside tmux, wrap OSC in the passthrough envelope so marks reach the
-# outer terminal (needs tmux allow-passthrough on — our conf sets it).
+# Whether this shell runs in the pane TMUX_PANE names. The variables do not
+# say so: an app started from a tmux pane hands them to every shell it starts,
+# each on a terminal of its own. tmux is asked for the pane's terminal, once;
+# where it cannot be asked, the variables are believed.
+__tethra_in_pane() {
+  [ -n "${TMUX:-}" ] || return 1
+  if [ "${__tethra_asked:-}" != "$TMUX ${TMUX_PANE:-}" ]; then
+    __tethra_asked="$TMUX ${TMUX_PANE:-}"
+    __tethra_pane=1
+    __tethra_tty=$(command tty 2>/dev/null) || __tethra_tty=
+    if [ -n "$__tethra_tty" ] && type -P tmux >/dev/null &&
+      [ "$(command tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_tty}' 2>/dev/null)" != "$__tethra_tty" ]; then
+      __tethra_pane=0
+    fi
+  fi
+  [ "$__tethra_pane" = 1 ]
+}
+# In a pane, wrap OSC in the passthrough envelope so marks reach the outer
+# terminal (needs tmux allow-passthrough on — our conf sets it). Anywhere
+# else nothing would take the envelope off.
 __tethra_osc() {
-  if [ -n "${TMUX:-}" ]; then
+  if __tethra_in_pane; then
     printf '\033Ptmux;\033\033]%s\007\033\\' "$1"
   else
     printf '\033]%s\007' "$1"
@@ -23,7 +41,7 @@ __tethra_osc() {
 # a single tty_reset() instead of homing the cursor between 133;D and 133;A.
 __tethra_osc_batch() {
   local _item
-  if [ -n "${TMUX:-}" ]; then
+  if __tethra_in_pane; then
     printf '\033Ptmux;'
     for _item in "$@"; do
       printf '\033\033]%s\007' "$_item"
@@ -64,15 +82,12 @@ __tethra_precmd() {
     # here. Nothing moves the cursor and nothing is erased, because the
     # shell cannot know what is on the screen around its prompt.
     local _r=$'\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u'
-    if [ -n "${TMUX:-}" ]; then
+    if __tethra_in_pane; then
       # Only tmux knows whether the pane is in the alternate screen: leave it
-      # when tmux says so, and says that the pane is this shell's terminal.
-      # TMUX also reaches shells that are in no pane (an app started from a
-      # tmux pane hands it to every shell it starts), and a terminal told to
-      # leave an alternate screen it is not in puts the cursor back on an old
-      # position. tmux then redraws, and drops the marks sent below unless a
-      # second round trip lets it finish first.
-      [ -n "${__tethra_tty:-}" ] || __tethra_tty=$(command tty 2>/dev/null)
+      # when tmux says so, and says that the pane is this shell's terminal. A
+      # terminal told to leave an alternate screen it is not in puts the
+      # cursor back on an old position. tmux then redraws, and drops the marks
+      # sent below unless a second round trip lets it finish first.
       if [ "$(command tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_tty} #{alternate_on}' 2>/dev/null)" = "$__tethra_tty 1" ]; then
         printf '\033[?1049l'
         command tmux display-message -p -t "${TMUX_PANE:-}" '' >/dev/null 2>&1
@@ -141,8 +156,25 @@ pub const ZSH_INTEGRATION: &str = r#"
 # Tethra shell integration (zsh) — OSC 133 + OSC 7
 export COLORTERM="${COLORTERM:-truecolor}"
 typeset -g __tethra_has_cmd=0
+# Whether this shell runs in the pane TMUX_PANE names. The variables do not
+# say so: an app started from a tmux pane hands them to every shell it starts,
+# each on a terminal of its own. tmux is asked for the pane's terminal, once;
+# where it cannot be asked, the variables are believed.
+__tethra_in_pane() {
+  [[ -n ${TMUX-} ]] || return 1
+  if [[ ${__tethra_asked-} != "$TMUX ${TMUX_PANE-}" ]]; then
+    typeset -g __tethra_asked="$TMUX ${TMUX_PANE-}" __tethra_pane=1
+    if [[ -n ${TTY-} ]] && whence -p tmux >/dev/null &&
+      [[ $(command tmux display-message -p -t "${TMUX_PANE-}" '#{pane_tty}' 2>/dev/null) != "$TTY" ]]; then
+      __tethra_pane=0
+    fi
+  fi
+  [[ $__tethra_pane == 1 ]]
+}
+# In a pane, wrap OSC in the passthrough envelope; anywhere else nothing
+# would take it off.
 __tethra_osc() {
-  if [[ -n "${TMUX:-}" ]]; then
+  if __tethra_in_pane; then
     printf '\033Ptmux;\033\033]%s\007\033\\' "$1"
   else
     printf '\033]%s\007' "$1"
@@ -150,7 +182,7 @@ __tethra_osc() {
 }
 __tethra_osc_batch() {
   local _item
-  if [[ -n "${TMUX:-}" ]]; then
+  if __tethra_in_pane; then
     printf '\033Ptmux;'
     for _item in "$@"; do
       printf '\033\033]%s\007' "$_item"
@@ -177,14 +209,12 @@ __tethra_precmd() {
     # shell cannot know what is on the screen around its prompt (zsh clears
     # below its prompt by itself).
     local _r=$'\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u'
-    if [[ -n ${TMUX-} ]]; then
+    if __tethra_in_pane; then
       # Only tmux knows whether the pane is in the alternate screen: leave it
-      # when tmux says so, and says that the pane is this shell's terminal.
-      # TMUX also reaches shells that are in no pane (an app started from a
-      # tmux pane hands it to every shell it starts), and a terminal told to
-      # leave an alternate screen it is not in puts the cursor back on an old
-      # position. tmux then redraws, and drops the marks sent below unless a
-      # second round trip lets it finish first.
+      # when tmux says so, and says that the pane is this shell's terminal. A
+      # terminal told to leave an alternate screen it is not in puts the
+      # cursor back on an old position. tmux then redraws, and drops the marks
+      # sent below unless a second round trip lets it finish first.
       if [[ $(command tmux display-message -p -t "${TMUX_PANE-}" '#{pane_tty} #{alternate_on}' 2>/dev/null) == "${TTY-} 1" ]]; then
         printf '\033[?1049l'
         command tmux display-message -p -t "${TMUX_PANE-}" '' >/dev/null 2>&1

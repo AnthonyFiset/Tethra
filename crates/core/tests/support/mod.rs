@@ -1035,6 +1035,44 @@ impl Lab {
         Some(OtherPane { tmux, id })
     }
 
+    /// From now on count how often the shell runs tmux: see
+    /// [`Lab::tmux_calls`]. The lab's own calls do not count.
+    pub fn count_tmux_calls(&self) {
+        let tmux = self.tmux.as_ref().expect("this lab has no tmux");
+        let script = format!(
+            "echo \"$*\" >> {}\nexec {} \"$@\"",
+            sh_quote(&self.tmux_call_log().display().to_string()),
+            sh_quote(&tmux.display().to_string())
+        );
+        fs::write(self.tmux_call_log(), "").expect("log of tmux calls");
+        self.add_program("tmux", &script);
+    }
+
+    /// The arguments of every call since [`Lab::count_tmux_calls`].
+    pub fn tmux_calls(&self) -> Vec<String> {
+        let log = fs::read_to_string(self.tmux_call_log()).expect("log of tmux calls");
+        log.lines().map(str::to_owned).collect()
+    }
+
+    fn tmux_call_log(&self) -> PathBuf {
+        self.root.join("tmux-calls")
+    }
+
+    /// Replace the lab's shell by a new one, hooked the same way and with
+    /// the same start-up files. `env` is what stands behind `env` in the
+    /// command: `NAME=value` words. For what a shell has to find when it
+    /// starts. Returns what came up to its first prompt.
+    pub fn restart_shell(&mut self, env: &str) -> Turn {
+        let shell = match self.shell {
+            Shell::Zsh => "zsh -l -i",
+            Shell::Bash => "bash --rcfile ~/.tethra_bashrc -i",
+        };
+        // The hooks install once per tree of shells; this one starts anew.
+        self.run_line(&format!(
+            "exec env -u TETHRA_SHELL_INTEGRATION {env} {shell}"
+        ))
+    }
+
     /// Close the lab's terminals and stop nothing else: what the end of a
     /// test run that is killed does to a lab.
     pub fn close_terminal(&mut self) {
