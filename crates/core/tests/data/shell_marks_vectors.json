@@ -2398,6 +2398,37 @@
    ]
   },
   {
+   "name": "first_keyed_mark_is_a_line_report",
+   "note": "Any mark with the key verifies the session, a line report too.",
+   "keyed": true,
+   "bytes": "\u001b]133;A\u0007\u001b]7701;E;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;A\u0007\u001b]7;file://x/evil\u0007",
+   "dispatch": [
+    "133;A",
+    "7701;E;k=000102030405060708090a0b0c0d0e0f",
+    "133;A",
+    "7;file://x/evil"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "promptStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 52,
+     "event": {
+      "kind": "lineReport",
+      "body": "E"
+     }
+    }
+   ]
+  },
+  {
    "name": "forged_block_in_output",
    "note": "A file that holds a whole forged command, shown by a real command: none of it is an event.",
    "keyed": true,
@@ -3744,6 +3775,61 @@
       "name": "main",
       "detached": false,
       "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "escapes_are_decoded_once",
+   "note": "A name with a percent sign in it stays what it is: `%2541` is the text `%41`, and a directory called `%2e%2e` is not `..`.",
+   "keyed": true,
+   "bytes": "\u001b]7;file://web%2531/srv/%252e%252e\u0007\u001b]133;G;fix%252F1;cwd=file://web%2531/srv/100%25/%252e%252e;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;C;cmdline_url=echo %2541;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "7;file://web%2531/srv/%252e%252e",
+    "133;G;fix%252F1;cwd=file://web%2531/srv/100%25/%252e%252e;k=000102030405060708090a0b0c0d0e0f",
+    "133;C;cmdline_url=echo %2541;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 35,
+     "event": {
+      "kind": "cwd",
+      "host": "web%31",
+      "path": "/srv/%2e%2e",
+      "verified": false
+     }
+    },
+    {
+     "at": 130,
+     "event": {
+      "kind": "cwd",
+      "host": "web%31",
+      "path": "/srv/100%/%2e%2e",
+      "verified": true
+     }
+    },
+    {
+     "at": 130,
+     "event": {
+      "kind": "branch",
+      "name": "fix%2F1",
+      "detached": false,
+      "verified": true
+     }
+    },
+    {
+     "at": 196,
+     "event": {
+      "kind": "block",
+      "phase": "outputStart",
+      "exit_code": null,
+      "command": {
+       "text": "echo %41",
+       "truncated": false,
+       "partial": false,
+       "late": false
+      },
+      "integration": null
      }
     }
    ]

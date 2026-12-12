@@ -1704,6 +1704,16 @@ mod tests {
         let fits = "x".repeat(MAX_MARK_BODY - ";C;cmdline_url=".len() - MarkKey::FIELD_LEN);
         assert_eq!(keyed(&mark(&format!("133;C;cmdline_url={fits}"))).len(), 1);
 
+        // A long mark that is cut off gives its buffer back as well.
+        for cut_off in [&b"\x18"[..], b"\x1a", b"\xc2\x85"] {
+            let mut parser = keyed_parser();
+            parser.push(b"\x1b]133;C;cmdline_url=");
+            parser.push(&chunk);
+            assert!(parser.body.capacity() >= chunk.len());
+            assert!(parser.push(cut_off).is_empty());
+            assert_eq!(parser.body.capacity(), 0, "{cut_off:?}");
+        }
+
         // An endless OSC number costs nothing either.
         let mut parser = ShellMarkParser::new();
         parser.push(b"\x1b]");
