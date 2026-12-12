@@ -32,7 +32,7 @@ import {
   releaseSessionFocus,
   settleSessionFocus,
 } from "../terminal/input/focus";
-import { clipboardKey, resolveKey, type KeyAction } from "../terminal/input/keymap";
+import { clipboardKey, deletesSelection, resolveKey, type KeyAction } from "../terminal/input/keymap";
 import { matchLocal } from "../terminal/input/localCommands";
 import {
   readInputMetrics,
@@ -77,8 +77,6 @@ const encoder = new TextEncoder();
 
 const BACKSPACE = "\x7f";
 const UNDO = "\x1f";
-/** The keys that delete the selected text when there is some. */
-const DELETES_SELECTION: ReadonlySet<string> = new Set([BACKSPACE, "\x1b[3~"]);
 
 /** Arrows end a selection at the side they point to. */
 const COLLAPSES: Readonly<Record<string, "start" | "end">> = {
@@ -461,11 +459,11 @@ export function PromptPanel({
         // The system has corrected a word, and the user goes on where they were.
         const longer = edit.text.length - (edit.end - edit.start);
         if (!chosen && caret > edit.end) line.moveTo(caret + longer);
-      } else if (chosen) {
+      } else if (chosen && edit.text !== "") {
         line.insertText(null, edit.text, "api");
       } else {
         // Typed at the caret, the correction would stand beside what it was to
-        // replace.
+        // replace. And what cannot be deleted is still there.
         leftAsItIs();
       }
     },
@@ -622,8 +620,8 @@ export function PromptPanel({
     if (selection && line) {
       const side = action.kind === "send" ? COLLAPSES[action.bytes] : undefined;
       if (side && line.moveTo(selection[side])) return true;
-      if (action.kind === "send" && DELETES_SELECTION.has(action.bytes)) {
-        line.insertText(selection, "", "api");
+      if (deletesSelection(action)) {
+        surfaceHostRef.current.replace({ ...selection, text: "" }, true);
         return true;
       }
       // The selected text gives way to the character.

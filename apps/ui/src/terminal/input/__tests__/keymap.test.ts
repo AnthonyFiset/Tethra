@@ -5,7 +5,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { clipboardKey, resolveKey, type KeyAction, type KeyContext, type KeyEventLike } from "../keymap";
+import {
+  clipboardKey,
+  deletesSelection,
+  resolveKey,
+  type KeyAction,
+  type KeyContext,
+  type KeyEventLike,
+} from "../keymap";
 
 /** The key's name, its place on the keyboard and its key code, on a US layout. */
 const KEYS: Record<string, [key: string, code: string, keyCode: number]> = {
@@ -683,4 +690,17 @@ test("no key sends a sequence that a stock shell types into the line", () => {
     }
   }
   assert.ok(keys > 4000);
+});
+
+test("every key that deletes takes the selected text, and no other does", () => {
+  for (const held of ["", "opt+", "ctrl+", "cmd+"]) {
+    assert.equal(deletesSelection(resolveKey(press(`${held}Backspace`), MAC)), true, held);
+  }
+  for (const key of ["Delete", "opt+Delete", "cmd+Delete"]) {
+    assert.equal(deletesSelection(resolveKey(press(key), MAC)), true, key);
+  }
+  // The shell's own keys stay about its cursor.
+  for (const key of ["x", "Enter", "Tab", "Left", "cmd+Left", "opt+Left", "ctrl+w", "ctrl+k", "ctrl+u"]) {
+    assert.equal(deletesSelection(resolveKey(press(key), MAC)), false, key);
+  }
 });

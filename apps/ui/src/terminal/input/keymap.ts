@@ -224,6 +224,24 @@ export function clipboardKey(
   }
 }
 
+/** Backspace and Delete, by themselves and with the keys that make a word of it. */
+const DELETES: ReadonlySet<string> = new Set([
+  "\x7f",
+  "\b",
+  `${ESC}\x7f`,
+  `${ESC}[3~`,
+  DELETE_WORD,
+]);
+
+/**
+ * Whether the key deletes the text selected in the box, when there is some,
+ * and nothing else. The word at the shell's cursor, or everything up to an end
+ * of the line, is not what the user sees marked then.
+ */
+export function deletesSelection(action: KeyAction): boolean {
+  return action.kind === "deleteTo" || (action.kind === "send" && DELETES.has(action.bytes));
+}
+
 /** The few Command chords that edit the line or change the text's size, as in the terminal. */
 function commandKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   if (!ctx.mac || event.ctrlKey || event.altKey) return NONE;
