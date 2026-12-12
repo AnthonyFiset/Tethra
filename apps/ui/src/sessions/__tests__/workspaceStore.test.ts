@@ -218,7 +218,7 @@ test("an attempt that fails leaves the terminal, and the next one can bring the 
   assert.deepEqual(win.since(), ["shown a", "a gets screen"]);
 });
 
-test("a vault locked during the attempt leaves no terminal and no session", async (t) => {
+test("a vault locked during the attempt keeps the terminal and leaves no session", async (t) => {
   const win = aWindow(t);
   win.openTab("a");
   const a = await win.last("a").answer();
@@ -228,11 +228,62 @@ test("a vault locked during the attempt leaves no terminal and no session", asyn
   win.since();
   win.say(a, "screen");
   win.store.dispatch({ t: "lock" });
-  assert.deepEqual(win.since(), [`forget ${a}`]);
+  assert.deepEqual(win.since(), []);
   await win.last("a").answer(a);
-  win.say(a, "more");
   assert.deepEqual(win.since(), [`close ${a}`]);
-  assert.deepEqual([win.terminals.size, win.alive.size], [0, 0]);
+  assert.deepEqual([[...win.terminals], win.alive.size], [[a], 0]);
+});
+
+test("after the unlock a pane gets its session back in the terminal it has", async (t) => {
+  const win = aWindow(t);
+  win.openTab("a");
+  const a = await win.last("a").answer();
+  win.store.dispatch({ t: "lock" });
+  win.store.dispatch({ t: "unlock" });
+  // The backend says that it has closed the old connection when it gets to it,
+  // and by then the pane waits for the new one under the same id.
+  win.say(a, "of the old one");
+  win.store.events.deliver(a, { kind: "closed", end: { kind: "closed" } });
+  win.say(a, "screen");
+  win.since();
+  assert.equal(win.last("a").pane.sessionId, a);
+  await win.last("a").answer(a);
+  assert.equal(win.store.getState().panes.a.status.s, "connected");
+  assert.deepEqual(win.since(), ["a gets screen", "shown a"]);
+  assert.deepEqual([...win.terminals], [a]);
+});
+
+test("an attempt from before a lock is over before the next one begins", async (t) => {
+  const win = aWindow(t);
+  win.openTab("a");
+  const before = win.last("a");
+  win.store.dispatch({ t: "lock" });
+  win.store.dispatch({ t: "unlock" });
+  assert.equal(win.asked.length, 1);
+  await before.refuse("E_LOCKED: vault is locked");
+  assert.equal(win.asked.length, 2);
+  assert.equal(win.store.getState().panes.a.status.s, "connecting", "that answer was for nobody");
+  await win.last("a").answer();
+  assert.equal(win.store.getState().panes.a.status.s, "connected");
+});
+
+test("after the unlock the tab in front comes first, and a host is not asked for all at once", async (t) => {
+  const win = aWindow(t);
+  const ids = Array.from({ length: 8 }, (_, i) => `p${i}`);
+  for (const id of ids) win.openTab(id, { hostId: "one", ...(id === "p1" ? { kind: "sftp" } : {}) });
+  for (const id of ids) await win.last(id).answer(`s-${id}`);
+  win.store.dispatch({ t: "selectTab", tabId: "tab-p5" });
+  const before = win.asked.length;
+  win.store.dispatch({ t: "lock" });
+  await win.pass(3_600_000);
+  win.store.dispatch({ t: "unlock" });
+  const again = (): string[] => win.asked.slice(before).map((entry) => entry.pane.id);
+  assert.deepEqual(again(), ["p5", "p0", "p1"]);
+  await win.last("p5").refuse("no route to host");
+  assert.deepEqual(again(), ["p5", "p0", "p1", "p2"]);
+  for (const id of ["p0", "p1", "p2", "p3", "p4", "p6", "p7"]) await win.last(id).answer(`s-${id}`);
+  await win.pass(BACKOFF_MS[1]);
+  assert.deepEqual(again().slice(-2), ["p7", "p5"], "what failed is tried again like after any loss");
 });
 
 test("what a connection said that nobody waited for is not taken for the next one's", async (t) => {
@@ -470,7 +521,7 @@ test("a tab another window took while it connected loses this attempt and keeps 
   assert.deepEqual(win.since(), ["open a", `close ${late}`]);
 });
 
-test("a lock: no message, no attempt and no call to a host, then or after the unlock", async (t) => {
+test("a lock: no message, no attempt and no call to a host for as long as it lasts", async (t) => {
   const win = aWindow(t);
   for (const id of ["a", "b", "c"]) win.openTab(id);
   win.openTab("mine", { kind: "local", hostId: "local", muxName: undefined });
@@ -486,8 +537,8 @@ test("a lock: no message, no attempt and no call to a host, then or after the un
   const late = await win.last("c").answer();
   await win.pass(3_600_000);
   win.store.dispatch({ t: "networkBack" });
-  assert.deepEqual(win.since(), [`forget ${a}`, `forget ${b}`, `close ${late}`]);
-  assert.deepEqual(win.order(), ["mine"]);
+  assert.deepEqual(win.since(), [`over ${b}`, `b gets closed`, `close ${late}`]);
+  assert.deepEqual(win.order(), ["a", "b", "c", "mine"]);
   win.say(mine, "still here");
   assert.deepEqual(win.since(), ["mine gets still here"]);
 });
@@ -566,6 +617,7 @@ test("whatever is closed, dropped and answered in any order, no session is left 
           win.store.dispatch({ t: "lock" });
           // The backend closes the sessions it has then; no local one is open here.
           win.alive.clear();
+          win.store.dispatch({ t: "unlock" });
         } else await win.pass(pick(40_000));
     }
     const state = win.store.getState();

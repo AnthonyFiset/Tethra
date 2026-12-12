@@ -95,6 +95,8 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
   /** Attempts that wait for their turn at a host, and how many each host has now. */
   #line: { id: string; gen: number }[] = [];
   readonly #connecting = new Map<string, number>();
+  /** The panes among them, each at most once. */
+  readonly #busy = new Set<string>();
   /** Attempts under way. What became of the pane, if it is gone by now. */
   readonly #underWay = new Map<string, { pane: Pane; because: WorkspaceAction } | undefined>();
 
@@ -121,6 +123,9 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
       if (this.#state.closed?.some((entry) => entry.id === id)) continue;
       clearTimeout(timer);
       this.#holds.delete(id);
+    }
+    for (const id of [...this.#waits.keys()]) {
+      if (this.#state.panes[id]?.status.s !== "waiting") this.#stopWaiting(id);
     }
     for (const listener of [...this.#listeners]) listener();
     // An effect that changes the tabs again gets here once more: what follows
@@ -237,12 +242,16 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
       const pane = this.#wants(id, gen);
       if (!pane) continue;
       const atHost = this.#connecting.get(pane.hostId) ?? 0;
-      if (pane.kind === "terminal" && atHost >= CONNECTS_PER_HOST) {
+      // The answer to an attempt from before a lock may still be on its way.
+      // Two at a time would get in the way of each other's session.
+      if ((pane.kind !== "local" && atHost >= CONNECTS_PER_HOST) || this.#busy.has(id)) {
         this.#line.push({ id, gen });
         continue;
       }
       this.#connecting.set(pane.hostId, atHost + 1);
+      this.#busy.add(id);
       void this.#attempt(pane).finally(() => {
+        this.#busy.delete(id);
         this.#connecting.set(pane.hostId, (this.#connecting.get(pane.hostId) ?? 1) - 1);
         this.#nextInLine();
       });

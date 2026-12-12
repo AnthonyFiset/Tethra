@@ -95,6 +95,7 @@ import {
   openLocalTerminal,
   openSftp,
   openTerminal,
+  attachTerminal,
   reopenTerminal,
   probeHostTools,
   prepareProjectByok,
@@ -164,6 +165,7 @@ import {
   closedPanes,
   focusedPane,
   paneOfSession,
+  survivesLoss,
   tabOfPane,
   tabPaneIds,
 } from "./sessions/tabState";
@@ -174,7 +176,9 @@ import {
   WorkspaceStore,
   endsWithTab,
 } from "./sessions/workspaceStore";
-import { SftpBrowser } from "./sftp/SftpBrowser";
+import { FilesPane } from "./sessions/FilesPane";
+import { sessionIsGone } from "./sessions/connectError";
+import { noteVaultLocked, vaultIsLocked } from "./sessions/lockState";
 import {
   markAgentLaunched,
   clearTerminal,
@@ -234,7 +238,9 @@ import {
   isMainWindow,
   moveTabsToNewWindow,
   openWorkspaceWindow,
-  takePendingTransfer,
+  heldByLock,
+  openTransferInbox,
+  receiveTransfers,
   workspaceBus,
   type WorkspaceTransfer,
 } from "./terminal/windows";
@@ -321,6 +327,9 @@ export default function App(): React.JSX.Element {
 
     let unlistenStatus: (() => void) | undefined;
     let unlistenLocked: (() => void) | undefined;
+    // From now on, also while there is no workspace yet: a tab may be on its
+    // way to this window.
+    openTransferInbox();
     onVaultStatus(setStatus).then((fn) => {
       unlistenStatus = fn;
     });
@@ -521,6 +530,8 @@ function Workspace({
   const reconnects = useRef(new Map<string, Reconnecting>());
   /** When each session's shell was first seen. Another one is younger than that. */
   const shellsSince = useRef(new Map<string, number>());
+  /** Sessions whose terminal has not shown anything yet: it was made for a pane without a connection. */
+  const neverDrawn = useRef(new Set<string>());
   const [missedOutput, setMissedOutput] = useState<MissedOutput & { sessionId: string }>();
   const transcripts = useRef(new Map<string, string>());
   const lastExitCodes = useRef(new Map<string, number>());
@@ -746,12 +757,32 @@ function Workspace({
     };
   }, [status.unlocked]);
 
+  /** Sizes that a shell behind the lock screen could not be told. */
+  const sizesAtLock = useRef(new Map<string, { cols: number; rows: number }>());
+
+  // The tabs hear of it at once, and not with the next render: the backend ends
+  // the connections right after it has said so, and those ends are no news.
+  useEffect(() => {
+    const tell = (locked: boolean): void => {
+      noteVaultLocked(locked);
+      store.dispatch({ t: locked ? "lock" : "unlock" });
+    };
+    const listening = [
+      onVaultLocked(() => tell(true)),
+      onVaultStatus(({ unlocked }) => tell(!unlocked)),
+    ];
+    return () => {
+      for (const one of listening) void one.then((stop) => stop()).catch(() => undefined);
+    };
+  }, [store]);
+
   const tabAtLock = useRef<string | undefined>(undefined);
   useEffect(() => {
+    noteVaultLocked(!status.unlocked);
     if (!status.unlocked) {
       tabAtLock.current = appMode === "workspace" ? store.getState().active : undefined;
-      // Local shells live on behind the lock screen. Their tabs stay, and so
-      // do their terminals: nothing would give them new ones.
+      // Every tab stays. Shells on this computer live on behind the lock
+      // screen, and those on hosts are waited for until the unlock.
       store.dispatch({ t: "lock" });
       setAppMode("launcher");
       hostKeyPrompts.clear();
@@ -766,6 +797,11 @@ function Workspace({
       setSettingsOpen(false);
       setDrawerOpen(false);
     } else {
+      store.dispatch({ t: "unlock" });
+      for (const [sessionId, { cols, rows }] of sizesAtLock.current) {
+        if (isLive(sessionId)) void resizeTerminal(sessionId, cols, rows).catch(() => undefined);
+      }
+      sizesAtLock.current.clear();
       void vaultSetIdleLockSecs(getIdleLockSecs()).catch(() => undefined);
       // Back to the tab the lock came down on, if it is still there.
       const { active } = store.getState();
@@ -893,39 +929,21 @@ function Workspace({
 
   function adoptTransfer(transfer: WorkspaceTransfer): void {
     const { tabs: moved, active } = transfer;
-    // The lock has closed the connections to hosts, also those of a tab that
-    // was on its way here, and nothing may connect again by itself.
-    const panes = transfer.panes.filter((pane) => !lockedRef.current || pane.kind === "local");
+    const panes = heldByLock(transfer);
     for (const pane of panes) {
-      if (pane.kind === "sftp" || pane.status.s !== "connected" || !pane.sessionId) continue;
+      if (pane.kind === "sftp" || !pane.sessionId) continue;
+      // Also one without a connection: it may get its session back here.
       wireTerminal(pane.id, pane.sessionId);
       noteWhere(pane.sessionId, pane.hostId, pane.kind === "local");
       if (pane.muxName || pane.projectId) setSessionMultiplexed(pane.sessionId, true);
-      void attachOutput(pane.sessionId, pane.projectId);
+      if (pane.status.s === "connected") void attachOutput(pane.sessionId, pane.projectId);
+      else neverDrawn.current.add(pane.sessionId);
     }
     store.dispatch({ t: "adopt", tabs: moved, panes, active });
   }
 
   useEffect(() => {
-    const label = currentWindowLabel();
-    const bus = workspaceBus();
-
-    bus.onmessage = (event) => {
-      const transfer = event.data as WorkspaceTransfer;
-      if (transfer.fromLabel === label) return;
-      if (transfer.type === "adopt" && transfer.toLabel === label) {
-        adoptTransfer(transfer);
-      } else if (transfer.type === "reclaim" && isMainWindow()) {
-        adoptTransfer(transfer);
-      }
-    };
-
-    const pending = takePendingTransfer(label);
-    if (pending) adoptTransfer(pending);
-
-    return () => {
-      bus.close();
-    };
+    return receiveTransfers(adoptTransfer);
   }, []);
 
   useEffect(() => {
@@ -941,6 +959,7 @@ function Workspace({
       bus.postMessage({
         type: "reclaim",
         fromLabel: currentWindowLabel(),
+        sentAt: Date.now(),
         tabs: moved,
         panes: Object.values(panes),
         active,
@@ -1027,10 +1046,12 @@ function Workspace({
         }
         const session = runningSessionsRef.current.find((s) => s.id === runningId);
         if (merged.state !== current[runningId]?.state && merged.state !== "running") {
+          // What a program says is not for whoever is in front of the lock screen.
+          const locked = vaultIsLocked();
           void maybeNotifyAttention({
             state: merged.state,
-            title: session?.projectName ?? "Agent",
-            body: merged.message,
+            title: locked ? "Locked" : (session?.projectName ?? "Agent"),
+            body: locked ? "Activity in a terminal" : merged.message,
             runningSessionId: runningId,
           });
         }
@@ -1212,7 +1233,8 @@ function Workspace({
         // Nobody is there to read it, and nobody may get it later either.
         if (!isLive(sessionId)) return;
         void sendTerminalInput(sessionId, data).catch((reason: unknown) => {
-          writeTerminalMessage(sessionId, `Input error: ${String(reason)}`);
+          // Behind the lock screen only the terminal's own answers are taken.
+          if (!lockedRef.current) writeTerminalMessage(sessionId, `Input error: ${String(reason)}`);
         });
       },
       onResize: (cols: number, rows: number) => {
@@ -1222,9 +1244,9 @@ function Workspace({
         paneSizes.current.set(paneId, { cols, rows });
         saveLastPtySize(cols, rows);
         reconnects.current.get(sessionId)?.resized({ cols, rows });
-        if (!useNative) {
-          void resizeTerminal(sessionId, cols, rows);
-        }
+        if (useNative) return;
+        if (lockedRef.current) sizesAtLock.current.set(sessionId, { cols, rows });
+        else void resizeTerminal(sessionId, cols, rows).catch(() => undefined);
       },
       onCwd: (cwd: string) => {
         store.dispatch({ t: "noteSession", sessionId, facts: { cwd } });
@@ -1837,7 +1859,16 @@ function Workspace({
     let native = nativeOpts.nativeEngine;
     const size =
       paneSizes.current.get(pane.id) ?? sizeForPane(pane.id, native) ?? readLastPtySize();
-    if (pane.projectId) return openProjectSession(pane, size, nativeOpts);
+    if (pane.kind === "sftp") {
+      const { sessionId } = await openSftp(pane.hostId);
+      return { sessionId, native: false, multiplexed: false, size };
+    }
+    if (pane.projectId) {
+      return (
+        (await reattachProject(pane, size, nativeOpts.nativeConfig)) ??
+        openProjectSession(pane, size, nativeOpts)
+      );
+    }
     if (pane.kind === "local") {
       const sessionId = await openLocalTerminal(size.cols, size.rows, undefined, nativeOpts);
       noteWhere(sessionId, pane.hostId, true);
@@ -1872,23 +1903,62 @@ function Workspace({
     };
   }
 
+  /**
+   * The session that the agent of a project runs in, for a pane that has shown
+   * it and has lost its connection. Nothing is typed for that. Undefined: there
+   * is none to go back to, and the agent has to be started.
+   */
+  async function reattachProject(
+    pane: Pane,
+    size: { cols: number; rows: number },
+    config: NativeTerminalConfig | undefined,
+  ): Promise<Opened | undefined> {
+    const { sessionId: last, projectId } = pane;
+    if (!last || !projectId || !survivesLoss(pane)) return undefined;
+    const native = isNativeMetalSession(last);
+    try {
+      const opened = await attachTerminal(last, pane.hostId, size, muxSessionName(projectId), {
+        nativeEngine: native,
+        nativeConfig: native ? (config ?? currentNativeTerminalConfig()) : undefined,
+      });
+      noteWhere(opened.sessionId, pane.hostId, false);
+      return {
+        sessionId: opened.sessionId,
+        facts: {
+          agentForward: opened.agentForward,
+          agentForwardHint: opened.agentForwardHint ?? undefined,
+        },
+        native,
+        multiplexed: true,
+        size,
+      };
+    } catch (reason) {
+      // It has ended. Only somebody who asks for it gets another one.
+      const asked = pane.status.s === "connecting" && pane.status.attempt === 0;
+      if (asked && sessionIsGone(reason)) return undefined;
+      throw reason;
+    }
+  }
+
   function showSession(pane: Pane, opened: Opened): void {
+    if (pane.kind === "sftp") return;
     const { sessionId, size } = opened;
     const kept = sessionId === pane.sessionId;
+    // It came from another window without a connection: there is nothing on it.
+    const blank = neverDrawn.current.delete(sessionId);
+    // A program that waited for the user may have ended, and nobody was there
+    // to hear it.
+    const noLongerWaits = (): void => setPtyAttention((current) => without(current, sessionId));
     if (!kept) {
       wireTerminal(pane.id, sessionId, opened.native);
       shellsSince.current.set(sessionId, Date.now());
-    } else {
-      // A program that waited for the user may have ended, and nobody was
-      // there to hear it.
-      setPtyAttention((current) => without(current, sessionId));
     }
     // What it prints is drawn for this size. A pane that is not on the page,
     // behind a zoomed one for instance, is not measured before it is seen.
     getTerminalInstance(sessionId)?.resize(size.cols, size.rows);
     paneSizes.current.set(pane.id, size);
     if (opened.multiplexed) setSessionMultiplexed(sessionId, true);
-    if (kept && !opened.native) {
+    if (kept && !opened.native && !blank) {
       void attachOutput(sessionId, undefined, (deliver) =>
         reconnectInPlace(sessionId, {
           shellSince: shellsSince.current.get(sessionId) ?? Date.now(),
@@ -1896,12 +1966,14 @@ function Workspace({
           deliver,
           isLive: () => isLive(sessionId),
           onNewShell: () => shellsSince.current.set(sessionId, Date.now()),
+          onChanged: noLongerWaits,
           onMissed: (missed) => offerMissedOutput(sessionId, missed),
           onSettled: () => reconnects.current.delete(sessionId),
         }),
       );
       return;
     }
+    if (kept) noLongerWaits();
     // The native engine keeps its history by itself, under the same id. tmux
     // draws over the screen it shows, or below it: nothing is lost, and one
     // screen may stand there twice. Its rows cannot be compared from here.
@@ -1974,6 +2046,8 @@ function Workspace({
     reattachSeeds.current.get(sessionId)?.cancel();
     reconnects.current.get(sessionId)?.cancel();
     shellsSince.current.delete(sessionId);
+    neverDrawn.current.delete(sessionId);
+    sizesAtLock.current.delete(sessionId);
     setMissedOutput((current) => (current?.sessionId === sessionId ? undefined : current));
     transcripts.current.delete(sessionId);
     lastExitCodes.current.delete(sessionId);
@@ -2218,6 +2292,8 @@ function Workspace({
         discard: discardLaunchFiles,
       });
       if (!started) return;
+      // The session on the host is as old as this, not as the shell around it.
+      shellsSince.current.set(sessionId, Date.now());
       const byok = keys.handle;
       if (byok?.keyLabel) {
         setAgentNotice(
@@ -3326,18 +3402,22 @@ function Workspace({
                       );
                     })}
 
-                    {inWorkspace && activeTab?.kind === "sftp" ? (
-                      <div className="absolute inset-0 z-20">
-                        <SftpBrowser
-                          key={activeTab.sessionId}
-                          pane
-                          sessionId={activeTab.sessionId}
-                          initialRemotePath={activeTab.remotePath ?? "."}
-                          initialLocalPath={activeTab.localPath ?? "/"}
-                          active
+                    {/* They stay mounted as well: a browser keeps its folders
+                        when another tab is in front and when it connects
+                        again. */}
+                    {tabs.map((tab) => {
+                      if (tab.kind !== "sftp") return null;
+                      const show = inWorkspace && tab.id === activeId;
+                      return (
+                        <FilesPane
+                          key={tab.id}
+                          of={tab}
+                          place={hosts.find((host) => host.id === tab.hostId)?.label ?? tab.title}
+                          show={show}
+                          onNoticeAction={(action) => noticeAction(tab, action)}
                         />
-                      </div>
-                    ) : null}
+                      );
+                    })}
                   </section>
 
                 </div>

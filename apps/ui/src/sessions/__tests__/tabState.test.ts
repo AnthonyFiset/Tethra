@@ -359,40 +359,117 @@ test("no kind of end but a lost connection makes anything connect by itself", ()
 
 // --- Locking ------------------------------------------------------------------------
 
-test("a lock takes what came from hosts and leaves the shells of this computer", () => {
+/** A window with a tab of every kind, each in another state. */
+function atWork(): WorkspaceState {
   let ws = run(
     emptyWorkspace,
-    open("a"),
+    open("lost"),
     open("mine", LOCAL),
     open("b"),
     split("b", "beside", LOCAL),
-    split("beside", "below", LOCAL, "vertical"),
+    split("beside", "below", { hostId: "host-b" }, "vertical"),
     open("files", { kind: "sftp", sessionId: "sftp-1", muxName: undefined }),
-    open("c"),
+    open("gone"),
+    open("refused"),
+    open("left"),
+    open("agent", { projectId: "p1", muxName: undefined }),
+    open("bare", { projectId: "p2", muxName: undefined }),
+    open("new"),
+    open("starting", LOCAL),
   );
-  for (const id of ["a", "mine", "b", "beside", "below"]) ws = opened(ws, id);
-  ws = ends(ws, "a", 60_000, LOST);
-  ws = run(ws, { t: "focusPane", id: "beside" }, { t: "toggleZoom" });
+  for (const id of ["lost", "mine", "b", "beside", "below", "gone", "left", "bare"]) ws = opened(ws, id);
+  ws = run(ws, { t: "opened", id: "agent", gen: 1, at: 0, sessionId: "agent.1", facts: { keepsSession: true } });
+  ws = ends(ws, "lost", 60_000, LOST);
+  ws = ends(ws, "gone", 60_000, exited(3, false));
+  ws = failed(ws, "refused", 60_000);
+  ws = ends(ws, "left", 60_000, exited(0, true));
+  return run(ws, { t: "focusPane", id: "below" }, { t: "toggleZoom" });
+}
+
+const states = (ws: WorkspaceState): Record<string, string> =>
+  Object.fromEntries(panesInOrder(ws).map((pane) => [pane.id, pane.status.s]));
+
+test("a lock leaves every tab where it is, and what needs a host waits for the unlock", () => {
+  const ws = atWork();
   const locked = run(ws, { t: "lock" });
-  assert.deepEqual(order(locked), ["mine", "beside", "below"]);
-  assert.equal(focusedPane(locked)?.id, "beside", "the tab in front stays if it is local");
-  for (const id of ["mine", "beside", "below"]) assert.equal(locked.panes[id], ws.panes[id]);
-  // The ends of the connections that the lock closed, and an answer that was
-  // on its way, come for tabs that are gone.
+  assert.deepEqual(locked.tabs, ws.tabs, "order, splits, zoom and focus");
+  assert.equal(locked.active, ws.active);
+  assert.deepEqual(states(locked), {
+    lost: "paused",
+    mine: "connected",
+    b: "paused",
+    beside: "connected",
+    below: "paused",
+    files: "paused",
+    gone: "ended",
+    refused: "failed",
+    left: "detached",
+    agent: "paused",
+    bare: "paused",
+    new: "paused",
+    starting: "paused",
+  });
+  for (const [id, pane] of Object.entries(locked.panes)) {
+    assert.deepEqual({ ...pane, status: undefined }, { ...ws.panes[id], status: undefined }, id);
+  }
+  for (const id of ["mine", "beside"]) assert.equal(locked.panes[id], ws.panes[id]);
+  // The ends of the connections that the lock has closed, answers that were on
+  // their way, and whatever else would connect.
   const late: WorkspaceAction[] = [
     { t: "ended", sessionId: "b.1", at: 61_000, end: LOST },
-    { t: "opened", id: "c", gen: 1, at: 61_000, sessionId: "c.1" },
-    { t: "retryDue", id: "a", retryAt: 61_000 },
+    { t: "ended", sessionId: "b.1", at: 61_000, end: { kind: "closed" } },
+    { t: "ended", sessionId: "agent.1", at: 61_000, end: exited(0, true) },
+    { t: "opened", id: "new", gen: 1, at: 61_000, sessionId: "new.1" },
+    { t: "openFailed", id: "new", gen: 1, at: 61_000, error: "E_LOCKED: vault is locked" },
+    { t: "retryDue", id: "lost", retryAt: 61_000 },
+    { t: "retryNow", id: "gone" },
     { t: "networkBack" },
+    { t: "lock" },
   ];
   for (const action of late) assert.equal(run(locked, action), locked, action.t);
-  assert.equal(run(locked, { t: "lock" }), locked);
+  assert.deepEqual(planEffects(ws, locked).map((effect) => effect.do).filter((what) => what !== "over"), []);
 });
 
-test("a lock with a host in front shows a local tab, and none when there is none", () => {
-  const ws = run(emptyWorkspace, open("a"), open("mine", LOCAL), open("b"));
-  assert.equal(run(ws, { t: "lock" }).active, "tab-mine");
-  assert.deepEqual(run(emptyWorkspace, open("a"), { t: "lock" }), emptyWorkspace);
+test("what is opened or brought here behind the lock screen waits as well", () => {
+  const locked = run(emptyWorkspace, { t: "lock" });
+  const ws = run(locked, open("a"), split("a", "b"), open("files", { kind: "sftp", sessionId: "sftp-1" }));
+  assert.deepEqual(states(ws), { a: "paused", b: "paused", files: "paused" });
+  const other = opened(run(emptyWorkspace, open("c"), open("d", LOCAL)), "c");
+  const here = run(ws, { t: "adopt", tabs: other.tabs, panes: Object.values(other.panes) });
+  assert.deepEqual(states(here), { ...states(ws), c: "paused", d: "paused" });
+  assert.equal(here.panes.c.sessionId, "c.1");
+  // It comes out of a locked window into one that is not locked any more.
+  const asleep = run(other, { t: "lock" });
+  const awake = run(emptyWorkspace, { t: "adopt", tabs: asleep.tabs, panes: Object.values(asleep.panes) });
+  assert.deepEqual(states(awake), { c: "connecting", d: "connecting" });
+});
+
+test("after the unlock what had a connection asks for it, from the pane with the keys on", () => {
+  const ws = atWork();
+  const locked = run(ws, { t: "lock" });
+  const back = run(locked, { t: "unlock" });
+  assert.equal(back.locked, undefined);
+  assert.deepEqual(back.tabs, ws.tabs);
+  assert.deepEqual(
+    planEffects(locked, back).map((effect) => (effect.do === "connect" ? effect.id : effect.do)),
+    ["below", "b", "lost", "files", "agent", "new", "starting"],
+  );
+  for (const id of ["gone", "refused", "left"]) assert.equal(back.panes[id], ws.panes[id]);
+  // Its agent ran in no tmux and is gone. To start another is for the user.
+  const { status } = back.panes.bare;
+  assert.ok(status.s === "failed" && status.what === "lost" && status.permanent);
+  assert.equal(run(back, { t: "unlock" }), back);
+  // An answer to the question from before the lock is for nobody.
+  assert.equal(run(back, { t: "opened", id: "new", gen: 1, at: 62_000, sessionId: "new.1" }), back);
+});
+
+test("a host that is not there after the unlock is tried again like after any loss", () => {
+  const back = run(atWork(), { t: "lock" }, { t: "unlock" });
+  assert.equal(failed(back, "below", 70_000).panes.below.status.s, "waiting");
+  assert.equal(failed(back, "files", 70_000).panes.files.status.s, "waiting");
+  // Somebody had asked for this one and has not seen it yet.
+  assert.equal(failed(back, "new", 70_000).panes.new.status.s, "failed");
+  assert.equal(failed(back, "starting", 70_000).panes.starting.status.s, "failed");
 });
 
 // --- Splits ---------------------------------------------------------------------------
@@ -541,12 +618,13 @@ test("a closed tab whose connection is lost keeps its shell, and connects when i
   assert.deepEqual(planEffects(lost, back), [{ do: "connect", id: "a", gen: 2 }]);
 });
 
-test("a lock and another window take what was closed with them", () => {
+test("a lock takes what was closed a moment before it", () => {
   const ws = opened(opened(run(emptyWorkspace, open("a"), open("b", LOCAL)), "a"), "b");
   const closed = run(ws, { t: "closePanes", ids: ["a"], undo: undo("u1") }, { t: "closePanes", ids: ["b"], undo: undo("u2") });
   const locked = run(closed, { t: "lock" });
   assert.deepEqual(closedPanes(locked).map((pane) => pane.id), ["b"]);
   assert.equal(run(locked, { t: "reopen", id: "u1" }), locked);
+  assert.deepEqual(order(run(locked, { t: "unlock" })), []);
 });
 
 test("a pane closed without a word about its shell keeps it", () => {
@@ -606,7 +684,7 @@ function anyAction(ws: WorkspaceState, pick: (below: number) => number, n: numbe
     () => ({ t: "letGo", id: ws.closed?.[pick(ws.closed.length)]?.id ?? "none" }),
     () => ({ t: "ended", sessionId: closedPanes(ws)[pick(Math.max(1, closedPanes(ws).length))]?.sessionId ?? "", at: n * 1_000, end: anEnd[pick(anEnd.length)] }),
     () => ({ t: "noteSession", sessionId: pane?.sessionId ?? "", facts: { cwd: `/${n}` } }),
-    ...(pick(12) === 0 ? [(): WorkspaceAction => ({ t: "lock" })] : []),
+    ...(pick(6) === 0 || ws.locked ? [(): WorkspaceAction => ({ t: ws.locked ? "unlock" : "lock" })] : []),
     ...(pick(12) === 0 ? [(): WorkspaceAction => ({ t: "handOver", tabId: tab?.id ?? "none" })] : []),
     () => ({ t: "adopt", tabs: tab ? [tab] : [], panes: tab ? collectSessionIds(tab.layout).map((id) => ws.panes[id]) : [], active: tab?.id }),
   ];
@@ -637,6 +715,10 @@ function holdsTogether(ws: WorkspaceState): void {
   const sessions = [...Object.values(ws.panes), ...held].flatMap((pane) => pane.sessionId ?? []);
   assert.equal(new Set(sessions).size, sessions.length, "one session in two panes");
   assert.deepEqual(JSON.parse(JSON.stringify(ws)), ws);
+  for (const pane of Object.values(ws.panes)) {
+    if (!ws.locked) assert.notEqual(pane.status.s, "paused");
+    else if (pane.kind !== "local") assert.ok(!["connected", "connecting", "waiting"].includes(pane.status.s));
+  }
 }
 
 test("after any sequence of actions the tabs hold together and every id is for life", () => {
@@ -706,7 +788,7 @@ test("every session that opens is given back exactly once, and every wait and at
       ws = next;
     }
     assert.deepEqual([...held], [], `seed ${seed}: sessions nobody shows and nobody closed`);
-    assert.deepEqual(ws, emptyWorkspace);
+    assert.deepEqual(run(ws, { t: "unlock" }), emptyWorkspace);
   }
 });
 
