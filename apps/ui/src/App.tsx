@@ -102,7 +102,6 @@ import {
   syncStatus,
   touchProjectOpened,
   tunnelList,
-  tunnelStop,
   updateCheck,
   updateProject,
   vaultLock,
@@ -230,6 +229,14 @@ const LOCAL_COLOR = "#8B8B8B";
  */
 function newMuxName(): string {
   return `tethra-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+/** `record` without `key`: itself when that is not in it. */
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const rest = { ...record };
+  delete rest[key];
+  return rest;
 }
 
 /** Dedupe paste when macOS fires both keydown and Edit→Paste. */
@@ -396,7 +403,7 @@ function Workspace({
   const [appMode, setAppMode] = useState<"launcher" | "workspace">("launcher");
   const [findSessionId, setFindSessionId] = useState<string>();
   const [tunnelActiveBySession, setTunnelActiveBySession] = useState<
-    Record<string, number>
+    Record<string, string[]>
   >({});
   const [narrow, setNarrow] = useState(() =>
     window.matchMedia("(max-width: 767px)").matches,
@@ -495,23 +502,23 @@ function Workspace({
       setError(String(reason)),
     );
     let unlistenPrompt: (() => void) | undefined;
+    let unlistenPromptOver: (() => void) | undefined;
     let unlistenSync: (() => void) | undefined;
     onHostKeyPrompt(hostKeyPrompts.ask).then((fn) => {
       unlistenPrompt = fn;
     });
-    onSyncCompleted(() => {
-      void listHosts()
-        .then(setHosts)
-    let unlistenPromptOver: (() => void) | undefined;
-        .catch((reason: unknown) => setError(String(reason)));
-      void listProjects()
-        .then(setProjects)
-        .catch((reason: unknown) => setError(String(reason)));
     onHostKeyPromptOver((promptId) =>
       hostKeyPrompts.over(promptId, performance.now()),
     ).then((fn) => {
       unlistenPromptOver = fn;
     });
+    onSyncCompleted(() => {
+      void listHosts()
+        .then(setHosts)
+        .catch((reason: unknown) => setError(String(reason)));
+      void listProjects()
+        .then(setProjects)
+        .catch((reason: unknown) => setError(String(reason)));
       void refreshRunningSessions().catch((reason: unknown) =>
         setError(String(reason)),
       );
@@ -520,6 +527,7 @@ function Workspace({
     });
     return () => {
       unlistenPrompt?.();
+      unlistenPromptOver?.();
       unlistenSync?.();
     };
   }, []);
@@ -527,7 +535,6 @@ function Workspace({
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-      unlistenPromptOver?.();
     void onTerminalEvent((sessionId, event) => {
       store.events.deliver(sessionId, event);
     }).then((fn) => {
@@ -550,7 +557,7 @@ function Workspace({
       void tunnelList(status.sessionId)
         .then((list) => {
           if (cancelled) return;
-          const active = list.filter((t) => t.state === "active").length;
+          const active = list.filter((t) => t.state === "active").map((t) => t.tunnelId);
           setTunnelActiveBySession((current) => ({
             ...current,
             [status.sessionId]: active,
@@ -1697,6 +1704,10 @@ function Workspace({
     return Boolean(tab && tabPaneIds(tab)[0] === paneId);
   }
 
+  function forgetTunnels(sessionId: string): void {
+    setTunnelActiveBySession((current) => without(current, sessionId));
+  }
+
   /** Forgets what this window knows of a session: the pane is gone, or has another one. */
   function forgetSession(pane: Pane): void {
     const { sessionId, projectId } = pane;
@@ -1706,14 +1717,8 @@ function Workspace({
     transcripts.current.delete(sessionId);
     lastExitCodes.current.delete(sessionId);
     ptyToRunning.current.delete(sessionId);
-    const without = <T,>(current: Record<string, T>): Record<string, T> => {
-      if (!(sessionId in current)) return current;
-      const next = { ...current };
-      delete next[sessionId];
-      return next;
-    };
-    setTunnelActiveBySession(without);
-    setPtyAttention(without);
+    forgetTunnels(sessionId);
+    setPtyAttention((current) => without(current, sessionId));
     if (pane.kind === "sftp") return;
     void (async () => {
       if (projectId && !goneProjects.current.has(projectId)) {
@@ -1723,15 +1728,9 @@ function Workspace({
     })();
   }
 
-  /** Gives back the ports of a session's tunnels. */
-  async function stopTunnels({ kind, sessionId }: Pane): Promise<void> {
-    if (kind !== "terminal" || !sessionId) return;
-    const running = (await tunnelList(sessionId)).filter((tunnel) => tunnel.state === "active");
-    await Promise.all(running.map((tunnel) => tunnelStop(sessionId, tunnel.tunnelId)));
-  }
-
   ports.current = {
-    over: (pane) => void stopTunnels(pane).catch(() => undefined),
+    // The backend stops a host's tunnels with its last terminal.
+    over: ({ sessionId }) => sessionId && forgetTunnels(sessionId),
     open: openSession,
     show: showSession,
     shown: sessionShown,
@@ -2507,12 +2506,9 @@ function Workspace({
 
   const inWorkspace = appMode === "workspace";
 
+  // Every terminal of a host shows the same tunnels.
   const activeTunnelCount = useMemo(
-    () =>
-      Object.values(tunnelActiveBySession).reduce(
-        (sum, count) => sum + count,
-        0,
-      ),
+    () => new Set(Object.values(tunnelActiveBySession).flat()).size,
     [tunnelActiveBySession],
   );
 

@@ -1189,15 +1189,14 @@ async fn open_terminal(
         .lock()
         .await
         .insert(session_id, opened.handle);
-    // Tunnels must not block first paint — spawn beside the live PTY.
-    {
-        let app2 = app.clone();
-        let host_id2 = host_id;
-        tauri::async_runtime::spawn(async move {
-            // Re-borrow AppState via app — use the same helper with cloned handles.
-            // auto_start_for_session needs State; call through a thin wrapper.
-            tunnel::auto_start_for_session_spawned(app2, session_id, host_id2).await;
-        });
+    // Counted here and now, so that a terminal that ends at once is counted
+    // before it is gone. The tunnels must not block first paint.
+    if tunnel::terminal_opened(&state, session_id, host_id).await {
+        tauri::async_runtime::spawn(tunnel::auto_start_for_host(
+            app.clone(),
+            session_id,
+            host_id,
+        ));
     }
     if native_engine.unwrap_or(false) && terminal_metal::is_available() {
         state.native_terminal.create_session(
@@ -1219,7 +1218,7 @@ async fn open_terminal(
         output,
         Some(opened.end),
         mark_key,
-        app,
+        app.clone(),
         Arc::clone(&state.native_terminal),
     );
     let sessions = Arc::clone(&state.sessions);
@@ -1227,6 +1226,7 @@ async fn open_terminal(
         pump.await;
         // Its tab may stay, but there is no terminal behind it any more.
         sessions.lock().await.remove(&session_id);
+        tunnel::stop_session_tunnels(&app.state::<AppState>(), session_id).await;
     });
     Ok(OpenTerminalResultDto {
         session_id: session_id.to_string(),

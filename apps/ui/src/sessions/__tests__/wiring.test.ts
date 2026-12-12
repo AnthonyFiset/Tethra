@@ -87,6 +87,13 @@ test("a terminal has the size its session was opened with before anything is wri
 test("the tunnels of a session that has ended by itself give their ports back at once", () => {
   // Their connection is their own and outlives the terminal's. The session
   // that followed found the ports taken, and after `exit` they stayed open.
-  assert.match(app, /\n    over: \(pane\) => void stopTunnels\(pane\)/);
-  assert.match(body("stopTunnels"), /tunnelList\(sessionId\)[\s\S]*tunnelStop\(sessionId, tunnel\.tunnelId\)/);
+  // Which of them have to stop is known where all windows meet.
+  const backend = readFileSync("apps/tauri/src-tauri/src/lib.rs", "utf8");
+  const open = backend.slice(backend.indexOf("async fn open_terminal("));
+  assert.match(
+    open.slice(0, open.indexOf("\n}\n")),
+    /pump\.await;[\s\S]*tunnel::stop_session_tunnels\([^;]*session_id\)\.await;/,
+  );
+  // And this window counts them no longer.
+  assert.match(app, /\n    over: \(\{ sessionId \}\) => sessionId && forgetTunnels\(sessionId\)/);
 });
