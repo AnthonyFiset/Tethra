@@ -387,10 +387,12 @@ describe("node scripts/replay.mjs check", () => {
     assert.match(named.output, /^recapture: 1 of 1 scenarios .* run: node scripts\/replay\.mjs capture --all$/m);
     const strict = check(root, "--strict-stale");
     assert.equal(strict.status, 1, strict.output);
-    // The committed recordings were made with the hooks the source holds now.
+    // One made with the hooks the source holds now has nothing to be named for.
+    // Whether the committed ones are is for that flag to say, not for this
+    // test: whoever changes the hooks would turn it red.
     const hooks = execFileSync("git", ["hash-object", "crates/core/src/terminal/shell_integration.rs"], { encoding: "utf8" }).trim();
-    const committed = JSON.parse(readFileSync(path.join(REPLAY_DIR, "scenarios", "plain-commands-zsh.json"), "utf8")) as Stored;
-    assert.equal(committed.captured.integration, hooks);
-    assert.equal(check(null, "--strict-stale").status, 0);
+    const current = check(tree(t, (scenario) => (scenario.captured.integration = hooks)), "--strict-stale");
+    assert.equal(current.status, 0, current.output);
+    assert.doesNotMatch(current.output, /^recapture:/m);
   });
 });
