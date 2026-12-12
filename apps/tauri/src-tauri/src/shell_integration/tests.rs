@@ -636,8 +636,9 @@ fn bash_logout_file_runs_at_exit() {
         return;
     };
     let files = [(".bash_profile", "PS1='ready> '"), (".bash_logout", "")];
-    // Neither a subshell that ends nor one in a pipe is the shell that ends.
-    for leave in ["exit", "logout", "(exit 3); exit | cat; exit"] {
+    // With Ctrl-D, too. Neither a subshell that ends nor one in a pipe is the
+    // shell that ends.
+    for leave in ["exit", "logout", "\u{4}", "(exit 3); exit | cat; exit"] {
         let app = same_as_native(
             &files,
             &Tab {

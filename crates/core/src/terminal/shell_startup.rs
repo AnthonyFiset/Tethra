@@ -200,6 +200,8 @@ __tethra_boot() {
 
 if [ -n "$__tethra_login" ]; then
   # With an --rcfile bash is never a login shell: what one does is done here.
+  # The trap does a little more than it should: it also runs when the tab is
+  # closed, where a login shell leaves its logout file out.
   logout() { exit "$@"; }
   trap '[ -r ~/.bash_logout ] && . ~/.bash_logout' EXIT
   [ -r /etc/profile ] && . /etc/profile
