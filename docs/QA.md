@@ -212,10 +212,14 @@ Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
    scrollback before the mux starts. Block state must list no block for the
    launch. Do it once with zsh and once with bash as the login shell. With two
    projects that have different keys, check that each agent has its own.
-   Afterwards the host's temporary directory must hold no `tethra-launch.*`,
-   `tethra-byok.*` or `tethra-tmux.*`, also a minute after a tab that was
-   closed while it was starting. A host with no room for a file
-   (`TMPDIR=/nowhere`) gets the script typed, and the agent runs there without tmux.
+   Afterwards the host's temporary directory must hold no `tethra-launch.*`
+   and no `tethra-byok.*`, also a minute after a tab that was closed while it
+   was starting. (A `tethra-tmux.*` with two dots in its name held keys and must
+   be gone too. One with a single dot has tmux settings only; it stays until the
+   agent ends, and for good when the tab is closed before that.) Once on a host
+   whose `.bashrc` prints a line: the agent has its key there as well. A host
+   with no room for a file (`TMPDIR=/nowhere`) gets the script typed, and the
+   agent runs there without tmux.
 3. **Exit the app** (`/exit`, Ctrl+C): the next shell prompt brings the
    prompt panel and block chrome back; `screenApp` false.
 4. Never use "Recover with keyring" from automation: it sets a NEW master
