@@ -37,6 +37,10 @@ const BUSY_LIMIT: Duration = Duration::from_secs(1);
 const DRAWING_LIMIT: Duration = Duration::from_secs(3);
 /// The app is not waited for any longer than this for what it knows of the pane.
 const ANSWER_LIMIT: Duration = Duration::from_millis(1500);
+/// Nothing is held for longer than this, whatever comes and whatever size the
+/// terminal gets meanwhile. tmux asks a new client what it is and takes the
+/// answers for five seconds. Those that come later it types into the pane.
+const LONGEST: Duration = Duration::from_secs(4);
 /// The most that is held. A drawing is some ten thousand bytes long.
 const MOST_HELD: usize = 1024 * 1024;
 
@@ -72,6 +76,18 @@ pub(crate) enum Held {
     Resized,
 }
 
+/// What a mark takes of the room there is.
+fn room_for(mark: &ShellMark) -> usize {
+    let text = match mark {
+        ShellMark::OutputStart { command } => command.as_ref().map_or(0, |it| it.text.len()),
+        ShellMark::Cwd { host, path, .. } => host.len() + path.len(),
+        ShellMark::Branch { name, .. } => name.as_ref().map_or(0, String::len),
+        ShellMark::LineReport { body } => body.len(),
+        _ => 0,
+    };
+    std::mem::size_of::<Held>() + text
+}
+
 /// What is to be done next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -97,7 +113,9 @@ pub(crate) struct Reconnecting {
     held: Vec<Held>,
     bytes: usize,
     spare: Spare,
-    /// When the first and the last output came.
+    /// When the first of it came.
+    began: Option<Instant>,
+    /// The same for what came since the terminal got its size, and the last.
     first: Option<Instant>,
     last: Option<Instant>,
     whole_since: Option<Instant>,
@@ -117,6 +135,7 @@ impl Reconnecting {
             held: Vec::new(),
             bytes: 0,
             spare: Spare::new(size),
+            began: None,
             first: None,
             last: None,
             whole_since: None,
@@ -127,9 +146,7 @@ impl Reconnecting {
     }
 
     pub(crate) fn output(&mut self, bytes: &[u8], now: Instant) {
-        self.first.get_or_insert(now);
-        self.last = Some(now);
-        self.bytes += bytes.len();
+        self.comes(bytes.len(), now);
         self.spare.feed(bytes);
         if self.spare.whole {
             self.whole_since.get_or_insert(now);
@@ -140,7 +157,15 @@ impl Reconnecting {
         }
     }
 
-    pub(crate) fn mark(&mut self, mark: ShellMark) {
+    fn comes(&mut self, bytes: usize, now: Instant) {
+        self.began.get_or_insert(now);
+        self.first.get_or_insert(now);
+        self.last = Some(now);
+        self.bytes += bytes;
+    }
+
+    pub(crate) fn mark(&mut self, mark: ShellMark, now: Instant) {
+        self.comes(room_for(&mark), now);
         self.held.push(Held::Mark(mark));
     }
 
@@ -151,7 +176,7 @@ impl Reconnecting {
 
     /// The terminal and its host have another size from here on, and tmux draws
     /// the screen anew for it. It does not clear it before that.
-    pub(crate) fn resized(&mut self, size: GridSize) {
+    pub(crate) fn resized(&mut self, size: GridSize, now: Instant) {
         if size == self.spare.size {
             // The host was told this one, so that is what it draws for.
             self.misfit = false;
@@ -174,7 +199,6 @@ impl Reconnecting {
             self.held.push(Held::Resized);
         }
         // It takes a while to reach the host and come back.
-        let now = Instant::now();
         self.first = self.first.map(|_| now);
         self.last = self.last.map(|_| now);
         if !begun.is_empty() {
@@ -205,19 +229,17 @@ impl Reconnecting {
     /// When [`Self::next`] has something new to say, unless something comes
     /// before that.
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        let Some(asked) = self.asked else {
-            return self.asks_at();
+        let ready = match self.asked {
+            None => self.asks_at()?,
+            Some(_) if self.answered => self.ready()?,
+            Some(asked) => self.ready()?.max(asked + ANSWER_LIMIT),
         };
-        let ready = self.ready()?;
-        Some(if self.answered {
-            ready
-        } else {
-            ready.max(asked + ANSWER_LIMIT)
-        })
+        Some(ready.min(self.began? + LONGEST))
     }
 
     pub(crate) fn next(&mut self, now: Instant) -> Step {
-        let full = self.bytes > MOST_HELD;
+        let late = self.began.is_some_and(|began| now >= began + LONGEST);
+        let full = late || self.bytes > MOST_HELD;
         if self.deadline().is_none_or(|deadline| now < deadline) && !full {
             return Step::Wait;
         }
@@ -405,5 +427,55 @@ pub(crate) fn screen_of<T>(term: &Term<T>, top: i32) -> Screen {
             .collect(),
         cursor_row: cursor_row as usize,
         cursor_col: characters_before(term, top + cursor_row, cursor.column.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// tmux takes the terminal's answers for five seconds, and what is asked is
+    /// answered when the output is let go of.
+    #[test]
+    fn nothing_is_held_for_so_long_that_the_answers_come_too_late() {
+        let start = Instant::now();
+        let drawing = |rows: usize| {
+            let rows = "row\x1b[K\r\n".repeat(rows - 1);
+            format!("\x1b[H\x1b[2J\x1b[c{rows}last\x1b[K").into_bytes()
+        };
+        // What comes every few milliseconds: a drawing that is never whole, or
+        // another size, as of a window that is dragged, and its drawing.
+        let dragged = |held: &mut Reconnecting, step: usize, now| {
+            let rows = 10 + step % 2;
+            held.resized(GridSize::new(40, rows), now);
+            held.output(&drawing(rows), now);
+        };
+        let halfway = |held: &mut Reconnecting, step: usize, now| {
+            held.output(if step == 0 { b"\x1b[H\x1b[2J" } else { b"\rx" }, now);
+        };
+        let every: [&dyn Fn(&mut Reconnecting, usize, Instant); 2] = [&dragged, &halfway];
+        for comes in every {
+            for answers in [true, false] {
+                let mut held = Reconnecting::new(GridSize::new(40, 10), false, String::new());
+                let mut now = start;
+                let mut step = 0;
+                loop {
+                    comes(&mut held, step, now);
+                    match held.next(now) {
+                        Step::Wait => {}
+                        Step::Ask if answers => held.answer(PaneFacts {
+                            activity: PaneActivity::Running,
+                            ..PaneFacts::default()
+                        }),
+                        Step::Ask => {}
+                        Step::Compare => break,
+                        other => panic!("{other:?}"),
+                    }
+                    step += 1;
+                    now += Duration::from_millis(10);
+                    assert!(now < start + Duration::from_millis(4_500), "{step}");
+                }
+            }
+        }
     }
 }

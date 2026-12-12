@@ -785,6 +785,30 @@ fn a_host_can_say_any_age_of_its_session() {
     assert_eq!(tab.rows(), it.kept);
 }
 
+#[test]
+fn marks_without_any_output_are_not_held_for_ever() {
+    let it = recording("nothing_changed");
+    let mut tab = Tab::of(&it);
+    tab.connect(it.size);
+    let outcome = tab.engine.on_shell_mark(&ShellMark::Cwd {
+        host: String::new(),
+        path: "/srv".into(),
+        verified: true,
+    });
+    assert!(outcome.cwd.is_none(), "it is held");
+    let deadline = tab.engine.deadline().expect("and somebody looks after it");
+    assert!(deadline < Instant::now() + Duration::from_secs(1));
+    // So many of them that there is no room.
+    let mut told = false;
+    for _ in 0..1_000 {
+        let outcome = tab.engine.on_shell_mark(&ShellMark::LineReport {
+            body: "x".repeat(4_000),
+        });
+        told |= outcome.cwd.is_some();
+    }
+    assert!(told);
+}
+
 /// The way through the app: the terminal is opened again under its id.
 #[cfg(target_os = "macos")]
 #[test]

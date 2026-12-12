@@ -823,7 +823,7 @@ impl TerminalEngine {
     #[must_use = "what a program copied is in it"]
     pub fn on_shell_mark(&mut self, mark: &ShellMark) -> VtFeedOutcome {
         if let Some(reconnecting) = &mut self.reconnecting {
-            reconnecting.mark(mark.clone());
+            reconnecting.mark(mark.clone(), Instant::now());
             return self.go_on_reconnecting();
         }
         self.take_in(mark)
@@ -923,7 +923,7 @@ impl TerminalEngine {
         }
         self.term.resize(next);
         if let Some(reconnecting) = &mut self.reconnecting {
-            reconnecting.resized(next);
+            reconnecting.resized(next, Instant::now());
         }
         self.forget_the_oldest_lines();
         if !self.search_query.is_empty() {
