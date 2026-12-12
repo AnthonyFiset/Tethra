@@ -1,8 +1,9 @@
 //! SFTP browser sessions, remote file operations, and transfers.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use ssh_client_core::ssh::{
@@ -314,6 +315,8 @@ pub async fn sftp_transfer(
         .await
         .insert(transfer_id, control.clone());
 
+    // A transfer that is broken off says how far it was.
+    let counted = AtomicU64::new(offset);
     let emit = |kind: &str,
                 bytes: u64,
                 total: Option<u64>,
@@ -321,6 +324,7 @@ pub async fn sftp_transfer(
                 files_done: Option<u64>,
                 files_total: Option<u64>,
                 current_file: Option<String>| {
+        counted.store(bytes, Ordering::Relaxed);
         let _ = progress.send(TransferEvent {
             transfer_id: transfer_id.to_string(),
             kind: kind.into(),
@@ -345,13 +349,8 @@ pub async fn sftp_transfer(
                 let meta = tokio::fs::metadata(&local)
                     .await
                     .map_err(|e| e.to_string())?;
+                // A folder that was broken off begins again, whatever the offset says.
                 if meta.is_dir() {
-                    if offset > 0 {
-                        return Err(
-                            "folder transfers cannot resume; cancel and retry from the start"
-                                .into(),
-                        );
-                    }
                     let tree = sftp
                         .put_tree(&local, &remote, &control, |p| {
                             emit(
@@ -390,12 +389,6 @@ pub async fn sftp_transfer(
             "download" => {
                 let remote_stat = sftp.stat(&remote).await.map_err(redacted_error)?;
                 if remote_stat.file_type == RemoteFileType::Dir {
-                    if offset > 0 {
-                        return Err(
-                            "folder transfers cannot resume; cancel and retry from the start"
-                                .into(),
-                        );
-                    }
                     let tree = sftp
                         .get_tree(&remote, &local, &control, |p| {
                             emit(
@@ -470,10 +463,9 @@ pub async fn sftp_transfer(
             }
         }
         Err(error) if error == "transfer cancelled" => {
-            let partial = partial_bytes(&direction, &local).await;
             emit(
                 "paused",
-                partial,
+                counted.load(Ordering::Relaxed),
                 None,
                 Some("transfer cancelled".into()),
                 None,
@@ -590,16 +582,6 @@ async fn cancel_transfers_for_session(state: &AppState, session_id: Uuid) {
     let _ = session_id;
     for control in state.active_transfers.lock().await.values() {
         control.cancel();
-    }
-}
-
-async fn partial_bytes(direction: &str, local: &Path) -> u64 {
-    match direction {
-        "upload" | "download" => tokio::fs::metadata(local)
-            .await
-            .map(|m| m.len())
-            .unwrap_or(0),
-        _ => 0,
     }
 }
 

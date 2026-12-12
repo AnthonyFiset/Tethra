@@ -14,6 +14,19 @@ use crate::{Error, Result};
 
 const CHUNK: usize = 64 * 1024;
 
+/// Where a transfer goes on that was broken off: behind what has arrived.
+///
+/// `counted` is what the earlier try counted. Its last pieces were still on
+/// their way, so that can be more than what is there. A file that is shorter
+/// at its source than either is another one by now, and begins again.
+fn goes_on_at(counted: u64, arrived: Option<u64>, source: Option<u64>) -> u64 {
+    let arrived = arrived.unwrap_or(0);
+    if source.is_some_and(|source| source < counted.max(arrived)) {
+        return 0;
+    }
+    counted.min(arrived)
+}
+
 /// Portable file type for directory listings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteFileType {
@@ -189,6 +202,8 @@ impl SftpSession {
             .map(|_| ())
     }
 
+    /// Download a file. With an `offset` the part before it is there already:
+    /// see [`goes_on_at`].
     pub async fn get_with<F>(
         &self,
         remote: impl AsRef<Path>,
@@ -210,6 +225,8 @@ impl SftpSession {
             .map_err(|e| Error::Sftp(e.to_string()))?;
 
         let total_bytes = remote_file.metadata().await.ok().and_then(|meta| meta.size);
+        let arrived = tokio::fs::metadata(local).await.ok().map(|meta| meta.len());
+        let offset = goes_on_at(offset, arrived, total_bytes);
 
         if offset > 0 {
             remote_file
@@ -236,6 +253,8 @@ impl SftpSession {
         let mut buf = vec![0u8; CHUNK];
         loop {
             if control.is_cancelled() {
+                // What has come is on the disk when the next try looks for it.
+                local_file.flush().await?;
                 return Err(Error::TransferCancelled);
             }
 
@@ -257,6 +276,8 @@ impl SftpSession {
         Ok(transferred)
     }
 
+    /// Upload a file. With an `offset` the host has the part before it
+    /// already, or so the earlier try counted: see [`goes_on_at`].
     pub async fn put_with<F>(
         &self,
         local: impl AsRef<Path>,
@@ -273,6 +294,18 @@ impl SftpSession {
 
         let local_len = tokio::fs::metadata(local).await?.len();
         let total_bytes = Some(local_len);
+        let offset = match offset {
+            0 => 0,
+            counted => {
+                let arrived = self
+                    .sftp
+                    .metadata(remote)
+                    .await
+                    .ok()
+                    .and_then(|meta| meta.size);
+                goes_on_at(counted, arrived, total_bytes)
+            }
+        };
 
         let mut local_file = tokio::fs::File::open(local).await?;
         if offset > 0 {
@@ -359,9 +392,6 @@ impl SftpSession {
         };
         let mut bytes_done = 0u64;
 
-        // Ensure root exists.
-        let _ = self.mkdir(&remote_root).await;
-
         for (local, remote, is_dir) in plan {
             if control.is_cancelled() {
                 result.cancelled = true;
@@ -382,10 +412,10 @@ impl SftpSession {
 
             if is_dir {
                 if let Err(err) = self.mkdir(&remote).await {
-                    // Exists is fine — russh may not distinguish; record other errors.
-                    let msg = err.to_string();
-                    if !msg.to_lowercase().contains("exist") {
-                        result.failures.push(format!("{}: {msg}", remote.display()));
+                    // It may be there already: OpenSSH says "Failure" then, and no more.
+                    let there = self.stat(&remote).await;
+                    if !there.is_ok_and(|stat| stat.file_type == RemoteFileType::Dir) {
+                        result.failures.push(format!("{}: {err}", remote.display()));
                     }
                 }
                 continue;
@@ -658,4 +688,62 @@ fn walk_local_tree(
 /// Same path string on both sides — refuse (would overwrite the mirrored source).
 fn paths_would_nest(remote: &Path, local: &Path) -> bool {
     remote == local
+}
+
+#[cfg(test)]
+mod tests {
+    use super::goes_on_at;
+
+    #[test]
+    fn a_transfer_goes_on_behind_what_is_there_and_was_counted() {
+        for (counted, arrived, source, from, why) in [
+            (
+                0,
+                Some(700),
+                Some(1000),
+                0,
+                "a first try takes no notice of an older file",
+            ),
+            (700, Some(700), Some(1000), 700, "all of it arrived"),
+            (700, Some(400), Some(1000), 400, "the last pieces did not"),
+            (
+                1000,
+                Some(400),
+                Some(1000),
+                400,
+                "nothing was missing but what was on its way",
+            ),
+            (
+                400,
+                Some(700),
+                Some(1000),
+                400,
+                "somebody else wrote there as well",
+            ),
+            (700, None, Some(1000), 0, "the file is gone"),
+            (
+                700,
+                Some(700),
+                Some(500),
+                0,
+                "another file is at the source by now",
+            ),
+            (
+                400,
+                Some(700),
+                Some(500),
+                0,
+                "what is there would stand out behind it",
+            ),
+            (
+                700,
+                Some(700),
+                None,
+                700,
+                "a source that does not say how long it is",
+            ),
+        ] {
+            assert_eq!(goes_on_at(counted, arrived, source), from, "{why}");
+        }
+    }
 }

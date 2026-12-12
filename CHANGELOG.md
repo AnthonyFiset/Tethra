@@ -85,6 +85,8 @@
 - **Tunnels that start with a host** start once, with its first terminal, and stop with its last. Each further tab on the host tried to start them again.
 - **A tab can be closed while its program floods the screen** or does not read what was pasted into it.
 - **Fewer logins:** the commands the app runs on a host share one connection instead of logging in each time.
+- **A paused upload arrives whole:** "Resume" took the length of the file on this computer for what the host had. Nothing more was sent, and the part that was there was called complete. Uploads and downloads now go on behind what has arrived.
+- **Folders in the file browser:** one that was paused can be sent or fetched again from the list, which used to fail every time. An upload without a fault no longer ends with "1 of 3 failed".
 
 ### Tabs
 
