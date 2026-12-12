@@ -715,12 +715,22 @@ impl NativeTerminalManager {
     }
 
     /// Takes the settings as they are now, for the terminals there are and
-    /// for every one that is made after this. Settings with a palette that
-    /// cannot be read are refused, and nothing changes.
-    pub fn update_config(&self, config: NativeTerminalConfig) -> Result<(), String> {
+    /// for every one that is made after this. A palette that cannot be read is
+    /// refused and the one before it stays. The other settings hold all the
+    /// same: one of them says what programs may do with the clipboard.
+    pub fn update_config(&self, mut config: NativeTerminalConfig) -> Result<(), String> {
         let palette = config.palette.as_ref().map(NativePalette::resolve);
-        let palette = palette.transpose()?;
-        *self.config.lock() = Some(config.clone());
+        let (palette, taken) = match palette.transpose() {
+            Ok(palette) => (palette, Ok(())),
+            Err(error) => (None, Err(error)),
+        };
+        {
+            let mut current = self.config.lock();
+            if taken.is_err() {
+                config.palette = current.take().and_then(|before| before.palette);
+            }
+            *current = Some(config.clone());
+        }
         let sessions: Vec<Arc<SessionShared>> = self.sessions.lock().values().cloned().collect();
         let osc52 = Osc52Policy::from_pref(&config.osc52);
         for s in sessions {
@@ -743,7 +753,7 @@ impl NativeTerminalManager {
                 contained("apply config to one view", (), || v.apply_config(&config));
             }
         });
-        Ok(())
+        taken
     }
 
     /// Pastes `text`, or what is on the clipboard when `text` is empty.

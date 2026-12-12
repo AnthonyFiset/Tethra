@@ -2414,10 +2414,21 @@ mod probe {
             desk.manager
                 .create_session(late, 80, 24, background("#fafafa"));
             let after = [says(shown), says(late)];
+            // What else was set holds: programs may not use the clipboard now.
+            for id in [shown, late] {
+                desk.manager.feed_output(id, b"\x1b]52;c;c2VjcmV0\x07");
+            }
+            pump();
+            let copied = desk.clipboard.text.lock().unwrap().clone();
             self.check(
                 "palette/refused",
-                refused.is_err() && after == ["2222/3333/4444", "2222/3333/4444"],
-                format!("a color that is none: {refused:?}; then {after:?}"),
+                refused.is_err()
+                    && after == ["2222/3333/4444", "2222/3333/4444"]
+                    && copied.is_none(),
+                format!(
+                    "a color that is none: {refused:?}; then {after:?}; a program's copy with \
+                     the clipboard set to off left {copied:?} there"
+                ),
             );
 
             let odd = Desk::new();
