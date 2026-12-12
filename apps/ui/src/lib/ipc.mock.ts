@@ -1519,13 +1519,25 @@ export function onTerminalEvent(
   });
 }
 
-export function suppressPtyUserInput(_durationMs = 800): void {}
+// As in ipc.ts: while an insert is in flight, input that is not forced is
+// dropped.
+let ptyUserInputSuppressedUntil = 0;
+
+export function suppressPtyUserInput(durationMs = 800): void {
+  ptyUserInputSuppressedUntil = Math.max(
+    ptyUserInputSuppressedUntil,
+    Date.now() + durationMs,
+  );
+}
 
 export function sendTerminalInput(
   sessionId: string,
   data: Uint8Array,
-  _options?: { force?: boolean },
+  options?: { force?: boolean },
 ): Promise<void> {
+  if (!options?.force && Date.now() < ptyUserInputSuppressedUntil) {
+    return Promise.resolve();
+  }
   const text = new TextDecoder().decode(data);
   // Terminal data events carry base64 (matches the Tauri backend).
   emitTerminal(sessionId, {
