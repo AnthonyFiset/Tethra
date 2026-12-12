@@ -13,9 +13,9 @@
 #
 # CI (.github/workflows/ci.yml) runs these steps and has no check of its own:
 # its lint-test job has one `--step` line per step, and its macOS job runs
-# again the steps that reach code only macOS compiles and the one that needs
-# WebKit. To add a check, write its function here, give it a line in STEPS and
-# a line in lint-test.
+# again the steps that reach code only macOS compiles and those that need
+# WebKit or the Mac's sshd. To add a check, write its function here, give it a
+# line in STEPS and a line in lint-test.
 # apps/ui/tests/unit/ci-check.test.ts fails while the two lists differ.
 #
 # The checks that need a Docker daemon are not here: scripts/qa-terminal.sh.
@@ -43,6 +43,7 @@ STEPS=(
   "test-sync-server  tests of the sync server"
   "test-metal        tests of the native terminal engine"
   "test-shells       the shell hooks in real zsh and bash, on their own and in tmux"
+  "rig-qa            terminal tabs over ssh and tmux, against the Mac's own sshd"
   "core-no-tauri     core does not depend on the Tauri stack"
   "replay-ui         recorded sessions replayed into the UI in WebKit and Chrome"
 )
@@ -226,6 +227,16 @@ step_test_shells() {
   # No other step runs the hooks in a shell. Without the variable a machine
   # that lacks zsh, bash or tmux skips the tests that need it, and passes.
   TETHRA_REQUIRE_SHELLS=1 cargo test -p core --test shell_local --locked
+}
+
+step_rig_qa() {
+  if [[ "$(uname -s)" != Darwin ]]; then
+    echo "note: this host is not macOS, so no terminal tab was opened over ssh here:"
+    echo "      the hosts for it are made with the sshd of macOS (scripts/host-rig.sh)."
+    echo "      CI does it in its macos-terminal job."
+    return 0
+  fi
+  scripts/qa-rig.sh
 }
 
 step_core_no_tauri() {

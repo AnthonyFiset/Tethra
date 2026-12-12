@@ -17,7 +17,12 @@
 // prompt has taken is dropped; any other repaint needs "screen-text".
 
 const text = (value) => JSON.stringify(value);
-const decode = (b64) => Buffer.from(b64 ?? "", "base64").toString("latin1");
+// Bytes as a person reads them: as UTF-8 where they are that, else one by one.
+const decode = (b64) => {
+  const bytes = Buffer.from(b64 ?? "", "base64");
+  const read = bytes.toString("utf8");
+  return Buffer.from(read, "utf8").equals(bytes) ? read : bytes.toString("latin1");
+};
 
 const looks = (report, kinds) => report.snaps.filter((look) => kinds.includes(look.kind));
 const lastLook = (report) => report.snaps[report.snaps.length - 1];
@@ -121,11 +126,15 @@ function boxMirror(scenario, report) {
 // and changes of focus. An answer that hands over the clipboard is not one.
 const TERMINAL_REPORT = /^(?:\x1b\[[?>=]?[\d;]*\$?[cnRtyIO]|\x1bP[^\x1b]*\x1b\\|\x1b\](?:4|1\d);[^\x07\x1b]*(?:\x07|\x1b\\))+$/;
 
-/** What the UI sent to the shell while no key was pressed. */
+/** What the UI did to the session by itself: what it sent to the shell while no
+ * key was pressed, and what it wrote into the terminal. */
 function unaskedInput(report) {
-  return [...new Set(report.stray)]
-    .filter((sent) => !TERMINAL_REPORT.test(sent))
-    .map((sent) => `the UI sent ${text(sent)} to the shell, or wrote it to the terminal, with no key pressed`);
+  return [
+    ...[...new Set(report.stray)]
+      .filter((sent) => !TERMINAL_REPORT.test(sent))
+      .map((sent) => `the UI sent ${text(sent)} to the shell with no key pressed`),
+    ...[...new Set(report.drawn)].map((drawn) => `the UI wrote ${text(drawn)} into the terminal, which the shell did not print`),
+  ];
 }
 
 function keysSent(scenario, report) {
@@ -250,6 +259,16 @@ function expectedBlocks(scenario) {
   return scenario.expect.blocks ?? scenario.expect.commands;
 }
 
+/**
+ * Whether a header's label is the command's own. The whole text is; so is the
+ * start of a long one that ends in an ellipsis, which is how the app shows a
+ * text that does not fit (apps/ui/src/terminal/pure/displaySafe.ts). A label
+ * that was cut although it is shorter than LABEL_ROOM is not.
+ */
+const LABEL_ROOM = 100;
+const labels = (label, command) =>
+  label === command || (label.endsWith("\u2026") && [...label].length >= LABEL_ROOM && command.startsWith(label.slice(0, -1)));
+
 function headersMatch(scenario, report) {
   const reasons = [];
   const look = lastLook(report);
@@ -290,7 +309,7 @@ function headersMatch(scenario, report) {
     .sort((a, b) => a.rows[0] - b.rows[0]);
   const got = headers.map((header) => (header.label ?? "").trim());
   const wantLabels = expected.map((item) => item.label);
-  if (text(got) !== text(wantLabels)) {
+  if (got.length !== wantLabels.length || !got.every((label, index) => labels(label, wantLabels[index]))) {
     reasons.push(`headers on screen are ${text(got)}, the commands on screen are ${text(wantLabels)}`);
   } else {
     expected.forEach((item, index) => {
@@ -382,6 +401,7 @@ function tuiOwnsScreen(_scenario, report) {
 function audit(report, kinds) {
   const reasons = [];
   const judged = looks(report, kinds);
+  let seen = 0;
   for (const look of judged) {
     const pending = look.state.model?.pending;
     if (typeof pending === "number" && pending !== 0) {
@@ -389,6 +409,7 @@ function audit(report, kinds) {
     }
     const finished = look.state.blocks.filter((block) => block.kind !== "active" && block.promptLine >= 0);
     const live = livePrompts(look);
+    seen += finished.length + live.length;
     let previous = -1;
     for (const block of finished) {
       if (block.promptLine <= previous) {
@@ -418,6 +439,7 @@ function audit(report, kinds) {
     }
   }
   if (judged.length === 0) reasons.push("no look was taken");
+  else if (seen === 0) reasons.push("no look shows a prompt of the recording or a block of the model");
   return reasons.slice(0, 4);
 }
 

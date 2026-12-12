@@ -7,11 +7,19 @@
 //   reports   what the page script "returns", one per replay; the last repeats
 //   silentAt  a command it leaves without an answer, and everything after it
 //   pidFile   where it writes its process id
+//   leaves    for how many seconds a program goes on that it starts and that has
+//             its stderr, as the updater of Google Chrome does; the id of that
+//             program is written to <pidFile>.left
 
+import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream, writeFileSync } from "node:fs";
 
-const { reports, silentAt = null, pidFile = null } = JSON.parse(process.env.FAKE_CHROME);
+const { reports, silentAt = null, pidFile = null, leaves = 0 } = JSON.parse(process.env.FAKE_CHROME);
 if (pidFile) writeFileSync(pidFile, String(process.pid));
+if (leaves > 0) {
+  const left = spawn("sleep", [String(leaves)], { detached: true, stdio: ["ignore", "ignore", "inherit"] });
+  writeFileSync(`${pidFile}.left`, String(left.pid));
+}
 
 const answers = createWriteStream("", { fd: 4 });
 const say = (message) => answers.write(`${JSON.stringify(message)}\0`);
