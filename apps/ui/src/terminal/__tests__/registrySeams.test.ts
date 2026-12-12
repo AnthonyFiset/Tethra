@@ -213,6 +213,7 @@ test("registry.ts still exports every name other modules import from it", () => 
     "writeTerminal",
     "writeTerminalMessage",
     "xtermEngineAdapter",
+    "zoomTerminal",
   ];
   const actual = new Set(Object.keys(registry));
   assert.deepEqual(

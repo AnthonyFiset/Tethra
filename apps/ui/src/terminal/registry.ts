@@ -735,6 +735,8 @@ export async function pasteTerminalText(
   return result === "sent";
 }
 
+export { zoomTerminal } from "./zoom";
+
 /** A setting has changed and the terminals do not show it yet. */
 let prefsDue = false;
 

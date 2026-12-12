@@ -21,7 +21,7 @@ import {
   type PrefName,
 } from "../../lib/prefs";
 import { initNativeMetalSupport } from "../nativeMetal";
-import { applyTerminalPrefs, createTerminal, disposeTerminal } from "../registry";
+import { applyTerminalPrefs, createTerminal, disposeTerminal, zoomTerminal } from "../registry";
 
 // With the native engine present, each application of the settings leaves one
 // configuration behind in the mock backend. That is how they are counted.
@@ -131,40 +131,22 @@ test("a caller that applies its change itself does not have it applied twice", a
   assert.equal(twice, 1);
 });
 
-test("the zoom keys change the size of every open terminal, once per key press", async (t) => {
+test("a zoom step changes the size of every open terminal, and is applied once", async (t) => {
   const terminals = [open(t), open(t)];
-  const core = (
-    terminals[0] as unknown as {
-      _core?: { _customKeyEventHandler?: (event: KeyboardEvent) => boolean };
-    }
-  )._core;
-  const handle = core?._customKeyEventHandler;
-  assert.ok(handle, "xterm keeps the custom key handler in _core");
-  const press = (key: string): Promise<number> =>
-    applications(() => {
-      for (const type of ["keydown", "keypress", "keyup"]) {
-        const event = {
-          type,
-          key,
-          metaKey: true,
-          ctrlKey: false,
-          altKey: false,
-          shiftKey: false,
-          preventDefault: () => undefined,
-        } as unknown as KeyboardEvent;
-        assert.equal(handle(event), false, "the key is not for the program");
-      }
-    });
+  // The step is for the window in use.
+  const page = globalThis as { document?: unknown };
+  page.document = { hasFocus: () => true };
+  t.after(() => delete page.document);
 
   const sizes: unknown[] = [];
-  for (const key of ["=", "+", "-", "0"]) {
-    assert.equal(await press(key), 1, key);
+  for (const step of [1, -1, 0] as const) {
+    assert.equal(await applications(() => zoomTerminal(step)), step === 0 ? 0 : 1, String(step));
     sizes.push(terminals.map(({ options }) => options.fontSize));
   }
+  // The last one is already the standard size.
   assert.deepEqual(sizes, [
     [13.5, 13.5],
-    [14.5, 14.5],
-    [13.5, 13.5],
+    [12.5, 12.5],
     [12.5, 12.5],
   ]);
 });
