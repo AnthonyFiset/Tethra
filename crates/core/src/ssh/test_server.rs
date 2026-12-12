@@ -22,7 +22,7 @@ use rand::RngCore;
 use russh::keys::PrivateKey;
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Server, Session};
-use russh::{Channel, ChannelId, ChannelOpenFailure, Pty};
+use russh::{Channel, ChannelId, ChannelOpenFailure, ChannelWriteHalf, Pty};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, oneshot};
 
@@ -230,8 +230,8 @@ impl Server for Factory {
 }
 
 enum Kind {
-    /// Opened, nothing asked of it yet.
-    Fresh,
+    /// Opened, nothing asked of it yet. Holds the end a command will print to.
+    Fresh(ChannelWriteHalf<Msg>),
     /// Asked for a terminal: echoes its input.
     Terminal,
     /// Runs a command; dropping the sender stops it.
@@ -277,7 +277,8 @@ impl Handler for Connection {
             hold.notified().await;
         }
         self.seen.channels.fetch_add(1, Ordering::SeqCst);
-        self.channels.insert(channel.id(), Kind::Fresh);
+        let (_input, output) = channel.split();
+        self.channels.insert(output.id(), Kind::Fresh(output));
         reply.accept().await;
         Ok(())
     }
@@ -320,22 +321,33 @@ impl Handler for Connection {
         }
 
         let (stop, stopped) = oneshot::channel();
-        self.channels.insert(channel, Kind::Command { _stop: stop });
+        let kind = Kind::Command { _stop: stop };
+        let Some(Kind::Fresh(output)) = self.channels.insert(channel, kind) else {
+            return Ok(());
+        };
         let handle = session.handle();
         let seen = Arc::clone(&self.seen);
         tokio::spawn(async move {
-            let run = tokio::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(&command)
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output();
+            let run = async {
+                let mut command = tokio::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(&command)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()?;
+                let stdout = command.stdout.take().expect("a pipe was asked for");
+                let stderr = command.stderr.take().expect("a pipe was asked for");
+                // What the command prints is passed on as it prints it and no
+                // faster than the client takes it, as by any SSH server.
+                let _ = tokio::join!(output.data(stdout), output.extended_data(1, stderr));
+                command.wait().await
+            };
             tokio::select! {
-                output = run => {
-                    let Ok(output) = output else { return };
-                    let _ = handle.data(channel, output.stdout).await;
-                    let _ = handle.extended_data(channel, 1, output.stderr).await;
-                    let code = output.status.code().unwrap_or(255);
+                status = run => {
+                    let Ok(status) = status else { return };
+                    let code = status.code().unwrap_or(255);
                     let _ = handle.exit_status_request(channel, code as u32).await;
                     let _ = handle.eof(channel).await;
                     let _ = handle.close(channel).await;
