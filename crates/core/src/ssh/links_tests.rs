@@ -104,7 +104,8 @@ async fn a_host_that_allows_one_channel_is_asked_on_another_connection() {
 
     assert_eq!(server.seen().logins(), 2);
     assert_eq!(server.seen().refused_channels(), 1);
-    manager.drain_pool(None).await;
+    server.hang_up(1).await;
+    connections_settle_at(&server, 1).await;
     assert_eq!(ask(&manager, host_id, "echo asked").await, "asked\n");
     assert_eq!(server.seen().logins(), 3);
     assert_eq!(server.seen().refused_channels(), 1);
@@ -696,8 +697,9 @@ async fn no_connection_outlives_the_lock() {
     assert_eq!(server.seen().connections(), 2);
 
     manager.set_locked(true);
-    manager.drain_pool(None).await;
     pty.handle.close().await.expect("close");
+    connections_settle_at(&server, 1).await;
+    manager.drain_pool(None).await;
 
     all_connections_end(&server).await;
     manager.set_locked(false);
