@@ -173,7 +173,12 @@ import {
   workspaceRecord,
   writeRecord,
 } from "./sessions/workspaceRecord";
-import { KEPT_ROWS_MAX, seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
+import {
+  KEPT_ROWS_MAX,
+  seedAfterReattach,
+  showDirectory,
+  type ReattachSeeding,
+} from "./sessions/reattach";
 import { type MissedOutput, type Reconnecting, reconnectInPlace } from "./sessions/reconnect";
 import {
   type NewPane,
@@ -990,6 +995,8 @@ function Workspace({
       const { cols, rows } = sizes[paneId] ?? readLastPtySize();
       getTerminalInstance(sessionId)?.resize(cols, rows);
       seedSoon(sessionId);
+      // Where it was: the shell says it again with its next prompt.
+      if (pane.startIn) showDirectory(sessionId, pane.startIn);
       drawAgain.push(() => {
         void redrawTerminal(sessionId, cols, rows)
           .catch(() => undefined)

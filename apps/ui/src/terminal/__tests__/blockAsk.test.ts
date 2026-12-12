@@ -107,7 +107,7 @@ const ran = (command: string): string => mark(`C;cmdline_url=${encodeURIComponen
 const ended = mark("D;0") + mark("A;v=2;sh=zsh") + "~/proj\r\n> " + mark("B");
 
 /** A tab on a session whose prompt of two rows has `typed` behind it. */
-async function attached(t: TestContext, typed: string): Promise<MarkedReplay> {
+async function attached(t: TestContext, typed: string, seeded = true): Promise<MarkedReplay> {
   const replay = await openMarkedReplay(
     { shell: "zsh", cols: 80, rows: 24, key: K, steps: [] },
     `found-${++sessions}`,
@@ -115,7 +115,7 @@ async function attached(t: TestContext, typed: string): Promise<MarkedReplay> {
   );
   t.after(() => replay.close());
   await replay.feed(`$ old\r\nrun 1\r\n~/proj\r\n> ${typed}`);
-  seedPromptState(replay.sessionId, { state: "prompt" });
+  if (seeded) seedPromptState(replay.sessionId, { state: "prompt" });
   return replay;
 }
 /** zsh draws its prompt again: from its first row on, with the one mark. */
@@ -179,6 +179,19 @@ test("a new prompt of an old hook is not taken for the one that is asked for", a
     assert.equal(shellWasLeft(replay.sessionId), true, "it waits for a command, and ^D ends it");
     assert.notEqual(readActiveShellInputLine(replay.sessionId), "$ ");
   }
+});
+
+test("a shell that is older than its page is at a prompt when it signs the end of one", async (t) => {
+  // A local tab: there is no host to ask. Its size has changed, so zsh has
+  // drawn its prompt again, and without the start that a new one has.
+  const replay = await attached(t, "echo half", false);
+  await replay.feed(again("echo half"));
+  assert.equal(readActiveShellInputLine(replay.sessionId), "echo half");
+  assert.deepEqual(replacedRows(replay.sessionId), [["live", 3, 3]]);
+
+  const unsigned = await attached(t, "ls", false);
+  await unsigned.feed(`\r\x1b[A\x1b[J~/proj\r\n> ${mark("B", null)}ls`);
+  assert.equal(readActiveShellInputLine(unsigned.sessionId), null, "any program can print that");
 });
 
 test("without the key in its report the first command has no header", async (t) => {

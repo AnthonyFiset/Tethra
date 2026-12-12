@@ -2557,9 +2557,14 @@ function applyPhase(
   item: PendingPhase,
 ): void {
   // A prompt that was found is drawn again without its start each time: for
-  // the next size of the window, or by the shell itself.
+  // the next size of the window, or by the shell itself. With its key as the
+  // first mark there is, it is the prompt of a shell that is older than this
+  // page or this window.
   const attached =
-    isAsked(sessionId) || tracker.seed?.state === "prompt" || tracker.live?.found === true;
+    isAsked(sessionId) ||
+    tracker.seed?.state === "prompt" ||
+    tracker.live?.found === true ||
+    (!tracker.marksSeen && isVersion2(item.integration));
   // The first real mark replaces whatever the app assumed about the pane.
   tracker.seed = null;
   tracker.marksSeen = true;

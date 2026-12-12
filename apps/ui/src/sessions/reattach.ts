@@ -137,7 +137,7 @@ export function seedAfterReattach(
 }
 
 /** Shows where the pane is. The shell has not signed it, so nothing is done there (`actionCwd`). */
-function showDirectory(sessionId: string, path: string): void {
+export function showDirectory(sessionId: string, path: string): void {
   deliverPlace(sessionId, { kind: "cwd", host: "", path, verified: false });
 }
 
