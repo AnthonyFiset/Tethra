@@ -116,7 +116,8 @@ test("a session is ended on a host in two places, and both forget it only when t
 });
 
 test("a session that the user was not asked about ends only if its host sees nothing in it", () => {
-  const end = app.slice(app.indexOf("    endShell: (pane, onlyIdle)"));
+  assert.match(app, /endShell: \(pane, onlyIdle\) => ports\.current!\.endShell\(pane, onlyIdle\),/);
+  const end = app.slice(app.indexOf("    endShell: (pane, onlyIdle) => {"));
   const text = end.slice(0, end.indexOf("\n    },\n"));
   assert.match(text, /onlyIdle\s*\? endIdleMuxSession\([\s\S]*: endHostSession\(/);
   assert.match(text, /if \(ended\) forgetKnown\(muxName\);\s*else \{[\s\S]*Session kept on/, "and it says so");

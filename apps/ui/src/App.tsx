@@ -424,7 +424,7 @@ function Workspace({
         forget: (pane) => ports.current!.forget(pane),
         over: (pane) => ports.current!.over(pane),
         close: (kind, sessionId) => ports.current!.close(kind, sessionId),
-        endShell: (pane) => ports.current!.endShell(pane),
+        endShell: (pane, onlyIdle) => ports.current!.endShell(pane, onlyIdle),
         shellOver: (pane) => ports.current!.shellOver?.(pane),
         runs: seemsToRun,
         hidden: (pane) => ports.current!.hidden?.(pane),
