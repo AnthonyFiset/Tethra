@@ -24,8 +24,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use platform::PtyEnd;
 use ssh_client_core::terminal::{
-    AttentionKind, AttentionParser, KeyCutter, MarkKey, Segment, ShellMark, ShellMarkParser,
-    segment,
+    AttentionKind, AttentionParser, KeyCutter, MarkKey, Segment, SessionSecret, ShellMark,
+    ShellMarkParser, segment,
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use terminal_metal::NativeTerminalManager;
@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use self::flow::{Flow, Registration};
 use crate::terminal_event::{TerminalEnd, TerminalEvent, TerminalEventEnvelope};
-use crate::{AgentAttentionState, AppState, LocalSessions, Sessions, parse_uuid};
+use crate::{AgentAttentionState, AppState, LocalSessions, Sessions, parse_uuid, shell_line};
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(6);
 const MAX_CHUNK: usize = 64 * 1024;
@@ -51,11 +51,12 @@ fn encode_b64(data: &[u8]) -> String {
 /// Forwards one session's output until it ends, and then says why it did:
 /// that is what `end` is for.
 ///
-/// `mark_key` is the key this session's shell integration was given, if it
-/// was given one. Marks that carry it are trusted; without a key every mark
+/// `secret` is what this session's shell integration was given, if it was
+/// given one. Marks that carry its key are trusted; without a key every mark
 /// gets the legacy treatment (see [`ShellMarkParser`]). The key itself goes no
 /// further than this: neither the UI nor the native engine gets it, in the
-/// output or in an event (see [`KeyCutter`]).
+/// output or in an event (see [`KeyCutter`]). Its token can be used through
+/// [`shell_line`] for as long as the session lasts.
 ///
 /// The session can be acknowledged as soon as this returns, before the future
 /// it returns has run.
@@ -63,15 +64,17 @@ pub fn forward_output(
     session_id: Uuid,
     receiver: mpsc::Receiver<Bytes>,
     end: Option<oneshot::Receiver<PtyEnd>>,
-    mark_key: Option<MarkKey>,
+    secret: Option<SessionSecret>,
     app: AppHandle,
     native: Arc<NativeTerminalManager>,
 ) -> impl Future<Output = ()> + Send {
+    let mark_key = secret.as_ref().map(|secret| secret.mark_key().clone());
     let sink = AppSink {
         app,
         native,
         session: session_id,
         session_id: session_id.to_string(),
+        line: secret.map(|secret| shell_line::Registration::new(session_id, secret)),
     };
     forward(session_id, receiver, end, mark_key, sink)
 }
@@ -168,6 +171,8 @@ struct AppSink {
     native: Arc<NativeTerminalManager>,
     session: Uuid,
     session_id: String,
+    /// The line at the shell's prompt, if the app can ask the shell about it.
+    line: Option<shell_line::Registration>,
 }
 
 impl Sink for AppSink {
@@ -184,6 +189,10 @@ impl Sink for AppSink {
     }
 
     fn emit(&mut self, event: TerminalEvent) {
+        // First: the UI may ask the shell something because of it.
+        if let Some(line) = &self.line {
+            line.heard(&event);
+        }
         let _ = self.app.emit(
             "terminal-event",
             TerminalEventEnvelope {

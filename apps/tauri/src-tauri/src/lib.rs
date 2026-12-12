@@ -46,6 +46,7 @@ mod pty_input;
 mod session_cmds;
 mod sftp;
 mod shell_integration;
+mod shell_line;
 mod sync;
 mod terminal_event;
 mod tunnel;
@@ -1149,6 +1150,7 @@ async fn open_terminal(
     mux_session: Option<String>,
     native_engine: Option<bool>,
     native_config: Option<terminal_metal::NativeTerminalConfig>,
+    prompt_row: Option<bool>,
     session_id: Option<String>,
 ) -> Result<OpenTerminalResultDto, String> {
     let mux_session = match mux_session.as_deref().map(str::trim) {
@@ -1183,7 +1185,12 @@ async fn open_terminal(
     let session_id = claimed.get();
     let opened = state
         .manager
-        .open_pty_named(host_id, PtySize::new(cols, rows), mux_session.as_deref())
+        .open_pty_spaced(
+            host_id,
+            PtySize::new(cols, rows),
+            mux_session.as_deref(),
+            prompt_row.unwrap_or(false),
+        )
         .await
         .map_err(redacted_error)?;
 
@@ -1219,13 +1226,14 @@ async fn open_terminal(
             .native_terminal
             .set_multiplexed(session_id, mux_session.is_some());
     }
-    let (mark_key, output) =
-        session_cmds::mark_key(side, mux_session.as_deref(), opened.secret, opened.output).await;
+    let (secret, output) =
+        session_cmds::shell_secret(side, mux_session.as_deref(), opened.secret, opened.output)
+            .await;
     let pump = output_pump::forward_output(
         session_id,
         output,
         Some(opened.end),
-        mark_key,
+        secret,
         app.clone(),
         Arc::clone(&state.native_terminal),
     );
@@ -1307,7 +1315,7 @@ async fn open_local_terminal(
         session_id,
         receiver,
         end,
-        secret.map(|secret| secret.mark_key().clone()),
+        secret,
         app,
         Arc::clone(&state.native_terminal),
     );
@@ -1740,6 +1748,7 @@ pub fn run() {
             open_terminal,
             open_local_terminal,
             terminal_input,
+            shell_line::complete_line,
             resize_terminal,
             close_terminal,
             native_terminal::native_terminal_available,

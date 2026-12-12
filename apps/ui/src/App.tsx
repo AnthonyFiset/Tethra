@@ -267,6 +267,8 @@ const LOCAL_COLOR = "#8B8B8B";
 
 /** How long "Load missed output" is offered, counted while the terminal is seen. */
 const MISSED_OFFER_MS = 5 * 60_000;
+/** And one that only says what has happened. */
+const NEW_SHELL_NOTICE_MS = 12_000;
 
 /**
  * A tmux session of its own for a new terminal on a host: the shell lives
@@ -1423,13 +1425,24 @@ function Workspace({
     if (drawerOpen) flushSync(() => setDrawerOpen(false));
   }
 
+  /**
+   * The terminal that a command or a key acts on. Not one that a page or a
+   * dialog hides: what was pasted there, cleared or run, nobody would see. Nor
+   * one under the drawer, for whatever leaves that open (`staysOpen`).
+   */
+  function terminalInView(staysOpen: boolean): PaneView | undefined {
+    const pane = status.unlocked ? currentPane() : undefined;
+    if (!pane || pane.kind === "sftp") return undefined;
+    const hidden = !panesVisible || pageDialogOpen || (drawerOpen && staysOpen);
+    return hidden ? undefined : pane;
+  }
+
   function handleMenuCommand(commandId: string): void {
     if (!status.unlocked && !worksWhileLocked(commandId)) return;
     if (!staysInDrawer(commandId)) setDrawerOpen(false);
     // Behind the lock screen no session is the one the user works in.
     const active = status.unlocked ? currentPane() : undefined;
-    const terminalActive =
-      active && (active.kind === "terminal" || active.kind === "local");
+    const terminal = terminalInView(staysInDrawer(commandId));
 
     switch (commandId) {
       case "app.settings":
@@ -1504,12 +1517,12 @@ function Workspace({
           }
         }
         const domSelection = window.getSelection()?.toString() ?? "";
-        if (domSelection && (!terminalActive || dialogSelection())) {
+        if (domSelection && (!terminal || dialogSelection())) {
           void writeClipboardText(domSelection);
           break;
         }
-        if (terminalActive && active) {
-          const { sessionId } = active;
+        if (terminal) {
+          const { sessionId } = terminal;
           // What Cmd+C does, also when the menu takes the keys first.
           if (hasChoice(sessionId) && !domSelection && !getTerminalSelectionForCopy(sessionId)) {
             void copyChosen(sessionId, "copyBlock");
@@ -1538,10 +1551,10 @@ function Workspace({
           });
           break;
         }
-        if (terminalActive && active) {
+        if (terminal) {
           void readClipboardText().then((text) => {
             if (!text) return;
-            pasteIntoTerminal(active.sessionId, text);
+            pasteIntoTerminal(terminal.sessionId, text);
           });
         }
         break;
@@ -1563,7 +1576,7 @@ function Workspace({
           window.getSelection()?.selectAllChildren(dialog);
           break;
         }
-        if (terminalActive && active) selectAllInTerminal(active.sessionId);
+        if (terminal) selectAllInTerminal(terminal.sessionId);
         break;
       }
       case "view.toggle_sidebar":
@@ -1591,21 +1604,21 @@ function Workspace({
         zoomTerminal(0);
         break;
       case "terminal.clear":
-        if (terminalActive && active) clearTerminal(active.sessionId);
+        if (terminal) clearTerminal(terminal.sessionId);
         break;
       case "terminal.find":
         leaveDrawer();
-        if (terminalActive && active) setFindSessionId(active.sessionId);
+        if (terminal) setFindSessionId(terminal.sessionId);
         break;
       case "terminal.reset":
-        if (terminalActive && active) resetTerminal(active.sessionId);
+        if (terminal) resetTerminal(terminal.sessionId);
         break;
       case "terminal.assist":
         leaveDrawer();
-        if (terminalActive) setAssistOpen(true);
+        if (terminal) setAssistOpen(true);
         break;
       case "terminal.rerun_last":
-        if (terminalActive && active) void rerunLastBlock(active.sessionId);
+        if (terminal) void rerunLastBlock(terminal.sessionId);
         break;
       case "go.palette":
         setPaletteOpen(true);
@@ -1895,7 +1908,10 @@ function Workspace({
           size,
           deliver,
           isLive: () => isLive(sessionId),
-          onNewShell: () => shellsSince.current.set(sessionId, Date.now()),
+          onNewShell: (inView) => {
+            shellsSince.current.set(sessionId, Date.now());
+            if (!inView) sayNewShell(sessionId);
+          },
           onMissed: (missed) => offerMissedOutput(sessionId, missed),
           onSettled: () => reconnects.current.delete(sessionId),
         }),
@@ -1917,6 +1933,17 @@ function Workspace({
       reattachSeeds.current.set(sessionId, seeding);
     }
     void attachOutput(sessionId, pane.projectId);
+  }
+
+  /** Says what its divider says, where tmux has drawn a new screen over that. */
+  function sayNewShell(sessionId: string): void {
+    pushNotice({
+      sessionId,
+      key: "new-shell",
+      tone: "info",
+      text: "The session was gone from the host. This is a new shell. The earlier output is above.",
+      ttlMs: NEW_SHELL_NOTICE_MS,
+    });
   }
 
   /** Says above the terminal what its divider says, and offers to make up for it. */
@@ -2761,8 +2788,10 @@ function Workspace({
   }
 
   function handleAppKey(event: KeyboardEvent): void {
-    const pane = currentPane();
-    const terminal = pane && pane.kind !== "sftp" ? pane : undefined;
+    // What opens a field of its own closes the drawer first. All else acts on
+    // what is in view now.
+    const terminal = terminalInView(false);
+    const inView = terminalInView(true);
     if (event.key === "Escape" && assistOpen) {
       event.preventDefault();
       setAssistOpen(false);
@@ -2823,25 +2852,24 @@ function Workspace({
       }
     }
     if (event.key.toLowerCase() === "c") {
-      const inTerminal = terminal && !isEditableField(document.activeElement);
+      const selected = dialogSelection();
       // macOS: ⌘C. Win/Linux: Ctrl+Shift+C (plain Ctrl+C sends SIGINT).
       const wantCopy = isMac ? !event.shiftKey : event.shiftKey;
-      if (inTerminal && wantCopy) {
+      if ((selected || inView) && !isEditableField(document.activeElement) && wantCopy) {
         event.preventDefault();
-        const selected = dialogSelection();
         if (selected) void writeClipboardText(selected);
-        else void copyTerminalSelection(terminal.sessionId);
+        else if (inView) void copyTerminalSelection(inView.sessionId);
         return;
       }
     }
     if (event.key.toLowerCase() === "v") {
-      const inTerminal = terminal && !isEditableField(document.activeElement);
+      const inTerminal = inView && !isEditableField(document.activeElement);
       // macOS: ⌘V. Win/Linux: Ctrl+Shift+V (plain Ctrl+V stays with shell/agent).
       const wantPaste = isMac ? !event.shiftKey : event.shiftKey;
       if (inTerminal && wantPaste) {
         event.preventDefault();
         void readClipboardText().then((text) => {
-          if (text) pasteIntoTerminal(terminal.sessionId, text);
+          if (text) pasteIntoTerminal(inView.sessionId, text);
         });
         return;
       }
@@ -2849,7 +2877,7 @@ function Workspace({
     if (event.key.toLowerCase() === "k") {
       event.preventDefault();
       if (event.shiftKey) {
-        if (terminal) clearTerminal(terminal.sessionId);
+        if (inView) clearTerminal(inView.sessionId);
       } else {
         setPaletteOpen(true);
       }

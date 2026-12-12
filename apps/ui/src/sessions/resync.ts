@@ -30,6 +30,8 @@ export interface ResyncInput {
   is: PaneActivity;
   /** Another shell answers: the session that the pane had is gone. */
   newShell: boolean;
+  /** Its host has no tmux. Nobody draws a screen: it writes from the cursor on. */
+  undrawn?: boolean;
   /** The terminal has another size than the one that `now` is drawn for. */
   resized: boolean;
   /** The first mark of the shell that came with the new screen. */
@@ -40,7 +42,12 @@ export interface ResyncPlan {
   /** Rows that leave the top of the screen before the new one is drawn. */
   scroll: number;
   /** The line that stands between the two screens. */
-  divider: "missed" | "newShell" | null;
+  divider: "missed" | "newShell" | "noTmux" | null;
+  /**
+   * The row of that line, where the old screen stays in view above it. Without
+   * one the line leaves with the old screen, because a whole one is drawn next.
+   */
+  row?: number;
   /**
    * The old prompt or command is over, and nobody has seen its end. Where the
    * blocks are told: `above` the new screen, on a `row` of it that comes
@@ -145,6 +152,14 @@ export function planResync(input: ResyncInput): ResyncPlan {
     next: null,
     ...plan,
   });
+  if (newShell && input.undrawn) {
+    // What was on the screen can stay there. The line takes the first free row,
+    // and the shell needs one below it.
+    const filled = filledRows(before);
+    const scroll = Math.max(0, filled - (before.rows.length - 2));
+    const row = Math.max(0, filled - scroll);
+    return { scroll, divider: "noTmux", row, end: { at: "row", row }, next: null };
+  }
   if (newShell) return divided("newShell", { end: { at: "above" } });
 
   if (was === "tui" && is === "tui") {
@@ -194,18 +209,23 @@ export function planResync(input: ResyncInput): ResyncPlan {
 
 /** The one line between the old screen and the new one, for `cols` columns. */
 export function dividerText(
-  kind: "missed" | "newShell",
+  kind: NonNullable<ResyncPlan["divider"]>,
   { cols, at }: { cols: number; at: Date },
 ): string {
-  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const lines =
-    kind === "missed"
-      ? [`Reconnected ${time}. Output may be missing here.`, "Output may be missing here."]
-      : [
-          `Reconnected ${time}. The session was gone from the host. This is a new shell.`,
-          "The session was gone. This is a new shell.",
-          "This is a new shell.",
-        ];
+  const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const lines = {
+    missed: [`Reconnected ${time}. Output may be missing here.`, "Output may be missing here."],
+    newShell: [
+      `Reconnected ${time}. The session was gone from the host. This is a new shell.`,
+      "The session was gone. This is a new shell.",
+      "This is a new shell.",
+    ],
+    noTmux: [
+      `Reconnected ${time}. This is a new shell: without tmux the host keeps no session.`,
+      "This is a new shell: the host has no tmux.",
+      "This is a new shell.",
+    ],
+  }[kind];
   // The last column stays free: a line that fills the row would wrap.
   const text = lines.find((line) => line.length < cols) ?? lines[lines.length - 1];
   return text.slice(0, Math.max(0, cols - 1));

@@ -253,7 +253,8 @@ const CHECKS = [
         { id: tab, text },
       );
       expect("chrome over vim", seen.inside, { overlay: 0 });
-      expect("the screen after vim", seen.after, [...seen.before.slice(0, -1), "~ % vim -u NONE -n note.txt", "~ %"]);
+      // The empty row is the one that stands between any two commands.
+      expect("the screen after vim", seen.after, [...seen.before.slice(0, -1), "~ % vim -u NONE -n note.txt", "", "~ %"]);
       expect("the state after vim", [seen.screenApp, seen.overlay], [false, true]);
       expect("the file", readFileSync(note, "utf8"), `${text}\n`);
     },

@@ -1,6 +1,6 @@
 //! The empty row that the hooks leave between a command and the next prompt.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::support::{Lab, Place, Setup, Shell, show};
 
@@ -170,9 +170,11 @@ PROMPT='$('starship' prompt --status=\"$?\")'
         "PS1=$'\\nbp\\\\$ '\n",
         "PROMPT_COMMAND='echo'\n",
         "PROMPT_COMMAND='history -a; echo \"\"'\n",
+        "PROMPT_COMMAND='[ -n \"$HOME\" ] && printf \"\\n\"'\n",
         "above() { local x; echo; }; PROMPT_COMMAND=above\n",
         "PROMPT_COMMAND='PS1=\"\\nbp\\\\$ \"'\n",
         "PROMPT_COMMAND='echo text >/dev/null'\n",
+        "PROMPT_COMMAND='printf \"\"; echo -n'\n",
     ];
     for (shell, prompts) in [(Shell::Zsh, &zsh[..]), (Shell::Bash, &bash[..])] {
         for &rc in prompts {
@@ -187,6 +189,34 @@ PROMPT='$('starship' prompt --status=\"$?\")'
             let rows = empty_rows(&mut lab);
             assert_eq!(rows, 1, "{shell:?}: {rc}\n{}", lab.screen().join("\n"));
         }
+    }
+}
+
+/// The functions that make a prompt can be long: the one of git has twelve
+/// thousand characters. To read them must not keep the user waiting.
+#[test]
+fn a_long_prompt_function_costs_no_time() {
+    let mut rc = String::from("above() {\n local x\n");
+    for number in 0..120 {
+        rc.push_str(&format!(
+            " if [ \"$x\" = \"value {number}\" ]; then x=\"${{x//a/b}}\"; local y{number}=$(true); fi\n"
+        ));
+    }
+    rc.push_str(" echo\n}\n");
+    for (shell, name) in [
+        (Shell::Zsh, "precmd_functions+=(above)\n"),
+        (Shell::Bash, "PROMPT_COMMAND=above\n"),
+    ] {
+        let Some(mut lab) = Lab::open(Setup {
+            rc: Box::leak(format!("{rc}{name}").into_boxed_str()),
+            ..Setup::new(shell, Place::Tmux)
+        }) else {
+            continue;
+        };
+        let start = Instant::now();
+        lab.run_line("true");
+        assert!(start.elapsed() < Duration::from_secs(5), "{shell:?}");
+        assert_eq!(empty_rows(&mut lab), 1, "{shell:?}");
     }
 }
 

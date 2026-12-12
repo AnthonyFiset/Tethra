@@ -530,6 +530,7 @@ export function openTerminal(
     muxSession: muxSession ?? null,
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
+    promptRow: getPromptRow(),
   });
 }
 
@@ -728,6 +729,17 @@ export function sendTerminalInput(
     }
   });
   return next;
+}
+
+/**
+ * Asks the shell of a session to complete the line at its prompt as Tab does,
+ * or, with `choice`, to put that candidate of its last answer on the line (1 is
+ * the first). The answer comes as the event `lineReport`, `C;…`. False: the
+ * shell cannot be asked, or not at this moment. Then nothing was typed, and Tab
+ * is the key to send.
+ */
+export function completeLine(sessionId: string, choice?: number): Promise<boolean> {
+  return invoke<boolean>("complete_line", { sessionId, choice: choice ?? null });
 }
 
 export function resizeTerminal(
@@ -1183,6 +1195,7 @@ export function reopenTerminal(
     muxSession,
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
+    promptRow: getPromptRow(),
     sessionId,
   });
 }

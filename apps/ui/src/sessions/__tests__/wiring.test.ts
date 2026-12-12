@@ -68,6 +68,34 @@ test("Close Tab ends no shell that a dialog or another page hides", () => {
   assert.match(close, /if \(active && panesVisible && !dialogOpen\) closePane\(active\.id\);/);
 });
 
+test("a command or a key reaches no terminal that a page, a dialog or the drawer hides", () => {
+  const inView = body("terminalInView");
+  assert.match(inView, /status\.unlocked \? currentPane\(\) : undefined/);
+  assert.match(inView, /!panesVisible \|\| pageDialogOpen \|\| \(drawerOpen && staysOpen\)/);
+  const menu = body("handleMenuCommand");
+  assert.match(menu, /const terminal = terminalInView\(staysInDrawer\(commandId\)\);/);
+  const keys = body("handleAppKey");
+  assert.match(keys, /const terminal = terminalInView\(false\);\n\s*const inView = terminalInView\(true\);/);
+  assert.doesNotMatch(keys, /currentPane\(/);
+  // Everything that writes into a terminal, changes it or runs something there.
+  const acts =
+    /\b(pasteIntoTerminal|selectAllInTerminal|clearTerminal|resetTerminal|rerunLastBlock|setFindSessionId)\(([\w.]+)/g;
+  const told = (text: string): string[] => [...text.matchAll(acts)].map(([, does, id]) => `${does} ${id}`);
+  assert.deepEqual(told(menu), [
+    "pasteIntoTerminal terminal.sessionId",
+    "selectAllInTerminal terminal.sessionId",
+    "clearTerminal terminal.sessionId",
+    "setFindSessionId terminal.sessionId",
+    "resetTerminal terminal.sessionId",
+    "rerunLastBlock terminal.sessionId",
+  ]);
+  assert.deepEqual(told(keys), [
+    "setFindSessionId terminal.sessionId",
+    "pasteIntoTerminal inView.sessionId",
+    "clearTerminal inView.sessionId",
+  ]);
+});
+
 test("while the vault is locked, another window's tabs come without their hosts' terminals", () => {
   const adopting = body("adoptTransfer");
   assert.match(adopting, /transfer\.panes\.filter\(\(pane\) => !lockedRef\.current \|\| pane\.kind === "local"\)/);

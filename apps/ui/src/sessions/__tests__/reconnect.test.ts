@@ -102,7 +102,7 @@ async function cutOff(recording: CutRecording, host: Host = {}): Promise<Back & 
     isLive: host.isLive ?? (() => true),
     query: host.query ?? (() => Promise.resolve(pane)),
     onMissed: () => said.push("missed"),
-    onNewShell: () => said.push("new shell"),
+    onNewShell: (inView) => said.push(inView ? "new shell, in view" : "new shell"),
     onSettled: settled,
   });
   const parsed = async (): Promise<void> => {
@@ -352,6 +352,47 @@ test("a new shell says so in one line and begins its blocks anew", async () => {
   await goOn(back, cut.GONE);
   assertOnTheirRows(back);
   assert.deepEqual(back.headed(), ["rig@rig proj % n", "rig@rig proj % n"]);
+  back.replay.close();
+});
+
+/** A login shell without tmux: zsh begins to write where the cursor is. */
+const plainStart = (key: string, first = ""): string =>
+  `${first}\u001b[1m\u001b[7m%\u001b[27m\u001b[1m\u001b[0m${" ".repeat(59)}\r \r` +
+  `\u001b]133;A;v=2;sh=zsh;k=${key}\u0007\r\u001b[0m\u001b[27m\u001b[24m\u001b[Jrig@rig ~ % ` +
+  `\u001b]133;B;k=${key}\u0007\u001b[K\u001b[?2004h`;
+
+test("without tmux the old screen stays, and the new shell begins below it", async () => {
+  const { key } = cut.GONE;
+  const plain = { ...cut.GONE, pane: "noTmux" as const, drawn: plainStart(key, "Last login: today\r\n") };
+  const back = await reconnected(plain);
+  const kept = back.before.length;
+  assert.deepEqual(back.now.slice(0, kept), back.before);
+  assert.equal(back.now[kept], "This is a new shell: the host has no tmux.");
+  assert.deepEqual(back.now.slice(kept + 1), ["Last login: today", "rig@rig ~ %"]);
+  assert.deepEqual(back.said, ["new shell, in view"]);
+  // As much of it as fits, with the prompt on the last row at most.
+  const { terminal } = back.replay;
+  const { baseY, cursorY } = terminal.buffer.normal;
+  assert.equal(baseY, Math.max(0, kept + 3 - terminal.rows), "no more has left the screen than had to");
+  assert.equal(baseY + cursorY, kept + 2);
+  // The command of before is over, and the next one has a block of its own.
+  const entered =
+    `n\r\n\u001b]133;C;cmdline_url=n;k=${key}\u0007run 1\r\n` +
+    `\u001b]133;D;0;k=${key}\u0007${plainStart(key)}`;
+  for (const event of eventsOf(entered, key)) back.connection.take(event);
+  await back.parsed();
+  assert.equal(paneBusy(back.id).state, "idle");
+  assert.equal(back.headed().at(-1), "rig@rig ~ % n");
+  back.replay.close();
+});
+
+test("a new shell that empties the screen itself gets one, and the old one is above it", async () => {
+  const drawn = plainStart(cut.GONE.key, "\u001b[H\u001b[2J");
+  const back = await reconnected({ ...cut.GONE, pane: "noTmux", drawn });
+  assert.deepEqual(back.now.slice(0, back.before.length), back.before);
+  assert.equal(back.now[back.before.length], "The session was gone. This is a new shell.");
+  assert.deepEqual(back.now.slice(back.before.length + 1), ["rig@rig ~ %"]);
+  assert.deepEqual(back.said, ["new shell"]);
   back.replay.close();
 });
 

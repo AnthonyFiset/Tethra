@@ -1498,6 +1498,18 @@ export function sendTerminalInput(
   return Promise.resolve();
 }
 
+type CompleteLine = (sessionId: string, choice?: number) => boolean;
+let completer: CompleteLine = () => false;
+
+/** What the mock's shells do when they are asked to complete their line. */
+export function mockCompleteLine(answer: CompleteLine): void {
+  completer = answer;
+}
+
+export function completeLine(sessionId: string, choice?: number): Promise<boolean> {
+  return Promise.resolve(completer(sessionId, choice));
+}
+
 export function resizeTerminal(
   _sessionId: string,
   _cols: number,

@@ -473,7 +473,20 @@ impl SessionManager {
         size: PtySize,
         mux_session: Option<&str>,
     ) -> Result<PtyOpenResult> {
-        let open = self.open_unlocked(host_id, size, mux_session);
+        self.open_pty_spaced(host_id, size, mux_session, false)
+            .await
+    }
+
+    /// As [`Self::open_pty_named`]. `prompt_row`: whether the shell leaves an
+    /// empty row between a command and the next prompt.
+    pub async fn open_pty_spaced(
+        &self,
+        host_id: Uuid,
+        size: PtySize,
+        mux_session: Option<&str>,
+        prompt_row: bool,
+    ) -> Result<PtyOpenResult> {
+        let open = self.open_unlocked(host_id, size, mux_session, prompt_row);
         self.links.vault.unless_set(open).await
     }
 
@@ -482,6 +495,7 @@ impl SessionManager {
         host_id: Uuid,
         size: PtySize,
         mux_session: Option<&str>,
+        prompt_row: bool,
     ) -> Result<PtyOpenResult> {
         self.gate.approve(&Action::OpenPty { host_id }).await?;
 
@@ -528,6 +542,7 @@ impl SessionManager {
             want_agent,
             agent_status,
             mux_session,
+            prompt_row,
         )
         .await
     }
@@ -567,6 +582,7 @@ impl SessionManager {
         want_agent: bool,
         agent_status: AgentForwardStatus,
         mux_session: Option<&str>,
+        prompt_row: bool,
     ) -> Result<PtyOpenResult> {
         if want_agent && let Err(err) = channel.agent_forward(true).await {
             tracing::warn!(%err, "auth-agent-req@openssh.com failed");
@@ -590,6 +606,7 @@ impl SessionManager {
                 Some(name) => crate::terminal::ssh_persistent_wrapper_command(name),
                 None => crate::terminal::ssh_default_wrapper_command(),
             };
+            let wrapper = crate::terminal::with_prompt_row(&wrapper, prompt_row);
             secret = SessionSecret::for_command(&wrapper);
             let command = fill_mark_key(&wrapper, secret.as_ref());
             channel.exec(true, command.as_str()).await?;

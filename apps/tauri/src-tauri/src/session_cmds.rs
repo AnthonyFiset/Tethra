@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use serde::Serialize;
 use ssh_client_core::ssh::{Action, ExecResult, ProbeAnswer, PtyExec, SessionManager};
-use ssh_client_core::terminal::{HookShell, MarkKey, SessionSecret};
+use ssh_client_core::terminal::{HookShell, SessionSecret};
 use ssh_client_core::vault::Vault;
 use tauri::State;
 use tokio::sync::mpsc;
@@ -334,18 +334,18 @@ where
 ///
 /// `output` is the terminal's, and comes back with everything that the host
 /// has sent meanwhile still in it.
-pub(crate) async fn mark_key(
+pub(crate) async fn shell_secret(
     side: PtyExec,
     mux_session: Option<&str>,
     given: Option<SessionSecret>,
     output: mpsc::Receiver<Bytes>,
-) -> (Option<MarkKey>, mpsc::Receiver<Bytes>) {
+) -> (Option<SessionSecret>, mpsc::Receiver<Bytes>) {
     let report = pane_report(mux_session, |script, _limit| async move {
         side.exec(&script, KEY_LIMIT).await
     });
     let (report, output) = beside(report, output, PANE_STATE_LIMIT).await;
     let report = report.unwrap_or_else(|| PaneReport::bare(PaneState::Unknown));
-    (key_in_force(report, given), output)
+    (secret_in_force(report, given), output)
 }
 
 /// How long a tab waits for its key on a host that shows nothing at all.
@@ -418,9 +418,11 @@ async fn beside<T>(
 /// moment: then its shell gets `given`. Or it is older than the secrets: then
 /// its shell signs nothing, and the marks count as little with a key that
 /// nobody signs with as they do without one.
-pub(crate) fn key_in_force(report: PaneReport, given: Option<SessionSecret>) -> Option<MarkKey> {
-    let secret = report.secret.or(given)?;
-    Some(secret.mark_key().clone())
+pub(crate) fn secret_in_force(
+    report: PaneReport,
+    given: Option<SessionSecret>,
+) -> Option<SessionSecret> {
+    report.secret.or(given)
 }
 
 /// The start-up file of the system's that zsh reads before any of the user's:
@@ -907,8 +909,8 @@ mod tests {
             let report = pane_report(Some("tethra-ab12cd34"), |_, _| async {
                 said(said_by_the_host, 0)
             });
-            let found = key_in_force(report.await, given.map(secret));
-            let expected = key.map(|digit| secret(digit).mark_key().clone());
+            let found = secret_in_force(report.await, given.map(secret));
+            let expected = key.map(secret);
             assert_eq!(found, expected, "{said_by_the_host:?} and {given:?}");
         }
     }

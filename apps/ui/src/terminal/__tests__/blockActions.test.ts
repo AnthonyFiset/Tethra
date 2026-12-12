@@ -213,11 +213,17 @@ test("no line of a command reaches the shell before the user has seen them all",
       });
       t.after(stop);
       assert.equal(await runBlockAction(sessionId, session.commands()[0].id, "rerun"), true);
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      const pasted = `\x15\x15\x1b[200~${command}\x1b[201~`;
+      const come = (): boolean => Boolean(getPasteQuestion(sessionId)) || written.startsWith(pasted);
+      for (let i = 0; i < 100 && !come(); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      // What follows the question would follow it at once.
+      await new Promise((resolve) => setTimeout(resolve, 50));
       const question = getPasteQuestion(sessionId);
       if (paste) {
         assert.equal(question, undefined);
-        assert.ok(written.startsWith(`\x15\x15\x1b[200~${command}\x1b[201~`), JSON.stringify(written));
+        assert.ok(written.startsWith(pasted), JSON.stringify(written));
       } else {
         assert.equal(question?.text, command);
         assert.equal(written, "");

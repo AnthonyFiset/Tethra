@@ -13,7 +13,7 @@ mod shell_startup;
 
 pub use attention::{AttentionKind, AttentionParser};
 pub use key_cutter::KeyCutter;
-pub use mark_key::{MarkKey, SessionSecret, fill_mark_key};
+pub use mark_key::{LineOp, MarkKey, SessionSecret, fill_mark_key};
 pub use osc133::{BlockEvent, Osc133Parser};
 pub use shell_integration::{
     BASH_INTEGRATION, TMUX_INTEGRATION_VERSION, ZSH_INTEGRATION, ssh_bash_wrapper_command,

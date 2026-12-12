@@ -373,9 +373,10 @@ __tethra_has_row() {
       word=${rest%%[!A-Za-z0-9_]*} rest=${rest#*[!A-Za-z0-9_]}
       [ -n "$word" ] && builtin declare -F "$word" >/dev/null && text+=$'\n'$(builtin declare -f "$word")
     done
-    text=$'\n'${text//[$' \t']/}$'\n'
-    text=${text//\"\"/}; text=${text//\'\'/}
-    case $text in *[$'\n;&{']echo[$'\n;}']* | *[$'\n;&{']printf[\"\']'\n'[\"\'][$'\n;}']*) __tethra_prints=1 ;; esac
+    # As a regular expression: to take anything out of a text of some
+    # thousand characters costs bash 3.2 seconds.
+    word=$'[\n;&{][ \t]*(echo([ \t]+(""|\'\'))*|printf[ \t]+("\\\\n"|\'\\\\n\'))[ \t]*[\n;}]'
+    [[ $'\n'$text$'\n' =~ $word ]] && __tethra_prints=1
   fi
   [ -n "$__tethra_prints" ]
 }
