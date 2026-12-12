@@ -11,6 +11,7 @@ import { readClipboardText, writeClipboardText } from "../lib/ipc";
 import { getPref, setPref, type PrefValue } from "../lib/prefs";
 import { installOsc52 } from "./clipboardPolicy";
 import type { InputLane } from "./inputLane";
+import { installKeys } from "./keys";
 import { dismissNotice, installNotices, pushNotice, type NoticeInput } from "./notices";
 import { installPaste } from "./paste";
 import {
@@ -84,9 +85,12 @@ export interface FeatureContext {
   /** A notice's route to a row of Settings; absent while there is none. */
   settingsAction(row: TerminalSettingsRow): NoticeInput["action"];
   /**
-   * What the terminal's owner does once a paste has been written: what it
-   * does after any input, and where it puts the keyboard.
+   * What the terminal's owner does after input. Input that came through
+   * xterm's onData has been followed by it already; a feature that writes to
+   * the lane itself calls it.
    */
+  afterInput(): void;
+  /** The same for a paste, once it has been written: the keyboard, too, may have to go back. */
   afterPaste(): void;
   /** Register something to dispose when the terminal is disposed. */
   onDispose(d: { dispose(): void }): void;
@@ -100,7 +104,9 @@ export type FeatureHost = Pick<
   FeatureContext,
   "sessionId" | "terminal" | "lane" | "onDispose"
 > &
-  Partial<Pick<FeatureContext, "pref" | "setPref" | "clipboard" | "afterPaste">>;
+  Partial<
+    Pick<FeatureContext, "pref" | "setPref" | "clipboard" | "afterInput" | "afterPaste">
+  >;
 
 /** In this fixed order; a feature may rely on the ones before it. */
 const FEATURES: Array<(ctx: FeatureContext) => void> = [
@@ -108,6 +114,7 @@ const FEATURES: Array<(ctx: FeatureContext) => void> = [
   installNotices,
   installOsc52,
   installPaste,
+  installKeys,
 ];
 
 /** Install every feature on a new terminal and return the context they share. */
@@ -124,6 +131,7 @@ export function installFeatures(host: FeatureHost): FeatureContext {
     setPref: host.setPref ?? setPref,
     clipboard: host.clipboard ?? SYSTEM_CLIPBOARD,
     settingsAction,
+    afterInput: host.afterInput ?? (() => undefined),
     afterPaste: host.afterPaste ?? (() => undefined),
   };
   for (const install of FEATURES) install(ctx);

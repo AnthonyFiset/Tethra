@@ -1,0 +1,56 @@
+/**
+ * The keyboard: what Tethra does with a key before xterm sees it.
+ */
+
+import { adjustFontSize } from "../lib/prefs";
+import type { FeatureContext } from "./features";
+import { stopPasteInFlight } from "./paste";
+import { keyAction, zoomStep } from "./pure/keyTable";
+
+function isMac(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /mac/i.test(navigator.platform || navigator.userAgent);
+}
+
+/** Handle the keys of one terminal. */
+export function installKeys(ctx: FeatureContext): void {
+  const { sessionId, terminal, lane } = ctx;
+
+  // Called for every keydown, keypress and keyup. False keeps the event from
+  // xterm; the page's own handlers still get it unless it is prevented.
+  terminal.attachCustomKeyEventHandler((event) => {
+    const mac = isMac();
+
+    // While a large paste is going out, Esc stops it. The key is then not
+    // the program's to see: it would arrive in the middle of the pasted text.
+    if (
+      event.key === "Escape" &&
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      stopPasteInFlight(sessionId)
+    ) {
+      event.preventDefault();
+      return false;
+    }
+
+    const step = zoomStep(event, mac);
+    if (step !== undefined) {
+      if (event.type === "keydown") {
+        event.preventDefault();
+        adjustFontSize(step === 0 ? "reset" : step);
+      }
+      return false;
+    }
+
+    const action = keyAction(event, mac);
+    if (action.kind === "terminal") return true;
+    if (action.kind === "send" && event.type === "keydown") {
+      event.preventDefault();
+      ctx.afterInput();
+      lane.user(action.data);
+    }
+    return false;
+  });
+}

@@ -7,7 +7,6 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { writeClipboardText } from "../lib/ipc";
 import {
-  adjustFontSize,
   getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
@@ -35,7 +34,7 @@ import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
 import { createInputLane } from "./inputLane";
-import { pasteText, stopPasteInFlight, type PasteSource } from "./paste";
+import { pasteText, type PasteSource } from "./paste";
 import {
   applyNativeMetalPrefs,
   clearNativeMetalSearch,
@@ -241,10 +240,6 @@ const lastSelections = new Map<
   { text: string; at: number; clearedAt?: number }
 >();
 
-function isMacPlatform(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /mac/i.test(navigator.platform || navigator.userAgent);
-}
 /** Drop xterm onData until this timestamp (ms) — blocks dialog click-through junk. */
 const inputSuppressedUntil = new Map<string, number>();
 /** Global gate — covers every session, including stale onData closures. */
@@ -390,93 +385,6 @@ export function createTerminal(
     user: (bytes) => inputHandlers.get(sessionId)?.onInput(bytes),
   });
 
-  // macOS native terminal keybindings + coding-agent Shift+Enter support.
-  terminal.attachCustomKeyEventHandler((event) => {
-    // While a large paste is going out, Esc stops it. The key is then not
-    // the program's to see: it would arrive in the middle of the pasted text.
-    if (
-      event.key === "Escape" &&
-      !event.shiftKey &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      stopPasteInFlight(sessionId)
-    ) {
-      event.preventDefault();
-      return false;
-    }
-
-    // Shift+Enter → ESC+CR (standard multi-line newline in Claude Code, Codex,
-    // OpenCode, zsh, bash — matches Warp/Ghostty/iTerm2).
-    if (
-      event.key === "Enter" &&
-      event.shiftKey &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey
-    ) {
-      if (event.type === "keydown") {
-        event.preventDefault();
-        lastSelections.delete(sessionId);
-        lane.user("\x1b\r");
-      }
-      return false;
-    }
-
-    if (isMacPlatform() && event.metaKey && !event.ctrlKey && !event.altKey) {
-      const k = event.key.toLowerCase();
-      // Standard macOS terminal line-editing chords (Warp / iTerm2 / Terminal.app).
-      if (event.key === "Backspace" && !event.shiftKey) {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          lane.userBytes(new Uint8Array([0x15]));
-        }
-        return false;
-      }
-      if (event.key === "ArrowLeft" && !event.shiftKey) {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          lane.userBytes(new Uint8Array([0x01]));
-        }
-        return false;
-      }
-      if (event.key === "ArrowRight" && !event.shiftKey) {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          lane.userBytes(new Uint8Array([0x05]));
-        }
-        return false;
-      }
-      // ⌘+ / ⌘- / ⌘0 font zoom.
-      if (event.key === "=" || event.key === "+") {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          adjustFontSize(1);
-        }
-        return false;
-      }
-      if (event.key === "-") {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          adjustFontSize(-1);
-        }
-        return false;
-      }
-      if (k === "0") {
-        if (event.type === "keydown") {
-          event.preventDefault();
-          adjustFontSize("reset");
-        }
-        return false;
-      }
-      // Let all other macOS ⌘ chords (⌘C, ⌘V, ⌘F, ⌘K, ⌘W, ⌘B, ⌘1–9, ⌘\, …)
-      // bubble cleanly to the app/menu without xterm emitting stray bytes.
-      return false;
-    }
-
-    return true;
-  });
-
   const disposables: { dispose(): void }[] = [lane];
   disposables.push(
     terminal.parser.registerOscHandler(7, (data) => {
@@ -611,14 +519,19 @@ export function createTerminal(
     }, 60);
   });
 
+  // After anything the user has typed, a selection kept for Copy is no longer
+  // the current one.
+  const afterInput = (): void => {
+    lastSelections.delete(sessionId);
+  };
   installFeatures({
     sessionId,
     terminal,
     lane,
     onDispose: (disposable) => disposables.push(disposable),
+    afterInput,
     afterPaste: () => {
-      // As after a key press: a selection kept for Copy is no longer current.
-      lastSelections.delete(sessionId);
+      afterInput();
       // With the prompt box in use, the keyboard stays where it is.
       if (!getTerminalBlocksUi()) terminal.focus();
     },
