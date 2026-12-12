@@ -47,6 +47,10 @@
 - **A full-screen program shows its whole first screen:** vim, less or htop could lose the top lines of it when they started slowly.
 - **The mouse works in older programs too:** one that uses the first form of mouse reports never got a click. And an Option+click no longer types arrow keys into the shell.
 - **Boxes and prompt symbols join:** boxes, trees and bars are closed from row to row and have straight sides at every font size and line height, in bold and italic text too. Powerline separators, the branch mark and the padlock appear without a Nerd Font.
+- **A flood of output loses nothing:** when more than 50 MB of it waited to be drawn, lines were dropped without a word, and in a window out of sight the program crawled. It now waits for the terminal instead, and a tab behind another one costs no drawing.
+- **Files dropped on a terminal** or on its prompt box become their paths, quoted for the shell. Nothing runs, and on a host the app says that they are paths of this computer.
+- **A link can be opened without the pointer:** Shift+Cmd+O, or Ctrl+Shift+O on Windows and Linux, opens the menu at the link nearest to the cursor.
+- **Several full colors in one sequence** came out wrong: a digit in the middle of it was doubled.
 
 ### Hosts
 
@@ -99,6 +103,7 @@
 
 ### Native macOS Terminal Engine
 
+- **It looks like the other engine:** a native terminal has the theme, the light or dark mode, the contrast, and the font, weight and size from Settings, and follows them while it is open. It always had the colors of one dark theme and the system's own font.
 - **A drawing fault no longer closes the app:** a native terminal that cannot draw stops after three failed frames and tries again when its size or font changes, while its session goes on. One such fault is gone: jumping to a search result in a pane less than 40 points tall.
 - **History survives a split:** splitting, unsplitting or moving a tab cut a native terminal's scrollback to a few hundred lines and cleared a full-screen program.
 - **A new terminal starts at its real size:** on a display that is not Retina it was told a wrong one first.
