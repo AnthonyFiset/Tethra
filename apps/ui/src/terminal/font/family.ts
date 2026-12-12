@@ -11,6 +11,12 @@ export const BUNDLED_NAME = "JetBrains Mono";
 /** The generated font of lines, blocks and separators (scripts/gen-blocks-font.py). */
 const GLYPHS = "Tethra Blocks";
 
+/**
+ * The fixed-width font of macOS itself. A page cannot use it by this name,
+ * only as the keyword ui-monospace.
+ */
+export const SYSTEM_MONO = "SF Mono";
+
 /** The name to show for a family. */
 export const familyName = (family: string): string =>
   family === BUNDLED_FAMILY ? BUNDLED_NAME : family;
@@ -31,9 +37,7 @@ export function quoteFamily(family: string): string {
 export function textFamilies(family: string, fallback = ""): string {
   const names = [family, fallback, BUNDLED_FAMILY, BUNDLED_NAME].map(quoteFamily);
   const list = [...new Set(names)].filter((name) => name !== '""');
-  // macOS has its own fixed-width font under no name a page can use, only as
-  // this keyword.
-  if (family === "SF Mono") list.splice(1, 0, "ui-monospace");
+  if (family === SYSTEM_MONO) list.splice(1, 0, "ui-monospace");
   return [...new Set([...list, "ui-monospace", "Menlo", "monospace"])].join(", ");
 }
 

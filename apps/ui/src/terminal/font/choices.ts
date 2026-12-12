@@ -1,8 +1,8 @@
 // The fonts to choose from for the terminal, and what to say to a name that is
 // typed in. Pure: what is installed and how text is measured are passed in.
 import { plainFontName } from "../../lib/prefs";
-import { BUNDLED_FAMILY, BUNDLED_NAME, familyName } from "./family";
-import { isFixedWidth, isFontInstalled, type MeasureText } from "./installed";
+import { BUNDLED_FAMILY, BUNDLED_NAME, familyName, SYSTEM_MONO } from "./family";
+import { hasSystemMono, isFixedWidth, isFontInstalled, type MeasureText } from "./installed";
 
 export interface FontChoice {
   /** What is stored, and what CSS finds the font by. */
@@ -111,6 +111,7 @@ export function fontNote(
   const choice = choices.find(({ family }) => family === stored);
   if (!choice) {
     if (measure === undefined || isFontInstalled(stored, measure)) return undefined;
+    if (stored === SYSTEM_MONO && hasSystemMono(measure)) return undefined;
     return `${familyName(stored)} is not installed. The terminal uses ${BUNDLED_NAME} until it is.`;
   }
   if (choice.italic === false) {

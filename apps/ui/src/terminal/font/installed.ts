@@ -23,6 +23,13 @@ export function isFontInstalled(family: string, measure: MeasureText): boolean {
   return Math.abs(mono - serif) < 0.01;
 }
 
+/** Whether the system has a fixed-width font of its own to give for the keyword. */
+export function hasSystemMono(measure: MeasureText): boolean {
+  return (
+    Math.abs(measure("ui-monospace, monospace", SAMPLE) - measure("ui-monospace, serif", SAMPLE)) < 0.01
+  );
+}
+
 /** Whether every character of an installed `family` is as wide as the next. */
 export function isFixedWidth(family: string, measure: MeasureText): boolean {
   const families = quoteFamily(family);

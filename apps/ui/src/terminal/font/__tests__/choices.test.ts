@@ -110,6 +110,9 @@ test("the row says when the font in use is not the stored one, and when italics 
     fontNote("Cascadia Code", choices, mac),
     "Cascadia Code is not installed. The terminal uses JetBrains Mono until it is.",
   );
+  // The system's own font is there under a keyword, which textFamilies() adds.
+  assert.equal(fontNote("SF Mono", choices, machine({ "ui-monospace": 10 })), undefined);
+  assert.match(fontNote("SF Mono", choices, mac) ?? "", /^SF Mono is not installed/);
 });
 
 test("the weights offered are the ones the font has, and the stored one", () => {
