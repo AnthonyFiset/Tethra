@@ -46,6 +46,7 @@ declare module "*/scripts/replay/scenario.mjs" {
     asks?: boolean;
     resize?: [number, number];
     reattach?: boolean;
+    asked?: boolean;
     flood?: number;
     label: string;
     key: { key: string; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean } | null;
