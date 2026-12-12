@@ -408,15 +408,23 @@ impl Terminal {
         &self.seen[from..]
     }
 
-    /// Everything that arrives during `time`. For what must not arrive:
-    /// only a stretch of time can show that.
+    /// Everything that arrives during `time`, and what had arrived unread
+    /// before. For what must not arrive: only a stretch of time can show
+    /// that.
     pub fn listen(&mut self, time: Duration) -> Vec<u8> {
+        /// How much longer to take what is waiting once the time is up: a
+        /// program that never stops writing must not hold the test.
+        const REST: Duration = Duration::from_secs(1);
         let from = self.seen.len();
         let started = Instant::now();
-        while let Some(left) = time.checked_sub(started.elapsed()) {
-            match self.output.recv_timeout(left) {
-                Ok(chunk) => self.seen.extend_from_slice(&chunk),
-                Err(_) => break,
+        // With no time left this still takes what is waiting.
+        while let Ok(chunk) = self
+            .output
+            .recv_timeout(time.saturating_sub(started.elapsed()))
+        {
+            self.seen.extend_from_slice(&chunk);
+            if started.elapsed() > time + REST {
+                break;
             }
         }
         self.seen[from..].to_vec()
