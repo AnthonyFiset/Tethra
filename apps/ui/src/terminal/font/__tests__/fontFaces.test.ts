@@ -1,10 +1,10 @@
-// How the stylesheet loads the glyph font.
+// How the stylesheet loads the glyph font and places the rows it is drawn in.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { STYLESHEET, readStylesheet } from "../../../__tests__/stylesheet";
+import { STYLESHEET, readStylesheet, ruleDeclarations } from "../../../__tests__/stylesheet";
 
 const FAMILY = '"Tethra Blocks"';
 const css = readStylesheet().replace(/\/\*[\s\S]*?\*\//g, "");
@@ -49,4 +49,20 @@ test("no face is limited to a range of characters", () => {
   // height. With a range of its own this font would no longer be that one, and
   // the height would change with the user's font.
   for (const face of faces()) assert.equal(face["unicode-range"], undefined);
+});
+
+test("rows start a tenth of a device pixel in, on both kinds of display", () => {
+  // Glyphs are placed on fractions of a device pixel, rounded down. A cell
+  // that starts exactly on one of them rounds either way, and a vertical line
+  // would jog from row to row.
+  const nudge = "--term-row-bias";
+  assert.equal(ruleDeclarations(":root", css)?.[nudge], "0.1px");
+  const dense = /@media \(-webkit-min-device-pixel-ratio: 2\), \(min-resolution: 2dppx\) \{([^{}]*\{[^{}]*\})\s*\}/.exec(css);
+  assert.equal(ruleDeclarations(":root", dense?.[1] ?? "")?.[nudge], "0.05px");
+  assert.deepEqual(ruleDeclarations("[data-terminal-surface] .xterm .xterm-rows > div", css), {
+    "padding-left": `var(${nudge})`,
+  });
+  // The fit addon counts columns from the terminal's own padding, which stays
+  // whole.
+  assert.equal(ruleDeclarations("[data-terminal-surface] .xterm", css)?.padding, "8px 14px");
 });

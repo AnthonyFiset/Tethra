@@ -40,6 +40,17 @@
   font-display: block;
 }
 
+/* A tenth of a device pixel: see .xterm-rows below. */
+:root {
+  --term-row-bias: 0.1px;
+}
+
+@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
+  :root {
+    --term-row-bias: 0.05px;
+  }
+}
+
 /*
  * Neutral, opaque dark surface ramp. Depth is expressed with 1px borders and
  * small surface steps rather than shadows, which is what keeps a dense tool
@@ -145,6 +156,17 @@
     font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
     font-size: 12.5px;
     line-height: 1;
+  }
+
+  /* WebKit draws a glyph at a half or a third of a device pixel, rounded down.
+     Where a cell is a whole number of those wide, as it is at the default
+     size, every cell starts exactly on one; the smallest error in adding up
+     the widths takes it to the one before, and a vertical line jogs from row
+     to row. A tenth of a device pixel keeps the cells clear of that edge. It is
+     on the rows and not on .xterm, whose padding the fit addon subtracts
+     before it counts columns. */
+  [data-terminal-surface] .xterm .xterm-rows > div {
+    padding-left: var(--term-row-bias);
   }
 
   [data-terminal-surface] .xterm-helper-textarea {
