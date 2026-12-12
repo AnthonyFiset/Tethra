@@ -343,7 +343,7 @@ test("a character as wide as the text, but for the browser's rounding, is measur
     assert.equal(measured(bold, "─") === text, same, `${apart}/64 pixel apart, bold`);
   }
   // The text is plain: a bold W of another width changes nothing.
-  plain.widths = { W: 268.75, other: 268.75 + 1 / 64 };
+  plain.widths = { W: 268.75 + 1 / 64, other: 268.75 };
   bold.widths = { W: 270, other: 270 };
   const text = measured(plain, "W");
   assert.ok(measured(bold, "W") > text);
@@ -428,6 +428,17 @@ test("xterm divides its grid by the columns, after it has worked out a cell in d
   // The addon that fits a terminal to its pane reads a cell in the same place.
   const fit = readFileSync("apps/ui/node_modules/@xterm/addon-fit/lib/addon-fit.mjs", "utf8");
   assert.match(fit, /\._core\._renderService\.dimensions\b/);
+});
+
+test("a terminal that another renderer draws keeps its own grid", (t) => {
+  // The WebGL renderer draws each cell by itself and measures nothing in
+  // elements. In a browser, outside the app, it is the one in use.
+  const { terminal, css, weights, resize } = openTerminal(t, { fontSize: 13 });
+  Object.assign(terminal, { element: { querySelectorAll: () => [] } });
+  alignColumns(terminal)();
+  resize(81);
+  assert.equal(css.canvas.width, Math.round(81 * 13 * MENLO));
+  assert.deepEqual(weights, []);
 });
 
 test("what xterm measured before is measured again, and no option is left changed", (t) => {
