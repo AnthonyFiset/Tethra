@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { contrastRatio, isHex, mix } from "../color";
+import { contrastRatio, isHex, mix, toHex } from "../color";
 import { resolveTheme } from "../resolve";
 import { BUILT_IN_THEMES } from "../themes";
 import { TETHRA_DARK } from "../themes/tethra-dark";
@@ -24,7 +24,7 @@ test("every theme defines every custom property, each with a value of its kind",
       if (name === "--term-cursor-width") {
         assert.match(vars[name], /^[1-9]px$/, `${def.id} ${name}`);
       } else if (name === "--term-pane-inactive-veil") {
-        assert.match(vars[name], /^rgba\(\d{1,3}, \d{1,3}, \d{1,3}, 0\.18\)$/, `${def.id} ${name}`);
+        assert.match(vars[name], /^rgba\(\d{1,3}, \d{1,3}, \d{1,3}, 0\.\d+\)$/, `${def.id} ${name}`);
       } else {
         assert.equal(isHex(vars[name]), true, `${def.id} ${name} is ${vars[name]}`);
       }
@@ -92,9 +92,29 @@ test("a theme's own colours are published as they are", () => {
   TETHRA_DARK.ansi.forEach((colour, index) => {
     assert.equal(vars[`--term-ansi-${index}` as keyof typeof vars], colour);
   });
-  assert.equal(vars["--term-pane-inactive-veil"], "rgba(13, 13, 13, 0.18)");
   // The grid draws its bar cursor one pixel wide.
   assert.equal(vars["--term-cursor-width"], "1px");
+});
+
+test("the veil over panes without the keyboard leaves their text readable", () => {
+  const { def, vars } = resolveTheme(TETHRA_DARK);
+  const veil = /^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/.exec(vars["--term-pane-inactive-veil"]);
+  assert.ok(veil);
+  const colour = toHex([Number(veil[1]), Number(veil[2]), Number(veil[3])]);
+  // Every colour a command prints text in, black apart (it is a colour for
+  // backgrounds), and every colour of the chrome's own text.
+  const text = [
+    ...def.ansi.slice(1),
+    ...(["--term-fg", "--term-fg-muted", "--term-fg-subtle", "--term-accent-soft"] as const).map(
+      (name) => vars[name] as Hex,
+    ),
+  ];
+  for (const plain of text) {
+    const veiled = mix(colour, plain, Number(veil[4]));
+    const ratio = contrastRatio(veiled, def.background);
+    assert.ok(ratio >= 4.5, `${plain} has ${ratio.toFixed(2)} under the veil`);
+  }
+  assert.equal(vars["--term-pane-inactive-veil"], "rgba(13, 13, 13, 0.06)");
 });
 
 test("the cursor's text colour is the background unless the theme states one", () => {
@@ -127,7 +147,7 @@ test("what a theme does not state is worked out from its background and text", (
   assert.equal(vars["--term-block-active-bg"], "#10161d"); // 7% over the background
   assert.equal(vars["--term-block-active-edge"], "#3d8ef0");
   assert.equal(vars["--term-block-active-outline"], "#254e7f"); // 50%
-  assert.equal(vars["--term-focus-ring"], "#27548a"); // 55%
+  assert.equal(vars["--term-focus-ring"], "#3d8ef0"); // the accent itself
   // Status colours are the ANSI ones while those stand out from the background.
   assert.equal(vars["--term-success"], "#3fb950");
   assert.equal(vars["--term-danger"], "#e5544b");
@@ -219,7 +239,7 @@ test("a value the theme states wins, and what is built on it follows", () => {
   assert.equal(vars["--term-block-active-edge"], "#ff8800");
   assert.equal(vars["--term-block-active-bg"], mix("#ff8800", "#0d0d0d", 0.07));
   assert.equal(vars["--term-block-active-outline"], mix("#ff8800", "#0d0d0d", 0.5));
-  assert.equal(vars["--term-focus-ring"], mix("#ff8800", "#0d0d0d", 0.55));
+  assert.equal(vars["--term-focus-ring"], "#ff8800");
   assert.equal(vars["--term-accent-soft"], mix("#ff8800", "#ededee", 0.5));
   assert.equal(vars["--term-danger"], "#ff0055");
   assert.equal(vars["--term-block-fail-edge"], "#ff0055");

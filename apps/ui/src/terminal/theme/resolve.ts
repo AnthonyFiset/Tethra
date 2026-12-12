@@ -26,6 +26,13 @@ const CURSOR_BAR_WIDTH = 1;
 const TEXT_CONTRAST = 4.5;
 const SHAPE_CONTRAST = 3;
 
+/**
+ * Opacity of the veil over the panes of a split that do not take the keys. It
+ * has to tell the panes apart and no more: what runs in the others is still
+ * read, and a veil three times as strong takes grey text below 4.5:1.
+ */
+const PANE_VEIL = 0.06;
+
 /** xterm's name for each ANSI colour, by index. */
 const ANSI_KEYS = [
   "black",
@@ -144,7 +151,9 @@ export function resolveTheme(def: TerminalThemeDef): ResolvedTheme {
   derived("--term-block-divider", () => mix(fg, bg, 0.1));
   derived("--term-block-fail-edge", () => danger);
 
-  derived("--term-focus-ring", () => mix(accent, bg, 0.55));
+  // The accent itself. A focus line needs 3:1 against the background, and a
+  // thinned accent loses it: at 55% Tethra Dark's has 2.5:1.
+  derived("--term-focus-ring", () => accent);
   const thumb = derived("--term-scrollbar-thumb", () => mix(fg, bg, 0.22));
   const thumbHover = derived("--term-scrollbar-thumb-hover", () => mix(fg, bg, 0.34));
   const thumbActive = derived("--term-scrollbar-thumb-active", () => mix(fg, bg, 0.46));
@@ -158,7 +167,7 @@ export function resolveTheme(def: TerminalThemeDef): ResolvedTheme {
   };
 
   vars["--term-cursor-width"] = `${CURSOR_BAR_WIDTH}px`;
-  vars["--term-pane-inactive-veil"] = withAlpha(bg, 0.18);
+  vars["--term-pane-inactive-veil"] = withAlpha(bg, PANE_VEIL);
 
   // No `selectionForeground`: it would flatten every colour inside a
   // selection to one.
