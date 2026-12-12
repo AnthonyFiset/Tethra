@@ -397,6 +397,20 @@ test("a text too large for a command line is refused", async (t) => {
   assert.deepEqual(log, []);
 });
 
+test("line breaks around a command are dropped, and a text full of them costs no time", async (t) => {
+  const { sessionId, log } = await openSession(t);
+  insertCommandText(sessionId, "\r\n\n  ls -la \n\n");
+  await advance(t, SEQUENCE_MS);
+  assert.deepEqual(log, cleared("  ls -la "));
+
+  // Looking from every line break for the end of its run took twelve seconds
+  // for this text. An insert is often a model's answer, so it can be anything.
+  const started = performance.now();
+  const result = await insertCommandText(sessionId, `a${"\n".repeat(120_000)}b`);
+  assert.equal(result.kind, "needsConfirm");
+  assert.ok(performance.now() - started < 2000, `${Math.round(performance.now() - started)} ms`);
+});
+
 test("a session without a terminal takes one line; several have nobody to ask and are not written", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 50_000_000 });
   const sessionId = "insert-no-terminal";

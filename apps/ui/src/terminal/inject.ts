@@ -217,9 +217,18 @@ const nextFrame = (): Promise<void> =>
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => window.setTimeout(resolve, ms));
 
+/** `text` without the line breaks before and after it. */
+function withoutOuterBreaks(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text[start] === "\n") start += 1;
+  while (end > start && text[end - 1] === "\n") end -= 1;
+  return text.slice(start, end);
+}
+
 function newInsert(sessionId: string, text: string, options: InjectShellOptions): Insert {
   const cleaned = sanitizePtyText(text);
-  const command = cleaned.text.replace(/^\n+|\n+$/g, "");
+  const command = withoutOuterBreaks(cleaned.text);
   return {
     sessionId,
     report: {
