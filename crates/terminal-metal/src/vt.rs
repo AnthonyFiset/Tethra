@@ -346,6 +346,8 @@ pub struct RenderSnapshot {
 /// Complete per-session VT state machine.
 pub struct TerminalEngine {
     term: Term<TethraEventProxy>,
+    /// How many lines the history can hold.
+    most_history: usize,
     processor: Processor,
     proxy: TethraEventProxy,
     prefilter: Prefilter,
@@ -393,8 +395,9 @@ pub enum PastePlan {
 impl TerminalEngine {
     pub fn new(cols: usize, rows: usize, scrollback: usize) -> Self {
         let proxy = TethraEventProxy::default();
+        let most_history = scrollback.clamp(500, 100_000);
         let config = TermConfig {
-            scrolling_history: scrollback.clamp(500, 100_000),
+            scrolling_history: most_history,
             // Every OSC 52 request comes through to the event proxy, which
             // holds the policy: a refusal has to be seen to be told.
             osc52: Osc52::CopyPaste,
@@ -404,6 +407,7 @@ impl TerminalEngine {
         let term = Term::new(config, &size, proxy.clone());
         Self {
             term,
+            most_history,
             processor: Processor::new(),
             proxy,
             prefilter: Prefilter::default(),
@@ -499,7 +503,7 @@ impl TerminalEngine {
     /// what it was holding back: it holds back a frame until the end of it.
     fn parse(&mut self, bytes: &[u8]) -> bool {
         let before = self.held_back();
-        self.processor.advance(&mut self.term, bytes);
+        self.keeping_the_view(|processor, term| processor.advance(term, bytes));
         let after = self.held_back();
         let shown = match (before, after) {
             (_, None) => !bytes.is_empty(),
@@ -529,9 +533,34 @@ impl TerminalEngine {
         self.frame_since = None;
         let open = self.held_back().is_some();
         if open {
-            self.processor.stop_sync(&mut self.term);
+            self.keeping_the_view(Processor::stop_sync);
         }
         open
+    }
+
+    /// Lets the parser do `step`. A view that is scrolled up shows the same text
+    /// afterwards.
+    ///
+    /// alacritty moves such a view up with every line that scrolls. That is
+    /// right for one that goes into the history. But when a program scrolls only
+    /// a part of the screen that begins below the first row, no line does, and
+    /// the view would creep up and in the end beyond the first line there is.
+    ///
+    /// A history that is full does not tell how many lines have come, and the
+    /// view goes where alacritty moves it.
+    fn keeping_the_view(&mut self, step: impl FnOnce(&mut Processor, &mut Term<TethraEventProxy>)) {
+        let history_and_offset = |term: &Term<TethraEventProxy>| {
+            let grid = term.grid();
+            (grid.history_size(), grid.display_offset())
+        };
+        let (history_before, offset_before) = history_and_offset(&self.term);
+        step(&mut self.processor, &mut self.term);
+        let (history, offset) = history_and_offset(&self.term);
+        let stays = offset_before + history.saturating_sub(history_before);
+        if offset > stays && history < self.most_history {
+            let back = i32::try_from(offset - stays).unwrap_or(i32::MAX);
+            self.term.scroll_display(Scroll::Delta(-back));
+        }
     }
 
     /// Lets go of a frame that has been open for too long.
@@ -2540,5 +2569,56 @@ mod tests {
         assert_eq!(seen(&engine), [false; 4]);
         engine.feed(b"\x1b[?25h");
         assert_eq!(seen(&engine), [true, false, true, true]);
+    }
+
+    /// Whoever reads back in the history sees the same text until they scroll,
+    /// whatever part of the screen a program scrolls meanwhile.
+    #[test]
+    fn a_view_that_is_scrolled_up_stays_with_its_text() {
+        let first_row = |engine: &TerminalEngine| {
+            let cells = engine.snapshot(true, true).cells;
+            let row: String = cells.iter().filter(|c| c.row == 0).map(|c| c.ch).collect();
+            row.trim_end().to_string()
+        };
+        for (what, start, again) in [
+            ("lines on the whole screen", "\x1b[8H", "\r\nbody"),
+            ("lines below a header", "\x1b[2;8r\x1b[8H", "\r\nbody"),
+            ("lines deleted in the middle", "", "\x1b[4H\x1b[M"),
+            ("a part of the screen, up", "\x1b[3;6r", "\x1b[2S"),
+            ("a part of the screen, down", "\x1b[3;6r", "\x1b[2T"),
+            (
+                "both, in one frame",
+                "",
+                "\x1b[?2026h\x1b[4H\x1b[M\x1b[8H\r\nbody\x1b[?2026l",
+            ),
+            (
+                "a frame nobody ends",
+                "",
+                "\x1b[?2026h\x1b[4H\x1b[M\x1b[8H\r\nbody",
+            ),
+        ] {
+            let mut engine = TerminalEngine::new(30, 8, 10_000);
+            for i in 0..100 {
+                engine.feed(format!("line {i}\r\n").as_bytes());
+            }
+            engine.feed(start.as_bytes());
+            engine.scroll_display(20);
+            assert_eq!(first_row(&engine), "line 73", "{what}");
+            for times in 1..=200 {
+                engine.feed(again.as_bytes());
+                engine.release_frame();
+                assert_eq!(first_row(&engine), "line 73", "{what}, {times} times");
+            }
+        }
+        // A history that is full gets no longer when lines go into it.
+        let mut engine = TerminalEngine::new(30, 8, 500);
+        for i in 0..700 {
+            engine.feed(format!("line {i}\r\n").as_bytes());
+        }
+        engine.scroll_display(20);
+        for _ in 0..200 {
+            engine.feed(b"body\r\n");
+            assert_eq!(first_row(&engine), "line 673");
+        }
     }
 }
