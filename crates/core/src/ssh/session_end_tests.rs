@@ -1,14 +1,17 @@
 //! What the app is told when a terminal ends, and that a terminal ends when
 //! the app wants it to, whatever is on its way at that moment.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use platform::PtyEnd;
 use russh::Sig;
 use uuid::Uuid;
 
 use super::test_server::{Line, TestServer};
-use super::{PtyOpenResult, SessionManager};
+use super::{Action, ApprovalGate, PtyOpenResult, SessionManager};
+use crate::Result;
 use crate::model::PtySize;
 
 /// How long a test waits for what must happen. Long, because the machine may
@@ -142,6 +145,30 @@ async fn a_connection_that_goes_away_before_the_report_is_lost() {
         server.set_line(0, Line::Cut).await;
         assert_eq!(end_of(&mut pty).await, PtyEnd::Lost);
     }
+}
+
+/// Nor does anything say so when it goes without a word. Then the question about
+/// the tmux session shows it: there is no channel to ask it on. It shows in
+/// time, also if it took a moment to be allowed to ask.
+#[tokio::test]
+async fn a_connection_that_goes_silent_before_the_report_is_lost() {
+    struct Hesitant;
+
+    #[async_trait]
+    impl ApprovalGate for Hesitant {
+        async fn approve(&self, _action: &Action) -> Result<()> {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(())
+        }
+    }
+
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client_with_gate(Arc::new(Hesitant)).await;
+    let mut pty = open(&manager, host_id, Some(NAME)).await;
+    server.terminal().await.eof().await;
+    read_to_the_end(&mut pty).await;
+    server.set_line(0, Line::Silent).await;
+    assert_eq!(end_of(&mut pty).await, PtyEnd::Lost);
 }
 
 #[tokio::test]

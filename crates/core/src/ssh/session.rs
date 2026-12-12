@@ -1170,6 +1170,10 @@ const REPORT_LIMIT: Duration = Duration::from_secs(2);
 /// How long a host may take to say whether a tmux session is still there.
 const MUX_ANSWER_LIMIT: Duration = Duration::from_secs(3);
 
+/// How much of that it may take to open the channel it is asked on. A host that
+/// has gone does not do even that, and this has to show before the time is up.
+const MUX_CHANNEL_LIMIT: Duration = Duration::from_millis(2500);
+
 /// What was seen of the end of a terminal.
 #[derive(Debug, Default)]
 struct ChannelEnd {
@@ -1451,8 +1455,8 @@ async fn mux_has_session(
         }
         loop {
             let place = link.next_place().await?;
-            let limit = MUX_ANSWER_LIMIT;
-            match exec_on(Arc::clone(link), place, &command, limit, limit).await {
+            let (open_limit, limit) = (MUX_CHANNEL_LIMIT, MUX_ANSWER_LIMIT);
+            match exec_on(Arc::clone(link), place, &command, open_limit, limit).await {
                 Ok(Ok(result)) => {
                     return Ok(match result.exit_code {
                         0 => Some(true),
