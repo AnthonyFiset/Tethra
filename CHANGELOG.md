@@ -27,6 +27,7 @@
 - **The wheel over a command's header scrolls the terminal,** and the header's tooltip shows every line of a long command.
 - **Blocks are easier to tell apart:** a line stands between commands, and each header shows the directory, branch, duration and time in columns, at the terminal's font size. A failed command has its own sign and its exit status in words, not only a colour. In a narrow window what does not fit is left out whole and is in the tooltip.
 - **The header of a long command stays in view** while its output is scrolled, and one press goes back to its start. It can be switched off.
+- **Commands can be chosen with the keyboard:** Cmd+Up goes from the prompt to the last command, the arrows go on from there and Shift takes more; a click on a header does the same. Cmd+C copies what is chosen as plain text, Enter puts the command at the prompt without running it, Shift+F10 opens the menu and Esc goes back. What is typed always goes to the prompt. On Windows and Linux it is Ctrl+Shift+Up. Screen readers get the commands as a list that says how each one ended.
 - **Every command keeps its header** as long as its rows are in the scrollback. Only the last 80 had one.
 - **Headers stay on their own command in persistent tabs:** after the window changed its size or the tab was connected again, a header could stand on an older run of the same command. Where the app cannot tell, it shows none.
 - **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window. Keys typed meanwhile wait until it is over; from the prompt box they used to land in the middle of it.
@@ -63,6 +64,7 @@
 - **A dead connection is noticed within seconds** after the computer wakes up or the network changes.
 - **Ending a tmux session cannot end another one** whose name begins the same.
 - **One host out of reach no longer silences the others:** sessions on every other host can ask for attention again, and an agent that began to wait while the computer slept is reported after it wakes up.
+- **Tunnels that start with a host** start once, with its first terminal, and stop with its last. Each further tab on the host tried to start them again.
 - **A tab can be closed while its program floods the screen** or does not read what was pasted into it.
 - **Fewer logins:** the commands the app runs on a host share one connection instead of logging in each time.
 
@@ -72,6 +74,8 @@
 - **A tab says what became of its session:** a connection that fails keeps its tab and says what went wrong and what helps, with "Try again" and "Edit host". One that is lost is tried again after 1, 2, 5, 10, 20 and 30 seconds, with a countdown and "Connect now", and what was on the screen stays readable meanwhile. A persistent session that was detached can be reattached or ended.
 - **Two new hosts at once:** the question about an unknown host key waits for the one before it and names its host. The second one used to take the place of the first while it was being read.
 - **Cmd+W closes one tab,** and none behind an open dialog.
+- **A closed tab can be taken back:** Shift+Cmd+T, or "Reopen" in the notice, brings it back for ten seconds, with the same shell, place and scrollback. New Local Tab, which had that key, is now Shift+Cmd+N.
+- **Closing a tab asks when something runs in it.** On a host with tmux the program can go on without the tab, and the host's card lists what is kept there, to come back to or to end. A shell at its prompt is ended with its tab: it used to stay on the host for good. Settings can answer the question once for all.
 
 ### Splits
 

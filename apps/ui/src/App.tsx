@@ -177,6 +177,7 @@ import {
   disposeTerminal,
   focusTerminal,
   getTerminalInstance,
+  getTerminalSelectionForCopy,
   getTuiState,
   pasteTerminalText,
   persistProjectScrollback,
@@ -202,8 +203,13 @@ import { deliverBlockEvent } from "./terminal/blockEvents";
 import { injectShellText } from "./terminal/inject";
 import { wireNativeEngine } from "./terminal/nativeWiring";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
-import { rerunLastBlock } from "./terminal/blockMenuBridge";
-import { sessionRunsAgentCommand, setBlockRerunHandler, shellWasLeft } from "./terminal/blocks";
+import { copyChosen, rerunLastBlock } from "./terminal/blockMenuBridge";
+import {
+  hasChoice,
+  sessionRunsAgentCommand,
+  setBlockRerunHandler,
+  shellWasLeft,
+} from "./terminal/blocks";
 import { getPromptState } from "./terminal/promptState";
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
 import { bindSettingsOpener } from "./terminal/features";
@@ -1407,7 +1413,11 @@ function Workspace({
           break;
         }
         if (terminalActive && active) {
-          void copyTerminalSelection(active.sessionId);
+          const { sessionId } = active;
+          // What Cmd+C does, also when the menu takes the keys first.
+          if (hasChoice(sessionId) && !domSelection && !getTerminalSelectionForCopy(sessionId)) {
+            void copyChosen(sessionId, "copyBlock");
+          } else void copyTerminalSelection(sessionId);
         }
         break;
       }

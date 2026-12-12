@@ -34,6 +34,11 @@ export const SELECTORS = {
   blockRail: ".tethra-block-rail",
   /** The exit status of a failed command that has no header to say it. */
   blockStatusTag: ".tethra-block-status-tag",
+  /** The list of the blocks; it has the keyboard while one is chosen. */
+  blockList: ".tethra-block-list",
+  /** One block in that list, over its rows. Chosen: `is-chosen`; where the
+   * keyboard is: `is-current`. */
+  blockOption: ".tethra-block-option",
   /** The prompt mark at the start of a header; one of the classes below says
    * what state its block is in. */
   blockHeaderMark: ".tethra-block-header-prompt",

@@ -127,6 +127,10 @@ native frame and menus follow.
   confirm inline (button swap or 2-step), not with a nested modal.
 - **Keyboard**: every surface reachable without the mouse; Esc always means
   "close the topmost layer, return focus where it was."
+- **A chosen command** in the terminal has a neutral tint and frame
+  (`--term-fg`), never the accent: that belongs to what is active, the prompt
+  and a command that runs. The commands are one Tab stop, and keys typed there
+  go to the prompt.
 
 ## 6. Review checklist (used by the design-review skill)
 
