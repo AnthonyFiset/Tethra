@@ -9,33 +9,45 @@ use zeroize::Zeroizing;
 
 use super::MarkKey;
 
-/// How many bytes of the field [`KeyCutter::release`] gives up at most: the
-/// prefix and seven digits. Eight digits in their order are the key and
-/// nothing else, and then nobody waits for them to be shown: the shell is in
-/// the middle of writing a mark.
-const RELEASED_AT_MOST: usize = MarkKey::FIELD_PREFIX.len() + 7;
+/// Either half of the key counts as the key, as it does in
+/// [`super::ShellMarkParser::shows_key`].
+const HALF: usize = MarkKey::LEN / 2;
+
+/// How many digits [`KeyCutter::release`] gives up at most. Eight in their
+/// order are the key's and nothing else, and then nobody waits for them to be
+/// shown: the shell is in the middle of writing a mark.
+const RELEASED_AT_MOST: usize = 7;
 
 /// One session's output on its way out, without the session's key.
 ///
 /// Feed it every chunk of the output, in order. What it hands on is the
-/// output without every `;k=<key>` in it, for any input and any chunking. A
-/// chunk can end inside that string, so what may be its start is held back
-/// until the next chunk shows what it is, or until [`Self::release`]. At the
-/// end of a mark nothing is held back: the byte that ends a mark is not in the
-/// string.
+/// output without every `;k=<key>` in it, for any input and any chunking.
+///
+/// One write to a terminal is not atomic: other bytes can land inside that
+/// string too. So the digits are taken out without what is in front of them as
+/// well, and each half of them without the other. Where the key is whole that
+/// changes nothing, and where it is broken at least one half is gone.
+///
+/// A chunk can end inside the key, so what may be the start of one half is
+/// held back until the next chunk shows what it is, or until
+/// [`Self::release`]. At the end of a mark nothing is held back: the byte that
+/// ends a mark is none of the key's.
 pub struct KeyCutter {
     /// `;k=` and the digits.
     field: Zeroizing<[u8; MarkKey::FIELD_LEN]>,
-    /// How many bytes of `field` the output so far ends with.
-    matched: usize,
-    /// How many of those were handed on already.
+    /// For each byte, how far the search for a half can go on when this byte
+    /// is the last one it looked at.
+    steps: Zeroizing<[u8; 256]>,
+    /// The end of the output so far, as far as it may be the start of a half.
+    held: Zeroizing<Vec<u8>>,
+    /// How many bytes of `held` were handed on already.
     released: usize,
 }
 
 impl std::fmt::Debug for KeyCutter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KeyCutter")
-            .field("held_back", &(self.matched - self.released))
+            .field("held_back", &(self.held.len() - self.released))
             .finish_non_exhaustive()
     }
 }
@@ -46,9 +58,18 @@ impl KeyCutter {
         let (prefix, digits) = field.split_at_mut(MarkKey::FIELD_PREFIX.len());
         prefix.copy_from_slice(MarkKey::FIELD_PREFIX);
         digits.copy_from_slice(key.expose().as_bytes());
+
+        let mut steps = Zeroizing::new([HALF as u8; 256]);
+        for half in digits.chunks_exact(HALF) {
+            for (at, &digit) in half[..HALF - 1].iter().enumerate() {
+                let step = &mut steps[usize::from(digit)];
+                *step = (*step).min((HALF - 1 - at) as u8);
+            }
+        }
         Self {
             field,
-            matched: 0,
+            steps,
+            held: Zeroizing::default(),
             released: 0,
         }
     }
@@ -56,59 +77,91 @@ impl KeyCutter {
     /// Gives `out` what is to be handed on now, in order and in as few pieces
     /// as there are. No piece is empty.
     pub fn push(&mut self, data: &[u8], mut out: impl FnMut(&[u8])) {
-        // `data[..done]` is dealt with, and `data[..next]` was looked at.
-        let (mut done, mut next) = (0, 0);
-        // How many bytes of the possible key are from earlier chunks.
-        let mut earlier = self.matched;
-        while next < data.len() {
-            if self.matched == 0 {
-                match data[next..].iter().position(|&byte| byte == self.field[0]) {
-                    Some(offset) => {
-                        next += offset + 1;
-                        self.matched = 1;
-                    }
-                    None => break,
-                }
-            } else if data[next] == self.field[self.matched] {
-                next += 1;
-                self.matched += 1;
-                if self.matched == self.field.len() {
-                    hand_on(&data[done..next - (self.matched - earlier)], &mut out);
-                    done = next;
-                    (self.matched, self.released, earlier) = (0, 0, 0);
-                }
+        let joined;
+        let text = if self.held.is_empty() {
+            data
+        } else {
+            joined = Zeroizing::new([&self.held[..], data].concat());
+            &joined[..]
+        };
+        // `text[..sent]` was handed on or taken out, and `text[..from]` holds
+        // no more of the key.
+        let (mut sent, mut from) = (self.released, 0);
+        while let Some(at) = self.find(text, from) {
+            let is_first = text[at..].starts_with(&self.digits()[..HALF]);
+            let has_prefix = is_first && text[from..at].ends_with(MarkKey::FIELD_PREFIX);
+            let start = if has_prefix {
+                at - MarkKey::FIELD_PREFIX.len()
             } else {
-                // It is something else. This byte may start the key itself.
-                hand_on(&self.field[self.released..earlier], &mut out);
-                (self.matched, self.released, earlier) = (0, 0, 0);
+                at
+            };
+            if start > sent {
+                out(&text[sent..start]);
             }
+            from = at + HALF;
+            sent = from;
         }
-        let held = self.matched - earlier;
-        hand_on(&data[done..data.len() - held], &mut out);
+        let end = text.len() - self.possible_start(&text[from..]);
+        if end > sent {
+            out(&text[sent..end]);
+        }
+        let held = Zeroizing::new(text[end..].to_vec());
+        self.held = held;
+        self.released = sent.saturating_sub(end);
     }
 
     /// Whether something is held back that [`Self::release`] would hand on.
     pub fn has_held(&self) -> bool {
-        self.released < self.matched && self.matched <= RELEASED_AT_MOST
+        let digits = self.held.iter().filter(|byte| byte.is_ascii_hexdigit());
+        self.released < self.held.len() && digits.count() <= RELEASED_AT_MOST
     }
 
     /// Hands on what is held back, because no more output has come for a
     /// while: it may be text that somebody waits for. When it was the start of
-    /// the key after all, the rest of the key is still taken out.
+    /// the key after all, the rest of that half is still taken out.
     ///
     /// Eight or more digits of the key stay held back. They are handed on only
     /// if other bytes follow them than the key's.
     pub fn release(&mut self, mut out: impl FnMut(&[u8])) {
         if self.has_held() {
-            out(&self.field[self.released..self.matched]);
-            self.released = self.matched;
+            out(&self.held[self.released..]);
+            self.released = self.held.len();
         }
     }
-}
 
-fn hand_on(piece: &[u8], out: &mut impl FnMut(&[u8])) {
-    if !piece.is_empty() {
-        out(piece);
+    fn digits(&self) -> &[u8] {
+        &self.field[MarkKey::FIELD_PREFIX.len()..]
+    }
+
+    /// Where the next half of the key starts in `text`, from `from` on.
+    fn find(&self, text: &[u8], from: usize) -> Option<usize> {
+        let (first, second) = self.digits().split_at(HALF);
+        let mut last = from + HALF - 1;
+        while let Some(&byte) = text.get(last) {
+            if byte == first[HALF - 1] || byte == second[HALF - 1] {
+                let at = last + 1 - HALF;
+                let here = &text[at..=last];
+                if here == first || here == second {
+                    return Some(at);
+                }
+            }
+            last += usize::from(self.steps[usize::from(byte)]);
+        }
+        None
+    }
+
+    /// How many bytes at the end of `text` may be the start of a half, with or
+    /// without what is in front of the first.
+    fn possible_start(&self, text: &[u8]) -> usize {
+        let longest = MarkKey::FIELD_PREFIX.len() + HALF - 1;
+        let (first, second) = self.digits().split_at(HALF);
+        let start = text.len().saturating_sub(longest);
+        (start..text.len())
+            .find(|&at| {
+                let end = &text[at..];
+                self.field.starts_with(end) || first.starts_with(end) || second.starts_with(end)
+            })
+            .map_or(0, |at| text.len() - at)
     }
 }
 
@@ -132,7 +185,11 @@ mod tests {
         let mut out = Vec::new();
         let mut rest = bytes;
         while !rest.is_empty() {
-            if let Some(after) = rest.strip_prefix(&field[..]) {
+            if let Some(after) = rest
+                .strip_prefix(&field[..3 + HALF])
+                .or_else(|| rest.strip_prefix(&field[3..3 + HALF]))
+                .or_else(|| rest.strip_prefix(&field[3 + HALF..]))
+            {
                 rest = after;
             } else {
                 out.push(rest[0]);
@@ -177,7 +234,7 @@ mod tests {
             &b"plain"[..],
             b"\x1b[38;5;12mx;k=0011;k=;;k=001122334455\x1b[0m",
             b"\xc2\x9d133;A;k=ffffffffffffffffffffffffffffffff\xc2\x9c",
-            b";K=0011223344556677c8d9eafb0c1d2e3f 0011223344556677c8d9eafb0c1d2e3f",
+            b"C8D9EAFB0C1D2E3F 001122334455667 8d9eafb0c1d2e3f",
         ] {
             let mut pieces = Vec::new();
             cutter().push(text, |piece| pieces.push(piece.to_vec()));
@@ -212,24 +269,47 @@ mod tests {
         for at in 1..field.len() {
             let mut cutter = cutter();
             assert_eq!(push(&mut cutter, &field[..at]), b"");
-            let shown = if at <= 10 { &field[..at] } else { &b""[..] };
+            // `;k=` and up to seven digits, or up to seven of the second half.
+            let shown = match at {
+                ..=10 => &field[..at],
+                19..=26 => &field[19..at],
+                _ => &b""[..],
+            };
             assert_eq!(release(&mut cutter), shown, "at {at}");
             assert_eq!(push(&mut cutter, &field[at..]), b"", "at {at}");
             assert_eq!(push(&mut cutter, b"\x07;"), b"\x07");
+            assert_eq!(release(&mut cutter), b";");
         }
     }
 
     #[test]
     fn eight_digits_are_handed_on_only_when_something_else_follows() {
         let field = field();
-        for at in 11..field.len() {
+        for (from, at) in (11..19)
+            .map(|at| (0, at))
+            .chain((27..35).map(|at| (19, at)))
+        {
             let mut cutter = cutter();
             assert_eq!(push(&mut cutter, &field[..at]), b"");
             assert!(!cutter.has_held(), "nothing to wake up for");
             assert_eq!(release(&mut cutter), b"");
-            let mut want = field[..at].to_vec();
+            // The first half is gone by then.
+            let mut want = field[from..at].to_vec();
             want.push(0x07);
             assert_eq!(push(&mut cutter, b"\x07"), want, "at {at}");
+        }
+    }
+
+    #[test]
+    fn where_other_bytes_land_in_the_key_one_half_is_gone() {
+        let field = field();
+        let (first, second) = DIGITS.split_at(HALF);
+        for at in 0..=field.len() {
+            let mut bytes = field.clone();
+            bytes.insert(at, 0x07);
+            let left = String::from_utf8(push(&mut cutter(), &bytes)).unwrap();
+            assert!(!left.contains(first) && !left.contains(second), "{left:?}");
+            assert!(left.len() <= 3 + 1 + HALF, "at {at}: {left:?}");
         }
     }
 
@@ -248,18 +328,20 @@ mod tests {
         for round in 0..20_000 {
             let mut bytes = Vec::new();
             for _ in 0..below(12) {
-                match below(6) {
+                match below(8) {
                     0 | 1 => bytes.extend_from_slice(&field),
                     2 => bytes.extend_from_slice(&field[..below(field.len())]),
                     3 => bytes.extend_from_slice(&field[below(field.len())..]),
                     4 => bytes.push(b";k=0\x07x"[below(6)]),
+                    5 => bytes.extend_from_slice(&field[3..]),
+                    6 => bytes.extend_from_slice(&field[3 + HALF..]),
                     _ => bytes.extend((0..below(9)).map(|_| below(256) as u8)),
                 }
             }
             // So that nothing is held back at the end.
             bytes.push(b'.');
             let want = without_key(&bytes);
-            keys += (bytes.len() - want.len()) / field.len();
+            keys += (bytes.len() - want.len()) / HALF;
 
             for with_releases in [false, true] {
                 let mut cutter = cutter();
@@ -292,7 +374,7 @@ mod tests {
     #[test]
     fn debug_output_shows_no_digits() {
         let mut cutter = cutter();
-        push(&mut cutter, &field()[..20]);
-        assert_eq!(format!("{cutter:?}"), "KeyCutter { held_back: 20, .. }");
+        push(&mut cutter, &field()[..15]);
+        assert_eq!(format!("{cutter:?}"), "KeyCutter { held_back: 15, .. }");
     }
 }

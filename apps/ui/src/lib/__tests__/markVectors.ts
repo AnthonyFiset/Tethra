@@ -60,17 +60,19 @@ export function keyedBody(body: string): string {
  * without the key if the session has one.
  *
  * `reads`: the reads the stream comes in, with a wait after each of them. What
- * may be the start of the key is sent when no more output comes, up to the
- * seventh digit. So a key that a read ends in leaves that much of itself.
+ * may be the start of one half of the key is sent when no more output comes, up
+ * to the seventh digit. So a half that a read ends in leaves that much of
+ * itself.
  */
 export function handedOn(text: string, keyed: boolean, reads: Uint8Array[] = []): string {
   if (!keyed) return text;
-  const field = `;k=${KEY}`;
+  const halves = [KEY.slice(0, KEY.length / 2), KEY.slice(KEY.length / 2)];
   let end = 0;
   const ends = reads.map((read) => (end += read.length));
-  return text.replaceAll(field, (_, at: number) => {
-    const shown = ends.map((place) => place - at).filter((length) => length > 0 && length <= 10);
-    return field.slice(0, Math.max(0, ...shown));
+  return text.replace(new RegExp(`(;k=)?${halves[0]}|${halves[1]}`, "g"), (piece, prefix: string | undefined, at: number) => {
+    const most = (prefix?.length ?? 0) + 7;
+    const shown = ends.map((place) => place - at).filter((length) => length > 0 && length <= most);
+    return piece.slice(0, Math.max(0, ...shown));
   });
 }
 

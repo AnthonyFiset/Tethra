@@ -426,10 +426,18 @@ test("what may be the start of the key waits, and no more of it than seven digit
     const shown = sent.join("");
     assert.ok(shown.startsWith("\x1b]133;A") && shown.endsWith("\x07"), shown);
     assert.ok(shown.length <= "\x1b]133;A;k=\x07".length + 7, shown);
+    assert.ok(!/[0-9a-f]{8}/.test(shown), shown);
     // Whole reads but no wait in between: nothing of it is sent.
     const cutter = new KeyCutter(KEY);
     const pieces = [ascii(prompt.slice(0, at)), ascii(prompt.slice(at))].flatMap((read) => cutter.push(read));
     assert.equal(pieces.map(latin1).join(""), "\x1b]133;A\x07");
+  }
+  // Bytes of another program in the middle of the key: at least one half goes.
+  for (let at = 0; at <= KEY.length; at += 1) {
+    const broken = `;k=${KEY.slice(0, at)}\x07${KEY.slice(at)}`;
+    const shown = send(new ShellMarkScanner(KEY), broken).join("");
+    assert.ok(!shown.includes(KEY.slice(0, 16)) && !shown.includes(KEY.slice(16)), shown);
+    assert.ok(shown.length <= ";k=\x07".length + 16, shown);
   }
   // Eight digits and then something else: they were not the key.
   const other = new ShellMarkScanner(KEY);

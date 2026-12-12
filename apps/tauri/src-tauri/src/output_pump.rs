@@ -842,6 +842,51 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn the_engine_neither_shows_nor_reports_the_key() {
+        // What another program prints can end a mark before its time. The rest
+        // of it is text on the screen then, and the screen is what the native
+        // engine copies, searches and hands to the assistant.
+        let key = "0011223344556677c8d9eafb0c1d2e3f";
+        let halves = key.split_at(key.len() / 2);
+        let told = Arc::new(std::sync::Mutex::new(String::new()));
+        let listener = Arc::clone(&told);
+        let native = NativeTerminalManager::new(move |event| {
+            listener.lock().unwrap().push_str(&format!("{event:?}"));
+        });
+        let prompt = format!(
+            "{}\x1b]133;A;v=2;sh=zsh;k={key}\x07% ",
+            enclosed(key, "G", "main;cwd=file://h/srv")
+        );
+        let mut rest_shown = 0;
+        for foreign in [
+            "\x07",
+            "\x18",
+            "\x1b]0;",
+            "\x1b]9;",
+            "\x1b]133;G;",
+            "\x1b]7;file://h/",
+        ] {
+            for at in 0..=prompt.len() {
+                let mut pump = Pump::new(MarkKey::from_hex(key));
+                let mut engine = Engine::open(&native);
+                let (head, tail) = prompt.split_at(at);
+                pump.push(format!("{head}{foreign}{tail}").as_bytes(), &mut engine);
+                let shown = engine.text().replace('\n', "");
+                assert!(
+                    !shown.contains(halves.0) && !shown.contains(halves.1),
+                    "{foreign:?} at {at}: {shown}"
+                );
+                rest_shown += usize::from(shown.contains("cwd=file"));
+            }
+        }
+        assert!(rest_shown > 50, "marks are shown as text: {rest_shown}");
+        let told = told.lock().unwrap();
+        assert!(!told.is_empty());
+        assert!(!told.contains(halves.0) && !told.contains(halves.1));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn no_other_mark_ends_what_is_on_the_engines_screen() {
         let native = NativeTerminalManager::new(|_| {});
         for (mark, shown) in [
@@ -962,22 +1007,31 @@ mod tests {
     /// What goes out of a session for `stream`, and how much of it has gone
     /// out after each number of bytes of the stream.
     ///
-    /// A tick may come while a key is still arriving. It gives up what may be
-    /// text, which is the key's first seven digits at most, so that much is
-    /// left of a key that a tick comes into. `ticks`: how many bytes of the
-    /// stream had come at each tick.
+    /// A tick may come while one half of the key is still arriving. It gives
+    /// up what may be text, which is that half's first seven digits at most,
+    /// so that much is left of a half that a tick comes into. `ticks`: how
+    /// many bytes of the stream had come at each tick.
     fn handed_on(stream: &[u8], key: Option<&str>, ticks: &[usize]) -> (Vec<u8>, Vec<usize>) {
-        let field = key.map(|key| format!(";k={key}").into_bytes());
-        let is_key = |at: usize| field.as_ref().is_some_and(|f| stream[at..].starts_with(f));
+        let pieces = key.map_or_else(Vec::new, |key| {
+            let (first, second) = key.split_at(key.len() / 2);
+            // Each with how much of it a tick may show.
+            vec![
+                (format!(";k={first}"), 10),
+                (first.into(), 7),
+                (second.into(), 7),
+            ]
+        });
         let (mut out, mut places) = (Vec::new(), vec![0]);
         while places.len() <= stream.len() {
             let at = places.len() - 1;
-            let (length, left) = if is_key(at) {
-                let tick_in = ticks.iter().filter(|&&tick| at < tick && tick <= at + 10);
-                (35, tick_in.max().map_or(0, |tick| tick - at))
-            } else {
-                (1, 1)
-            };
+            let piece = pieces
+                .iter()
+                .find(|(piece, _)| stream[at..].starts_with(piece.as_bytes()));
+            let (length, left) = piece.map_or((1, 1), |(piece, most)| {
+                let shown = ticks.iter().filter_map(|tick| tick.checked_sub(at));
+                let shown = shown.filter(|shown| shown <= most).max();
+                (piece.len(), shown.unwrap_or(0))
+            });
             for (n, byte) in stream[at..at + length].iter().enumerate() {
                 if n < left {
                     out.push(*byte);
@@ -1115,7 +1169,10 @@ mod tests {
                     pump.push(stream.as_bytes(), &mut ui);
                     pump.close(TerminalEnd::Closed, &mut ui);
                     let output = String::from_utf8_lossy(&ui.output);
-                    assert!(!output.contains(&format!(";k={key}")), "{output:?}");
+                    assert!(
+                        !output.contains(halves.0) && !output.contains(halves.1),
+                        "{opening} at {at}: {output:?}"
+                    );
                     for (_, event) in &ui.events {
                         let shown = event.to_string();
                         assert!(

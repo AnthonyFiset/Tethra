@@ -95,11 +95,8 @@ const KEY_FIELD_PREFIX = [0x3b, 0x6b, 0x3d];
 /** Length of the key field: the prefix and the digits. */
 const KEY_FIELD_LENGTH = KEY_FIELD_PREFIX.length + KEY_DIGITS;
 
-/**
- * How many bytes of the key field `KeyCutter.release` gives up at most: the
- * prefix and seven digits.
- */
-const RELEASED_AT_MOST = KEY_FIELD_PREFIX.length + 7;
+/** How many digits of the key `KeyCutter.release` gives up at most. */
+const RELEASED_AT_MOST = 7;
 
 /** What introduces the number of bytes of an enclosed text: `;n=`. */
 const LENGTH_PREFIX = [0x3b, 0x6e, 0x3d];
@@ -507,52 +504,55 @@ export class ShellMarkScanner {
  * rules as `crates/core/src/terminal/key_cutter.rs`.
  *
  * What it hands on is the output without every `;k=<key>` in it, for any input
- * and any chunking. What may be the start of that string at the end of a chunk
- * is held back until the next chunk or until `release`.
+ * and any chunking. Other bytes can land inside that string, so the digits are
+ * taken out without what is in front of them as well, and each half of them
+ * without the other. What may be the start of a half at the end of a chunk is
+ * held back until the next chunk or until `release`.
  */
 export class KeyCutter {
-  /** `;k=` and the digits. */
-  private readonly field: Uint8Array;
-  /** How many bytes of `field` the output so far ends with. */
-  private matched = 0;
-  /** How many of those were handed on already. */
+  /** What a held-back piece is the start of. */
+  private readonly starts: string[];
+  /** Either half of the key, the first with what is in front of it. */
+  private readonly key: RegExp;
+  /**
+   * The end of the output so far, as far as it may be the start of a half.
+   * One character per byte.
+   */
+  private held = "";
+  /** How many characters of `held` were handed on already. */
   private released = 0;
 
   constructor(key: string) {
-    this.field = Uint8Array.from([...KEY_FIELD_PREFIX, ...utf8Encoder.encode(key)]);
+    const first = key.slice(0, KEY_DIGITS / 2);
+    const second = key.slice(KEY_DIGITS / 2);
+    const prefix = latin1(Uint8Array.from(KEY_FIELD_PREFIX));
+    this.starts = [prefix + first, first, second];
+    this.key = new RegExp(`(?:${prefix})?${first}|${second}`, "g");
   }
 
   /** What is to be handed on now, in order. No piece is empty. */
   push(data: Uint8Array): Uint8Array[] {
+    const text = this.held + latin1(data);
     const out: Uint8Array[] = [];
-    const handOn = (piece: Uint8Array) => {
-      if (piece.length > 0) out.push(piece);
+    // Everything before `sent` was handed on or taken out, and everything
+    // before `from` holds no more of the key.
+    let sent = this.released;
+    let from = 0;
+    const handOn = (end: number) => {
+      if (end <= sent) return;
+      const held = this.held.length;
+      out.push(sent >= held ? data.subarray(sent - held, end - held) : bytesOf(text.slice(sent, end)));
+      sent = end;
     };
-    // Everything before `done` is dealt with, and before `next` looked at.
-    let done = 0;
-    let next = 0;
-    // How many bytes of the possible key are from earlier chunks.
-    let earlier = this.matched;
-    while (next < data.length) {
-      if (this.matched === 0) {
-        next = data.indexOf(this.field[0], next) + 1;
-        if (next === 0) break;
-        this.matched = 1;
-      } else if (data[next] === this.field[this.matched]) {
-        next += 1;
-        this.matched += 1;
-        if (this.matched === this.field.length) {
-          handOn(data.subarray(done, next - (this.matched - earlier)));
-          done = next;
-          this.matched = this.released = earlier = 0;
-        }
-      } else {
-        // It is something else. This byte may start the key itself.
-        handOn(this.field.slice(this.released, earlier));
-        this.matched = this.released = earlier = 0;
-      }
+    for (const found of text.matchAll(this.key)) {
+      handOn(found.index);
+      from = sent = found.index + found[0].length;
     }
-    handOn(data.subarray(done, data.length - (this.matched - earlier)));
+    let end = Math.max(from, text.length - Math.max(...this.starts.map((start) => start.length)) + 1);
+    while (end < text.length && !this.starts.some((start) => start.startsWith(text.slice(end)))) end += 1;
+    handOn(end);
+    this.held = text.slice(end);
+    this.released = Math.max(0, sent - end);
     return out;
   }
 
@@ -562,11 +562,28 @@ export class KeyCutter {
    * handed on only if other bytes follow them than the key's.
    */
   release(): Uint8Array {
-    if (this.matched > RELEASED_AT_MOST) return NO_BYTES;
-    const piece = this.field.slice(this.released, this.matched);
-    this.released = this.matched;
+    if (this.held.replace(/[^0-9a-f]/g, "").length > RELEASED_AT_MOST) return NO_BYTES;
+    const piece = bytesOf(this.held.slice(this.released));
+    this.released = this.held.length;
     return piece;
   }
+}
+
+/** One character per byte. */
+function latin1(bytes: Uint8Array): string {
+  let text = "";
+  for (let start = 0; start < bytes.length; start += 4096) {
+    // `apply` takes the bytes as they lie. Spread into arguments they go
+    // through an iterator one by one, which costs more than all the rest.
+    const part = bytes.subarray(start, start + 4096) as unknown as number[];
+    text += String.fromCharCode.apply(null, part);
+  }
+  return text;
+}
+
+/** The bytes of a text that holds one character per byte. */
+function bytesOf(text: string): Uint8Array {
+  return Uint8Array.from(text, (character) => character.charCodeAt(0));
 }
 
 function block(phase: TerminalBlockPhase): Extract<MarkEvent, { kind: "block" }> {
@@ -853,12 +870,5 @@ export function pumpOutput(
 }
 
 function base64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let start = 0; start < bytes.length; start += 4096) {
-    // `apply` takes the bytes as they lie. Spread into arguments they go
-    // through an iterator one by one, which costs more than all the rest.
-    const part = bytes.subarray(start, start + 4096) as unknown as number[];
-    binary += String.fromCharCode.apply(null, part);
-  }
-  return btoa(binary);
+  return btoa(latin1(bytes));
 }
