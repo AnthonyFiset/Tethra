@@ -81,7 +81,10 @@ impl AttentionParser {
                     return signal;
                 }
                 if byte == 0x1b {
-                    self.body.push(byte);
+                    // One is enough: the byte after them decides.
+                    if self.body.last() != Some(&0x1b) {
+                        self.body.push(byte);
+                    }
                     return None;
                 }
                 if self.body.last() == Some(&0x1b) {
@@ -229,6 +232,24 @@ mod tests {
             p.push(&seq),
             vec![AttentionKind::Notify {
                 message: Some("hi".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn a_run_of_escape_characters_in_a_string_is_not_kept() {
+        // What a program prints decides how long the run is.
+        let mut p = AttentionParser::new();
+        assert!(p.push(b"\x1b]9;Need input").is_empty());
+        for _ in 0..100 {
+            assert!(p.push(&[0x1b; 4096]).is_empty());
+        }
+        assert!(p.body.len() <= 513, "{} bytes are kept", p.body.len());
+        // The string ends as it does after one of them.
+        assert_eq!(
+            p.push(b"\\"),
+            vec![AttentionKind::Notify {
+                message: Some("Need input".into())
             }]
         );
     }
