@@ -923,6 +923,41 @@ test("a large paste stops when its program switches bracketed paste off, also wh
   }
 });
 
+test("a multiplexer is told that a large paste is over when only its pane's program has ended", async (t) => {
+  // It reads the markers itself, and obeys none of its own keys meanwhile.
+  const cases = [
+    { known: true, before: "", after: "", told: true },
+    // One the user started: it has the alternate screen, which a shell that
+    // takes over from a program has not.
+    { known: false, before: `${ESC}[?1049h`, after: "", told: true },
+    // The multiplexer has ended as well.
+    { known: true, before: `${ESC}[?1049h`, after: `${ESC}[?1049l${ESC}[?2004l`, told: false },
+  ];
+  for (const { known, before, after, told } of cases) {
+    const session = bare(t);
+    const { sessionId, log } = session;
+    setSessionMultiplexed(sessionId, known);
+    await output(t, session.terminal, `${before}${ESC}[?2004h`);
+    atPrompt(sessionId, null);
+    applyPromptEvent(sessionId, { phase: "outputStart" });
+    const { pasted } = await startLarge(session);
+
+    applyPromptEvent(sessionId, { phase: "commandEnd" });
+    await output(t, session.terminal, after);
+    session.release();
+    await turns();
+    assert.deepEqual(log.slice(64), told ? [["forced", PASTE_END]] : []);
+    session.release();
+    await turns();
+    assert.equal(await pasted, "cancelled");
+    assert.deepEqual(shown(sessionId), [
+      ["paste-stopped", "warning", "The paste stopped after 256 KB of 1.5 MB: its program has ended."],
+    ]);
+    session.dispose();
+    t.mock.timers.reset();
+  }
+});
+
 test("a large paste at the prompt goes on while the shell runs what it was given", async (t) => {
   const session = bare(t);
   const { sessionId, log } = session;

@@ -366,6 +366,12 @@ async function sendInWindows(
   });
   const programEnded = (): boolean =>
     letGo || (start.phase === "running" && ctx.prompt().commandEpoch !== start.commandEpoch);
+  // A multiplexer reads the markers itself and outlives the program in its
+  // pane. Until it hears that the paste is over it obeys none of its own keys.
+  // One the user started shows by the alternate screen, which the shell that
+  // takes over from a program does not have.
+  const multiplexerWaits = (): boolean =>
+    !letGo && (port.multiplexed || ctx.terminal.buffer.active.type === "alternate");
 
   // Keys typed meanwhile wait, and leave in order once the paste is over.
   const release = lane.beginExclusive();
@@ -376,9 +382,9 @@ async function sendInWindows(
     for (let first = 0; first < pieces.length; first += WINDOW_PIECES) {
       const over = programEnded();
       if (stopped || over) {
-        // A program that was told a paste began must be told that it ended,
-        // unless its terminal is gone: that is one of the ways a paste stops.
-        if (!over && live() && wrap) {
+        // Whoever was told that a paste began must be told that it ended,
+        // unless the terminal is gone: that is one of the ways a paste stops.
+        if ((!over || multiplexerWaits()) && live() && wrap) {
           await lane.payload(new TextEncoder().encode(PASTE_END_MARKER));
         }
         // The user stopped the one kind; the other happened to them.
