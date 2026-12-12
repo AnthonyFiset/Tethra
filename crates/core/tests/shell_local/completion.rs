@@ -475,6 +475,48 @@ fn a_choice_is_what_the_menu_of_the_shell_gives() {
     }
 }
 
+/// The list is in the order of the shell's own, whatever the functions give
+/// with a match: a group named before it gets one, or twice, or not at all.
+#[test]
+fn the_order_is_that_of_the_shell() {
+    const RC: &str = r#"
+autoload -Uz compinit && compinit -u -D
+__say() { print -rn -- "${(qqqq)BUFFER}|$CURSOR" >| ~/.said.new && command mv -f ~/.said.new ~/.said }
+zle -N __say && bindkey '^Xl' __say && bindkey '^Xm' menu-complete && bindkey '^Xk' kill-buffer
+_groups() {
+  local -a asked
+  case $words[2] in
+    (asked) compadd -J two -O asked -- b; compadd -J one -- a1 a2; compadd -J two -- b1 b2 ;;
+    (default) compadd -J one -- a1 a2; compadd -- b1 b2 ;;
+    (twice) compadd -J one -J two -- a1 a2; compadd -J two -- b1; compadd -J one -- c1 ;;
+    (given) compadd -V one -- b2 b1; compadd -J one -- a1; compadd -J one -o nosort -- c2 c1 ;;
+    (unnamed) compadd -o nosort -- b a; compadd -o reverse -- c d ;;
+    (ways) compadd -J one -o reverse -- c d; compadd -J one -o numeric -- h10 h9 ;;
+  esac
+}
+compdef _groups groups
+"#;
+    let Some(mut lab) = open(Place::Direct, RC) else {
+        return;
+    };
+    for case in ["asked", "default", "twice", "given", "unnamed", "ways"] {
+        let line = format!("groups {case} ");
+        type_line(&mut lab, &line);
+        let answer = ask(&mut lab, "m");
+        let mut steps = Vec::new();
+        for number in 1..=answer.total {
+            type_line(&mut lab, &line);
+            lab.type_keys(&b"\x18m".repeat(number));
+            steps.push(on_the_line(&mut lab).0);
+        }
+        let listed = names(&answer).into_iter();
+        let listed: Vec<String> = listed
+            .map(|name| quoted(&format!("{line}{name}")))
+            .collect();
+        assert_eq!(listed, steps, "{case}");
+    }
+}
+
 /// No byte of a name reaches the terminal as a control character.
 #[test]
 fn names_arrive_encoded() {

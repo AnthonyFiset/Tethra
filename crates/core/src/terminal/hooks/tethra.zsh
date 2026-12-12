@@ -536,7 +536,9 @@ __tethra_c_forget() {
   typeset -gA __tethra_c_about
   __tethra_c_word=() __tethra_c_show=() __tethra_c_text=() __tethra_c_call=()
   __tethra_c_opts=() __tethra_c_same=() __tethra_c_quote=() __tethra_c_tag=() __tethra_c_in=() __tethra_c_dir=()
-  __tethra_c_groups=() __tethra_c_sent=() __tethra_c_about=()
+  __tethra_c_sent=() __tethra_c_about=()
+  # There before anything is added.
+  __tethra_c_groups=(',, default')
   typeset -g __tethra_c_line=
   typeset -gi __tethra_c_cursor=0 __tethra_c_total=0 __tethra_c_start=-1 __tethra_c_tail=0
   typeset -gi __tethra_c_blank=0
@@ -635,19 +637,18 @@ __tethra_c_compadd() {
 __tethra_c_parse() {
   builtin emulate -L zsh
   builtin setopt extended_glob
-  local __tethra_o __tethra_l __tethra_v __tethra_name=default __tethra_kind=J __tethra_sort=
-  local __tethra_before=$IPREFIX __tethra_behind=$ISUFFIX __tethra_i= __tethra_j=
-  local -i __tethra_file=0
+  local __tethra_o __tethra_l __tethra_v __tethra_name=default __tethra_sort=
+  local __tethra_before=$IPREFIX __tethra_behind=$ISUFFIX __tethra_i= __tethra_j= __tethra_had=
+  local -i __tethra_file=0 __tethra_asks=0
   while [[ ${1-} == -?* && $1 != -- ]]; do
     __tethra_o=${1#-}
     shift
     while [[ -n $__tethra_o ]]; do
       __tethra_l=${__tethra_o[1]} __tethra_o=${__tethra_o[2,-1]}
       case $__tethra_l in
-        ([ADO]) return 1 ;;
         # Blanks that fill up columns: zsh counts them as matches.
         (E) (( __tethra_c_blank += ${__tethra_o:-$1} )); return 1 ;;
-        ([FPSJVipIsWMXxrRd])
+        ([FPSJVipIsWMXxrRdADO])
           if [[ -n $__tethra_o ]]; then
             __tethra_v=$__tethra_o __tethra_o=
           else
@@ -655,8 +656,14 @@ __tethra_c_parse() {
             __tethra_v=$1
             shift
           fi
+          # Of an option given twice the first one counts, but for -M, and -J
+          # and -V are one.
+          [[ $__tethra_l != M && $__tethra_had == *${__tethra_l/V/J}* ]] && continue
+          __tethra_had+=${__tethra_l/V/J}
           case $__tethra_l in
-            ([JV]) __tethra_kind=$__tethra_l __tethra_name=$__tethra_v ;;
+            (J) __tethra_name=$__tethra_v ;;
+            (V) __tethra_name=$__tethra_v __tethra_sort+=,nosort ;;
+            ([ADO]) __tethra_asks=1 ;;
             (d)
               __tethra_texts=1
               if [[ $__tethra_v == \(*\) ]]; then
@@ -691,9 +698,12 @@ __tethra_c_parse() {
   done
   [[ ${1-} == (-|--) ]] && shift
   # Groups stand in the order in which they were first named, also where a
-  # call names one and adds nothing to it.
-  __tethra_group="$__tethra_kind$__tethra_sort, $__tethra_name"
+  # call names one and adds nothing to it. -V is -J with the order as it comes,
+  # and without either the group is the default one, which is always sorted.
+  [[ $__tethra_had == *J* ]] || __tethra_sort=
+  __tethra_group=",${(j:,:)${(@ous:,:)__tethra_sort}}, $__tethra_name"
   (( ${__tethra_c_groups[(Ie)$__tethra_group]} )) || __tethra_c_groups+=("$__tethra_group")
+  (( __tethra_asks )) && return 1
   __tethra_before+=$__tethra_i __tethra_behind+=$__tethra_j
   __tethra_keep+=(-U -i "$__tethra_before" -I "$__tethra_behind")
   __tethra_same+=("i$__tethra_before")
@@ -783,7 +793,7 @@ __tethra_c_sort() {
       # sorted by it.
       if [[ $kind == *,match,* ]]; then
         plain+=({$from..$to}) bare+=("${(@)__tethra_c_word[from,to]}")
-      elif [[ -n $__tethra_c_show[from] || $kind == (V*|*,nosort,*) ]]; then
+      elif [[ -n $__tethra_c_show[from] || $kind == *,nosort,* ]]; then
         texts+=({$from..$to}) keys+=("${(@)__tethra_c_show[from,to]}")
       else
         plain+=({$from..$to}) bare+=("${(@)__tethra_c_word[from,to]}")
@@ -798,7 +808,7 @@ __tethra_c_sort_part() {
   local -a members=(${=1}) sorted
   shift
   (( $# )) || return 0
-  if [[ $kind != (V*|*,nosort,*) ]]; then
+  if [[ $kind != *,nosort,* ]]; then
     # zsh leaves the backslashes out of account.
     argv=("${(@)argv//\\/}")
     if (( __tethra_c_numeric )) || [[ $kind == *,numeric,* ]]; then
