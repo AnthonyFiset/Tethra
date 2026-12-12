@@ -204,6 +204,8 @@ interface Opened extends OpenedSession {
   native: boolean;
   /** tmux or zellij stands between the terminal and the shell. */
   multiplexed: boolean;
+  /** The size it was opened with, in cells. */
+  size: { cols: number; rows: number };
   /** What is left to do for a project once its terminal is there. */
   launch?: ProjectLaunch;
 }
@@ -1585,7 +1587,7 @@ function Workspace({
     if (pane.projectId) return openProjectSession(pane, size, nativeOpts);
     if (pane.kind === "local") {
       const sessionId = await openLocalTerminal(size.cols, size.rows, undefined, nativeOpts);
-      return { sessionId, native, multiplexed: false };
+      return { sessionId, native, multiplexed: false, size };
     }
     const opened = await openTerminal(pane.hostId, size.cols, size.rows, pane.muxName, nativeOpts);
     console.info(
@@ -1600,12 +1602,17 @@ function Workspace({
       native,
       // tmux keeps bracketed paste on for this terminal, whatever its pane wants.
       multiplexed: Boolean(pane.muxName),
+      size,
     };
   }
 
   function showSession(pane: Pane, opened: Opened): void {
-    const { sessionId } = opened;
+    const { sessionId, size } = opened;
     wireTerminal(pane.id, sessionId, opened.native);
+    // What it prints is drawn for this size. A pane that is not on the page,
+    // behind a zoomed one for instance, is not measured before it is seen.
+    getTerminalInstance(sessionId)?.resize(size.cols, size.rows);
+    paneSizes.current.set(pane.id, size);
     if (opened.multiplexed) setSessionMultiplexed(sessionId, true);
     if (pane.muxName && (pane.restored || pane.everConnected) && getTerminalBlocksUi()) {
       // Reattach (restore/reconnect): tmux redraws the screen and replays no
@@ -1804,6 +1811,7 @@ function Workspace({
       facts: { ...facts, keepsSession: multiplexed && location.kind === "remote" },
       native,
       multiplexed,
+      size,
       launch: { project, agent, migratedFrom, probe, muxOnHost },
     };
   }

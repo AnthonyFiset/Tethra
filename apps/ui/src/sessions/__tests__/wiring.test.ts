@@ -73,3 +73,13 @@ test("while the vault is locked, another window's tabs come without their hosts'
   assert.match(adopting, /transfer\.panes\.filter\(\(pane\) => !lockedRef\.current \|\| pane\.kind === "local"\)/);
   assert.equal(adopting.match(/transfer\.panes/g)?.length, 1, "nothing goes by the list as it came");
 });
+
+test("a terminal has the size its session was opened with before anything is written to it", () => {
+  // Behind a zoomed pane it is not measured, and what tmux drew for another
+  // size stayed scrambled: the size that came later was no news to tmux.
+  const show = body("showSession");
+  const sized = show.indexOf("getTerminalInstance(sessionId)?.resize(size.cols, size.rows);");
+  assert.ok(sized > show.indexOf("wireTerminal("), "once it is there");
+  assert.ok(sized < show.indexOf("attachOutput("), "and before its output");
+  assert.match(show, /paneSizes\.current\.set\(pane\.id, size\);/);
+});
