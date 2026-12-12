@@ -259,7 +259,7 @@ test("an attempt that was refused because of a lock goes on after the unlock", a
   const win = aWindow(t);
   for (const id of ["a", "new", "wrong"]) win.openTab(id);
   const a = await win.last("a").answer();
-  win.store.events.deliver(a, LOST);
+  win.end(a, LOST);
   await win.pass(BACKOFF_MS[0]);
   await win.last("a").refuse("vault is locked");
   await win.last("new").refuse("E_LOCKED: vault is locked");
