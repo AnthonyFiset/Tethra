@@ -118,10 +118,15 @@ fn both_scripts() -> [(&'static str, String); 2] {
     ]
 }
 
-fn has_tmux() -> bool {
+fn tmux() -> Option<PathBuf> {
     ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
         .iter()
-        .any(|dir| Path::new(dir).join("tmux").is_file())
+        .map(|dir| Path::new(dir).join("tmux"))
+        .find(|path| path.is_file())
+}
+
+fn has_tmux() -> bool {
+    tmux().is_some()
 }
 
 /// The shells an account can have. Each gets a working terminal, no secret is
@@ -418,25 +423,33 @@ fn variables_the_host_has_locked_cause_no_message() {
     }
 }
 
-/// Tabs that open one session at the same time, as after a connection that was
-/// lost. Those that find it made by another have written files nobody needs,
-/// with the key in them, and those go with the tab.
+/// A tab that opens a session which another tab makes at that moment, as after
+/// a connection that was lost. It has written files nobody needs, with the key
+/// in them, and those go with the tab.
 #[test]
 fn tabs_that_open_one_session_at_once_leave_no_file() {
-    if !has_tmux() || !Path::new("/bin/zsh").exists() {
+    let Some(tmux) = tmux() else {
+        return;
+    };
+    if !Path::new("/bin/zsh").exists() {
         return;
     }
     let host = Host::new("/bin/zsh");
+    // The session is made right behind the look for it, every time.
+    let bin = host.home().join(".local/bin");
+    fs::create_dir_all(&bin).expect("a directory for programs");
+    let late = format!(
+        "#!/bin/sh\ncase \"$*\" in *has-session*) exit 1 ;; esac\nexec {} \"$@\"\n",
+        tmux.display()
+    );
+    fs::write(bin.join("tmux"), late).expect("a tmux that looks too early");
+    fs::set_permissions(bin.join("tmux"), fs::Permissions::from_mode(0o755)).expect("mode");
     let script = persistent_tab_script();
-    let mut tabs: Vec<Terminal> = (0..4).map(|_| host.connect(&script)).collect();
-    for tab in &mut tabs {
-        let shows = |bytes: &[u8]| find(bytes, b"%").is_some();
-        assert!(
-            tab.hears(0, PATIENCE, shows),
-            "{}",
-            show(tab.heard_since(0))
-        );
-    }
+    let mut first = host.connect(&script);
+    answers(&mut first, "here=one; echo mar\"\"ker", "marker").expect("the first tab");
+    let mut second = host.connect(&script);
+    answers(&mut second, "echo \"here=$here\"", "here=one").expect("the second tab");
+    assert_eq!(Host::files(&host.tmp).len(), 2, "what this test is about");
     // What every process on a terminal gets when its connection is lost.
     let all = Command::new("ps")
         .args(["-axww", "-o", "pid=,command="])
@@ -447,7 +460,7 @@ fn tabs_that_open_one_session_at_once_leave_no_file() {
     let pids: Vec<&str> = theirs
         .filter_map(|line| line.split_whitespace().next())
         .collect();
-    assert!(pids.len() >= 4, "{all}");
+    assert!(pids.len() >= 2, "{all}");
     Command::new("kill")
         .arg("-HUP")
         .args(pids)
