@@ -173,6 +173,19 @@ test("the prompt may still be arriving when the shell has reported it", async (t
   grid.is("ls");
 });
 
+test("a blank typed in front of the command is a part of the line", async (t) => {
+  // It can keep the command out of the shell's history.
+  const grid = await Grid.open(t, ONE_ROW);
+  await grid.type(" ");
+  grid.is(" ", "");
+  await grid.type(" ");
+  grid.is("  ", "");
+  await grid.type("ls");
+  grid.is("  ls", "ls");
+  await grid.type("\b \b".repeat(4));
+  grid.is("");
+});
+
 test("what was typed ahead of the prompt is not the line yet", async (t) => {
   const grid = await Grid.open(t, ONE_ROW);
   grid.place.prompted();

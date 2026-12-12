@@ -202,7 +202,9 @@ export class LinePlace {
     if (!found.trim()) return;
     const { prompt, untouched } = this;
     const stands = !untouched && prompt.trim() !== "" && text.startsWith(prompt);
-    // Its last blank may still have been on its way.
-    if (!stands || found === `${prompt} `) this.prompt = found;
+    // Its last blank may still have been on its way. One that comes behind a
+    // blank was typed.
+    const late = !prompt.endsWith(" ") && found === `${prompt} `;
+    if (!stands || late) this.prompt = found;
   }
 }
