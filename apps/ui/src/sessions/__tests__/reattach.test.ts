@@ -27,6 +27,7 @@ const AT_PROMPT: Pane = {
   cursor: [5, 0],
   size: [80, 24],
   historySize: 0,
+  sessionAge: null,
   sessionCreated: 1796936561,
   bracketedPaste: false,
   shellMarks: true,

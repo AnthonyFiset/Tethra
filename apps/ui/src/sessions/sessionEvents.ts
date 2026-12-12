@@ -64,6 +64,22 @@ export class SessionEvents {
     };
   }
 
+  /**
+   * A session that is listened to gets another connection under the same id.
+   * What the new one says is kept until `handOver`: before the window knows
+   * that it is there, an end of it would go unnoticed.
+   */
+  hold(sessionId: string): void {
+    if (this.#handlers.has(sessionId) && !this.#kept.has(sessionId)) {
+      this.#kept.set(sessionId, { events: [], size: 0 });
+    }
+  }
+
+  /** That connection is not wanted any more, and what it has said is for nobody. */
+  letGo(sessionId: string): void {
+    this.#kept.delete(sessionId);
+  }
+
   /** From now on `handler` gets the session's events; what was kept, with `handOver`. */
   listen(sessionId: string, handler: SessionEventHandler): void {
     this.#handlers.set(sessionId, handler);

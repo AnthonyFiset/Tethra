@@ -166,6 +166,93 @@ test("a lost connection waits, connects for the same pane, and leaves the old te
   assert.equal(win.store.getState().active, "tab-b");
 });
 
+test("a session that comes back under its id comes to the terminal it had", async (t) => {
+  const win = aWindow(t);
+  win.openTab("a");
+  const a = await win.last("a").answer();
+  await win.pass(60_000);
+  win.end(a, LOST);
+  await win.pass(BACKOFF_MS[0]);
+  assert.equal(win.last("a").pane.sessionId, a, "what to ask for");
+  win.since();
+  // The backend is quicker with the first output than with its answer.
+  win.say(a, "screen");
+  assert.deepEqual(win.since(), []);
+  assert.equal(await win.last("a").answer(a), a);
+  assert.deepEqual(win.since(), ["a gets screen", "shown a"], "no terminal is given up and none closed");
+  assert.deepEqual([...win.terminals], [a]);
+  win.say(a, "more");
+  assert.deepEqual(win.since(), ["a gets more"]);
+  win.end(a, LOST);
+  assert.equal(win.state("a"), "waiting", "and it can be lost again");
+});
+
+test("a session that ends before the answer about it is over all the same", async (t) => {
+  const win = aWindow(t);
+  win.openTab("a");
+  const a = await win.last("a").answer();
+  await win.pass(60_000);
+  win.end(a, LOST);
+  await win.pass(BACKOFF_MS[0]);
+  win.end(a, LOST);
+  await win.last("a").answer(a);
+  assert.notEqual(win.state("a"), "connected");
+  assert.ok(win.terminals.has(a));
+});
+
+test("an attempt that fails leaves the terminal, and the next one can bring the session back", async (t) => {
+  const win = aWindow(t);
+  win.openTab("a");
+  const a = await win.last("a").answer();
+  await win.pass(60_000);
+  win.end(a, LOST);
+  await win.pass(BACKOFF_MS[0]);
+  win.since();
+  win.say(a, "half a screen");
+  await win.last("a").refuse("I/O error: no route to host");
+  assert.ok(win.terminals.has(a));
+  await win.pass(BACKOFF_MS[1]);
+  assert.deepEqual(win.since(), ["open a"]);
+  await win.last("a").answer(a);
+  win.say(a, "screen");
+  assert.deepEqual(win.since(), ["shown a", "a gets screen"]);
+});
+
+test("a vault locked during the attempt leaves no terminal and no session", async (t) => {
+  const win = aWindow(t);
+  win.openTab("a");
+  const a = await win.last("a").answer();
+  await win.pass(60_000);
+  win.end(a, LOST);
+  await win.pass(BACKOFF_MS[0]);
+  win.since();
+  win.say(a, "screen");
+  win.store.dispatch({ t: "lock" });
+  assert.deepEqual(win.since(), [`forget ${a}`]);
+  await win.last("a").answer(a);
+  win.say(a, "more");
+  assert.deepEqual(win.since(), [`close ${a}`]);
+  assert.deepEqual([win.terminals.size, win.alive.size], [0, 0]);
+});
+
+test("what a connection said that nobody waited for is not taken for the next one's", async (t) => {
+  const win = aWindow(t);
+  win.openTab("a");
+  const a = await win.last("a").answer();
+  await win.pass(60_000);
+  win.end(a, LOST);
+  await win.pass(BACKOFF_MS[0]);
+  const late = win.last("a");
+  close(win, { a: "keep" });
+  win.end(a, LOST);
+  win.store.dispatch({ t: "reopen" });
+  win.since();
+  await late.answer(a);
+  win.say(a, "screen");
+  await win.last("a").answer(a);
+  assert.equal(win.state("a"), "connected");
+});
+
 test("a host that is gone is tried a fixed number of times and not once more", async (t) => {
   const win = aWindow(t);
   win.openTab("a");
