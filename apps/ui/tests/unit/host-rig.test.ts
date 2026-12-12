@@ -147,6 +147,22 @@ describe("scripts/host-rig.sh", { skip: noBash }, () => {
     assert.equal(existsSync(dir), false);
   });
 
+  test("status shows what a run that was killed has left", () => {
+    // scripts/qa-rig.sh has one rig beside the others, and those of these
+    // tests one level further down.
+    const left = [path.join(scratch, "rig-qa-123"), path.join(scratch, "hr-a1B2c3", "r7")];
+    for (const dir of left) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, MARKER), "");
+    }
+    const status = rig(["status"]);
+    assert.equal(status.code, 1);
+    const line = (dir: string) => `${dir}: down, but not cleaned up: scripts/host-rig.sh down --dir ${dir}\n`;
+    assert.equal(status.out, left.map(line).join(""));
+    for (const dir of left) assert.equal(rig(["down", "--dir", dir]).code, 0);
+    assert.equal(rig(["status"]).out, "");
+  });
+
   test("a directory that is not a rig is neither used nor deleted", () => {
     const dir = freshDir();
     mkdirSync(dir);

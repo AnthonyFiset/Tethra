@@ -589,9 +589,11 @@ print_status() {
 }
 
 status() {
-  local up=0 candidates=("$dir")
-  # Without a directory given: every rig that is where they are by default.
-  [[ $dir_given -eq 1 ]] || candidates=("$(dirname "$dir")"/*)
+  local up=0 candidates=("$dir") base
+  # Without a directory given: every rig that is where they are by default, and
+  # what is left of those that the tests in scripts/qa-rig.sh have started.
+  base="$(dirname "$dir")"
+  [[ $dir_given -eq 1 ]] || candidates=("$base"/* "$base"/hr-*/*)
   for dir in "${candidates[@]}"; do
     if is_rig && print_status; then up=1; fi
   done
