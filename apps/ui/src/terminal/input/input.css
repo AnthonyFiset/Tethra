@@ -383,6 +383,11 @@
   text-overflow: ellipsis;
 }
 
+/* How to leave is always readable. The description gives way. */
+.tin-aside > span:last-child {
+  flex: none;
+}
+
 .tin-aside-command {
   font-family: var(--tin-font);
   color: var(--tin-fg-muted);
