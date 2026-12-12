@@ -1774,7 +1774,7 @@ export function getBlocksText(
     const output = what === "command" ? null : getBlockText(sessionId, id, "output");
     const typed = blockKind(sessionId, id) === "promptOnly";
     if ((what !== "output" && !command) || (what !== "command" && !output && !typed)) all.without += 1;
-    const parts = [command?.text, output?.text].flatMap((part) => part?.replace(/\n+$/, "") || []);
+    const parts = [command?.text, output?.text].flatMap((part) => (part && withoutLastBreaks(part)) || []);
     if (parts.length === 0) continue;
     texts.push(parts.join("\n"));
     all.blocks += 1;
@@ -1784,6 +1784,14 @@ export function getBlocksText(
   }
   all.text = texts.join(what === "command" ? "\n" : "\n\n");
   return all;
+}
+
+/** The text up to its last line that is not empty. A pattern would begin again
+ * at each of many empty lines. */
+function withoutLastBreaks(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "\n") end -= 1;
+  return text.slice(0, end);
 }
 
 function blockKind(sessionId: string, id: string): Block["kind"] | undefined {

@@ -13,6 +13,7 @@ import {
   chosenBlocks,
   endChoice,
   getBlockChromeView,
+  getBlocksText,
   noteUserInput,
   sessionFullScreen,
   setBlockRerunHandler,
@@ -623,6 +624,17 @@ test("a command that was drawn while it ran says what it printed once it ended",
     layer.draw();
     assert.equal(options().at(-1), `${line}, finished, ${said}`);
   }
+});
+
+test("many empty lines in an output do not hold up copying it", async (t) => {
+  const { replay } = await open(t, "");
+  replay.terminal.options.scrollback = 100_000;
+  await replay.feed(prompt + command("a", `${"\r\n".repeat(50_000)}x\r\n\r\n`) + command("b", ""));
+  const ids = ["block-1", "block-2"];
+  const since = performance.now();
+  const { text } = getBlocksText(replay.sessionId, ids, "both");
+  assert.equal(text, `a\n${"\n".repeat(50_000)}x\n\nb`);
+  assert.ok(performance.now() - since < 700, `${performance.now() - since} ms`);
 });
 
 test("blocks behind the home view or another tab do not keep the keyboard", async (t) => {
