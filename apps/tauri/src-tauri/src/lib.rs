@@ -1458,7 +1458,9 @@ fn open_external(url: String) -> Result<(), String> {
 }
 
 async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto, String> {
-    // Close all SSH sessions before zeroizing vault keys.
+    // The keys go first. To close a session is to wait for its host, and a
+    // host that takes nothing in would keep the vault open.
+    let locked = state.repo.vault().lock().await;
     let sessions = {
         let mut guard = state.sessions.lock().await;
         std::mem::take(&mut *guard)
@@ -1470,7 +1472,7 @@ async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto,
     sftp::close_all_sftp(state).await;
     tunnel::close_all_tunnels(state).await;
     state.prompts.clear().await;
-    state.repo.vault().lock().await.map_err(redacted_error)?;
+    locked.map_err(redacted_error)?;
     let status = state.repo.vault().status().await.map_err(redacted_error)?;
     let dto = VaultStatusDto::from(&status);
     let _ = app.emit("vault-status", dto.clone());
@@ -1745,6 +1747,8 @@ pub fn run() {
                             let session_hosts = Arc::clone(&power_session_hosts);
                             let prompts = Arc::clone(&power_prompts);
                             tauri::async_runtime::block_on(async move {
+                                // The keys go first, as in `lock_vault`.
+                                let _ = vault.lock().await;
                                 let taken = {
                                     let mut guard = sessions.lock().await;
                                     std::mem::take(&mut *guard)
@@ -1775,7 +1779,6 @@ pub fn run() {
                                 }
                                 session_hosts.lock().await.clear();
                                 prompts.clear().await;
-                                let _ = vault.lock().await;
                                 if let Ok(status) = vault.status().await {
                                     let _ = app.emit("vault-status", VaultStatusDto::from(&status));
                                     let _ = app.emit("vault-locked", ());
