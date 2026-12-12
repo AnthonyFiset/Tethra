@@ -793,6 +793,9 @@ function followPrompt(
   if (drawing && anew) return lost;
   const grid = gridOf(terminal);
   const cursor = cursorOf(terminal);
+  // No prompt ends in the first cell: the cursor is on its way. tmux sends it
+  // there after every mark, and only then to its place.
+  if (cursor.col === 0 && cursor.row === terminal.buffer.normal.baseY) return lost;
   const cells = live.b?.cells ?? text[text.length - 1].length;
   const endOf = (row: number | null, oneLine: boolean): number | null => {
     const end = row === null ? null : verifyRegion(grid, row, text, true);

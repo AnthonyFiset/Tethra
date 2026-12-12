@@ -38,6 +38,7 @@ import {
   TMUX_JOB,
   TMUX_PAGER,
   TMUX_RESIZED,
+  TMUX_WRAPPED,
 } from "./blockRecordingsTmuxRepaint";
 import {
   openMarkedReplay,
@@ -365,6 +366,24 @@ test("blocks that are turned on after tmux has drawn its screen again are on the
   ] as const) {
     await checkHeaders(t, recording, 1e6, first, marked, true);
   }
+});
+
+test("where the stream is cut changes no header", async (t) => {
+  const { steps, ...rest } = TMUX_WRAPPED;
+  const after = async (size: number): Promise<unknown[]> => {
+    const replay = await openMarkedReplay({ ...rest, steps: [] }, `tmux-${++serial}`);
+    t.after(() => replay.close());
+    const seen: unknown[] = [];
+    for (const [keys, output, to] of steps) {
+      if (typeof to === "object") replay.terminal.resize(to.cols, to.rows);
+      if (keys !== "") noteUserInput(replay.sessionId);
+      for (const piece of pieces(output, size)) await replay.feed(piece);
+      seen.push([keys, replacedRows(replay.sessionId), seenBlocks(replay.sessionId)]);
+    }
+    return seen;
+  };
+  const whole = await after(1e6);
+  for (const size of [61, 7, 1]) assert.deepEqual(await after(size), whole, `pieces of ${size}`);
 });
 
 test("the header of a long command does not stay over a program that draws the screen", async (t) => {
