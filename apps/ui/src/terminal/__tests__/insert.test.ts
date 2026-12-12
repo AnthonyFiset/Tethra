@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
 import * as ipc from "../../lib/ipc";
+import { mockNativePaste } from "../../lib/ipc.mock";
 import { resetPref, setPref } from "../../lib/prefs";
 import {
   bindInjectGates,
@@ -531,6 +532,8 @@ test("a Metal session is always asked about several lines, and the native engine
   assert.deepEqual(one.value, { kind: "inserted" });
   assert.deepEqual(bodies.splice(0), [CTRL_U, `${CTRL_U}ls >config.txt`]);
 
+  mockNativePaste.calls.length = 0;
+  mockNativePaste.answers.push({ kind: "sent", bytes: 17 });
   const several = kept(injectShellText(sessionId, "echo one\necho two", { run: true }));
   await advance(t, SEQUENCE_MS);
   assert.deepEqual(bodies, []);
@@ -538,8 +541,22 @@ test("a Metal session is always asked about several lines, and the native engine
   await answer(t, sessionId, true);
   assert.deepEqual(several.value, { kind: "inserted" });
   // The lines themselves go through the engine's own paste, which wraps them
-  // by its own mode; the Enter follows once that is done.
+  // by its own mode; the Enter follows once that is done. The engine is told
+  // what the user has agreed to, so it does not have them asked again.
   assert.deepEqual(bodies.slice(0, 3), [CTRL_U, CTRL_U, "\n"]);
+  assert.deepEqual(mockNativePaste.calls, [
+    { sessionId, text: "echo one\necho two", confirmed: ["multiline", "tab"] },
+  ]);
+
+  // The engine did not write them: no Enter follows, which would run whatever
+  // else is on the line.
+  bodies.length = 0;
+  mockNativePaste.answers.push({ kind: "noSession" });
+  const lost = kept(injectShellText(sessionId, "echo one\necho two", { run: true }));
+  await advance(t, SEQUENCE_MS);
+  await answer(t, sessionId, true);
+  assert.deepEqual(lost.value, { kind: "refused", reason: "noSession" });
+  assert.deepEqual(bodies.filter((body) => body === "\n"), []);
 });
 
 test("an insert into a session that has gone ends quietly", async (t) => {

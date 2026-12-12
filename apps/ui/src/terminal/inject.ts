@@ -380,7 +380,10 @@ async function writeCommand({ sessionId, report, run, clearLine }: Insert): Prom
     // Only the native engine knows its terminal's mode, so it writes the
     // text as it writes a paste.
     if (clear) await forceInput(sessionId, clear);
-    await pasteNativeMetalText(sessionId, text);
+    // The user has seen this text and agreed to it (`objectionTo`).
+    const outcome = await pasteNativeMetalText(sessionId, text, ["multiline", "tab"]);
+    // Nothing was written: an Enter now would run what is on the line instead.
+    if (outcome.kind !== "sent") throw new Error("the native engine did not write the text");
     if (enter) await forceInput(sessionId, enter);
     return;
   }

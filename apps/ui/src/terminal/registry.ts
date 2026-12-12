@@ -35,7 +35,12 @@ import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
 import { createInputLane } from "./inputLane";
-import { pasteText, stopPasteInFlight, type PasteSource } from "./paste";
+import {
+  cancelPasteQuestion,
+  pasteText,
+  stopPasteInFlight,
+  type PasteSource,
+} from "./paste";
 import {
   applyNativeMetalPrefs,
   clearNativeMetalSearch,
@@ -1124,6 +1129,8 @@ export function disposeTerminal(sessionId: string): void {
     // The app sets a rerun handler and a block context for every session,
     // and either one makes it block state.
     disposeBlockTracker(sessionId);
+    // It has no features of its own to take its question away with it.
+    cancelPasteQuestion(sessionId);
     return;
   }
   const record = terminals.get(sessionId);

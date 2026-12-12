@@ -1276,7 +1276,9 @@ export type NativeTerminalUiEvent =
   | { kind: "gitBranch"; sessionId: string; branch: string }
   | { kind: "action"; sessionId: string; action: NativeTerminalAction }
   /** The session's view stopped drawing; its terminal state is intact. */
-  | { kind: "renderFault"; sessionId: string };
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -1416,13 +1418,6 @@ export function nativeTerminalUpdateConfig(
   config: NativeTerminalConfig,
 ): Promise<void> {
   mockNativeTerminalConfigs.push(config);
-  return Promise.resolve();
-}
-
-export function nativeTerminalPaste(
-  _sessionId: string,
-  _text?: string,
-): Promise<void> {
   return Promise.resolve();
 }
 

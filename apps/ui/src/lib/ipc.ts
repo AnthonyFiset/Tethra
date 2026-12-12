@@ -512,7 +512,9 @@ export type NativeTerminalUiEvent =
   | { kind: "gitBranch"; sessionId: string; branch: string }
   | { kind: "action"; sessionId: string; action: NativeTerminalAction }
   /** The session's view stopped drawing; its terminal state is intact. */
-  | { kind: "renderFault"; sessionId: string };
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -614,16 +616,6 @@ export function nativeTerminalUpdateConfig(
   config: NativeTerminalConfig,
 ): Promise<void> {
   return invoke<void>("native_terminal_update_config", { config });
-}
-
-export function nativeTerminalPaste(
-  sessionId: string,
-  text?: string,
-): Promise<void> {
-  return invoke<void>("native_terminal_paste", {
-    sessionId,
-    text: text ?? null,
-  });
 }
 
 export function nativeTerminalGetSelection(sessionId: string): Promise<string> {

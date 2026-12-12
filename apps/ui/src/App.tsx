@@ -153,6 +153,7 @@ import {
 } from "./terminal/nativeMetal";
 import { deliverBlockEvent } from "./terminal/blockEvents";
 import { injectShellText } from "./terminal/inject";
+import { wireNativeEngine } from "./terminal/nativeWiring";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
 import {
   lastBlockCommand,
@@ -210,6 +211,9 @@ interface Tab {
 let lastTerminalPasteAt = 0;
 
 const transcriptDecoder = new TextDecoder();
+
+// Once for this window, before its first terminal.
+wireNativeEngine();
 
 export default function App(): React.JSX.Element {
   const [status, setStatus] = useState<VaultStatusDto>();
@@ -1195,7 +1199,8 @@ function Workspace({
     const now = Date.now();
     if (now - lastTerminalPasteAt < 80) return;
     lastTerminalPasteAt = now;
-    void pasteTerminalText(sessionId, text);
+    // A native terminal says itself why a paste did not go through.
+    void pasteTerminalText(sessionId, text).catch(() => undefined);
   }
 
   function isEditableField(el: Element | null): boolean {

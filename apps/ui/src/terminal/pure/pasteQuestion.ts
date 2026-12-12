@@ -42,6 +42,8 @@ export interface PasteQuestionFacts {
   lastLineWaits: boolean;
   /** The question replaced the one the user had just answered. */
   changed: boolean;
+  /** False when a text that is on its way cannot be stopped any more. */
+  stoppable?: boolean;
 }
 
 export interface PasteQuestionCopy {
@@ -91,7 +93,10 @@ export function pasteQuestionCopy(facts: PasteQuestionFacts): PasteQuestionCopy 
       } can make a terminal run something other than what you see. Check the text below before you ${verb.toLowerCase()} it.`,
     tab: () =>
       "A tab can act as the Tab key: the program may complete the word before it, and that can change what runs.",
-    large: () => "It is sent in pieces. You can cancel while it is being sent.",
+    large: () =>
+      facts.stoppable === false
+        ? "It is sent in pieces, and it cannot be stopped once it is on its way."
+        : "It is sent in pieces. You can cancel while it is being sent.",
   };
   const said = facts.reasons.map((reason) => sentences[reason]());
   if (facts.changed) {

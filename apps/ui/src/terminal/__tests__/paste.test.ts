@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
+import { mockNativePaste } from "../../lib/ipc.mock";
 import { getPref, resetPref, setTerminalBlocksUi } from "../../lib/prefs";
 import { installFeatures } from "../features";
 import { createInputLane } from "../inputLane";
@@ -628,20 +629,28 @@ test("a question goes with its terminal: nothing is written once the session is 
   assert.deepEqual(log, []);
 });
 
-test("a Metal session's paste goes to the native engine without a question, unless nothing is left of it", async (t) => {
+test("a Metal session's paste goes to the native engine as it was copied, unless nothing is left of it", async (t) => {
   const sessionId = "paste-metal";
   registerNativeMetalSession(sessionId, { onInput: () => undefined, onResize: () => undefined });
   t.after(() => disposeNativeMetalSession(sessionId));
   let prepared = 0;
   const prepare = async (): Promise<void> => void (prepared += 1);
+  mockNativePaste.calls.length = 0;
+  mockNativePaste.answers.push({ kind: "sent", bytes: 8 }, { kind: "sent", bytes: 5 });
 
-  assert.equal(await pasteText(sessionId, "one\ntwo\n", { source: "shortcut", prepare }), "sent");
+  // The engine cleans the text and decides whether to ask, so it is handed
+  // what was copied, hidden characters and all.
+  assert.equal(await pasteText(sessionId, "one\u0003\ntwo\n", { source: "shortcut", prepare }), "sent");
   assert.equal(prepared, 1);
   assert.equal(getPasteQuestion(sessionId), undefined);
   assert.equal(await pasteTerminalText(sessionId, "three"), true);
+  assert.deepEqual(
+    mockNativePaste.calls.map((call) => call.text),
+    ["one\u0003\ntwo\n", "three"],
+  );
 
-  // The text is cleaned first: one that held only control characters is
-  // not handed over at all, and nothing is prepared for it.
+  // A text that held only control characters is not handed over at all, and
+  // nothing is prepared for it.
   assert.equal(await pasteText(sessionId, `\u0003${ESC}[201~`, { source: "shortcut", prepare }), "rejected");
   assert.equal(await pasteText(sessionId, "", { source: "shortcut", prepare }), "rejected");
   assert.equal(prepared, 1);
