@@ -112,6 +112,13 @@ test("what a program says is not read out in front of the lock screen", () => {
   assert.match(body("attachOutput"), /body: locked \? "Activity in a terminal" : merged\.message/);
 });
 
+test("a lock in the middle of a reconnect ends it, and the old screen stays", () => {
+  // Its terminal stays now, so nothing else would: the new screen came over the
+  // old one without the line that says so.
+  const over = app.slice(app.indexOf("\n    over: ({ sessionId }) => {"));
+  assert.match(over.slice(0, over.indexOf("\n    },")), /reconnects\.current\.get\(sessionId\)\?\.cancel\(\);/);
+});
+
 test("a file browser is there for as long as its tab", () => {
   assert.doesNotMatch(app, /<SftpBrowser/);
   assert.match(app, /<FilesPane\s+key=\{tab\.id\}/, "also when its connection is another one");
@@ -149,7 +156,7 @@ test("the tunnels of a session that has ended by itself give their ports back at
   // A terminal is served there, whichever way it was opened.
   assert.ok(open.includes("session_cmds::serve_terminal(") || stops.test(open));
   // And this window counts them no longer.
-  assert.match(app, /\n    over: \(\{ sessionId \}\) => sessionId && forgetTunnels\(sessionId\)/);
+  assert.match(app, /\n    over: \(\{ sessionId \}\) => \{\s*if \(!sessionId\) return;\s*forgetTunnels\(sessionId\);/);
 });
 
 test("every way to close a tab looks first what runs in it", () => {

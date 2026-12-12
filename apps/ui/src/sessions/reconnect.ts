@@ -233,6 +233,8 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
   /** The new connection is over as well, and not by accident. */
   let ended = false;
   let over = false;
+  /** Nobody wants this connection any more, and it may go on for a moment. */
+  let cancelled = false;
   let settledAt = 0;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
@@ -381,6 +383,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
 
   return {
     take(event) {
+      if (cancelled && (event.kind === "data" || event.kind === "block")) return;
       if (over) return deliver(clock() - settledAt < DRAWS_AGAIN_MS ? drawnOnceMore(event) : event);
       held.push(event);
       if (event.kind === "closed") {
@@ -424,6 +427,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     },
     cancel() {
       if (over) return;
+      cancelled = true;
       letGo(() => false);
       settle();
     },

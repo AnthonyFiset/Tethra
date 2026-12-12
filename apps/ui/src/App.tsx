@@ -2076,7 +2076,12 @@ function Workspace({
 
   ports.current = {
     // The backend stops a host's tunnels with its last terminal.
-    over: ({ sessionId }) => sessionId && forgetTunnels(sessionId),
+    over: ({ sessionId }) => {
+      if (!sessionId) return;
+      forgetTunnels(sessionId);
+      // A lock can come before the old screen has made room for the new one.
+      reconnects.current.get(sessionId)?.cancel();
+    },
     open: openSession,
     show: showSession,
     shown: sessionShown,

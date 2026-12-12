@@ -510,11 +510,15 @@ test("after a lock or a closed pane nothing of the new connection is shown", asy
       for (let i = 0; i < 20; i++) await Promise.resolve();
     }
     back.connection.cancel();
+    // It is closed a moment later, and tmux goes on until then.
+    back.connection.take(data("\x1b[H\x1b[2Jdrawn after the lock"));
+    back.connection.take({ kind: "block", phase: "promptStart", exit_code: null, command: null, integration: null });
+    back.connection.take({ kind: "closed", end: { kind: "closed" } });
     answer(said);
     await new Promise((resolve) => setTimeout(resolve, 30));
     await back.parsed();
     assert.deepEqual(back.rows(), back.before, when);
-    assert.deepEqual(back.said, [], when);
+    assert.deepEqual(back.said, ["closed"], when);
     back.replay.close();
   }
 });
