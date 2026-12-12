@@ -4,7 +4,7 @@
 // them and the overlay draws what `planChrome` returns.
 
 import type { Terminal } from "@xterm/xterm";
-import type { BlockChromeEntry, BlockChromeSnapshot } from "./blocks";
+import type { BlockChromeEntry, BlockChromeSnapshot, BlockText } from "./blocks";
 import { displaySafe } from "./pure/displaySafe";
 
 /** Where a block's label came from. */
@@ -882,13 +882,16 @@ export function blockActions(block: BlockChromeEntry): BlockActions {
   const items: BlockAction[] = [];
   if (known) items.push({ id: "copyCommand", label: "Copy command", blocked: null });
   if (block.entry !== "command") return { items, note: null };
-  const unreadable = block.running
-    ? "The command is still running."
-    : block.output === "unreadable"
-      ? "This output can no longer be read from the terminal."
-      : null;
-  const nothing = block.output === "none" ? "This command printed nothing." : null;
-  items.push({ id: "copyOutput", label: "Copy output", blocked: unreadable ?? nothing });
+  const unreadable =
+    block.output === "unreadable" ? "This output can no longer be read from the terminal." : null;
+  const nothing = block.running
+    ? "This command has printed nothing yet."
+    : "This command printed nothing.";
+  items.push({
+    id: "copyOutput",
+    label: block.running ? "Copy output so far" : "Copy output",
+    blocked: unreadable ?? (block.output === "none" ? nothing : null),
+  });
   if (known) {
     items.push({ id: "shareBlock", label: "Share block", blocked: unreadable });
     items.push({ id: "rerun", label: "Re-run", blocked: block.rerunBlocked });
@@ -900,6 +903,26 @@ export function blockActions(block: BlockChromeEntry): BlockActions {
       : "The shell did not say which command ran here, so it cannot be copied or run again.",
   };
 }
+
+/** What is said once text of a block is on the clipboard. `whole` is false
+ * where that is not all there is of it, or was: the text says what is left out. */
+export function copiedText({ command, output }: BlockText): { text: string; whole: boolean } {
+  const { lines, soFar, startGone, endGone } = output ?? NO_OUTPUT;
+  const growing = soFar && lines > 0;
+  const copied: string[] = [];
+  if (command === "whole") copied.push("the command");
+  if (command === "part") copied.push("the part of the command that the shell reported");
+  if (lines > 0) {
+    const count = lines === 1 ? "1 line" : `${lines.toLocaleString()} lines`;
+    copied.push(command || growing ? `${count} of output` : count);
+  }
+  let text = `Copied ${copied.join(" and ")}`;
+  if (growing) text += " so far";
+  if (startGone) text += "; older lines have left scrollback";
+  if (endGone) text += "; the lines after them were cleared";
+  return { text, whole: command !== "part" && !growing && !startGone && !endGone };
+}
+const NO_OUTPUT = { lines: 0, soFar: false, startGone: false, endGone: false };
 
 /** A button of the toolbar. "more" opens the block's menu. */
 export interface BlockTool {

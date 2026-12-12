@@ -666,7 +666,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       // menu opened when it went down.
       if (event.detail === 0) openFrom(button, null);
     } else if (last && toolsOn && button.getAttribute("aria-disabled") !== "true") {
-      runBlockAction(button.dataset.tool as BlockActionId, toolsOn, last.snapshot);
+      const action = button.dataset.tool as BlockActionId;
+      void runBlockAction(last.snapshot.sessionId, toolsOn.id, action);
     }
   });
   // The toolbar comes to a block before the next Tab looks for a button.

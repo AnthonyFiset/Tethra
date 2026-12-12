@@ -217,7 +217,7 @@ test("a block's buttons and menu offer nothing that needs a command the shell di
   });
   // Asked for anyway (a stale button, a script): nothing happens.
   for (const id of ["copyCommand", "shareBlock", "rerun"] as const) {
-    assert.equal(runBlockAction(id, failed, snapshot), false);
+    assert.equal(await runBlockAction(legacy.sessionId, failed.id, id), false);
   }
   assert.equal(inserted.length, 0);
 
@@ -234,7 +234,7 @@ test("a block's buttons and menu offer nothing that needs a command the shell di
     // The recorded hooks do not say that bracketed paste is on.
     ["rerun", "This command has more than one line. Copy it and paste it instead."],
   ]);
-  assert.equal(runBlockAction("rerun", loop, known), false);
+  assert.equal(await runBlockAction(verified.sessionId, loop.id, "rerun"), false);
   assert.deepEqual(blockActions(ls).items.map((a) => [a.id, a.blocked]), [
     ["copyCommand", null],
     ["copyOutput", null],
@@ -301,7 +301,7 @@ test("a label read from the rows is never inserted as a command", async (t) => {
   const why = "This text was read from the screen, not reported by the shell.";
   assert.equal(corrected.rerunBlocked, why);
   assert.equal(blockActions(corrected).items.find((action) => action.id === "rerun")?.blocked, why);
-  assert.equal(runBlockAction("rerun", corrected, snapshot), false);
+  assert.equal(await runBlockAction(replay.sessionId, corrected.id, "rerun"), false);
   assert.equal(rerunBlock(replay.sessionId, corrected.id), false);
   assert.deepEqual(inserted, []);
 });

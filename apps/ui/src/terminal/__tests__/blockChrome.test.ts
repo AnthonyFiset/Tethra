@@ -8,6 +8,7 @@ import { createBlockLayer, measureRows, type BlockLayer } from "../blockChrome";
 import { requestBlockMenu, setBlockMenuListener, type BlockMenuRequest } from "../blockMenuBridge";
 import { formatBlockTime } from "../blockModel";
 import { getBlockChromeSnapshot, sessionFullScreen, setBlockSessionContext } from "../blocks";
+import { getNotices } from "../notices";
 import { cursorRow, replacedRows, rowText, statusRails } from "./blockInspect";
 import { FakeElement, Page, rowsAt } from "./blockPage";
 import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
@@ -555,7 +556,12 @@ test("a button acts on the block it was pressed for, whatever moves under it mea
   assert.equal(rerun.getAttribute("aria-disabled"), "true");
   assert.equal(rerun.getAttribute("title"), "Re-run. The shell is not at a prompt.");
   page.fire(rerun, "click", { detail: 1 });
+  const output = page.one('[data-tool="copyOutput"]');
+  assert.equal(output.getAttribute("title"), "Copy output so far. This command has printed nothing yet.");
+  const said = getNotices(replay.sessionId);
+  page.fire(output, "click", { detail: 1 });
   assert.equal(copied.length, 1);
+  assert.equal(getNotices(replay.sessionId), said);
 });
 
 test("a rail opens its block's menu, and the toolbar stays with the block until it is closed", async (t) => {

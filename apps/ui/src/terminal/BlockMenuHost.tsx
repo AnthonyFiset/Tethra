@@ -100,7 +100,7 @@ export function BlockMenuHost(): React.JSX.Element {
                   disabled={action.blocked !== null}
                   className="data-[disabled]:cursor-default data-[disabled]:text-fg-subtle"
                   onSelect={() =>
-                    run(() => void runBlockAction(action.id, block, snapshot))
+                    run(() => void runBlockAction(snapshot.sessionId, block.id, action.id))
                   }
                 >
                   <span className="flex min-w-0 flex-col">

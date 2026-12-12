@@ -2,14 +2,16 @@
  * and the one place a block action is carried out. */
 
 import { writeClipboardText } from "../lib/ipc";
-import type { BlockActionId } from "./blockModel";
+import { copiedText, type BlockActionId } from "./blockModel";
 import {
   getBlockText,
   rerunBlock,
   type BlockChromeEntry,
   type BlockChromeSnapshot,
+  type BlockText,
 } from "./blocks";
 import { armShellInjectGate } from "./inject";
+import { pushNotice, type NoticeInput } from "./notices";
 
 export type BlockMenuRequest = {
   anchorX: number;
@@ -62,24 +64,44 @@ export function blockMenuClosed(): void {
 const COPIES = { copyCommand: "command", copyOutput: "output", shareBlock: "both" } as const;
 
 /**
- * Carries out a block action for a button or a menu item. Returns false when
- * nothing was done. The text of a block is asked for now, and whether a
- * command may be inserted at the prompt is not decided here: the model
- * decides (`rerunBlock`), from its own state, so a stale button cannot insert
- * anything.
+ * Carries out a block action for a button or a menu item. Resolves to whether
+ * it was done. The block is looked up as it is now and the model decides what
+ * may be done with it, so a button that was drawn a while ago does nothing it
+ * should not.
  */
-export function runBlockAction(
-  id: BlockActionId,
-  block: BlockChromeEntry,
-  snapshot: BlockChromeSnapshot,
-): boolean {
-  if (id === "rerun") {
-    if (block.rerunBlocked !== null) return false;
-    armShellInjectGate();
-    return rerunBlock(snapshot.sessionId, block.id);
+export async function runBlockAction(
+  sessionId: string,
+  blockId: string,
+  action: BlockActionId,
+): Promise<boolean> {
+  if (action !== "rerun") return copy(sessionId, getBlockText(sessionId, blockId, COPIES[action]));
+  const inserted = rerunBlock(sessionId, blockId);
+  if (inserted) armShellInjectGate();
+  return inserted;
+}
+
+/** Says one thing about the last action, over the session's terminal. */
+function say(
+  sessionId: string,
+  tone: NoticeInput["tone"],
+  text: string,
+  more?: Pick<NoticeInput, "ttlMs">,
+): void {
+  pushNotice({ sessionId, key: "block-action", tone, text, ...more });
+}
+
+/** Copies text of a block, and says what was copied or that it failed. */
+async function copy(sessionId: string, found: BlockText | null): Promise<boolean> {
+  if (!found || found.text === "") {
+    say(sessionId, "info", "There is no text left to copy.");
+    return false;
   }
-  const copied = getBlockText(snapshot.sessionId, block.id, COPIES[id]);
-  if (!copied || copied.text === "") return false;
-  void writeClipboardText(copied.text);
+  if (!(await writeClipboardText(found.text))) {
+    say(sessionId, "warning", "Couldn't copy to the clipboard.");
+    return false;
+  }
+  const { text, whole } = copiedText(found);
+  if (whole) say(sessionId, "success", text, { ttlMs: 2000 });
+  else say(sessionId, "info", text);
   return true;
 }

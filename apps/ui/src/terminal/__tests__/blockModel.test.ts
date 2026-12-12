@@ -7,6 +7,7 @@ import {
   blankFrom,
   blockTools,
   cachedGrid,
+  copiedText,
   drawingAt,
   drawingsOf,
   exitTag,
@@ -605,7 +606,7 @@ test("the toolbar stands where the pointer or the keyboard is, and stays where i
 
   // What cannot be used says why. A prompt that was left empty has no buttons.
   const running = entry({ running: true, status: "running", rerunBlocked: "Not now." });
-  assert.deepEqual(blockTools(running, {}).map((tool) => tool.blocked), [null, "The command is still running.", "Not now.", null]);
+  assert.deepEqual(blockTools(running, {}).map((tool) => tool.blocked), [null, "This command has printed nothing yet.", "Not now.", null]);
   assert.deepEqual(blockTools(entry({ entry: "promptOnly", status: "none", commandText: "" }), {}), []);
 });
 
@@ -674,6 +675,29 @@ test("a command's status in words, for its rail", () => {
   assert.equal(exitTag(entry({ status: "failed", exitCode: 3 })), "exit 3");
   assert.equal(exitTag(entry({ status: "ok", exitCode: 0 })), "");
   assert.equal(exitTag(entry({ status: "unknown", exitCode: null })), "");
+});
+
+test("what is said of a copy: what it holds, and what it leaves out", () => {
+  const output = (lines: number, over = {}) => ({
+    text: "", command: null, output: { lines, soFar: false, startGone: false, endGone: false, ...over },
+  });
+  const says = (copied: Parameters<typeof copiedText>[0]) => Object.values(copiedText(copied));
+  const thousands = (9612).toLocaleString();
+  assert.deepEqual(says({ text: "ls", command: "whole", output: null }), ["Copied the command", true]);
+  assert.deepEqual(says(output(1)), ["Copied 1 line", true]);
+  assert.deepEqual(says(output(9612)), [`Copied ${thousands} lines`, true]);
+  assert.deepEqual(says({ ...output(1), command: "whole" }), ["Copied the command and 1 line of output", true]);
+  // It printed nothing, or has not yet: there is nothing more to its block.
+  assert.deepEqual(says({ ...output(0), command: "whole" }), ["Copied the command", true]);
+  assert.deepEqual(says({ ...output(0, { soFar: true }), command: "whole" }), ["Copied the command", true]);
+
+  assert.deepEqual(says(output(9612, { startGone: true })), [`Copied ${thousands} lines; older lines have left scrollback`, false]);
+  assert.deepEqual(says(output(7, { endGone: true })), ["Copied 7 lines; the lines after them were cleared", false]);
+  assert.deepEqual(says(output(1, { soFar: true })), ["Copied 1 line of output so far", false]);
+  assert.deepEqual(
+    says({ ...output(2, { soFar: true, startGone: true }), command: "part" }),
+    ["Copied the part of the command that the shell reported and 2 lines of output so far; older lines have left scrollback", false],
+  );
 });
 
 test("a header says where and when a command ran; in a narrow terminal only how it ended", () => {
