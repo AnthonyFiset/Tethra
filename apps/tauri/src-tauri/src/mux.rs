@@ -956,8 +956,9 @@ pub enum PaneState {
     Tui,
     /// The host could not say: no tmux, an answer cut short, a timeout, a
     /// shell in the foreground that is not reading a line (it is asking a
-    /// question with one of its builtins, or it has no line editor), or a
-    /// program that took the shell's place (`exec ssh box`).
+    /// question with one of its builtins, or it has no line editor), a program
+    /// that took the shell's place (`exec ssh box`), or a shell at its prompt
+    /// behind tmux's copy mode, where keys go to tmux.
     Unknown,
     /// tmux has no session of that name.
     Gone,
@@ -1203,7 +1204,7 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
     let facts: Vec<&str> = facts.split('|').collect();
     let number = |index: usize| facts.get(index).and_then(|text| text.parse::<u64>().ok());
     let small = |index: usize| number(index).and_then(|value| u32::try_from(value).ok());
-    let (Some(alternate), Some(dead)) = (number(1), number(8)) else {
+    let (Some(alternate), Some(dead), Some(in_mode)) = (number(1), number(8), number(9)) else {
         return unknown();
     };
     let (Some(cursor_x), Some(cursor_y), Some(width), Some(height)) =
@@ -1218,9 +1219,10 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
     // at its prompt. It need not be a shell: after `exec less`, or in a session
     // whose command is a coding agent, another program has that place and reads
     // the same way. A shell that leads the foreground in any other way (`wait`)
-    // is not known to be at its prompt either.
+    // is not known to be at its prompt either, and while tmux itself has the
+    // pane in a mode (copy mode, a chooser) no key typed reaches the prompt.
     let state = match (foreground, alternate, dead) {
-        ("shell", 0, 0) if is_shell(command) => PaneState::Prompt,
+        ("shell", 0, 0) if in_mode == 0 && is_shell(command) => PaneState::Prompt,
         ("job", 0, 0) => PaneState::Running,
         ("job", 1, 0) => PaneState::Tui,
         _ => PaneState::Unknown,
@@ -1514,6 +1516,25 @@ mod pane_state_tests {
         }
         // A shell started from the shell stays a running program.
         assert_eq!(recorded("ok|job", facts, "zsh").state, PaneState::Running);
+    }
+
+    /// While tmux shows a pane's history (copy mode) or a chooser of its own,
+    /// keys go to tmux and the screen is not the shell's. What runs in the
+    /// pane still runs.
+    #[test]
+    fn a_pane_that_tmux_has_in_a_mode_of_its_own_is_not_at_its_prompt() {
+        for (foreground, alternate, in_mode, expected) in [
+            ("shell", 0, 0, PaneState::Prompt),
+            ("shell", 0, 1, PaneState::Unknown),
+            ("shell", 0, 2, PaneState::Unknown),
+            ("job", 0, 1, PaneState::Running),
+            ("job", 1, 1, PaneState::Tui),
+        ] {
+            let facts =
+                format!("8267|{alternate}|5|0|80|24|9|1796936561|0|{in_mode}|1|0|/dev/pts/3");
+            let report = recorded(&format!("ok|{foreground}"), &facts, "bash");
+            assert_eq!(report.state, expected, "{foreground}, {in_mode} modes");
+        }
     }
 
     #[test]
@@ -2129,6 +2150,38 @@ mod pane_state_tests {
                 assert_eq!(report.state, PaneState::Unknown, "{}", login.display());
                 assert_eq!(report.command, "cat");
             }
+        }
+    }
+
+    /// The person scrolled back with tmux's own keys and the connection
+    /// dropped: the pane is still in copy mode when the tab reattaches, and a
+    /// key typed then moves through the history.
+    #[test]
+    fn a_pane_left_in_copy_mode_is_not_at_its_prompt() {
+        let Some(lab) = Lab::start() else { return };
+        for (index, shell) in pane_shells().iter().enumerate() {
+            let name = format!("tethra-lab{index}");
+            let target = format!("={name}:");
+            lab.session(&name, shell, &lab.home());
+            lab.tmux(&["copy-mode", "-t", &target]);
+
+            for login in login_shells() {
+                let report = lab.ask_with(&login, &name);
+                assert_eq!(report.state, PaneState::Unknown, "{}", login.display());
+            }
+
+            // Once it has left copy mode it is at its prompt again.
+            lab.tmux(&["send-keys", "-t", &target, "-X", "cancel"]);
+            lab.wait_for(Path::new("/bin/sh"), &name, PaneState::Prompt);
+
+            // A program goes on running behind copy mode.
+            lab.type_text(&name, "sleep 30");
+            lab.press(&name, "Enter");
+            lab.wait_for(Path::new("/bin/sh"), &name, PaneState::Running);
+            lab.tmux(&["copy-mode", "-t", &target]);
+            let report = lab.ask_with(Path::new("/bin/sh"), &name);
+            assert_eq!(report.state, PaneState::Running);
+            assert_eq!(report.command, "sleep");
         }
     }
 

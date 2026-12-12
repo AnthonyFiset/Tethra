@@ -1149,11 +1149,11 @@ export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
  * timeout, a local terminal), and also when the shell is in the foreground
  * without reading a line: it is asking a question, and a key typed then would
  * answer it. The same when a program has taken the shell's place (`exec ssh
- * box`). `prompt` means the shell is reading a line with its editor. That
- * is the host's best answer and not a promise: a program waiting for a single
- * key it does not show looks the same from outside. `command` and `cwd` are
- * chosen by programs on the host, so show them only through the display
- * filter.
+ * box`) or tmux's copy mode has the pane's keys. `prompt` means the shell is
+ * reading a line with its editor. That is the host's best answer and not a
+ * promise: a program waiting for a single key it does not show looks the same
+ * from outside. `command` and `cwd` are chosen by programs on the host, so
+ * show them only through the display filter.
  */
 export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
   return invoke("mux_pane_state", { sessionId });
