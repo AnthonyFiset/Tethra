@@ -7,7 +7,11 @@ use ts_rs::TS;
 /// A font family in which every character is as wide as the next.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, rename_all = "camelCase", export_to = "../../../ui/src/lib/generated/")]
+#[ts(
+    export,
+    rename_all = "camelCase",
+    export_to = "../../../ui/src/lib/generated/"
+)]
 pub struct FontFamilyDto {
     pub family: String,
     /// The weights it has upright faces for, as CSS counts them: 400 is regular.
@@ -140,7 +144,12 @@ mod tests {
 
     #[test]
     fn a_family_has_the_weights_of_its_upright_faces_once_each() {
-        let faces = [face(9, false), face(5, false), face(5, true), face(5, false)];
+        let faces = [
+            face(9, false),
+            face(5, false),
+            face(5, true),
+            face(5, false),
+        ];
         assert_eq!(
             describe("Menlo".into(), &faces),
             Some(FontFamilyDto {
