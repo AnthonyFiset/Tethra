@@ -137,11 +137,11 @@ fn tmux_server_of_a_lab_ends_with_its_terminal() {
         Setup::new(shell, Place::Tmux),
         Setup::ssh(shell, Place::Tmux),
         Setup {
-            earlier: Some(Earlier::HostTab),
+            earlier: Some(Earlier::Host),
             ..Setup::ssh(shell, Place::Tmux)
         },
         Setup {
-            earlier: Some(Earlier::ProjectTab),
+            earlier: Some(Earlier::Project),
             ..Setup::ssh(shell, Place::Tmux)
         },
     ];
@@ -1335,12 +1335,12 @@ fn program_bell_still_reaches_the_client() {
 
         // A server a project tab of the last release started.
         let Some(mut lab) = Lab::open(Setup {
-            earlier: Some(Earlier::ProjectTab),
+            earlier: Some(Earlier::Project),
             ..Setup::ssh(shell, Place::Tmux)
         }) else {
             return;
         };
-        let project = Earlier::ProjectTab.session();
+        let project = Earlier::Project.session();
         let from = lab.terminal().position();
         let project_from = lab.earlier_tab().position();
         lab.run_line("printf '\\a'");
@@ -1377,8 +1377,13 @@ fn program_bell_still_reaches_the_client() {
 }
 
 /// The servers a persistent tab can find: none, so the tab starts one, or
-/// one the last release started for a tab of either kind.
-const SERVERS: [Option<Earlier>; 3] = [None, Some(Earlier::HostTab), Some(Earlier::ProjectTab)];
+/// one the last release started for a tab of any kind.
+const SERVERS: [Option<Earlier>; 4] = [
+    None,
+    Some(Earlier::Host),
+    Some(Earlier::Project),
+    Some(Earlier::Plain),
+];
 
 /// A persistent tab on a host, opened by this build.
 fn persistent_tab(shell: Shell, earlier: Option<Earlier>) -> Setup {
@@ -1465,8 +1470,8 @@ fn a_tab_leaves_every_server_with_the_same_options() {
             let turn = lab.run_line("echo \"shell=${LAB_EARLIER_SHELL:-new}\"");
             assert_eq!(turn.sequence(), "CDAB", "{shell:?} {earlier:?}");
             let shell_row = match earlier {
-                Some(Earlier::HostTab) => "shell=1",
-                Some(Earlier::ProjectTab) | None => "shell=new",
+                Some(Earlier::Host) => "shell=1",
+                Some(Earlier::Project | Earlier::Plain) | None => "shell=new",
             };
             assert!(
                 lab.screen().iter().any(|row| row == shell_row),
@@ -1529,6 +1534,59 @@ fn an_older_tmux_opens_the_tab_at_its_prompt() {
             );
         }
     }
+}
+
+/// A host whose shell integration is switched off gets the user's shell as
+/// it is, and a tmux that is as well hidden as everywhere else: the tab of
+/// release 0.5.1 had a status bar there, kept Ctrl-b for tmux, took the
+/// alternate screen and, without a locale, printed `_` for every other
+/// character.
+#[test]
+fn a_tab_without_the_hooks_gets_the_same_tmux() {
+    let mut problems = Vec::new();
+    for shell in Shell::ALL {
+        for earlier in [None, Some(Earlier::Project), Some(Earlier::Plain)] {
+            let Some(mut lab) = Lab::open(Setup {
+                earlier,
+                lang: None,
+                ..Setup::ssh_plain(shell)
+            }) else {
+                return;
+            };
+            let mut found = server_option_problems(&lab, &[]);
+
+            // Nothing of the app's in the shell: the one mark is the user's
+            // own prompt's.
+            let turn = lab.run_line("echo \"hooks=${TETHRA_SHELL_INTEGRATION:-none}\"");
+            assert_eq!(turn.sequence(), "A", "{shell:?} {earlier:?}");
+            let screen = lab.screen();
+            if !screen.iter().any(|row| row == "hooks=none") {
+                found.push(format!("no row hooks=none in\n{}", screen.join("\n")));
+            }
+            if !shows_an_accent(&mut lab) {
+                found.push("the accented letter did not reach the terminal".to_owned());
+            }
+            if find(lab.terminal().heard_since(0), b"\x1b[?1049h").is_some() {
+                found.push("tmux entered the alternate screen".to_owned());
+            }
+            if !program_reads(&mut lab, b"\x02c", "^Bc") {
+                found.push("Ctrl-b and c did not reach the program".to_owned());
+            }
+            if let Some(earlier) = earlier {
+                assert!(
+                    lab.try_tmux(&["has-session", "-t", earlier.session()])
+                        .is_some(),
+                    "{shell:?}: the session of the earlier {earlier:?} is gone"
+                );
+            }
+            problems.extend(
+                found.iter().map(|problem| {
+                    format!("{shell:?}, server before the tab {earlier:?}: {problem}")
+                }),
+            );
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// The hidden tmux must take no key from the program in the tab. With tmux's
@@ -1623,7 +1681,7 @@ fn shows_an_accent(lab: &mut Lab) -> bool {
 fn utf8_without_a_locale() {
     let mut problems = Vec::new();
     for shell in Shell::ALL {
-        for earlier in [None, Some(Earlier::HostTab)] {
+        for earlier in [None, Some(Earlier::Host)] {
             let Some(mut lab) = Lab::open(Setup {
                 lang: None,
                 ..persistent_tab(shell, earlier)
@@ -1657,7 +1715,7 @@ fn silence_sends_no_bell() {
     else {
         return;
     };
-    for earlier in [None, Some(Earlier::ProjectTab)] {
+    for earlier in [None, Some(Earlier::Project)] {
         let Some(mut lab) = Lab::open(persistent_tab(shell, earlier)) else {
             return;
         };

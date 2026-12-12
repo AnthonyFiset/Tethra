@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 use platform::{LocalPty, LocalPtySession, PtySize, ShellSpec};
 use platform_desktop::DesktopLocalPty;
 use ssh_client_core::terminal::{
-    BASH_INTEGRATION, ZSH_INTEGRATION, ssh_default_wrapper_command, ssh_persistent_wrapper_command,
+    BASH_INTEGRATION, ZSH_INTEGRATION, ssh_default_wrapper_command, ssh_persistent_plain_command,
+    ssh_persistent_wrapper_command,
 };
 
 /// Terminal size of every lab.
@@ -113,6 +114,10 @@ pub enum Tab {
     /// server's configuration and the options set before every attach. The
     /// user's rc file is in HOME, as on a host.
     Ssh,
+    /// As [`Tab::Ssh`] in [`Place::Tmux`], on a host whose shell integration
+    /// is switched off: the same tmux and no hooks. The lab waits for prompt
+    /// marks, so the user's prompt must send its own: [`Setup::ssh_plain`].
+    SshPlain,
 }
 
 /// What is on the lab's tmux server before the lab's own tab opens: a tab
@@ -125,29 +130,37 @@ pub enum Earlier {
     /// host tabs, and the session the lab's tab opens is already there,
     /// stamped as that release stamped it, with a shell at its prompt that
     /// runs that release's hooks. The lab's tab attaches to it.
-    HostTab,
+    Host,
     /// A project tab. The server has that release's configuration for
     /// project tabs and one session, which is not the lab's: the lab's tab
     /// is a new session on that server. The program in it stands in for an
     /// agent that waits: it prints nothing until it reads a line, and then
     /// rings the bell.
-    ProjectTab,
+    Project,
+    /// A tab on this host while its shell integration was switched off. That
+    /// release started the server without any configuration, so it has
+    /// tmux's own defaults. One session, which is not the lab's, with the
+    /// program of [`Earlier::Project`] in it.
+    Plain,
 }
 
 impl Earlier {
-    /// The configuration file release 0.5.1 started a server with, verbatim.
+    /// The configuration file release 0.5.1 started a server with, verbatim;
+    /// nothing where it gave none.
     fn conf(self) -> &'static str {
         match self {
-            Earlier::HostTab => include_str!("v0_5_1/host-tab.tmux.conf"),
-            Earlier::ProjectTab => include_str!("v0_5_1/project-tab.tmux.conf"),
+            Earlier::Host => include_str!("v0_5_1/host-tab.tmux.conf"),
+            Earlier::Project => include_str!("v0_5_1/project-tab.tmux.conf"),
+            Earlier::Plain => "\n",
         }
     }
 
     /// The tmux session of that tab.
     pub fn session(self) -> &'static str {
         match self {
-            Earlier::HostTab => TMUX_SESSION,
-            Earlier::ProjectTab => "project",
+            Earlier::Host => TMUX_SESSION,
+            Earlier::Project => "project",
+            Earlier::Plain => "plain",
         }
     }
 }
@@ -158,7 +171,7 @@ pub struct Setup {
     pub shell: Shell,
     pub place: Place,
     pub tab: Tab,
-    /// Only for [`Tab::Ssh`] in [`Place::Tmux`].
+    /// Only for a tab on a host in [`Place::Tmux`].
     pub earlier: Option<Earlier>,
     /// Lines of the user's own rc file, after the ones that set the lab's
     /// prompt and PATH. A prompt they set must still end in
@@ -191,6 +204,20 @@ impl Setup {
         Setup {
             tab: Tab::Ssh,
             ..Setup::new(shell, place)
+        }
+    }
+
+    /// A persistent tab on an SSH host whose shell integration is switched
+    /// off. The user's own prompt sends the prompt mark the lab waits for, in
+    /// the envelope that takes it through tmux; no other mark can come.
+    pub fn ssh_plain(shell: Shell) -> Setup {
+        Setup {
+            tab: Tab::SshPlain,
+            rc: match shell {
+                Shell::Zsh => "PS1=$'%{\\ePtmux;\\e\\e]133;A\\a\\e\\\\%}zp%% '\n",
+                Shell::Bash => "PS1='\\[\\ePtmux;\\e\\e]133;A\\a\\e\\\\\\]bp\\$ '\n",
+            },
+            ..Setup::new(shell, Place::Tmux)
         }
     }
 }
@@ -496,7 +523,7 @@ impl Lab {
             unknown_options,
         } = setup;
         assert!(
-            earlier.is_none() || (place == Place::Tmux && matches!(tab, Tab::Ssh)),
+            earlier.is_none() || (place == Place::Tmux && matches!(tab, Tab::Ssh | Tab::SshPlain)),
             "only a tab on a host, in tmux, can meet an earlier tab"
         );
         assert!(
@@ -597,10 +624,13 @@ impl Lab {
                 command.extend(shell_args);
                 command
             }
-            Tab::Ssh => {
-                let rc_file = match shell {
-                    Shell::Zsh => ".zshrc",
-                    Shell::Bash => ".bashrc",
+            Tab::Ssh | Tab::SshPlain => {
+                let rc_file = match (shell, tab) {
+                    (Shell::Zsh, _) => ".zshrc",
+                    // The wrapper reads both files. Without it tmux starts a
+                    // login shell, and bash then reads only this one.
+                    (Shell::Bash, Tab::SshPlain) => ".bash_profile",
+                    (Shell::Bash, _) => ".bashrc",
                 };
                 fs::write(home.join(rc_file), &user_rc).expect("user rc");
                 env.push(("SHELL", program.clone()));
@@ -608,9 +638,13 @@ impl Lab {
                 // those stay in the lab too.
                 env.push(("TMPDIR", root.display().to_string()));
                 env.push(("TMPPREFIX", root.join("zsh").display().to_string()));
-                let wrapper = match place {
-                    Place::Direct => ssh_default_wrapper_command(),
-                    Place::Tmux => on_an_older_tmux(persistent_tab_command(), unknown_options),
+                let wrapper = match (tab, place) {
+                    (Tab::SshPlain, Place::Tmux) => plain_tab_command(),
+                    (Tab::SshPlain, Place::Direct) => {
+                        panic!("without tmux and without hooks a host gets no command")
+                    }
+                    (_, Place::Direct) => ssh_default_wrapper_command(),
+                    (_, Place::Tmux) => on_an_older_tmux(persistent_tab_command(), unknown_options),
                 };
                 // sshd hands the command to the user's login shell.
                 vec![program.clone(), "-c".to_owned(), wrapper]
@@ -647,7 +681,7 @@ impl Lab {
         first.push(conf.display().to_string());
         first.extend(["new-session", "-s", earlier.session(), "--", "/bin/sh"].map(str::to_owned));
         match earlier {
-            Earlier::HostTab => {
+            Earlier::Host => {
                 // What that release's command did inside the first pane:
                 // stamp the session, then start the user's shell with the
                 // hooks in a directory of the app's own.
@@ -688,7 +722,7 @@ impl Lab {
                 fs::write(&boot, script).expect("boot script");
                 first.push(boot.display().to_string());
             }
-            Earlier::ProjectTab => {
+            Earlier::Project | Earlier::Plain => {
                 first.extend(["-c", "while read -r _; do printf '\\a'; done"].map(str::to_owned));
             }
         }
@@ -714,12 +748,12 @@ impl Lab {
                 .is_some_and(|count| count.trim() == clients)
         };
         match earlier {
-            Earlier::HostTab => {
+            Earlier::Host => {
                 if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PATIENCE) {
                     panic!("the earlier tab never reached its first prompt: {problem}");
                 }
             }
-            Earlier::ProjectTab => assert!(
+            Earlier::Project | Earlier::Plain => assert!(
                 lab.wait_until(PATIENCE, |lab| attached(lab, "1")),
                 "the earlier tab never attached"
             ),
@@ -733,8 +767,9 @@ impl Lab {
             .contains("smcup@");
         let stamp = lab.tmux(&["show-options", "-qv", "-t", earlier.session(), "@tethra_iv"]);
         let as_released = match earlier {
-            Earlier::HostTab => ("C-b", "other", true, "4"),
-            Earlier::ProjectTab => ("C-b", "any", false, ""),
+            Earlier::Host => ("C-b", "other", true, "4"),
+            Earlier::Project => ("C-b", "any", false, ""),
+            Earlier::Plain => ("C-b", "other", false, ""),
         };
         assert_eq!(
             (prefix.trim(), silence.trim(), inline, stamp.trim()),
@@ -749,7 +784,7 @@ impl Lab {
             .terminal
             .replace(Terminal::open(&env, command, &lab.home()));
         match earlier {
-            Earlier::HostTab => {
+            Earlier::Host => {
                 let started = Instant::now();
                 while !attached(&lab, "2") {
                     assert!(
@@ -760,7 +795,7 @@ impl Lab {
                     lab.terminal().listen(Duration::from_millis(5));
                 }
             }
-            Earlier::ProjectTab => {
+            Earlier::Project | Earlier::Plain => {
                 if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PATIENCE) {
                     panic!("{} never reached its first prompt: {problem}", shell.name());
                 }
@@ -1154,10 +1189,12 @@ impl Drop for Lab {
 /// every tmux call names the lab's socket, and the configuration it writes
 /// for a new server has the lab's one line.
 fn persistent_tab_command() -> String {
-    let command = on_lab_socket(&ssh_persistent_wrapper_command(TMUX_SESSION));
-    let (start, end) = tmux_conf_span(&command);
-    let conf = lab_conf(&command[start..end]);
-    format!("{}{conf}{}", &command[..start], &command[end..])
+    in_the_lab(&ssh_persistent_wrapper_command(TMUX_SESSION))
+}
+
+/// The same for a host whose shell integration is switched off.
+fn plain_tab_command() -> String {
+    in_the_lab(&ssh_persistent_plain_command(TMUX_SESSION))
 }
 
 /// The command as a tmux gets it that does not know `options`. Such a tmux
@@ -1175,6 +1212,13 @@ fn on_an_older_tmux(command: String, options: &[&str]) -> String {
         command.insert_str(end, "set -g allow-passthrough on\n");
     }
     command
+}
+
+fn in_the_lab(command: &str) -> String {
+    let command = on_lab_socket(command);
+    let (start, end) = tmux_conf_span(&command);
+    let conf = lab_conf(&command[start..end]);
+    format!("{}{conf}{}", &command[..start], &command[end..])
 }
 
 /// The tmux configuration that command gives a new server.

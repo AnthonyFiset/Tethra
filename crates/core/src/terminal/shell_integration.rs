@@ -648,14 +648,43 @@ exec sh "$_tw"
         inner_b64 = inner_b64,
         inner_escaped = inner_escaped,
         conf = tmux_conf_lines().join("\n"),
-        attach = tmux_attach_lines()
-            .iter()
-            .map(|line| format!("  {line}"))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        attach = indented(&tmux_attach_lines()),
         name = mux_session,
         iv = TMUX_INTEGRATION_VERSION,
     )
+}
+
+/// The persistent tab of a host whose shell integration is switched off: the
+/// user's login shell with nothing loaded into it, in the same named tmux
+/// session as [`ssh_persistent_wrapper_command`] uses and on a server with
+/// the same settings. That server is shared by every tab on the host, and
+/// without them tmux shows: a status bar, the alternate screen, Ctrl-b taken
+/// from the program in the tab.
+///
+/// A session that exists is attached to, whatever runs in it. Without tmux
+/// on the host the tab is that shell alone.
+pub fn ssh_persistent_plain_command(mux_session: &str) -> String {
+    format!(
+        r#"if command -v tmux >/dev/null 2>&1; then
+  # A host with no room for the file still gets its tab.
+  _tc=$(mktemp "${{TMPDIR:-/tmp}}/tethra-tmux.XXXXXX" 2>/dev/null) || _tc=/dev/null
+  cat > "$_tc" <<'TETHRA_TMUX_EOF'
+{conf}
+TETHRA_TMUX_EOF
+{attach}
+  exec tmux -u -L tethra -f "$_tc" new-session -A -s '{name}'
+fi
+exec "${{SHELL:-/bin/sh}}" -l -i"#,
+        conf = tmux_conf_lines().join("\n"),
+        attach = indented(&tmux_attach_lines()),
+        name = mux_session,
+    )
+}
+
+/// Lines as they stand inside an `if` of a command.
+fn indented(lines: &[String]) -> String {
+    let lines: Vec<String> = lines.iter().map(|line| format!("  {line}")).collect();
+    lines.join("\n")
 }
 
 /// Bash-only wrapper (tests / explicit callers).
@@ -888,12 +917,48 @@ mod tests {
                 assert!(!line.contains(word), "{line}");
             }
         }
-        // Both texts sit in the wrapper as generated.
-        let cmd = ssh_persistent_wrapper_command("tethra-test1");
-        assert!(cmd.contains(&format!("<<'TETHRA_TMUX_EOF'\n{conf}\nTETHRA_TMUX_EOF\n")));
-        let indented: Vec<String> = attach.lines().map(|line| format!("  {line}")).collect();
-        assert!(cmd.contains(&format!("\n{}\n", indented.join("\n"))));
-        assert!(cmd.find(&indented[0]) < cmd.find("has-session"));
+        // Both texts sit in either command as generated, and come before
+        // anything that looks at a session or attaches to one.
+        for cmd in [
+            ssh_persistent_wrapper_command("tethra-test1"),
+            ssh_persistent_plain_command("tethra-test1"),
+        ] {
+            let file = format!("<<'TETHRA_TMUX_EOF'\n{conf}\nTETHRA_TMUX_EOF\n");
+            let before = format!("\n{}\n", indented(&tmux_attach_lines()));
+            let written = cmd.find(&file).expect("the file");
+            let settled = cmd.find(&before).expect("the lines before the attach");
+            let touched = [cmd.find("has-session"), cmd.find("new-session -A")]
+                .into_iter()
+                .flatten()
+                .min()
+                .expect("the attach");
+            assert!(written < settled && settled < touched, "{cmd}");
+        }
+    }
+
+    /// Where the shell integration is switched off, the app changes nothing
+    /// but how tmux behaves: no hook, no stamp, and no session is replaced.
+    #[test]
+    fn plain_command_brings_the_tmux_settings_and_nothing_else() {
+        let cmd = ssh_persistent_plain_command("tethra-test1");
+        assert!(cmd.contains(
+            "\n  exec tmux -u -L tethra -f \"$_tc\" new-session -A -s 'tethra-test1'\nfi\n"
+        ));
+        for other in [
+            "133;",
+            "Ptmux",
+            "base64",
+            "@tethra_iv",
+            "kill-session",
+            "PATH=",
+        ] {
+            assert!(!cmd.contains(other), "{other}");
+        }
+        // No tmux, or no room for the file: the tab opens all the same.
+        assert!(cmd.starts_with("if command -v tmux >/dev/null 2>&1; then\n"));
+        assert!(cmd.ends_with("\nexec \"${SHELL:-/bin/sh}\" -l -i"));
+        assert!(cmd.contains("2>/dev/null) || _tc=/dev/null\n"));
+        assert!(!cmd.contains("exit 1"));
     }
 
     /// The two texts as tmux and the host's shell get them.
