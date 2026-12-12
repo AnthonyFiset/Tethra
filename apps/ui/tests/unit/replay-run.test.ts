@@ -1,10 +1,11 @@
 // What `node scripts/replay.mjs run` does when it cannot do its work. A
-// browser engine that is not installed must never read as a pass, and a run
-// must leave nothing behind in its work directory. None of this needs a
-// browser: the one engine asked for is named at a path that does not exist.
+// browser engine that is not installed, hangs or paints nothing must never
+// read as a pass, and a run must leave nothing behind in its work directory.
+// None of this needs a browser: the one engine asked for is named at a path
+// that does not exist, or is the stand-in tests/stubs/fake-chrome.mjs.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -17,13 +18,17 @@ interface Run {
 }
 
 function run(t: TestContext, ...args: string[]): Run {
+  return runWith(t, {}, ...args);
+}
+
+function runWith(t: TestContext, env: Record<string, string>, ...args: string[]): Run {
   // The work directory lives under the Rust target directory; the test gives
   // the run one of its own.
   const target = mkdtempSync(path.join(os.tmpdir(), "tethra-replay-run-"));
   t.after(() => rmSync(target, { recursive: true, force: true }));
   const done = spawnSync(process.execPath, ["scripts/replay.mjs", "run", ...args], {
     encoding: "utf8",
-    env: { ...process.env, CARGO_TARGET_DIR: target, TETHRA_REPLAY_CHROME: path.join(target, "no-such-browser") },
+    env: { ...process.env, CARGO_TARGET_DIR: target, TETHRA_REPLAY_CHROME: path.join(target, "no-such-browser"), ...env },
   });
   const work = path.join(target, "dev", "replay");
   return { status: done.status, output: done.stdout + done.stderr, left: existsSync(work) ? readdirSync(work) : [] };
@@ -75,6 +80,66 @@ describe("node scripts/replay.mjs run", () => {
     // Neither is in the way of a scenario that is in order.
     const other = run(t, "--engine", "chrome", "--root", root, "plain-commands-zsh");
     assert.equal(other.status, 0, other.output);
+  });
+
+  describe("in a browser", () => {
+    const b64 = (text: string): string => Buffer.from(text, "latin1").toString("base64");
+    const names = ["one", "two"];
+
+    /** Two scenarios of one key each, replayed in the stand-in for Chrome. */
+    function replay(t: TestContext, fake: Record<string, unknown>): Run & { pid: number } {
+      const root = mkdtempSync(path.join(os.tmpdir(), "tethra-replay-root-"));
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+      mkdirSync(path.join(root, "scenarios"));
+      for (const name of names) {
+        const scenario = {
+          format: 1,
+          name,
+          cols: 80,
+          rows: 24,
+          expect: { status: "required", commands: [], checks: ["keys-sent"] },
+          steps: [{ label: 'key "l"', key: { key: "l" }, sent: b64("l"), out: b64("l") }],
+        };
+        writeFileSync(path.join(root, "scenarios", `${name}.json`), JSON.stringify(scenario));
+      }
+      const pidFile = path.join(root, "pid");
+      const env = {
+        TETHRA_REPLAY_CHROME: path.resolve("apps", "ui", "tests", "stubs", "fake-chrome.mjs"),
+        FAKE_CHROME: JSON.stringify({ ...fake, pidFile }),
+        ...(fake.silentAt ? { REPLAY_CHROME_ANSWER_MS: "3000" } : {}),
+      };
+      // The address is never opened: no page is.
+      const done = runWith(t, env, "--engine", "chrome", "--root", root, "--url", "http://127.0.0.1:9/");
+      return { ...done, pid: Number(readFileSync(pidFile, "utf8")) };
+    }
+
+    const report = (framesAtStart: number, sent = "l") => ({
+      error: null,
+      env: { visibleAtStart: "visible", framesAtStart, visibleAtEnd: "visible", framesAtEnd: 18 },
+      steps: [{ step: 0, label: 'key "l"', sent: b64(sent), box: "l", boxOk: true }],
+      snaps: [],
+      stray: [],
+    });
+
+    const isGone = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+
+    test("a browser that stops answering is ended, and the run comes to its end", (t) => {
+      const { status, output, left, pid } = replay(t, { reports: [report(18)], silentAt: "Page.enable" });
+      assert.equal(status, 1, output);
+      // The page is given its time, then the browser; the next scenario need not wait again.
+      assert.match(output, /^ERROR one .*\n {6}chrome: the answer to Page\.enable took more than 3 s$/m);
+      assert.match(output, /^ERROR two .*\n {6}chrome: the answer to Target\.closeTarget took more than 3 s; the browser was ended$/m);
+      assert.match(output, /^replay: 2 scenarios in chrome: 0 passed, 2 could not be judged$/m);
+      assert.ok(isGone(pid), "the browser is gone");
+      assert.deepEqual(left, ["run"]);
+    });
   });
 
   test("a mistyped engine, option or scenario name is an error, not a run of something else", (t) => {

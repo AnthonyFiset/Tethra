@@ -31,6 +31,8 @@ import { REPO, isRecorded, listScenarioFiles, notRecorded, readScenario, replayD
 const PAGE_SCRIPT = path.join(REPO, "scripts", "replay", "page.js");
 const PROBE_SOURCE = path.join(REPO, "scripts", "replay", "webkit-probe.swift");
 const SCENARIO_LIMIT_MS = 120000;
+// How long Chrome may take to answer one command; a test shortens it.
+const ANSWER_LIMIT_MS = Number(process.env.REPLAY_CHROME_ANSWER_MS) || 30000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -301,13 +303,6 @@ async function chromeEngine(binary, profile) {
   };
   child.once("exit", (code, signal) => lost(`chrome: the browser exited (${code ?? signal}): ${said.trim().slice(-300)}`));
   child.once("error", (error) => lost(`chrome: the browser did not start: ${error.message}`));
-  const send = (method, params = {}, sessionId) =>
-    new Promise((resolve, reject) => {
-      if (gone(child)) return reject(new Error("chrome: the browser has gone"));
-      const id = ++nextId;
-      waiting.set(id, { resolve, reject });
-      toChrome.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
-    });
   const within = (promise, ms, what) =>
     new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`chrome: ${what} took more than ${ms / 1000} s`)), ms);
@@ -322,9 +317,28 @@ async function chromeEngine(binary, profile) {
         },
       );
     });
+  // Every command has a limit. A page that does not answer costs its own
+  // scenario; a browser that does not is ended, because it would hold up every
+  // scenario after this one as well.
+  let hung = "";
+  const send = async (method, params = {}, sessionId, limitMs = ANSWER_LIMIT_MS) => {
+    if (hung || gone(child)) throw new Error(hung || "chrome: the browser has gone");
+    const id = ++nextId;
+    const answer = new Promise((resolve, reject) => waiting.set(id, { resolve, reject }));
+    toChrome.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
+    try {
+      return await within(answer, limitMs, `the answer to ${method}`);
+    } catch (error) {
+      if (waiting.delete(id) && !sessionId) {
+        hung = `${error.message}; the browser was ended`;
+        child.kill("SIGKILL");
+      }
+      throw error;
+    }
+  };
 
   try {
-    await within(send("Browser.getVersion"), 30000, "the first answer of the browser");
+    await send("Browser.getVersion");
   } catch (error) {
     await cleanUp();
     throw error;
@@ -358,12 +372,13 @@ async function chromeEngine(binary, profile) {
         const navigation = await send("Page.navigate", { url }, sessionId);
         // Chrome shows a page of its own in place of one it could not load.
         if (navigation.errorText) throw new Error(`chrome: ${url} did not load: ${navigation.errorText}`);
-        await within(loaded, 30000, "loading the page");
+        await within(loaded, ANSWER_LIMIT_MS, "loading the page");
         const expression = `(async (arg) => {\n${readFileSync(script, "utf8")}\n})(${JSON.stringify(readFileSync(argFile, "utf8"))})`;
-        const answer = await within(
-          send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true }, sessionId),
+        const answer = await send(
+          "Runtime.evaluate",
+          { expression, awaitPromise: true, returnByValue: true, userGesture: true },
+          sessionId,
           SCENARIO_LIMIT_MS,
-          "the page script",
         );
         if (answer.exceptionDetails) {
           const details = answer.exceptionDetails;
