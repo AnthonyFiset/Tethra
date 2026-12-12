@@ -199,14 +199,29 @@ enum NativeUiEvent {
     },
 }
 
+/// Takes what the UI is told.
+type UiEvents = Arc<dyn Fn(NativeUiEvent) + Send + Sync>;
+
 pub fn build_manager(
     app: AppHandle,
     sessions: Sessions,
     local_sessions: LocalSessions,
 ) -> Arc<NativeTerminalManager> {
+    let ui: UiEvents = Arc::new(move |event| {
+        let _ = app.emit("native-terminal-event", event);
+    });
+    NativeTerminalManager::new(event_sink(ui, sessions, local_sessions))
+}
+
+/// What becomes of each event of a native terminal.
+fn event_sink(
+    ui: UiEvents,
+    sessions: Sessions,
+    local_sessions: LocalSessions,
+) -> impl Fn(NativeTerminalEvent) + Send + Sync + 'static {
     let input_queues: InputDispatchMap = Arc::new(Mutex::new(HashMap::new()));
 
-    NativeTerminalManager::new(move |event| match event {
+    move |event| match event {
         NativeTerminalEvent::Input { session_id, data } => {
             let queues = Arc::clone(&input_queues);
             let sessions = Arc::clone(&sessions);
@@ -259,7 +274,7 @@ pub fn build_manager(
         } => {
             let sessions = Arc::clone(&sessions);
             let local_sessions = Arc::clone(&local_sessions);
-            let app_clone = app.clone();
+            let ui = Arc::clone(&ui);
             tauri::async_runtime::spawn(async move {
                 let resized_ssh = {
                     let mut guard = sessions.lock().await;
@@ -276,83 +291,59 @@ pub fn build_manager(
                         let _ = handle.resize(platform::PtySize::new(cols, rows));
                     }
                 }
-                let _ = app_clone.emit(
-                    "native-terminal-event",
-                    NativeUiEvent::Resized {
-                        session_id: session_id.to_string(),
-                        cols,
-                        rows,
-                    },
-                );
+                ui(NativeUiEvent::Resized {
+                    session_id: session_id.to_string(),
+                    cols,
+                    rows,
+                });
             });
         }
         NativeTerminalEvent::Focused { session_id } => {
-            let _ = app.emit(
-                "native-terminal-event",
-                NativeUiEvent::Focused {
-                    session_id: session_id.to_string(),
-                },
-            );
+            ui(NativeUiEvent::Focused {
+                session_id: session_id.to_string(),
+            });
         }
         NativeTerminalEvent::Blurred { session_id } => {
-            let _ = app.emit(
-                "native-terminal-event",
-                NativeUiEvent::Blurred {
-                    session_id: session_id.to_string(),
-                },
-            );
+            ui(NativeUiEvent::Blurred {
+                session_id: session_id.to_string(),
+            });
         }
         NativeTerminalEvent::Cwd { session_id, cwd } => {
-            let _ = app.emit(
-                "native-terminal-event",
-                NativeUiEvent::Cwd {
-                    session_id: session_id.to_string(),
-                    cwd,
-                },
-            );
+            ui(NativeUiEvent::Cwd {
+                session_id: session_id.to_string(),
+                cwd,
+            });
         }
         NativeTerminalEvent::GitBranch { session_id, branch } => {
-            let _ = app.emit(
-                "native-terminal-event",
-                NativeUiEvent::GitBranch {
-                    session_id: session_id.to_string(),
-                    branch,
-                },
-            );
+            ui(NativeUiEvent::GitBranch {
+                session_id: session_id.to_string(),
+                branch,
+            });
         }
         NativeTerminalEvent::Clipboard { session_id, notice } => {
             // The clipboard itself is the engine's business. The UI is told,
             // so that the user can be.
-            let _ = app.emit(
-                "native-terminal-event",
-                NativeUiEvent::Clipboard {
-                    session_id: session_id.to_string(),
-                    notice: notice.into(),
-                },
-            );
+            ui(NativeUiEvent::Clipboard {
+                session_id: session_id.to_string(),
+                notice: notice.into(),
+            });
         }
         NativeTerminalEvent::Action { session_id, action } => {
-            let _ = app.emit(
-                "native-terminal-event",
-                NativeUiEvent::Action {
-                    session_id: session_id.to_string(),
-                    action,
-                },
-            );
+            ui(NativeUiEvent::Action {
+                session_id: session_id.to_string(),
+                action,
+            });
         }
         NativeTerminalEvent::RenderFault { session_id } => {
             tracing::error!(
                 %session_id,
                 "the native terminal view stopped drawing after repeated render failures"
             );
-            let _ = app.emit(
-                "native-terminal-event",
-                NativeUiEvent::RenderFault {
-                    session_id: session_id.to_string(),
-                },
-            );
+            ui(NativeUiEvent::RenderFault {
+                session_id: session_id.to_string(),
+            });
         }
-    })
+    }
 }
 
 #[tauri::command]
