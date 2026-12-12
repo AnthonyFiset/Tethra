@@ -29,6 +29,8 @@ import {
   readActiveShellInputLine,
   refreshActiveBlock,
   notifyTuiChange,
+  sessionRunsAgentCommand,
+  sessionScreenApp,
 } from "./blocks";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
@@ -58,6 +60,7 @@ import {
   loadScrollbackSnapshot,
   saveScrollbackSnapshot,
 } from "./scrollback";
+import { createSizeHold, type Handover, type SizeHold } from "./sizeHold";
 import { SyncClearFilter } from "./syncFilter";
 import {
   attachTerminalAppearance,
@@ -80,7 +83,16 @@ interface TerminalRecord {
   serialize: SerializeAddon;
   webgl?: WebglAddon;
   unicode11?: Unicode11Addon;
+  /** Runs while the PTY has yet to hear of the terminal's new size. */
   resizeTimer?: number;
+  /** The rows the PTY has heard of. */
+  toldRows?: number;
+  /** Keeps the number of rows while a full-screen program starts or ends. */
+  sizeHold: SizeHold;
+  /** A fit was asked for while the rows had to stay. */
+  fitDue?: boolean;
+  /** Where the cursor was when a full-screen program started inside tmux. */
+  startRow?: number;
   /** Last OSC 7 working directory, when the shell reports one. */
   cwd?: string;
   /** Last git branch from shell integration (OSC 133;G), when reported. */
@@ -508,19 +520,35 @@ export function createTerminal(
       }
     }
   });
-  terminal.onResize(({ cols, rows }) => {
+  terminal.onResize(() => {
     const record = terminals.get(sessionId);
     if (!record) return;
     window.clearTimeout(record.resizeTimer);
     if (!record.initialResizeSent) {
       record.initialResizeSent = true;
-      inputHandlers.get(sessionId)?.onResize(cols, rows);
+      sendSize(sessionId, record);
       return;
     }
-    record.resizeTimer = window.setTimeout(() => {
-      inputHandlers.get(sessionId)?.onResize(cols, rows);
-    }, 60);
+    record.resizeTimer = window.setTimeout(() => sendSize(sessionId, record), 60);
   });
+
+  const sizeHold = createSizeHold(terminal, () => {
+    const record = terminals.get(sessionId);
+    if (!record?.fitDue) return;
+    record.fitDue = false;
+    const leave = enterStartRow(record);
+    fitTerminal(sessionId);
+    leave();
+    // The program hears of it at once. Until then it draws for the old size.
+    if (record.resizeTimer !== undefined) sendSize(sessionId, record);
+  });
+  disposables.push(
+    sizeHold,
+    terminal.buffer.onBufferChange((buffer) => {
+      const record = terminals.get(sessionId);
+      if (record) holdSize(record, buffer.type === "alternate" ? "taken" : "givenBack");
+    }),
+  );
 
   // After anything the user has typed, a selection kept for Copy is no longer
   // the current one.
@@ -548,10 +576,75 @@ export function createTerminal(
     unicode11,
     syncFilter: new SyncClearFilter(),
     tui: freshTuiState(),
+    sizeHold,
     disposables,
   };
   terminals.set(sessionId, record);
   return record;
+}
+
+/** Tell the PTY the size the terminal has now. */
+function sendSize(sessionId: string, record: TerminalRecord): void {
+  window.clearTimeout(record.resizeTimer);
+  record.resizeTimer = undefined;
+  record.toldRows = record.terminal.rows;
+  inputHandlers.get(sessionId)?.onResize(record.terminal.cols, record.terminal.rows);
+}
+
+/**
+ * A full-screen program takes the screen or gives it back, and the app is
+ * about to take the input box away or bring it back.
+ */
+function holdSize(record: TerminalRecord, handover: Handover): void {
+  // The first size of a session is sent as soon as it is known.
+  if (record.initialResizeSent) record.sizeHold.begin(handover);
+}
+
+/**
+ * The shell has started or ended a program that the app knows by its name.
+ * Such a one has the screen from its command's start on, before it has sent
+ * anything. An agent is the exception: it draws below the prompt and prints
+ * all of that again when the size changes, so it has to get its size before
+ * it draws.
+ */
+function noteNamedProgram(sessionId: string, started: boolean): void {
+  const record = terminals.get(sessionId);
+  if (!record || (started && sessionRunsAgentCommand(sessionId))) return;
+  record.startRow =
+    started && tmuxDraws(record.terminal) ? record.terminal.buffer.normal.cursorY : undefined;
+  holdSize(record, started ? "taken" : "givenBack");
+}
+
+/**
+ * Whether tmux draws the normal screen, as it does on a host tab: it keeps
+ * the application keys on, which a shell alone turns off before it starts a
+ * command.
+ */
+function tmuxDraws(terminal: Terminal): boolean {
+  const { applicationCursorKeysMode, applicationKeypadMode } = terminal.modes;
+  return (
+    applicationCursorKeysMode && applicationKeypadMode && terminal.buffer.active.type === "normal"
+  );
+}
+
+/**
+ * Put the cursor where it was when the program started inside tmux, for the
+ * time of a fit; the result puts it back. When the screen gets more rows, tmux
+ * fills them at the top with the lines that have scrolled off. xterm does the
+ * same, but only while the cursor is in the last row, where the prompt is
+ * once lines have scrolled off; a program has moved it since. If xterm kept
+ * them in its scrollback, they would be there twice when the program ends.
+ */
+function enterStartRow({ terminal, startRow }: TerminalRecord): () => void {
+  const buffer = (
+    terminal as unknown as { _core?: { buffers?: { normal: { y: number } } } }
+  )._core?.buffers?.normal;
+  if (!buffer || startRow === undefined) return () => undefined;
+  const moved = Math.min(startRow, terminal.rows - 1) - buffer.y;
+  buffer.y += moved;
+  return () => {
+    buffer.y = Math.max(0, Math.min(buffer.y - moved, terminal.rows - 1));
+  };
 }
 
 export function attachTerminal(
@@ -656,12 +749,32 @@ export function fitTerminal(sessionId: string): void {
   }
   const record = terminals.get(sessionId);
   if (!record?.terminal.element) return;
+  fitToContainer(record);
+  scheduleBlockOverlaySync(sessionId);
+}
+
+/**
+ * Give the terminal the rows and columns its container has room for. While
+ * the rows have to stay, two things still change them: another width, which
+ * comes from the window or a split and not from the input box, and the rows
+ * the program knows of. The box may go and be back before the PTY has heard
+ * of it, and then it should not hear of it at all.
+ */
+function fitToContainer(record: TerminalRecord): void {
   try {
+    const room = record.fit.proposeDimensions();
+    if (
+      record.sizeHold.active() &&
+      room?.cols === record.terminal.cols &&
+      room.rows !== record.toldRows
+    ) {
+      record.fitDue = true;
+      return;
+    }
     record.fit.fit();
   } catch {
     // The tab may be hidden or between layout passes.
   }
-  scheduleBlockOverlaySync(sessionId);
 }
 
 export function writeTerminal(
@@ -711,7 +824,10 @@ export function scheduleFlushBlockPhases(
     const live = getTerminalInstance(sessionId);
     if (!live) return;
     if (event) applyPromptEvent(sessionId, event);
+    const hadScreen = sessionScreenApp(sessionId);
     flushBlockPhases(sessionId, live);
+    const hasScreen = sessionScreenApp(sessionId);
+    if (hasScreen !== hadScreen) noteNamedProgram(sessionId, hasScreen);
     if (getTerminalBlocksUi()) {
       refreshActiveBlock(sessionId, live);
       scheduleBlockOverlaySync(sessionId);
@@ -759,11 +875,7 @@ export function applyTerminalPrefs(): void {
     record.terminal.options.cursorStyle = cursorStyle;
     record.terminal.options.scrollback = scrollback;
     if (record.terminal.element) {
-      try {
-        record.fit.fit();
-      } catch {
-        // hidden
-      }
+      fitToContainer(record);
       logTerminalMetrics(sessionId, record.terminal);
     }
     scheduleBlockOverlaySync(sessionId);

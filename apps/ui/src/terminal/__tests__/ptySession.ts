@@ -34,9 +34,20 @@ const decoder = new TextDecoder();
 let clock = 1_000_000;
 let opened = 0;
 
-export async function openSession(t: TestContext): Promise<Session> {
+/**
+ * Put the test on a clock of its own. Node's mocked setTimeout computes no
+ * time for a timer without a delay and queues it behind every timer set
+ * earlier; xterm parses its output by such timers, so they get a delay here.
+ */
+export function mockClock(t: TestContext): void {
   clock += 100_000;
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: clock });
+  const mocked = globalThis.setTimeout as (run: () => void, ms: number) => NodeJS.Timeout;
+  globalThis.setTimeout = ((run: () => void, ms = 0) => mocked(run, ms)) as typeof setTimeout;
+}
+
+export async function openSession(t: TestContext): Promise<Session> {
+  mockClock(t);
   const sessionId = `pty-session-${++opened}`;
   const log: Write[] = [];
   const { terminal } = createTerminal(sessionId, {
