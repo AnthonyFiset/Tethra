@@ -293,7 +293,7 @@ test("the settings name the app's own server and nothing that rings for silence"
   }
   // The app arms silence on the sessions it watches. It never rings: a bell
   // means that an agent waits, and an idle one does not.
-  assert.ok(TETHRA_TMUX_CONF.includes("set -g silence-action none"));
+  assert.ok(TETHRA_TMUX_CONF.includes("set -gq silence-action none"));
   assert.ok(!settings.some((line) => line.includes("monitor-silence")));
   // The notes for the app about a session in the background.
   for (const alert of ["alert-bell", "alert-silence"]) {

@@ -23,10 +23,10 @@ export const TETHRA_TMUX_CONF = [
   'set -g default-terminal "tmux-256color"',
   "set -g history-limit 100000",
   "set -sq extended-keys on",
-  "setw -g monitor-bell on",
+  "setw -gq monitor-bell on",
   "set -g visual-bell off",
   "set -g bell-action any",
-  "set -g silence-action none",
+  "set -gq silence-action none",
   "run-shell -b 'tmux -L tethra set -g prefix None \\; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \\; bind-key C-b send-prefix 2>/dev/null || true'",
   // The project tabs' own: notes for the app about a session in the
   // background, in ~/.tethra/alerts/<session>.

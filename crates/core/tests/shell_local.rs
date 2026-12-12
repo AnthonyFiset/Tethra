@@ -1544,14 +1544,21 @@ fn a_tab_leaves_every_server_with_the_same_options() {
 
 /// A tmux that does not know an option says so, and it says it in the tab:
 /// on a page of its own over the shell, which takes every key until the user
-/// closes it. `allow-passthrough` came with tmux 3.3 and `extended-keys` with
-/// 3.2, and distributions with an older one are in use.
+/// closes it. `allow-passthrough` came with tmux 3.3, `extended-keys` with 3.2,
+/// `monitor-bell` and `silence-action` with 2.6, and distributions with an
+/// older one are in use.
 #[test]
 fn an_older_tmux_opens_the_tab_at_its_prompt() {
     for shell in Shell::ALL {
         for unknown_options in [
             &["allow-passthrough"][..],
             &["allow-passthrough", "extended-keys"][..],
+            &[
+                "allow-passthrough",
+                "extended-keys",
+                "monitor-bell",
+                "silence-action",
+            ][..],
         ] {
             let Some(mut lab) = Lab::open(Setup {
                 unknown_options,

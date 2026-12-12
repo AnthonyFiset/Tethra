@@ -495,9 +495,9 @@ const TMUX_SERVER_OPTIONS: &[TmuxOption] = &[
         attach: OnAttach::Alone,
     },
     // A bell in any window reaches the app as a real bell: it is how a
-    // program asks for attention.
+    // program asks for attention. tmux before 2.6 has no such option.
     TmuxOption {
-        set: "setw -g monitor-bell on",
+        set: "setw -gq monitor-bell on",
         or_else: None,
         conf: InConf::Line,
         attach: OnAttach::Batch(1),
@@ -515,9 +515,10 @@ const TMUX_SERVER_OPTIONS: &[TmuxOption] = &[
         attach: OnAttach::Batch(0),
     },
     // Silence is no request for attention: where the app watches for it,
-    // tmux raises the window's flag and neither rings nor runs a hook.
+    // tmux raises the window's flag and neither rings nor runs a hook. tmux
+    // before 2.6 has no such option.
     TmuxOption {
-        set: "set -g silence-action none",
+        set: "set -gq silence-action none",
         or_else: None,
         conf: InConf::Line,
         attach: OnAttach::Batch(1),
@@ -870,8 +871,8 @@ mod tests {
         let prefix = r"tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true";
         assert!(cmd.contains(&format!("\nrun-shell -b '{prefix}'\n")));
         assert!(cmd.contains(&format!("\n  {prefix}\n")));
-        assert!(cmd.contains("\nset -g silence-action none\n"));
-        assert!(cmd.contains(r" \; set -g silence-action none 2>/dev/null || true"));
+        assert!(cmd.contains("\nset -gq silence-action none\n"));
+        assert!(cmd.contains(r" \; set -gq silence-action none 2>/dev/null || true"));
         assert!(!cmd.contains("silence-action any"));
         // Silence is watched per session by the app, never server-wide.
         assert!(!cmd.contains("monitor-silence"));
@@ -979,16 +980,16 @@ set -ga terminal-overrides ",*256col*:Tc"
 set -ga terminal-overrides ",*:smcup@:rmcup@"
 set -g history-limit 100000
 set -sq extended-keys on
-setw -g monitor-bell on
+setw -gq monitor-bell on
 set -g visual-bell off
 set -g bell-action any
-set -g silence-action none
+set -gq silence-action none
 run-shell -b 'tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true'"#
         );
         assert_eq!(
             tmux_attach_lines().join("\n"),
             r#"tmux -L tethra set -g status off \; set -g set-clipboard on \; set -sg escape-time 0 \; set -g focus-events on \; setw -g aggressive-resize on \; set -g default-terminal "tmux-256color" \; set -g history-limit 100000 \; set -g visual-bell off \; set -g bell-action any 2>/dev/null || true
-tmux -L tethra setw -g monitor-bell on \; set -g silence-action none 2>/dev/null || true
+tmux -L tethra setw -gq monitor-bell on \; set -gq silence-action none 2>/dev/null || true
 tmux -L tethra set -gq allow-passthrough on 2>/dev/null || true
 tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q ':Tc' || tmux -L tethra set -ga terminal-overrides ",*256col*:Tc" 2>/dev/null || true
 tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'smcup@' || tmux -L tethra set -ga terminal-overrides ",*:smcup@:rmcup@" 2>/dev/null || true
