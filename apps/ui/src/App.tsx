@@ -176,7 +176,6 @@ import {
   pasteTerminalText,
   persistProjectScrollback,
   resetTerminal,
-  noteShellPlace,
   restoreProjectScrollback,
   selectAllInTerminal,
   writeTerminal,
@@ -207,6 +206,7 @@ import { SessionView } from "./components/SessionView";
 import { focusSessionInputAfterEvent } from "./terminal/input/focus";
 import { noteUserBytes } from "./terminal/inputLane";
 import { setSessionMultiplexed } from "./terminal/paste";
+import { setSessionLocal } from "./terminal/sessionPlace";
 import {
   currentWindowLabel,
   isMainWindow,
@@ -844,6 +844,7 @@ function Workspace({
     for (const pane of panes) {
       if (pane.kind === "sftp" || pane.status.s !== "connected" || !pane.sessionId) continue;
       wireTerminal(pane.id, pane.sessionId);
+      setSessionLocal(pane.sessionId, pane.kind === "local");
       if (pane.muxName || pane.projectId) setSessionMultiplexed(pane.sessionId, true);
       void attachOutput(pane.sessionId, pane.projectId);
     }
@@ -993,8 +994,6 @@ function Workspace({
         ) {
           applyPtyAttention(sessionId, { state: "running" }, "activity");
         }
-      } else if (event.kind === "cwd" || event.kind === "branch") {
-        noteShellPlace(sessionId, event);
       } else if (event.kind === "attention") {
         // Waiting banner + desktop notify share this path. Ignore silence —
         // only BEL / OSC 9 / OSC 777 (sources bel|osc) arm waiting.
@@ -1722,9 +1721,11 @@ function Workspace({
     if (pane.projectId) return openProjectSession(pane, size, nativeOpts);
     if (pane.kind === "local") {
       const sessionId = await openLocalTerminal(size.cols, size.rows, undefined, nativeOpts);
+      setSessionLocal(sessionId, true);
       return { sessionId, native, multiplexed: false, size };
     }
     const opened = await openTerminal(pane.hostId, size.cols, size.rows, pane.muxName, nativeOpts);
+    setSessionLocal(opened.sessionId, false);
     console.info(
       `[tethra-open] ${pane.title} open_terminal ${(performance.now() - t0).toFixed(0)}ms`,
     );
@@ -1966,6 +1967,7 @@ function Workspace({
         agentForwardHint: opened.agentForwardHint ?? undefined,
       };
     }
+    setSessionLocal(sessionId, location.kind === "local");
 
     // Probe the real machine (local or remote) — never the wrong OS. After
     // the terminal is open: a host that cannot be reached is asked only once.

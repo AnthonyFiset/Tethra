@@ -1,5 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { createPortal } from "react-dom";
+import { TOOLTIP_LINE } from "./LinkTooltip";
+import type { TooltipLine } from "./pure/linkMessages";
 
 /** One line of the menu. */
 export interface MenuEntry {
@@ -13,6 +24,8 @@ export interface MenuEntry {
 export interface TerminalMenuActions {
   /** With the pointer on a web address. */
   openLink?: () => void;
+  /** The key that offers a link without the pointer. */
+  linkShortcut?: string;
   /** With the pointer on any link. */
   copyLink?: () => void;
   /** The text that Copy would take; empty when nothing is selected. */
@@ -37,7 +50,7 @@ export function terminalMenuGroups(actions: TerminalMenuActions): MenuEntry[][] 
   ): MenuEntry[] => (run ? [{ label, run, ...more }] : []);
   return [
     [
-      ...entry("Open link", actions.openLink),
+      ...entry("Open link", actions.openLink, { shortcut: actions.linkShortcut }),
       ...entry("Copy link address", actions.copyLink),
     ],
     [
@@ -76,25 +89,66 @@ export function placeMenu(
   return { left: Math.max(MARGIN, left), top: Math.max(MARGIN, top) };
 }
 
+/** A line about the link, drawn as the link's tooltip draws it. */
+function LinkLine({ kind, text }: TooltipLine): React.JSX.Element {
+  if (kind !== "warning") return <div className={TOOLTIP_LINE[kind]}>{text}</div>;
+  return (
+    <div className={TOOLTIP_LINE.warning}>
+      <span className="flex h-[1.4em] shrink-0 items-center">
+        <span className="size-1.5 rounded-full bg-warning" />
+      </span>
+      <span className="min-w-0 wrap-anywhere">{text}</span>
+    </div>
+  );
+}
+
+/** The line that has the keyboard after a key, of `count` with `at` in use; undefined for any other key. */
+export function menuKeyTarget(key: string, at: number, count: number): number | undefined {
+  if (count === 0) return undefined;
+  switch (key) {
+    case "ArrowDown":
+      return (at + 1) % count;
+    case "ArrowUp":
+      return at <= 0 ? count - 1 : at - 1;
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return undefined;
+  }
+}
+
 /**
  * The terminal's right-click menu.
  *
  * Plain portal menu (not Radix): WKWebView contextmenu suppress races Radix,
  * and xterm mutates the host DOM. Actions run on pointerdown so a document
  * dismiss listener cannot eat the click.
+ *
+ * Opened with a key it has the keyboard: the arrows move through the lines,
+ * Return chooses one, and the keyboard goes back to where it was.
  */
 export function TerminalMenu({
   x,
   y,
   groups,
+  about,
+  keyboard = false,
   onDismiss,
 }: {
   x: number;
   y: number;
   groups: MenuEntry[][];
+  /** What the link of the first lines is, when no pointer is on it to ask. */
+  about?: readonly TooltipLine[];
+  /** It was opened with a key. */
+  keyboard?: boolean;
   onDismiss: () => void;
 }): React.JSX.Element {
   const menuRef = useRef<HTMLDivElement>(null);
+  const aboutId = useId();
+  const [focused, setFocused] = useState<string>();
   const [place, setPlace] = useState({ left: x, top: y });
   const lines = groups.flat().length;
   const dismissRef = useRef(onDismiss);
@@ -113,6 +167,32 @@ export function TerminalMenu({
       ),
     );
   }, [x, y, lines]);
+
+  const lineButtons = (): HTMLButtonElement[] => [
+    ...(menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []),
+  ];
+
+  // Before the paint, and given back as the menu goes, so that what a line
+  // does finds the keyboard where it would be without the menu.
+  useLayoutEffect(() => {
+    if (!keyboard) return;
+    const before = document.activeElement as HTMLElement | null;
+    lineButtons()[0]?.focus({ preventScroll: true });
+    return () => before?.focus?.({ preventScroll: true });
+  }, [keyboard]);
+
+  const onMenuKey = (event: ReactKeyboardEvent): void => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const buttons = lineButtons();
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    // Tab has nowhere to go: the menu is all there is until it closes.
+    const key = event.key === "Tab" ? (event.shiftKey ? "ArrowUp" : "ArrowDown") : event.key;
+    const next = menuKeyTarget(key, at, buttons.length);
+    if (next === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    buttons[next].focus();
+  };
 
   useEffect(() => {
     const dismiss = () => dismissRef.current();
@@ -144,6 +224,17 @@ export function TerminalMenu({
       type: "button" as const,
       role: "menuitem" as const,
       disabled: entry.disabled,
+      className:
+        focused === entry.label ? "is-active outline-2 -outline-offset-2 outline-accent" : undefined,
+      onFocus: () => setFocused(entry.label),
+      onBlur: () => setFocused(undefined),
+      // Return, Space and a screen reader's press; a click of a pointer has
+      // been dealt with when its button went down.
+      onClick: (event: ReactMouseEvent) => {
+        if (event.detail !== 0) return;
+        onDismiss();
+        queueMicrotask(entry.run);
+      },
       // pointerdown: fires before outside-dismiss; click alone was eaten.
       onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
         if (entry.disabled) return;
@@ -160,9 +251,19 @@ export function TerminalMenu({
     <div
       ref={menuRef}
       role="menu"
+      aria-label="Terminal"
+      aria-describedby={about?.length ? aboutId : undefined}
+      onKeyDown={onMenuKey}
       className="tethra-block-menu max-h-[calc(100vh-16px)] overflow-y-auto"
       style={{ ...place, zIndex: 2147483001 }}
     >
+      {about && about.length > 0 && (
+        <div id={aboutId} className="flex max-w-80 flex-col gap-0.5 px-2 pt-1 pb-1.5 text-micro">
+          {about.map((line, index) => (
+            <LinkLine key={index} {...line} />
+          ))}
+        </div>
+      )}
       {groups.map((entries, index) => [
         index > 0 && <div key={`rule-${index}`} className="tethra-menu-sep" />,
         ...entries.map((entry) => (

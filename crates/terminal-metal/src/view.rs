@@ -45,6 +45,7 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use crate::clipboard::{Clipboard, ClipboardQueue, Osc52Policy, RefusalLimit};
+use crate::fonts::FontRequest;
 use crate::macos::{
     EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, run_on_engine,
 };
@@ -696,7 +697,7 @@ impl TethraMetalTerminalView {
         scale: f32,
     ) -> Result<Retained<Self>, String> {
         let cfg = shared.config.lock().clone();
-        let renderer = MetalRenderer::new(&cfg.font_family, cfg.font_size, cfg.line_height, scale)?;
+        let renderer = MetalRenderer::new(&font_of(&cfg), scale)?;
 
         let metal_layer = CAMetalLayer::new();
         metal_layer.setDevice(Some(renderer.device()));
@@ -808,12 +809,8 @@ impl TethraMetalTerminalView {
 
     pub fn apply_config(&self, cfg: &NativeTerminalConfig) {
         let scale = self.backing_scale();
-        let font_changed = self.ivars().renderer.borrow_mut().update_font(
-            &cfg.font_family,
-            cfg.font_size,
-            cfg.line_height,
-            scale,
-        );
+        let font = font_of(cfg);
+        let font_changed = self.ivars().renderer.borrow_mut().update_font(&font, scale);
         {
             let mut eng = self.ivars().shared.engine.lock();
             eng.set_cursor_style(crate::vt::CursorStylePref::from_str_pref(&cfg.cursor_style));
@@ -865,12 +862,10 @@ impl TethraMetalTerminalView {
         let ivars = self.ivars();
 
         let cfg = ivars.shared.config.lock().clone();
-        let font_changed = ivars.renderer.borrow_mut().update_font(
-            &cfg.font_family,
-            cfg.font_size,
-            cfg.line_height,
-            scale,
-        );
+        let font_changed = ivars
+            .renderer
+            .borrow_mut()
+            .update_font(&font_of(&cfg), scale);
 
         if font_changed {
             // A view that stopped drawing gets another try with the new font.
@@ -1132,6 +1127,18 @@ impl Clipboard for SystemClipboard {
         pb.clearContents();
         let ns_type = unsafe { NSPasteboardTypeString };
         pb.setString_forType(&NSString::from_str(text), ns_type)
+    }
+}
+
+/// What the settings ask the text to be drawn in.
+fn font_of(config: &NativeTerminalConfig) -> FontRequest {
+    FontRequest {
+        family: config.font_family.clone(),
+        fallback: config.font_fallback.clone(),
+        size_pt: config.font_size,
+        line_height: config.line_height,
+        weight: config.font_weight,
+        bold_weight: config.font_weight_bold,
     }
 }
 

@@ -140,17 +140,17 @@ test("what is left of an output is copied once its first lines have left the scr
     if (!soFar) await replay.feed(ends());
     const first = Number(rowText(replay.terminal, 0).replace("line ", ""));
     assert.ok(first > 150, `the first row is ${rowText(replay.terminal, 0)}`);
-    const copied = textOf(replay, "output", 1);
+    const copied = textOf(replay, "output", soFar ? 1 : 0);
     assert.equal(copied?.text, lines(first, 1200).join("\n"));
     assert.deepEqual(copied?.output, { lines: 1201 - first, soFar, startGone: true, endGone: false });
   }
-  assert.deepEqual(offered(replay), ["none", "some"]);
+  // `true` has no row left and went when this one ended.
+  assert.deepEqual(offered(replay), ["some"]);
 
   // More commands push all of it out. The next one keeps its own lines.
   await replay.feed(runs("seq 1500", printed(lines(5001, 6500))) + ends());
-  assert.deepEqual(offered(replay), ["none", "unreadable", "some"]);
-  assert.equal(textOf(replay, "output", 1), null);
-  const next = textOf(replay, "output", 2);
+  assert.deepEqual(offered(replay), ["some"]);
+  const next = textOf(replay, "output");
   assert.equal(next?.text.split("\n").at(-1), "line 6500");
   assert.ok(next?.text.startsWith(rowText(replay.terminal, 0)));
 });
@@ -175,8 +175,8 @@ test("clearing the screen leaves what stood above it", async (t) => {
   // What runs next is not taken for the rest of it.
   await replay.feed(runs("seq 3", printed(lines(1, 3))) + ends());
   assert.deepEqual(textOf(replay, "output")?.output, left);
-  assert.equal(textOf(replay, "output", 1), null);
-  assert.equal(textOf(replay, "output", 2)?.text, "line 1\nline 2\nline 3");
+  assert.equal(textOf(replay, "output", 1)?.text, "line 1\nline 2\nline 3");
+  assert.deepEqual(offered(replay), ["some", "some"], "what was cleared has no rows and no entry");
 });
 
 test("a program that clears the screen leaves what it printed since", async (t) => {

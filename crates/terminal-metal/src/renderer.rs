@@ -30,6 +30,7 @@ use objc2_metal::{
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use crate::atlas::{CellMetrics, GlyphAtlas, GlyphKey};
+use crate::fonts::FontRequest;
 use crate::geometry::{PAD_X_PT, PAD_Y_PT, grid_for_frame, scrollbar_thumb};
 use crate::theme::Rgba;
 use crate::vt::{CursorStylePref, RenderSnapshot};
@@ -200,12 +201,7 @@ pub struct MetalRenderer {
 }
 
 impl MetalRenderer {
-    pub fn new(
-        font_family: &str,
-        font_size_pt: f64,
-        line_height: f64,
-        scale: f32,
-    ) -> Result<Self, String> {
+    pub fn new(font: &FontRequest, scale: f32) -> Result<Self, String> {
         let device = MTLCreateSystemDefaultDevice()
             .ok_or_else(|| "no Metal GPU device available".to_string())?;
         let queue = device
@@ -222,13 +218,7 @@ impl MetalRenderer {
         let glyph_pipeline =
             build_pipeline(&device, &library, "glyph_vertex", "glyph_fragment", true)?;
 
-        let atlas = GlyphAtlas::new(
-            device.clone(),
-            font_family,
-            font_size_pt,
-            line_height,
-            scale,
-        )?;
+        let atlas = GlyphAtlas::new(device.clone(), font, scale)?;
 
         Ok(Self {
             device,
@@ -255,15 +245,8 @@ impl MetalRenderer {
         self.atlas.metrics
     }
 
-    pub fn update_font(
-        &mut self,
-        font_family: &str,
-        font_size_pt: f64,
-        line_height: f64,
-        scale: f32,
-    ) -> bool {
-        self.atlas
-            .update_font(font_family, font_size_pt, line_height, scale)
+    pub fn update_font(&mut self, font: &FontRequest, scale: f32) -> bool {
+        self.atlas.update_font(font, scale)
     }
 
     /// The `(cols, rows)` of whole cells that fit a pane of this size in
@@ -472,18 +455,19 @@ impl MetalRenderer {
         if cursor.visible {
             let cx = pad_x + cursor.col as f32 * m.width_px;
             let cy = pad_y + cursor.row as f32 * m.height_px;
+            let width = m.width_px * if cursor.wide { 2.0 } else { 1.0 };
             let col_arr = snapshot.cursor_color.to_array();
             if !snapshot.focused {
                 // Hollow 1pt outline when unfocused.
                 let t = m.scale.max(1.0);
                 self.fg_quads.push(QuadInstance {
                     pos: [cx, cy],
-                    size: [m.width_px, t],
+                    size: [width, t],
                     color: col_arr,
                 });
                 self.fg_quads.push(QuadInstance {
                     pos: [cx, cy + m.height_px - t],
-                    size: [m.width_px, t],
+                    size: [width, t],
                     color: col_arr,
                 });
                 self.fg_quads.push(QuadInstance {
@@ -492,7 +476,7 @@ impl MetalRenderer {
                     color: col_arr,
                 });
                 self.fg_quads.push(QuadInstance {
-                    pos: [cx + m.width_px - t, cy],
+                    pos: [cx + width - t, cy],
                     size: [t, m.height_px],
                     color: col_arr,
                 });
@@ -501,7 +485,7 @@ impl MetalRenderer {
                     CursorStylePref::Block => {
                         self.bg_quads.push(QuadInstance {
                             pos: [cx, cy],
-                            size: [m.width_px, m.height_px],
+                            size: [width, m.height_px],
                             color: col_arr,
                         });
                     }
@@ -517,7 +501,7 @@ impl MetalRenderer {
                         let h = (2.0 * m.scale).round().max(2.0);
                         self.fg_quads.push(QuadInstance {
                             pos: [cx, cy + m.height_px - h],
-                            size: [m.width_px, h],
+                            size: [width, h],
                             color: col_arr,
                         });
                     }
@@ -915,12 +899,20 @@ fn emit_geometric_glyph(
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::theme::{Contrast, TerminalPalette};
     use crate::vt::{RenderCell, RenderCursor, TerminalEngine};
     use objc2_metal::{
         MTLOrigin, MTLRegion, MTLSize, MTLStorageMode, MTLTextureDescriptor, MTLTextureUsage,
     };
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::{Duration, Instant};
+
+    fn font(size_pt: f64) -> FontRequest {
+        FontRequest {
+            size_pt,
+            ..FontRequest::default()
+        }
+    }
 
     /// A renderer for a test that draws, or `None` with a notice on a machine
     /// that has no Metal device.
@@ -929,7 +921,7 @@ mod tests {
             eprintln!("skipped: no Metal device");
             return None;
         }
-        Some(MetalRenderer::new("JetBrains Mono", font_size_pt, 1.0, scale).expect("renderer"))
+        Some(MetalRenderer::new(&font(font_size_pt), scale).expect("renderer"))
     }
 
     /// Draws `snap` through the production `encode()` into an offscreen
@@ -1138,6 +1130,95 @@ mod tests {
         assert!(kept.is_some() && r.glyph_buf == kept);
     }
 
+    /// Run in a release build, with nothing else going on:
+    /// `cargo test --release -p terminal-metal --lib -- --ignored --nocapture what_a_frame_costs`
+    #[test]
+    #[ignore = "measures time, and only a release build's is worth anything"]
+    fn what_a_frame_costs() {
+        const COLS: usize = 200;
+        const ROWS: usize = 60;
+        const FRAMES: usize = 600;
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let (w, h) = (3100, 2100);
+        let target = offscreen_texture(&r, w, h);
+
+        let mut build = Vec::new();
+        let mut gradient = Vec::new();
+        for n in 0..20_000 {
+            for word in ["error", "src/main.rs", "expected", "found"] {
+                let colour = 16 + n % 200;
+                build.extend_from_slice(
+                    format!(
+                        "\x1b[1;31m{word}\x1b[0m \x1b[38;5;{colour}m{n}\x1b[39m \x1b[2mnote\x1b[22m \x1b[4;44;37mfile\x1b[0m "
+                    )
+                    .as_bytes(),
+                );
+            }
+            build.extend_from_slice(b"\r\n");
+        }
+        for n in 0..6_000 {
+            for col in 0..COLS {
+                let (red, green) = (n * 7 % 256, col * 255 / COLS);
+                gradient.extend_from_slice(format!("\x1b[38;2;{red};{green};90ma").as_bytes());
+            }
+        }
+        let held = TerminalPalette {
+            contrast: Contrast::All,
+            minimum_contrast: 4.5,
+            ..TerminalPalette::default()
+        };
+        for (name, output, palette) in [
+            ("build log", build, TerminalPalette::default()),
+            (
+                "24-bit colours",
+                gradient.clone(),
+                TerminalPalette::default(),
+            ),
+            ("24-bit colours held to a contrast", gradient, held),
+        ] {
+            let mut engine = TerminalEngine::new(COLS, ROWS, 10_000);
+            engine.set_palette(palette);
+            let mut draw = |engine: &TerminalEngine, took: &mut Vec<Duration>| {
+                let start = Instant::now();
+                let frame = engine.snapshot(true, true);
+                let cmd = r.encode(&target, &frame, w, h).expect("encode");
+                took.push(start.elapsed());
+                cmd.commit();
+                cmd.waitUntilCompleted();
+            };
+            let show = |what: &str, mut took: Vec<Duration>| {
+                // Glyphs are drawn for the first time in the first frames.
+                took.drain(..10);
+                took.sort_unstable();
+                let ms = |at: usize| took[at].as_secs_f64() * 1e3;
+                println!(
+                    "{name}, {what}: one in ten below {:.3} ms, half below {:.3} ms, \
+                     99 of 100 below {:.2} ms, the longest {:.2} ms",
+                    ms(took.len() / 10),
+                    ms(took.len() / 2),
+                    ms(took.len() * 99 / 100),
+                    ms(took.len() - 1),
+                );
+            };
+
+            let mut flood = Vec::new();
+            for read in output.chunks(output.len() / FRAMES) {
+                engine.feed(read);
+                draw(&engine, &mut flood);
+            }
+            show("a frame in a flood", flood);
+
+            let mut scroll = Vec::new();
+            for _ in 0..FRAMES {
+                engine.scroll_display(3);
+                draw(&engine, &mut scroll);
+            }
+            show("a frame while scrolling", scroll);
+        }
+    }
+
     fn cell(col: u16, row: u16, ch: char, fg: Rgba, bg: Rgba) -> RenderCell {
         RenderCell {
             col,
@@ -1209,6 +1290,7 @@ mod tests {
                     row: 0,
                     shape: CursorStylePref::Bar,
                     visible: false,
+                    wide: false,
                 },
                 display_offset: 0,
                 history_size: 0,
@@ -1296,13 +1378,13 @@ mod tests {
     fn a_frame_that_fills_the_atlas_shows_the_right_glyphs() {
         // With few glyphs in a frame the atlas is only full of old ones. With
         // many it is too small.
-        for (per_frame, sides_after) in [(390, (2048, 1024)), (1_950, (4096, 1024))] {
+        for (per_frame, sides_after) in [(380, (2048, 1024)), (1_900, (4096, 1024))] {
             let Some(mut r) = test_renderer(12.5, 2.0) else {
                 return;
             };
             let m = r.metrics();
-            let before = Spread::new(ideographs(0, 1_950));
-            for from in (0..1_950).step_by(per_frame) {
+            let before = Spread::new(ideographs(0, 1_900));
+            for from in (0..1_900).step_by(per_frame) {
                 before.draw(&mut r, from..from + per_frame);
             }
             assert_eq!(sides(&r), (2048, 1024), "it was full before its time");
@@ -1399,7 +1481,7 @@ mod tests {
     /// stride mismatch (the `uint3` padding bug) scatters glyphs and fails this.
     #[test]
     fn rendered_glyph_row_lands_in_every_cell_column() {
-        let mut r = MetalRenderer::new("JetBrains Mono", 13.0, 1.0, 2.0).expect("renderer");
+        let mut r = MetalRenderer::new(&font(13.0), 2.0).expect("renderer");
         let m = r.metrics();
         let (w, h) = (1200u32, 300u32);
         let desc = unsafe {
@@ -1434,6 +1516,7 @@ mod tests {
                 row: 5,
                 shape: CursorStylePref::Bar,
                 visible: false,
+                wide: false,
             },
             display_offset: 0,
             history_size: 0,
@@ -1496,9 +1579,50 @@ mod tests {
 
     /// Verify glyph vertical orientation isn't inverted: 'L' has wider horizontal
     /// ink in its lower half (baseline foot) than in its upper half.
+    /// Every shape of the cursor covers both columns of a wide character.
+    #[test]
+    fn the_cursor_on_a_wide_character_is_two_cells_wide() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let m = r.metrics();
+        let (pad_x, pad_y) = (PAD_X_PT * m.scale, PAD_Y_PT * m.scale);
+        for (shape, focused) in [
+            (CursorStylePref::Block, true),
+            (CursorStylePref::Underline, true),
+            (CursorStylePref::Block, false),
+        ] {
+            for (text, columns) in [("漢", 2.0), ("a", 1.0)] {
+                let mut engine = TerminalEngine::new(6, 1, 0);
+                engine.set_cursor_style(shape);
+                engine.feed(format!("{text}\r").as_bytes());
+                let frame = engine.snapshot(focused, true);
+                let w = (pad_x * 2.0 + m.width_px * 6.0) as u32;
+                let px = render_offscreen(&mut r, &frame, w, (pad_y * 2.0 + m.height_px) as u32);
+                let color = frame.cursor_color.to_rgb8();
+                // The first and the last row of the cell: no character reaches
+                // that far.
+                let (top, bottom) = (pad_y as usize, (pad_y + m.height_px) as usize - 1);
+                for y in [top, bottom] {
+                    let drawn = (0..w as usize).filter(|x| {
+                        let at = (y * w as usize + x) * 4;
+                        px[at..at + 3] == [color[2], color[1], color[0]]
+                    });
+                    let drawn: Vec<usize> = drawn.collect();
+                    if shape == CursorStylePref::Underline && y == top {
+                        assert!(drawn.is_empty());
+                        continue;
+                    }
+                    assert_eq!(drawn.first(), Some(&(pad_x as usize)));
+                    assert_eq!(drawn.len() as f32, m.width_px * columns, "{text} {shape:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn rendered_l_glyph_is_right_side_up() {
-        let mut r = MetalRenderer::new("JetBrains Mono", 16.0, 1.0, 2.0).expect("renderer");
+        let mut r = MetalRenderer::new(&font(16.0), 2.0).expect("renderer");
         let m = r.metrics();
         let (w, h) = (256u32, 160u32);
         let desc = unsafe {
@@ -1531,6 +1655,7 @@ mod tests {
                 row: 1,
                 shape: CursorStylePref::Bar,
                 visible: false,
+                wide: false,
             },
             display_offset: 0,
             history_size: 0,
@@ -1587,8 +1712,7 @@ mod tests {
 
     #[test]
     fn metal_shaders_compile_and_coretext_rasterizes_glyphs() {
-        let mut renderer =
-            MetalRenderer::new("JetBrains Mono", 13.0, 1.0, 2.0).expect("MetalRenderer init");
+        let mut renderer = MetalRenderer::new(&font(13.0), 2.0).expect("MetalRenderer init");
         assert!(renderer.metrics().width_px > 4.0);
         assert!(renderer.metrics().height_px > 8.0);
         let (cols, rows) = renderer
@@ -1614,7 +1738,14 @@ mod tests {
             assert_eq!(g.is_color, expect_color, "color mismatch for {text:?}");
         }
         // Verify Apple SF Mono also resolves cleanly via AppKit monospace font API.
-        let mut sf = MetalRenderer::new("SF Mono", 13.0, 1.0, 2.0).expect("SF Mono MetalRenderer");
+        let mut sf = MetalRenderer::new(
+            &FontRequest {
+                family: "SF Mono".into(),
+                ..font(13.0)
+            },
+            2.0,
+        )
+        .expect("SF Mono MetalRenderer");
         let sf_g = sf.atlas.get_or_rasterize(&GlyphKey {
             text: "A".into(),
             bold: false,

@@ -176,6 +176,13 @@ test("what a branch report says besides the name never reaches chrome, the mark 
   assert.equal(shown(), "main");
   await replay.feed(mark("G;e30ff8b;d=1;cwd=file://rig/home/rig/a%3Bb", RECORDING_KEY));
   assert.equal(shown(), "e30ff8b");
+  // The key can stand on both sides of the text: neither is the branch.
+  const enclosed = `trunk;cwd=file://rig/home/rig`;
+  await replay.feed(
+    mark(`G;k=${RECORDING_KEY};n=${String(enclosed.length).padStart(6, "0")};k=${RECORDING_KEY};${enclosed}`, RECORDING_KEY),
+  );
+  assert.equal(shown(), "trunk");
+  assert.ok(!JSON.stringify(getBlockChromeSnapshot(replay.sessionId)).includes(RECORDING_KEY));
   // Outside a repository there is no branch, whatever else is said.
   await replay.feed(mark("G;;cwd=file://rig/home/rig", RECORDING_KEY));
   assert.equal(shown(), undefined);
@@ -194,8 +201,11 @@ test("a branch is named as git names it, not as a hook encodes it for the wire",
   // A `%` that encodes nothing stays, and a name is decoded once.
   assert.equal(await shown(keyed, "G;50%-off", RECORDING_KEY), "50%-off");
   assert.equal(await shown(keyed, "G;100%2525", RECORDING_KEY), "100%25");
-  // Anything can print a report, but not one with the key.
-  assert.equal(await shown(keyed, "G;not-the-shell"), "100%25");
+  // Without the key it is not the shell that speaks.
+  assert.equal(await shown(keyed, "G;evil"), "100%25");
+  const first = await open(t, "z01_tabdir", null);
+  await first.play();
+  assert.equal(await shown(first, "G;feature/x"), "feature/x");
 });
 
 test("a block's buttons and menu offer nothing that needs a command the shell did not prove", async (t) => {

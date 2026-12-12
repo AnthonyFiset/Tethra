@@ -17,6 +17,7 @@ import {
   headerMeta,
   headerPath,
   headerText,
+  metaSize,
   joinOutput,
   labelOf,
   placeBanner,
@@ -321,7 +322,7 @@ function entry(over: Partial<BlockChromeEntry>): BlockChromeEntry {
   return {
     id: "block-1", kind: "ok", entry: "command", status: "ok", running: false, verified: true,
     promptLine: 0, commandLine: 0, endLine: 0, commandText: "ls", source: "shell", incomplete: false,
-    coverable: true, regionLogical: null, rerunBlocked: null, output: "none", exitCode: 0,
+    coverable: true, regionLogical: null, startGone: false, rerunBlocked: null, output: "none", exitCode: 0,
     meta: { startedAt: 0 }, lineCount: 1, ...over,
   };
 }
@@ -335,11 +336,11 @@ const BLOCKS: BlockChromeEntry[] = [
 ];
 
 function view(rows: string[], cursorRow: number, screenApp = false, wrapped: number[] = []): ChromeView {
-  return { viewportStart: 0, viewportEnd: rows.length - 1, cursorRow, grid: gridOfRows(rows, wrapped), screenApp };
+  return { viewportStart: 0, viewportEnd: rows.length - 1, screenStart: 0, cursorRow, grid: gridOfRows(rows, wrapped), screenApp };
 }
 
 function snapshot(blocks: BlockChromeEntry[], over: Partial<BlockChromeSnapshot> = {}): BlockChromeSnapshot {
-  return { sessionId: "plan", blocks, context: {}, uncoverLivePrompt: false, running: false, ...over };
+  return { sessionId: "plan", blocks, context: {}, uncoverLivePrompt: false, running: false, painted: false, ...over };
 }
 
 test("the plan: one element per verified prompt region, a rail per command", () => {
@@ -534,9 +535,9 @@ test("where the rows stay, the blank end of a command's first row can be written
 test("the end of a row says what there is room for: how the command ended, then how long it took, then when", () => {
   const meta = { startedAt: 60_000, endedAt: 65_000 };
   const at = formatBlockTime(65_000);
-  const says = (room: number, over: Partial<BlockChromeEntry> = {}, tools = 0, cols = 80) => {
+  const says = (room: number, over: Partial<BlockChromeEntry> = {}, tools = 0, cols = 80, size = 11) => {
     const block = entry({ ...RAW[1], exitCode: 127, meta, ...over });
-    const end = rowEnd({ block, firstRow: 0, lastRow: 0, cover: null, rail: { lastRow: 0 }, room }, tools, cols);
+    const end = rowEnd({ block, firstRow: 0, lastRow: 0, cover: null, sticky: false, rail: { lastRow: 0 }, room }, tools, cols, size);
     return end && [end.status, end.took, end.at].filter((text) => text !== "");
   };
   // From plenty of room to none: the last one goes first, and whole, also
@@ -561,6 +562,8 @@ test("the end of a row says what there is room for: how the command ended, then 
   // Buttons take their part of the room.
   assert.deepEqual(says(200), ["exit 127", "5s", at]);
   assert.deepEqual(says(200, {}, 2), ["exit 127", "5s"]);
+  // So does larger text.
+  assert.deepEqual(says(200, {}, 0, 80, 16), ["exit 127", "5s"]);
 
   assert.deepEqual(says(400, {}, 0, 39), ["exit 127"], "a narrow terminal");
   assert.equal(says(400, { status: "ok", exitCode: 0 }, 0, 39), null);
@@ -700,52 +703,103 @@ test("what is said of a copy: what it holds, and what it leaves out", () => {
   );
 });
 
-test("a header says where and when a command ran; in a narrow terminal only how it ended", () => {
-  const where = { cwd: "/home/rig/proj", gitBranch: "main" };
-  const failed = entry({
-    status: "failed",
-    exitCode: 2,
-    meta: { ...where, startedAt: 60_000, endedAt: 65_000 },
-  });
-  assert.deepEqual(headerMeta(failed, false, 70_000), ["~/proj", "main", "exit 2", "5s", formatBlockTime(65_000)]);
-  assert.deepEqual(headerMeta(failed, true, 70_000), ["exit 2"]);
-  const running = entry({ status: "running", running: true, meta: { ...where, startedAt: 60_000 } });
-  assert.deepEqual(headerMeta(running, false, 70_000), ["~/proj", "main", "10s"]);
-  assert.deepEqual(headerMeta(running, true, 70_000), []);
-  // A prompt that ran nothing has no time of its own.
-  const idle = entry({ entry: "promptOnly", status: "none", meta: { ...where, startedAt: 60_000, endedAt: 65_000 } });
-  assert.deepEqual(headerMeta(idle, false, 70_000), ["~/proj", "main"]);
+const WHERE = { cwd: "/home/rig/proj", gitBranch: "main" };
+const AT = formatBlockTime(65_000);
+
+test("a header says how a command ended, where it ran, how long it took and when", () => {
+  const says = (over: Partial<BlockChromeEntry>, now = 70_000) => {
+    const { status, cwd, branch, took, at } = headerMeta(entry(over), now);
+    return [status, cwd, branch, took, at];
+  };
+  const meta = { ...WHERE, startedAt: 60_000, endedAt: 65_000 };
+  assert.deepEqual(says({ status: "failed", exitCode: 2, meta }), ["exit 2", "~/proj", "main", "5s", AT]);
+  assert.deepEqual(says({ meta }), ["", "~/proj", "main", "5s", AT], "what went well says no more of it");
+  // What took no time to speak of is not timed.
+  assert.deepEqual(says({ meta: { ...meta, startedAt: 64_500 } }), ["", "~/proj", "main", "", AT]);
+  // A clock shows the seconds that are over, and none before the first.
+  const running = { status: "running", running: true, meta: { ...WHERE, startedAt: 60_000 } } as const;
+  assert.deepEqual(says(running), ["", "~/proj", "main", "10s", "running"]);
+  assert.deepEqual(says(running, 60_999).slice(3), ["", "running"]);
+  assert.deepEqual(says(running, 61_999).slice(3), ["1s", "running"]);
+  // A prompt has no duration, and the prompt box says where it is.
+  for (const kind of ["promptOnly", "live"] as const) {
+    assert.deepEqual(says({ entry: kind, status: "none", meta }), ["", "", "", "", ""]);
+  }
   // Both names come from the session's programs.
-  const odd = entry({ meta: { cwd: "/srv/a\u202eb", gitBranch: "x\u200by", startedAt: null } });
-  assert.deepEqual(headerMeta(odd, false, 70_000), ["/srv/a\ufffdb", "x\ufffdy"]);
+  const odd = { cwd: "/srv/a\u202eb", gitBranch: "x\u200by", startedAt: null };
+  assert.deepEqual(says({ meta: odd }), ["", "/srv/a\ufffdb", "x\ufffdy", "", ""]);
 });
 
-test("a header's text: how it ended, where and when, the command and what is left out of it", () => {
+test("the command has a header's room first, and nothing beside it is ever cut", () => {
+  const block = entry({
+    status: "failed",
+    exitCode: 101,
+    commandText: "cargo test -p core --locked",
+    meta: { ...WHERE, startedAt: 60_000, endedAt: 65_000 },
+  });
+  const shown = (cols: number, rows = 1) => {
+    const { meta, title } = headerText(block, rows, cols, 70_000);
+    return [Object.values(meta).filter((item) => item !== "").join(" "), title.split("\n").at(-1)];
+  };
+  // The directory goes first, then the branch, the time and the duration. What
+  // is left out is in the tooltip.
+  const command = block.commandText;
+  assert.deepEqual(shown(120), [`exit 101 ~/proj main 5s ${AT}`, ""]);
+  assert.deepEqual(shown(80), [`exit 101 ~/proj main 5s ${AT}`, ""]);
+  assert.deepEqual(shown(79), [`exit 101 5s ${AT}`, "~/proj  main"], "two short names take the room of the buttons");
+  assert.deepEqual(shown(66), [`exit 101 5s ${AT}`, "~/proj  main"]);
+  assert.deepEqual(shown(60), ["exit 101", `~/proj  main  5s  ${AT}`]);
+  assert.deepEqual(shown(30), ["exit 101", `~/proj  main  5s  ${AT}`], "how it ended always stays");
+
+  // Over two rows the command leaves the first one free.
+  assert.deepEqual(shown(61, 2), [`exit 101 ~/proj main 5s ${AT}`, command]);
+  assert.deepEqual(shown(60, 2), [`exit 101 main 5s ${AT}`, "~/proj"]);
+  assert.equal(headerText(block, 2, 60, 70_000).ownRow, true);
+  assert.equal(headerText(block, 2, 20, 70_000).ownRow, false, "it takes both of them here");
+  assert.equal(headerText(entry({ entry: "live", status: "none" }), 2, 60, 0).ownRow, true);
+
+  // The columns the stylesheet gives each of them, at every width.
+  for (let cols = 1; cols < 140; cols++) {
+    const { meta, afterTools } = headerText(block, 1, cols, 70_000);
+    const place = meta.cwd || meta.branch ? Math.max(18, [meta.cwd, meta.branch].filter(Boolean).join("--").length + 2) : 0;
+    const times = meta.at ? 19 : 0;
+    const status = `${meta.status}`.length + 4;
+    if (meta.at || meta.cwd || meta.branch) {
+      assert.ok(2 + command.length + 2 + status + place + times <= cols, `${cols}: ${JSON.stringify(meta)}`);
+    }
+    // The buttons stand over the directory, or else over the times, and never
+    // over how the command ended.
+    assert.equal(afterTools, place ? 19 : times ? 0 : status, String(cols));
+  }
+});
+
+test("a header's text: how the command ended, the command and what is left out of it", () => {
   const where = { cwd: "/home/rig/proj", startedAt: 60_000, endedAt: 65_000 };
   const text = headerText(entry({ meta: where, commandText: "cat <<E\none\nE" }), 1, 100, 70_000);
   assert.equal(text.tone, "ok");
-  assert.equal(text.meta, `~/proj · 5s · ${formatBlockTime(65_000)}`);
   assert.deepEqual([text.label?.text, text.label?.title, text.more], ["cat <<E", "cat <<E\none\nE", "+2 lines"]);
   // Lines that have a row of their own are there to read: only the others count.
   const more = (commandText: string, rows: number) => headerText(entry({ commandText }), rows, 100, 0).more;
   assert.deepEqual([1, 2, 3, 4, 9].map((rows) => more("a\nb\nc\nd", rows)), ["+3 lines", "+2 lines", "+1 line", "", ""]);
   assert.equal(more("ls", 1), "");
   assert.equal(more("\n\nls", 3), "+2 lines", "blank lines ahead of the command are lines of it");
-  // A line that may wrap in the header can take the row of another: all count.
-  for (const wraps of ["x".repeat(60), "\u6c49".repeat(40)]) {
+  // A line that wraps in the header takes the row of another: all count.
+  for (const wraps of ["x".repeat(120), "\u6c49".repeat(60)]) {
     assert.deepEqual([more(`${wraps}\nb\nc`, 3), more(`a\n${wraps}\nc`, 3)], ["+2 lines", "+2 lines"]);
+    assert.equal(more(`a\n${wraps}\nc`, 4), "", "with a row for what wraps all of it is there");
   }
 
-  // A tooltip has the whole command where the header may not.
+  // A tooltip has the whole command where the header, or the buttons over the
+  // end of it, may not show it.
   const title = (commandText: string, cols: number, over: Partial<BlockChromeEntry> = {}) =>
     headerText(entry({ commandText, meta: where, ...over }), 3, cols, 70_000).title;
   assert.equal(title("ls", 80), "");
   assert.equal(title("cat <<E\none\nE", 80), "cat <<E\none\nE", "even if its rows hold all lines");
   const long = "git log --oneline --decorate --graph --all";
+  assert.equal(title(long, 81), "");
   assert.equal(title(long, 80), long);
-  assert.equal(title(long, 200), "");
   assert.equal(title("make", 80, { incomplete: true }), "make\n(the shell reported only part of this command)");
-  assert.equal(title(long, 80, { entry: "live" }), "");
+  assert.equal(title(long, 70, { entry: "live" }), "");
 
   const tone = (over: Partial<BlockChromeEntry>) => headerText(entry(over), 1, 100, 70_000).tone;
   assert.equal(tone({ status: "failed", exitCode: 1 }), "failed");
@@ -756,6 +810,10 @@ test("a header's text: how it ended, where and when, the command and what is lef
   assert.equal(tone({ entry: "promptOnly", status: "none" }), "none");
   const live = headerText(entry({ entry: "live", status: "none", commandText: "typed" }), 1, 100, 70_000);
   assert.deepEqual([live.tone, live.label, live.more], ["active", null, ""]);
+});
+
+test("what is said beside a command is smaller than the terminal's text, and can be read", () => {
+  assert.deepEqual([10, 12.5, 18, 24].map(metaSize), [10, 11, 16, 21]);
 });
 
 test("a header shows as much of a command as the rows it replaces hold", () => {

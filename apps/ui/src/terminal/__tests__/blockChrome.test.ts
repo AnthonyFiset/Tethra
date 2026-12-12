@@ -25,6 +25,8 @@ const TOP = 8;
 let sessions = 0;
 
 interface Open {
+  /** Whether the header of a long command stays in view. */
+  prefs: { sticky: boolean };
   page: Page;
   replay: MarkedReplay;
   layer: BlockLayer;
@@ -48,6 +50,7 @@ async function open(
   const page = new Page().enter();
   let asks = 0;
   const seen = { shown: true };
+  const prefs = { sticky: true };
   const layer = createBlockLayer({
     root: page.host,
     terminal: element
@@ -59,6 +62,7 @@ async function open(
       asks += 1;
     },
     shown: () => seen.shown,
+    sticky: () => prefs.sticky,
     measure: () => rowsAt(replay.terminal.rows, ROW, TOP),
   });
   t.after(() => {
@@ -66,6 +70,7 @@ async function open(
     replay.close();
   });
   return {
+    prefs,
     page,
     replay,
     layer,
@@ -711,4 +716,220 @@ test("a layer that is taken away leaves nothing behind", async (t) => {
   layer.dispose();
   assert.deepEqual([page.root.heard, page.surface.heard, page.window.heard], [0, 0, 0]);
   assert.equal(page.root.childElementCount, 0);
+});
+
+const numbered = (from: number, to: number): string =>
+  Array.from({ length: to - from + 1 }, (_, i) => `line ${from + i}\r\n`).join("");
+
+/** A terminal of ten rows in which `seq 40` ran, between two short commands. */
+async function openLong(t: TestContext): Promise<Open & { start: number }> {
+  const opened = await open(t);
+  const { replay } = opened;
+  await replay.play(1);
+  replay.terminal.resize(100, 10);
+  await replay.feed(run("pwd", "/proj\r\n") + prompt(0) + run("seq 40", numbered(1, 40)) + prompt(3));
+  for (let i = 0; i < 12; i++) await replay.feed(run("true") + prompt(0));
+  const seq = getBlockChromeSnapshot(replay.sessionId)?.blocks.find((b) => b.commandText === "seq 40");
+  assert.ok(seq);
+  return { ...opened, start: seq.promptLine };
+}
+
+/** What the header at the top of the screen says, if there is one. */
+function atTop(page: Page): string | null {
+  const strips = page.all(".tethra-block-sticky");
+  assert.ok(strips.length <= 1);
+  return strips[0]?.querySelectorAll(".tethra-block-header-cmd-text")[0]?.textContent ?? null;
+}
+
+test("the header of a long command stays at the top while its start is above the screen", async (t) => {
+  const { page, replay, layer, prefs, start } = await openLong(t);
+  const { terminal } = replay;
+  const top = (row: number): string | null => {
+    terminal.scrollToLine(row);
+    layer.draw();
+    const said = atTop(page);
+    // It stands on the first row and on no other, and its own header is gone.
+    if (said !== null) {
+      const [from, to] = page.one(".tethra-block-sticky").edges;
+      assert.deepEqual([from, to], [0, TOP + ROW]);
+      const commands = page.all(".tethra-block-header-cmd-text").map((el) => el.textContent);
+      assert.equal(commands.filter((text) => text === said).length, 1);
+      // What is under it can be read one step up: there is a row to go to.
+      assert.ok(terminal.buffer.active.viewportY > 0);
+    }
+    return said;
+  };
+  assert.equal(top(start - 1), null);
+  assert.equal(top(start), null, "its own header is the first row");
+  assert.equal(top(start + 1), "seq 40");
+  assert.equal(top(start + 20), "seq 40");
+  assert.equal(page.one(".tethra-block-sticky").getAttribute("data-state"), "failed");
+  assert.match(page.one(".tethra-block-sticky").textContent, /\u2715.*seq 40.*exit 3/);
+  assert.equal(top(start + 39), "seq 40", "two rows of its output are left");
+  assert.equal(top(start + 40), null, "one is left: under the header there would be none");
+
+  prefs.sticky = false;
+  assert.equal(top(start + 20), null, "switched off");
+  assert.equal(page.all(".tethra-block-rail").length, 1);
+  prefs.sticky = true;
+});
+
+test("one press goes back to the start, and the keyboard goes on from there", async (t) => {
+  const { page, replay, layer, start } = await openLong(t);
+  const scroll = (row: number): void => {
+    replay.terminal.scrollToLine(row);
+    layer.draw();
+  };
+  scroll(start + 12);
+  const button = page.one(".tethra-block-sticky-start");
+  assert.equal(button.getAttribute("title"), "Back to the start of seq 40");
+  assert.match(button.getAttribute("aria-label") ?? "", /^Back to the start of seq 40\. Failed with exit status 3/);
+  button.click();
+  assert.equal(replay.terminal.buffer.active.viewportY, start);
+  assert.equal(atTop(page), null);
+  sameElement(page.activeElement, page.body);
+
+  scroll(start + 12);
+  page.focus(page.one(".tethra-block-sticky-start"));
+  page.one(".tethra-block-sticky-start").click();
+  assert.equal(replay.terminal.buffer.active.viewportY, start);
+  assert.equal(page.activeElement.getAttribute("data-entry"), "command");
+  assert.ok(page.activeElement.matches(".tethra-block-rail.is-failed"));
+});
+
+test("the block at the top has its buttons in the header that stays there", async (t) => {
+  const { page, replay, layer, start, asked } = await openLong(t);
+  replay.terminal.scrollToLine(start + 12);
+  layer.draw();
+  asked();
+  page.fire(page.surface, "pointermove", { clientY: 100 + TOP + 5 * ROW + 3 });
+  assert.ok(asked());
+  layer.draw();
+  const tools = page.one(".tethra-block-tools");
+  assert.ok(page.one(".tethra-block-sticky").contains(tools));
+  assert.deepEqual(
+    tools.children.map((el) => el.getAttribute("data-tool")),
+    ["copyCommand", "copyOutput", "rerun", "more"],
+  );
+});
+
+test("while a command runs its header stays only where no program can be drawing", async (t) => {
+  const { page, replay, layer, changed } = await open(t);
+  await replay.play(1);
+  replay.terminal.resize(100, 10);
+  const at = (): string | null => {
+    changed();
+    return atTop(page);
+  };
+  const start = cursorRow(replay.terminal);
+  await replay.feed(run("make", numbered(1, 12)));
+  // Its start left the screen a moment ago. A program that uses all of the
+  // screen does the same when it starts, and the first row is its own.
+  assert.equal(replay.terminal.buffer.active.viewportY, start + 4);
+  assert.equal(at(), null);
+  // Up in the scrollback nothing is drawn any more.
+  replay.terminal.scrollLines(-2);
+  assert.equal(at(), "make");
+  replay.terminal.scrollToBottom();
+  await replay.feed(numbered(13, 17));
+  assert.equal(at(), null);
+  await replay.feed("line 18\r\n");
+  assert.equal(at(), "make", "a whole screen of output is above the screen");
+
+  // A full-screen program has every row.
+  await replay.feed("\x1b[?1049h");
+  assert.equal(at(), null);
+  assert.equal(page.root.children.length, 0);
+  await replay.feed("\x1b[?1049l");
+  assert.equal(at(), "make");
+  layer.clear();
+});
+
+test("no header stays where there is none: the shell proved nothing, or the rows are gone", async (t) => {
+  const unsigned = await open(t, undefined, { key: null });
+  await unsigned.replay.play(1);
+  unsigned.replay.terminal.resize(100, 10);
+  await unsigned.replay.feed(run("seq 40", numbered(1, 40)) + prompt(0));
+  unsigned.replay.terminal.scrollLines(-10);
+  unsigned.changed();
+  assert.equal(atTop(unsigned.page), null);
+  assert.equal(unsigned.page.all(".tethra-block-rail").length, 1);
+
+  // The start of the output left the scrollback. The first row there is could
+  // not be read anywhere else, and there is nothing to go back to.
+  const trimmed = await open(t);
+  await trimmed.replay.play(1);
+  trimmed.replay.terminal.resize(100, 10);
+  trimmed.replay.terminal.options.scrollback = 20;
+  await trimmed.replay.feed(run("seq 60", numbered(1, 60)) + prompt(0));
+  for (const row of [0, 5, 20]) {
+    trimmed.replay.terminal.scrollToLine(row);
+    trimmed.changed();
+    assert.equal(atTop(trimmed.page), null, String(row));
+  }
+});
+
+test("the time in a running command's header goes on while nothing is printed", async (t) => {
+  const { page, replay, changed, layer, asked, seen } = await open(t);
+  await replay.play(1);
+  await replay.feed(run("sleep 60"));
+  const startedAt = getBlockChromeSnapshot(replay.sessionId)?.blocks.at(-1)?.meta.startedAt;
+  assert.ok(startedAt);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startedAt });
+  changed();
+  const time = (): string => page.all(".tethra-block-header-took")[0]?.textContent ?? "no header";
+  assert.equal(time(), "", "nothing before the first second is over");
+  asked();
+  const times: string[] = [];
+  for (let second = 0; second < 3; second++) {
+    t.mock.timers.tick(980);
+    assert.equal(asked(), false);
+    t.mock.timers.tick(25);
+    assert.equal(asked(), true);
+    page.take();
+    layer.draw();
+    times.push(time());
+    // The text and the rail's name for it, and nothing else on the page.
+    assert.deepEqual([...new Set(page.take())].sort(), ["aria-label", "text", "title"]);
+  }
+  assert.deepEqual(times, ["1s", "2s", "3s"]);
+
+  // Nobody sees a session behind another one: its clock stands still.
+  seen.shown = false;
+  layer.draw();
+  t.mock.timers.tick(5000);
+  assert.equal(asked(), false);
+  seen.shown = true;
+  layer.draw();
+  assert.equal(time(), "8s");
+
+  // A command that ended has no clock, and neither has a prompt.
+  t.mock.timers.reset();
+  await replay.feed(prompt(0));
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startedAt + 9000 });
+  changed();
+  asked();
+  t.mock.timers.tick(5000);
+  assert.equal(asked(), false);
+});
+
+test("a line stands between blocks, and a failed one has another sign, not just another colour", async (t) => {
+  const { page, replay, changed } = await open(t);
+  await replay.play();
+  changed();
+  const items = page.all(".tethra-block-item");
+  const look = items.map((item) => [
+    item.querySelectorAll(".tethra-block-header-cmd-text")[0]?.textContent ?? "",
+    item.matches(".is-divided"),
+    item.querySelectorAll(".tethra-block-header-prompt")[0]?.textContent ?? "",
+    item.querySelectorAll(".tethra-block-status-tag")[0]?.textContent ?? "",
+  ]);
+  assert.deepEqual(look, [
+    // Nothing is above the first row of the screen.
+    ["false", false, "✕", "exit 1"],
+    ["true", true, "❯", ""],
+    ["sh -c 'exit 3'", true, "✕", "exit 3"],
+    // The prompt being typed at.
+    ["", true, "❯", ""],
+  ]);
 });

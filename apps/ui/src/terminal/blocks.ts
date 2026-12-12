@@ -1,5 +1,6 @@
 import type { IMarker, Terminal } from "@xterm/xterm";
 import type { TerminalBlockPhase } from "../lib/generated/TerminalBlockPhase";
+import { getTerminalBlocksUi, subscribeTerminalBlocksUi } from "../lib/prefs";
 import {
   getTerminalCwd,
   getTerminalGitBranch,
@@ -14,22 +15,29 @@ import {
   holdsControls,
   beforeRightPrompt,
   chromeViewOf,
+  distanceBetween,
   gridOf,
   joinOutput,
+  lineContinues,
   placeCommand,
   planChrome,
   regionText,
   rightPromptAt,
+  rowAbove,
   screenInput,
+  together,
   topOfLines,
   typedLine,
   verifyRegion,
   type BlockChrome,
+  type Distance,
+  type GridReader,
   type LabelSource,
   type OutputRows,
   type Placement,
   type RightPrompt,
 } from "./blockModel";
+import { lower, MarkerCheck, ScrollbackRows, type RowAnchor } from "./blockStore";
 
 // The block model. A block is one command of the shell: the rows of its
 // prompt and typed line, its output, its exit status. Everything is driven by
@@ -98,6 +106,8 @@ type CycleState = "idle" | "prompt" | "input" | "running";
 interface EndOfPrompt {
   marker: IMarker;
   col: number;
+  /** Cells from the start of the line the prompt ends in. */
+  cells: number;
   /** "exact": the mark arrived there. "sampled": where the cursor came to
    * rest (the mark outran the prompt text, as it does through tmux). */
   quality: "exact" | "sampled";
@@ -109,12 +119,12 @@ interface EndOfPrompt {
  * cells from there.
  */
 interface Place {
-  line: IMarker;
+  line: RowAnchor;
   cells: number;
   /** Its own row and column in a terminal of that width: where the place is
    * once the start of its line has left the scrollback. null: the line starts
    * on that row. */
-  own: { row: IMarker; col: number; cols: number } | null;
+  own: { row: RowAnchor; col: number; cols: number } | null;
 }
 
 interface Block {
@@ -135,7 +145,7 @@ interface Block {
   startedAt: number | null;
   endedAt: number | null;
   /** First row of the prompt region. */
-  a: IMarker;
+  a: RowAnchor;
   aCol: number;
   /** Rows of the prompt region when it was placed. */
   regionRows: number;
@@ -146,11 +156,14 @@ interface Block {
   /** The row above the screen the command started on, to tell a start that was
    * cleared from one that left the scrollback. null when there was none, and
    * once the command ended with its start in place. */
-  above: IMarker | null;
+  above: RowAnchor | null;
   /** First row of the output. */
-  out: IMarker | null;
+  out: RowAnchor | null;
   /** Where the output ended. */
   d: Place | null;
+  /** How far above the start of the next prompt it stands; null while that is
+   * not known. See `align`. */
+  below: { a: Distance; d: Distance | null; out: number } | null;
   /** There was text in the output when it ended. */
   printed: boolean;
   /**
@@ -197,17 +210,26 @@ interface LiveCycle {
   /** What the prompt reads, up to its end (see `regionText`); null while that
    * is not known, or when it is blank. */
   promptText: string[] | null;
+  /** The same where the shell did not prove that it is its prompt: only ever
+   * used to find the prompt again (see `followPrompt`). */
+  looks: string[] | null;
   /** Lines from the prompt-start mark to the end of the prompt; 0 while the
    * end is not known. */
   promptLines: number;
   /** Rows from the prompt's first row down to the cursor, as of the last
    * chunk the terminal parsed (see `reanchorIfLost`). */
   toCursor: number | null;
+  /** Its rows were wiped and it was found again: the blocks above it may be
+   * back as well. */
+  refound: boolean;
   /** Rows below the marks that turned out not to be the prompt's. */
   passed: number;
   /** Those rows are the rest of the output before the marks. */
   outran: boolean;
   redraws: number;
+  /** How often something went to the first row of the screen, to draw from there
+   * down: since the prompt started, and once a command runs since that did. */
+  homes: number;
   startedAt: number;
   /** The command this cycle started, while it runs. */
   block: Block | null;
@@ -226,8 +248,33 @@ interface BlockTracker {
   live: LiveCycle | null;
   /** Where the last command ended, until the next prompt starts. */
   posD: { marker: IMarker; col: number } | null;
-  /** Finished commands and prompts left without a command, oldest first. */
+  /** Finished commands and prompts left without a command, oldest first. They
+   * stay as long as a row of theirs does. */
   blocks: Block[];
+  /** How many of them, from the oldest on, are above the screen: their rows
+   * are followed by `rows`, not by markers of their own. */
+  cold: number;
+  rows: ScrollbackRows | null;
+  markers: MarkerCheck | null;
+  /** The last command that ended. "Run the last block again" works when its
+   * rows are gone, too. */
+  newest: Block | null;
+  /** Listeners on the session's terminal. */
+  watch: Array<{ dispose(): void }>;
+  /** The terminal shows what tmux or the like draws, which can draw the screen
+   * again with every row in another place. `watchRows` tells it. */
+  redrawn: boolean;
+  /** It showed since the last prompt started. */
+  redraws: boolean;
+  /** It started to draw all of the screen again since the blocks were last put
+   * on their rows. */
+  drawnAgain: boolean;
+  /** The size changed since the last command started. */
+  resized: boolean;
+  /** Where the rows on screen are is not known: see `align`. */
+  adrift: boolean;
+  /** Something came since the command that runs was looked for. */
+  stirred: boolean;
   pending: PendingPhase[];
   context: SessionBlockContext;
   onRerun?: (command: string) => void;
@@ -288,6 +335,9 @@ export type BlockChromeEntry = {
   coverable: boolean;
   /** Text of those rows when they were placed (see `regionText`). */
   regionLogical: string[] | null;
+  /** The rows of its prompt and typed line have left the scrollback, and rows
+   * of its output have not: those are 0..endLine. */
+  startGone: boolean;
   /** Why the command cannot be inserted at the prompt again; null: it can. */
   rerunBlocked: string | null;
   /** What there is to copy of its output. "unreadable": it printed something,
@@ -306,10 +356,14 @@ export type BlockChromeSnapshot = {
   uncoverLivePrompt: boolean;
   /** A command is executing (command start seen, no end yet). */
   running: boolean;
+  /** Something may draw on every row of the screen: what stands on one of them
+   * did not have to come there as output. */
+  painted: boolean;
 };
 
-const MAX_COMMAND_BLOCKS = 80;
-const MAX_PROMPT_ONLY = 40;
+/** Rows to the next prompt that are counted to find a block again. What is
+ * further above it is not on a screen together with it. */
+const NEAR_ROWS = 2000;
 /** Prompts remembered to tell how tall a prompt is. */
 const PROMPT_SAMPLES = 5;
 const SETTLE_TRIES = 4;
@@ -327,6 +381,17 @@ function ensure(sessionId: string): BlockTracker {
       live: null,
       posD: null,
       blocks: [],
+      cold: 0,
+      rows: null,
+      markers: null,
+      newest: null,
+      watch: [],
+      redrawn: false,
+      redraws: false,
+      drawnAgain: false,
+      resized: false,
+      adrift: false,
+      stirred: false,
       pending: [],
       context: {},
       nextId: 0,
@@ -409,7 +474,7 @@ export function sessionScreenApp(sessionId: string): boolean {
   return sessionFullScreen(sessionId);
 }
 
-function lineOf(marker: IMarker | null | undefined): number | null {
+function lineOf(marker: RowAnchor | null | undefined): number | null {
   if (!marker || marker.isDisposed) return null;
   return marker.line;
 }
@@ -471,6 +536,479 @@ function whereIs(
     return own && ownRow !== null ? { row: ownRow, col: own.col } : null;
   }
   return { row: row + Math.floor(place.cells / terminal.cols), col: place.cells % terminal.cols };
+}
+
+/** Whether a row of the block is still there. */
+function hasRows(block: Block): boolean {
+  return (
+    lineOf(block.a) !== null ||
+    lineOf(block.out) !== null ||
+    lineOf(block.d?.line) !== null ||
+    lineOf(block.d?.own?.row) !== null
+  );
+}
+
+/** The row below which nothing of a block is; null when that is not known. */
+function lastRowOf(terminal: Terminal, tracker: BlockTracker, index: number): number | null {
+  const { blocks, live } = tracker;
+  const block = blocks[index];
+  const a = lineOf(block.a);
+  if (block.kind === "promptOnly") return a === null ? null : a + block.regionRows - 1;
+  const end = whereIs(terminal, block.d);
+  if (end) return end.row;
+  // Its end was deleted: the first row that is left of what came after it.
+  for (let i = index + 1; i < blocks.length; i++) {
+    const row = firstRowOf(terminal, blocks[i]);
+    if (row >= 0) return row;
+  }
+  const running = live?.block ? firstRowOf(terminal, live.block) : -1;
+  return running >= 0 ? running : lineOf(live?.a);
+}
+
+/** The row a block starts on, or the first row that is left of it. */
+function firstRowOf(terminal: Terminal, block: Block): number {
+  return lineOf(block.a) ?? lineOf(block.out) ?? whereIs(terminal, block.d)?.row ?? -1;
+}
+
+/** Gives every row a block knows to `follow`, top to bottom. */
+function eachRow(block: Block, follow: (row: RowAnchor) => RowAnchor): void {
+  if (block.above) block.above = follow(block.above);
+  block.a = follow(block.a);
+  if (block.out) block.out = follow(block.out);
+  if (block.d) {
+    const { own } = block.d;
+    block.d.line = follow(block.d.line);
+    if (own) own.row = follow(own.row);
+  }
+}
+
+/**
+ * Keeps the list in step with the rows. A block that is above the screen
+ * altogether gives its markers back: `ScrollbackRows` follows its rows from
+ * then on. One whose rows do not show it any more at that moment is dropped,
+ * nothing can put it right again up there. And a block goes when the last of
+ * its rows leaves the scrollback. Looks at one block while nothing changed.
+ */
+function tidy(terminal: Terminal, tracker: BlockTracker): void {
+  dropGone(tracker);
+  if (terminal.buffer.active.type !== "normal") return;
+  const { baseY } = terminal.buffer.normal;
+  while (tracker.cold < tracker.blocks.length) {
+    const last = lastRowOf(terminal, tracker, tracker.cold);
+    if (last === null || last >= baseY) return;
+    const block = tracker.blocks[tracker.cold];
+    if (!hasRows(block) || !standsAtItsRows(terminal, tracker, tracker.cold)) {
+      drop(tracker, tracker.cold);
+      continue;
+    }
+    const rows = (tracker.rows ??= new ScrollbackRows(terminal));
+    eachRow(block, (marker) => {
+      const row = lineOf(marker);
+      const held = row === null ? null : rows.hold(row);
+      if (!held) return marker;
+      marker.dispose();
+      return held;
+    });
+    tracker.cold += 1;
+  }
+}
+
+/** Takes one block out. The one before it is as far above the one after it as
+ * the two distances say. */
+function drop(tracker: BlockTracker, index: number): void {
+  const [block] = tracker.blocks.splice(index, 1);
+  disposeBlock(block);
+  const before = tracker.blocks[index - 1];
+  if (!before?.below) return;
+  const { a, d } = before.below;
+  before.below = block.below && {
+    ...before.below,
+    a: together(a, block.below.a),
+    d: d && together(d, block.below.a),
+  };
+}
+
+/** Takes out the oldest blocks, whose rows have left the scrollback. */
+function dropGone(tracker: BlockTracker): void {
+  let gone = 0;
+  while (gone < tracker.cold && !hasRows(tracker.blocks[gone])) gone += 1;
+  if (gone === 0) return;
+  // What follows its rows keeps a list of them and has to be told.
+  for (const block of tracker.blocks.splice(0, gone)) disposeBlock(block);
+  tracker.cold -= gone;
+}
+
+/** Whether a block that is about to leave the screen is between its
+ * neighbours and its rows still show it. */
+function standsAtItsRows(terminal: Terminal, tracker: BlockTracker, index: number): boolean {
+  const block = tracker.blocks[index];
+  const a = lineOf(block.a);
+  if (a === null) return true;
+  const before = index > 0 ? firstRowOf(terminal, tracker.blocks[index - 1]) : -1;
+  const next = startBelow(tracker, index);
+  if (a < before || (next !== null && next.row <= a)) return false;
+  return !block.regionLogical || verifyRegion(gridOf(terminal), a, block.regionLogical) !== null;
+}
+
+/** A taller terminal takes rows back from the scrollback, and a program may
+ * write on them again: the blocks there get markers of their own. */
+function takeBack(terminal: Terminal, tracker: BlockTracker): void {
+  if (tracker.cold === 0 || terminal.buffer.active.type !== "normal") return;
+  const { baseY } = terminal.buffer.normal;
+  const before = tracker.cold;
+  while (tracker.cold > 0) {
+    const last = lastRowOf(terminal, tracker, tracker.cold - 1);
+    if (last !== null && last < baseY) break;
+    eachRow(tracker.blocks[tracker.cold - 1], (held) => {
+      const row = lineOf(held);
+      if (row === null) return held;
+      const marker = markerAt(terminal, row);
+      held.dispose();
+      return marker;
+    });
+    tracker.cold -= 1;
+  }
+  if (tracker.cold !== before) tracker.rows?.retreat();
+}
+
+/** After a change of the width: see `MarkerCheck`. */
+function putRight(tracker: BlockTracker): void {
+  const by = tracker.markers?.missing() ?? 0;
+  if (by === 0) return;
+  tracker.rows?.shift(by);
+  const { live, posD, blocks } = tracker;
+  // Once each: two of them may share one.
+  const markers = new Set<RowAnchor | null | undefined>([live?.a, live?.b?.marker, posD?.marker]);
+  for (const block of live?.block ? [...blocks, live.block] : blocks) {
+    eachRow(block, (row) => {
+      markers.add(row);
+      return row;
+    });
+    markers.add(block.anchors?.b?.marker).add(block.anchors?.c);
+  }
+  for (const marker of markers) if (marker) lower(marker, by);
+}
+
+/** Follows what happens to the rows as a whole. */
+function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker): void {
+  if (tracker.watch.length > 0) return;
+  const markers = new MarkerCheck(terminal);
+  markers.follow();
+  tracker.markers = markers;
+  /** The last place the cursor was sent to is on the first row. */
+  let homed = false;
+  tracker.watch.push(
+    terminal.onWriteParsed(() => markers.follow()),
+    // Before a full-screen program gets the alternate screen. Behind it no
+    // marker can be set.
+    terminal.parser.registerCsiHandler({ prefix: "?", final: "h" }, (modes) => {
+      if (modes.some((mode) => mode === 47 || mode === 1047 || mode === 1049)) markers.follow();
+      return false;
+    }),
+    // tmux sets the margins to the whole screen whenever it starts to draw and
+    // after every mark it passes on. A shell sets none.
+    terminal.parser.registerCsiHandler({ final: "r" }, ([top, bottom]) => {
+      const { cursorX, cursorY } = terminal.buffer.active;
+      // It goes to the first cell before it does, and draws nothing there.
+      if (homed && cursorX === 0 && cursorY === 0 && tracker.live) tracker.live.homes -= 1;
+      homed = false;
+      if (top === 1 && bottom === terminal.rows && terminal.buffer.active.type === "normal") {
+        tracker.redrawn = tracker.redraws = true;
+      }
+      return false;
+    }),
+    // It hides the cursor and starts at the first cell when it draws all rows.
+    terminal.parser.registerCsiHandler({ final: "H" }, ([row = 1, col = 1]) => {
+      const home = Number(row) <= 1 && Number(col) <= 1;
+      homed = Number(row) <= 1 && tracker.live !== null;
+      if (homed && tracker.live) tracker.live.homes += 1;
+      if (home && tracker.redrawn && getTuiState(sessionId)?.cursorHidden) {
+        tracker.drawnAgain = true;
+      }
+      return false;
+    }),
+    terminal.onResize(() => {
+      tracker.resized = true;
+      tracker.stirred = true;
+      putRight(tracker);
+      takeBack(terminal, tracker);
+    }),
+    terminal.buffer.onBufferChange((active) => {
+      if (active.type !== "normal") return;
+      if (isBlank(terminal)) wiped(tracker);
+      else takeBack(terminal, tracker);
+    }),
+  );
+}
+
+/** A terminal that was reset starts over with empty rows, and the markers on
+ * the old ones are not told. */
+function isBlank(terminal: Terminal): boolean {
+  const { baseY, length } = terminal.buffer.normal;
+  if (baseY > 0) return false;
+  const grid = gridOf(terminal);
+  for (let row = 0; row < length; row++) if (grid.rowText(row) !== "") return false;
+  return true;
+}
+
+function wiped(tracker: BlockTracker): void {
+  for (const block of tracker.blocks) disposeBlock(block);
+  tracker.blocks = [];
+  tracker.cold = 0;
+  tracker.rows?.clear();
+  tracker.markers?.clear();
+  disposeBlock(tracker.live?.block ?? undefined);
+  tracker.live?.a.dispose();
+  tracker.live?.b?.marker.dispose();
+  tracker.posD?.marker.dispose();
+}
+
+// ---------------------------------------------------------------------------
+// Inside tmux the terminal shows what tmux draws. After a resize, after a
+// burst of output and after a new client it draws the screen again by writing
+// over it, and what stood on one row is on another while the markers stay. A
+// row that reads like the command is not proof enough then: the same command
+// may have run before. What does not change is how far a block is above the
+// next one, and where the prompt is the cursor tells.
+
+/**
+ * Finds the prompt being typed at by the cursor, and moves its markers there.
+ * The typed line follows the prompt, so the rows from the prompt to the cursor
+ * are one line; only a command of several lines goes further, and then the
+ * prompt is as far above the cursor as it was. Returns its row, or null when
+ * no such row reads like the prompt (a history search shows its own).
+ */
+function followPrompt(
+  sessionId: string,
+  terminal: Terminal,
+  tracker: BlockTracker,
+  live: LiveCycle,
+): { row: number | null; moved: boolean } {
+  const lost = { row: null, moved: false };
+  const text = live.promptText ?? live.looks;
+  if (!text || terminal.buffer.active.type !== "normal") return lost;
+  // tmux hides the cursor until it has drawn all that it draws.
+  const drawing = getTuiState(sessionId)?.cursorHidden ?? false;
+  const anew = tracker.resized || tracker.drawnAgain;
+  if (drawing && anew) return lost;
+  const grid = gridOf(terminal);
+  const cursor = cursorOf(terminal);
+  // No prompt ends in the first cell: the cursor is on its way. tmux sends it
+  // there after every mark, and only then to its place.
+  if (cursor.col === 0 && cursor.row === terminal.buffer.normal.baseY) return lost;
+  const cells = live.b?.cells ?? text[text.length - 1].length;
+  const endOf = (row: number | null, oneLine: boolean): number | null => {
+    const end = row === null ? null : verifyRegion(grid, row, text, true);
+    if (row === null || end === null) return null;
+    // What is typed is behind the prompt. Between two things it draws, tmux
+    // leaves the cursor anywhere.
+    const start = topOfLines(grid, end, 1, row);
+    if ((cursor.row - start) * grid.cols + cursor.col < cells) return null;
+    if (oneLine) {
+      for (let at = end + 1; at <= cursor.row; at++) if (!lineContinues(grid, at)) return null;
+    }
+    return end;
+  };
+  const at = lineOf(live.a);
+  let row: number | null = at;
+  let end = endOf(at, true);
+  if (end === null) {
+    if (drawing) return lost;
+    row = topOfLines(grid, cursor.row, text.length, 0);
+    end = endOf(row, true);
+    if (end === null && live.toCursor !== null) {
+      row = cursor.row - live.toCursor;
+      end = endOf(row, false);
+    }
+  }
+  if (end === null && !anew) {
+    row = at;
+    end = endOf(at, false);
+  }
+  if (row === null || end === null) return lost;
+  live.toCursor = cursor.row - row;
+  if (row === at) return { row, moved: false };
+  // The shell drew its prompt again further down (a job in the background
+  // ended): what is above stays where it was.
+  const left = at !== null && at < row && verifyRegion(grid, at, text, true) !== null;
+  if (left && !tracker.drawnAgain) measureLast(terminal, tracker, row);
+  if (!live.aTaken) live.a.dispose();
+  live.a = markerAt(terminal, row);
+  live.aTaken = false;
+  if (live.b) {
+    const { cells, quality } = live.b;
+    live.b.marker.dispose();
+    const start = topOfLines(grid, end, 1, row);
+    const pos = { row: start + Math.floor(cells / grid.cols), col: cells % grid.cols };
+    live.b = { marker: markerAt(terminal, pos.row), col: pos.col, cells, quality };
+  }
+  return { row, moved: true };
+}
+
+/** The last row of a block's prompt and typed line when they start on `row`;
+ * null when that row and those after it read otherwise. */
+function readsAt(grid: GridReader, block: Block, row: number | null): number | null {
+  return row === null || !block.regionLogical ? null : verifyRegion(grid, row, block.regionLogical);
+}
+
+/**
+ * Puts the markers of the finished blocks on screen where the blocks are, with
+ * `next`, the row that what came after them starts on. A block is as far above
+ * the next one as it was, and its rows have to read like it. Where they do not
+ * it has no rows any more.
+ *
+ * Above the screen nothing is written, so a marker there that is on the right
+ * text is right, and a block whose marker is elsewhere is not looked for: where
+ * a scroll dropped rows, another block is at that distance. On the screen the
+ * right text is enough only where no other block reads like this one and
+ * nothing was drawn again. What tmux draws may show commands that ran before
+ * this terminal was there.
+ */
+function align(terminal: Terminal, tracker: BlockTracker, next: number): void {
+  if (terminal.buffer.active.type !== "normal") return;
+  const grid = gridOf(terminal);
+  const { baseY } = terminal.buffer.normal;
+  const certain = onlyOnce(tracker);
+  let below: number | null = next;
+  for (let i = tracker.blocks.length - 1; i >= tracker.cold; i--) {
+    const block = tracker.blocks[i];
+    const at = lineOf(block.a);
+    const known: Distance | undefined = block.below?.a;
+    const want: number | null = below !== null && known ? rowAbove(grid, below, known) : null;
+    let row: number | null = want;
+    let end = want !== null && (want >= baseY || want === at) ? readsAt(grid, block, want) : null;
+    if (end === null) {
+      row = at;
+      end = readsAt(grid, block, at);
+      const trusted =
+        at !== null && (at < baseY || (!tracker.drawnAgain && (!known || certain.has(block))));
+      if (!trusted) end = null;
+      else if (want !== null && at >= baseY) block.below = null;
+    }
+    if (!block.regionLogical) {
+      // Nothing to tell its rows by, and none of them is ever covered.
+      row = want !== null && want >= baseY ? want : at;
+      end = row === null ? null : row + block.regionRows - 1;
+    }
+    if (row === null || end === null) {
+      disposeBlock(block);
+      below = want;
+      continue;
+    }
+    if (row !== at) {
+      block.a.dispose();
+      block.a = markerAt(terminal, row);
+    }
+    block.regionRows = end - row + 1;
+    if (below !== null) {
+      if (block.below) {
+        follow(terminal, block, end, below);
+        if (block.below.a.cols !== grid.cols) measure(terminal, block, below);
+      } else measure(terminal, block, below);
+    }
+    below = row;
+  }
+  tracker.drawnAgain = false;
+}
+
+/** Puts the markers of a block's output between its typed line, which ends on
+ * row `end`, and what is below it. */
+function follow(terminal: Terminal, block: Block, end: number, below: number): void {
+  const { d, out, below: known } = block;
+  if (!known) return;
+  const start = end + 1 + known.out;
+  if (out && lineOf(out) !== start) {
+    out.dispose();
+    block.out = markerAt(terminal, start);
+  }
+  const row = known.d && rowAbove(gridOf(terminal), below, known.d);
+  if (!d || row === null || row <= end || lineOf(d.line) === row) return;
+  const { cells } = d;
+  disposePlace(d);
+  const rows = Math.floor(cells / terminal.cols);
+  block.d = placeAt(terminal, { row: row + rows, col: cells % terminal.cols });
+}
+
+/** Keeps how far a block is above what is below it. */
+function measure(terminal: Terminal, block: Block, below: number): void {
+  const grid = gridOf(terminal);
+  const a = lineOf(block.a);
+  const d = lineOf(block.d?.line);
+  if (a === null || below < a || below - a > NEAR_ROWS) return;
+  const out = lineOf(block.out);
+  block.below = {
+    a: distanceBetween(grid, a, below),
+    d: d === null || d < a || d > below ? null : distanceBetween(grid, d, below),
+    out: out === null ? 0 : Math.max(0, out - (a + block.regionRows)),
+  };
+}
+
+/** The same for the last block, anew: what comes after it starts on `row`. */
+function measureLast(terminal: Terminal, tracker: BlockTracker, row: number): void {
+  const last = tracker.blocks.at(-1);
+  if (!last) return;
+  last.below = null;
+  measure(terminal, last, row);
+}
+
+/** The finished blocks on screen whose rows read like those of no other. */
+function onlyOnce(tracker: BlockTracker): Set<Block> {
+  const reads = (block: Block): string => block.regionLogical?.join("\n") ?? "";
+  const hot = tracker.blocks.slice(tracker.cold);
+  if (tracker.live?.block) hot.push(tracker.live.block);
+  const times = new Map<string, number>();
+  for (const block of hot) times.set(reads(block), (times.get(reads(block)) ?? 0) + 1);
+  return new Set(hot.filter((block) => times.get(reads(block)) === 1));
+}
+
+/**
+ * The row that the command which runs now starts on, after the screen may have
+ * been drawn again. No cursor tells it, so a row on screen has to read like it
+ * and the block above has to be where it would be then. What else reads like it
+ * ran before and is further up: the lowest such row is the one. null when that
+ * leaves it open.
+ */
+function findRunning(terminal: Terminal, tracker: BlockTracker, block: Block): number | null {
+  const grid = gridOf(terminal);
+  const { baseY } = terminal.buffer.normal;
+  const at = lineOf(block.a);
+  if (at !== null && at < baseY && readsAt(grid, block, at) !== null) return at;
+  const last = tracker.blocks.length > tracker.cold ? tracker.blocks.at(-1) : undefined;
+  const cursor = cursorOf(terminal).row;
+  const rows: number[] = [];
+  for (let row = cursor; row >= baseY; row--) {
+    const end = readsAt(grid, block, row);
+    if (end === null || end > cursor) continue;
+    const above = last?.below ? rowAbove(grid, row, last.below.a) : null;
+    if (last?.regionLogical && above !== null && above >= baseY) {
+      if (readsAt(grid, last, above) !== null) return row;
+    } else rows.push(row);
+  }
+  return rows.length === 1 && onlyOnce(tracker).has(block) ? rows[0] : null;
+}
+
+/** While a command runs: what `settle` does at a prompt. */
+function alignRunning(sessionId: string, terminal: Terminal, tracker: BlockTracker): void {
+  const block = tracker.live?.block;
+  tracker.adrift = false;
+  if (!block?.regionLogical || !tracker.redrawn || terminal.buffer.active.type !== "normal") return;
+  const moved = tracker.resized || tracker.drawnAgain;
+  if (!moved && lineOf(block.a) !== null) return;
+  const drawing = getTuiState(sessionId)?.cursorHidden ?? false;
+  const row = drawing ? null : findRunning(terminal, tracker, block);
+  if (row === null) {
+    tracker.adrift = true;
+    return;
+  }
+  const end = readsAt(gridOf(terminal), block, row) ?? row;
+  if (lineOf(block.a) !== row) {
+    block.a.dispose();
+    block.a = markerAt(terminal, row);
+    block.out?.dispose();
+    block.out = markerAt(terminal, Math.min(end + 1, terminal.buffer.normal.length - 1));
+  }
+  block.regionRows = end - row + 1;
+  align(terminal, tracker, row);
 }
 
 // ---------------------------------------------------------------------------
@@ -832,6 +1370,8 @@ export function debugBlockState(sessionId: string): Record<string, unknown> {
       })),
     pending: tracker?.pending.length ?? 0,
     seed: tracker?.seed ?? null,
+    cold: tracker?.cold ?? 0,
+    followed: tracker?.rows?.size ?? 0,
     disagreements: (tracker?.disagreements ?? 0) + (live?.block?.disagrees ? 1 : 0),
     chrome,
   };
@@ -963,7 +1503,7 @@ function insertAtPrompt(tracker: BlockTracker, command: string): RerunOutcome {
  */
 export function rerunBlock(sessionId: string, blockId: string): RerunOutcome {
   const tracker = trackers.get(sessionId);
-  const block = tracker?.blocks.find((b) => b.id === blockId);
+  const block = tracker && findBlock(tracker, blockId)?.block;
   if (!tracker || !block || rerunBlockedBy(tracker, block) !== null) return "refused";
   return insertAtPrompt(tracker, block.command);
 }
@@ -994,6 +1534,7 @@ export interface BlockText {
 function findBlock(tracker: BlockTracker, id: string): { block: Block; index: number } | null {
   const index = tracker.blocks.findIndex((b) => b.id === id);
   if (index >= 0) return { block: tracker.blocks[index], index };
+  if (tracker.newest?.id === id) return { block: tracker.newest, index: 0 };
   const running = tracker.live?.block;
   return running?.id === id ? { block: running, index: tracker.blocks.length } : null;
 }
@@ -1084,7 +1625,8 @@ function outputNow(
     // of what is older is above it cannot be told.
     if (above === null || (above === 0 && lineOf(block.above) !== null)) return null;
     from = above;
-    startGone = above === 0 && scrollbackFull(terminal);
+    // Above the screen a row goes in no other way.
+    startGone = above === 0 && (index < tracker.cold || scrollbackFull(terminal));
   }
 
   // A prompt never starts above the end of the command before it, so this is
@@ -1136,7 +1678,7 @@ const PRINTED_LOOK = 200;
 
 /** Keeps whether a command that ended printed anything but blanks. */
 function notePrinted(terminal: Terminal, tracker: BlockTracker, block: Block): void {
-  const now = outputNow(terminal, tracker, block, tracker.blocks.indexOf(block), null);
+  const now = outputNow(terminal, tracker, block, tracker.blocks.lastIndexOf(block), null);
   const from = now && Math.max(now.from, now.endRow - PRINTED_LOOK);
   block.printed =
     !now || from !== now.from || joinOutput(gridOf(terminal), { ...now, from }) !== "";
@@ -1167,13 +1709,53 @@ function outputOf(
 function drawnOver(tracker: BlockTracker): Set<Block> {
   const over = new Set<Block>();
   let floor = lineOf(tracker.live?.a) ?? Number.POSITIVE_INFINITY;
-  for (let i = tracker.blocks.length - 1; i >= 0; i--) {
+  // What is above the screen was looked at when it went there (see `tidy`).
+  for (let i = tracker.blocks.length - 1; i >= tracker.cold; i--) {
     const row = lineOf(tracker.blocks[i].a);
     if (row === null) continue;
     if (row >= floor) over.add(tracker.blocks[i]);
     else floor = row;
   }
   return over;
+}
+
+/** The last row a command printed on, as the rows are now. */
+function outputEnd(
+  terminal: Terminal | undefined,
+  block: Block,
+  cursorRow: number | undefined,
+): number | null {
+  if (block.kind === "promptOnly") return null;
+  if (block.running) return cursorRow ?? null;
+  const end = whereIs(terminal, block.d);
+  return end && (end.col > 0 ? end.row : end.row - 1);
+}
+
+/** Whether a command whose first rows are gone lost them to the scrollback,
+ * which drops its oldest rows: the rows that are left are its output then, from
+ * the very first row on. */
+function startLeft(
+  terminal: Terminal | undefined,
+  tracker: BlockTracker,
+  block: Block,
+  index: number,
+): boolean {
+  if (!terminal || lineOf(block.a) !== null || lineOf(block.out) !== null) return false;
+  const now = outputNow(terminal, tracker, block, index, null);
+  return now !== null && now.startGone && now.from === 0;
+}
+
+/** The blocks on screen are drawn nowhere while it is not known which rows of
+ * it are theirs. */
+function unplaced(terminal: Terminal | undefined, tracker: BlockTracker, over: Set<Block>): void {
+  if (!terminal || !tracker.adrift) return;
+  const { baseY } = terminal.buffer.normal;
+  const onScreen = tracker.blocks.slice(tracker.cold);
+  if (tracker.live?.block) onScreen.push(tracker.live.block);
+  for (const block of onScreen) {
+    const row = lineOf(block.a);
+    if (row !== null && row >= baseY) over.add(block);
+  }
 }
 
 function entryOf(
@@ -1184,22 +1766,25 @@ function entryOf(
   cursorRow: number | undefined,
   gone: { count: number; over: Set<Block> },
 ): BlockChromeEntry {
-  const a = gone.over.has(block) ? null : lineOf(block.a);
+  const over = gone.over.has(block);
+  const a = over ? null : lineOf(block.a);
+  const lastRow = outputEnd(terminal, block, cursorRow);
+  const startGone = !over && a === null && lastRow !== null && startLeft(terminal, tracker, block, index);
   let promptLine: number;
   let commandLine: number;
   let endLine: number;
-  if (a === null) {
-    // Its rows left the buffer (or the screen was wiped under it). The
-    // block stays in the list; unique negative rows keep it out of every
-    // drawing and row comparison.
-    promptLine = commandLine = endLine = -100000 - gone.count++;
-  } else {
+  if (a !== null) {
     promptLine = a;
     commandLine = a + block.regionRows - 1;
-    const end = whereIs(terminal, block.d);
-    if (block.running) endLine = Math.max(commandLine, cursorRow ?? commandLine);
-    else if (block.kind === "promptOnly" || end === null) endLine = commandLine;
-    else endLine = Math.max(commandLine, end.col > 0 ? end.row : end.row - 1);
+    endLine = Math.max(commandLine, lastRow ?? commandLine);
+  } else if (startGone && lastRow !== null) {
+    promptLine = 0;
+    commandLine = -1;
+    endLine = lastRow;
+  } else {
+    // Its rows are gone (the screen was wiped under it). Unique negative rows
+    // keep it out of every drawing and row comparison.
+    promptLine = commandLine = endLine = -100000 - gone.count++;
   }
   const failed = block.exitCode !== null && block.exitCode !== 0;
   return {
@@ -1225,6 +1810,7 @@ function entryOf(
     incomplete: block.incomplete,
     coverable: block.coverable,
     regionLogical: block.regionLogical,
+    startGone,
     rerunBlocked: rerunBlockedBy(tracker, block),
     output: outputOf(terminal, tracker, block, index),
     exitCode: block.exitCode,
@@ -1238,20 +1824,77 @@ function entryOf(
   };
 }
 
+/** Every block of a session, oldest first, then the command that runs or the
+ * prompt being typed at. What is drawn is asked of `getBlockChromeView`. */
 export function getBlockChromeSnapshot(
   sessionId: string,
+): BlockChromeSnapshot | undefined {
+  return snapshotOf(sessionId, (tracker, entry) => {
+    const { newest, blocks } = tracker;
+    const all = blocks.map(entry);
+    // Its rows are gone, and it can still be run again.
+    if (newest && !blocks.includes(newest)) all.unshift(entry(newest, 0));
+    return all;
+  });
+}
+
+/**
+ * The blocks with a row from `first` to `last`, the next one below them and the
+ * command that runs or the prompt being typed at. It costs the same however
+ * many blocks the session has.
+ */
+export function getBlockChromeView(
+  sessionId: string,
+  first: number,
+  last: number,
+): BlockChromeSnapshot | undefined {
+  return snapshotOf(sessionId, (tracker, entry, terminal) => {
+    const { blocks, cold } = tracker;
+    if (!terminal) return [];
+    // Above the screen their rows are in order: the last one that starts on or
+    // above the first row asked for is the first with a row among those.
+    let from = 0;
+    for (let to = cold; from < to; ) {
+      const middle = (from + to) >> 1;
+      if (firstRowOf(terminal, blocks[middle]) <= first) from = middle + 1;
+      else to = middle;
+    }
+    const seen: BlockChromeEntry[] = [];
+    for (let i = Math.max(0, from - 1); i < blocks.length; i++) {
+      seen.push(entry(blocks[i], i));
+      if (i < cold && firstRowOf(terminal, blocks[i]) > last) return seen;
+    }
+    return seen;
+  });
+}
+
+function snapshotOf(
+  sessionId: string,
+  pick: (
+    tracker: BlockTracker,
+    entry: (block: Block, index: number) => BlockChromeEntry,
+    terminal: Terminal | undefined,
+  ) => BlockChromeEntry[],
 ): BlockChromeSnapshot | undefined {
   const tracker = trackers.get(sessionId);
   if (!tracker) return undefined;
   const terminal = getTerminalInstance(sessionId);
   const cursorRow = terminal ? cursorOf(terminal).row : undefined;
+  putRight(tracker);
+  // `terminal.clear()` and a smaller scrollback are followed by no byte.
+  dropGone(tracker);
   const live = tracker.live;
-  // `terminal.clear()` is followed by no byte: the prompt is found again here.
-  if (terminal && live) reanchorIfLost(terminal, tracker, live);
-  const gone = { count: 0, over: drawnOver(tracker) };
+  if (terminal && live) {
+    reanchorIfLost(terminal, tracker, live);
+    if (tracker.stirred && live.block) alignRunning(sessionId, terminal, tracker);
+    tracker.stirred = false;
+  }
+  const over = drawnOver(tracker);
+  unplaced(terminal, tracker, over);
+  const gone = { count: 0, over };
   const entry = (block: Block, index: number): BlockChromeEntry =>
     entryOf(terminal, tracker, block, index, cursorRow, gone);
-  const blocks = tracker.blocks.map(entry);
+  const blocks = pick(tracker, entry, terminal);
   if (live?.block) {
     blocks.push(entry(live.block, tracker.blocks.length));
   } else if (live && cursorRow !== undefined) {
@@ -1275,10 +1918,16 @@ export function getBlockChromeSnapshot(
       source: "none",
       incomplete: false,
       // Its rows are replaced because the box shows what is typed there, so
-      // the box must know where the typed line starts.
+      // the box must know where the typed line starts. While tmux draws, the
+      // cursor can be further up, on a command whose row reads like a prompt.
       coverable:
-        a !== null && live.aCol === 0 && live.promptText !== null && mirrorOrigin(tracker, live) !== null,
+        a !== null &&
+        a <= cursorRow &&
+        live.aCol === 0 &&
+        live.promptText !== null &&
+        mirrorOrigin(tracker, live) !== null,
       regionLogical: live.verified ? live.promptText : null,
+      startGone: false,
       rerunBlocked: "Nothing ran here.",
       output: "none",
       exitCode: null,
@@ -1297,7 +1946,20 @@ export function getBlockChromeSnapshot(
     context: tracker.context,
     uncoverLivePrompt: tracker.uncoverLivePrompt,
     running: tracker.state === "running",
+    painted: terminal !== undefined && live !== null && painted(terminal, tracker, live),
   };
+}
+
+/** A command that went to the first row draws the screen: tmux keeps the
+ * alternate screen of a pager or an editor to itself, and not every program
+ * that takes one is known by its name. At a prompt nothing does while the
+ * prompt is there. */
+function painted(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): boolean {
+  if (live.homes <= 0) return false;
+  if (tracker.state === "running") return true;
+  const a = lineOf(live.a);
+  if (!live.promptText) return false;
+  return a === null || verifyRegion(gridOf(terminal), a, live.promptText, true) === null;
 }
 
 /**
@@ -1332,8 +1994,19 @@ export function flushBlockPhases(sessionId: string, terminal: Terminal): void {
   // restore replays) every block got attributed to the oldest prompt row.
   const item = tracker.pending.shift();
   if (!item) return;
+  // While the blocks are turned off nothing calls `refreshActiveBlock`.
+  const unseen = !getTerminalBlocksUi();
+  if (unseen) keepUp(sessionId, terminal, tracker);
   applyPhase(sessionId, terminal, tracker, item);
+  if (unseen) keepUp(sessionId, terminal, tracker);
   syncChrome(sessionId);
+}
+
+/** Brings the blocks in step with what is in the terminal now. */
+function keepUp(sessionId: string, terminal: Terminal, tracker: BlockTracker): void {
+  tracker.stirred = true;
+  if (tracker.live) settle(sessionId, terminal, tracker, tracker.live);
+  tidy(terminal, tracker);
 }
 
 /**
@@ -1342,9 +2015,18 @@ export function flushBlockPhases(sessionId: string, terminal: Terminal): void {
  */
 export function refreshActiveBlock(sessionId: string, terminal: Terminal): void {
   const tracker = trackers.get(sessionId);
-  if (tracker?.live) settle(terminal, tracker, tracker.live);
+  if (tracker) keepUp(sessionId, terminal, tracker);
   syncChrome(sessionId);
 }
+
+// What came since the last mark was not looked at while they were turned off.
+subscribeTerminalBlocksUi((on) => {
+  if (!on) return;
+  for (const sessionId of trackers.keys()) {
+    const terminal = getTerminalInstance(sessionId);
+    if (terminal) refreshActiveBlock(sessionId, terminal);
+  }
+});
 
 function isVersion2(integration: ShellIntegrationReport | null): boolean {
   return integration !== null && integration.version >= 2;
@@ -1380,12 +2062,14 @@ function applyPhase(
 }
 
 function newCycle(
+  sessionId: string,
   terminal: Terminal,
   tracker: BlockTracker,
   at: { row: number; col: number },
   item: PendingPhase,
   verified: boolean,
 ): LiveCycle {
+  watchRows(sessionId, terminal, tracker);
   tracker.cycle += 1;
   tracker.hints = tracker.hints.filter((h) => h.cycle >= tracker.cycle);
   return {
@@ -1402,11 +2086,14 @@ function newCycle(
     inputSeqAtB: tracker.inputSeq,
     typedAhead: false,
     promptText: null,
+    looks: null,
     promptLines: 0,
     toCursor: null,
+    refound: false,
     passed: 0,
     outran: false,
     redraws: 0,
+    homes: 0,
     startedAt: item.at,
     block: null,
   };
@@ -1441,7 +2128,7 @@ function promptStarted(
   if (tracker.state === "running" && live?.block) {
     // A prompt while a command runs: its end mark was lost, or a shell
     // inside it carries the hooks. The command is over; how is not known.
-    closeBlock(terminal, tracker, live.block, null, item.at, pos, false);
+    closeBlock(sessionId, terminal, tracker, live.block, null, item.at, pos, false);
   } else if (live && (tracker.state === "prompt" || tracker.state === "input")) {
     if (lineOf(live.a) === pos.row && live.aCol === pos.col) {
       // The same prompt announced again; nothing on screen moved.
@@ -1454,6 +2141,9 @@ function promptStarted(
   }
   dropLive(tracker);
 
+  tracker.redrawn = tracker.redraws;
+  tracker.redraws = false;
+
   // The prompt cannot start before the place the last command ended.
   let at = pos;
   const d = tracker.posD;
@@ -1464,8 +2154,10 @@ function promptStarted(
   d?.marker.dispose();
   tracker.posD = null;
 
-  tracker.live = newCycle(terminal, tracker, at, item, isVersion2(item.integration));
+  tracker.live = newCycle(sessionId, terminal, tracker, at, item, isVersion2(item.integration));
   tracker.state = "prompt";
+  // Nothing has been drawn since the block before it was seen on its rows.
+  if (tracker.blocks.at(-1)?.below === null) measureLast(terminal, tracker, at.row);
 }
 
 /**
@@ -1513,6 +2205,7 @@ function endPromptWithoutCommand(
     above: null,
     out: null,
     d: null,
+    below: null,
     printed: false,
     hint: "",
     ahead: false,
@@ -1572,10 +2265,7 @@ function readPrompt(
   const top = topOfLines(grid, pos.row, height, aRow);
   live.passed += top - aRow;
   if (!inPlace && (far || live.aCol > 0)) live.outran = true;
-  if (!live.aTaken) live.a.dispose();
-  live.a = markerAt(terminal, top);
-  live.aCol = 0;
-  live.aTaken = false;
+  movePrompt(terminal, tracker, live, top);
   if (live.outran) {
     extendOutput(terminal, tracker, top - live.passed, top);
     live.passed = 0;
@@ -1591,7 +2281,18 @@ function extendOutput(terminal: Terminal, tracker: BlockTracker, from: number, t
   if (block.ahead && !block.verified) readAhead(terminal, block);
   disposePlace(block.d);
   block.d = placeAt(terminal, { row: to, col: 0 });
+  block.below = null;
   notePrinted(terminal, tracker, block);
+}
+
+function endAt(
+  terminal: Terminal,
+  pos: { row: number; col: number },
+  quality: EndOfPrompt["quality"],
+): EndOfPrompt {
+  const start = topOfLines(gridOf(terminal), pos.row, 1, 0);
+  const cells = (pos.row - start) * terminal.cols + pos.col;
+  return { marker: markerAt(terminal, pos.row), col: pos.col, cells, quality };
 }
 
 function setEndOfPrompt(
@@ -1602,7 +2303,7 @@ function setEndOfPrompt(
   quality: EndOfPrompt["quality"],
 ): void {
   live.b?.marker.dispose();
-  live.b = { marker: markerAt(terminal, pos.row), col: pos.col, quality };
+  live.b = endAt(terminal, pos, quality);
   const text = readPrompt(terminal, tracker, live, pos, quality === "exact" && pos.col > 0);
   if (text) live.promptText = text.some((line) => line !== "") ? text : null;
 }
@@ -1688,11 +2389,26 @@ function moveToRedrawnPrompt(
   const lines = live.promptText?.length ?? 1;
   const top = topOfLines(grid, pos.row, lines, aRow ?? terminal.buffer.normal.baseY);
   if (top === aRow) return;
-  if (live.promptText && aRow !== null && verifyRegion(grid, aRow, live.promptText, true) !== null) {
+  // Where all of the screen was drawn again another row can read like this one.
+  const left = tracker.drawnAgain ? null : aRow;
+  if (left !== null && live.promptText && verifyRegion(grid, left, live.promptText, true) !== null) {
     endPromptWithoutCommand(terminal, tracker, live, top, Date.now());
   }
+  movePrompt(terminal, tracker, live, top);
+}
+
+/** The shell's prompt starts on another row than its first mark said. What is
+ * above stays where it was, unless all of the screen was drawn again. */
+function movePrompt(
+  terminal: Terminal,
+  tracker: BlockTracker,
+  live: LiveCycle,
+  row: number,
+): void {
+  if (tracker.drawnAgain) live.refound = true;
+  else measureLast(terminal, tracker, row);
   if (!live.aTaken) live.a.dispose();
-  live.a = markerAt(terminal, top);
+  live.a = markerAt(terminal, row);
   live.aCol = 0;
   live.aTaken = false;
 }
@@ -1702,11 +2418,16 @@ function moveToRedrawnPrompt(
  * prompt whose rows were removed from the buffer, a command whose typed
  * line had not arrived when it started.
  */
-function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): void {
+function settle(
+  sessionId: string,
+  terminal: Terminal,
+  tracker: BlockTracker,
+  live: LiveCycle,
+): void {
   if (tracker.state === "prompt" || tracker.state === "input") {
     reanchorIfLost(terminal, tracker, live);
     const aRow = lineOf(live.a);
-    if (aRow !== null) live.toCursor = cursorOf(terminal).row - aRow;
+    if (aRow !== null && !tracker.redrawn) live.toCursor = cursorOf(terminal).row - aRow;
     if (live.bPending && tracker.state === "input") {
       const pos = cursorOf(terminal);
       if (!lineUntouched(tracker, live) || Date.now() - live.bAt > SETTLE_MS) {
@@ -1716,7 +2437,7 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
         // else here is told from where the cursor is. At the start of a row
         // the prompt is not drawn yet, or Enter was typed.
         if (pos.col > 0 && afterPromptStart(live, pos, true)) {
-          readPrompt(terminal, tracker, live, pos, false);
+          live.looks = readPrompt(terminal, tracker, live, pos, false);
         }
       } else if (afterPromptStart(live, pos, false) && (live.b?.quality !== "exact" || pos.col > 0)) {
         setEndOfPrompt(terminal, tracker, live, pos, "sampled");
@@ -1732,6 +2453,7 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
         tracker.right = rightPromptAt(grid, bRow, live.b.col) ?? tracker.right;
       }
     }
+    if (tracker.redrawn) alignPrompt(sessionId, terminal, tracker, live);
     return;
   }
   const block = live.block;
@@ -1744,6 +2466,24 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
   if (block.verified) place(terminal, block);
   else readAhead(terminal, block);
   if (!needsAnotherLook(block)) block.settle = null;
+}
+
+/** Finds the prompt, and the blocks above it where they may have moved. */
+function alignPrompt(
+  sessionId: string,
+  terminal: Terminal,
+  tracker: BlockTracker,
+  live: LiveCycle,
+): void {
+  const { row, moved } = followPrompt(sessionId, terminal, tracker, live);
+  const last = tracker.blocks.at(-1);
+  const fresh = last !== undefined && !last.below && lineOf(last.a) !== null;
+  tracker.adrift = row === null && (tracker.resized || tracker.drawnAgain);
+  if (row === null) return;
+  if (moved || fresh || live.refound || tracker.drawnAgain || tracker.resized) {
+    align(terminal, tracker, row);
+  }
+  live.refound = false;
 }
 
 /**
@@ -1769,8 +2509,9 @@ function reanchorIfLost(terminal: Terminal, tracker: BlockTracker, live: LiveCyc
   if (end === null || end > cursor.row) return;
   live.a = markerAt(terminal, top);
   live.aTaken = false;
+  live.refound = true;
   if (live.b?.marker.isDisposed) {
-    live.b = { marker: markerAt(terminal, end), col: live.b.col, quality: live.b.quality };
+    live.b = { ...live.b, marker: markerAt(terminal, end) };
   }
 }
 
@@ -1785,7 +2526,7 @@ function commandStarted(
   if (tracker.state === "running" && tracker.live?.block) {
     // A second command start with no end between: the first command's end
     // was lost. It is over; how is not known.
-    closeBlock(terminal, tracker, tracker.live.block, null, item.at, pos, false);
+    closeBlock(sessionId, terminal, tracker, tracker.live.block, null, item.at, pos, false);
     dropLive(tracker);
     tracker.state = "idle";
   }
@@ -1794,7 +2535,7 @@ function commandStarted(
     // No prompt of this command was seen (the view attached mid-way): the
     // command exists, its prompt rows are not known.
     dropLive(tracker);
-    live = newCycle(terminal, tracker, pos, item, item.command !== null);
+    live = newCycle(sessionId, terminal, tracker, pos, item, item.command !== null);
     live.unanchored = true;
     tracker.live = live;
   }
@@ -1842,6 +2583,7 @@ function commandStarted(
     above: rowAboveScreen(terminal),
     out: null,
     d: null,
+    below: null,
     printed: false,
     hint: "",
     ahead,
@@ -1858,7 +2600,10 @@ function commandStarted(
   };
   live.aTaken = true;
   live.block = block;
+  live.homes = 0;
   tracker.state = "running";
+  tracker.resized = false;
+  tracker.adrift = false;
 
   if (live.unanchored) {
     block.command = block.shellText?.trim() ? block.shellText : "";
@@ -1972,20 +2717,20 @@ function disposeBlock(block: Block | undefined): void {
   block.anchors?.c?.dispose();
 }
 
+/** Adds a block that is over. Those before it whose rows are gone are dropped:
+ * nothing draws the same screen again now that something new is on it. */
 function pushBlock(tracker: BlockTracker, block: Block): void {
+  for (let i = tracker.blocks.length - 1; i >= tracker.cold; i--) {
+    if (!hasRows(tracker.blocks[i])) drop(tracker, i);
+  }
   tracker.blocks.push(block);
-  const limit = block.kind === "command" ? MAX_COMMAND_BLOCKS : MAX_PROMPT_ONLY;
-  let count = 0;
-  for (const b of tracker.blocks) if (b.kind === block.kind) count += 1;
-  if (count <= limit) return;
-  const oldest = tracker.blocks.findIndex((b) => b.kind === block.kind);
-  disposeBlock(tracker.blocks[oldest]);
-  tracker.blocks.splice(oldest, 1);
+  if (block.kind === "command") tracker.newest = block;
 }
 
 /** Ends a running command at the cursor. `discard`: it is not a user's
  * command and leaves no block. */
 function closeBlock(
+  sessionId: string,
   terminal: Terminal,
   tracker: BlockTracker,
   block: Block,
@@ -1996,6 +2741,15 @@ function closeBlock(
 ): void {
   block.settle = null;
   if (block.disagrees) tracker.disagreements += 1;
+  if (block === tracker.live?.block) {
+    alignRunning(sessionId, terminal, tracker);
+    if (tracker.adrift) {
+      // Its marker may be on a row of the same command that ran before.
+      block.a.dispose();
+      block.out?.dispose();
+    }
+    tracker.adrift = false;
+  }
   block.running = false;
   block.exitCode = exitCode;
   block.endedAt = at;
@@ -2036,7 +2790,7 @@ function commandEnded(
 
   const live = tracker.live;
   if (tracker.state === "running" && live?.block) {
-    closeBlock(terminal, tracker, live.block, item.exitCode, item.at, pos, launchScript);
+    closeBlock(sessionId, terminal, tracker, live.block, item.exitCode, item.at, pos, launchScript);
   } else if (live && (tracker.state === "prompt" || tracker.state === "input")) {
     // A command end with no start: the prompt ran nothing we know of.
     endPromptWithoutCommand(terminal, tracker, live, pos.row, item.at);
@@ -2055,9 +2809,12 @@ function commandEnded(
  */
 export function forgetFinishedBlocks(sessionId: string): void {
   const tracker = trackers.get(sessionId);
-  if (!tracker || tracker.blocks.length === 0) return;
+  if (!tracker || (tracker.blocks.length === 0 && !tracker.newest)) return;
   for (const block of tracker.blocks) disposeBlock(block);
   tracker.blocks = [];
+  tracker.cold = 0;
+  tracker.rows?.clear();
+  tracker.newest = null;
   syncChrome(sessionId);
 }
 
@@ -2068,6 +2825,9 @@ export function disposeBlockTracker(sessionId: string): void {
   disposeBlock(tracker.live?.block ?? undefined);
   dropLive(tracker);
   tracker.posD?.marker.dispose();
+  tracker.rows?.clear();
+  tracker.markers?.clear();
+  for (const listener of tracker.watch) listener.dispose();
   trackers.delete(sessionId);
   blockListeners.delete(sessionId);
   disposeBlockOverlay(sessionId);
@@ -2149,13 +2909,9 @@ export function sessionHasRunningCommand(sessionId: string): boolean {
 export function lastBlockCommand(sessionId: string): string | undefined {
   const tracker = trackers.get(sessionId);
   if (!tracker) return undefined;
-  for (let i = tracker.blocks.length - 1; i >= 0; i--) {
-    const block = tracker.blocks[i];
-    if (block.kind !== "command") continue;
-    const allowed = rerunBlockedBy(tracker, block) === null && !holdsControls(block.command);
-    return allowed ? block.command : undefined;
-  }
-  return undefined;
+  const block = tracker.newest;
+  const allowed = block && rerunBlockedBy(tracker, block) === null && !holdsControls(block.command);
+  return allowed ? block.command : undefined;
 }
 
 export function blockCount(sessionId: string): number {

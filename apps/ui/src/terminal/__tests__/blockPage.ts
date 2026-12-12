@@ -62,6 +62,7 @@ export class Page {
     const page = this;
     define("document", {
       createElement: (tag: string) => new FakeElement(page, tag),
+      createElementNS: (_: string, tag: string) => new FakeElement(page, tag),
       get activeElement() {
         return page.activeElement;
       },
@@ -210,6 +211,10 @@ export class FakeElement extends Target {
     const at = before ? this.children.indexOf(before) : this.children.length;
     this.children.splice(at, 0, child);
     child.parentElement = this;
+  }
+
+  appendChild(child: FakeElement): void {
+    this.insertBefore(child, null);
   }
 
   remove(): void {

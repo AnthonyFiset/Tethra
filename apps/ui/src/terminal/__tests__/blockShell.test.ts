@@ -121,7 +121,7 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
   // Ctrl+L while typing: the screen is cleared and the prompt drawn again on
   // the first row. The rows `echo before` ran on were erased.
   z14_ctrl_l: {
-    blocks: [ran("echo before", null, 0), ran("echo partial", [0, 0], 0)],
+    blocks: [ran("echo partial", [0, 0], 0)],
     replaced: [["header", 0, 0], ["live", 2, 2]],
   },
   // An alias, and a line that starts with a space.
@@ -582,7 +582,7 @@ test("a command run again shows the status of that run, on that run's rows", asy
 
   const blocks = getBlockChromeSnapshot(replay.sessionId)?.blocks ?? [];
   const runs = blocks.filter((b) => b.commandText === "ls nosuch");
-  assert.deepEqual(runs.map((b) => [b.status, b.promptLine >= 0]), [["failed", false], ["ok", true]]);
+  assert.deepEqual(runs.map((b) => [b.status, b.promptLine >= 0]), [["ok", true]]);
   assert.deepEqual(
     replacedRows(replay.sessionId).filter(([, first]) => first === second),
     [["header", second, second]],

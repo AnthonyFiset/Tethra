@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { readClipboardText } from "../lib/ipc";
 import { cn } from "../lib/cn";
 import {
@@ -21,14 +21,27 @@ import {
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
 } from "./blockOverlay";
+import { DropHint } from "./DropHint";
+import { installFileDrop } from "./fileDrop";
 import { LinkConfirmDialog } from "./LinkConfirmDialog";
 import { PasteConfirmDialog } from "./PasteConfirmDialog";
 import { withholdKeyboard } from "./inject";
-import { getHoveredLink, linkActions, type HoveredLink } from "./links";
+import {
+  findNearbyLink,
+  getHoveredLink,
+  isLinkKey,
+  linkActions,
+  linkKeyLabel,
+  type HoveredLink,
+} from "./links";
 import { middleClickPastes, pasteText } from "./paste";
 import { TerminalFindBar } from "./TerminalFindBar";
 import { TerminalMenu, terminalMenuGroups } from "./TerminalMenu";
+import { getNotices, subscribeNotices } from "./notices";
 import { TerminalNotices } from "./TerminalNotices";
+import type { TooltipLine } from "./pure/linkMessages";
+import { isVaultLocked } from "./vaultLocked";
+import { PARKED_ATTR, PARKED_CLASS } from "./visibility";
 
 interface TerminalViewProps {
   sessionId: string;
@@ -58,12 +71,20 @@ interface MenuState {
   selection: string;
   /** The link the menu was opened on. */
   link?: HoveredLink;
+  /** It was opened with a key, and this is what there is to know of the link. */
+  about?: TooltipLine[];
 }
 
 /** Whether a mouse event landed on the terminal's own text area. */
 function onTerminalText(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(".xterm") !== null;
 }
+
+/**
+ * The room left for the notice that a native terminal is no longer drawn: what
+ * it takes in a pane 220 px wide, where its text has four lines.
+ */
+const FAULT_STRIP_PX = 88;
 
 /** Terminal surface + right-click menu. */
 export function TerminalView({
@@ -84,17 +105,61 @@ export function TerminalView({
 }: TerminalViewProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
-  const findOpenRef = useRef(findOpen);
-  findOpenRef.current = findOpen;
   const [menu, setMenu] = useState<MenuState | null>(null);
   const nativeMetal = isNativeMetalSession(sessionId);
+  // A native view covers what is drawn under it. While it is said that such a
+  // terminal is no longer drawn, the view leaves room for that above it.
+  const hasFault = () =>
+    nativeMetal && getNotices(sessionId).some(({ key }) => key === "render-fault");
+  const faultShown = useSyncExternalStore(subscribeNotices, hasFault, hasFault);
+  const topInsetPx = (findOpen ? 44 : 0) + (faultShown ? FAULT_STRIP_PX : 0);
+  const topInsetRef = useRef(topInsetPx);
+  topInsetRef.current = topInsetPx;
   /** The middle button went down on the terminal's text. */
   const middlePressed = useRef(false);
 
+  useEffect(installFileDrop, []);
+
   const inUse = visible && active;
   useEffect(() => (inUse ? undefined : withholdKeyboard(sessionId)), [inUse, sessionId]);
+
+  // The menu without a pointer, at the link that is nearest to the cursor. The
+  // prompt box has the keyboard as often as the terminal has, so the window is
+  // listened to; a field or a dialog of the app keeps its keys.
+  useEffect(() => {
+    if (!inUse || nativeMetal) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (!isLinkKey(event) || event.defaultPrevented || isVaultLocked()) return;
+      const focused = document.activeElement;
+      const pane = focused?.closest(".tin-panel")?.parentElement ?? focused;
+      const own = surfaceRef.current;
+      const ours = focused === null || focused === document.body || pane?.contains(own) || own?.contains(focused);
+      if (!ours) return;
+      if (document.querySelector("dialog[open], [role='dialog'], [role='alertdialog'], [role='menu']")) return;
+      const terminal = getTerminalInstance(sessionId);
+      const screen = terminal?.element?.querySelector(".xterm-screen");
+      if (!terminal || !screen) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const { left, top, width, height } = screen.getBoundingClientRect();
+      const { cols, rows, buffer } = terminal;
+      const near = findNearbyLink(sessionId);
+      const row = near?.row ?? buffer.active.cursorY;
+      const column = near?.column ?? buffer.active.cursorX;
+      setMenu({
+        x: left + (column * width) / cols,
+        y: top + ((row + 1) * height) / rows,
+        selection: getTerminalSelectionForCopy(sessionId),
+        link: near?.link,
+        about: near?.about ?? [],
+      });
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [inUse, nativeMetal, sessionId]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -102,7 +167,7 @@ export function TerminalView({
     if (!container) return;
 
     if (isNativeMetalSession(sessionId)) {
-      const topInset = () => (findOpenRef.current ? 44 : 0);
+      const topInset = () => topInsetRef.current;
       attachNativeMetalSession(
         sessionId,
         container,
@@ -164,9 +229,8 @@ export function TerminalView({
   useEffect(() => {
     if (isNativeMetalSession(sessionId)) {
       const container = containerRef.current;
-      const topInset = findOpen ? 44 : 0;
       const frame = window.requestAnimationFrame(() => {
-        syncNativeMetalFrame(sessionId, container, visible, topInset);
+        syncNativeMetalFrame(sessionId, container, visible, topInsetPx);
         if (visible && active && !findOpen) {
           focusTerminal(sessionId);
         }
@@ -190,7 +254,7 @@ export function TerminalView({
       scheduleBlockOverlaySync(sessionId);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [visible, active, findOpen, sessionId]);
+  }, [visible, active, findOpen, topInsetPx, sessionId]);
 
   async function pasteFromClipboard(): Promise<void> {
     const text = await readClipboardText();
@@ -202,18 +266,20 @@ export function TerminalView({
     if (text) await pasteText(sessionId, text, { source: "middleClick" });
   }
 
+  const parked = !visible && !nativeMetal;
+
   const surface = (
     <div
+      ref={surfaceRef}
       className={cn(
         "relative min-h-0",
-        pane
-          ? "size-full"
-          : cn(
-              "absolute inset-0",
-              visible ? "z-10 block" : "pointer-events-none -z-10 opacity-0",
-            ),
+        pane ? "size-full" : cn("absolute inset-0", visible ? "z-10 block" : "-z-10"),
+        // The native view is placed by measuring what is in here.
+        !visible && (nativeMetal ? "pointer-events-none opacity-0" : PARKED_CLASS),
       )}
+      {...{ [PARKED_ATTR]: parked ? "" : undefined }}
       data-terminal-surface
+      data-session-id={sessionId}
       data-terminal-engine={nativeMetal ? "native-metal" : "xterm"}
       style={{
         boxShadow:
@@ -279,9 +345,9 @@ export function TerminalView({
         onClose={() => onFindClose?.()}
       />
 
-      {/* The native view covers the webview, so a strip drawn here would
-          not be seen on a Metal session. */}
-      {!nativeMetal && (
+      {/* The native view covers the page, so on a Metal session a notice is
+          seen only where the view leaves room for it. */}
+      {(!nativeMetal || faultShown) && (
         <TerminalNotices
           sessionId={sessionId}
           visible={visible}
@@ -289,12 +355,15 @@ export function TerminalView({
         />
       )}
 
+      <DropHint sessionId={sessionId} />
+
       {menu && (
         <TerminalMenu
           x={menu.x}
           y={menu.y}
           groups={terminalMenuGroups({
             ...(menu.link && linkActions(menu.link, sessionId)),
+            linkShortcut: nativeMetal ? undefined : linkKeyLabel(),
             selection: menu.selection,
             copy: () => void copyTerminalSelection(sessionId, menu.selection),
             paste: () => void pasteFromClipboard(),
@@ -306,6 +375,8 @@ export function TerminalView({
             splitDown: onSplitDown,
             close: onClose,
           })}
+          about={menu.about}
+          keyboard={menu.about !== undefined}
           onDismiss={() => setMenu(null)}
         />
       )}

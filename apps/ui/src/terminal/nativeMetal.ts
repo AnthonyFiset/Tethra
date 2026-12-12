@@ -45,13 +45,14 @@ import {
   getTerminalCursorBlink,
   getTerminalCursorStyle,
   getTerminalEnginePref,
-  getTerminalFontFamily,
-  getTerminalFontSize,
-  getTerminalLineHeight,
   getTerminalScrollback,
+  subscribePref,
   type TerminalEnginePref,
 } from "../lib/prefs";
+import { currentTerminalFont } from "./font";
+import { currentPalette, onPaletteChange, type TerminalPalette } from "./theme";
 import type { TerminalEngineCallbacks } from "./engine";
+import { installNotices, pushNotice } from "./notices";
 
 interface NativeSessionRecord {
   callbacks: TerminalEngineCallbacks;
@@ -61,6 +62,10 @@ interface NativeSessionRecord {
   attached: boolean;
   cwd?: string;
   gitBranch?: string;
+  /** The user was told that this terminal is no longer drawn. */
+  faultSaid?: boolean;
+  /** Takes the terminal's notices away. */
+  endNotices?: () => void;
 }
 
 const nativeSessions = new Map<string, NativeSessionRecord>();
@@ -211,8 +216,21 @@ export interface NativeMetalSafetyPrefs {
   osc52: NativeOsc52Policy;
 }
 
+/** The colours of a terminal as the native engine takes them, "#rrggbb" each. */
+export type NativeTerminalPalette = Omit<TerminalPalette, "themeId" | "appearance">;
+
+/** What the native engine is told of the font beside its family and size. */
+export interface NativeFontConfig {
+  /** A second family, for signs the first lacks. Empty for none. */
+  fontFallback: string;
+  fontWeight: number;
+  fontWeightBold: number;
+}
+
 /** What the native engine is configured with. */
-export type NativeMetalConfig = NativeTerminalConfig & NativeMetalSafetyPrefs;
+export type NativeMetalConfig = NativeTerminalConfig &
+  NativeMetalSafetyPrefs &
+  NativeFontConfig & { palette: NativeTerminalPalette };
 
 type StoredSafetyPrefs = { [K in keyof NativeMetalSafetyPrefs]?: unknown };
 
@@ -267,6 +285,13 @@ export function initNativeMetalSupport(): Promise<boolean> {
         if (ok) {
           ensureGlobalEventListener();
           ensurePortalOcclusionObserver();
+          // Open terminals are drawn in the new theme at once, and one that is
+          // being opened now starts with it.
+          onPaletteChange(() => applyNativeMetalPrefs());
+          // The rest of the font reaches them with applyTerminalPrefs.
+          subscribePref(["fontFallback", "fontWeight", "fontWeightBold"], () =>
+            applyNativeMetalPrefs(),
+          );
         }
         return ok;
       })
@@ -340,17 +365,27 @@ export function isNativeMetalFocusedInWindow(): boolean {
   );
 }
 
+/** `palette` as the native engine takes it. */
+export function nativePalette(palette: TerminalPalette): NativeTerminalPalette {
+  const { themeId: _themeId, appearance: _appearance, ...colours } = palette;
+  return colours;
+}
+
 export function currentNativeTerminalConfig(): NativeMetalConfig {
-  const family = getTerminalFontFamily().replace(/\s+Variable$/i, "").trim();
+  const font = currentTerminalFont();
   return {
     ...nativeMetalSafetyPrefs(),
-    fontFamily: family || "JetBrains Mono",
-    fontSize: getTerminalFontSize(),
-    lineHeight: getTerminalLineHeight(),
+    fontFamily: font.name,
+    fontFallback: font.fallback,
+    fontWeight: font.weight,
+    fontWeightBold: font.boldWeight,
+    fontSize: font.size,
+    lineHeight: font.lineHeight,
     cursorStyle: getTerminalCursorStyle(),
     cursorBlink: getTerminalCursorBlink(),
     scrollback: getTerminalScrollback(),
     copyOnSelect: getTerminalCopyOnSelect(),
+    palette: nativePalette(currentPalette()),
   };
 }
 
@@ -371,14 +406,29 @@ export function registerNativeMetalSession(
     existing.callbacks = callbacks;
     return;
   }
-  nativeSessions.set(sessionId, {
+  const rec: NativeSessionRecord = {
     callbacks,
     visible: false,
     topInsetPx: 0,
     attached: false,
-  });
+  };
+  nativeSessions.set(sessionId, rec);
+  startNotices(sessionId, rec);
   ensureGlobalEventListener();
   ensurePortalOcclusionObserver();
+}
+
+/**
+ * Gives a terminal an empty list of notices. What is said of one that has none
+ * is dropped.
+ */
+function startNotices(sessionId: string, rec: NativeSessionRecord): void {
+  installNotices({
+    sessionId,
+    onDispose: (notices) => {
+      rec.endNotices = () => notices.dispose();
+    },
+  });
 }
 
 export function attachNativeMetalSession(
@@ -626,7 +676,10 @@ export function disposeNativeMetalSession(sessionId: string): void {
   if (focusedNativeSessionId === sessionId) {
     focusedNativeSessionId = null;
   }
-  if (!nativeSessions.delete(sessionId)) return;
+  const rec = nativeSessions.get(sessionId);
+  if (!rec) return;
+  nativeSessions.delete(sessionId);
+  rec.endNotices?.();
   searchListeners.delete(sessionId);
   void nativeTerminalDispose(sessionId).catch(() => undefined);
 }
@@ -732,6 +785,23 @@ export function handleNativeTerminalEvent(
         rec.gitBranch = event.branch;
         rec.callbacks.onGitBranch?.(event.branch);
       }
+      break;
+    case "renderFault":
+      // The engine tries again when the pane or the font changes, and says so
+      // each time it gives up. Once is enough.
+      if (!rec || rec.faultSaid) break;
+      rec.faultSaid = true;
+      console.warn("[tethra:metal] a terminal is no longer drawn", event.sessionId);
+      // The native view covers the page, so whatever was said before was never
+      // seen. It is old, and would push this out of the room there is.
+      startNotices(event.sessionId, rec);
+      pushNotice({
+        sessionId: event.sessionId,
+        key: "render-fault",
+        tone: "warning",
+        text: "This terminal can no longer be drawn. Its program is still running. Resize the window to try again, or open a new tab.",
+        ttlMs: 20_000,
+      });
       break;
     case "action":
       // Every window hears every event, and an action works on the tab that

@@ -9,8 +9,10 @@ import {
   answerLinkQuestion,
   cancelLinkQuestion,
   copyLinkAddress,
+  findNearbyLink,
   getHoveredLink,
   getLinkQuestion,
+  isLinkKey,
   linkActions,
   openTerminalLink,
   subscribeLinkQuestions,
@@ -549,4 +551,65 @@ test("the rules are the same for a link that another engine found", async () => 
   openTerminalLink("https://example.com/plain", { sessionId, modifier: false });
   resetPref("linkOpen");
   assert.deepEqual(opened, ["https://example.com/plain"]);
+});
+
+// ------------------------------------------------------------ the keyboard
+
+/** The target of the link a key would offer. */
+const nearby = (session: Session): string | undefined => findNearbyLink(session.sessionId)?.link.target;
+
+test("without a pointer, the link nearest to the cursor is offered, the one above it first", async (t) => {
+  const session = await open(t, "https://a.example/ x https://b.example/ tail\r\nplain\r\n$ ");
+  assert.equal(nearby(session), "https://a.example/");
+  await output(t, session.terminal, `\r\nhttps://below.example/${ESC}[A\r${ESC}[40C`);
+  assert.equal(nearby(session), "https://below.example/", "one row away beats two");
+  await output(t, session.terminal, `${ESC}[A\r${ESC}[40C`);
+  assert.equal(nearby(session), "https://b.example/", "as near as the one below: the upper one, at the cursor's column");
+});
+
+test("the link nearest to a selection is offered, and only what is on screen", async (t) => {
+  const session = await open(t, "https://one.example/\r\n\r\n\r\nhttps://two.example/\r\n$ ");
+  assert.equal(nearby(session), "https://two.example/");
+  // xterm selects nothing without a DOM.
+  let selection: { start: { x: number; y: number }; end: { x: number; y: number } } | undefined;
+  session.terminal.getSelectionPosition = () => selection;
+  selection = { start: { x: 0, y: 1 }, end: { x: 3, y: 1 } };
+  assert.equal(nearby(session), "https://one.example/");
+  selection = undefined;
+  await output(t, session.terminal, "\r\n".repeat(session.terminal.rows + 5));
+  assert.equal(nearby(session), undefined);
+  session.terminal.scrollToTop();
+  assert.equal(nearby(session), "https://two.example/", "scrolled back, from the bottom of the screen");
+});
+
+test("a hyperlink found without a pointer says where it leads, and follows the same rules", async (t) => {
+  const session = await open(t, `see ${hyperlink("https://evil.example/x", "https://good.example/")} now`);
+  const near = findNearbyLink(session.sessionId);
+  assert.ok(near);
+  assert.deepEqual([near.row, near.column, near.link.source], [0, 4, "osc8"]);
+  assert.deepEqual(near.about.map(({ kind }) => kind), ["host", "rest", "warning"]);
+  assert.equal(near.about[0].text, "evil.example");
+  linkActions(near.link, session.sessionId).openLink?.();
+  await settled();
+  assert.deepEqual(opened, ["https://evil.example/x"]);
+
+  await output(t, session.terminal, `\r\n${hyperlink("file:///etc/passwd", "a file")}`);
+  const file = findNearbyLink(session.sessionId);
+  assert.ok(file);
+  assert.equal(linkActions(file.link, session.sessionId).openLink, undefined, "copied, never opened");
+});
+
+test("the key for a link is the letter O of the layout, with Shift and one modifier", () => {
+  const mac = /mac/i.test(navigator.platform);
+  const press = (key: string, code: string, more = {}): boolean =>
+    isLinkKey({ key, code, shiftKey: true, altKey: false, metaKey: mac, ctrlKey: !mac, ...more } as KeyboardEvent);
+  assert.equal(press("O", "KeyO"), true);
+  assert.equal(press("o", "KeyO"), true);
+  // On a Dvorak keyboard O is where S is, and R is where O is.
+  assert.equal(press("O", "KeyS"), true);
+  assert.equal(press("R", "KeyO"), false);
+  assert.equal(press("\u0429", "KeyO"), true, "a Cyrillic layout");
+  assert.equal(press("O", "KeyO", { shiftKey: false }), false);
+  assert.equal(press("O", "KeyO", { altKey: true }), false);
+  assert.equal(press("O", "KeyO", { metaKey: true, ctrlKey: true }), false);
 });
