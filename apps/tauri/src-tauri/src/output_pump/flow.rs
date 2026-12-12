@@ -619,6 +619,20 @@ mod tests {
         bench.receive_more_than(FLOOD - 1).await;
     }
 
+    /// It acknowledges nothing more, so what comes next is not held either.
+    #[tokio::test]
+    async fn nothing_is_held_until_another_window_acknowledges() {
+        let flow = Flow::default();
+        flow.acknowledge(WINDOW, 0);
+        flow.sending(HOLD_ABOVE as usize + 1);
+        assert!(flow.is_full());
+        flow.room(|_| Some(false)).await;
+        flow.sending(HOLD_ABOVE as usize + 1);
+        assert!(!flow.is_full(), "the window is gone");
+        flow.acknowledge(OTHER_WINDOW, 0);
+        assert!(flow.is_full());
+    }
+
     #[tokio::test]
     async fn another_window_takes_the_session_over() {
         let (mut bench, _) = Bench::flooding();

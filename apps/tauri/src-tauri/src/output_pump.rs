@@ -623,6 +623,19 @@ mod tests {
     }
 
     #[test]
+    fn what_the_native_engine_draws_needs_no_acknowledgement() {
+        let session = Uuid::now_v7();
+        let mut pump = Pump::new(None);
+        let _registration = Registration::new(session, Arc::clone(&pump.flow));
+        flow::acknowledge(session, "main", 0);
+        let output = vec![b'x'; 5 * 1024 * 1024];
+        pump.push(&output, &mut Recorder::native());
+        assert!(!pump.flow.is_full(), "no window is sent this");
+        pump.push(&output, &mut Recorder::default());
+        assert!(pump.flow.is_full());
+    }
+
+    #[test]
     fn only_a_prompt_boundary_makes_the_native_engine_recover() {
         assert!(back_at_a_prompt(&ShellMark::CommandEnd { exit_code: None }));
         assert!(back_at_a_prompt(&ShellMark::PromptStart {
