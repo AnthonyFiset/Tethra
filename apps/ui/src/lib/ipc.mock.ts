@@ -1960,6 +1960,36 @@ export async function readClipboardText(): Promise<string> {
 // line, so parallel branches merge cleanly. Removed before the PR.
 
 // region: pump
+/**
+ * How much output each session has sent that was not acknowledged, counted as
+ * the app's output pump counts it. Nothing is held back here however much it
+ * is: the mock's output comes from a test or a fixed script.
+ */
+const unacknowledged = new Map<string, number>();
+terminalListeners.add((sessionId, event) => {
+  if (event.kind !== "data") return;
+  const bytes = atob(event.data).length;
+  unacknowledged.set(sessionId, mockUnacknowledged(sessionId) + bytes);
+});
+
+export function terminalAck(sessionId: string, bytes: number): Promise<void> {
+  // The app's command takes a whole number and nothing else.
+  if (!Number.isSafeInteger(bytes) || bytes < 0) {
+    return Promise.reject(new Error(`invalid args \`bytes\`: ${bytes}`));
+  }
+  const left = Math.max(0, mockUnacknowledged(sessionId) - bytes);
+  if (unacknowledged.has(sessionId)) unacknowledged.set(sessionId, left);
+  return Promise.resolve();
+}
+
+export function terminalAckAll(sessionId: string): Promise<void> {
+  return terminalAck(sessionId, Number.MAX_SAFE_INTEGER);
+}
+
+/** Mock only: how many bytes of a session's output wait to be acknowledged. */
+export function mockUnacknowledged(sessionId: string): number {
+  return unacknowledged.get(sessionId) ?? 0;
+}
 // endregion: pump
 
 // region: sessions
