@@ -639,6 +639,26 @@ test("the end of a prompt that arrives before the prompt text is read from where
   assert.deepEqual(replacedRows(replay.sessionId), EXPECTED.z01_tabdir.replaced);
 });
 
+test("a line typed ahead is never read as the end of a prompt whose mark arrived early", async (t) => {
+  // The cursor comes to rest behind what was typed while the command ran.
+  const replay = await openMarkedReplay(outrunning(SHELL_RECORDINGS.z36_ahead), `shell-${++sessions}`);
+  t.after(() => replay.close());
+  await replay.playThrough(" ls");
+  await replay.play(1);
+  assert.match(rowText(replay.terminal, cursorRow(replay.terminal)), /^rig@rig proj %  ls /);
+  // The box cannot say what is on the row: the row stays.
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0]]);
+  assert.match(readActiveShellInputLine(replay.sessionId) ?? "", /\bls\b/);
+  await replay.play();
+  assert.deepEqual(seenBlocks(replay.sessionId), [
+    ran("sleep 0.8", [0, 0], 0),
+    ran(" ls -p", [2, 2], 0),
+    ran("true", [4, 4], 0),
+  ]);
+  // Nothing was typed ahead of the prompts after it.
+  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", 5, 5]);
+});
+
 test("Re-run inserts a command only where the shell is at a prompt and would not take a line break as Enter", async (t) => {
   const inserted: string[] = [];
   const run = async (name: string, paste: boolean | null) => {

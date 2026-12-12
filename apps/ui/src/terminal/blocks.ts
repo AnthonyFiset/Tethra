@@ -170,6 +170,7 @@ interface LiveCycle {
   bPending: boolean;
   bAt: number;
   inputSeqAtB: number;
+  typedAhead: boolean;
   /** What the prompt reads, up to its end (see `regionText`); null while that
    * is not known, or when it is blank. */
   promptText: string[] | null;
@@ -209,6 +210,9 @@ interface BlockTracker {
   /** Counts the user's own input; see `noteUserInput`. */
   inputSeq: number;
   inputReported: boolean;
+  /** Some of it came before the prompt that is awaited: the shell draws it
+   * behind that prompt, unless the command that runs reads it. */
+  typedAhead: boolean;
   /** What the app knew of the pane before any mark arrived. */
   seed: { state: "prompt" | "running" | "tui"; command?: string } | null;
   /** A mark was applied: the shell has spoken. */
@@ -299,6 +303,7 @@ function ensure(sessionId: string): BlockTracker {
       hints: [],
       inputSeq: 0,
       inputReported: false,
+      typedAhead: false,
       seed: null,
       marksSeen: false,
       promptLines: { shell: "", counts: [] },
@@ -565,6 +570,7 @@ export function noteUserInput(sessionId: string): void {
   const tracker = ensure(sessionId);
   tracker.inputSeq += 1;
   tracker.inputReported = true;
+  if (tracker.state !== "input") tracker.typedAhead = true;
   if (tracker.live) tracker.live.bPending = false;
 }
 
@@ -1110,6 +1116,7 @@ function newCycle(
     bPending: false,
     bAt: 0,
     inputSeqAtB: tracker.inputSeq,
+    typedAhead: false,
     promptText: null,
     promptLines: 0,
     redraws: 0,
@@ -1297,6 +1304,8 @@ function promptEnded(
   if (first) {
     live.bAt = Date.now();
     live.inputSeqAtB = tracker.inputSeq;
+    live.typedAhead = tracker.typedAhead;
+    tracker.typedAhead = false;
   } else {
     live.redraws += 1;
     moveToRedrawnPrompt(terminal, tracker, live, pos);
@@ -1308,11 +1317,11 @@ function promptEnded(
   }
   // The mark is not where a prompt's end can be: it outran the prompt
   // text. The cursor is read when the screen has settled, while nothing
-  // has been typed.
+  // has been typed, neither now nor ahead of the prompt.
   if (first || lineUntouched(tracker, live)) {
     live.b?.marker.dispose();
     live.b = null;
-    live.bPending = true;
+    live.bPending = !live.typedAhead;
   }
 }
 
