@@ -35,10 +35,13 @@ export function usePaneNotice(
 export function PaneNoticeView({
   notice,
   shape,
+  inert,
   onAction,
 }: {
   notice: PaneNotice;
   shape: "strip" | "page";
+  /** The pane is mounted but not seen: the keyboard must not get to its buttons. */
+  inert: boolean;
   onAction: (action: PaneActionId) => void;
 }): React.JSX.Element {
   const page = shape === "page";
@@ -88,6 +91,7 @@ export function PaneNoticeView({
   return page ? (
     <div
       data-pane-notice={notice.tone}
+      inert={inert}
       className="absolute inset-0 z-10 flex flex-col items-start justify-center overflow-y-auto bg-base px-6 py-8 sm:px-12"
     >
       {text}
@@ -96,6 +100,7 @@ export function PaneNoticeView({
   ) : (
     <div
       data-pane-notice={notice.tone}
+      inert={inert}
       className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-surface px-3 py-2"
     >
       {text}

@@ -163,7 +163,12 @@ export function SessionView({
           chrome="session"
         />
         {notice && empty ? (
-          <PaneNoticeView notice={notice} shape="page" onAction={onNoticeAction} />
+          <PaneNoticeView
+            notice={notice}
+            shape="page"
+            inert={visible === false}
+            onAction={onNoticeAction}
+          />
         ) : null}
         {status.s === "connecting" && empty && of.kind !== "local" ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-base/70">
@@ -174,7 +179,12 @@ export function SessionView({
         ) : null}
       </div>
       {notice && !empty ? (
-        <PaneNoticeView notice={notice} shape="strip" onAction={onNoticeAction} />
+        <PaneNoticeView
+          notice={notice}
+          shape="strip"
+          inert={visible === false}
+          onAction={onNoticeAction}
+        />
       ) : null}
       {blocksUi ? (
         // Nothing can be typed while the notice stands there, so it takes the
