@@ -790,8 +790,7 @@ pub fn native_terminal_update_config(
     state: State<'_, AppState>,
     config: NativeTerminalConfig,
 ) -> Result<(), String> {
-    state.native_terminal.update_config(config);
-    Ok(())
+    state.native_terminal.update_config(config)
 }
 
 /// Pastes `text`, or the clipboard when there is none, into a native

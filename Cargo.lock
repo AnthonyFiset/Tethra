@@ -6646,6 +6646,7 @@ dependencies = [
  "objc2-quartz-core",
  "parking_lot",
  "serde",
+ "serde_json",
  "tracing",
  "unicode-width 0.2.0",
  "uuid",

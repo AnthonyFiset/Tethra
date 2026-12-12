@@ -26,9 +26,9 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Osc52, TermMode};
-use alacritty_terminal::vte::ansi::{CursorShape, Processor};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, Handler, Processor, Rgb};
 use parking_lot::Mutex;
 use ssh_client_core::terminal::ShellMark;
 
@@ -39,7 +39,8 @@ use crate::paste::{
     sanitize_paste,
 };
 use crate::prefilter::Prefilter;
-use crate::theme::{Rgba, TerminalPalette};
+use crate::text_colors::{BACKGROUND_INK, DEFAULT_INK, Glyph, Rgb8, TextColors, is_shape};
+use crate::theme::{BACKGROUND, CURSOR, FOREGROUND, NUMBERED, Rgba, TerminalPalette};
 
 /// How long a DEC 2026 frame that has not ended is held back.
 const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
@@ -169,7 +170,7 @@ impl std::fmt::Debug for ClipboardRead {
 /// Shared event collector hooked into `alacritty_terminal::Term`.
 #[derive(Clone, Default)]
 struct ProxyState {
-    pty_writes: Vec<Vec<u8>>,
+    replies: Vec<Reply>,
     osc52: Osc52Policy,
     clipboard_store: Option<String>,
     /// The first allowed read of this feed.
@@ -177,6 +178,16 @@ struct ProxyState {
     clipboard_notices: Vec<ClipboardNotice>,
     title: Option<String>,
     bell: bool,
+}
+
+/// What a program is told because it asked.
+#[derive(Clone)]
+enum Reply {
+    Bytes(Vec<u8>),
+    /// The color of this number, as these bytes. It is looked up once the
+    /// output with the question has been read: a program that sets a color and
+    /// asks for it gets the one it set.
+    Color(usize, std::sync::Arc<dyn Fn(Rgb) -> String + Sync + Send>),
 }
 
 #[derive(Clone)]
@@ -235,7 +246,7 @@ impl ProxyState {
         } else if self.clipboard_read.is_none() {
             // One reply for a feed: each can be as large as the clipboard.
             self.clipboard_read = Some(OwedRead {
-                after: self.pty_writes.len(),
+                after: self.replies.len(),
                 copied_before: self.clipboard_store.take(),
                 reply,
             });
@@ -253,7 +264,7 @@ impl EventListener for TethraEventProxy {
         let mut st = self.inner.lock();
         match event {
             Event::PtyWrite(text) => {
-                st.pty_writes.push(text.into_bytes());
+                st.replies.push(Reply::Bytes(text.into_bytes()));
             }
             Event::ClipboardStore(target, text) => st.clipboard_write(target, text),
             Event::ClipboardLoad(_, reply) => st.clipboard_read(reply),
@@ -266,18 +277,8 @@ impl EventListener for TethraEventProxy {
             Event::Bell => {
                 st.bell = true;
             }
-            Event::ColorRequest(index, formatter) => {
-                let palette = TerminalPalette::default();
-                let rgba = match index {
-                    256 => palette.foreground,
-                    257 => palette.background,
-                    258 => palette.cursor,
-                    0..=255 => palette.resolve_indexed(index as u8),
-                    _ => palette.foreground,
-                };
-                let (r, g, b) = rgba.to_rgb_u8();
-                let rgb = alacritty_terminal::vte::ansi::Rgb { r, g, b };
-                st.pty_writes.push(formatter(rgb).into_bytes());
+            Event::ColorRequest(index, as_bytes) => {
+                st.replies.push(Reply::Color(index, as_bytes));
             }
             _ => {}
         }
@@ -365,6 +366,9 @@ pub struct TerminalEngine {
     proxy: TethraEventProxy,
     prefilter: Prefilter,
     palette: TerminalPalette,
+    /// The colors of `palette` by the numbers programs know them under.
+    numbered: [Rgb8; NUMBERED],
+    text_colors: TextColors,
     cursor_pref: CursorStylePref,
     /// When the DEC 2026 frame began that the parser is holding back.
     frame_since: Option<Instant>,
@@ -421,13 +425,16 @@ impl TerminalEngine {
         };
         let size = GridSize::new(cols, rows);
         let term = Term::new(config, &size, proxy.clone());
+        let palette = TerminalPalette::default();
         Self {
             term,
             most_history,
             processor: Processor::new(),
             proxy,
             prefilter: Prefilter::default(),
-            palette: TerminalPalette::default(),
+            numbered: palette.numbered(),
+            text_colors: TextColors::new(&palette),
+            palette,
             cursor_pref: CursorStylePref::Bar,
             frame_since: None,
             main_view: View::default(),
@@ -467,8 +474,27 @@ impl TerminalEngine {
         self.cursor_pref = style;
     }
 
+    /// Draws in `palette` from here on. The colors that programs set go with
+    /// the palette they were set in, as they do in xterm.js.
     pub fn set_palette(&mut self, palette: TerminalPalette) {
+        if palette == self.palette {
+            return;
+        }
+        for index in 0..NUMBERED {
+            self.term.reset_color(index);
+        }
+        self.numbered = palette.numbered();
+        self.text_colors = TextColors::new(&palette);
         self.palette = palette;
+    }
+
+    /// The color of this number, one of `NUMBERED`: what a program set it to,
+    /// else the theme's.
+    fn color(&self, index: usize) -> Rgb8 {
+        match self.term.colors()[index] {
+            Some(Rgb { r, g, b }) => [r, g, b],
+            None => self.numbered[index],
+        }
     }
 
     pub fn cols(&self) -> usize {
@@ -644,7 +670,16 @@ impl TerminalEngine {
     /// replies, requests to the clipboard, a title, a bell.
     fn hand_out(&mut self, outcome: &mut VtFeedOutcome) {
         let mut st = self.proxy.inner.lock();
-        outcome.pty_writes = std::mem::take(&mut st.pty_writes);
+        outcome.pty_writes = std::mem::take(&mut st.replies)
+            .into_iter()
+            .map(|reply| match reply {
+                Reply::Bytes(bytes) => bytes,
+                Reply::Color(index, as_bytes) => {
+                    let [r, g, b] = self.color(index.min(CURSOR));
+                    as_bytes(Rgb { r, g, b }).into_bytes()
+                }
+            })
+            .collect();
         outcome.clipboard_store = st.clipboard_store.take();
         outcome.clipboard_notices = std::mem::take(&mut st.clipboard_notices);
         outcome.clipboard_read = st.clipboard_read.take().map(|read| ClipboardRead {
@@ -1093,6 +1128,62 @@ impl TerminalEngine {
         lines.join("\n")
     }
 
+    /// What colors the character `ch` of `cell` goes by, and the cell's own
+    /// background. `highlight` lies over that one, if there is one.
+    ///
+    /// Each step is as in the row factory of xterm.js and in
+    /// `apps/ui/src/terminal/theme/drawText.ts`, which colors its text.
+    fn colors_of(&self, cell: &Cell, ch: char, highlight: Option<Rgb8>) -> (Glyph, Rgb8) {
+        let flags = cell.flags;
+        let (mut text, mut back) = (cell.fg, cell.bg);
+        // First reverse video, then bold: it is the color that is drawn as
+        // text that bold makes a bright one.
+        if flags.contains(Flags::INVERSE) {
+            std::mem::swap(&mut text, &mut back);
+        }
+        let mut number = number_of(text);
+        if flags.contains(Flags::BOLD) {
+            number = number.map(|index| if index < 8 { index + 8 } else { index });
+        }
+        // Default text in reverse video is in the color of the background. On a
+        // highlight, which takes the place of the reversed background, the text
+        // color is the one that can be read.
+        if number == Some(BACKGROUND) && highlight.is_some() {
+            number = Some(FOREGROUND);
+        }
+        let resolve = |color, number: Option<usize>| match (color, number) {
+            (_, Some(index)) => self.color(index),
+            (Color::Spec(Rgb { r, g, b }), _) => [r, g, b],
+            _ => self.color(FOREGROUND),
+        };
+        // A color that a program set to its own liking is not the theme's.
+        let of_the_theme = |index: &usize| self.term.colors()[*index].is_none();
+        let ansi = |index: usize| u8::try_from(index).ok().filter(|&index| index < 16);
+
+        let behind = number_of(back);
+        let own = resolve(back, behind);
+        let on = behind
+            .filter(of_the_theme)
+            .and_then(ansi)
+            .filter(|_| highlight.is_none());
+        let ink = match number {
+            Some(BACKGROUND) => on.map(|_| BACKGROUND_INK),
+            Some(index) if !of_the_theme(&index) => None,
+            Some(FOREGROUND) => Some(DEFAULT_INK),
+            Some(index) => ansi(index),
+            None => None,
+        };
+        let glyph = Glyph {
+            color: resolve(text, number),
+            ink,
+            back: highlight.unwrap_or(own),
+            on,
+            dim: flags.contains(Flags::DIM),
+            shape: is_shape(ch),
+        };
+        (glyph, own)
+    }
+
     /// Produce a flat, lock-free frame snapshot for the Metal GPU renderer.
     pub fn snapshot(&self, focused: bool, cursor_blink_on: bool) -> RenderSnapshot {
         // Not `renderable_content()`: with the cursor on the second half of a
@@ -1108,6 +1199,16 @@ impl TerminalEngine {
         let show_cursor_mode = self.term.mode().contains(TermMode::SHOW_CURSOR);
         let alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
 
+        let selection_bg = if focused {
+            self.palette.selection_bg
+        } else {
+            self.palette.selection_inactive_bg
+        };
+        let search_active_bg = self.palette.search_active_bg;
+        let search_match_bg = self.palette.search_match_bg;
+        let highlights = [search_active_bg, selection_bg, search_match_bg].map(Rgba::to_rgb8);
+        let mut last = None;
+
         let mut cells = Vec::with_capacity(cols * rows);
         let active_match = self
             .search_active
@@ -1122,26 +1223,6 @@ impl TerminalEngine {
             }
             let cell = indexed.cell;
             let flags = cell.flags;
-
-            let mut fg = self.palette.resolve(cell.fg);
-            let mut bg = self.palette.resolve(cell.bg);
-
-            // Bold brightens indexed standard colors 0..7 when bold text uses bright colors.
-            if flags.contains(Flags::BOLD)
-                && let alacritty_terminal::vte::ansi::Color::Named(named) = cell.fg
-                && let Some(bright) = brighten_named(named)
-            {
-                fg = self.palette.resolve_named(bright);
-            }
-            if flags.contains(Flags::DIM) {
-                fg = fg.dim();
-            }
-            if flags.contains(Flags::INVERSE) {
-                std::mem::swap(&mut fg, &mut bg);
-            }
-            if flags.contains(Flags::HIDDEN) {
-                fg = bg;
-            }
 
             let selected = selection.is_some_and(|range| range.contains(indexed.point));
             let mut search_match = false;
@@ -1163,15 +1244,46 @@ impl TerminalEngine {
                 }
             }
 
+            // What is hidden is not drawn, whatever lies behind it: a highlight
+            // would show it otherwise.
+            let hidden = flags.contains(Flags::HIDDEN);
+            let ch = if hidden { ' ' } else { cell.c };
+            let highlight = if search_active {
+                Some(highlights[0])
+            } else if selected {
+                Some(highlights[1])
+            } else if search_match {
+                Some(highlights[2])
+            } else {
+                None
+            };
+            // Cells that look alike lie side by side.
+            let look = (
+                cell.fg,
+                cell.bg,
+                flags & COLORED_BY,
+                highlight,
+                is_shape(ch),
+            );
+            let (fg, bg) = match last {
+                Some((before, colors)) if before == look => colors,
+                _ => {
+                    let (glyph, bg) = self.colors_of(cell, ch, highlight);
+                    let fg = self.text_colors.color_of(&glyph);
+                    (opaque(fg), opaque(bg))
+                }
+            };
+            last = Some((look, (fg, bg)));
+
             let zerowidth = cell
                 .zerowidth()
-                .filter(|zw| !zw.is_empty())
+                .filter(|zw| !zw.is_empty() && !hidden)
                 .map(|zw| zw.to_vec());
 
             cells.push(RenderCell {
                 col: col as u16,
                 row: view_row as u16,
-                ch: cell.c,
+                ch,
                 zerowidth,
                 fg,
                 bg,
@@ -1215,16 +1327,12 @@ impl TerminalEngine {
         RenderSnapshot {
             cols,
             rows,
-            background: self.palette.background,
-            cursor_color: self.palette.cursor,
+            background: opaque(self.color(BACKGROUND)),
+            cursor_color: opaque(self.color(CURSOR)),
             cursor_text: self.palette.cursor_text,
-            selection_bg: if focused {
-                self.palette.selection_bg
-            } else {
-                self.palette.selection_inactive_bg
-            },
-            search_match_bg: self.palette.search_match_bg,
-            search_active_bg: self.palette.search_active_bg,
+            selection_bg,
+            search_match_bg,
+            search_active_bg,
             scrollbar_thumb: self.palette.scrollbar_thumb,
             cells,
             cursor: RenderCursor {
@@ -1241,20 +1349,26 @@ impl TerminalEngine {
     }
 }
 
-fn brighten_named(
-    named: alacritty_terminal::vte::ansi::NamedColor,
-) -> Option<alacritty_terminal::vte::ansi::NamedColor> {
-    use alacritty_terminal::vte::ansi::NamedColor as N;
-    match named {
-        N::Black => Some(N::BrightBlack),
-        N::Red => Some(N::BrightRed),
-        N::Green => Some(N::BrightGreen),
-        N::Yellow => Some(N::BrightYellow),
-        N::Blue => Some(N::BrightBlue),
-        N::Magenta => Some(N::BrightMagenta),
-        N::Cyan => Some(N::BrightCyan),
-        N::White => Some(N::BrightWhite),
-        _ => None,
+/// What of a cell's flags its colors depend on.
+const COLORED_BY: Flags = Flags::INVERSE.union(Flags::BOLD).union(Flags::DIM);
+
+fn opaque([r, g, b]: Rgb8) -> Rgba {
+    Rgba::from_rgb(r, g, b)
+}
+
+/// The number of a color that a cell names. None for a 24-bit one.
+///
+/// The core has numbers of its own behind that of the cursor, for dim and
+/// bright kinds of the theme's colors. No program can put one into a cell;
+/// they would be default text here.
+fn number_of(color: Color) -> Option<usize> {
+    match color {
+        Color::Spec(_) => None,
+        Color::Indexed(index) => Some(usize::from(index)),
+        Color::Named(named) => Some(match named as usize {
+            index if index < NUMBERED => index,
+            _ => FOREGROUND,
+        }),
     }
 }
 
@@ -2355,6 +2469,109 @@ mod tests {
             eng.feed(b"\x1b[H\x1b[2J\x1b[3J");
             assert_eq!(state(&eng).2, 0, "{shown}");
         }
+    }
+
+    /// The text color and the background of the first cells, as hex digits.
+    fn colors(eng: &TerminalEngine, cells: usize) -> Vec<String> {
+        let hex = |color: Rgba| {
+            let [r, g, b] = color.to_rgb8();
+            format!("{r:02x}{g:02x}{b:02x}")
+        };
+        let shown = eng.snapshot(false, true).cells;
+        let shown = shown.iter().take(cells);
+        shown
+            .map(|cell| format!("{} {}", hex(cell.fg), hex(cell.bg)))
+            .collect()
+    }
+
+    /// What xterm.js in WebKit drew for the same output, in Tethra Dark.
+    #[test]
+    fn cells_have_the_colors_the_other_engine_gives_them() {
+        let drawn = [
+            // Black as text, as a border and as a fill.
+            ("30", 'x', "7a7c82 0d0d0d"),
+            ("30", '\u{2502}', "1b1b1b 0d0d0d"),
+            ("30", '\u{e0a4}', "1b1b1b 0d0d0d"),
+            ("40", 'x', "ededee 1b1b1b"),
+            // Bold text in a color is in the bright one, also when the program
+            // names the color by its number; in reverse video that is the one
+            // that was the background.
+            ("1;31", 'x', "ff7b72 0d0d0d"),
+            ("1;38;5;1", 'x', "ff7b72 0d0d0d"),
+            ("1;37", 'x', "ededee 0d0d0d"),
+            ("1;7;31", 'x', "0d0d0d e5544b"),
+            ("1;7;31;44", 'x', "203b5d e5544b"),
+            ("2", 'x', "7d7d7e 0d0d0d"),
+            ("2;32", 'x', "3c7344 0d0d0d"),
+            ("2;38;2;120;200;255", 'x', "436b86 0d0d0d"),
+            ("7", 'x', "0d0d0d ededee"),
+            ("38;2;1;2;3", 'x', "010203 0d0d0d"),
+        ];
+        for (sgr, ch, is) in drawn {
+            let mut eng = TerminalEngine::with_defaults(10, 4);
+            eng.feed(format!("\x1b[{sgr}m{ch}").as_bytes());
+            assert_eq!(colors(&eng, 1), [is], "{sgr} {ch}");
+        }
+    }
+
+    #[test]
+    fn text_that_is_selected_or_found_can_be_read() {
+        let mut eng = TerminalEngine::with_defaults(10, 4);
+        eng.feed(b"\x1b[7mab\x1b[0;8mcd\x1b[0;2;32me\x1b[0;30;42mf");
+        eng.select_all();
+        let shown = colors(&eng, 6);
+        // Reversed text would be in the background color on the selection.
+        assert_eq!(shown[0], "ededee ededee");
+        assert_eq!(shown[4], "578f6e 0d0d0d");
+        // The green it is on is not seen.
+        assert_eq!(shown[5], "7a7c82 3fb950");
+        // What is hidden stays so.
+        let snap = eng.snapshot(false, true);
+        assert!(snap.cells[2].selected && snap.cells[2].ch == ' ');
+        assert_eq!(eng.selected_text().unwrap_or_default().trim_end(), "abcdef");
+    }
+
+    #[test]
+    fn questions_about_colors_are_answered_from_the_palette() {
+        let ask = |eng: &mut TerminalEngine, output: &str| {
+            let replies = eng.feed(output.as_bytes()).pty_writes.concat();
+            String::from_utf8(replies).unwrap().replace('\x1b', "^")
+        };
+        let all = "\x1b]10;?\x07\x1b]11;?\x07\x1b[5n\x1b]12;?\x07\x1b]4;1;?;110;?\x07";
+        let mut eng = TerminalEngine::with_defaults(20, 4);
+        assert_eq!(
+            ask(&mut eng, all),
+            "^]10;rgb:eded/eded/eeee\x07^]11;rgb:0d0d/0d0d/0d0d\x07^[0n\
+             ^]12;rgb:3d3d/8e8e/f0f0\x07^]4;1;rgb:e5e5/5454/4b4b\x07\
+             ^]4;110;rgb:8787/afaf/d7d7\x07",
+            "in the order of the questions"
+        );
+        let light = TerminalPalette {
+            background: Rgba::from_rgb(0xfa, 0xfb, 0xfc),
+            ..TerminalPalette::default()
+        };
+        eng.set_palette(light.clone());
+        assert_eq!(
+            ask(&mut eng, "\x1b]11;?\x07"),
+            "^]11;rgb:fafa/fbfb/fcfc\x07"
+        );
+
+        // A program's own colors are used, and are no colors of the theme: its
+        // black is not moved to where it can be read.
+        eng.feed(b"\x1b]4;0;#101010\x07\x1b[30mx\r");
+        assert_eq!(colors(&eng, 1), ["101010 fafbfc"]);
+        assert_eq!(
+            ask(&mut eng, "\x1b]11;#000000\x07\x1b]11;?\x07"),
+            "^]11;rgb:0000/0000/0000\x07"
+        );
+        eng.feed(b"\x1b[30mx");
+        assert_eq!(colors(&eng, 1), ["101010 000000"]);
+        assert_eq!(eng.snapshot(true, true).background, Rgba::from_rgb(0, 0, 0));
+        // The same palette again is no change. Another one is.
+        eng.set_palette(light);
+        assert_eq!(colors(&eng, 1), ["101010 000000"]);
+        eng.set_palette(TerminalPalette::default());
+        assert_eq!(colors(&eng, 1), ["7a7c82 0d0d0d"]);
     }
 
     /// Run in a release build, with nothing else going on:

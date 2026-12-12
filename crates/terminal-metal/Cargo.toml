@@ -93,6 +93,9 @@ objc2-quartz-core = { version = "0.3", features = [
     "CATransaction",
 ] }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 # Drives the real AppKit view in windows that are never shown; it needs the
 # main thread and its run loop, so it runs without the libtest harness.
 [[test]]

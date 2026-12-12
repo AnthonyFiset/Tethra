@@ -51,6 +51,7 @@ import {
   getTerminalScrollback,
   type TerminalEnginePref,
 } from "../lib/prefs";
+import { currentPalette, onPaletteChange, type TerminalPalette } from "./theme";
 import type { TerminalEngineCallbacks } from "./engine";
 
 interface NativeSessionRecord {
@@ -211,8 +212,12 @@ export interface NativeMetalSafetyPrefs {
   osc52: NativeOsc52Policy;
 }
 
+/** The colours of a terminal as the native engine takes them, "#rrggbb" each. */
+export type NativeTerminalPalette = Omit<TerminalPalette, "themeId" | "appearance">;
+
 /** What the native engine is configured with. */
-export type NativeMetalConfig = NativeTerminalConfig & NativeMetalSafetyPrefs;
+export type NativeMetalConfig = NativeTerminalConfig &
+  NativeMetalSafetyPrefs & { palette: NativeTerminalPalette };
 
 type StoredSafetyPrefs = { [K in keyof NativeMetalSafetyPrefs]?: unknown };
 
@@ -267,6 +272,9 @@ export function initNativeMetalSupport(): Promise<boolean> {
         if (ok) {
           ensureGlobalEventListener();
           ensurePortalOcclusionObserver();
+          // Open terminals are drawn in the new theme at once, and one that is
+          // being opened now starts with it.
+          onPaletteChange(() => applyNativeMetalPrefs());
         }
         return ok;
       })
@@ -340,6 +348,12 @@ export function isNativeMetalFocusedInWindow(): boolean {
   );
 }
 
+/** `palette` as the native engine takes it. */
+export function nativePalette(palette: TerminalPalette): NativeTerminalPalette {
+  const { themeId: _themeId, appearance: _appearance, ...colours } = palette;
+  return colours;
+}
+
 export function currentNativeTerminalConfig(): NativeMetalConfig {
   const family = getTerminalFontFamily().replace(/\s+Variable$/i, "").trim();
   return {
@@ -351,6 +365,7 @@ export function currentNativeTerminalConfig(): NativeMetalConfig {
     cursorBlink: getTerminalCursorBlink(),
     scrollback: getTerminalScrollback(),
     copyOnSelect: getTerminalCopyOnSelect(),
+    palette: nativePalette(currentPalette()),
   };
 }
 

@@ -1138,6 +1138,81 @@ mod tests {
         assert!(kept.is_some() && r.glyph_buf == kept);
     }
 
+    /// Run in a release build, with nothing else going on:
+    /// `cargo test --release -p terminal-metal --lib -- --ignored --nocapture what_a_frame_costs`
+    #[test]
+    #[ignore = "measures time, and only a release build's is worth anything"]
+    fn what_a_frame_costs() {
+        const COLS: usize = 200;
+        const ROWS: usize = 60;
+        const FRAMES: usize = 600;
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let (w, h) = (3100, 2100);
+        let target = offscreen_texture(&r, w, h);
+
+        let mut build = Vec::new();
+        let mut gradient = Vec::new();
+        for n in 0..20_000 {
+            for word in ["error", "src/main.rs", "expected", "found"] {
+                let colour = 16 + n % 200;
+                build.extend_from_slice(
+                    format!(
+                        "\x1b[1;31m{word}\x1b[0m \x1b[38;5;{colour}m{n}\x1b[39m \x1b[2mnote\x1b[22m \x1b[4;44;37mfile\x1b[0m "
+                    )
+                    .as_bytes(),
+                );
+            }
+            build.extend_from_slice(b"\r\n");
+        }
+        for n in 0..6_000 {
+            for col in 0..COLS {
+                let (red, green) = (n * 7 % 256, col * 255 / COLS);
+                gradient.extend_from_slice(format!("\x1b[38;2;{red};{green};90ma").as_bytes());
+            }
+        }
+        for (name, output) in [("build log", build), ("24-bit colours", gradient)] {
+            let mut engine = TerminalEngine::new(COLS, ROWS, 10_000);
+            let mut draw = |engine: &TerminalEngine, took: &mut Vec<Duration>| {
+                let start = Instant::now();
+                let frame = engine.snapshot(true, true);
+                let cmd = r.encode(&target, &frame, w, h).expect("encode");
+                took.push(start.elapsed());
+                cmd.commit();
+                cmd.waitUntilCompleted();
+            };
+            let show = |what: &str, mut took: Vec<Duration>| {
+                // Glyphs are drawn for the first time in the first frames.
+                took.drain(..10);
+                took.sort_unstable();
+                let ms = |at: usize| took[at].as_secs_f64() * 1e3;
+                println!(
+                    "{name}, {what}: one in ten below {:.3} ms, half below {:.3} ms, \
+                     99 of 100 below {:.2} ms, the longest {:.2} ms",
+                    ms(took.len() / 10),
+                    ms(took.len() / 2),
+                    ms(took.len() * 99 / 100),
+                    ms(took.len() - 1),
+                );
+            };
+
+            let mut flood = Vec::new();
+            for read in output.chunks(output.len() / FRAMES) {
+                engine.feed(read);
+                draw(&engine, &mut flood);
+            }
+            show("a frame in a flood", flood);
+
+            let mut scroll = Vec::new();
+            for _ in 0..FRAMES {
+                engine.scroll_display(3);
+                draw(&engine, &mut scroll);
+            }
+            show("a frame while scrolling", scroll);
+        }
+    }
+
     fn cell(col: u16, row: u16, ch: char, fg: Rgba, bg: Rgba) -> RenderCell {
         RenderCell {
             col,

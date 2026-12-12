@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::clipboard::{Clipboard, ClipboardNotice};
 use crate::geometry::TerminalRect;
 use crate::paste::{PasteOutcome, PasteReason};
+use crate::theme::NativePalette;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +25,10 @@ pub struct NativeTerminalConfig {
     pub confirm_multiline_paste: bool,
     #[serde(default = "osc52_write")]
     pub osc52: String,
+    /// The colors to draw in. Without them, or where they cannot be read, a
+    /// terminal keeps those it has: the default theme's when it is new.
+    #[serde(default)]
+    pub palette: Option<NativePalette>,
 }
 
 fn enabled() -> bool {
@@ -46,6 +51,7 @@ impl Default for NativeTerminalConfig {
             copy_on_select: false,
             confirm_multiline_paste: true,
             osc52: osc52_write(),
+            palette: None,
         }
     }
 }
@@ -175,7 +181,9 @@ impl NativeTerminalManager {
 
     pub fn focus(&self, _session_id: Uuid) {}
 
-    pub fn update_config(&self, _config: NativeTerminalConfig) {}
+    pub fn update_config(&self, _config: NativeTerminalConfig) -> Result<(), String> {
+        Ok(())
+    }
 
     pub fn paste_text(
         &self,

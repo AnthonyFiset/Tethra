@@ -41,6 +41,5 @@ test("with the prompt box on the row says what to turn off", () => {
 
 test("where the native engine can be chosen, the row says what it lacks", () => {
   const detail = engineText("auto", false, true)?.detail ?? "";
-  assert.match(detail, /colors of Tethra Dark/);
   assert.match(detail, /input methods/);
 });

@@ -32,7 +32,7 @@ mod probe {
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use ssh_client_core::terminal::ShellMark;
     use terminal_metal::{
-        Clipboard, ClipboardNotice, NativeTerminalAction, NativeTerminalConfig,
+        Clipboard, ClipboardNotice, NativePalette, NativeTerminalAction, NativeTerminalConfig,
         NativeTerminalEvent, NativeTerminalManager, PasteOutcome, PasteReason, TerminalRect,
     };
     use uuid::Uuid;
@@ -303,6 +303,13 @@ mod probe {
         out
     }
 
+    /// The colors of Tethra Dark as the app sends them.
+    fn dark() -> NativePalette {
+        let recorded: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/text_colors.json")).expect("the colors");
+        serde_json::from_value(recorded["themes"][0]["palette"].clone()).expect("a palette")
+    }
+
     /// A clipboard that lives in this process: the user's clipboard is
     /// neither read nor changed by a check.
     #[derive(Default)]
@@ -463,10 +470,12 @@ mod probe {
         }
 
         fn set_osc52(&self, osc52: &str) {
-            self.manager.update_config(NativeTerminalConfig {
-                osc52: osc52.to_string(),
-                ..NativeTerminalConfig::default()
-            });
+            self.manager
+                .update_config(NativeTerminalConfig {
+                    osc52: osc52.to_string(),
+                    ..NativeTerminalConfig::default()
+                })
+                .expect("settings");
         }
 
         fn session(&self) -> Uuid {
@@ -1079,10 +1088,12 @@ mod probe {
             self.manager.fail_next_frames(id, 3);
             let manager = Arc::clone(&self.manager);
             std::thread::spawn(move || {
-                manager.update_config(NativeTerminalConfig {
-                    font_size: 15.0,
-                    ..NativeTerminalConfig::default()
-                });
+                manager
+                    .update_config(NativeTerminalConfig {
+                        font_size: 15.0,
+                        ..NativeTerminalConfig::default()
+                    })
+                    .expect("settings");
             })
             .join()
             .unwrap();
@@ -1097,7 +1108,9 @@ mod probe {
 
             let _ = self.take_resizes();
             self.manager.dispose_session(id);
-            self.manager.update_config(NativeTerminalConfig::default());
+            self.manager
+                .update_config(NativeTerminalConfig::default())
+                .expect("settings");
             pump();
         }
 
@@ -1141,10 +1154,12 @@ mod probe {
             // block; the new cell size changes the grid, which emits Resize.
             let manager = Arc::clone(&self.manager);
             std::thread::spawn(move || {
-                manager.update_config(NativeTerminalConfig {
-                    font_size: 18.0,
-                    ..NativeTerminalConfig::default()
-                });
+                manager
+                    .update_config(NativeTerminalConfig {
+                        font_size: 18.0,
+                        ..NativeTerminalConfig::default()
+                    })
+                    .expect("settings");
             })
             .join()
             .unwrap();
@@ -1192,7 +1207,9 @@ mod probe {
                 format!("set_frame {after:?}, Resize events {resizes:?}"),
             );
             self.manager.dispose_session(id);
-            self.manager.update_config(NativeTerminalConfig::default());
+            self.manager
+                .update_config(NativeTerminalConfig::default())
+                .expect("settings");
             pump();
         }
     }
@@ -1257,10 +1274,12 @@ mod probe {
 
             // With the question switched off several lines go out unasked,
             // but not text that control codes were taken out of.
-            desk.manager.update_config(NativeTerminalConfig {
-                confirm_multiline_paste: false,
-                ..NativeTerminalConfig::default()
-            });
+            desk.manager
+                .update_config(NativeTerminalConfig {
+                    confirm_multiline_paste: false,
+                    ..NativeTerminalConfig::default()
+                })
+                .expect("settings");
             let unasked = desk.manager.paste_text(id, two_lines, &[]);
             let written = desk.take_input();
             let still_held = desk.manager.paste_text(id, "id\x03\nwhoami\n", &[]);
@@ -1283,7 +1302,9 @@ mod probe {
                      control code -> {still_held:?}, written {nothing:?}"
                 ),
             );
-            desk.manager.update_config(NativeTerminalConfig::default());
+            desk.manager
+                .update_config(NativeTerminalConfig::default())
+                .expect("settings");
 
             // A program that asked for bracketed paste itself gets the block
             // unasked. It travels as one message, so nothing that is typed
@@ -2308,6 +2329,91 @@ mod probe {
             pump();
         }
 
+        /// A theme reaches every terminal there is, whether or not it has a
+        /// view, and those that are made later.
+        fn palette(&mut self) {
+            const ASK: &[u8] = b"\x1b]11;?\x07";
+            let background = |color: &str| {
+                let mut palette = dark();
+                palette.background = color.to_string();
+                NativeTerminalConfig {
+                    palette: Some(palette),
+                    ..NativeTerminalConfig::default()
+                }
+            };
+            let desk = Desk::new();
+            let says = |id: Uuid| {
+                desk.manager.feed_output(id, ASK);
+                String::from_utf8_lossy(&desk.take_replies().concat())
+                    .trim_start_matches("\x1b]11;rgb:")
+                    .trim_end_matches('\x07')
+                    .to_string()
+            };
+            let (shown, unseen) = (Uuid::now_v7(), Uuid::now_v7());
+            for id in [shown, unseen] {
+                desk.manager
+                    .create_session(id, 80, 24, background("#fafafa"));
+            }
+            let pane = rect(0.0, 0.0, 400.0, 300.0);
+            let attached = desk
+                .manager
+                .attach_to_window(shown, self.window, pane, true);
+            let opened = [says(shown), says(unseen)];
+            self.check(
+                "palette/opened-with",
+                attached.is_ok() && opened == ["fafa/fafa/fafa", "fafa/fafa/fafa"],
+                format!("opened with #fafafa, programs are told {opened:?}"),
+            );
+
+            // A program's own color goes when the theme does, and stays when
+            // another setting changes.
+            desk.manager.feed_output(shown, b"\x1b]11;#123456\x07");
+            let told = desk.manager.update_config(NativeTerminalConfig {
+                font_size: 15.0,
+                ..background("#fafafa")
+            });
+            let kept = says(shown);
+            let changed = desk.manager.update_config(background("#223344"));
+            let now = [says(shown), says(unseen)];
+            self.check(
+                "palette/changed",
+                told.is_ok()
+                    && changed.is_ok()
+                    && kept == "1212/3434/5656"
+                    && now == ["2222/3333/4444", "2222/3333/4444"],
+                format!("a color of its own: {kept}; after a change to #223344: {now:?}"),
+            );
+
+            let refused = desk.manager.update_config(NativeTerminalConfig {
+                osc52: "off".to_string(),
+                ..background("url(x)")
+            });
+            let late = Uuid::now_v7();
+            // It was asked for before the theme changed.
+            desk.manager
+                .create_session(late, 80, 24, background("#fafafa"));
+            let after = [says(shown), says(late)];
+            self.check(
+                "palette/refused",
+                refused.is_err() && after == ["2222/3333/4444", "2222/3333/4444"],
+                format!("a color that is none: {refused:?}; then {after:?}"),
+            );
+
+            let odd = Desk::new();
+            let id = Uuid::now_v7();
+            odd.manager.create_session(id, 80, 24, background("red"));
+            odd.manager.feed_output(id, ASK);
+            let replies = odd.take_replies();
+            self.check(
+                "palette/opened-with-none",
+                replies == [b"\x1b]11;rgb:0d0d/0d0d/0d0d\x07".to_vec()],
+                "a terminal opens also when its colors cannot be read".to_string(),
+            );
+            desk.manager.dispose_all();
+            odd.manager.dispose_all();
+            pump();
+        }
+
         /// Chooses Paste in the context menu of the view added last.
         fn menu_paste(&self) {
             let (view, nobody) = (self.last_view(), std::ptr::null_mut::<AnyObject>());
@@ -2382,6 +2488,10 @@ mod probe {
         }
         if selected("osc52") {
             probe.osc52();
+            groups += 1;
+        }
+        if selected("palette") {
+            probe.palette();
             groups += 1;
         }
         if selected("keyboard") {

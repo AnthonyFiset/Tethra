@@ -34,6 +34,7 @@ use crate::clipboard::{
 use crate::geometry::TerminalRect;
 use crate::panic_guard::contained;
 use crate::paste::{PasteOutcome, PasteReason};
+use crate::theme::NativePalette;
 use crate::view::{SessionShared, SystemClipboard, TethraMetalTerminalView};
 use crate::vt::{ClipboardRead, CursorStylePref, TerminalEngine, VtFeedOutcome};
 
@@ -58,6 +59,10 @@ pub struct NativeTerminalConfig {
     /// value.
     #[serde(default = "osc52_write")]
     pub osc52: String,
+    /// The colors to draw in. Without them, or where they cannot be read, a
+    /// terminal keeps those it has: the default theme's when it is new.
+    #[serde(default)]
+    pub palette: Option<NativePalette>,
 }
 
 fn enabled() -> bool {
@@ -80,6 +85,7 @@ impl Default for NativeTerminalConfig {
             copy_on_select: false,
             confirm_multiline_paste: true,
             osc52: osc52_write(),
+            palette: None,
         }
     }
 }
@@ -393,6 +399,7 @@ impl NativeTerminalManager {
         let config = self.config.lock().clone().unwrap_or(config);
         if let Some(existing) = sessions.get(&session_id) {
             existing.set_osc52_policy(Osc52Policy::from_pref(&config.osc52));
+            set_palette(&mut existing.engine.lock(), &config);
             *existing.config.lock() = config;
             return;
         }
@@ -410,6 +417,7 @@ impl NativeTerminalManager {
         let mut engine = TerminalEngine::new(cols, rows, config.scrollback);
         engine.set_cursor_style(CursorStylePref::from_str_pref(&config.cursor_style));
         engine.set_osc52_policy(Osc52Policy::from_pref(&config.osc52));
+        set_palette(&mut engine, &config);
         Arc::new(SessionShared {
             session_id,
             engine: Mutex::new(engine),
@@ -685,14 +693,20 @@ impl NativeTerminalManager {
     }
 
     /// Takes the settings as they are now, for the terminals there are and
-    /// for every one that is made after this.
-    pub fn update_config(&self, config: NativeTerminalConfig) {
+    /// for every one that is made after this. Settings with a palette that
+    /// cannot be read are refused, and nothing changes.
+    pub fn update_config(&self, config: NativeTerminalConfig) -> Result<(), String> {
+        let palette = config.palette.as_ref().map(NativePalette::resolve);
+        let palette = palette.transpose()?;
         *self.config.lock() = Some(config.clone());
         let sessions: Vec<Arc<SessionShared>> = self.sessions.lock().values().cloned().collect();
         let osc52 = Osc52Policy::from_pref(&config.osc52);
         for s in sessions {
             // The clipboard setting holds from the next byte of output on.
             s.set_osc52_policy(osc52);
+            if let Some(palette) = &palette {
+                s.engine.lock().set_palette(palette.clone());
+            }
             *s.config.lock() = config.clone();
         }
         on_main_async("apply config", move |_mtm| {
@@ -707,6 +721,7 @@ impl NativeTerminalManager {
                 contained("apply config to one view", (), || v.apply_config(&config));
             }
         });
+        Ok(())
     }
 
     /// Pastes `text`, or what is on the clipboard when `text` is empty.
@@ -826,6 +841,16 @@ impl NativeTerminalManager {
                 entry.view.removeFromSuperview();
             }
         });
+    }
+}
+
+/// Gives `engine` the colors of `config`. A terminal is opened whatever its
+/// colors are: ones that cannot be read are left out.
+fn set_palette(engine: &mut TerminalEngine, config: &NativeTerminalConfig) {
+    match config.palette.as_ref().map(NativePalette::resolve) {
+        Some(Ok(palette)) => engine.set_palette(palette),
+        Some(Err(error)) => tracing::warn!(%error, "a terminal keeps the colors it has"),
+        None => {}
     }
 }
 
@@ -1162,7 +1187,9 @@ mod tests {
 
         // The next terminal is asked for, and its host takes its time.
         let when_asked = settings("readWrite", 13.0);
-        manager.update_config(settings("off", 15.0));
+        manager
+            .update_config(settings("off", 15.0))
+            .expect("settings");
         manager.create_session(connecting, 80, 24, when_asked);
         for id in [open, connecting] {
             assert_eq!(settings_of(id), (Osc52Policy::Off, 15.0), "{id}");
