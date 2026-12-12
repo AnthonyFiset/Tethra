@@ -250,6 +250,22 @@ async fn mux_marks_arrive_and_tmux_stays_invisible() {
     assert!(status.contains("off"), "tmux status bar on: {status}");
     let passthrough = env.exec("tmux -L tethra show -g allow-passthrough").await;
     assert!(passthrough.contains("on"), "passthrough off: {passthrough}");
+    // Invisible to the keyboard too: no prefix key, so Ctrl-b reaches the
+    // program. And silence is not a bell.
+    let prefix = env.exec("tmux -L tethra show -g prefix").await;
+    assert!(prefix.contains("None"), "tmux takes a key: {prefix}");
+    let silence = env.exec("tmux -L tethra show -g silence-action").await;
+    assert!(silence.contains("none"), "silence rings: {silence}");
+
+    // The tab is UTF-8 even where the login has no locale: a tmux client
+    // that is not prints `_` for the last letter.
+    pty.run("printf 'caf\\303\\251-%s\\n' $((40+3))", "-43")
+        .await;
+    assert!(
+        String::from_utf8_lossy(&pty.raw).contains("caf\u{e9}-43"),
+        "the tab is not UTF-8:\n{}",
+        pty.all
+    );
 
     pty.close().await;
     env.exec(&format!("tmux -L tethra kill-session -t {name} || true"))
