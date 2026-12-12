@@ -398,7 +398,6 @@ builtin unset __tethra_token
 __tethra_c_able() {
   builtin setopt local_options extended_glob
   local name known
-  local does='(expand-or-complete|complete-word|menu-complete|menu-expand-or-complete|expand-or-complete-prefix)'
   REPLY=
   [[ -n $__tethra_op_token && $ZSH_VERSION == (5.<9->|<6->.<->)* ]] || return
   known="${#widgets} ${widgets[expand-or-complete]-} ${+functions[_main_complete]}"
@@ -406,17 +405,30 @@ __tethra_c_able() {
     typeset -g __tethra_c_known=$known __tethra_c_tab=
     name=${"$(builtin bindkey '^I')"##* }
     if (( ${+functions[_main_complete]} && ! ${+functions[compadd]} )) &&
-      [[ $name != *fzf-tab* && -z ${(M)${(k)functions}:#.autocomplete*} ]]; then
-      case ${widgets[$name]-} in
-        (completion:*) __tethra_c_tab=$name ;;
-        # One of the user's that calls one of zsh's, or one around it.
-        (user:*)
-          [[ $name == ${~does} || ${functions[${widgets[$name]#user:}]-} == *${~does}* ]] &&
-            __tethra_c_tab=$name ;;
-      esac
+      [[ -z ${(M)${(k)functions}:#.autocomplete*} ]] && __tethra_c_completes "$name" 4; then
+      __tethra_c_tab=$name
     fi
   fi
   REPLY=$__tethra_c_tab
+}
+# Whether the widget $1 is one of zsh's that complete, or one of the user's
+# that calls such a one. Plugins put theirs around those of others, so $2
+# more are looked through on the way there.
+__tethra_c_completes() {
+  local does='(expand-or-complete|complete-word|menu-complete|menu-expand-or-complete|expand-or-complete-prefix)'
+  local text word
+  [[ $1 != *fzf-tab* ]] || return 1
+  case ${widgets[$1]-} in
+    (completion:*) return 0 ;;
+    (user:*)
+      text=${functions[${widgets[$1]#user:}]-}
+      [[ $1 == ${~does} || $text == *${~does}* ]] && return 0
+      (( $2 )) || return 1
+      for word in ${(u)${(z)text}}; do
+        (( ${+widgets[$word]} )) && [[ $word != "$1" ]] && __tethra_c_completes "$word" $(( $2 - 1 )) && return 0
+      done ;;
+  esac
+  return 1
 }
 
 # What follows ESC [ 7701 ~, up to the BEL, in REPLY. All of it is taken from

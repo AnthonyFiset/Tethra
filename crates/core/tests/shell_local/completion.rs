@@ -259,6 +259,67 @@ fn a_prompt_says_whether_it_can_be_asked() {
     }
 }
 
+/// Plugins put their widgets around those of others, some around all there are
+/// and as late as the first prompt. What is behind them completes all the same.
+#[test]
+fn widgets_around_widgets_can_be_asked() {
+    const RC: &str = r#"
+autoload -Uz compinit add-zsh-hook && compinit -u -D
+bindkey '^Xk' kill-buffer
+special() { if [[ $LBUFFER == *'**' ]]; then LBUFFER+=x; else zle ${before:-expand-or-complete}; fi }
+zle -N special && bindkey '^I' special
+call() { zle "$1" -- "${@:2}" }
+around() {
+  add-zsh-hook -d precmd around
+  zle -N first-special special
+  around_special() { call first-special $@ } && zle -N special around_special
+}
+add-zsh-hook precmd around
+"#;
+    let Some(mut lab) = open(Place::Direct, RC) else {
+        return;
+    };
+    for name in ["one", "only"] {
+        fs::write(lab.home().join(name), "").expect("a file");
+    }
+    lab.run_line("true");
+    let last = reports(&mut lab, 0).pop().expect("a report");
+    assert!(last.ends_with(";c=1"), "{last}");
+    lab.type_keys(b"cat on");
+    assert_eq!(names(&ask(&mut lab, "m")), ["one", "only"]);
+    assert_eq!(ask(&mut lab, "p;2").line, "cat only ");
+}
+
+/// The hook on a host is the same without its comments.
+#[test]
+fn the_shell_of_a_host_can_be_asked() {
+    if !version().is_some_and(|version| is_vouched_for(&version)) {
+        return;
+    }
+    for place in Place::ALL {
+        let Some(mut lab) = Lab::open(Setup {
+            secret: SECRET,
+            rc: RC,
+            ..Setup::ssh(Shell::Zsh, place)
+        }) else {
+            continue;
+        };
+        hostile_files(&lab);
+        type_line(&mut lab, "cat hostile/a");
+        let answer = ask(&mut lab, "m");
+        let mut listed = names(&answer);
+        listed.sort_unstable();
+        assert_eq!(
+            listed,
+            ["a b", "a\"b", "a'b", "a;b|c&d", "a\\b"],
+            "{place:?}"
+        );
+        let number = names(&answer).iter().position(|name| *name == "a'b");
+        let choice = format!("p;{}", number.expect("the name") + 1);
+        assert_eq!(ask(&mut lab, &choice).line, "cat hostile/a\\'b ");
+    }
+}
+
 /// A shell without a key says nothing of it and has no such key sequence.
 #[test]
 fn a_shell_without_a_key_cannot_be_asked() {
