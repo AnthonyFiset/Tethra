@@ -11,4 +11,7 @@ environment. Prompts in these files spell `rig` out instead of asking the
 shell (`%n`, `%m`, `\u`, `\h`): zsh and bash read the login name, and bash the
 host name, from the system, not from the environment.
 
+A bash of the app is a login shell, so a fixture for it needs a
+`.bash_profile`.
+
 Record with `node scripts/replay.mjs capture <scenario>`.

@@ -24,6 +24,36 @@ const KEY_ID = "AK" + "IA" + "ABCDEFGHIJKLMNOP";
 const HOST_TOKEN = "gh" + "p_" + "a1B2".repeat(9);
 const PEM = "-----BEGIN OPENSSH PRIV" + "ATE KEY-----";
 
+test("a recipe can paste, resize, come back and flood, and says so when it is told half of it", () => {
+  const [paste, resize, back, after, flood] = expandRecipe([
+    { paste: "a\nb", send: "a\rb", asks: true },
+    { resize: [60, 20] },
+    { reattach: true },
+    { type: "x" },
+    { pty: "go\r", flood: 9 },
+  ]);
+  assert.deepEqual([paste.paste, paste.asks, Buffer.from(paste.sent, "base64").toString(), paste.box], ["a\nb", true, "a\rb", null]);
+  assert.deepEqual([resize.resize, resize.sent], [[60, 20], ""]);
+  assert.deepEqual([back.reattach, after.box], [true, null], "the box is not known to show the line before the next prompt");
+  assert.equal(flood.flood, 9);
+  for (const item of [{ paste: "a" }, { paste: "", send: "" }, { resize: [60] }, { reattach: false }, { pty: "q", flood: 1 }, { type: "a", flood: 2 }]) {
+    assert.throws(() => expandRecipe([item]), /^Error: recipe: /, JSON.stringify(item));
+  }
+});
+
+test("the scrub keeps the length that a mark gives of its text right, and leaves a wrong one wrong", () => {
+  const key = `k=${TEST_MARK_KEY}`;
+  const mark = (content: string, count = content.length) =>
+    `\x1b]133;G;${key};n=${String(count).padStart(6, "0")};${key};${content};${key}\x07`;
+  const names = [{ what: "rig", from: "/somewhere/else/home/rig", to: "/home/rig" }];
+  const scrub = (text: string) => scrubBytes(bytes(text), names).toString("latin1");
+  const there = "main;cwd=file://rig/somewhere/else/home/rig/proj";
+  const here = "main;cwd=file://rig/home/rig/proj";
+  assert.equal(scrub(`a${mark(there)}b${mark(there)}`), `a${mark(here)}b${mark(here)}`);
+  assert.equal(scrub(mark(there, 7)), mark(here, 7), "a hook that counts wrong is still seen to");
+  assert.equal(scrub(mark("main;cwd=file://rig/srv")), mark("main;cwd=file://rig/srv"));
+});
+
 describe("the leak list", () => {
   test("what the rig writes is clean", () => {
     const session =
@@ -449,7 +479,8 @@ describe("node scripts/replay.mjs check", () => {
     // One made with the hooks the source holds now has nothing to be named for.
     // Whether the committed ones are is for that flag to say, not for this
     // test: whoever changes the hooks would turn it red.
-    const hooks = execFileSync("git", ["hash-object", "crates/core/src/terminal/shell_integration.rs"], { encoding: "utf8" }).trim();
+    const ask = 'import("./scripts/replay/scenario.mjs").then((tool) => console.log(tool.hooksId()))';
+    const hooks = execFileSync(process.execPath, ["-e", ask], { encoding: "utf8" }).trim();
     const current = check(tree(t, (scenario) => (scenario.captured.integration = hooks)), "--strict-stale");
     assert.equal(current.status, 0, current.output);
     assert.doesNotMatch(current.output, /^recapture:/m);

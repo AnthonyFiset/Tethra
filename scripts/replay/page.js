@@ -13,7 +13,7 @@
 
 const input = JSON.parse(arg);
 const scenario = input.scenario;
-const limits = { ready: 20000, parse: 4000, box: 1500, quiet: 3000, still: 260, ...(input.options || {}) };
+const limits = { ready: 20000, parse: 4000, box: 1500, quiet: 3000, still: 260, flood: 60000, ...(input.options || {}) };
 
 const report = {
   name: scenario.name,
@@ -121,28 +121,29 @@ function watchTerminalWrites(term, feed) {
 
 /** Where the shell's marks landed, read by this script's own handler: the
  * reference the block chrome is compared with. */
-function watchMarks(term) {
-  const prompts = [];
-  let current = null;
+function watchMarks(term, prompts) {
+  // What runs in a tab that has come back ends in its new terminal.
+  let current = prompts[prompts.length - 1] ?? null;
   const here = () => term.registerMarker(0) || null;
   term.parser.registerOscHandler(133, (data) => {
     const kind = data.charAt(0);
     if (kind === "A") {
-      current = { a: here(), b: null, col: null, c: null, d: null, exit: null };
+      current = { a: here(), b: null, col: null, c: null, d: null, ran: false, ended: false, exit: null };
       prompts.push(current);
     } else if (kind === "B" && current) {
       current.b = here();
       current.col = term.buffer.active.cursorX;
     } else if (kind === "C" && current) {
       current.c = here();
-    } else if (kind === "D" && current && current.c && !current.d) {
+      current.ran = true;
+    } else if (kind === "D" && current && current.ran && !current.ended) {
       current.d = here();
+      current.ended = true;
       const code = Number.parseInt(data.slice(2), 10);
       current.exit = Number.isNaN(code) ? null : code;
     }
     return false;
   });
-  return prompts;
 }
 
 const lineOf = (marker) => (marker && !marker.isDisposed ? marker.line : null);
@@ -187,12 +188,22 @@ try {
   const feed = window.__tethraFeedB64;
   if (!sel || typeof feed !== "function") throw new Error("the page offers no selectors or no feed hook: not a mock UI");
 
+  // A shell of this Mac is recorded for a local tab, any other for a tab on a
+  // host: the app treats what is pasted into them differently.
+  const local = scenario.via === "direct";
   const card = await until("a host card", () => document.querySelector(sel.hostCard), limits.ready);
-  card.click();
-  const sessionId = await until("a session", () => hooks.sessions()[0], limits.ready);
-  const term = await until("the terminal of the session", () => hooks.terminal(sessionId), limits.ready);
+  if (local) (await until("the button for a local terminal", () => document.querySelector(sel.localTerminal), limits.ready)).click();
+  else card.click();
+  let sessionId = await until("a session", () => hooks.sessions()[0], limits.ready);
+  let term = await until("the terminal of the session", () => hooks.terminal(sessionId), limits.ready);
   await until("the terminal on screen", () => document.querySelector(sel.xtermScreen), limits.ready);
   await until("the input box", () => document.querySelector(sel.promptInput), limits.ready);
+  if (local) {
+    // The mock backend greets in a local tab; the recording has its own start.
+    await until("the mock backend's greeting", () => term.buffer.active.cursorX > 0, limits.ready);
+    term.reset();
+    window.__tethraFeedInto(sessionId);
+  }
   await until("the mock backend's session", () => window.__tethraLastSession && window.__tethraLastSession() === sessionId, limits.ready);
 
   // The terminal is fitted to its place more than once while the session
@@ -218,25 +229,58 @@ try {
   // own: whatever the app sets is moved by the difference, so the terminal
   // grows and shrinks as it does in the app and comes back to the size the
   // bytes were drawn for. The end of the replay checks that it did.
-  const setSize = term.resize.bind(term);
-  term.resize = (cols, rows) => {
-    setSize(Math.max(2, cols - natural.cols + scenario.cols), Math.max(1, rows - natural.rows + scenario.rows));
-    // Who fits the terminal clears the picture first and counts on the new size
-    // to draw it again; moved, the size may be the one the terminal has.
-    term.refresh(0, term.rows - 1);
+  const recorded = { cols: scenario.cols, rows: scenario.rows };
+  const holdSize = (terminal) => {
+    const setSize = terminal.resize.bind(terminal);
+    terminal.resize = (cols, rows) => {
+      setSize(Math.max(2, cols - natural.cols + recorded.cols), Math.max(1, rows - natural.rows + recorded.rows));
+      // Who fits the terminal clears the picture first and counts on the new size
+      // to draw it again; moved, the size may be the one the terminal has.
+      terminal.refresh(0, terminal.rows - 1);
+    };
+    terminal.resize(natural.cols, natural.rows);
   };
-  term.resize(natural.cols, natural.rows);
+  holdSize(term);
   report.term = { natural, cols: term.cols, rows: term.rows };
 
-  const sentToShell = watchShellInput(sessionId);
-  const feedShellOutput = watchTerminalWrites(term, feed);
-  const prompts = watchMarks(term);
+  let sentToShell = watchShellInput(sessionId);
+  let feedShellOutput = watchTerminalWrites(term, feed);
+  // The prompts of the whole recording. Those of a terminal that is gone have
+  // no place any more.
+  const prompts = [];
+  watchMarks(term, prompts);
+
+  /** The connection is lost; the app opens the tab again, with a session and a
+   * terminal of their own, and asks the host what its tmux pane is doing. */
+  async function comeBack() {
+    const lost = sessionId;
+    const last = prompts[prompts.length - 1];
+    const runs = Boolean(last && last.ran && !last.ended);
+    report.stray.push(...sentToShell());
+    window.__tethraEndSession(lost, { kind: "lost" });
+    sessionId = await until(
+      "the tab to come back",
+      () => hooks.sessions().find((id) => id !== lost && hooks.terminal(id) && window.__tethraLastSession() === id),
+      limits.ready,
+    );
+    window.__tethraSetPaneState(sessionId, {
+      state: runs ? "running" : "prompt",
+      command: scenario.shell,
+      shellMarks: true,
+    });
+    for (const prompt of prompts) prompt.a = prompt.b = prompt.c = prompt.d = null;
+    term = hooks.terminal(sessionId);
+    holdSize(term);
+    sentToShell = watchShellInput(sessionId);
+    feedShellOutput = watchTerminalWrites(term, feed);
+    watchMarks(term, prompts);
+  }
   // Resolves when xterm has parsed everything written before this call.
-  const parsed = (what) =>
+  const parsed = (what, limit = limits.parse) =>
     new Promise((resolve, reject) => {
       const timer = setTimeout(
-        () => reject(new Error(`${what}: the terminal did not finish parsing within ${limits.parse} ms`)),
-        limits.parse,
+        () => reject(new Error(`${what}: the terminal did not finish parsing within ${limit} ms`)),
+        limit,
       );
       term.write("", () => {
         clearTimeout(timer);
@@ -319,8 +363,8 @@ try {
         col: p.col,
         c: lineOf(p.c),
         d: lineOf(p.d),
-        ran: Boolean(p.c),
-        ended: Boolean(p.d),
+        ran: p.ran,
+        ended: p.ended,
         exit: p.exit,
       })),
     };
@@ -390,7 +434,7 @@ try {
   let readyLimit = limits.box;
   async function boxReady() {
     const prompt = prompts[prompts.length - 1];
-    if (!prompt || prompt.c) return;
+    if (!prompt || prompt.ran) return;
     const deadline = performance.now() + readyLimit;
     while (box() && box().readOnly) {
       if (performance.now() >= deadline) {
@@ -399,6 +443,81 @@ try {
       }
       await beat();
     }
+  }
+
+  /** Pastes as the system does, where the keyboard is, and says yes when the
+   * app asks. Nothing may be sent before that. */
+  async function paste(step, record) {
+    await boxReady();
+    const data = new DataTransfer();
+    data.setData("text/plain", step.paste);
+    const focused = document.activeElement;
+    const target = focused && focused !== document.body ? focused : box();
+    report.stray.push(...sentToShell());
+    target.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    let sent = "";
+    const deadline = performance.now() + limits.quiet;
+    const asks = () => document.querySelector(sel.dialog);
+    while (sent === "" && !asks() && performance.now() < deadline) {
+      await beat();
+      sent += sentToShell().join("");
+    }
+    record.asked = Boolean(asks());
+    if (record.asked) {
+      record.question = asks().textContent.slice(0, 400);
+      const yes = () => {
+        const buttons = [...(asks()?.querySelectorAll("button") ?? [])];
+        return buttons.find((button) => /^Paste/.test(button.textContent.trim()));
+      };
+      // A yes only counts once the question has been on show for a moment.
+      await pause(600);
+      record.sentUnasked = btoa(sent + sentToShell().join(""));
+      if (yes()) yes().click();
+      await until("the question to go", () => !asks(), limits.quiet);
+    }
+    // A long text goes out in pieces.
+    for (let still = 0; still < 3; still += 1) {
+      await pause(30);
+      const more = sentToShell().join("");
+      if (more !== "") still = -1;
+      sent += more;
+    }
+    record.sent = btoa(sent);
+  }
+
+  /** Feeds a program's output over and over, as fast as the page takes it, and
+   * presses a key all the while. Notes how long each press took to reach the
+   * shell, from the moment it was due. */
+  async function flood(step, record) {
+    record.answers = [];
+    let feeding = true;
+    const presses = (async () => {
+      do {
+        const due = performance.now() + 100;
+        await pause(100);
+        const focused = document.activeElement;
+        const target = focused && focused !== document.body ? focused : box();
+        sentToShell();
+        const key = { key: "c", code: "KeyC", keyCode: 67, ctrlKey: true, bubbles: true, cancelable: true };
+        target.dispatchEvent(new KeyboardEvent("keydown", key));
+        await pause(0);
+        const sent = sentToShell().join("");
+        record.answers.push({ ms: Math.round(performance.now() - due), sent: btoa(sent) });
+      } while (feeding);
+    })();
+    // One piece per task, as the events of the app arrive.
+    for (let turn = 1; turn < step.flood; turn += 1) {
+      feedShellOutput(step.out);
+      await new Promise((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = resolve;
+        channel.port2.postMessage(0);
+      });
+    }
+    feedShellOutput(step.out);
+    await parsed(`step ${record.step} (${step.label})`, limits.flood);
+    feeding = false;
+    await presses;
   }
 
   let boxLimit = limits.box;
@@ -433,10 +552,17 @@ try {
       }
     }
 
-    if (step.out) feedShellOutput(step.out);
+    if (step.paste) await paste(step, record);
+    if (step.resize) {
+      [recorded.cols, recorded.rows] = step.resize;
+      term.resize(natural.cols, natural.rows);
+    }
+    if (step.reattach) await comeBack();
+    if (step.flood) await flood(step, record);
+    else if (step.out) feedShellOutput(step.out);
     await parsed(`step ${index} (${step.label})`);
 
-    if (step.key && typeof step.box === "string" && !record.noBox) {
+    if ((step.key || step.paste) && typeof step.box === "string" && !record.noBox) {
       const deadline = performance.now() + boxLimit;
       let value = box() ? box().value : null;
       while (value !== step.box && performance.now() < deadline) {
@@ -467,11 +593,11 @@ try {
   report.snaps.push({ ...snapshot("end", scenario.steps.length - 1, "end"), settled });
   report.stray.push(...sentToShell());
 
-  if (term.cols !== scenario.cols || term.rows !== scenario.rows) {
+  if (term.cols !== recorded.cols || term.rows !== recorded.rows) {
     // The usual reason: there is no input box beside a full-screen program, and
     // the terminal has its rows.
     const why = term.buffer.active.type === "alternate" ? ", and it is still in the alternate screen" : "";
-    throw new Error(`the terminal changed size during the replay: ${term.cols}x${term.rows}, recorded at ${scenario.cols}x${scenario.rows}${why}`);
+    throw new Error(`the terminal changed size during the replay: ${term.cols}x${term.rows}, recorded at ${recorded.cols}x${recorded.rows}${why}`);
   }
 } catch (error) {
   report.error = String(error && error.message ? error.message : error);

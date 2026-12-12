@@ -27,7 +27,7 @@
 //   expect.screen      for the check "screen-text": {"snap": <a look's name>}
 //                      with "row" and "text", "includes" or "excludes"
 // Written by the recording: markKey, captured (shell and tmux versions, the
-// blob id of the hook source), scrub (the stamp), events, steps.
+// id of the hook sources), scrub (the stamp), events, steps.
 //
 // Bytes that were recorded elsewhere come without a recipe: the person writes
 // the steps as well, each with "label" and "out" (base64), and where a key was
@@ -35,7 +35,7 @@
 // `node scripts/replay.mjs scrub <file>` writes the rest.
 
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,7 +43,13 @@ export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 export const REPLAY_DIR = path.join(REPO, "apps", "ui", "tests", "replay");
 export const SCENARIO_DIR = path.join(REPLAY_DIR, "scenarios");
 export const FIXTURE_DIR = path.join(REPLAY_DIR, "fixtures");
-export const HOOKS_SOURCE = "crates/core/src/terminal/shell_integration.rs";
+// What decides the bytes a hooked shell sends: the hooks, and the code that
+// starts a shell with them, here and on a host.
+const HOOKS_SOURCES = [
+  "crates/core/src/terminal/hooks",
+  "crates/core/src/terminal/shell_integration.rs",
+  "crates/core/src/terminal/shell_startup.rs",
+];
 
 export const FORMAT = 1;
 
@@ -66,6 +72,30 @@ export function workDir() {
 export function replayDirs(root) {
   const base = root ? path.resolve(root) : REPLAY_DIR;
   return { base, scenarios: path.join(base, "scenarios"), fixtures: path.join(base, "fixtures") };
+}
+
+/** Every file below a directory that a commit could hold, links included. */
+export function filesUnder(dir) {
+  const found = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...filesUnder(full));
+    else if ((entry.isFile() || entry.isSymbolicLink()) && entry.name !== ".DS_Store") found.push(full);
+  }
+  return found.sort();
+}
+
+/** One id for the hook sources as they are on disk. */
+export function hooksId() {
+  const hash = createHash("sha1");
+  for (const source of HOOKS_SOURCES) {
+    const full = path.join(REPO, source);
+    for (const file of lstatSync(full).isDirectory() ? filesUnder(full) : [full]) {
+      const bytes = readFileSync(file);
+      hash.update(`${path.relative(REPO, file)} ${bytes.length}\n`).update(bytes);
+    }
+  }
+  return hash.digest("hex");
 }
 
 export function listScenarioFiles(dir = SCENARIO_DIR) {
@@ -163,7 +193,16 @@ function waitOf(item, defaults) {
 
 // What an item of a recipe does, one thing each, with the fields that only
 // this kind of item has; and the fields any item may carry.
-const ITEM_KINDS = { type: [], local: [], enter: ["shift", "send"], key: ["ctrl", "alt", "shift", "send"], pty: [] };
+const ITEM_KINDS = {
+  type: [],
+  local: [],
+  enter: ["shift", "send"],
+  key: ["ctrl", "alt", "shift", "send"],
+  pty: ["flood"],
+  paste: ["send", "asks"],
+  resize: [],
+  reattach: [],
+};
 const ITEM_FIELDS = ["snap", "label", "box", "action", "until", "quiet", "first", "max", "pause"];
 
 /** Refuses an item of which a part would be left out of the recording unsaid. */
@@ -180,6 +219,14 @@ function checkItem(item) {
   const known = [...kinds, ...(ITEM_KINDS[kinds[0]] ?? []), ...ITEM_FIELDS];
   const strange = fields.filter((field) => !known.includes(field));
   if (strange.length > 0) throw new Error(`recipe: item ${said}: unknown field ${strange.map((field) => `"${field}"`).join(", ")}`);
+  if ("flood" in item && !(Number.isInteger(item.flood) && item.flood > 1)) throw new Error(`recipe: item ${said}: "flood" must be a whole number above 1`);
+  if ("resize" in item && !(Array.isArray(item.resize) && item.resize.length === 2 && item.resize.every((size) => Number.isInteger(size) && size > 1))) {
+    throw new Error(`recipe: item ${said}: "resize" must be [columns, rows]`);
+  }
+  if ("paste" in item && !(item.paste && typeof item.paste === "string" && item.send && typeof item.send === "string")) {
+    throw new Error(`recipe: item ${said}: a paste needs its text and, as "send", what the shell gets`);
+  }
+  if ("reattach" in item && item.reattach !== true) throw new Error(`recipe: item ${said}: "reattach" can only be true`);
   if (item.type === "" || item.local === "") throw new Error(`recipe: item ${said} types nothing`);
 }
 
@@ -195,7 +242,17 @@ function checkItem(item) {
  *   {"local": "/clear"}          typed in the box, nothing may reach the shell
  *   {"pty": "q"}                 bytes for the shell with no key press in the box (typing
  *                                into a full-screen program)
+ *   {"paste": "a\nb", "send": "..."}  pasted into the input box, or into the
+ *                                terminal while a program runs; "send" is what
+ *                                the shell must get, "asks": true when the app
+ *                                has to ask first (the replay says yes)
+ *   {"resize": [60, 20]}         the terminal gets another size, in columns and rows
+ *   {"reattach": true}           the connection is lost and the tab comes back to
+ *                                its tmux session (via "tmux" only)
  *   {"snap": "after ls"}         a point where the UI is inspected
+ * A "pty" item with "flood": N has its recorded output fed N times as fast as
+ * the page takes it, while keys are pressed; it must be output alone, without
+ * a mark in it.
  * Any item may carry "snap", "label", "box" (the text the input box must show
  * afterwards; null for "not checked"), and wait settings "quiet", "first",
  * "max", "pause" in milliseconds.
@@ -212,6 +269,10 @@ export function expandRecipe(recipe) {
       key: step.key ?? null,
       sent: b64(step.send ?? ""),
       ...(step.local ? { local: true } : {}),
+      ...(step.paste ? { paste: step.paste, asks: step.asks } : {}),
+      ...(step.resize ? { resize: step.resize } : {}),
+      ...(step.reattach ? { reattach: true } : {}),
+      ...(step.flood ? { flood: step.flood } : {}),
       wait: step.wait ?? {},
       box: step.checkBox === false ? null : typed,
       snap: extras.snap ?? null,
@@ -276,9 +337,34 @@ export function expandRecipe(recipe) {
         {
           label: `to the shell ${JSON.stringify(item.pty.length > 40 ? `${item.pty.slice(0, 40)}...` : item.pty)}`,
           send: item.pty,
+          flood: item.flood,
           checkBox: "box" in item,
           wait: waitOf(item, { quiet: 150, first: 600, max: 6000 }),
         },
+        item,
+      );
+    } else if (typeof item.paste === "string") {
+      typed = null;
+      push(
+        {
+          label: `paste ${JSON.stringify(item.paste.length > 40 ? `${item.paste.slice(0, 40)}...` : item.paste)}`,
+          paste: item.paste,
+          asks: Boolean(item.asks),
+          send: item.send,
+          wait: waitOf(item, { quiet: 250, first: 600, max: 6000 }),
+        },
+        item,
+      );
+    } else if ("resize" in item) {
+      push(
+        { label: `resize to ${item.resize.join("x")}`, resize: item.resize, wait: waitOf(item, { quiet: 250, first: 600, max: 6000 }) },
+        item,
+      );
+    } else if ("reattach" in item) {
+      // Where the line being typed begins is known again from the next prompt on.
+      typed = null;
+      push(
+        { label: "the tab comes back", reattach: true, wait: waitOf(item, { quiet: 500, first: 5000, max: 15000 }) },
         item,
       );
     } else if ("snap" in item || "action" in item || "pause" in item) {

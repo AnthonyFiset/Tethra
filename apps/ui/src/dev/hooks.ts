@@ -26,6 +26,13 @@ export interface ReplayBlock {
   endLine: number;
   commandText: string;
   exitCode: number | null;
+  /** The shell proved who it is. */
+  verified: boolean;
+  /** Where the command ran. */
+  cwd: string | null;
+  branch: string | null;
+  /** The command can be put at the prompt again. */
+  rerun: boolean;
 }
 
 /** What the harness reads of one session at one moment. */
@@ -86,6 +93,10 @@ function readState(sessionId: string): ReplayState | null {
       endLine: block.endLine,
       commandText: block.commandText,
       exitCode: block.exitCode,
+      verified: block.verified,
+      cwd: block.meta.cwd ?? null,
+      branch: block.meta.gitBranch ?? null,
+      rerun: block.rerunBlocked === null,
     })),
     model: debugBlockState(sessionId),
   };

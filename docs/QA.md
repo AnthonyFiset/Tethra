@@ -93,6 +93,10 @@ Docker suite asks of tmux, and also that
 - a tmux server that runs already gets the app's settings, and its other
   sessions go on;
 - a password is not shown, and Ctrl-C ends a program, in tmux and without it;
+- a program gets Ctrl-B, the key that is tmux's own elsewhere;
+- text in UTF-8 gets through in both directions though no login names a locale;
+- the app is told why a tab ended: the shell exited, it was killed, or the
+  connection was lost;
 - a tab, a command beside it and the file browser are on the same host.
 
 Beyond what a build needs, it asks only for tmux (`brew install tmux`). It
@@ -279,8 +283,9 @@ server it starts.
 
 The gate (`scripts/ci-check.sh`) has three steps for the corpus:
 `replay-hygiene` (below), `mark-parity` (the events stored with each
-recording are what the app's parser reads from its bytes; the Node tier
-asserts that the mock backend reads the same) and `replay-ui` (the command
+recording, directories, branches and command texts included, are what the
+app's parser reads from its bytes; the Node tier asserts that the mock backend
+reads the same) and `replay-ui` (the command
 above with `--require webkit`; off macOS it prints a note and passes).
 
 ### What is checked
@@ -312,8 +317,8 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    every fifth step and at every named look) and `audit-end`.
 4. **Header consistency**: every finished command that is still on screen
    shows a header with its own text (a long one may be cut if it ends in an
-   ellipsis) and its own exit colour, on its own prompt. Check
-   `headers-match`; scenarios `plain-commands-*` (local,
+   ellipsis), its own exit colour and the directory and branch that the shell
+   had reported when it ran, on its own prompt. Check `headers-match`; scenarios `plain-commands-*` (local,
    through the SSH wrapper and inside tmux). The recorded Ubuntu `apt`
    session is not converted yet: replay it by hand, see below.
 5. **Torture replay**: not converted yet; by hand, see below.
@@ -339,7 +344,31 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
     `screen-text`, `tui-owns-screen`; scenarios
     `qa10-killed-in-alternate-screen-*`.
 
-Three more checks came out of building the corpus. `keys-sent`: what the UI
+11. **A flood of output**: while a program prints 500,000 lines as fast as the
+    page takes them, every press of Ctrl+C reaches the shell within 250 ms,
+    and the rows after the flood are the right ones. Checks `answers-keys`,
+    `screen-text`; scenario `flood-zsh`.
+12. **The window changes its width while a command runs**: the rows are broken
+    anew and every header is still on its own prompt. Scenarios
+    `resize-running-*` (alone and inside tmux).
+13. **A tab comes back to its tmux session** after its connection was lost:
+    the app types nothing into the pane, also where a command is half typed,
+    and knows whether one is running there. tmux keeps the shell's marks to
+    itself, so the prompt it draws again is a plain row: the command typed at
+    it gets a rail and no header, and the one after it has its header again.
+    Scenarios `reattach-*`.
+14. **Pastes**: several lines for a shell that would run them one by one are
+    shown and asked about first, and nothing is sent before the answer; a
+    shell or a program that takes a paste as one block gets it without a
+    question, between the bracketed-paste markers. Checks `paste-asks`,
+    `keys-sent`; scenarios `paste-*`.
+15. **Wide characters, combining marks and emoji**, in the prompt and in the
+    command: the input box, the header and the rows show the same text.
+    Scenarios `wide-text-*`. (zsh draws the joiner inside an emoji such as a
+    woman at a computer as `<200d>`. Such a command gets no header, because its
+    rows show another text than the shell reports.)
+
+More checks came out of building the corpus. `keys-sent`: what the UI
 sends to the shell for each key is what the recording was made with (Enter
 is a carriage return, not a line feed), nothing goes there without a key
 except the terminal's own answers to a program, and the UI writes nothing
@@ -350,15 +379,17 @@ replay whether the scenario names it or not.
 What the checks on block chrome ask depends on the recording's marks. Any
 program can print a mark, so one that the shell did not sign proves nothing.
 The hooks of 0.5.1 and before do not sign, and a tmux session that was started
-with them goes on sending such marks after an update. There the UI puts
-nothing over a row and names no command: `no-raw-prompt`, `no-output-cover`
+with them goes on sending such marks after an update. The four `old-hooks-*`
+scenarios (zsh, bash, zsh inside tmux, and a full-screen program) are such
+sessions, recorded with 0.5.1. They have no recipe, so `capture` never replaces
+them. There the UI puts nothing over a row, names no command and offers none to
+run again: `no-raw-prompt`, `no-output-cover`
 and `cursor-row` fail on any header or cover, and `headers-match` asks for one
 status rail per finished command, beside its own rows and in the colour of how
 it ended, and for the exit status in words where a failed command's row has
 room. (The duration and the time follow it where there is more room, as plain
 text over cells that are blank.) The judge reads from the recorded bytes
-whether the marks carry the scenario's key (`markKey`). Recorded again with
-hooks that sign, the same files are judged by the list above.
+whether the marks carry the scenario's key (`markKey`).
 
 A check that had nothing to look at fails: no check passes by not looking.
 A scenario that names no check is an `ERROR`, and an item of
@@ -378,7 +409,8 @@ edit that turns its scenario into a guard (take the check out of
 
 | Id | Defect | Scenario |
 |---|---|---|
-| `blocks-D2` | Marks not signed: a prompt that the shell builds by command substitution leaks into the input box | `gitprompt-labels-zsh` |
+| `reattach-box` | After a tab came back to its tmux session, the input box stays empty until the next prompt: it shows neither the command that was half typed nor what is typed to it. The terminal shows both, and the shell gets every key | `reattach-typed-tmux-zsh` |
+| `tmux-resize` | After the window changed its width, tmux draws its screen anew, and the headers of the commands on it are gone: their rows show as the shell drew them | `resize-running-tmux-zsh` |
 
 ### Recording
 
@@ -394,7 +426,9 @@ path, a host name or a token ends up. Three things keep them out:
 - **The rig.** `capture` starts the shell on a pseudo-terminal the way the
   app starts it, with the hook scripts this checkout builds
   (`cargo run -p core --example dump_shell_integration`), in a private
-  `HOME` copied from `apps/ui/tests/replay/fixtures/<fixture>/home`, with the
+  `HOME` copied from `apps/ui/tests/replay/fixtures/<fixture>/home` to a
+  temporary directory outside every repository (the hook would report the
+  branch of one around it), with the
   user name and the host name `rig`, a minimal `PATH` and `TZ=UTC`. tmux
   scenarios get a socket directory and a server of their own, which is
   stopped afterwards; the socket the app uses is never opened. It needs
@@ -410,7 +444,8 @@ path, a host name or a token ends up. Three things keep them out:
   not count where it starts a longer word (`mark` in `market`), and the
   example names the fixtures use (`alice`, `bob`, `carol`) never count: the
   gate must pass for whoever runs it. What was recorded before the scrub
-  stays in `target/` and is deleted once the scenario is written.
+  stays in `target/` and is deleted once the scenario is written. A mark that
+  states the length of its text gets the length the text has afterwards.
   Bytes from elsewhere go through `node scripts/replay.mjs scrub <file>`;
   it knows the names of the machine it runs on, not of the one they came
   from, so read those with `show`.
@@ -448,8 +483,9 @@ replays. Until then `check` names the stale recordings in a `recapture:`
 line; `check --strict-stale` makes that a failure.
 
 Each scenario carries `markKey`, the fixed test key its shell was started
-with. Hooks that sign their marks will put it into the recorded stream, and
-the gate already refuses a mark with any other key.
+with: in the environment for a local shell, in the command for one on a host
+or in tmux. The hooks put it into the recorded stream, and the gate refuses a
+mark with any other key.
 
 ### Transcripts that are still replayed by hand
 
@@ -483,6 +519,47 @@ echo; for the torture transcript all 10 labels, in order). Assert on buffer
 and DOM state (`window.__tethraTermDebug(window.__tethraLastSession())`
 exposes `mirror` and `blockState`), never on screenshot pixels of the
 terminal area: xterm's WebGL canvas screenshots black in headless captures.
+
+## 1c. Glyphs, measured (WebKit, on demand)
+
+Whether lines join from row to row, whether a column is straight and whether a
+separator has a seam can only be seen in the pixels WebKit draws. After a change
+to the terminal's font, its stylesheet, its renderer or xterm itself:
+
+```bash
+node scripts/glyph-rig/rig.mjs            # about five minutes
+node scripts/glyph-rig/rig.mjs --quick    # two font sizes, about 90 seconds
+node scripts/glyph-rig/rig.mjs columns    # one sheet: joins caps columns boxes directions colours
+```
+
+It writes sheets of glyphs into the mock UI, has the WebKit of the replays take
+pictures at one and at two device pixels per pixel, and measures them:
+
+| Sheet | Wrong when |
+|---|---|
+| `joins` | a vertical line is broken anywhere; a line or a field of blocks is weaker at a join than in the middle of a cell (at 2x below 0.99 of its strength, at 1x below 0.95, blocks below 0.92); the cell at 12.5 px is not 7.5 x 17 |
+| `caps` | a Powerline separator meets its segment with a colour more than 10 of 255 off |
+| `columns` | a line in any column, at 29 sizes, stands elsewhere in one row than in another |
+| `boxes` | a corner of a wide box is more than 0.2 device pixels from its side |
+| `directions` | a border of a table with Hebrew or Arabic in it is not in its column (6 of 105 are allowed: slanted Arabic is wider than its cells) |
+| `colours` | text behind a border has another colour than text without one |
+
+It shows no window, needs macOS with Xcode's command line tools, and says so
+where they are missing (exit status 2). It is not a step of the gate. Pictures
+and measurements are in `target/dev/glyph-rig/` (`--out DIR` for another place).
+
+Numbers do not see everything: after such a change a person also looks at crops
+of the pictures at full size, one device pixel as one pixel or larger. In the
+real app, with the web inspector:
+
+- `document.fonts.check('12.5px "Tethra Blocks"', String.fromCodePoint(0x2502, 0xE0B0))`
+  is true.
+- `measureText` of U+E0B0 on a canvas whose font is `12.5px "Tethra Blocks"`
+  and nothing else has a width of 7.5.
+- A cell at 12.5 px and line height 1.0 is 7.5 x 17.
+
+The same sheet is the replay scenario `appearance-glyphs`, which holds the text
+of every row, not its pixels.
 
 ## 2. UI harness (automated, every UI change)
 

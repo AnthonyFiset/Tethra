@@ -2288,6 +2288,13 @@ if (typeof window !== "undefined") {
   w.__tethraAnswerInput = (on: boolean) => {
     answerInput = on;
   };
+  /** Points the feed hook at a session that is on no host: a local tab. */
+  w.__tethraFeedInto = (sessionId: string) => {
+    lastTerminalSession = sessionId;
+    feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
+    claimReplayHooks();
+  };
+  w.__tethraSetPaneState = mockSetPaneState;
 }
 // endregion: verification
 

@@ -13,7 +13,12 @@
 // other request is blocked before it is made. The compiled rules for that go
 // into a folder "webkit-rules" beside <result-file>.
 //
-// Built by scripts/replay.mjs with swiftc; nothing else depends on it.
+// Two variables of the environment serve scripts/glyph-rig:
+//   REPLAY_PROBE_SCALE  device pixels per CSS pixel, whatever the Mac's screen has
+//   REPLAY_PROBE_SNAPS  a folder; the page can then ask for pictures on the way:
+//                       await webkit.messageHandlers.snap.postMessage("name")
+//
+// Built with swiftc by scripts/replay/run.mjs, for the replays and the glyph rig.
 import AppKit
 import WebKit
 
@@ -53,7 +58,7 @@ func ownServerOnly(_ url: URL) -> String? {
     return String(data: json, encoding: .utf8)
 }
 
-final class Probe: NSObject, WKNavigationDelegate, NSApplicationDelegate {
+final class Probe: NSObject, WKNavigationDelegate, NSApplicationDelegate, WKScriptMessageHandlerWithReply {
     var web: WKWebView!
     var window: NSWindow!
     var started = false
@@ -111,10 +116,22 @@ final class Probe: NSObject, WKNavigationDelegate, NSApplicationDelegate {
                 source: "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;",
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: false))
+        if environment["REPLAY_PROBE_SNAPS"] != nil {
+            configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "snap")
+        }
         let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
         web = WKWebView(frame: frame, configuration: configuration)
         web.setValue(false, forKey: "windowOcclusionDetectionEnabled")
         web.navigationDelegate = self
+        if let scale = Double(environment["REPLAY_PROBE_SCALE"] ?? "") {
+            let override = NSSelectorFromString("_setOverrideDeviceScaleFactor:")
+            guard web.responds(to: override) else {
+                print("NAV_FAIL this WebKit has no override of the device scale")
+                exit(4)
+            }
+            typealias SetScale = @convention(c) (AnyObject, Selector, CGFloat) -> Void
+            unsafeBitCast(web.method(for: override), to: SetScale.self)(web, override, CGFloat(scale))
+        }
         window = NSWindow(
             contentRect: NSRect(x: 60, y: 60, width: 1440, height: 900),
             styleMask: [.titled], backing: .buffered, defer: false)
@@ -151,6 +168,31 @@ final class Probe: NSObject, WKNavigationDelegate, NSApplicationDelegate {
         run()
     }
 
+    /// Writes the page as it is now to `path`; `done` gets its size, or why not.
+    func takePicture(_ path: String, done: @escaping (String) -> Void) {
+        web.takeSnapshot(with: WKSnapshotConfiguration()) { image, error in
+            guard let image = image, let tiff = image.tiffRepresentation,
+                let bitmap = NSBitmapImageRep(data: tiff),
+                let png = bitmap.representation(using: .png, properties: [:])
+            else { return done("failed \(String(describing: error))") }
+            try? png.write(to: URL(fileURLWithPath: path))
+            done("\(bitmap.pixelsWide)x\(bitmap.pixelsHigh)")
+        }
+    }
+
+    func userContentController(
+        _ controller: WKUserContentController, didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        let name = (message.body as? String ?? "").replacingOccurrences(of: "/", with: "_")
+        guard let folder = environment["REPLAY_PROBE_SNAPS"], !name.isEmpty else {
+            return replyHandler(nil, "a picture needs a name")
+        }
+        takePicture("\(folder)/\(name).png") { said in
+            said.hasPrefix("failed") ? replyHandler(nil, said) : replyHandler(said, nil)
+        }
+    }
+
     func run() {
         guard let script = try? String(contentsOfFile: scriptPath, encoding: .utf8),
             let arg = try? String(contentsOfFile: argPath, encoding: .utf8)
@@ -174,16 +216,8 @@ final class Probe: NSObject, WKNavigationDelegate, NSApplicationDelegate {
                 print("JS_ERROR \(error)")
                 status = 5
             }
-            self.web.takeSnapshot(with: WKSnapshotConfiguration()) { image, error in
-                if let image = image, let tiff = image.tiffRepresentation,
-                    let bitmap = NSBitmapImageRep(data: tiff),
-                    let png = bitmap.representation(using: .png, properties: [:])
-                {
-                    try? png.write(to: URL(fileURLWithPath: picturePath))
-                    print("PICTURE \(bitmap.pixelsWide)x\(bitmap.pixelsHigh)")
-                } else {
-                    print("PICTURE failed \(String(describing: error))")
-                }
+            self.takePicture(picturePath) { said in
+                print("PICTURE \(said)")
                 exit(status)
             }
         }

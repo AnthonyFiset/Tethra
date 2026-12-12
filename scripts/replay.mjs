@@ -30,20 +30,21 @@
 // scripts/replay/scenario.mjs.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import {
   FIXTURE_DIR,
   FORMAT,
-  HOOKS_SOURCE,
   PROMPT_READY,
   REPO,
   SCENARIO_DIR,
   TEST_MARK_KEY,
   TEST_OP_TOKEN,
   expandRecipe,
+  filesUnder,
+  hooksId,
   isRecorded,
   listScenarioFiles,
   notRecorded,
@@ -84,12 +85,6 @@ function coreExample(name, args) {
   });
   if (done.status !== 0) throw new Error(`cargo run --example ${name} ${args.join(" ")} exited ${done.status}`);
   return done.stdout;
-}
-
-function hooksBlobId() {
-  const done = run("git", ["hash-object", HOOKS_SOURCE]);
-  if (done.status !== 0) throw new Error(`git hash-object ${HOOKS_SOURCE} failed`);
-  return done.stdout.trim();
 }
 
 function scenarioFile(name) {
@@ -243,11 +238,12 @@ function record(files) {
     zsh: JSON.parse(coreExample("dump_shell_integration", ["local-zsh", startUpDir])),
     bash: JSON.parse(coreExample("dump_shell_integration", ["local-bash", startUpDir])),
   };
+  const secret = ["--secret", TEST_MARK_KEY + TEST_OP_TOKEN];
   const wrappers = {
-    ssh: coreExample("dump_shell_integration", ["ssh-default"]),
-    tmux: coreExample("dump_shell_integration", ["ssh-persistent", "replay"]),
+    ssh: coreExample("dump_shell_integration", ["ssh-default", ...secret]),
+    tmux: coreExample("dump_shell_integration", ["ssh-persistent", "replay", ...secret]),
   };
-  const integration = hooksBlobId();
+  const integration = hooksId();
 
   // tmux needs a short private directory for its socket.
   let tmuxTmp = process.env.TETHRA_REPLAY_TMUX_TMPDIR;
@@ -256,13 +252,17 @@ function record(files) {
     madeTmuxTmp = mkdtempSync(path.join(os.tmpdir(), "tr-"));
     tmuxTmp = madeTmuxTmp;
   }
+  // The homes of the recorded shells stand outside this checkout: the hook
+  // reports the repository a directory is in, and would report this one.
+  // Its real path: bash shortens a directory to a tilde only under that one.
+  const rigs = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tr-home-")));
   const python = process.env.PYTHON || "python3";
   let failed = 0;
   try {
     for (const file of files) {
       const scenario = readScenario(file);
       const steps = expandRecipe(scenario.recipe);
-      const rigDir = path.join(work, "rig", scenario.name);
+      const rigDir = path.join(rigs, scenario.name);
       const job = {
         name: scenario.name,
         shell: scenario.shell,
@@ -275,9 +275,10 @@ function record(files) {
         local: local[scenario.shell],
         wrapper: scenario.via === "tmux" ? wrappers.tmux : wrappers.ssh,
         tmux: { tmpdir: tmuxTmp, socket: process.env.TETHRA_REPLAY_TMUX_SOCKET || "tethra-replay" },
-        markKeyEnv: TEST_MARK_KEY + TEST_OP_TOKEN,
+        // On a host the key is in the command, as the app puts it there.
+        markKeyEnv: scenario.via === "direct" ? TEST_MARK_KEY + TEST_OP_TOKEN : null,
         startup: { until: PROMPT_READY, quiet: 300, max: 15000 },
-        steps: steps.map((step) => ({ label: step.label, sent: step.sent, wait: step.wait })),
+        steps: steps.map(({ label, sent, wait, resize, reattach }) => ({ label, sent, wait, resize, reattach })),
       };
       const jobFile = path.join(jobDir, `${scenario.name}.json`);
       const rawFile = path.join(rawDir, `${scenario.name}.json`);
@@ -315,6 +316,7 @@ function record(files) {
     }
   } finally {
     if (madeTmuxTmp) rmSync(madeTmuxTmp, { recursive: true, force: true });
+    rmSync(rigs, { recursive: true, force: true });
   }
   const written = files.filter((file) => readScenario(file).scrub);
   if (written.length > 0) writeEvents(written);
@@ -327,7 +329,7 @@ const isBase64 = (text) => typeof text === "string" && Buffer.from(text, "base64
 
 // What a recorded step holds. "sent" and "out" are decoded and read for private
 // data; bytes in a field this gate has not heard of would go unread.
-const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out"]);
+const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out", "paste", "asks", "resize", "reattach", "flood"]);
 
 // What a scenario holds around its steps (scripts/replay/scenario.mjs says what
 // each field is for). A mistyped one would be skipped without a word, and
@@ -358,7 +360,8 @@ function headProblems(scenario, base, fixtures) {
     if (!["direct", "ssh", "tmux"].includes(scenario.via)) problems.push(`unknown "via" ${JSON.stringify(scenario.via)}`);
     if (!scenario.fixture || !existsSync(path.join(fixtures, String(scenario.fixture)))) problems.push(`no fixture named ${JSON.stringify(scenario.fixture)}`);
     try {
-      expandRecipe(scenario.recipe);
+      const steps = expandRecipe(scenario.recipe);
+      if (scenario.via !== "tmux" && steps.some((step) => step.reattach)) problems.push('only a session "via" tmux is there to come back to');
     } catch (error) {
       problems.push(error.message);
     }
@@ -420,12 +423,13 @@ function scenarioProblems(file, identity, fixtures) {
       problems.push(`step ${index}: "${field}" is not base64`);
       readable = false;
     }
+    if (step.flood && Buffer.from(step.out ?? "", "base64").includes("\x1b]133;")) problems.push(`step ${index}: a flood is a program's output over and over, and this one holds a mark of the shell`);
     for (const field of Object.keys(step)) {
       if (!STEP_FIELDS.has(field)) problems.push(`step ${index}: unknown field ${JSON.stringify(field)}; only "sent" and "out" are decoded and read`);
     }
   });
   if (!readable) return problems;
-  if (scenario.recipe && !/^[0-9a-f]{40}$/.test(scenario.captured?.integration ?? "")) problems.push('"captured.integration" is not a git blob id');
+  if (scenario.recipe && !/^[0-9a-f]{40}$/.test(scenario.captured?.integration ?? "")) problems.push('"captured.integration" is not the id of the hook sources');
   if (!("markKey" in scenario)) problems.push('no "markKey" (the fixed test key, or null for bytes recorded without one)');
   else if (scenario.markKey !== null && scenario.markKey !== TEST_MARK_KEY) problems.push('"markKey" is not the fixed test key');
   if (!Array.isArray(scenario.events)) problems.push('no "events" list: write it with `node scripts/replay.mjs events`');
@@ -437,17 +441,6 @@ function scenarioProblems(file, identity, fixtures) {
   }
   problems.push(...scenarioLeaks(scenario, identity));
   return problems;
-}
-
-/** Every file below a directory that a commit could hold, links included. */
-function filesUnder(dir) {
-  const found = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) found.push(...filesUnder(full));
-    else if ((entry.isFile() || entry.isSymbolicLink()) && entry.name !== ".DS_Store") found.push(full);
-  }
-  return found.sort();
 }
 
 /** What git keeps of a file: its bytes, or for a link the path it points to. */
@@ -467,7 +460,7 @@ function commandCheck(args) {
   if (files.length === 0) fail(`no scenarios in ${path.relative(REPO, dirs.scenarios)}`);
   let bad = 0;
   const stale = [];
-  const current = hooksBlobId();
+  const current = hooksId();
   for (const file of files) {
     const problems = scenarioProblems(file, identity, dirs.fixtures);
     const name = path.basename(file, ".json");
@@ -496,7 +489,7 @@ function commandCheck(args) {
   if (stale.length > 0) {
     console.log(
       `recapture: ${stale.length} of ${files.length} scenarios were recorded with other shell hooks than ` +
-        `${HOOKS_SOURCE} holds now (${stale.join(", ")}); run: node scripts/replay.mjs capture --all`,
+        `the source holds now (${stale.join(", ")}); run: node scripts/replay.mjs capture --all`,
     );
     if (strictStale) bad += 1;
   }

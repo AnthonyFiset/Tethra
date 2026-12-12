@@ -29,9 +29,16 @@ function scenario(checks: string[], status = "required"): Loose {
       { label: 'key "s"', key: { key: "s" }, sent: b64("s"), box: "ls" },
       { label: "Enter", key: { key: "Enter" }, sent: b64("\r"), box: "" },
     ],
+    events: [...place("/home/rig/proj", "main"), { at: 1, event: { kind: "block", phase: "outputStart" } }],
     expect: { status, commands: ["ls"], checks },
   };
 }
+
+/** What a shell that signs its marks reports before each prompt. */
+const place = (cwd: string, branch: string | null): Loose[] => [
+  { at: 0, event: { kind: "cwd", host: "rig", path: cwd, verified: true } },
+  { at: 0, event: { kind: "branch", name: branch, detached: false, verified: true } },
+];
 
 function look(label: string, kind: string): Loose {
   return {
@@ -53,8 +60,8 @@ function look(label: string, kind: string): Loose {
       model: { pending: 0 },
     },
     headers: [
-      { shown: true, rows: [0, 0], alpha: 1, state: "ok", label: "ls" },
-      { shown: true, rows: [2, 2], alpha: 1, state: "active", label: null },
+      { shown: true, rows: [0, 0], alpha: 1, state: "ok", label: "ls", meta: "~/proj \u00b7 main \u00b7 0s" },
+      { shown: true, rows: [2, 2], alpha: 1, state: "active", label: null, meta: "~/proj \u00b7 main" },
     ],
     blanks: [],
     groups: [],
@@ -414,6 +421,82 @@ describe("each check fails on what it exists to catch", () => {
   });
 });
 
+test("box-mirror: at a named look the box has come to rest on the line, and so has what it reads", () => {
+  const typed = (value: string, mirror: string | null) => (r: Loose, s: Loose) => {
+    s.steps[3].box = "ls";
+    r.steps[3].box = "ls";
+    eachLook(r, (l) => {
+      l.box.value = value;
+      l.state.mirror = mirror;
+    });
+  };
+  assert.equal(verdictAfter(["box-mirror"], typed("ls", "ls")).verdict, "PASS");
+  assert.equal(verdictAfter(["box-mirror"], typed("ls", null)).verdict, "PASS", "nothing is read from this terminal");
+  failsWith(["box-mirror"], /after ls: the input box came to rest on "s", typed "ls"/, typed("s", null));
+  failsWith(["box-mirror"], /after ls: the line read from the terminal is "s", typed "ls"/, typed("ls", "s"));
+});
+
+describe("what a page is asked besides its keys", () => {
+  const pasted = (record: Loose, asks = true) => (r: Loose, s: Loose) => {
+    s.steps[3] = { label: "paste", key: null, paste: "one\ntwo", asks, sent: b64("one\rtwo"), box: null };
+    r.steps[3] = { step: 3, label: "paste", sent: b64("one\rtwo"), sentUnasked: "", ...record };
+  };
+  const question = { asked: true, question: "Paste 2 lines? 1 one 2 two" };
+
+  test("paste-asks", () => {
+    assert.equal(verdictAfter(["paste-asks"], pasted(question)).verdict, "PASS");
+    assert.equal(verdictAfter(["paste-asks"], pasted({ asked: false }, false)).verdict, "PASS");
+    failsWith(["paste-asks"], /did not ask before it pasted, it has to/, pasted({ asked: false }));
+    failsWith(["paste-asks"], /the app asked "Paste 2 lines\? 1 one 2 two" before it pasted, it need not/, pasted(question, false));
+    failsWith(["paste-asks"], /"one" went to the shell before the question was answered/, pasted({ ...question, sentUnasked: b64("one") }));
+    failsWith(["paste-asks"], /the question does not show the line "two"/, pasted({ asked: true, question: "Paste one?" }));
+    failsWith(["paste-asks"], /the scenario pastes nothing/, () => {});
+    failsWith(["keys-sent"], /the UI sent "one" to the shell/, pasted({ ...question, sent: b64("one") }));
+  });
+
+  test("answers-keys", () => {
+    const flooded = (answers: Loose[]) => (r: Loose, s: Loose) => {
+      s.steps[3].flood = 10;
+      r.steps[3].answers = answers;
+    };
+    const prompt = { ms: 12, sent: b64("\x03") };
+    assert.equal(verdictAfter(["answers-keys"], flooded([prompt, prompt])).verdict, "PASS");
+    failsWith(["answers-keys"], /a key took 400 ms to reach the shell, 250 ms is the limit/, flooded([prompt, { ...prompt, ms: 400 }]));
+    failsWith(["answers-keys"], /1 of 2 presses of Ctrl\+C sent ""/, flooded([prompt, { ms: 1, sent: "" }]));
+    failsWith(["answers-keys"], /no key was pressed during a flood/, flooded([]));
+  });
+
+  test("a replay at another width than the recording's is an ERROR", () => {
+    const narrow = verdictAfter(EVERYDAY, (r, s) => {
+      s.cols = 100;
+      s.steps[2].resize = [60, 20];
+      eachLook(r, (l) => (l.state.cols = 100));
+    });
+    assert.equal(narrow.verdict, "ERROR");
+    assert.match(narrow.reasons[0], /the terminal had 100 columns at "after ls", the recording 60/);
+  });
+});
+
+test("headers-match: the directory and the branch beside a command are the ones its shell reported", () => {
+  const says = (meta: string) => (r: Loose) => eachLook(r, (l) => (l.headers[0].meta = meta));
+  failsWith(["headers-match"], /says "~ \u00b7 main", the command ran in \/home\/rig\/proj/, says("~ \u00b7 main"));
+  failsWith(["headers-match"], /says "~\/proj \u00b7 0s", the command ran on the branch main/, says("~/proj \u00b7 0s"));
+  failsWith(["headers-match"], /does not say in which directory "ls" ran/, (_r, s) => s.events.shift());
+  failsWith(["headers-match"], /the command ran outside a repository/, (_r, s) => {
+    // The repository was made by the command: its header may not name a branch.
+    s.events = [...place("/home/rig/proj", null), s.events[2], ...place("/home/rig/proj", "main")];
+  });
+  // A long path shows its end.
+  const long = "/home/rig/a-directory-with-a-long-name/inside/another-one";
+  const deep = (meta: string) =>
+    verdictAfter(["headers-match"], (r, s) => {
+      s.events[0].event.path = long;
+      says(meta)(r);
+    }).verdict;
+  assert.equal(deep("\u2026/inside/another-one \u00b7 main"), "PASS");
+  assert.equal(deep("\u2026/inside \u00b7 main"), "FAIL");
+});
+
 describe("a recording whose marks are not signed", () => {
   /** The same session, as the shell of an older version marks it and as the UI
    * has to show it: nothing replaced, nothing named, how the command ended. */
@@ -448,6 +531,10 @@ describe("a recording whose marks are not signed", () => {
       }
       failsWith([check], /no look was taken at the normal screen/, changed((r) => eachLook(r, (l) => (l.state.alternate = true))));
     }
+  });
+
+  test("a command that is offered to run again fails", () => {
+    failsWith(["headers-match"], /1 commands can be run again/, changed((r) => eachLook(r, (l) => (l.state.blocks[0].rerun = true))));
   });
 
   test("a block that names a command fails", () => {
@@ -498,6 +585,7 @@ describe("where the prompts are", () => {
   test("a block whose rows were erased is not counted, and \"expect.blocks\" names what is left", () => {
     const cleared = (r: Loose, s: Loose): void => {
       s.expect.commands = ["clear", "ls"];
+      s.events.push(s.events[2]);
       s.expect.blocks = ["ls"];
       eachLook(r, (l) => {
         l.state.blocks.unshift({ kind: "ok", commandText: "clear", promptLine: -100000, endLine: -100000, exitCode: 0 });
@@ -514,6 +602,7 @@ describe("where the prompts are", () => {
   test("a prompt whose row a later prompt has taken (a multiplexer repainting in place) is gone", () => {
     const repainted = (r: Loose, s: Loose): void => {
       s.expect.commands = ["echo one", "ls"];
+      s.events.push(s.events[2]);
       s.expect.blocks = ["ls"];
       eachLook(r, (l) => l.prompts.unshift({ a: 0, b: 0, col: 0, c: 1, d: null, ran: true, ended: true, exit: 0 }));
     };
@@ -530,7 +619,7 @@ describe("where the prompts are", () => {
           { kind: "active", commandText: "", promptLine: 4, endLine: 4, exitCode: null },
         ];
         l.headers = [
-          { shown: true, rows: [1, 1], alpha: 1, state: "ok", label: "ls" },
+          { shown: true, rows: [1, 1], alpha: 1, state: "ok", label: "ls", meta: "~/proj \u00b7 main" },
           { shown: true, rows: [4, 4], alpha: 1, state: "active", label: null },
         ];
         l.blanks = [{ shown: true, rows: [0, 0], alpha: 1 }, { shown: true, rows: [3, 3], alpha: 1 }];

@@ -34,29 +34,74 @@ impl Placed {
     }
 }
 
-/// The event as the app serializes it for the UI, if the mark is one of a
-/// block. A scenario does not list directories and branches.
-fn wire_event(mark: &ShellMark) -> Option<Value> {
-    let (phase, exit_code) = match mark {
-        ShellMark::PromptStart { .. } => ("promptStart", None),
-        ShellMark::CommandStart => ("commandStart", None),
-        ShellMark::OutputStart { .. } => ("outputStart", None),
-        ShellMark::CommandEnd { exit_code } => ("commandEnd", *exit_code),
-        _ => return None,
+/// The event as the app serializes it for the UI (`TerminalEvent` of the app
+/// crate). The UI tests compare it field by field with the mock backend's,
+/// whose type is generated from that one.
+fn wire_event(mark: &ShellMark) -> Value {
+    let block = |phase: &str, exit_code: Option<i32>, command: Value, integration: Value| {
+        json!({
+            "kind": "block",
+            "phase": phase,
+            "exit_code": exit_code,
+            "command": command,
+            "integration": integration,
+        })
     };
-    Some(json!({ "kind": "block", "phase": phase, "exit_code": exit_code }))
+    match mark {
+        ShellMark::PromptStart { integration } => {
+            let integration = integration.as_ref().map(|it| {
+                json!({
+                    "version": it.version,
+                    "shell": it.shell,
+                    "bracketed_paste": it.bracketed_paste,
+                })
+            });
+            block("promptStart", None, Value::Null, json!(integration))
+        }
+        ShellMark::CommandStart => block("commandStart", None, Value::Null, Value::Null),
+        ShellMark::OutputStart { command } => {
+            let command = command.as_ref().map(|it| {
+                json!({
+                    "text": it.text,
+                    "truncated": it.truncated,
+                    "partial": it.partial,
+                    "late": it.late,
+                })
+            });
+            block("outputStart", None, json!(command), Value::Null)
+        }
+        ShellMark::CommandEnd { exit_code } => {
+            block("commandEnd", *exit_code, Value::Null, Value::Null)
+        }
+        ShellMark::Cwd {
+            host,
+            path,
+            verified,
+        } => json!({ "kind": "cwd", "host": host, "path": path, "verified": verified }),
+        ShellMark::Branch {
+            name,
+            detached,
+            verified,
+        } => json!({ "kind": "branch", "name": name, "detached": detached, "verified": verified }),
+        ShellMark::LineReport { body } => json!({ "kind": "lineReport", "body": body }),
+    }
 }
 
 /// The production parser over one recorded stream. The single place that names
 /// the parser, so replacing it is one edit. The terminal gets the bytes
 /// without the key, and that is where a place in the stream counts.
-fn parse_marks(chunks: &[Vec<u8>], mark_key: Option<&str>) -> Vec<Placed> {
+fn parse_marks(chunks: &[Chunk], mark_key: Option<&str>) -> Vec<Placed> {
     let key = mark_key.and_then(MarkKey::from_hex);
     let mut cutter = key.as_ref().map(KeyCutter::new);
-    let mut parser = ShellMarkParser::with_key(key);
+    let mut parser = ShellMarkParser::with_key(key.clone());
     let mut delivered: u64 = 0;
     let mut events = Vec::new();
-    for chunk in chunks {
+    for Chunk { bytes: chunk, anew } in chunks {
+        // A tab that comes back to its tmux session is a new stream.
+        if *anew {
+            cutter = key.as_ref().map(KeyCutter::new);
+            parser = ShellMarkParser::with_key(key.clone());
+        }
         for part in segment(&mut parser, chunk) {
             match part {
                 Segment::Data(range) => match &mut cutter {
@@ -65,19 +110,26 @@ fn parse_marks(chunks: &[Vec<u8>], mark_key: Option<&str>) -> Vec<Placed> {
                     }
                     None => delivered += range.len() as u64,
                 },
-                Segment::Mark(mark) => events.extend(wire_event(&mark).map(|event| Placed {
+                Segment::Mark(mark) => events.push(Placed {
                     at: delivered,
-                    event,
-                })),
+                    event: wire_event(&mark),
+                }),
             }
         }
     }
     events
 }
 
+/// What the shell wrote after one step.
+struct Chunk {
+    bytes: Vec<u8>,
+    /// The tab was opened again before it.
+    anew: bool,
+}
+
 struct Scenario {
     name: String,
-    chunks: Vec<Vec<u8>>,
+    chunks: Vec<Chunk>,
     mark_key: Option<String>,
     recorded: Option<Vec<Placed>>,
 }
@@ -100,7 +152,8 @@ fn load(path: &Path) -> Result<Scenario, String> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(out)
             .map_err(|e| format!("step {index}: \"out\" is not base64: {e}"))?;
-        chunks.push(bytes);
+        let anew = step.get("reattach").and_then(Value::as_bool) == Some(true);
+        chunks.push(Chunk { bytes, anew });
     }
     let mark_key = doc
         .get("markKey")

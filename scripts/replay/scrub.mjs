@@ -95,9 +95,19 @@ export function replacementsFor(identity) {
   return list;
 }
 
+// A mark that encloses its text in the key says how long that text is, and the
+// app takes nothing from one whose number is wrong.
+const ENCLOSED = /(133;[CG];(k=[0-9a-f]{32});n=)(\d{6}|\0{6})(;\2;)([^\x07\x1b]*)(?=;\2(?:\x07|\x1b))/g;
+
 /** Applies the replacements to one buffer. Returns the new buffer and counts. */
 export function scrubBytes(buffer, replacements, counts = {}) {
-  let text = buffer.toString("latin1");
+  // A number that is right is taken out and counted again at the end: what is
+  // replaced in the text of the mark has another length. A wrong one stays.
+  let text = buffer
+    .toString("latin1")
+    .replace(ENCLOSED, (whole, front, _key, count, then, content) =>
+      Number(count) === content.length ? front + "\0".repeat(6) + then + content : whole,
+    );
   for (const item of replacements) {
     const from = escapeRe(latin1(item.from));
     let pattern = new RegExp(from, "g");
@@ -109,6 +119,9 @@ export function scrubBytes(buffer, replacements, counts = {}) {
       return item.to;
     });
   }
+  text = text.replace(ENCLOSED, (whole, front, _key, count, then, content) =>
+    count.startsWith("\0") ? front + String(content.length).padStart(6, "0") + then + content : whole,
+  );
   return Buffer.from(text, "latin1");
 }
 
