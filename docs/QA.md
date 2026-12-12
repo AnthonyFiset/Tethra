@@ -23,6 +23,11 @@ bash login shell — an Ubuntu-VPS stand-in) and runs:
     locally; observed ~1ms — catches pipeline stalls)
 - `crates/core/tests/ssh_integration.rs` (exec, pty, sftp, host keys)
 
+CI runs this script too, in the `terminal-qa` job of
+`.github/workflows/ci.yml`. Until that job has proven itself on GitHub's
+runners, a failure there does not fail the workflow: run the script locally
+before shipping a terminal change.
+
 ## 1a. Real Mac app drive (WKWebView + tmux + PTY truth) — REQUIRED for TUI/agent work
 
 The mock harness fakes IPC. It cannot show WKWebView paint, tmux inline

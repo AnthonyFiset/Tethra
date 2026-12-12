@@ -1900,6 +1900,7 @@ pub fn run() {
             // endregion: pump
 
             // region: sessions
+            mux::session_cmds::vault_note_activity,
             // endregion: sessions
 
             // region: term-core
@@ -1909,6 +1910,7 @@ pub fn run() {
             // endregion: appearance
 
             // region: metal
+            native_terminal::native_terminal_set_visible,
             // endregion: metal
 
             // region: verification

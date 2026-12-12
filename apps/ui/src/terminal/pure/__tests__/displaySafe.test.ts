@@ -109,3 +109,55 @@ test("a cut does not end in half of a joined sequence", () => {
   // Five code points; a cap of three keeps the man, drops the dangling joiner.
   assert.equal(displaySafe(family, 3), "\u{1f468}…");
 });
+
+test("text that is removed does not count towards the cap", () => {
+  assert.equal(displaySafe(`ab${"\u0007".repeat(50)}`, 2), "ab");
+  assert.equal(displaySafe(`ab${"\u0007".repeat(50)}c`, 2), "a…");
+  assert.equal(displaySafe("ab\n\n\n", 3), "ab ");
+  assert.equal(displaySafe("ab\n\n\nc", 3), "ab…");
+});
+
+/**
+ * How many characters `run` reads out of strings, counted on the three ways a
+ * string hands over one character at a time.
+ */
+function charactersRead(run: () => void): number {
+  const proto = String.prototype;
+  const { codePointAt, charCodeAt } = proto;
+  const iterator = proto[Symbol.iterator];
+  let read = 0;
+  proto.codePointAt = function (this: string, index: number) {
+    read += 1;
+    return codePointAt.call(this, index);
+  };
+  proto.charCodeAt = function (this: string, index: number) {
+    read += 1;
+    return charCodeAt.call(this, index);
+  };
+  proto[Symbol.iterator] = function* (this: string) {
+    for (const ch of iterator.call(this)) {
+      read += 1;
+      yield ch;
+    }
+  } as typeof iterator;
+  try {
+    run();
+  } finally {
+    proto.codePointAt = codePointAt;
+    proto.charCodeAt = charCodeAt;
+    proto[Symbol.iterator] = iterator;
+  }
+  return read;
+}
+
+test("a text is read only as far as its cut, however long it is", () => {
+  // A program can set a title of many megabytes. The label made from it must
+  // cost what a short one costs.
+  const long = "x".repeat(500_000);
+  let shown = "";
+  const read = charactersRead(() => {
+    shown = displaySafe(long, 80);
+  });
+  assert.equal(shown, `${"x".repeat(79)}…`);
+  assert.ok(read < 1_000, `${read} characters were read to show 80`);
+});

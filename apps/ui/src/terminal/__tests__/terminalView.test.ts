@@ -1,0 +1,67 @@
+// TerminalView.tsx rendered to markup: which parts a session's view is made
+// of. Only the parts whose presence depends on the session are checked here.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server.browser";
+
+import { TerminalView } from "../TerminalView";
+import { disposeNativeMetalSession, registerNativeMetalSession } from "../nativeMetal";
+import { pushNotice } from "../notices";
+import { createTerminal, disposeTerminal } from "../registry";
+
+const callbacks = { onInput: () => undefined, onResize: () => undefined };
+
+let created = 0;
+
+function xtermSession(t: TestContext): string {
+  const sessionId = `view-${++created}`;
+  createTerminal(sessionId, callbacks);
+  t.after(() => disposeTerminal(sessionId));
+  return sessionId;
+}
+
+function markup(sessionId: string, props: { visible?: boolean; findOpen?: boolean } = {}): string {
+  return renderToStaticMarkup(
+    createElement(TerminalView, { sessionId, active: true, color: "transparent", ...props }),
+  );
+}
+
+/** The strip's own tag and everything in it, or null when the view has no strip. */
+function strip(html: string): string | null {
+  const start = html.indexOf('<div role="status"');
+  return start < 0 ? null : html.slice(start);
+}
+
+test("a terminal's view carries the notice strip with the session's rows", (t) => {
+  const sessionId = xtermSession(t);
+  pushNotice({ sessionId, key: "osc52-write", tone: "success", text: "A program copied 12 characters to the clipboard" });
+  const html = markup(sessionId);
+  assert.match(html, /data-terminal-engine="xterm"/);
+  const notices = strip(html);
+  assert.ok(notices, "the view has a strip");
+  assert.match(notices, /^<div role="status" aria-live="polite"[^>]*data-terminal-notices/);
+  assert.match(notices, /data-notice-key="osc52-write"/);
+  assert.match(notices, />A program copied 12 characters to the clipboard<\/p>/);
+});
+
+test("the strip is told when the view is hidden and when its find bar is open", (t) => {
+  const sessionId = xtermSession(t);
+  pushNotice({ sessionId, key: "a", tone: "info", text: "x" });
+  assert.doesNotMatch(strip(markup(sessionId, { visible: false })) ?? "", /data-notice-key/);
+  assert.match(strip(markup(sessionId, { visible: true })) ?? "", /data-notice-key="a"/);
+
+  assert.match(strip(markup(sessionId, { findOpen: false })) ?? "", /^<div[^>]*class="[^"]*\btop-2\b/);
+  const withFind = markup(sessionId, { findOpen: true });
+  assert.match(withFind, /aria-label="Find in terminal"/);
+  assert.match(strip(withFind) ?? "", /^<div[^>]*class="[^"]*\btop-13\b/);
+});
+
+test("a Metal session's view has no strip: the native view would cover it", (t) => {
+  const sessionId = `view-metal-${++created}`;
+  registerNativeMetalSession(sessionId, callbacks);
+  t.after(() => disposeNativeMetalSession(sessionId));
+  const html = markup(sessionId);
+  assert.match(html, /data-terminal-engine="native-metal"/);
+  assert.equal(strip(html), null);
+});
