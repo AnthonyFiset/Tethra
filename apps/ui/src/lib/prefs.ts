@@ -179,7 +179,7 @@ export const DEFAULTS = {
   unicodeWidths: "legacy" as UnicodeWidthsPref,
   kittyKeyboard: false,
   inputSuggestions: true,
-  inputCompletionMenu: false,
+  inputCompletionMenu: true,
   terminalTheme: "tethra-dark",
   terminalThemeDark: "tethra-dark",
   terminalThemeLight: "tethra-light",
@@ -1083,6 +1083,7 @@ export function resetTerminalPrefs(): void {
   resetPref("closeRunning");
   resetPref("blockStickyHeader");
   resetPref("inputSuggestions");
+  resetPref("inputCompletionMenu");
   resetPref("screenReaderMode");
   resetPref("blockSpacing");
 }

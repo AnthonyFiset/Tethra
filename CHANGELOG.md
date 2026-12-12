@@ -23,6 +23,7 @@
 - **Selected text in the prompt box can be edited:** typing, Delete, Cmd+X and Cmd+V act on it, and Cmd+C copies it.
 - **Text dropped into the prompt box runs nothing:** text with several lines, tabs or hidden characters asks first, as a paste does.
 - **The prompt box suggests what you ran before:** the rest of a command from the same tab stands dimmed behind the cursor. The Right arrow, End or Ctrl+E takes it, Option+Right takes a word of it, and Enter never does. The commands are kept in memory until the tab closes and nowhere else; one that begins with a space is not kept. It can be switched off, and stays out of the way where the shell suggests something itself.
+- **Tab shows a list to choose from:** in zsh 5.9 and later, the prompt box lists what the shell's own completion offers, with its descriptions, above the word. Typing narrows the list, Enter puts the chosen one on the line and runs nothing, and the Right arrow goes into a directory. In other shells, and with the setting off, Tab does what it did before.
 - **The parts of a command are told apart:** command, options, strings, paths, variables and operators have colours from the terminal's theme, and a quote or bracket that is still open is underlined.
 - **A space and a click could freeze the app:** when the shell had not shown the space yet, the prompt box pressed an arrow key for ever.
 - **What is typed ahead stays hidden:** on a slow connection a password typed right after Enter could appear in the prompt box.

@@ -23,6 +23,7 @@ import {
 const WITH_CODE: ReadonlyArray<readonly [keyof TerminalCaps, string]> = [
   ["blockSpacing", "terminal.blockSpacing"],
   ["inputSuggestions", "terminal.suggestions"],
+  ["inputCompletionMenu", "terminal.completions"],
   ["blockStickyHeader", "terminal.stickyHeader"],
   ["linkOpen", "terminal.links"],
   ["closeTabOnExit", "terminal.closeTabOnExit"],

@@ -875,6 +875,14 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           pref="inputSuggestions"
         />
       )}
+      {TERMINAL_CAPS.inputCompletionMenu && (
+        <FlagRow
+          row="terminal.completions"
+          title="Show completions as a list"
+          detail="Tab opens what the shell has to choose from above the prompt box. For now in zsh 5.9 and later; elsewhere, and when this is off, Tab does what it does in your shell."
+          pref="inputCompletionMenu"
+        />
+      )}
       {TERMINAL_CAPS.blockStickyHeader && (
         <FlagRow
           row="terminal.stickyHeader"

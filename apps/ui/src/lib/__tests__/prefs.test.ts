@@ -298,7 +298,7 @@ test("the preferences other parts of the app rely on: names, keys, defaults, val
     ["blockStickyHeader", "tethra.terminal.blockStickyHeader", true],
     ["blockSpacing", "tethra.terminal.blockSpacing", "comfortable", ["comfortable", "compact"]],
     ["inputSuggestions", "tethra.terminal.inputSuggestions", true],
-    ["inputCompletionMenu", "tethra.terminal.inputCompletionMenu", false],
+    ["inputCompletionMenu", "tethra.terminal.inputCompletionMenu", true],
     ["metalLayer", "tethra.terminal.metalLayer", "above", ["above", "below"]],
   ];
   for (const [name, key, def, options] of contract) {
