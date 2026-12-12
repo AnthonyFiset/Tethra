@@ -41,7 +41,7 @@ test("a held row is where its text is, through long output, every width and ever
         check.follow();
       } else if (what < 9) {
         terminal.resize(20 + next(50), 5 + next(20));
-        rows.shift(check.missing() ?? 0);
+        rows.shift(check.missing());
         // As the block list does: what may be on the screen again is let go.
         const { baseY } = terminal.buffer.normal;
         while (held.length && held[held.length - 1].anchor.line >= baseY) held.pop()?.anchor.dispose();

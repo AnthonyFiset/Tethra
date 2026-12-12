@@ -16,6 +16,16 @@ export interface RowAnchor {
   dispose(): void;
 }
 
+/** Moves a marker of the terminal in place. Its row is read-only in xterm's
+ * types and a plain field in the object behind them. A new marker would not do:
+ * while the alternate screen is shown none can be set on the normal one, and
+ * one that is off when the width changes again is moved by a wrong number. A
+ * row that `ScrollbackRows` follows is none: `shift` puts all of those right. */
+export function lower(marker: RowAnchor, by: number): void {
+  if (marker instanceof HeldRow || marker.isDisposed) return;
+  (marker as { line: number }).line += by;
+}
+
 /**
  * Tells how far xterm puts its markers wrong. Where a narrower terminal lays a
  * full scrollback out anew, it takes the rows that are added above the oldest
@@ -29,10 +39,11 @@ export class MarkerCheck {
 
   constructor(private readonly terminal: Terminal) {}
 
-  /** Has to be called after everything that is written. */
+  /** Has to be called after everything that is written, and before the
+   * alternate screen is shown. */
   follow(): void {
     const { active } = this.terminal.buffer;
-    if (active.type !== "normal" || this.cols > this.terminal.cols) return;
+    if (active.type !== "normal") return;
     this.cols = this.terminal.cols;
     if (this.probe?.line === active.baseY + active.cursorY) return;
     this.probe?.dispose();
@@ -40,18 +51,14 @@ export class MarkerCheck {
   }
 
   /** The rows that have to be added to every marker, once after each change of
-   * the width. null: not known yet, the alternate screen is shown and no marker
-   * can be set. */
-  missing(): number | null {
-    const { cols, rows, buffer, options } = this.terminal;
-    if (!this.probe || cols === this.cols) return 0;
-    if (cols < this.cols && buffer.active.type !== "normal") return null;
-    const narrower = cols < this.cols;
+   * the width. Has to be called at once, before anything is written. */
+  missing(): number {
+    const { cols, buffer } = this.terminal;
+    if (cols === this.cols) return 0;
     this.cols = cols;
-    const { baseY, cursorY, length } = buffer.normal;
-    if (!narrower || this.probe.isDisposed || length < rows + (options.scrollback ?? 0)) return 0;
-    const missing = baseY + cursorY - this.probe.line;
-    this.follow();
+    if (!this.probe || this.probe.isDisposed) return 0;
+    const missing = buffer.normal.baseY + buffer.normal.cursorY - this.probe.line;
+    lower(this.probe, missing);
     return missing;
   }
 
@@ -84,16 +91,6 @@ class HeldRow implements RowAnchor {
     this.gone = true;
     this.rows.released();
   }
-}
-
-/** A marker `by` rows below `anchor`, in its place. A row that `ScrollbackRows`
- * follows stays what it is: `shift` puts all of those right. */
-export function lowered<T extends RowAnchor>(terminal: Terminal, anchor: T, by: number): T | IMarker {
-  if (anchor instanceof HeldRow || anchor.isDisposed) return anchor;
-  const { baseY, cursorY } = terminal.buffer.normal;
-  const marker = terminal.registerMarker(anchor.line + by - (baseY + cursorY));
-  anchor.dispose();
-  return marker;
 }
 
 /** Rows of the scrollback that are followed with one marker between them. */
@@ -160,11 +157,7 @@ export class ScrollbackRows {
 
   /** xterm has put the marker this many rows too high. */
   shift(missing: number): void {
-    const { baseY, cursorY } = this.terminal.buffer.normal;
-    if (!this.marker || this.marker.isDisposed) return;
-    const before = this.marker;
-    this.marker = this.terminal.registerMarker(before.line + missing - (baseY + cursorY));
-    before.dispose();
+    if (this.marker) lower(this.marker, missing);
   }
 
   /** Nothing is held any more. */
@@ -174,6 +167,12 @@ export class ScrollbackRows {
     this.free = 0;
     this.marker?.dispose();
     this.marker = null;
+  }
+
+  /** How many rows are kept in mind, with those that are let go and not
+   * forgotten yet. */
+  get size(): number {
+    return this.held.length;
   }
 
   /** For `HeldRow`. */

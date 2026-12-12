@@ -213,6 +213,15 @@ test("a command keeps its header as long as its row is there, however many there
   assert.ok(held - typed.size <= 1, "nothing is kept for rows that are gone");
 });
 
+test("what follows the rows forgets those that have left the scrollback", async (t) => {
+  const replay = await open(t, KEY);
+  replay.terminal.options.scrollback = 100;
+  await replay.feed(prompt(KEY));
+  await runNumbered(replay, 0, 1000);
+  const { followed } = debugBlockState(replay.sessionId) as { followed: number };
+  assert.ok(followed < 1000, `${followed} rows are followed in a scrollback of 100`);
+});
+
 test("another size of the window leaves every header on its row, in a full scrollback too", async (t) => {
   const replay = await open(t, KEY);
   const { terminal } = replay;
@@ -228,6 +237,42 @@ test("another size of the window leaves every header on its row, in a full scrol
   }
   await replay.feed(ran(KEY, "echo 999", "", 0));
   assert.deepEqual(headersAnywhere(replay), typedRows(replay));
+});
+
+test("the size may change while a full-screen program runs: the headers behind it stay on their rows", async (t) => {
+  for (const sizes of [
+    [[50, 24]],
+    [[50, 24], [70, 30]],
+    [[70, 24], [60, 20], [44, 20], [90, 30], [66, 24]],
+  ]) {
+    const replay = await open(t, KEY);
+    const { terminal, sessionId } = replay;
+    // Full at the end, and not full.
+    for (const scrollback of [2000, 300]) {
+      terminal.options.scrollback = scrollback;
+      terminal.resize(80, 24);
+      await replay.feed(prompt(KEY));
+      const line = "0123456789".repeat(14);
+      for (let i = 0; i < 150; i++) {
+        await replay.feed(ran(KEY, `echo ${i}`, `${line.slice(0, i % 140)}\r\n-\r\n`, 0));
+      }
+      // The program's first bytes come together with the end of the line.
+      await replay.feed(started(KEY, "vim") + "\x1b[?1049h\x1b[2J\x1b[H~");
+      for (const [cols, rows] of sizes) {
+        terminal.resize(cols, rows);
+        // A frame is asked for, and the program draws.
+        getBlockChromeView(sessionId, 0, rows - 1);
+        await replay.feed("\x1b[2J\x1b[H~");
+      }
+      await replay.feed("\x1b[?1049l");
+      const at = `${JSON.stringify(sizes)}, scrollback ${scrollback}`;
+      const typed = typedRows(replay);
+      assert.ok(typed.size > 40, `${at}: ${typed.size} are left`);
+      const drawn = headersAnywhere(replay);
+      for (const [command, row] of typed) assert.equal(drawn.get(command), row, `${at}: ${command}`);
+      await replay.feed(mark("D;0", KEY) + "\x1b[3J\x1b[H\x1b[2J");
+    }
+  }
 });
 
 test("with the blocks turned off few markers are kept, and turned on again they are on their rows", async (t) => {

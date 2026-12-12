@@ -37,7 +37,7 @@ import {
   type Placement,
   type RightPrompt,
 } from "./blockModel";
-import { lowered, MarkerCheck, ScrollbackRows, type RowAnchor } from "./blockStore";
+import { lower, MarkerCheck, ScrollbackRows, type RowAnchor } from "./blockStore";
 
 // The block model. A block is one command of the shell: the rows of its
 // prompt and typed line, its output, its exit status. Everything is driven by
@@ -622,11 +622,13 @@ function drop(tracker: BlockTracker, index: number): void {
   };
 }
 
+/** Takes out the oldest blocks, whose rows have left the scrollback. */
 function dropGone(tracker: BlockTracker): void {
   let gone = 0;
   while (gone < tracker.cold && !hasRows(tracker.blocks[gone])) gone += 1;
   if (gone === 0) return;
-  tracker.blocks.splice(0, gone);
+  // What follows its rows keeps a list of them and has to be told.
+  for (const block of tracker.blocks.splice(0, gone)) disposeBlock(block);
   tracker.cold -= gone;
 }
 
@@ -664,27 +666,21 @@ function takeBack(terminal: Terminal, tracker: BlockTracker): void {
 }
 
 /** After a change of the width: see `MarkerCheck`. */
-function putRight(terminal: Terminal, tracker: BlockTracker): void {
+function putRight(tracker: BlockTracker): void {
   const by = tracker.markers?.missing() ?? 0;
   if (by === 0) return;
   tracker.rows?.shift(by);
-  // Two of them may share one marker.
-  const done = new Map<RowAnchor, RowAnchor>();
-  const right = <T extends RowAnchor>(anchor: T): T => {
-    const other = done.get(anchor) ?? lowered(terminal, anchor, by);
-    done.set(anchor, other);
-    return other as T;
-  };
   const { live, posD, blocks } = tracker;
-  const placed = live?.block ? [...blocks, live.block] : blocks;
-  for (const block of placed) {
-    eachRow(block, right);
-    if (block.anchors?.b) block.anchors.b.marker = right(block.anchors.b.marker);
-    if (block.anchors?.c) block.anchors.c = right(block.anchors.c);
+  // Once each: two of them may share one.
+  const markers = new Set<RowAnchor | null | undefined>([live?.a, live?.b?.marker, posD?.marker]);
+  for (const block of live?.block ? [...blocks, live.block] : blocks) {
+    eachRow(block, (row) => {
+      markers.add(row);
+      return row;
+    });
+    markers.add(block.anchors?.b?.marker).add(block.anchors?.c);
   }
-  if (live) live.a = right(live.a);
-  if (live?.b) live.b.marker = right(live.b.marker);
-  if (posD) posD.marker = right(posD.marker);
+  for (const marker of markers) if (marker) lower(marker, by);
 }
 
 /** Follows what happens to the rows as a whole. */
@@ -695,6 +691,12 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
   tracker.markers = markers;
   tracker.watch.push(
     terminal.onWriteParsed(() => markers.follow()),
+    // Before a full-screen program gets the alternate screen. Behind it no
+    // marker can be set.
+    terminal.parser.registerCsiHandler({ prefix: "?", final: "h" }, (modes) => {
+      if (modes.some((mode) => mode === 47 || mode === 1047 || mode === 1049)) markers.follow();
+      return false;
+    }),
     // tmux sets the margins to the whole screen whenever it starts to draw and
     // after every mark it passes on. A shell sets none.
     terminal.parser.registerCsiHandler({ final: "r" }, ([top, bottom]) => {
@@ -714,12 +716,11 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
     terminal.onResize(() => {
       tracker.resized = true;
       tracker.stirred = true;
-      putRight(terminal, tracker);
+      putRight(tracker);
       takeBack(terminal, tracker);
     }),
     terminal.buffer.onBufferChange((active) => {
       if (active.type !== "normal") return;
-      putRight(terminal, tracker);
       if (isBlank(terminal)) wiped(tracker);
       else takeBack(terminal, tracker);
     }),
@@ -741,6 +742,7 @@ function wiped(tracker: BlockTracker): void {
   tracker.blocks = [];
   tracker.cold = 0;
   tracker.rows?.clear();
+  tracker.markers?.clear();
   disposeBlock(tracker.live?.block ?? undefined);
   tracker.live?.a.dispose();
   tracker.live?.b?.marker.dispose();
@@ -1392,6 +1394,7 @@ export function debugBlockState(sessionId: string): Record<string, unknown> {
     pending: tracker?.pending.length ?? 0,
     seed: tracker?.seed ?? null,
     cold: tracker?.cold ?? 0,
+    followed: tracker?.rows?.size ?? 0,
     disagreements: (tracker?.disagreements ?? 0) + (live?.block?.disagrees ? 1 : 0),
     chrome,
   };
@@ -1900,7 +1903,7 @@ function snapshotOf(
   if (!tracker) return undefined;
   const terminal = getTerminalInstance(sessionId);
   const cursorRow = terminal ? cursorOf(terminal).row : undefined;
-  if (terminal) putRight(terminal, tracker);
+  putRight(tracker);
   // `terminal.clear()` and a smaller scrollback are followed by no byte.
   dropGone(tracker);
   const live = tracker.live;
