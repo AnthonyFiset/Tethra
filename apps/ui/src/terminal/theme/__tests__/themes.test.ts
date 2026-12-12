@@ -63,8 +63,23 @@ function tooClose(fore: TermVarName[], back: TermVarName[], ratio: number): stri
   });
 }
 
-test("default text is readable on every shipped theme", () => {
-  assert.deepEqual(tooClose(["--term-fg"], ["--term-bg"], 4.5), []);
+test("on every shipped theme, text is readable on whatever it is drawn on", () => {
+  const text: TermVarName[] = [
+    "--term-fg",
+    "--term-fg-muted",
+    "--term-fg-subtle",
+    "--term-accent-soft",
+  ];
+  assert.deepEqual(tooClose(text, SURFACES, 4.5), []);
+  assert.deepEqual(tooClose(["--term-accent-fg"], ["--term-accent"], 4.5), []);
+  // What a command printed, while it is selected or found.
+  const highlights: TermVarName[] = [
+    "--term-selection",
+    "--term-selection-inactive",
+    "--term-search-match",
+    "--term-search-active",
+  ];
+  assert.deepEqual(tooClose(["--term-fg"], highlights, 4.5), []);
 });
 
 test("on every shipped theme, a mark that says something by its colour can be seen", () => {
