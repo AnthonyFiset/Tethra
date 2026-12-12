@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server.browser";
 import type { Terminal } from "@xterm/xterm";
 
 import { registerNativeMetalSession } from "../nativeMetal";
-import { createTerminal, disposeTerminal } from "../registry";
+import { createTerminal, disposeTerminal, focusTerminal } from "../registry";
 import { TerminalView } from "../TerminalView";
 import {
   PARKED_ATTR,
@@ -104,6 +104,23 @@ test("the request lapses: after a second, with the terminal, when another is mad
   late.state.parked = false;
   p.frames(64);
   assert.deepEqual(p.focused, ["second"]);
+});
+
+test("the app may give a session the keyboard before its tab is on show", (t) => {
+  const sessionId = "visibility-focus";
+  const { terminal } = createTerminal(sessionId, { onInput: () => undefined, onResize: () => undefined });
+  t.after(() => disposeTerminal(sessionId));
+  const p = page(t);
+  const { state, terminal: stand } = p.terminal("shown");
+  Object.defineProperty(terminal, "element", { value: stand.element });
+  terminal.focus = () => stand.focus();
+  focusTerminal(sessionId);
+  assert.deepEqual(p.focused, [], "the browser would refuse it now");
+  state.parked = false;
+  p.frames(64);
+  assert.deepEqual(p.focused, ["shown"]);
+  focusTerminal(sessionId);
+  assert.deepEqual(p.focused, ["shown", "shown"], "at once when it is on show");
 });
 
 test("a view that is not on show is parked, unless the native engine draws it", (t) => {
