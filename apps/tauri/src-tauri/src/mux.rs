@@ -10,10 +10,6 @@ use ts_rs::TS;
 
 use crate::{AppState, parse_uuid, redacted_error};
 
-// The session commands sit beside this file, not in a `mux/` directory.
-#[path = "session_cmds.rs"]
-pub(crate) mod session_cmds;
-
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../ui/src/lib/generated/")]

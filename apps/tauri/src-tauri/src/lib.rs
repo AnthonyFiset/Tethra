@@ -38,6 +38,7 @@ mod materials;
 mod mux;
 mod native_terminal;
 mod output_pump;
+mod session_cmds;
 mod sftp;
 mod shell_integration;
 mod sync;
@@ -1900,7 +1901,7 @@ pub fn run() {
             // endregion: pump
 
             // region: sessions
-            mux::session_cmds::vault_note_activity,
+            session_cmds::vault_note_activity,
             // endregion: sessions
 
             // region: term-core
