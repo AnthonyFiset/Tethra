@@ -343,7 +343,7 @@ export function createTerminal(
     convertEol: false,
     // Bracketed paste stays enabled so shells & agents that request it get it.
     ignoreBracketedPasteMode: false,
-    // macOS Option sends meta for readline / agent keybindings.
+    // Whether Option is Meta is decided key by key (keys.ts).
     macOptionIsMeta: true,
     // Option+drag selects text, also while an agent or editor has the mouse.
     macOptionClickForcesSelection: true,

@@ -1,15 +1,20 @@
 // What a key press or a click in the terminal sends to the program: real
-// xterm.js behind Tethra's own key handler.
+// xterm.js behind Tethra's own key handler, with the events a Mac's web view
+// makes of real keyboard layouts (pure/__tests__/optionKeyVectors.json).
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
+import { resetPref, setPref } from "../../lib/prefs";
+import { optionKeyFor } from "../keys";
+import { chordEvent, isMeta, OPTION_CHORDS, OPTION_SETTINGS } from "../pure/__tests__/optionVectors";
 import { createTerminal, disposeTerminal, suppressTerminalUserInput } from "../registry";
 import { ESC, openSession, type Session } from "./ptySession";
-import { openKeyboard, press, pressMouse, type KeyPress } from "./xtermKeys";
+import { holdOption, openKeyboard, press, pressMouse, type KeyPress } from "./xtermKeys";
 
 async function open(t: TestContext): Promise<Session> {
   const session = await openSession(t);
   openKeyboard(session.terminal);
+  t.after(() => resetPref("optionKey"));
   return session;
 }
 
@@ -20,6 +25,151 @@ function typed(session: Session): string {
     .map((write) => write[1] ?? "")
     .join("");
 }
+
+const OPTION = { altKey: true } as const;
+
+for (const setting of OPTION_SETTINGS) {
+  for (const side of ["left", "right"] as const) {
+    test(`optionKey ${setting}, ${side} Option key: every chord of the shared table`, async (t) => {
+      const session = await open(t);
+      setPref("optionKey", setting);
+      for (const chord of OPTION_CHORDS) {
+        const meta = chord.always || isMeta(setting, side);
+        // A dead key types nothing yet: the web view starts an accent.
+        const composes = !meta && chord.key === "Dead";
+        const expected = meta ? (chord.xterm ?? chord.meta) : composes ? "" : chord.key;
+
+        holdOption(session.terminal, side, true);
+        const { prevented } = press(session.terminal, chordEvent(chord));
+        holdOption(session.terminal, side, false);
+        assert.equal(typed(session), expected, chord.name);
+        assert.equal(prevented, !composes && (meta || chord.key.length > 1), `${chord.name}: who handles the key`);
+
+        // The accent ends with the next key; it must not swallow the next chord here.
+        if (composes) press(session.terminal, { key: "x", code: "KeyX", keyCode: 88 });
+        typed(session);
+      }
+    });
+  }
+}
+
+test("a key with a name sends the same under every Option setting", async (t) => {
+  const session = await open(t);
+  const keys: Array<[KeyPress, string]> = [
+    [{ key: "Enter", code: "Enter", keyCode: 13 }, `${ESC}\r`],
+    [{ key: "Escape", code: "Escape", keyCode: 27 }, `${ESC}${ESC}`],
+    [{ key: "ArrowUp", code: "ArrowUp", keyCode: 38 }, `${ESC}[1;3A`],
+    [{ key: "Delete", code: "Delete", keyCode: 46 }, `${ESC}[3;3~`],
+    [{ key: "F5", code: "F5", keyCode: 116 }, `${ESC}[15;3~`],
+  ];
+  for (const setting of OPTION_SETTINGS) {
+    setPref("optionKey", setting);
+    for (const [key, bytes] of keys) {
+      press(session.terminal, { ...key, ...OPTION });
+      assert.equal(typed(session), bytes, `${setting}: Option+${key.key}`);
+    }
+  }
+});
+
+test("an Option key that was down before the terminal had the keyboard counts as the left one", async (t) => {
+  const session = await open(t);
+  const optionB: KeyPress = { key: "∫", code: "KeyB", keyCode: 66, ...OPTION };
+  setPref("optionKey", "leftMeta");
+  press(session.terminal, optionB);
+  assert.equal(typed(session), `${ESC}b`);
+
+  // The right key is let go while another window has the keyboard. The next
+  // key says that no Option is held, and that is what counts from then on.
+  holdOption(session.terminal, "right", true);
+  press(session.terminal, optionB);
+  assert.equal(typed(session), "∫");
+  press(session.terminal, { key: "a", code: "KeyA", keyCode: 65 });
+  press(session.terminal, optionB);
+  assert.equal(typed(session), `a${ESC}b`);
+});
+
+test("what is typed outside the terminal with Option is the same as in it, for every key of a US keyboard", async (t) => {
+  // optionKeyFor() answers for the parts of the app that write the bytes
+  // themselves; here it is held against what xterm does with the same event.
+  const session = await open(t);
+  const keys: Array<[string, number]> = [
+    ...Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (c): [string, number] => [`Key${c}`, c.charCodeAt(0)]),
+    ...Array.from("0123456789", (c): [string, number] => [`Digit${c}`, c.charCodeAt(0)]),
+    ["Semicolon", 186],
+    ["Equal", 187],
+    ["Comma", 188],
+    ["Minus", 189],
+    ["Period", 190],
+    ["Slash", 191],
+    ["Backquote", 192],
+    ["BracketLeft", 219],
+    ["Backslash", 220],
+    ["BracketRight", 221],
+    ["Quote", 222],
+    ["Space", 32],
+  ];
+  for (const [code, keyCode] of keys) {
+    for (const shiftKey of [false, true]) {
+      // Some character that is not ASCII, as a US layout has on nearly every key.
+      const chord = { key: "ø", code, keyCode, shiftKey, ...OPTION, ctrlKey: false, metaKey: false };
+      press(session.terminal, chord);
+      const inTerminal = typed(session);
+      assert.match(inTerminal, /^\u001b.$/s, code);
+      assert.deepEqual(
+        optionKeyFor({ ...chord, isComposing: false } as KeyboardEvent),
+        { send: inTerminal },
+        `${shiftKey ? "Shift+" : ""}${code}`,
+      );
+    }
+  }
+  setPref("optionKey", "compose");
+  const optionB = { key: "∫", code: "KeyB", keyCode: 66, ...OPTION, isComposing: false };
+  assert.deepEqual(optionKeyFor(optionB as KeyboardEvent), { compose: true });
+  assert.equal(optionKeyFor({ ...optionB, isComposing: true } as KeyboardEvent), null);
+  assert.equal(optionKeyFor({ ...optionB, keyCode: 229 } as KeyboardEvent), null);
+});
+
+test("away from a Mac, Alt is Meta whatever the setting, though it arrives with the key's own letter", async (t) => {
+  const session = await open(t);
+  (session.terminal as unknown as { _core: { browser: { isMac: boolean } } })._core.browser.isMac = false;
+  const platform = Object.getOwnPropertyDescriptor(navigator, "platform");
+  Object.defineProperty(navigator, "platform", { configurable: true, value: "Linux x86_64" });
+  t.after(() => {
+    if (platform) Object.defineProperty(navigator, "platform", platform);
+    else Reflect.deleteProperty(navigator, "platform");
+  });
+  const altB = { key: "b", code: "KeyB", keyCode: 66, ...OPTION, isComposing: false };
+  for (const setting of OPTION_SETTINGS) {
+    setPref("optionKey", setting);
+    press(session.terminal, altB);
+    assert.equal(typed(session), `${ESC}b`, setting);
+    assert.equal(optionKeyFor(altB as KeyboardEvent), null, setting);
+  }
+});
+
+test("a key the input method has is not a chord: what it types reaches the program", async (t) => {
+  const session = await open(t);
+  const { terminal } = session;
+  setPref("optionKey", "meta");
+  // Accents and other scripts arrive as a composition. While one is open, and
+  // for the key that ends it (key code 229), xterm reads the typed text.
+  for (const key of [
+    { key: "@", code: "KeyL", keyCode: 229, ...OPTION },
+    { key: "@", code: "KeyL", keyCode: 76, isComposing: true, ...OPTION },
+    { key: "Enter", code: "Enter", keyCode: 229, shiftKey: true },
+  ]) {
+    let handedOver = 0;
+    (terminal as unknown as { _core: { _compositionHelper: unknown } })._core._compositionHelper = {
+      keydown: () => {
+        handedOver += 1;
+        return false;
+      },
+    };
+    assert.equal(press(terminal, key).prevented, false, key.key);
+    assert.equal(handedOver, 1, `${key.key}: xterm's composition has it`);
+    assert.equal(typed(session), "", "nothing is typed twice");
+  }
+});
 
 test("Shift+Enter and the line-editing chords of macOS send what they always have", async (t) => {
   const session = await open(t);

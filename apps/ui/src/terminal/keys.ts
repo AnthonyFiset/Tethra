@@ -3,14 +3,41 @@
  * chords that work wherever the keyboard is in the window.
  */
 
+import { getPref } from "../lib/prefs";
 import type { FeatureContext } from "./features";
 import { stopPasteInFlight } from "./paste";
 import { keyAction, zoomStep } from "./pure/keyTable";
+import {
+  optionAction,
+  optionKeyAction,
+  trackOption,
+  type OptionKeyAction,
+  type OptionState,
+} from "./pure/optionKey";
 import { zoomTerminal } from "./zoom";
 
 function isMac(): boolean {
   if (typeof navigator === "undefined") return false;
   return /mac/i.test(navigator.platform || navigator.userAgent);
+}
+
+/** The key code of a key that an input method has taken. */
+const INPUT_METHOD = 229;
+
+/**
+ * The Option keys that are down. One state for the window: the key may have
+ * gone down while something else than the terminal had the keyboard.
+ */
+const heldOptions: OptionState = { left: false, right: false };
+
+/**
+ * What an Option chord comes to under the user's setting, for a part of the
+ * app that turns keys into bytes itself. Null when it is no Option chord, or
+ * one the setting says nothing about, and always away from a Mac.
+ */
+export function optionKeyFor(event: KeyboardEvent): OptionKeyAction | null {
+  if (!isMac() || event.isComposing || event.keyCode === INPUT_METHOD) return null;
+  return optionKeyAction(event, getPref("optionKey"), heldOptions);
 }
 
 /** Handle the keys of one terminal. */
@@ -20,6 +47,16 @@ export function installKeys(ctx: FeatureContext): void {
   // Called for every keydown, keypress and keyup. False keeps the event from
   // xterm; the page's own handlers still get it unless it is prevented.
   terminal.attachCustomKeyEventHandler((event) => {
+    const mac = isMac();
+    trackOption(heldOptions, event);
+
+    if (event.isComposing || event.keyCode === INPUT_METHOD) {
+      // The input method has this key. What it types reaches xterm as text,
+      // unless xterm takes the Option key for Meta and looks no further.
+      if (mac && event.altKey) terminal.options.macOptionIsMeta = false;
+      return true;
+    }
+
     // While a large paste is going out, Esc stops it. The key is then not
     // the program's to see: it would arrive in the middle of the pasted text.
     if (
@@ -34,7 +71,18 @@ export function installKeys(ctx: FeatureContext): void {
       return false;
     }
 
-    const action = keyAction(event, isMac());
+    if (mac && event.type === "keydown") {
+      const option = optionAction(event, ctx.pref("optionKey"), heldOptions);
+      if (option.kind === "ascii") {
+        event.preventDefault();
+        terminal.input(option.char);
+        return false;
+      }
+      // xterm looks at this for every key it is given.
+      if (option.kind !== "none") terminal.options.macOptionIsMeta = option.kind === "meta";
+    }
+
+    const action = keyAction(event, mac);
     if (action.kind === "terminal") return true;
     if (action.kind === "send" && event.type === "keydown") {
       event.preventDefault();
@@ -60,8 +108,21 @@ export function handleGlobalTerminalShortcut(event: KeyboardEvent): void {
 
 /** Listen to the whole window. Returns how to stop. */
 function watchWindow(): () => void {
+  const onKey = (event: KeyboardEvent): void => trackOption(heldOptions, event);
+  const onBlur = (): void => {
+    heldOptions.left = false;
+    heldOptions.right = false;
+  };
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("keyup", onKey, true);
+  window.addEventListener("blur", onBlur);
   window.addEventListener("keydown", handleGlobalTerminalShortcut, true);
-  return () => window.removeEventListener("keydown", handleGlobalTerminalShortcut, true);
+  return () => {
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("keyup", onKey, true);
+    window.removeEventListener("blur", onBlur);
+    window.removeEventListener("keydown", handleGlobalTerminalShortcut, true);
+  };
 }
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {

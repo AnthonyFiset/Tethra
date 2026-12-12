@@ -63,9 +63,10 @@ test("a feature reads and writes the preferences that Settings shows", (t) => {
   );
 });
 
-test("Settings is told that the clipboard and paste choices do something", () => {
+test("Settings is told that the clipboard, paste and Option key choices do something", () => {
   assert.equal(TERMINAL_CAPS.osc52, true);
   assert.equal(TERMINAL_CAPS.confirmPaste, true);
+  assert.equal(TERMINAL_CAPS.optionKey, true);
 });
 
 test("a feature is handed the session's terminal and lane, and reads preferences through the context", (t) => {

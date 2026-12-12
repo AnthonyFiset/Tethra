@@ -1,6 +1,7 @@
 /**
  * The keys Tethra decides about before xterm sees them. Pure: the caller does
- * what the answer says.
+ * what the answer says. Option chords have a table of their own
+ * (pure/optionKey.ts).
  */
 
 /** The fields of a key event that a chord is told by. */

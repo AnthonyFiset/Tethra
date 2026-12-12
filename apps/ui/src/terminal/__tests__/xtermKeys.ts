@@ -93,6 +93,28 @@ export function press(terminal: Terminal, chord: KeyPress): Pressed {
   return { prevented: down.defaultPrevented };
 }
 
+/** Put an Option key down or let it go, as the events a Mac sends for that. */
+export function holdOption(terminal: Terminal, side: "left" | "right", down: boolean): void {
+  const c = core(terminal);
+  const event = {
+    type: down ? "keydown" : "keyup",
+    key: "Alt",
+    code: side === "left" ? "AltLeft" : "AltRight",
+    keyCode: 18,
+    charCode: 0,
+    altKey: down,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    isComposing: false,
+    preventDefault: () => undefined,
+    stopPropagation: () => undefined,
+    getModifierState: () => false,
+  } as unknown as KeyboardEvent;
+  if (down) c._keyDown(event);
+  else c._keyUp(event);
+}
+
 /** Press the left mouse button over a cell (from 0), as xterm reports it to the program. */
 export function pressMouse(terminal: Terminal, col: number, row: number): boolean {
   return core(terminal).coreMouseService.triggerMouseEvent({
