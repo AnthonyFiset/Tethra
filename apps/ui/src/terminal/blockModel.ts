@@ -1515,14 +1515,15 @@ export function drawingsOf(
       !cover && !block.running && !block.startGone && textRow >= view.viewportStart && textRow <= view.viewportEnd;
     const blank = ownRow ? view.grid.cols - blankFrom(view.grid, textRow) - 1 : 0;
     const lastRow = Math.max(firstRow, coverRow, railRow, onScreen(block.endLine));
+    // The first of its rows with something on it.
+    const seen = startsEmpty(view.grid, item.firstRow, textRow) ? item.firstRow + 1 : item.firstRow;
     drawings.push({
       block,
       top,
       bottom: lastRow + 1,
       // The first row of the screen has nothing above it. A prompt that nothing
       // was run at has a line only where there is something of it to be seen.
-      divided:
-        Math.floor(top) > 0 && (block.entry !== "promptOnly" || textRow > Math.ceil(item.start)),
+      divided: Math.floor(top) > 0 && (block.entry !== "promptOnly" || textRow > seen),
       firstRow,
       lastRow,
       row,

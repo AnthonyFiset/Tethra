@@ -581,6 +581,10 @@ test("a prompt that was left has a line above it only where a row of it can be r
   assert.deepEqual(drawings.map((d) => [d.block.id, d.divided, d.row, d.cover?.kind]), [
     ["block-1", false, 0, "header"], ["left-3", true, 4, "blank"], ["left-6", false, 6, "blank"],
   ]);
+  // An empty row that the prompt starts with is nothing to be read either.
+  const spaced = ["$ ls", "a b", "", "", "$", ""];
+  const one = drawingsOf(view(spaced, 5), snapshot([BLOCKS[0], left(3, [""])]), 10);
+  assert.deepEqual(one.map((d) => [d.block.id, d.divided]), [["block-1", false], ["left-3", false]]);
 });
 
 test("a row with a bar of colour on it is not empty", async (t) => {
