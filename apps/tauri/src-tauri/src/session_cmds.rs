@@ -343,7 +343,7 @@ mod tests {
     }
 
     /// What a host said about bash waiting at its prompt.
-    const AT_PROMPT: &str = "tethra-pane|ok|shell\n\
+    const AT_PROMPT: &str = "tethra-pane|ok|shell|hooks\n\
         8267|0|5|0|80|24|0|1796936561|0|0|0|0\n\
         bash\n\
         /home/qa\n\

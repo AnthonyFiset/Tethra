@@ -2000,6 +2000,7 @@ const UNKNOWN_PANE: PaneStateDto = {
   historySize: 0,
   sessionCreated: 0,
   bracketedPaste: null,
+  shellMarks: false,
 };
 
 const paneAnswers = new Map<string, Partial<PaneStateDto> | Error>();

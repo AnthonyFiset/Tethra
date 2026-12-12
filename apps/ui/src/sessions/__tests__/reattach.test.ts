@@ -29,6 +29,7 @@ const AT_PROMPT: Pane = {
   historySize: 0,
   sessionCreated: 1796936561,
   bracketedPaste: false,
+  shellMarks: true,
 };
 
 function pane(patch: Partial<Pane>): Pane {
@@ -104,6 +105,25 @@ test("the answer of the host becomes a provisional state, or none", () => {
   assert.equal(seedFromPaneState(pane({ state: "gone" })), null);
   // A state this build has never heard of is no ground for a guess.
   assert.equal(seedFromPaneState(pane({ state: "paused" as Pane["state"] })), null);
+});
+
+test("a shell that will never send a mark gives no provisional state", async (t) => {
+  // fish, a plain sh, a shell that an rc file put in the login shell's place:
+  // nothing would ever replace what the host said a moment after attaching.
+  for (const answer of [
+    pane({ shellMarks: false }),
+    pane({ shellMarks: false, state: "running", command: "make" }),
+    pane({ shellMarks: false, state: "tui", command: "vim" }),
+  ]) {
+    assert.equal(seedFromPaneState(answer), null, answer.state);
+
+    const tab = reattached(t);
+    await tab.after(REATTACH_LIMIT_MS);
+    await tab.host.answers(answer);
+    assert.deepEqual(tab.applied, [], answer.state);
+    assert.equal(tab.settledTimes(), 1, answer.state);
+    t.mock.timers.reset();
+  }
 });
 
 test("the host is asked once the redraw has been quiet for 150 ms", async (t) => {

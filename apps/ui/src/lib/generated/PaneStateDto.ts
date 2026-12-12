@@ -26,4 +26,10 @@ sessionCreated: number,
  * Whether the program in the pane has bracketed paste switched on. Null
  * when the host's tmux does not report it.
  */
-bracketedPaste: boolean | null, };
+bracketedPaste: boolean | null, 
+/**
+ * Whether the pane's shell was started with Tethra's hooks, so that it
+ * reports its next prompt and its next command itself. Without them
+ * nothing will, and what is said here goes out of date unnoticed.
+ */
+shellMarks: boolean, };

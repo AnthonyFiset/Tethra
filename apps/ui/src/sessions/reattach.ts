@@ -31,9 +31,12 @@ export interface PromptSeed {
 
 /**
  * The provisional state a host's answer stands for, or null when the answer
- * is no ground for one: the host could not say, or the session is gone.
+ * is no ground for one: the host could not say, the session is gone, or the
+ * shell has no hooks. Nothing would ever replace the state then, and the tab
+ * would go on showing what was true a moment after it attached.
  */
 export function seedFromPaneState(pane: PaneStateDto): PromptSeed | null {
+  if (!pane.shellMarks) return null;
   switch (pane.state) {
     case "prompt":
       // The shell's own name is not a command anybody ran.

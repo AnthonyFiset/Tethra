@@ -985,6 +985,10 @@ pub struct PaneStateDto {
     /// Whether the program in the pane has bracketed paste switched on. Null
     /// when the host's tmux does not report it.
     bracketed_paste: Option<bool>,
+    /// Whether the pane's shell was started with Tethra's hooks, so that it
+    /// reports its next prompt and its next command itself. Without them
+    /// nothing will, and what is said here goes out of date unnoticed.
+    shell_marks: bool,
 }
 
 /// Everything the pane-state script said. It stays in this process:
@@ -1000,6 +1004,7 @@ pub(crate) struct PaneReport {
     history_size: u32,
     session_created: u64,
     bracketed_paste: Option<bool>,
+    shell_marks: bool,
 }
 
 impl PaneReport {
@@ -1014,6 +1019,7 @@ impl PaneReport {
             history_size: 0,
             session_created: 0,
             bracketed_paste: None,
+            shell_marks: false,
         }
     }
 
@@ -1027,6 +1033,7 @@ impl PaneReport {
             history_size: self.history_size,
             session_created: self.session_created,
             bracketed_paste: self.bracketed_paste,
+            shell_marks: self.shell_marks,
         }
     }
 }
@@ -1102,6 +1109,13 @@ fn is_shell(command: &str) -> bool {
 /// foreground with any other modes is `wait`, and one whose terminal could not
 /// be read stays `unknown`. Whether that first process is a shell at all the
 /// script does not judge: [`parse_pane_state`] goes by its name.
+///
+/// The status line ends with `hooks` when the first process is zsh or bash as
+/// `ssh_default_wrapper_command` starts the two with their hooks, and with
+/// `none` otherwise. The process table tells them from every other shell a
+/// pane can hold: one the wrapper has no hooks for, a `sh` (bash reads no
+/// `--rcfile` under that name), a shell that a start-up file put in the place
+/// of the first, and the shell of a second tmux window.
 pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
     let name = sanitize_mux_name(name)?;
     // The rule a name passes when its terminal is opened. It also keeps `:`
@@ -1138,16 +1152,19 @@ IFS='|' read -r {fields} _x <<TETHRA_PANE_EOF
 $_o
 TETHRA_PANE_EOF
 _fg=unknown
-_a=; _b=
+_a=; _b=; _c=
 if [ -r "/proc/$_pid/stat" ]; then
   # After the name in parentheses: state, parent, process group, session,
   # terminal, foreground process group.
   read -r _x _x _a _x _x _b _x <<TETHRA_PANE_EOF
 $(sed 's/^.*) //' "/proc/$_pid/stat" 2>/dev/null)
 TETHRA_PANE_EOF
+  read -r _c <<TETHRA_PANE_EOF
+$( {{ tr '\000' ' ' <"/proc/$_pid/cmdline"; }} 2>/dev/null)
+TETHRA_PANE_EOF
 else
-  read -r _a _b _x <<TETHRA_PANE_EOF
-$(ps -o pgid= -o tpgid= -p "$_pid" 2>/dev/null)
+  read -r _a _b _c <<TETHRA_PANE_EOF
+$(ps -ww -o pgid= -o tpgid= -o args= -p "$_pid" 2>/dev/null)
 TETHRA_PANE_EOF
 fi
 if [ -n "$_a" ] && [ -n "$_b" ]; then
@@ -1161,7 +1178,11 @@ if [ -n "$_a" ] && [ -n "$_b" ]; then
     esac
   fi
 fi
-echo "{PANE_ANSWER}ok|$_fg"
+case "$_c" in
+  *"/zsh -l -i"|*"/bash --rcfile "*"/tethra-si."*" -i") _h=hooks ;;
+  *) _h=none ;;
+esac
+echo "{PANE_ANSWER}ok|$_fg|$_h"
 printf '%s\n' "$_o"
 echo '{PANE_ANSWER_END}'
 "#
@@ -1186,12 +1207,13 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
     if end <= start {
         return unknown();
     }
-    let foreground = match lines[start][PANE_ANSWER.len()..]
+    let (foreground, shell_marks) = match lines[start][PANE_ANSWER.len()..]
         .split('|')
         .collect::<Vec<_>>()[..]
     {
         ["gone"] => return PaneReport::bare(PaneState::Gone),
-        ["ok", foreground] => foreground,
+        ["ok", foreground, "hooks"] => (foreground, true),
+        ["ok", foreground, "none"] => (foreground, false),
         _ => return unknown(),
     };
     // tmux prints nothing for a name or a directory it does not know, and the
@@ -1240,6 +1262,7 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
             Some("0") => Some(false),
             _ => None,
         },
+        shell_marks,
     }
 }
 
@@ -1366,10 +1389,11 @@ mod pane_state_tests {
     // Answers recorded from tmux 3.7b on macOS with bash 3.2 and zsh 5.9 in
     // the pane; only the directory is renamed. Those whose facts do not end
     // with the terminal's path were recorded before the script asked for it:
-    // the script reads it, the report does not.
+    // the script reads it, the report does not. The last word of their status
+    // line was added when the script began to say it.
 
     /// bash at an empty prompt, `lab> `, after `clear`.
-    const AT_PROMPT: &str = "tethra-pane|ok|shell\n\
+    const AT_PROMPT: &str = "tethra-pane|ok|shell|hooks\n\
         8267|0|5|0|80|24|9|1796936561|0|0|0|0|/dev/ttys000\n\
         bash\n\
         /home/qa\n\
@@ -1379,6 +1403,7 @@ mod pane_state_tests {
     fn at_prompt() -> PaneReport {
         PaneReport {
             history_size: 9,
+            shell_marks: true,
             ..report(PaneState::Prompt)
         }
     }
@@ -1393,6 +1418,7 @@ mod pane_state_tests {
             history_size: 0,
             session_created: 1_796_936_561,
             bracketed_paste: Some(false),
+            shell_marks: false,
         }
     }
 
@@ -1407,7 +1433,11 @@ mod pane_state_tests {
         assert_eq!(parse_pane_state(AT_PROMPT), at_prompt());
         // `echo HALF > x` typed and not sent: the cursor has moved, no more.
         assert_eq!(
-            recorded("ok|shell", "8267|0|18|0|80|24|0|1796936561|0|0|0|0", "bash"),
+            recorded(
+                "ok|shell|none",
+                "8267|0|18|0|80|24|0|1796936561|0|0|0|0",
+                "bash"
+            ),
             PaneReport {
                 cursor: [18, 0],
                 ..report(PaneState::Prompt)
@@ -1415,7 +1445,11 @@ mod pane_state_tests {
         );
         // zsh at its prompt: its line editor has bracketed paste on.
         assert_eq!(
-            recorded("ok|shell", "8714|0|5|0|80|24|1|1796936580|0|0|0|1", "zsh"),
+            recorded(
+                "ok|shell|none",
+                "8714|0|5|0|80|24|1|1796936580|0|0|0|1",
+                "zsh"
+            ),
             PaneReport {
                 command: "zsh".into(),
                 history_size: 1,
@@ -1430,7 +1464,11 @@ mod pane_state_tests {
     fn a_job_in_the_foreground_is_running_and_on_the_alternate_screen_a_tui() {
         // `sleep 30`.
         assert_eq!(
-            recorded("ok|job", "8267|0|0|1|80|24|0|1796936561|0|0|0|0", "sleep"),
+            recorded(
+                "ok|job|none",
+                "8267|0|0|1|80|24|0|1796936561|0|0|0|0",
+                "sleep"
+            ),
             PaneReport {
                 command: "sleep".into(),
                 cursor: [0, 1],
@@ -1439,7 +1477,11 @@ mod pane_state_tests {
         );
         // A shell started from the shell is a job like any other.
         assert_eq!(
-            recorded("ok|job", "8267|0|5|6|80|24|0|1796936561|0|0|0|0", "bash"),
+            recorded(
+                "ok|job|none",
+                "8267|0|5|6|80|24|0|1796936561|0|0|0|0",
+                "bash"
+            ),
             PaneReport {
                 cursor: [5, 6],
                 ..report(PaneState::Running)
@@ -1447,7 +1489,11 @@ mod pane_state_tests {
         );
         // `less /etc/services`.
         assert_eq!(
-            recorded("ok|job", "8267|1|13|23|80|24|0|1796936561|0|0|0|0", "less"),
+            recorded(
+                "ok|job|none",
+                "8267|1|13|23|80|24|0|1796936561|0|0|0|0",
+                "less"
+            ),
             PaneReport {
                 command: "less".into(),
                 cursor: [13, 23],
@@ -1470,8 +1516,9 @@ mod pane_state_tests {
             ("unknown", "8267|0|5|0|80|24|0|1796936561|0|0|0|0"),
             ("", "8267|0|5|0|80|24|0|1796936561|0|0|0|0"),
         ] {
-            let answer =
-                format!("tethra-pane|ok|{foreground}\n{facts}\nbash\n/home/qa\ntethra-pane|end\n");
+            let answer = format!(
+                "tethra-pane|ok|{foreground}|none\n{facts}\nbash\n/home/qa\ntethra-pane|end\n"
+            );
             assert_eq!(
                 parse_pane_state(&answer).state,
                 PaneState::Unknown,
@@ -1492,7 +1539,7 @@ mod pane_state_tests {
             // As some systems name a version of their own.
             "zsh5", "bash-5.2", "ksh93",
         ] {
-            let report = recorded("ok|shell", facts, shell);
+            let report = recorded("ok|shell|none", facts, shell);
             assert_eq!(report.state, PaneState::Prompt, "{shell}");
             assert_eq!(report.command, shell);
         }
@@ -1510,12 +1557,15 @@ mod pane_state_tests {
             "",
             "5",
         ] {
-            let report = recorded("ok|shell", facts, program);
+            let report = recorded("ok|shell|none", facts, program);
             assert_eq!(report.state, PaneState::Unknown, "{program}");
             assert_eq!(report.command, program);
         }
         // A shell started from the shell stays a running program.
-        assert_eq!(recorded("ok|job", facts, "zsh").state, PaneState::Running);
+        assert_eq!(
+            recorded("ok|job|none", facts, "zsh").state,
+            PaneState::Running
+        );
     }
 
     /// While tmux shows a pane's history (copy mode) or a chooser of its own,
@@ -1532,8 +1582,26 @@ mod pane_state_tests {
         ] {
             let facts =
                 format!("8267|{alternate}|5|0|80|24|9|1796936561|0|{in_mode}|1|0|/dev/pts/3");
-            let report = recorded(&format!("ok|{foreground}"), &facts, "bash");
+            let report = recorded(&format!("ok|{foreground}|none"), &facts, "bash");
             assert_eq!(report.state, expected, "{foreground}, {in_mode} modes");
+        }
+    }
+
+    #[test]
+    fn a_report_says_whether_the_shell_has_hooks_whatever_the_pane_is_doing() {
+        for (hooks, expected) in [("hooks", true), ("none", false)] {
+            for (foreground, alternate, state) in [
+                ("shell", 0, PaneState::Prompt),
+                ("job", 0, PaneState::Running),
+                ("job", 1, PaneState::Tui),
+                ("wait", 0, PaneState::Unknown),
+            ] {
+                let facts = format!("8267|{alternate}|5|0|80|24|0|1796936561|0|0|0|0");
+                let report = recorded(&format!("ok|{foreground}|{hooks}"), &facts, "bash");
+                assert_eq!(report.state, state);
+                assert_eq!(report.shell_marks, expected, "{foreground} {hooks}");
+                assert_eq!(report.dto().shell_marks, expected, "{foreground} {hooks}");
+            }
         }
     }
 
@@ -1551,19 +1619,20 @@ mod pane_state_tests {
 
     #[test]
     fn a_directory_may_hold_any_character() {
-        let answer = "tethra-pane|ok|shell\n\
+        let answer = "tethra-pane|ok|shell|none\n\
             8267|0|5|0|80|24|0|1796936561|0|0|0|0\n\
             bash\n\
             /home/qa/we|ird dir/caf\u{e9}\n\
             tethra-pane|end\n\
-            tethra-pane|ok|job\n\
+            tethra-pane|ok|job|hooks\n\
             tethra-pane|end\n";
         // Even a line break, and lines that look like the script's own.
         assert_eq!(
             parse_pane_state(answer).cwd,
-            "/home/qa/we|ird dir/caf\u{e9}\ntethra-pane|end\ntethra-pane|ok|job"
+            "/home/qa/we|ird dir/caf\u{e9}\ntethra-pane|end\ntethra-pane|ok|job|hooks"
         );
         assert_eq!(parse_pane_state(answer).state, PaneState::Prompt);
+        assert!(!parse_pane_state(answer).shell_marks);
     }
 
     #[test]
@@ -1577,7 +1646,7 @@ mod pane_state_tests {
             ("8267|0|5|0|80|24|0|1796936561|0|0|0|1|later", Some(true)),
         ] {
             let answer =
-                format!("tethra-pane|ok|shell\n{facts}\nbash\n/home/qa\ntethra-pane|end\n");
+                format!("tethra-pane|ok|shell|none\n{facts}\nbash\n/home/qa\ntethra-pane|end\n");
             let parsed = parse_pane_state(&answer);
             assert_eq!(parsed.bracketed_paste, expected, "{facts}");
             assert_eq!(parsed.state, PaneState::Prompt, "{facts}");
@@ -1604,14 +1673,17 @@ mod pane_state_tests {
             "\n\n",
             "command not found: tmux",
             "tethra-pane|end\n",
-            "tethra-pane|end\ntethra-pane|ok|shell\n",
-            "tethra-pane|ok|shell\ntethra-pane|end\n",
-            "tethra-pane|ok|shell|extra\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
+            "tethra-pane|end\ntethra-pane|ok|shell|none\n",
+            "tethra-pane|ok|shell|none\ntethra-pane|end\n",
+            "tethra-pane|ok|shell\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
+            "tethra-pane|ok|shell|\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
+            "tethra-pane|ok|shell|surprise\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
+            "tethra-pane|ok|shell|none|extra\n1|0|5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
             "tethra-pane|surprise\ntethra-pane|end\n",
-            "tethra-pane|ok|shell\nnot|numbers|at|all\nbash\n/\ntethra-pane|end\n",
-            "tethra-pane|ok|shell\n1|0|-5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
-            "tethra-pane|ok|shell\n1|0|5|0|80|24|0|1\nbash\n/\ntethra-pane|end\n",
-            "tethra-pane|ok|shell\n1|0|99999999999|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
+            "tethra-pane|ok|shell|none\nnot|numbers|at|all\nbash\n/\ntethra-pane|end\n",
+            "tethra-pane|ok|shell|none\n1|0|-5|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
+            "tethra-pane|ok|shell|none\n1|0|5|0|80|24|0|1\nbash\n/\ntethra-pane|end\n",
+            "tethra-pane|ok|shell|none\n1|0|99999999999|0|80|24|0|1|0|0|0|0\nbash\n/\ntethra-pane|end\n",
             "\u{1b}[2J\u{0}\u{7f}",
         ] {
             assert_eq!(parse_pane_state(noise), unknown, "{noise:?}");
@@ -1621,7 +1693,7 @@ mod pane_state_tests {
     #[test]
     fn a_report_keeps_no_more_than_a_name_and_a_path_can_be() {
         let answer = format!(
-            "tethra-pane|ok|job\n8267|0|5|0|80|24|0|1796936561|0|0|0|0\n{}\n/{}\ntethra-pane|end\n",
+            "tethra-pane|ok|job|none\n8267|0|5|0|80|24|0|1796936561|0|0|0|0\n{}\n/{}\ntethra-pane|end\n",
             "c".repeat(10_000),
             "\u{e9}".repeat(10_000)
         );
@@ -1645,6 +1717,7 @@ mod pane_state_tests {
                 "historySize": 0,
                 "sessionCreated": 1_796_936_561u64,
                 "bracketedPaste": false,
+                "shellMarks": false,
             })
         );
         let states = [
@@ -1817,6 +1890,80 @@ mod pane_state_tests {
             ]);
             // A captured row has no trailing blanks.
             self.wait_for_screen(name, |screen| screen.starts_with("lab>"));
+        }
+
+        /// Start a session as the app does on a host whose login shell is
+        /// `shell`: the app's own wrapper puts the shell into the pane. `rc`
+        /// is every shell's start-up file there.
+        fn wrapped_session(&self, name: &str, shell: &Path, rc: &str) {
+            let wrapper = self.root.join("wrapper");
+            let text = ssh_client_core::terminal::ssh_default_wrapper_command();
+            fs::write(&wrapper, text).expect("write the wrapper");
+            for file in [".bashrc", ".zshrc", ".profile"] {
+                fs::write(self.home().join(file), format!("{rc}\n"))
+                    .expect("write a start-up file");
+            }
+            let command = format!(
+                "exec env -i HOME='{home}' SHELL='{shell}' TMPDIR='{root}' PATH='{path}' \
+                 TERM=xterm-256color BASH_SILENCE_DEPRECATION_WARNING=1 PS1='lab> ' \
+                 /bin/sh '{wrapper}'",
+                home = self.home().display(),
+                shell = shell.display(),
+                root = self.root.display(),
+                path = self.path(),
+                wrapper = wrapper.display(),
+            );
+            self.tmux(&[
+                "new-session",
+                "-d",
+                "-s",
+                name,
+                "-x",
+                "80",
+                "-y",
+                "24",
+                &command,
+            ]);
+            self.wait_for_screen(name, |screen| screen.contains("lab>"));
+        }
+
+        /// Press Enter in the pane of `name` and return what its program sends
+        /// to the terminal until it has drawn the next prompt.
+        fn sent_for_the_next_prompt(&self, name: &str) -> String {
+            let sent = self.root.join(format!("{name}.sent"));
+            let target = format!("={name}:");
+            let copy = format!("cat > '{}'", sent.display());
+            self.tmux(&["pipe-pane", "-t", &target, &copy]);
+            self.press(name, "Enter");
+            let started = Instant::now();
+            loop {
+                let bytes = fs::read(&sent).unwrap_or_default();
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                if text.contains("lab>") {
+                    self.tmux(&["pipe-pane", "-t", &target]);
+                    return text;
+                }
+                assert!(started.elapsed() < WAIT, "no prompt after Enter: {text:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// A process table as proc(5) lays it out, holding the first process
+        /// of the pane of `name`, and the script reading that table instead of
+        /// the machine's. The test writes its files.
+        fn linux_process_table(&self, name: &str) -> (String, PathBuf, String) {
+            let target = format!("={name}:");
+            let pid = self.tmux(&["display-message", "-p", "-t", &target, "#{pane_pid}"]);
+            let pid = pid.trim().to_owned();
+            let table = self.root.join("proc").join(&pid);
+            fs::create_dir_all(&table).expect("directory");
+            let script = mux_pane_state_script(name)
+                .expect("a plain name")
+                .replace("-L tethra ", &format!("-L {LAB_LABEL} "));
+            assert_eq!(script.matches("\"/proc/$_pid/stat\"").count(), 2);
+            assert_eq!(script.matches("\"/proc/$_pid/cmdline\"").count(), 1);
+            let script = script.replace("\"/proc/", &format!("\"{}/proc/", self.root.display()));
+            (pid, table, script)
         }
 
         /// Type `text` into the pane of `name`, as a person at the keyboard.
@@ -2185,6 +2332,56 @@ mod pane_state_tests {
         }
     }
 
+    /// The app's own wrapper starts the shell here, so a change in how it does
+    /// that shows up in this test. What the shell then sends says whether the
+    /// report was right.
+    #[test]
+    fn a_report_tells_a_shell_that_sends_marks_from_one_that_never_will() {
+        let Some(lab) = Lab::start() else { return };
+        let prompt = "PS1='lab> '";
+        let mut panes = Vec::new();
+        for shell in pane_shells() {
+            panes.push((shell, prompt.to_owned(), true));
+        }
+        if let (Some(bash), Some(zsh)) = (installed("bash"), installed("zsh")) {
+            // A shell the login shell's start-up file puts in its place.
+            let replaced = format!("export {prompt}; exec '{}' -f", zsh.display());
+            panes.push((bash, replaced, false));
+        }
+        if let Some(dash) = base_program("dash") {
+            // A login shell the wrapper has no hooks for.
+            panes.push((dash, prompt.to_owned(), false));
+        }
+
+        for (index, (shell, rc, expected)) in panes.iter().enumerate() {
+            let name = format!("tethra-lab{index}");
+            let sh = Path::new("/bin/sh");
+            lab.wrapped_session(&name, shell, rc);
+            for login in login_shells() {
+                let report = lab.ask_with(&login, &name);
+                let asked_by = login.display();
+                assert_eq!(report.shell_marks, *expected, "{shell:?} {rc:?} {asked_by}");
+            }
+            let sent = lab.sent_for_the_next_prompt(&name);
+            assert_eq!(sent.contains("\x1b]133;A"), *expected, "{sent:?}");
+
+            // The shell is still the pane's first process while a job runs.
+            lab.type_text(&name, "sleep 30");
+            lab.press(&name, "Enter");
+            let report = lab.wait_for(sh, &name, PaneState::Running);
+            assert_eq!(report.command, "sleep");
+            assert_eq!(report.shell_marks, *expected, "{shell:?} {rc:?}");
+
+            // A second window gets a shell from tmux, not from the wrapper.
+            let shell = shell.display().to_string();
+            lab.tmux(&["set-option", "-g", "default-shell", &shell]);
+            lab.tmux(&["new-window", "-t", &format!("={name}:")]);
+            lab.wait_for_screen(&name, |screen| screen.contains("lab>"));
+            let report = lab.ask_with(sh, &name);
+            assert!(!report.shell_marks, "a second window beside {shell}");
+        }
+    }
+
     #[test]
     fn a_real_working_directory_comes_back_whole() {
         let Some(lab) = Lab::start() else { return };
@@ -2341,16 +2538,7 @@ mod pane_state_tests {
             return;
         };
         lab.session("tethra-lab0", &bash, &lab.home());
-        let target = "=tethra-lab0:";
-        let pid = lab.tmux(&["display-message", "-p", "-t", target, "#{pane_pid}"]);
-        let pid = pid.trim();
-        let table = lab.root.join("proc").join(pid);
-        fs::create_dir_all(&table).expect("directory");
-        let script = mux_pane_state_script("tethra-lab0")
-            .expect("a plain name")
-            .replace("-L tethra ", &format!("-L {LAB_LABEL} "));
-        assert_eq!(script.matches("\"/proc/$_pid/stat\"").count(), 2);
-        let script = script.replace("\"/proc/", &format!("\"{}/proc/", lab.root.display()));
+        let (pid, table, script) = lab.linux_process_table("tethra-lab0");
 
         for (stat, expected) in [
             // The shell leads the foreground: its group is the terminal's.
@@ -2385,6 +2573,64 @@ mod pane_state_tests {
                     login.display()
                 );
             }
+        }
+    }
+
+    /// The same table states how the first process was started, each argument
+    /// ended by a zero byte.
+    #[test]
+    fn a_start_with_hooks_is_found_in_a_process_table_laid_out_as_on_linux() {
+        let Some(lab) = Lab::start() else { return };
+        let Some(bash) = installed("bash") else {
+            return;
+        };
+        lab.session("tethra-lab0", &bash, &lab.home());
+        let (pid, table, script) = lab.linux_process_table("tethra-lab0");
+        let stat = format!("{pid} (bash) S 4100 {pid} {pid} 34816 {pid} 4194304 2573 0 0\n");
+        fs::write(table.join("stat"), stat).expect("write the table");
+
+        for (started_as, expected) in [
+            (&["/usr/bin/zsh", "-l", "-i"][..], true),
+            (
+                &["/usr/bin/bash", "--rcfile", "/tmp/tethra-si.AbC123", "-i"],
+                true,
+            ),
+            // A shell the wrapper has no hooks for.
+            (&["/usr/bin/fish", "-l", "-i"], false),
+            (
+                &["/bin/sh", "--rcfile", "/tmp/tethra-si.AbC123", "-i"],
+                false,
+            ),
+            // The shell of a second tmux window, and one that an rc file put
+            // in the first one's place.
+            (&["-zsh"], false),
+            (&["/usr/bin/zsh"], false),
+            (
+                &["/usr/bin/bash", "--rcfile", "/home/qa/my rc", "-i"],
+                false,
+            ),
+            (
+                &["/usr/bin/bash", "-c", "exec /usr/bin/zsh -l -i; true"],
+                false,
+            ),
+            // A process that has ended has no arguments.
+            (&[], false),
+        ] {
+            let cmdline: String = started_as.iter().map(|arg| format!("{arg}\0")).collect();
+            fs::write(table.join("cmdline"), cmdline).expect("write the table");
+            for login in login_shells() {
+                let report = lab.run(&login, &script);
+                let shell = login.display();
+                assert_eq!(report.state, PaneState::Prompt, "{shell}");
+                assert_eq!(report.shell_marks, expected, "{shell} read {started_as:?}");
+            }
+        }
+
+        fs::remove_file(table.join("cmdline")).expect("remove it again");
+        for login in login_shells() {
+            let report = lab.run(&login, &script);
+            assert_eq!(report.state, PaneState::Prompt, "{}", login.display());
+            assert!(!report.shell_marks, "{}", login.display());
         }
     }
 

@@ -1154,6 +1154,9 @@ export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
  * promise: a program waiting for a single key it does not show looks the same
  * from outside. `command` and `cwd` are chosen by programs on the host, so
  * show them only through the display filter.
+ *
+ * The answer is about the moment it was asked. Only with `shellMarks` will the
+ * shell say what comes next; keep no answer without them, ask again instead.
  */
 export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
   return invoke("mux_pane_state", { sessionId });
