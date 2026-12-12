@@ -314,6 +314,28 @@ try {
     }
   }
 
+  /**
+   * Waits until the input box takes keys. While a command runs the box is
+   * read-only and keys are the terminal's; it is given back a moment after the
+   * command has ended, and on a busy machine that moment is long. Whoever
+   * types into the box waits for it, and so does the replay. A box that stays
+   * read-only although the shell is at its prompt is waited for once; what the
+   * keys then do is for the checks to judge.
+   */
+  let readyLimit = limits.box;
+  async function boxReady() {
+    const prompt = prompts[prompts.length - 1];
+    if (!prompt || prompt.c) return;
+    const deadline = performance.now() + readyLimit;
+    while (box() && box().readOnly) {
+      if (performance.now() >= deadline) {
+        readyLimit = Math.min(readyLimit, 100);
+        return;
+      }
+      await beat();
+    }
+  }
+
   let boxLimit = limits.box;
   for (let index = 0; index < scenario.steps.length; index += 1) {
     const step = scenario.steps[index];
@@ -321,6 +343,7 @@ try {
     const record = { step: index, label: step.label };
 
     if (step.key) {
+      await boxReady();
       const target = box();
       if (!target) {
         record.noBox = true;
