@@ -23,16 +23,20 @@
  * small surface steps rather than shadows, which is what keeps a dense tool
  * UI legible instead of looking like a stack of floating web cards.
  */
-@theme {
-  /* Contrast pass (Anthony, Aug 2026): surfaces lifted a step and text
-     brightened so cards/labels read clearly on #0d0d0d without losing the
-     dark modern look. */
+/* `static`: every token is written to :root whether or not a class uses it,
+   so code and later rules can rely on var(--color-...) for all of them. */
+@theme static {
+  /* Contrast pass (Aug 2026): lines and text brightened so cards and labels
+     read clearly on #0d0d0d without losing the dark modern look. The five
+     surface steps are also written on the root element by window materials
+     (lib/materials.ts), where they win over this block; a test holds the two
+     lists together. */
   --color-base: #0d0d0d;
   --color-rail: #111113;
-  --color-surface: #17181a;
-  --color-elevated: #1f2023;
-  --color-hover: #26272b;
-  --color-active: #2e2f34;
+  --color-surface: #141414;
+  --color-elevated: #1b1b1b;
+  --color-hover: #222222;
+  --color-active: #2a2a2a;
 
   --color-line: #2c2d31;
   --color-line-strong: #3f4046;
@@ -43,6 +47,8 @@
 
   --color-accent: #3d8ef0;
   --color-accent-hover: #5aa0f5;
+  /* Accent as text on dark surfaces: branch names, the active rail icon. */
+  --color-accent-soft: #8bb8ff;
   --color-danger: #e5544b;
   --color-success: #3fb950;
   --color-warning: #d29922;
@@ -127,8 +133,9 @@
   [data-terminal-surface] .xterm-viewport {
     overflow-y: auto;
     /* Stock xterm.css paints the viewport #000; the DOM renderer never
-       applies the ITheme background to it, so keep it on the app ramp. */
-    background-color: var(--terminal-bg, #0d0d0d) !important;
+       applies the ITheme background to it, so give it the theme's own
+       (terminal/theme writes --term-bg; the fallback is the default theme). */
+    background-color: var(--term-bg, #0d0d0d) !important;
   }
 
   /* xterm 6 draws its own overlay scrollbar (VS Code's scrollable element),
