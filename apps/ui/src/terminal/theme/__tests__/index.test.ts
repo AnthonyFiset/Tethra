@@ -105,6 +105,16 @@ test("a terminal attached to the app's appearance is on the theme, until it is d
   assert.equal(theme.appearanceDebugState().terminals, before);
 });
 
+test("an open terminal takes another weight at once", (t) => {
+  t.after(() => resetPref("fontWeight"));
+  const terminal = createTerminal(t);
+  t.after(theme.attachTerminalAppearance(terminal));
+  assert.equal(terminal.options.fontWeight, 400);
+  setPref("fontWeight", 600);
+  assert.equal(terminal.options.fontWeight, 600);
+  assert.equal(terminal.options.fontWeightBold, 800);
+});
+
 test("a stored choice that names no theme is left alone and Tethra Dark is used", () => {
   const heard: string[] = [];
   const stop = theme.onAppearanceChange((changed) => heard.push(changed.def.id));

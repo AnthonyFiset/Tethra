@@ -1,6 +1,7 @@
 // The whole window over a change of appearance: the attribute the stylesheet
 // waits for, the frame, the colour behind the page, and macOS itself changing.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { mockWindowFrame } from "../ipc.mock";
@@ -82,4 +83,15 @@ test("a see-through window has the surfaces of its side", (t) => {
   setPref("material", "opaque");
   setAppearanceMode("light");
   assert.deepEqual(properties, {});
+});
+
+test("the app starts on its appearance, with the real italics of its font", () => {
+  const main = readFileSync("apps/ui/src/main.tsx", "utf8");
+  const at = (text: string) => {
+    assert.ok(main.includes(text), `main.tsx lacks ${text.trim()}`);
+    return main.indexOf(text);
+  };
+  // Before the window is shown, or it opens in the colors of the other side.
+  assert.ok(at("\nfollowAppearance();") < at("await activateWindowChrome();"));
+  at('import "@fontsource-variable/jetbrains-mono/wght-italic.css";');
 });
