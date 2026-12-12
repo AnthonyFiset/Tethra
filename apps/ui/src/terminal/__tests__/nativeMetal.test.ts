@@ -326,6 +326,38 @@ test("a reason that turns up while the user reads is asked about too", async () 
   assert.equal(mockNativePaste.calls.length, 4);
 });
 
+test("what the user agreed to for a text before it came here is not asked again", async () => {
+  const id = pasteSession("paste-agreed");
+  const asked: string[][] = [];
+  setNativePasteConfirm((question) => {
+    asked.push(question.reasons);
+    return false;
+  });
+  // Frozen: what is handed over belongs to whoever handed it over.
+  const agreedTo = Object.freeze(["multiline", "tab"] as const);
+  mockNativePaste.answers.push(SENT);
+  assert.deepEqual(await pasteNativeMetalText(id, "id\nwhoami", agreedTo), SENT);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(mockNativePaste.calls, [
+    { sessionId: id, text: "id\nwhoami", confirmed: ["multiline", "tab"] },
+  ]);
+
+  // A reason they have not heard is still theirs to answer, and their no holds.
+  mockNativePaste.calls.length = 0;
+  const large: NativePasteOutcome = { ...HELD, reasons: ["large"] };
+  mockNativePaste.answers.push(large, SENT);
+  assert.deepEqual(await pasteNativeMetalText(id, "id\nwhoami", agreedTo), large);
+  assert.deepEqual(asked, [["large"]]);
+  assert.equal(mockNativePaste.calls.length, 1);
+
+  // Nobody can have agreed to the clipboard, which only the engine has read.
+  mockNativePaste.calls.length = 0;
+  mockNativePaste.answers.length = 0;
+  mockNativePaste.answers.push(HELD);
+  assert.deepEqual(await pasteNativeMetalText(id, undefined, agreedTo), HELD);
+  assert.deepEqual(mockNativePaste.calls, [{ sessionId: id, text: null, confirmed: [] }]);
+});
+
 test("with nothing named to ask, a held paste goes ahead with its reasons", async () => {
   const id = pasteSession("paste-unasked");
   mockNativePaste.answers.push(HELD, SENT);

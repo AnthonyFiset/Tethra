@@ -458,16 +458,22 @@ const PASTE_QUESTIONS_MAX = 3;
  * Pastes `text`, or the clipboard when there is none, into a native terminal.
  * The engine cleans the text and decides whether the user has to agree; when
  * they do not agree nothing is written, and the answer is the held paste.
+ *
+ * `agreedTo` is for a caller who has shown the user this very text and has
+ * had their yes: they are not asked for those reasons again. Whoever sends an
+ * Enter after the text sends it only once the answer is `sent`.
  */
 export async function pasteNativeMetalText(
   sessionId: string,
   text?: string,
+  agreedTo: readonly NativePasteReason[] = [],
 ): Promise<NativePasteOutcome> {
   if (!nativeSessions.has(sessionId)) return { kind: "noSession" };
   // Without a text the engine pastes the clipboard, and it takes an empty one
   // for none. Whoever hands over an empty text did not ask for that.
   if (text === "") return { kind: "empty" };
-  const agreed: NativePasteReason[] = [];
+  // What is on the clipboard nobody has seen yet, so nobody agreed to it.
+  const agreed: NativePasteReason[] = text === undefined ? [] : [...agreedTo];
   let outcome = await nativeTerminalPasteChecked(sessionId, text ?? null, agreed);
   for (
     let asked = 0;
