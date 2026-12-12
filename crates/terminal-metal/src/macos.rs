@@ -181,6 +181,9 @@ pub enum NativeTerminalEvent {
     },
 }
 
+/// What a pane is told that asks for the view of a terminal that is gone.
+const CLOSED: &str = "the terminal is closed";
+
 /// What a caller is told when the main-thread half of a call panicked.
 const VIEW_FAILED: &str = "the native terminal view failed; the error is in the log";
 
@@ -541,17 +544,10 @@ impl NativeTerminalManager {
             return Err("null NSWindow pointer".into());
         }
         rect.check_finite().map_err(|err| err.to_string())?;
-        let shared = {
-            let mut map = self.sessions.lock();
-            if let Some(s) = map.get(&session_id) {
-                Arc::clone(s)
-            } else {
-                let cfg = self.config.lock().clone().unwrap_or_default();
-                let s = self.new_session(session_id, 100, 32, cfg);
-                map.insert(session_id, Arc::clone(&s));
-                s
-            }
-        };
+        // A terminal is opened before its pane asks for a view, so one that is
+        // not there is closed.
+        let shared = self.sessions.lock().get(&session_id).map(Arc::clone);
+        let shared = shared.ok_or(CLOSED)?;
 
         on_main_sync("attach", Err(VIEW_FAILED.into()), move |mtm| {
             let window: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
@@ -560,6 +556,11 @@ impl NativeTerminalManager {
             };
             let scale = (window.backingScaleFactor() as f32).max(1.0);
 
+            // Closed while this was on its way. The removal of its view has
+            // been and gone; one that is still to come finds the view.
+            if *shared.ended.lock() {
+                return Err(CLOSED.into());
+            }
             let mut guard = main_views().lock();
             let globally_hidden = guard.globally_hidden;
             if let Some(entry) = guard.map.get_mut(&session_id) {

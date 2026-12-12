@@ -791,6 +791,27 @@ mod probe {
                 ),
             );
 
+            // A pane can ask for its view when its terminal is gone already,
+            // closed by the user or by the vault's lock. Nothing is made for
+            // it: nobody would close that again.
+            let closed = self.session(120, 40);
+            self.manager.dispose_session(closed);
+            pump();
+            let late = [closed, Uuid::now_v7()].map(|id| {
+                let answer = self.manager.attach_to_window(id, self.window, pane, true);
+                (answer.is_err(), self.manager.has_session(id))
+            });
+            let resizes = self.take_resizes();
+            let view = self.newest_view();
+            self.check(
+                "frame-guard/no-view-for-a-closed-terminal",
+                late == [(true, false); 2] && resizes.is_empty() && view == placed,
+                format!(
+                    "(refused, a session is there) for a closed terminal and an unknown one: \
+                     {late:?}; Resize events {resizes:?}, the newest view {view:?}"
+                ),
+            );
+
             // A visible pane squeezed below one row keeps its grid and clips.
             let squeezed = self
                 .manager
