@@ -105,6 +105,7 @@ import {
   probeSession,
   redrawTerminal,
   reopenTerminal,
+  terminalClient,
   probeHostTools,
   prepareProjectByok,
   pruneStaleRunningSessions,
@@ -168,6 +169,7 @@ import { type PaneView, paneViews, viewOf } from "./sessions/paneView";
 import { terminalTexts } from "./sessions/terminalTexts";
 import {
   dropRecords,
+  leftOver,
   readRecords,
   revive,
   workspaceRecord,
@@ -195,7 +197,7 @@ import {
   endsWithTab,
 } from "./sessions/workspaceStore";
 import { FilesPane } from "./sessions/FilesPane";
-import { sessionIsGone } from "./sessions/connectError";
+import { refusedByLock, sessionIsGone } from "./sessions/connectError";
 import { noteVaultLocked, vaultIsLocked } from "./sessions/lockState";
 import {
   markAgentLaunched,
@@ -659,14 +661,6 @@ function Workspace({
   }, []);
 
   useEffect(() => {
-    listHosts()
-      .then(setHosts)
-      .catch((reason: unknown) => setError(String(reason)))
-      .finally(() => setHostsLoaded(true));
-    listProjects()
-      .then(setProjects)
-      .catch((reason: unknown) => setError(String(reason)))
-      .finally(() => setProjectsLoaded(true));
     listAgents()
       .then(setAgents)
       .catch((reason: unknown) => setError(String(reason)));
@@ -764,6 +758,28 @@ function Workspace({
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
+
+  // A list that did not come is not an empty one: the tabs would find nothing
+  // in it that they belong to, and the note of them would be gone.
+  useEffect(() => {
+    if (!status.unlocked) return;
+    const failed = (reason: unknown): void => {
+      if (!refusedByLock(reason)) setError(String(reason));
+    };
+    if (!hostsLoaded) {
+      listHosts().then((list) => {
+        setHosts(list);
+        setHostsLoaded(true);
+      }, failed);
+    }
+    if (!projectsLoaded) {
+      listProjects().then((list) => {
+        setProjects(list);
+        setProjectsLoaded(true);
+      }, failed);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.unlocked]);
 
   useEffect(() => {
     if (!status.unlocked) return;
@@ -951,9 +967,9 @@ function Workspace({
     let open: OpenSessionsDto;
     try {
       open = await openSessions();
-    } catch {
-      if (lockedRef.current) {
-        // After the unlock.
+    } catch (reason) {
+      if (lockedRef.current || refusedByLock(reason)) {
+        // After the unlock. This window may not have heard of the lock yet.
         tabsBegin.current = "not yet";
         return;
       }
@@ -975,7 +991,7 @@ function Workspace({
       localColor: LOCAL_COLOR,
       now: Date.now(),
     });
-    for (const { id, kind } of unclaimed) ports.current?.close(kind, id);
+    for (const { id, kind } of leftOver(unclaimed, store.getState())) ports.current?.close(kind, id);
     // A pane that is not in view is not measured before it is seen.
     for (const [paneId, size] of Object.entries(sizes)) paneSizes.current.set(paneId, size);
     const drawAgain: (() => void)[] = [];
@@ -1157,9 +1173,11 @@ function Workspace({
       // answer, the note of this one brings them back with the next launch.
       setRun(undefined);
       if (given) dropRecords([currentWindowLabel()]);
-      for (const pane of Object.values(panes)) {
+      for (const pane of Object.values(store.getState().panes)) {
         if (!pane.sessionId) continue;
-        if (!given) ports.current?.close(pane.kind, pane.sessionId);
+        // One that has connected meanwhile is not known to the main window.
+        const late = panes[pane.id]?.sessionId !== pane.sessionId;
+        if (!given || late) ports.current?.close(pane.kind, pane.sessionId);
         if (pane.kind === "sftp") continue;
         disposeTerminal(pane.sessionId);
         store.events.forget(pane.sessionId);
@@ -2130,6 +2148,15 @@ function Workspace({
     return Math.min(getPref("scrollback"), getPref("restoreHistoryRows"), KEPT_ROWS_MAX);
   }
 
+  /**
+   * Which client the terminal is at its host, for the note of this window: the
+   * app may be gone before the host is asked anything about the pane.
+   */
+  async function noteClient(sessionId: string): Promise<void> {
+    const client = await terminalClient(sessionId).catch(() => null);
+    if (client) store.dispatch({ t: "noteSession", sessionId, facts: { client } });
+  }
+
   /** What a host says about a pane, and what follows from it for its tab. */
   async function askPane(sessionId: string): Promise<PaneStateDto> {
     const said = await muxPaneState(sessionId);
@@ -2280,6 +2307,7 @@ function Workspace({
         entry.id === pane.hostId ? { ...entry, lastConnectedAt: connectedAt } : entry,
       ),
     );
+    if (pane.kind === "terminal") void noteClient(opened.sessionId);
     const hears = [reattachSeeds, reconnects].some((asks) => asks.current.has(opened.sessionId));
     if (pane.muxName && pane.restored && !hears) void askPane(opened.sessionId).catch(() => undefined);
     if (opened.launch) {

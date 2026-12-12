@@ -322,8 +322,23 @@ test("a window notes its tabs only while the vault is open, and says whose sessi
   assert.match(app, /directoryOf: actionCwd,/);
   const begin = body("beginTabs");
   assert.ok(begin.indexOf('t: "adopt"') < begin.indexOf("setRun(open.run)"));
-  assert.match(begin, /for \(const \{ id, kind \} of unclaimed\) ports\.current\?\.close\(kind, id\);/);
+  assert.match(begin, /for \(const \{ id, kind \} of leftOver\(unclaimed, store\.getState\(\)\)\) ports\.current\?\.close\(kind, id\);/);
   assert.doesNotMatch(begin, /sendTerminalInput|insertToolCommand|endShell/);
+});
+
+test("hosts and projects that could not be read are not taken for none", () => {
+  // Every tab of a host would be dropped, and the note of them written anew.
+  for (const list of ["Hosts", "Projects"]) {
+    const loaded = [...app.matchAll(new RegExp(`set${list}Loaded\\(true\\)`, "g"))];
+    assert.equal(loaded.length, 1);
+    assert.match(app, new RegExp(`list${list}\\(\\)\\.then\\(\\(list\\) => \\{\\s*set${list}\\(list\\);\\s*set${list}Loaded\\(true\\);`));
+  }
+  assert.match(body("beginTabs"), /if \(lockedRef\.current \|\| refusedByLock\(reason\)\) \{[^}]*tabsBegin\.current = "not yet";\s*return;/);
+});
+
+test("the note says which client each terminal is from the beginning", () => {
+  assert.match(body("sessionShown"), /if \(pane\.kind === "terminal"\) void noteClient\(opened\.sessionId\);/);
+  assert.match(body("noteClient"), /terminalClient\(sessionId\)[^]*t: "noteSession", sessionId, facts: \{ client \}/);
 });
 
 test("what a host has printed is never stored by the app", () => {
@@ -342,4 +357,7 @@ test("a tab leaves its window only when the other one has it", () => {
   assert.match(closing, /^[^]*?if \(closing\) return;\s*closing = true;[^]*?await sendTabs\(/);
   assert.ok(closing.indexOf("await sendTabs(") < closing.indexOf("disposeTerminal("));
   assert.ok(closing.indexOf("disposeTerminal(") < closing.indexOf("await destroy()"));
+  // What has connected while the tabs were on their way is nobody's.
+  const late = closing.slice(closing.indexOf("await sendTabs("), closing.indexOf("disposeTerminal("));
+  assert.match(late, /for \(const pane of Object\.values\(store\.getState\(\)\.panes\)\)[^]*if \(!given \|\| late\) ports\.current\?\.close\(/);
 });

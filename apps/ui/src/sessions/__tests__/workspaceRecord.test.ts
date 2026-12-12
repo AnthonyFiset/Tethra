@@ -9,6 +9,7 @@ import {
   type RevivalFacts,
   type WindowRecord,
   dropRecords,
+  leftOver,
   parseRecord,
   readRecords,
   revive,
@@ -233,4 +234,24 @@ test("a shell that has ended is not noted", () => {
   });
   assert.equal(ws.panes.b.status.s, "ended");
   assert.deepEqual(parseRecord(write(ws))!.panes.map(({ id }) => id), ["a", "c", "d"]);
+});
+
+test("a tab that was opened before the notes were read keeps its session", () => {
+  const open = (sessionId?: string): WorkspaceState => {
+    const pane = { id: "new", kind: "local" as const, hostId: "local", title: "x" };
+    const ws = tabsReducer(emptyWorkspace, { t: "openTab", tabId: "t9", at: 1, pane });
+    if (!sessionId) return ws;
+    return tabsReducer(ws, { t: "opened", id: "new", gen: 1, at: 1, sessionId, facts: {} });
+  };
+  const there = [session("mine", { kind: "local" }), session("old", { kind: "local" })];
+  const { unclaimed } = revive([], facts(there));
+  const left = (ws: WorkspaceState): string[] => leftOver(unclaimed, ws).map(({ id }) => id);
+  assert.deepEqual(left(emptyWorkspace), ["mine", "old"]);
+  assert.deepEqual(left(open("mine")), ["old"]);
+  // It may be any of them, so none is closed.
+  assert.deepEqual(left(open()), []);
+  // A tab that was closed a moment ago can still come back.
+  const closed = tabsReducer(open("mine"), { t: "closePanes", ids: ["new"], undo: { id: "u", until: 9, verdicts: {} } });
+  assert.equal(closed.closed?.length, 1);
+  assert.deepEqual(left(closed), ["old"]);
 });
