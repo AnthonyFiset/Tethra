@@ -45,9 +45,9 @@ function byteLength(text: string): number {
 }
 
 /**
- * Joins shell statements into as few lines as {@link TYPED_LINE_MAX} allows.
- * A statement that ends in a space opens a compound: the next one follows it
- * without a `;`.
+ * Joins shell statements into as few lines as {@link TYPED_LINE_MAX} allows,
+ * in one group. A statement that ends in a space opens a compound: the next
+ * one follows it without a `;`.
  *
  * Why few lines: typed text waits in the terminal's input queue, 1024 bytes
  * at a time on macOS. At every line end bash switches the terminal from
@@ -57,10 +57,15 @@ function byteLength(text: string): number {
  * a script of this size dozens of such line ends; long ones, filled from the
  * last line up, give it one or two. Every further line adds one, so the
  * script is written to be short, its variable names included.
+ *
+ * Why one group: a line that is a command of its own runs at once, with the
+ * rest of the script waiting behind it. zsh then damaged that rest at its next
+ * line end, and where the lines had the length for it, on every launch. Of a
+ * group nothing runs before the last line is there.
  */
 function typedLines(statements: string[]): string {
   const lines: string[] = [];
-  for (const statement of [...statements].reverse()) {
+  for (const statement of ["{ ", ...statements, "}"].reverse()) {
     const joined = `${statement}${statement.endsWith(" ") ? "" : "; "}${lines[0]}`;
     if (lines.length > 0 && byteLength(joined) <= TYPED_LINE_MAX) lines[0] = joined;
     else lines.unshift(statement);
@@ -190,11 +195,10 @@ export function projectLaunchScript(options: {
     ...ensureRemote,
     `_td=${typedPath(options.path)}`,
     // The script is TYPED into the shell, so every line of it echoes with a
-    // PS1/PS2 in front of it. The shell reads and echoes a whole compound
-    // before it runs any of it, so the wipe, as the first thing inside this
-    // one, leaves nothing of the script in the scrollback under the agent's
-    // inline redraw, and nothing the block parser could make a block of.
-    `{ `,
+    // PS1/PS2 in front of it. The shell reads and echoes the whole group
+    // before it runs any of it, so this wipe leaves nothing of the script in
+    // the scrollback under the agent's inline redraw, and nothing the block
+    // parser could make a block of.
     WIPE_SCREEN,
     `if command -v tmux >/dev/null 2>&1; then `,
     `_tc=$(mktemp "\${TMPDIR:-/tmp}/tethra-tmux.XXXXXX") || exit 1`,
@@ -216,7 +220,6 @@ export function projectLaunchScript(options: {
     `cd "$_td" && ${inner}`,
     `fi`,
     RESET_AFTER_TUI,
-    `}`,
   ]);
 }
 

@@ -276,6 +276,12 @@ test("the script arrives whole although it is typed", () => {
         const exposed = ends.filter((end) => bytes.length - (end + 1) > TYPED_AHEAD);
         const most = remote || byokEnvPath ? 2 : 1;
         assert.ok(exposed.length <= most, `${exposed.length} line ends with that much text behind them: ${which}`);
+        // A line that is a command of its own runs at once, and that damages
+        // what waits behind it. No shell may take a part for the whole.
+        for (const end of ends) {
+          const { status } = spawnSync("/bin/sh", ["-n"], { input: bytes.subarray(0, end + 1) });
+          assert.equal(status === 0, end === bytes.length - 1, `the first ${end + 1} bytes can run: ${which}`);
+        }
         // A line editor reads it. Without a UTF-8 locale bash takes the
         // bytes of any other character for editing keys; a tab completes;
         // `!` before anything but a space recalls a line of the history.
