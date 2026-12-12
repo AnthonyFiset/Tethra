@@ -4,6 +4,7 @@
  * Only what is known: an exit status that is tmux's and not the shell's never
  * gets here, and what another machine wrote goes through displaySafe.
  */
+import type { AgentAttentionState } from "../lib/generated/AgentAttentionState";
 import { displaySafe } from "../terminal/pure/displaySafe";
 import { MAX_AUTO_ATTEMPTS, type Pane } from "./tabState";
 
@@ -178,5 +179,24 @@ export function paneNotice(
         ],
       };
     }
+  }
+}
+
+/**
+ * The dot of a pane in the list of sessions. A program's own state counts
+ * while there is a connection; without one the last thing it said is old news,
+ * and the green of "running" would be wrong.
+ */
+export function paneDot(
+  pane: Pick<Pane, "status">,
+  program: AgentAttentionState | undefined,
+): AgentAttentionState | undefined {
+  switch (pane.status.s) {
+    case "connected":
+      return program;
+    case "failed":
+      return "failed";
+    default:
+      return "waiting";
   }
 }

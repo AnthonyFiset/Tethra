@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type PaneNotice, paneNotice } from "../paneStatus";
+import { type PaneNotice, paneDot, paneNotice } from "../paneStatus";
 import type { PaneKind, PaneStatus } from "../tabState";
 
 const RLO = "\u202e";
@@ -101,4 +101,20 @@ test("a local shell has no host to speak of", () => {
   );
   assert.equal(start?.title, "The session ended as soon as it started (exit 1)");
   assert.doesNotMatch(JSON.stringify([failed, start]), /web-1/);
+});
+
+test("only a pane with a connection has the dot of a session that runs", () => {
+  const connected = { status: { s: "connected", since: 0, attempts: 0 } } as const;
+  assert.equal(paneDot(connected, undefined), undefined);
+  assert.equal(paneDot(connected, "done"), "done");
+  for (const status of [
+    { s: "connecting", attempt: 0 },
+    { s: "waiting", attempt: 1, retryAt: 0, why: "" },
+    { s: "detached" },
+    { s: "ended", status: 0, signal: null },
+  ] as const) {
+    assert.equal(paneDot({ status }, "running"), "waiting", status.s);
+  }
+  const failed = { s: "failed", what: "lost", error: "", permanent: false, attempts: 6 } as const;
+  assert.equal(paneDot({ status: failed }, "done"), "failed");
 });

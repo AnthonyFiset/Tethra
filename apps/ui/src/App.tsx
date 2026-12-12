@@ -125,7 +125,7 @@ import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
 import { projectLaunchScript, sleep } from "./projects/launch";
 import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
 import { startConnectionNudge } from "./sessions/connectionNudge";
-import type { PaneActionId } from "./sessions/paneStatus";
+import { type PaneActionId, paneDot } from "./sessions/paneStatus";
 import { type PaneView, paneViews, viewOf } from "./sessions/paneView";
 import { seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
 import {
@@ -2506,10 +2506,13 @@ function Workspace({
         openSessionId: tab.id,
         runningId,
         attentionState:
-          tab.status.s === "failed"
-            ? "failed"
-            : ((runningId ? sessionAttention[runningId]?.state : undefined) ??
-              ptyAttention[tab.sessionId]?.state),
+          tab.kind === "sftp"
+            ? undefined
+            : paneDot(
+                tab,
+                (runningId ? sessionAttention[runningId]?.state : undefined) ??
+                  ptyAttention[tab.sessionId]?.state,
+              ),
       });
     }
 
