@@ -79,7 +79,6 @@ import {
   onTunnelChanged,
   onVaultLocked,
   onVaultStatus,
-  pollSessionWatches,
   setDockBadge,
   focusMainWindow,
   onAgentNotificationAction,
@@ -121,6 +120,7 @@ import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
 import { projectLaunchScript, sleep } from "./projects/launch";
 import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
 import { seedAfterReattach, type ReattachSeeding } from "./sessions/reattach";
+import { WATCH_INTERVAL_MS, WatchPoll } from "./sessions/watchPoll";
 import { SftpBrowser } from "./sftp/SftpBrowser";
 import {
   applyTerminalPrefs,
@@ -1980,23 +1980,24 @@ function Workspace({
     void setDockBadge(badge).catch(() => undefined);
   }, [status.unlocked, runningSessions, sessionAttention]);
 
+  const watchPoll = useRef<WatchPoll>(undefined);
   useEffect(() => {
-    if (!status.unlocked || runningSessions.length === 0) return;
-
-    let cancelled = false;
-    async function poll(): Promise<void> {
-      const byHost = new Map<string, string[]>();
-      for (const session of runningSessionsRef.current) {
-        const list = byHost.get(session.hostId) ?? [];
-        list.push(session.muxSession);
-        byHost.set(session.hostId, list);
-      }
-      for (const [hostId, muxSessions] of byHost) {
-        if (cancelled) return;
-        const watches = await pollSessionWatches(hostId, muxSessions).catch(
-          () => [],
-        );
-        if (cancelled || watches.length === 0) continue;
+    if (!status.unlocked) return;
+    // While a live terminal shows a session, its own BEL/OSC path owns the
+    // signal. A tab that has lost its connection no longer does.
+    const isAttached = (runningId: string): boolean =>
+      tabsRef.current.some(
+        (tab) =>
+          tab.connected && ptyToRunning.current.get(tab.sessionId) === runningId,
+      );
+    const poll = new WatchPoll({
+      sessions: () =>
+        runningSessionsRef.current.map(({ id, hostId, muxSession }) => ({
+          hostId,
+          muxSession,
+          attached: isAttached(id),
+        })),
+      report: (hostId, watches) => {
         setSessionAttention((current) => {
           let next = current;
           for (const watch of watches) {
@@ -2004,12 +2005,6 @@ function Workspace({
               (s) => s.muxSession === watch.muxSession && s.hostId === hostId,
             );
             if (!session) continue;
-            // Skip detached poll while this session is actively attached —
-            // attached BEL/OSC path owns the signal.
-            const attached = [...ptyToRunning.current.entries()].some(
-              ([, runningId]) => runningId === session.id,
-            );
-            if (attached) continue;
             if (!watch.watchSupported) {
               const merged = mergeAttention(
                 next[session.id],
@@ -2045,16 +2040,22 @@ function Workspace({
           }
           return next;
         });
-      }
-    }
-
-    void poll();
-    const timer = window.setInterval(() => void poll(), 5_000);
+      },
+    });
+    watchPoll.current = poll;
+    const timer = window.setInterval(() => poll.round(), WATCH_INTERVAL_MS);
     return () => {
-      cancelled = true;
       window.clearInterval(timer);
+      poll.stop();
+      watchPoll.current = undefined;
     };
-  }, [status.unlocked, runningSessions]);
+  }, [status.unlocked]);
+
+  // A session that has just started or ended, or whose terminal has, does not
+  // wait for the timer.
+  useEffect(() => {
+    watchPoll.current?.round();
+  }, [status.unlocked, runningSessions, tabs]);
 
   async function killRunningSession(
     session: RunningSessionSummaryDto,
