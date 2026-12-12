@@ -7,7 +7,7 @@ import { beforeEach, test, type TestContext } from "node:test";
 
 import { setTerminalBlocksUi } from "../../lib/prefs";
 import { createBlockLayer, type BlockLayer } from "../blockChrome";
-import { listKey, pressBlockKey, promptKey, toolKey, type BlockKeyPlace } from "../blockKeys";
+import { listKey, pressBlockKey, pressFocusedButton, promptKey, toolKey, type BlockKeyPlace } from "../blockKeys";
 import { setBlockMenuListener, type BlockMenuRequest } from "../blockMenuBridge";
 import {
   chosenBlocks,
@@ -651,4 +651,56 @@ test("blocks behind the home view or another tab do not keep the keyboard", asyn
     desk.seen = true;
     desk.box.focus();
   }
+});
+
+test("a key that inserted a command is not typed at the prompt while it is held", async (t) => {
+  const { press, inserted, page, box } = await open(t);
+  press("Meta+ArrowUp", "Enter");
+  sameElement(page.activeElement, box);
+  let stopped = 0;
+  const still = { ...keyOf("Repeat+Enter"), target: box, preventDefault() {}, stopImmediatePropagation: () => (stopped += 1) };
+  pressFocusedButton(still as unknown as KeyboardEvent);
+  assert.equal(stopped, 1);
+  // Pressed anew it is the prompt's.
+  pressFocusedButton({ ...still, repeat: false } as unknown as KeyboardEvent);
+  pressFocusedButton(still as unknown as KeyboardEvent);
+  assert.equal(stopped, 1);
+  assert.deepEqual(inserted, ["printf foo"]);
+});
+
+test("the places in the list have no gap, whatever blocks have gone", async (t) => {
+  let seed = 7;
+  const any = (n: number): number => {
+    seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff;
+    return (seed >> 8) % n;
+  };
+  let most = 0;
+  for (let session = 0; session < 25; session += 1) {
+    const { replay } = await open(t, prompt, { ...EMPTY, cols: 20 + any(60), rows: 5 + any(10) });
+    replay.terminal.options.scrollback = [0, 10, 60, 1000][any(4)];
+    for (let turn = 0; turn < 40; turn += 1) {
+      const what = [
+        command(`run ${turn}`, "out\r\n".repeat(any(9)), any(2)),
+        start(`left ${turn}`) + prompt,
+        "\x1b[H\x1b[2J\x1b[3J",
+        "\x1b[H\x1b[2J",
+        `\r\n${prompt}`,
+        `typed^C\r\n${prompt}`,
+        `\x1b[H${"z\r\n".repeat(any(5))}`,
+      ];
+      const next = any(what.length + 2);
+      if (next < what.length) await replay.feed(what[next]);
+      else if (next === what.length) replay.terminal.resize(15 + any(70), 4 + any(12));
+      else replay.terminal.clear();
+      const { blocks } = getBlockChromeView(replay.sessionId, -1e9, 1e9)!;
+      const listed = blocks.filter((block) => block.place);
+      most = Math.max(most, listed.length);
+      assert.deepEqual(
+        listed.map(({ place }) => `${place!.at}/${place!.of}`),
+        listed.map((_, at) => `${at + 1}/${listed.length}`),
+        `session ${session}, turn ${turn}`,
+      );
+    }
+  }
+  assert.ok(most > 3, String(most));
 });
