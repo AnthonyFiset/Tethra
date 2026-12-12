@@ -45,6 +45,34 @@ export function searchDecorationsFor(theme: ResolvedTheme): SearchDecorations {
   };
 }
 
+/**
+ * Draws the find match the user is on in the theme's colours for it. Returns
+ * the way to undo it.
+ *
+ * The search addon marks that match with a decoration and selects it as well,
+ * and xterm paints a selection over every decoration that is not on its top
+ * layer. The addon has no option for the layer, so without this the one match
+ * the user is looking for looks like any selected text. Its text takes the
+ * theme's own text colour, which the fill is chosen for (resolve.ts): on it,
+ * red or grey output could not be read.
+ *
+ * The decoration is known by its fill. Any other passes through as it is.
+ */
+function liftActiveMatch(terminal: Terminal, theme: () => ResolvedTheme): () => void {
+  const register = terminal.registerDecoration;
+  terminal.registerDecoration = (options) => {
+    const { def, search } = theme();
+    const asked =
+      options.backgroundColor === search.active
+        ? { ...options, layer: "top" as const, foregroundColor: def.foreground }
+        : options;
+    return register.call(terminal, asked);
+  };
+  return () => {
+    terminal.registerDecoration = register;
+  };
+}
+
 /** Where an appearance gets its themes, the user's choice and its document. */
 export interface AppearanceSource {
   /** The themes to choose from. The first is used when the choice names none of them. */
@@ -79,9 +107,9 @@ export interface Appearance {
   /** Write the current theme into the document. Safe to call at any time, any number of times. */
   applyToDocument(): void;
   /**
-   * Keep `terminal` on the current theme from now on. Returns the way to stop.
-   * Attaching a terminal that is already attached changes nothing and returns
-   * the same function.
+   * Keep `terminal` on the current theme from now on, find matches included.
+   * Returns the way to stop. Attaching a terminal that is already attached
+   * changes nothing and returns the same function.
    */
   attach(terminal: Terminal): () => void;
   /** Read the choice again and bring the document and every attached terminal to it. */
@@ -124,6 +152,22 @@ export function createAppearance(source: AppearanceSource): Appearance {
     return live;
   }
 
+  /** Start keeping `terminal` on the theme; returns the way to stop. */
+  function follow(terminal: Terminal): () => void {
+    const ref = new WeakRef(terminal);
+    const lowerActiveMatch = liftActiveMatch(terminal, current);
+    const detach = () => {
+      // Already detached, and perhaps attached again since.
+      if (attached.get(terminal) !== detach) return;
+      attached.delete(terminal);
+      refs.delete(ref);
+      lowerActiveMatch();
+    };
+    refs.add(ref);
+    attached.set(terminal, detach);
+    return detach;
+  }
+
   /** Bring the document, the attached terminals and the listeners to the current theme. */
   function sync(): void {
     const theme = current();
@@ -155,16 +199,7 @@ export function createAppearance(source: AppearanceSource): Appearance {
     refresh: sync,
 
     attach(terminal) {
-      let detach = attached.get(terminal);
-      if (!detach) {
-        const ref = new WeakRef(terminal);
-        refs.add(ref);
-        detach = () => {
-          refs.delete(ref);
-          attached.delete(terminal);
-        };
-        attached.set(terminal, detach);
-      }
+      const detach = attached.get(terminal) ?? follow(terminal);
       sync();
       return detach;
     },

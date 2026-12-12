@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { Terminal } from "@xterm/xterm";
+import { SearchAddon } from "@xterm/addon-search";
+import { Terminal, type IDecorationOptions } from "@xterm/xterm";
 
 import { createAppearance, searchDecorationsFor, THEME_STYLE_ID, writeThemeStyle } from "../apply";
 import { resolveTheme } from "../resolve";
@@ -247,9 +248,15 @@ test("attaching a terminal twice attaches it once", (t) => {
   choice.id = "paper";
   appearance.refresh();
   assert.equal(terminal.options.theme, resolveTheme(TETHRA_DARK).xterm);
-  appearance.attach(terminal);
+  const third = appearance.attach(terminal);
   assert.equal(appearance.debugState().terminals, 1);
   assert.equal(terminal.options.theme, resolveTheme(PAPER).xterm);
+
+  // The first function has done its work: it does not end the attachment made
+  // since.
+  first();
+  assert.equal(appearance.attach(terminal), third);
+  assert.equal(appearance.debugState().terminals, 1);
 });
 
 test("a terminal disposed without being detached does not stop the others", (t) => {
@@ -443,4 +450,94 @@ test("find colours reach the search addon as the six values it takes", () => {
     assert.match(decorations.matchBackground ?? "", /^#[0-9a-f]{6}$/);
     assert.match(decorations.activeMatchBackground ?? "", /^#[0-9a-f]{6}$/);
   }
+});
+
+/**
+ * A terminal holding `text`, with the search addon the app uses. A terminal
+ * that is not open has no selection, so what the addon selects is noted.
+ */
+async function createSearchable(t: TestContext, text: string) {
+  const terminal = createTerminal(t);
+  const selected: string[] = [];
+  terminal.select = (column, _row, length) => {
+    selected.push(`${column}+${length}`);
+  };
+  const search = new SearchAddon();
+  terminal.loadAddon(search);
+  await new Promise<void>((resolve) => terminal.write(text, resolve));
+  return { terminal, search, selected };
+}
+
+/** How xterm was asked to draw each find match it holds now, in the order they were made. */
+function drawnMatches(terminal: Terminal) {
+  const core = (
+    terminal as unknown as {
+      _core: { _decorationService: { decorations: Iterable<{ options: IDecorationOptions }> } };
+    }
+  )._core;
+  return [...core._decorationService.decorations].map(({ options }) => ({
+    at: `${options.x}+${options.width}`,
+    fill: options.backgroundColor,
+    text: options.foregroundColor,
+    layer: options.layer,
+  }));
+}
+
+test("the match the user is on is drawn over the selection, in the text colour its fill is made for", async (t) => {
+  const { appearance, choice } = setup();
+  const { terminal, search, selected } = await createSearchable(t, "one two one");
+  appearance.attach(terminal);
+
+  const find = () =>
+    search.findNext("one", { decorations: searchDecorationsFor(appearance.currentTheme()) });
+  const plain = (at: string, fill: string) => ({ at, fill, text: undefined, layer: undefined });
+  assert.equal(find(), true);
+  // The addon selects the match it goes to, and xterm paints a selection over
+  // everything that is not on its top layer.
+  assert.deepEqual(selected, ["0+3"]);
+  assert.deepEqual(drawnMatches(terminal), [
+    plain("0+3", "#433413"),
+    plain("8+3", "#433413"),
+    { at: "0+3", fill: "#705318", text: "#ededee", layer: "top" },
+  ]);
+
+  // Another theme, from the next search on.
+  choice.id = "paper";
+  appearance.refresh();
+  search.clearDecorations();
+  assert.deepEqual(drawnMatches(terminal), []);
+  assert.equal(find(), true);
+  const paper = resolveTheme(PAPER);
+  const active = drawnMatches(terminal).filter(({ layer }) => layer === "top");
+  assert.deepEqual(
+    active.map(({ fill, text }) => ({ fill, text })),
+    [{ fill: paper.search.active, text: PAPER.foreground }],
+  );
+});
+
+test("no other decoration of an attached terminal is changed, and a detached one is left alone", async (t) => {
+  const { appearance } = setup();
+  const { terminal, search } = await createSearchable(t, "one two one");
+  const detach = appearance.attach(terminal);
+
+  const marker = terminal.registerMarker(0);
+  const mine: IDecorationOptions = { marker, x: 4, width: 3, backgroundColor: "#123456" };
+  const returned = terminal.registerDecoration(mine);
+  assert.ok(returned, "the decoration is handed back to whoever made it");
+  assert.equal(returned.marker, marker);
+  assert.deepEqual(drawnMatches(terminal), [
+    { at: "4+3", fill: "#123456", text: undefined, layer: undefined },
+  ]);
+  returned.dispose();
+
+  detach();
+  search.findNext("one", { decorations: searchDecorationsFor(appearance.currentTheme()) });
+  assert.deepEqual(
+    drawnMatches(terminal).map(({ fill, layer }) => ({ fill, layer })),
+    [
+      { fill: "#433413", layer: undefined },
+      { fill: "#433413", layer: undefined },
+      { fill: "#705318", layer: undefined },
+    ],
+  );
 });
