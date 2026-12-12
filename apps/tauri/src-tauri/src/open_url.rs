@@ -35,9 +35,11 @@ fn web_page(target: &str) -> Result<String, String> {
     // takes other slashes or none. What has to be forgiven was not written by
     // the window.
     let written_out = ["http://", "https://"].iter().any(|start| {
-        target
-            .get(..start.len())
-            .is_some_and(|found| found.eq_ignore_ascii_case(start))
+        let found = target.get(..start.len());
+        found.is_some_and(|found| found.eq_ignore_ascii_case(start))
+            // With more slashes the host is empty, and the parser would take
+            // what follows them for it.
+            && !target[start.len()..].starts_with(['/', '\\'])
     });
     if !written_out || !target.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err(REFUSED.into());
@@ -137,6 +139,10 @@ mod tests {
             "https://#a",
             "https://:443/",
             "https://me@/",
+            "https:///example.com",
+            "https:////example.com/",
+            "https://\\example.com",
+            "https:///example.com@h/",
             // What the parser would forgive.
             "https:example.com",
             "https:/example.com",
