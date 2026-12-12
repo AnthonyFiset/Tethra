@@ -38,6 +38,7 @@ import {
   type PreviewLine,
 } from "./pure/pasteQuestion";
 import { countText } from "./pure/sizeText";
+import { focusTerminal } from "./registry";
 
 /** Whether a yes given at `now` counts for a question: not before it can have been read. */
 export function mayConfirm(question: Pick<PasteQuestion, "askedAt">, now: number): boolean {
@@ -87,7 +88,9 @@ function QuestionDialog({ question }: { question: PasteQuestion }): React.JSX.El
   const previewRef = useRef<HTMLDivElement>(null);
   const wide = useMemo(() => hasLineLongerThan(text, NARROW_LINE_CHARS), [text]);
 
-  // The keyboard goes back to where it was when the question appeared.
+  // The keyboard goes back to where it was when the question appeared. That
+  // may be gone by now, a menu or a panel that closed as the question came
+  // up; then the terminal takes it, or the next key would go nowhere.
   const [returnTo] = useState(() =>
     typeof document === "undefined" ? null : document.activeElement,
   );
@@ -100,12 +103,14 @@ function QuestionDialog({ question }: { question: PasteQuestion }): React.JSX.El
       // mounts twice; then the dialog is still up and keeps the keyboard.
       window.setTimeout(() => {
         if (shown.current) return;
-        if (returnTo instanceof HTMLElement && returnTo.isConnected) {
+        if (returnTo instanceof HTMLElement && returnTo !== document.body && returnTo.isConnected) {
           returnTo.focus({ preventScroll: true });
+        } else if (document.activeElement === document.body) {
+          focusTerminal(sessionId);
         }
       }, 0);
     };
-  }, [returnTo]);
+  }, [returnTo, sessionId]);
 
   const cancel = (): void => answerPasteQuestion(sessionId, id, { go: false });
   const confirm = (): void => {
