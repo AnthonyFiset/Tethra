@@ -2136,4 +2136,10 @@ if (typeof window !== "undefined") {
 // endregion: verification
 
 // region: other
+/** For a test: the menu bar is the system's, so nothing on the page can choose a command of it. */
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__tethraMenuCommand = (commandId: string) => {
+    for (const listener of menuListeners) listener(commandId);
+  };
+}
 // endregion: other

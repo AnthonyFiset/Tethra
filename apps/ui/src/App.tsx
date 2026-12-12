@@ -184,6 +184,8 @@ import {
   type WorkspaceTab,
   type WorkspaceTransfer,
 } from "./terminal/windows";
+import { LockScreen } from "./vault/LockScreen";
+import { worksWhileLocked } from "./vault/lockedCommands";
 import { VaultGate } from "./vault/VaultGate";
 
 interface Tab {
@@ -278,9 +280,9 @@ export default function App(): React.JSX.Element {
       <div className="relative size-full">
         <Workspace status={status} onStatus={setStatus} />
         {!status.unlocked && (
-          <div className="absolute inset-0 z-50">
+          <LockScreen>
             <VaultGate status={status} onUnlocked={setStatus} />
-          </div>
+          </LockScreen>
         )}
       </div>
     </TooltipProvider>
@@ -418,6 +420,8 @@ function Workspace({
   const zoomedIdRef = useRef(zoomedId);
   zoomedIdRef.current = zoomedId;
   const menuHandlerRef = useRef<(commandId: string) => void>(() => undefined);
+  const lockedRef = useRef(!status.unlocked);
+  lockedRef.current = !status.unlocked;
 
   useEffect(() => {
     void initNativeMetalSupport();
@@ -1245,9 +1249,11 @@ function Workspace({
   }
 
   function handleMenuCommand(commandId: string): void {
-    const active = tabsRef.current.find(
-      (tab) => tab.sessionId === activeIdRef.current,
-    );
+    if (!status.unlocked && !worksWhileLocked(commandId)) return;
+    // Behind the lock screen no session is the one the user works in.
+    const active = status.unlocked
+      ? tabsRef.current.find((tab) => tab.sessionId === activeIdRef.current)
+      : undefined;
     const terminalActive =
       active && (active.kind === "terminal" || active.kind === "local");
 
@@ -1437,6 +1443,7 @@ function Workspace({
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let gone = false;
     void onMenuCommand((commandId) => {
       // Multi-window safety: macOS broadcasts menu-command globally; only the
       // currently focused window (either WKWebView or a native Metal NSView
@@ -1444,9 +1451,14 @@ function Workspace({
       if (!document.hasFocus() && !isNativeMetalFocusedInWindow()) return;
       menuHandlerRef.current(commandId);
     }).then((fn) => {
-      unlisten = fn;
+      // Too late to be undone below, and a command would be carried out twice.
+      if (gone) fn();
+      else unlisten = fn;
     });
-    return () => unlisten?.();
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -1455,6 +1467,7 @@ function Workspace({
         setActiveId(sessionId);
       },
       onAction: (sessionId, action) => {
+        if (lockedRef.current) return;
         switch (action.kind) {
           case "assist":
             activateSession(sessionId);
@@ -2343,7 +2356,7 @@ function Workspace({
     setError(undefined);
     try {
       for (const tab of tabs) {
-        if (tab.kind === "terminal" || tab.kind === "local") {
+        if (tab.kind === "terminal") {
           if (tab.projectId) {
             await persistProjectScrollback(tab.sessionId, tab.projectId);
           }
@@ -2354,11 +2367,16 @@ function Workspace({
           await closeSftp(tab.sessionId).catch(() => undefined);
         }
       }
+      // Local shells live on, as they do when the vault locks by itself.
       const localTabs = tabs.filter((tab) => tab.kind === "local");
       setTabs(localTabs);
       setLayout(null);
       setZoomedId(undefined);
-      setActiveId(localTabs[0]?.sessionId);
+      setActiveId((active) =>
+        localTabs.some((tab) => tab.sessionId === active)
+          ? active
+          : localTabs[0]?.sessionId,
+      );
       const next = await vaultLock();
       onStatus(next);
     } catch (reason) {
@@ -2470,6 +2488,7 @@ function Workspace({
   }, [activeTab, assistOpen]);
 
   const nativeOccluded =
+    !status.unlocked ||
     appMode !== "workspace" ||
     activeSurface !== null ||
     railNav === "tunnels" ||
@@ -2508,6 +2527,8 @@ function Workspace({
   }, [nativeOccluded, activeTab, findSessionId]);
 
   useEffect(() => {
+    // The lock screen takes no shortcut of the app behind it.
+    if (!status.unlocked) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && assistOpen) {
         event.preventDefault();
@@ -2559,7 +2580,7 @@ function Workspace({
           }
         }
       }
-      if (event.key.toLowerCase() === "f" && status.unlocked) {
+      if (event.key.toLowerCase() === "f") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2576,7 +2597,7 @@ function Workspace({
           return;
         }
       }
-      if (event.key.toLowerCase() === "c" && status.unlocked) {
+      if (event.key.toLowerCase() === "c") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2594,7 +2615,7 @@ function Workspace({
           return;
         }
       }
-      if (event.key.toLowerCase() === "v" && status.unlocked) {
+      if (event.key.toLowerCase() === "v") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
@@ -2612,7 +2633,7 @@ function Workspace({
           return;
         }
       }
-      if (event.key.toLowerCase() === "k" && status.unlocked) {
+      if (event.key.toLowerCase() === "k") {
         event.preventDefault();
         if (event.shiftKey) {
           const tab = tabsRef.current.find(
@@ -2625,15 +2646,15 @@ function Workspace({
           setPaletteOpen(true);
         }
       }
-      if (event.key === "," && status.unlocked) {
+      if (event.key === ",") {
         event.preventDefault();
         openSettings("general");
       }
-      if (event.key.toLowerCase() === "w" && status.unlocked) {
+      if (event.key.toLowerCase() === "w") {
         event.preventDefault();
         if (activeIdRef.current) void closeTab(activeIdRef.current);
       }
-      if (event.key.toLowerCase() === "i" && status.unlocked) {
+      if (event.key.toLowerCase() === "i") {
         const tab = tabsRef.current.find(
           (entry) => entry.sessionId === activeIdRef.current,
         );
