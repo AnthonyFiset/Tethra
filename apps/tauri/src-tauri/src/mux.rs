@@ -19,7 +19,7 @@ mod script_tests;
 #[path = "session_cmds.rs"]
 pub(crate) mod session_cmds;
 
-use session_cmds::{host_error, run_on_host};
+use session_cmds::{SessionProbe, host_error, run_on_host};
 
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1229,7 +1229,7 @@ pub fn export_bindings(cfg: &ts_rs::Config) {
     ToolsProbeDto::export_all(cfg).unwrap();
     SessionWatchDto::export_all(cfg).unwrap();
     PaneStateDto::export_all(cfg).unwrap();
-    session_cmds::SessionProbe::export_all(cfg).unwrap();
+    SessionProbe::export_all(cfg).unwrap();
 }
 
 #[cfg(test)]
