@@ -385,6 +385,10 @@ test("a comment stays in the line when something in front of it is deleted", () 
   box.key(CTRL_W).suggests("ls  # all", " # all", 5);
   assert.deepEqual([box.line.shown, box.line.suggestion], [{ text: "ls  # all", caret: 3 }, ""]);
   assert.deepEqual(box.enter().names, ["ls  # all"]);
+  // A new suggestion is none, whatever the line ends with.
+  const other = new Box("git s").suggests("git status", "tatus", 5).key(LEFT).suggests("git status", "status", 5);
+  other.key(CTRL_W).suggests("ss", "ss", 1);
+  assert.deepEqual([other.line.shown, other.line.suggestion], [{ text: "s", caret: 0 }, "s"]);
 });
 
 test("a key that only moved the cursor has not made a suggestion of what it passed", () => {

@@ -539,6 +539,12 @@ test("a paste takes its turn behind what waits, and what is typed behind it come
   await new Promise((later) => setTimeout(later, 10));
   await box.settle();
   assert.deepEqual([box.shell.ran, box.shell.line, box.gaveUp], [["echo hellow"], "ls x", []]);
+  // What the line will be behind it is not known, so nothing else is asked of it.
+  const other = await Box.open(t, "echo hello");
+  other.type("w").line.moveTo(5);
+  other.line.insertText(null, "ls", "shortcut");
+  other.agree().catch(() => undefined);
+  assert.equal(other.line.moveTo(0), false);
 });
 
 test("a paste that cannot have the place it was meant for does not go in anywhere else", async (t) => {
@@ -550,6 +556,17 @@ test("a paste that cannot have the place it was meant for does not go in anywher
   await box.settle();
   await refused;
   assert.deepEqual([box.shell.line, box.gaveUp], ["another line", [false]]);
+  // Nor where the cursor cannot stand.
+  const tab = await Box.open(t, "ab");
+  tab.shell.text = ["a", "    ", "b"];
+  tab.shell.caret = 3;
+  await tab.write(tab.shell.draw());
+  tab.wait(400);
+  tab.line.insertText({ start: 3, end: 3 }, "x", "shortcut");
+  const nowhere = assert.rejects(tab.agree());
+  await tab.settle();
+  await nowhere;
+  assert.equal(tab.shell.line, "a    b");
   // Nor does one that waits when Control+C drops the line.
   const other = await Box.open(t, "echo hello");
   other.type("w").line.moveTo(0);
@@ -648,11 +665,20 @@ test("a command of several lines is none of one, though the cursor is in its fir
   other.wait(200);
   assert.equal(other.uncovered, false);
   other.key(RIGHT).key(RIGHT);
-  other.wait(200);
+  other.wait(200).wait(200);
   assert.equal(other.uncovered, false);
   await other.write(several);
   other.wait(200);
   assert.deepEqual([other.uncovered, other.line.view.text], [true, ""]);
+
+  // What a later key brings up below the line is a menu again.
+  const later = await Box.open(t, "l");
+  later.key("\x1b[A");
+  await later.write(`\r${PROMPT}ls `);
+  later.key("\t");
+  await later.write(`\x1b7\r\nold/  src/\x1b8`);
+  later.wait(200).wait(200);
+  assert.equal(later.uncovered, false);
 
   // Through a menu the same keys go without another line coming of it.
   const menu = await Box.open(t, "ls ");

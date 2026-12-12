@@ -137,10 +137,7 @@ function looksAlike(terminal: Terminal, y: number): boolean {
   const buffer = terminal.buffer.active;
   const line = buffer.getLine(y);
   const after = line?.getCell(buffer.cursorX);
-  let x = buffer.cursorX - 1;
-  // The second column of a wide character has nothing of its own.
-  if (line?.getCell(x)?.getWidth() === 0) x -= 1;
-  const before = x < 0 ? undefined : line?.getCell(x);
+  const before = buffer.cursorX > 0 ? line?.getCell(buffer.cursorX - 1) : undefined;
   if (!before || !after || after.getChars().trim() === "") return false;
   return look(before) === look(after);
 }

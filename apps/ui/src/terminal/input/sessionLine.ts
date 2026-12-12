@@ -180,8 +180,6 @@ export class SessionLine {
   /** Since when what the terminal shows is not the line as a whole. */
   private lostSince: number | null = null;
   private isUncovered = false;
-  /** The last key goes through the history, or through the lines of a command. */
-  private climbs = false;
   /**
    * A key has brought back another command, and that may be one of several
    * lines with the cursor in its first: how many writes there were by then.
@@ -599,10 +597,10 @@ export class SessionLine {
       this.look(place);
       if (!line.waiting) this.read(place);
     }
-    this.climbs = action.kind === "send" && CLIMBS.has(action.bytes);
+    const climbs = action.kind === "send" && CLIMBS.has(action.bytes);
     const searched = line.searches;
     // With a menu below the line these keys go through that.
-    const recalls = this.climbs && (this.recalled !== null || place?.nothingBelow() === true);
+    const recalls = climbs && (this.recalled !== null || place?.nothingBelow() === true);
     if (action.kind !== "send" || !MOVES.test(action.bytes)) this.recalled = null;
     switch (action.kind) {
       case "text": {
@@ -664,7 +662,6 @@ export class SessionLine {
     const suspect =
       this.isUncovered ||
       line.mayObey ||
-      (this.lostSince !== null && this.climbs) ||
       (this.recalled !== null && this.writes > this.recalled);
     const several = suspect && !place.nothingBelow();
     const lost = seen.text !== null && place.touched && (!seen.whole || several);

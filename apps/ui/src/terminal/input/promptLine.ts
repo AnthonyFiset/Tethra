@@ -401,7 +401,7 @@ export class PromptLine {
     if (untouched && full.caret < plain.length && plain === this.whole) this.moved = true;
     // The shell has put the closing bracket behind the cursor, or draws the
     // line anew with the cursor in it. No suggestion looks like what was typed.
-    const inside = alike && faint === 0 && !this.moved && line !== this.seen.text;
+    const inside = alike && faint === 0 && !this.moved;
     const suggested = inside ? "" : this.suggestedIn(full, faint);
     const now = { text: line.slice(0, line.length - suggested.length), caret: full.caret };
     // With a suggestion behind it, the end of the line is in plain sight.

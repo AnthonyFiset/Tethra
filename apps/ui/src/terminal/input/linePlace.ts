@@ -105,7 +105,7 @@ export class LinePlace {
         const faint = Math.min(here.faint, line.behind.length);
         const prompt = here.text.length - line.text.length;
         const gaps = here.gaps.map((gap) => ({ ...gap, at: gap.at - prompt }));
-        const alike = here.alike && line.behind !== "" && line.text !== line.behind;
+        const alike = here.alike && line.behind !== "";
         return { ...line, whole, sure: true, faint, alike, gaps };
       }
       // No prompt can be told from the line. On a single row, what was read is
