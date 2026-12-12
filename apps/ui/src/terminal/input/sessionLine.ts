@@ -723,7 +723,9 @@ export class SessionLine {
     const { sees } = this;
     const name = line.enter(reported.phase === "prompt", whole);
     if (name !== null) this.host.named(name);
-    this.takeBack = () => undefined;
+    // While it is not clear what the Enter before this one did, the command it
+    // was pressed on can still turn out to go on in another line.
+    if (!watched) this.takeBack = () => undefined;
     if (name !== null && terminal && sees && this.atPrompt && !this.byApp && this.host.suggests()) {
       // With a blank in front of it, it is not to be kept.
       this.takeBack = historyOf(terminal).note(text.startsWith(name) ? name : text);

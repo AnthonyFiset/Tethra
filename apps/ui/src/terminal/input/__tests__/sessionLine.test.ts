@@ -1005,6 +1005,14 @@ test("only what the user's own Enter runs at a prompt is ever suggested", async 
   open.wait(200);
   assert.deepEqual(keeps(open), []);
 
+  // Nor when the next line is entered before the shell has asked for it.
+  const quick = await after(t);
+  await quick.type("echo 'one").answer();
+  quick.do({ kind: "submit", bytes: "\r" }).do({ kind: "submit", bytes: "\r" });
+  await quick.write("\r\nquote> \r\nquote> ");
+  quick.wait(200);
+  assert.deepEqual(keeps(quick), []);
+
   // A menu took the Enter, and the line is still there.
   const menu = await after(t);
   await menu.type("git sta").answer();
