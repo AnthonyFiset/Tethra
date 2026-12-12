@@ -31,11 +31,10 @@ export function SplitPanes({
       zoomedId ??
       focusedId ??
       (layout.type === "leaf" ? layout.sessionId : firstLeaf(layout));
+    // Marked with no line to show too: in a narrow window zooming changes
+    // nothing else about this element, so nothing would be measured again.
     return (
-      <div
-        className="relative size-full min-h-0 min-w-0"
-        data-split-pane={zoomedId ? "" : undefined}
-      >
+      <div className="relative size-full min-h-0 min-w-0" data-split-pane="">
         {renderPane(sessionId, true)}
         {/* A zoomed pane keeps its cue: the other panes are still there. */}
         {zoomedId && <PaneFocusCue focused />}

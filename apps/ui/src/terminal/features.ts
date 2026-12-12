@@ -7,6 +7,7 @@
  */
 
 import type { Terminal } from "@xterm/xterm";
+import { getPref, type PrefValue } from "../lib/prefs";
 import type { InputLane } from "./inputLane";
 import { installNotices, pushNotice, type NoticeInput } from "./notices";
 import {
@@ -16,37 +17,14 @@ import {
 } from "./promptState";
 
 /** The preferences the terminal core enforces. */
-export interface TermCorePrefs {
-  /** What a program may do with the clipboard through OSC 52. */
-  osc52: "off" | "write" | "readWrite";
-  optionKey: "meta" | "compose" | "leftMeta" | "rightMeta";
-  /** Ask before a multi-line paste into a program that runs it line by line. */
-  confirmMultilinePaste: boolean;
-  linkOpen: "cmdClick" | "click";
-  screenReaderMode: boolean;
-  unicodeWidths: "legacy" | "clusters";
-  kittyKeyboard: boolean;
-}
-
-const PREF_DEFAULTS: TermCorePrefs = {
-  osc52: "write",
-  optionKey: "meta",
-  confirmMultilinePaste: true,
-  linkOpen: "cmdClick",
-  screenReaderMode: false,
-  unicodeWidths: "legacy",
-  kittyKeyboard: false,
-};
-
-/**
- * The value of one preference. This is the only place the terminal core
- * reads a preference; until these are stored it returns each one's default.
- */
-export function termPref<K extends keyof TermCorePrefs>(
-  name: K,
-): TermCorePrefs[K] {
-  return PREF_DEFAULTS[name];
-}
+export type TermCorePref =
+  | "osc52"
+  | "optionKey"
+  | "confirmMultilinePaste"
+  | "linkOpen"
+  | "screenReaderMode"
+  | "unicodeWidths"
+  | "kittyKeyboard";
 
 export interface FeatureContext {
   sessionId: string;
@@ -57,7 +35,8 @@ export interface FeatureContext {
   notify(notice: Omit<NoticeInput, "sessionId">): void;
   /** The shell's state as of the output parsed so far. */
   prompt(): Readonly<PromptState>;
-  pref<K extends keyof TermCorePrefs>(name: K): TermCorePrefs[K];
+  /** A preference as it is now; Settings shows and changes the same ones. */
+  pref<K extends TermCorePref>(name: K): PrefValue<K>;
   /** Register something to dispose when the terminal is disposed. */
   onDispose(d: { dispose(): void }): void;
 }
@@ -80,7 +59,7 @@ export function installFeatures(host: FeatureHost): FeatureContext {
     ...host,
     notify: (notice) => pushNotice({ ...notice, sessionId: host.sessionId }),
     prompt: () => getPromptState(host.sessionId),
-    pref: termPref,
+    pref: getPref,
   };
   for (const install of FEATURES) install(ctx);
   return ctx;

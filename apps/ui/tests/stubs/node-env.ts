@@ -98,3 +98,10 @@ define("cancelAnimationFrame", (id: number): void => {
 });
 
 export {};
+
+// The runner ends a test process the moment its last test has finished, and
+// whatever is still queued for the parent process is lost with it. With
+// blocking writes nothing is ever queued.
+(
+  process.stdout as unknown as { _handle?: { setBlocking?: (blocking: boolean) => unknown } }
+)._handle?.setBlocking?.(true);

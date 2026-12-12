@@ -1,0 +1,73 @@
+{
+  "format": 1,
+  "name": "qa8-retype-bash",
+  "covers": [
+    "QA1b-8"
+  ],
+  "shell": "bash",
+  "via": "direct",
+  "fixture": "plain",
+  "cols": 156,
+  "rows": 42,
+  "markKey": "000102030405060708090a0b0c0d0e0f",
+  "captured": {
+    "zsh": null,
+    "bash": "3.2.57",
+    "tmux": null,
+    "os": "macOS 27.0.1",
+    "integration": "1b9513d5673e9970739415be97ec40a800416572"
+  },
+  "expect": {
+    "status": "required",
+    "commands": [
+      "echo hi"
+    ],
+    "exits": [
+      0
+    ],
+    "checks": [
+      "box-mirror",
+      "keys-sent",
+      "headers-match",
+      "no-raw-prompt",
+      "no-output-cover",
+      "audit-end",
+      "cursor-row"
+    ]
+  },
+  "recipe": [
+    {"type":"echo hi"},
+    {"enter":true},
+    {"type":"echo hi","snap":"typed again"}
+  ],
+  "scrub": {
+    "version": 1,
+    "digest": "sha256:b4e9d0bd9aa243f5617c760ad9614633c83492cd73cb7dee72a00767d31ec8d1"
+  },
+  "events": [
+    {"at":199,"event":{"exit_code":null,"kind":"block","phase":"promptStart"}},
+    {"at":207,"event":{"exit_code":null,"kind":"block","phase":"commandStart"}},
+    {"at":259,"event":{"exit_code":null,"kind":"block","phase":"outputStart"}},
+    {"at":350,"event":{"exit_code":0,"kind":"block","phase":"commandEnd"}},
+    {"at":358,"event":{"exit_code":null,"kind":"block","phase":"promptStart"}},
+    {"at":366,"event":{"exit_code":null,"kind":"block","phase":"commandStart"}}
+  ],
+  "steps": [
+    {"label":"startup","key":null,"sent":"","wait":{"until":"\\]133;B(?:;[^\\x07\\x1b]*)?(?:\\x07|\\x1b\\\\)","quiet":300,"max":15000},"box":"","snap":null,"action":null,"out":"G1s/MTAzNGgNClRoZSBkZWZhdWx0IGludGVyYWN0aXZlIHNoZWxsIGlzIG5vdyB6c2guDQpUbyB1cGRhdGUgeW91ciBhY2NvdW50IHRvIHVzZSB6c2gsIHBsZWFzZSBydW4gYGNoc2ggLXMgL2Jpbi96c2hgLg0KRm9yIG1vcmUgZGV0YWlscywgcGxlYXNlIHZpc2l0IGh0dHBzOi8vc3VwcG9ydC5hcHBsZS5jb20va2IvSFQyMDgwNTAuDQobXTEzMztBBxtdMTMzO0IHG103O2ZpbGU6Ly9yaWcvaG9tZS9yaWcHcmlnQHJpZzp+JCA="},
+    {"label":"key \"e\"","key":{"key":"e"},"sent":"ZQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"e","snap":null,"action":null,"out":"ZQ=="},
+    {"label":"key \"c\"","key":{"key":"c"},"sent":"Yw==","wait":{"quiet":60,"first":400,"max":4000},"box":"ec","snap":null,"action":null,"out":"Yw=="},
+    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":"ech","snap":null,"action":null,"out":"aA=="},
+    {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo","snap":null,"action":null,"out":"bw=="},
+    {"label":"key \" \"","key":{"key":" "},"sent":"IA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo ","snap":null,"action":null,"out":"IA=="},
+    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo h","snap":null,"action":null,"out":"aA=="},
+    {"label":"key \"i\"","key":{"key":"i"},"sent":"aQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo hi","snap":null,"action":null,"out":"aQ=="},
+    {"label":"Enter","key":{"key":"Enter"},"sent":"DQ==","wait":{"until":"\\]133;B(?:;[^\\x07\\x1b]*)?(?:\\x07|\\x1b\\\\)","quiet":250,"max":10000},"box":"","snap":null,"action":null,"out":"DQobXTEzMztDB2hpDQobWzBtG1s/MjVoG1s/MTAwMGwbWz8xMDAybBtbPzEwMDNsG1s/MTAwNmwbWz8xMDE1bBtbPzEwMDRsG1s+NG0bWzx1GzcbW3IbOBtbShtdMTMzO0Q7MAcbXTEzMztBBxtdMTMzO0IHG103O2ZpbGU6Ly9yaWcvaG9tZS9yaWcHcmlnQHJpZzp+JCA="},
+    {"label":"key \"e\"","key":{"key":"e"},"sent":"ZQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"e","snap":null,"action":null,"out":"ZQ=="},
+    {"label":"key \"c\"","key":{"key":"c"},"sent":"Yw==","wait":{"quiet":60,"first":400,"max":4000},"box":"ec","snap":null,"action":null,"out":"Yw=="},
+    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":"ech","snap":null,"action":null,"out":"aA=="},
+    {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo","snap":null,"action":null,"out":"bw=="},
+    {"label":"key \" \"","key":{"key":" "},"sent":"IA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo ","snap":null,"action":null,"out":"IA=="},
+    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo h","snap":null,"action":null,"out":"aA=="},
+    {"label":"key \"i\"","key":{"key":"i"},"sent":"aQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo hi","snap":"typed again","action":null,"out":"aQ=="}
+  ]
+}

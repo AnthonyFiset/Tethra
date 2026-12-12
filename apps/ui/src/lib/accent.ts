@@ -18,6 +18,8 @@ export function applyAccentVars(hex: string): void {
   const root = document.documentElement;
   root.style.setProperty("--color-accent", hex);
   root.style.setProperty("--color-accent-hover", lightenHex(hex, 28));
+  // The line around the focused pane of a split is chrome: it keeps the same accent.
+  root.style.setProperty("--term-focus-ring", hex);
 }
 
 /** On Windows, honor the system accent; elsewhere keep the brand default. */

@@ -30,14 +30,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install Tauri Linux dependencies
+      # zsh and tmux are for the step test-shells, which skips nothing.
+      - name: Install Tauri Linux dependencies, zsh and tmux
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
-            patchelf
+            patchelf \
+            zsh \
+            tmux
 
       - uses: actions/setup-node@v4
         with:
@@ -54,24 +57,32 @@ jobs:
       - run: scripts/ci-check.sh --step ipc-confinement
       - run: scripts/ci-check.sh --step frontend-build
       - run: scripts/ci-check.sh --step tailwind
+      - run: scripts/ci-check.sh --step css-no-tests
       - run: scripts/ci-check.sh --step ui-test
+      - run: scripts/ci-check.sh --step replay-hygiene
       - run: scripts/ci-check.sh --step test-tethra
       - run: scripts/ci-check.sh --step test-core
+      - run: scripts/ci-check.sh --step mark-parity
       - run: scripts/ci-check.sh --step test-sync-server
       - run: scripts/ci-check.sh --step test-metal
+      - run: scripts/ci-check.sh --step test-shells
       - run: scripts/ci-check.sh --step core-no-tauri
+      - run: scripts/ci-check.sh --step replay-ui
 
   # What only macOS compiles: the Metal renderer, the glyph atlas and the
   # AppKit view of crates/terminal-metal, and the parts of the app crate and
   # of platform-desktop that are behind cfg(target_os = "macos"). On Linux,
   # lint-test builds a stub in their place and runs none of their tests.
+  # And what only macOS can show: recorded terminal sessions replayed into
+  # the UI in WebKit, the engine the app itself runs in.
   macos-terminal:
     name: macos-terminal
     runs-on: macos-latest
     # On probation: three renderer tests draw offscreen and need a Metal
-    # device, which a hosted runner may not provide. Until this job has been
-    # green on main, a failure here is shown on the job and does not fail the
-    # workflow. Delete this line once it has.
+    # device, and the replay opens an offscreen WebKit view, which a hosted
+    # runner may not provide. Until this job has been green on main, a
+    # failure here is shown on the job and does not fail the workflow. Delete
+    # this line once it has.
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -82,9 +93,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/ui/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix apps/ui
+
       - run: scripts/ci-check.sh --step clippy
       - run: scripts/ci-check.sh --step test-metal
       - run: scripts/ci-check.sh --step test-tethra
+      - run: scripts/ci-check.sh --step replay-ui
 
   ios-portability:
     name: ios-core-check

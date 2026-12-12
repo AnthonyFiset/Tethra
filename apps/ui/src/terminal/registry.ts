@@ -12,7 +12,7 @@ import {
   writeClipboardText,
 } from "../lib/ipc";
 import {
-  DEFAULTS,
+  adjustFontSize,
   getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
@@ -22,7 +22,7 @@ import {
   getTerminalLigatures,
   getTerminalLineHeight,
   getTerminalScrollback,
-  setTerminalFontSize,
+  subscribePref,
 } from "../lib/prefs";
 import {
   debugBlockState,
@@ -64,7 +64,12 @@ import {
   saveScrollbackSnapshot,
 } from "./scrollback";
 import { SyncClearFilter } from "./syncFilter";
-import { themeFromAppTokens } from "./theme";
+import {
+  attachTerminalAppearance,
+  currentXtermTheme,
+  refreshTerminalAppearance,
+  searchDecorations,
+} from "./theme";
 import {
   bindInjectGates,
   deviceReportDropActive,
@@ -362,7 +367,7 @@ export function createTerminal(
     // instead of pushing agent redraw frames into scrollback and yanking view.
     scrollOnEraseInDisplay: false,
     scrollOnUserInput: true,
-    theme: themeFromAppTokens(),
+    theme: currentXtermTheme(),
   });
   applyTerminalFont(terminal, fontSize, fontFamily, lineHeight);
   // Dev harness: expose for overlay/font debugging in the browser console.
@@ -445,24 +450,21 @@ export function createTerminal(
       if (event.key === "=" || event.key === "+") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(getTerminalFontSize() + 1);
-          applyTerminalPrefs();
+          adjustFontSize(1);
         }
         return false;
       }
       if (event.key === "-") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(getTerminalFontSize() - 1);
-          applyTerminalPrefs();
+          adjustFontSize(-1);
         }
         return false;
       }
       if (k === "0") {
         if (event.type === "keydown") {
           event.preventDefault();
-          setTerminalFontSize(DEFAULTS.fontSize);
-          applyTerminalPrefs();
+          adjustFontSize("reset");
         }
         return false;
       }
@@ -488,7 +490,9 @@ export function createTerminal(
   disposables.push(
     terminal.parser.registerOscHandler(133, (data) => {
       if (!data.startsWith("G;")) return false;
-      const branch = data.slice(2).trim();
+      // What follows the name (a detached head, the directory, the key the
+      // shell signs with) is not part of it.
+      const branch = data.slice(2).split(";")[0].trim();
       if (!branch) return true;
       const record = terminals.get(sessionId);
       if (record) record.gitBranch = branch;
@@ -640,6 +644,9 @@ export function attachTerminal(
     container.replaceChildren();
     record.terminal.open(container);
     applyFontFeatures(record.terminal);
+    record.disposables.push({
+      dispose: attachTerminalAppearance(record.terminal),
+    });
     // WKWebView (Tauri on macOS) often returns a WebGL context that never
     // paints — black terminal with chrome still drawing. Prefer DOM there;
     // Chromium keeps WebGL when the probe succeeds.
@@ -832,8 +839,12 @@ export async function pasteTerminalText(
   }
 }
 
+/** A setting has changed and the terminals do not show it yet. */
+let prefsDue = false;
+
 /** Re-apply prefs from localStorage to every live terminal. */
 export function applyTerminalPrefs(): void {
+  prefsDue = false;
   applyNativeMetalPrefs();
   const fontSize = getTerminalFontSize();
   const fontFamily = terminalFontStack();
@@ -857,6 +868,31 @@ export function applyTerminalPrefs(): void {
     scheduleBlockOverlaySync(sessionId);
   }
 }
+
+// Every setting that applyTerminalPrefs reads. A change of one, in this window
+// or another, is applied when the code that made it has finished, so settings
+// that change together are applied once: Settings resets them one after
+// another, and every application fits each terminal again. A caller that calls
+// applyTerminalPrefs itself has its change applied there and then, not twice.
+subscribePref(
+  [
+    "fontSize",
+    "fontFamily",
+    "lineHeight",
+    "ligatures",
+    "cursorStyle",
+    "cursorBlink",
+    "scrollback",
+    "copyOnSelect",
+  ],
+  () => {
+    if (prefsDue) return;
+    prefsDue = true;
+    queueMicrotask(() => {
+      if (prefsDue) applyTerminalPrefs();
+    });
+  },
+);
 
 function applyTerminalFont(
   terminal: Terminal,
@@ -1005,17 +1041,9 @@ async function waitForTerminalFonts(
   ]);
 }
 
-/** Re-apply the app token theme (e.g. after future theme switches). */
-export function refreshTerminalTheme(sessionId?: string): void {
-  const theme = themeFromAppTokens();
-  if (sessionId) {
-    const record = terminals.get(sessionId);
-    if (record) record.terminal.options.theme = theme;
-    return;
-  }
-  for (const record of terminals.values()) {
-    record.terminal.options.theme = theme;
-  }
+/** Bring the document and every open terminal to the theme in use. */
+export function refreshTerminalTheme(): void {
+  refreshTerminalAppearance();
 }
 
 export function writeTerminalMessage(sessionId: string, message: string): void {
@@ -1122,6 +1150,9 @@ export async function copyTerminalSelection(
 export function disposeTerminal(sessionId: string): void {
   if (isNativeMetalSession(sessionId)) {
     disposeNativeMetalSession(sessionId);
+    // The app sets a rerun handler and a block context for every session,
+    // and either one makes it block state.
+    disposeBlockTracker(sessionId);
     return;
   }
   const record = terminals.get(sessionId);
@@ -1228,15 +1259,6 @@ export function hasTerminal(sessionId: string): boolean {
   return terminals.has(sessionId);
 }
 
-const SEARCH_DECORATIONS = {
-  matchBackground: "#2c4a75",
-  matchBorder: "#3d8ef0",
-  matchOverviewRuler: "#3d8ef0",
-  activeMatchBackground: "#3d8ef0",
-  activeMatchBorder: "#5aa0f5",
-  activeMatchColorOverviewRuler: "#5aa0f5",
-};
-
 /** Find next match in scrollback. Returns whether a match was selected. */
 export function findTerminalNext(
   sessionId: string,
@@ -1258,7 +1280,7 @@ export function findTerminalNext(
   return record.search.findNext(term, {
     caseSensitive: options?.caseSensitive ?? false,
     incremental: options?.incremental ?? false,
-    decorations: SEARCH_DECORATIONS,
+    decorations: searchDecorations(),
   });
 }
 
@@ -1281,7 +1303,7 @@ export function findTerminalPrevious(
   if (!record || !term) return false;
   return record.search.findPrevious(term, {
     caseSensitive: options?.caseSensitive ?? false,
-    decorations: SEARCH_DECORATIONS,
+    decorations: searchDecorations(),
   });
 }
 
