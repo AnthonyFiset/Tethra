@@ -512,7 +512,9 @@ export type NativeTerminalUiEvent =
   | { kind: "gitBranch"; sessionId: string; branch: string }
   | { kind: "action"; sessionId: string; action: NativeTerminalAction }
   /** The session's view stopped drawing; its terminal state is intact. */
-  | { kind: "renderFault"; sessionId: string };
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -614,16 +616,6 @@ export function nativeTerminalUpdateConfig(
   config: NativeTerminalConfig,
 ): Promise<void> {
   return invoke<void>("native_terminal_update_config", { config });
-}
-
-export function nativeTerminalPaste(
-  sessionId: string,
-  text?: string,
-): Promise<void> {
-  return invoke<void>("native_terminal_paste", {
-    sessionId,
-    text: text ?? null,
-  });
 }
 
 export function nativeTerminalGetSelection(sessionId: string): Promise<string> {
@@ -1126,6 +1118,32 @@ export async function readClipboardText(): Promise<string> {
 // line, so parallel branches merge cleanly. Removed before the PR.
 
 // region: pump
+/**
+ * Tell the output pump that this window has dealt with `bytes` more of a
+ * session's output: what its data events held, decoded and before anything
+ * was filtered out of it, once the terminal has parsed it.
+ *
+ * While more than 4 MiB are unacknowledged the pump takes nothing more from
+ * the session, and it goes on below 1 MiB. The program that prints waits
+ * meanwhile, so a flood slows it down instead of piling up here until output
+ * is thrown away. That begins with a session's first acknowledgement, which
+ * may be one of 0 bytes; a session that no window acknowledges is never held.
+ *
+ * One call for every 256 KiB, and one 50 ms after the last output, is often
+ * enough. A session that has ended is no error.
+ */
+export function terminalAck(sessionId: string, bytes: number): Promise<void> {
+  return invoke("terminal_ack", { sessionId, bytes });
+}
+
+/**
+ * Everything a session has sent so far counts as dealt with. A window calls
+ * it when it begins to show a session and when it stops: it will not
+ * acknowledge what was sent before the one and after the other.
+ */
+export function terminalAckAll(sessionId: string): Promise<void> {
+  return terminalAck(sessionId, Number.MAX_SAFE_INTEGER);
+}
 // endregion: pump
 
 // region: sessions
@@ -1207,6 +1225,25 @@ export function nativeTerminalPasteChecked(
     confirmed,
   });
 }
+
+/**
+ * Waits until the PTY has taken all that was sent to it from a native
+ * terminal so far: keys, and pastes that were answered with `sent`. It
+ * rejects with the reason when the PTY did not take the last of it.
+ */
+export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
+  return invoke<void>("native_terminal_input_written", { sessionId });
+}
+
+/**
+ * The native terminal event that says why input did not reach the PTY. It
+ * comes once, and again only when input has got through in between.
+ */
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
 
 /** What programs in a terminal may do with the clipboard through OSC 52. */
 export type NativeOsc52Policy = "off" | "write" | "readWrite";

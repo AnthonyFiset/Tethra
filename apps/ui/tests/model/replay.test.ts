@@ -151,10 +151,13 @@ function checkBlocks(scenario: Scenario, finished: BlockChromeEntry[]): void {
   // A block whose rows were erased (clear) keeps no line; it is not counted.
   const kept = finished.filter((block) => block.promptLine >= 0);
   const want = scenario.expect.blocks ?? scenario.expect.commands;
+  // A shell whose marks carry no key cannot prove what ran: its blocks say
+  // how a command ended, never which one it was.
+  const proven = kept.length > 0 && kept.every((block) => block.verified);
   assert.deepEqual(
     kept.map((block) => block.commandText),
-    want,
-    "each finished block that still has its rows carries its own command",
+    proven ? want : want.map(() => ""),
+    "each finished block that still has its rows carries its own command, or none where nothing proves it",
   );
   const exits = scenario.expect.exits ?? ends.map((placed) => placed.event.exit_code ?? null);
   assert.deepEqual(

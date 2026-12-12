@@ -21,8 +21,9 @@ const b64 = (text: string): string => Buffer.from(text, "latin1").toString("base
 function scenario(checks: string[], status = "required"): Loose {
   return {
     name: "hand-made",
+    markKey: "00ff",
     steps: [
-      { label: "startup", key: null, sent: "", box: "" },
+      { label: "startup", key: null, sent: "", box: "", out: b64("\x1b]133;A;v=2;sh=zsh;k=00ff\x07") },
       { label: 'key "l"', key: { key: "l" }, sent: b64("l"), box: "l" },
       { label: 'key "s"', key: { key: "s" }, sent: b64("s"), box: "ls" },
       { label: "Enter", key: { key: "Enter" }, sent: b64("\r"), box: "" },
@@ -356,6 +357,86 @@ describe("each check fails on what it exists to catch", () => {
     failsWith(["screen-text"], /"row" and "text" belong together/, wants([{ snap: "end", row: 1 }]));
     failsWith(["screen-text"], /"includes" must be a text/, wants([{ snap: "end", includes: "" }]));
     failsWith(["screen-text"], /asks nothing of the screen/, wants([{ snap: "end" }]));
+  });
+});
+
+describe("a recording whose marks are not signed", () => {
+  /** The same session, as the shell of an older version marks it and as the UI
+   * has to show it: nothing replaced, nothing named, how the command ended. */
+  const unsigned = (r: Loose, s: Loose): void => {
+    s.steps[0].out = b64("\x1b]133;A\x07");
+    eachLook(r, (l) => {
+      l.state.cols = 40;
+      l.state.blocks[0].commandText = "";
+      l.headers = [];
+      l.rails = [{ shown: true, rows: [0, 1], alpha: 0, state: "ok" }];
+      l.tags = [];
+    });
+  };
+  const changed = (change: (r: Loose, s: Loose) => void) => (r: Loose, s: Loose) => {
+    unsigned(r, s);
+    change(r, s);
+  };
+
+  test("passes every everyday check with its rows as the shell drew them", () => {
+    assert.deepEqual(verdictAfter(EVERYDAY, unsigned), { verdict: "PASS", reasons: [] });
+    // A key that the recording does not carry is no signature.
+    assert.equal(verdictAfter(EVERYDAY, changed((_r, s) => (s.steps[0].out = b64("\x1b]133;A;k=0001\x07")))).verdict, "PASS");
+    assert.equal(verdictAfter(EVERYDAY, changed((_r, s) => delete s.steps[0].out)).verdict, "PASS");
+  });
+
+  test("a header, a blank or a group over any of its rows fails", () => {
+    for (const check of ["no-raw-prompt", "no-output-cover", "cursor-row"]) {
+      for (const kind of ["headers", "blanks", "groups"]) {
+        failsWith([check], /rows 0-0 are replaced on the word of marks that are not signed/, changed((r) => {
+          eachLook(r, (l) => (l[kind] = [{ shown: true, rows: [0, 0], alpha: 1, state: "ok", label: "ls" }]));
+        }));
+      }
+      failsWith([check], /no look was taken at the normal screen/, changed((r) => eachLook(r, (l) => (l.state.alternate = true))));
+    }
+  });
+
+  test("a block that names a command fails", () => {
+    failsWith(["headers-match"], /finished blocks with rows in the terminal are \["ls"\], expected \[""\]/, changed((r) => {
+      eachLook(r, (l) => (l.state.blocks[0].commandText = "ls"));
+    }));
+  });
+
+  test("a rail that is missing, misplaced or in the wrong state fails", () => {
+    const rail = (change: (rail: Loose) => void) => changed((r) => eachLook(r, (l) => change(l.rails[0])));
+    failsWith(["headers-match"], /0 rails are on screen, \["ls"\] ran there/, changed((r) => eachLook(r, (l) => (l.rails = []))));
+    failsWith(["headers-match"], /0 rails are on screen/, rail((it) => (it.shown = false)));
+    failsWith(["headers-match"], /the rail of "ls" is on rows 1-1, its prompt and command are on rows 0-0, the next prompt on row 2/, rail((it) => (it.rows = [1, 1])));
+    failsWith(["headers-match"], /the rail of "ls" is on rows 0-2, .* the next prompt on row 2/, rail((it) => (it.rows = [0, 2])));
+    failsWith(["headers-match"], /the rail of "ls" shows failed, the command succeeded/, rail((it) => (it.state = "failed")));
+  });
+
+  test("a failed command says its exit status where its row has room", () => {
+    const failed = (tags: Loose[]) => changed((r) => {
+      eachLook(r, (l) => {
+        l.prompts[0].exit = 3;
+        l.state.blocks[0].exitCode = 3;
+        l.rails[0].state = "failed";
+        l.tags = tags;
+      });
+    });
+    const tag = (label: string, row = 0) => ({ shown: true, rows: [row, row], alpha: 0, label });
+    assert.deepEqual(verdictAfter(EVERYDAY, failed([tag("exit 3")])), { verdict: "PASS", reasons: [] });
+    failsWith(["headers-match"], /the exit status beside "ls" reads null, the command ended with 3/, failed([]));
+    failsWith(["headers-match"], /the exit status beside "ls" reads "exit 1", the command ended with 3/, failed([tag("exit 1")]));
+    failsWith(["headers-match"], /the exit status beside "ls" reads null/, failed([tag("exit 3", 1)]));
+    // A command that fills its row has no room for it; its rail says it failed.
+    assert.equal(verdictAfter(EVERYDAY, changed((r, s) => {
+      failed([])(r, s);
+      eachLook(r, (l) => (l.state.cols = 20));
+    })).verdict, "PASS");
+  });
+
+  test("a rail beside a full-screen program fails", () => {
+    failsWith(["tui-owns-screen"], /1 rails beside a full-screen program/, changed((r) => {
+      r.snaps[0].state.alternate = true;
+      r.snaps[0].box = { present: false };
+    }));
   });
 });
 

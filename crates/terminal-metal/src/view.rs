@@ -45,11 +45,11 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use crate::clipboard::{Clipboard, ClipboardQueue, Osc52Policy, RefusalLimit};
-use crate::macos::{EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent};
-use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
-use crate::paste::{
-    PASTE_PIECE_BYTES, PasteOutcome, PasteReason, is_oversized, paste_pieces, sanitize_paste,
+use crate::macos::{
+    EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, run_on_engine,
 };
+use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
+use crate::paste::{PasteOutcome, PasteReason, is_oversized, sanitize_paste};
 use crate::renderer::MetalRenderer;
 use crate::vt::{PastePlan, TerminalEngine};
 
@@ -67,6 +67,8 @@ pub struct SessionShared {
     pub dirty: AtomicBool,
     pub render_scheduled: AtomicBool,
     pub focused: AtomicBool,
+    /// The session was disposed of. See [`SessionShared::emit_to_pty`].
+    pub ended: Mutex<bool>,
     pub sink: EventSink,
 }
 
@@ -75,28 +77,48 @@ impl SessionShared {
         (self.sink)(event);
     }
 
+    /// Emits something for the PTY, unless the session has ended.
+    ///
+    /// A view lives a little longer than its session, and it takes the
+    /// keyboard from the view to remove it: a program that asked to hear
+    /// about focus would be sent a report. The lock is kept while the sink
+    /// takes the event, so none gets there after the session's last one.
+    fn emit_to_pty(&self, event: NativeTerminalEvent) {
+        let ended = self.ended.lock();
+        if !*ended {
+            self.emit(event);
+        }
+    }
+
+    /// Ends the session: nothing is emitted for its PTY after this.
+    pub fn end(&self) {
+        let mut ended = self.ended.lock();
+        if !std::mem::replace(&mut *ended, true) {
+            self.emit(NativeTerminalEvent::Disposed {
+                session_id: self.session_id,
+            });
+        }
+    }
+
     pub fn send_input(&self, data: Vec<u8>) {
         if !data.is_empty() {
-            self.emit(NativeTerminalEvent::Input {
+            self.emit_to_pty(NativeTerminalEvent::Input {
                 session_id: self.session_id,
                 data,
             });
         }
     }
 
-    /// Sends replies to what a program asked the terminal for. Behind a read
-    /// of the clipboard that is not answered yet they wait for its answer.
-    pub fn send_replies(&self, replies: Vec<Vec<u8>>) {
-        // The lock is kept: the main thread sends those that waited under it
-        // as well, so none of these overtakes them.
-        let mut queue = self.clipboard_queue.lock();
+    /// Sends replies to what a program asked the terminal for, in one
+    /// message. Behind a read of the clipboard that is not answered yet they
+    /// wait for its answer.
+    ///
+    /// `queue` is the session's own, locked by the caller: replies are only
+    /// sent under that lock, so that none overtakes those of another thread.
+    pub fn send_replies(&self, queue: &mut ClipboardQueue, replies: Vec<Vec<u8>>) {
         match queue.behind_last_read() {
             Some(waiting) => waiting.extend(replies),
-            None => {
-                for reply in replies {
-                    self.send_input(reply);
-                }
-            }
+            None => self.send_input(replies.concat()),
         }
     }
 
@@ -110,9 +132,9 @@ impl SessionShared {
         engine.set_osc52_policy(policy);
     }
 
-    /// Pastes `text` into the session: cleans it, then writes it to the PTY,
-    /// or holds it when the user has to agree first. `confirmed` are the
-    /// reasons the user has already agreed to.
+    /// Pastes `text` into the session: cleans it, then sends it to the PTY in
+    /// one message, or holds it when the user has to agree first. `confirmed`
+    /// are the reasons the user has already agreed to.
     pub fn paste(&self, text: &str, confirmed: &[PasteReason]) -> PasteOutcome {
         if is_oversized(text) {
             return PasteOutcome::TooLarge { bytes: text.len() };
@@ -130,10 +152,9 @@ impl SessionShared {
                     eng.clear_selection();
                     eng.scroll_to_bottom();
                 }
-                for piece in paste_pieces(&bytes, PASTE_PIECE_BYTES) {
-                    self.send_input(piece.to_vec());
-                }
-                PasteOutcome::Sent { bytes: bytes.len() }
+                let sent = PasteOutcome::Sent { bytes: bytes.len() };
+                self.send_input(bytes);
+                sent
             }
             PastePlan::Confirm {
                 text,
@@ -278,6 +299,8 @@ define_class!(
                 if !self.is_focused_responder() {
                     return Bool::NO;
                 }
+                // A chord for the menu bar is seen here and nowhere else.
+                self.report_activity();
                 let flags = event.modifierFlags();
                 let cmd = flags.contains(NSEventModifierFlags::Command);
                 let ctrl = flags.contains(NSEventModifierFlags::Control);
@@ -362,7 +385,21 @@ define_class!(
                     return Bool::YES;
                 }
 
-                // Let all other ⌘ chords (⌘C, ⌘V, ⌘K, ⌘T, ⌘W, ⌘F, ⌘B, ⌘I, ⌘\, ⇧⌘K,
+                // ⌘V: a paste that is sent from here has its place before a key
+                // typed right behind it. One the user has to be asked or told
+                // about goes on to the menu bar, which has the app see to it.
+                //
+                // The key is the one that types a "v" while Command is held.
+                // Many layouts turn to Latin letters then: alone the same key
+                // types another letter on a Cyrillic, Greek or Arabic one, and
+                // on "Dvorak – QWERTY ⌘" the one that types a "v" is elsewhere.
+                let with_command = event.characters().map(|s| s.to_string());
+                if with_command.is_some_and(|s| s.eq_ignore_ascii_case("v")) && !shift {
+                    let pasted = self.paste_clipboard();
+                    return Bool::new(matches!(pasted, PasteOutcome::Sent { .. }));
+                }
+
+                // Let all other ⌘ chords (⌘C, ⌘K, ⌘T, ⌘W, ⌘F, ⌘B, ⌘I, ⌘\, ⇧⌘K,
                 // ⌘,, ⌘Esc, ⌘Q, ⌘N, …) flow straight to Tethra's native macOS menu bar!
                 Bool::NO
             })
@@ -371,6 +408,7 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             contained("keyDown:", (), || {
+                self.report_activity();
                 self.handle_key_down(event);
             });
         }
@@ -378,6 +416,7 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             contained("mouseDown:", (), || {
+                self.report_activity();
                 if let Some(window) = self.window() {
                     window.makeFirstResponder(Some(self));
                 }
@@ -466,6 +505,7 @@ define_class!(
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
             contained("rightMouseDown:", (), || {
+                self.report_activity();
                 if let Some(window) = self.window() {
                     window.makeFirstResponder(Some(self));
                 }
@@ -489,6 +529,7 @@ define_class!(
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
             contained("scrollWheel:", (), || {
+                self.report_activity();
                 let delta_y = event.scrollingDeltaY();
                 if delta_y.abs() < 0.001 {
                     return;
@@ -569,28 +610,19 @@ define_class!(
         #[unsafe(method(tethraMenuPaste:))]
         fn menu_paste(&self, _sender: Option<&AnyObject>) {
             contained("tethraMenuPaste:", (), || {
-                let ivars = self.ivars();
-                let Some(text) = ivars.shared.clipboard.read() else {
-                    return;
-                };
-                match ivars.shared.paste(&text, &[]) {
-                    PasteOutcome::Sent { .. } => {
-                        ivars.last_activity.set(Instant::now());
-                        ivars.cursor_blink_on.set(true);
-                        self.render_now();
-                    }
-                    // The user has to agree first, and the app's window is
-                    // where they are asked: the paste is handed over to it.
-                    PasteOutcome::NeedsConfirm { .. } => {
-                        ivars.shared.emit(NativeTerminalEvent::Action {
-                            session_id: ivars.shared.session_id,
+                self.report_activity();
+                match self.paste_clipboard() {
+                    // The user has to agree first, or to hear that it is too
+                    // large. The app's window is where that happens: the paste
+                    // is handed over to it.
+                    PasteOutcome::NeedsConfirm { .. } | PasteOutcome::TooLarge { .. } => {
+                        let shared = &self.ivars().shared;
+                        shared.emit(NativeTerminalEvent::Action {
+                            session_id: shared.session_id,
                             action: NativeTerminalAction::Paste,
                         });
                     }
-                    PasteOutcome::TooLarge { bytes } => {
-                        tracing::warn!(bytes, "a paste from the context menu was too large");
-                    }
-                    PasteOutcome::Empty | PasteOutcome::NoSession => {}
+                    PasteOutcome::Sent { .. } | PasteOutcome::Empty | PasteOutcome::NoSession => {}
                 }
             });
         }
@@ -609,7 +641,7 @@ define_class!(
         #[unsafe(method(tethraMenuClear:))]
         fn menu_clear(&self, _sender: Option<&AnyObject>) {
             contained("tethraMenuClear:", (), || {
-                self.ivars().shared.engine.lock().clear_scrollback();
+                run_on_engine(&self.ivars().shared, TerminalEngine::clear_scrollback);
                 self.render_now();
             });
         }
@@ -866,7 +898,7 @@ impl TethraMetalTerminalView {
 
         ivars.shared.engine.lock().resize(cols, rows);
         if ivars.last_sent_size.get() != (cols, rows) {
-            ivars.shared.emit(NativeTerminalEvent::Resize {
+            ivars.shared.emit_to_pty(NativeTerminalEvent::Resize {
                 session_id: ivars.shared.session_id,
                 cols: cols as u32,
                 rows: rows as u32,
@@ -884,16 +916,11 @@ impl TethraMetalTerminalView {
         if self.isHidden() {
             return;
         }
-        // A DEC 2026 frame whose time is up is drawn wherever the keyboard
-        // is: the user may be looking on from another window.
-        let flushed = ivars.shared.engine.lock().flush_stale_sync();
         let blinks = ivars.shared.focused.load(Ordering::Relaxed)
             && ivars.shared.config.lock().cursor_blink
             && ivars.last_activity.get().elapsed() >= Duration::from_millis(530);
         if blinks {
             ivars.cursor_blink_on.set(!ivars.cursor_blink_on.get());
-        }
-        if blinks || flushed {
             self.render_now();
         }
     }
@@ -956,6 +983,18 @@ impl TethraMetalTerminalView {
             .render(&ivars.metal_layer, &snapshot, dw, dh);
     }
 
+    /// Tells the app that somebody is using this terminal, which keeps the
+    /// vault from locking under them.
+    ///
+    /// For the handlers of a person's own keys, clicks, scrolls and pastes
+    /// only, as the first thing they do. Nothing that is on the way to the
+    /// PTY may call this: the replies to programs go there too, and a program
+    /// that asks something every few seconds would keep the vault open with
+    /// nobody there.
+    fn report_activity(&self) {
+        self.ivars().shared.emit(NativeTerminalEvent::UserActivity);
+    }
+
     fn send_user_input(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
@@ -970,6 +1009,22 @@ impl TethraMetalTerminalView {
         }
         ivars.shared.send_input(bytes);
         self.render_now();
+    }
+
+    /// Pastes the clipboard, unless the user has to be asked or told about it
+    /// first: then nothing is written, and the outcome says why.
+    fn paste_clipboard(&self) -> PasteOutcome {
+        let ivars = self.ivars();
+        let Some(text) = ivars.shared.clipboard.read() else {
+            return PasteOutcome::Empty;
+        };
+        let outcome = ivars.shared.paste(&text, &[]);
+        if matches!(outcome, PasteOutcome::Sent { .. }) {
+            ivars.last_activity.set(Instant::now());
+            ivars.cursor_blink_on.set(true);
+            self.render_now();
+        }
+        outcome
     }
 
     fn event_to_cell(&self, event: &NSEvent) -> (usize, usize, bool) {

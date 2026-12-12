@@ -7,7 +7,6 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 
-use base64::Engine;
 use uuid::Uuid;
 
 use crate::agents;
@@ -147,7 +146,15 @@ pub async fn prepare_byok_for_project(
 
     let env_path = match &project.location {
         ProjectLocation::Local { .. } => {
-            write_local_env_file(&body)?.to_string_lossy().into_owned()
+            let path = write_local_env_file(&body)?.to_string_lossy().into_owned();
+            // The launch script takes the file within a second or two. Keys
+            // that no script takes must not stay on the disk.
+            let left = path.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                cleanup_local_byok_path(&left);
+            });
+            path
         }
         ProjectLocation::Remote { host_id, .. } => {
             write_remote_env_file(sessions, *host_id, &body).await?
@@ -166,15 +173,14 @@ async fn write_remote_env_file(
     host_id: Uuid,
     body: &str,
 ) -> Result<String> {
-    // Write via exec so the secret never appears on the interactive PTY or
-    // tmux argv. File is created with umask 077 (0600).
-    let b64 = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
-    let cmd = format!(
-        "umask 077; f=$(mktemp \"${{TMPDIR:-/tmp}}/tethra-byok.XXXXXX\") || exit 1; \
-         printf '%s' '{b64}' | base64 -d > \"$f\" || {{ rm -f \"$f\"; exit 1; }}; \
-         chmod 600 \"$f\"; printf '%s' \"$f\""
-    );
-    let result = sessions.exec(host_id, &cmd).await?;
+    // The keys go in as the command's input: what a command is called with can
+    // be read by every user of the host. The file is created 0600 (umask 077).
+    let cmd = "umask 077; f=$(mktemp \"${TMPDIR:-/tmp}/tethra-byok.XXXXXX\") || exit 1; \
+               cat > \"$f\" || { rm -f \"$f\"; exit 1; }; \
+               chmod 600 \"$f\"; printf '%s' \"$f\"";
+    let result = sessions
+        .exec_with_input(host_id, cmd, body.as_bytes())
+        .await?;
     if result.exit_code != 0 {
         let err = String::from_utf8_lossy(&result.stderr);
         return Err(Error::Other(format!(

@@ -272,8 +272,6 @@
 
 .tethra-block-overlay-header,
 .tethra-block-overlay-waiting,
-.tethra-block-overlay-tint,
-.tethra-block-actions-cluster,
 .tethra-block-chrome-group {
   position: absolute;
   box-sizing: border-box;
@@ -284,12 +282,6 @@
   z-index: 2;
 }
 
-.tethra-block-chrome-group:hover .tethra-block-actions-cluster,
-.tethra-block-actions-cluster:focus-within {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 /* Opaque blank over raw PS1 rows (live prompt while composing in the input
    box, and bash completion prompt-redraw rows). No content, just paint. */
 .tethra-block-overlay-blank {
@@ -298,14 +290,6 @@
   background: var(--color-base, #0d0d0d);
   pointer-events: none;
   z-index: 1;
-}
-
-/* Active block: elevated tint only — no border / outline. */
-.tethra-block-overlay-tint {
-  pointer-events: none;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.035);
-  z-index: 0;
 }
 
 .tethra-block-overlay-waiting {
@@ -381,30 +365,6 @@
   min-width: 0;
 }
 
-/* Warp-style hover action cluster — top-right of block header. */
-.tethra-block-actions-cluster {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 1px;
-  border-radius: 6px;
-  background: #0d0d0d;
-  opacity: 0;
-  pointer-events: auto;
-  z-index: 4;
-  transition: opacity 120ms ease;
-}
-
-.tethra-block-actions-cluster.is-active {
-  opacity: 0.55;
-}
-
-.tethra-block-chrome-group:hover .tethra-block-actions-cluster,
-.tethra-block-actions-cluster.is-active:hover,
-.tethra-block-actions-cluster:focus-within {
-  opacity: 1;
-}
-
 .tethra-block-action-btn {
   appearance: none;
   display: grid;
@@ -466,40 +426,6 @@
   cursor: pointer;
 }
 
-.tethra-block-actions {
-  position: absolute;
-  top: 2px;
-  right: 8px;
-  display: flex;
-  gap: 4px;
-  opacity: 0;
-  transition: opacity 120ms ease;
-  pointer-events: none;
-}
-
-.tethra-block-failed:hover .tethra-block-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.tethra-block-actions button {
-  appearance: none;
-  border: 1px solid var(--color-line-strong);
-  background: var(--color-elevated);
-  color: var(--color-fg-muted);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  line-height: 1.2;
-  padding: 2px 6px;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.tethra-block-actions button:hover {
-  color: var(--color-fg);
-  border-color: var(--color-accent);
-}
-
 .tethra-block-menu {
   position: fixed;
   z-index: 10000;
@@ -509,15 +435,6 @@
   border-radius: 6px;
   background: var(--color-elevated);
   box-shadow: 0 12px 40px rgb(0 0 0 / 50%);
-}
-
-.tethra-block-menu-panel {
-  width: 190px;
-  padding: 5px;
-  border-radius: 10px;
-  font-family: var(--font-sans);
-  font-size: 12px;
-  box-shadow: 0 16px 40px rgb(0 0 0 / 55%);
 }
 
 .tethra-block-menu button {

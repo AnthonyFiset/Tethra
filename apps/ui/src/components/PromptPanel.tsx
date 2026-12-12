@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { IMarker, Terminal } from "@xterm/xterm";
 import { Lock } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
-import { sendTerminalInput } from "../lib/ipc";
 import { adjustFontSize, getPref } from "../lib/prefs";
 import {
   getBlockChromeSnapshot,
@@ -12,7 +11,7 @@ import {
   setUncoverLivePrompt,
   subscribeBlockChanges,
 } from "../terminal/blocks";
-import { getInputLane } from "../terminal/inputLane";
+import { getInputLane, sendBody } from "../terminal/inputLane";
 import { getPromptState, type PromptState } from "../terminal/promptState";
 import { clearTerminalViewport, getTerminalInstance } from "../terminal/registry";
 import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
@@ -420,8 +419,7 @@ export function PromptPanel({
     const data = encoder.encode(bytes);
     try {
       const lane = getInputLane(sessionId);
-      if (lane) await lane.payload(data);
-      else await sendTerminalInput(sessionId, data, { force: true });
+      await (lane ? lane.payload(data) : sendBody(sessionId, data));
     } catch {
       // The session took no input: its line is what the terminal shows.
     }

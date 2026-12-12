@@ -419,9 +419,7 @@ impl SessionManager {
             };
             channel.exec(true, wrapper.as_str()).await?;
         } else if let Some(name) = mux_session {
-            let cmd = format!(
-                "if command -v tmux >/dev/null 2>&1; then exec tmux -L tethra new-session -A -s '{name}'; fi; exec \"${{SHELL:-/bin/sh}}\" -l -i"
-            );
+            let cmd = crate::terminal::ssh_persistent_plain_command(name);
             channel.exec(true, cmd.as_str()).await?;
         } else {
             channel.request_shell(true).await?;
@@ -517,6 +515,17 @@ impl SessionManager {
 
     /// Structured path. No PTY, parseable stdout/stderr/exit.
     pub async fn exec(&self, host_id: Uuid, cmd: &str) -> Result<ExecResult> {
+        self.exec_with_input(host_id, cmd, &[]).await
+    }
+
+    /// [`exec`](Self::exec) for a command that reads `input`. Everybody on the
+    /// host can see what a command is called with; nobody sees its input.
+    pub async fn exec_with_input(
+        &self,
+        host_id: Uuid,
+        cmd: &str,
+        input: &[u8],
+    ) -> Result<ExecResult> {
         self.gate
             .approve(&Action::Exec {
                 host_id,
@@ -527,6 +536,10 @@ impl SessionManager {
         let session = self.connect(host_id, None).await?;
         let mut channel = session.channel_open_session().await?;
         channel.exec(true, cmd).await?;
+        if !input.is_empty() {
+            channel.data(input).await?;
+            channel.eof().await?;
+        }
         let result = collect_exec(&mut channel, usize::MAX).await;
 
         let _ = session
