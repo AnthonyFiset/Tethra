@@ -147,6 +147,11 @@ export class SyncClearFilter {
     return res;
   }
 
+  /** The same two modes as the output so far has left them, without clearing them. */
+  openModes(): { inSync: boolean; inAlt: boolean } {
+    return { inSync: this.inSync, inAlt: this.inAlt };
+  }
+
   /** Drop partial CSI / stuck sync state (reconnect, dispose). */
   reset(): void {
     this.state = "ground";

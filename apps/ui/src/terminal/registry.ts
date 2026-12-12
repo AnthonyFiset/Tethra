@@ -575,14 +575,28 @@ export function createTerminal(
   const flow = createOutputFlow({
     sessionId,
     terminal,
-    onSkipped: (bytes) =>
+    onSkipped: (bytes) => {
+      leaveSkippedModes();
       notify({
         key: "outputSkipped",
         tone: "warning",
         text: `${sizeText(bytes)} of output is missing here: it came faster than it could be shown.`,
         ttlMs: 15_000,
-      }),
+      });
+    },
   });
+
+  // The output filter has seen what xterm refused. Where a full-screen program
+  // gave the screen back in it, the prompt would find nothing left open, and
+  // the terminal would stay on that program's screen.
+  const leaveSkippedModes = (): void => {
+    const { inSync, inAlt } = record.syncFilter.openModes();
+    const alt = !inAlt && terminal.buffer.active.type === "alternate";
+    const sync = !inSync && terminal.modes.synchronizedOutputMode;
+    if (alt || sync) {
+      flow.control((alt ? "\u001b[?1049l" : "") + (sync ? "\u001b[?2026l" : "") + "\u001b[?25h");
+    }
+  };
 
   const record: TerminalRecord = {
     terminal,

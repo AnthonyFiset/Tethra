@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
 import * as mock from "../../lib/ipc.mock";
+import { getNotices } from "../notices";
 import { createOutputFlow, type OutputFlow } from "../outputFlow";
 import { createTerminal, disposeTerminal, writeTerminal } from "../registry";
 
@@ -183,6 +184,25 @@ test("a page out of sight parses output as it arrives, in order and once", async
   await wait(80);
   assert.equal(text(), "one two three");
   assert.equal(sum(acks), 13);
+});
+
+test("a full-screen program that ended in output that was left out does not keep the screen", async (t) => {
+  const sessionId = "flow-alt";
+  const { terminal } = createTerminal(sessionId, { onInput: () => undefined, onResize: () => undefined });
+  t.after(() => disposeTerminal(sessionId));
+  const send = (text: string): void => writeTerminal(sessionId, encoder.encode(text));
+  send("before\r\n\x1b[?1049h\x1b[?2026h\x1b[Hfull screen");
+  // Something that costs xterm little to parse and counts as much as any other output.
+  const big = encoder.encode(`\x1b]5001;${"x".repeat(26_000_000)}\x07`);
+  for (let i = 0; i < 2; i += 1) writeTerminal(sessionId, big);
+  send("\x1b[?2026l\x1b[?1049l");
+  while (getNotices(sessionId).length === 0) await wait(20);
+  send("$ ");
+  for (let i = 0; i < 5; i += 1) await wait(20);
+  assert.equal(terminal.modes.synchronizedOutputMode, false);
+  assert.equal(terminal.buffer.active.type, "normal");
+  assert.equal(terminal.buffer.active.getLine(0)?.translateToString(true), "before");
+  assert.equal(terminal.buffer.active.getLine(1)?.translateToString(true), "$ ");
 });
 
 // The last one, because xterm goes on parsing what it has taken.
