@@ -279,6 +279,11 @@ export function netDecision(s: NetState): "restore" | "skip" {
 /** The terminal target that had focus last: an editor or an xterm textarea. */
 let remembered: HTMLElement | null = null;
 
+/** Focus is in an overlay, or was until the overlay closed. */
+let overlayHadFocus = false;
+/** What had focus last outside every overlay. */
+let focusedOutside: EventTarget | null = null;
+
 function isTerminalTarget(node: EventTarget | null): node is HTMLElement {
   return (
     node instanceof HTMLElement &&
@@ -327,6 +332,22 @@ function belongsToPanel(el: HTMLElement): boolean {
 
 function onFocusIn(event: FocusEvent): void {
   const target = event.target;
+  if (target instanceof Element && target.closest(OVERLAY) !== null) {
+    overlayHadFocus = true;
+    return;
+  }
+  // A menu that closes passes focus to the button that opened it, also when
+  // the button was clicked and the keyboard was on a session until then. The
+  // user did not choose to type on that button, so the session gets the
+  // keyboard back. A button that had focus before its menu opened keeps it.
+  const opener =
+    overlayHadFocus && target !== focusedOutside && !isTextEntryTarget(target) ? target : null;
+  overlayHadFocus = false;
+  if (opener !== null) {
+    requestAnimationFrame(() => runNet(false, false, opener));
+    return;
+  }
+  focusedOutside = target;
   if (!isTerminalTarget(target)) return;
   remembered = target;
   if (!target.classList.contains("xterm-helper-textarea")) return;
@@ -340,8 +361,12 @@ function onFocusIn(event: FocusEvent): void {
   }
 }
 
-function runNet(metaKey: boolean, heldKey = false): void {
-  if (!nobodyHasFocus()) return;
+/**
+ * Gives the keyboard back when nobody has it. `opener` is a button that has
+ * focus without the user having put it there: it counts as nobody.
+ */
+function runNet(metaKey: boolean, heldKey = false, opener: EventTarget | null = null): void {
+  if (!nobodyHasFocus() && document.activeElement !== opener) return;
   const panel = activePanelSession();
   // Without a panel in the active pane (a full-screen program, the panel
   // turned off) the terminal that had focus last gets it back, if it is still
