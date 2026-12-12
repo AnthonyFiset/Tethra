@@ -328,6 +328,8 @@ pub struct RenderCursor {
     pub row: u16,
     pub shape: CursorStylePref,
     pub visible: bool,
+    /// It stands on a character of two columns and covers both.
+    pub wide: bool,
 }
 
 /// Lock-free snapshot handed to the Metal GPU renderer.
@@ -1340,6 +1342,7 @@ impl TerminalEngine {
                 row: cursor_view_row.clamp(0, rows.saturating_sub(1) as i32) as u16,
                 shape,
                 visible: cursor_visible,
+                wide: grid[cursor].flags.contains(Flags::WIDE_CHAR),
             },
             display_offset,
             history_size,
@@ -2874,6 +2877,23 @@ mod tests {
         assert_eq!(seen(&engine), [false; 4]);
         engine.feed(b"\x1b[?25h");
         assert_eq!(seen(&engine), [true, false, true, true]);
+    }
+
+    /// The cursor is as wide as what it stands on, from whichever half.
+    #[test]
+    fn the_cursor_covers_the_whole_of_a_wide_character() {
+        let mut engine = TerminalEngine::new(20, 5, 100);
+        engine.feed("a漢b".as_bytes());
+        let at = |engine: &mut TerminalEngine, column: u16| {
+            engine.feed(format!("\x1b[{column}G").as_bytes());
+            let cursor = engine.snapshot(true, true).cursor;
+            (cursor.col, cursor.wide)
+        };
+        let seen = [1, 2, 3, 4, 5].map(|column| at(&mut engine, column));
+        assert_eq!(
+            seen,
+            [(0, false), (1, true), (1, true), (3, false), (4, false)]
+        );
     }
 
     /// The text at the top of the view.

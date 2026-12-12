@@ -455,18 +455,19 @@ impl MetalRenderer {
         if cursor.visible {
             let cx = pad_x + cursor.col as f32 * m.width_px;
             let cy = pad_y + cursor.row as f32 * m.height_px;
+            let width = m.width_px * if cursor.wide { 2.0 } else { 1.0 };
             let col_arr = snapshot.cursor_color.to_array();
             if !snapshot.focused {
                 // Hollow 1pt outline when unfocused.
                 let t = m.scale.max(1.0);
                 self.fg_quads.push(QuadInstance {
                     pos: [cx, cy],
-                    size: [m.width_px, t],
+                    size: [width, t],
                     color: col_arr,
                 });
                 self.fg_quads.push(QuadInstance {
                     pos: [cx, cy + m.height_px - t],
-                    size: [m.width_px, t],
+                    size: [width, t],
                     color: col_arr,
                 });
                 self.fg_quads.push(QuadInstance {
@@ -475,7 +476,7 @@ impl MetalRenderer {
                     color: col_arr,
                 });
                 self.fg_quads.push(QuadInstance {
-                    pos: [cx + m.width_px - t, cy],
+                    pos: [cx + width - t, cy],
                     size: [t, m.height_px],
                     color: col_arr,
                 });
@@ -484,7 +485,7 @@ impl MetalRenderer {
                     CursorStylePref::Block => {
                         self.bg_quads.push(QuadInstance {
                             pos: [cx, cy],
-                            size: [m.width_px, m.height_px],
+                            size: [width, m.height_px],
                             color: col_arr,
                         });
                     }
@@ -500,7 +501,7 @@ impl MetalRenderer {
                         let h = (2.0 * m.scale).round().max(2.0);
                         self.fg_quads.push(QuadInstance {
                             pos: [cx, cy + m.height_px - h],
-                            size: [m.width_px, h],
+                            size: [width, h],
                             color: col_arr,
                         });
                     }
@@ -1274,6 +1275,7 @@ mod tests {
                     row: 0,
                     shape: CursorStylePref::Bar,
                     visible: false,
+                    wide: false,
                 },
                 display_offset: 0,
                 history_size: 0,
@@ -1499,6 +1501,7 @@ mod tests {
                 row: 5,
                 shape: CursorStylePref::Bar,
                 visible: false,
+                wide: false,
             },
             display_offset: 0,
             history_size: 0,
@@ -1561,6 +1564,40 @@ mod tests {
 
     /// Verify glyph vertical orientation isn't inverted: 'L' has wider horizontal
     /// ink in its lower half (baseline foot) than in its upper half.
+    /// Every shape of the cursor covers both columns of a wide character.
+    #[test]
+    fn the_cursor_on_a_wide_character_is_two_cells_wide() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let m = r.metrics();
+        let (pad_x, pad_y) = (PAD_X_PT * m.scale, PAD_Y_PT * m.scale);
+        for (shape, focused) in [
+            (CursorStylePref::Block, true),
+            (CursorStylePref::Underline, true),
+            (CursorStylePref::Block, false),
+        ] {
+            for (text, columns) in [("漢", 2.0), ("a", 1.0)] {
+                let mut engine = TerminalEngine::new(6, 1, 0);
+                engine.set_cursor_style(shape);
+                engine.feed(format!("{text}\r").as_bytes());
+                let frame = engine.snapshot(focused, true);
+                let w = (pad_x * 2.0 + m.width_px * 6.0) as u32;
+                let px = render_offscreen(&mut r, &frame, w, (pad_y * 2.0 + m.height_px) as u32);
+                // The last row of the cell: no character reaches down there.
+                let y = (pad_y + m.height_px) as usize - 1;
+                let color = frame.cursor_color.to_rgb8();
+                let drawn = (0..w as usize).filter(|x| {
+                    let at = (y * w as usize + x) * 4;
+                    px[at..at + 3] == [color[2], color[1], color[0]]
+                });
+                let drawn: Vec<usize> = drawn.collect();
+                assert_eq!(drawn.first(), Some(&(pad_x as usize)));
+                assert_eq!(drawn.len() as f32, m.width_px * columns, "{text} {focused}");
+            }
+        }
+    }
+
     #[test]
     fn rendered_l_glyph_is_right_side_up() {
         let mut r = MetalRenderer::new(&font(16.0), 2.0).expect("renderer");
@@ -1596,6 +1633,7 @@ mod tests {
                 row: 1,
                 shape: CursorStylePref::Bar,
                 visible: false,
+                wide: false,
             },
             display_offset: 0,
             history_size: 0,
