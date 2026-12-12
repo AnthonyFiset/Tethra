@@ -397,8 +397,12 @@ impl InputRouter {
         if waiting == 0 {
             queue.overflowed = false;
         }
-        if waiting.saturating_add(size) > self.most {
+        let no_room = waiting.saturating_add(size) > self.most;
+        if size > 0 && (no_room || queue.overflowed) {
             // Turned away whole: half a paste would do more harm than none.
+            // An Enter without the paste before it would as well, and there
+            // may be room for that one. So nothing gets in until the queue is
+            // empty.
             let said = std::mem::replace(&mut queue.overflowed, true);
             return (!said).then_some(NOT_READ);
         }
@@ -1595,5 +1599,23 @@ mod tests {
         assert_eq!(pty.told.take(), [data(b"k")]);
         bench.type_in(id, &[b'p'; 101]);
         assert_eq!(bench.ui.take(), [Bench::lost(id, NOT_READ)]);
+    }
+
+    #[test]
+    fn what_follows_input_that_was_turned_away_is_turned_away_too() {
+        let bench = Bench::with_room_for(100);
+        let (id, pty) = bench.open();
+        {
+            let _not_reading = pty.reading.lock();
+            bench.type_in(id, &[b'r'; 60]);
+            // There is room for the Enter, but not for the paste before it.
+            bench.type_in(id, &[b'p'; 50]);
+            bench.type_in(id, b"\r");
+            bench.resize(id, 90, 30);
+            assert_eq!(bench.ui.take(), [Bench::lost(id, NOT_READ)]);
+            assert_eq!(bench.written(id), Err(NOT_READ.into()));
+        }
+        let told = pty.told.wait(|told| told.len() >= 2);
+        assert_eq!(told, [data(&[b'r'; 60]), Told::Size(90, 30)]);
     }
 }
