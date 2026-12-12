@@ -253,7 +253,10 @@ test("an unlock leads back to the tab that the lock came down on, if that is sti
 
 test("a shell starts with the size its pane has, where that can be told", () => {
   const open = app.slice(app.indexOf("async function openSession("));
-  assert.match(open, /paneSizes\.current\.get\(pane\.id\) \?\? sizeForPane\(pane\.id, native\) \?\? readLastPtySize\(\)/);
+  assert.match(
+    open,
+    /paneSizes\.current\.get\(pane\.id\) \?\?\s*sizeForPane\(pane\.id, native\) \?\?\s*notedSizes\.current\.get\(pane\.id\) \?\?\s*readLastPtySize\(\)/,
+  );
 });
 
 test("a question about a tab goes away with a lock and with its window, unanswered", () => {

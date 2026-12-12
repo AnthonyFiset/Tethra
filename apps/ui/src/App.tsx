@@ -568,6 +568,8 @@ function Workspace({
   const goneProjects = useRef(new Set<string>());
   /** The size each pane's terminal had while it was connected. */
   const paneSizes = useRef(new Map<string, { cols: number; rows: number }>());
+  /** The sizes that the panes of an earlier run had. */
+  const notedSizes = useRef(new Map<string, { cols: number; rows: number }>());
   // Terminals that have just reattached to a tmux session and do not know yet
   // what their pane is doing.
   const reattachSeeds = useRef(new Map<string, ReattachSeeding>());
@@ -938,7 +940,7 @@ function Workspace({
     run !== undefined &&
     workspaceRecord(workspace, run, {
       directoryOf: actionCwd,
-      sizeOf: (paneId) => paneSizes.current.get(paneId),
+      sizeOf: (paneId) => paneSizes.current.get(paneId) ?? notedSizes.current.get(paneId),
     });
   useEffect(() => {
     if (!status.unlocked || !note) return;
@@ -1000,8 +1002,9 @@ function Workspace({
       now: Date.now(),
     });
     for (const { id, kind } of leftOver(unclaimed, store.getState())) ports.current?.close(kind, id);
-    // A pane that is not in view is not measured before it is seen.
-    for (const [paneId, size] of Object.entries(sizes)) paneSizes.current.set(paneId, size);
+    // Of use where a pane cannot be measured, such as one behind a zoomed pane.
+    // Elsewhere the window decides: it may have another size than it had.
+    for (const [paneId, size] of Object.entries(sizes)) notedSizes.current.set(paneId, size);
     const drawAgain: (() => void)[] = [];
     for (const { paneId, sessionId, native } of taken) {
       const pane = panes.find(({ id }) => id === paneId);
@@ -2118,7 +2121,10 @@ function Workspace({
     let nativeOpts = await resolveNativeOpenOpts();
     let native = nativeOpts.nativeEngine;
     const size =
-      paneSizes.current.get(pane.id) ?? sizeForPane(pane.id, native) ?? readLastPtySize();
+      paneSizes.current.get(pane.id) ??
+      sizeForPane(pane.id, native) ??
+      notedSizes.current.get(pane.id) ??
+      readLastPtySize();
     if (pane.kind === "sftp") {
       const { sessionId } = await openSftp(pane.hostId);
       return { sessionId, native: false, multiplexed: false, size };
@@ -2365,7 +2371,10 @@ function Workspace({
   function forgetSession(pane: Pane): void {
     const { sessionId, projectId } = pane;
     if (!sessionId) return;
-    if (!store.getState().panes[pane.id]) paneSizes.current.delete(pane.id);
+    if (!store.getState().panes[pane.id]) {
+      paneSizes.current.delete(pane.id);
+      notedSizes.current.delete(pane.id);
+    }
     reattachSeeds.current.get(sessionId)?.cancel();
     reconnects.current.get(sessionId)?.cancel();
     reconnects.current.delete(sessionId);

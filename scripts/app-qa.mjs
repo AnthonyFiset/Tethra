@@ -109,6 +109,28 @@ function inPage() {
 const onPage = (app, check, input = {}) =>
   app.eval(`const page = (${inPage})();\nreturn (${check})(page, ${JSON.stringify(input)});`);
 
+/**
+ * The same while the app has two windows: in the first one, or in the other.
+ * Their pages ask for work in turn, so it is given until the right one has it.
+ */
+async function inWindow(app, which, check, input = {}) {
+  const here = `window.__TAURI_INTERNALS__.metadata.currentWebview.label === "main"`;
+  for (const end = Date.now() + 20_000; Date.now() < end; ) {
+    const answer = await app.eval(`if (${here} !== ${which === "first"}) return null;
+      const page = (${inPage})();\nreturn [await (${check})(page, ${JSON.stringify(input)})];`);
+    if (answer) return answer[0];
+  }
+  throw new Error(`the ${which} window does not answer`);
+}
+
+/** Closes every window but the first, as a person does or, when it has to go, at once. */
+const closeWindows = (app, how) =>
+  app.eval(`const { invoke } = window.__TAURI_INTERNALS__;
+    const others = (await invoke("plugin:window|get_all_windows")).filter((label) => label !== "main");
+    // Not awaited: the page may be the one that goes.
+    setTimeout(() => others.forEach((label) => invoke("plugin:window|${how}", { label })), 50);
+    return others.length;`);
+
 function expect(what, seen, expected) {
   const [a, b] = [JSON.stringify(seen), JSON.stringify(expected)];
   if (a !== b) throw new Error(`${what}: expected ${b}, saw ${a}`);
@@ -414,6 +436,67 @@ const CHECKS = [
     },
   ],
   [
+    "a tab moves to a window of its own while it prints, and back",
+    async (app) => {
+      const printed = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`);
+      const shown = ({ rows }, { id }) => rows(id).filter((row) => /^row \d+$/.test(row));
+      try {
+        await onPage(
+          app,
+          async ({ run, enter, rows, until }, { id }) => {
+            await run(id, "who=me");
+            await enter(id, "for i in $(seq 300); do echo row $i; sleep 0.01; done");
+            await until("some of the rows", () => rows(id).includes("row 40"));
+            dev.key("k", { metaKey: true });
+            const move = () => [...document.querySelectorAll("[cmdk-item]")].find((item) => /move tab to new window/i.test(item.innerText));
+            (await until("the command that moves the tab", move)).click();
+          },
+          { id: tab },
+        );
+        const there = await inWindow(
+          app,
+          "other",
+          async ({ until, atPrompt, run }, { id }) => {
+            await until("the tab", () => dev.sessions().includes(id));
+            await until("the last row", () => atPrompt(id));
+            const block = await run(id, "echo still $who");
+            // The page fills its window: no title bar of the system stands above the one of the app.
+            const { scaleFactor, inner } = await (async () => {
+              const ask = (what) => window.__TAURI_INTERNALS__.invoke(`plugin:window|${what}`, { label: window.__TAURI_INTERNALS__.metadata.currentWebview.label });
+              return { scaleFactor: await ask("scale_factor"), inner: await ask("inner_size") };
+            })();
+            const { visible: _, ...presence } = await dev.presence();
+            return { output: dev.blockText(id, block.id, "output")?.text, filled: innerHeight * scaleFactor === inner.height, presence };
+          },
+          { id: tab },
+        );
+        expect("in its own window", there, {
+          output: "still me",
+          filled: true,
+          presence: { dockIcon: false, active: false, windowsInTheWay: 0 },
+        });
+        expect("the rows there", await inWindow(app, "other", shown, { id: tab }), printed);
+        await closeWindows(app, "close");
+        const back = await inWindow(
+          app,
+          "first",
+          async ({ until, run }, { id }) => {
+            await until("the tab to come back", () => dev.sessions().includes(id));
+            if (dev.layout().terminal === null) dev.clickText("Local");
+            await until("the terminal", () => dev.layout().terminal !== null);
+            const block = await run(id, "echo $who again");
+            return { output: dev.blockText(id, block.id, "output")?.text, sessions: dev.sessions().length };
+          },
+          { id: tab },
+        );
+        expect("back in the first window", back, { output: "me again", sessions: 1 });
+        expect("the rows here", await onPage(app, shown, { id: tab }), printed);
+      } finally {
+        await closeWindows(app, "destroy");
+      }
+    },
+  ],
+  [
     "`exit` closes the tab",
     async (app) => {
       const seen = await onPage(
@@ -429,6 +512,16 @@ const CHECKS = [
       );
       if (!seen.able && !seen.gone) throw new Missing("the app keeps the tab of a shell that has ended");
       expect("the tab", [seen.gone, seen.shown], [true, false]);
+    },
+  ],
+  [
+    "a first tab starts as wide as its window, whatever the last one was",
+    async (app) => {
+      // A shell that takes itself for wider leaves a "%" above its prompt.
+      await onPage(app, () => localStorage.setItem("tethra.ptySize", '{"cols":300,"rows":90}'));
+      const id = await openTab(app);
+      expect("the screen", await onPage(app, ({ rows }, { id }) => rows(id), { id }), ["~ %"]);
+      await closeTabs(app);
     },
   ],
 ];

@@ -49,6 +49,7 @@ import {
   subscribePref,
   type TerminalEnginePref,
 } from "../lib/prefs";
+import { cellsByMemory, keepCell } from "./cellMemory";
 import { currentTerminalFont } from "./font";
 import { currentPalette, onPaletteChange, type TerminalPalette } from "./theme";
 import type { TerminalEngineCallbacks } from "./engine";
@@ -463,6 +464,9 @@ function noteFitted(rec: NativeSessionRecord, cols: number, rows: number): void 
   if (!rec.container || !rec.visible) return;
   const { width, height } = measureRect(rec.container, rec.topInsetPx);
   rec.fitted = { width, height, cols, rows };
+  // At most a little larger than a cell is: it has its share of the rest.
+  const cell = { width: (width - MARGIN.width) / cols, height: (height - MARGIN.height) / rows };
+  keepCell("native", { cell, margin: MARGIN });
 }
 
 /** What the engine keeps free around its cells: crates/terminal-metal/src/geometry.rs. */
@@ -470,13 +474,14 @@ const MARGIN: Box = { width: 2 * 10, height: 2 * 8 };
 
 /**
  * The size that a native terminal will have in `container`, or a little less,
- * asked before there is one. Null while no other one tells.
+ * asked before there is one. Null when no other one has told.
  */
 export function nativeCellsIn(container: HTMLElement): Cells | null {
+  const room = measureRect(container, 0);
   for (const { fitted } of nativeSessions.values()) {
-    if (fitted) return cellsLike(measureRect(container, 0), MARGIN, fitted);
+    if (fitted) return cellsLike(room, MARGIN, fitted);
   }
-  return null;
+  return cellsByMemory("native", room);
 }
 
 /** What a frame sync sends to the native side. */

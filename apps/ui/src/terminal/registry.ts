@@ -35,6 +35,7 @@ import {
 } from "./blocks";
 import { searchIn, type Rows } from "./blockFind";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
+import { cellsByMemory, keepCell, type Measured } from "./cellMemory";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
 import { currentTerminalFont } from "./font";
@@ -823,6 +824,18 @@ export function attachTerminal(
 /** What the fit addon leaves free for a scrollbar unless it is told otherwise. */
 const SCROLLBAR_ROOM = 14;
 
+/** A cell of `terminal` and what is free around them all; nothing before it has been drawn. */
+function measure(terminal: Terminal): Measured | undefined {
+  const cell = pixels(terminal)?.cell;
+  if (!cell || !terminal.element) return undefined;
+  const { paddingTop, paddingRight, paddingBottom, paddingLeft } = getComputedStyle(terminal.element);
+  const sum = (...sides: string[]) => sides.reduce((all, side) => all + Number.parseInt(side, 10), 0);
+  return {
+    cell: { width: cell.width, height: cell.height },
+    margin: { width: sum(paddingLeft, paddingRight) + SCROLLBAR_ROOM, height: sum(paddingTop, paddingBottom) },
+  };
+}
+
 /**
  * The size that the terminal of a pane will have, asked before there is one.
  * The pane is on the page already. A shell that starts with another width
@@ -830,26 +843,20 @@ const SCROLLBAR_ROOM = 14;
  * "%" in the first row that nobody has printed.
  *
  * Every terminal has the same font and the same margins, so any other one
- * tells how large a cell is. Null when there is none, or when the pane is not
- * laid out.
+ * tells how large a cell is, also one of an earlier window. Null when there has
+ * been none with this font, or when the pane is not laid out.
  */
 export function sizeForPane(id: string, native: boolean): Cells | null {
   const surface = document.querySelector(`[data-terminal-surface][data-session-id="${CSS.escape(id)}"]`);
   const room = surface?.firstElementChild;
   if (!(room instanceof HTMLElement)) return null;
   if (native) return nativeCellsIn(room);
+  const box = room.getBoundingClientRect();
   for (const { terminal } of terminals.values()) {
-    const cell = pixels(terminal)?.cell;
-    if (!cell || !terminal.element) continue;
-    const { paddingTop, paddingRight, paddingBottom, paddingLeft } = getComputedStyle(terminal.element);
-    const sum = (...sides: string[]) => sides.reduce((all, side) => all + Number.parseInt(side, 10), 0);
-    const margin = {
-      width: sum(paddingLeft, paddingRight) + SCROLLBAR_ROOM,
-      height: sum(paddingTop, paddingBottom),
-    };
-    return cellsIn(room.getBoundingClientRect(), margin, cell);
+    const other = measure(terminal);
+    if (other) return cellsIn(box, other.margin, other.cell);
   }
-  return null;
+  return cellsByMemory("xterm", box);
 }
 
 export function fitTerminal(sessionId: string): void {
@@ -882,6 +889,8 @@ function fitToContainer(record: TerminalRecord): void {
       return;
     }
     record.fit.fit();
+    const measured = measure(record.terminal);
+    if (measured) keepCell("xterm", measured);
   } catch {
     // The tab may be hidden or between layout passes.
   }

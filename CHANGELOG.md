@@ -116,7 +116,7 @@
 ### Splits
 
 - **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its label, now at the top centre, names the keys that end the zoom.
-- **A new pane starts at its own width:** its shell first had the width of another one, and zsh left a `%` above its first prompt.
+- **A new pane starts at its own width:** its shell first had the width of another one, and zsh left a `%` above its first prompt. So does the first tab of a window that is narrower than the last one was.
 
 ### Light mode, themes and fonts
 
