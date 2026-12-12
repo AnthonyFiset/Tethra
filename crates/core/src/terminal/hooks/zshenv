@@ -1,0 +1,71 @@
+# Tethra starts zsh with ZDOTDIR set to the directory of this file, so zsh
+# reads it in place of the user's .zshenv. ZDOTDIR goes back to what it was at
+# once: zsh then finds the user's other start-up files, the history and
+# .zlogout by itself, where they are in any terminal.
+
+# What the app hands to this shell alone. It leaves the environment here,
+# before a file of the user's runs: neither those files nor any program this
+# shell starts get to see it. Of the key's 64 digits the marks use the first
+# 32; anything that is not such a key is none.
+typeset -g +x __tethra_hookfile=${TETHRA_ZSH_HOOK-} __tethra_remove=${TETHRA_HOOK_RM-}
+typeset -g +x __tethra_key=${TETHRA_MARK_KEY-}
+if (( ${+TETHRA_USER_ZDOTDIR} )); then
+  export ZDOTDIR=$TETHRA_USER_ZDOTDIR
+else
+  unset ZDOTDIR
+fi
+unset TETHRA_ZSH_HOOK TETHRA_USER_ZDOTDIR TETHRA_HOOK_RM TETHRA_MARK_KEY
+if [[ ${#__tethra_key} == 64 && $__tethra_key != *[^0123456789abcdef]* ]]; then
+  __tethra_key=${__tethra_key[1,32]}
+else
+  __tethra_key=
+fi
+# The mark of a shell that has the hook. An app that was started from a tab
+# has it from that tab, and it would keep the hook of 0.5.1 out of a shell.
+unset TETHRA_SHELL_INTEGRATION
+
+if [[ -o interactive && -n $__tethra_hookfile ]]; then
+  # Loads the hook at the first prompt, when every start-up file has run.
+  __tethra_boot() {
+    local -i ec=$?
+    # The hook is read as it was written, whatever the user's files have set.
+    builtin emulate -L zsh
+    builtin setopt no_aliases no_all_export no_err_exit no_err_return no_xtrace
+    # A start-up file that edits a line (vared) runs what is due while it
+    # waits for a key. That is too early; precmd_functions still has us.
+    builtin zle && return ec
+    local -i pending=${zsh_scheduled_events[(I)*:__tethra_boot due]}
+    # The event comes after every function of that list, where the mark of the
+    # prompt belongs. It is the one to act.
+    [[ ${1-} != due ]] && (( pending )) && return ec
+    (( pending )) && builtin sched -$pending
+    precmd_functions=(${precmd_functions:#__tethra_boot})
+    local hookfile=$__tethra_hookfile remove=$__tethra_remove
+    builtin unset __tethra_hookfile __tethra_remove
+    builtin unfunction __tethra_boot
+    [[ -r $hookfile ]] && builtin source "$hookfile"
+    builtin unset __tethra_key
+    # On a host the files were made for this shell alone.
+    if [[ -n $remove && $hookfile == */tethra-si.*/tethra.zsh ]]; then
+      command rm -f -- "$hookfile" "${hookfile:h}/.zshenv" 2>/dev/null
+      command rmdir -- "${hookfile:h}" 2>/dev/null
+    fi
+    (( ${+functions[__tethra_precmd]} )) || return ec
+    __tethra_precmd
+    __tethra_prompt
+    return ec
+  }
+  # Twice: a start-up file may assign precmd_functions, and another zsh may
+  # have no such events.
+  typeset -ga precmd_functions
+  precmd_functions+=(__tethra_boot)
+  zmodload zsh/sched 2>/dev/null && sched +0 __tethra_boot due
+else
+  unset __tethra_hookfile __tethra_remove __tethra_key
+fi
+
+# Last, and at the top level: what it declares has to be global, and zsh has
+# to hear what it says about the files that follow (unsetopt rcs).
+if [[ -r ${ZDOTDIR-$HOME}/.zshenv ]]; then
+  source "${ZDOTDIR-$HOME}/.zshenv"
+fi

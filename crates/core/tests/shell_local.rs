@@ -9,6 +9,11 @@
 
 mod support;
 
+#[path = "shell_local/hosts.rs"]
+mod hosts;
+#[path = "shell_local/marks.rs"]
+mod marks;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -17,7 +22,7 @@ use std::time::Duration;
 
 use ssh_client_core::terminal::{
     BlockEvent, HookShell, Osc133Parser, TMUX_INTEGRATION_VERSION, local_shell_plan,
-    ssh_persistent_wrapper_command,
+    ssh_persistent_wrapper_script,
 };
 use support::{
     COLS, Earlier, Hooks, Lab, PATIENCE, Place, ROWS, ResetRules, Setup, Shell, bells,
@@ -65,11 +70,11 @@ fn prints_a_prompt_mark(shell: Shell) {
             }
         }
         // Output start, then at the prompt: command end, prompt start, prompt end.
-        assert_eq!(turn.sequence(), "CDAB", "{shell:?} {place:?}");
+        assert_eq!(turn.sequence(), "CDGAB", "{shell:?} {place:?}");
         assert_eq!(turn.exit_status(), Some(0), "{shell:?} {place:?}");
 
         let turn = lab.run_line("false");
-        assert_eq!(turn.sequence(), "CDAB", "{shell:?} {place:?}");
+        assert_eq!(turn.sequence(), "CDGAB", "{shell:?} {place:?}");
         assert_eq!(turn.exit_status(), Some(1), "{shell:?} {place:?}");
     }
 }
@@ -112,21 +117,25 @@ fn the_files_of_a_local_tab_parse() {
 #[test]
 fn only_the_hook_stays_in_a_local_tab() {
     let hooks = Hooks {
-        zsh: "__tethra_precmd() { printf '\\033]133;A\\007' }\n__tethra_preexec() { true }\n",
-        bash: "__tethra_hook() { PROMPT_COMMAND=\"printf '\\033]133;A\\007'\"; }\n",
+        zsh: concat!(
+            "__tethra_precmd() { printf '\\033]133;A\\007' }\n",
+            "__tethra_prompt() { true }\n",
+            "precmd_functions+=(__tethra_precmd)\n",
+        ),
+        bash: "__tethra_order() { PROMPT_COMMAND=\"printf '\\033]133;A\\007'\"; }\n",
     };
     for (shell, names, of_the_hook) in [
         (
             Shell::Zsh,
             "print -l ${(k)functions} ${(k)parameters} $precmd_functions; sched",
-            &["__tethra_precmd", "__tethra_preexec"][..],
+            &["__tethra_precmd", "__tethra_prompt"][..],
         ),
         // The first command is for `$_`, which holds the last word of the one
         // before.
         (
             Shell::Bash,
             "true x; set; declare -F",
-            &["__tethra_hook"][..],
+            &["__tethra_order"][..],
         ),
     ] {
         let Some(lab) = &mut Lab::start_with(shell, Place::Direct, hooks) else {
@@ -148,8 +157,8 @@ fn only_the_hook_stays_in_a_local_tab() {
 
 /// The lab's contract for a tab on a host: the login shell ran the command
 /// the app sends, the shell that came up is the hooked one, it read the
-/// user's rc file from the lab's HOME, and what the command wrote on the way
-/// is in the lab, not in the machine's temporary directory.
+/// user's rc file from the lab's HOME, and nothing of what the command wrote
+/// on the way is left.
 #[test]
 fn a_tab_on_a_host_starts_from_the_command_the_app_sends() {
     for shell in Shell::ALL {
@@ -159,17 +168,17 @@ fn a_tab_on_a_host_starts_from_the_command_the_app_sends() {
             };
             let turn =
                 lab.run_line("echo \"hooks=${TETHRA_SHELL_INTEGRATION:-none} tmux=${TMUX:+yes}\"");
-            assert_eq!(turn.sequence(), "CDAB", "{shell:?} {place:?}");
+            assert_eq!(turn.sequence(), "CDGAB", "{shell:?} {place:?}");
             match place {
                 Place::Direct => assert!(
-                    turn.text().contains("hooks=1 tmux=\r\n"),
+                    turn.text().contains("hooks=2 tmux=\r\n"),
                     "{shell:?}: no output of a hooked shell outside tmux in\n{}",
                     show(&turn.bytes)
                 ),
                 Place::Tmux => {
                     let screen = lab.screen();
                     assert!(
-                        screen.iter().any(|row| row == "hooks=1 tmux=yes"),
+                        screen.iter().any(|row| row == "hooks=2 tmux=yes"),
                         "{shell:?}: no output of a hooked shell inside tmux in\n{}",
                         screen.join("\n")
                     );
@@ -182,14 +191,9 @@ fn a_tab_on_a_host_starts_from_the_command_the_app_sends() {
             let hook_files = fs::read_dir(&lab_root)
                 .expect("lab directory")
                 .filter_map(Result::ok)
-                .filter(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("tethra-si.")
-                })
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("tethra-"))
                 .count();
-            assert_eq!(hook_files, 1, "{shell:?} {place:?}: hook files in the lab");
+            assert_eq!(hook_files, 0, "{shell:?} {place:?}: files left behind");
         }
     }
 }
@@ -211,7 +215,7 @@ fn the_completion_system_of_ubuntu_asks_a_lab_nothing() {
     }) else {
         return;
     };
-    assert_eq!(lab.run_line("true").sequence(), "CDAB");
+    assert_eq!(lab.run_line("true").sequence(), "CDGAB");
 }
 
 /// A test run can be killed before it drops its labs: Ctrl-C, a timeout. A
@@ -300,7 +304,7 @@ fn keys_typed_at_a_program_reach_it() {
             // The shell is back and still marks its commands.
             assert_eq!(
                 lab.run_line("true").sequence(),
-                "CDAB",
+                "CDGAB",
                 "{shell:?} {place:?}"
             );
         }
@@ -965,7 +969,7 @@ fn a_shell_asks_tmux_once_which_pane_it_is_in() {
             assert!(at_start[0].contains("#{pane_tty}"), "{at_start:?}");
 
             for _ in 0..3 {
-                assert_eq!(lab.run_line("true").sequence(), "CDAB");
+                assert_eq!(lab.run_line("true").sequence(), "CDGAB");
             }
             lab.run_line("");
             let after: Vec<String> = lab.tmux_calls().split_off(at_start.len());
@@ -993,7 +997,7 @@ fn a_shell_in_a_pane_that_cannot_ask_tmux_keeps_the_envelope() {
         // A prompt is seen when its marks have come through tmux.
         lab.restart_shell("");
         let turn = lab.run_line("type tmux >/dev/null 2>&1 || echo no-tmux-here");
-        assert_eq!(turn.sequence(), "CDAB", "{shell:?}");
+        assert_eq!(turn.sequence(), "CDGAB", "{shell:?}");
         let screen = lab.screen();
         assert!(
             screen.iter().any(|row| row == "no-tmux-here"),
@@ -1075,7 +1079,7 @@ fn synchronized_output_left_on_is_ended_without_losing_marks() {
             };
             lab.add_program("syncdie", "printf 'SYNC-OUT-1\\nSYNC-OUT-2\\n\\033[?2026h'");
             let turn = lab.run_line("syncdie");
-            assert_eq!(turn.sequence(), "CDAB", "{shell:?} {place:?}");
+            assert_eq!(turn.sequence(), "CDGAB", "{shell:?} {place:?}");
             match place {
                 Place::Direct => {
                     let written = turn.after_output(b"\x1b[?2026h");
@@ -1099,7 +1103,7 @@ fn synchronized_output_left_on_is_ended_without_losing_marks() {
                 }
             }
             let turn = lab.run_line("echo AFTER");
-            assert_eq!(turn.sequence(), "CDAB", "{shell:?} {place:?}");
+            assert_eq!(turn.sequence(), "CDGAB", "{shell:?} {place:?}");
         }
     }
 }
@@ -1209,7 +1213,6 @@ fn killed_inline_program_leaves_no_rows_under_the_prompt() {
 /// a line that exactly fills a row the prompt overwrites the row's last
 /// cell. zsh is not affected: it has already moved to a new line by then.
 #[test]
-#[ignore = "waits for the bash hook that marks the end of the prompt: the scroll-region reset moves behind the prompt with it"]
 fn full_width_line_keeps_its_last_cell_in_bash() {
     let full_row = format!("{}Z", "-".repeat(usize::from(COLS) - 1));
     if let Some(mut lab) = Lab::start(Shell::Bash, Place::Tmux) {
@@ -1242,8 +1245,7 @@ fn full_width_line_keeps_its_last_cell_in_bash() {
 // sits at that path in any directory the user enters: something another
 // user planted in a shared directory, or something an archive unpacked. The
 // read must be bounded and must refuse anything that is not an ordinary file
-// in a directory only the user can change. These tests describe that reader;
-// they are ignored until the hooks have one.
+// in a directory only the user can change.
 
 /// How long a prompt may take in a directory with a hostile `.git`.
 const HOSTILE_HEAD_BUDGET: Duration = Duration::from_millis(200);
@@ -1309,25 +1311,21 @@ fn hostile_head_cannot_stall_the_prompt(case: HostileHead) {
 }
 
 #[test]
-#[ignore = "waits for the hooks that read .git/HEAD themselves (bounded read, regular files only, git directory writable by the user alone)"]
 fn head_that_is_a_fifo_cannot_stall_the_prompt() {
     hostile_head_cannot_stall_the_prompt(HostileHead::Fifo);
 }
 
 #[test]
-#[ignore = "waits for the hooks that read .git/HEAD themselves (bounded read, regular files only, git directory writable by the user alone)"]
 fn head_that_links_to_a_device_cannot_stall_the_prompt() {
     hostile_head_cannot_stall_the_prompt(HostileHead::DeviceLink);
 }
 
 #[test]
-#[ignore = "waits for the hooks that read .git/HEAD themselves (bounded read, regular files only, git directory writable by the user alone)"]
 fn head_with_a_64_mib_line_cannot_stall_the_prompt() {
     hostile_head_cannot_stall_the_prompt(HostileHead::HugeLine);
 }
 
 #[test]
-#[ignore = "waits for the hooks that read .git/HEAD themselves (bounded read, regular files only, git directory writable by the user alone)"]
 fn head_in_a_git_directory_others_can_write_is_not_read() {
     hostile_head_cannot_stall_the_prompt(HostileHead::OpenDirectory);
 }
@@ -1592,11 +1590,11 @@ fn a_tab_leaves_every_server_with_the_same_options() {
             // there: a session of the last release is attached to, not
             // replaced.
             let turn = lab.run_line("echo \"shell=${LAB_EARLIER_SHELL:-new}\"");
-            assert_eq!(turn.sequence(), "CDAB", "{shell:?} {earlier:?}");
-            let shell_row = match earlier {
-                Some(Earlier::Host) => "shell=1",
-                Some(Earlier::Project | Earlier::Plain) | None => "shell=new",
+            let (shell_row, marks) = match earlier {
+                Some(Earlier::Host) => ("shell=1", "CDAB"),
+                Some(Earlier::Project | Earlier::Plain) | None => ("shell=new", "CDGAB"),
             };
+            assert_eq!(turn.sequence(), marks, "{shell:?} {earlier:?}");
             assert!(
                 lab.screen().iter().any(|row| row == shell_row),
                 "{shell:?} {earlier:?}: no row {shell_row} in\n{}",
@@ -1656,7 +1654,7 @@ fn an_older_tmux_opens_the_tab_at_its_prompt() {
                 return;
             };
             assert_eq!(lab.pane("#{pane_in_mode}"), "0", "{shell:?}");
-            assert_eq!(lab.run_line("true").sequence(), "CDAB", "{shell:?}");
+            assert_eq!(lab.run_line("true").sequence(), "CDGAB", "{shell:?}");
             // Every other setting is there all the same.
             assert_eq!(
                 server_option_problems(&lab, unknown_options),
@@ -1753,7 +1751,7 @@ fn ctrl_b_reaches_the_program() {
 /// line falls back to.
 #[test]
 fn where_tmux_keeps_its_prefix_ctrl_b_twice_reaches_the_program() {
-    let wrapper = ssh_persistent_wrapper_command("lab");
+    let wrapper = ssh_persistent_wrapper_script("lab");
     let line = wrapper
         .lines()
         .map(str::trim)

@@ -338,7 +338,7 @@ fn zsh_start_up_matches_a_native_login_shell() {
     ];
     assert_eq!(app.files, order.map(|file| format!("{file} zdotdir=unset")));
     assert!(app.state[0].ends_with(" login=on"), "{}", app.state[0]);
-    assert_eq!(app.marks(), "A B C D0 A B C D0 A B C");
+    assert_eq!(app.marks(), "G A B C D0 G A B C D0 G A B C");
 }
 
 /// The usual ways to keep zsh's files out of HOME: a `.zshenv` that says
@@ -383,7 +383,7 @@ fn zsh_finds_files_that_are_kept_elsewhere() {
             .collect();
         assert_eq!(mine, order);
         assert_eq!(app.saved_in, ["home/config/history"]);
-        assert_eq!(app.marks(), "A B C D0 A B C D0 A B C");
+        assert_eq!(app.marks(), "G A B C D0 G A B C D0 G A B C");
     }
 
     // The app's own environment names the directory.
@@ -406,7 +406,7 @@ fn zsh_finds_files_that_are_kept_elsewhere() {
     );
     assert_eq!(app.state, native.state);
     assert_eq!(app.saved_in, ["home/config/history"]);
-    assert_eq!(app.marks(), "A B C D0 A B C D0 A B C");
+    assert_eq!(app.marks(), "G A B C D0 G A B C D0 G A B C");
 }
 
 /// Release 0.5.1 left its own directory in `ZDOTDIR`, and the note that the
@@ -431,7 +431,7 @@ fn an_app_started_from_a_tab_opens_tabs_like_any_other() {
             ..Tab::of(&shell)
         });
         assert!(!app.terminal.contains("the wrong file"), "{}", app.terminal);
-        assert_eq!(app.marks(), "A B C D1 A B C", "{name}");
+        assert_eq!(app.marks(), "G A B C D1 G A B C", "{name}");
     }
 }
 
@@ -461,7 +461,7 @@ fn the_users_files_see_nothing_of_the_apps() {
         });
         assert_eq!(app.files.len(), 2, "{:?}", app.files);
         assert_eq!(app.state, Vec::<String>::new(), "{name}");
-        assert_eq!(app.marks(), "A B C");
+        assert_eq!(app.marks(), "G A B C");
     }
 }
 
@@ -519,7 +519,12 @@ fn zsh_marks_survive_the_users_files() {
             typed: &["false", "exit"],
             ..Tab::of(&shell)
         });
-        assert_eq!(app.marks(), "A B C D1 A B C", "{what}: {}", app.terminal);
+        assert_eq!(
+            app.marks(),
+            "G A B C D1 G A B C",
+            "{what}: {}",
+            app.terminal
+        );
         assert!(!app.terminal.contains("BROKEN"), "{what}: {}", app.terminal);
         if zshrc.contains("mine") {
             assert!(app.state.contains(&"mine".to_owned()), "{what}");
@@ -541,7 +546,7 @@ fn zsh_keeps_the_status_for_the_first_prompt() {
         ];
         let app = same_as_native(&files, &Tab::of(&shell));
         assert!(app.terminal.contains("7 ready> "), "{}", app.terminal);
-        assert_eq!(app.marks(), "A B C");
+        assert_eq!(app.marks(), "G A B C");
     }
 }
 
@@ -563,7 +568,7 @@ fn zsh_loads_the_hook_at_the_prompt_and_not_in_a_start_up_file() {
     let (before, after) = app.terminal.split_once("answer=yes").expect("the answer");
     assert!(!before.contains("\u{1b}]133;"), "{}", app.terminal);
     assert!(after.contains("\u{1b}]133;A"), "{}", app.terminal);
-    assert_eq!(app.marks(), "A B C");
+    assert_eq!(app.marks(), "G A B C");
 }
 
 /// Ctrl-C in a prompt function ends the round of prompt functions. The end of
@@ -626,7 +631,7 @@ fn bash_reads_only_the_first_profile_file() {
             .collect();
         assert_eq!(app.files, order);
         assert_eq!(app.saved_in, ["home/.bash_history"]);
-        assert_eq!(app.marks(), "A B C D0 A B C D0 A B C");
+        assert_eq!(app.marks(), "G A B C D0 G A B C D0 G A B C");
     }
 }
 
@@ -688,7 +693,7 @@ fn bash_keeps_the_keys_the_user_chose() {
             r#""\C-t": "from the file""#,
         ]
     );
-    assert_eq!(app.marks(), "A B C D0 A B C");
+    assert_eq!(app.marks(), "G A B C D0 G A B C");
 
     let bound = format!(
         "{named}\nbind '\"\\C-t\": \"bound\"'\nbind '\"\\t\": possible-completions'\n\
@@ -705,7 +710,7 @@ fn bash_keeps_the_keys_the_user_chose() {
             r#""\C-t": "bound""#,
         ]
     );
-    assert_eq!(app.marks(), "A B C D0 A B C");
+    assert_eq!(app.marks(), "G A B C D0 G A B C");
 
     // So is a function of that name.
     let app = Account::new(&[(
@@ -717,7 +722,7 @@ fn bash_keeps_the_keys_the_user_chose() {
         ..Tab::of(&shell)
     });
     assert_eq!(app.state, ["bind"]);
-    assert_eq!(app.marks(), "A B C D0 A B C");
+    assert_eq!(app.marks(), "G A B C D0 G A B C");
 }
 
 #[test]
@@ -745,7 +750,12 @@ fn bash_marks_survive_the_users_files() {
                 typed: &["true", "exit"],
                 ..Tab::of(&shell)
             });
-        assert_eq!(app.marks(), "A B C D0 A B C", "{what}: {}", app.terminal);
+        assert_eq!(
+            app.marks(),
+            "G A B C D0 G A B C",
+            "{what}: {}",
+            app.terminal
+        );
         assert!(!app.terminal.contains("BROKEN"), "{what}: {}", app.terminal);
         if profile.contains("mine") {
             assert!(app.state.contains(&"mine".to_owned()), "{what}");
@@ -761,34 +771,39 @@ fn bash_keeps_the_users_debug_trap_behind_the_hooks() {
     let Some(shell) = installed("bash") else {
         return;
     };
-    for (what, profile) in [
+    for (what, first, profile) in [
         (
             "with quotes in it",
+            "",
             "trap 'case $BASH_COMMAND in true) echo '\\''mine'\\'' >> ~/state ;; esac' DEBUG",
         ),
         (
             "set after the hook was loaded",
+            "",
             "bind -l > /dev/null\ntrap '[ \"$BASH_COMMAND\" != true ] || echo mine >> ~/state' DEBUG",
         ),
         (
-            "with the hook's in it",
-            "bind -l > /dev/null\nbefore=$(trap -p DEBUG)\nbefore=${before#*\\'}\n\
+            "with the hook's in it, at the prompt",
+            "before=$(trap -p DEBUG); before=${before#*\\'}; \
              trap \"${before%\\'*}; echo mine >> ~/state\" DEBUG",
+            "",
         ),
     ] {
         let app =
             Account::new(&[(".bash_profile", &format!("PS1='ready> '\n{profile}"))]).visit(&Tab {
-                typed: &["true", "trap -p DEBUG >> ~/state", "exit"],
+                typed: &[
+                    if first.is_empty() { "true" } else { first },
+                    "true",
+                    "trap -p DEBUG >> ~/state",
+                    "exit",
+                ],
                 ..Tab::of(&shell)
             });
-        assert_eq!(app.marks(), "A B C D0 A B C D0 A B C", "{what}");
+        let marks = "G A B C D0 G A B C D0 G A B C D0 G A B C";
+        assert_eq!(app.marks(), marks, "{what}");
         assert!(app.state.contains(&"mine".to_owned()), "{what}");
         let trap = app.state.join("\n");
-        assert_eq!(
-            trap.matches("__tethra_preexec").count(),
-            1,
-            "{what}: {trap}"
-        );
+        assert_eq!(trap.matches("__tethra_debug").count(), 1, "{what}: {trap}");
         assert!(!app.terminal.contains("bash: "), "{what}: {}", app.terminal);
     }
 }
@@ -852,7 +867,7 @@ fn a_shell_that_is_no_login_shell_reads_what_one_reads() {
             .map(|file| format!("{file} zdotdir=unset"))
             .collect();
         assert_eq!(app.files, read);
-        assert_eq!(app.marks(), "A B C D1 A B C");
+        assert_eq!(app.marks(), "G A B C D1 G A B C");
     }
 }
 

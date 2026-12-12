@@ -1,0 +1,323 @@
+//! The two commands the app sends to a host, run as sshd runs them: by the
+//! login shell of the account, whichever that is, on a terminal, with the
+//! secret in its place. What they need from the host may be missing or stand
+//! in the way, and the user still gets a shell.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use ssh_client_core::terminal::{ShellMark, ssh_default_wrapper_script, stage0_encode};
+
+use crate::support::{PATIENCE, Terminal, find, persistent_tab_script, read_marks, show};
+
+const KEY: &str = "000102030405060708090a0b0c0d0e0f";
+const SECRET: &str = "000102030405060708090a0b0c0d0e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
+
+/// A host of the account's own: a home, a directory for temporary files and
+/// one for tmux's sockets.
+struct Host {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    shell: PathBuf,
+    tmp: PathBuf,
+}
+
+impl Host {
+    fn new(shell: impl Into<PathBuf>) -> Host {
+        Host::with_tmp(shell, "tmp")
+    }
+
+    /// `tmp` is the name of the directory for temporary files.
+    fn with_tmp(shell: impl Into<PathBuf>, tmp: &str) -> Host {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().canonicalize().expect("temp dir path");
+        let tmp = root.join(tmp);
+        for dir in [&root.join("home"), &root.join("sockets"), &tmp] {
+            fs::create_dir(dir).expect("a directory of the host");
+        }
+        Host {
+            _dir: dir,
+            shell: shell.into(),
+            tmp,
+            root,
+        }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    /// The directory tmux wants its socket in.
+    fn socket_dir(&self) -> PathBuf {
+        let id = Command::new("id").arg("-u").output().expect("id").stdout;
+        let id = String::from_utf8(id).expect("a number");
+        self.root.join(format!("sockets/tmux-{}", id.trim()))
+    }
+
+    /// A connection that runs `script`. Nothing has been waited for.
+    fn connect(&self, script: &str) -> Terminal {
+        let line = stage0_encode(script).replace("__TETHRA_MARK_KEY__", SECRET);
+        let env = [
+            ("HOME", self.home().display().to_string()),
+            ("SHELL", self.shell.display().to_string()),
+            ("TMPDIR", self.tmp.display().to_string()),
+            (
+                "TMUX_TMPDIR",
+                self.root.join("sockets").display().to_string(),
+            ),
+            ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".to_owned()),
+            ("TERM", "xterm-256color".to_owned()),
+            ("SHELL_SESSIONS_DISABLE", "1".to_owned()),
+            ("BASH_SILENCE_DEPRECATION_WARNING", "1".to_owned()),
+            ("skip_global_compinit", "1".to_owned()),
+        ];
+        let command = vec![self.shell.display().to_string(), "-c".to_owned(), line];
+        Terminal::open(&env, command, &self.home())
+    }
+
+    /// Everything under `dir`, a directory of the host, but sockets.
+    fn files(dir: &Path) -> Vec<String> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(dir).expect("a directory").flatten() {
+            files.push(entry.path().display().to_string());
+        }
+        files
+    }
+}
+
+/// Types `line` at the shell once it waits for one, and waits for `answer`.
+fn answers(tab: &mut Terminal, line: &str, answer: &str) -> Result<(), String> {
+    // A shell without marks does not say when it is ready. Some throw away
+    // what was typed before they were: so it is typed until it is answered.
+    let from = tab.position();
+    let started = Instant::now();
+    tab.hears(0, PATIENCE, |bytes| !bytes.is_empty());
+    while started.elapsed() < PATIENCE {
+        tab.listen(Duration::from_millis(300));
+        tab.type_keys(format!("{line}\r").as_bytes());
+        let heard = |bytes: &[u8]| find(bytes, answer.as_bytes()).is_some();
+        if tab.hears(from, Duration::from_secs(3), heard) {
+            tab.listen(Duration::from_millis(100));
+            return Ok(());
+        }
+    }
+    Err(format!("no answer in: {}", show(tab.heard_since(0))))
+}
+
+fn both_scripts() -> [(&'static str, String); 2] {
+    [
+        ("direct", ssh_default_wrapper_script()),
+        ("tmux", persistent_tab_script()),
+    ]
+}
+
+fn has_tmux() -> bool {
+    ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        .iter()
+        .any(|dir| Path::new(dir).join("tmux").is_file())
+}
+
+/// The shells an account can have. Each gets a working terminal, no secret is
+/// in its environment, and no temporary file stays.
+#[test]
+fn every_login_shell_opens_at_its_prompt() {
+    let mut tried = 0;
+    let mut problems = Vec::new();
+    for shell in [
+        "/bin/sh",
+        "/bin/dash",
+        "/bin/bash",
+        "/bin/zsh",
+        "/bin/ksh",
+        "/bin/csh",
+        "/bin/tcsh",
+        "/usr/bin/ksh",
+        "/usr/bin/tcsh",
+        "/usr/bin/fish",
+        "/opt/homebrew/bin/fish",
+        "/opt/homebrew/bin/bash",
+    ] {
+        if !Path::new(shell).exists() {
+            continue;
+        }
+        tried += 1;
+        for (place, script) in both_scripts() {
+            let host = Host::new(shell);
+            let mut tab = host.connect(&script);
+            let line = "env > ~/env; echo mar\"\"ker";
+            if let Err(problem) = answers(&mut tab, line, "marker") {
+                problems.push(format!("{shell} {place}: {problem}"));
+                continue;
+            }
+            let env = fs::read_to_string(host.home().join("env")).expect("the environment");
+            if env.contains(SECRET) || env.contains(KEY) || !env.contains("COLORTERM=truecolor") {
+                problems.push(format!("{shell} {place}: {env}"));
+            }
+            let left = Host::files(&host.tmp);
+            if !left.is_empty() {
+                problems.push(format!("{shell} {place}: left behind {left:?}"));
+            }
+            if place == "tmux" && has_tmux() && !env.contains("TMUX=") {
+                problems.push(format!("{shell} {place}: not in tmux"));
+            }
+            let marks = env.contains("TETHRA_SHELL_INTEGRATION=");
+            if marks != (shell.ends_with("/zsh") || shell.ends_with("/bash")) {
+                problems.push(format!("{shell} {place}: the hook is there: {marks}"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(tried >= 3, "{tried} shells");
+}
+
+/// tmux refuses a directory for its socket that others could have made. The
+/// tab is then a shell of its own with the hook, and says what that means.
+#[test]
+fn a_host_where_tmux_does_not_start_gets_a_shell() {
+    if !has_tmux() {
+        return;
+    }
+    for shell in ["/bin/zsh", "/bin/bash"] {
+        if !Path::new(shell).exists() {
+            continue;
+        }
+        let host = Host::new(shell);
+        fs::create_dir(host.socket_dir()).expect("the directory for the socket");
+        fs::set_permissions(host.socket_dir(), fs::Permissions::from_mode(0o777)).expect("mode");
+        let mut tab = host.connect(&persistent_tab_script());
+        answers(&mut tab, "echo mar\"\"ker", "marker").expect(shell);
+        let heard = tab.heard_since(0).to_vec();
+        assert!(
+            find(&heard, b"this tab runs without tmux").is_some(),
+            "{shell}: {}",
+            show(&heard)
+        );
+        assert!(find(&heard, b"\x1bPtmux").is_none(), "{shell}");
+        assert_marked(&heard, shell);
+        assert_eq!(Host::files(&host.tmp), Vec::<String>::new(), "{shell}");
+    }
+}
+
+/// The prompt of a tab has the key in its marks, and a command its text.
+fn assert_marked(heard: &[u8], what: &str) {
+    let marks = read_marks(heard, KEY);
+    let text = marks.iter().find_map(|mark| match mark {
+        ShellMark::OutputStart { command } => command.clone(),
+        _ => None,
+    });
+    let text = text.unwrap_or_else(|| panic!("{what}: no command in {}", show(heard)));
+    assert_eq!(text.text, "echo mar\"\"ker", "{what}");
+}
+
+/// A host without tmux, and one whose directory for temporary files is not
+/// there or takes none.
+#[test]
+fn a_host_without_tmux_or_room_for_files_gets_a_shell() {
+    for shell in ["/bin/zsh", "/bin/bash", "/bin/sh"] {
+        if !Path::new(shell).exists() {
+            continue;
+        }
+        let hooked = !shell.ends_with("/sh");
+        let host = Host::new(shell);
+        let no_tmux = persistent_tab_script().replace("command -v tmux", "command -v no-tmux");
+        let mut tab = host.connect(&no_tmux);
+        answers(&mut tab, "echo mar\"\"ker", "marker").expect(shell);
+        if hooked {
+            assert_marked(tab.heard_since(0), shell);
+        }
+        assert_eq!(Host::files(&host.tmp), Vec::<String>::new(), "{shell}");
+
+        for missing in [true, false] {
+            for (place, script) in both_scripts() {
+                let host = Host::new(shell);
+                if missing {
+                    fs::remove_dir(&host.tmp).expect("empty");
+                } else {
+                    fs::set_permissions(&host.tmp, fs::Permissions::from_mode(0o500))
+                        .expect("mode");
+                }
+                let mut tab = host.connect(&script);
+                let what = format!("{shell} {place}, no directory: {missing}");
+                answers(&mut tab, "env > ~/env; echo mar\"\"ker", "marker").expect(&what);
+                let env = fs::read_to_string(host.home().join("env")).expect("environment");
+                assert!(!env.contains(SECRET), "{what}: {env}");
+            }
+        }
+    }
+}
+
+/// The name of the directory for temporary files is the host's, and may hold
+/// what a shell would run.
+#[test]
+fn a_hostile_name_for_temporary_files_is_only_a_name() {
+    for shell in ["/bin/zsh", "/bin/bash"] {
+        if !Path::new(shell).exists() {
+            continue;
+        }
+        for (place, script) in both_scripts() {
+            let host = Host::with_tmp(shell, "a b$(touch pwned)`touch pwned`\"q'\\;touch pwned;#");
+            let mut tab = host.connect(&script);
+            let what = format!("{shell} {place}");
+            answers(&mut tab, "echo mar\"\"ker", "marker").expect(&what);
+            assert_marked(tab.heard_since(0), &what);
+            assert_eq!(Host::files(&host.tmp), Vec::<String>::new(), "{what}");
+            let mut left = Host::files(&host.root);
+            left.extend(Host::files(&host.home()));
+            assert!(
+                left.iter().all(|name| !name.ends_with("/pwned")),
+                "{what}: {left:?}"
+            );
+        }
+    }
+}
+
+/// A second connection to a session that is there is attached to it, and
+/// writes no file: neither the host nor the key is asked for anything.
+#[test]
+fn a_session_that_is_there_is_attached_to_without_a_file() {
+    if !has_tmux() || !Path::new("/bin/zsh").exists() {
+        return;
+    }
+    let host = Host::new("/bin/zsh");
+    let script = persistent_tab_script();
+    let mut first = host.connect(&script);
+    answers(&mut first, "here=one; echo mar\"\"ker", "marker").expect("the first tab");
+    // No room for any.
+    fs::set_permissions(&host.tmp, fs::Permissions::from_mode(0o500)).expect("mode");
+    let mut second = host.connect(&script);
+    answers(&mut second, "echo \"here=$here\"", "here=one").expect("the second tab");
+    let heard = show(second.heard_since(0));
+    assert!(!heard.contains("mktemp"), "{heard}");
+}
+
+/// A system whose own start-up file moves ZDOTDIR: zsh then never reads the
+/// file that takes the key out of the environment, so it must not be there.
+#[test]
+fn a_zsh_that_reads_other_start_up_files_gets_no_key() {
+    let real = Path::new("/bin/zsh");
+    if !real.exists() {
+        return;
+    }
+    let host = Host::new("/bin/zsh");
+    let zsh = host.root.join("zsh");
+    fs::write(
+        &zsh,
+        "#!/bin/sh\nZDOTDIR=$HOME; export ZDOTDIR\nexec /bin/zsh \"$@\"\n",
+    )
+    .expect("a zsh that moves its files");
+    fs::set_permissions(&zsh, fs::Permissions::from_mode(0o755)).expect("mode");
+    let system = host.root.join("zshenv");
+    fs::write(&system, "export ZDOTDIR=$HOME\n").expect("the system's file");
+    let script = ssh_default_wrapper_script();
+    let moved = script.replace(" /etc/zshenv ", &format!(" {} ", system.display()));
+    assert_ne!(script, moved, "the script looks at the system's file");
+    let host = Host { shell: zsh, ..host };
+    let mut tab = host.connect(&moved);
+    answers(&mut tab, "env > ~/env; echo mar\"\"ker", "marker").expect("a shell");
+    let env = fs::read_to_string(host.home().join("env")).expect("environment");
+    assert!(!env.contains("TETHRA_"), "{env}");
+    assert_eq!(Host::files(&host.tmp), Vec::<String>::new());
+}

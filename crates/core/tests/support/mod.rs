@@ -34,8 +34,9 @@ use std::time::{Duration, Instant};
 use platform::{LocalPty, LocalPtySession, PtySize, ShellSpec};
 use platform_desktop::DesktopLocalPty;
 use ssh_client_core::terminal::{
-    BASH_INTEGRATION, HookShell, ZSH_INTEGRATION, local_shell_plan, ssh_default_wrapper_command,
-    ssh_persistent_plain_command, ssh_persistent_wrapper_command,
+    BASH_INTEGRATION, HookShell, KeyCutter, MarkKey, ShellMark, ShellMarkParser, ZSH_INTEGRATION,
+    local_shell_plan, ssh_default_wrapper_script, ssh_persistent_plain_script,
+    ssh_persistent_wrapper_script, stage0_encode,
 };
 
 /// Terminal size of every lab.
@@ -233,6 +234,9 @@ pub struct Setup {
     /// app tells it they have a name that no tmux knows. Only for a tab on a
     /// host that starts its server.
     pub unknown_options: &'static [&'static str],
+    /// The secret the app gives the session, as 64 hex digits. Empty for a
+    /// session without one; any other text for what must not pass as one.
+    pub secret: &'static str,
 }
 
 impl Setup {
@@ -246,6 +250,7 @@ impl Setup {
             rc: "",
             lang: Some(utf8_locale()),
             unknown_options: &[],
+            secret: "",
         }
     }
 
@@ -396,6 +401,8 @@ impl Turn {
         self.mark("133;D")?
             .body
             .strip_prefix("133;D;")?
+            .split(';')
+            .next()?
             .parse()
             .ok()
     }
@@ -473,7 +480,7 @@ pub struct Terminal {
 
 impl Terminal {
     /// Run `command` on a new pty, with `env` as its whole environment.
-    fn open(env: &[(&str, String)], command: Vec<String>, cwd: &Path) -> Terminal {
+    pub fn open(env: &[(&str, String)], command: Vec<String>, cwd: &Path) -> Terminal {
         let mut args = vec!["-i".to_owned()];
         args.extend(env.iter().map(|(key, value)| format!("{key}={value}")));
         args.extend(command);
@@ -511,6 +518,11 @@ impl Terminal {
     /// What has been received from `from` on.
     pub fn heard_since(&self, from: usize) -> &[u8] {
         &self.seen[from..]
+    }
+
+    /// Types at whatever runs on this terminal.
+    pub fn type_keys(&mut self, keys: &[u8]) {
+        self.session.write(keys).expect("write to the pty");
     }
 
     /// Everything that arrives during `time`, and what had arrived unread
@@ -592,6 +604,7 @@ impl Lab {
             rc,
             lang,
             unknown_options,
+            secret,
         } = setup;
         assert!(
             earlier.is_none() || (place == Place::Tmux && matches!(tab, Tab::Ssh | Tab::SshPlain)),
@@ -683,7 +696,9 @@ impl Lab {
                     let content = if is_hook { hook } else { content };
                     fs::write(start_up.join(name), content).expect("start-up file");
                 }
-                let variables = plan.env.into_iter();
+                let secret =
+                    (!secret.is_empty()).then(|| ("TETHRA_MARK_KEY".to_owned(), secret.to_owned()));
+                let variables = plan.env.into_iter().chain(secret);
                 local_start.extend(variables.map(|(name, value)| format!("{name}={value}")));
                 local_start.push(program.clone());
                 local_start.extend(plan.args);
@@ -702,26 +717,22 @@ impl Lab {
                 command
             }
             Tab::Ssh | Tab::SshPlain => {
-                let rc_file = match (shell, tab) {
-                    // The wrapper reads both files of bash. Without it tmux
-                    // starts a login shell.
-                    (Shell::Bash, Tab::Ssh) => ".bashrc",
-                    _ => shell.login_rc_file(),
-                };
-                fs::write(home.join(rc_file), &user_rc).expect("user rc");
+                fs::write(home.join(shell.login_rc_file()), &user_rc).expect("user rc");
                 env.push(("SHELL", program.clone()));
                 // The command and the shells it starts make temporary files:
                 // those stay in the lab too.
                 env.push(("TMPDIR", root.display().to_string()));
                 env.push(("TMPPREFIX", root.join("zsh").display().to_string()));
-                let wrapper = match (tab, place) {
-                    (Tab::SshPlain, Place::Tmux) => plain_tab_command(),
+                let script = match (tab, place) {
+                    (Tab::SshPlain, Place::Tmux) => plain_tab_script(),
                     (Tab::SshPlain, Place::Direct) => {
                         panic!("without tmux and without hooks a host gets no command")
                     }
-                    (_, Place::Direct) => ssh_default_wrapper_command(),
-                    (_, Place::Tmux) => on_an_older_tmux(persistent_tab_command(), unknown_options),
+                    (_, Place::Direct) => ssh_default_wrapper_script(),
+                    (_, Place::Tmux) => on_an_older_tmux(persistent_tab_script(), unknown_options),
                 };
+                // The line the app sends, with the secret where it belongs.
+                let wrapper = stage0_encode(&script).replace("__TETHRA_MARK_KEY__", secret);
                 // sshd hands the command to the user's login shell.
                 vec![program.clone(), "-c".to_owned(), wrapper]
             }
@@ -740,7 +751,7 @@ impl Lab {
                 _dir: dir,
                 _serial: serial,
             };
-            if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PATIENCE) {
+            if let Err(problem) = lab.first_prompt() {
                 panic!("{} never reached its first prompt: {problem}", shell.name());
             }
             return Some(lab);
@@ -779,7 +790,7 @@ impl Lab {
                     }
                     Shell::Bash => {
                         let rc = format!(
-                            "{}\n[ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"\ntype __tethra_hook >/dev/null 2>&1 && __tethra_hook\n",
+                            "{}\n[ -f \"$HOME/.bash_profile\" ] && . \"$HOME/.bash_profile\"\ntype __tethra_hook >/dev/null 2>&1 && __tethra_hook\n",
                             Hooks::V0_5_1.bash
                         );
                         let rcfile = old.join("bashrc");
@@ -875,12 +886,26 @@ impl Lab {
                 }
             }
             Earlier::Project | Earlier::Plain => {
-                if let Err(problem) = lab.wait_for_prompt(0, Instant::now(), PATIENCE) {
+                if let Err(problem) = lab.first_prompt() {
                     panic!("{} never reached its first prompt: {problem}", shell.name());
                 }
             }
         }
         Some(lab)
+    }
+
+    /// Wait for the prompt the shell of the tab starts with. tmux starts a
+    /// shell before it has its client ready, and drops what the shell sends
+    /// through it until then: a shell without the hooks can be fast enough to
+    /// lose its mark. It is at its prompt all the same, and repeats it.
+    fn first_prompt(&mut self) -> Result<Turn, String> {
+        const FAST: Duration = Duration::from_secs(5);
+        let first = self.wait_for_prompt(0, Instant::now(), FAST);
+        if first.is_ok() || self.place == Place::Direct || !self.pane_shows_prompt() {
+            return first.or_else(|_| self.wait_for_prompt(0, Instant::now(), PATIENCE));
+        }
+        let from = self.type_keys(b"\r");
+        self.wait_for_prompt(from, Instant::now(), PATIENCE)
     }
 
     /// The lab's HOME, which is also the directory the shell starts in.
@@ -960,8 +985,9 @@ impl Lab {
     /// Collect output until a prompt mark that starts at or after `from` has
     /// arrived and the prompt has been drawn. `limit` counts from `started`.
     ///
-    /// Drawn means: on the pty itself, the prompt text follows the mark in
-    /// the stream. Inside tmux the client's stream proves nothing (tmux
+    /// Drawn means, on the pty itself: the mark that ends the prompt has come,
+    /// from a hook that sends one there, and from any other the prompt text
+    /// behind the first mark in the stream. Inside tmux the client's stream proves nothing (tmux
     /// forwards a mark at once and repaints text when it likes), so the pane
     /// is asked instead, every few milliseconds, whether the cursor sits
     /// right behind the prompt text.
@@ -979,7 +1005,14 @@ impl Lab {
             let marks = scan_marks(&seen[from..]);
             if let Some(mark) = marks.iter().find(|mark| mark.is("133;A")) {
                 let prompt_after = *prompt_after.get_or_insert(started.elapsed());
+                // A hook that says its version ends the prompt with a mark.
+                let ends = marks
+                    .iter()
+                    .find(|end| end.start >= mark.end && end.is("133;B"));
+                let says_so = mark.body.contains(";v=");
                 let end = match self.place {
+                    _ if says_so && ends.is_none() => None,
+                    Place::Direct if says_so => ends.map(|end| end.end),
                     Place::Direct => find(&seen[from + mark.end..], prompt)
                         .map(|at| mark.end + at + prompt.len()),
                     Place::Tmux => self.pane_shows_prompt().then(|| seen.len() - from),
@@ -1277,17 +1310,17 @@ impl Drop for Lab {
     }
 }
 
-/// The command the app sends to a host for a persistent tab, taken from the
+/// The script the app sends to a host for a persistent tab, taken from the
 /// app itself so the lab cannot drift from what ships. Two things differ:
 /// every tmux call names the lab's socket, and the configuration it writes
 /// for a new server has the lab's one line.
-fn persistent_tab_command() -> String {
-    in_the_lab(&ssh_persistent_wrapper_command(TMUX_SESSION))
+pub fn persistent_tab_script() -> String {
+    in_the_lab(&ssh_persistent_wrapper_script(TMUX_SESSION))
 }
 
 /// The same for a host whose shell integration is switched off.
-fn plain_tab_command() -> String {
-    in_the_lab(&ssh_persistent_plain_command(TMUX_SESSION))
+fn plain_tab_script() -> String {
+    in_the_lab(&ssh_persistent_plain_script(TMUX_SESSION))
 }
 
 /// The command as a tmux gets it that does not know `options`. Such a tmux
@@ -1316,7 +1349,7 @@ fn in_the_lab(command: &str) -> String {
 
 /// The tmux configuration that command gives a new server.
 fn persistent_tab_tmux_conf() -> String {
-    let command = on_lab_socket(&ssh_persistent_wrapper_command(TMUX_SESSION));
+    let command = on_lab_socket(&ssh_persistent_wrapper_script(TMUX_SESSION));
     let (start, end) = tmux_conf_span(&command);
     command[start..end].to_owned()
 }
@@ -1492,6 +1525,36 @@ pub fn scan_marks(bytes: &[u8]) -> Vec<Mark> {
     marks
 }
 
+/// What the app makes of a session's output: its marks, read by the parser
+/// the app uses. `key` is the 32 digits of a session that has one. The bytes
+/// go in as a terminal hands them over, in pieces, and the piece must not
+/// matter.
+pub fn read_marks(bytes: &[u8], key: &str) -> Vec<ShellMark> {
+    let read = |pieces: usize| {
+        let mut parser = ShellMarkParser::with_key(MarkKey::from_hex(key));
+        let marks: Vec<ShellMark> = bytes
+            .chunks(pieces)
+            .flat_map(|piece| parser.push(piece))
+            .collect();
+        assert_eq!(parser.is_verified(), !key.is_empty(), "the session's key");
+        marks
+    };
+    let marks = read(4096);
+    assert_eq!(read(7), marks, "the same marks from smaller pieces");
+    if let Some(key) = MarkKey::from_hex(key) {
+        // What the app hands on to a screen has no key in it.
+        let mut cutter = KeyCutter::new(&key);
+        let mut shown = Vec::new();
+        cutter.push(bytes, |piece| shown.extend_from_slice(piece));
+        let signed = format!(";k={}", key.expose());
+        assert!(
+            find(&shown, signed.as_bytes()).is_none(),
+            "the key is shown"
+        );
+    }
+    marks
+}
+
 /// What a hook may write before a prompt besides marks.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ResetRules {
@@ -1504,8 +1567,8 @@ pub struct ResetRules {
 /// Check that the bytes a hook wrote before a prompt cannot move the cursor
 /// or erase anything: outside OSC and DCS strings they may only reset modes.
 ///
-/// Allowed: SGR reset, show cursor, the mouse and focus reporting modes off,
-/// the two keyboard protocol resets, synchronized output off, the triple
+/// Allowed: SGR reset, show cursor, the mouse and focus reporting modes and
+/// bracketed paste off, the two keyboard protocol resets, synchronized output off, the triple
 /// save cursor / reset scroll region / restore cursor, and the erase of
 /// [`ResetRules`]. Everything else is an error that names the first
 /// offender: a carriage return, any other cursor movement or erase, leaving
@@ -1514,9 +1577,9 @@ pub struct ResetRules {
 /// zsh prints its end-of-line mark and returns the carriage itself before it
 /// runs any hook; those bytes are zsh's, so they are skipped first.
 pub fn check_prompt_reset(shell: Shell, bytes: &[u8], rules: ResetRules) -> Result<(), String> {
-    const MODE_RESETS: [&[u8]; 11] = [
+    const MODE_RESETS: [&[u8]; 12] = [
         b"[0m", b"[?25h", b"[?1000l", b"[?1002l", b"[?1003l", b"[?1006l", b"[?1015l", b"[?1004l",
-        b"[>4m", b"[<u", b"[?2026l",
+        b"[?2004l", b"[>4m", b"[<u", b"[?2026l",
     ];
     let bytes = match shell {
         Shell::Zsh => skip_zsh_end_of_line_mark(bytes),

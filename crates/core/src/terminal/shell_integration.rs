@@ -3,253 +3,16 @@
 //! Scripts are pure data. Local temp-file wrapping lives in the desktop shell
 //! (platform APIs are forbidden in `core`).
 
-/// Bash script sourced before an interactive bash session.
-/// Emits OSC 133 A/B/C/D and OSC 7 cwd. Harmless if the outer terminal
-/// ignores the sequences.
-pub const BASH_INTEGRATION: &str = r#"
-# Tethra shell integration (bash) — OSC 133 + OSC 7
-export COLORTERM="${COLORTERM:-truecolor}"
-__tethra_has_cmd=0
-# Whether this shell runs in the pane TMUX_PANE names. The variables do not
-# say so: an app started from a tmux pane hands them to every shell it starts,
-# each on a terminal of its own. tmux is asked for the pane's terminal, once;
-# where it cannot be asked, the variables are believed.
-__tethra_in_pane() {
-  [ -n "${TMUX:-}" ] || return 1
-  if [ "${__tethra_asked:-}" != "$TMUX ${TMUX_PANE:-}" ]; then
-    __tethra_asked="$TMUX ${TMUX_PANE:-}"
-    __tethra_pane=1
-    __tethra_tty=$(command tty 2>/dev/null) || __tethra_tty=
-    if [ -n "$__tethra_tty" ] && type -P tmux >/dev/null &&
-      [ "$(command tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_tty}' 2>/dev/null)" != "$__tethra_tty" ]; then
-      __tethra_pane=0
-    fi
-  fi
-  [ "$__tethra_pane" = 1 ]
-}
-# In a pane, wrap OSC in the passthrough envelope so marks reach the outer
-# terminal (needs tmux allow-passthrough on — our conf sets it). Anywhere
-# else nothing would take the envelope off.
-__tethra_osc() {
-  if __tethra_in_pane; then
-    printf '\033Ptmux;\033\033]%s\007\033\\' "$1"
-  else
-    printf '\033]%s\007' "$1"
-  fi
-}
-# Batch multiple OSCs into one tmux passthrough envelope so tmux only emits
-# a single tty_reset() instead of homing the cursor between 133;D and 133;A.
-__tethra_osc_batch() {
-  local _item
-  if __tethra_in_pane; then
-    printf '\033Ptmux;'
-    for _item in "$@"; do
-      printf '\033\033]%s\007' "$_item"
-    done
-    printf '\033\\'
-  else
-    for _item in "$@"; do
-      printf '\033]%s\007' "$_item"
-    done
-  fi
-}
-__tethra_at_prompt=0
-__tethra_ready=0
-__tethra_preexec() {
-  # bash fires DEBUG for EVERY simple command — including our own precmd,
-  # other PROMPT_COMMAND parts, completion, and shell startup. Only the
-  # FIRST command of a line the user actually ran may emit 133;C; anything
-  # else produces phantom blocks and flickering covers.
-  [ "$__tethra_ready" = 1 ] || return 0
-  [ -n "${COMP_LINE:-}" ] && return 0
-  [ "$__tethra_at_prompt" = 1 ] || return 0
-  case "$BASH_COMMAND" in
-    __tethra_precmd*) return 0 ;;
-  esac
-  case ";${__tethra_prompt_chain:-};" in
-    *";${BASH_COMMAND};"*) return 0 ;;
-  esac
-  __tethra_at_prompt=0
-  __tethra_has_cmd=1
-  __tethra_osc '133;C'
-}
-__tethra_precmd() {
-  local __ec=$?
-  local -a _oscs=()
-  if [ "$__tethra_has_cmd" -eq 1 ]; then
-    # A program can exit with modes left on: mouse and focus reporting, a
-    # keyboard protocol, a hidden cursor, a colour. Only modes are reset
-    # here. Nothing moves the cursor and nothing is erased, because the
-    # shell cannot know what is on the screen around its prompt.
-    local _r=$'\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u'
-    if __tethra_in_pane; then
-      # Only tmux knows whether the pane is in the alternate screen: leave it
-      # when tmux says so, and says that the pane is this shell's terminal. A
-      # terminal told to leave an alternate screen it is not in puts the
-      # cursor back on an old position. tmux then redraws, and drops the marks
-      # sent below unless a second round trip lets it finish first.
-      if [ "$(command tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_tty} #{alternate_on}' 2>/dev/null)" = "$__tethra_tty 1" ]; then
-        printf '\033[?1049l'
-        command tmux display-message -p -t "${TMUX_PANE:-}" '' >/dev/null 2>&1
-      fi
-    else
-      # Outside tmux the terminal leaves a stuck alternate screen itself when
-      # the prompt arrives. Synchronized output off belongs here only: inside
-      # tmux it makes tmux drop the marks that follow.
-      _r+=$'\033[?2026l'
-    fi
-    # readline never clears below its prompt. After a command that died from
-    # a signal, and only then, erase from the cursor down: a program killed
-    # while drawing leaves rows there that later output would land in.
-    [ "$__ec" -gt 128 ] && _r+=$'\033[J'
-    # Scroll region reset, with the cursor saved around it.
-    printf '%s\0337\033[r\0338' "$_r"
-    _oscs+=("133;D;${__ec}")
-    __tethra_has_cmd=0
-  fi
-  local _host="${HOSTNAME:-}"
-  _oscs+=("133;A" "133;B" "7;file://${_host}${PWD}")
-  local _branch
-  _branch=$(command -v git >/dev/null 2>&1 && git branch --show-current 2>/dev/null)
-  if [ -n "$_branch" ]; then
-    _oscs+=("133;G;${_branch}")
-  fi
-  __tethra_osc_batch "${_oscs[@]}"
-  __tethra_at_prompt=1
-  __tethra_ready=1
-}
-# Idempotent hook install — callable again after user rc files run, in case
-# one of them replaced PROMPT_COMMAND or the DEBUG trap.
-__tethra_hook() {
-  case ";${PROMPT_COMMAND:-};" in
-    *";__tethra_precmd;"*) ;;
-    *)
-      __tethra_prompt_chain="${PROMPT_COMMAND:-}"
-      PROMPT_COMMAND="__tethra_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-      ;;
-  esac
-  trap '__tethra_preexec' DEBUG
-}
-if [ -z "${TETHRA_SHELL_INTEGRATION:-}" ]; then
-  export TETHRA_SHELL_INTEGRATION=1
-  __tethra_hook
-  # Warp-style Tab: cycle candidates inline (zsh menu-select feel) instead of
-  # bash's default bell + reprint-the-list-on-every-press.
-  if [ -n "${BASH_VERSION:-}" ]; then
-    bind 'set show-all-if-ambiguous on' 2>/dev/null
-    bind 'set menu-complete-display-prefix on' 2>/dev/null
-    bind '"\t": menu-complete' 2>/dev/null
-    bind '"\e[Z": menu-complete-backward' 2>/dev/null
-    # Match the local zsh feel: colored candidate lists (dirs/types) and a
-    # colored completion prefix. Readline has no moving highlight bar.
-    bind 'set colored-stats on' 2>/dev/null
-    bind 'set colored-completion-prefix on' 2>/dev/null
-    bind 'set visible-stats on' 2>/dev/null
-  fi
-  # No initial __tethra_prompt_start: PROMPT_COMMAND runs before the first
-  # prompt already — an extra call here double-emits A/B.
-fi
-"#;
+use super::shell_startup::{BASH_BOOTSTRAP_RCFILE, ZSH_BOOTSTRAP_ZSHENV};
 
-/// Zsh script sourced before an interactive zsh session.
-pub const ZSH_INTEGRATION: &str = r#"
-# Tethra shell integration (zsh) — OSC 133 + OSC 7
-export COLORTERM="${COLORTERM:-truecolor}"
-typeset -g __tethra_has_cmd=0
-# Whether this shell runs in the pane TMUX_PANE names. The variables do not
-# say so: an app started from a tmux pane hands them to every shell it starts,
-# each on a terminal of its own. tmux is asked for the pane's terminal, once;
-# where it cannot be asked, the variables are believed.
-__tethra_in_pane() {
-  [[ -n ${TMUX-} ]] || return 1
-  if [[ ${__tethra_asked-} != "$TMUX ${TMUX_PANE-}" ]]; then
-    typeset -g __tethra_asked="$TMUX ${TMUX_PANE-}" __tethra_pane=1
-    if [[ -n ${TTY-} ]] && whence -p tmux >/dev/null &&
-      [[ $(command tmux display-message -p -t "${TMUX_PANE-}" '#{pane_tty}' 2>/dev/null) != "$TTY" ]]; then
-      __tethra_pane=0
-    fi
-  fi
-  [[ $__tethra_pane == 1 ]]
-}
-# In a pane, wrap OSC in the passthrough envelope; anywhere else nothing
-# would take it off.
-__tethra_osc() {
-  if __tethra_in_pane; then
-    printf '\033Ptmux;\033\033]%s\007\033\\' "$1"
-  else
-    printf '\033]%s\007' "$1"
-  fi
-}
-__tethra_osc_batch() {
-  local _item
-  if __tethra_in_pane; then
-    printf '\033Ptmux;'
-    for _item in "$@"; do
-      printf '\033\033]%s\007' "$_item"
-    done
-    printf '\033\\'
-  else
-    for _item in "$@"; do
-      printf '\033]%s\007' "$_item"
-    done
-  fi
-}
-__tethra_preexec() {
-  __tethra_has_cmd=1
-  __tethra_osc '133;C'
-}
-__tethra_precmd() {
-  local __ec=$?
-  local -a _oscs
-  _oscs=()
-  if (( __tethra_has_cmd )); then
-    # A program can exit with modes left on: mouse and focus reporting, a
-    # keyboard protocol, a hidden cursor, a colour. Only modes are reset
-    # here. Nothing moves the cursor and nothing is erased, because the
-    # shell cannot know what is on the screen around its prompt (zsh clears
-    # below its prompt by itself).
-    local _r=$'\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u'
-    if __tethra_in_pane; then
-      # Only tmux knows whether the pane is in the alternate screen: leave it
-      # when tmux says so, and says that the pane is this shell's terminal. A
-      # terminal told to leave an alternate screen it is not in puts the
-      # cursor back on an old position. tmux then redraws, and drops the marks
-      # sent below unless a second round trip lets it finish first.
-      if [[ $(command tmux display-message -p -t "${TMUX_PANE-}" '#{pane_tty} #{alternate_on}' 2>/dev/null) == "${TTY-} 1" ]]; then
-        printf '\033[?1049l'
-        command tmux display-message -p -t "${TMUX_PANE-}" '' >/dev/null 2>&1
-      fi
-    else
-      # Outside tmux the terminal leaves a stuck alternate screen itself when
-      # the prompt arrives. Synchronized output off belongs here only: inside
-      # tmux it makes tmux drop the marks that follow.
-      _r+=$'\033[?2026l'
-    fi
-    # Scroll region reset, with the cursor saved around it. Restoring the
-    # cursor drops a pending wrap: a prompt drawn right behind a line that
-    # fills its row would then land on the line's last cell. zsh draws its
-    # prompt from column 0 when prompt_cr is on, so only then is it safe.
-    [[ -o prompt_cr ]] && _r+=$'\0337\033[r\0338'
-    printf '%s' "$_r"
-    _oscs+=("133;D;${__ec}")
-    __tethra_has_cmd=0
-  fi
-  _oscs+=("133;A" "133;B" "7;file://${HOST:-}${PWD}")
-  local _branch
-  _branch=$(command -v git >/dev/null 2>&1 && git branch --show-current 2>/dev/null)
-  if [[ -n "$_branch" ]]; then
-    _oscs+=("133;G;${_branch}")
-  fi
-  __tethra_osc_batch "${_oscs[@]}"
-}
-if [[ -z "${TETHRA_SHELL_INTEGRATION:-}" ]]; then
-  export TETHRA_SHELL_INTEGRATION=1
-  autoload -Uz add-zsh-hook 2>/dev/null || true
-  add-zsh-hook precmd __tethra_precmd 2>/dev/null || precmd_functions+=(__tethra_precmd)
-  add-zsh-hook preexec __tethra_preexec 2>/dev/null || preexec_functions+=(__tethra_preexec)
-  # No initial __tethra_prompt_start: precmd runs before the first prompt.
-fi
-"#;
+/// The hook for bash: OSC 133 marks for prompts and commands, OSC 7 for the
+/// directory. Harmless if the outer terminal ignores the sequences. The file
+/// says what it sends and what it expects; a start-up file of the app's
+/// sources it (see `shell_startup`).
+pub const BASH_INTEGRATION: &str = include_str!("hooks/tethra.bash");
+
+/// The hook for zsh.
+pub const ZSH_INTEGRATION: &str = include_str!("hooks/tethra.zsh");
 
 /// Prepend common user tool paths (Homebrew, etc.) so non-login SSH sessions
 /// still find `brew` / `tmux` / CLIs the way Terminal.app does.
@@ -262,84 +25,145 @@ export PATH
 unset _tethra_p
 "#;
 
-/// Build a remote `exec` command that installs integration and starts the
-/// user's login shell (`$SHELL`), not a hardcoded bash.
-///
-/// Detects zsh vs bash from `$SHELL` / passwd; unknown shells get COLORTERM
-/// only and `exec` the real shell so we never force `bash-3.2` on macOS. `sh`
-/// is one of those, whatever it is on the host: dash ends at once when it is
-/// started with `--rcfile`, and bash under that name does not read the file.
-///
-/// Important: when we set a temporary `ZDOTDIR` for integration, we must still
-/// source the user's real `~/.zprofile` / `~/.zshrc` (Homebrew's `brew shellenv`
-/// almost always lives in `.zprofile` on macOS).
-pub fn ssh_default_wrapper_command() -> String {
-    let bash_b64 = base64_encode(BASH_INTEGRATION.as_bytes());
-    let zsh_b64 = base64_encode(ZSH_INTEGRATION.as_bytes());
-    format!(
-        r#"export COLORTERM="${{COLORTERM:-truecolor}}"
-{path_bootstrap}
-_shell="${{SHELL:-}}"
+/// What stands in a text for a host where the 64 digits of a session's secret
+/// go, always between single quotes. Whoever runs the text replaces every
+/// occurrence, with nothing when the session has no key.
+const MARK_KEY_PLACEHOLDER: &str = "__TETHRA_MARK_KEY__";
+
+/// A hook or start-up file as it travels to a host: without its comments. No
+/// line of those files is inside a string that goes over several lines and
+/// starts with `#`, and a test compares what the shells make of both.
+fn without_comments(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            let words = line.trim_start();
+            !words.is_empty() && !words.starts_with('#')
+        })
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
+/// `sh` lines that find the login shell of the account, in `_shell`.
+const FIND_LOGIN_SHELL: &str = r#"_shell="${SHELL:-}"
 if [ -z "$_shell" ] && command -v getent >/dev/null 2>&1; then
   _shell=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)
 fi
 if [ -z "$_shell" ] && [ -x /usr/bin/dscl ]; then
-  _shell=$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{{print $2}}')
+  _shell=$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{print $2}')
 fi
-_shell="${{_shell:-/bin/bash}}"
-_base=$(basename "$_shell")
-case "$_base" in
+_shell="${_shell:-/bin/sh}"
+"#;
+
+/// The `sh` script that starts the account's login shell on a host, with its
+/// hook when it is zsh or bash. Any other shell starts as it is: a working
+/// terminal without marks. `sh` is one of those, whatever it is on the host:
+/// dash ends at once when it is started with `--rcfile`, and bash under that
+/// name does not read the file. A host with no room for the files gets its
+/// shell without the hook.
+///
+/// The hook and the start-up file are the ones of a local tab, in a directory
+/// of the shell's own, which the start-up file removes. The key goes into the
+/// environment in the last step, for a shell that takes it out again.
+pub fn ssh_default_wrapper_script() -> String {
+    format!(
+        r#"export COLORTERM="${{COLORTERM:-truecolor}}"
+# Inside tmux the variable says tmux, which programs there go by.
+[ -n "${{TMUX:-}}" ] || {{ TERM_PROGRAM=Tethra; export TERM_PROGRAM; }}
+{path_bootstrap}{find_login_shell}case "${{_shell##*/}}" in
   zsh)
-    _td=$(mktemp -d "${{TMPDIR:-/tmp}}/tethra-si.XXXXXX") || exit 1
-    _user_zdot="${{ZDOTDIR:-$HOME}}"
-    if command -v base64 >/dev/null 2>&1; then
-      echo '{zsh_b64}' | base64 -d > "$_td/.tethra_si"
-    else
-      printf '%s' '{zsh_escaped}' > "$_td/.tethra_si"
+    _td=$(mktemp -d "${{TMPDIR:-/tmp}}/tethra-si.XXXXXX") || exec "$_shell" -l -i
+    # Where the system's own file moves ZDOTDIR, zsh would not read the file
+    # below, and would keep the variables that file takes away.
+    if grep -q '^[^#]*ZDOTDIR' /etc/zshenv /etc/zsh/zshenv 2>/dev/null &&
+      [ "$(ZDOTDIR="$_td" "$_shell" -c 'printf "\n%s" "$ZDOTDIR"' 2>/dev/null | tail -n 1)" != "$_td" ]; then
+      rmdir -- "$_td"
+      exec "$_shell" -l -i
     fi
-    # Login files: Homebrew PATH usually lives in ~/.zprofile, not ~/.zshrc.
-    {{
-      printf '%s\n' '[ -f "'"$_user_zdot"'/.zprofile" ] && source "'"$_user_zdot"'/.zprofile"'
-      printf '%s\n' '[ -f "'"$_user_zdot"'/.zlogin" ] && source "'"$_user_zdot"'/.zlogin"'
-    }} > "$_td/.zprofile"
-    {{
-      printf '%s\n' 'source "'"$_td"'/.tethra_si"'
-      printf '%s\n' '[ -f "'"$_user_zdot"'/.zshrc" ] && source "'"$_user_zdot"'/.zshrc"'
-    }} > "$_td/.zshrc"
-    export ZDOTDIR="$_td"
+    cat > "$_td/tethra.zsh" <<'TETHRA_EOF_HOOK' &&
+{zsh_hook}TETHRA_EOF_HOOK
+    cat > "$_td/.zshenv" <<'TETHRA_EOF_START' || {{ rm -rf -- "$_td"; exec "$_shell" -l -i; }}
+{zsh_start}TETHRA_EOF_START
+    if [ -n "${{ZDOTDIR+set}}" ]; then
+      TETHRA_USER_ZDOTDIR="$ZDOTDIR"
+      export TETHRA_USER_ZDOTDIR
+    fi
+    ZDOTDIR="$_td" TETHRA_ZSH_HOOK="$_td/tethra.zsh" TETHRA_HOOK_RM=1
+    TETHRA_MARK_KEY='{key}'
+    export ZDOTDIR TETHRA_ZSH_HOOK TETHRA_HOOK_RM TETHRA_MARK_KEY
     exec "$_shell" -l -i
     ;;
   bash)
-    _t=$(mktemp "${{TMPDIR:-/tmp}}/tethra-si.XXXXXX") || exit 1
-    if command -v base64 >/dev/null 2>&1; then
-      echo '{bash_b64}' | base64 -d > "$_t"
-    else
-      printf '%s' '{bash_escaped}' > "$_t"
-    fi
-    # Login-style profiles first (PATH), then interactive rc.
-    if [ -f "$HOME/.bash_profile" ]; then
-      printf '\n[ -f "$HOME/.bash_profile" ] && . "$HOME/.bash_profile"\n' >> "$_t"
-    elif [ -f "$HOME/.profile" ]; then
-      printf '\n[ -f "$HOME/.profile" ] && . "$HOME/.profile"\n' >> "$_t"
-    fi
-    if [ -f "$HOME/.bashrc" ]; then
-      printf '\n[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"\n' >> "$_t"
-    fi
-    # A user rc file may have replaced PROMPT_COMMAND or the DEBUG trap —
-    # re-install our hooks last (idempotent).
-    printf '\ntype __tethra_hook >/dev/null 2>&1 && __tethra_hook\n' >> "$_t"
-    exec "$_shell" --rcfile "$_t" -i
+    _td=$(mktemp -d "${{TMPDIR:-/tmp}}/tethra-si.XXXXXX") || exec "$_shell" -l -i
+    cat > "$_td/tethra.bash" <<'TETHRA_EOF_HOOK' &&
+{bash_hook}TETHRA_EOF_HOOK
+    cat > "$_td/bashrc" <<'TETHRA_EOF_START' || {{ rm -rf -- "$_td"; exec "$_shell" -l -i; }}
+{bash_start}TETHRA_EOF_START
+    TETHRA_BASH_HOOK="$_td/tethra.bash" TETHRA_BASH_LOGIN=1 TETHRA_HOOK_RM=1
+    TETHRA_MARK_KEY='{key}'
+    export TETHRA_BASH_HOOK TETHRA_BASH_LOGIN TETHRA_HOOK_RM TETHRA_MARK_KEY
+    exec "$_shell" --rcfile "$_td/bashrc" -i
     ;;
-  *)
-    exec "$_shell" -l -i
-    ;;
-esac"#,
-        path_bootstrap = PATH_BOOTSTRAP.trim(),
-        zsh_b64 = zsh_b64,
-        zsh_escaped = shell_single_quote_escape(ZSH_INTEGRATION),
-        bash_b64 = bash_b64,
-        bash_escaped = shell_single_quote_escape(BASH_INTEGRATION),
+  csh|tcsh) exec "$_shell" -l ;;
+  sh|dash|ash|ksh|ksh93|mksh|fish|nu|xonsh) exec "$_shell" -l -i ;;
+  *) exec "$_shell" ;;
+esac
+"#,
+        path_bootstrap = PATH_BOOTSTRAP.trim_start(),
+        find_login_shell = FIND_LOGIN_SHELL,
+        zsh_hook = without_comments(ZSH_INTEGRATION),
+        zsh_start = without_comments(ZSH_BOOTSTRAP_ZSHENV),
+        bash_hook = without_comments(BASH_INTEGRATION),
+        bash_start = without_comments(BASH_BOOTSTRAP_RCFILE),
+        key = MARK_KEY_PLACEHOLDER,
     )
+}
+
+/// Longest word of [`stage0_encode`], in bytes: csh takes words of 1024.
+const STAGE0_WORD: usize = 900;
+
+/// One command line that runs the `sh` script `script`, for `sshd` to hand to
+/// the account's login shell, whichever that is.
+///
+/// The script travels as the format of a `printf`, which `sh` evaluates:
+/// printable ASCII as it is, everything else and the four characters that mean
+/// something on the way (`'` to every shell, `!` to csh, `\` and `%` to
+/// printf) as an octal escape. So the line is made of plain words in single
+/// quotes, and csh, tcsh and fish read it like every POSIX shell. No word is
+/// cut inside an escape or inside [`MARK_KEY_PLACEHOLDER`].
+pub fn stage0_encode(script: &str) -> String {
+    let mut line = String::from(r#"exec sh -c 'IFS=; eval "$(printf "$*")"' tethra"#);
+    let mut word = String::new();
+    let mut rest = script;
+    while !rest.is_empty() {
+        let piece = if rest.starts_with(MARK_KEY_PLACEHOLDER) {
+            MARK_KEY_PLACEHOLDER.len()
+        } else {
+            rest.chars().next().map_or(1, char::len_utf8)
+        };
+        let (now, later) = rest.split_at(piece);
+        let encoded: String = now
+            .bytes()
+            .map(|byte| match byte {
+                b'\'' | b'!' | b'\\' | b'%' => format!("\\{byte:03o}"),
+                b' '..=b'~' => char::from(byte).to_string(),
+                _ => format!("\\{byte:03o}"),
+            })
+            .collect();
+        if word.len() + encoded.len() > STAGE0_WORD {
+            line.push_str(&format!(" '{word}'"));
+            word.clear();
+        }
+        word.push_str(&encoded);
+        rest = later;
+    }
+    line.push_str(&format!(" '{word}'"));
+    line
+}
+
+/// [`ssh_default_wrapper_script`] as the command for a host. The key's
+/// placeholder is in it.
+pub fn ssh_default_wrapper_command() -> String {
+    stage0_encode(&ssh_default_wrapper_script())
 }
 
 /// Integration generation stamped on every tmux session we create (from
@@ -596,38 +420,22 @@ fn tmux_attach_lines() -> Vec<String> {
     lines
 }
 
-/// Persistent variant: run the default wrapper INSIDE a named tmux session
-/// (`tmux -L tethra new-session -A`), so the shell — and everything running
-/// in it — survives app restarts and disconnects. Falls back to the plain
-/// wrapper when tmux is missing. Shell integration still applies because the
-/// tmux session's initial command is the wrapper itself.
-pub fn ssh_persistent_wrapper_command(mux_session: &str) -> String {
-    let inner = ssh_default_wrapper_command();
-    let inner_b64 = base64_encode(inner.as_bytes());
-    let inner_escaped = shell_single_quote_escape(&inner);
+/// The `sh` script of a persistent tab: [`ssh_default_wrapper_script`] inside
+/// a named tmux session (`tmux -L tethra new-session -A`), so the shell, and
+/// everything running in it, survives app restarts and disconnects. A session
+/// that is there is attached to, and nothing is written. Without tmux, or when
+/// tmux refuses to start (it does so when somebody else made the directory for
+/// its socket), the tab is that shell alone.
+///
+/// The server keeps the environment of the script that starts it for as long
+/// as it lives, for every pane to read. So no secret may be exported in here:
+/// the key is in the file that the first process of the session runs and
+/// removes.
+pub fn ssh_persistent_wrapper_script(mux_session: &str) -> String {
     format!(
-        r#"{path_bootstrap}
-_tw=$(mktemp "${{TMPDIR:-/tmp}}/tethra-wrap.XXXXXX") || exit 1
-if command -v base64 >/dev/null 2>&1; then
-  echo '{inner_b64}' | base64 -d > "$_tw"
-else
-  printf '%s' '{inner_escaped}' > "$_tw"
-fi
-if command -v tmux >/dev/null 2>&1; then
-  _tc=$(mktemp "${{TMPDIR:-/tmp}}/tethra-tmux.XXXXXX") || exit 1
-  cat > "$_tc" <<'TETHRA_TMUX_EOF'
-{conf}
-TETHRA_TMUX_EOF
-  # Session boot script: stamp the integration version from INSIDE the first
-  # pane (deterministic on every tmux version — no hooks), then start the
-  # integrated shell.
-  _ts=$(mktemp "${{TMPDIR:-/tmp}}/tethra-boot.XXXXXX") || exit 1
-  {{
-    printf '%s\n' 'tmux -L tethra set @tethra_iv {iv} 2>/dev/null || true'
-    printf 'exec sh "%s"\n' "$_tw"
-  }} > "$_ts"
+        r#"{path_bootstrap}if command -v tmux >/dev/null 2>&1; then
   # The server may be running already, started by an earlier build or by a
-  # project tab, and then the file above is never read: give it the same
+  # project tab, and then the file below is never read: give it the same
   # settings before every attach. Each line changes nothing on a server that
   # has them and fails quietly when none runs; `new-session -f` below then
   # starts one with the file.
@@ -643,45 +451,112 @@ TETHRA_TMUX_EOF
   fi
   # -u: the app's terminal is UTF-8 whatever locale the host has. Without it
   # a host with none makes tmux print `_` for every non-ASCII character.
-  exec tmux -u -L tethra -f "$_tc" new-session -A -s '{name}' -- sh "$_ts"
+  if tmux -L tethra has-session -t '{name}' 2>/dev/null; then
+    exec tmux -u -L tethra new-session -A -s '{name}'
+  fi
+fi
+# A host with no room for a file still gets a shell.
+_plain() {{
+  rm -f -- "${{_tw:-}}" 2>/dev/null
+  exec "${{SHELL:-/bin/sh}}" -l
+}}
+_tw=$(mktemp "${{TMPDIR:-/tmp}}/tethra-wrap.XXXXXX") || _plain
+cat > "$_tw" <<'TETHRA_EOF_WRAP' || _plain
+# The first process of the session, or the whole tab without tmux. What it is
+# told: the file with the settings of a new server, and where tmux is.
+rm -f -- "$0" ${{1+"$1"}} 2>/dev/null
+if [ -n "${{2:-}}" ]; then
+  tmux -L tethra set @tethra_iv {iv} 2>/dev/null || true
+  _k='{key}'
+  case "$_k" in
+    ''|*[!0123456789abcdef]*) ;;
+    *) [ "${{#_k}}" -ne 64 ] || tmux -L tethra set @tethra_k "$_k" 2>/dev/null || true ;;
+  esac
+  unset _k
+  TETHRA_TMUX=$2
+  export TETHRA_TMUX
+fi
+{inner}TETHRA_EOF_WRAP
+if command -v tmux >/dev/null 2>&1; then
+  _tc=$(mktemp "${{TMPDIR:-/tmp}}/tethra-tmux.XXXXXX") || _plain
+  cat > "$_tc" <<'TETHRA_TMUX_EOF'
+{conf}
+TETHRA_TMUX_EOF
+  tmux -u -L tethra -f "$_tc" new-session -A -s '{name}' -- sh "$_tw" "$_tc" "$(command -v tmux)"
+  _status=$?
+  # The session's first process removes its file before anything else. Where
+  # it is still there, tmux has said above why it starts none.
+  if [ "$_status" = 0 ] || [ ! -e "$_tw" ]; then
+    rm -f -- "$_tw" "$_tc"
+    exit "$_status"
+  fi
+  rm -f -- "$_tc"
+  echo 'Tethra: this tab runs without tmux, so it ends when the connection does.' >&2
 fi
 exec sh "$_tw"
 "#,
-        path_bootstrap = PATH_BOOTSTRAP,
-        inner_b64 = inner_b64,
-        inner_escaped = inner_escaped,
+        path_bootstrap = PATH_BOOTSTRAP.trim_start(),
+        inner = ssh_default_wrapper_script(),
         conf = tmux_conf_lines().join("\n"),
         attach = indented(&tmux_attach_lines()),
         name = mux_session,
         iv = TMUX_INTEGRATION_VERSION,
+        key = MARK_KEY_PLACEHOLDER,
     )
+}
+
+/// [`ssh_persistent_wrapper_script`] as the command for a host. The key's
+/// placeholder is in it.
+pub fn ssh_persistent_wrapper_command(mux_session: &str) -> String {
+    stage0_encode(&ssh_persistent_wrapper_script(mux_session))
 }
 
 /// The persistent tab of a host whose shell integration is switched off: the
 /// user's login shell with nothing loaded into it, in the same named tmux
-/// session as [`ssh_persistent_wrapper_command`] uses and on a server with
+/// session as [`ssh_persistent_wrapper_script`] uses and on a server with
 /// the same settings. That server is shared by every tab on the host, and
 /// without them tmux shows: a status bar, the alternate screen, Ctrl-b taken
 /// from the program in the tab.
 ///
 /// A session that exists is attached to, whatever runs in it. Without tmux
 /// on the host the tab is that shell alone.
-pub fn ssh_persistent_plain_command(mux_session: &str) -> String {
+pub fn ssh_persistent_plain_script(mux_session: &str) -> String {
+    // `-l` alone: a login shell on a terminal is interactive by itself, csh
+    // takes no other option beside it, and `zsh -l -i` is how a shell with
+    // its hooks is known on the host.
     format!(
         r#"if command -v tmux >/dev/null 2>&1; then
+{attach}
+  if tmux -L tethra has-session -t '{name}' 2>/dev/null; then
+    exec tmux -u -L tethra new-session -A -s '{name}'
+  fi
   # A host with no room for the file still gets its tab.
-  _tc=$(mktemp "${{TMPDIR:-/tmp}}/tethra-tmux.XXXXXX" 2>/dev/null) || _tc=/dev/null
-  cat > "$_tc" <<'TETHRA_TMUX_EOF'
+  if _tc=$(mktemp "${{TMPDIR:-/tmp}}/tethra-tmux.XXXXXX" 2>/dev/null); then
+    cat > "$_tc" <<'TETHRA_TMUX_EOF'
 {conf}
 TETHRA_TMUX_EOF
-{attach}
-  exec tmux -u -L tethra -f "$_tc" new-session -A -s '{name}'
+    tmux -u -L tethra -f "$_tc" new-session -A -s '{name}' -- sh -c 'rm -f -- "$1"; exec "${{SHELL:-/bin/sh}}" -l' sh "$_tc"
+    _status=$?
+    if [ "$_status" = 0 ] || [ ! -e "$_tc" ]; then
+      rm -f -- "$_tc"
+      exit "$_status"
+    fi
+    rm -f -- "$_tc"
+  else
+    exec tmux -u -L tethra -f /dev/null new-session -A -s '{name}'
+  fi
 fi
-exec "${{SHELL:-/bin/sh}}" -l -i"#,
+exec "${{SHELL:-/bin/sh}}" -l
+"#,
         conf = tmux_conf_lines().join("\n"),
         attach = indented(&tmux_attach_lines()),
         name = mux_session,
     )
+}
+
+/// [`ssh_persistent_plain_script`] as the command for a host.
+pub fn ssh_persistent_plain_command(mux_session: &str) -> String {
+    stage0_encode(&ssh_persistent_plain_script(mux_session))
 }
 
 /// Lines as they stand inside an `if` of a command.
@@ -690,98 +565,203 @@ fn indented(lines: &[String]) -> String {
     lines.join("\n")
 }
 
-/// Bash-only wrapper (tests / explicit callers).
+/// The command that starts bash with its hook, whatever the login shell is
+/// (tests and other explicit callers).
 pub fn ssh_bash_wrapper_command() -> String {
-    let b64 = base64_encode(BASH_INTEGRATION.as_bytes());
-    format!(
-        "{path_bootstrap}; export COLORTERM=\"${{COLORTERM:-truecolor}}\"; \
-         _t=$(mktemp \"${{TMPDIR:-/tmp}}/tethra-si.XXXXXX\") && \
-         (command -v base64 >/dev/null && echo '{b64}' | base64 -d > \"$_t\" || printf '%s' '{escaped}' > \"$_t\") && \
-         {{ [ -f \"$HOME/.bash_profile\" ] && printf '\\n. \"$HOME/.bash_profile\"\\n' >> \"$_t\"; \
-            [ -f \"$HOME/.bashrc\" ] && printf '\\n. \"$HOME/.bashrc\"\\n' >> \"$_t\"; }} ; \
-         exec bash --rcfile \"$_t\" -i",
-        path_bootstrap = PATH_BOOTSTRAP.trim().replace('\n', " "),
-        b64 = b64,
-        escaped = shell_single_quote_escape(BASH_INTEGRATION),
-    )
+    with_shell("bash")
 }
 
-/// Zsh-only wrapper (tests / explicit callers).
+/// The same for zsh.
 pub fn ssh_zsh_wrapper_command() -> String {
-    let b64 = base64_encode(ZSH_INTEGRATION.as_bytes());
-    format!(
-        r#"{path_bootstrap}
-export COLORTERM="${{COLORTERM:-truecolor}}"
-_td=$(mktemp -d "${{TMPDIR:-/tmp}}/tethra-si.XXXXXX") || exit 1
-_user_zdot="${{ZDOTDIR:-$HOME}}"
-(command -v base64 >/dev/null && echo '{b64}' | base64 -d > "$_td/.tethra_si" || true)
-printf '%s\n' '[ -f "'"$_user_zdot"'/.zprofile" ] && source "'"$_user_zdot"'/.zprofile"' > "$_td/.zprofile"
-printf '%s\n' 'source "'"$_td"'/.tethra_si"' '[ -f "'"$_user_zdot"'/.zshrc" ] && source "'"$_user_zdot"'/.zshrc"' > "$_td/.zshrc"
-export ZDOTDIR="$_td"
-exec zsh -l -i"#,
-        path_bootstrap = PATH_BOOTSTRAP.trim(),
-        b64 = b64,
-    )
+    with_shell("zsh")
 }
 
-fn base64_encode(bytes: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(bytes)
-}
-
-fn shell_single_quote_escape(s: &str) -> String {
-    s.replace('\'', "'\\''")
+fn with_shell(name: &str) -> String {
+    stage0_encode(&format!(
+        "SHELL=$(command -v {name}) || exit 1\n{}",
+        ssh_default_wrapper_script()
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn bash_wrapper_contains_markers() {
-        let cmd = ssh_bash_wrapper_command();
-        assert!(cmd.contains("bash --rcfile"));
-        assert!(cmd.contains("COLORTERM"));
+    /// Every text for a host, as `sh` gets it.
+    fn scripts() -> [String; 3] {
+        [
+            ssh_default_wrapper_script(),
+            ssh_persistent_wrapper_script("tethra-test1"),
+            ssh_persistent_plain_script("tethra-test1"),
+        ]
     }
 
-    #[test]
-    fn default_wrapper_picks_shell_from_environment() {
-        let cmd = ssh_default_wrapper_command();
-        assert!(cmd.contains("basename \"$_shell\""));
-        assert!(cmd.contains("zsh)"));
-        assert!(cmd.contains("\n  bash)\n"));
-        assert!(cmd.contains("COLORTERM"));
-        assert!(cmd.contains("/opt/homebrew/bin"));
-        assert!(cmd.contains("_user_zdot"));
-        assert!(cmd.contains(".zprofile"));
-        assert!(cmd.contains("-l -i"));
+    /// The words of a line in single quotes, behind its beginning.
+    fn words(line: &str) -> Vec<&str> {
+        let rest = line
+            .strip_prefix(r#"exec sh -c 'IFS=; eval "$(printf "$*")"' tethra '"#)
+            .expect("the beginning of the line");
+        let rest = rest.strip_suffix('\'').expect("the last quote");
+        rest.split("' '").collect()
     }
 
-    /// The generated zsh start-up files run before the user's and must leave
-    /// the shell's options as they found them. `emulate -L` at the top of
-    /// one switches `localoptions` on for the whole session, and zsh then
-    /// undoes every option a function of the user's sets.
-    #[test]
-    fn default_wrapper_leaves_zsh_options_alone() {
-        assert!(!ssh_default_wrapper_command().contains("emulate"));
-        assert!(!ssh_zsh_wrapper_command().contains("emulate"));
-        assert!(!ZSH_INTEGRATION.contains("emulate"));
+    /// What `printf` makes of a format that has no conversion in it.
+    fn printed(format: &str) -> String {
+        let mut bytes = Vec::new();
+        let mut rest = format.as_bytes();
+        while let [first, tail @ ..] = rest {
+            rest = tail;
+            if *first != b'\\' {
+                bytes.push(*first);
+                continue;
+            }
+            let digits = std::str::from_utf8(&tail[..3]).expect("three digits");
+            bytes.push(u8::from_str_radix(digits, 8).expect("an octal escape"));
+            rest = &tail[3..];
+        }
+        String::from_utf8(bytes).expect("UTF-8")
     }
 
+    /// Every login shell reads the line alike: one line of printable ASCII in
+    /// words that csh takes, without the characters that mean something to
+    /// one of them inside single quotes. And it comes out as it went in.
     #[test]
-    fn integration_scripts_emit_osc133() {
-        assert!(BASH_INTEGRATION.contains("133;A"));
-        assert!(BASH_INTEGRATION.contains("133;D"));
-        assert!(ZSH_INTEGRATION.contains("133;C"));
-        // OSC 7 cwd now goes through the tmux-passthrough emitter.
-        assert!(ZSH_INTEGRATION.contains("7;file://"));
-        assert!(BASH_INTEGRATION.contains("133;G;"));
-        assert!(ZSH_INTEGRATION.contains("133;G;"));
-        // Marks must survive tmux (passthrough envelope + batched emitter).
-        assert!(BASH_INTEGRATION.contains("Ptmux;"));
-        assert!(ZSH_INTEGRATION.contains("Ptmux;"));
-        assert!(BASH_INTEGRATION.contains("__tethra_osc_batch"));
-        assert!(ZSH_INTEGRATION.contains("__tethra_osc_batch"));
+    fn a_text_for_a_host_survives_every_login_shell() {
+        let hostile = "a'b!c\\d%e\\nf\té 日本\r\n$(x) `y` \"z\" \u{1b}~\n".repeat(40);
+        for script in scripts().into_iter().chain([hostile, String::new()]) {
+            let line = stage0_encode(&script);
+            // A connection carries a command of any length; a process takes
+            // 128 KiB in one argument on Linux.
+            assert!(line.len() < 96 * 1024, "{} bytes", line.len());
+            assert!(line.bytes().all(|byte| matches!(byte, b' '..=b'~')));
+            let words = words(&line);
+            for word in &words {
+                assert!(word.len() <= STAGE0_WORD, "{} bytes", word.len());
+                assert!(!word.contains(['\'', '!', '%']), "{word}");
+            }
+            assert_eq!(printed(&words.concat()), script);
+        }
+    }
+
+    /// Wherever it lands in a text, the placeholder is whole in the line, and
+    /// in single quotes in the text: a word that ends inside it would leave
+    /// the host without a key.
+    #[test]
+    fn the_placeholder_of_the_key_is_whole_wherever_it_is() {
+        for before in 0..STAGE0_WORD + 40 {
+            let script = format!("{}'{MARK_KEY_PLACEHOLDER}'\n", "a".repeat(before));
+            let line = stage0_encode(&script);
+            assert_eq!(line.matches(MARK_KEY_PLACEHOLDER).count(), 1, "{before}");
+        }
+        for (script, count) in scripts().iter().zip([2, 3, 0]) {
+            let quoted = format!("='{MARK_KEY_PLACEHOLDER}'\n");
+            let line = stage0_encode(script);
+            assert_eq!(script.matches(&quoted).count(), count);
+            assert_eq!(script.matches(MARK_KEY_PLACEHOLDER).count(), count);
+            assert_eq!(line.matches(MARK_KEY_PLACEHOLDER).count(), count);
+        }
+    }
+
+    /// Runs `program` with `args` and `input`, and returns what it says when
+    /// it fails. A program that is not there has no objection.
+    fn objection(program: &str, args: &[&str], input: &str) -> Option<String> {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .ok()?;
+        let mut stdin = child.stdin.take().expect("a pipe");
+        // A shell that has found its error may stop reading.
+        let _ = stdin.write_all(input.as_bytes());
+        drop(stdin);
+        let output = child.wait_with_output().expect("an end");
+        (!output.status.success())
+            .then(|| format!("{program}: {}", String::from_utf8_lossy(&output.stderr)))
+    }
+
+    /// The texts are read by whatever `sh` is on the host, and what they
+    /// carry by the shell it is for, with its comments and without.
+    #[test]
+    fn every_text_is_one_its_shell_can_read() {
+        for script in scripts() {
+            for shell in ["sh", "dash", "bash", "ksh"] {
+                assert_eq!(objection(shell, &["-n"], &script), None);
+            }
+        }
+        for (shell, text) in [
+            ("bash", BASH_INTEGRATION),
+            ("bash", BASH_BOOTSTRAP_RCFILE),
+            ("zsh", ZSH_INTEGRATION),
+            ("zsh", ZSH_BOOTSTRAP_ZSHENV),
+        ] {
+            assert_eq!(objection(shell, &["-n"], text), None);
+            let short = without_comments(text);
+            assert_eq!(objection(shell, &["-n"], &short), None);
+            assert!(short.len() < text.len());
+            // Nothing in them ends the text they are written with.
+            assert!(!text.contains("TETHRA_EOF"));
+        }
+    }
+
+    /// A shell that the app has a hook for gets it, and so does the first
+    /// process of a tmux session. A shell that does not take an option is
+    /// not started with it.
+    #[test]
+    fn each_login_shell_is_started_the_way_it_can_be() {
+        let script = ssh_default_wrapper_script();
+        for line in [
+            "    exec \"$_shell\" -l -i\n    ;;\n  bash)\n",
+            "    exec \"$_shell\" --rcfile \"$_td/bashrc\" -i\n    ;;\n",
+            "  csh|tcsh) exec \"$_shell\" -l ;;\n",
+            "  *) exec \"$_shell\" ;;\n",
+        ] {
+            assert_eq!(script.matches(line).count(), 1, "{line}");
+        }
+        assert!(ssh_persistent_wrapper_script("tethra-test1").contains(&script));
+        assert!(ssh_bash_wrapper_command().contains("command -v bash"));
+        assert!(ssh_zsh_wrapper_command().contains("command -v zsh"));
+    }
+
+    /// No hook starts a program for a prompt but tmux, and everything it
+    /// sends goes through one function, which writes to the terminal and not
+    /// to whatever the shell's output is at the moment.
+    #[test]
+    fn hooks_write_to_the_terminal_and_start_no_program() {
+        for hook in [BASH_INTEGRATION, ZSH_INTEGRATION] {
+            let hook = without_comments(hook);
+            let starts = |line: &str, program: &str| {
+                let line = line.trim_start();
+                line.starts_with(&format!("{program} "))
+                    || ["$(", "command ", "| ", "&& "]
+                        .iter()
+                        .any(|before| line.contains(&format!("{before}{program} ")))
+            };
+            for program in ["git", "base64", "sed", "awk", "cat", "stat", "date", "rm"] {
+                let line = hook.lines().find(|line| starts(line, program));
+                assert_eq!(line, None, "{program}");
+            }
+            let printing = hook
+                .lines()
+                .filter(|line| !line.contains("printf -v"))
+                .filter(|line| line.contains("printf ") || line.contains("print -rn"));
+            for line in printing {
+                assert!(line.contains(">/dev/tty"), "{line}");
+            }
+            assert!(hook.contains("133;A;v=2;sh="));
+            assert!(hook.contains("Ptmux;"));
+        }
+        // One at the top of a file would switch `localoptions` on for the
+        // whole session, and zsh would then undo every option that a
+        // function of the user's sets.
+        for text in [ZSH_INTEGRATION, ZSH_BOOTSTRAP_ZSHENV] {
+            assert!(text.lines().all(|line| !line.starts_with("emulate")
+                && !line.starts_with("builtin emulate")
+                && !line.starts_with("setopt")));
+        }
     }
 
     /// What a hook prints at a prompt may reset modes. It must never erase
@@ -790,15 +770,13 @@ mod tests {
     /// carriage return.
     #[test]
     fn exit_cleanup_resets_modes_and_cannot_erase_output() {
-        const RESETS: &str = r"\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[>4m\033[<u";
+        const RESETS: &str = r"\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[?2004l\033[>4m\033[<u";
         for hook in [BASH_INTEGRATION, ZSH_INTEGRATION] {
             assert_eq!(hook.matches(RESETS).count(), 1);
             // No erase from the start of the line, no screen clear.
             assert!(!hook.contains(r"\r\033[J"));
             assert!(!hook.contains(r"\033[2J"));
             // No cleanup chosen by the name of the program that ran.
-            assert!(!hook.contains("__tethra_detect_tui"));
-            assert!(!hook.contains("__tethra_was_tui"));
             for name in ["claude", "nvim", "htop", "lazygit", "fzf"] {
                 assert!(!hook.contains(name), "{name} is named in a hook");
             }
@@ -809,51 +787,60 @@ mod tests {
             let asks_tmux = hook
                 .find("'#{pane_tty} #{alternate_on}'")
                 .expect("asks tmux");
-            let leaves = hook.find(r"printf '\033[?1049l'").expect("leaves it");
-            let outside_tmux = hook.find(r"_r+=$'\033[?2026l'").expect("outside tmux");
+            let leaves = hook
+                .find(r"__tethra_write $'\033[?1049l'")
+                .expect("leaves it");
+            let outside_tmux = hook.find(r"reset+=$'\033[?2026l'").expect("outside tmux");
             assert!(asks_tmux < leaves && leaves < outside_tmux);
         }
-        // The alternate screen is left only when tmux says that the pane is
-        // in it and that the pane is the terminal the shell runs on.
-        assert!(BASH_INTEGRATION.contains(
-            r#"'#{pane_tty} #{alternate_on}' 2>/dev/null)" = "$__tethra_tty 1" ]; then
-        printf '\033[?1049l'
-"#
-        ));
-        assert!(ZSH_INTEGRATION.contains(
-            r#"'#{pane_tty} #{alternate_on}' 2>/dev/null) == "${TTY-} 1" ]]; then
-        printf '\033[?1049l'
-"#
-        ));
         // bash erases below the cursor after a signal death and never
         // otherwise; zsh never does.
         assert_eq!(BASH_INTEGRATION.matches(r"\033[J").count(), 1);
-        assert!(BASH_INTEGRATION.contains(r#"[ "$__ec" -gt 128 ] && _r+=$'\033[J'"#));
+        assert!(BASH_INTEGRATION.contains(r#"[ "$1" -gt 128 ] && reset+=$'\033[J'"#));
         assert!(!ZSH_INTEGRATION.contains(r"\033[J"));
-        // zsh resets the scroll region only where restoring the cursor
-        // cannot drop a pending wrap.
-        assert_eq!(ZSH_INTEGRATION.matches(r"\0337\033[r\0338").count(), 1);
-        assert!(ZSH_INTEGRATION.contains(r"[[ -o prompt_cr ]] && _r+=$'\0337\033[r\0338'"));
     }
 
     #[test]
     fn persistent_wrapper_is_invisible_and_versioned() {
-        let cmd = ssh_persistent_wrapper_command("tethra-test1");
+        let script = ssh_persistent_wrapper_script("tethra-test1");
         // Invisible tmux: no status bar, no alt screen, passthrough on —
         // applied both via conf and idempotently on every attach.
-        assert!(cmd.contains("set -g status off"));
-        assert!(cmd.contains("allow-passthrough on"));
-        assert!(cmd.contains("smcup@:rmcup@"));
-        // Every created session stamps itself from inside its first pane.
-        assert!(cmd.contains(&format!("@tethra_iv {TMUX_INTEGRATION_VERSION}")));
+        assert!(script.contains("set -g status off"));
+        assert!(script.contains("allow-passthrough on"));
+        assert!(script.contains("smcup@:rmcup@"));
+        // Every created session stamps itself from inside its first pane, and
+        // keeps the key for whoever attaches to it later.
+        assert!(script.contains(&format!("set @tethra_iv {TMUX_INTEGRATION_VERSION} ")));
+        assert!(script.contains("set @tethra_k \"$_k\" "));
         // Attaching to a pre-passthrough session replaces it.
-        assert!(cmd.contains("kill-session -t 'tethra-test1'"));
-        assert!(cmd.contains(&format!("{TMUX_INTEGRATION_VERSION}) ;;")));
+        assert!(script.contains("kill-session -t 'tethra-test1'"));
+        assert!(script.contains(&format!("{TMUX_INTEGRATION_VERSION}) ;;")));
         // Client attached from shell birth so first-prompt marks arrive, and
         // the conf boots the server when none is running (fresh host).
-        assert!(cmd.contains("-f \"$_tc\" new-session -A -s 'tethra-test1'"));
-        // No tmux on host → plain wrapper fallback.
-        assert!(cmd.contains("exec sh \"$_tw\""));
+        assert!(script.contains("-f \"$_tc\" new-session -A -s 'tethra-test1'"));
+        // No tmux on the host, or one that does not start.
+        assert!(script.ends_with("\nexec sh \"$_tw\"\n"));
+    }
+
+    /// The server keeps the environment of what starts it for every pane to
+    /// read: nothing that has the key in it is exported before that.
+    #[test]
+    fn the_key_is_in_no_environment_that_tmux_keeps() {
+        let script = ssh_persistent_wrapper_script("tethra-test1");
+        let (open, close) = ("<<'TETHRA_EOF_WRAP' || _plain\n", "TETHRA_EOF_WRAP\n");
+        let start = script.find(open).expect("the file") + open.len();
+        let end = start + script[start..].find(close).expect("its end");
+        let outside = format!("{}{}", &script[..start], &script[end..]);
+        assert!(!outside.contains(MARK_KEY_PLACEHOLDER));
+        assert!(!outside.contains("TETHRA_MARK_KEY"));
+        // Inside, it is exported in the last step, for the shell itself.
+        for (at, _) in script.match_indices("export ") {
+            let line = script[at..].lines().next().unwrap_or_default();
+            if line.contains("TETHRA_MARK_KEY") {
+                let next = script[at..].lines().nth(1).unwrap_or_default();
+                assert!(next.trim_start().starts_with("exec \"$_shell\" "), "{next}");
+            }
+        }
     }
 
     /// A host without a locale, the key tmux keeps for itself, and the bell
@@ -861,21 +848,26 @@ mod tests {
     /// settled by what the wrapper tells tmux.
     #[test]
     fn persistent_wrapper_attaches_as_utf8_with_no_prefix_and_no_silence_bell() {
-        let cmd = ssh_persistent_wrapper_command("tethra-test1");
+        let script = ssh_persistent_wrapper_script("tethra-test1");
         // The client is UTF-8 whatever the host's locale.
-        assert!(cmd.contains(
-            "\n  exec tmux -u -L tethra -f \"$_tc\" new-session -A -s 'tethra-test1' -- sh \"$_ts\"\n"
+        let clients = script.matches("new-session -A").count();
+        assert_eq!(
+            (clients, script.matches("tmux -u -L tethra ").count()),
+            (2, 2)
+        );
+        assert!(script.contains(
+            "\n  tmux -u -L tethra -f \"$_tc\" new-session -A -s 'tethra-test1' -- sh \"$_tw\" \"$_tc\" \"$(command -v tmux)\"\n"
         ));
         // No prefix key and no bell for silence, on a new server (the file)
         // and on one that is running (before the attach).
         let prefix = r"tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true";
-        assert!(cmd.contains(&format!("\nrun-shell -b '{prefix}'\n")));
-        assert!(cmd.contains(&format!("\n  {prefix}\n")));
-        assert!(cmd.contains("\nset -gq silence-action none\n"));
-        assert!(cmd.contains(r" \; set -gq silence-action none 2>/dev/null || true"));
-        assert!(!cmd.contains("silence-action any"));
+        assert!(script.contains(&format!("\nrun-shell -b '{prefix}'\n")));
+        assert!(script.contains(&format!("\n  {prefix}\n")));
+        assert!(script.contains("\nset -gq silence-action none\n"));
+        assert!(script.contains(r" \; set -gq silence-action none 2>/dev/null || true"));
+        assert!(!script.contains("silence-action any"));
         // Silence is watched per session by the app, never server-wide.
-        assert!(!cmd.contains("monitor-silence"));
+        assert!(!script.contains("monitor-silence"));
     }
 
     /// A setting that is only in the file reaches no server that is running,
@@ -920,11 +912,12 @@ mod tests {
                 assert!(!line.contains(word), "{line}");
             }
         }
-        // Both texts sit in either command as generated, and come before
-        // anything that looks at a session or attaches to one.
+        // Both texts sit in either script as generated. The lines come before
+        // anything that looks at a session or attaches to one, and the file
+        // before the session that may read it.
         for cmd in [
-            ssh_persistent_wrapper_command("tethra-test1"),
-            ssh_persistent_plain_command("tethra-test1"),
+            ssh_persistent_wrapper_script("tethra-test1"),
+            ssh_persistent_plain_script("tethra-test1"),
         ] {
             let file = format!("<<'TETHRA_TMUX_EOF'\n{conf}\nTETHRA_TMUX_EOF\n");
             let before = format!("\n{}\n", indented(&tmux_attach_lines()));
@@ -935,7 +928,11 @@ mod tests {
                 .flatten()
                 .min()
                 .expect("the attach");
-            assert!(written < settled && settled < touched, "{cmd}");
+            let created = cmd.find(" -f \"$_tc\" new-session -A").expect("a session");
+            assert!(
+                settled < touched && touched < written && written < created,
+                "{cmd}"
+            );
         }
     }
 
@@ -943,15 +940,14 @@ mod tests {
     /// but how tmux behaves: no hook, no stamp, and no session is replaced.
     #[test]
     fn plain_command_brings_the_tmux_settings_and_nothing_else() {
-        let cmd = ssh_persistent_plain_command("tethra-test1");
-        assert!(cmd.contains(
-            "\n  exec tmux -u -L tethra -f \"$_tc\" new-session -A -s 'tethra-test1'\nfi\n"
-        ));
+        let cmd = ssh_persistent_plain_script("tethra-test1");
+        assert!(cmd.contains("tmux -u -L tethra -f \"$_tc\" new-session -A -s 'tethra-test1' -- "));
         for other in [
             "133;",
             "Ptmux",
             "base64",
-            "@tethra_iv",
+            "@tethra_",
+            "TETHRA_MARK_KEY",
             "kill-session",
             "PATH=",
         ] {
@@ -959,9 +955,11 @@ mod tests {
         }
         // No tmux, or no room for the file: the tab opens all the same.
         assert!(cmd.starts_with("if command -v tmux >/dev/null 2>&1; then\n"));
-        assert!(cmd.ends_with("\nexec \"${SHELL:-/bin/sh}\" -l -i"));
-        assert!(cmd.contains("2>/dev/null) || _tc=/dev/null\n"));
+        assert!(cmd.ends_with("\nexec \"${SHELL:-/bin/sh}\" -l\n"));
+        assert!(cmd.contains("-f /dev/null new-session -A -s 'tethra-test1'\n"));
         assert!(!cmd.contains("exit 1"));
+        // Nor is it a shell with hooks by its command line.
+        assert!(!cmd.contains("-l -i"));
     }
 
     /// The two texts as tmux and the host's shell get them.
@@ -1100,7 +1098,7 @@ tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L 
     #[test]
     fn persistent_wrapper_keeps_the_sessions_of_release_0_5_1() {
         assert_eq!(TMUX_INTEGRATION_VERSION, "4");
-        let cmd = ssh_persistent_wrapper_command("tethra-test1");
+        let cmd = ssh_persistent_wrapper_script("tethra-test1");
         assert!(cmd.contains(
             r#"
   if tmux -L tethra has-session -t 'tethra-test1' 2>/dev/null; then

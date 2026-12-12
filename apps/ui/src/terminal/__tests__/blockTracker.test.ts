@@ -173,11 +173,11 @@ test("a prompt is as tall as the prompts before it; what the shell prints above 
   await zsh.feed("true" + enter + drawn("zsh", "You have mail\r\n~/proj\r\n$ "));
   assert.deepEqual(live(zsh.sessionId), ["live", 3, 4]);
 
-  // bash runs the user's own commands between its hook and the prompt: of
-  // its first prompt only the last line is sure.
+  // bash's mark is the first thing of the prompt itself: its first prompt is
+  // whole too.
   const bash = await open(t, K);
   await bash.feed(drawn("bash", "~/proj\r\n$ "));
-  assert.deepEqual(live(bash.sessionId), ["live", 1, 1]);
+  assert.deepEqual(live(bash.sessionId), ["live", 0, 1]);
   await bash.feed("true" + enter + drawn("bash", "~/proj\r\n$ "));
   assert.deepEqual(live(bash.sessionId), ["live", 2, 3]);
   await bash.feed("true" + enter + drawn("bash", "[1]+  Done   sleep 1\r\n~/proj\r\n$ "));
@@ -188,7 +188,7 @@ test("a prompt is as tall as the prompts before it; what the shell prints above 
   const inner = await open(t, K);
   await inner.feed(drawn("zsh", "~/proj\r\n$ "));
   await inner.feed("bash\r\n" + mark("C;cmdline_url=bash", K));
-  await inner.feed(drawn("bash", "direnv: loading\r\nbash$ "));
+  await inner.feed("direnv: loading\r\n" + drawn("bash", "bash$ "));
   assert.deepEqual(live(inner.sessionId), ["live", 3, 3]);
 
   // More rows than a prompt is believed to take: only its last line is sure.
@@ -198,8 +198,8 @@ test("a prompt is as tall as the prompts before it; what the shell prints above 
   // Nor does it say how tall the next one is.
   const notices = await open(t, K);
   await notices.feed(drawn("bash", "x\r\n".repeat(9) + "$ "));
-  await notices.feed("true" + enter + drawn("bash", "[1]+  Done   sleep 1 > log\r\n$ "));
-  assert.deepEqual(live(notices.sessionId), ["live", 11, 11]);
+  await notices.feed("true" + enter + drawn("bash", "~/proj\r\n$ "));
+  assert.deepEqual(live(notices.sessionId), ["live", 10, 11]);
 
   // Drawn again on a cleared screen, in one line this time: what scrolled out
   // above the screen is not a part of it.

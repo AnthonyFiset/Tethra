@@ -1562,19 +1562,19 @@ function endPromptWithoutCommand(
 
 /**
  * How many of the lines between the prompt-start mark and the end of the
- * prompt are the prompt. The shell may print between the two: a finished
- * job, new mail, what the user's own PROMPT_COMMAND says (a directory's
- * environment was loaded). A prompt is as tall as the prompts before it, so
- * the lowest of the last few is believed. zsh's hook sends the mark after
- * everything else that runs before a prompt, and an old hook does not say
- * what is between, so there the first prompt is believed as it is, unless it
- * has more rows than a prompt takes; elsewhere only its last line.
+ * prompt are the prompt. Both hooks send the mark after everything that runs
+ * or is said before a prompt, bash's as the first thing of the prompt
+ * itself, so the first prompt is believed as it is, unless it has more rows
+ * than a prompt takes: then only its last line. A hook of an older release
+ * sends it earlier, and the shell prints between the two: a finished job,
+ * new mail, what the user's own PROMPT_COMMAND says. A prompt is as tall as
+ * the prompts before it, so the lowest of the last few is believed.
  */
 function promptHeight(tracker: BlockTracker, live: LiveCycle, far: boolean): number {
   const shell = live.integration?.shell ?? "";
   const { shell: seen, counts } = tracker.promptLines;
   if (seen === shell && counts.length > 0) return Math.min(...counts);
-  return !far && (shell === "zsh" || !live.verified) ? Number.POSITIVE_INFINITY : 1;
+  return far ? 1 : Number.POSITIVE_INFINITY;
 }
 
 /**
