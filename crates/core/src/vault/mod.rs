@@ -20,7 +20,7 @@ use tokio::sync::{Mutex, Notify};
 // `std::time::Instant`, except in a test that pauses time and moves it by hand.
 use tokio::time::Instant;
 use uuid::Uuid;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crypto::VaultKey;
 use store::{RECOVERY_SECRET_KEY, VaultDb, VaultHeader};
@@ -59,7 +59,7 @@ enum LockState {
     Unlocked {
         vault_key: VaultKey,
         /// HKDF auth_key retained for sync device auth; never crosses IPC.
-        auth_key: [u8; kdf::KEY_LEN],
+        auth_key: Zeroizing<[u8; kdf::KEY_LEN]>,
         last_activity: Instant,
     },
 }
@@ -192,7 +192,7 @@ impl Vault {
 
         *self.state.lock().await = LockState::Unlocked {
             vault_key,
-            auth_key: derived.auth_key,
+            auth_key: Zeroizing::new(derived.auth_key),
             last_activity: Instant::now(),
         };
 
@@ -228,7 +228,7 @@ impl Vault {
 
         let derived = kdf::derive_keys(password.expose().as_bytes(), &header.salt, &header.argon2)?;
         let vault_key = crypto::unwrap_key(&derived.enc_key, &header.wrapped_vault_key)?;
-        let auth_key = derived.auth_key;
+        let auth_key = Zeroizing::new(derived.auth_key);
         drop(derived);
 
         *self.state.lock().await = LockState::Unlocked {
@@ -276,7 +276,7 @@ impl Vault {
         let params = Argon2Params::default();
         let derived = kdf::derive_keys(new_password.expose().as_bytes(), &salt, &params)?;
         let wrapped = crypto::wrap_key(&derived.enc_key, &vault_key)?;
-        let auth_key = derived.auth_key;
+        let auth_key = Zeroizing::new(derived.auth_key);
         drop(derived);
 
         header.salt = salt.to_vec();
@@ -313,7 +313,7 @@ impl Vault {
         let params = Argon2Params::default();
         let new_derived = kdf::derive_keys(new_password.expose().as_bytes(), &salt, &params)?;
         let wrapped = crypto::wrap_key(&new_derived.enc_key, &vault_key)?;
-        let auth_key = new_derived.auth_key;
+        let auth_key = Zeroizing::new(new_derived.auth_key);
         drop(new_derived);
 
         let mut header = header;
@@ -379,36 +379,30 @@ impl Vault {
         Ok(true)
     }
 
+    /// The key that the records are encrypted with, while the vault is
+    /// unlocked.
+    ///
+    /// Taking it is no sign of a person: a sync in the background, the watch on
+    /// sessions and every connection that is made anew take it too. So it
+    /// leaves the idle timer alone, and only [`note_activity`] restarts that.
+    ///
+    /// [`note_activity`]: Self::note_activity
     pub(crate) async fn require_key(&self) -> Result<VaultKey> {
         self.touch_idle().await?;
-        let mut state = self.state.lock().await;
-        match &mut *state {
+        match &*self.state.lock().await {
             LockState::Locked => Err(Error::VaultLocked),
-            LockState::Unlocked {
-                vault_key,
-                last_activity,
-                ..
-            } => {
-                *last_activity = Instant::now();
-                Ok(vault_key.clone())
-            }
+            LockState::Unlocked { vault_key, .. } => Ok(vault_key.clone()),
         }
     }
 
-    /// Copy of the vault-derived sync auth key (PROJECT.md §6.1). Never log.
-    pub async fn auth_key(&self) -> Result<[u8; kdf::KEY_LEN]> {
+    /// Copy of the vault-derived sync auth key (PROJECT.md §6.1). Never log,
+    /// and let go of it when the vault locks. As with the other key, taking it
+    /// is no activity.
+    pub async fn auth_key(&self) -> Result<Zeroizing<[u8; kdf::KEY_LEN]>> {
         self.touch_idle().await?;
-        let mut state = self.state.lock().await;
-        match &mut *state {
+        match &*self.state.lock().await {
             LockState::Locked => Err(Error::VaultLocked),
-            LockState::Unlocked {
-                auth_key,
-                last_activity,
-                ..
-            } => {
-                *last_activity = Instant::now();
-                Ok(*auth_key)
-            }
+            LockState::Unlocked { auth_key, .. } => Ok(auth_key.clone()),
         }
     }
 
@@ -751,6 +745,23 @@ mod tests {
             "30 s since the last activity, against a 60 s lock"
         );
         tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(!vault.is_unlocked().await.unwrap());
+    }
+
+    /// Whatever works with nobody there takes a key now and then: the sync every
+    /// five minutes, the watch on sessions, a transfer. That once restarted the
+    /// timer, and such a vault never locked.
+    #[tokio::test(start_paused = true)]
+    async fn taking_a_key_does_not_keep_the_vault_unlocked() {
+        let (_dir, vault) = unlocked_vault(FIFTEEN_MINUTES).await;
+        for _ in 0..14 {
+            tokio::time::advance(Duration::from_secs(60)).await;
+            vault.require_key().await.unwrap();
+            vault.auth_key().await.unwrap();
+        }
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(matches!(vault.require_key().await, Err(Error::VaultLocked)));
+        assert!(matches!(vault.auth_key().await, Err(Error::VaultLocked)));
         assert!(!vault.is_unlocked().await.unwrap());
     }
 
