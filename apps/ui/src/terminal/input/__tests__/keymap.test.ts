@@ -229,8 +229,9 @@ test("every Control letter is its control byte, with Shift or without", () => {
         [
           [`ctrl+${letter}`, expected],
           [`ctrl+shift+${upper}`, expected],
-          // Caps Lock.
+          // Caps Lock, also with an input method that hides the key code.
           [`ctrl+${letter}`, expected, upper],
+          [`ctrl+${letter}`, expected, upper, 229],
           // A layout without Latin letters: the key code still names one.
           [`ctrl+${letter}`, expected, "с"],
         ],
@@ -269,6 +270,7 @@ test("Control with the other keys", () => {
       ["ctrl+Right", send("\x1bf")],
       // Nothing is bound to these, and the app has its own use for some.
       ["ctrl+1", none],
+      ["ctrl+shift+3", none, "#"],
       ["ctrl+9", none],
       ["ctrl+0", none],
       ["ctrl+-", none],
@@ -316,6 +318,7 @@ test("Option as Meta sends Escape and the key's own character", () => {
       ["opt+n", send("\x1bn"), "Dead", 229],
       ["shift+opt+E", send("\x1bE"), "Dead", 229],
       ["opt+`", send("\x1b`"), "Dead", 229],
+      ["opt+1", send("\x1b1"), "¡", 229],
       // A layout without Latin letters.
       ["opt+c", send("\x1bc"), "≠"],
       // With Control: Escape, then the control byte.
@@ -413,6 +416,8 @@ test("Command", () => {
       [
         ["cmd+Backspace", send("\x15")],
         ["cmd+z", send("\x1f")],
+        // Caps Lock.
+        ["cmd+z", send("\x1f"), "Z"],
         ["cmd+=", { kind: "zoom", step: 1 }],
         ["shift+cmd++", { kind: "zoom", step: 1 }],
         ["cmd++", { kind: "zoom", step: 1 }],
@@ -459,6 +464,7 @@ test("a shell that does not know a key gets nothing instead of junk in the line"
       ["opt+F3", nothing],
       ["Insert", nothing],
       ["ctrl+Delete", nothing],
+      ["ctrl+opt+Delete", nothing],
       ["ctrl+Up", nothing],
       ["ctrl+Down", nothing],
       ["ctrl+Home", nothing],
@@ -493,6 +499,7 @@ test("a shell that knows the keys gets what a terminal sends for them", () => {
       ["ctrl+shift+opt+F12", send("\x1b[24;8~")],
       ["Insert", send("\x1b[2~")],
       ["ctrl+Delete", send("\x1b[3;5~")],
+      ["ctrl+opt+Delete", send("\x1b[3;7~")],
       ["ctrl+Left", send("\x1b[1;5D")],
       ["ctrl+Right", send("\x1b[1;5C")],
       ["ctrl+Up", send("\x1b[1;5A")],
@@ -565,7 +572,7 @@ test("Windows and Linux: the app's own shortcuts are on Control and stay there",
 });
 
 test("a composition keeps its keys", () => {
-  for (const chord of ["a", "Enter", "Backspace", "Left", "Escape", "ctrl+c", "Space"]) {
+  for (const chord of ["a", "Enter", "Backspace", "Left", "Escape", "ctrl+c", "Space", "opt+b"]) {
     assert.deepEqual(resolveKey({ ...press(chord), isComposing: true }, MAC), none, chord);
   }
   // An Option key that is Meta starts none, whatever the input method made of it.
@@ -584,7 +591,7 @@ test("keys that are not for typing are left alone", () => {
     for (const name of ["Shift", "Control", "Option", "Command", "CapsLock", "Clear"]) {
       assert.deepEqual(resolveKey(press(name), ctx), none, name);
     }
-    for (const key of ["Unidentified", "Dead", "ContextMenu", "AudioVolumeUp", "F13", ""]) {
+    for (const key of ["Unidentified", "Dead", "ContextMenu", "AudioVolumeUp", "F13", "Fn", ""]) {
       assert.deepEqual(resolveKey(press("a", key, 0), ctx), none, key);
     }
   }

@@ -150,18 +150,17 @@ const KEY_CODES: ReadonlyMap<string, number> = new Map([
 
 /** What `event` does at the prompt. */
 export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
-  // Where Option is Meta, an Option key that waits for its letter is a chord
-  // like any other, although the input method has begun a composition by now.
-  // Every other key pressed during a composition belongs to it.
-  const option = ctx.mac && event.altKey ? optionAction(event, ctx.optionKey, ctx.option) : null;
-  const chord = option?.kind === "meta" && event.key === "Dead";
-  if (event.isComposing && !chord) return NONE;
+  // A key pressed during a composition belongs to it. One that waits for its
+  // letter has only begun one by now: where Option is Meta, it is a chord like
+  // any other.
+  if (event.isComposing && event.key !== "Dead") return NONE;
 
   if (event.metaKey) return commandKey(event, ctx);
   const named = namedKey(event, ctx);
   if (named) return named;
 
-  if (option) {
+  if (ctx.mac && event.altKey) {
+    const option = optionAction(event, ctx.optionKey, ctx.option);
     if (option.kind === "ascii") return text(option.char);
     if (option.kind === "meta") return metaKey(event);
     return event.ctrlKey ? controlKey(event, ctx) : typedKey(event);
@@ -244,7 +243,7 @@ function namedKey(event: KeyEventLike, ctx: KeyContext): KeyAction | null {
     case "Help":
       // A Mac reports an external keyboard's Insert key as Help. With Shift or
       // Control it is the old way to paste and copy.
-      if (event.keyCode !== 45 || shift || ctrl) return NONE;
+      if (shift || ctrl) return NONE;
       return ctx.modifiedKeys ? send(`${ESC}[2~`) : SWALLOW;
   }
   const fn = /^F([1-9]|1[0-2])$/.exec(event.key);
@@ -314,7 +313,6 @@ function controlByte(event: KeyEventLike): string | undefined {
   if (/^[a-z]$/.test(key)) return String.fromCharCode(key.charCodeAt(0) - 96);
   const other = CONTROL.get(event.key);
   if (other !== undefined) return other;
-  if (!isCharacter(event.key)) return undefined;
   // A layout with other letters, or with the digits on Shift: the key code
   // still says which key it is.
   const { keyCode } = event;
