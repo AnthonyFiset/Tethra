@@ -162,7 +162,13 @@ fn prepend_common_path(
             parts.push(s);
         }
     }
-    let joined = parts.join(":");
+    // With the system's separator, which on Windows is not a colon.
+    let joined = std::env::join_paths(parts)
+        .ok()
+        .and_then(|path| path.into_string().ok());
+    let Some(joined) = joined else {
+        return;
+    };
     if let Some((_, value)) = env.iter_mut().find(|(k, _)| k == "PATH") {
         *value = joined;
     } else {
