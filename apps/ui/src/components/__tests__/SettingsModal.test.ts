@@ -102,6 +102,7 @@ test("the rows Settings shows, by address", async () => {
   // answers, which it does not outside the app.
   assert.deepEqual(await rowsOf("terminal"), [
     "terminal.font",
+    "terminal.fontWeight",
     "terminal.fontSize",
     "terminal.lineHeight",
     "terminal.ligatures",

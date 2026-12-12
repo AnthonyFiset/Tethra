@@ -66,7 +66,7 @@ import { applyTerminalPrefs } from "../terminal/registry";
 import { TERMINAL_CAPS } from "../terminal/capabilities";
 import { ContrastRow } from "./settings/ContrastRow";
 import { EngineRow } from "./settings/EngineRow";
-import { FontRow } from "./settings/FontRow";
+import { FontRows } from "./settings/FontRow";
 import {
   attachSettingsDialog,
   missingRow,
@@ -677,7 +677,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
   return (
     <div className="flex flex-col gap-4">
       <EngineRow />
-      <FontRow />
+      <FontRows />
       <PrefRow
         row="terminal.fontSize"
         title="Font size"

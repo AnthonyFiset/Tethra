@@ -20,6 +20,8 @@ interface FakeElement {
   textContent: string | null;
 }
 const head: FakeElement[] = [];
+/** The element that carries the theme. */
+const carrier = (): FakeElement => head.find(({ id }) => id === "tethra-theme")!;
 Object.defineProperty(globalThis, "document", {
   configurable: true,
   value: {
@@ -48,11 +50,11 @@ function createTerminal(t: TestContext): Terminal {
 }
 
 test("loading the module is enough for the document to carry the theme", () => {
-  assert.equal(head.length, 1);
-  assert.equal(head[0].tagName, "STYLE");
-  assert.equal(head[0].id, "tethra-theme");
-  assert.equal(head[0].id, theme.THEME_STYLE_ID);
-  assert.equal(head[0].textContent, DARK.css);
+  // The other one holds the font (terminal/font).
+  assert.deepEqual(head.map(({ id }) => id).sort(), ["tethra-font", "tethra-theme"]);
+  assert.equal(carrier().tagName, "STYLE");
+  assert.equal(carrier().id, theme.THEME_STYLE_ID);
+  assert.equal(carrier().textContent, DARK.css);
 });
 
 test("the module gives the rest of the app these functions", () => {
@@ -131,31 +133,31 @@ test("a listener is registered with the app's appearance until it is stopped", (
 });
 
 test("a change of the stored choice brings the document back to the theme", () => {
-  head[0].textContent = "/* something else */";
+  carrier().textContent = "/* something else */";
   assert.equal(theme.appearanceDebugState().styleElement, "stale");
   // Reading the theme does not write.
   theme.currentTheme();
   theme.currentXtermTheme();
-  assert.equal(head[0].textContent, "/* something else */");
+  assert.equal(carrier().textContent, "/* something else */");
 
   setPref("terminalTheme", "some-other-theme");
-  assert.equal(head[0].textContent, DARK.css);
-  assert.equal(head.length, 1);
+  assert.equal(carrier().textContent, DARK.css);
+  assert.equal(head.length, 2);
   setPref("terminalTheme", "tethra-dark");
 });
 
 test("refreshing and applying both write the theme again when the document lost it", () => {
-  head[0].textContent = "";
+  carrier().textContent = "";
   theme.refreshTerminalAppearance();
-  assert.equal(head[0].textContent, DARK.css);
+  assert.equal(carrier().textContent, DARK.css);
 
-  head[0].textContent = "";
+  carrier().textContent = "";
   theme.applyAppearanceToDocument();
-  assert.equal(head[0].textContent, DARK.css);
+  assert.equal(carrier().textContent, DARK.css);
 
   // An element removed from the document is made again.
   head.length = 0;
   theme.applyAppearanceToDocument();
   assert.equal(head.length, 1);
-  assert.equal(head[0].textContent, DARK.css);
+  assert.equal(carrier().textContent, DARK.css);
 });

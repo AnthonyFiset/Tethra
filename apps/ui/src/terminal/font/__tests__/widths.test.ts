@@ -475,7 +475,7 @@ test("an attached terminal measures exactly until it is detached", (t) => {
     contrast: () => "named",
     document: () => undefined,
   });
-  const { terminal, elements, weights } = openTerminal(t, { fontSize: 13 });
+  const { terminal, elements, weights } = openTerminal(t, { fontSize: 13, fontWeightBold: 700 });
   const whole = measured(elements[0], "W");
   const detach = appearance.attach(terminal);
   appearance.attach(terminal);

@@ -1034,6 +1034,7 @@ export function setTerminalOpacity(value: number): void {
 export function resetTerminalPrefs(): void {
   setTerminalFontSize(DEFAULTS.fontSize);
   setTerminalFontFamily(DEFAULTS.fontFamily);
+  resetPref("fontWeight");
   setTerminalLineHeight(DEFAULTS.lineHeight);
   setTerminalLigatures(DEFAULTS.ligatures);
   setTerminalCursorBlink(DEFAULTS.cursorBlink);

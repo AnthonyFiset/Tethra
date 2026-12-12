@@ -32,6 +32,7 @@ export function PrefRow({
   defaultLabel,
   onReset,
   below,
+  more,
   children,
 }: {
   /** The address openSettings finds this row by. */
@@ -42,6 +43,8 @@ export function PrefRow({
   onReset?: () => void;
   /** Put the control under the text, over the whole width, in place of beside it. */
   below?: boolean;
+  /** Something that opens under the row, over the whole width. */
+  more?: React.ReactNode;
   children: React.ReactNode;
 }): React.JSX.Element {
   const { target, leave } = useContext(RowTarget);
@@ -103,6 +106,7 @@ export function PrefRow({
       >
         {children}
       </div>
+      {more && <div className="w-full min-w-0">{more}</div>}
     </div>
   );
 }

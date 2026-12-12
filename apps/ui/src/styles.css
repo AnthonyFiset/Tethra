@@ -10,7 +10,7 @@
 /*
  * The generated glyph font (scripts/gen-blocks-font.py): box drawing, block
  * elements and powerline shapes that join at every cell edge. It leads the
- * terminal's font stack (terminalFontStack() in registry.ts); every other
+ * grid's font list (gridFamilies() in terminal/font/family.ts); every other
  * character falls through to the user's font.
  *
  * It is for the terminal's rows alone, which are cut off at their top and
@@ -157,10 +157,11 @@
        (on the parent it overcounted and the last row/col overflowed). */
     padding: 8px 14px;
     /* Reinforce Terminal options so CharSizeService / helper textarea match
-       the JetBrains Mono face (xterm 6 WebGL otherwise inherits body sans). */
-    font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
-    font-size: 12.5px;
-    line-height: 1;
+       the chosen font (xterm 6 WebGL otherwise inherits body sans). The
+       properties come from terminal/font. */
+    font-family: var(--term-font-family, "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace);
+    font-size: var(--term-font-size, 12.5px);
+    line-height: var(--term-line-height, 1);
   }
 
   /* WebKit draws a glyph at a half of a device pixel, or at a third where that
@@ -180,8 +181,8 @@
   }
 
   [data-terminal-surface] .xterm-helper-textarea {
-    font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace !important;
-    font-size: 12.5px !important;
+    font-family: var(--term-font-family, "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace) !important;
+    font-size: var(--term-font-size, 12.5px) !important;
   }
 
   [data-terminal-surface] .xterm-viewport {

@@ -1,24 +1,35 @@
 // Which fonts this machine has. A browser does not say: a family it does not
 // know is drawn in the next one of the list without a word.
+import { quoteFamily } from "./family";
 
 /** Letters, digits and signs whose widths tell one font from another. */
 const SAMPLE = "mmmmmmmmmmlli WwQq@#0O 1Il|";
 
-/** Measures `SAMPLE` in a font list, in pixels. */
-export type MeasureText = (families: string) => number;
+/** Characters that differ most in width where a font gives each its own. */
+const WIDE_AND_NARROW = ["i", "l", ".", "W", "m", "0", "@"];
 
-/** A name as CSS takes it: font names come from storage and may hold anything. */
-const quoted = (family: string): string => `"${family.replace(/["\\\n\r\f]/g, "")}"`;
+/** Measures `text` in a font list, in pixels. */
+export type MeasureText = (families: string, text: string) => number;
 
 /**
  * Whether `family` is drawn as itself: it then has one width whatever family
  * comes after it, where a missing one takes the width of the next.
  */
 export function isFontInstalled(family: string, measure: MeasureText): boolean {
-  const first = quoted(family);
-  const mono = measure(`${first}, monospace`);
-  const serif = measure(`${first}, serif`);
+  const first = quoteFamily(family);
+  if (first === '""') return false;
+  const mono = measure(`${first}, monospace`, SAMPLE);
+  const serif = measure(`${first}, serif`, SAMPLE);
   return Math.abs(mono - serif) < 0.01;
+}
+
+/** Whether every character of an installed `family` is as wide as the next. */
+export function isFixedWidth(family: string, measure: MeasureText): boolean {
+  const families = quoteFamily(family);
+  const [first, ...others] = WIDE_AND_NARROW.map((character) =>
+    measure(families, character.repeat(10)),
+  );
+  return others.every((width) => Math.abs(width - first) < 0.1);
 }
 
 let canvas: CanvasRenderingContext2D | null | undefined;
@@ -29,8 +40,8 @@ export function documentMeasure(): MeasureText | undefined {
   canvas ??= document.createElement("canvas").getContext("2d");
   const context = canvas;
   if (!context) return undefined;
-  return (families) => {
+  return (families, text) => {
     context.font = `72px ${families}`;
-    return context.measureText(SAMPLE).width;
+    return context.measureText(text).width;
   };
 }

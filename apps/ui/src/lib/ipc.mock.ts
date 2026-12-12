@@ -2055,6 +2055,16 @@ export function mockPaneStateQueries(): string[] {
 // endregion: term-core
 
 // region: appearance
+/** What a Mac as it comes has. A font that is missing is left out by the picker. */
+export async function listFixedWidthFonts(): Promise<import("./ipc").FontFamily[]> {
+  return [
+    { family: "Andale Mono", weights: [400], italic: false },
+    { family: "Courier New", weights: [400, 700], italic: true },
+    { family: "Menlo", weights: [400, 700], italic: true },
+    { family: "Monaco", weights: [400], italic: false },
+    { family: "PT Mono", weights: [400, 700], italic: false },
+  ];
+}
 // endregion: appearance
 
 // region: metal

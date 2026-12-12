@@ -1187,6 +1187,16 @@ export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
 // endregion: term-core
 
 // region: appearance
+/** A fixed-width font family of this machine. */
+export type FontFamily = import("./generated/FontFamilyDto").FontFamilyDto;
+
+/**
+ * The fixed-width fonts that are installed, by name. Empty where the system
+ * cannot be asked.
+ */
+export function listFixedWidthFonts(): Promise<FontFamily[]> {
+  return invoke<FontFamily[]>("list_fixed_width_fonts");
+}
 // endregion: appearance
 
 // region: metal

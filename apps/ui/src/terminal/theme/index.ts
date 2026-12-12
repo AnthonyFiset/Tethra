@@ -7,6 +7,8 @@
 import type { ITheme, Terminal } from "@xterm/xterm";
 
 import { getPref, subscribePref } from "../../lib/prefs";
+import { onTerminalFontChange } from "../font";
+import { onFacesArrived } from "../font/arrivals";
 import {
   createAppearance,
   liveSearchDecorations,
@@ -40,6 +42,11 @@ const appearance = createAppearance({
 // The choice changed, in this window or in another one.
 subscribePref("terminalTheme", () => appearance.refresh());
 subscribePref("contrast", () => appearance.refresh());
+onTerminalFontChange(() => appearance.refresh());
+
+if (typeof document !== "undefined" && document.fonts) {
+  onFacesArrived(document.fonts, () => appearance.remeasure());
+}
 
 const findColours = liveSearchDecorations(() => appearance.currentTheme());
 

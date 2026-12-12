@@ -4,8 +4,9 @@ import type { ISearchOptions } from "@xterm/addon-search";
 import type { Terminal } from "@xterm/xterm";
 
 import type { ContrastPref } from "../../lib/prefs";
+import { applyWeights } from "../font";
 import { fenceLines } from "../font/fence";
-import { alignColumns } from "../font/widths";
+import { alignColumns, measureAgain } from "../font/widths";
 import { keepTextColoured, type TextColouring, type TextKeeper } from "./drawText";
 import { paletteOf, type TerminalPalette } from "./palette";
 import { resolveTheme } from "./resolve";
@@ -143,14 +144,23 @@ export interface Appearance {
   applyToDocument(): void;
   /**
    * Keep `terminal` on the current theme from now on, find matches included,
-   * its text in colours that can be read (textColours.ts), its right-to-left text between the lines around it (font/fence.ts) and
-   * its columns straight (font/widths.ts). Returns the way to stop.
+   * its text in colours that can be read (textColours.ts), its
+   * right-to-left text between the lines around it (font/fence.ts), its columns
+   * straight (font/widths.ts) and its text in the chosen weight (font/index.ts). Returns the way to stop.
    * Attaching a terminal that is already attached changes nothing and returns
    * the same function.
    */
   attach(terminal: Terminal): () => void;
   /** Read the choice again and bring the document and every attached terminal to it. */
   refresh(): void;
+  /**
+   * Have every attached terminal measure its font again. xterm measures a
+   * character where it first appears and keeps the width. The bundled font
+   * comes in several files, each fetched with the first character that needs
+   * it, so the first italic word, or the first Greek one, is measured in the
+   * font that stands in until the file is there.
+   */
+  remeasure(): void;
   /** Call `listener` after the theme in use has changed; returns the way to stop. */
   onChange(listener: (theme: ResolvedTheme) => void): () => void;
   /** Call `listener` after the palette has changed: another theme, or another contrast. */
@@ -267,6 +277,7 @@ export function createAppearance(source: AppearanceSource): Appearance {
         // none of the terminal's content touched (see liveSearchDecorations).
         terminal.write("");
       }
+      applyWeights(terminal);
       attached.get(terminal)?.text.update();
     }
     themeListeners.announce(theme);
@@ -279,6 +290,10 @@ export function createAppearance(source: AppearanceSource): Appearance {
     currentPalette: palette,
     applyToDocument: sync,
     refresh: sync,
+
+    remeasure() {
+      for (const terminal of liveTerminals()) measureAgain(terminal);
+    },
 
     attach(terminal) {
       const { detach } = attached.get(terminal) ?? follow(terminal);
