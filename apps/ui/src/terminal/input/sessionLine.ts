@@ -39,7 +39,8 @@ import { LinePlace, type SeenLine } from "./linePlace";
 import { asTyped, edited, type LineEdit } from "./lineText";
 import { localStep, matchLocal, type LocalCommand } from "./localCommands";
 import { outcomeOfKey, PromptLine } from "./promptLine";
-import { hasRoom, suggest, takenBy } from "./suggest";
+import { looksLikeSearch, readSearch, type SearchState } from "./searchState";
+import { hasRoom, restOf, suggest, takenBy } from "./suggest";
 
 const BACKSPACE = "\x7f";
 const TO_START = "\x15";
@@ -59,6 +60,8 @@ const MOVES = /^(?:[\x01\x02\x05\x06]|\x1b[bf]|\x1b[[O][CDFH])$/;
 
 /** How long a redraw may make the line look like something else. */
 const LOST_MS = 150;
+/** How long after the last key of a search the terminal may go on showing it. */
+const SEARCHED_MS = 2000;
 /** How long a change waits for the terminal to show what it is about. */
 const PATIENCE_MS = 3000;
 /** How long a key that changes nothing is taken to be on its way. */
@@ -130,6 +133,8 @@ export interface LineView extends LineAt {
    * history has found, a further line of a command, and the app's own commands.
    */
   command: boolean;
+  /** The shell searches its history. Then `text` is what it has found. */
+  search: SearchState | null;
 }
 
 /** A change that waits for its turn, or is being made. */
@@ -196,6 +201,11 @@ export class SessionLine {
   private recalled: number | null = null;
   /** What was typed of one of the app's own commands ("/clear"). The shell has none of it. */
   private typedLocal: string | null = null;
+  /** The shell's search, as the terminal shows it, and when a key was last a part of one. */
+  private search: SearchState | null = null;
+  private searchedAt = -Infinity;
+  /** What came up for a search is none: a picker, for one. It has the keys until it is gone. */
+  private picker = false;
   private waiting: Waiting[] = [];
   /** What the app suggests behind `line`. */
   private offered: { line: string; rest: string } | null = null;
@@ -224,14 +234,23 @@ export class SessionLine {
   get view(): LineView {
     const { typedLocal: local, line } = this;
     if (local !== null) {
-      return { text: local, caret: local.length, suggestion: "", below: false, command: false };
+      return {
+        text: local,
+        caret: local.length,
+        suggestion: "",
+        below: false,
+        command: false,
+        search: null,
+      };
     }
     const { at } = this.ahead;
     const suggestion = (this.waiting.length > 0 ? "" : line.suggestion) || this.offerAt(at);
     const columns = this.host.terminal()?.cols ?? 0;
     const tall = 2 * (at.text.length + suggestion.length) >= columns;
     const below = tall && this.place?.nothingBelow() === false;
-    return { ...at, suggestion, below, command: !line.searches && !line.goesOn };
+    const search = this.waiting.length > 0 || line.waiting ? null : this.search;
+    const command = !search && !line.searches && !line.goesOn;
+    return { ...at, suggestion, below, command, search };
   }
 
   /** What was typed of one of the app's own commands. */
@@ -256,7 +275,10 @@ export class SessionLine {
 
   /** Whether a program has the keyboard. While one has, the box holds nothing. */
   program(runs: boolean): void {
-    if (runs) this.drop();
+    if (runs) {
+      this.drop();
+      this.endSearch();
+    }
     this.line.program(runs);
   }
 
@@ -277,6 +299,7 @@ export class SessionLine {
       this.reported = reported;
       line.marked();
       place.prompted();
+      this.picker = false;
     }
     this.look(place);
     if (line.waiting) this.lookAfterEnter(terminal, place, reported);
@@ -350,6 +373,23 @@ export class SessionLine {
     return this.change({ ...range, text });
   }
 
+  /**
+   * Puts `text` in the place of all of the line, with the cursor behind it.
+   * Nothing of it runs, whatever is in it. False when that cannot be done. Then
+   * nothing was sent.
+   */
+  replaceLine(text: string): boolean {
+    const { text: shown } = this.view;
+    if (text === shown) return this.moveTo(text.length);
+    if (this.line.empty && this.waiting.length === 0) return this.insertText(null, text, "api");
+    // What is there already need not be sent again.
+    const rest = restOf(text, shown);
+    const end = shown.length;
+    return rest === null
+      ? this.insertText({ start: 0, end }, text, "api")
+      : this.insertText({ start: end, end }, rest, "api");
+  }
+
   /** Puts the shell's cursor at `offset` in the line. False when that cannot be done. */
   moveTo(offset: number): boolean {
     if (this.typedLocal !== null) return false;
@@ -374,7 +414,8 @@ export class SessionLine {
     const history = historyOf(terminal);
     if (line.suggestion !== "" && seen.faint > 0) history.shellSuggests = true;
     if (history.shellSuggests || line.suggestion !== "" || !host.suggests()) return null;
-    if (this.typedLocal !== null || !this.atPrompt || !this.sees || !line.certain) return null;
+    if (this.search || this.typedLocal !== null) return null;
+    if (!this.atPrompt || !this.sees || !line.certain) return null;
     const { at, certain } = this.ahead;
     const rest = certain ? suggest(at.text, history.commands) : "";
     if (!hasRoom(at.text, rest, terminal.cols)) return null;
@@ -564,6 +605,10 @@ export class SessionLine {
   private make(change: Change): boolean | null {
     const { line } = this;
     const moves = change.start === change.end && change.text === "";
+    // A search has ended, and the terminal has yet to show the line again.
+    if (this.search && !line.searches) {
+      return this.now() - change.since < PATIENCE_MS ? null : false;
+    }
     for (;;) {
       const there = change.stops.length === 0 && line.shown.caret === change.start;
       if (!line.reachable || !(there || this.reaches(change, line.shown))) return false;
@@ -705,6 +750,7 @@ export class SessionLine {
           place?.keySent();
         }
         if (recalls || (searched && !line.searches)) this.recalled = this.writes;
+        if (action.bytes === "\x03") this.endSearch();
         this.host.send(action.bytes);
         break;
       case "submit":
@@ -736,6 +782,7 @@ export class SessionLine {
       this.entered = { row: terminal.registerMarker(0), reported, writes: this.writes };
     }
     place?.keySent();
+    this.endSearch();
     // What the command prints appears at the bottom.
     terminal?.scrollToBottom();
     this.host.send(bytes);
@@ -745,6 +792,37 @@ export class SessionLine {
     const seen = place.see(this.host.readLine());
     const { text } = seen;
     this.seen = text === null ? seen : withBlanks({ ...seen, text }, this.line.candidates);
+    const terminal = this.host.terminal();
+    if (this.line.searches) this.searchedAt = this.now();
+    if (!terminal || this.now() - this.searchedAt >= SEARCHED_MS) {
+      this.search = null;
+      return;
+    }
+    this.search = readSearch(terminal, this.seen);
+    if (this.search) {
+      const { match, caret } = this.search;
+      this.seen = { ...NOWHERE, text: match, behind: match.slice(caret), whole: true, sure: true };
+    } else if (looksLikeSearch(this.seen.text ?? "")) {
+      this.seen = NOWHERE;
+    }
+  }
+
+  private endSearch(): void {
+    this.search = null;
+    this.picker = false;
+  }
+
+  /**
+   * A search was asked for, and what the terminal shows for it is neither one
+   * nor the line by itself.
+   */
+  private picks(place: LinePlace): boolean {
+    if (this.search) return (this.picker = false);
+    const { whole, sure, text } = this.seen;
+    const alone = text !== null && whole && sure && place.nothingBelow();
+    if (alone) return (this.picker = false);
+    this.picker ||= this.line.searches;
+    return this.picker;
   }
 
   private read(place: LinePlace): void {
@@ -757,8 +835,11 @@ export class SessionLine {
       this.isUncovered ||
       line.mayObey ||
       (this.recalled !== null && this.writes > this.recalled);
-    const several = suspect && !place.nothingBelow();
-    const lost = seen.text !== null && place.touched && (!seen.whole || several);
+    const several = suspect && !this.search && !place.nothingBelow();
+    const lost =
+      this.picks(place) ||
+      seen === NOWHERE ||
+      (seen.text !== null && place.touched && (!seen.whole || several));
     if (!lost) this.lostSince = null;
     else this.lostSince ??= this.now();
     if (lost && !this.lost(LOST_MS)) return;

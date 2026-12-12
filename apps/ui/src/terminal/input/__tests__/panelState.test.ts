@@ -343,3 +343,16 @@ test("cutting a name never splits a character", () => {
   assert.equal(middleTruncate("abcdef", 1), "…");
   assert.equal(middleTruncate("abcdef", 2), "a…");
 });
+
+test("a search is a state of its own, and gives way to all that hides the line", () => {
+  assert.deepEqual(view({ search: true }), {
+    state: "search",
+    editorShown: true,
+    readOnly: false,
+    rail: "accent",
+    dimContext: false,
+  });
+  assert.equal(view({ search: true, uncover: true }).state, "shellUi");
+  assert.equal(view({ search: true, runningCmd: true }).state, "running");
+  assert.equal(view({ search: true, connection: "closed" }).state, "ended");
+});

@@ -147,3 +147,15 @@ test("a cursor that has moved is a new one, which begins lit", () => {
   draw("lsof", 4);
   assert.equal(cursor(), second, "it has not moved");
 });
+
+test("what a search has found is a part of its own, also under the cursor", () => {
+  const element = new Element();
+  const layer = new CaretLayer(element as unknown as HTMLElement, element as unknown as HTMLElement);
+  const pieces = (found: [number, number] | null) => {
+    layer.draw({ text: "echo one", caret: 0, suggestion: "", command: false, found });
+    return element.look();
+  };
+  assert.deepEqual(pieces([0, 2]), ["found|e", "found:c", "text:ho one"]);
+  assert.deepEqual(pieces([5, 8]), ["text|e", "text:cho ", "found:one"]);
+  assert.deepEqual(pieces(null), ["text|e", "text:cho one"]);
+});
