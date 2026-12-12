@@ -510,3 +510,4 @@ What a block's buttons do, in each of those sessions:
   and nothing runs before Enter.
 - Three lines pasted as one command, then Re-run: nothing runs. Every line can
   be read or copied before any of it reaches the shell.
+- **Input at the prompt,** once per release on a Mac with a real keyboard: turn on Japanese (Romaji), type `echo nihon`, Space, Enter, Enter: the first Enter only accepts 日本, the second runs the line. With ABC Extended and Option as "types characters", Option+E then E gives one é. Hold E and choose an accent: it replaces the e. Choose an emoji with Control+Command+Space. Dictate a sentence. In each case the box and the terminal show the same line, and nothing runs before Enter.

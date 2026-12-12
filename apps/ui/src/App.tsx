@@ -203,6 +203,7 @@ import {
 } from "./terminal/nativeMetal";
 import { deliverBlockEvent } from "./terminal/blockEvents";
 import { injectShellText } from "./terminal/inject";
+import { promptEditorCommand } from "./terminal/input/commands";
 import { wireNativeEngine } from "./terminal/nativeWiring";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
 import { copyChosen, rerunLastBlock } from "./terminal/blockMenuBridge";
@@ -1450,6 +1451,7 @@ function Workspace({
         if (!dialogOpen) reopenClosed();
         break;
       case "edit.copy": {
+        if (active && promptEditorCommand(active.sessionId, "copy")) break;
         const el = document.activeElement;
         if (document.hasFocus() && isEditableField(el)) {
           let selected = "";
@@ -1486,6 +1488,7 @@ function Workspace({
         break;
       }
       case "edit.paste": {
+        if (active && promptEditorCommand(active.sessionId, "paste")) break;
         const el = document.activeElement;
         if (document.hasFocus() && isEditableField(el)) {
           void readClipboardText().then((text) => {

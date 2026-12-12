@@ -124,7 +124,7 @@
 
 /* A pane that is not the active one. */
 .tin-panel[data-dim="true"] .tin-ctx {
-  opacity: 0.7;
+  opacity: 0.9;
 }
 
 .tin-chip {

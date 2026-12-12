@@ -22,7 +22,11 @@ import {
 } from "../terminal/registry";
 import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
 import { CaretLayer } from "../terminal/input/caretLayer";
-import { registerEditorCommands, type EditorCommand } from "../terminal/input/commands";
+import {
+  acceptEditorKey,
+  registerEditorCommands,
+  type EditorCommand,
+} from "../terminal/input/commands";
 import { textBeforeCursor } from "../terminal/input/cursorRows";
 import { EditorSurface, type SurfaceHost } from "../terminal/input/editorSurface";
 import {
@@ -599,7 +603,8 @@ export function PromptPanel({
       optionKey: getPref("optionKey"),
       option: optionRef.current,
     });
-    if (command ? !editCommand(command) : action.kind === "none") return false;
+    const echoed = command !== null && !acceptEditorKey(command);
+    if (command ? !echoed && !editCommand(command) : action.kind === "none") return false;
     event.preventDefault();
     event.stopPropagation();
     if (command) return true;
