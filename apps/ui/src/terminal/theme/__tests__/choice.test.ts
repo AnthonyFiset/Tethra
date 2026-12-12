@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { chooseMode, chooseTheme, modeOf, themeInUse, type ThemeChoice } from "../choice";
+import { chooseMode, chooseTheme, modeOf, themeInUse, withKnownPair, type ThemeChoice } from "../choice";
 import { BUILT_IN_THEMES } from "../themes";
 
 const def = (id: string) => BUILT_IN_THEMES.find((theme) => theme.id === id)!;
@@ -38,6 +38,15 @@ test("a theme chosen before there was a pair comes along to the system", () => {
   const old = { ...SHIPPED, terminalTheme: "dracula" };
   const followed = { ...old, ...chooseMode(old, def("dracula"), "system") };
   assert.equal(themeInUse(followed, true), "dracula");
+});
+
+test("a light system gets a light theme, whatever the stored pair names", () => {
+  const stored = { ...SHIPPED, followSystemTheme: true, terminalThemeLight: "gone", terminalThemeDark: "gruvbox-light" };
+  const choice = withKnownPair(stored, BUILT_IN_THEMES);
+  assert.equal(themeInUse(choice, false), "tethra-light");
+  assert.equal(themeInUse(choice, true), "tethra-dark");
+  const good = { ...SHIPPED, terminalThemeLight: "gruvbox-light", terminalThemeDark: "nord" };
+  assert.deepEqual(withKnownPair(good, BUILT_IN_THEMES), good);
 });
 
 test("a theme picked for the side that is not in use changes nothing now", () => {

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
-import { getPref, setPref } from "../../../lib/prefs";
+import { getPref, resetPref, setPref } from "../../../lib/prefs";
 import { resolveTheme } from "../resolve";
 import { BUILT_IN_THEMES } from "../themes";
 import { TETHRA_DARK } from "../themes/tethra-dark";
@@ -126,6 +126,23 @@ test("a stored choice that names no theme is left alone and Tethra Dark is used"
   stop();
   assert.equal(theme.appearanceDebugState().listeners, 0);
   setPref("terminalTheme", "tethra-dark");
+});
+
+test("light is light also when the light theme that was chosen is not there any more", (t) => {
+  t.after(() => {
+    for (const name of ["terminalTheme", "terminalThemeDark", "terminalThemeLight", "followSystemTheme"] as const) {
+      resetPref(name);
+    }
+  });
+  for (const gone of ["not-shipped-yet", "dracula"]) {
+    setPref("terminalThemeLight", gone);
+    theme.setAppearanceMode("light");
+    assert.equal(theme.appearanceMode(), "light", gone);
+    assert.equal(theme.currentTheme().def.id, "tethra-light", gone);
+    assert.equal(theme.themePair().light, "tethra-light", gone);
+    theme.setAppearanceMode("dark");
+    assert.equal(theme.currentTheme(), DARK);
+  }
 });
 
 test("a listener is registered with the app's appearance until it is stopped", () => {

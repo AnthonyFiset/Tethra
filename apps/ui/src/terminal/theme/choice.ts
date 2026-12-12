@@ -26,6 +26,23 @@ export function modeOf(choice: ThemeChoice, appearance: "light" | "dark"): Appea
   return choice.followSystemTheme ? "system" : appearance;
 }
 
+/**
+ * `choice` with a pair that can be used. A stored id may name a theme this
+ * version does not have; falling back to a dark one would leave the window
+ * dark for someone who asked for light.
+ */
+export function withKnownPair(choice: ThemeChoice, themes: readonly TerminalThemeDef[]): ThemeChoice {
+  const known = (id: string, side: "light" | "dark") => {
+    const ofSide = themes.filter((theme) => theme.appearance === side);
+    return (ofSide.find((theme) => theme.id === id) ?? ofSide[0])?.id ?? id;
+  };
+  return {
+    ...choice,
+    terminalThemeLight: known(choice.terminalThemeLight, "light"),
+    terminalThemeDark: known(choice.terminalThemeDark, "dark"),
+  };
+}
+
 const sideKey = (side: "light" | "dark") =>
   side === "light" ? ("terminalThemeLight" as const) : ("terminalThemeDark" as const);
 

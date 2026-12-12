@@ -20,6 +20,7 @@ import {
   chooseTheme,
   modeOf,
   themeInUse,
+  withKnownPair,
   type AppearanceMode,
   type ThemeChoice,
 } from "./choice";
@@ -58,12 +59,16 @@ const CHOICE = [
   "terminalThemeLight",
 ] as const satisfies readonly (keyof ThemeChoice)[];
 
-const storedChoice = (): ThemeChoice => ({
-  followSystemTheme: getPref("followSystemTheme"),
-  terminalTheme: getPref("terminalTheme"),
-  terminalThemeDark: getPref("terminalThemeDark"),
-  terminalThemeLight: getPref("terminalThemeLight"),
-});
+const storedChoice = (): ThemeChoice =>
+  withKnownPair(
+    {
+      followSystemTheme: getPref("followSystemTheme"),
+      terminalTheme: getPref("terminalTheme"),
+      terminalThemeDark: getPref("terminalThemeDark"),
+      terminalThemeLight: getPref("terminalThemeLight"),
+    },
+    BUILT_IN_THEMES,
+  );
 
 const appearance = createAppearance({
   themes: BUILT_IN_THEMES,
@@ -114,14 +119,10 @@ export function setAppearanceMode(mode: AppearanceMode): void {
 export function themePair(): { readonly light: string; readonly dark: string } {
   const { def } = appearance.currentTheme();
   const { terminalThemeLight, terminalThemeDark } = storedChoice();
-  // The one in use is shown as chosen also when the stored id names no theme.
-  const known = (id: string, side: "light" | "dark") =>
-    BUILT_IN_THEMES.find((theme) => theme.id === id && theme.appearance === side)?.id ??
-    BUILT_IN_THEMES.find((theme) => theme.appearance === side)?.id ??
-    def.id;
+  // The one in use is shown as chosen also when it is not the stored one.
   return {
-    light: def.appearance === "light" ? def.id : known(terminalThemeLight, "light"),
-    dark: def.appearance === "dark" ? def.id : known(terminalThemeDark, "dark"),
+    light: def.appearance === "light" ? def.id : terminalThemeLight,
+    dark: def.appearance === "dark" ? def.id : terminalThemeDark,
   };
 }
 
