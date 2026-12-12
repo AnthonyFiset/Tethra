@@ -248,6 +248,18 @@
     width: 4px !important;
     left: 3px !important;
     border-radius: 99px;
+    transition:
+      width 120ms ease-out,
+      left 120ms ease-out;
+  }
+
+  /* Wider while the pointer is on the bar or drags the thumb, so that it is
+     easy to take hold of. It widens inside its 10 px, which are in the
+     padding beside the last column and never over it. */
+  [data-terminal-surface] .xterm .xterm-scrollable-element > .scrollbar.vertical:hover > .slider,
+  [data-terminal-surface] .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+    width: 8px !important;
+    left: 1px !important;
   }
 
   [data-terminal-surface] .xterm .xterm-scrollable-element > .scrollbar.horizontal {

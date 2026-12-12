@@ -16,11 +16,11 @@ import {
 import { themeProblems } from "./validate";
 
 /**
- * Width of the bar cursor the grid draws, in CSS pixels. The terminal is
- * created without a `cursorWidth` option, so this is xterm's default; a caret
- * drawn beside the grid reads it from `--term-cursor-width` to match.
+ * Width of the bar cursor, in CSS pixels: what xterm is told (apply.ts) and
+ * what the native engine draws. A caret drawn beside the grid reads it from
+ * `--term-cursor-width`. It lies on the cell and takes no room from it.
  */
-const CURSOR_BAR_WIDTH = 1;
+export const CURSOR_BAR_WIDTH = 2;
 
 /** Text needs this contrast with what it is on; a shape needs less. */
 const TEXT_CONTRAST = 4.5;
