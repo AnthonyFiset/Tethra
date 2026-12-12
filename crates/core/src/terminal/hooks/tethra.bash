@@ -456,6 +456,23 @@ __tethra_locked() {
   ! (builtin unset "$1") 2>/dev/null
 }
 
+# The text $1 of PROMPT_COMMAND without the two parts, in __tethra_r. What
+# joined them to the user's goes too: a start-up file that adds to the variable
+# writes "$PROMPT_COMMAND; more", and a line that begins with the semicolon is
+# an error.
+__tethra_theirs() {
+  local text=$1 ours head rest blank=$' \t\n;'
+  for ours in "$__tethra_first" "$__tethra_last"; do
+    while :; do
+      case $text in *"$ours"*) ;; *) break ;; esac
+      head=${text%%"$ours"*} rest=${text#*"$ours"}
+      head=${head%"${head##*[!$blank]}"} rest=${rest#"${rest%%[!$blank&|]*}"}
+      text=$head${head:+${rest:+$'\n'}}$rest
+    done
+  done
+  __tethra_r=$text
+}
+
 # Keeps them first and last, whatever else is there. New lines between the
 # parts: one of the user's may end in a semicolon or in a comment.
 __tethra_order() {
@@ -472,7 +489,8 @@ __tethra_order() {
     __tethra_locked PROMPT_COMMAND && return 0
     case $(declare -p PROMPT_COMMAND 2>/dev/null) in 'declare -a'*)
       for part in "${PROMPT_COMMAND[@]}"; do
-        case $part in "$__tethra_first" | "$__tethra_last" | '') ;; *) kept+=("$part") ;; esac
+        __tethra_theirs "$part"
+        [ -z "$__tethra_r" ] || kept+=("$__tethra_r")
       done
       PROMPT_COMMAND=("$__tethra_first" ${kept[0]+"${kept[@]}"} "$__tethra_last")
       return 0 ;;
@@ -481,9 +499,7 @@ __tethra_order() {
   parts=${PROMPT_COMMAND:-}
   case $parts in "$__tethra_first$nl"*"$__tethra_last") return 0 ;; esac
   __tethra_locked PROMPT_COMMAND || __tethra_locked PS1 && return 0
-  parts=${parts//"$__tethra_first$nl"/}
-  parts=${parts//"$nl$__tethra_last"/}
-  parts=${parts//"$__tethra_last"/}
+  __tethra_theirs "$parts"; parts=$__tethra_r
   PROMPT_COMMAND=$__tethra_first$nl${parts:+$parts$nl}$__tethra_last
 }
 

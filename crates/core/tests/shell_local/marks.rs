@@ -668,6 +668,44 @@ fn hooks_that_were_replaced_come_back() {
     none(problems);
 }
 
+/// The usual ways to add to PROMPT_COMMAND, in a start-up file that binds a
+/// key first, which loads the hook, and in one that is read again.
+#[test]
+fn bash_takes_what_is_added_to_its_prompt_command() {
+    let mut problems = Vec::new();
+    for add in [
+        "PROMPT_COMMAND=\"${PROMPT_COMMAND:+$PROMPT_COMMAND; }more\"",
+        "PROMPT_COMMAND=\"$PROMPT_COMMAND && more\"",
+        "PROMPT_COMMAND=\"more${PROMPT_COMMAND:+;$PROMPT_COMMAND}\"",
+        "PROMPT_COMMAND=\"true; $PROMPT_COMMAND ; more;\"",
+        // An array since 5.1.
+        "[[ $BASH_VERSION < 5.1 ]] && PROMPT_COMMAND+=$'\\nmore' || PROMPT_COMMAND+=(more)",
+    ] {
+        let Some(mut lab) = Lab::open(keyed(Setup::new(Shell::Bash, Place::Direct))) else {
+            return;
+        };
+        let rc = format!(
+            "bind 'set completion-ignore-case on'\nmore() {{ echo more >> ~/log; }}\n{add}\n"
+        );
+        lab.add_to_rc(&rc);
+        lab.restart_shell("");
+        let before = heard(&mut lab, SECRET).len();
+        lab.run_line("true");
+        lab.run_line(". ~/.bash_profile");
+        lab.run_line("rm ~/log; false");
+        lab.run_line("echo after");
+        let marks = heard(&mut lab, SECRET).split_off(before);
+        let found = letters(&marks);
+        let error = find(lab.terminal().heard_since(0), b"error").is_some();
+        let log = fs::read_to_string(lab.home().join("log")).unwrap_or_default();
+        // Read twice, it is there twice, as without the hook.
+        if found != "CDAB".repeat(4) || log != "more\n".repeat(4) || error {
+            problems.push(format!("{add}: {found} {log:?} {error}"));
+        }
+    }
+    none(problems);
+}
+
 /// Ctrl-C at a prompt function that takes its time. zsh gives up the
 /// functions behind it, and with them the one that marks the prompt.
 #[test]
