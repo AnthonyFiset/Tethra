@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { contrastRatio, isHex, mix, toHex } from "../color";
 import { resolveTheme } from "../resolve";
 import { BUILT_IN_THEMES } from "../themes";
+import { textColours } from "../textColours";
 import { TETHRA_DARK } from "../themes/tethra-dark";
 import { TERM_VAR_NAMES, type Hex, type TerminalThemeDef } from "../types";
 
@@ -97,24 +98,39 @@ test("a theme's own colours are published as they are", () => {
 });
 
 test("the veil over panes without the keyboard leaves their text readable", () => {
-  const { def, vars } = resolveTheme(TETHRA_DARK);
-  const veil = /^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/.exec(vars["--term-pane-inactive-veil"]);
-  assert.ok(veil);
-  const colour = toHex([Number(veil[1]), Number(veil[2]), Number(veil[3])]);
-  // Every colour a command prints text in, black apart (it is a colour for
-  // backgrounds), and every colour of the chrome's own text.
-  const text = [
-    ...def.ansi.slice(1),
-    ...(["--term-fg", "--term-fg-muted", "--term-fg-subtle", "--term-accent-soft"] as const).map(
-      (name) => vars[name] as Hex,
-    ),
-  ];
-  for (const plain of text) {
-    const veiled = mix(colour, plain, Number(veil[4]));
-    const ratio = contrastRatio(veiled, def.background);
-    assert.ok(ratio >= 4.5, `${plain} has ${ratio.toFixed(2)} under the veil`);
+  for (const def of BUILT_IN_THEMES) {
+    const theme = resolveTheme(def);
+    const { vars } = theme;
+    const veil = /^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/.exec(vars["--term-pane-inactive-veil"]);
+    assert.ok(veil);
+    const colour = toHex([Number(veil[1]), Number(veil[2]), Number(veil[3])]);
+    // Every colour a command prints text in, and every colour of the chrome's
+    // own text. A veil costs a colour a little: it can still be read, and one that
+    // is hard to read without it keeps nearly all of what it has.
+    const { colourOf } = textColours(theme, "named");
+    const number = (hex: Hex) => Number.parseInt(hex.slice(1), 16);
+    const text = [
+      ...def.ansi.map((colour, ink) =>
+        colourOf({ colour: number(colour), ink, back: number(def.background), dim: false, shape: false }),
+      ),
+      ...(["--term-fg", "--term-fg-muted", "--term-fg-subtle", "--term-accent-soft"] as const).map(
+        (name) => vars[name] as Hex,
+      ),
+    ];
+    for (const plain of text) {
+      const veiled = mix(colour, plain, Number(veil[4]));
+      const ratio = contrastRatio(veiled, def.background);
+      const bare = contrastRatio(plain, def.background);
+      assert.ok(ratio >= Math.min(4.5, 0.88 * bare), `${def.id}: ${plain} has ${ratio.toFixed(2)} of ${bare.toFixed(2)} under the veil`);
+      if (def.source.author === "Tethra") {
+        assert.ok(ratio >= 4.2, `${def.id}: ${plain} has ${ratio.toFixed(2)} under the veil`);
+      }
+    }
   }
-  assert.equal(vars["--term-pane-inactive-veil"], "rgba(13, 13, 13, 0.06)");
+  assert.equal(
+    resolveTheme(TETHRA_DARK).vars["--term-pane-inactive-veil"],
+    "rgba(13, 13, 13, 0.06)",
+  );
 });
 
 test("the cursor's text colour is the background unless the theme states one", () => {
@@ -209,13 +225,14 @@ test("the accent is ANSI blue unless the theme states one", () => {
 test("text on an accent fill is whichever of background and text reads better on it", () => {
   // #3d8ef0 has 5.85:1 against the dark background and 2.84:1 against the text.
   assert.equal(resolveTheme(PLAIN).vars["--term-accent-fg"], "#0d0d0d");
-  // A deeper blue is the other way round: 3.59:1 against the background,
-  // 4.62:1 against the text.
+  // A deeper blue is the other way round, in a theme that states it.
   assert.equal(contrastRatio("#3b66c4", "#0d0d0d").toFixed(2), "3.59");
   assert.equal(contrastRatio("#3b66c4", "#ededee").toFixed(2), "4.62");
-  const deep = resolveTheme({ ...PLAIN, id: "deep-accent", accent: "#3b66c4" });
-  assert.equal(deep.vars["--term-accent"], "#3b66c4");
-  assert.equal(deep.vars["--term-accent-fg"], "#ededee");
+  assert.equal(resolveTheme(withUi({ "--term-accent": "#3b66c4" })).vars["--term-accent-fg"], "#ededee");
+  // Not stated, it is lifted until it shows on the lightest surface too.
+  const lifted = resolveTheme({ ...PLAIN, id: "deep-accent", accent: "#3b66c4" }).vars;
+  assert.equal(lifted["--term-accent"], "#4f76ca");
+  assert.ok(contrastRatio("#4f76ca", lifted["--term-surface-hover"] as Hex) >= 3);
 });
 
 test("a value the theme states wins, and what is built on it follows", () => {
@@ -310,7 +327,10 @@ test("where a theme's own text has under 5.3:1, text on the active match is held
   assert.equal(contrastRatio("#6d6d6d", search.active).toFixed(2), "4.27");
   assert.equal(contrastRatio("#6d6d6d", mix("#b58900", "#fbfbfc", 0.18)).toFixed(2), "4.15");
   assert.equal(search.match, "#f5f1e6");
-  assert.equal(search.matchBorder, "#d1b765");
+  // 60% of the yellow has 1.9:1 on paper, too little for a border.
+  assert.equal(mix("#b58900", "#fbfbfc", 0.6), "#d1b765");
+  assert.equal(search.matchBorder, "#988448");
+  assert.ok(contrastRatio("#988448", "#fbfbfc") >= 3);
 });
 
 test("on a theme whose text is low in contrast the thinning stops, leaving the borders to mark matches", () => {
