@@ -2127,7 +2127,7 @@ function Workspace({
    */
   function historyWanted(last: string | undefined): number {
     if (last !== undefined && !neverDrawn.current.has(last)) return 0;
-    return Math.min(getPref("scrollback"), KEPT_ROWS_MAX);
+    return Math.min(getPref("scrollback"), getPref("restoreHistoryRows"), KEPT_ROWS_MAX);
   }
 
   /** What a host says about a pane, and what follows from it for its tab. */
