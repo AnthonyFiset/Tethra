@@ -1,0 +1,108 @@
+// A line and the cursor in it, and how far a key goes.
+//
+// The box places the shell's cursor with the arrow keys and deletes with
+// Backspace, because every shell has bound those, in every editing mode. How
+// far one of them goes is the shell's business: over a letter it is one
+// character, but shells do not agree on accents of their own, flags and skin
+// tones. And what the terminal shows need not be what the line holds. A tab is
+// drawn as blanks, a control character as two letters, and one that cannot be
+// shown as its number in angle brackets.
+//
+// So a stretch of text has the number of keys it takes only if nothing in it
+// is of that kind. Otherwise there is a number that is certain not to be too
+// many, and whoever sends the keys looks where they have led.
+//
+// Offsets are offsets in a string. Pure.
+
+import { edited, type LineEdit } from "./lineText";
+
+export interface LineAt {
+  readonly text: string;
+  /** Where the cursor stands in `text`. */
+  readonly caret: number;
+}
+
+export const EMPTY_LINE: LineAt = { text: "", caret: 0 };
+
+/** `at` after `text` was typed at the cursor. */
+export function typedAt(at: LineAt, text: string): LineAt {
+  const { caret } = at;
+  return { text: edited(at.text, { start: caret, end: caret, text }), caret: caret + text.length };
+}
+
+/** `at` after `edit`, with the cursor behind the new text. */
+export function editedAt(at: LineAt, edit: LineEdit): LineAt {
+  return { text: edited(at.text, edit), caret: edit.start + edit.text.length };
+}
+
+/**
+ * Whether the terminal, which shows `shown`, can be showing `line`. Blanks at
+ * the end of the line, behind the cursor, look like nothing at all, so they do
+ * not count unless `exact`: then something stands behind the line and tells
+ * where it ends.
+ */
+export function shows(shown: LineAt, line: LineAt, exact = false): boolean {
+  if (shown.caret !== line.caret) return false;
+  if (shown.text === line.text) return true;
+  if (exact || shown.text.slice(0, shown.caret) !== line.text.slice(0, line.caret)) return false;
+  return shown.text.slice(shown.caret).trimEnd() === line.text.slice(line.caret).trimEnd();
+}
+
+/**
+ * A character that an arrow passes, and Backspace deletes, by itself and as a
+ * whole, in every shell. Marks that join the letter before them, the halves of
+ * a flag, skin tones and what joins two emoji into one are none.
+ */
+const BY_ITSELF =
+  /^(?![\p{Emoji_Modifier}\p{Regional_Indicator}ᅠ-ᇿힰ-퟿])[\p{L}\p{N}\p{P}\p{S} ]$/u;
+
+const clusters = new Intl.Segmenter("en", { granularity: "grapheme" });
+
+/** The character in front of the cursor, if it is one that goes by itself. */
+export function plainBefore({ text, caret }: LineAt): string | null {
+  const found = caret > 0 ? clusters.segment(text).containing(caret - 1) : undefined;
+  if (!found || found.index + found.segment.length !== caret) return null;
+  return BY_ITSELF.test(found.segment) ? found.segment : null;
+}
+
+/** The same for the character behind the cursor. */
+export function plainBehind({ text, caret }: LineAt): string | null {
+  const found = clusters.segment(text).containing(caret);
+  if (!found || found.index !== caret || !BY_ITSELF.test(found.segment)) return null;
+  return found.segment;
+}
+
+/**
+ * Where the terminal may show one character of the line as several: a tab as up
+ * to eight blanks, a control character as `^A`, one without a shape as `<200b>`.
+ */
+const DRAWN_AS_SEVERAL = / {2,}|\^[@-_?]|<[0-9a-fA-F]{2,8}>/g;
+
+export interface Steps {
+  /** It takes this many keys, or more. */
+  least: number;
+  /** It takes exactly `least`. */
+  exact: boolean;
+}
+
+/** How often an arrow or Backspace is pressed to get over `text` from `start` to `end`. */
+export function steps(text: string, start: number, end: number): Steps {
+  if (start >= end) return { least: 0, exact: true };
+  let least = 0;
+  let exact = true;
+  for (const { segment, index } of clusters.segment(text)) {
+    if (index + segment.length <= start) continue;
+    if (index >= end) break;
+    least += 1;
+    // One that only a part of is wanted is passed as a whole, or not.
+    exact &&= index >= start && index + segment.length <= end && BY_ITSELF.test(segment);
+  }
+  for (const { 0: drawn, index } of text.matchAll(DRAWN_AS_SEVERAL)) {
+    const from = Math.max(index, start);
+    const to = Math.min(index + drawn.length, end);
+    if (from >= to) continue;
+    exact = false;
+    least -= to - from - (drawn[0] === " " ? Math.ceil((to - from) / 8) : 1);
+  }
+  return { least: Math.max(1, least), exact };
+}
