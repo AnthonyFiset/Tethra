@@ -6,7 +6,11 @@
 
 import type { TerminalEvent } from "../lib/generated/TerminalEvent";
 import { queueBlockPhase } from "./blocks";
-import { recoverAtPromptBoundary, scheduleFlushBlockPhases } from "./registry";
+import {
+  getTerminalInstance,
+  recoverAtPromptBoundary,
+  scheduleFlushBlockPhases,
+} from "./registry";
 
 export type BlockEvent = Extract<TerminalEvent, { kind: "block" }>;
 
@@ -17,6 +21,9 @@ export type BlockEvent = Extract<TerminalEvent, { kind: "block" }>;
  * race the output, and the block's markers would sit on the wrong rows.
  */
 export function deliverBlockEvent(sessionId: string, event: BlockEvent): void {
+  // A session of the native engine has no terminal here. A phase queued for
+  // it would never be applied, and would stay when the session closes.
+  if (!getTerminalInstance(sessionId)) return;
   if (event.phase === "commandEnd" || event.phase === "promptStart") {
     recoverAtPromptBoundary(sessionId);
   }

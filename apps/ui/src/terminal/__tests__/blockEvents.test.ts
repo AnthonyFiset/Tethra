@@ -112,3 +112,13 @@ test("a command that died in the alternate screen ends on the normal one", async
   assert.equal(terminal.buffer.active.type, "normal");
   assert.deepEqual(finished(sessionId).map((block) => block.exit), [137]);
 });
+
+test("a session that has no terminal here keeps no block state", () => {
+  // The native engine draws its sessions itself, and their events reach the
+  // app all the same. Nothing would ever apply a phase queued for one.
+  const sessionId = "block-events-native";
+  for (const phase of ["promptStart", "commandStart", "outputStart", "commandEnd"] as const) {
+    mark(sessionId, phase);
+  }
+  assert.equal(debugBlockState(sessionId).hasTracker, false);
+});
