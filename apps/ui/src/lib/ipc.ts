@@ -1176,6 +1176,30 @@ export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
 export function probeSession(sessionId: string): Promise<SessionProbe> {
   return invoke("probe_session", { sessionId });
 }
+
+export type LaunchFileDto = import("./generated/LaunchFileDto").LaunchFileDto;
+
+/**
+ * Put the text that starts a project's agent into a private file on the
+ * machine of the project. The file removes itself when a shell reads it. The
+ * text must hold no secret.
+ *
+ * Fails while the vault is locked, and where the file cannot be made: on a
+ * full disk, or on a host that runs no command beside the terminal.
+ */
+export function writeLaunchScript(projectId: string, script: string): Promise<LaunchFileDto> {
+  // On this machine the shell of the tab is the one openLocalTerminal asks for.
+  return invoke("write_launch_script", { projectId, script, shell: getDefaultShell() || null });
+}
+
+/**
+ * Remove the files of a launch that does not happen: the one with the script
+ * and the one with the keys. Works while the vault is locked, and leaves every
+ * file alone that the app has not made.
+ */
+export function discardLaunchFiles(paths: string[]): Promise<void> {
+  return invoke("discard_launch_files", { paths });
+}
 // endregion: sessions
 
 // region: term-core

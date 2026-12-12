@@ -40,17 +40,18 @@ export const TETHRA_TMUX_CONF = [
  */
 export const TETHRA_TMUX_CONF_NEW = [
   'set -ga terminal-overrides ",*256col*:Tc"',
-  'set -ga terminal-overrides ",*:smcup@:rmcup@"',
+  'set -ga terminal-overrides ",*:smcup@:rmcup@:indn@"',
 ];
 
 /**
- * Shell lines for the values of that list a running server can lack. A
- * project tab of release 0.5.1 started it without the second, and a tab on a
- * host whose shell integration is switched off without either.
+ * Shell lines for the values of that list a running server can lack. Every
+ * tab of release 0.5.1 started it without the last, and a tab on a host whose
+ * shell integration is switched off without any. A value that is there in part
+ * is added whole: the same setting twice does no harm.
  */
 export const TETHRA_TMUX_ATTACH = [
   "tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q ':Tc' || tmux -L tethra set -ga terminal-overrides \",*256col*:Tc\" 2>/dev/null || true",
-  "tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'smcup@' || tmux -L tethra set -ga terminal-overrides \",*:smcup@:rmcup@\" 2>/dev/null || true",
+  "tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'indn@' || tmux -L tethra set -ga terminal-overrides \",*:smcup@:rmcup@:indn@\" 2>/dev/null || true",
 ];
 
 /** Dedicated socket so we never fight the user's default tmux server. */

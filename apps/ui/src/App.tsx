@@ -66,6 +66,7 @@ import {
   closeTerminal,
   deleteHost,
   deleteProject,
+  discardLaunchFiles,
   endRunningSession,
   killMuxSession,
   listAgents,
@@ -108,8 +109,10 @@ import {
   vaultSetIdleLockSecs,
   vaultStatus,
   writeClipboardText,
+  writeLaunchScript,
   type AssistContextPayload,
   type AgentSpecDto,
+  type ByokEnvHandleDto,
   type HostKeyPrompt,
   type HostSummaryDto,
   type NativeTerminalConfig,
@@ -122,7 +125,8 @@ import {
 } from "./lib/ipc";
 import { ProjectFormModal } from "./projects/ProjectFormModal";
 import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
-import { projectLaunchScript, sleep } from "./projects/launch";
+import { projectLaunchScript } from "./projects/launch";
+import { firstPrompt, markAgentStarts, startAgent } from "./projects/startAgent";
 import { startActivityHeartbeat } from "./sessions/activityHeartbeat";
 import { startConnectionNudge } from "./sessions/connectionNudge";
 import { HostKeyPrompts } from "./sessions/hostKeyPrompts";
@@ -153,6 +157,7 @@ import {
   disposeTerminal,
   focusTerminal,
   getTerminalInstance,
+  getTuiState,
   pasteTerminalText,
   persistProjectScrollback,
   resetTerminal,
@@ -179,6 +184,7 @@ import { wireNativeEngine } from "./terminal/nativeWiring";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
 import { rerunLastBlock } from "./terminal/blockMenuBridge";
 import { sessionRunsAgentCommand, setBlockRerunHandler, shellWasLeft } from "./terminal/blocks";
+import { getPromptState } from "./terminal/promptState";
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
 import { bindSettingsOpener } from "./terminal/features";
 import { SplitPanes } from "./terminal/SplitPanes";
@@ -911,12 +917,13 @@ function Workspace({
           if (running) watchPoll.current?.rang(running.hostId, running.muxSession);
         }
         // A bare BEL is only agent attention when an agent is actually
-        // running here (project session, or a known agent CLI in the
-        // current block). Shell bells — tab-completion, ^G — must never
+        // running here (project session, an agent the app started, or a known
+        // agent CLI in the current block). Shell bells — tab-completion, ^G — must never
         // raise the "Waiting for you" banner on a plain terminal.
         if (
           event.source === "bel" &&
           !ptyToRunning.current.has(sessionId) &&
+          !getTuiState(sessionId)?.agentLaunched &&
           !sessionRunsAgentCommand(sessionId)
         ) {
           return;
@@ -1876,29 +1883,46 @@ function Workspace({
         setMuxHint({ probe, sessionId });
       }
 
-      await sleep(450);
-      if (!goesOn()) return;
-      const byok = await prepareProjectByok(project.id).catch(() => null);
-      if (!goesOn()) return;
-      const script = projectLaunchScript({
-        projectId: project.id,
-        path: project.location.path,
-        agent,
-        remote: project.location.kind === "remote",
-        platform: probe?.platform,
-        muxAvailable: muxOnHost,
-        cwdAlreadySet: project.location.kind === "local",
-        byokEnvPath: byok?.envPath,
+      const keys: { handle: ByokEnvHandleDto | null } = { handle: null };
+      const started = await startAgent({
+        goesOn,
+        prompt: () =>
+          firstPrompt(() => !goesOn() || getPromptState(sessionId).phase === "prompt"),
+        writeKeys: async () => {
+          keys.handle = await prepareProjectByok(project.id).catch(() => null);
+          return keys.handle?.envPath;
+        },
+        script: (byokEnvPath) =>
+          projectLaunchScript({
+            projectId: project.id,
+            path: project.location.path,
+            agent,
+            remote: project.location.kind === "remote",
+            platform: probe?.platform,
+            muxAvailable: muxOnHost,
+            cwdAlreadySet: project.location.kind === "local",
+            byokEnvPath,
+          }),
+        writeScript: (script) => writeLaunchScript(project.id, script),
+        type: async (text) => {
+          noteUserBytes(sessionId);
+          // The agent CLI is the session's command. Tell the terminal layer
+          // so chrome + prompt panel stand down, and before the shell has the
+          // line: it can answer before this call returns.
+          if (agent) markAgentStarts(sessionId, text);
+          try {
+            await sendTerminalInput(sessionId, new TextEncoder().encode(text), {
+              force: true,
+            });
+          } catch (reason) {
+            markAgentLaunched(sessionId, false);
+            throw reason;
+          }
+        },
+        discard: discardLaunchFiles,
       });
-      if (script) {
-        noteUserBytes(sessionId);
-        await sendTerminalInput(sessionId, new TextEncoder().encode(script), {
-          force: true,
-        });
-      }
-      // The agent CLI is the session's command — no shell, no OSC 133 ever.
-      // Tell the terminal layer so chrome + prompt panel stand down now.
-      if (agent) markAgentLaunched(sessionId);
+      if (!started) return;
+      const byok = keys.handle;
       if (byok?.keyLabel) {
         setAgentNotice(
           (migratedFrom

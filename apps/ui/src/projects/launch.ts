@@ -28,6 +28,31 @@ export function muxSessionName(projectId: string): string {
 }
 
 /**
+ * Shells that cannot read a POSIX script. In them `sh` runs it, so a change of
+ * directory is not theirs; in every other one the shell of the tab does.
+ */
+const NOT_POSIX = new Set(["csh", "elvish", "fish", "nu", "pwsh", "tcsh", "xonsh"]);
+
+/**
+ * The line that runs a script the app has put into a file. It starts with a
+ * space: shells that are set so keep such a line out of their history.
+ */
+export function launchLine(file: { path: string; shell: string | null }): string {
+  // Plain quotes there: csh has no `$(`, and what `typedPath` avoids is a
+  // trouble of bash.
+  if (file.shell && NOT_POSIX.has(file.shell)) return ` sh ${shellSingleQuote(file.path)}\n`;
+  return ` . ${typedPath(file.path)}\n`;
+}
+
+/**
+ * Whether a script has to go into a file. A single line needs none: it is
+ * shorter than what a terminal can lose, and no line end comes before text.
+ */
+export function wantsFile(script: string): boolean {
+  return script.trimEnd().includes("\n");
+}
+
+/**
  * Longest line the launcher types, in bytes. A shell that is still starting
  * has its terminal collect whole lines; macOS keeps 1024 bytes of one there
  * and drops the rest. Close to that, because a longer line can save a line
@@ -49,6 +74,10 @@ function byteLength(text: string): number {
  * Joins shell statements into as few lines as {@link TYPED_LINE_MAX} allows,
  * in one group. A statement that ends in a space opens a compound: the next
  * one follows it without a `;`.
+ *
+ * A shell reads the result from a file, where its form does not matter. It
+ * matters where no file can be made, on a full disk or on a host that lets
+ * the app do nothing beside the terminal: there the script is typed.
  *
  * Why few lines: typed text waits in the terminal's input queue, 1024 bytes
  * at a time on macOS. At every line end bash switches the terminal from
@@ -101,7 +130,10 @@ function addToConf(lines: string[]): string[] {
 }
 
 /**
- * Build the lines to send into a PTY after connect.
+ * The script that starts a project's agent in the shell of its tab. The app
+ * puts it into a file that this shell reads ({@link launchLine}), so PATH, the
+ * directory and the user's functions are the same for it and after it.
+ *
  * Persistent agents prefer `tmux new-session -A`, then zellij, else a plain
  * launch with a stderr warning. Windows local skips POSIX mux (in-app detach
  * + spawn cwd handle resume / working directory).
@@ -124,7 +156,7 @@ export function projectLaunchScript(options: {
   /**
    * Absolute path to a `0600` file (local or remote) that exports the agent's
    * keys. Read, then unlinked. In tmux only the agent gets the keys: not the
-   * tmux command line, its server or the shell the script is typed into.
+   * tmux command line, its server or the shell of the tab.
    */
   byokEnvPath?: string;
 }): string {
@@ -218,14 +250,15 @@ export function projectLaunchScript(options: {
     ...ensureRemote,
     `_ts=${shellSingleQuote(muxSessionName(options.projectId))}`,
     `_td=${typedPath(options.path)}`,
-    // The script is TYPED into the shell, so every line of it echoes with a
-    // PS1/PS2 in front of it. The shell reads and echoes the whole group
-    // before it runs any of it, so this wipe leaves nothing of the script in
-    // the scrollback under the agent's inline redraw, and nothing the block
+    // What was typed has been echoed: the line that reads the file, or every
+    // line of the script with a PS1/PS2 in front of it. The shell has read all
+    // of the group before it runs any of it, so this wipe leaves nothing of it
+    // in the scrollback under the agent's inline redraw, and nothing the block
     // parser could make a block of.
     WIPE_SCREEN,
-    `if command -v tmux >/dev/null 2>&1; then `,
-    `_tc=$(mktemp "\${TMPDIR:-/tmp}/tethra-tmux.XXXXXX") || exit 1`,
+    // Without room for a file the agent runs on its own: a tab that closes
+    // would not even say why.
+    `if command -v tmux >/dev/null 2>&1 && _tc=$(mktemp "\${TMPDIR:-/tmp}/tethra-tmux.XXXXXX"); then `,
     ...addToConf(TETHRA_TMUX_CONF),
     // A host tab or an earlier release may have started the server, and a
     // server reads its file once: load the same settings into the one that
@@ -259,14 +292,14 @@ export function projectLaunchScript(options: {
 export const WIPE_SCREEN = "printf '\\033[2J\\033[3J\\033[H'";
 
 /**
- * Typed into the host shell after a project agent exits. Turns off what the
+ * Run by the host shell after a project agent exits. Turns off what the
  * agent may have left on: colours, a hidden cursor, mouse and focus
  * reporting, keyboard protocols, synchronized output. Modes only: it must
  * not move the cursor, erase, or leave the alternate screen, because that
  * shell may have no hooks and nothing knows what is on the screen around the
  * cursor at that moment. The list is the one the shell hooks send at a
  * prompt (crates/core/src/terminal/hooks), but for bracketed paste, which a
- * line editor sets as it wants it: every typed byte counts (`typedLines`).
+ * line editor sets as it wants it.
  */
 export const RESET_AFTER_TUI =
   "printf '\\033[0m\\033[?25h\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?1015l\\033[?1004l\\033[>4m\\033[<u\\033[?2026l'";

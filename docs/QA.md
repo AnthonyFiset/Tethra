@@ -205,13 +205,21 @@ Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
    true, `layout().promptPanel` is null (panel hidden), `snapshot().overlay`
    is empty, and the viewport holds ONLY the app's frame — no PS1 row, no
    previous output bleeding through.
-2. **Project launch on a remote host**: the scrollback must NOT contain the
-   typed launch script (`for _p in …`, `set -g status off`, `tethra-tmux.`)
-   — `launch.ts` wipes screen + scrollback before the mux starts. Block
-   state must not list `done` / `export PATH` / `fi` blocks. Do it once with
-   zsh and once with bash as the login shell: bash on macOS can damage typed
-   text, see `typedLines` in `launch.ts`. With two projects that have
-   different keys, check that each agent has its own.
+2. **Project launch on a remote host**: the app puts the launch script into a
+   file on the host and types one line that reads it (` . '…/tethra-launch.…'`).
+   The scrollback must NOT contain that line, nor the script (`for _p in …`,
+   `set -g status off`, `tethra-tmux.`) — `launch.ts` wipes screen +
+   scrollback before the mux starts. Block state must list no block for the
+   launch. Do it once with zsh and once with bash as the login shell. With two
+   projects that have different keys, check that each agent has its own.
+   Afterwards the host's temporary directory must hold no `tethra-launch.*`
+   and no `tethra-byok.*`, also a minute after a tab that was closed while it
+   was starting. (A `tethra-tmux.*` with two dots in its name held keys and must
+   be gone too. One with a single dot has tmux settings only; it stays until the
+   agent ends, and for good when the tab is closed before that.) Once on a host
+   whose `.bashrc` prints a line: the agent has its key there as well. A host
+   with no room for a file (`TMPDIR=/nowhere`) gets the script typed, and the
+   agent runs there without tmux.
 3. **Exit the app** (`/exit`, Ctrl+C): the next shell prompt brings the
    prompt panel and block chrome back; `screenApp` false.
 4. Never use "Recover with keyring" from automation: it sets a NEW master

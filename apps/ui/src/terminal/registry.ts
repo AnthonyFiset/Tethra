@@ -211,10 +211,16 @@ export function resetTuiState(sessionId: string): void {
   tuiChangeListener(sessionId);
 }
 
-/** Project launch started an agent CLI directly (no shell in the session). */
-export function markAgentLaunched(sessionId: string, on = true): void {
+/**
+ * Project launch started an agent CLI directly (no shell in the session). With
+ * `oneCommand` the end of the next command is the end of the agent; otherwise
+ * that end is looked for behind the screen wipe of the script.
+ */
+export function markAgentLaunched(sessionId: string, on = true, oneCommand = false): void {
   const record = terminals.get(sessionId);
-  if (!record || record.tui.agentLaunched === on) return;
+  if (!record) return;
+  if (on && oneCommand) record.tui.launchWiped = true;
+  if (record.tui.agentLaunched === on) return;
   record.tui.agentLaunched = on;
   if (!on) record.tui.launchWiped = false;
   tuiChangeListener(sessionId);

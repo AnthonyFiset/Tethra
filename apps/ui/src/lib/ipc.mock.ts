@@ -2028,6 +2028,19 @@ export function mockProbedSessions(): string[] {
   return [...probedSessions];
 }
 
+export type LaunchFileDto = import("./generated/LaunchFileDto").LaunchFileDto;
+
+let launchFiles = 0;
+
+export function writeLaunchScript(_projectId: string, _script: string): Promise<LaunchFileDto> {
+  launchFiles += 1;
+  return Promise.resolve({ path: `/tmp/tethra-launch.mock${launchFiles}`, shell: "zsh" });
+}
+
+export function discardLaunchFiles(_paths: string[]): Promise<void> {
+  return Promise.resolve();
+}
+
 /**
  * For a test: the terminals on hosts, oldest first, and a way to end any
  * session as its host would. Without a reason the event has none, as from a
