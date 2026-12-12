@@ -176,7 +176,8 @@ function decodeCommandLine(encoded: string): string {
  *   exit status of a command end, nothing else;
  * - after that a mark without the key is not reported at all, and a keyed
  *   mark carries what the shell said: the hook's version, shell and paste
- *   mode at a prompt start, the command line at a command start.
+ *   mode at a prompt start, that it is the shell's own at a prompt's end, the
+ *   command line at a command start.
  */
 export function createMarkReader(
   key: string | null,
@@ -208,6 +209,7 @@ export function createMarkReader(
         bracketed_paste: paste === undefined ? null : paste === "1",
       };
     }
+    if (phase === "commandStart") event.integration = { version: 2, shell: "", bracketed_paste: null };
     if (phase === "outputStart" && value("cmdline_url") !== undefined) {
       event.command = {
         text: decodeCommandLine(value("cmdline_url") as string),

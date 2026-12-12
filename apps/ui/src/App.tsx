@@ -212,6 +212,7 @@ import {
   shouldUseNativeMetal,
 } from "./terminal/nativeMetal";
 import { deliverBlockEvent } from "./terminal/blockEvents";
+import { openFind } from "./terminal/blockFind";
 import { pushNotice } from "./terminal/notices";
 import { injectShellText } from "./terminal/inject";
 import { promptEditorCommand } from "./terminal/input/commands";
@@ -1460,6 +1461,13 @@ function Workspace({
     if (drawerOpen) flushSync(() => setDrawerOpen(false));
   }
 
+  /** Find, in the chosen blocks where some are chosen. A bar that is open for
+   * everything already is told by the second call. */
+  function showFind(sessionId: string): void {
+    setFindSessionId(sessionId);
+    openFind(sessionId);
+  }
+
   /**
    * The terminal that a command or a key acts on. Not one that a page or a
    * dialog hides: what was pasted there, cleared or run, nobody would see. Nor
@@ -1643,7 +1651,7 @@ function Workspace({
         break;
       case "terminal.find":
         leaveDrawer();
-        if (terminal) setFindSessionId(terminal.sessionId);
+        if (terminal) showFind(terminal.sessionId);
         break;
       case "terminal.reset":
         if (terminal) resetTerminal(terminal.sessionId);
@@ -2947,7 +2955,7 @@ function Workspace({
       if (wantFind) {
         event.preventDefault();
         leaveDrawer();
-        setFindSessionId(terminal.sessionId);
+        showFind(terminal.sessionId);
         return;
       }
     }

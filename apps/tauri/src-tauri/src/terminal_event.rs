@@ -153,11 +153,17 @@ impl From<ShellMark> for TerminalEvent {
                 command: None,
                 integration: integration.map(TerminalIntegration::from),
             },
-            ShellMark::CommandStart => Self::Block {
+            // Only the start of a prompt says which hook is talking. One that
+            // has the key is of version 2 at least.
+            ShellMark::CommandStart { keyed } => Self::Block {
                 phase: TerminalBlockPhase::CommandStart,
                 exit_code: None,
                 command: None,
-                integration: None,
+                integration: keyed.then(|| TerminalIntegration {
+                    version: 2,
+                    shell: String::new(),
+                    bracketed_paste: None,
+                }),
             },
             ShellMark::OutputStart { command } => Self::Block {
                 phase: TerminalBlockPhase::OutputStart,
@@ -274,7 +280,7 @@ mod tests {
             })
         );
         assert_eq!(
-            wire(ShellMark::CommandStart.into()),
+            wire(ShellMark::CommandStart { keyed: false }.into()),
             json!({
                 "kind": "block",
                 "phase": "commandStart",
@@ -282,6 +288,10 @@ mod tests {
                 "command": null,
                 "integration": null,
             })
+        );
+        assert_eq!(
+            wire(ShellMark::CommandStart { keyed: true }.into())["integration"],
+            json!({"version": 2, "shell": "", "bracketed_paste": null})
         );
         assert_eq!(
             wire(
@@ -397,7 +407,7 @@ mod tests {
     fn the_envelope_names_its_session() {
         let envelope = TerminalEventEnvelope {
             session_id: "s1".into(),
-            event: ShellMark::CommandStart.into(),
+            event: ShellMark::CommandStart { keyed: true }.into(),
         };
         let value = serde_json::to_value(envelope).unwrap();
         assert_eq!(value["sessionId"], "s1");

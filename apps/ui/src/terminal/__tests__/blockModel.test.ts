@@ -23,8 +23,13 @@ import {
   placeBanner,
   placeCommand,
   planChrome,
+  printAfter,
+  printOf,
   regionText,
+  restOfRegion,
   rightPromptAt,
+  rowAfterText,
+  rowAtText,
   rowEnd,
   runningFor,
   screenInput,
@@ -1020,4 +1025,65 @@ test("a long path keeps its end, where the directory the shell is in is named", 
   assert.ok(Array.from(headerPath(deep)).length <= 32);
   // One name longer than the room there is: its end is kept.
   assert.equal(headerPath(`/${"x".repeat(60)}`), `…${"x".repeat(31)}`);
+});
+
+/** Rows of text; those in `wrapped` go on with the row above them. */
+const rowsOf = (rows: string[], wrapped: number[] = [], cols = 20): GridReader => ({
+  cols,
+  rowCount: rows.length,
+  rowText: (row) => rows[row] ?? "",
+  isWrapped: (row) => wrapped.includes(row),
+} as GridReader);
+
+test("a region is told by its text, wherever its lines are broken now", () => {
+  const region = ["$ecabcdef", "ghij"].map((line) => line.replace(" ", ""));
+  // The same two lines, on one row, and on three.
+  assert.equal(verifyRegion(rowsOf(["$ ec abcdefghij"]), 0, region), 0);
+  assert.equal(verifyRegion(rowsOf(["$ ec ab", "cdefg", "hij"]), 0, region), 2);
+  // Something else on the last row, a row in between, or text that goes on.
+  assert.equal(verifyRegion(rowsOf(["$ ec ab", "cdefg", "hiX"]), 0, region), null);
+  assert.equal(verifyRegion(rowsOf(["$ ec ab", "", "cdefghij"]), 0, region), null);
+  assert.equal(verifyRegion(rowsOf(["$ ec abcdefghij and more"]), 0, region), null);
+});
+
+test("a row is found by the text between it and another one", () => {
+  const text = printOf("$ two\nrun 2\n");
+  assert.equal(rowAtText(rowsOf(["$ one", "run 1", "$ two", "run 2", "$"]), 4, text, 0), 2);
+  assert.equal(rowAtText(rowsOf(["$ one", "run 1", "$ t", "wo", "run 2", "$"]), 5, text, 0), 2);
+  // As many characters, and another text.
+  assert.equal(rowAtText(rowsOf(["$ one", "run 1", "$ twe", "run 2", "$"]), 4, text, 0), null);
+  assert.equal(rowAtText(rowsOf(["$ one", "run 1", "$ two", "run 2", "$"]), 4, text, 3), null);
+  assert.equal(rowAfterText(rowsOf(["$ two", "run 2", "$"]), 0, text, 3), 2);
+  assert.deepEqual(printAfter(printOf("one two"), printOf("one")), printOf("two"));
+  assert.equal(printAfter(printOf("one"), printOf("one two")), null);
+});
+
+test("the end of a region is told from other text at the top of the screen", () => {
+  const region = ["$echoabcdef"];
+  const after = printOf("run 1");
+  assert.deepEqual(restOfRegion(rowsOf(["cdef", "run 1", "$"]), 0, 2, after, region, 0), {
+    end: 0, lines: ["cdef"], headLines: 0,
+  });
+  assert.equal(restOfRegion(rowsOf(["cdeX", "run 1", "$"]), 0, 2, after, region, 0), null);
+  assert.equal(restOfRegion(rowsOf(["cdef", "run 2", "$"]), 0, 2, after, region, 0), null);
+  assert.equal(restOfRegion(rowsOf(["run 1", "$"]), 0, 1, after, region, 0), null);
+});
+
+test("the line is found where zsh spells a character out that it cannot draw", () => {
+  const family = "echo \u{1f468}\u200d\u{1f469}\u200d\u{1f467} ok";
+  const row = "$ echo \u{1f468}<200d>\u{1f469}<200d>\u{1f467} ok";
+  const found = (rows: string[], text: string, wrapped: number[] = []): number | null =>
+    flowMatch(gridOfRows(rows, wrapped), 0, 2, rows.length - 1, text, null);
+  assert.equal(found([row], family), 0);
+  // Above ffff it has eight digits. A row can end in the middle of one.
+  assert.equal(found(["$ echo <0001fac8>"], "echo \u{1fac8}"), 0);
+  assert.equal(found(["$ echo \u{1f468}<20", "0d>\u{1f469}<200d>\u{1f467} ok"], family, [1]), 1);
+  // Another character than the one that was reported, or one left out.
+  assert.equal(found([row.replace("200d", "200c")], family), null);
+  assert.equal(found(["$ echo \u{1f468}\u{1f469}\u{1f467} ok"], family), null);
+  assert.equal(found(["$ echo <1fac8>"], "echo \u{1fac8}"), null);
+  // Who typed the spelling has typed it, and nothing in ASCII is spelled so.
+  assert.equal(found(["$ echo <200d>"], "echo <200d>"), 0);
+  assert.equal(found(["$ echo \u200d"], "echo <200d>"), null);
+  assert.equal(found(["$ echo <0061>"], "echo a"), null);
 });

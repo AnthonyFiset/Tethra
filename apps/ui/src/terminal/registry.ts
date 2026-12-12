@@ -33,6 +33,7 @@ import {
   sessionRunsAgentCommand,
   sessionScreenApp,
 } from "./blocks";
+import { searchIn, type Rows } from "./blockFind";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
@@ -104,6 +105,8 @@ interface TerminalRecord {
   terminal: Terminal;
   fit: FitAddon;
   search: SearchAddon;
+  /** The search of some rows only, while Find is limited to them. */
+  searchInRows?: SearchAddon;
   serialize: SerializeAddon;
   webgl?: WebglAddon;
   /** Runs while the PTY has yet to hear of the terminal's new size. */
@@ -1313,6 +1316,7 @@ export function disposeTerminal(sessionId: string): void {
   for (const disposable of record.disposables) {
     disposable.dispose();
   }
+  record.searchInRows?.dispose();
   record.serialize.dispose();
   record.webgl?.dispose();
   record.terminal.dispose();
@@ -1422,7 +1426,7 @@ export function findTerminalNext(
   }
   const record = terminals.get(sessionId);
   if (!record || !term) return false;
-  return record.search.findNext(term, {
+  return (record.searchInRows ?? record.search).findNext(term, {
     caseSensitive: options?.caseSensitive ?? false,
     incremental: options?.incremental ?? false,
     decorations: searchDecorations(),
@@ -1446,7 +1450,7 @@ export function findTerminalPrevious(
   }
   const record = terminals.get(sessionId);
   if (!record || !term) return false;
-  return record.search.findPrevious(term, {
+  return (record.searchInRows ?? record.search).findPrevious(term, {
     caseSensitive: options?.caseSensitive ?? false,
     decorations: searchDecorations(),
   });
@@ -1459,8 +1463,23 @@ export function clearTerminalSearch(sessionId: string): void {
   }
   const record = terminals.get(sessionId);
   if (!record) return;
-  record.search.clearDecorations();
-  record.search.clearActiveDecoration();
+  for (const search of [record.search, record.searchInRows]) {
+    search?.clearDecorations();
+    search?.clearActiveDecoration();
+  }
+}
+
+/**
+ * Limits Find to the rows that `rows` names whenever it looks; null: Find
+ * looks everywhere again. The marks of before are gone either way. Listeners
+ * of the results have to be put on anew.
+ */
+export function limitTerminalSearch(sessionId: string, rows: (() => Rows | null) | null): void {
+  const record = terminals.get(sessionId);
+  if (!record) return;
+  clearTerminalSearch(sessionId);
+  record.searchInRows?.dispose();
+  record.searchInRows = rows ? searchIn(record.terminal, rows) : undefined;
 }
 
 export function onTerminalSearchResults(
@@ -1472,7 +1491,7 @@ export function onTerminalSearchResults(
   }
   const record = terminals.get(sessionId);
   if (!record) return () => undefined;
-  const d = record.search.onDidChangeResults((event) => {
+  const d = (record.searchInRows ?? record.search).onDidChangeResults((event) => {
     handler(event.resultIndex, event.resultCount);
   });
   return () => d.dispose();

@@ -83,7 +83,9 @@ pub enum ShellMark {
     PromptStart { integration: Option<Integration> },
     /// `133;B`: the prompt text ended and the next cell is the first cell of
     /// the command line. Sent again whenever the shell redraws the prompt.
-    CommandStart,
+    /// `keyed`: the mark carried the key, so the shell itself ends its prompt
+    /// there.
+    CommandStart { keyed: bool },
     /// `133;C`. `command` is `None` when the hook sent no text and for every
     /// mark without the key.
     OutputStart { command: Option<CommandLine> },
@@ -248,7 +250,7 @@ impl ShellMarkParser {
                 command.take_if(|found| self.shows_key(&found.text));
                 false
             }
-            ShellMark::CommandStart | ShellMark::CommandEnd { .. } => false,
+            ShellMark::CommandStart { .. } | ShellMark::CommandEnd { .. } => false,
         };
         (!shown).then_some(mark)
     }
@@ -595,7 +597,7 @@ fn parse_prompt_mark(letter: &str, rest: Option<&str>, keyed: bool) -> Option<Sh
                 }),
             })
         }
-        "B" => Some(ShellMark::CommandStart),
+        "B" => Some(ShellMark::CommandStart { keyed }),
         "C" => {
             let mut text = None;
             let (mut truncated, mut partial, mut late) = (false, false, false);
@@ -783,7 +785,10 @@ mod tests {
     /// A session that has already seen a mark with its key.
     fn verified_parser() -> ShellMarkParser {
         let mut parser = keyed_parser();
-        assert_eq!(parser.push(&mark("133;B")), vec![ShellMark::CommandStart]);
+        assert_eq!(
+            parser.push(&mark("133;B")),
+            vec![ShellMark::CommandStart { keyed: true }]
+        );
         assert!(parser.is_verified());
         parser
     }
@@ -885,7 +890,7 @@ mod tests {
                 cwd("web1", "/home/me/sp ace#q?", false),
                 branch("feat/x", false, false),
                 prompt(),
-                ShellMark::CommandStart,
+                ShellMark::CommandStart { keyed: false },
             ]
         );
     }
@@ -911,7 +916,7 @@ mod tests {
                 cwd("web1", "/home/me/sp ace#q?", true),
                 branch("feat/x", false, true),
                 prompt_v2("zsh", Some(true)),
-                ShellMark::CommandStart,
+                ShellMark::CommandStart { keyed: true },
                 output("ls"),
             ]
         );
@@ -1094,11 +1099,11 @@ mod tests {
         // A bare ESC ends the string and starts the next sequence.
         assert_eq!(
             legacy(b"\x1b]133;A\x1b[31m\x1b]133;B\x07"),
-            vec![prompt(), ShellMark::CommandStart]
+            vec![prompt(), ShellMark::CommandStart { keyed: false }]
         );
         assert_eq!(
             legacy(b"\x1b]133;A\x1b]133;B\x07"),
-            vec![prompt(), ShellMark::CommandStart]
+            vec![prompt(), ShellMark::CommandStart { keyed: false }]
         );
         // CAN and SUB abort. Other C0 controls are dropped and the string
         // goes on.
@@ -1111,7 +1116,7 @@ mod tests {
         assert_eq!(legacy(b"\x1b]133;G;a\xc2\x85b\x07"), vec![]);
         assert_eq!(
             legacy(b"\x1b]133;G;a\xc2\x9d133;B\x07"),
-            vec![ShellMark::CommandStart]
+            vec![ShellMark::CommandStart { keyed: false }]
         );
         assert_eq!(
             legacy("caf\u{e9} \u{a9}\x1b]133;A\x07".as_bytes()),
@@ -1158,7 +1163,10 @@ mod tests {
         );
         assert!(!parser.is_verified());
 
-        assert_eq!(parser.push(&mark("133;B")), vec![ShellMark::CommandStart]);
+        assert_eq!(
+            parser.push(&mark("133;B")),
+            vec![ShellMark::CommandStart { keyed: true }]
+        );
         assert!(parser.is_verified());
 
         // From here on a mark without the key is program output.
@@ -1218,7 +1226,7 @@ mod tests {
             ])),
             vec![
                 prompt(),
-                ShellMark::CommandStart,
+                ShellMark::CommandStart { keyed: false },
                 ShellMark::OutputStart { command: None },
                 end(Some(0)),
                 end(None),
@@ -1491,11 +1499,11 @@ mod tests {
             cwd("h", "/a b", false),
             branch("main", false, false),
             prompt(),
-            ShellMark::CommandStart,
+            ShellMark::CommandStart { keyed: false },
             ShellMark::OutputStart { command: None },
             end(Some(7)),
             prompt(),
-            ShellMark::CommandStart,
+            ShellMark::CommandStart { keyed: false },
         ];
         let keyed_marks = vec![
             prompt(),
@@ -1504,7 +1512,7 @@ mod tests {
             cwd("h", "/a b", true),
             branch("main", false, true),
             prompt_v2("zsh", Some(true)),
-            ShellMark::CommandStart,
+            ShellMark::CommandStart { keyed: true },
             ShellMark::OutputStart {
                 command: Some(CommandLine {
                     text: "echo é".into(),
@@ -1554,7 +1562,7 @@ mod tests {
                 Segment::Data(0..a_end),
                 Segment::Mark(prompt()),
                 Segment::Data(a_end..b_end),
-                Segment::Mark(ShellMark::CommandStart),
+                Segment::Mark(ShellMark::CommandStart { keyed: false }),
                 Segment::Data(b_end..bytes.len()),
             ]
         );
@@ -1577,7 +1585,7 @@ mod tests {
             segment(&mut parser, b"\x07x"),
             vec![
                 Segment::Data(0..1),
-                Segment::Mark(ShellMark::CommandStart),
+                Segment::Mark(ShellMark::CommandStart { keyed: false }),
                 Segment::Data(1..2),
             ]
         );
@@ -1897,7 +1905,7 @@ mod tests {
         }
         assert_eq!(
             parser.push(b"\x07\x1b]133;B\x07"),
-            vec![ShellMark::CommandStart]
+            vec![ShellMark::CommandStart { keyed: false }]
         );
 
         // The longest command a hook sends (8192 four-byte characters, every
@@ -2017,7 +2025,16 @@ mod tests {
                     })
                 }),
             ),
-            ShellMark::CommandStart => block("commandStart", None, Value::Null, Value::Null),
+            ShellMark::CommandStart { keyed } => block(
+                "commandStart",
+                None,
+                Value::Null,
+                if *keyed {
+                    json!({"version": 2, "shell": "", "bracketed_paste": null})
+                } else {
+                    Value::Null
+                },
+            ),
             ShellMark::OutputStart { command } => block(
                 "outputStart",
                 None,

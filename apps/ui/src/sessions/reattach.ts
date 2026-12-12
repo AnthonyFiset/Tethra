@@ -10,6 +10,7 @@
  */
 import { muxPaneState, type PaneStateDto } from "../lib/ipc";
 import { seedPromptState } from "../terminal/blocks";
+import { deliverPlace } from "../terminal/registry";
 
 /** The redraw is over once no output has arrived for this long. */
 export const REATTACH_QUIET_MS = 150;
@@ -65,6 +66,8 @@ export interface ReattachSeedingOptions {
   query?: (sessionId: string) => Promise<PaneStateDto>;
   /** Takes the provisional state. */
   apply?: (sessionId: string, seed: PromptSeed) => void;
+  /** Takes the directory of the pane, which the shell reports with its next prompt. */
+  place?: (sessionId: string, directory: string) => void;
   /** False once the terminal is gone: then nothing is asked and nothing applied. */
   isLive?: () => boolean;
   /** Called once, when there is nothing left to wait for. */
@@ -82,6 +85,7 @@ export function seedAfterReattach(
 ): ReattachSeeding {
   const query = options.query ?? muxPaneState;
   const apply = options.apply ?? applyPromptSeed;
+  const place = options.place ?? showDirectory;
   const isLive = options.isLive ?? (() => true);
 
   let asked = false;
@@ -113,7 +117,9 @@ export function seedAfterReattach(
     if (settled) return;
     const seed = pane && isLive() ? seedFromPaneState(pane) : null;
     settle();
-    if (seed) apply(sessionId, seed);
+    if (!pane || !seed) return;
+    if (pane.cwd) place(sessionId, pane.cwd);
+    apply(sessionId, seed);
   }
 
   return {
@@ -125,6 +131,11 @@ export function seedAfterReattach(
     noteShellMark: settle,
     cancel: settle,
   };
+}
+
+/** Shows where the pane is. The shell has not signed it, so nothing is done there (`actionCwd`). */
+function showDirectory(sessionId: string, path: string): void {
+  deliverPlace(sessionId, { kind: "cwd", host: "", path, verified: false });
 }
 
 /** Hands the provisional state to the block tracker, which drops it once the shell has sent a mark. */

@@ -201,7 +201,7 @@ const ITEM_KINDS = {
   pty: ["flood"],
   paste: ["send", "asks"],
   resize: [],
-  reattach: [],
+  reattach: ["asked"],
 };
 const ITEM_FIELDS = ["snap", "label", "box", "action", "until", "quiet", "first", "max", "pause"];
 
@@ -226,7 +226,9 @@ function checkItem(item) {
   if ("paste" in item && !(item.paste && typeof item.paste === "string" && item.send && typeof item.send === "string")) {
     throw new Error(`recipe: item ${said}: a paste needs its text and, as "send", what the shell gets`);
   }
-  if ("reattach" in item && item.reattach !== true) throw new Error(`recipe: item ${said}: "reattach" can only be true`);
+  for (const field of ["reattach", "asked"]) {
+    if (field in item && item[field] !== true) throw new Error(`recipe: item ${said}: "${field}" can only be true`);
+  }
   if (item.type === "" || item.local === "") throw new Error(`recipe: item ${said} types nothing`);
 }
 
@@ -248,7 +250,10 @@ function checkItem(item) {
  *                                has to ask first (the replay says yes)
  *   {"resize": [60, 20]}         the terminal gets another size, in columns and rows
  *   {"reattach": true}           the connection is lost and the tab comes back to
- *                                its tmux session (via "tmux" only)
+ *                                its tmux session (via "tmux" only). With
+ *                                "asked": true at a prompt that waits: the app
+ *                                asks where it ends (blockAsk.ts), so the size
+ *                                of the pane goes down by one row and comes back
  *   {"snap": "after ls"}         a point where the UI is inspected
  * A "pty" item with "flood": N has its recorded output fed N times as fast as
  * the page takes it, while keys are pressed; it must be output alone, without
@@ -272,6 +277,7 @@ export function expandRecipe(recipe) {
       ...(step.paste ? { paste: step.paste, asks: step.asks } : {}),
       ...(step.resize ? { resize: step.resize } : {}),
       ...(step.reattach ? { reattach: true } : {}),
+      ...(step.asked ? { asked: true } : {}),
       ...(step.flood ? { flood: step.flood } : {}),
       wait: step.wait ?? {},
       box: step.checkBox === false ? null : typed,
@@ -361,12 +367,18 @@ export function expandRecipe(recipe) {
         item,
       );
     } else if ("reattach" in item) {
-      // Where the line being typed begins is known again from the next prompt on.
+      // Where the line being typed begins is known again from the next prompt
+      // on, or from the answer.
+      const line = typed;
       typed = null;
       push(
         { label: "the tab comes back", reattach: true, wait: waitOf(item, { quiet: 500, first: 5000, max: 15000 }) },
-        item,
+        item.asked ? {} : item,
       );
+      if (item.asked) {
+        typed = line;
+        push({ label: "the app asks where the prompt ends", asked: true, wait: { quiet: 250, first: 600, max: 4000 } }, item);
+      }
     } else if ("snap" in item || "action" in item || "pause" in item) {
       push(
         {

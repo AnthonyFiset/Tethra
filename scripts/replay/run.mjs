@@ -478,6 +478,12 @@ function parseArgs(args) {
   return options;
 }
 
+/** The directory the shell is in before a step. tmux tells it to a tab that comes back. */
+function cwdBefore(scenario, index) {
+  const at = scenario.steps.slice(0, index).reduce((sum, step) => sum + Buffer.byteLength(step.out ?? "", "base64"), 0);
+  return scenario.events.findLast((entry) => entry.event.kind === "cwd" && entry.at <= at)?.event.path ?? "";
+}
+
 // What the page script needs of a scenario: no recipe, no event list.
 function pageArgument(scenario) {
   return JSON.stringify({
@@ -491,7 +497,9 @@ function pageArgument(scenario) {
       home: RIG_HOME,
       // What the shell was sent and how long the recorder waited is not the
       // page's business; every other field is, also one this file has not heard of.
-      steps: scenario.steps.map(({ sent: _sent, wait: _wait, ...step }) => step),
+      steps: scenario.steps.map(({ sent: _sent, wait: _wait, ...step }, index) =>
+        step.reattach ? { ...step, cwd: cwdBefore(scenario, index) } : step,
+      ),
     },
   });
 }

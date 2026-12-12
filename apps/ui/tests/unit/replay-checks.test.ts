@@ -419,6 +419,25 @@ describe("each check fails on what it exists to catch", () => {
     failsWith(["screen-text"], /"includes" must be a text/, wants([{ snap: "end", includes: "" }]));
     failsWith(["screen-text"], /asks nothing of the screen/, wants([{ snap: "end" }]));
   });
+
+  test("screen-text: the headers of a look are the commands it names, on their rows, and no others", () => {
+    const wants =
+      (headers: unknown, change?: (header: Loose) => void) =>
+      (r: Loose, s: Loose): void => {
+        s.expect.screen = [{ snap: "end", headers }];
+        if (change) change(r.snaps[1].headers[0]);
+      };
+    assert.equal(verdictAfter(["screen-text"], wants([[0, 0, "ls"]])).verdict, "PASS");
+    failsWith(["screen-text"], /end: the headers are \[\[0,0,"ls"\]\], expected \[\]/, wants([]));
+    failsWith(["screen-text"], /the headers are .* expected \[\[1,1,"ls"\]\]/, wants([[1, 1, "ls"]]));
+    failsWith(["screen-text"], /the headers are .* expected \[\[0,0,"pwd"\]\]/, wants([[0, 0, "pwd"]]));
+    // One that is not shown, or that the row shows through, is none.
+    failsWith(["screen-text"], /the headers are \[\]/, wants([[0, 0, "ls"]], (header) => (header.shown = false)));
+    failsWith(["screen-text"], /the headers are \[\]/, wants([[0, 0, "ls"]], (header) => (header.alpha = 0.5)));
+    for (const wrong of ["ls", [[0, "ls"]], [["0", 0, "ls"]], [[0, 0, ""]]]) {
+      failsWith(["screen-text"], /"headers" must list \[first row, last row, command\]/, wants(wrong));
+    }
+  });
 });
 
 test("box-mirror: at a named look the box has come to rest on the line, and so has what it reads", () => {
@@ -495,6 +514,14 @@ test("headers-match: the directory and the branch beside a command are the ones 
     }).verdict;
   assert.equal(deep("\u2026/inside/another-one \u00b7 main"), "PASS");
   assert.equal(deep("\u2026/inside \u00b7 main"), "FAIL");
+  // tmux names the directory of a tab that has come back, and no branch.
+  const back = (meta: string) => (r: Loose) =>
+    eachLook(r, (l) => {
+      l.headers[0].meta = meta;
+      l.prompts[0].startless = true;
+    });
+  assert.equal(verdictAfter(["headers-match"], back("~/proj \u00b7 0s")).verdict, "PASS");
+  failsWith(["headers-match"], /the command ran in \/home\/rig\/proj/, back("0s"));
 });
 
 describe("a recording whose marks are not signed", () => {

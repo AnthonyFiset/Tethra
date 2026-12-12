@@ -95,6 +95,11 @@ const promptStart: MarkEvent = {
   integration: null,
 };
 const commandStart: MarkEvent = { ...promptStart, phase: "commandStart" };
+/** The end of a prompt whose mark has the key. */
+const provenEnd: MarkEvent = {
+  ...commandStart,
+  integration: { version: 2, shell: "", bracketed_paste: null },
+};
 const commandEnd = (exit_code: number | null): MarkEvent => ({
   ...promptStart,
   phase: "commandEnd",
@@ -177,7 +182,7 @@ test("the first keyed mark verifies the session, and nothing else does", () => {
   assert.equal(scanner.verified, false);
   assert.deepEqual(events(scanner.push(osc(`133;A;k=${"f".repeat(32)}`))), [promptStart]);
   assert.equal(scanner.verified, false);
-  assert.deepEqual(events(scanner.push(mark("133;B"))), [commandStart]);
+  assert.deepEqual(events(scanner.push(mark("133;B"))), [provenEnd]);
   assert.equal(scanner.verified, true);
   // From here on a mark without the key produces nothing.
   assert.deepEqual(scanner.push(osc("133;A")), []);

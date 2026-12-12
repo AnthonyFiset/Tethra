@@ -500,6 +500,15 @@ def record(job):
                     # tmux keeps the session; the tab is a new client of it.
                     stop_child(pid, master)
                     pid, master = start()
+                elif step.get("asked"):
+                    # What the app does, see blockAsk.ts. The shell draws its
+                    # prompt for each size, with the mark at its end.
+                    cols, rows = size
+                    set_size(master, (cols, rows - 1))
+                    outs.append(exchange(master, data, wait))
+                    set_size(master, size)
+                    outs[-1] += exchange(master, data, wait)
+                    continue
                 elif not data and not wait.get("until") and "pause" not in wait:
                     # Nothing was sent and nothing is awaited: the step is a
                     # check point of the replay, the shell is not involved.

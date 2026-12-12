@@ -283,6 +283,26 @@ function gapsOf(text: string): Set<number> {
 }
 
 /**
+ * `text` as the row `shown` has it. zsh writes the code of a character it
+ * cannot draw between angle brackets, `<200d>` inside many an emoji, with eight
+ * digits above ffff. Which ones those are depends on the zsh, so only what the
+ * row shows in that way is taken for it, and only in the place of that very
+ * character. The row can end in the middle of it.
+ */
+function asSpelled(text: string, shown: string): string {
+  for (let at = 0; at < shown.length && at < text.length; at++) {
+    if (text[at] === shown[at]) continue;
+    const code = text.codePointAt(at) ?? 0;
+    const word = `<${code.toString(16).padStart(code > 0xffff ? 8 : 4, "0")}>`;
+    const there = shown.slice(at, at + word.length);
+    if (code < 0x80 || !word.startsWith(there)) return text;
+    text = text.slice(0, at) + word + text.slice(at + String.fromCodePoint(code).length);
+    at += word.length - 1;
+  }
+  return text;
+}
+
+/**
  * Whether the rows from (startRow, startCol) down to maxRow show the command
  * line `text` and nothing else. Returns the last row holding part of it, or
  * null.
@@ -322,6 +342,8 @@ export function flowMatch(
       for (let skip = 0; skip <= maxSkip && matched === null; skip++) {
         if (first && before && skip > 0 && !before(shown.slice(0, skip))) continue;
         const tail = shown.slice(skip);
+        const spelled = asSpelled(rest, tail);
+        if (spelled !== rest && (spelled.startsWith(tail) || tail.startsWith(spelled))) rest = spelled;
         if (tail === rest || (cut && tail.startsWith(rest))) return row;
         if (rest.startsWith(tail)) matched = tail;
       }
@@ -559,6 +581,12 @@ export function regionText(
  * Returns the last row of the region as it is laid out now, or null when the
  * rows show something else. With `lastIsPrefix` the last line only has to
  * start with the expected text (a prompt with typed text after it).
+ *
+ * Where one line ends and the next begins may have changed. A line editor
+ * breaks a long line itself, so nothing says that its rows are one line; tmux
+ * keeps that break in a wider window, or takes it for the end of a full row and
+ * joins the two. The text stays the same, in the same order, and nothing else
+ * stands on its rows.
  */
 export function verifyRegion(
   grid: GridReader,
@@ -570,12 +598,21 @@ export function verifyRegion(
   let row = first;
   for (let i = 0; i < expected.length; i++) {
     if (row >= grid.rowCount) return null;
-    const want = expected[i];
+    let want = expected[i];
     let got = withoutSpace(grid.rowText(row));
     let end = row;
-    while (got.length < want.length && grid.isWrapped(end + 1)) {
-      end += 1;
-      got += withoutSpace(grid.rowText(end));
+    for (;;) {
+      if (got.length < want.length && end + 1 < grid.rowCount && want.startsWith(got)) {
+        const more = withoutSpace(grid.rowText(end + 1));
+        // An empty row ends a line, unless the terminal says otherwise.
+        if (got === "" || (more === "" && !grid.isWrapped(end + 1))) return null;
+        end += 1;
+        got += more;
+      } else if (want !== "" && got.length > want.length && got.startsWith(want)) {
+        if (i + 1 >= expected.length || expected[i + 1] === "") break;
+        i += 1;
+        want += expected[i];
+      } else break;
     }
     const prefix = lastIsPrefix && i === expected.length - 1;
     if (prefix ? !got.startsWith(want) : got !== want) return null;
@@ -624,19 +661,73 @@ export interface Distance {
   cols: number;
   /** In lines of text, which are as many at every width. */
   lines: number;
+  /** The text between them: the same however its rows are broken. null where
+   * that is too far to read. */
+  text: Print | null;
 }
+
+/** Rows whose text is read for a distance. A taller screen is not expected. */
+const PRINT_ROWS = 500;
+
+/**
+ * Stands for a text without its white space: how long it is, and a number made
+ * of its characters. The prints of two texts give the print of both.
+ */
+export interface Print {
+  length: number;
+  sum: number;
+}
+
+const BASE = 31;
+const NOTHING: Print = { length: 0, sum: 0 };
+
+export function printOf(text: string): Print {
+  const plain = withoutSpace(text);
+  let sum = 0;
+  for (let i = 0; i < plain.length; i++) sum = (Math.imul(sum, BASE) + plain.charCodeAt(i)) | 0;
+  return { length: plain.length, sum };
+}
+
+/** What the sum of a text becomes when `length` characters follow it. */
+function moved(sum: number, length: number): number {
+  let [by, base] = [1, BASE];
+  for (let left = length; left > 0; left >>>= 1) {
+    if (left & 1) by = Math.imul(by, base);
+    base = Math.imul(base, base);
+  }
+  return Math.imul(sum, by);
+}
+
+const joined = (one: Print, other: Print): Print => ({
+  length: one.length + other.length,
+  sum: (moved(one.sum, other.length) + other.sum) | 0,
+});
+
+/** The print of what follows `start` in `all`; null when `all` is shorter. */
+export function printAfter(all: Print, start: Print): Print | null {
+  const length = all.length - start.length;
+  return length < 0 ? null : { length, sum: (all.sum - moved(start.sum, length)) | 0 };
+}
+
+const printOn = (grid: GridReader, row: number): Print => printOf(grid.rowText(row));
 
 export function distanceBetween(grid: GridReader, from: number, to: number): Distance {
   let lines = 0;
   for (let row = from + 1; row <= to; row++) if (!grid.isWrapped(row)) lines += 1;
-  return { rows: to - from, cols: grid.cols, lines };
+  let text: Print | null = null;
+  if (to - from <= PRINT_ROWS) {
+    text = NOTHING;
+    for (let row = from; row < to; row++) text = joined(text, printOn(grid, row));
+  }
+  return { rows: to - from, cols: grid.cols, lines, text };
 }
 
 /** Both distances one after the other. */
 export function together(one: Distance, other: Distance): Distance {
   // Rows of two widths do not add up, and no terminal has 0 columns.
   const cols = one.cols === other.cols ? one.cols : 0;
-  return { rows: one.rows + other.rows, cols, lines: one.lines + other.lines };
+  const text = one.text && other.text && joined(one.text, other.text);
+  return { rows: one.rows + other.rows, cols, lines: one.lines + other.lines, text };
 }
 
 /** The row that is `distance` above `row`; null when that is above the first
@@ -651,6 +742,79 @@ export function rowAbove(grid: GridReader, row: number, distance: Distance): num
     }
   }
   return at < 0 ? null : at;
+}
+
+/**
+ * The lowest row from which on down to `row` stands what `text` is the print
+ * of, not above `floor`. null when there is none.
+ */
+export function rowAtText(
+  grid: GridReader,
+  row: number,
+  text: Print,
+  floor: number,
+): number | null {
+  let at = row;
+  let seen = NOTHING;
+  while (seen.length < text.length && at > floor) {
+    at -= 1;
+    seen = joined(printOn(grid, at), seen);
+  }
+  return seen.length === text.length && seen.sum === text.sum ? at : null;
+}
+
+/** The first row below the text that begins on row `row` and that `text` is the
+ * print of; null when it does not stand there above row `floor`. */
+export function rowAfterText(
+  grid: GridReader,
+  row: number,
+  text: Print,
+  floor: number,
+): number | null {
+  let at = row;
+  let seen = NOTHING;
+  for (; seen.length < text.length && at < floor; at++) seen = joined(seen, printOn(grid, at));
+  return seen.length === text.length && seen.sum === text.sum ? at : null;
+}
+
+/** What is left of a prompt region whose first rows are not there any more. */
+export interface RegionRest {
+  /** Its last row. */
+  end: number;
+  /** See `regionText`. */
+  lines: string[];
+  /** How many of these lines are the prompt's alone. */
+  headLines: number;
+}
+
+/**
+ * The end of a prompt region that reads as `expected`, from row `top` on, with
+ * the text of `after` between it and row `below`. tmux keeps the rows above its
+ * screen to itself, so the first row of the screen can be the middle of a
+ * command. null when the rows there are not the end of it, or nothing but that.
+ */
+export function restOfRegion(
+  grid: GridReader,
+  top: number,
+  below: number,
+  after: Print,
+  expected: readonly string[],
+  headLines: number,
+): RegionRest | null {
+  let end = rowAtText(grid, below, after, top);
+  if (end === null) return null;
+  do end -= 1;
+  while (end >= top && grid.rowText(end) === "");
+  if (end < top) return null;
+  const lines = regionText(grid, top, end);
+  const whole = expected.join("");
+  const rest = lines.join("");
+  // All of the text can be there, where what went is the empty row above it.
+  if (rest === "" || !whole.endsWith(rest)) return null;
+  let head = expected.slice(0, headLines).join("").length - (whole.length - rest.length);
+  let left = 0;
+  for (; head > 0 && left < lines.length - 1; left++) head -= lines[left].length;
+  return { end, lines, headLines: left };
 }
 
 /** A prompt taller than this is not believed. */

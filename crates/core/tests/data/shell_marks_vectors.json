@@ -1564,7 +1564,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     }
    ]
@@ -2173,7 +2177,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -2201,6 +2209,81 @@
       "name": "feat/x",
       "detached": false,
       "verified": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "prompt_end_says_whether_it_has_the_key",
+   "note": "A tab that comes back to its tmux session sees the prompt drawn again without its start. Only an end that has the key is the shell's own. It does not say which hook is talking: that is for the start.",
+   "keyed": true,
+   "bytes": "\u001b]133;B\u0007\u001b]133;B;k=ffffffffffffffffffffffffffffffff\u0007\u001b]133;B;v=2;sh=zsh\u0007\u001b]133;B;k=000102030405060708090a0b0c0d0e0f\u0007\u001b]133;B\u0007\u001b]133;B;k=ffffffffffffffffffffffffffffffff\u0007\u001b]133;B;v=3;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f\u0007",
+   "dispatch": [
+    "133;B",
+    "133;B;k=ffffffffffffffffffffffffffffffff",
+    "133;B;v=2;sh=zsh",
+    "133;B;k=000102030405060708090a0b0c0d0e0f",
+    "133;B",
+    "133;B;k=ffffffffffffffffffffffffffffffff",
+    "133;B;v=3;sh=zsh;bp=1;k=000102030405060708090a0b0c0d0e0f"
+   ],
+   "events": [
+    {
+     "at": 8,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 51,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 70,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": null
+     }
+    },
+    {
+     "at": 113,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
+     }
+    },
+    {
+     "at": 223,
+     "event": {
+      "kind": "block",
+      "phase": "commandStart",
+      "exit_code": null,
+      "command": null,
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     }
    ]
@@ -2366,7 +2449,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -2450,7 +2537,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -2518,7 +2609,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -2586,7 +2681,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -3168,7 +3267,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -3308,7 +3411,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     }
    ]
@@ -3406,7 +3513,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -4080,7 +4191,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -4935,7 +5050,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -5061,7 +5180,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -5358,7 +5481,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     },
     {
@@ -5425,7 +5552,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     }
    ]
@@ -6860,7 +6991,11 @@
       "phase": "commandStart",
       "exit_code": null,
       "command": null,
-      "integration": null
+      "integration": {
+       "version": 2,
+       "shell": "",
+       "bracketed_paste": null
+      }
      }
     }
    ]

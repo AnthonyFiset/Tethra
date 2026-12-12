@@ -52,7 +52,7 @@ impl Osc133Parser {
 fn block_event(mark: ShellMark) -> Option<BlockEvent> {
     match mark {
         ShellMark::PromptStart { .. } => Some(BlockEvent::PromptStart),
-        ShellMark::CommandStart => Some(BlockEvent::CommandStart),
+        ShellMark::CommandStart { .. } => Some(BlockEvent::CommandStart),
         ShellMark::OutputStart { .. } => Some(BlockEvent::OutputStart),
         ShellMark::CommandEnd { exit_code } => Some(BlockEvent::CommandEnd { exit_code }),
         ShellMark::Cwd { .. } | ShellMark::Branch { .. } | ShellMark::LineReport { .. } => None,

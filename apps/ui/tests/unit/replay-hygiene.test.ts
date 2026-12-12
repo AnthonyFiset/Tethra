@@ -36,7 +36,10 @@ test("a recipe can paste, resize, come back and flood, and says so when it is to
   assert.deepEqual([resize.resize, resize.sent], [[60, 20], ""]);
   assert.deepEqual([back.reattach, after.box], [true, null], "the box is not known to show the line before the next prompt");
   assert.equal(flood.flood, 9);
-  for (const item of [{ paste: "a" }, { paste: "", send: "" }, { resize: [60] }, { reattach: false }, { pty: "q", flood: 1 }, { type: "a", flood: 2 }]) {
+  const [, again, ask, on] = expandRecipe([{ type: "l" }, { reattach: true, asked: true, snap: "back" }, { type: "s" }]);
+  assert.deepEqual([again.reattach, again.box, again.snap], [true, null, null]);
+  assert.deepEqual([ask.asked, ask.box, ask.snap, on.box], [true, "l", "back", "ls"], "the answer tells where the line begins");
+  for (const item of [{ paste: "a" }, { paste: "", send: "" }, { resize: [60] }, { reattach: false }, { asked: true }, { reattach: true, asked: 1 }, { pty: "q", flood: 1 }, { type: "a", flood: 2 }]) {
     assert.throws(() => expandRecipe([item]), /^Error: recipe: /, JSON.stringify(item));
   }
 });

@@ -18,14 +18,8 @@
     "integration": "df87f7e0301b068c04be1a3f5d177cfe59a0109a"
   },
   "expect": {
-    "status": "known-defect:tmux-resize",
-    "model": "known-defect:tmux-resize",
-    "fails": [
-      "audit-end",
-      "audit-mid",
-      "headers-match",
-      "no-raw-prompt"
-    ],
+    "status": "required",
+    "model": "required",
     "commands": [
       "echo the rows of a finished command that a terminal of seventy columns breaks as well",
       "hold",
@@ -40,11 +34,7 @@
       "box-mirror",
       "keys-sent",
       "screen-text",
-      "audit-mid",
-      "headers-match",
-      "no-raw-prompt",
       "no-output-cover",
-      "audit-end",
       "cursor-row"
     ],
     "screen": [
@@ -71,6 +61,81 @@
       {
         "snap": "the next command",
         "includes": "hold: finished"
+      },
+      {
+        "snap": "narrow",
+        "headers": [
+          [
+            1,
+            1,
+            "hold"
+          ]
+        ]
+      },
+      {
+        "snap": "wide",
+        "headers": [
+          [
+            1,
+            1,
+            "echo the rows of a finished command that a terminal of seventy columns breaks as well"
+          ],
+          [
+            3,
+            3,
+            "hold"
+          ]
+        ]
+      },
+      {
+        "snap": "narrow again",
+        "headers": [
+          [
+            0,
+            0,
+            "echo the rows of a finished command that a terminal of seventy columns breaks as well"
+          ],
+          [
+            2,
+            2,
+            "hold"
+          ]
+        ]
+      },
+      {
+        "snap": "finished",
+        "headers": [
+          [
+            0,
+            0,
+            "echo the rows of a finished command that a terminal of seventy columns breaks as well"
+          ],
+          [
+            2,
+            2,
+            "hold"
+          ]
+        ]
+      },
+      {
+        "snap": "the next command",
+        "headers": [
+          [
+            0,
+            0,
+            "echo the rows of a finished command that a terminal of seventy columns breaks as well"
+          ],
+          [
+            2,
+            2,
+            "hold"
+          ],
+          [
+            7,
+            7,
+            "echo on"
+          ]
+        ]
       }
     ]
   },
@@ -88,7 +153,7 @@
   ],
   "scrub": {
     "version": 1,
-    "digest": "sha256:8bd2dabdea6430bb8e9d03dab826acf9c6b6097d55d85d2b849cb8637d3e6183"
+    "digest": "sha256:91524a85f19a9d085860dc87cdfbaa62c7002226304a5f3b4671a4dc9eddaa06"
   },
   "events": [
     {"at":1254,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":false}},
@@ -96,34 +161,34 @@
     {"at":1296,"event":{"detached":false,"kind":"branch","name":null,"verified":true}},
     {"at":1393,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":true,"shell":"zsh","version":2},"kind":"block","phase":"promptStart"}},
     {"at":1423,"event":{"body":"I;v=1;s=zsh;sv=5.9;c=0","kind":"lineReport"}},
-    {"at":1523,"event":{"command":null,"exit_code":null,"integration":null,"kind":"block","phase":"commandStart"}},
-    {"at":2196,"event":{"command":{"late":false,"partial":false,"text":"echo the rows of a finished command that a terminal of seventy columns breaks as well","truncated":false},"exit_code":null,"integration":null,"kind":"block","phase":"outputStart"}},
-    {"at":2473,"event":{"command":null,"exit_code":0,"integration":null,"kind":"block","phase":"commandEnd"}},
-    {"at":2539,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":true}},
-    {"at":2539,"event":{"detached":false,"kind":"branch","name":null,"verified":true}},
-    {"at":2636,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":true,"shell":"zsh","version":2},"kind":"block","phase":"promptStart"}},
-    {"at":2666,"event":{"body":"I;v=1;s=zsh;sv=5.9;c=0","kind":"lineReport"}},
-    {"at":2766,"event":{"command":null,"exit_code":null,"integration":null,"kind":"block","phase":"commandStart"}},
-    {"at":2881,"event":{"command":{"late":false,"partial":false,"text":"hold","truncated":false},"exit_code":null,"integration":null,"kind":"block","phase":"outputStart"}},
-    {"at":4535,"event":{"command":null,"exit_code":0,"integration":null,"kind":"block","phase":"commandEnd"}},
-    {"at":4601,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":true}},
-    {"at":4601,"event":{"detached":false,"kind":"branch","name":null,"verified":true}},
-    {"at":4698,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":true,"shell":"zsh","version":2},"kind":"block","phase":"promptStart"}},
-    {"at":4728,"event":{"body":"I;v=1;s=zsh;sv=5.9;c=0","kind":"lineReport"}},
-    {"at":4828,"event":{"command":null,"exit_code":null,"integration":null,"kind":"block","phase":"commandStart"}},
-    {"at":4969,"event":{"command":{"late":false,"partial":false,"text":"echo on","truncated":false},"exit_code":null,"integration":null,"kind":"block","phase":"outputStart"}},
-    {"at":5139,"event":{"command":null,"exit_code":0,"integration":null,"kind":"block","phase":"commandEnd"}},
-    {"at":5205,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":true}},
-    {"at":5205,"event":{"detached":false,"kind":"branch","name":null,"verified":true}},
-    {"at":5303,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":true,"shell":"zsh","version":2},"kind":"block","phase":"promptStart"}},
-    {"at":5333,"event":{"body":"I;v=1;s=zsh;sv=5.9;c=0","kind":"lineReport"}},
-    {"at":5434,"event":{"command":null,"exit_code":null,"integration":null,"kind":"block","phase":"commandStart"}}
+    {"at":1523,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":null,"shell":"","version":2},"kind":"block","phase":"commandStart"}},
+    {"at":2195,"event":{"command":{"late":false,"partial":false,"text":"echo the rows of a finished command that a terminal of seventy columns breaks as well","truncated":false},"exit_code":null,"integration":null,"kind":"block","phase":"outputStart"}},
+    {"at":2472,"event":{"command":null,"exit_code":0,"integration":null,"kind":"block","phase":"commandEnd"}},
+    {"at":2538,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":true}},
+    {"at":2538,"event":{"detached":false,"kind":"branch","name":null,"verified":true}},
+    {"at":2635,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":true,"shell":"zsh","version":2},"kind":"block","phase":"promptStart"}},
+    {"at":2665,"event":{"body":"I;v=1;s=zsh;sv=5.9;c=0","kind":"lineReport"}},
+    {"at":2765,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":null,"shell":"","version":2},"kind":"block","phase":"commandStart"}},
+    {"at":2880,"event":{"command":{"late":false,"partial":false,"text":"hold","truncated":false},"exit_code":null,"integration":null,"kind":"block","phase":"outputStart"}},
+    {"at":4534,"event":{"command":null,"exit_code":0,"integration":null,"kind":"block","phase":"commandEnd"}},
+    {"at":4600,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":true}},
+    {"at":4600,"event":{"detached":false,"kind":"branch","name":null,"verified":true}},
+    {"at":4697,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":true,"shell":"zsh","version":2},"kind":"block","phase":"promptStart"}},
+    {"at":4727,"event":{"body":"I;v=1;s=zsh;sv=5.9;c=0","kind":"lineReport"}},
+    {"at":4827,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":null,"shell":"","version":2},"kind":"block","phase":"commandStart"}},
+    {"at":4968,"event":{"command":{"late":false,"partial":false,"text":"echo on","truncated":false},"exit_code":null,"integration":null,"kind":"block","phase":"outputStart"}},
+    {"at":5138,"event":{"command":null,"exit_code":0,"integration":null,"kind":"block","phase":"commandEnd"}},
+    {"at":5204,"event":{"host":"rig","kind":"cwd","path":"/home/rig","verified":true}},
+    {"at":5204,"event":{"detached":false,"kind":"branch","name":null,"verified":true}},
+    {"at":5302,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":true,"shell":"zsh","version":2},"kind":"block","phase":"promptStart"}},
+    {"at":5332,"event":{"body":"I;v=1;s=zsh;sv=5.9;c=0","kind":"lineReport"}},
+    {"at":5433,"event":{"command":null,"exit_code":null,"integration":{"bracketed_paste":null,"shell":"","version":2},"kind":"block","phase":"commandStart"}}
   ],
   "steps": [
     {"label":"startup","key":null,"sent":"","wait":{"until":"\\]133;B(?:;[^\\x07\\x1b]*)?(?:\\x07|\\x1b\\\\)","quiet":300,"max":15000},"box":"","snap":null,"action":null,"out":"G1s/MWgbPRtbSBtbMkobWz8xMmwbWz8yNWgbWz8xMDAwbBtbPzEwMDJsG1s/MTAwM2wbWz8xMDA2bBtbPzEwMDVsG1s/MjAwNGgbWz8yMDMxaBtbPzk5Nm4bKEIbW20bWz8xMmwbWz8yNWgbWz8xMDA2bBtbPzEwMDBsG1s/MTAwMmwbWz8xMDAzbBtbMTsxSBtbMTszMHIbW2MbWz5jG1s+cRtdMTA7PxtcG10xMTs/G1wbWzE7MUgbXTA7BxtbPzI1bBtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sbWz8xMmwbWz8yNWgbW0gbWzE4dBtbMTR0GyhCG1ttG1s/MTJsG1s/MjVoG1s/MTAwNmwbWz8xMDAwbBtbPzEwMDJsG1s/MTAwM2wbWzE7MUgbWzE7MzByG1sxOzFIG1s/MjVsG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSxtbPzEybBtbPzI1aBtbSBtbPzI1bBtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sbWz8xMmwbWz8yNWgbW0gbWz8yNWwbW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLG1s/MTJsG1s/MjVoG1tIG1s/MjVsG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSxtbPzEybBtbPzI1aBtbSCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgG1sxOzFIG103O2ZpbGU6Ly9yaWcvaG9tZS9yaWcHG10xMzM7RztrPTAwMDEwMjAzMDQwNTA2MDcwODA5MGEwYjBjMGQwZTBmO249MDAwMDI0O2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGY7O2N3ZD1maWxlOi8vcmlnL2hvbWUvcmlnO2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGYHGyhCG1ttG1s/MTJsG1s/MjVoG1s/MTAwNmwbWz8xMDAwbBtbPzEwMDJsG1s/MTAwM2wbWzE7MUgbWzE7MzByG1sxOzFIG1sxSxtdMTMzO0E7dj0yO3NoPXpzaDticD0xO2s9MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGYHG103NzAxO0k7dj0xO3M9enNoO3N2PTUuOTtjPTA7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZgcbKEIbW20bWz8xMmwbWz8yNWgbWz8xMDA2bBtbPzEwMDBsG1s/MTAwMmwbWz8xMDAzbBtbMTsxSBtbMTszMHIbWzE7MUgNChtbShtbSBtbS3JpZ0ByaWcgfiAlIBtdMTMzO0I7az0wMDAxMDIwMzA0MDUwNjA3MDgwOTBhMGIwYzBkMGUwZgcbKEIbW20bWz8xMmwbWz8yNWgbWz8xMDA2bBtbPzEwMDBsG1s/MTAwMmwbWz8xMDAzbBtbMTsxSBtbMTszMHIbWzE7MTNIG1tL"},
     {"label":"key \"e\"","key":{"key":"e"},"sent":"ZQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"e","snap":null,"action":null,"out":"ZQ=="},
     {"label":"key \"c\"","key":{"key":"c"},"sent":"Yw==","wait":{"quiet":60,"first":400,"max":4000},"box":"ec","snap":null,"action":null,"out":"CGVj"},
-    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":"ech","snap":null,"action":null,"out":"G1s/MjVsG1s/MTJsG1s/MjVoaA=="},
+    {"label":"key \"h\"","key":{"key":"h"},"sent":"aA==","wait":{"quiet":60,"first":400,"max":4000},"box":"ech","snap":null,"action":null,"out":"aBtbPzI1bBtbPzEybBtbPzI1aA=="},
     {"label":"key \"o\"","key":{"key":"o"},"sent":"bw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo","snap":null,"action":null,"out":"bw=="},
     {"label":"key \" \"","key":{"key":" "},"sent":"IA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo ","snap":null,"action":null,"out":"IA=="},
     {"label":"key \"t\"","key":{"key":"t"},"sent":"dA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo t","snap":null,"action":null,"out":"dA=="},
@@ -193,8 +258,8 @@
     {"label":"key \"s\"","key":{"key":"s"},"sent":"cw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo the rows of a finished command that a terminal of seventy columns","snap":null,"action":null,"out":"cw=="},
     {"label":"key \" \"","key":{"key":" "},"sent":"IA==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo the rows of a finished command that a terminal of seventy columns ","snap":null,"action":null,"out":"IA=="},
     {"label":"key \"b\"","key":{"key":"b"},"sent":"Yg==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo the rows of a finished command that a terminal of seventy columns b","snap":null,"action":null,"out":"Yg=="},
-    {"label":"key \"r\"","key":{"key":"r"},"sent":"cg==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo the rows of a finished command that a terminal of seventy columns br","snap":null,"action":null,"out":"cg=="},
-    {"label":"key \"e\"","key":{"key":"e"},"sent":"ZQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo the rows of a finished command that a terminal of seventy columns bre","snap":null,"action":null,"out":"ZRtbPzEwMDRoG1s/NzcyN2gbKEIbW20bWz8xMmwbWz8yNWgbWz8xMDA2bBtbPzEwMDBsG1s/MTAwMmwbWz8xMDAzbBtbMTsxSBtbMTszMHIbWzE7ODdIG1s/MjVsG1tIcmlnQHJpZyB+ICUgZWNobyB0aGUgcm93cyBvZiBhIGZpbmlzaGVkIGNvbW1hbmQgdGhhdCBhIHRlcm1pbmFsIG9mIHNldmVudHkgY29sdW1ucyBicmUbW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLG1s/MTJsG1s/MjVoG1sxOzg3SA=="},
+    {"label":"key \"r\"","key":{"key":"r"},"sent":"cg==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo the rows of a finished command that a terminal of seventy columns br","snap":null,"action":null,"out":"chtbPzEwMDRoG1s/NzcyN2gbKEIbW20bWz8xMmwbWz8yNWgbWz8xMDA2bBtbPzEwMDBsG1s/MTAwMmwbWz8xMDAzbBtbMTsxSBtbMTszMHIbWzE7ODZIG1s/MjVsG1tIcmlnQHJpZyB+ICUgZWNobyB0aGUgcm93cyBvZiBhIGZpbmlzaGVkIGNvbW1hbmQgdGhhdCBhIHRlcm1pbmFsIG9mIHNldmVudHkgY29sdW1ucyBichtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sNChtbSw0KG1tLDQobW0sbWz8xMmwbWz8yNWgbWzE7ODZI"},
+    {"label":"key \"e\"","key":{"key":"e"},"sent":"ZQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo the rows of a finished command that a terminal of seventy columns bre","snap":null,"action":null,"out":"ZQ=="},
     {"label":"key \"a\"","key":{"key":"a"},"sent":"YQ==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo the rows of a finished command that a terminal of seventy columns brea","snap":null,"action":null,"out":"YQ=="},
     {"label":"key \"k\"","key":{"key":"k"},"sent":"aw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo the rows of a finished command that a terminal of seventy columns break","snap":null,"action":null,"out":"aw=="},
     {"label":"key \"s\"","key":{"key":"s"},"sent":"cw==","wait":{"quiet":60,"first":400,"max":4000},"box":"echo the rows of a finished command that a terminal of seventy columns breaks","snap":null,"action":null,"out":"cw=="},

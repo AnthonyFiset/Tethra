@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal, Search } from "lucide-react";
 import { BLOCK_ICON_BOX, BLOCK_ICONS, blockIconWidth } from "./blockIcons";
 import {
   blockMenuClosed,
@@ -9,7 +9,9 @@ import {
   setBlockMenuListener,
   type BlockMenuRequest,
 } from "./blockMenuBridge";
+import { canOpenFind, openFind } from "./blockFind";
 import { blockActions, type BlockActionId } from "./blockModel";
+import { chooseBlock } from "./blocks";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -76,6 +78,14 @@ export function BlockMenuHost(): React.JSX.Element {
     else void runBlockAction(sessionId, blockId, id);
   }
 
+  /** Find is for what is chosen, so the block of the menu is chosen first. */
+  function find(sessionId: string, blockId: string): void {
+    if (!request?.several && !chooseBlock(sessionId, blockId)) return;
+    // The find bar takes the keyboard, not what the menu was opened from.
+    returnFocus.current = undefined;
+    openFind(sessionId);
+  }
+
   return (
     <DropdownMenu.Root
       open={open}
@@ -132,6 +142,14 @@ export function BlockMenuHost(): React.JSX.Element {
                   </span>
                 </DropdownMenuItem>
               ))}
+              {block.entry === "command" && canOpenFind(snapshot.sessionId) ? (
+                <DropdownMenuItem
+                  icon={<Search size={14} />}
+                  onSelect={() => run(() => find(snapshot.sessionId, block.id))}
+                >
+                  {request?.several ? "Find in these blocks" : "Find in block"}
+                </DropdownMenuItem>
+              ) : null}
               {actions.note ? (
                 <DropdownMenu.Label className="px-2.5 py-[7px] text-micro whitespace-normal text-fg-subtle">
                   {actions.note}

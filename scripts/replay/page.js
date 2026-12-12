@@ -131,6 +131,12 @@ function watchMarks(term, prompts) {
       current = { a: here(), b: null, col: null, c: null, d: null, ran: false, ended: false, exit: null };
       prompts.push(current);
     } else if (kind === "B" && current) {
+      // Where a tab has come back the prompt is drawn again without its start:
+      // it begins on the row it ends on.
+      if (!current.a || current.startless) {
+        current.startless = true;
+        current.a = here();
+      }
       current.b = here();
       current.col = term.buffer.active.cursorX;
     } else if (kind === "C" && current) {
@@ -253,7 +259,7 @@ try {
 
   /** The connection is lost; the app opens the tab again, with a session and a
    * terminal of their own, and asks the host what its tmux pane is doing. */
-  async function comeBack() {
+  async function comeBack(step) {
     const lost = sessionId;
     const last = prompts[prompts.length - 1];
     const runs = Boolean(last && last.ran && !last.ended);
@@ -267,7 +273,9 @@ try {
     window.__tethraSetPaneState(sessionId, {
       state: runs ? "running" : "prompt",
       command: scenario.shell,
+      cwd: step.cwd,
       shellMarks: true,
+      size: [recorded.cols, recorded.rows],
     });
     for (const prompt of prompts) prompt.a = prompt.b = prompt.c = prompt.d = null;
     term = hooks.terminal(sessionId);
@@ -277,6 +285,14 @@ try {
     feedShellOutput = watchTerminalWrites(term, feed);
     watchMarks(term, prompts);
   }
+  /** The app has the shell draw its prompt again, for one row less. The
+   * recorded answer is what the shell said then. */
+  const promptIsAskedFor = () =>
+    until(
+      "the app to ask where the prompt ends",
+      () => window.__tethraSizesSent(sessionId).some(([cols, rows]) => cols === recorded.cols && rows === recorded.rows - 1),
+      limits.ready,
+    );
   // Resolves when xterm has parsed everything written before this call.
   const parsed = (what, limit = limits.parse) =>
     new Promise((resolve, reject) => {
@@ -374,6 +390,7 @@ try {
         ran: p.ran,
         ended: p.ended,
         exit: p.exit,
+        startless: Boolean(p.startless),
       })),
     };
   }
@@ -565,7 +582,8 @@ try {
       [recorded.cols, recorded.rows] = step.resize;
       term.resize(natural.cols, natural.rows);
     }
-    if (step.reattach) await comeBack();
+    if (step.reattach) await comeBack(step);
+    if (step.asked) await promptIsAskedFor();
     if (step.flood) await flood(step, record);
     else if (step.out) feedShellOutput(step.out);
     await parsed(`step ${index} (${step.label})`);

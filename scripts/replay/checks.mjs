@@ -14,7 +14,8 @@
 //
 // Limit: a terminal multiplexer repaints rows in place, so a mark can be left
 // on a row that now shows something else. A prompt whose first row a later
-// prompt has taken is dropped; any other repaint needs "screen-text".
+// prompt has taken is dropped; any other repaint needs "screen-text", which
+// can also name every command header of a look with the rows it stands on.
 
 import { RIG_HOME } from "./scrub.mjs";
 
@@ -407,6 +408,7 @@ function headersMatch(scenario, report) {
       commandRow: entry.prompt.b !== null && (entry.prompt.b > entry.prompt.a || entry.prompt.col > 0) ? visibleRow(look, entry.prompt.b) : null,
       label: scenario.expect.commands[entry.order],
       place: places[entry.order],
+      startless: entry.prompt.startless,
       state: entry.prompt.exit ? "failed" : "ok",
     });
   }
@@ -441,6 +443,8 @@ function headersMatch(scenario, report) {
       const branches = new Set((scenario.events ?? []).map(({ event }) => event.kind === "branch" && event.name).filter(Boolean));
       for (const branch of branches) {
         const says = meta.split(" ").includes(branch);
+        // tmux knows the directory of a tab that has come back, and no branch.
+        if (!says && item.startless) continue;
         if (says !== (item.place?.branch === branch)) {
           reasons.push(`the header of ${text(item.label)} says ${text(meta)}, the command ran ${item.place?.branch ? `on the branch ${item.place.branch}` : "outside a repository"}`);
         }
@@ -579,7 +583,7 @@ function audit(report, kinds) {
  * look it is about and what must be, or must not be, on the screen there.
  */
 export function screenItemProblem(item) {
-  const strange = Object.keys(item ?? {}).filter((field) => !["snap", "row", "text", "includes", "excludes"].includes(field));
+  const strange = Object.keys(item ?? {}).filter((field) => !["snap", "row", "text", "includes", "excludes", "headers"].includes(field));
   if (strange.length > 0) return `${text(item)}: unknown field ${strange.map(text).join(", ")}`;
   if (typeof item?.snap !== "string") return `${text(item)}: "snap" must name a look`;
   if ("row" in item !== "text" in item) return `${text(item)}: "row" and "text" belong together`;
@@ -589,7 +593,11 @@ export function screenItemProblem(item) {
   for (const field of ["includes", "excludes"]) {
     if (field in item && !(typeof item[field] === "string" && item[field] !== "")) return `${text(item)}: "${field}" must be a text`;
   }
-  if (!("row" in item) && !("includes" in item) && !("excludes" in item)) return `${text(item)}: asks nothing of the screen`;
+  const header = ([first, last, label]) => Number.isInteger(first) && Number.isInteger(last) && typeof label === "string" && label !== "";
+  if ("headers" in item && !(Array.isArray(item.headers) && item.headers.every((one) => Array.isArray(one) && one.length === 3 && header(one)))) {
+    return `${text(item)}: "headers" must list [first row, last row, command]`;
+  }
+  if (!["row", "includes", "excludes", "headers"].some((field) => field in item)) return `${text(item)}: asks nothing of the screen`;
   return null;
 }
 
@@ -613,6 +621,11 @@ function screenText(scenario, report) {
     }
     if ("includes" in item && !screen.some((row) => row.includes(item.includes))) {
       reasons.push(`${look.label}: no row holds ${text(item.includes)}`);
+    }
+    if ("headers" in item) {
+      const drawn = look.headers.filter((header) => header.shown && header.alpha >= 0.95 && (header.label ?? "") !== "");
+      const found = text(drawn.map((header) => [...header.rows, header.label]));
+      if (found !== text(item.headers)) reasons.push(`${look.label}: the headers are ${found}, expected ${text(item.headers)}`);
     }
     if ("excludes" in item) {
       const row = screen.findIndex((candidate) => candidate.includes(item.excludes));

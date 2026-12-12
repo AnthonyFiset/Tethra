@@ -1510,11 +1510,13 @@ export function completeLine(sessionId: string, choice?: number): Promise<boolea
   return Promise.resolve(completer(sessionId, choice));
 }
 
-export function resizeTerminal(
-  _sessionId: string,
-  _cols: number,
-  _rows: number,
-): Promise<void> {
+/** Every size the app has given to a terminal, in order. */
+const sizesSent = new Map<string, [number, number][]>();
+
+export function resizeTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+  const sent = sizesSent.get(sessionId) ?? [];
+  sizesSent.set(sessionId, sent);
+  sent.push([cols, rows]);
   return Promise.resolve();
 }
 
@@ -2348,6 +2350,7 @@ if (typeof window !== "undefined") {
     claimReplayHooks();
   };
   w.__tethraSetPaneState = mockSetPaneState;
+  w.__tethraSizesSent = (sessionId: string) => [...(sizesSent.get(sessionId) ?? [])];
 }
 // endregion: verification
 

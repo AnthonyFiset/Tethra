@@ -651,8 +651,13 @@ function parsePromptMark(
       }
       return event;
     }
-    case "B":
-      return block("commandStart");
+    case "B": {
+      const event = block("commandStart");
+      // Only the start of a prompt says which hook is talking. One that has
+      // the key is of version 2 at least.
+      if (keyed) event.integration = { version: 2, shell: "", bracketed_paste: null };
+      return event;
+    }
     case "C": {
       let command: string | null = null;
       let truncated = false;

@@ -9,6 +9,8 @@ import { test, type TestContext } from "node:test";
 
 import * as ipc from "../../lib/ipc";
 import * as mock from "../../lib/ipc.mock";
+import { createTerminal, disposeTerminal, getTerminalCwd } from "../../terminal/registry";
+import { actionCwd, setSessionLocal } from "../../terminal/sessionPlace";
 import {
   REATTACH_LIMIT_MS,
   REATTACH_QUIET_MS,
@@ -69,16 +71,19 @@ function reattached(t: TestContext, options: { isLive?: () => boolean } = {}) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const host = new Host();
   const applied: [string, PromptSeed][] = [];
+  const places: string[] = [];
   let settled = 0;
   const seeding = seedAfterReattach("term-7", {
     query: host.query,
     apply: (sessionId, seed) => applied.push([sessionId, seed]),
+    place: (_sessionId, directory) => places.push(directory),
     isLive: options.isLive,
     onSettled: () => (settled += 1),
   });
   return {
     host,
     applied,
+    places,
     seeding,
     settledTimes: () => settled,
     async after(ms: number): Promise<void> {
@@ -123,6 +128,7 @@ test("a shell that will never send a mark gives no provisional state", async (t)
     await tab.after(REATTACH_LIMIT_MS);
     await tab.host.answers(answer);
     assert.deepEqual(tab.applied, [], answer.state);
+    assert.deepEqual(tab.places, [], "a directory that would go on being shown after a cd");
     assert.equal(tab.settledTimes(), 1, answer.state);
     t.mock.timers.reset();
   }
@@ -147,6 +153,7 @@ test("the host is asked once the redraw has been quiet for 150 ms", async (t) =>
 
   await tab.host.answers(AT_PROMPT);
   assert.deepEqual(tab.applied, [["term-7", { state: "prompt" }]]);
+  assert.deepEqual(tab.places, ["/home/qa"]);
   assert.equal(tab.settledTimes(), 1);
 
   // Nothing is asked a second time, whatever happens later.
@@ -220,6 +227,7 @@ test("a mark from the shell while the host is being asked: its answer is dropped
   await tab.host.answers(AT_PROMPT);
 
   assert.deepEqual(tab.applied, [], "the host's older answer overrode the shell");
+  assert.deepEqual(tab.places, []);
   assert.equal(tab.settledTimes(), 1);
 });
 
@@ -299,6 +307,19 @@ test("a terminal that has closed is not asked about and is given nothing", async
   assert.equal(closedWhileAsking.settledTimes(), 1);
 });
 
+test("a tab that comes back shows the directory tmux names, and nothing acts on it", async (t) => {
+  const sessionId = "returned-place";
+  createTerminal(sessionId, { onInput: () => {}, onResize: () => {} });
+  t.after(() => disposeTerminal(sessionId));
+  setSessionLocal(sessionId, true);
+  const seeding = seedAfterReattach(sessionId, { query: async () => pane({ cwd: "/srv/site" }), apply: () => {} });
+  t.after(() => seeding.cancel());
+  seeding.noteOutput();
+  await new Promise((resolve) => setTimeout(resolve, REATTACH_QUIET_MS + 50));
+  assert.equal(getTerminalCwd(sessionId), "/srv/site");
+  assert.equal(actionCwd(sessionId), undefined);
+});
+
 test("reattaching writes nothing to the PTY, whatever the pane is doing", async (t) => {
   // The mock backend echoes every byte sent to a PTY back as terminal output,
   // so anything written for these sessions would show up here.
@@ -348,6 +369,7 @@ test("the reattach code has no way to write to a PTY", () => {
   assert.deepEqual(imports, [
     'import { muxPaneState, type PaneStateDto } from "../lib/ipc";',
     'import { seedPromptState } from "../terminal/blocks";',
+    'import { deliverPlace } from "../terminal/registry";',
   ]);
   assert.doesNotMatch(source, /sendTerminalInput|sendNativeTerminalInput|invoke\(/);
 });

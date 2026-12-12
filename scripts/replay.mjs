@@ -278,7 +278,7 @@ function record(files) {
         // On a host the key is in the command, as the app puts it there.
         markKeyEnv: scenario.via === "direct" ? TEST_MARK_KEY + TEST_OP_TOKEN : null,
         startup: { until: PROMPT_READY, quiet: 300, max: 15000 },
-        steps: steps.map(({ label, sent, wait, resize, reattach }) => ({ label, sent, wait, resize, reattach })),
+        steps: steps.map(({ label, sent, wait, resize, reattach, asked }) => ({ label, sent, wait, resize, reattach, asked })),
       };
       const jobFile = path.join(jobDir, `${scenario.name}.json`);
       const rawFile = path.join(rawDir, `${scenario.name}.json`);
@@ -329,7 +329,7 @@ const isBase64 = (text) => typeof text === "string" && Buffer.from(text, "base64
 
 // What a recorded step holds. "sent" and "out" are decoded and read for private
 // data; bytes in a field this gate has not heard of would go unread.
-const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out", "paste", "asks", "resize", "reattach", "flood"]);
+const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out", "paste", "asks", "resize", "reattach", "asked", "flood"]);
 
 // What a scenario holds around its steps (scripts/replay/scenario.mjs says what
 // each field is for). A mistyped one would be skipped without a word, and

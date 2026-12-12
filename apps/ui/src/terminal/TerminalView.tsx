@@ -353,6 +353,7 @@ export function TerminalView({
         sessionId={sessionId}
         open={findOpen}
         onClose={() => onFindClose?.()}
+        onOpen={onFindOpen}
       />
 
       {/* The native view covers the page, so on a Metal session a notice is

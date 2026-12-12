@@ -765,7 +765,7 @@ impl TerminalEngine {
                     ..VtFeedOutcome::default()
                 }
             }
-            ShellMark::CommandStart
+            ShellMark::CommandStart { .. }
             | ShellMark::OutputStart { .. }
             | ShellMark::LineReport { .. } => VtFeedOutcome::default(),
         }
@@ -1547,7 +1547,7 @@ mod tests {
         for (mark, over) in [
             (&end, true),
             (&start, true),
-            (&ShellMark::CommandStart, false),
+            (&ShellMark::CommandStart { keyed: true }, false),
             (&ShellMark::OutputStart { command: None }, false),
             (
                 &ShellMark::Cwd {

@@ -79,18 +79,18 @@ test("a command or a key reaches no terminal that a page, a dialog or the drawer
   assert.doesNotMatch(keys, /currentPane\(/);
   // Everything that writes into a terminal, changes it or runs something there.
   const acts =
-    /\b(pasteIntoTerminal|selectAllInTerminal|clearTerminal|resetTerminal|rerunLastBlock|setFindSessionId)\(([\w.]+)/g;
+    /\b(pasteIntoTerminal|selectAllInTerminal|clearTerminal|resetTerminal|rerunLastBlock|showFind)\(([\w.]+)/g;
   const told = (text: string): string[] => [...text.matchAll(acts)].map(([, does, id]) => `${does} ${id}`);
   assert.deepEqual(told(menu), [
     "pasteIntoTerminal terminal.sessionId",
     "selectAllInTerminal terminal.sessionId",
     "clearTerminal terminal.sessionId",
-    "setFindSessionId terminal.sessionId",
+    "showFind terminal.sessionId",
     "resetTerminal terminal.sessionId",
     "rerunLastBlock terminal.sessionId",
   ]);
   assert.deepEqual(told(keys), [
-    "setFindSessionId terminal.sessionId",
+    "showFind terminal.sessionId",
     "pasteIntoTerminal inView.sessionId",
     "clearTerminal inView.sessionId",
   ]);

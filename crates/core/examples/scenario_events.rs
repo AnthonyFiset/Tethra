@@ -58,7 +58,11 @@ fn wire_event(mark: &ShellMark) -> Value {
             });
             block("promptStart", None, Value::Null, json!(integration))
         }
-        ShellMark::CommandStart => block("commandStart", None, Value::Null, Value::Null),
+        ShellMark::CommandStart { keyed } => {
+            let integration =
+                keyed.then(|| json!({"version": 2, "shell": "", "bracketed_paste": null}));
+            block("commandStart", None, Value::Null, json!(integration))
+        }
         ShellMark::OutputStart { command } => {
             let command = command.as_ref().map(|it| {
                 json!({

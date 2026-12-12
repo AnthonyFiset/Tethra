@@ -19,6 +19,7 @@
 - **The prompt box shows the shell's cursor:** where it is and in the shape set for the terminal. A click puts it there, Cmd+Left, Cmd+Right, Home and End go to the ends of the line in every shell and editing mode, and text typed over a selection takes its place anywhere in the line.
 - **A long command is in view as a whole:** the prompt box wraps it and grows, up to eight rows, without resizing the terminal. What a shell plugin suggests stands behind the cursor in a muted colour.
 - **The prompt box says when it does not know:** a command of several lines, and a line that another program has drawn over, are shown by the shell itself and no longer as a piece that looks like all of it.
+- **A half-typed command is back after a restart:** a tab that came back to its session on the host had an empty prompt box until the next command, and no directory. It shows the line that waits there and where it is, and that command has a header. Nothing is typed into the session to find out.
 - **Input methods, emoji and dictation work at the prompt:** text composed in Japanese, Chinese or Korean never reached the shell, while the letters typed for it did. It now arrives once, when it is accepted. So does what the emoji picker, dictation and the menu of accents enter, and a correction replaces what it corrects.
 - **Selected text in the prompt box can be edited:** typing, Delete, Cmd+X and Cmd+V act on it, and Cmd+C copies it.
 - **Text dropped into the prompt box runs nothing:** text with several lines, tabs or hidden characters asks first, as a paste does.
@@ -42,8 +43,11 @@
 - **Headers stay after a change of the window:** they could vanish when a long prompt took fewer rows, while a command of several lines was typed, and in bash inside tmux.
 - **The header of a long command stays in view** while its output is scrolled, and one press goes back to its start. It can be switched off.
 - **Commands can be chosen with the keyboard:** Cmd+Up goes from the prompt to the last command, the arrows go on from there and Shift takes more; a click on a header does the same. Cmd+C copies what is chosen as plain text, Enter puts the command at the prompt without running it, Shift+F10 opens the menu and Esc goes back. What is typed always goes to the prompt. On Windows and Linux it is Ctrl+Shift+Up. Screen readers get the commands as a list that says how each one ended.
+- **Find within one command:** with a command chosen, Cmd+F looks through its rows only and counts only what is found there; a press in the find bar looks through all of the terminal again. "Find in block" in the menu of a command does the same.
 - **Every command keeps its header** as long as its rows are in the scrollback. Only the last 80 had one.
+- **Commands with joined emoji have a header:** zsh writes the invisible sign that joins a family or a flag as `<200d>`, and the app did not know the command again.
 - **Headers stay on their own command in persistent tabs:** after the window changed its size or the tab was connected again, a header could stand on an older run of the same command. Where the app cannot tell, it shows none.
+- **Commands in persistent tabs keep their headers when the window changes its width:** tmux breaks the rows anew, and the headers of all commands on the screen were lost.
 - **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window. Keys typed meanwhile wait until it is over; from the prompt box they used to land in the middle of it.
 - **A paste no longer stops the other tabs:** while a program did not read what was pasted into it, other tabs could take no input, and tabs could not be opened or closed.
 - **A paste into a program that has just started arrives:** in the first moment after Enter the prompt box took it and it was lost.

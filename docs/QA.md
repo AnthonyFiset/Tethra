@@ -354,9 +354,13 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
 13. **A tab comes back to its tmux session** after its connection was lost:
     the app types nothing into the pane, also where a command is half typed,
     and knows whether one is running there. tmux keeps the shell's marks to
-    itself, so the prompt it draws again is a plain row: the command typed at
-    it gets a rail and no header, and the one after it has its header again.
-    Scenarios `reattach-*`.
+    itself, so the app has the shell say again where its prompt ends: the
+    terminal goes down by one row and comes back (`blockAsk.ts`; a recipe says
+    so with `"asked": true`). The input box then shows the half-typed line, and
+    its command has a header like every other. Scenarios `reattach-*`. Not
+    covered: a command of several lines that is half typed, and a pane whose
+    size another terminal decides. There the box stays empty until the next
+    prompt.
 14. **Pastes**: several lines for a shell that would run them one by one are
     shown and asked about first, and nothing is sent before the answer; a
     shell or a program that takes a paste as one block gets it without a
@@ -409,10 +413,8 @@ passes again the run fails and says so: the fix lands together with the
 edit that turns its scenario into a guard (take the check out of
 `expect.fails`; when none is left, set `expect.status` to `required`).
 
-| Id | Defect | Scenario |
-|---|---|---|
-| `reattach-box` | After a tab came back to its tmux session, the input box stays empty until the next prompt: it shows neither the command that was half typed nor what is typed to it. The terminal shows both, and the shell gets every key | `reattach-typed-tmux-zsh` |
-| `tmux-resize` | After the window changed its width, tmux draws its screen anew. A command whose first row left the screen on the way has no header afterwards: its rows show as the shell drew them | `resize-running-tmux-zsh` |
+None is known at the moment. One that is found gets a row here: its id, what
+goes wrong, its scenario.
 
 ### Recording
 

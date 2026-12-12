@@ -939,9 +939,10 @@ test("where a prompt was drawn over the end of an output, the copy says that it 
 });
 
 test("a block is not looked for nearer to the prompt where that leaves a doubt", async (t) => {
-  // Another command above it than the one that was there.
+  // Another command above it than the one that was there: that one has no
+  // header. What it reads itself, down to the prompt, leaves no doubt.
   const other = await widened(t, "\r\n", ["$ six", "run 1", "", "$ two", "run 2", ""]);
-  assert.deepEqual(replacedRows(other.sessionId), [["live", 5, 5]]);
+  assert.deepEqual(replacedRows(other.sessionId), [["header", 3, 3], ["live", 5, 5]]);
   // Two rows that read like it.
   const twice = await widened(t, "\r\n", ["$ one", "run 1", "", "$ one", "run 1", "$ two", "$ two", ""]);
   assert.deepEqual(replacedRows(twice.sessionId), [["live", 7, 7]]);
@@ -996,4 +997,98 @@ test("a prompt that is drawn again in a short form on Enter has the header on th
     assert.deepEqual(replacedRows(replay.sessionId), [["header", short, short + 1], ["live", live, live]]);
     assert.deepEqual(outputs(replay.sessionId), ["a\nb"]);
   }
+});
+
+/** "one" with a command that takes two rows at 60 columns, and "two". */
+const LONG = `one ${"abcdefghij".repeat(7)}`;
+
+async function narrowed(t: TestContext): Promise<MarkedReplay> {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  replay.terminal.resize(100, 24);
+  await replay.feed(prompt(K) + ran(K, LONG, "run 1\r\n", 0) + ran(K, "two", "run 2\r\n", 0));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]]);
+  // tmux has the first row of the command above its screen now.
+  replay.terminal.resize(60, 24);
+  await replay.feed(allRows([`$ ${LONG}`.slice(60), "run 1", "$ two", "run 2", "$ "], 24, 3));
+  return replay;
+}
+
+test("a command whose first row tmux has above its screen keeps its header, and has all of it when the row is back", async (t) => {
+  const replay = await narrowed(t);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]]);
+  replay.terminal.resize(100, 24);
+  await replay.feed(allRows([`$ ${LONG}`, "run 1", "$ two", "run 2", "$ "], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]]);
+  const [one] = getBlockChromeSnapshot(replay.sessionId)!.blocks;
+  const text = (part: "command" | "output") => getBlockText(replay.sessionId, one.id, part)?.text;
+  assert.deepEqual([text("command"), text("output")], [LONG, "run 1"]);
+});
+
+test("a command tmux took above its screen with all its rows has its header again when they are back", async (t) => {
+  const replay = await narrowed(t);
+  replay.terminal.resize(50, 24);
+  await replay.feed(allRows(["$ two", "run 2", "$ "], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["live", 2, 2]]);
+  replay.terminal.resize(100, 24);
+  await replay.feed(allRows([`$ ${LONG}`, "run 1", "$ two", "run 2", "$ "], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]]);
+});
+
+test("rows that are not the end of the command that was there have no header", async (t) => {
+  const replay = await narrowed(t);
+  replay.terminal.resize(50, 24);
+  await replay.feed(allRows(["something else", "run 1", "$ two", "run 2", "$ "], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["live", 4, 4]]);
+  // The same end of a command, with another output below it.
+  await replay.feed(allRows([`$ ${LONG}`.slice(50), "run 7", "$ two", "run 2", "$ "], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["live", 4, 4]]);
+});
+
+test("a row tmux draws below a full one begins a line of its own", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  const full = "x".repeat(80);
+  await replay.feed(prompt(K) + ran(K, "one", `${full}run 1\r\n`, 0));
+  const wrapped = (row: number) => replay.terminal.buffer.active.getLine(row)?.isWrapped;
+  assert.equal(wrapped(2), true);
+  replay.terminal.resize(80, 23);
+  await replay.feed(`\x1b[1;1H\x1b[1;23r\x1b[?25l\x1b[H$ one\x1b[K\r\n${full}\x1b[3;1Hrun 1\x1b[K\r\n$ \x1b[J\x1b[?25h\x1b[4;3H`);
+  assert.equal(wrapped(2), false);
+});
+
+test("a cursor that tmux sends ahead of its rows finds no prompt on those of another command", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  replay.terminal.resize(100, 24);
+  await replay.feed(prompt(K) + ran(K, "zero", "run 0\r\n", 0) + ran(K, LONG, "run 1\r\n", 0) + ran(K, "two", "run 2\r\n", 0));
+  replay.terminal.resize(60, 24);
+  // The rows are still the terminal's own, with one more for the long command:
+  // where the prompt will be stands "$ two".
+  const drawn = allRows([...`$ ${LONG}`.match(/.{1,60}/g)!, "run 1", "$ two", "run 2", "$ "], 24, 3);
+  const ahead = "\x1b[1;1H\x1b[1;24r\x1b[6;3H";
+  await replay.feed(ahead);
+  await replay.feed(drawn);
+  const rows = replacedRows(replay.sessionId);
+  assert.deepEqual(rows, [["header", 0, 1], ["header", 3, 3], ["live", 5, 5]]);
+  replay.terminal.resize(100, 24);
+  await replay.feed("\x1b[1;1H\x1b[1;24r\x1b[7;3H");
+  await replay.feed(allRows(["$ zero", "run 0", `$ ${LONG}`, "run 1", "$ two", "run 2", "$ "], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 2, 2], ["header", 4, 4], ["live", 6, 6]]);
+});
+
+test("an output that reads like a command gets no header when tmux joins the rows below it", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  const wide = "y".repeat(80);
+  await replay.feed(prompt(K) + ran(K, "cat log", "$ cat log\r\n\r\n", 0) + ran(K, "cat log", `${wide}\r\nrun 2\r\n`, 0));
+  const drawn = (cols: number): string[] =>
+    ["$ cat log", "$ cat log", "", "$ cat log", ...wide.match(new RegExp(`.{1,${cols}}`, "g"))!, "run 2", "$ "];
+  replay.terminal.resize(30, 24);
+  await replay.feed(allRows(drawn(30), 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 3, 3], ["live", 8, 8]]);
+  // As many lines above the prompt as the second one was stands the output now.
+  replay.terminal.resize(100, 24);
+  await replay.feed(allRows(drawn(100), 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 3, 3], ["live", 6, 6]]);
 });

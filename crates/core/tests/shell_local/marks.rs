@@ -60,7 +60,7 @@ fn letters(marks: &[ShellMark]) -> String {
     for mark in marks {
         let letter = match mark {
             ShellMark::PromptStart { .. } => 'A',
-            ShellMark::CommandStart => 'B',
+            ShellMark::CommandStart { .. } => 'B',
             ShellMark::OutputStart { .. } => 'C',
             ShellMark::CommandEnd { exit_code: Some(_) } => 'D',
             ShellMark::CommandEnd { exit_code: None } => 'd',
