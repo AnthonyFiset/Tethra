@@ -402,6 +402,23 @@ fn a_name_is_there_once() {
     }
 }
 
+/// bash would look for every command there is, and type the first one.
+#[test]
+fn tab_types_nothing_where_bash_has_no_word_yet() {
+    let Some(mut lab) = Lab::start(Shell::Bash, Place::Direct) else {
+        return;
+    };
+    // The first of all commands is `:`, which says nothing and succeeds.
+    for (before, word) in [("", "one"), ("true; ", "two")] {
+        lab.type_keys(format!("{before}\t").as_bytes());
+        lab.terminal().listen(Duration::from_millis(500));
+        let turn = lab.run_line(&format!("echo {word}"));
+        let shown = show(&turn.bytes);
+        // Behind the mark that says that the command begins.
+        assert!(shown.contains(&format!("\\a{word}\\r")), "{shown}");
+    }
+}
+
 /// With nothing to choose from the line is what Tab makes of it.
 #[test]
 fn without_a_choice_it_is_tab() {

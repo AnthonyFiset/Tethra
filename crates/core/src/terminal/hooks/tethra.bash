@@ -552,6 +552,8 @@ bind 'set show-all-if-ambiguous on' 2>/dev/null
 bind 'set menu-complete-display-prefix on' 2>/dev/null
 bind '"\t": menu-complete' 2>/dev/null
 bind '"\e[Z": menu-complete-backward' 2>/dev/null
+# Where no word has begun, that would put the first of all commands on the line.
+shopt -s no_empty_cmd_completion 2>/dev/null
 # Match the local zsh feel: colored candidate lists (dirs/types) and a
 # colored completion prefix. Readline has no moving highlight bar.
 bind 'set colored-stats on' 2>/dev/null
