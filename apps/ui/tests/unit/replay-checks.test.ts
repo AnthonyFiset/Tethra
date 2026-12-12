@@ -635,6 +635,26 @@ describe("where the prompts are", () => {
       twoRows(r);
       eachLook(r, (l) => (l.blanks = []));
     });
+    // With its end marked on the second row, the first row is the prompt's own and stays readable.
+    const twoRowsMarked = (r: Loose): void => {
+      twoRows(r);
+      eachLook(r, (l) => {
+        for (const prompt of l.prompts) {
+          prompt.b = (prompt.a ?? 0) + 1;
+          prompt.col = 2;
+        }
+        l.blanks = [];
+      });
+    };
+    assert.deepEqual(verdictAfter(EVERYDAY, twoRowsMarked), { verdict: "PASS", reasons: [] });
+    failsWith(["no-output-cover"], /row 3 belongs to the prompt, above its command, but is covered: "~\/proj"/, (r) => {
+      twoRowsMarked(r);
+      eachLook(r, (l) => (l.blanks = [{ shown: true, rows: [3, 3], alpha: 1 }]));
+    });
+    failsWith(["no-raw-prompt"], /prompt row 1 is not covered: "% ls"/, (r) => {
+      twoRowsMarked(r);
+      eachLook(r, (l) => (l.headers = l.headers.slice(1)));
+    });
     // With the end of the prompt marked on the second row, a header on the first is on the wrong row.
     failsWith(["headers-match"], /the header of "ls" is on rows 0-0, its command starts on row 1/, (r) => {
       twoRows(r);

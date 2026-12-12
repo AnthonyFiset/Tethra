@@ -67,15 +67,29 @@ function livePrompts(look) {
   return live;
 }
 
-/** The rows on screen that the region of one live prompt occupies. */
-function regionRows(look, entry) {
+/** The buffer lines from `first` to `last` that are on screen, as rows. */
+function rowsOf(look, first, last) {
   const rows = [];
-  for (let line = entry.first; line <= entry.last; line += 1) {
+  for (let line = first; line <= last; line += 1) {
     const row = visibleRow(look, line);
     if (row !== null) rows.push(row);
   }
   return rows;
 }
+
+/** The rows on screen that the region of one live prompt occupies. */
+const regionRows = (look, entry) => rowsOf(look, entry.first, entry.last);
+
+/**
+ * The line on which the prompt ends and the command begins. A prompt of two
+ * rows has rows of its own above it (a directory, a branch): those stay
+ * readable, and the block's header stands on the rows from here on.
+ */
+const typedLine = (entry) => Math.max(entry.first, entry.prompt.b ?? entry.first);
+
+const typedRows = (look, entry) => rowsOf(look, typedLine(entry), entry.last);
+
+const headRows = (look, entry) => rowsOf(look, entry.first, typedLine(entry) - 1);
 
 const shownText = (look, row) => look.state.screen[row] ?? "";
 
@@ -247,7 +261,7 @@ function noRawPrompt(scenario, report) {
     const elements = [...look.headers, ...look.blanks, ...look.groups];
     for (const entry of livePrompts(look)) {
       if (!entry.prompt.ended && !entry.idle) continue;
-      for (const row of regionRows(look, entry)) {
+      for (const row of typedRows(look, entry)) {
         const shown = shownText(look, row);
         if (shown.trim() === "") continue;
         judged += 1;
@@ -268,14 +282,16 @@ function noOutputCover(scenario, report) {
   let judged = 0;
   for (const look of report.snaps) {
     if (look.state.alternate) continue;
-    const allowed = new Set(livePrompts(look).flatMap((entry) => regionRows(look, entry)));
+    const allowed = new Set(livePrompts(look).flatMap((entry) => typedRows(look, entry)));
+    const heads = new Set(livePrompts(look).flatMap((entry) => headRows(look, entry)));
     for (const element of [...look.headers, ...look.blanks]) {
       if (!element.shown || element.alpha < 0.5) continue;
       for (let row = Math.max(0, element.rows[0]); row <= Math.min(look.state.rows - 1, element.rows[1]); row += 1) {
         judged += 1;
         const shown = shownText(look, row);
         if (allowed.has(row) || shown.trim() === "") continue;
-        reasons.push(`${look.label}: row ${row} is not a prompt row but is covered: ${text(shown)}`);
+        const what = heads.has(row) ? "belongs to the prompt, above its command," : "is not a prompt row";
+        reasons.push(`${look.label}: row ${row} ${what} but is covered: ${text(shown)}`);
       }
     }
   }
