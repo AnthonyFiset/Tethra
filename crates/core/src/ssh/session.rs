@@ -1616,7 +1616,7 @@ mod tests {
             let (_, list) = list.expect("a list").split_once(" in ").expect("a list");
             list.to_owned()
         };
-        let terminal = crate::terminal::ssh_persistent_wrapper_command("tethra-ab12cd34");
+        let terminal = crate::terminal::ssh_persistent_wrapper_script("tethra-ab12cd34");
         assert_eq!(directories(PATH_PRELUDE), directories(&terminal));
     }
 

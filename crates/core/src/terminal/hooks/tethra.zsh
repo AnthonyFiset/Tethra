@@ -299,4 +299,26 @@ preexec_functions=(__tethra_preexec ${preexec_functions:#__tethra_preexec})
 # zsh before 5.3 has no such function; the prompt's own mark has to do there.
 [[ -o zle ]] && autoload -Uz add-zle-hook-widget 2>/dev/null &&
   add-zle-hook-widget line-init __tethra_line_init 2>/dev/null
+
+# Option with an arrow to the side moves by a word, as in other terminals. zsh
+# does not know what a terminal sends for it and types the end of that, ";3D".
+# A key that the user's files have bound stays theirs.
+[[ -o zle ]] && () {
+  builtin emulate -L zsh
+  local keymap
+  local -a keymaps bound
+  keymaps=(main emacs viins vicmd)
+  # Asked in one subshell for all of them: each costs the first prompt time.
+  bound=("${(@f)$(
+    for keymap in $keymaps; do
+      builtin bindkey -M $keymap '^[[1;3D'
+      builtin bindkey -M $keymap '^[[1;3C'
+    done
+  )}")
+  for keymap in $keymaps; do
+    [[ $bound[1] == *undefined-key ]] && builtin bindkey -M $keymap '^[[1;3D' backward-word
+    [[ $bound[2] == *undefined-key ]] && builtin bindkey -M $keymap '^[[1;3C' forward-word
+    shift 2 bound
+  done
+} 2>/dev/null
 :

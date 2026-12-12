@@ -516,3 +516,24 @@ bind '"\e[Z": menu-complete-backward' 2>/dev/null
 bind 'set colored-stats on' 2>/dev/null
 bind 'set colored-completion-prefix on' 2>/dev/null
 bind 'set visible-stats on' 2>/dev/null
+
+# Option with an arrow to the side moves by a word, as in other terminals.
+# readline does not know what a terminal sends for it and types the end of
+# that, ";3D". A key that the user's inputrc has bound stays as it is.
+__tethra_words() {
+  unset -f __tethra_words
+  local keymap bound
+  # Functions and macros, one subshell for all of them: it costs the first
+  # prompt time. The escape is written as \e or as \M-.
+  bound=$(
+    for keymap in emacs vi-insert vi-command; do
+      builtin bind -m $keymap -p
+      builtin bind -m $keymap -s
+    done
+  )
+  for keymap in emacs vi-insert vi-command; do
+    case $bound in *'[1;3D": '*) ;; *) builtin bind -m $keymap '"\e[1;3D": backward-word' ;; esac
+    case $bound in *'[1;3C": '*) ;; *) builtin bind -m $keymap '"\e[1;3C": forward-word' ;; esac
+  done
+} 2>/dev/null
+__tethra_words

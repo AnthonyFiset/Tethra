@@ -187,7 +187,9 @@ step_replay_hygiene() {
 }
 
 step_test_tethra() {
-  cargo test -p tethra --locked
+  # Some of these open local tabs in real zsh and bash. Without the variable a
+  # machine that lacks one of the two skips them, and passes.
+  TETHRA_REQUIRE_SHELLS=1 cargo test -p tethra --locked
 }
 
 step_test_core() {

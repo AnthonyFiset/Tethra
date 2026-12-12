@@ -60,6 +60,20 @@ to the tmux settings.**
 is not installed is a failure, where the command above skips its tests and
 says so.
 
+How a local tab starts has tests of its own, which need no Docker either:
+
+```bash
+cargo test -p tethra shell_integration
+```
+
+They open each tab twice on a real pty, as the app does and as the system's
+own terminal does, with a HOME of their own that holds every start-up file,
+and compare which files ran in which order, where the history went and what
+the shell says about itself. **Required for any change to
+`crates/core/src/terminal/shell_startup.rs` or to
+`apps/tauri/src-tauri/src/shell_integration.rs`.** The step `test-tethra` runs
+them.
+
 ### On a Mac without Docker
 
 ```bash
@@ -167,6 +181,12 @@ Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
    prompt panel and block chrome back; `screenApp` false.
 4. Vault stays locked → the driver can only reach the lock screen. Never
    use "Recover with keyring" from automation: it sets a NEW master password.
+
+After a change to how local shells start, compare a local tab with a window of
+the system's own terminal. The prompt is the same, and so is `echo "$ZDOTDIR"`.
+`echo "$HISTFILE"` names `~/.zsh_history`, or the file your own start-up files
+name (Terminal.app shows one per window and adds it to that file later). After
+a restart of the app `fc -l` lists what was typed before it.
 
 ## 1b. Real-stream UI replay (renderer truth)
 

@@ -228,7 +228,7 @@ cargo test -p core --bins
 # scripts/qa-terminal.sh)
 cargo test -p core --test ssh_integration
 
-# Shell hooks in real zsh and bash (no Docker; about half a minute)
+# Shell hooks in real zsh and bash (no Docker; about two minutes)
 cargo test -p core --test shell_local
 
 # Terminal tabs over ssh and tmux, on a Mac (no Docker; about a minute and a half)

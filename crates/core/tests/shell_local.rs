@@ -1427,6 +1427,44 @@ PS1='$(lab_tag)zp%% '
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// What a command typed as `keys` prints, in a local tab.
+fn printed_by(lab: &mut Lab, keys: &str) -> String {
+    let from = lab.type_keys(keys.as_bytes());
+    let turn = lab.prompt_after(from);
+    let output = turn.mark("133;C").expect("output mark").end;
+    let end = turn.mark("133;D").expect("end mark").start;
+    String::from_utf8_lossy(&turn.bytes[output..end]).into_owned()
+}
+
+/// Option with an arrow to the side is ESC [ 1 ; 3 D or C. zsh and readline
+/// know neither, and typed `;3D` into the line.
+#[test]
+fn option_with_an_arrow_moves_by_a_word() {
+    for shell in [Shell::Zsh, Shell::Bash] {
+        let Some(mut lab) = Lab::start(shell, Place::Direct) else {
+            return;
+        };
+        let back = printed_by(&mut lab, "echo one two three\x1b[1;3DX\r");
+        assert!(back.contains("one two Xthree\r\n"), "{shell:?}: {back:?}");
+        let forth = printed_by(&mut lab, "echo one two three\x01\x1b[1;3C\x1b[1;3CX\r");
+        // zsh goes to the start of the next word, readline to the end of this one.
+        let expected = match shell {
+            Shell::Zsh => "one Xtwo three\r\n",
+            _ => "oneX two three\r\n",
+        };
+        assert!(forth.contains(expected), "{shell:?}: {forth:?}");
+
+        // A key that the user has bound does what the user wants.
+        lab.add_to_rc(match shell {
+            Shell::Zsh => "bindkey '^[[1;3D' beginning-of-line",
+            _ => r#"bind '"\e[1;3D": beginning-of-line'"#,
+        });
+        lab.restart_shell("");
+        let own = printed_by(&mut lab, "one two\x1b[1;3Decho \r");
+        assert!(own.contains("one two\r\n"), "{shell:?}: {own:?}");
+    }
+}
+
 /// What the alert hook of a project tab writes for a session, once it has.
 fn alert_file(lab: &Lab, session: &str) -> Option<String> {
     fs::read_to_string(lab.home().join(".tethra/alerts").join(session)).ok()

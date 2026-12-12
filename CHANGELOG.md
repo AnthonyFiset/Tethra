@@ -31,6 +31,11 @@
 - **zsh prompts on hosts:** options that start-up files such as oh-my-zsh set were undone, so a prompt could show the text `$(git_prompt_info)` and `auto_cd` did nothing.
 - **Accents on hosts without a locale:** persistent tabs showed `_` for every letter outside ASCII.
 - **A quiet agent is not waiting for you:** thirty seconds without output rang the bell of a project's tab.
+- **Local tabs start like the Mac's own Terminal:** zsh reads `~/.zshenv` and then your other start-up files in their usual order, also when `ZDOTDIR` keeps them elsewhere, and its history is the one in your home directory. It used to be a file of its own in a temporary directory, where what you typed in earlier versions stays. bash starts as a login shell: it reads `/etc/profile` and the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile`, once, and `~/.bash_logout` when you leave. A `~/.bashrc` that none of these reads is no longer read, unless "Login shell" is switched off in Settings. bash tabs on a host are login shells in the same way.
+- **The "Login shell" setting works:** it did nothing for zsh and bash.
+- **Accents in local bash tabs:** `ls` printed `??` for a letter with an accent.
+- **A prompt costs less:** the app no longer starts git for each one to know the branch.
+- **Option+Left and Option+Right move by words** also with the command bar switched off; they typed `;3D`.
 - **Boxes and prompt symbols join:** boxes, trees and bars are closed from row to row and have straight sides at every font size and line height, in bold and italic text too. Powerline separators, the branch mark and the padlock appear without a Nerd Font.
 
 ### Hosts
@@ -38,7 +43,7 @@
 - **Coming back to a persistent session types nothing:** reattaching used to press Enter in it, which could run a half-typed command or answer a waiting question. The app now asks the host what the session is doing, beside the terminal and on the same connection.
 - **Starting a project on a Mac:** the typed launch script could arrive damaged, and the agent did not start: in zsh every time the project had a key, in bash often. In zsh that is over, in bash it is rare. Agents draw inline now, as host tabs do, so what they printed stays in the scrollback.
 - **Keys per project:** an agent could work with the key of another project, or with none, depending on what had been opened before. Each project's agent now gets its own key, and no other session gets it. A tmux server that 0.5.1 started keeps the key it has until it ends. On their way to a host the keys no longer stand on a command line, where other users of that host could read them.
-- **Hosts where the login shell is dash:** the terminal closed as soon as it opened.
+- **Hosts with another login shell than zsh or bash:** with dash the terminal closed as soon as it opened. csh, tcsh, dash and ksh open now, also on a host where tmux cannot start.
 - **Hosts with a tmux older than 3.3:** the first tab opened on a page with a tmux error, and what was typed went nowhere until that page was closed.
 - **A dead connection is noticed within seconds** after the computer wakes up or the network changes.
 - **Ending a tmux session cannot end another one** whose name begins the same.
