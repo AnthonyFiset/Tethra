@@ -199,14 +199,14 @@ function Rail({
     return (
       <aside
         className={cn(
-          "flex flex-col border-r border-elevated bg-rail px-2.5 py-3",
+          "flex flex-col border-r border-line bg-rail px-2.5 py-3",
           drawer ? "min-h-0 flex-1" : "w-rail shrink-0",
         )}
       >
         <div className="flex shrink-0 items-center px-2.5 pb-1.5 text-[10px] font-semibold tracking-[0.09em] text-fg-subtle uppercase">
           Sessions
           <span className="flex-1" />
-          <span>{runningItems.length}</span>
+          <span className="tracking-normal">{runningItems.length}</span>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {runningItems.map((item) => {
@@ -298,7 +298,7 @@ function Rail({
   return (
     <aside
       className={cn(
-        "flex flex-col border-r border-elevated bg-rail py-3 transition-[width] duration-150",
+        "flex flex-col border-r border-line bg-rail py-3 transition-[width] duration-150",
         drawer
           ? "min-h-0 flex-1 px-2.5"
           : collapsed
@@ -426,7 +426,7 @@ function Rail({
           <div className="flex shrink-0 items-center px-2.5 pb-1.5 text-[10px] font-semibold tracking-[0.09em] text-fg-subtle uppercase">
             Running
             <span className="flex-1" />
-            <span>{runningItems.length}</span>
+            <span className="tracking-normal">{runningItems.length}</span>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {runningItems.map((item) => {

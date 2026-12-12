@@ -316,6 +316,20 @@
   }
 }
 
+/*
+ * Scrolls downwards, with a right padding in steps of the spacing scale that
+ * has the scrollbar in it. A scrollbar takes 10 px (::-webkit-scrollbar above),
+ * and with `auto` only while there is something to scroll: the content would
+ * change its width with its length and be out of line with a heading that does
+ * not scroll. Its room is therefore always taken, and empty while nothing
+ * scrolls. Not with scrollbar-gutter: WebKit keeps 17 px free for a scrollbar
+ * that is then 10 px wide.
+ */
+@utility scroll-y-* {
+  overflow-y: scroll;
+  padding-right: calc(--spacing(--value(integer)) - 10px);
+}
+
 @layer utilities {
   [data-chrome="win"] {
     --font-sans:

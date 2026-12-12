@@ -79,7 +79,14 @@ export function Dialog({
           )}
         >
           {showChrome && (
-            <div className="relative shrink-0 px-5 pt-5">
+            <div
+              className={cn(
+                "relative shrink-0 px-5 pt-5",
+                // What follows brings its own distance; without it the text
+                // would stand on the line above the buttons.
+                !children && "pb-5",
+              )}
+            >
               {kicker && (
                 <span className="mb-1.5 block pr-8 text-micro font-semibold tracking-[0.1em] text-fg-subtle uppercase">
                   {kicker}
@@ -121,7 +128,7 @@ export function Dialog({
               className={cn(
                 "min-h-0",
                 scrollBody
-                  ? "flex-1 overflow-y-auto overscroll-contain px-5 py-4"
+                  ? "flex-1 scroll-y-5 overscroll-contain py-4 pl-5"
                   : "flex-1 overflow-hidden",
                 !showChrome && scrollBody && "pt-5",
               )}

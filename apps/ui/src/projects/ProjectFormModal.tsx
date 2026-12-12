@@ -247,7 +247,7 @@ export function ProjectFormModal({
             />
 
             <fieldset className="flex flex-col gap-2">
-              <legend className="text-micro font-medium text-fg-muted">
+              <legend className="mb-1.5 text-micro font-medium text-fg-muted">
                 Location
               </legend>
               <div className="flex gap-3">

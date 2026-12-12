@@ -116,7 +116,7 @@ export function TitleBar({
   return (
     <header
       data-tauri-drag-region
-      className="titlebar flex h-10 shrink-0 items-center gap-2 border-b border-elevated bg-rail px-3.5"
+      className="titlebar flex h-10 shrink-0 items-center gap-2 border-b border-line bg-rail px-3.5"
     >
       {/* Left: sidebar toggle + home (Warp-style). Sessions live in the
           sidebar list now — no tab strip in the titlebar. */}
@@ -264,7 +264,7 @@ export function TitleBar({
                 </DropdownMenuItem>
               )}
               {appVersion && (
-                <div className="px-2 py-1.5 text-micro text-fg-subtle">
+                <div className="px-2.5 py-1.5 text-micro text-fg-subtle">
                   Version {appVersion}
                   {import.meta.env.DEV ? " (dev)" : ""}
                 </div>

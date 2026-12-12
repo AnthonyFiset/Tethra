@@ -282,7 +282,7 @@ export function Launcher({
                 {tag}
               </button>
             ))}
-          <div ref={sortMenuRef} className="relative ml-auto">
+          <div ref={sortMenuRef} className="relative -mr-1.5 ml-auto">
             <button
               type="button"
               aria-haspopup="menu"
@@ -329,7 +329,7 @@ export function Launcher({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col gap-[22px] overflow-y-auto px-7 pt-5 pb-6 max-md:px-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-[22px] scroll-y-7 pt-5 pb-6 pl-7 max-md:scroll-y-4 max-md:pl-4">
         {emptyVault ? (
           <section className="rounded-panel border border-line-strong bg-elevated px-6 py-8">
             <h2 className="m-0 text-[15px] font-semibold text-fg">
@@ -665,7 +665,7 @@ function HostTile({
         <span className="block truncate text-[12.5px] font-semibold text-fg">
           {host.label}
         </span>
-        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">
+        <div className="grid min-h-[19px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">
           <span className="truncate font-mono text-[11px] text-fg-subtle">
             {host.username}@{host.hostname}
             {host.port !== 22 ? `:${host.port}` : ""}
@@ -771,7 +771,7 @@ function ProjectTile({
         <span className="block truncate text-[12.5px] font-semibold text-fg">
           {project.name}
         </span>
-        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">
+        <div className="grid min-h-[19px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">
           <span className="truncate font-mono text-[11px] text-fg-subtle">
             {opening ? "Opening…" : projectSubtitle(project, hosts)}
           </span>

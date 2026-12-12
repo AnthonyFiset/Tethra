@@ -371,7 +371,7 @@ function SettingsBody({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Above what scrolls, so that nothing passes under the dialog's close button. */}
         <SectionHeading section={section} />
-        <div ref={rows} className="min-h-0 flex-1 overflow-y-auto p-5">
+        <div ref={rows} className="min-h-0 flex-1 scroll-y-5 py-5 pl-5">
           {section === "general" && (
             <GeneralSection
               appVersion={appVersion}
