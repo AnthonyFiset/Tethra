@@ -256,6 +256,45 @@ test("a line typed ahead of the prompt does not bring the output before it under
   assert.deepEqual(statusRails(replay.sessionId), [["ok", 0, 40], ["failed", 41, 41]]);
 });
 
+// The lines of a paste are echoed right behind the prompt they waited for.
+for (const [how, ps] of [["one line", "$ "], ["two lines", "~/proj\r\n$ "]] as const) {
+  test(`a command of many lines that was typed ahead begins at its prompt of ${how}`, async (t) => {
+    const replay = await open(t, null);
+    const id = replay.sessionId;
+    replay.terminal.resize(80, 50);
+    const ask = mark("A", null) + mark("B", null) + ps;
+    const end = mark("D;0", null) + ask;
+    await replay.feed(ask);
+    // Line by line.
+    await replay.feed(started(null, "true") + end + "for i in 1 2; do\r\n> ");
+    await replay.feed("echo $i\r\n> ");
+    await replay.feed(started(null, "done") + "1\r\n2\r\n");
+    // In one piece, and more lines than a prompt takes.
+    const lines = "> line\r\n".repeat(12);
+    await replay.feed(end + "cat <<E\r\n" + lines + started(null, "> E") + "line\r\n".repeat(12) + end);
+    const h = ps.split("\n").length;
+    assert.deepEqual(statusRails(id), [["ok", 0, h - 1], ["ok", h, 2 * h + 3], ["ok", 2 * h + 4, 3 * h + 28]]);
+    assert.deepEqual(commands(id).map((b) => b.outputText), ["", "1\n2", "line\n".repeat(12).trimEnd()]);
+  });
+}
+
+test("a command of many lines begins at its prompt whose sign is not a known one", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const replay = await open(t, null);
+  const id = replay.sessionId;
+  replay.terminal.resize(80, 50);
+  const ask = mark("A", null) + mark("B", null) + "λ ";
+  const end = mark("D;0", null) + ask;
+  await replay.feed(ask);
+  // Typed ahead, no more lines than a prompt can take.
+  const loop = "for i in 1 2; do\r\n> echo $i\r\n" + started(null, "> done") + "1\r\n2\r\n";
+  await replay.feed(started(null, "true") + end + loop + end);
+  // Pasted when the prompt has been there for a while.
+  t.mock.timers.tick(1_000);
+  await replay.feed("cat <<E\r\n" + "> line\r\n".repeat(12) + started(null, "> E") + "line\r\n".repeat(12) + end);
+  assert.deepEqual(statusRails(id), [["ok", 0, 0], ["ok", 1, 5], ["ok", 6, 31]]);
+});
+
 test("an end of prompt that arrives at the start of a row is looked at again", async (t) => {
   const K = RECORDING_KEY;
   const ask = mark("A;v=2;sh=zsh", K);

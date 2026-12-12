@@ -1281,8 +1281,14 @@ function readPrompt(
   const grid = gridOf(terminal);
   const text = regionText(grid, aRow, pos.row, pos.col);
   const far = pos.row - aRow > PROMPT_MAX_ROWS;
-  if (!far) live.promptLines = Math.max(live.promptLines, text.length);
   const height = promptHeight(tracker, live, far);
+  if (text.length > height && !live.verified) {
+    // An old hook does not say where its prompt ends. Where one stands at the
+    // mark, what is below it was typed ahead or pasted there.
+    const line = height === 1 && live.aCol > 0 ? grid.rowText(aRow, live.aCol) : text[height - 1];
+    if (ps1EndRe().test(line.slice(0, 80))) return text;
+  }
+  if (!far) live.promptLines = Math.max(live.promptLines, text.length);
   if (text.length <= height) return text;
   const top = topOfLines(grid, pos.row, height, aRow);
   if (!inPlace && (far || live.aCol > 0 || live.outran)) {
@@ -1425,7 +1431,8 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
         live.bPending = false;
       } else if (!live.verified) {
         // An old hook's mark never says where its prompt ends, and nothing
-        // else here is told from where the cursor is.
+        // else here is told from where the cursor is. At the start of a row
+        // the prompt is not drawn yet, or Enter was typed.
         if (pos.col > 0 && afterPromptStart(live, pos, true)) {
           readPrompt(terminal, tracker, live, pos, false);
         }
