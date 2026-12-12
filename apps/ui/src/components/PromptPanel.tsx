@@ -437,6 +437,8 @@ export function PromptPanel({
       };
     }
     place?.keySent();
+    // What the command prints appears at the bottom.
+    terminal?.scrollToBottom();
     void send(bytes);
   }
 
