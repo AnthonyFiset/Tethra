@@ -131,8 +131,9 @@ pub struct VtFeedOutcome {
     pub title: Option<String>,
     pub bell: bool,
     /// The session has its connection back, and somebody has to find out what
-    /// its pane is doing and tell [`TerminalEngine::pane_is`].
-    pub asks_about_pane: bool,
+    /// its pane is doing and tell [`TerminalEngine::pane_is`]. The number is
+    /// that of the connection.
+    pub asks_about_pane: Option<u64>,
 }
 
 impl VtFeedOutcome {
@@ -156,7 +157,7 @@ impl VtFeedOutcome {
             git_branch: later.git_branch.or(self.git_branch),
             title: later.title.or(self.title),
             bell: self.bell || later.bell,
-            asks_about_pane: self.asks_about_pane || later.asks_about_pane,
+            asks_about_pane: later.asks_about_pane.or(self.asks_about_pane),
             ..self
         }
     }
@@ -449,6 +450,8 @@ pub struct TerminalEngine {
     prompt_epoch: u64,
     /// The session has its connection back, and what it sends is held.
     reconnecting: Option<Box<Reconnecting>>,
+    /// How many times the session has got another connection.
+    connection: u64,
     /// Until then tmux may draw the screen of a new connection once more. It
     /// does so when it has the answers to what it asked the terminal.
     draws_again_until: Option<Instant>,
@@ -517,6 +520,7 @@ impl TerminalEngine {
             multiplexed: false,
             prompt_epoch: 0,
             reconnecting: None,
+            connection: 0,
             draws_again_until: None,
             shell_since: SystemTime::now(),
             activity: PaneActivity::Unknown,
@@ -996,7 +1000,7 @@ impl TerminalEngine {
             Some(held) if held.can_be_shown() => VtFeedOutcome {
                 pty_writes: Vec::new(),
                 clipboard_read: None,
-                asks_about_pane: false,
+                asks_about_pane: None,
                 ..self.resync(*held)
             },
             _ => VtFeedOutcome::default(),
@@ -1005,15 +1009,19 @@ impl TerminalEngine {
         let shown = self.release_frame();
         self.processor = Processor::new();
         self.prefilter = Prefilter::default();
+        self.connection += 1;
         let misfit = told.cols != self.cols() || told.rows != self.rows();
         self.reconnecting = Some(Box::new(Reconnecting::new(told, misfit, time)));
         held.and(self.forget_the_program(shown))
     }
 
-    /// What the app has found out, after [`VtFeedOutcome::asks_about_pane`].
+    /// What the app has found out, after [`VtFeedOutcome::asks_about_pane`] for
+    /// `connection`. An answer may be so late that there is another one by then,
+    /// of which it says nothing.
     #[must_use = "programs wait for the replies in it"]
-    pub fn pane_is(&mut self, facts: PaneFacts) -> VtFeedOutcome {
-        let Some(reconnecting) = &mut self.reconnecting else {
+    pub fn pane_is(&mut self, connection: u64, facts: PaneFacts) -> VtFeedOutcome {
+        let about_this_one = connection == self.connection;
+        let Some(reconnecting) = self.reconnecting.as_mut().filter(|_| about_this_one) else {
             return VtFeedOutcome::default();
         };
         reconnecting.answer(facts);
@@ -1028,7 +1036,7 @@ impl TerminalEngine {
             step @ (Step::Wait | Step::Ask) => {
                 self.reconnecting = Some(reconnecting);
                 VtFeedOutcome {
-                    asks_about_pane: step == Step::Ask,
+                    asks_about_pane: (step == Step::Ask).then_some(self.connection),
                     ..VtFeedOutcome::default()
                 }
             }
@@ -3588,8 +3596,8 @@ mod tests {
     fn reconnect(eng: &mut TerminalEngine, rows: &[&str], facts: PaneFacts) {
         let _ = eng.begin_connection(GridSize::new(20, 6), "14:02".into());
         let held = eng.feed(&drawing(rows));
-        assert!(held.asks_about_pane && !held.dirty);
-        let _ = eng.pane_is(facts);
+        assert!(!held.dirty);
+        let _ = eng.pane_is(held.asks_about_pane.unwrap(), facts);
         while let Some(deadline) = eng.deadline() {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             let _ = eng.flush_stale_sync();

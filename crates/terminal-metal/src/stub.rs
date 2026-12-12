@@ -133,6 +133,7 @@ pub enum NativeTerminalEvent {
     },
     AsksAboutPane {
         session_id: Uuid,
+        connection: u64,
     },
     Disposed {
         session_id: Uuid,
@@ -192,7 +193,7 @@ impl NativeTerminalManager {
 
     pub fn on_shell_mark(&self, _session_id: Uuid, _mark: &ShellMark) {}
 
-    pub fn pane_is(&self, _session_id: Uuid, _facts: PaneFacts) {}
+    pub fn pane_is(&self, _session_id: Uuid, _connection: u64, _facts: PaneFacts) {}
 
     pub fn recover_at_prompt_boundary(&self, _session_id: Uuid) {}
 

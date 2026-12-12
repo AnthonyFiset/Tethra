@@ -183,6 +183,8 @@ pub enum NativeTerminalEvent {
     /// an answer it is shown after a while all the same.
     AsksAboutPane {
         session_id: Uuid,
+        /// Which connection of the session it is.
+        connection: u64,
     },
     /// The session is gone. No `Input` and no `Resize` for it comes after
     /// this.
@@ -467,8 +469,8 @@ impl NativeTerminalManager {
 
     /// What was found out about the pane of a session, after it asked with
     /// [`NativeTerminalEvent::AsksAboutPane`].
-    pub fn pane_is(&self, session_id: Uuid, facts: PaneFacts) {
-        self.step(session_id, |engine| engine.pane_is(facts));
+    pub fn pane_is(&self, session_id: Uuid, connection: u64, facts: PaneFacts) {
+        self.step(session_id, |engine| engine.pane_is(connection, facts));
     }
 
     fn new_session(
@@ -1003,8 +1005,11 @@ pub(crate) fn run_on_engine(
             shared.emit(NativeTerminalEvent::Clipboard { session_id, notice });
         }
     }
-    if outcome.asks_about_pane {
-        shared.emit(NativeTerminalEvent::AsksAboutPane { session_id });
+    if let Some(connection) = outcome.asks_about_pane {
+        shared.emit(NativeTerminalEvent::AsksAboutPane {
+            session_id,
+            connection,
+        });
     }
     if let Some(cwd) = outcome.cwd {
         shared.emit(NativeTerminalEvent::Cwd { session_id, cwd });

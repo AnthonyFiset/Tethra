@@ -236,7 +236,9 @@ pub fn build_manager(
         Some(Arc::clone(&state.manager))
     });
     let asked = app.clone();
-    let panes = move |session_id| find_out_about_pane(asked.clone(), session_id);
+    let panes = move |session_id, connection| {
+        find_out_about_pane(asked.clone(), session_id, connection);
+    };
     let vault = move || {
         let state = app.try_state::<AppState>()?;
         Some(Arc::clone(state.repo.vault()))
@@ -253,14 +255,15 @@ pub fn build_manager(
 
 /// Asks the host what the pane of a session is doing that has its connection
 /// back, and tells the engine. It travels beside the PTY, as every question
-/// about a pane does: nothing is typed.
-fn find_out_about_pane(app: AppHandle, session_id: Uuid) {
+/// about a pane does: nothing is typed. `connection`: the one that the engine
+/// asks about. The session may have another one when the answer comes.
+fn find_out_about_pane(app: AppHandle, session_id: Uuid, connection: u64) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let said = mux_pane_state(app.state(), session_id.to_string()).await;
         state
             .native_terminal
-            .pane_is(session_id, pane_facts(said.ok()));
+            .pane_is(session_id, connection, pane_facts(said.ok()));
     });
 }
 
@@ -321,7 +324,7 @@ fn event_sink(
     input: InputRouter,
     vault: impl Fn() -> Option<Arc<Vault>> + Send + Sync + 'static,
     locks: Locks,
-    panes: impl Fn(Uuid) + Send + Sync + 'static,
+    panes: impl Fn(Uuid, u64) + Send + Sync + 'static,
 ) -> impl Fn(NativeTerminalEvent) + Send + Sync + 'static {
     move |event| match event {
         NativeTerminalEvent::Input { session_id, data } => {
@@ -385,7 +388,10 @@ fn event_sink(
                 action,
             });
         }
-        NativeTerminalEvent::AsksAboutPane { session_id } => panes(session_id),
+        NativeTerminalEvent::AsksAboutPane {
+            session_id,
+            connection,
+        } => panes(session_id, connection),
         NativeTerminalEvent::RenderFault { session_id } => {
             tracing::error!(
                 %session_id,
@@ -1401,7 +1407,7 @@ mod tests {
             let asked = Arc::clone(&manager);
             let locks: Locks = Arc::new(move || Some(Arc::clone(&asked)));
             Self {
-                handle: Arc::new(event_sink(ui, input.clone(), look, locks, |_| {})),
+                handle: Arc::new(event_sink(ui, input.clone(), look, locks, |_, _| {})),
                 manager,
                 input,
                 local,

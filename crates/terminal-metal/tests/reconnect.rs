@@ -145,10 +145,10 @@ impl Tab {
         self.bells += usize::from(outcome.bell);
         self.titles += usize::from(outcome.title.is_some());
         self.shown += usize::from(outcome.dirty);
-        if outcome.asks_about_pane {
+        if let Some(connection) = outcome.asks_about_pane {
             self.asked += 1;
             if let Some(facts) = self.facts {
-                let outcome = self.engine.pane_is(facts);
+                let outcome = self.engine.pane_is(connection, facts);
                 self.take(outcome);
             }
         }
@@ -809,6 +809,34 @@ fn marks_without_any_output_are_not_held_for_ever() {
     assert!(told);
 }
 
+#[test]
+fn an_answer_about_the_connection_before_says_nothing_about_this_one() {
+    let it = recording("full_screen_program");
+    let rows = reconnected(&it);
+    let mut tab = Tab::of(&it);
+    let facts = tab.facts.take();
+    tab.connect(it.size);
+    tab.feed(&it.after.concat());
+    assert_eq!(tab.asked, 1);
+    tab.connect(it.size);
+    tab.feed(&it.after.concat());
+    assert_eq!(tab.asked, 2);
+    // It took its time to find out that there was nobody to ask.
+    let lost = PaneFacts {
+        lost: true,
+        ..PaneFacts::default()
+    };
+    let outcome = tab.engine.pane_is(1, lost);
+    tab.take(outcome);
+    std::thread::sleep(Duration::from_millis(60));
+    let outcome = tab.engine.flush_stale_sync();
+    tab.take(outcome);
+    let outcome = tab.engine.pane_is(2, facts.unwrap());
+    tab.take(outcome);
+    tab.wait();
+    assert_eq!(tab.rows(), rows);
+}
+
 /// The way through the app: the terminal is opened again under its id.
 #[cfg(target_os = "macos")]
 #[test]
@@ -838,13 +866,16 @@ fn a_session_that_is_opened_again_asks_about_its_pane_and_is_shown() {
     let before = rows(&manager);
 
     // The host was told a size that the view does not have any more.
+    let mut connection = 0;
     for (told, resized) in [((40, 10), 0), ((41, 10), 1)] {
         events.lock().unwrap().clear();
         manager.create_session(id, told.0, told.1, Default::default());
         manager.feed_output(id, &it.after.concat());
         assert_eq!(asked(), 1);
+        connection += 1;
         manager.pane_is(
             id,
+            connection,
             PaneFacts {
                 activity: PaneActivity::Prompt,
                 session_age: Some(AGE),
@@ -875,7 +906,7 @@ fn a_session_that_is_opened_again_asks_about_its_pane_and_is_shown() {
     manager.create_session(id, 40, 10, Default::default());
     manager.feed_output(id, &it.after.concat());
     manager.dispose_session(id);
-    manager.pane_is(id, PaneFacts::default());
+    manager.pane_is(id, connection + 1, PaneFacts::default());
     std::thread::sleep(Duration::from_millis(300));
     assert!(!manager.has_session(id));
 }
