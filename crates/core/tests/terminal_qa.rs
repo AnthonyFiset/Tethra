@@ -275,7 +275,7 @@ async fn mux_marks_arrive_and_tmux_stays_invisible() {
 
 /// The shell must survive a disconnect: same process, same environment,
 /// and the new attach must be stamped with the integration version and
-/// still produce marks (fresh prompt after reattach).
+/// still produce marks for the next command typed.
 #[tokio::test]
 #[ignore = "requires Docker openssh-server"]
 async fn mux_session_survives_reconnect_with_state() {
@@ -291,13 +291,18 @@ async fn mux_session_survives_reconnect_with_state() {
     // Simulates app quit: give the server a beat, then reattach by name.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let mut pty2 = Pty::open(&env, Some(&name)).await;
-    // The app sends \r after reattach to request a fresh prompt; do the same.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    pty2.send("\r").await;
-    pty2.wait_for(OSC_PROMPT_MARK, Duration::from_secs(20))
-        .await;
+    // Nothing is typed after a reattach: tmux redraws the screen as it was left.
+    pty2.wait_for("set-done", Duration::from_secs(20)).await;
     pty2.run("echo token=$TETHRA_QA_TOKEN", "token=alive-77")
         .await;
+    pty2.wait_for(OSC_PROMPT_MARK, Duration::from_secs(20))
+        .await;
+    let marks = mark_sequence(&pty2.all);
+    assert_eq!(
+        marks.first(),
+        Some(&'C'),
+        "a mark arrived before any command ran after the reattach: {marks:?}"
+    );
 
     // Version stamp present → future attaches keep this session.
     let iv = env
@@ -387,7 +392,7 @@ async fn osc133_mark_grammar_is_clean() {
     pty.wait_for(OSC_PROMPT_MARK, Duration::from_secs(20)).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
 
-    // Three empty Enters (what the reattach nudge and idle typing produce).
+    // Three empty Enters (what idle typing produces).
     for _ in 0..3 {
         pty.send("\r").await;
         tokio::time::sleep(Duration::from_millis(400)).await;
