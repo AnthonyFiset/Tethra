@@ -188,14 +188,14 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    text and never a finished block's header. Check `cursor-row`; scenarios
    `qa8-retype-*`.
 9. **Output stays, whatever the program is called**: a program whose name
-   sounds full-screen but which prints inline keeps its rows. Not recorded
-   yet: feed A+B+PS1, the echo of `top -l 1`, C, six plain rows, D;0 and a
-   fresh A+B+PS1. The command row and all six rows are in the buffer after
-   the second prompt. (0.5.1 went by the name and erased them.)
-10. **A program killed in the alternate screen**: not recorded yet: feed C,
-    `ESC[?1049h` and a frame, then, with no `ESC[?1049l`, D;137 and a fresh
-    prompt. `__tethraDev.term(sid).buffer.active.type` is `normal` after that
-    prompt, and the output from before the program is still there.
+   sounds full-screen but which prints inline keeps its rows, and so does
+   the command that started it. (0.5.1 went by the name and erased them.)
+   Check `screen-text`; scenarios `qa9-inline-top-*`.
+10. **A program killed in the alternate screen**: it never sent the end of
+    that screen, and the next prompt is on the normal one all the same, with
+    the output from before the program and without its last picture. Checks
+    `screen-text`, `tui-owns-screen`; scenarios
+    `qa10-killed-in-alternate-screen-*`.
 
 Three more checks came out of building the corpus. `keys-sent`: what the UI
 sends to the shell for each key is what the recording was made with (Enter
