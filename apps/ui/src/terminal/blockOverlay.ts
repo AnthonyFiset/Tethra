@@ -1,5 +1,5 @@
 import type { Terminal } from "@xterm/xterm";
-import { getTerminalBlocksUi } from "../lib/prefs";
+import { getPref, getTerminalBlocksUi, subscribePref } from "../lib/prefs";
 import { getBlockChromeSnapshot, sessionFullScreen } from "./blocks";
 import { createBlockLayer, type BlockLayer } from "./blockChrome";
 import { pressFocusedButton } from "./blockKeys";
@@ -21,6 +21,10 @@ const hosts = new Map<string, OverlayHost>();
 
 // When this module loads, so that it comes before the prompt box's listener.
 window.addEventListener("keydown", pressFocusedButton, true);
+
+subscribePref("blockStickyHeader", () => {
+  for (const host of hosts.values()) requestSync(host);
+});
 
 /**
  * Puts the overlay of a session's terminal into `root`, or takes it away.
@@ -49,6 +53,7 @@ export function setBlockOverlayHost(
       snapshot: () => getBlockChromeSnapshot(sessionId),
       fullScreen: () => sessionFullScreen(sessionId),
       request: () => requestSync(host),
+      sticky: () => getPref("blockStickyHeader"),
     }),
     disposables: [],
     frame: null,
