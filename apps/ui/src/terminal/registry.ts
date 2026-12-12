@@ -348,10 +348,13 @@ export function createTerminal(
     convertEol: false,
     // Bracketed paste stays enabled so shells & agents that request it get it.
     ignoreBracketedPasteMode: false,
-    // macOS Option sends meta for readline / agent keybindings, while
-    // Option+click/drag forces selection even in mouse-tracking coding agents.
+    // macOS Option sends meta for readline / agent keybindings.
     macOptionIsMeta: true,
+    // Option+drag selects text, also while an agent or editor has the mouse.
     macOptionClickForcesSelection: true,
+    // xterm would turn an Option+click into as many arrow keys as it takes to
+    // get there, which at a prompt walk through the history.
+    altClickMovesCursor: false,
     fontFamily,
     fontSize,
     lineHeight,

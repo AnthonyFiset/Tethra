@@ -4,8 +4,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createTerminal, disposeTerminal, suppressTerminalUserInput } from "../registry";
-import { ESC } from "./ptySession";
+import { ESC, openSession } from "./ptySession";
 import { pressMouse } from "./xtermKeys";
+
+test("Option+click moves no cursor, and Option+drag selects while a program has the mouse", async (t) => {
+  // With xterm's default the distance to the click is typed as arrow keys:
+  // hundreds of them, and at a prompt they walk through the history.
+  const { terminal } = await openSession(t);
+  assert.equal(terminal.options.altClickMovesCursor, false);
+  assert.equal(terminal.options.macOptionClickForcesSelection, true);
+});
 
 test("a click in the old mouse encoding reaches the program byte for byte", async (t) => {
   // Beyond column 95 such a report holds bytes that are not text. They must
