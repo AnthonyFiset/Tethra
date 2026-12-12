@@ -493,6 +493,23 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     assert.ok(isAlive(innocent));
   });
 
+  test("a tmux server that has stopped answering holds nothing up", (t) => {
+    const host = up(t);
+    const start = "tmux -L tethra new-session -d -s one 'sleep 300' && tmux -L tethra list-panes -F '#{pid} #{pane_pid}'";
+    const pids = ask(host, host.port, start).trim().split(" ").map(Number);
+    assert.equal(ask(host, host.bashPort, "tmux -L tethra new-session -d -s two; echo made"), "made\n");
+    process.kill(pids[0], "SIGSTOP");
+
+    // What can be said is said.
+    const status = rig(["status", "--dir", host.dir]);
+    assert.equal(status.code, 0, status.all);
+    assert.match(status.out, /tmux -L tethra behind zsh: does not answer\n.*tmux -L tethra behind bash: two\n/);
+    const down = rig(["down", "--dir", host.dir]);
+    assert.equal(down.code, 0, down.all);
+    assert.deepEqual(pids.filter(isAlive), []);
+    assert.equal(existsSync(host.dir), false);
+  });
+
   test("down finds the rest of a rig whose sshd died", async (t) => {
     const host = up(t);
     const pids = await populate(t, host);

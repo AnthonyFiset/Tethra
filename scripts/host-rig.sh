@@ -153,12 +153,35 @@ tmux_sockets() {
   done
 }
 
-# The servers behind those sockets and the programs in their panes.
-tmux_programs() {
-  local socket
-  while read -r socket; do
-    tmux -S "$socket" list-panes -a -F '#{pid} #{pane_pid}' 2>/dev/null | tr ' ' '\n' || true
-  done < <(tmux_sockets)
+# The servers behind those sockets: what is in their panes came from them. The
+# system is asked, because a server that hangs would never answer.
+tmux_servers() {
+  "$LSOF" -nP -a -u "$(id -u)" -U -Fpn 2>/dev/null |
+    awk -v zsh="n$dir/zsh/tmux-" -v bash="n$dir/bash/tmux-" '
+      /^p/ { pid = substr($0, 2) }
+      /^n/ && (index($0, zsh) == 1 || index($0, bash) == 1) && !seen[pid]++ { print pid }
+    ' || true
+}
+
+# The names of the sessions behind one of those sockets. Fails when the server
+# does not answer within three seconds.
+tmux_sessions() {
+  local client tries said="$dir/tmux-said.$$"
+  # Not into a pipe: a client hands its output on to the server, and so the
+  # pipe of one that is waiting in vain would stay open after its end.
+  tmux -S "$1" list-sessions -F '#{session_name}' >"$said" 2>/dev/null &
+  client=$!
+  for ((tries = 0; tries < 60; tries++)); do
+    kill -0 "$client" 2>/dev/null || break
+    sleep 0.05
+  done
+  if kill -KILL "$client" 2>/dev/null; then
+    wait "$client" 2>/dev/null || true
+    rm -f "$said"
+    return 1
+  fi
+  cat "$said"
+  rm -f "$said"
 }
 
 # The given processes and all that came from them, one "number start-time" per
@@ -251,20 +274,17 @@ known() { [[ ! -f "$dir/env" ]] || sed -n "s/^export $1='\\(.*\\)'\$/\\1/p" "$di
 
 # Ends everything that came from the rig and deletes its directory.
 take_down() {
-  local pid="" socket programs strays looks ended=0
+  local pid="" programs strays looks ended=0
   # Programs started from here would otherwise count as working in the rig.
   cd /
   # Held still, sshd lets nobody in while its connections are looked up.
   if pid="$(listener)"; then kill -STOP "$pid" 2>/dev/null || true; fi
-  programs="$(families $pid $(connections) $(session_programs) $(tmux_programs))"
+  programs="$(families $pid $(connections) $(session_programs) $(tmux_servers))"
   if [[ -n "$pid" ]]; then
     kill -KILL "$pid" 2>/dev/null || true
     # When it was started from here, bash would report its end otherwise.
     wait "$pid" 2>/dev/null || true
   fi
-  while read -r socket; do
-    tmux -S "$socket" kill-server 2>/dev/null || true
-  done < <(tmux_sockets)
   end_processes <<<"$programs" || ended=1
   # One may have been started while its parent was being ended, and end in a
   # moment as well.
@@ -540,7 +560,7 @@ print_status() {
   list="$(connections | paste -sd, - | sed 's/,/, /g')"
   echo "  connections: $(tr ',' '\n' <<<"$list" | grep -c . || true)${list:+ ($list)}"
   while read -r socket; do
-    list="$(tmux -S "$socket" list-sessions -F '#{session_name}' 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
+    list="$(tmux_sessions "$socket" | paste -sd, - | sed 's/,/, /g')" || list="does not answer"
     shell="${socket#"$dir/"}"
     [[ -z "$list" ]] || echo "  tmux -L ${socket##*/} behind ${shell%%/*}: $list"
   done < <(tmux_sockets)
