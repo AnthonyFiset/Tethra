@@ -152,7 +152,7 @@ node scripts/app-drive.mjs snapshot <sessionId> 80     # viewport + 80 scrollbac
                                                        #   overlay DOM, block state
 node scripts/app-drive.mjs eval 'dev.clickText("Local terminal"); await new Promise(r=>setTimeout(r,2000)); dev.type("vim"); dev.key("Enter"); return dev.layout()'
 node scripts/app-drive.mjs shot out.png                # the page as WebKit draws it
-node scripts/app-qa.mjs --running                      # the ten checks on this app
+node scripts/app-qa.mjs --running                      # the ten checks on this app; closes its tabs
 node scripts/dev-app.mjs down                          # stop it, delete all it had
 ```
 
