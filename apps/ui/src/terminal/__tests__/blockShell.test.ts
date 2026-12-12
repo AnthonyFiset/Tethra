@@ -291,6 +291,24 @@ test("while a command of several lines is typed, the lines before the cursor's s
   assert.deepEqual(replacedRows(wrapped.sessionId), [["live", 0, 1]]);
 });
 
+test("a typed line is one line where it breaks at a space or after a wide character", async (t) => {
+  // zsh starts the next row itself and clears the mark the terminal keeps
+  // for a wrapped row; what is left to go by is the last cell.
+  const margin = await open(t, "z27_margin");
+  await margin.playThrough("echo one two three fours five");
+  assert.deepEqual(screenText(margin.terminal).slice(0, 2), ["rig@rig proj % echo one two three fours", "five"]);
+  assert.equal(margin.terminal.buffer.normal.getLine(1)?.isWrapped, false);
+  assert.equal(readActiveShellInputLine(margin.sessionId), "echo one two three fours five");
+  assert.deepEqual(replacedRows(margin.sessionId), [["live", 0, 1]]);
+
+  const day = "\u65e5";
+  const wide = await open(t, "z28_wide");
+  await wide.playThrough(`echo ${day.repeat(9)}`);
+  assert.deepEqual(screenText(wide.terminal).slice(0, 2), [`> echo ${day.repeat(7)}`, day.repeat(2)]);
+  assert.equal(readActiveShellInputLine(wide.sessionId)?.trimEnd(), `echo ${day.repeat(9)}`);
+  assert.deepEqual(replacedRows(wide.sessionId), [["live", 0, 1]]);
+});
+
 test("a prompt whose end was read from the cursor is replaced only where the app says what the user types", async (t) => {
   // Without that report the cursor may have moved because something was
   // typed: where the line starts is a guess, and the box cannot show it.

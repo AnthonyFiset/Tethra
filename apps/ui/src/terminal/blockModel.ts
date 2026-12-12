@@ -20,6 +20,8 @@ export type LabelSource =
   | "none";
 
 export interface GridCell {
+  /** "" for a cell nothing was written to. Both cells of a character two
+   * cells wide hold that character. */
   chars: string;
   inverse: boolean;
   bold: boolean;
@@ -60,7 +62,9 @@ export function gridOf(terminal: Terminal): GridReader {
     },
     isWrapped: (row) => Boolean(buf.getLine(row)?.isWrapped),
     cell(row, col) {
-      const cell = buf.getLine(row)?.getCell(col);
+      const line = buf.getLine(row);
+      let cell = line?.getCell(col);
+      if (cell?.getWidth() === 0 && col > 0) cell = line?.getCell(col - 1);
       if (!cell) return null;
       return {
         chars: cell.getChars(),
@@ -77,11 +81,14 @@ function isBlankCell(cell: GridCell | null): boolean {
 
 /**
  * Whether a typed line goes on from the row above onto `row`: the terminal
- * wrapped it there, or the row above is written up to its last cell (a line
- * editor that breaks long lines itself leaves no wrap flag).
+ * wrapped it there, or the row above is written up to its last cell, if only
+ * with a space (a line editor that breaks long lines itself leaves no wrap
+ * flag).
  */
 export function lineContinues(grid: GridReader, row: number): boolean {
-  return grid.isWrapped(row) || !isBlankCell(grid.cell(row - 1, grid.cols - 1));
+  if (grid.isWrapped(row)) return true;
+  const last = grid.cell(row - 1, grid.cols - 1);
+  return last !== null && last.chars !== "";
 }
 
 /**

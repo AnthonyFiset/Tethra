@@ -7,9 +7,8 @@
 // inside the OSC 7 marks, which reads /home/rig.
 //
 // zsh's prompt is `rig@rig proj % `, bash's is `rig@box:~/proj$ `, unless a
-// recording's name says otherwise. All are 100 columns by 30 rows except
-// z21_rerun (24 rows), the second half of z18_resize (80 columns) and the
-// beginning of z25_widen (40 columns).
+// recording's name says otherwise. Each says how large its window was; two
+// change it on the way (z18_resize, z25_widen).
 //
 // The data below was written out by the recorder, not typed.
 
@@ -336,6 +335,28 @@ export const SHELL_RECORDINGS: Record<string, MarkedRecording> = {
       ["", ""],
       ["ay", "\r\r\x1b[A\x1b[0m\x1b[27m\x1b[24m\x1b[J[INS] proj\r\n% \x1b]133;B" + K + "echo x\x1b[Ky"],
       ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=echo xy" + K + "xy\r\n" + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J[INS] proj\r\n% \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+    ],
+  },
+  z27_margin: {
+    shell: "zsh",
+    cols: 40,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(39) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["echo one two three fours five", "e\x08echo one two three fours  \r\x1b[Kf\rfive"],
+      ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=echo one two three fours five" + K + "one two three fours five\r\n" + EOL + sp(39) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+    ],
+  },
+  z28_wide: {
+    shell: "zsh",
+    cols: 21,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(20) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J> \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["echo \u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}", "e\x08echo \u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5} \r\x1b[K\u{65e5}\u{65e5}"],
+      ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=echo %E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5" + K + "\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\r\n" + EOL + sp(20) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J> \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
     ],
   },
   b01_comment: {
