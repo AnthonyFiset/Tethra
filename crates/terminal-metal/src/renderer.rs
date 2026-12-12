@@ -899,6 +899,7 @@ fn emit_geometric_glyph(
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::theme::{Contrast, TerminalPalette};
     use crate::vt::{RenderCell, RenderCursor, TerminalEngine};
     use objc2_metal::{
         MTLOrigin, MTLRegion, MTLSize, MTLStorageMode, MTLTextureDescriptor, MTLTextureUsage,
@@ -1163,8 +1164,22 @@ mod tests {
                 gradient.extend_from_slice(format!("\x1b[38;2;{red};{green};90ma").as_bytes());
             }
         }
-        for (name, output) in [("build log", build), ("24-bit colours", gradient)] {
+        let held = TerminalPalette {
+            contrast: Contrast::All,
+            minimum_contrast: 4.5,
+            ..TerminalPalette::default()
+        };
+        for (name, output, palette) in [
+            ("build log", build, TerminalPalette::default()),
+            (
+                "24-bit colours",
+                gradient.clone(),
+                TerminalPalette::default(),
+            ),
+            ("24-bit colours held to a contrast", gradient, held),
+        ] {
             let mut engine = TerminalEngine::new(COLS, ROWS, 10_000);
+            engine.set_palette(palette);
             let mut draw = |engine: &TerminalEngine, took: &mut Vec<Duration>| {
                 let start = Instant::now();
                 let frame = engine.snapshot(true, true);

@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use crate::theme::{Contrast, TerminalPalette};
 
@@ -51,16 +52,22 @@ pub fn is_shape(ch: char) -> bool {
     matches!(ch, '\u{2500}'..='\u{259f}' | '\u{e0a4}'..='\u{e0d6}')
 }
 
-/// Relative luminance as WCAG 2 defines it, with the constants of xterm.js.
-fn luminance(color: Rgb8) -> f64 {
-    let [r, g, b] = color.map(|channel| {
-        let s = f64::from(channel) / 255.0;
+/// The light each value of a channel gives, with the constants of xterm.js.
+/// A frame of 24-bit colors asks a hundred thousand times.
+static LIGHT: LazyLock<[f64; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|channel| {
+        let s = channel as f64 / 255.0;
         if s <= 0.03928 {
             s / 12.92
         } else {
             ((s + 0.055) / 1.055).powf(2.4)
         }
-    });
+    })
+});
+
+/// Relative luminance as WCAG 2 defines it.
+fn luminance(color: Rgb8) -> f64 {
+    let [r, g, b] = color.map(|channel| LIGHT[usize::from(channel)]);
     r * 0.2126 + g * 0.7152 + b * 0.0722
 }
 
