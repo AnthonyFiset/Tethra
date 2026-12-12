@@ -64,13 +64,17 @@ const ANSWER_MS = 1000;
 /** Time between two looks at the terminal while something is waited for. */
 const LOOK_MS = 40;
 
-/** Where text comes from. These are the user's pastes: they always go that way. */
+/**
+ * Where text comes from. These always go the way of a paste: the user pastes,
+ * or drags in a text that another program has made.
+ */
 const PASTES: ReadonlySet<PasteSource> = new Set([
   "shortcut",
   "menu",
   "contextMenu",
   "domPaste",
   "middleClick",
+  "drop",
 ]);
 
 /** The keys at the prompt that are about the line. */

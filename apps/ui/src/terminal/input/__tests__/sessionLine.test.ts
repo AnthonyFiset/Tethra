@@ -501,6 +501,10 @@ test("what the user pastes takes the way of a paste, control characters or not",
   const box = await Box.open(t, "cat notes.txt");
   assert.equal(box.line.insertText(null, " -n", "shortcut"), true);
   assert.deepEqual([box.pasted, box.shell.received], [[{ text: " -n", source: "shortcut" }], ""]);
+  // The same goes for a text that is dragged in: letters may be commands here.
+  const other = await Box.open(t, "cat notes.txt");
+  assert.equal(other.line.insertText(null, "dd", "drop"), true);
+  assert.deepEqual([other.pasted, other.shell.received], [[{ text: "dd", source: "drop" }], ""]);
 });
 
 test("the selected text goes when the paste comes, and not before", async (t) => {

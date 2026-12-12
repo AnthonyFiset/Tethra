@@ -256,7 +256,9 @@ test("a drop goes in at the shell's caret, and the box's own text cannot be drag
     inputType: "insertFromDrop",
     dataTransfer: { getData: (type: string) => (type === "text/plain" ? "c" : "") },
   });
-  assert.deepEqual(it.calls, [["insert", "a\nb", "dropped"], ["insert", "c", "dropped"]]);
+  // Text the system kept from an earlier deletion was typed by nobody either.
+  it.field.send("beforeinput", { inputType: "insertFromYank", data: "d" });
+  assert.deepEqual(it.calls, ["a\nb", "c", "d"].map((text) => ["insert", text, "dropped"]));
   assert.equal(it.field.send("dragstart"), false);
 });
 

@@ -236,7 +236,7 @@ export class EditorSurface {
     const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
     if (type.startsWith("insertFromPaste")) {
       if (text !== "") this.host.paste(text);
-    } else if (type === "insertFromDrop") {
+    } else if (type === "insertFromDrop" || type === "insertFromYank") {
       // The shell has one caret, and it is not where the pointer is.
       if (text !== "") this.host.insert(text, true);
     } else if (type === "insertLineBreak" || type === "insertParagraph") {
