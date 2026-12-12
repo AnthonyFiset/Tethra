@@ -265,3 +265,50 @@ test("only a shell on this computer begins where it was", () => {
   assert.equal(startsIn(before, () => undefined), "/before", "its shell has not said anything in this window yet");
   assert.equal(startsIn({ ...before, projectId: "p1" }, told), undefined);
 });
+
+test("a tab in the notes of two windows, changed in one of them, gives no two tabs of one name", () => {
+  // The old window ended before it had noted that the tab had gone.
+  const before = workspace();
+  const pane = { id: "z", kind: "terminal" as const, hostId: "h1", title: "x", muxName: "tethra-z" };
+  const after = tabsReducer(before, { t: "splitPane", besideId: "a", orientation: "vertical", splitId: "sp9", at: 2, pane });
+  const records = [write(before), write(after)].map((note) => parseRecord(note)!);
+  const { tabs: found, panes, active } = revive(records, facts());
+  const { tabs } = tabsReducer(emptyWorkspace, { t: "adopt", tabs: found, panes, active });
+  assert.equal(new Set(tabs.map(({ id }) => id)).size, tabs.length);
+  const placed = tabs.flatMap((tab) => collectSessionIds(tab.layout));
+  assert.deepEqual([...placed].sort(), panes.map(({ id }) => id).sort());
+  assert.equal(new Set(placed).size, placed.length);
+});
+
+test("a note that is broken anywhere is read without a fault", () => {
+  const whole = JSON.parse(write(workspace())) as object;
+  const odd: unknown[] = [null, 7, "", "x".repeat(300), [], {}, true, -1, "a", "t1"];
+  let seed = 1;
+  const next = (below: number): number => (seed = (seed * 48271) % 2147483647) % below;
+  for (let nth = 0; nth < 3000; nth++) {
+    const note = structuredClone(whole);
+    for (let change = 0; change <= next(3); change++) {
+      let at = note as Record<string, unknown>;
+      for (;;) {
+        const keys = Object.keys(at);
+        if (keys.length === 0) break;
+        const key = keys[next(keys.length)];
+        if (typeof at[key] === "object" && at[key] !== null && next(5) > 0) {
+          at = at[key] as Record<string, unknown>;
+          continue;
+        }
+        at[key] = odd[next(odd.length)];
+        break;
+      }
+    }
+    const record = parseRecord(JSON.stringify(note));
+    if (!record) continue;
+    const { tabs, panes, active } = revive([record], facts());
+    const ws = tabsReducer(emptyWorkspace, { t: "adopt", tabs, panes, active });
+    planEffects(emptyWorkspace, ws);
+    const placed = ws.tabs.flatMap((tab) => collectSessionIds(tab.layout));
+    assert.deepEqual([...placed].sort(), Object.keys(ws.panes).sort());
+    assert.ok(ws.tabs.length === 0 || ws.tabs.some(({ id }) => id === ws.active));
+    for (const tab of ws.tabs) assert.ok(collectSessionIds(tab.layout).includes(tab.focus));
+  }
+});
