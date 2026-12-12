@@ -68,5 +68,5 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
   clearTerminalsOnLock: false,
 
   // Command blocks
-  blockStickyHeader: false,
+  blockStickyHeader: true,
 };

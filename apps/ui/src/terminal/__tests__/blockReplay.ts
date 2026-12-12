@@ -195,6 +195,8 @@ export function createMarkReader(
       return null;
     }
     if (letter === "G") {
+      // In the hooks' last form the key stands in front of the text as well.
+      if (keyed && fields[0] === `k=${key}`) fields.splice(0, 3);
       const name = decodeCommandLine(fields[0] ?? "") || null;
       return { kind: "branch", name, detached: fields.includes("d=1"), verified };
     }

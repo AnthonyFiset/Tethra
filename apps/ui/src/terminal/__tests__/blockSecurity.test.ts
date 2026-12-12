@@ -176,6 +176,13 @@ test("what a branch report says besides the name never reaches chrome, the mark 
   assert.equal(shown(), "main");
   await replay.feed(mark("G;e30ff8b;d=1;cwd=file://rig/home/rig/a%3Bb", RECORDING_KEY));
   assert.equal(shown(), "e30ff8b");
+  // The key can stand on both sides of the text: neither is the branch.
+  const enclosed = `trunk;cwd=file://rig/home/rig`;
+  await replay.feed(
+    mark(`G;k=${RECORDING_KEY};n=${String(enclosed.length).padStart(6, "0")};k=${RECORDING_KEY};${enclosed}`, RECORDING_KEY),
+  );
+  assert.equal(shown(), "trunk");
+  assert.ok(!JSON.stringify(getBlockChromeSnapshot(replay.sessionId)).includes(RECORDING_KEY));
   // Outside a repository there is no branch, whatever else is said.
   await replay.feed(mark("G;;cwd=file://rig/home/rig", RECORDING_KEY));
   assert.equal(shown(), undefined);

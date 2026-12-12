@@ -25,6 +25,10 @@
 - **"Share block" is called "Copy block":** it goes to the clipboard and nowhere else.
 - **Commands keep their status and buttons while `ssh` or `mosh` runs:** the ones before it lost them for as long as it did.
 - **The wheel over a command's header scrolls the terminal,** and the header's tooltip shows every line of a long command.
+- **Blocks are easier to tell apart:** a line stands between commands, and each header shows the directory, branch, duration and time in columns, at the terminal's font size. A failed command has its own sign and its exit status in words, not only a colour. In a narrow window what does not fit is left out whole and is in the tooltip.
+- **The header of a long command stays in view** while its output is scrolled, and one press goes back to its start. It can be switched off.
+- **Every command keeps its header** as long as its rows are in the scrollback. Only the last 80 had one.
+- **Headers stay on their own command in persistent tabs:** after the window changed its size or the tab was connected again, a header could stand on an older run of the same command. Where the app cannot tell, it shows none.
 - **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window. Keys typed meanwhile wait until it is over; from the prompt box they used to land in the middle of it.
 - **A paste no longer stops the other tabs:** while a program did not read what was pasted into it, other tabs could take no input, and tabs could not be opened or closed.
 - **Links on Windows no longer pass through a command shell:** an address is checked again before it is opened and goes to the browser as it is.

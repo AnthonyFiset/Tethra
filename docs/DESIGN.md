@@ -167,4 +167,5 @@ in both.
       About. Screenshot each in the harness, light and dark; compare against
       this doc.
 - [ ] **Perf gate**: torture replay shows 0 long tasks and flat heap
-      (docs/QA.md §1b); block/finished caps intact.
+      (docs/QA.md §1b); a frame costs the same with 2,000 blocks as
+      with 80.

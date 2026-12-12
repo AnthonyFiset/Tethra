@@ -23,8 +23,10 @@ export const SELECTORS = {
   blockHeader: ".tethra-block-overlay-header",
   /** The command text inside a header. */
   blockHeaderCommand: ".tethra-block-header-cmd-text",
-  /** The line under the command: directory, branch, duration, time. */
+  /** Beside the command: exit status, directory, branch, duration, time. */
   blockHeaderMeta: ".tethra-block-header-meta-line",
+  /** The header of a long command, kept at the top of the terminal. */
+  blockSticky: ".tethra-block-sticky",
   /** An opaque cover over one terminal row. */
   blockBlank: ".tethra-block-overlay-blank",
   /** The line beside a command's rows; one of the classes below says how the

@@ -26,7 +26,7 @@ export function seenBlocks(sessionId: string): SeenBlock[] {
       entry: b.entry,
       label: b.commandText,
       source: b.source,
-      rows: b.promptLine < 0 ? null : [b.promptLine, b.commandLine],
+      rows: b.promptLine < 0 || b.startGone ? null : [b.promptLine, b.commandLine],
       exit: b.exitCode,
     }));
 }

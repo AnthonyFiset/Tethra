@@ -8,6 +8,7 @@
 // keeps the focus, a tooltip stays open, and nothing is laid out anew.
 
 import type { Terminal } from "@xterm/xterm";
+import { BLOCK_ICON_BOX, BLOCK_ICONS, blockIconWidth, type BlockIconName } from "./blockIcons";
 import { focusButton } from "./blockKeys";
 import { requestBlockMenu, runBlockAction } from "./blockMenuBridge";
 import {
@@ -18,7 +19,7 @@ import {
   gridOf,
   headerText,
   labelOf,
-  NARROW_COLS,
+  metaSize,
   placeBanner,
   rowEnd,
   statusText,
@@ -26,6 +27,7 @@ import {
   type BlockActionId,
   type BlockDrawing,
   type BlockTool,
+  type HeaderText,
   type ToolsPlace,
 } from "./blockModel";
 import type { BlockChromeEntry, BlockChromeSnapshot } from "./blocks";
@@ -114,12 +116,28 @@ export function isShown(el: HTMLElement): boolean {
   return el.getClientRects().length > 0 && el.closest('[aria-hidden="true"]') === null;
 }
 
+const SVG = "http://www.w3.org/2000/svg";
+
 /** An element, and what was last written to it: only what is different is
  * written. Nothing else writes to it. */
 class Part<E extends HTMLElement = HTMLElement> {
   private readonly written = new Map<string, string | null>();
 
   constructor(readonly el: E) {}
+
+  /** Puts an icon into it, once. */
+  icon(name: BlockIconName): this {
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("viewBox", `0 0 ${BLOCK_ICON_BOX} ${BLOCK_ICON_BOX}`);
+    svg.setAttribute("class", "tethra-block-icon");
+    svg.setAttribute("stroke-width", String(blockIconWidth(name)));
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("d", BLOCK_ICONS[name]);
+    svg.appendChild(path);
+    this.el.appendChild(svg);
+    return this;
+  }
 
   set(attribute: string, value: string | null): void {
     if (!this.differs(attribute, value)) return;
@@ -192,15 +210,30 @@ interface BlockParts {
   group: Part;
   header: HeaderParts;
   end: RowEndParts;
+  sticky: StickyParts;
 }
 
 interface HeaderParts {
   el: Part;
-  meta: Part;
   command: Part;
   mark: Part;
   text: Part;
   more: Part;
+  meta: Part;
+  status: Part;
+  place: Part;
+  cwd: Part;
+  branch: Part;
+  took: Part;
+  at: Part;
+}
+
+/** The header of a long command while the rows it was typed on are above the
+ * screen. */
+interface StickyParts {
+  el: Part;
+  start: Part<HTMLButtonElement>;
+  header: HeaderParts;
 }
 
 /** What stands at the end of a command's own row where that row stays. */
@@ -211,30 +244,47 @@ interface RowEndParts {
   at: Part;
 }
 
+const GLYPH = { active: "❯", ok: "❯", none: "❯", failed: "✕" } as const;
+
+function makeHeader(classes: string): HeaderParts {
+  const mark = make("span", "tethra-block-header-prompt");
+  mark.set("aria-hidden", "true");
+  return {
+    el: make("div", classes),
+    command: make("span", "tethra-block-header-cmd"),
+    mark,
+    text: make("span", "tethra-block-header-cmd-text"),
+    more: make("span", "tethra-block-header-more"),
+    meta: make("span", "tethra-block-header-meta-line"),
+    status: make("span", "tethra-block-status-tag"),
+    place: make("span", "tethra-block-header-place"),
+    cwd: make("span", "tethra-block-header-cwd"),
+    branch: make("span", "tethra-block-header-branch"),
+    took: make("span", "tethra-block-header-took"),
+    at: make("span", "tethra-block-header-at"),
+  };
+}
+
 function makeBlock(id: string): BlockParts {
   const rail = makeButton("tethra-block-rail", `${id} rail`);
   rail.set("aria-haspopup", "menu");
-  const mark = make("span", "tethra-block-header-prompt");
-  mark.set("aria-hidden", "true");
-  mark.text("❯");
+  const start = makeButton("tethra-block-sticky-start", `${id} start`).icon("toStart");
   return {
     box: make("div", "tethra-block-item"),
     rail,
     blank: make("div", "tethra-block-overlay-blank"),
     group: make("div", "tethra-block-chrome-group"),
-    header: {
-      el: make("div", "tethra-block-overlay-header is-region"),
-      meta: make("span", "tethra-block-header-meta-line"),
-      command: make("span", "tethra-block-header-cmd"),
-      mark,
-      text: make("span", "tethra-block-header-cmd-text"),
-      more: make("span", "tethra-block-header-more"),
-    },
+    header: makeHeader("tethra-block-overlay-header is-region"),
     end: {
       el: make("div", "tethra-block-row-end"),
       status: make("span", "tethra-block-status-tag"),
       took: make("span", "tethra-block-row-meta"),
       at: make("span", "tethra-block-row-meta"),
+    },
+    sticky: {
+      el: make("div", "tethra-block-sticky"),
+      start,
+      header: makeHeader("tethra-block-sticky-header"),
     },
   };
 }
@@ -246,36 +296,89 @@ const RAIL_WIDTH = 10;
 /** Blocks that follow each other read as separate segments. */
 const RAIL_INSET = 2;
 
+/** Writes a header's text, and says with classes how it is laid out. */
+function writeHeader(
+  parts: HeaderParts,
+  base: string,
+  block: BlockChromeEntry,
+  text: HeaderText,
+  rows: number,
+  tools: boolean,
+): void {
+  const { tone, meta, ownRow, label, more } = text;
+  const classes = [base];
+  if (block.entry === "promptOnly") classes.push("is-idle");
+  if (ownRow) classes.push("is-own-row");
+  // The buttons stand where the directory does.
+  if (tools) classes.push("has-tools");
+  parts.el.set("class", classes.join(" "));
+  parts.mark.set("class", `tethra-block-header-prompt is-${tone}`);
+  parts.mark.text(GLYPH[tone]);
+  if (label) {
+    parts.text.text([label.text, ...label.rest].join("\n"));
+    parts.text.style("--block-rows", String(ownRow ? rows - 1 : rows));
+    parts.more.text(more);
+  }
+  parts.command.hold(parts.mark, label && parts.text, more === "" ? null : parts.more);
+
+  parts.status.text(meta.status);
+  parts.cwd.text(meta.cwd);
+  parts.branch.text(meta.branch);
+  parts.took.text(meta.took);
+  parts.at.text(meta.at);
+  parts.place.hold(meta.cwd ? parts.cwd : null, meta.branch ? parts.branch : null);
+  const place = meta.cwd !== "" || meta.branch !== "";
+  parts.meta.hold(
+    meta.status ? parts.status : null,
+    place ? parts.place : null,
+    // The column stays where it is empty: the times stand under each other.
+    meta.at ? parts.took : null,
+    meta.at ? parts.at : null,
+  );
+  const says = meta.status !== "" || place || meta.at !== "";
+  parts.el.hold(ownRow && says ? parts.meta : null, parts.command, !ownRow && says ? parts.meta : null);
+}
+
 /**
  * Writes what a block shows now.
  *
- * The rail is a line in the left padding along a command's rows, in the colour
- * of how it ended; a line that was typed and left has a grey one. It covers no
- * cell. It is a button: it names the status in words and opens the block's
- * menu, with the pointer or the keyboard.
+ * The rail is a line in the left padding along a command's rows: thin and grey
+ * where all is well, thick and red where the command failed, dotted where the
+ * shell did not say. It covers no cell. It is a button: it names the status in
+ * words and opens the block's menu, with the pointer or the keyboard.
  *
  * The header is the one element that replaces the rows of a prompt and what was
- * typed at it: dim meta, then the command. Everything in it that a program
- * chose passes the display filter first. The lines of a command have a row
- * each as far as the region goes; the header says how many it may not show, and
- * the tooltip lists them all.
+ * typed at it: the command, where the terminal's own text starts, and at the
+ * end how it ended, where it ran, how long it took and when. Everything in it
+ * that a program chose passes the display filter first. The lines of a command
+ * have a row each as far as the region goes; the header says how many it may
+ * not show, and the tooltip lists them all.
  *
  * Where the rows stay, because nothing proves what is on them, what the header
  * would say about how the command ended stands at the end of its first row,
  * over nothing.
+ *
+ * While the rows of a long command's header are above the screen the same
+ * stands on the first row of it, and is the button that goes back there.
  */
 function writeBlock(
   parts: BlockParts,
   drawing: BlockDrawing,
   frame: RowFrame,
   cols: number,
+  size: number,
   now: number,
   tools: { el: Part; count: number } | null,
 ): void {
   const { block, firstRow, cover, rail } = drawing;
-  const { box, group, blank, header, end } = parts;
+  const { box, group, blank, header, end, sticky } = parts;
   const top = frame.edges[firstRow];
   const heightTo = (row: number): number => frame.edges[row + 1] - top;
+  const classes = ["tethra-block-item"];
+  // A line between blocks. The first row of the screen has nothing above it.
+  if (firstRow > 0 && cover?.kind !== "blank" && block.entry !== "promptOnly") classes.push("is-divided");
+  if (tools) classes.push("is-at");
+  box.set("class", classes.join(" "));
   box.style("left", px(frame.left));
   box.style("width", px(frame.width));
   box.style("transform", `translateY(${px(top)})`);
@@ -300,27 +403,33 @@ function writeBlock(
     group.style("height", px(heightTo(cover.lastRow)));
     tag(group, block);
     const rows = cover.lastRow - firstRow + 1;
-    const { tone, meta, label, more, title } = headerText(block, rows, cols, now);
-    const classes = ["tethra-block-overlay-header", "is-region"];
-    if (block.entry === "promptOnly") classes.push("is-idle");
-    if (cols < NARROW_COLS) classes.push("is-narrow");
-    header.el.set("class", classes.join(" "));
-    header.mark.set("class", `tethra-block-header-prompt is-${tone}`);
-    header.meta.text(meta);
-    if (label) {
-      header.text.text([label.text, ...label.rest].join("\n"));
-      header.text.style("--block-rows", String(rows));
-      header.more.text(more);
-    }
+    const text = headerText(block, rows, cols, now);
+    writeHeader(header, "tethra-block-overlay-header is-region", block, text, rows, tools !== null);
+    tools?.el.style("--block-after", String(text.afterTools));
     // On the group: the header lets the pointer through to it.
-    group.set("title", title === "" ? null : title);
-    header.command.hold(header.mark, label && header.text, more === "" ? null : header.more);
-    header.el.hold(meta === "" ? null : header.meta, header.command);
+    group.set("title", text.title === "" ? null : text.title);
     group.hold(header.el, tools && tools.el);
   }
 
-  const says = cover ? null : rowEnd(drawing, tools?.count ?? 0, cols);
-  const ends = !cover && (says !== null || tools !== null);
+  if (drawing.sticky) {
+    // It reaches up over the terminal's padding, where no row is, and its text
+    // stands in the middle of both.
+    const above = Math.max(0, frame.edges[0]);
+    sticky.el.style("top", px(-above));
+    sticky.el.style("height", px(above + heightTo(firstRow)));
+    sticky.el.style("--block-sticky-inset", px(above / 2));
+    tag(sticky.el, block);
+    const text = headerText(block, 1, cols, now);
+    writeHeader(sticky.header, "tethra-block-sticky-header", block, text, 1, tools !== null);
+    tools?.el.style("--block-after", String(text.afterTools));
+    const words = `Back to the start of ${labelOf(block.commandText, block.incomplete).text}`;
+    sticky.start.set("title", [words, text.title].filter((line) => line !== "").join("\n"));
+    sticky.start.set("aria-label", `${words}. ${statusText(block, now)}`);
+    sticky.el.hold(sticky.header.el, sticky.start, tools && tools.el);
+  }
+
+  const says = cover || drawing.sticky ? null : rowEnd(drawing, tools?.count ?? 0, cols, size);
+  const ends = !cover && !drawing.sticky && (says !== null || tools !== null);
   if (ends) {
     end.el.style("height", px(heightTo(firstRow)));
     end.el.style("max-width", px(drawing.room));
@@ -340,16 +449,10 @@ function writeBlock(
   box.hold(
     rail && parts.rail,
     cover && (cover.kind === "blank" ? blank : group),
+    drawing.sticky ? sticky.el : null,
     ends ? end.el : null,
   );
 }
-
-const TOOL_GLYPH: Record<BlockTool["id"], string> = {
-  copyCommand: "⧉",
-  copyOutput: "≡",
-  rerun: "↻",
-  more: "⋯",
-};
 
 /** The one toolbar of a terminal. It stands on the block that the pointer or
  * the keyboard is at: in its header, or at the end of its first row. */
@@ -364,8 +467,7 @@ function makeToolbar(): Toolbar {
   const button = (id: BlockTool["id"]): Part<HTMLButtonElement> => {
     const part = makeButton("tethra-block-action-btn", `tool ${id}`);
     part.set("data-tool", id);
-    part.text(TOOL_GLYPH[id]);
-    return part;
+    return part.icon(id);
   };
   const buttons = {
     copyCommand: button("copyCommand"),
@@ -423,7 +525,9 @@ function makeBanner(): Banner {
 export interface LayerOptions {
   root: HTMLElement;
   terminal: Terminal;
-  snapshot(): BlockChromeSnapshot | undefined;
+  /** The blocks with a row from `first` to `last`, and what is being typed at
+   * or runs. */
+  snapshot(first: number, last: number): BlockChromeSnapshot | undefined;
   /** A full-screen program owns the session. */
   fullScreen(): boolean;
   /** Asks for `draw` in the next frame. */
@@ -431,6 +535,8 @@ export interface LayerOptions {
   /** Where there is no layout a test says what can be seen and where it is. */
   shown?(): boolean;
   measure?(): RowFrame | null;
+  /** Whether the header of a long command stays in view. */
+  sticky?(): boolean;
 }
 
 export interface BlockLayer {
@@ -468,11 +574,20 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   let pressed: string | null = null;
   /** The menu that was opened from here, until it is closed. */
   let menu: { blockId: string } | null = null;
+  /** Draws again when the time in the header of a running command is another. */
+  let clock: ReturnType<typeof setTimeout> | null = null;
+
+  function stopClock(): void {
+    if (clock !== null) clearTimeout(clock);
+    clock = null;
+  }
 
   function draw(): void {
+    stopClock();
     // Nobody sees a session behind another one. It is drawn when it is shown.
     if (!shown()) return;
-    const snapshot = options.snapshot();
+    const first = terminal.buffer.active.viewportY;
+    const snapshot = options.snapshot(first, first + terminal.rows - 1);
     if (!snapshot || options.fullScreen()) {
       clear();
       return;
@@ -488,21 +603,40 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       return;
     }
 
-    const drawings = drawingsOf(view, snapshot, frame.width / terminal.cols);
+    const drawings = drawingsOf(
+      view,
+      snapshot,
+      frame.width / terminal.cols,
+      options.sticky?.() ?? false,
+    );
     last = { snapshot, drawings, frame };
     hovered = blockAtPointer();
     const focused = focusedBlock();
+    const fontSize = terminal.options.fontSize ?? 12.5;
+    const size = metaSize(fontSize);
     const inToolbar = toolbar.el.el.contains(document.activeElement);
     const place = toolsPlace(
       drawings,
       snapshot.context,
       menu?.blockId ?? pressed ?? (inToolbar ? focused : null),
       byKeyboard ? [focused, hovered] : [hovered, focused],
+      size,
     );
     toolsOn = place?.drawing.block ?? null;
     if (place) writeToolbar(toolbar, place);
 
+    const cell = frame.width / terminal.cols;
     root.style("--block-row-h", px(frame.rowHeight));
+    root.style("--block-cell-w", px(cell));
+    root.style("--block-font", terminal.options.fontFamily ?? "var(--font-mono)");
+    root.style("--block-font-size", px(fontSize));
+    root.style("--block-meta-size", px(size));
+    // A character of the smaller text: the font's are all as wide as each other.
+    root.style("--block-meta-ch", px((cell * size) / fontSize));
+    // The line between blocks goes from edge to edge.
+    root.style("--block-inset", px(frame.left));
+    root.style("--block-cells-w", px(frame.width));
+    root.style("--block-root-w", px(frame.rootWidth));
     const now = Date.now();
     const boxes = drawings.map((drawing) => {
       const { id } = drawing.block;
@@ -513,12 +647,17 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       }
       const tools =
         place?.drawing === drawing ? { el: toolbar.el, count: place.tools.length } : null;
-      writeBlock(parts, drawing, frame, terminal.cols, now, tools);
+      writeBlock(parts, drawing, frame, terminal.cols, size, now, tools);
       return parts.box;
     });
     const drawn = new Set(drawings.map((drawing) => drawing.block.id));
     for (const id of pool.keys()) if (!drawn.has(id)) pool.delete(id);
     root.hold(...boxes, writeBanner(snapshot, frame, view.viewportStart));
+    const timed = drawings.find(({ block, cover, sticky }) => block.running && (cover || sticky));
+    const startedAt = timed?.block.meta.startedAt;
+    if (startedAt != null) {
+      clock = setTimeout(options.request, 1005 - (Math.max(0, now - startedAt) % 1000));
+    }
   }
 
   /** The banner, where the snapshot asks for one and the row it goes under is
@@ -555,6 +694,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   }
 
   function clear(): void {
+    stopClock();
     root.hold();
     pool.clear();
     last = null;
@@ -624,6 +764,17 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     }
   }
 
+  /** Shows the first row of the block whose header stands at the top. */
+  function goToStart(button: HTMLElement): void {
+    const block = entryOf(button);
+    if (!block || block.promptLine < 0) return;
+    const focused = document.activeElement === button && button.matches(":focus-visible");
+    terminal.scrollToLine(block.promptLine);
+    draw();
+    // The button is gone with the header it stood on.
+    if (focused) focusButton(options.root, `${block.id} rail`);
+  }
+
   function letGo(): void {
     if (pressed === null) return;
     pressed = null;
@@ -665,6 +816,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       // A click with no pointer position is the keyboard. For the pointer the
       // menu opened when it went down.
       if (event.detail === 0) openFrom(button, null);
+    } else if (button.matches(".tethra-block-sticky-start")) {
+      goToStart(button);
     } else if (last && toolsOn && button.getAttribute("aria-disabled") !== "true") {
       const action = button.dataset.tool as BlockActionId;
       void runBlockAction(last.snapshot.sessionId, toolsOn.id, action);
