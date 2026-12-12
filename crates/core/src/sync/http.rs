@@ -4,28 +4,46 @@
 //! `auth_key` session (`POST /v1/auth`). On 401 with an auth_key available,
 //! refreshes the session once and retries.
 
+use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use tokio::sync::Mutex;
+use zeroize::Zeroizing;
 
 use crate::sync::SyncBackend;
 use crate::sync::types::{SyncCursor, SyncItem, SyncedVaultHeader};
 use crate::vault::Argon2Params;
 use crate::{Error, Result};
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct AuthState {
-    /// Legacy shared secret (optional).
-    legacy_token: Option<String>,
+    /// Legacy shared secret (optional). It is in the settings of the app, not
+    /// in the vault.
+    legacy_token: Option<Zeroizing<String>>,
     /// Vault HKDF auth_key (32 bytes); never logged.
-    auth_key: Option<[u8; 32]>,
+    auth_key: Option<Zeroizing<[u8; 32]>>,
     /// Short-lived session from `/v1/auth` (sent as Bearer raw, not re-encoded).
-    session: Option<String>,
+    session: Option<Zeroizing<String>>,
+    /// How often the key was taken away. The answer to a login that was under
+    /// way at that moment is for nobody.
+    cleared: u64,
     /// Last device-auth status for Settings UI.
     status: String,
+}
+
+/// Says which of them there are, never what they are.
+impl fmt::Debug for AuthState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthState")
+            .field("legacy_token", &self.legacy_token.is_some())
+            .field("auth_key", &self.auth_key.is_some())
+            .field("session", &self.session.is_some())
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -40,18 +58,37 @@ impl HttpBackend {
         Self {
             base_url,
             auth: Arc::new(Mutex::new(AuthState {
-                legacy_token,
+                legacy_token: legacy_token.map(Zeroizing::new),
                 status: "configured".into(),
                 ..Default::default()
             })),
         }
     }
 
-    pub async fn set_auth_key(&self, auth_key: [u8; 32]) {
+    pub async fn set_auth_key(&self, auth_key: impl Into<Zeroizing<[u8; 32]>>) {
         let mut guard = self.auth.lock().await;
-        guard.auth_key = Some(auth_key);
+        guard.auth_key = Some(auth_key.into());
         guard.session = None;
         guard.status = "auth_key_ready".into();
+    }
+
+    /// Lets go of what came from the vault: its key, and the session that the
+    /// server gave for it. The vault is locked, and from here on nobody can
+    /// speak for it to the server until it has been unlocked.
+    pub async fn clear_auth(&self) {
+        let mut guard = self.auth.lock().await;
+        if guard.auth_key.is_some() || guard.session.is_some() {
+            guard.status = "configured".into();
+        }
+        guard.auth_key = None;
+        guard.session = None;
+        guard.cleared += 1;
+    }
+
+    /// Whether it has anything that came from the vault.
+    pub async fn has_auth(&self) -> bool {
+        let guard = self.auth.lock().await;
+        guard.auth_key.is_some() || guard.session.is_some()
     }
 
     pub async fn auth_status(&self) -> String {
@@ -69,14 +106,13 @@ impl HttpBackend {
             let guard = self.auth.lock().await;
             guard
                 .auth_key
+                .clone()
                 .ok_or_else(|| Error::Sync("enroll requires vault unlock".into()))?
         };
         let url = format!("{}/v1/enroll", self.base_url);
-        let body = serde_json::to_vec(&AuthKeyRequest {
-            auth_key: B64.encode(auth_key),
-        })?;
+        let body = key_request(&auth_key)?;
         let legacy = self.legacy_auth_header().await;
-        match request("POST", &url, Some(&body), legacy.as_deref()).await {
+        match request("POST", &url, Some(&body), header_text(&legacy)).await {
             Ok(_) => {
                 self.auth.lock().await.status = "enrolled".into();
                 Ok(())
@@ -96,40 +132,43 @@ impl HttpBackend {
         serde_json::from_slice(&body).map_err(|e| Error::Sync(format!("vault-header decode: {e}")))
     }
 
-    async fn legacy_auth_header(&self) -> Option<String> {
+    async fn legacy_auth_header(&self) -> Option<Zeroizing<String>> {
         self.auth
             .lock()
             .await
             .legacy_token
             .as_ref()
-            .map(|token| format!("Bearer {}", B64.encode(token.as_bytes())))
+            .map(|token| Zeroizing::new(format!("Bearer {}", B64.encode(token.as_bytes()))))
     }
 
-    async fn active_auth_header(&self) -> Option<String> {
+    async fn active_auth_header(&self) -> Option<Zeroizing<String>> {
         let guard = self.auth.lock().await;
         if let Some(session) = guard.session.as_ref() {
-            return Some(format!("Bearer {session}"));
+            return Some(Zeroizing::new(format!("Bearer {}", session.as_str())));
         }
         drop(guard);
         self.legacy_auth_header().await
     }
 
     async fn refresh_session(&self) -> Result<()> {
-        let auth_key = {
+        let (auth_key, cleared) = {
             let guard = self.auth.lock().await;
-            guard
-                .auth_key
-                .ok_or_else(|| Error::Sync("no auth_key for /v1/auth".into()))?
+            let key = guard.auth_key.clone();
+            let key = key.ok_or_else(|| Error::Sync("no auth_key for /v1/auth".into()))?;
+            (key, guard.cleared)
         };
         let url = format!("{}/v1/auth", self.base_url);
-        let body = serde_json::to_vec(&AuthKeyRequest {
-            auth_key: B64.encode(auth_key),
-        })?;
-        let response = request("POST", &url, Some(&body), None).await?;
+        let body = key_request(&auth_key)?;
+        let response = Zeroizing::new(request("POST", &url, Some(&body), None).await?);
         let parsed: AuthResponse = serde_json::from_slice(&response)
             .map_err(|e| Error::Sync(format!("auth decode: {e}")))?;
+        let token = Zeroizing::new(parsed.token);
         let mut guard = self.auth.lock().await;
-        guard.session = Some(parsed.token);
+        if guard.cleared != cleared {
+            // The vault was locked while the server answered.
+            return Err(Error::VaultLocked);
+        }
+        guard.session = Some(token);
         guard.status = "authenticated".into();
         Ok(())
     }
@@ -141,14 +180,14 @@ impl HttpBackend {
         body: Option<&[u8]>,
     ) -> Result<Vec<u8>> {
         let auth = self.active_auth_header().await;
-        match request(method, url, body, auth.as_deref()).await {
+        match request(method, url, body, header_text(&auth)).await {
             Ok(bytes) => Ok(bytes),
             Err(Error::Sync(msg)) if msg.contains("401") => {
                 // Prefer vault session refresh when possible.
                 if self.auth.lock().await.auth_key.is_some() {
                     self.refresh_session().await?;
                     let auth = self.active_auth_header().await;
-                    request(method, url, body, auth.as_deref()).await
+                    request(method, url, body, header_text(&auth)).await
                 } else {
                     Err(Error::Sync(msg))
                 }
@@ -159,8 +198,15 @@ impl HttpBackend {
 }
 
 #[derive(serde::Serialize)]
-struct AuthKeyRequest {
-    auth_key: String,
+struct AuthKeyRequest<'a> {
+    auth_key: &'a str,
+}
+
+/// The body that shows the server the key of the vault.
+fn key_request(auth_key: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>> {
+    let encoded = Zeroizing::new(B64.encode(auth_key));
+    let body = serde_json::to_vec(&AuthKeyRequest { auth_key: &encoded })?;
+    Ok(Zeroizing::new(body))
 }
 
 #[derive(serde::Deserialize)]
@@ -252,6 +298,10 @@ fn urlencoding_lite(value: &str) -> String {
     out
 }
 
+fn header_text(header: &Option<Zeroizing<String>>) -> Option<&str> {
+    header.as_ref().map(|text| text.as_str())
+}
+
 async fn request(
     method: &str,
     url: &str,
@@ -299,5 +349,80 @@ async fn request(
         Err(Error::Unsupported(
             "HttpBackend requires the sync-http feature".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn backend() -> HttpBackend {
+        HttpBackend::new("http://127.0.0.1:9", Some("shared-token".into()))
+    }
+
+    /// The vault forgets its keys when it locks. Whoever has a copy has to do
+    /// the same, and the session that the server gave for it goes with it.
+    #[tokio::test]
+    async fn nothing_of_the_vault_is_left_behind_a_lock() {
+        let http = backend();
+        http.set_auth_key(Zeroizing::new([7; 32])).await;
+        http.auth.lock().await.session = Some(Zeroizing::new("live-session".into()));
+        assert!(http.has_auth().await);
+        let header = http.active_auth_header().await.unwrap();
+        assert_eq!(header.as_str(), "Bearer live-session");
+
+        http.clear_auth().await;
+
+        assert!(!http.has_auth().await);
+        let header = http.active_auth_header().await.unwrap();
+        assert!(!header.contains("live-session"), "{}", header.as_str());
+        let refused = http.ensure_session().await.unwrap_err().to_string();
+        assert!(refused.contains("no auth_key"), "{refused}");
+        let refused = http.enroll().await.unwrap_err().to_string();
+        assert!(refused.contains("requires vault unlock"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_log_shows_no_key_and_no_token() {
+        let http = backend();
+        http.set_auth_key(Zeroizing::new([7; 32])).await;
+        http.auth.lock().await.session = Some(Zeroizing::new("live-session".into()));
+        let shown = format!("{http:?} {:?}", http.auth.lock().await);
+        for secret in ["live-session", "shared-token", "7, 7"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+    }
+
+    /// The server answers a login when the vault is locked already.
+    #[cfg(feature = "sync-http")]
+    #[tokio::test]
+    async fn a_login_that_is_answered_after_the_lock_is_for_nobody() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let http = HttpBackend::new(url, None);
+        http.set_auth_key(Zeroizing::new([7; 32])).await;
+        let login = tokio::spawn({
+            let http = http.clone();
+            async move { http.ensure_session().await }
+        });
+        let (mut asked, _) = server.accept().await.unwrap();
+        let mut start = [0; 16];
+        asked.read_exact(&mut start).await.unwrap();
+
+        http.clear_auth().await;
+
+        let body = r#"{"token":"late","expires_in":60}"#;
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        asked.write_all(answer.as_bytes()).await.unwrap();
+        let mut rest = Vec::new();
+        let _ = asked.read_to_end(&mut rest).await;
+        let ended = login.await.unwrap();
+        assert!(matches!(ended, Err(Error::VaultLocked)), "{ended:?}");
+        assert!(!http.has_auth().await);
     }
 }

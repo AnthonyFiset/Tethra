@@ -572,9 +572,10 @@ fn vault_get_idle_lock_secs(state: State<'_, AppState>) -> u64 {
 }
 
 #[tauri::command]
-fn vault_set_idle_lock_secs(state: State<'_, AppState>, secs: u64) -> u64 {
+fn vault_set_idle_lock_secs(state: State<'_, AppState>, secs: u64) -> Result<u64, String> {
+    session_cmds::refuse_locked(&state.manager)?;
     state.repo.vault().set_idle_timeout_secs(secs);
-    state.repo.vault().idle_timeout_secs()
+    Ok(state.repo.vault().idle_timeout_secs())
 }
 
 #[tauri::command]
@@ -1175,6 +1176,7 @@ async fn open_terminal(
     {
         return Err("vault is locked".into());
     }
+    let then = state.manager.unlocked().map_err(redacted_error)?;
     let host_id = parse_uuid(&host_id, "host")?;
     // A terminal that gets its tmux session back asks for the id it had.
     let claimed = session_cmds::session_to_open(session_id.as_deref(), |id| {
@@ -1182,7 +1184,6 @@ async fn open_terminal(
         async move { sessions.lock().await.contains_key(&id) }
     })
     .await?;
-    let session_id = claimed.get();
     let opened = state
         .manager
         .open_pty_spaced(
@@ -1194,62 +1195,18 @@ async fn open_terminal(
         .await
         .map_err(redacted_error)?;
 
-    let side = opened.handle.side_exec();
-
-    // Best-effort: stamp recency for Arrange-by Recent (ignore vault write errors).
-    let _ = state.repo.touch_host_connected(host_id).await;
-
-    state
-        .sessions
-        .lock()
-        .await
-        .insert(session_id, opened.handle);
-    // Counted here and now, so that a terminal that ends at once is counted
-    // before it is gone. The tunnels must not block first paint.
-    if tunnel::terminal_opened(&state, session_id, host_id).await {
-        tauri::async_runtime::spawn(tunnel::auto_start_for_host(
-            app.clone(),
-            session_id,
-            host_id,
-        ));
-    }
-    if native_engine.unwrap_or(false) && terminal_metal::is_available() {
-        state.native_terminal.create_session(
-            session_id,
-            cols as usize,
-            rows as usize,
-            native_config.unwrap_or_default(),
-        );
-        // The session runs inside tmux, which keeps bracketed paste on for
-        // whatever runs in the pane: the mode says nothing about the program.
-        state
-            .native_terminal
-            .set_multiplexed(session_id, mux_session.is_some());
-    }
-    let (secret, output) =
-        session_cmds::shell_secret(side, mux_session.as_deref(), opened.secret, opened.output)
-            .await;
-    let pump = output_pump::forward_output(
-        session_id,
-        output,
-        Some(opened.end),
-        secret,
-        app.clone(),
-        Arc::clone(&state.native_terminal),
-    );
-    let sessions = Arc::clone(&state.sessions);
-    tauri::async_runtime::spawn(async move {
-        pump.await;
-        tunnel::stop_session_tunnels(&app.state::<AppState>(), session_id).await;
-        // Its tab may stay, but there is no terminal behind it any more. Last:
-        // a connection made anew takes the id over once it is free.
-        sessions.lock().await.remove(&session_id);
-    });
-    Ok(OpenTerminalResultDto {
-        session_id: session_id.to_string(),
-        agent_forward: opened.agent_forward.as_str().into(),
-        agent_forward_hint: opened.agent_forward.hint().map(str::to_string),
-    })
+    let terminal = session_cmds::NewTerminal {
+        id: claimed,
+        then,
+        host_id,
+        cols,
+        rows,
+        mux_session,
+        native: native_engine
+            .unwrap_or(false)
+            .then(|| native_config.unwrap_or_default()),
+    };
+    session_cmds::serve_terminal(&app, &state, terminal, opened).await
 }
 
 #[tauri::command]
@@ -1266,6 +1223,7 @@ async fn open_local_terminal(
     native_engine: Option<bool>,
     native_config: Option<terminal_metal::NativeTerminalConfig>,
 ) -> Result<String, String> {
+    session_cmds::ensure_unlocked(state.repo.vault(), &state.manager).await?;
     let mut spec = state
         .local_pty
         .default_shell()
@@ -1335,6 +1293,7 @@ async fn terminal_input(
     session_id: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
+    session_cmds::may_be_written(&state.manager, &data)?;
     let session_id = parse_uuid(&session_id, "session")?;
     // A native terminal's PTY has one queue. What the window types takes
     // its place in it.
@@ -1352,6 +1311,7 @@ async fn resize_terminal(
     cols: u32,
     rows: u32,
 ) -> Result<(), String> {
+    session_cmds::refuse_locked(&state.manager)?;
     let session_id = parse_uuid(&session_id, "session")?;
     pty_input::resize(
         &state.sessions,
@@ -1429,22 +1389,32 @@ async fn tell_vault_status(app: &AppHandle, state: &AppState) -> Result<VaultSta
 }
 
 /// Closes the terminals on hosts, the file browsers, the tunnels and the
-/// connections they used, and hides the native terminals of this computer,
-/// which live on.
+/// connections they used, and takes the vault's key away from the sync client.
+/// The native terminals are hidden and keep what they show: those of this
+/// computer live on, and a tab on a host gets its session back in the same one.
+///
+/// All of it begins at once. A host can take a second to say goodbye, and what
+/// is opened after an unlock in that second is not to be closed with the rest.
 async fn close_behind_lock(state: &AppState) {
     state.native_terminal.set_all_hidden(true);
-    let sessions = {
-        let mut guard = state.sessions.lock().await;
-        std::mem::take(&mut *guard)
-    };
-    for (id, handle) in sessions {
-        state.native_terminal.dispose_session(id);
-        let _ = handle.close().await;
-    }
-    sftp::close_all_sftp(state).await;
-    tunnel::close_all_tunnels(state).await;
-    state.manager.drain_pool(None).await;
     state.prompts.clear();
+    let terminals = async {
+        let sessions = std::mem::take(&mut *state.sessions.lock().await);
+        let mut closing = tokio::task::JoinSet::new();
+        for handle in sessions.into_values() {
+            closing.spawn(async move {
+                let _ = handle.close().await;
+            });
+        }
+        while closing.join_next().await.is_some() {}
+    };
+    tokio::join!(
+        sync::forget_vault_auth(state),
+        terminals,
+        sftp::close_all_sftp(state),
+        tunnel::close_all_tunnels(state),
+        state.manager.drain_pool(None),
+    );
 }
 
 pub(crate) fn parse_uuid(value: &str, kind: &str) -> Result<Uuid, String> {
@@ -1816,6 +1786,7 @@ pub fn run() {
             session_cmds::mux_pane_state,
             session_cmds::mux_kept_output,
             session_cmds::probe_session,
+            session_cmds::attach_terminal,
             launch_files::write_launch_script,
             launch_files::discard_launch_files,
             mux::list_mux_sessions,
@@ -1883,6 +1854,7 @@ mod tests {
             "drain_pool(None)",
             "close_all_sftp(",
             "close_all_tunnels(",
+            "forget_vault_auth(",
         ] {
             assert_eq!(source.matches(once).count(), 1, "{once}");
         }
@@ -1910,6 +1882,45 @@ mod tests {
         assert!(watchers.contains("tell_vault_status(&idle_app, &state).await"));
         assert!(watchers.contains("close_behind_lock(&state).await"));
         assert!(watchers.contains("block_on(lock_vault(&power_app, &state))"));
+    }
+
+    /// The page behind the lock screen is still there, and so is whatever runs
+    /// in it. What it could do with a shell, or with the lock itself, is
+    /// refused here, whatever the page thinks of the lock.
+    #[test]
+    fn what_works_with_a_terminal_asks_for_the_lock_first() {
+        let lib = include_str!("lib.rs");
+        let native = include_str!("native_terminal.rs");
+        for (source, command, asks) in [
+            (lib, "async fn terminal_input(", "may_be_written("),
+            (lib, "async fn resize_terminal(", "refuse_locked("),
+            (lib, "async fn open_local_terminal(", "ensure_unlocked("),
+            (lib, "fn vault_set_idle_lock_secs(", "refuse_locked("),
+            (native, "fn native_terminal_focus(", "refuse_locked("),
+            (native, "fn native_terminal_paste(", "refuse_locked("),
+            (
+                native,
+                "fn native_terminal_get_selection(",
+                "refuse_locked(",
+            ),
+            (
+                native,
+                "fn native_terminal_copy_selection(",
+                "refuse_locked(",
+            ),
+            (native, "fn native_terminal_clear(", "refuse_locked("),
+            (native, "fn native_terminal_reset(", "refuse_locked("),
+            (native, "fn native_terminal_search(", "refuse_locked("),
+            (native, "fn native_terminal_recent_text(", "refuse_locked("),
+        ] {
+            let body = source.split_once(command).expect(command).1;
+            let body = body.split_once("> {\n").expect(command).1;
+            let first = body.lines().next().expect(command);
+            assert!(first.contains(asks), "{command} {first}");
+        }
+        let shown = native.split_once("fn native_terminal_set_all_hidden(");
+        let shown = shown.expect("the command").1;
+        assert!(shown[..shown.find("\n}\n").unwrap()].contains("refuse_locked("));
     }
 
     #[test]

@@ -12,6 +12,7 @@ import * as mock from "../../lib/ipc.mock";
 import {
   ACTIVITY_EVENTS,
   ACTIVITY_REPORT_INTERVAL_MS,
+  personActed,
   startActivityHeartbeat,
   type ActivitySource,
 } from "../activityHeartbeat";
@@ -73,8 +74,10 @@ function heartbeat(t: TestContext) {
   return { window, state, stop };
 }
 
-test("a key press, a click, a scroll and a paste each reach the vault", (t) => {
-  assert.deepEqual([...ACTIVITY_EVENTS], ["keydown", "pointerdown", "wheel", "paste"]);
+const PERSON = ["keydown", "pointerdown", "wheel", "paste", "beforeinput", "compositionupdate", "click", "drop"];
+
+test("a key press, a click, a scroll, a paste and text without a key each reach the vault", (t) => {
+  assert.deepEqual([...ACTIVITY_EVENTS], PERSON);
   for (const type of ACTIVITY_EVENTS) {
     const { window, state } = heartbeat(t);
     window.userDoes(type);
@@ -138,11 +141,31 @@ test("the interval fits four times into the shortest idle lock", () => {
   assert.ok(ACTIVITY_REPORT_INTERVAL_MS * 4 <= shortestIdleLockMs);
 });
 
-test("it listens in the capture phase, passively, to those four events only", (t) => {
+test("what comes from the system and not from the page counts the same", (t) => {
+  const { state, stop } = heartbeat(t);
+  personActed();
+  personActed();
+  assert.equal(state.reports, 1);
+  state.now += ACTIVITY_REPORT_INTERVAL_MS;
+  personActed();
+  assert.equal(state.reports, 2);
+  stop();
+  state.now += ACTIVITY_REPORT_INTERVAL_MS;
+  personActed();
+  assert.equal(state.reports, 2);
+  // Three things only a person can cause, and nobody else says so.
+  const app = readFileSync(path.join("apps", "ui", "src", "App.tsx"), "utf8");
+  assert.equal(app.match(/\bpersonActed\(\)/g)?.length, 3);
+  assert.match(app, /onMenuCommand\(\(commandId\) => \{[^}]*personActed\(\);/);
+  assert.match(app, /onAgentNotificationAction\(\(runningSessionId\) => \{\s*personActed\(\);/);
+  assert.match(app, /onOsFileDrag\(\(\{ type \}\) => \{\s*if \(type !== "leave"\) personActed\(\);/);
+});
+
+test("it listens in the capture phase, passively, to those events only", (t) => {
   const { window, state, stop } = heartbeat(t);
   assert.deepEqual(
     window.listeners.map((entry) => entry.type).sort(),
-    ["keydown", "paste", "pointerdown", "wheel"],
+    [...PERSON].sort(),
   );
   for (const entry of window.listeners) {
     assert.equal(entry.options.capture, true, entry.type);

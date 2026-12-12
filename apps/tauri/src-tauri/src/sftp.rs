@@ -15,6 +15,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::local_fs::FileEntryDto;
+use crate::session_cmds::keep_unless_locked;
 use crate::{AppState, parse_uuid, redacted_error};
 
 pub type SftpSessions = Arc<Mutex<HashMap<Uuid, SftpBrowserSession>>>;
@@ -124,6 +125,7 @@ pub async fn sftp_open(
     host_id: String,
 ) -> Result<SftpOpenResult, String> {
     crate::ensure_vault_unlocked(&state).await?;
+    let then = state.manager.unlocked().map_err(redacted_error)?;
     let host_id = parse_uuid(&host_id, "host")?;
     let session_id = Uuid::now_v7();
     let sftp = state.manager.sftp(host_id).await.map_err(redacted_error)?;
@@ -134,13 +136,16 @@ pub async fn sftp_open(
         .to_string_lossy()
         .into_owned();
 
-    state.sftp_sessions.lock().await.insert(
-        session_id,
-        SftpBrowserSession {
-            host_id,
-            session: Mutex::new(sftp),
-        },
-    );
+    let browser = SftpBrowserSession {
+        host_id,
+        session: Mutex::new(sftp),
+    };
+    let table = &state.sftp_sessions;
+    let kept = keep_unless_locked(&state.manager, then, table, session_id, browser);
+    if let Err(browser) = kept.await {
+        let _ = browser.session.into_inner().close().await;
+        return Err(redacted_error(ssh_client_core::Error::VaultLocked));
+    }
 
     Ok(SftpOpenResult {
         session_id: session_id.to_string(),

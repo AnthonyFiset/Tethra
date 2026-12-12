@@ -10,7 +10,8 @@ import type { PaneStateDto } from "../../lib/ipc";
 import { cursorRow, replacedRows, rowText, seenBlocks } from "../../terminal/__tests__/blockInspect";
 import { type MarkedReplay, createMarkReader, openMarkedReplay } from "../../terminal/__tests__/blockReplay";
 import { deliverBlockEvent } from "../../terminal/blockEvents";
-import { noteUserInput, paneBusy } from "../../terminal/blocks";
+import { chromeViewOf, drawingsOf } from "../../terminal/blockModel";
+import { getBlockChromeView, noteUserInput, paneBusy, sessionFullScreen } from "../../terminal/blocks";
 import { writeTerminal } from "../../terminal/registry";
 import { type Reconnecting, reconnectInPlace } from "../reconnect";
 import * as cut from "./cutRecordings";
@@ -46,6 +47,8 @@ interface Back {
   id: string;
   connection: Reconnecting;
   said: string[];
+  /** How often it was said that the screen is another one. */
+  changes: { count: number };
   /** Every row of the buffer, from the first one to the cursor's. */
   rows: () => string[];
   /** The text of the rows that have a header. */
@@ -77,6 +80,7 @@ async function cutOff(recording: CutRecording, host: Host = {}): Promise<Back & 
   const size = recording.size ?? { cols: recording.cols, rows: recording.rows };
   terminal.resize(size.cols, size.rows);
   const said: string[] = [];
+  const changes = { count: 0 };
   let settled = (): void => undefined;
   const done = new Promise<void>((resolve) => (settled = resolve));
   const pane: PaneStateDto = {
@@ -103,6 +107,7 @@ async function cutOff(recording: CutRecording, host: Host = {}): Promise<Back & 
     query: host.query ?? (() => Promise.resolve(pane)),
     onMissed: () => said.push("missed"),
     onNewShell: (inView) => said.push(inView ? "new shell, in view" : "new shell"),
+    onChanged: () => (changes.count += 1),
     onSettled: settled,
   });
   const parsed = async (): Promise<void> => {
@@ -114,7 +119,7 @@ async function cutOff(recording: CutRecording, host: Host = {}): Promise<Back & 
     replacedRows(id)
       .filter(([kind]) => kind === "header")
       .map(([, row]) => rowText(terminal, row));
-  return { replay, id, connection, said, before, rows, headed, done, parsed };
+  return { replay, id, connection, said, changes, before, rows, headed, done, parsed };
 }
 
 async function reconnected(recording: CutRecording, host: Host = {}): Promise<Back & { before: string[]; now: string[] }> {
@@ -240,6 +245,46 @@ test("output that comes while the old screen is still compared is neither lost n
   back.replay.close();
 });
 
+test("the header of a command that still runs stays at the top after its output was divided", async () => {
+  // The output that came while nobody looked has left the screen, and the line
+  // that says so too. What is in view is the command's, as before.
+  const back = await cutOff(cut.STREAM, {
+    query: () => Promise.resolve({ state: "running", shellMarks: true, command: "zsh", sessionAge: 3600 } as PaneStateDto),
+  });
+  const pinned = (): string | undefined => {
+    const view = chromeViewOf(back.replay.terminal, sessionFullScreen(back.id));
+    const snapshot = getBlockChromeView(back.id, view.viewportStart, view.viewportEnd);
+    return snapshot ? drawingsOf(view, snapshot, 8, true).find(({ sticky }) => sticky)?.block.commandText : undefined;
+  };
+  const [drawing] = eventsOf(cut.STREAM.drawn, cut.STREAM.key).filter(({ kind }) => kind === "data");
+  // tmux's drawing in two pieces, in the middle of the way to the first row.
+  const bytes = Buffer.from(drawing.kind === "data" ? drawing.data : "", "base64").toString("latin1");
+  const apart = bytes.indexOf("\u001b[H\u001b[2J") + 2;
+  assert.ok(apart > 1);
+  for (const piece of [bytes.slice(0, apart), bytes.slice(apart)]) back.connection.take(data(piece));
+  await back.done;
+  const print = async (): Promise<void> => {
+    for (let i = 0; i < 40; i++) back.connection.take(data(`more ${i}\r\n`));
+    await back.parsed();
+  };
+  await print();
+  assert.equal(back.rows().filter((row) => DIVIDER.test(row)).length, 1);
+  assert.equal(pinned(), "stream");
+  // Once the terminal has told it what it is, tmux draws all of it again: it
+  // sets the scroll region, hides the cursor and starts at the first row.
+  const again = back.rows().slice(-14).map((row) => `${row}\u001b[K`).join("\r\n");
+  for (const way of ["\u001b[H", "\u001b[1;1H"]) {
+    back.connection.take(data(`\u001b[1;14r\u001b[14;1H\u001b[?25l${way}${again}\u001b[?25h`));
+    await print();
+    assert.equal(pinned(), "stream", JSON.stringify(way));
+  }
+  // A command that draws from the first row on is not covered, as ever.
+  back.connection.take(data("\u001b[H"));
+  await print();
+  assert.equal(pinned(), undefined);
+  back.replay.close();
+});
+
 test("a window of another size", async () => {
   const narrow = await reconnected(cut.NARROW);
   assert.deepEqual(narrow.said, []);
@@ -280,6 +325,34 @@ test("a command that somebody else runs gets no header, and takes none away", as
   await goOn(running, cut.OTHERRUN);
   assertOnTheirRows(running);
   running.replay.close();
+});
+
+test("whoever waits for the user is known by a screen that has not changed", async () => {
+  const changed = async (recording: CutRecording, host: Host = {}): Promise<number> => {
+    const back = await reconnected(recording, host);
+    back.replay.close();
+    return back.changes.count;
+  };
+  assert.equal(await changed(cut.TYPED), 0);
+  assert.equal(await changed(cut.TUI), 0);
+  assert.equal(await changed(cut.BY3), 1);
+  assert.equal(await changed(cut.TUIBEFORE), 1);
+  assert.equal(await changed(cut.TYPED, { age: 1 }), 1, "another shell may look the same");
+  const gone = await cutOff(cut.TYPED);
+  gone.connection.take({ kind: "closed", end: { kind: "lost" } });
+  assert.equal(gone.changes.count, 0, "the next connection will tell");
+  gone.replay.close();
+});
+
+test("a lock in the middle of a reconnect leaves the old screen as it is", async () => {
+  const back = await cutOff(cut.BY3);
+  for (const event of eventsOf(cut.BY3.drawn, cut.BY3.key)) back.connection.take(event);
+  back.connection.take({ kind: "closed", end: { kind: "closed" } });
+  await back.done;
+  await back.parsed();
+  assert.deepEqual(back.rows(), back.before);
+  assert.deepEqual(back.said, ["closed"]);
+  back.replay.close();
 });
 
 test("a full-screen program before and after draws its screen, and nothing is said", async () => {

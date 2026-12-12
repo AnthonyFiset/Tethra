@@ -112,6 +112,13 @@ export function paneNotice(
         detail: status.attempt > 0 ? `Attempt ${status.attempt} of ${MAX_AUTO_ATTEMPTS}.` : undefined,
         actions: [CLOSE],
       };
+    case "paused":
+      return {
+        tone: "quiet",
+        title: "Paused while the vault is locked",
+        detail: local ? undefined : `It connects to ${place} again once the vault is unlocked.`,
+        actions: [CLOSE],
+      };
     case "waiting": {
       const again = `Trying again in ${seconds(status.retryAt, now)} s, attempt ${status.attempt} of ${MAX_AUTO_ATTEMPTS}.`;
       return {

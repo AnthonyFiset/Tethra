@@ -438,6 +438,105 @@ async fn no_connection_outlives_the_lock() {
     assert_eq!(server.logins(), 2, "{}", server.log());
 }
 
+/// After a lock the same shell is there again, with what it knew and with the
+/// program that ran in it. Nothing is typed into it for that.
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_shell_goes_on_behind_the_lock() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    let (manager, host_id) = &client;
+    let name = "tethra-ab12";
+    let mut pty = server.shell(&client, Some(name)).await;
+    type_line(&mut pty, "KEPT=yes; echo set-$((1+1))", "set-2").await;
+    let pane = ["list-panes", "-t", "=tethra-ab12:", "-F", "#{pane_pid}"];
+    let before = server.tmux(&pane);
+    assert!(before.0, "{before:?}");
+
+    let then = manager.unlocked().expect("it is unlocked");
+    manager.set_locked(true);
+    pty.handle.close().await.expect("close");
+    manager.drain_pool(None).await;
+    assert!(server.all_connections_end().await < Duration::from_secs(2));
+    let size = PtySize::new(80, 24);
+    let refused = manager.open_pty_named(*host_id, size, Some(name)).await;
+    assert!(matches!(refused, Err(crate::Error::VaultLocked)));
+    let refused = manager.attach_pty(*host_id, size, name).await;
+    assert!(matches!(refused, Err(crate::Error::VaultLocked)));
+
+    manager.set_locked(false);
+    assert!(!manager.is_still(then), "there was a lock");
+    let mut pty = manager.open_pty_named(*host_id, size, Some(name)).await;
+    let pty = pty.as_mut().expect("open it again");
+    type_line(pty, "echo kept-$KEPT", "kept-yes").await;
+    assert_eq!(server.tmux(&pane), before);
+}
+
+/// The session of a project is made by the line that starts its agent, and has
+/// none of the marks of a host tab's. To open it as one of those ends it. Who
+/// attaches to it finds the agent, and no shell where there is none.
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_session_that_a_project_has_made_is_attached_to_and_left_alone() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    let (manager, host_id) = &client;
+    let (size, name) = (PtySize::new(80, 24), "tethra-0190aaaa-bbbb-7ccc-8ddd");
+    let limit = Duration::from_secs(10);
+    assert_eq!(
+        manager.has_session(*host_id, name, limit).await.unwrap(),
+        Some(false)
+    );
+    let nothing = manager.attach_pty(*host_id, size, name).await;
+    let nothing = nothing.expect("the host runs the command");
+    let end = nothing.end.await.expect("an end");
+    assert!(
+        matches!(
+            end,
+            PtyEnd::Exited {
+                status: Some(1),
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    assert!(!server.tmux(&["list-sessions"]).0, "it made a session");
+
+    let agent = "echo agent-is-here; exec sleep 600";
+    let made = server.tmux(&["new-session", "-d", "-s", name, "--", "sh", "-c", agent]);
+    assert!(made.0, "{made:?}");
+    let pane = [
+        "list-panes",
+        "-t",
+        "=tethra-0190aaaa-bbbb-7ccc-8ddd:",
+        "-F",
+        "#{pane_pid}",
+    ];
+    let before = server.tmux(&pane);
+    assert_eq!(
+        manager.has_session(*host_id, name, limit).await.unwrap(),
+        Some(true)
+    );
+    // Not the beginning of a name either.
+    let part = manager.has_session(*host_id, "tethra-0190", limit).await;
+    assert_eq!(part.unwrap(), Some(false));
+    for _ in 0..2 {
+        let mut pty = manager.attach_pty(*host_id, size, name).await.unwrap();
+        let mut seen = String::new();
+        while !seen.contains("agent-is-here") {
+            let more = tokio::time::timeout(LIMIT, pty.output.recv()).await;
+            seen.push_str(&String::from_utf8_lossy(&more.unwrap().unwrap()));
+        }
+        assert_eq!(pty.handle.mux_session(), Some(name));
+        pty.handle.close().await.expect("close");
+        assert_eq!(server.tmux(&pane), before, "the agent goes on");
+    }
+    let pty = manager.open_pty_named(*host_id, size, Some(name)).await;
+    let mut pty = pty.expect("open it as a host tab");
+    type_line(&mut pty, "echo up-$((1+1))", "up-2").await;
+    assert_ne!(server.tmux(&pane), before, "a host tab ends such a session");
+}
+
 /// The server passes on to a program all that was typed before it hangs up on
 /// it, and waits for as long as the program does not read. Closing the terminal
 /// ends such a program all the same, and what comes next does not wait for it.

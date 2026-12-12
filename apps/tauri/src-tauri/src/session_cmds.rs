@@ -4,30 +4,38 @@
 //! connection still works. The rest of the app's own commands on hosts run
 //! through [`run_on_host`].
 //!
+//! And what a lock means for a terminal: what may still be written to one, and
+//! that none is kept that was opened before it.
+//!
 //! Also here: which key a terminal's shell signs its marks with. That never
 //! leaves this process.
 
-use std::collections::HashSet;
+mod reply;
+
+use std::collections::{HashMap, HashSet};
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde::Serialize;
-use ssh_client_core::ssh::{Action, ExecResult, ProbeAnswer, PtyExec, SessionManager};
+use ssh_client_core::model::PtySize;
+use ssh_client_core::ssh::{
+    Action, ExecResult, ProbeAnswer, PtyExec, PtyOpenResult, SessionManager, UnlockedTime,
+};
 use ssh_client_core::terminal::{HookShell, SessionSecret};
 use ssh_client_core::vault::Vault;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::mpsc;
 use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::mux::{
-    PaneReport, PaneState, PaneStateDto, mux_kept_script, mux_pane_state_script, parse_kept,
-    parse_pane_state,
+    PaneReport, PaneState, PaneStateDto, mux_kept_script, mux_name, mux_pane_state_script,
+    parse_kept, parse_pane_state,
 };
-use crate::{AppState, parse_uuid, redacted_error};
+use crate::{AppState, OpenTerminalResultDto, output_pump, parse_uuid, redacted_error, tunnel};
 
 /// How often, at most, user activity is passed on to the vault. The shortest
 /// idle lock a user can set is 60 s, so a report this stale never locks the
@@ -130,6 +138,199 @@ pub(crate) async fn ensure_unlocked(vault: &Vault, manager: &SessionManager) -> 
     } else {
         Err(LOCKED.into())
     }
+}
+
+/// [`ensure_unlocked`] for what has to answer at once: it goes by what the
+/// lock itself has said, and does not ask the vault.
+pub(crate) fn refuse_locked(manager: &SessionManager) -> Result<(), String> {
+    if manager.is_locked() {
+        Err(LOCKED.into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether `data` may go to a PTY now. Shells on this computer live on behind
+/// the lock screen, and nobody types into them there, whatever asks for it in
+/// the window. The terminal itself still answers the programs in them.
+pub(crate) fn may_be_written(manager: &SessionManager, data: &[u8]) -> Result<(), String> {
+    if reply::is_terminal_reply(data) {
+        return Ok(());
+    }
+    refuse_locked(manager)
+}
+
+/// Puts what was opened at a host into the table where a lock finds it. Not if
+/// the vault has been locked since `then`, when it was asked for: that lock has
+/// closed all there was, and this would live on behind it. Then it is given
+/// back, to be closed.
+pub(crate) async fn keep_unless_locked<T>(
+    manager: &SessionManager,
+    then: UnlockedTime,
+    table: &tokio::sync::Mutex<HashMap<Uuid, T>>,
+    id: Uuid,
+    opened: T,
+) -> Result<(), T> {
+    // Asked with the table in hand: a lock says so first and empties the table
+    // after that. It finds this in there, or this finds the lock.
+    let mut table = table.lock().await;
+    if !manager.is_still(then) {
+        return Err(opened);
+    }
+    table.insert(id, opened);
+    Ok(())
+}
+
+/// A terminal on a host that a window has asked for.
+pub(crate) struct NewTerminal {
+    pub(crate) id: SessionId,
+    /// When it was asked for.
+    pub(crate) then: UnlockedTime,
+    pub(crate) host_id: Uuid,
+    pub(crate) cols: u32,
+    pub(crate) rows: u32,
+    pub(crate) mux_session: Option<String>,
+    /// Set: the native engine draws it.
+    pub(crate) native: Option<terminal_metal::NativeTerminalConfig>,
+}
+
+/// Makes what was opened at a host a terminal of the app: it can be found by
+/// its id from now on, and its output goes to the windows until it ends.
+pub(crate) async fn serve_terminal(
+    app: &AppHandle,
+    state: &AppState,
+    terminal: NewTerminal,
+    opened: PtyOpenResult,
+) -> Result<OpenTerminalResultDto, String> {
+    let session_id = terminal.id.get();
+    let NewTerminal {
+        then,
+        host_id,
+        cols,
+        rows,
+        mux_session,
+        native,
+        ..
+    } = terminal;
+    let side = opened.handle.side_exec();
+    let kept = keep_unless_locked(
+        &state.manager,
+        then,
+        &state.sessions,
+        session_id,
+        opened.handle,
+    );
+    if let Err(handle) = kept.await {
+        let _ = handle.close().await;
+        return Err(LOCKED.into());
+    }
+    // Best-effort: stamp recency for Arrange-by Recent (ignore vault write errors).
+    let _ = state.repo.touch_host_connected(host_id).await;
+    // Counted here and now, so that a terminal that ends at once is counted
+    // before it is gone. The tunnels must not block first paint.
+    if tunnel::terminal_opened(state, session_id, host_id).await {
+        tauri::async_runtime::spawn(tunnel::auto_start_for_host(
+            app.clone(),
+            session_id,
+            host_id,
+        ));
+    }
+    if let Some(config) = native.filter(|_| terminal_metal::is_available()) {
+        state
+            .native_terminal
+            .create_session(session_id, cols as usize, rows as usize, config);
+        // The session runs inside tmux, which keeps bracketed paste on for
+        // whatever runs in the pane: the mode says nothing about the program.
+        state
+            .native_terminal
+            .set_multiplexed(session_id, mux_session.is_some());
+    }
+    let (secret, output) =
+        shell_secret(side, mux_session.as_deref(), opened.secret, opened.output).await;
+    let speaking = Speaking::begins(session_id);
+    let pump = output_pump::forward_output(
+        session_id,
+        output,
+        Some(opened.end),
+        secret,
+        app.clone(),
+        Arc::clone(&state.native_terminal),
+    );
+    let (app, sessions) = (app.clone(), Arc::clone(&state.sessions));
+    tauri::async_runtime::spawn(async move {
+        pump.await;
+        tunnel::stop_session_tunnels(&app.state::<AppState>(), session_id).await;
+        // Its tab may stay, but there is no terminal behind it any more. Last:
+        // a connection made anew takes the id over once it is free.
+        sessions.lock().await.remove(&session_id);
+        drop(speaking);
+    });
+    Ok(OpenTerminalResultDto {
+        session_id: session_id.to_string(),
+        agent_forward: opened.agent_forward.as_str().into(),
+        agent_forward_hint: opened.agent_forward.hint().map(str::to_string),
+    })
+}
+
+/// How long a host gets to say whether it has a session, with the login.
+const HAS_SESSION_LIMIT: Duration = Duration::from_secs(30);
+
+/// Gives a terminal the tmux session back that its agent runs in. The line
+/// that started the agent has made that session, so it is attached to as it is
+/// and nothing is typed. Fails with `E_GONE` when the host does not have it: a
+/// new shell would be no substitute, and to start an agent is for the user to
+/// decide.
+///
+/// `session_id`: the id that the terminal had, see [`session_to_open`].
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn attach_terminal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    host_id: String,
+    cols: u32,
+    rows: u32,
+    mux_session: String,
+    native_engine: Option<bool>,
+    native_config: Option<terminal_metal::NativeTerminalConfig>,
+    session_id: Option<String>,
+) -> Result<OpenTerminalResultDto, String> {
+    ensure_unlocked(state.repo.vault(), &state.manager).await?;
+    let then = state.manager.unlocked().map_err(host_error)?;
+    let host_id = parse_uuid(&host_id, "host")?;
+    let name = mux_name(&mux_session)?.to_owned();
+    let there = state
+        .manager
+        .has_session(host_id, &name, HAS_SESSION_LIMIT)
+        .await
+        .map_err(host_error)?;
+    match there {
+        Some(true) => {}
+        Some(false) => return Err("E_GONE: the session on the host has ended".into()),
+        None => return Err("E_GONE: the host has no tmux to find the session with".into()),
+    }
+    let id = session_to_open(session_id.as_deref(), |id| {
+        let sessions = Arc::clone(&state.sessions);
+        async move { sessions.lock().await.contains_key(&id) }
+    })
+    .await?;
+    let opened = state
+        .manager
+        .attach_pty(host_id, PtySize::new(cols, rows), &name)
+        .await
+        .map_err(host_error)?;
+    let terminal = NewTerminal {
+        id,
+        then,
+        host_id,
+        cols,
+        rows,
+        mux_session: Some(name),
+        native: native_engine
+            .unwrap_or(false)
+            .then(|| native_config.unwrap_or_default()),
+    };
+    serve_terminal(&app, &state, terminal, opened).await
 }
 
 /// Run a script of the app's own on a host and return what it printed. `what`
@@ -237,6 +438,30 @@ fn taken_again() -> MutexGuard<'static, HashSet<Uuid>> {
 /// How long the end of a session may take to be dealt with.
 const LAST_ONE_GONE: Duration = Duration::from_secs(2);
 
+/// The sessions whose output is still on its way to the windows, also after a
+/// lock has taken them out of every table. The last that they say is their end,
+/// and the window would take it for that of a session that has the id by then.
+static SPEAKING: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(Mutex::default);
+
+struct Speaking(Uuid);
+
+impl Speaking {
+    fn begins(id: Uuid) -> Self {
+        Self::all().insert(id);
+        Self(id)
+    }
+
+    fn all() -> MutexGuard<'static, HashSet<Uuid>> {
+        SPEAKING.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Speaking {
+    fn drop(&mut self) {
+        Self::all().remove(&self.0);
+    }
+}
+
 /// The id for a session that is about to be opened. Nobody else gets the same
 /// one while this is there.
 pub(crate) struct SessionId(Uuid);
@@ -271,7 +496,7 @@ where
         if taken_again().insert(id) {
             let claimed = SessionId(id);
             let since = tokio::time::Instant::now();
-            while in_use(id).await {
+            while Speaking::all().contains(&id) || in_use(id).await {
                 if since.elapsed() >= LAST_ONE_GONE {
                     drop(claimed);
                     return Ok(SessionId(Uuid::now_v7()));
@@ -574,6 +799,16 @@ mod tests {
     async fn a_session_that_is_open_keeps_its_id() {
         let open = Uuid::now_v7();
         let wanted = open.to_string();
+        // A lock has taken it out of the table, and it has not said its last.
+        let old = Uuid::parse_str(&wanted).unwrap();
+        let speaking = Speaking::begins(old);
+        let waits = session_to_open(Some(&wanted), |_| async { false });
+        tokio::pin!(waits);
+        let moment = Duration::from_millis(100);
+        assert!(tokio::time::timeout(moment, &mut waits).await.is_err());
+        drop(speaking);
+        assert_eq!(waits.await.unwrap().get(), old);
+
         let id = session_to_open(Some(&wanted), |_| async { true }).await;
         assert_ne!(id.unwrap().get(), open);
     }
@@ -752,12 +987,77 @@ mod tests {
         assert!(!host_error(failed).contains("E_LOCKED"));
     }
 
+    fn manager() -> SessionManager {
+        SessionManager::with_defaults(
+            Arc::new(ssh_client_core::ssh::InMemoryHostStore::new()),
+            Arc::new(ssh_client_core::ssh::StaticAuthProvider::password("none")),
+        )
+    }
+
+    /// A shell on this computer is open behind the lock screen. Nobody types
+    /// into it there, and a program in it that has asked the terminal
+    /// something does not hang.
+    #[test]
+    fn behind_a_lock_only_the_terminal_itself_writes_to_a_shell() {
+        let manager = manager();
+        let (typed, answer) = (b"rm -rf x\r".as_slice(), b"\x1b[24;80R".as_slice());
+        assert_eq!(may_be_written(&manager, typed), Ok(()));
+        manager.set_locked(true);
+        assert_eq!(may_be_written(&manager, typed), Err(LOCKED.into()));
+        assert_eq!(may_be_written(&manager, answer), Ok(()));
+        assert_eq!(refuse_locked(&manager), Err(LOCKED.into()));
+        manager.set_locked(false);
+        assert_eq!(may_be_written(&manager, typed), Ok(()));
+    }
+
+    /// Logging in takes seconds, and the lock can come in between. It closes
+    /// what is in the table, so what comes after it may not get in there. Not
+    /// either when the vault is unlocked again by then: nobody knows of it.
+    #[tokio::test]
+    async fn what_was_asked_for_before_a_lock_is_not_kept_after_it() {
+        let (manager, table) = (manager(), tokio::sync::Mutex::default());
+        let id = Uuid::now_v7();
+        let then = manager.unlocked().unwrap();
+        assert_eq!(
+            keep_unless_locked(&manager, then, &table, id, 1).await,
+            Ok(())
+        );
+
+        manager.set_locked(true);
+        table.lock().await.clear();
+        assert_eq!(
+            keep_unless_locked(&manager, then, &table, id, 2).await,
+            Err(2)
+        );
+        manager.set_locked(false);
+        assert_eq!(
+            keep_unless_locked(&manager, then, &table, id, 3).await,
+            Err(3)
+        );
+        assert!(table.lock().await.is_empty());
+
+        let now = manager.unlocked().unwrap();
+        assert_eq!(
+            keep_unless_locked(&manager, now, &table, id, 4).await,
+            Ok(())
+        );
+    }
+
     /// Once the vault is locked nothing may reach a host: whatever could looks
     /// at the vault before it looks at a session or runs anything.
     #[test]
     fn whatever_reaches_a_host_checks_the_lock_before_anything_else() {
         let source = include_str!("session_cmds.rs");
-        let steps: [(&str, &[&str]); 3] = [
+        let steps: [(&str, &[&str]); 4] = [
+            (
+                "pub async fn attach_terminal(",
+                &[
+                    "parse_uuid(",
+                    "has_session(",
+                    "state.sessions",
+                    "attach_pty(",
+                ],
+            ),
             (
                 "pub async fn mux_pane_state(",
                 &[

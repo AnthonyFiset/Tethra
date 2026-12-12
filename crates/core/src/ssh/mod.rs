@@ -22,6 +22,7 @@ mod tunnel;
 pub use agent_forward::AgentForwardStatus;
 pub use approval::{Action, AlwaysApprove, AlwaysDeny, ApprovalGate};
 pub use fingerprint::{PresentedHostKey, fingerprint_sha256, presented_from_public_key};
+pub use links::UnlockedTime;
 pub use platform::PtyEnd;
 pub use session::{
     AuthProvider, ExecResult, HostKeyDecision, HostKeyPolicy, HostStore, InMemoryHostStore,

@@ -96,10 +96,54 @@ test("a command or a key reaches no terminal that a page, a dialog or the drawer
   ]);
 });
 
-test("while the vault is locked, another window's tabs come without their hosts' terminals", () => {
+test("every tab of another window comes with a terminal, and one from before a lock waits", () => {
   const adopting = body("adoptTransfer");
-  assert.match(adopting, /transfer\.panes\.filter\(\(pane\) => !lockedRef\.current \|\| pane\.kind === "local"\)/);
-  assert.equal(adopting.match(/transfer\.panes/g)?.length, 1, "nothing goes by the list as it came");
+  assert.match(adopting, /const panes = heldByLock\(transfer\);/);
+  assert.doesNotMatch(adopting, /transfer\.panes|\.filter\(/, "nothing goes by the list as it came, and none is left out");
+  // It may get its session back here, and that comes to the terminal there is.
+  assert.match(
+    adopting,
+    /wireTerminal\([^]*if \(pane\.status\.s === "connected"\) void attachOutput\([^;]*;\s*else neverDrawn\.current\.add\(pane\.sessionId\);/,
+  );
+  assert.match(body("showSession"), /const blank = neverDrawn\.current\.delete\(sessionId\);/);
+  // The window is there before its workspace, which needs the unlock.
+  const component = app.slice(app.indexOf("export default function App("));
+  assert.match(component.slice(0, component.indexOf("\n}\n")), /openTransferInbox\(\);/);
+  assert.match(app, /return receiveTransfers\(adoptTransfer\);/);
+});
+
+test("the tabs hear of a lock before the ends of the connections that it closes", () => {
+  // With the next render they came too late: a tab whose connection the lock
+  // had closed said that its session had ended, and did not come back.
+  assert.match(app, /store\.dispatch\(\{ t: locked \? "lock" : "unlock" \}\);/);
+  assert.match(app, /onVaultLocked\(\(\) => tell\(true\)\)/);
+  assert.match(app, /onVaultStatus\(\(\{ unlocked \}\) => tell\(!unlocked\)\)/);
+});
+
+test("a shell behind the lock screen is told of its size after the unlock", () => {
+  const wire = body("wireTerminal");
+  assert.match(wire, /if \(lockedRef\.current\) sizesAtLock\.current\.set\(sessionId, \{ cols, rows \}\);\s*else void resizeTerminal\(/);
+  const unlocked = app.slice(app.indexOf('store.dispatch({ t: "unlock" });'));
+  assert.match(unlocked.slice(0, 400), /of sizesAtLock\.current\)[^]*resizeTerminal\(sessionId, cols, rows\)/);
+});
+
+test("the agent of a project is gone back to without a word typed, and started only for who asks", () => {
+  const open = body("openSession");
+  assert.ok(open.indexOf("reattachProject(") < open.indexOf("openProjectSession("));
+  const back = body("reattachProject");
+  assert.match(back, /attachTerminal\(last, pane\.hostId, size, muxSessionName\(projectId\)/);
+  assert.match(back, /pane\.status\.attempt === 0;\s*if \(asked && sessionIsGone\(reason\)\) return undefined;\s*throw reason;/);
+  assert.doesNotMatch(back, /launch|sendTerminalInput/);
+});
+
+test("what a program says is not read out in front of the lock screen", () => {
+  assert.match(body("attachOutput"), /body: locked \? "Activity in a terminal" : merged\.message/);
+});
+
+test("a file browser is there for as long as its tab", () => {
+  assert.doesNotMatch(app, /<SftpBrowser/);
+  assert.match(app, /<FilesPane\s+key=\{tab\.id\}/, "also when its connection is another one");
+  assert.match(body("openSession"), /if \(pane\.kind === "sftp"\) \{\s*const \{ sessionId \} = await openSftp\(pane\.hostId\);/);
 });
 
 test("a terminal has the size its session was opened with before anything is written to it", () => {
@@ -117,12 +161,21 @@ test("the tunnels of a session that has ended by itself give their ports back at
   // Their connection is their own and outlives the terminal's. The session
   // that followed found the ports taken, and after `exit` they stayed open.
   // Which of them have to stop is known where all windows meet.
-  const backend = readFileSync("apps/tauri/src-tauri/src/lib.rs", "utf8");
-  const open = backend.slice(backend.indexOf("async fn open_terminal("));
-  assert.match(
-    open.slice(0, open.indexOf("\n}\n")),
-    /pump\.await;[\s\S]*tunnel::stop_session_tunnels\([^;]*session_id\)\.await;/,
-  );
+  const rust = (file: string): string => readFileSync(`apps/tauri/src-tauri/src/${file}`, "utf8");
+  const bodies = [
+    ["lib.rs", "async fn open_terminal("],
+    ["session_cmds.rs", "async fn serve_terminal("],
+  ].map(([file, name]) => {
+    const source = rust(file);
+    assert.ok(source.includes(name), name);
+    const from = source.slice(source.indexOf(name));
+    return from.slice(0, from.indexOf("\n}\n"));
+  });
+  const [open, serve] = bodies;
+  const stops = /pump\.await;[\s\S]*tunnel::stop_session_tunnels\([^;]*session_id\)\.await;/;
+  assert.match(serve, stops);
+  // A terminal is served there, whichever way it was opened.
+  assert.ok(open.includes("session_cmds::serve_terminal(") || stops.test(open));
   // And this window counts them no longer.
   assert.match(app, /\n    over: \(\{ sessionId \}\) => sessionId && forgetTunnels\(sessionId\)/);
 });
@@ -197,11 +250,15 @@ test("a pane that gets its session back keeps its terminal, and nothing is typed
   assert.match(open, /\? await reopenTerminal\(last, pane\.hostId, size, pane\.muxName, nativeOpts\)/);
   assert.match(open, /native = isNativeMetalSession\(last\);/, "with the engine it has");
   const show = body("showSession");
-  assert.match(show, /const kept = sessionId === pane\.sessionId;\s*if \(!kept\) \{\s*wireTerminal\(/);
-  // "Waiting for you" would stay for a program that has ended meanwhile.
-  assert.match(show, /\} else \{[^}]*setPtyAttention\(\(current\) => without\(current, sessionId\)\);/);
+  assert.match(show, /const kept = sessionId === pane\.sessionId;/);
+  assert.match(show, /if \(!kept\) \{\s*wireTerminal\(/);
+  // "Waiting for you" would stay for a program that has ended meanwhile. It is
+  // taken away when the screen has changed, or when nobody can tell.
+  assert.match(show, /const noLongerWaits = \(\): void => setPtyAttention\(\(current\) => without\(current, sessionId\)\);/);
+  assert.match(show, /onChanged: noLongerWaits,/);
+  assert.match(show, /if \(kept\) noLongerWaits\(\);/);
   // The native engine draws by itself: its output never comes here to be held.
-  assert.match(show, /if \(kept && !opened\.native\) \{\s*void attachOutput\(sessionId, undefined, \(deliver\) =>/);
+  assert.match(show, /if \(kept && !opened\.native && !blank\) \{\s*void attachOutput\(sessionId, undefined, \(deliver\) =>/);
   assert.match(show, /onMissed: \(missed\) => offerMissedOutput\(sessionId, missed\)/);
   const reconnect = readFileSync(path.join("apps", "ui", "src", "sessions", "reconnect.ts"), "utf8");
   for (const text of [show, reconnect]) {

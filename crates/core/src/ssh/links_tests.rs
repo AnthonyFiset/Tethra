@@ -9,7 +9,7 @@ use platform::PtyEnd;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
-use super::links::{Door, Links, SoFar, dial};
+use super::links::{Door, Links, SoFar, VaultLock, dial};
 use super::session_end_tests::{LIMIT, SOON, end_of};
 use super::test_server::{Line, TestServer, listen};
 use super::{
@@ -1087,4 +1087,29 @@ async fn a_socket_closes_when_told_to_and_soon_after_nobody_holds_it() {
         // What was on its way when the last one let go has had its time.
         assert_eq!(took < Duration::from_millis(900), told, "{took:?}");
     }
+}
+
+/// A lock can be short: the Mac sleeps and is woken at once. What was under way
+/// before it is over all the same, and whoever waited for a host is told so.
+#[tokio::test]
+async fn a_short_lock_ends_what_was_under_way() {
+    let vault = VaultLock::default();
+    let then = vault.unlocked().expect("it is unlocked");
+    let work = std::future::pending::<crate::Result<()>>();
+    let waiting = vault.unless_set(work);
+    tokio::pin!(waiting);
+    let moment = Duration::from_millis(20);
+    assert!(tokio::time::timeout(moment, &mut waiting).await.is_err());
+
+    vault.set(true);
+    assert_eq!(vault.unlocked(), None);
+    vault.set(false);
+
+    let ended = tokio::time::timeout(LIMIT, waiting).await.expect("it ends");
+    assert!(matches!(ended, Err(crate::Error::VaultLocked)), "{ended:?}");
+    assert_ne!(vault.unlocked(), Some(then));
+    // Told twice that it is unlocked, it is the same time still.
+    let now = vault.unlocked();
+    vault.set(false);
+    assert_eq!(vault.unlocked(), now);
 }

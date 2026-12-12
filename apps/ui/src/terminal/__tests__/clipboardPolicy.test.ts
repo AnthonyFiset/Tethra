@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
 import { getPref, type Osc52Pref } from "../../lib/prefs";
+import { noteVaultLocked } from "../../sessions/lockState";
 import {
   bindSettingsOpener,
   installFeatures,
@@ -276,6 +277,17 @@ test("with reading allowed, a program is sent the clipboard and the user is told
   assert.equal(held.reads, 4);
 
   // Copying still works under this setting.
+  await output(t, terminal, `${ESC}]52;c;${b64("new")}${BEL}`);
+  assert.deepEqual(held.writes, ["new"]);
+});
+
+test("while the vault is locked no program reads the clipboard or changes it", async (t) => {
+  const { sessionId, terminal, sent, held } = install(t, "readWrite");
+  t.after(() => noteVaultLocked(false));
+  noteVaultLocked(true);
+  await output(t, terminal, `${ESC}]52;c;?${BEL}${ESC}]52;c;${b64("new")}${BEL}`);
+  assert.deepEqual([sent, held.writes, held.reads, shown(sessionId)], [[], [], 0, []]);
+  noteVaultLocked(false);
   await output(t, terminal, `${ESC}]52;c;${b64("new")}${BEL}`);
   assert.deepEqual(held.writes, ["new"]);
 });

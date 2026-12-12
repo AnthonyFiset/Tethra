@@ -23,7 +23,9 @@ use super::agent_forward::{AgentForwardStatus, LocalAgentEndpoint};
 use super::approval::{Action, AlwaysApprove, ApprovalGate};
 use super::fingerprint::PresentedHostKey;
 use super::handler::ClientHandler;
-use super::links::{ANSWER_LIMIT, Door, Link, Links, Tried, VaultLock, client_config, dial};
+use super::links::{
+    ANSWER_LIMIT, Door, Link, Links, Tried, UnlockedTime, VaultLock, client_config, dial,
+};
 use super::sftp::SftpSession;
 use crate::model::{AuthMaterial, Host, KnownHostKey, PtySize, SecretBytes, SecretString};
 use crate::terminal::{SessionSecret, fill_mark_key};
@@ -401,6 +403,35 @@ impl Clock {
     }
 }
 
+/// The command that attaches to a tmux session and leaves it as it is. `-u`:
+/// the app's terminal is UTF-8 whatever locale the host has.
+fn attach_command(name: &str) -> String {
+    let script = format!("{PATH_PRELUDE}exec tmux -u -L tethra attach-session -t '={name}'\n");
+    crate::terminal::stage0_encode(&script)
+}
+
+/// What a terminal on a host is opened for.
+#[derive(Clone, Copy)]
+enum Opens<'a> {
+    /// A shell, inside the tmux session of this name where the host has tmux.
+    /// `prompt_row`: whether it leaves an empty row in front of its prompts.
+    Shell {
+        mux_session: Option<&'a str>,
+        prompt_row: bool,
+    },
+    /// A tmux session that is there, as it is.
+    Session(&'a str),
+}
+
+impl<'a> Opens<'a> {
+    fn mux_session(self) -> Option<&'a str> {
+        match self {
+            Self::Shell { mux_session, .. } => mux_session,
+            Self::Session(name) => Some(name),
+        }
+    }
+}
+
 /// Owns host/auth/policy/gate and opens SSH sessions.
 ///
 /// Connections are used more than once: a terminal that ends leaves its own to
@@ -440,6 +471,19 @@ impl SessionManager {
 
     pub fn is_locked(&self) -> bool {
         self.links.vault.is_set()
+    }
+
+    /// The time without a lock that it is now. Ask before anything waits for
+    /// a host, and [`is_still`](Self::is_still) once what came of it is about
+    /// to be put where a lock finds it.
+    pub fn unlocked(&self) -> Result<UnlockedTime> {
+        self.links.vault.unlocked().ok_or(Error::VaultLocked)
+    }
+
+    /// Whether the vault has not been locked since `then`, not even for a
+    /// moment.
+    pub fn is_still(&self, then: UnlockedTime) -> bool {
+        self.links.vault.unlocked() == Some(then)
     }
 
     /// Convenience constructor with TOFU + always-approve.
@@ -486,16 +530,56 @@ impl SessionManager {
         mux_session: Option<&str>,
         prompt_row: bool,
     ) -> Result<PtyOpenResult> {
-        let open = self.open_unlocked(host_id, size, mux_session, prompt_row);
+        let opens = Opens::Shell {
+            mux_session,
+            prompt_row,
+        };
+        let open = self.open_unlocked(host_id, size, opens);
         self.links.vault.unless_set(open).await
+    }
+
+    /// Open a PTY on a tmux session that is there, whoever made it, and do
+    /// nothing to it. Where there is none the PTY ends at once:
+    /// [`open_pty_named`](Self::open_pty_named) would start a shell in its
+    /// place, and replace a session that another kind of tab has made.
+    pub async fn attach_pty(
+        &self,
+        host_id: Uuid,
+        size: PtySize,
+        mux_session: &str,
+    ) -> Result<PtyOpenResult> {
+        let open = self.open_unlocked(host_id, size, Opens::Session(mux_session));
+        self.links.vault.unless_set(open).await
+    }
+
+    /// Whether a host has a tmux session of this name. `None`: it has no tmux
+    /// that could tell.
+    pub async fn has_session(
+        &self,
+        host_id: Uuid,
+        name: &str,
+        limit: Duration,
+    ) -> Result<Option<bool>> {
+        let script = format!(
+            "{PATH_PRELUDE}command -v tmux >/dev/null 2>&1 || {{ echo bare; exit 0; }}\n\
+             if tmux -L tethra has-session -t '={name}' 2>/dev/null; then echo there; \
+             else echo none; fi\n"
+        );
+        let command = crate::terminal::stage0_encode(&script);
+        let answer = self.exec_within(host_id, &command, limit).await?;
+        match String::from_utf8_lossy(&answer.stdout).trim() {
+            "there" => Ok(Some(true)),
+            "none" => Ok(Some(false)),
+            "bare" => Ok(None),
+            _ => Err(Error::Other("the host did not say what it has".into())),
+        }
     }
 
     async fn open_unlocked(
         &self,
         host_id: Uuid,
         size: PtySize,
-        mux_session: Option<&str>,
-        prompt_row: bool,
+        opens: Opens<'_>,
     ) -> Result<PtyOpenResult> {
         self.gate.approve(&Action::OpenPty { host_id }).await?;
 
@@ -541,8 +625,7 @@ impl SessionManager {
             integrate,
             want_agent,
             agent_status,
-            mux_session,
-            prompt_row,
+            opens,
         )
         .await
     }
@@ -581,8 +664,7 @@ impl SessionManager {
         integrate: bool,
         want_agent: bool,
         agent_status: AgentForwardStatus,
-        mux_session: Option<&str>,
-        prompt_row: bool,
+        opens: Opens<'_>,
     ) -> Result<PtyOpenResult> {
         if want_agent && let Err(err) = channel.agent_forward(true).await {
             tracing::warn!(%err, "auth-agent-req@openssh.com failed");
@@ -601,21 +683,33 @@ impl SessionManager {
             .await?;
 
         let mut secret = None;
-        if integrate {
-            let wrapper = match mux_session {
-                Some(name) => crate::terminal::ssh_persistent_wrapper_command(name),
-                None => crate::terminal::ssh_default_wrapper_command(),
-            };
-            let wrapper = crate::terminal::with_prompt_row(&wrapper, prompt_row);
-            secret = SessionSecret::for_command(&wrapper);
-            let command = fill_mark_key(&wrapper, secret.as_ref());
-            channel.exec(true, command.as_str()).await?;
-        } else if let Some(name) = mux_session {
-            let cmd = crate::terminal::ssh_persistent_plain_command(name);
-            channel.exec(true, cmd.as_str()).await?;
-        } else {
-            channel.request_shell(true).await?;
+        match opens {
+            Opens::Session(name) => channel.exec(true, attach_command(name)).await?,
+            Opens::Shell {
+                mux_session,
+                prompt_row,
+            } if integrate => {
+                let wrapper = match mux_session {
+                    Some(name) => crate::terminal::ssh_persistent_wrapper_command(name),
+                    None => crate::terminal::ssh_default_wrapper_command(),
+                };
+                let wrapper = crate::terminal::with_prompt_row(&wrapper, prompt_row);
+                secret = SessionSecret::for_command(&wrapper);
+                let command = fill_mark_key(&wrapper, secret.as_ref());
+                channel.exec(true, command.as_str()).await?;
+            }
+            Opens::Shell {
+                mux_session: Some(name),
+                ..
+            } => {
+                let cmd = crate::terminal::ssh_persistent_plain_command(name);
+                channel.exec(true, cmd.as_str()).await?;
+            }
+            Opens::Shell {
+                mux_session: None, ..
+            } => channel.request_shell(true).await?,
         }
+        let mux_session = opens.mux_session();
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<PtyCommand>(32);
         let (stop_tx, mut stop_rx) = mpsc::channel::<Stop>(1);

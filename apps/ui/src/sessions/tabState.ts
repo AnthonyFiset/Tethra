@@ -40,6 +40,8 @@ export type PaneStatus =
   | { s: "connected"; since: number; attempts: number }
   /** The connection was lost; the next attempt is at `retryAt`. */
   | { s: "waiting"; attempt: number; retryAt: number; why: string }
+  /** It needs a host, or is not there yet, and the vault is locked. It goes on when that is over. */
+  | { s: "paused" }
   /** The session goes on at the host, and nobody looks at it here. */
   | { s: "detached" }
   /** The shell is gone. `status` and `signal` only when they are the shell's own. */
@@ -139,6 +141,8 @@ export interface WorkspaceState {
   readonly active?: string;
   /** Closed a moment ago, the latest last. Unset when there is none. */
   readonly closed?: readonly ClosedTab[];
+  /** The vault is locked. Nothing is connected to a host, and nothing connects. */
+  readonly locked?: true;
 }
 
 export const emptyWorkspace: WorkspaceState = { panes: {}, tabs: [] };
@@ -202,8 +206,13 @@ export type WorkspaceAction =
   | { t: "retryDue"; id: string; retryAt: number }
   | { t: "retryNow"; id: string }
   | { t: "networkBack" }
-  /** The vault is locked: nothing that came over a connection to a host stays. */
+  /**
+   * The vault is locked, and the connections to hosts are closed with it. Every
+   * tab stays where it is. What was closed a moment ago goes: a lock brings
+   * nothing back that its user has put away.
+   */
   | { t: "lock" }
+  | { t: "unlock" }
   | { t: "focusPane"; id: string }
   | { t: "selectTab"; tabId: string }
   | { t: "toggleZoom" }
@@ -332,6 +341,38 @@ function connectAgain(ws: WorkspaceState, pane: Pane, attempt: number): Workspac
   });
 }
 
+/** While the vault is locked: every pane that has a connection or wants one waits. */
+function paused(ws: WorkspaceState): WorkspaceState {
+  let next = ws;
+  for (const pane of Object.values(ws.panes)) {
+    const { s } = pane.status;
+    const waits = s === "connecting" || s === "waiting" || (s === "connected" && pane.kind !== "local");
+    if (waits) next = withStatus(next, pane, { s: "paused" });
+  }
+  return next;
+}
+
+/**
+ * The vault is unlocked: what had a connection before gets it back as after a
+ * loss, and what had none yet asks for its first.
+ */
+function resumed(ws: WorkspaceState): WorkspaceState {
+  let next = ws;
+  for (const pane of Object.values(ws.panes)) {
+    if (pane.status.s !== "paused") continue;
+    if (pane.kind === "terminal" && pane.projectId && pane.everConnected && !survivesLoss(pane)) {
+      // What ran in it has ended with the connection. To start it again means
+      // to type into a shell, and nobody has asked for that.
+      const status: PaneStatus = { s: "failed", what: "lost", error: "", permanent: true, attempts: 0 };
+      next = withStatus(next, pane, status);
+    } else {
+      const again = pane.kind !== "local" && (pane.everConnected || pane.restored);
+      next = connectAgain(next, pane, again ? 1 : 0);
+    }
+  }
+  return next;
+}
+
 function waitOrGiveUp(
   ws: WorkspaceState,
   pane: Pane,
@@ -391,10 +432,11 @@ function withoutPanes(ws: WorkspaceState, ids: readonly string[]): WorkspaceStat
     }
     if (tab.id === ws.active) reached = true;
   }
-  return arranged(ws.closed, panes, tabs, active ?? tabs[0]?.id);
+  return arranged(ws, ws.closed, panes, tabs, active ?? tabs[0]?.id);
 }
 
 function arranged(
+  { locked }: WorkspaceState,
   closed: WorkspaceState["closed"],
   panes: WorkspaceState["panes"],
   tabs: readonly TabState[],
@@ -405,11 +447,12 @@ function arranged(
     tabs,
     ...(active === undefined ? {} : { active }),
     ...(closed && closed.length > 0 ? { closed } : {}),
+    ...(locked ? { locked } : {}),
   };
 }
 
 function withClosed(ws: WorkspaceState, closed: readonly ClosedTab[]): WorkspaceState {
-  return arranged(closed, ws.panes, ws.tabs, ws.active);
+  return arranged(ws, closed, ws.panes, ws.tabs, ws.active);
 }
 
 /** Changes the closed panes, or forgets those that `change` gives nothing for. */
@@ -452,7 +495,7 @@ function closePanes(
 
 /** A closed pane as it comes back: one without a connection asks for one. */
 function comesBack(pane: Pane): Pane {
-  return pane.status.s === "connecting" || pane.status.s === "waiting"
+  return ["connecting", "waiting", "paused"].includes(pane.status.s)
     ? { ...pane, gen: pane.gen + 1, status: { s: "connecting", attempt: 0 } }
     : pane;
 }
@@ -513,6 +556,7 @@ function reopen(ws: WorkspaceState, wanted: string | undefined, pane?: string): 
       ? next.tabs.map((other) => (other.id === tab.id ? tab : other))
       : [...next.tabs.slice(0, index), tab, ...next.tabs.slice(index)];
     next = arranged(
+      next,
       next.closed,
       { ...next.panes, ...Object.fromEntries(panes.map((pane) => [pane.id, pane])) },
       tabs,
@@ -639,6 +683,7 @@ function adopt(
     while (next.tabs.some((entry) => entry.id === id)) id = `${id}+`;
     const { zoomed, ...rest } = tab;
     next = arranged(
+      next,
       next.closed,
       { ...next.panes, ...Object.fromEntries(ids.map((paneId) => [paneId, incoming.get(paneId)!])) },
       [
@@ -659,6 +704,16 @@ function adopt(
 
 /** The whole life of a window's tabs. Returns `ws` itself when nothing changes. */
 export function tabsReducer(ws: WorkspaceState, action: WorkspaceAction): WorkspaceState {
+  if (ws.locked && CONNECTS.includes(action.t)) return ws;
+  const next = changed(ws, action);
+  if (next === ws) return ws;
+  return next.locked ? paused(next) : resumed(next);
+}
+
+/** These mean nothing but a new connection. */
+const CONNECTS: readonly WorkspaceAction["t"][] = ["retryDue", "retryNow", "networkBack"];
+
+function changed(ws: WorkspaceState, action: WorkspaceAction): WorkspaceState {
   switch (action.t) {
     case "openTab": {
       if (ws.panes[action.pane.id] || ws.tabs.some((tab) => tab.id === action.tabId)) return ws;
@@ -756,12 +811,12 @@ export function tabsReducer(ws: WorkspaceState, action: WorkspaceAction): Worksp
       return next;
     }
     case "lock":
-      return withoutPanes(
-        mapClosed(ws, (pane) => (pane.kind === "local" ? pane : null)),
-        Object.values(ws.panes)
-          .filter((pane) => pane.kind !== "local")
-          .map((pane) => pane.id),
-      );
+      if (ws.locked) return ws;
+      return { ...mapClosed(ws, (pane) => (pane.kind === "local" ? pane : null)), locked: true };
+    case "unlock": {
+      const { locked, ...rest } = ws;
+      return locked ? rest : ws;
+    }
     case "focusPane": {
       const tab = tabOfPane(ws, action.id);
       if (!tab) return ws;
@@ -810,10 +865,10 @@ export function tabsReducer(ws: WorkspaceState, action: WorkspaceAction): Worksp
     case "noteSession": {
       const pane = paneOfSession(ws, action.sessionId);
       if (!pane) return ws;
-      const changed = Object.entries(action.facts).some(
+      const isNew = Object.entries(action.facts).some(
         ([key, value]) => pane[key as keyof Pane] !== value,
       );
-      return changed ? withPane(ws, { ...pane, ...filled(action.facts) }) : ws;
+      return isNew ? withPane(ws, { ...pane, ...filled(action.facts) }) : ws;
     }
   }
 }
@@ -843,6 +898,14 @@ export type Effect =
   /** The pane is gone; this is what it was, and what becomes of its shell. */
   | { do: "gone"; pane: Pane; verdict?: CloseVerdict };
 
+/** Every pane, from the one that the user waits for on. */
+function frontFirst(ws: WorkspaceState): Pane[] {
+  const front = activeTabOf(ws);
+  const rank = (pane: Pane): number =>
+    pane.id === front?.focus ? 0 : front && tabPaneIds(front).includes(pane.id) ? 1 : 2;
+  return panesInOrder(ws).sort((a, b) => rank(a) - rank(b));
+}
+
 /** What has to be done to get from `prev` to `next`, each thing exactly once. */
 export function planEffects(prev: WorkspaceState, next: WorkspaceState): Effect[] {
   if (prev.panes === next.panes && prev.closed === next.closed) return [];
@@ -865,7 +928,7 @@ export function planEffects(prev: WorkspaceState, next: WorkspaceState): Effect[
       effects.push({ do: "over", pane: after });
     }
   }
-  for (const pane of Object.values(next.panes)) {
+  for (const pane of frontFirst(next)) {
     const before = prev.panes[pane.id];
     if (before === pane) continue;
     const { status } = pane;

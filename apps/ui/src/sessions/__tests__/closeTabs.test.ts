@@ -132,7 +132,7 @@ test("a lock, a lost connection and a click that comes too late are no answers",
       await settle();
       assert.equal(win.asked, undefined, "the question is gone");
       assert.deepEqual(await win.over(), [], "and has ended nothing");
-      assert.deepEqual(win.order(), { lock: [], lost: ["a", "b"], exit: ["b"], late: ["a", "b"] }[what]);
+      assert.deepEqual(win.order(), { lock: ["a", "b"], lost: ["a", "b"], exit: ["b"], late: ["a", "b"] }[what]);
     });
   }
 });

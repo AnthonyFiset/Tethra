@@ -45,6 +45,26 @@ export interface MissedOutput {
   now: Screen;
 }
 
+/**
+ * The drawing that tmux sends on top of that, once the terminal has answered
+ * what tmux asked it. It comes when the pane is in use again, so only what
+ * looks like one is taken for it: the whole screen scrolls, the cursor is
+ * hidden, and the first row comes next.
+ */
+function drawnOnceMore(event: TerminalEvent): TerminalEvent {
+  if (event.kind !== "data") return event;
+  const bytes = atob(event.data);
+  const changed = bytes.replace(
+    // eslint-disable-next-line no-control-regex
+    /(\u001b\[1;\d+r(?:\u001b\[\d+;\d+H)?\u001b\[\?25l\u001b\[(?:1;1)?)H/g,
+    "$1f",
+  );
+  return changed === bytes ? event : { ...event, data: btoa(changed) };
+}
+
+/** How long after the pane is back tmux may still draw its screen once more. */
+const DRAWS_AGAIN_MS = 10_000;
+
 export interface ReconnectOptions {
   /** When the pane first had this shell. */
   shellSince: number;
@@ -55,6 +75,8 @@ export interface ReconnectOptions {
   isLive: () => boolean;
   /** The old screen is in the scrollback, and there may be a gap behind it. */
   onMissed?: (missed: MissedOutput) => void;
+  /** The screen is not the one that was left, or nobody could compare the two. */
+  onChanged?: () => void;
   /** Another shell answers. `inView`: the line that says so stays on the screen. */
   onNewShell?: (inView: boolean) => void;
   onSettled?: () => void;
@@ -81,7 +103,26 @@ const START_OVER =
   `${ESC}[?1000l${ESC}[?1002l${ESC}[?1003l${ESC}[?1005l${ESC}[?1006l${ESC}[?1004l` +
   `${ESC}[!p${ESC}[?25h`;
 
-const at = (row: number, col = 0): string => `${ESC}[${row + 1};${col + 1}H`;
+/** Goes to a place as `CSI H` does. A command that uses that one for the first
+ * row draws the screen itself, as far as the blocks can tell, and loses its
+ * header there. This is not the command. */
+const at = (row: number, col = 0): string => `${ESC}[${row + 1};${col + 1}f`;
+
+/**
+ * tmux goes to the first row to draw the screen: the same in the other form of
+ * it, for the same reason. The pieces that the output comes in keep their
+ * lengths, and a sequence may begin in one and end in the next.
+ */
+function drawnByTmux(events: readonly TerminalEvent[]): TerminalEvent[] {
+  const pieces = events.map((event) => (event.kind === "data" ? atob(event.data) : ""));
+  // eslint-disable-next-line no-control-regex
+  const all = pieces.join("").replace(/\u001b\[1?(?:;\d*)?H/g, (found) => `${found.slice(0, -1)}f`);
+  let from = 0;
+  return events.map((event, index) => {
+    const piece = all.slice(from, (from += pieces[index].length));
+    return event.kind === "data" && piece !== pieces[index] ? { ...event, data: btoa(piece) } : event;
+  });
+}
 
 function decode(base64: string): Uint8Array {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
@@ -102,6 +143,15 @@ function screenOf(terminal: Terminal, top: number): Screen {
   }
   const row = Math.min(normal.baseY + normal.cursorY - top, terminal.rows - 1);
   return { rows, cursor: { row, col: normal.cursorX } };
+}
+
+/** What the pane shows, also where a program has the whole screen. */
+function rowsInView(terminal: Terminal): string {
+  const { active } = terminal.buffer;
+  const rows = Array.from({ length: terminal.rows }, (_, row) =>
+    (active.getLine(active.baseY + row)?.translateToString(true) ?? "").trimEnd(),
+  );
+  return rows.join("\n");
 }
 
 /**
@@ -189,6 +239,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
   /** The new connection is over as well, and not by accident. */
   let ended = false;
   let over = false;
+  let settledAt = 0;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
 
@@ -207,12 +258,14 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
   };
   const settle = (): void => {
     over = true;
+    settledAt = clock();
     stopWaiting();
     options.onSettled?.();
   };
   /** From here on nothing is held any more. */
-  const handOn = (): void => {
+  const handOn = (same = false): void => {
     settle();
+    if (!same) options.onChanged?.();
     for (const event of held.splice(0)) deliver(event);
   };
   const write = (text: string): void => writeTerminal(sessionId, encoder.encode(text));
@@ -282,6 +335,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     const host = pane?.state ?? "unknown";
     const is = host === "prompt" || host === "running" || host === "tui" ? host : "unknown";
     const was = activityOf(sessionId, is);
+    const left = rowsInView(terminal);
     if (terminal.buffer.active.type === "alternate") write(`${ESC}[?1049l`);
     const now = await drawnScreen(held, size);
     // Behind everything that the old connection brought.
@@ -302,7 +356,8 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     // drawing, and before what the shell says about it.
     const first = held.findIndex((event) => event.kind === "block");
     const rest = first < 0 ? [] : held.splice(first);
-    handOn();
+    held.splice(0, held.length, ...drawnByTmux(held));
+    handOn(!newShell && !ended && left === now.rows.join("\n"));
     catchUp(plan);
     for (const event of rest) deliver(event);
     terminal.write("", drawn);
@@ -334,14 +389,14 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
 
   return {
     take(event) {
-      if (over) return deliver(event);
+      if (over) return deliver(clock() - settledAt < DRAWS_AGAIN_MS ? drawnOnceMore(event) : event);
       held.push(event);
       if (event.kind === "closed") {
-        // It was gone again before the screen was whole. The old one stays as
-        // it is, and the next connection draws it anew.
-        if (event.end?.kind === "lost") {
+        // It was gone again before the screen was whole, or a lock has closed
+        // it. The old one stays as it is, and the next connection draws it anew.
+        if (event.end?.kind === "lost" || event.end?.kind === "closed") {
           letGo(({ kind }) => kind !== "data" && kind !== "block");
-          handOn();
+          handOn(true);
           return;
         }
         // An end that is the shell's own may have said why. Where the screen

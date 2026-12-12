@@ -7,7 +7,7 @@
 
 /** Trying the same again gives the same answer, or does harm, as with a password that is wrong. */
 const NOT_BY_ITSELF: readonly RegExp[] = [
-  /^E_(AUTH|HOSTKEY|LOCKED|CONFIG)\b/,
+  /^E_(AUTH|HOSTKEY|LOCKED|CONFIG|GONE)\b/,
   /authentication failed/i,
   /credentials not available/i,
   /host key/i,
@@ -28,6 +28,11 @@ export function connectErrorText(reason: unknown): string {
   return words(reason)
     .replace(/^Error:\s*/, "")
     .replace(/^E_[A-Z]+:\s*/, "");
+}
+
+/** True when the host answers and does not have the session any more. */
+export function sessionIsGone(reason: unknown): boolean {
+  return /^(Error:\s*)?E_GONE\b/.test(words(reason));
 }
 
 /** True when only the user can do something about it, so nothing is tried again by itself. */

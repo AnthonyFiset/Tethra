@@ -37,6 +37,13 @@ export class SessionEvents {
       return;
     }
     if (!handler && this.#outstanding === 0) return;
+    if (kept && handler && event.kind === "closed" && event.end?.kind === "closed") {
+      // Not the end of the connection that is on its way, but of the one before
+      // it, which this side has closed. What came until then was that one's.
+      kept.events = [];
+      kept.size = 0;
+      return;
+    }
     const entry = kept ?? { events: [], size: 0 };
     this.#kept.set(sessionId, entry);
     if (event.kind === "data" && !handler) {

@@ -127,3 +127,11 @@ test("only a pane with a connection has the dot of a session that runs", () => {
   const failed = { s: "failed", what: "lost", error: "", permanent: false, attempts: 6 } as const;
   assert.equal(paneDot({ status: failed }, "done"), "failed");
 });
+
+test("a pane that waits for the unlock says so, and asks for nothing", () => {
+  const shown = notice({ s: "paused" });
+  assert.match(shown?.title ?? "", /locked/);
+  assert.match(shown?.detail ?? "", /web-1/);
+  assert.deepEqual(actions(shown), ["close"]);
+  assert.equal(paneDot({ status: { s: "paused" } }, "running"), "waiting");
+});

@@ -279,15 +279,17 @@ async fn start_tunnel_inner(
         return Err("tunnel is already active".into());
     }
 
+    let then = state.manager.unlocked().map_err(redacted_error)?;
     let opener = opener(state);
     let handle = opener.start(host_id, &def).await.map_err(redacted_error)?;
     let bound_port = handle.bound_port;
     let status = status_active(session_id, &def, bound_port);
     // The connection took its time. By now the last terminal may be gone, or
-    // another one may have started the same tunnel.
+    // another one may have started the same tunnel. And a lock may have come
+    // and gone, with a new terminal on the host since.
     let hosts = state.session_hosts.lock().await;
     let mut live = state.tunnels.lock().await;
-    let wanted = hosts.values().any(|host| *host == host_id);
+    let wanted = state.manager.is_still(then) && hosts.values().any(|host| *host == host_id);
     let refused = match live.entry(key) {
         _ if !wanted => "no terminal is open on this host any more",
         Entry::Occupied(_) => "tunnel is already active",

@@ -16,6 +16,7 @@ use tauri_plugin_dialog::DialogExt;
 use ts_rs::TS;
 
 use crate::AppState;
+use crate::session_cmds::host_error;
 
 /// Debounce window after vault mutations before an automatic sync.
 pub const BACKGROUND_SYNC_DEBOUNCE: Duration = Duration::from_secs(2);
@@ -153,6 +154,9 @@ pub fn build_engine(
 /// Attach vault auth_key to the live HTTP backend after unlock / configure.
 pub async fn wire_vault_auth(state: &AppState) {
     let vault = state.repo.vault();
+    let Ok(then) = state.manager.unlocked() else {
+        return;
+    };
     let Ok(key) = vault.auth_key().await else {
         return;
     };
@@ -161,9 +165,23 @@ pub async fn wire_vault_auth(state: &AppState) {
         return;
     };
     http.set_auth_key(key).await;
+    if !state.manager.is_still(then) {
+        // The vault was locked while the key was on its way here.
+        http.clear_auth().await;
+        return;
+    }
     match http.enroll().await {
         Ok(()) => tracing::debug!("sync device auth enrolled or already present"),
         Err(err) => tracing::debug!(%err, "sync enroll skipped"),
+    }
+}
+
+/// Takes away from the HTTP backend what it has from the vault. A lock calls
+/// this: the key that speaks for the vault may not stay behind it.
+pub async fn forget_vault_auth(state: &AppState) {
+    let http = state.http_backend.lock().await.clone();
+    if let Some(http) = http {
+        http.clear_auth().await;
     }
 }
 
@@ -222,13 +240,30 @@ pub async fn sync_join_http(
     password: Option<String>,
     reset_existing: Option<bool>,
 ) -> Result<SyncJoinResultDto, String> {
+    let joined = join_http(app, &state, url, token, password, reset_existing).await;
+    // What was derived from the password was for this alone. Once the vault is
+    // unlocked it gives the key itself.
+    if !state.repo.vault().is_unlocked().await.unwrap_or(false) {
+        forget_vault_auth(&state).await;
+    }
+    joined
+}
+
+async fn join_http(
+    app: tauri::AppHandle,
+    state: &AppState,
+    url: String,
+    token: Option<String>,
+    password: Option<String>,
+    reset_existing: Option<bool>,
+) -> Result<SyncJoinResultDto, String> {
     let settings = SyncSettings {
         backend: SyncBackendConfig::Http {
             url: url.clone(),
             token: token.filter(|value| !value.is_empty()),
         },
     };
-    let status = apply_settings(&app, &state, settings).await?;
+    let status = apply_settings(&app, state, settings).await?;
 
     if let Some(password) = password.filter(|p| !p.is_empty()) {
         let http = state
@@ -343,6 +378,12 @@ pub async fn sync_now(state: State<'_, AppState>) -> Result<SyncReportDto, Strin
 
 /// Best-effort sync used after unlock / mutations / interval / focus.
 pub async fn run_sync_now(state: &AppState) -> Result<SyncReportDto, String> {
+    // Without a vault there is one to fetch. Behind a locked one the server is
+    // not spoken to.
+    let vault = state.repo.vault().status().await.map_err(host_error)?;
+    if vault.exists && !vault.unlocked {
+        return Err(host_error(ssh_client_core::Error::VaultLocked));
+    }
     let engine = {
         let guard = state.sync_engine.lock().await;
         guard
