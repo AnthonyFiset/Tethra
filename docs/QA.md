@@ -13,9 +13,11 @@ bash login shell — an Ubuntu-VPS stand-in) and runs:
 
 - `crates/core/tests/terminal_qa.rs`
   - OSC 133 marks arrive **through real tmux** (passthrough envelope works)
-  - tmux stays invisible: no status bar, no alternate screen, settings
-    verified on the live server — including the fresh-server path (first
-    connect ever on a host), which is where the status-bar regression hid
+  - tmux stays invisible: no status bar, no alternate screen, no prefix
+    key (Ctrl-b reaches the program), no bell for silence, and text outside
+    ASCII arrives whatever the locale of the login; settings verified on the
+    live server — including the fresh-server path (first connect ever on a
+    host), which is where the status-bar regression hid
   - persistence: shell + environment survive disconnect/reattach; session
     is version-stamped (`@tethra_iv`)
   - migration: sessions from pre-passthrough builds are replaced on attach
@@ -42,7 +44,13 @@ cargo test -p core --test shell_local
 
 It runs the hooks in real zsh and bash on a local pty, directly and inside a
 private tmux server, and reads what reaches the terminal between a command's
-output and the next prompt. **Required for any change to the hooks.**
+output and the next prompt. It also opens tabs with the command the app sends
+to a host, on a tmux server that does not run yet and on ones that release
+0.5.1 started from a host tab, a project tab and a tab without shell
+integration, and checks what a user would notice of tmux: its settings,
+Ctrl-b, bells, the locale, the alternate screen. Every lab prints a line with
+the shells, files and locale it met. **Required for any change to the hooks or
+to the tmux settings.**
 `scripts/ci-check.sh` and CI run it too (step `test-shells`); there a shell that
 is not installed is a failure, where the command above skips its tests and
 says so.
@@ -83,9 +91,12 @@ Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
    is empty, and the viewport holds ONLY the app's frame — no PS1 row, no
    previous output bleeding through (`syncFilter` ED2 rewrite).
 2. **Project launch on a remote host**: the scrollback must NOT contain the
-   typed launch script (`for _p in …`, `set -g status off`, `TETHRA_TMUX_EOF`)
+   typed launch script (`for _p in …`, `set -g status off`, `tethra-tmux.`)
    — `launch.ts` wipes screen + scrollback before the mux starts. Block
-   state must not list `done` / `export PATH` / `fi` blocks.
+   state must not list `done` / `export PATH` / `fi` blocks. Do it once with
+   zsh and once with bash as the login shell: bash on macOS can damage typed
+   text, see `typedLines` in `launch.ts`. With two projects that have
+   different keys, check that each agent has its own.
 3. **Exit the app** (`/exit`, Ctrl+C): the next shell prompt brings the
    prompt panel and block chrome back; `screenApp` false.
 4. Vault stays locked → the driver can only reach the lock screen. Never
