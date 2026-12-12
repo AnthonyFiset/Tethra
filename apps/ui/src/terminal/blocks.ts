@@ -2369,8 +2369,13 @@ function promptStarted(
       return;
     }
     // The prompt before this one ended without running anything: Enter on
-    // an empty line, Ctrl+C, the first Enter of a history verification.
-    endPromptWithoutCommand(terminal, tracker, live, pos.row, item.at);
+    // an empty line, Ctrl+C, the first Enter of a history verification. Where
+    // all of the screen was drawn again in between, other text can be on its
+    // rows: bash draws its prompt once more when the window changes, and that
+    // is still the same one.
+    if (!tracker.drawnAgain || standsThere(terminal, live)) {
+      endPromptWithoutCommand(terminal, tracker, live, pos.row, item.at);
+    }
   }
   dropLive(tracker);
 
@@ -2391,6 +2396,14 @@ function promptStarted(
   tracker.state = "prompt";
   // Nothing has been drawn since the block before it was seen on its rows.
   if (tracker.blocks.at(-1)?.below === null) measureLast(terminal, tracker, at.row);
+}
+
+/** Whether the prompt is still on its rows with nothing typed at it. Text
+ * behind it can be a command that another prompt ran. */
+function standsThere(terminal: Terminal, live: LiveCycle): boolean {
+  const row = lineOf(live.a);
+  const text = live.promptText;
+  return row !== null && text !== null && verifyRegion(gridOf(terminal), row, text) !== null;
 }
 
 /**

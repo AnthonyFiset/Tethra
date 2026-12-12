@@ -9,6 +9,7 @@ import {
   debugBlockState,
   getBlockChromeSnapshot,
   getBlockChromeView,
+  getBlockText,
   lastBlockCommand,
   noteUserInput,
   readActiveShellInputLine,
@@ -828,4 +829,59 @@ test("a command is inserted only at a prompt the shell opened as version 2 or la
   assert.equal(rerunBlock(id, one.id), "refused");
   assert.equal(lastBlockCommand(id), undefined);
   assert.deepEqual(inserted, []);
+});
+
+/** What tmux sends when it draws all rows: it hides the cursor, writes them
+ * from the first cell on, and puts the cursor on the last one. */
+const allRows = (rows: string[], height: number, col: number): string =>
+  `\x1b[1;1H\x1b[1;${height}r\x1b[?25l\x1b[H${rows.map((row) => `${row}\x1b[K`).join("\r\n")}\x1b[J\x1b[?25h\x1b[${rows.length};${col}H`;
+
+test("a prompt drawn again after the rows moved is no prompt that was left", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  await replay.feed(prompt(K) + ran(K, "one", "run 1\r\n", 0) + ran(K, "two", "run 2\r\n", 0));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]]);
+  // A taller window: tmux has two more rows above, and bash, told of the new
+  // size, sends the marks of its prompt once more.
+  replay.terminal.resize(80, 30);
+  const rows = ["$ zero", "run 0", "$ one", "run 1", "$ two", "run 2", "$ "];
+  await replay.feed(`${allRows(rows, 30, 3)}\r\x1b[K${prompt(K)}`);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 4, 4], ["live", 6, 6]]);
+  assert.deepEqual(getBlockChromeSnapshot(replay.sessionId)?.blocks.map((b) => b.entry), ["command", "command", "live"]);
+  // One that was left with nothing typed at it still counts.
+  await replay.feed(`\r\n${prompt(K)}\x1b[1;1H\x1b[1;30r\x1b[8;3H`);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 4, 4], ["blank", 6, 6], ["live", 7, 7]]);
+});
+
+test("only the line a command was typed on is replaced, however the rows of its prompt lie", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  const head = `~/proj ${"=".repeat(50)} main`;
+  const tall = mark("A;v=2;sh=zsh", K) + `${head}\r\n> ` + mark("B", K);
+  const typed = (command: string, output: string): string => started(K, command) + output + mark("D;0", K) + "\r\n" + tall;
+  await replay.feed(tall + typed("one", "run 1\r\n") + typed("two", "run 2\r\n"));
+  const places = () => {
+    const { blocks } = getBlockChromeSnapshot(replay.sessionId)!;
+    return blocks.map((b) => [b.promptLine, b.headLines]);
+  };
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 9, 9]]);
+  assert.deepEqual(places(), [[0, 1], [4, 1], [8, 1]]);
+  // Each first line of a prompt takes two rows now.
+  replay.terminal.resize(40, 24);
+  await replay.feed("");
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 7, 7], ["live", 12, 12]]);
+  assert.deepEqual(places(), [[0, 1], [5, 1], [10, 1]]);
+  replay.terminal.resize(90, 24);
+  await replay.feed("");
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 9, 9]]);
+
+  // And where tmux draws them, with a row of another command above.
+  const row = (line: string): string[] => [head, `> ${line}`];
+  await replay.feed(allRows(["run 0", "", ...row("one"), "run 1", "", ...row("two"), "run 2", "", ...row("")], 24, 3));
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 3, 3], ["header", 7, 7], ["live", 11, 11]]);
+
+  // What is copied is what was typed and what came of it.
+  const id = getBlockChromeSnapshot(replay.sessionId)!.blocks[0].id;
+  const copied = getBlockText(replay.sessionId, id, "both");
+  assert.equal(copied?.text, "one\n\nrun 1");
 });
