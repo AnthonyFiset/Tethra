@@ -293,7 +293,15 @@ fn same_as_native(files: &[(&str, &str)], tab: &Tab) -> Visit {
     let native = Account::new(files).visit(&Tab { app: false, ..*tab });
     let app = Account::new(files).visit(&Tab { app: true, ..*tab });
     assert_eq!(app.files, native.files, "{}", app.terminal);
-    assert_eq!(app.state, native.state, "{}", app.terminal);
+    // The only option that the app sets in bash: it goes with what Tab does there.
+    let of_tab = |line: &String| {
+        line.replace(
+            "no_empty_cmd_completion\ton",
+            "no_empty_cmd_completion\toff",
+        )
+    };
+    let state: Vec<String> = app.state.iter().map(of_tab).collect();
+    assert_eq!(state, native.state, "{}", app.terminal);
     assert_eq!(app.saved_in, native.saved_in);
     assert_eq!(native.marks(), "");
     app
