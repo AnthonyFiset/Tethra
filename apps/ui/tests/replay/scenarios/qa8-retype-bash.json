@@ -15,7 +15,7 @@
     "bash": "3.2.57",
     "tmux": null,
     "os": "macOS 27.0.1",
-    "integration": "a18427c5ee7204c48c089903e0f2f7ce0dc0dbec"
+    "integration": "6155a61bbaa65b16a60566abb64e2736f6664773"
   },
   "expect": {
     "status": "required",
