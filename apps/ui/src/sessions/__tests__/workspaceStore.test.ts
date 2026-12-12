@@ -209,6 +209,12 @@ test("closing a tab ends its session and the shell its host keeps", async (t) =>
   win.store.dispatch({ t: "closePanes", ids: ["a", "project"] });
   assert.deepEqual(win.since(), [`forget ${a}`, `close ${a}`, "end tethra-a", `forget ${project}`, `close ${project}`]);
   assert.deepEqual([...win.alive], []);
+  win.openTab("b");
+  const b = await win.last("b").answer();
+  win.since();
+  // As when its host is deleted from the vault.
+  win.store.dispatch({ t: "closePanes", ids: ["b"], keepShells: true });
+  assert.deepEqual(win.since(), [`forget ${b}`, `close ${b}`]);
 });
 
 test("what is not ended: a shell that is gone, one left running on purpose, one that never began", async (t) => {

@@ -46,8 +46,6 @@ export interface WorkspacePorts<Opened extends OpenedSession = OpenedSession> {
   now?: () => number;
 }
 
-type ActionKind = WorkspaceAction["t"];
-
 const keyOf = (id: string, gen: number): string => `${id}/${gen}`;
 
 /**
@@ -55,8 +53,10 @@ const keyOf = (id: string, gen: number): string => `${id}/${gen}`;
  * looks after: a project's session goes on until it is ended in the list of
  * running ones, and a detached one was left running on purpose.
  */
-function shellEndsWith(pane: Pane): boolean {
+function shellEndsWith(pane: Pane, because: WorkspaceAction): boolean {
   return (
+    because.t === "closePanes" &&
+    !because.keepShells &&
     pane.kind === "terminal" &&
     Boolean(pane.muxName) &&
     !pane.projectId &&
@@ -73,13 +73,13 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
   readonly #waits = new Map<string, ReturnType<typeof setTimeout>>();
   #state: WorkspaceState = emptyWorkspace;
 
-  #todo: { effect: Effect; because: ActionKind }[] = [];
+  #todo: { effect: Effect; because: WorkspaceAction }[] = [];
 
   /** Attempts that wait for their turn at a host, and how many each host has now. */
   #line: { id: string; gen: number }[] = [];
   readonly #connecting = new Map<string, number>();
   /** Attempts under way. What became of the pane, if it is gone by now. */
-  readonly #underWay = new Map<string, { pane: Pane; because: ActionKind } | undefined>();
+  readonly #underWay = new Map<string, { pane: Pane; because: WorkspaceAction } | undefined>();
 
   constructor(ports: WorkspacePorts<Opened>) {
     this.#ports = ports;
@@ -98,7 +98,7 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
     this.#state = tabsReducer(before, action);
     if (this.#state === before) return;
     for (const effect of planEffects(before, this.#state)) {
-      this.#todo.push({ effect, because: action.t });
+      this.#todo.push({ effect, because: action });
     }
     for (const listener of [...this.#listeners]) listener();
     // An effect that changes the tabs again gets here once more: what follows
@@ -113,7 +113,7 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
     }
   };
 
-  #carryOut(effect: Effect, because: ActionKind): void {
+  #carryOut(effect: Effect, because: WorkspaceAction): void {
     switch (effect.do) {
       case "connect":
         this.#stopWaiting(effect.id);
@@ -152,17 +152,17 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
     this.#ports.forget(pane);
   }
 
-  #letGo(pane: Pane, because: ActionKind): void {
+  #letGo(pane: Pane, because: WorkspaceAction): void {
     this.#stopWaiting(pane.id);
     this.#forget(pane);
     const attempt = keyOf(pane.id, pane.gen);
     const underWay = pane.status.s === "connecting" && this.#underWay.has(attempt);
     if (underWay) this.#underWay.set(attempt, { pane, because });
-    if (because !== "closePanes") return;
+    if (because.t !== "closePanes") return;
     if (pane.sessionId !== undefined) this.#ports.close(pane.kind, pane.sessionId);
     // A shell that an attempt is just about to start, or to come back to, can
     // only be ended once the attempt is through.
-    if (!underWay && shellEndsWith(pane) && (pane.everConnected || pane.restored)) {
+    if (!underWay && shellEndsWith(pane, because) && (pane.everConnected || pane.restored)) {
       this.#ports.endShell(pane);
     }
   }
@@ -241,6 +241,6 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
   /** The user closed the pane while `attempt` was under way: its shell goes as well. */
   #endShellAfter(attempt: string): void {
     const left = this.#underWay.get(attempt);
-    if (left?.because === "closePanes" && shellEndsWith(left.pane)) this.#ports.endShell(left.pane);
+    if (left && shellEndsWith(left.pane, left.because)) this.#ports.endShell(left.pane);
   }
 }

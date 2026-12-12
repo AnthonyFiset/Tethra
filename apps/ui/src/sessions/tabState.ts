@@ -174,8 +174,11 @@ export type WorkspaceAction =
   | { t: "toggleZoom" }
   | { t: "unzoom" }
   | { t: "resizeSplit"; splitId: string; ratio: number }
-  /** The user closes these panes. A tab goes with its last pane. */
-  | { t: "closePanes"; ids: readonly string[] }
+  /**
+   * The user closes these panes. A tab goes with its last pane. The shells
+   * their hosts keep end with them, unless `keepShells` says otherwise.
+   */
+  | { t: "closePanes"; ids: readonly string[]; keepShells?: boolean }
   /** Another window takes the tab over, its sessions included. */
   | { t: "handOver"; tabId: string }
   | {
