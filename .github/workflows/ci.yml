@@ -57,6 +57,7 @@ jobs:
       - run: scripts/ci-check.sh --step ipc-confinement
       - run: scripts/ci-check.sh --step frontend-build
       - run: scripts/ci-check.sh --step tailwind
+      - run: scripts/ci-check.sh --step css-no-tests
       - run: scripts/ci-check.sh --step ui-test
       - run: scripts/ci-check.sh --step test-tethra
       - run: scripts/ci-check.sh --step test-core
