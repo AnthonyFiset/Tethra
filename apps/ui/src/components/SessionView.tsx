@@ -44,6 +44,23 @@ interface SessionViewProps {
   sessionStartedAt?: string;
 }
 
+/**
+ * A terminal takes the keyboard as it is put on the page. That is wrong for
+ * one that comes back behind the tab in use, or under an open dialog: this
+ * gives it back to whatever had it. Whether the session then gets it is
+ * decided by settleSessionFocus, as for any other change.
+ */
+function useKeyboardStays(): void {
+  const [had] = useState(() => document.activeElement);
+  useEffect(() => {
+    if (had instanceof HTMLElement && had !== document.body && had.isConnected) {
+      had.focus({ preventScroll: true });
+    } else if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, [had]);
+}
+
 export function SessionView({
   of,
   host,
@@ -67,6 +84,8 @@ export function SessionView({
   onNoticeAction,
   sessionStartedAt,
 }: SessionViewProps): React.JSX.Element {
+  // First, before anything here moves the keyboard on purpose.
+  useKeyboardStays();
   const { sessionId, cwd, gitBranch, connected, status } = of;
   const place = of.kind === "local" ? "this computer" : (host?.label ?? host?.hostname ?? of.title);
   const notice = usePaneNotice(of, place);
