@@ -1,10 +1,12 @@
 // features.ts: what every terminal feature is handed when a terminal is
-// created, and the preferences the terminal core reads.
+// created.
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
-import { installFeatures, setTermPref, termPref, type FeatureContext } from "../features";
+import { getPref, resetPref, setPref } from "../../lib/prefs";
+import { TERMINAL_CAPS } from "../capabilities";
+import { installFeatures, type FeatureContext } from "../features";
 import { createInputLane } from "../inputLane";
 import { getNotices } from "../notices";
 import { applyPromptEvent, getPromptState } from "../promptState";
@@ -39,32 +41,31 @@ function install(t: TestContext): { ctx: FeatureContext; sent: string[]; dispose
   return { ctx, sent, dispose };
 }
 
-test("each preference has its documented value until the user changes it", () => {
-  assert.equal(termPref("osc52"), "write");
-  assert.equal(termPref("optionKey"), "meta");
-  assert.equal(termPref("confirmMultilinePaste"), true);
-  assert.equal(termPref("linkOpen"), "cmdClick");
-  assert.equal(termPref("screenReaderMode"), false);
-  assert.equal(termPref("unicodeWidths"), "legacy");
-  assert.equal(termPref("kittyKeyboard"), false);
-});
-
-test("a preference that is changed is what every terminal reads from then on", (t) => {
+test("a feature reads and writes the preferences that Settings shows", (t) => {
   const { ctx } = install(t);
   t.after(() => {
-    setTermPref("osc52", "write");
-    setTermPref("confirmMultilinePaste", true);
+    resetPref("osc52");
+    resetPref("confirmMultilinePaste");
   });
-  setTermPref("osc52", "readWrite");
-  assert.equal(termPref("osc52"), "readWrite");
-  assert.equal(ctx.pref("osc52"), "readWrite", "a terminal made before the change sees it too");
-  assert.equal(termPref("confirmMultilinePaste"), true, "the others keep their values");
+  assert.equal(ctx.pref("osc52"), "write");
+  assert.equal(ctx.pref("confirmMultilinePaste"), true);
 
-  // A value that reads as "no" is a choice like any other, not a missing one.
-  setTermPref("confirmMultilinePaste", false);
-  assert.equal(termPref("confirmMultilinePaste"), false);
-  setTermPref("osc52", "off");
+  setPref("osc52", "off");
+  assert.equal(ctx.pref("osc52"), "off", "a terminal that is already open follows the change");
   assert.equal(install(t).ctx.pref("osc52"), "off");
+
+  ctx.setPref("confirmMultilinePaste", false);
+  assert.equal(getPref("confirmMultilinePaste"), false);
+  assert.equal(
+    localStorage.getItem("tethra.terminal.confirmMultilinePaste"),
+    "0",
+    "a choice made in the terminal is kept for the next start",
+  );
+});
+
+test("Settings is told that the clipboard and paste choices do something", () => {
+  assert.equal(TERMINAL_CAPS.osc52, true);
+  assert.equal(TERMINAL_CAPS.confirmPaste, true);
 });
 
 test("a feature is handed the session's terminal and lane, and reads preferences through the context", (t) => {

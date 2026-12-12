@@ -7,8 +7,8 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
-import { setTerminalBlocksUi } from "../../lib/prefs";
-import { installFeatures, setTermPref, termPref } from "../features";
+import { getPref, resetPref, setTerminalBlocksUi } from "../../lib/prefs";
+import { installFeatures } from "../features";
 import { createInputLane } from "../inputLane";
 import { disposeNativeMetalSession, registerNativeMetalSession } from "../nativeMetal";
 import { getNotices } from "../notices";
@@ -279,7 +279,7 @@ test("while a paste prepares, nothing else may ask or paste, and its own new que
 
 test("the user can stop being asked about line breaks, and only about those", async (t) => {
   const { sessionId, log } = await openSession(t);
-  t.after(() => setTermPref("confirmMultilinePaste", true));
+  t.after(() => resetPref("confirmMultilinePaste"));
 
   // With control characters removed as well, the offer is not made, and an
   // answer that takes it anyway changes nothing.
@@ -289,14 +289,14 @@ test("the user can stop being asked about line breaks, and only about those", as
   assert.equal(question(sessionId).canStopAsking, false);
   sayYes(sessionId, true);
   await mixed;
-  assert.equal(termPref("confirmMultilinePaste"), true);
+  assert.equal(getPref("confirmMultilinePaste"), true);
 
   const plain = pasteTerminalText(sessionId, "three\nfour");
   await turns();
   assert.equal(question(sessionId).canStopAsking, true);
   sayYes(sessionId, true);
   await plain;
-  assert.equal(termPref("confirmMultilinePaste"), false);
+  assert.equal(getPref("confirmMultilinePaste"), false);
 
   log.length = 0;
   assert.equal(await pasteTerminalText(sessionId, "five\nsix\n"), true);

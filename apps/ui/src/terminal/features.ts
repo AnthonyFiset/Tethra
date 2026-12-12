@@ -8,6 +8,7 @@
 
 import type { Terminal } from "@xterm/xterm";
 import { readClipboardText, writeClipboardText } from "../lib/ipc";
+import { getPref, setPref, type PrefValue } from "../lib/prefs";
 import { installOsc52 } from "./clipboardPolicy";
 import type { InputLane } from "./inputLane";
 import { dismissNotice, installNotices, pushNotice, type NoticeInput } from "./notices";
@@ -19,50 +20,14 @@ import {
 } from "./promptState";
 
 /** The preferences the terminal core enforces. */
-export interface TermCorePrefs {
-  /** What a program may do with the clipboard through OSC 52. */
-  osc52: "off" | "write" | "readWrite";
-  optionKey: "meta" | "compose" | "leftMeta" | "rightMeta";
-  /** Ask before a multi-line paste into a program that runs it line by line. */
-  confirmMultilinePaste: boolean;
-  linkOpen: "cmdClick" | "click";
-  screenReaderMode: boolean;
-  unicodeWidths: "legacy" | "clusters";
-  kittyKeyboard: boolean;
-}
-
-const PREF_DEFAULTS: TermCorePrefs = {
-  osc52: "write",
-  optionKey: "meta",
-  confirmMultilinePaste: true,
-  linkOpen: "cmdClick",
-  screenReaderMode: false,
-  unicodeWidths: "legacy",
-  kittyKeyboard: false,
-};
-
-/** What was chosen while the app has been running, in place of a default. */
-const chosen: Partial<TermCorePrefs> = {};
-
-/**
- * The value of one preference. This is the only place the terminal core
- * reads a preference. They are not stored yet: each one has its default
- * until `setTermPref` changes it, and a change lasts while the app runs.
- */
-export function termPref<K extends keyof TermCorePrefs>(
-  name: K,
-): TermCorePrefs[K] {
-  const value: TermCorePrefs[K] | undefined = chosen[name];
-  return value === undefined ? PREF_DEFAULTS[name] : value;
-}
-
-/** Change one preference. This is the only place the terminal core writes one. */
-export function setTermPref<K extends keyof TermCorePrefs>(
-  name: K,
-  value: TermCorePrefs[K],
-): void {
-  chosen[name] = value;
-}
+export type TermCorePref =
+  | "osc52"
+  | "optionKey"
+  | "confirmMultilinePaste"
+  | "linkOpen"
+  | "screenReaderMode"
+  | "unicodeWidths"
+  | "kittyKeyboard";
 
 /** The system clipboard, as a feature reaches it. */
 export interface ClipboardAccess {
@@ -111,8 +76,9 @@ export interface FeatureContext {
   dismissNotice(key: string): void;
   /** The shell's state as of the output parsed so far. */
   prompt(): Readonly<PromptState>;
-  pref<K extends keyof TermCorePrefs>(name: K): TermCorePrefs[K];
-  setPref<K extends keyof TermCorePrefs>(name: K, value: TermCorePrefs[K]): void;
+  /** A preference as it is now; Settings shows and changes the same ones. */
+  pref<K extends TermCorePref>(name: K): PrefValue<K>;
+  setPref<K extends TermCorePref>(name: K, value: PrefValue<K>): void;
   /** The system clipboard. A feature reaches it only through here. */
   clipboard: ClipboardAccess;
   /** A notice's route to a row of Settings; absent while there is none. */
@@ -154,8 +120,8 @@ export function installFeatures(host: FeatureHost): FeatureContext {
     notify: (notice) => pushNotice({ ...notice, sessionId: host.sessionId }),
     dismissNotice: (key) => dismissNotice(host.sessionId, key),
     prompt: () => getPromptState(host.sessionId),
-    pref: host.pref ?? termPref,
-    setPref: host.setPref ?? setTermPref,
+    pref: host.pref ?? getPref,
+    setPref: host.setPref ?? setPref,
     clipboard: host.clipboard ?? SYSTEM_CLIPBOARD,
     settingsAction,
     afterPaste: host.afterPaste ?? (() => undefined),

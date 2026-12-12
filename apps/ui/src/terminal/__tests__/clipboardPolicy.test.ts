@@ -6,13 +6,13 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
+import { getPref, type Osc52Pref } from "../../lib/prefs";
 import {
   bindSettingsOpener,
   installFeatures,
-  termPref,
   type ClipboardAccess,
   type FeatureContext,
-  type TermCorePrefs,
+  type TermCorePref,
 } from "../features";
 import { createInputLane } from "../inputLane";
 import { getNotices } from "../notices";
@@ -192,7 +192,7 @@ interface Installed extends Session {
 
 function install(
   t: TestContext,
-  osc52: TermCorePrefs["osc52"],
+  osc52: Osc52Pref,
   over: Partial<ClipboardAccess> = {},
 ): Installed {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: (clock += 100_000) });
@@ -207,8 +207,8 @@ function install(
   });
   const disposables: Array<{ dispose(): void }> = [lane];
   const held = { text: "what the user copied", reads: 0, writes: [] as string[] };
-  const pref = ((name: keyof TermCorePrefs) =>
-    name === "osc52" ? osc52 : termPref(name)) as FeatureContext["pref"];
+  const pref = ((name: TermCorePref) =>
+    name === "osc52" ? osc52 : getPref(name)) as FeatureContext["pref"];
   installFeatures({
     sessionId,
     terminal,
