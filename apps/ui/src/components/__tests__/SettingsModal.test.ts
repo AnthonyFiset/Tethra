@@ -84,6 +84,7 @@ test("every row has an address in its own section, and no two rows share one", a
 test("the rows Settings shows, by address", async () => {
   assert.deepEqual(await rowsOf("general"), ["general.landing", "general.updates"]);
   assert.deepEqual(await rowsOf("appearance"), [
+    "appearance.mode",
     "appearance.theme",
     "appearance.contrast",
     "appearance.sidebar",
@@ -91,6 +92,7 @@ test("the rows Settings shows, by address", async () => {
     "appearance.material",
   ]);
   assert.deepEqual(await rowsOf("appearance", "custom"), [
+    "appearance.mode",
     "appearance.theme",
     "appearance.contrast",
     "appearance.sidebar",
@@ -175,34 +177,59 @@ test("a slider has the range and the step its preference is stored with", async 
   }
 });
 
-test("the theme picker offers every theme, and Tab stops at the chosen one only", async () => {
+/** The theme cards of Settings, group by group: what each is called and whether it is chosen. */
+async function themeGroups(): Promise<Array<{ label: string; names: string[]; chosen: string[]; stops: string[] }>> {
+  const html = await render("appearance");
+  return html
+    .split('role="radiogroup"')
+    .slice(1)
+    .map((part) => {
+      const cards = part.match(/<button[^>]*role="radio"[^>]*>/g) ?? [];
+      const name = (card: string) => card.match(/aria-label="([^"]*)"/)?.[1] ?? "";
+      return {
+        label: part.match(/aria-label="([^"]*)"/)?.[1] ?? "",
+        names: cards.map(name),
+        chosen: cards.filter((card) => card.includes('aria-checked="true"')).map(name),
+        stops: cards.filter((card) => /tabindex="0"/i.test(card)).map(name),
+      };
+    })
+    .filter(({ label }) => label.startsWith("Terminal theme"));
+}
+
+const namesOf = (side: "light" | "dark") =>
+  BUILT_IN_THEMES.filter((def) => def.appearance === side).map((def) => def.name);
+
+test("the theme picker offers the themes of the side in use, and Tab stops at the chosen one only", async () => {
   setPref("terminalTheme", "tethra-light");
   try {
-    const html = await render("appearance");
-    const cards = html.match(/<button[^>]*role="radio"[^>]*>/g) ?? [];
-    assert.deepEqual(
-      cards.map((card) => card.match(/aria-label="([^"]*)"/)?.[1]),
-      BUILT_IN_THEMES.map((def) => `${def.name}, ${def.appearance}`),
-    );
-    const chosen = cards.filter((card) => card.includes('aria-checked="true"'));
-    assert.equal(chosen.length, 1);
-    assert.ok(chosen[0].includes('aria-label="Tethra Light, light"'));
-    assert.deepEqual(cards.filter((card) => card.includes('tabindex="0"') || card.includes('tabIndex="0"')), chosen);
+    assert.deepEqual(await themeGroups(), [
+      { label: "Terminal theme", names: namesOf("light"), chosen: ["Tethra Light"], stops: ["Tethra Light"] },
+    ]);
   } finally {
     resetPref("terminalTheme");
+  }
+});
+
+test("while the system decides there is a theme to choose for each side", async () => {
+  setPref("followSystemTheme", true);
+  setPref("terminalThemeLight", "gruvbox-light");
+  try {
+    // Nothing says whether the system is light here, which counts as dark.
+    assert.deepEqual(await themeGroups(), [
+      { label: "Terminal theme while dark", names: namesOf("dark"), chosen: ["Tethra Dark"], stops: ["Tethra Dark"] },
+      { label: "Terminal theme while light", names: namesOf("light"), chosen: ["Gruvbox Light"], stops: ["Gruvbox Light"] },
+    ]);
+  } finally {
+    resetPref("followSystemTheme");
+    resetPref("terminalThemeLight");
   }
 });
 
 test("a stored theme that does not exist shows as the one that is used for it", async () => {
   setPref("terminalTheme", "no-such-theme");
   try {
-    const html = await render("appearance");
-    const chosen = (html.match(/<button[^>]*role="radio"[^>]*>/g) ?? []).filter((card) =>
-      card.includes('aria-checked="true"'),
-    );
-    const shipped = BUILT_IN_THEMES.find((def) => def.id === PREFS.terminalTheme.def);
-    assert.equal(chosen.length, 1);
-    assert.ok(chosen[0].includes(`aria-label="${shipped?.name}, `));
+    const [group] = await themeGroups();
+    assert.deepEqual(group.chosen, [BUILT_IN_THEMES.find((def) => def.id === PREFS.terminalTheme.def)?.name]);
   } finally {
     resetPref("terminalTheme");
   }

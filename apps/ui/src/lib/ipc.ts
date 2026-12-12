@@ -1,4 +1,4 @@
-import { getVersion } from "@tauri-apps/api/app";
+import { getVersion, setTheme } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -1196,6 +1196,21 @@ export type FontFamily = import("./generated/FontFamilyDto").FontFamilyDto;
  */
 export function listFixedWidthFonts(): Promise<FontFamily[]> {
   return invoke<FontFamily[]>("list_fixed_width_fonts");
+}
+
+/**
+ * Gives the frame, the buttons and the native menus of every window an
+ * appearance of the app's own, or, with null, the system's.
+ */
+export async function setAppAppearance(appearance: "light" | "dark" | null): Promise<void> {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  await setTheme(appearance);
+}
+
+/** The colour of this window behind the page, "#rrggbb". */
+export async function setWindowBackground(colour: string): Promise<void> {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  await getCurrentWindow().setBackgroundColor(colour);
 }
 // endregion: appearance
 

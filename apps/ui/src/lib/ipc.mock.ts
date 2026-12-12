@@ -2065,6 +2065,17 @@ export async function listFixedWidthFonts(): Promise<import("./ipc").FontFamily[
     { family: "PT Mono", weights: [400, 700], italic: false },
   ];
 }
+
+/** What the window frame was last given; undefined until it is. */
+export const mockWindowFrame: { appearance?: "light" | "dark" | null; background?: string } = {};
+
+export async function setAppAppearance(appearance: "light" | "dark" | null): Promise<void> {
+  mockWindowFrame.appearance = appearance;
+}
+
+export async function setWindowBackground(colour: string): Promise<void> {
+  mockWindowFrame.background = colour;
+}
 // endregion: appearance
 
 // region: metal

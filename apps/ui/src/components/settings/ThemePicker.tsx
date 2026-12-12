@@ -4,11 +4,12 @@ import { Check } from "lucide-react";
 import { useRef } from "react";
 
 import { cn } from "../../lib/cn";
-import { PREFS, setPref, usePref } from "../../lib/prefs";
+import { PREFS, usePref } from "../../lib/prefs";
 import { resolveTheme } from "../../terminal/theme/resolve";
 import { paletteOf } from "../../terminal/theme/palette";
 import { DEFAULT_INK, textColours } from "../../terminal/theme/textColours";
-import { currentTheme, listThemes, type TerminalThemeDef } from "../../terminal/theme";
+import { listThemes, setTheme, themePair, type TerminalThemeDef } from "../../terminal/theme";
+import { useAppearance } from "./AppearanceRow";
 import { PrefRow } from "./rows";
 
 const number = (hex: string): number => Number.parseInt(hex.slice(1), 16);
@@ -58,16 +59,15 @@ function Sample({ def }: { def: TerminalThemeDef }): React.JSX.Element {
   );
 }
 
+type Side = "light" | "dark";
+
 /**
- * One of several: the arrow keys move the choice, as in any group of radio
- * buttons, and Tab goes to the chosen one only.
+ * The themes of one side. One of several: the arrow keys move the choice, as in
+ * any group of radio buttons, and Tab goes to the chosen one only.
  */
-export function ThemePicker(): React.JSX.Element {
-  // Drawn again when the choice changes. Which theme that means is the
-  // terminal's to say: a stored name may have no theme.
-  usePref("terminalTheme");
-  const chosen = currentTheme().def.id;
-  const themes = listThemes();
+function ThemeCards({ side, label }: { side: Side; label: string }): React.JSX.Element {
+  const chosen = themePair()[side];
+  const themes = listThemes().filter((def) => def.appearance === side);
   const group = useRef<HTMLDivElement>(null);
 
   function move(event: React.KeyboardEvent): void {
@@ -84,54 +84,78 @@ export function ThemePicker(): React.JSX.Element {
     if (step === undefined) return;
     event.preventDefault();
     const next = (step + themes.length) % themes.length;
-    setPref("terminalTheme", themes[next].id);
+    setTheme(themes[next]);
     group.current?.querySelectorAll<HTMLElement>("[role=radio]")[next]?.focus();
   }
 
   return (
-    <PrefRow
-      row="appearance.theme"
-      title="Terminal theme"
-      detail="Colors the terminal, the prompt box and the command blocks. Open terminals change at once."
-      defaultLabel={themes.find((def) => def.id === PREFS.terminalTheme.def)?.name}
-      onReset={() => setPref("terminalTheme", PREFS.terminalTheme.def)}
-      below
+    <div
+      ref={group}
+      role="radiogroup"
+      aria-label={label}
+      onKeyDown={move}
+      className="grid w-full grid-cols-[repeat(auto-fill,minmax(min(100%,180px),1fr))] gap-3"
     >
-      <div
-        ref={group}
-        role="radiogroup"
-        aria-label="Terminal theme"
-        onKeyDown={move}
-        className="grid w-full grid-cols-[repeat(auto-fill,minmax(min(100%,180px),1fr))] gap-3"
-      >
-        {themes.map((def) => {
-          const on = def.id === chosen;
-          return (
-            <button
-              key={def.id}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              aria-label={`${def.name}, ${def.appearance}`}
-              tabIndex={on ? 0 : -1}
-              onClick={() => setPref("terminalTheme", def.id)}
-              className={cn(
-                "min-w-0 cursor-pointer rounded-panel border bg-surface text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
-                on ? "border-accent ring-1 ring-accent" : "border-line-strong hover:border-fg-subtle",
-              )}
-            >
-              <Sample def={def} />
-              <span className="flex items-center gap-2 border-t border-line px-2.5 py-1.5">
-                <span className="min-w-0 flex-1 truncate text-ui text-fg">{def.name}</span>
-                {on && <Check aria-hidden size={14} className="shrink-0 text-accent" />}
-                <span className="text-micro text-fg-muted">
-                  {def.appearance === "light" ? "Light" : "Dark"}
-                </span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </PrefRow>
+      {themes.map((def) => {
+        const on = def.id === chosen;
+        return (
+          <button
+            key={def.id}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            aria-label={def.name}
+            tabIndex={on ? 0 : -1}
+            onClick={() => setTheme(def)}
+            className={cn(
+              "min-w-0 cursor-pointer rounded-panel border bg-surface text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
+              on ? "border-accent ring-1 ring-accent" : "border-line-strong hover:border-fg-subtle",
+            )}
+          >
+            <Sample def={def} />
+            <span className="flex items-center gap-2 border-t border-line px-2.5 py-1.5">
+              <span className="min-w-0 flex-1 truncate text-ui text-fg">{def.name}</span>
+              {on && <Check aria-hidden size={14} className="shrink-0 text-accent" />}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The theme of the side the app is on, or of both while the system decides which. */
+export function ThemePicker(): React.JSX.Element {
+  const { mode, side } = useAppearance();
+  // Drawn again when the pair changes, also on the side that is not in use.
+  usePref("terminalThemeLight");
+  usePref("terminalThemeDark");
+  usePref("terminalTheme");
+  const sides: readonly Side[] = mode === "system" ? [side, side === "light" ? "dark" : "light"] : [side];
+  return (
+    <>
+      {sides.map((each) => {
+        const title = mode === "system" ? `Terminal theme while ${each}` : "Terminal theme";
+        const standard = PREFS[each === "light" ? "terminalThemeLight" : "terminalThemeDark"].def;
+        const shipped = listThemes().find((def) => def.id === standard);
+        return (
+          <PrefRow
+            key={each}
+            row={each === side ? "appearance.theme" : "appearance.themeOther"}
+            title={title}
+            detail={
+              each === side
+                ? "Colors the terminal, the prompt box and the command blocks. Open terminals change at once."
+                : `Waits until the system is ${each}.`
+            }
+            defaultLabel={shipped?.name}
+            onReset={() => shipped && setTheme(shipped)}
+            below
+          >
+            <ThemeCards side={each} label={title} />
+          </PrefRow>
+        );
+      })}
+    </>
   );
 }

@@ -66,6 +66,7 @@ import { applyTerminalPrefs } from "../terminal/registry";
 import { TERMINAL_CAPS } from "../terminal/capabilities";
 import { ContrastRow } from "./settings/ContrastRow";
 import { EngineRow } from "./settings/EngineRow";
+import { AppearanceRow } from "./settings/AppearanceRow";
 import { FontRows } from "./settings/FontRow";
 import {
   attachSettingsDialog,
@@ -543,6 +544,7 @@ function AppearanceSection({
 
   return (
     <div className="flex flex-col gap-4">
+      <AppearanceRow />
       <ThemePicker />
       <ContrastRow />
       <PrefRow
