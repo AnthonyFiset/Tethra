@@ -228,6 +228,17 @@ test("emoji, dictation and the accent menu", () => {
   assert.deepEqual([accent.field.value, accent.field.selectionStart], ["echo café", 9]);
 });
 
+test("a correction that was not made leaves nothing selected", () => {
+  const field = new Field();
+  const host = { insert() {}, replace() {}, erase() {}, paste() {}, undo() {}, accepts: () => true };
+  const surface = new EditorSurface(field as unknown as SurfaceArea, host);
+  surface.render("echo cafe", 9);
+  field.setSelectionRange(5, 9);
+  field.send("beforeinput", { inputType: "insertReplacementText", data: "café" });
+  assert.equal(surface.selection, null);
+  assert.equal(field.selectionStart, 9);
+});
+
 test("a drop goes in at the shell's caret, and the box's own text cannot be dragged", () => {
   const it = box();
   it.field.setSelectionRange(0, 4);

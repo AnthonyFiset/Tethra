@@ -222,7 +222,11 @@ export class EditorSurface {
     } else if (type === "insertLineBreak" || type === "insertParagraph") {
       // Only Enter itself runs a line.
     } else if (type.startsWith("insert")) {
-      if (text !== "") this.enter(range, text, type !== "insertReplacementText");
+      const correction = type === "insertReplacementText";
+      if (text !== "") this.enter(range, text, !correction);
+      // The system selected what it wanted to correct. Nobody chose that, and
+      // the next key must not take its place.
+      if (correction) this.deselect();
     } else if (type === "historyUndo") {
       this.host.undo();
     } else if (type.startsWith("delete") && type !== "deleteByDrag") {
