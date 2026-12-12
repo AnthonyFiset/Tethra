@@ -188,6 +188,8 @@ struct SystemFace {
     descriptor: CFRetained<CTFontDescriptor>,
     weight: u16,
     italic: bool,
+    /// Neither condensed nor expanded.
+    usual_width: bool,
 }
 
 /// Where each kind of character is looked for, in this order: in the font that
@@ -348,6 +350,11 @@ fn system_faces(name: &str) -> Option<Vec<SystemFace>> {
         })
         .filter_map(describe)
         .collect();
+    // A condensed face is not what the name of a family stands for, unless the
+    // family is condensed throughout.
+    if faces.iter().any(|face| face.usual_width) {
+        faces.retain(|face| face.usual_width);
+    }
     if faces.is_empty() && name.eq_ignore_ascii_case(SYSTEM_MONO) {
         faces = [300, 400, 500, 600, 700, 800]
             .map(|weight| {
@@ -356,6 +363,7 @@ fn system_faces(name: &str) -> Option<Vec<SystemFace>> {
                     descriptor: unsafe { as_ct_font(&font).font_descriptor() },
                     weight,
                     italic: false,
+                    usual_width: true,
                 }
             })
             .into();
@@ -367,6 +375,7 @@ fn system_faces(name: &str) -> Option<Vec<SystemFace>> {
                 descriptor,
                 weight: face.weight,
                 italic: true,
+                usual_width: true,
             })
         });
         let italics: Vec<_> = italics.collect();
@@ -375,8 +384,7 @@ fn system_faces(name: &str) -> Option<Vec<SystemFace>> {
     (!faces.is_empty()).then_some(faces)
 }
 
-/// The weight and the slant of a face. None for a condensed or expanded one,
-/// which is not what the name of the family stands for.
+/// The weight, the slant and the width of a face.
 fn describe(descriptor: CFRetained<CTFontDescriptor>) -> Option<SystemFace> {
     let traits = unsafe { descriptor.attribute(kCTFontTraitsAttribute) }?;
     let traits = traits.downcast::<CFDictionary>().ok()?;
@@ -386,14 +394,13 @@ fn describe(descriptor: CFRetained<CTFontDescriptor>) -> Option<SystemFace> {
     };
     let symbolic = number(unsafe { kCTFontSymbolicTrait })? as i64 as u32;
     let has = |wanted: CTFontSymbolicTraits| symbolic & wanted.0 != 0;
-    if has(CTFontSymbolicTraits::TraitCondensed) || has(CTFontSymbolicTraits::TraitExpanded) {
-        return None;
-    }
     let weight = number(unsafe { kCTFontWeightTrait }).unwrap_or(0.0);
     Some(SystemFace {
         descriptor,
         weight: css_weight(weight),
         italic: has(CTFontSymbolicTraits::TraitItalic),
+        usual_width: !has(CTFontSymbolicTraits::TraitCondensed)
+            && !has(CTFontSymbolicTraits::TraitExpanded),
     })
 }
 
@@ -520,7 +527,7 @@ fn descriptors(array: &CFArray) -> Vec<CFRetained<CTFontDescriptor>> {
 mod tests {
     use super::*;
     use objc2_core_foundation::CFAttributedString;
-    use objc2_core_text::{CTLine, CTRun, kCTFontAttributeName};
+    use objc2_core_text::{CTLine, CTRun, kCTFontAttributeName, kCTFontNameAttribute};
 
     fn request(family: &str) -> FontRequest {
         FontRequest {
@@ -643,6 +650,24 @@ mod tests {
         assert!(traits(&menlo.bold_italic).contains(both));
         let missing = FontSet::resolve(&request("No Such Mono"), 2.0);
         assert_eq!(set_in(&missing.regular, "A"), [BUNDLED]);
+    }
+
+    /// "Input Mono Condensed" is a family of its own and has no other width.
+    #[test]
+    fn a_family_that_is_condensed_throughout_is_found() {
+        let condensed = system_faces("DIN Condensed").expect("a font of macOS");
+        let font = unsafe {
+            CTFont::with_font_descriptor(&condensed[0].descriptor, 12.0, ptr::null()).family_name()
+        };
+        assert_eq!(font.to_string(), "DIN Condensed");
+        // One that has both is drawn in its usual width.
+        let both = system_faces("Helvetica Neue").expect("a font of macOS");
+        for face in &both {
+            let name = unsafe { face.descriptor.attribute(kCTFontNameAttribute) };
+            let name = name.and_then(|name| name.downcast::<CFString>().ok());
+            let name = name.expect("a name").to_string();
+            assert!(!name.contains("Condensed"), "{name}");
+        }
     }
 
     #[test]
