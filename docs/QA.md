@@ -592,3 +592,32 @@ What a block's buttons do, in each of those sessions:
 - Three lines pasted as one command, then Re-run: nothing runs. Every line can
   be read or copied before any of it reaches the shell.
 - **Input at the prompt,** once per release on a Mac with a real keyboard: turn on Japanese (Romaji), type `echo nihon`, Space, Enter, Enter: the first Enter only accepts 日本, the second runs the line. With ABC Extended and Option as "types characters", Option+E then E gives one é. Hold J in vim: the cursor goes on moving. With `defaults write app.tethra.desktop ApplePressAndHoldEnabled -bool true` and the app started again, hold E at the prompt and choose an accent: it replaces the e. Choose an emoji with Control+Command+Space. Dictate a sentence. In each case the box and the terminal show the same line, and nothing runs before Enter.
+
+### What only a person can check
+
+No script here has these: they need a real keyboard and pointer, real sleep, a
+slow host or somebody's own set-up. Half an hour, before a release.
+
+1. **Your own prompt and plugins**, in a local tab and on a host: headers stand
+   on the line that was typed, and the other rows of the prompt stay readable
+   (powerlevel10k, starship, a transient prompt). Tab with fzf-tab or
+   zsh-autocomplete and Ctrl+R with fzf or atuin are still the plugin's own.
+2. **Sleep.** Run `vim` in one host tab and an agent in another, close the lid
+   for five minutes, unlock: the same programs go on and no output is missing.
+   Once with each engine (Settings, Terminal).
+3. **Quit and open again**, with a half-typed command in a tab of a slow host.
+4. **The menus**, with the pointer and with the keys they name: Copy and Paste
+   with a command chosen (⌘↑), Find with one chosen, Reopen Closed Tab, Open
+   Link, the list of commands (⌘R).
+5. **The pointer.** Drag files from Finder into a terminal, the edge of the
+   window over a tmux tab, and the line between two panes. Press and leave a
+   few buttons.
+6. **A long build in a minimized window**: nothing is missing afterwards.
+7. **Looks**, dark and light, on a Retina and on an ordinary display, with a
+   font of your own, and with "Match system" while macOS changes over. Then the
+   same screen in the native engine.
+8. **VoiceOver**: the list of commands, the rows of a completion, a notice, the
+   question before a paste.
+9. **An agent in a tmux tab** for an hour, with emoji in its output.
+10. **Windows and Linux.** The Mac builds and tests their code paths as far as
+    it can; a real build on each has to run the app once.

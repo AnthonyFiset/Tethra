@@ -2,12 +2,13 @@
 
 _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT.md`](PROJECT.md) if needed._
 
-**As of:** 2026-12-09  
+**As of:** 2026-12-12  
 **Repo:** https://github.com/AnthonyFiset/Tethra (public)  
 **Branch / commit:** `main` (v0.5.1 pending merge: native Metal terminal + terminal fixes)  
 **Latest tag:** `v0.5.0` (shipped 2026-08-31)  
 **Latest release:** v0.5.1 (2026-12-08) — pending tag after PR #5 merge  
-**Current task:** [`NEXT.md`](NEXT.md) — See candidate next tasks  
+**In work:** branch `claude/terminal-warp-parity`, the terminal overhaul. Not merged, not released.  
+**Current task:** [`NEXT.md`](NEXT.md) — look at that branch on a Mac, then merge it  
 **Status / plan:** [`ROADMAP.md`](ROADMAP.md) — **only** place milestone status lives
 
 > **v0.5.0 hard-won terminal facts** (don't relearn these):
@@ -42,8 +43,7 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 >   load ever paints. Don't retry; `shouldTryWebgl()` blocks it on purpose.
 > - FitAddon subtracts padding only from the `.xterm` element — terminal
 >   padding lives in CSS on `.xterm`, never on the host div (clips rows).
-> - tmux attach replays junk into scrollback under full-screen agents;
->   `scheduleAttachSweep` (registry.ts) wipes it once post-attach.
+> - xterm's hidden `.xterm-helper-textarea` is not a form field: the menu's Copy and Paste have to reach the terminal.
 
 > **v0.5.1 terminal engine (Dec 2026 — shipped as PR #5):**
 > - New `crates/terminal-metal`: macOS-only Metal GPU + CoreText + AppKit engine
@@ -59,6 +59,42 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 > - **Removed v0.5 fixes:** post-attach scrollback sweep, ED2 rewrite, scrollOnEraseInDisplay
 >   change, project tmux alternate-screen disable.
 > - **Verified on real macOS hardware** (MacBook Pro): copy/paste, shortcuts, rendering OK.
+
+> **The terminal after v0.5.1 (branch `claude/terminal-warp-parity`): how it works now**
+>
+> - **The shell says what runs, nobody reads it off the screen.** The hooks in `crates/core/src/terminal/hooks/`
+>   (zsh, bash) write OSC 133 marks with the command's text, its exit status, the directory and the branch. Each
+>   mark ends in a key that only that shell and the app know (`mark_key.rs`); a mark without it counts for nothing.
+>   A session without a key (an old tmux session, a foreign shell, a nested one) has **no** headers, no command text
+>   and no Re-run. That is on purpose: never guess a command from the rows again.
+> - The key and the token beside it never reach JavaScript, an event, the native engine or a program's environment
+>   (`key_cutter.rs` takes the key out of the output). `shell_line.rs` is the one place that types the token, and
+>   only while the shell's line editor reads.
+> - `apps/ui/src/lib/shellMarks.ts` is the same parser for replays and the native engine. `mark-parity` in
+>   `scripts/ci-check.sh` keeps both the same.
+> - **Blocks** (`terminal/blocks.ts`, `blockModel.ts`, `blockStore.ts`, `blockOverlay.ts`): a block begins at the
+>   first row of its prompt. Only the row with the typed line is covered by a header; the rows of the prompt above
+>   it stay readable. Where the app cannot tell which rows a command has (tmux redrew the pane), it draws no header.
+> - **The prompt box** (`terminal/input/`) shows the shell's line and cursor; the shell stays the owner of both.
+>   `sessionLine.ts` is the model, `editorSurface.ts` the text field, `caretLayer.ts` what is drawn. What is typed
+>   goes through one lane (`terminal/inputLane.ts`) in order, pastes and drops included (`terminal/paste.ts`).
+> - **Directory and branch** come from one place, `terminal/sessionPlace.ts`. `~` stands for the home of the
+>   session's own account and no other.
+> - **Tabs** (`sessions/`): `tabState.ts` is the reducer, `reconnect.ts` puts a lost connection back into its tab,
+>   `closeDecision.ts` says what closing one does. A clean end of the shell closes the tab, whatever its status.
+> - **Output is never thrown away.** The pump (`output_pump.rs`, `output_pump/flow.rs`) waits for the page, and the
+>   page says how far it is (`terminal/outputFlow.ts`).
+> - **The lock**: `Vault::locked_itself()` tells the app at once. Everything that reaches a host asks
+>   `SessionManager::is_locked()`; a new menu command is refused while locked until `vault/lockedCommands.ts` has it.
+> - **tmux** is an invisible keeper: prefix off, settings in `TMUX_SERVER_OPTIONS` (copied to `projects/tmuxConf.ts`,
+>   a test compares them). Two clients of different sizes on one tmux session make tmux redraw instead of scroll,
+>   for both: lines never reach the scrollback.
+> - Real shells, a real sshd and tmux are tested without Docker: `scripts/qa-rig.sh`, `scripts/host-rig.sh`. The
+>   real app is tested with `scripts/app-qa.mjs` in an invisible copy with a vault and a home of its own.
+> - **Completion** in zsh 5.9 and later: Tab asks the shell (`completeLine`, `input/completion.ts`), the shell answers with
+>   its own candidates, and the shell puts the chosen one on the line. Everywhere else Tab is the shell's own.
+> - Recorded sessions (`apps/ui/tests/replay/`, `scripts/replay.mjs`) are the fastest way to see a header in the
+>   wrong place. After a change of a hook: `node scripts/replay.mjs capture --all`, then look at the difference.
 
 ---
 
@@ -110,8 +146,12 @@ Closing a tab, by its ×, ⌘W or the menu (`apps/ui/src/sessions/closeDecision.
 | Concern | Files |
 |---|---|
 | Terminal create / onData / theme / scroll filter | `apps/ui/src/terminal/registry.ts`, `syncFilter.ts` |
-| **Insert / paste into PTY** | `apps/ui/src/terminal/inject.ts` — `injectShellText`, `armShellInjectGate` |
-| OSC 133 block UI / Rerun | `apps/ui/src/terminal/blocks.ts` |
+| Everything that is typed, in order | `apps/ui/src/terminal/inputLane.ts`, `apps/tauri/src-tauri/src/pty_input.rs` |
+| **Paste and drop into PTY** | `apps/ui/src/terminal/paste.ts` (cleans, asks), `crates/terminal-metal/src/paste.rs` |
+| **Insert into PTY** | `apps/ui/src/terminal/inject.ts` — `injectShellText`, `armShellInjectGate` |
+| The prompt box | `apps/ui/src/components/PromptPanel.tsx`, `apps/ui/src/terminal/input/` |
+| Shell marks, command blocks, Re-run | `crates/core/src/terminal/hooks/`, `shell_marks.rs`; `apps/ui/src/terminal/blocks.ts`, `blockModel.ts` |
+| A lost connection, closing a tab, the lock | `apps/ui/src/sessions/reconnect.ts`, `closeDecision.ts`, `lockState.ts` |
 | Project scrollback | `apps/ui/src/terminal/scrollback.ts` |
 | Tools / Assist insert | `ToolsHintDialog.tsx`, `AssistBar.tsx` → App |
 | Clipboard / menus | `apps/ui/src/lib/ipc.ts`; `TerminalView.tsx`; `webview_chrome.rs`; `app_menu.rs` |
@@ -149,6 +189,8 @@ cd apps/tauri/src-tauri && npx --prefix ../../ui tauri dev
 **Full setup (Windows, Linux, iOS/Android status):** [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 **After any `inject.ts` / `registry.ts` onData change:**
+
+`scripts/qa-rig.sh` (real sshd, tmux, zsh and bash) and `node scripts/app-qa.mjs` (the real app) cover the first three.
 
 1. Type a command → **Enter runs it**
 2. Paste (⌘V **and** right-click) → terminal stays focused → **one Enter** runs

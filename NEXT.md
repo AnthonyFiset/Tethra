@@ -12,6 +12,12 @@
 
 ---
 
+## First: the terminal branch
+
+`claude/terminal-warp-parity` holds the terminal overhaul (what changed: `CHANGELOG.md`, "Unreleased"; how it works:
+`HANDOFF.md`). It is checked by machine only. Before it is merged somebody works in it on a Mac for a day, with their own
+shell prompt and hosts, and goes through "What only a person can check" in `docs/QA.md` (section 3).
+
 ## Candidate next tasks (PR-sized, in priority order)
 
 > The WebdriverIO real-app harness brief from Aug 31 was never started. It
@@ -19,8 +25,6 @@
 > Phase 2 hosted multi-user sync on PostgreSQL plus the accounts API waits on
 > an owner decision about per-vault namespacing and enrollment. **The server
 > must never see plaintext vault data.**
-
-## Candidate next tasks (PR-sized, in priority order)
 
 ### (a) Move sync-server SessionStore and AuthRateLimiter to Redis
 
