@@ -265,7 +265,8 @@ export const WIPE_SCREEN = "printf '\\033[2J\\033[3J\\033[H'";
  * not move the cursor, erase, or leave the alternate screen, because that
  * shell may have no hooks and nothing knows what is on the screen around the
  * cursor at that moment. The list is the one the shell hooks send at a
- * prompt (crates/core/src/terminal/shell_integration.rs).
+ * prompt (crates/core/src/terminal/hooks), but for bracketed paste, which a
+ * line editor sets as it wants it: every typed byte counts (`typedLines`).
  */
 export const RESET_AFTER_TUI =
   "printf '\\033[0m\\033[?25h\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?1015l\\033[?1004l\\033[>4m\\033[<u\\033[?2026l'";

@@ -236,9 +236,14 @@ function record(files) {
   mkdirSync(rawDir, { recursive: true });
   mkdirSync(jobDir, { recursive: true });
 
-  const scripts = {
-    zsh: coreExample("dump_shell_integration", ["zsh"]),
-    bash: coreExample("dump_shell_integration", ["bash"]),
+  // capture.py puts the directory of a recording's start-up files in the
+  // place of this word.
+  const startUpDir = "@START_UP@";
+  const local = {
+    zsh: JSON.parse(coreExample("dump_shell_integration", ["local-zsh", startUpDir])),
+    bash: JSON.parse(coreExample("dump_shell_integration", ["local-bash", startUpDir])),
+  };
+  const wrappers = {
     ssh: coreExample("dump_shell_integration", ["ssh-default"]),
     tmux: coreExample("dump_shell_integration", ["ssh-persistent", "replay"]),
   };
@@ -267,11 +272,8 @@ function record(files) {
         env: scenario.env ?? {},
         fixtureDir: path.join(FIXTURE_DIR, scenario.fixture),
         rigDir,
-        scripts: {
-          zsh: scripts.zsh,
-          bash: scripts.bash,
-          wrapper: scenario.via === "tmux" ? scripts.tmux : scripts.ssh,
-        },
+        local: local[scenario.shell],
+        wrapper: scenario.via === "tmux" ? wrappers.tmux : wrappers.ssh,
         tmux: { tmpdir: tmuxTmp, socket: process.env.TETHRA_REPLAY_TMUX_SOCKET || "tethra-replay" },
         markKeyEnv: TEST_MARK_KEY + TEST_OP_TOKEN,
         startup: { until: PROMPT_READY, quiet: 300, max: 15000 },

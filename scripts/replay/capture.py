@@ -219,38 +219,19 @@ def prepare_rig(job):
     return home, tmp
 
 
-def local_zsh(job, tmp, home):
-    """zsh as the app starts a local terminal: a ZDOTDIR of its own that loads
-    the hooks, then the user's files."""
-    zdot = os.path.join(tmp, "tethra-shell-integration", "zdot")
-    hooks = os.path.join(zdot, ".tethra_si")
-    write_file(hooks, job["scripts"]["zsh"])
-    profile = ""
-    for name in (".zprofile", ".zlogin"):
-        path = os.path.join(home, name)
-        if os.path.isfile(path):
-            profile += "[ -f '%s' ] && source '%s'\n" % (path, path)
-    write_file(os.path.join(zdot, ".zprofile"), profile)
-    rc = "source '%s'\n" % hooks
-    user_rc = os.path.join(home, ".zshrc")
-    if os.path.isfile(user_rc):
-        rc += "[ -f '%s' ] && source '%s'\n" % (user_rc, user_rc)
-    write_file(os.path.join(zdot, ".zshrc"), rc)
-    return ["/bin/zsh", "-l", "-i"], {"ZDOTDIR": zdot}
+def local_shell(job, shell_path, tmp):
+    """The shell as the app starts one for a local terminal, by the plan of the
+    app's own core."""
+    plan = job["local"]
+    start_up = os.path.join(tmp, "start-up")
+    for name, content in plan["files"]:
+        write_file(os.path.join(start_up, name), content, 0o600)
 
+    def placed(text):
+        return text.replace("@START_UP@", start_up)
 
-def local_bash(job, tmp, home):
-    """bash as the app starts a local terminal: an rc file that holds the
-    hooks, loads the user's files and then installs the hooks."""
-    rcfile = os.path.join(tmp, "tethra-shell-integration", "bashrc")
-    body = job["scripts"]["bash"] + "\n"
-    for name in (".bash_profile", ".profile", ".bashrc"):
-        path = os.path.join(home, name)
-        if os.path.isfile(path):
-            body += "[ -f '%s' ] && . '%s'\n" % (path, path)
-    body += "type __tethra_hook >/dev/null 2>&1 && __tethra_hook\n"
-    write_file(rcfile, body)
-    return ["/bin/bash", "--rcfile", rcfile, "-i"], {}
+    argv = [shell_path] + [placed(arg) for arg in plan["args"]]
+    return argv, {name: placed(value) for name, value in plan["env"]}
 
 
 TMUX_SHIM = """#!/bin/sh
@@ -313,7 +294,7 @@ def tmux_rig(job, rig):
             raise CaptureError("a tmux server already uses %s" % socket_path)
         # A server that was stopped leaves its socket file behind.
         os.unlink(socket_path)
-    if re.search(r"tmux\s+-S\b", job["scripts"]["wrapper"]):
+    if re.search(r"tmux\s+-S\b", job["wrapper"]):
         raise CaptureError("the wrapper names a socket path; the rig cannot redirect it")
     shim = os.path.join(rig, "bin", "tmux")
     write_file(shim, TMUX_SHIM % (real, socket_name), 0o755)
@@ -460,11 +441,11 @@ def record(job):
     tmux = None
     if via == "direct":
         env["COLORTERM"] = "truecolor"
-        argv, extra = (local_zsh if shell == "zsh" else local_bash)(job, tmp, home)
+        argv, extra = local_shell(job, shell_path, tmp)
         env.update(extra)
     elif via in ("ssh", "tmux"):
         # An SSH server hands the command to the user's shell with -c.
-        argv = [shell_path, "-c", job["scripts"]["wrapper"]]
+        argv = [shell_path, "-c", job["wrapper"]]
         if via == "tmux":
             tmux = tmux_rig(job, rig)
             env["TMUX_TMPDIR"] = tmux["tmpdir"]
