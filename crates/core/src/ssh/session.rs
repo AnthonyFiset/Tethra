@@ -965,7 +965,9 @@ mod tests {
             assert!(asked.elapsed() < LIMIT, "the server saw no command");
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
-        assert!(wrapper.contains("new-session -A -s 'tethra-ab12cd34'"));
+        // In the form a command travels in: see `stage0_encode`.
+        let script = wrapper.replace("' '", "");
+        assert!(script.contains(r"new-session -A -s \047tethra-ab12cd34\047"));
 
         let plain = open(&manager, host_id, None).await;
         assert_eq!(plain.handle.mux_session(), None);
