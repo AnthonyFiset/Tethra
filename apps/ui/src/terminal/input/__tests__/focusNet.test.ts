@@ -36,7 +36,7 @@ installFocusNet();
 let ws: Workspace;
 let cleanups: Array<() => void> = [];
 
-beforeEach(() => {
+beforeEach(async () => {
   page.clear();
   const more = page.body.add("header").add("button", { "aria-label": "More actions" });
   const column = page.body.add("main");
@@ -81,7 +81,11 @@ beforeEach(() => {
       return active.getAttribute("aria-label") ?? active.tagName;
     },
   };
+  // The module outlives a test. What the last one left behind, a dialog that
+  // had focus, ends with the first focus outside it and the frame after that.
+  more.focus();
   editor.focus();
+  await page.frame();
 });
 
 afterEach(() => {
@@ -89,15 +93,20 @@ afterEach(() => {
   cleanups = [];
 });
 
-/** A menu the way Radix builds one: it takes focus, and gives it to `opener` when it closes. */
-async function openMenu(opener: StandInElement): Promise<{ close(): Promise<void> }> {
+/**
+ * A menu the way Radix builds one: it takes focus, and gives it to `opener`
+ * when it closes, or to what the chosen item opened.
+ */
+async function openMenu(
+  opener: StandInElement,
+): Promise<{ close(opened?: StandInElement): Promise<void> }> {
   const menu = page.body.add("div", { role: "menu", tabindex: "-1", "aria-label": "menu" });
   menu.focus();
   return {
-    async close() {
+    async close(opened = opener) {
       menu.remove();
       await new Promise((resolve) => setTimeout(resolve, 0));
-      opener.focus();
+      opened.focus();
       await page.frame();
     },
   };
@@ -128,13 +137,20 @@ test("a menu item that opens a dialog leaves the keyboard in the dialog", async 
   const menu = await openMenu(ws.more);
   const dialog = page.body.add("div", { role: "dialog" });
   const field = dialog.add("input", { "aria-label": "field" });
-  // Radix keeps focus in the dialog when the menu's button asks for it.
-  const closed = menu.close();
-  field.focus();
-  await closed;
+  // The menu hands focus to its button before the dialog takes it.
+  await menu.close();
+  assert.equal(ws.focus(), "More actions");
   field.focus();
   await page.frame();
   assert.equal(ws.focus(), "field");
+});
+
+test("a menu item that opens a bar leaves the keyboard in the bar's field", async () => {
+  const menu = await openMenu(ws.more);
+  const field = ws.column.add("div").add("input", { "aria-label": "bar" });
+  // The field asks for focus as the menu closes, in place of the menu's button.
+  await menu.close(field);
+  assert.equal(ws.focus(), "bar");
 });
 
 /** A bar with a field and a button: Find inside the terminal's area, Assist above the panes. */
@@ -219,6 +235,15 @@ test("the palette opened from a bar gives the keyboard back to the bar", async (
   page.key("keydown", "Escape");
   palette.remove();
   page.key("keyup", "Escape");
+  assert.equal(ws.focus(), "bar");
+});
+
+test("a click in the palette does not take the keyboard from the bar behind it", async () => {
+  ws.running = true;
+  openBar(ws.surface);
+  const palette = page.body.add("div", { role: "dialog" });
+  palette.add("input", { "aria-label": "palette" }).focus();
+  await page.click(palette.add("div"), () => palette.remove());
   assert.equal(ws.focus(), "bar");
 });
 
@@ -337,6 +362,12 @@ test("a button that is pressed with the keyboard keeps it", async () => {
     button.focus();
     await page.pressFocused(" ");
     await page.pressFocused("Enter");
+    assert.equal(ws.focus(), "bar button", engine);
+    // So does one that is pressed after the pointer was let go elsewhere.
+    ws.editor.focus();
+    page.pointerDown(ws.surface);
+    button.focus();
+    await page.pressFocused(" ");
     assert.equal(ws.focus(), "bar button", engine);
     bar.remove();
   }

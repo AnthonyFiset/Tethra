@@ -248,9 +248,14 @@ export class StandInPage {
     return event;
   }
 
+  /** Presses the pointer on an element. Outside the window nobody hears it let go. */
+  pointerDown(target: StandInElement): void {
+    this.#window.send("pointerdown", this.#event("pointerdown", target));
+  }
+
   /** Presses and releases the pointer on an element, then waits for the next frame. */
   async click(target: StandInElement, onClick?: () => void): Promise<void> {
-    this.#window.send("pointerdown", this.#event("pointerdown", target));
+    this.pointerDown(target);
     let takes: StandInElement | null = target;
     while (takes && !(takes.focusable && (takes.tagName !== "BUTTON" || this.engine === "chromium"))) {
       takes = takes.parentElement;

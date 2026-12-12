@@ -251,6 +251,9 @@ test("a hostile row cannot stall the check", () => {
     assert.equal(typeof isSecretPrompt(`password ${filler.repeat(4000)} x`), "boolean");
     assert.equal(typeof isSecretPrompt(`password ${filler.repeat(4000)}:`), "boolean");
   }
+  // Only the end of a row is read. Blanks that do not end the row would cost
+  // the square of their number otherwise.
+  assert.equal(isSecretPrompt(`password${" ".repeat(100_000)}x`), false);
   assert.ok(Date.now() - started < 1000, "each check is linear in the row length");
 });
 
