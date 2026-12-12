@@ -9,6 +9,7 @@ import { PasteConfirmDialog } from "../PasteConfirmDialog";
 import { TerminalView } from "../TerminalView";
 import { disposeNativeMetalSession, registerNativeMetalSession } from "../nativeMetal";
 import { pushNotice } from "../notices";
+import { askBeforeWriting, cancelPasteQuestion } from "../paste";
 import { createTerminal, disposeTerminal } from "../registry";
 
 const callbacks = { onInput: () => undefined, onResize: () => undefined };
@@ -91,15 +92,40 @@ function elementsIn(node: ReactNode): AnyElement[] {
 }
 
 test("the question about a paste stands beside the surface, so a click in it is not one on the terminal", (t) => {
-  const all = elementsIn(
-    tree(TerminalView, { sessionId: xtermSession(t), active: true, color: "transparent" }),
-  );
-  const surface = all.find((element) => "data-terminal-surface" in element.props);
-  assert.ok(surface?.props.onContextMenu, "the surface opens the terminal's menu");
+  const view = { active: true, color: "transparent" };
+  for (const visible of [true, false]) {
+    const all = elementsIn(tree(TerminalView, { sessionId: xtermSession(t), ...view, visible }));
+    const surface = all.find((element) => "data-terminal-surface" in element.props);
+    assert.ok(surface?.props.onContextMenu, "the surface opens the terminal's menu");
 
-  // React hands what happens in a dialog to the elements that hold it in the
-  // tree, wherever on the page the dialog is drawn.
-  const questions = all.filter((element) => element.type === PasteConfirmDialog);
-  assert.equal(questions.length, 1);
-  assert.ok(!elementsIn(surface).includes(questions[0]), "the surface does not hold the question");
+    // React hands what happens in a dialog to the elements that hold it in
+    // the tree, wherever on the page the dialog is drawn.
+    const questions = all.filter((element) => element.type === PasteConfirmDialog);
+    assert.equal(questions.length, 1);
+    assert.ok(!elementsIn(surface).includes(questions[0]), "the surface does not hold the question");
+    assert.equal(questions[0].props.visible, visible, "and the question knows whether its terminal is on screen");
+  }
+});
+
+test("a question is drawn only while the terminal it is about is on screen", async (t) => {
+  const sessionId = xtermSession(t);
+  const answer = askBeforeWriting(sessionId, {
+    kind: "paste",
+    reasons: ["multiline"],
+    receiver: "lines",
+    lines: 2,
+    removed: 0,
+    bytes: 7,
+    lastLineWaits: true,
+    changed: false,
+    text: "one\ntwo",
+    canStopAsking: true,
+  });
+  // A yes given over another session's terminal would run the lines in this one.
+  assert.equal(tree(PasteConfirmDialog, { sessionId, visible: false }), null);
+  assert.ok(isValidElement(tree(PasteConfirmDialog, { sessionId, visible: true })));
+
+  cancelPasteQuestion(sessionId);
+  assert.deepEqual(await answer, { go: false });
+  assert.equal(tree(PasteConfirmDialog, { sessionId, visible: true }), null);
 });

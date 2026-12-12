@@ -59,12 +59,30 @@ export function usePendingPaste(sessionId: string): PasteQuestion | undefined {
   return useSyncExternalStore(subscribePasteQuestions, read, read);
 }
 
-/** Asks a session's question, when it has one. Draws nothing otherwise. */
-export function PasteConfirmDialog({ sessionId }: { sessionId: string }): React.JSX.Element | null {
+interface PasteConfirmDialogProps {
+  sessionId: string;
+  /** Whether the session's terminal is on screen. */
+  visible: boolean;
+}
+
+/**
+ * Asks a session's question, when it has one and its terminal is on screen.
+ * Draws nothing otherwise.
+ */
+export function PasteConfirmDialog({
+  sessionId,
+  visible,
+}: PasteConfirmDialogProps): React.JSX.Element | null {
   const question = usePendingPaste(sessionId);
-  // Once this view is gone nobody can answer, so the answer is no.
+  const onScreen = useRef(visible);
+  onScreen.current = visible;
+  // The user agrees to a text for the terminal they are looking at. Once that
+  // is another one, the home screen, or this view is gone, the answer is no.
+  useEffect(() => {
+    if (question && !visible) cancelPasteQuestion(sessionId);
+  }, [question, visible, sessionId]);
   useEffect(() => () => cancelPasteQuestion(sessionId), [sessionId]);
-  return question ? <QuestionDialog question={question} /> : null;
+  return question && visible ? <QuestionDialog question={question} onScreen={onScreen} /> : null;
 }
 
 /** What the user has opened or ticked in one question. */
@@ -80,7 +98,13 @@ function nothingOpened(id: number): Opened {
   return { id, all: false, lines: new Set(), stopAsking: false };
 }
 
-function QuestionDialog({ question }: { question: PasteQuestion }): React.JSX.Element {
+interface QuestionDialogProps {
+  question: PasteQuestion;
+  /** Whether the session's terminal is on screen, also after this dialog is gone. */
+  onScreen: RefObject<boolean>;
+}
+
+function QuestionDialog({ question, onScreen }: QuestionDialogProps): React.JSX.Element {
   const { sessionId, id, text } = question;
   const copy = pasteQuestionCopy(question);
   const [stored, setOpened] = useState(() => nothingOpened(id));
@@ -90,7 +114,9 @@ function QuestionDialog({ question }: { question: PasteQuestion }): React.JSX.El
 
   // The keyboard goes back to where it was when the question appeared. That
   // may be gone by now, a menu or a panel that closed as the question came
-  // up; then the terminal takes it, or the next key would go nowhere.
+  // up; then the terminal takes it, or the next key would go nowhere. A
+  // terminal that has left the screen takes nothing back: what is typed next
+  // is for what took its place.
   const [returnTo] = useState(() =>
     typeof document === "undefined" ? null : document.activeElement,
   );
@@ -102,7 +128,7 @@ function QuestionDialog({ question }: { question: PasteQuestion }): React.JSX.El
       // After the dialog has let go of the keyboard. A development build
       // mounts twice; then the dialog is still up and keeps the keyboard.
       window.setTimeout(() => {
-        if (shown.current) return;
+        if (shown.current || !onScreen.current) return;
         if (returnTo instanceof HTMLElement && returnTo !== document.body && returnTo.isConnected) {
           returnTo.focus({ preventScroll: true });
         } else if (document.activeElement === document.body) {
@@ -110,7 +136,7 @@ function QuestionDialog({ question }: { question: PasteQuestion }): React.JSX.El
         }
       }, 0);
     };
-  }, [returnTo, sessionId]);
+  }, [returnTo, sessionId, onScreen]);
 
   const cancel = (): void => answerPasteQuestion(sessionId, id, { go: false });
   const confirm = (): void => {
