@@ -560,6 +560,26 @@ test("a cursor that goes into a line it stood at the end of leaves the line as i
   assert.deepEqual(third.enter().names, ["als"]);
 });
 
+test("a line that is drawn again piece by piece is the same line, with the cursor inside it", () => {
+  for (const piece of ["", "ls -l", "a /srv", "ls -la /srv"]) {
+    const box = new Box();
+    box.type("ls -la /srv").shows("ls -la /srv");
+    box.key(WORD_LEFT).shows("ls -la /srv", "/srv").wait(3000);
+    box.shows(piece).wait(1000).shows("ls -la /srv", "/srv");
+    assert.deepEqual([box.line.shown, box.line.reachable], [{ text: "ls -la /srv", caret: 7 }, true], piece);
+    assert.deepEqual(box.enter().names, ["ls -la /srv"], piece);
+  }
+  // What a key has deleted is not the line any more, when the shell suggests it.
+  const box = new Box("ls -la").key(CTRL_U).shows("").wait(3000).type("l");
+  box.shows("ls -la", "s -la");
+  assert.deepEqual([box.text, box.line.suggestion], ["l", "s -la"]);
+  // Nor is a line of the prompt before.
+  const next = new Box("ls -la").enter().shows("ls -la");
+  next.starts();
+  next.ends().shows("").wait(3000).shows("ls -la", "ls -la");
+  assert.equal(next.line.empty, true);
+});
+
 test("a search names nothing: its line is not the command", () => {
   const bash = new Box().key(CTRL_R).type("fix").shows("(reverse-i-search)`fix': echo fixed", "echo fixed");
   assert.deepEqual(bash.wait(5000).enter().names, []);

@@ -218,6 +218,8 @@ export class PromptLine {
   private seen: LineAt = EMPTY_LINE;
   /** What the shell suggests behind the line, as it was shown last. */
   private suggested = "";
+  /** The line as it was when all of it was in view and known to be the user's. */
+  private whole = "";
   private readable = false;
   /** What the line becomes with each key that is on its way, in order. */
   private guesses: Guess[] = [];
@@ -377,6 +379,12 @@ export class PromptLine {
     }
 
     const full = { text: line, caret: inFrontOf(line, behind).length };
+    const untouched = this.guesses.length === 0 && !this.awaits(UNANSWERED_MS);
+    // The shell draws a line anew when the terminal's width changes, and the
+    // cursor is seen at the end of what is there so far. Then it goes back
+    // into the line.
+    const plain = line.slice(0, line.length - faint);
+    if (untouched && full.caret < plain.length && plain === this.whole) this.moved = true;
     const suggested = this.suggestedIn(full, faint);
     const now = { text: line.slice(0, line.length - suggested.length), caret: full.caret };
     // With a suggestion behind it, the end of the line is in plain sight.
@@ -393,6 +401,7 @@ export class PromptLine {
         this.seen = { text: last.text, caret: last.caret };
         this.guesses = [];
       }
+      this.remember(untouched);
       this.giveUpOnGuesses(wrote);
       this.settle();
       return;
@@ -427,6 +436,7 @@ export class PromptLine {
     // row anew and puts the cursor back afterwards.
     const { text, caret } = this.seen;
     if (text === was && stood === was.length && caret < stood) this.moved = true;
+    this.remember(untouched);
     this.contradicted = null;
     this.settle();
   }
@@ -718,6 +728,16 @@ export class PromptLine {
     if (this.awaited > 0) this.awaited -= 1;
   }
 
+  /**
+   * Keeps the line for `read`. `untouched`: no key was on its way. Something
+   * else that shows up then is what has been drawn of the line so far.
+   */
+  private remember(untouched: boolean): void {
+    if (untouched && this.whole !== "") return;
+    const { text } = this.seen;
+    this.whole = this.moved || this.seen.caret === text.length ? text : "";
+  }
+
   /** The terminal shows the line, and nothing is on its way that could change it. */
   private settle(): void {
     if (this.guesses.length > 0 || this.awaits(UNANSWERED_MS)) return;
@@ -743,6 +763,7 @@ export class PromptLine {
     this.continued = false;
     this.named = false;
     this.nextName = "";
+    this.whole = "";
     this.unechoed = 0;
     this.misses = 0;
   }
