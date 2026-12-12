@@ -288,10 +288,17 @@ def tmux_rig(job, rig):
     tmpdir = conf.get("tmpdir")
     if not tmpdir:
         raise CaptureError("the job names no private tmux directory")
-    os.makedirs(tmpdir, exist_ok=True)
-    os.chmod(tmpdir, 0o700)
     socket_dir = os.path.join(tmpdir, "tmux-%d" % os.getuid())
     socket_path = os.path.join(socket_dir, socket_name)
+    # What is found here when the recording ends is stopped (see stop_tmux), so
+    # this has to be a directory in which nobody else keeps a server.
+    if os.path.realpath(tmpdir) == os.path.realpath("/tmp"):
+        raise CaptureError("%s is where every tmux keeps its socket; the recording needs a directory of its own" % tmpdir)
+    for name in FORBIDDEN_SOCKETS:
+        if os.path.lexists(os.path.join(socket_dir, name)):
+            raise CaptureError("%s holds a tmux socket named %r; the recording needs a directory of its own" % (socket_dir, name))
+    os.makedirs(tmpdir, exist_ok=True)
+    os.chmod(tmpdir, 0o700)
     if len(socket_path.encode()) >= SOCKET_PATH_LIMIT:
         raise CaptureError(
             "tmux socket path is %d bytes, the limit is %d: %s"
@@ -529,6 +536,9 @@ def main(argv):
         return 2
     with open(argv[1], encoding="utf-8") as handle:
         job = json.load(handle)
+    # Ended from outside, the recording still stops its shell and its tmux.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda number, _frame: sys.exit(128 + number))
     try:
         raw = record(job)
     except CaptureError as error:

@@ -103,3 +103,26 @@ test("every tmux call of a recorded session goes to the recording's own socket",
   // A socket given by its path cannot be replaced by a name.
   assert.equal(spawnSync(tmux, ["-S", "/tmp/tmux-1/tethra", "ls"]).status, 1);
 });
+
+test("a recording does not use a directory in which somebody else keeps a tmux server", { skip: NO_PYTHON }, (t) => {
+  // The rig stops what it finds in its directory when it is done.
+  const dir = scratch(t);
+  const sockets = path.join(dir, `tmux-${process.getuid?.()}`);
+  mkdirSync(sockets);
+  const refusal = (tmpdir: string) =>
+    python(
+      [
+        "job = {'tmux': {'tmpdir': sys.argv[1]}, 'scripts': {'wrapper': ''}}",
+        "exec('try:\\n  capture.tmux_rig(job, sys.argv[2])\\nexcept capture.CaptureError as error:\\n  print(error)')",
+      ].join("; "),
+      tmpdir,
+      path.join(dir, "rig"),
+    );
+  for (const name of ["tethra", "default"]) {
+    writeFileSync(path.join(sockets, name), "");
+    assert.match(refusal(dir), new RegExp(`holds a tmux socket named '${name}'; the recording needs a directory of its own`));
+    rmSync(path.join(sockets, name));
+  }
+  for (const shared of ["/tmp", "/tmp/"]) assert.match(refusal(shared), /where every tmux keeps its socket/);
+  assert.doesNotMatch(refusal(dir), /directory of its own/);
+});
