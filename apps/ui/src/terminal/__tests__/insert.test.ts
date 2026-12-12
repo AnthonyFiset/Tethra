@@ -16,6 +16,7 @@ import {
 } from "../inject";
 import { createInputLane } from "../inputLane";
 import { disposeNativeMetalSession, registerNativeMetalSession } from "../nativeMetal";
+import { dismissNotice, getNotices } from "../notices";
 import {
   answerPasteQuestion,
   getPasteQuestion,
@@ -35,6 +36,7 @@ import {
   PASTE_END,
   PASTE_START,
   advance,
+  forced,
   openSession,
   output,
   settled,
@@ -395,6 +397,47 @@ test("a text too large for a command line is refused", async (t) => {
   const result = await insertCommandText(sessionId, "x".repeat(1024 * 1024 + 1));
   assert.deepEqual(result, { kind: "refused", reason: "tooLarge" });
   assert.deepEqual(log, []);
+});
+
+test("a button whose insert is refused says why in the terminal; a caller that gets the result is left to say it", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  /** What the strip says since it was last looked at. */
+  const said = (): string[] => {
+    const rows = getNotices(sessionId);
+    for (const row of rows) dismissNotice(sessionId, row.key);
+    return rows.map((row) => `${row.tone}: ${row.text}`);
+  };
+
+  await injectShellText(sessionId, "x".repeat(1024 * 1024 + 1));
+  assert.deepEqual(said(), ["warning: Nothing was inserted: the text is larger than 1 MB."]);
+  await injectShellText(sessionId, `${ESC}[31m\u0003`);
+  assert.deepEqual(said(), ["warning: Nothing was inserted: the text held only hidden control characters."]);
+
+  const other = kept(injectShellText(sessionId, "c\nd"));
+  await settled();
+  await injectShellText(sessionId, "ls");
+  assert.deepEqual(said(), ["warning: Nothing was inserted: a question in this terminal is still open."]);
+  await answer(t, sessionId, false);
+  assert.deepEqual(other.value, { kind: "declined" });
+  assert.deepEqual(said(), [], "a no needs no word");
+
+  // A paste that is being prepared, or sent in pieces.
+  await output(t, terminal, `${ESC}[?2004h`);
+  let ready = (): void => undefined;
+  const pasted = pasteTerminalText(sessionId, "echo hi", {
+    prepare: () => new Promise((resolve) => (ready = resolve)),
+  });
+  await settled();
+  await injectShellText(sessionId, "ls");
+  assert.deepEqual(said(), ["warning: Nothing was inserted: a paste into this terminal is still on its way."]);
+  ready();
+  assert.equal(await pasted, true);
+
+  await injectShellText(sessionId, "\n");
+  assert.deepEqual(said(), [], "nothing was asked for, so nothing is said");
+  await insertCommandText(sessionId, "x".repeat(1024 * 1024 + 1));
+  assert.deepEqual(said(), []);
+  assert.deepEqual(forced(log), `${PASTE_START}echo hi${PASTE_END}`);
 });
 
 test("line breaks around a command are dropped, and a text full of them costs no time", async (t) => {

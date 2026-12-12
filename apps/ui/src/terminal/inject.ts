@@ -23,9 +23,11 @@
 import { suppressPtyUserInput } from "../lib/ipc";
 import { getInputLane, sendBody } from "./inputLane";
 import { isNativeMetalSession, pasteNativeMetalText } from "./nativeMetal";
+import { pushNotice } from "./notices";
 import {
   CONFIRM_DELAY_MS,
   askBeforeWriting,
+  getPasteQuestion,
   insertReceiver,
   pasteBusy,
   pasteTarget,
@@ -380,18 +382,48 @@ export function insertCommandText(
   return insertNow(newInsert(sessionId, text, { clearLine: options.clearLine }), false);
 }
 
+/** Why nothing came of a button, when there is something to say about it. */
+function refusalText(
+  { sessionId, report }: Insert,
+  reason: Extract<InsertOutcome, { kind: "refused" }>["reason"],
+): string | undefined {
+  switch (reason) {
+    case "tooLarge":
+      return "the text is larger than 1 MB.";
+    case "busy":
+      return getPasteQuestion(sessionId)
+        ? "a question in this terminal is still open."
+        : "a paste into this terminal is still on its way.";
+    case "empty":
+      return report.removed > 0 ? "the text held only hidden control characters." : undefined;
+    case "noSession":
+      return undefined;
+  }
+}
+
 /**
  * Insert `text` and, when that takes a question, put it to the user at once.
- * This is what a button calls; on pointerdown it should also have called
- * {@link armShellInjectGate}.
+ * When it is refused, the terminal says why. This is what a button calls; on
+ * pointerdown it should also have called {@link armShellInjectGate}.
  */
 export async function injectShellText(
   sessionId: string,
   text: string,
   options: InjectShellOptions = {},
 ): Promise<InsertOutcome> {
-  const result = await insertNow(newInsert(sessionId, text, options), false);
-  return result.kind === "needsConfirm" ? result.ask() : result;
+  const insert = newInsert(sessionId, text, options);
+  const result = await insertNow(insert, false);
+  const outcome = result.kind === "needsConfirm" ? await result.ask() : result;
+  const why = outcome.kind === "refused" ? refusalText(insert, outcome.reason) : undefined;
+  if (why) {
+    pushNotice({
+      sessionId,
+      key: "insert-refused",
+      tone: "warning",
+      text: `Nothing was inserted: ${why}`,
+    });
+  }
+  return outcome;
 }
 
 /** Arm suppression early (button pointerdown) before the click handler. */
