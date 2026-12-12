@@ -782,6 +782,14 @@ export function debugBlockState(sessionId: string): Record<string, unknown> {
     running: live?.block ? describe(live.block) : null,
     blocks: tracker?.blocks.map(describe) ?? [],
     finished: tracker?.blocks.filter((b) => b.kind === "command").length ?? 0,
+    finishedDetail: (tracker?.blocks ?? [])
+      .filter((b) => b.kind === "command")
+      .map((b) => ({
+        cmd: b.command,
+        promptLine: lineOf(b.a),
+        endLine: lineOf(b.d),
+        exit: b.exitCode,
+      })),
     pending: tracker?.pending.length ?? 0,
     seed: tracker?.seed ?? null,
     disagreements: (tracker?.disagreements ?? 0) + (live?.block?.disagrees ? 1 : 0),

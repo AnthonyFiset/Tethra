@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
 import {
+  debugBlockState,
   getBlockChromeSnapshot,
   lastBlockCommand,
   noteUserInput,
@@ -506,6 +507,18 @@ test("an end of prompt that is announced again moves nothing in a session that c
   const entries = getBlockChromeSnapshot(id)?.blocks ?? [];
   assert.deepEqual(entries.map((b) => [b.entry, b.promptLine]), [["command", 0], ["live", 4]]);
   assert.deepEqual(statusRails(id), [["ok", 0, 3]]);
+});
+
+test("the development hooks read every finished command with its rows and its exit status", async (t) => {
+  const replay = await open(t, RECORDING_KEY);
+  const finished = () => debugBlockState(replay.sessionId).finishedDetail;
+  await replay.feed(prompt(RECORDING_KEY) + started(RECORDING_KEY, "seq 1 2") + "1\r\n2\r\n");
+  assert.deepEqual(finished(), []);
+  await replay.feed(mark("D;0", RECORDING_KEY) + prompt(RECORDING_KEY) + ran(RECORDING_KEY, "false", "", 1));
+  assert.deepEqual(finished(), [
+    { cmd: "seq 1 2", promptLine: 0, endLine: 3, exit: 0 },
+    { cmd: "false", promptLine: 3, endLine: 4, exit: 1 },
+  ]);
 });
 
 test("a command that starts with no prompt before it is believed only with the shell's report", async (t) => {
