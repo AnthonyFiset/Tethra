@@ -520,6 +520,49 @@ test("the selected text goes when the paste comes, and not before", async (t) =>
   assert.equal(other.shell.received, "\x1b[200~x\x1b[201~");
 });
 
+test("a paste takes its turn behind what waits, and what is typed behind it comes behind it", async (t) => {
+  const box = await Box.open(t, "echo hello");
+  // The way to the shell is long: the click and the Enter wait for the w.
+  box.type("w");
+  assert.equal(box.line.moveTo(5), true);
+  box.do({ kind: "submit", bytes: "\r" });
+  box.line.insertText(null, "ls", "shortcut");
+  const pasted = box.agree();
+  box.type(" x");
+  assert.equal(box.shell.received, "w");
+  await box.answer();
+  await pasted;
+  await new Promise((later) => setTimeout(later, 10));
+  await box.settle();
+  assert.deepEqual([box.shell.ran, box.shell.line, box.gaveUp], [["echo hellow"], "ls x", []]);
+});
+
+test("a paste that cannot have the place it was meant for does not go in anywhere else", async (t) => {
+  const box = await Box.open(t, "echo hello");
+  box.type("w");
+  box.line.insertText({ start: 0, end: 4 }, "cat", "shortcut");
+  const refused = assert.rejects(box.agree());
+  box.shell.becomes("another line");
+  await box.settle();
+  await refused;
+  assert.deepEqual([box.shell.line, box.gaveUp], ["another line", [false]]);
+  // Nor does one that waits when Control+C drops the line.
+  const other = await Box.open(t, "echo hello");
+  other.type("w").line.moveTo(0);
+  other.line.insertText(null, "x", "shortcut");
+  const dropped = assert.rejects(other.agree());
+  other.key("\x03");
+  await dropped;
+  assert.equal(other.shell.received, "w\x03");
+});
+
+test("a paste goes to the place it is given, when nothing is replaced as well", async (t) => {
+  const box = await Box.open(t, "echo hello");
+  assert.equal(box.line.insertText({ start: 0, end: 0 }, "sudo ", "shortcut"), true);
+  await box.agree();
+  (await box.answer()).has("sudo echo hello", 5);
+});
+
 test("a command of several lines is the shell's to show", async (t) => {
   const box = await Box.open(t);
   // Up brings back a command that has a line break in it.

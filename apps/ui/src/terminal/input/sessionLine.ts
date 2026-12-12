@@ -92,7 +92,8 @@ export interface LineHost {
   send(bytes: string): void;
   /**
    * The way of a paste: the text is cleaned, and the user is asked before
-   * anything could run. `prepare` runs once it is settled that it goes ahead.
+   * anything could run. `prepare` runs once it is settled that it goes ahead,
+   * and when that fails, nothing is pasted.
    */
   paste(text: string, source: PasteSource, prepare?: () => Promise<void>): void;
   /** The command that is about to run. */
@@ -138,7 +139,13 @@ interface Change extends LineEdit {
   settle(made: boolean): void;
 }
 
-type Waiting = Change | { kind: "action"; action: LineAction };
+/** A paste whose turn has not come. `settle(false)`: it is not to go in any more. */
+interface Paste {
+  kind: "paste";
+  settle(comes: boolean): void;
+}
+
+type Waiting = Change | Paste | { kind: "action"; action: LineAction };
 
 const NOWHERE: SeenLine = {
   text: null,
@@ -339,27 +346,46 @@ export class SessionLine {
       const rest = range ? edited(typed, { ...range, text: "" }) : typed;
       if (rest !== "") this.act({ kind: "text", text: rest });
     }
-    const comes = () => {
-      this.line.key(PASTE_START_MARKER);
-      this.place?.keySent();
-    };
-    const replaces = typed === null && range !== null && range.end > range.start;
-    if (!replaces && this.waiting.length === 0) {
-      comes();
+    const { text: shown, caret } = this.view;
+    const place =
+      typed === null && range && (range.end > range.start || range.start !== caret) ? range : null;
+    if (!place && this.waiting.length === 0) {
+      this.pasteComes();
       this.host.paste(text, source);
       return;
     }
     // The text it replaces goes when the paste comes, and it may not: the user
     // can be asked first, and say no.
-    const { text: shown, caret } = this.view;
-    const gone = replaces ? range : { start: caret, end: caret };
-    this.host.paste(text, source, async () => {
-      if (this.view.text === shown) {
-        await new Promise<boolean>((settle) => {
-          if (!this.change({ ...gone, text: "" }, settle)) settle(false);
-        });
+    this.host.paste(text, source, () => this.turnOfPaste(this.view.text === shown ? place : null));
+  }
+
+  private pasteComes(): void {
+    this.line.key(PASTE_START_MARKER);
+    this.place?.keySent();
+  }
+
+  /**
+   * Makes room for a paste in the place of `gone`, or where the cursor is once
+   * all that waits is done. Fails when the paste would go in somewhere else.
+   */
+  private turnOfPaste(gone: { start: number; end: number } | null): Promise<void> {
+    return new Promise((comes, fails) => {
+      const turn: Paste = {
+        kind: "paste",
+        settle: (goes) => (goes ? comes() : fails(new Error("The paste has no place to go to."))),
+      };
+      if (!gone) {
+        this.waiting.push(turn);
+        this.advance();
+        return;
       }
-      comes();
+      const made = (done: boolean) => {
+        if (done && this.line.shown.caret === gone.start) this.waiting.unshift(turn);
+        else turn.settle(false);
+      };
+      if (this.change({ ...gone, text: "" }, made)) return;
+      turn.settle(false);
+      this.host.gaveUp(false);
     });
   }
 
@@ -367,6 +393,7 @@ export class SessionLine {
   private get ahead(): { at: LineAt; certain: boolean } {
     let at = this.line.shown;
     for (const held of this.waiting) {
+      if (held.kind === "paste") return { at, certain: false };
       const next = held.kind === "change" ? held.goal : outcomeOf(held.action, at);
       if (!next) return { at, certain: false };
       at = next;
@@ -418,6 +445,14 @@ export class SessionLine {
         return;
       }
       this.waiting.shift();
+      if (first.kind === "paste") {
+        this.pasteComes();
+        first.settle(true);
+        // It is written as soon as this turn is over. What was typed behind it
+        // comes behind it.
+        if (this.waiting.length > 0) this.lookAgain(0);
+        return;
+      }
       if (first.kind === "action") {
         this.carryOut(first.action);
         continue;
@@ -432,8 +467,10 @@ export class SessionLine {
     const rest = this.waiting;
     const enter = rest.findIndex((held) => held.kind === "action" && held.action.kind === "submit");
     const goes = enter < 0 ? rest : rest.slice(0, enter);
-    this.waiting = goes.filter((held) => held.kind === "action");
-    for (const held of rest) if (held.kind === "change") held.settle(false);
+    this.waiting = goes.filter((held) => held.kind !== "change");
+    for (const held of rest) {
+      if (held.kind !== "action" && !this.waiting.includes(held)) held.settle(false);
+    }
     // The cursor is seen to be where it was. That needs no words.
     const moves = failed.start === failed.end && failed.text === "";
     if (!moves || enter >= 0) this.host.gaveUp(enter >= 0);
@@ -442,7 +479,7 @@ export class SessionLine {
   private drop(): void {
     const { waiting } = this;
     this.waiting = [];
-    for (const held of waiting) if (held.kind === "change") held.settle(false);
+    for (const held of waiting) if (held.kind !== "action") held.settle(false);
   }
 
   /** Goes on with `change`. Null while there is something to wait for, and then whether it was made. */
