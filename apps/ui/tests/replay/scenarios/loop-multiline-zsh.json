@@ -18,7 +18,7 @@
     "integration": "1b9513d5673e9970739415be97ec40a800416572"
   },
   "expect": {
-    "status": "known-defect:blocks-D5",
+    "status": "required",
     "commands": [
       "for i in 1 2; do\necho $i; done",
       "echo after"
@@ -32,10 +32,6 @@
       "headers-match",
       "no-output-cover",
       "audit-end"
-    ],
-    "model": "known-defect:blocks-D5",
-    "fails": [
-      "headers-match"
     ]
   },
   "recipe": [

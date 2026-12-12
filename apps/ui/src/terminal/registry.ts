@@ -488,11 +488,11 @@ export function createTerminal(
     terminal.parser.registerOscHandler(133, (data) => {
       if (!data.startsWith("G;")) return false;
       // What follows the name (a detached head, the directory, the key the
-      // shell signs with) is not part of it.
+      // shell signs with) is not part of it. An empty name says that the
+      // directory is in no repository.
       const branch = data.slice(2).split(";")[0].trim();
-      if (!branch) return true;
       const record = terminals.get(sessionId);
-      if (record) record.gitBranch = branch;
+      if (record) record.gitBranch = branch || undefined;
       inputHandlers.get(sessionId)?.onGitBranch?.(branch);
       return true;
     }),

@@ -18,7 +18,7 @@
     "integration": "1b9513d5673e9970739415be97ec40a800416572"
   },
   "expect": {
-    "status": "known-defect:blocks-D6",
+    "status": "required",
     "commands": [
       "echo one",
       "echo two"
@@ -34,9 +34,6 @@
       "no-raw-prompt",
       "no-output-cover",
       "audit-end"
-    ],
-    "fails": [
-      "no-raw-prompt"
     ]
   },
   "recipe": [

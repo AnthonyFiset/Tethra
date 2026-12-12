@@ -27,6 +27,11 @@ export const SELECTORS = {
   blockHeaderMeta: ".tethra-block-header-meta-line",
   /** An opaque cover over one terminal row. */
   blockBlank: ".tethra-block-overlay-blank",
+  /** The line beside a command's rows; one of the classes below says how the
+   * command ended. */
+  blockRail: ".tethra-block-rail",
+  /** The exit status of a failed command that has no header to say it. */
+  blockStatusTag: ".tethra-block-status-tag",
   /** The prompt mark at the start of a header; one of the classes below says
    * what state its block is in. */
   blockHeaderMark: ".tethra-block-header-prompt",

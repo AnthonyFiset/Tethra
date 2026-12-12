@@ -36,9 +36,7 @@
       "audit-end"
     ],
     "fails": [
-      "box-mirror",
-      "headers-match",
-      "no-raw-prompt"
+      "box-mirror"
     ]
   },
   "recipe": [

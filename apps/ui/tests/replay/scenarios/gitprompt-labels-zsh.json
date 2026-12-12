@@ -38,8 +38,7 @@
       "audit-end"
     ],
     "fails": [
-      "box-mirror",
-      "headers-match"
+      "box-mirror"
     ]
   },
   "recipe": [

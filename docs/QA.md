@@ -203,6 +203,18 @@ except the terminal's own answers to a program. `no-output-cover`: no opaque
 chrome sits on a row that holds output. `fresh-frames` is judged for every
 replay whether the scenario names it or not.
 
+What the checks on block chrome ask depends on the recording's marks. Any
+program can print a mark, so one that the shell did not sign proves nothing.
+The hooks of 0.5.1 and before do not sign, and a tmux session that was started
+with them goes on sending such marks after an update. There the UI puts
+nothing over a row and names no command: `no-raw-prompt`, `no-output-cover`
+and `cursor-row` fail on any header or cover, and `headers-match` asks for one
+status rail per finished command, beside its own rows and in the colour of how
+it ended, and for the exit status in words where a failed command's row has
+room. The judge reads from the recorded bytes whether the marks carry the
+scenario's key (`markKey`). Recorded again with hooks that sign, the same
+files are judged by the list above.
+
 A check that had nothing to look at fails: no check passes by not looking.
 A scenario that names no check is an `ERROR`, and an item of
 `expect.screen` that asks nothing the check knows fails `screen-text`.
@@ -221,11 +233,9 @@ edit that turns its scenario into a guard (take the check out of
 
 | Id | Defect | Scenario |
 |---|---|---|
-| `blocks-D2` | A prompt that the shell builds by command substitution leaks into the input box and into block labels | `gitprompt-labels-zsh` |
-| `blocks-D3` | A command that wraps onto a second row: the input box and the block's label show the second row only, the block has no header and that row stays uncovered | `wrapped-command-zsh` |
-| `blocks-D4` | The text of a right-hand prompt (a clock) is mirrored into the input box and into block labels | `rprompt-clock-zsh` |
-| `blocks-D5` | A command typed over two lines: its block is labelled with the first line, and the block of the next command with the second | `loop-multiline-zsh` |
-| `blocks-D6` | The first row of a prompt of two rows stays readable above the block's header | `multiline-prompt-zsh`, `-bash` |
+| `blocks-D2` | Marks not signed: a prompt that the shell builds by command substitution leaks into the input box | `gitprompt-labels-zsh` |
+| `blocks-D3` | Marks not signed: the input box shows only the second row of a command that wraps onto one | `wrapped-command-zsh` |
+| `blocks-D4` | Marks not signed: the text of a right-hand prompt (a clock) is mirrored into the input box | `rprompt-clock-zsh` |
 
 ### Recording
 
