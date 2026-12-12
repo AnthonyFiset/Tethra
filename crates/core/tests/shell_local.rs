@@ -9,6 +9,8 @@
 
 mod support;
 
+#[path = "shell_local/completion.rs"]
+mod completion;
 #[path = "shell_local/hosts.rs"]
 mod hosts;
 #[path = "shell_local/marks.rs"]
