@@ -263,6 +263,11 @@ export class SessionLine {
     return this.isUncovered;
   }
 
+  /** Escape was pressed on this line. The shell may do something for a letter, and not write it. */
+  get lettersObey(): boolean {
+    return this.line.mayObey;
+  }
+
   /** The command the box sent last. */
   get name(): string {
     return this.line.name;
@@ -380,6 +385,9 @@ export class SessionLine {
    */
   replaceLine(text: string): boolean {
     const { text: shown } = this.view;
+    // On an empty line too: behind an Escape the first letter is a part of that
+    // key, or all of them are commands of a vi mode.
+    if (this.lettersObey) return false;
     // The shell has nothing yet of what was typed after a slash.
     if (this.typedLocal !== null) {
       return this.insertText({ start: 0, end: shown.length }, text, "api");

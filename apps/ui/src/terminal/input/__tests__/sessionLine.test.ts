@@ -1224,6 +1224,24 @@ test("another command takes the place of what was typed after a slash", async (t
   }
 });
 
+test("behind an Escape no command is put on the line, also when that is empty", async (t) => {
+  for (const line of ["", "ec"]) {
+    for (const text of ["echo two", "ls /tmp\nls /etc"]) {
+      const box = await Box.open(t, line);
+      box.key("\x1b");
+      box.shell.received = "";
+      assert.equal(box.line.replaceLine(text), false);
+      assert.equal(box.line.lettersObey, true);
+      assert.equal(box.shell.received, "");
+      assert.deepEqual(box.pasted, []);
+      if (line !== "") continue;
+      box.type("/c");
+      assert.deepEqual([box.line.replaceLine(text), box.line.local], [false, "/c"]);
+      assert.equal(box.shell.received, "");
+    }
+  }
+});
+
 test("a command of several lines goes the way of a paste", async (t) => {
   const script = "for x in 1 2\ndo echo $x\ndone";
   for (const line of ["", "git log"]) {

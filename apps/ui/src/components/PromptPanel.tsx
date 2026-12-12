@@ -435,7 +435,17 @@ export function PromptPanel({
   /** Puts a command of the list on the line. The user runs it, with another Enter. */
   function takePast(command: PastCommand | undefined): void {
     openPast(null);
-    if (command && lineRef.current?.replaceLine(command.text) === false) leftAsItIs();
+    const line = lineRef.current;
+    if (!command || !line || line.replaceLine(command.text)) return;
+    if (!line.lettersObey) leftAsItIs();
+    else {
+      pushNotice({
+        sessionId,
+        key: "prompt-replace",
+        tone: "warning",
+        text: "The line was left as it is: after Escape, the shell may take letters for keys. Control+C gives you a new line.",
+      });
+    }
   }
 
   function takeLocal(name: string): void {
