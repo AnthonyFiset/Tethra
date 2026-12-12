@@ -911,6 +911,7 @@ test("a large paste stops when its program switches bracketed paste off, also wh
     const { pasted } = await startLarge(session);
 
     await output(t, session.terminal, `${ESC}[?1049;2004l$ ${after}`);
+    assert.equal(session.terminal.modes.bracketedPasteMode, after !== "", "the terminal obeys it as ever");
     session.release();
     await turns();
     assert.equal(log.length, 64, "the rest is not typed at the shell's prompt, and no marker follows it there");
@@ -918,6 +919,51 @@ test("a large paste stops when its program switches bracketed paste off, also wh
     assert.deepEqual(shown(sessionId), [
       ["paste-stopped", "warning", "The paste stopped after 256 KB of 1.5 MB: its program has ended."],
     ]);
+    session.dispose();
+    t.mock.timers.reset();
+  }
+});
+
+test("a large paste goes on while its program redraws, and where no program was told of one", async (t) => {
+  const cases = [
+    // A full-screen program hides its cursor whenever it draws.
+    { before: `${ESC}[?2004h`, meanwhile: `${ESC}[?25l${ESC}[2J${ESC}[?1000;1006l` },
+    // Without markers the lines go to whatever reads them, and one of them may
+    // start a program that has the mode on for a while.
+    { before: "", meanwhile: `${ESC}[?2004h${ESC}[?2004l` },
+  ];
+  for (const { before, meanwhile } of cases) {
+    const session = bare(t);
+    const { sessionId, log } = session;
+    const { parser } = session.terminal;
+    const register = parser.registerCsiHandler.bind(parser);
+    let watching = 0;
+    parser.registerCsiHandler = (id, callback) => {
+      const handler = register(id, callback);
+      watching += 1;
+      return {
+        dispose: () => {
+          watching -= 1;
+          handler.dispose();
+        },
+      };
+    };
+    await output(t, session.terminal, before);
+    const { pasted } = await startLarge(session);
+
+    await output(t, session.terminal, meanwhile);
+    session.release();
+    await turns();
+    assert.equal(log.length, 128, "the second window is on its way");
+
+    assert.equal(stopPasteInFlight(sessionId), true);
+    session.release();
+    await turns();
+    session.release();
+    assert.equal(await pasted, "cancelled");
+    assert.deepEqual(log.slice(128), before ? [["forced", PASTE_END]] : []);
+    assert.deepEqual(getNotices(sessionId), []);
+    assert.equal(watching, 0, "nothing goes on listening to the output");
     session.dispose();
     t.mock.timers.reset();
   }
