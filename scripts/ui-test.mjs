@@ -27,7 +27,7 @@
 //
 // Exit code: 0 all passed; 1 a test failed, timed out or could not be bundled,
 // or the report of the tests broke off before its end; 2 usage or setup error
-// (nothing was run).
+// (nothing was run), also when no test has a name that --name matches.
 
 import { spawn } from "node:child_process";
 import {
@@ -432,6 +432,15 @@ const flushed = (stream) => new Promise((resolve) => stream.write("", resolve));
 const SUMMARY_END = /^(?:\x1b\[\d+m)*ℹ duration_ms \d/;
 
 /**
+ * The line for a test or a suite, as opposed to that for a file. Node reports a
+ * file in which no test ran as one test that passed.
+ */
+const NAMES_A_TEST = (line) => {
+  const [, name] = /^\s*[✔✖﹣⚠] (.*)/.exec(line.replace(/\x1b\[\d+m/g, "")) ?? [];
+  return name !== undefined && name.match(bundleRef) === null;
+};
+
+/**
  * Runs first in the process that runs the test files and in that of each file.
  * All of them end as soon as the last test is done, and what is still queued
  * for a pipe then is lost: on macOS, whatever the reader was too slow to take.
@@ -470,9 +479,13 @@ if (built.length > 0) {
     child.on("close", (code) => resolve(code ?? 1));
   });
   let complete = false;
+  let ranATest = false;
   [status] = await Promise.all([
     exited,
-    forward(child.stdout, process.stdout, (line) => (complete ||= SUMMARY_END.test(line))),
+    forward(child.stdout, process.stdout, (line) => {
+      complete ||= SUMMARY_END.test(line);
+      ranATest ||= NAMES_A_TEST(line);
+    }),
     forward(child.stderr, process.stderr),
   ]);
   if (!complete) {
@@ -480,6 +493,10 @@ if (built.length > 0) {
     // report what ran, and a failure in it may have lost its name.
     process.stderr.write(`ui-test: the report above breaks off before its summary\n`);
     status = status || 1;
+  }
+  if (namePattern !== undefined && !ranATest && status === 0) {
+    process.stderr.write(`ui-test: no test ran: none has a name that matches ${JSON.stringify(namePattern)}\n`);
+    status = 2;
   }
 }
 if (broken.length > 0) {

@@ -42,13 +42,13 @@ function repository(t: TestContext, testFile: string): string {
   return root;
 }
 
-function start(t: TestContext, root: string, env: Record<string, string> = {}) {
+function start(t: TestContext, root: string, env: Record<string, string> = {}, args: string[] = []) {
   const inherited = { ...process.env };
   // Node refuses to run tests from a test that does not hide that it is one.
   delete inherited.NODE_TEST_CONTEXT;
   // Set when this test itself runs in a terminal: the report is read here.
   delete inherited.FORCE_COLOR;
-  const child = spawn(process.execPath, [path.join(root, "scripts/ui-test.mjs")], {
+  const child = spawn(process.execPath, [path.join(root, "scripts/ui-test.mjs"), ...args], {
     env: { ...inherited, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -155,4 +155,21 @@ if (process.execArgv.includes("--test"))
   assert.doesNotMatch(out, /^ℹ duration_ms/m);
   assert.equal(code, 1, "the report was cut short, and the run passed");
   assert.match(err, /^ui-test: the report above breaks off before its summary/m);
+});
+
+test("--name with a name that no test has is an error, not a run that passed", async (t) => {
+  const root = repository(
+    t,
+    `${TESTS}import { describe } from "node:test";\ndescribe("a suite", () => test("a thing that works", () => {}));\n`,
+  );
+  for (const [name, status] of [
+    ["nothing at all", 2],
+    ["thing that", 0],
+    ["a suite a thing", 0],
+  ] as const) {
+    const { code, out, err } = await start(t, root, {}, ["--name", name]).ended;
+    assert.equal(code, status, out + err);
+    if (status === 2) assert.match(err, /^ui-test: no test ran: none has a name that matches "nothing at all"$/m);
+    else assert.match(out, /✔ a thing that works/);
+  }
 });
