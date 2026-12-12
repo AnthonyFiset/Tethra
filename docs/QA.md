@@ -619,5 +619,5 @@ slow host or somebody's own set-up. Half an hour, before a release.
 8. **VoiceOver**: the list of commands, the rows of a completion, a notice, the
    question before a paste.
 9. **An agent in a tmux tab** for an hour, with emoji in its output.
-10. **Windows and Linux.** The Mac builds and tests their code paths as far as
-    it can; a real build on each has to run the app once.
+10. **Windows and Linux.** The terminal overhaul of December 2026 has not been
+    built or run on either. Each needs a build that runs the app once.
