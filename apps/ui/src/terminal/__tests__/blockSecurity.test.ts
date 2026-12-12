@@ -168,8 +168,17 @@ test("the fields a hook appends to its branch report never reach chrome, the mar
   assert.ok(!JSON.stringify(snapshot).includes(RECORDING_KEY));
 
   // A detached HEAD: the report carries a commit id and `d=1`.
+  const shown = () => getBlockChromeSnapshot(replay.sessionId)?.blocks.at(-1)?.meta.gitBranch;
   await replay.feed(mark("G;e30ff8b;d=1", RECORDING_KEY));
-  assert.equal(getBlockChromeSnapshot(replay.sessionId)?.blocks.at(-1)?.meta.gitBranch, "e30ff8b");
+  assert.equal(shown(), "e30ff8b");
+  // The directory travels in the same mark.
+  await replay.feed(mark("G;main;cwd=file://rig/home/rig/proj", RECORDING_KEY));
+  assert.equal(shown(), "main");
+  await replay.feed(mark("G;e30ff8b;d=1;cwd=file://rig/home/rig/a%3Bb", RECORDING_KEY));
+  assert.equal(shown(), "e30ff8b");
+  // Outside a repository there is no branch, whatever else is said.
+  await replay.feed(mark("G;;cwd=file://rig/home/rig", RECORDING_KEY));
+  assert.equal(shown(), undefined);
 });
 
 test("a branch is named as git names it, not as a hook encodes it for the wire", async (t) => {

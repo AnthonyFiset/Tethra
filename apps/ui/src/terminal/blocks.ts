@@ -577,15 +577,16 @@ function lineUntouched(tracker: BlockTracker, live: LiveCycle): boolean {
 /**
  * The branch the registry holds for the session, without the fields a
  * version 2 hook appends to its branch report (`;d=1` on a detached HEAD,
- * `;k=` with the session's mark key). Where the registry keeps the whole
- * string, nothing after the name may reach chrome, the key least of all.
+ * `;cwd=` with the directory as a URL, `;k=` with the session's mark key).
+ * Where the registry keeps the whole string, nothing after the name may
+ * reach chrome, the key least of all.
  * A hook that appends fields also percent-encodes the name; the first hooks
  * send it as it is.
  */
 function reportedBranch(sessionId: string): string | undefined {
   const raw = getTerminalGitBranch(sessionId);
   if (!raw) return undefined;
-  const fields = /(?:;(?:d=1|k=[0-9a-fA-F]*))+$/.exec(raw);
+  const fields = /(?:;(?:d=1|cwd=[^;]*|k=[0-9a-fA-F]*))+$/.exec(raw);
   const name = fields ? percentDecoded(raw.slice(0, fields.index)) : raw;
   return name === "" ? undefined : name;
 }
