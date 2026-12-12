@@ -92,6 +92,21 @@ test("a long label is held to half of the strip, so the text beside it keeps roo
   assert.match(row, /<button type="button" class="[^"]*\bmax-w-\[50cqw\][^"]*\bwrap-anywhere\b[^"]*">W{24}<\/button>/);
 });
 
+test("in a strip too narrow for both, the button goes below the text", (t) => {
+  const { push, markup } = open(t);
+  const text = "A program asked to read the clipboard. Tethra did not allow it.";
+  push({ key: "refused", tone: "warning", text, action: { label: "Settings", run: () => undefined } });
+  const [row] = rows(markup());
+  // The row may break into two lines, and then the dot and the text take all
+  // of the first one. Both at the same width of the strip, or the text would
+  // be squeezed at the widths in between.
+  const breaks = /^<div [^>]*class="[^"]*@max-\[([\d.]+rem)\]:flex-wrap\b/.exec(row)?.[1];
+  assert.ok(breaks, "the row can break");
+  assert.ok(row.includes(`@max-[${breaks}]:basis-full"><span aria-hidden="true"`), "the text's line is its own");
+  assert.ok(row.includes(`@max-[${breaks}]:max-w-full`), "and the label has the other");
+  assert.ok(row.indexOf(text) < row.indexOf("<button"), "read and reached in this order");
+});
+
 test("progress is drawn as a bar with the share done, and its row is not read out again as it moves", (t) => {
   const { push, markup } = open(t);
   push({
