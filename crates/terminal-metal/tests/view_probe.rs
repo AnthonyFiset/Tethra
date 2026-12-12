@@ -1506,7 +1506,7 @@ mod probe {
 
             // A program can ask far faster than the main thread, which owns
             // the clipboard, carries it out. Of copies that wait in a row
-            // only the newest is made.
+            // only the newest is made, and a refusal is told once.
             let busy = desk.session();
             let writes_before = writes(&desk);
             desk.feed_all_off_main(
@@ -1527,6 +1527,18 @@ mod probe {
                     writes(&desk) - writes_before,
                     held(&desk),
                     told.len()
+                ),
+            );
+
+            desk.feed_all_off_main(busy, vec![b"\x1b]52;c;?\x07".to_vec(); 2000]);
+            let refused = desk.take_notices();
+            self.check(
+                "osc52/many-refused",
+                refused == [ClipboardNotice::ReadRefused],
+                format!(
+                    "2000 refused reads: the app was told {} time(s), first {:?}",
+                    refused.len(),
+                    refused.first()
                 ),
             );
 

@@ -1,6 +1,8 @@
 //! The clipboard as a terminal uses it.
 
 use std::collections::VecDeque;
+use std::mem::Discriminant;
+use std::time::{Duration, Instant};
 
 use crate::vt::ClipboardRead;
 
@@ -20,6 +22,9 @@ pub const OSC52_MAX_BYTES: usize = 1024 * 1024;
 
 /// How many reads of one session may wait for their answers.
 const MAX_WAITING_READS: usize = 8;
+
+/// How long the user is not told of a refusal of the same kind again.
+const REFUSAL_NOTICE_EVERY: Duration = Duration::from_secs(10);
 
 /// What a program in the terminal may do with the clipboard through OSC 52.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,6 +69,34 @@ pub enum ClipboardNotice {
     ReadTooLarge { bytes: usize },
     /// A read was refused. The program got no answer of any kind.
     ReadRefused,
+}
+
+/// Keeps the user from being told of the same refusal over and over: a
+/// program can ask as often as it likes.
+#[derive(Debug, Default)]
+pub struct RefusalLimit {
+    told: Vec<(Discriminant<ClipboardNotice>, Instant)>,
+}
+
+impl RefusalLimit {
+    /// Whether the user is told of `notice` at `now`. They always are, unless
+    /// it is a refusal of a kind they were told of a moment ago.
+    pub fn tells(&mut self, notice: &ClipboardNotice, now: Instant) -> bool {
+        use ClipboardNotice::{ReadRefused, WriteRefused, WriteTooLarge};
+        if !matches!(
+            notice,
+            ReadRefused | WriteRefused { .. } | WriteTooLarge { .. }
+        ) {
+            return true;
+        }
+        let kind = std::mem::discriminant(notice);
+        match self.told.iter_mut().find(|(told, _)| *told == kind) {
+            Some((_, at)) if now.duration_since(*at) < REFUSAL_NOTICE_EVERY => return false,
+            Some((_, at)) => *at = now,
+            None => self.told.push((kind, now)),
+        }
+        true
+    }
 }
 
 /// What the programs of a session asked of the clipboard, in order, until
@@ -274,5 +307,33 @@ mod tests {
         assert_eq!(queue.finish_read(), [b"x".to_vec(), b"y".to_vec()]);
         assert!(queue.behind_last_read().is_none());
         assert_eq!(carry_out(&mut queue), ["copy b"]);
+    }
+
+    #[test]
+    fn the_same_refusal_is_told_once_in_a_while() {
+        use ClipboardNotice::*;
+        let mut limit = RefusalLimit::default();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        assert!(limit.tells(&ReadRefused, at(0)));
+        assert!(!limit.tells(&ReadRefused, at(1)));
+        // Each kind on its own, whatever its size.
+        assert!(limit.tells(&WriteRefused { bytes: 1 }, at(2)));
+        assert!(!limit.tells(&WriteRefused { bytes: 2 }, at(3)));
+        assert!(limit.tells(&WriteTooLarge { bytes: 1 }, at(4)));
+        // The time counts from when it was last told, not last asked.
+        assert!(!limit.tells(&ReadRefused, at(9_999)));
+        assert!(limit.tells(&ReadRefused, at(10_000)));
+        assert!(!limit.tells(&ReadRefused, at(19_999)));
+        assert!(limit.tells(&ReadRefused, at(20_000)));
+        // What a program did with the clipboard is always told.
+        for notice in [
+            Written { chars: 1, bytes: 1 },
+            Read { bytes: 1 },
+            ReadTooLarge { bytes: 1 },
+        ] {
+            assert!(limit.tells(&notice, at(30_000)));
+            assert!(limit.tells(&notice, at(30_001)), "{notice:?}");
+        }
     }
 }

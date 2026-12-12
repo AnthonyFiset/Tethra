@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -332,7 +332,7 @@ impl NativeTerminalManager {
         let mut sessions = self.sessions.lock();
         let osc52 = Osc52Policy::from_pref(&config.osc52);
         if let Some(existing) = sessions.get(&session_id) {
-            existing.engine.lock().set_osc52_policy(osc52);
+            existing.set_osc52_policy(osc52);
             *existing.config.lock() = config;
             return;
         }
@@ -345,6 +345,7 @@ impl NativeTerminalManager {
             config: Mutex::new(config),
             clipboard: Arc::clone(&self.clipboard),
             clipboard_queue: Mutex::default(),
+            refusals: Mutex::default(),
             dirty: AtomicBool::new(true),
             render_scheduled: AtomicBool::new(false),
             focused: AtomicBool::new(false),
@@ -386,7 +387,9 @@ impl NativeTerminalManager {
             write_clipboard(&shared, text);
         }
         for notice in outcome.clipboard_notices {
-            shared.emit(NativeTerminalEvent::Clipboard { session_id, notice });
+            if shared.refusals.lock().tells(&notice, Instant::now()) {
+                shared.emit(NativeTerminalEvent::Clipboard { session_id, notice });
+            }
         }
         if let Some(cwd) = outcome.cwd {
             shared.emit(NativeTerminalEvent::Cwd { session_id, cwd });
@@ -436,6 +439,7 @@ impl NativeTerminalManager {
                     config: Mutex::new(cfg),
                     clipboard: Arc::clone(&self.clipboard),
                     clipboard_queue: Mutex::default(),
+                    refusals: Mutex::default(),
                     dirty: AtomicBool::new(true),
                     render_scheduled: AtomicBool::new(false),
                     focused: AtomicBool::new(false),
@@ -612,7 +616,7 @@ impl NativeTerminalManager {
         let osc52 = Osc52Policy::from_pref(&config.osc52);
         for s in sessions {
             // The clipboard setting holds from the next byte of output on.
-            s.engine.lock().set_osc52_policy(osc52);
+            s.set_osc52_policy(osc52);
             *s.config.lock() = config.clone();
         }
         on_main_async("apply config", move |_mtm| {

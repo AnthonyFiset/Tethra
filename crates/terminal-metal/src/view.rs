@@ -44,7 +44,7 @@ use objc2_quartz_core::{CALayer, CAMetalLayer};
 use parking_lot::Mutex;
 use uuid::Uuid;
 
-use crate::clipboard::{Clipboard, ClipboardQueue};
+use crate::clipboard::{Clipboard, ClipboardQueue, Osc52Policy, RefusalLimit};
 use crate::macos::{EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent};
 use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
 use crate::paste::{
@@ -62,6 +62,8 @@ pub struct SessionShared {
     pub clipboard: Arc<dyn Clipboard>,
     /// What programs asked of the clipboard and is not done yet.
     pub clipboard_queue: Mutex<ClipboardQueue>,
+    /// Which refusals the user was told of lately.
+    pub refusals: Mutex<RefusalLimit>,
     pub dirty: AtomicBool,
     pub render_scheduled: AtomicBool,
     pub focused: AtomicBool,
@@ -96,6 +98,16 @@ impl SessionShared {
                 }
             }
         }
+    }
+
+    /// Sets what programs may do with the clipboard. After a change the user
+    /// is told of the next refusal, however recent the last one is.
+    pub fn set_osc52_policy(&self, policy: Osc52Policy) {
+        let mut engine = self.engine.lock();
+        if engine.osc52_policy() != policy {
+            *self.refusals.lock() = RefusalLimit::default();
+        }
+        engine.set_osc52_policy(policy);
     }
 
     /// Pastes `text` into the session: cleans it, then writes it to the PTY,
