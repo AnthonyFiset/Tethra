@@ -9,7 +9,8 @@
 //     list is what the production parser gives (the gate's mark-parity step
 //     runs the parser over the same bytes), so the mock and the app agree;
 //   - blocks: one finished block per command whose rows are still in the
-//     terminal, with its own text and exit status, in buffer order.
+//     terminal, with its own text, exit status, directory and branch, in
+//     buffer order.
 //
 // A scenario whose "expect.model" is "known-defect:<id>" must fail its block
 // checks; when it passes, the test fails and says to flip it to "required".
@@ -24,7 +25,7 @@ import { test, type TestContext } from "node:test";
 import * as ipc from "@ui/lib/ipc";
 import { disposeBlockTracker, getBlockChromeSnapshot, noteSubmittedCommand, type BlockChromeEntry } from "@ui/terminal/blocks";
 import { deliverBlockEvent } from "@ui/terminal/blockEvents";
-import { createTerminal, disposeTerminal, writeTerminal } from "@ui/terminal/registry";
+import { createTerminal, disposeTerminal, noteShellPlace, writeTerminal } from "@ui/terminal/registry";
 
 const SCENARIO_DIR = path.join("apps", "ui", "tests", "replay", "scenarios");
 
@@ -37,7 +38,7 @@ interface Step {
 
 interface PlacedEvent {
   at: number;
-  event: { kind: string; phase?: string; exit_code?: number | null };
+  event: Exclude<ipc.TerminalEvent, { kind: "data" | "closed" | "attention" }>;
 }
 
 interface Scenario {
@@ -64,6 +65,7 @@ function decodeBase64(text: string): Uint8Array {
 function deliver(sessionId: string, event: ipc.TerminalEvent): void {
   if (event.kind === "data") writeTerminal(sessionId, decodeBase64(event.data));
   else if (event.kind === "block") deliverBlockEvent(sessionId, event);
+  else if (event.kind === "cwd" || event.kind === "branch") noteShellPlace(sessionId, event);
 }
 
 /** Resolves when xterm has parsed everything written so far and the block
@@ -92,12 +94,7 @@ async function replay(t: TestContext, scenario: Scenario): Promise<Replayed> {
   const unlisten = await ipc.onTerminalEvent((id, event) => {
     if (id !== sessionId) return;
     if (event.kind === "data") delivered += decodeBase64(event.data).length;
-    else if (event.kind === "block") {
-      marks.push({
-        at: delivered,
-        event: { exit_code: event.exit_code, kind: event.kind, phase: event.phase },
-      });
-    }
+    else if (event.kind !== "closed" && event.kind !== "attention") marks.push({ at: delivered, event });
     deliver(id, event);
   });
   t.after(unlisten);
@@ -128,42 +125,78 @@ async function replay(t: TestContext, scenario: Scenario): Promise<Replayed> {
 }
 
 /**
- * The exit status of each expected block. "expect.blocks" names the commands
- * whose rows are still in the terminal at the end, in order; they are matched
- * to "expect.commands" from the end, because what survives is the latest.
+ * What is known of each expected block, out of a list with one item for each
+ * command that ran. "expect.blocks" names the commands whose rows are still in
+ * the terminal at the end, in order; they are matched to "expect.commands"
+ * from the end, because what survives is the latest.
  */
-function exitsOfBlocks(commands: string[], exits: (number | null)[], blocks: string[]): (number | null)[] {
-  const picked: (number | null)[] = [];
+function ofBlocks<T>(commands: string[], known: T[], blocks: string[]): T[] {
+  const picked: T[] = [];
   let before = commands.length;
   for (let index = blocks.length - 1; index >= 0; index--) {
     const at = before > 0 ? commands.lastIndexOf(blocks[index], before - 1) : -1;
     assert.ok(at >= 0, `"expect.blocks" names "${blocks[index]}", which "expect.commands" does not hold in that order`);
-    picked.unshift(exits[at] ?? null);
+    picked.unshift(known[at]);
     before = at;
   }
   return picked;
 }
 
+interface Ran {
+  /** The text the shell reported, when it proved who it is. */
+  text: string | null;
+  exit: number | null;
+  cwd: string | null;
+  branch: string | null;
+}
+
+/** What the recorded events say of each command that ran, in order. */
+function commandsOf(events: PlacedEvent[]): Ran[] {
+  const ran: Ran[] = [];
+  let cwd: string | null = null;
+  let branch: string | null = null;
+  for (const { event } of events) {
+    if (event.kind === "cwd") cwd = event.path;
+    else if (event.kind === "branch") branch = event.name;
+    else if (event.kind !== "block") continue;
+    else if (event.phase === "outputStart") ran.push({ text: event.command?.text ?? null, exit: null, cwd, branch });
+    else if (event.phase === "commandEnd" && ran.length > 0) ran[ran.length - 1].exit = event.exit_code;
+  }
+  return ran;
+}
+
 function checkBlocks(scenario: Scenario, finished: BlockChromeEntry[]): void {
-  const ends = scenario.events.filter((placed) => placed.event.phase === "commandEnd");
-  const ran = scenario.events.filter((placed) => placed.event.phase === "outputStart").length;
-  assert.equal(scenario.expect.commands.length, ran, "the scenario lists one command per command that ran");
+  const ran = commandsOf(scenario.events);
+  assert.equal(scenario.expect.commands.length, ran.length, "the scenario lists one command per command that ran");
   // A block whose rows were erased (clear) keeps no line; it is not counted.
   const kept = finished.filter((block) => block.promptLine >= 0);
   const want = scenario.expect.blocks ?? scenario.expect.commands;
   // A shell whose marks carry no key cannot prove what ran: its blocks say
-  // how a command ended, never which one it was.
-  const proven = kept.length > 0 && kept.every((block) => block.verified);
+  // how a command ended, never which one it was. A shell that has the key has
+  // told the text of every command.
+  const proven = scenario.events.some(({ event }) => event.kind === "branch" && event.verified);
+  assert.deepEqual(
+    kept.map((block) => block.verified),
+    kept.map(() => proven),
+    "a block is verified when the shell's marks carry the key, and only then",
+  );
+  if (proven) assert.deepEqual(ran.map((command) => command.text), scenario.expect.commands, "the shell reported the text of every command");
+  else assert.ok(kept.every((block) => block.rerunBlocked !== null), "what nothing proves is not offered to run again");
   assert.deepEqual(
     kept.map((block) => block.commandText),
     proven ? want : want.map(() => ""),
     "each finished block that still has its rows carries its own command, or none where nothing proves it",
   );
-  const exits = scenario.expect.exits ?? ends.map((placed) => placed.event.exit_code ?? null);
+  const exits = scenario.expect.exits ?? ran.map((command) => command.exit);
   assert.deepEqual(
     kept.map((block) => block.exitCode),
-    exitsOfBlocks(scenario.expect.commands, exits, want),
+    ofBlocks(scenario.expect.commands, exits, want),
     "each finished block carries its exit status",
+  );
+  assert.deepEqual(
+    kept.map((block) => ({ cwd: block.meta.cwd ?? null, branch: block.meta.gitBranch ?? null })),
+    ofBlocks(scenario.expect.commands, ran, want).map(({ cwd, branch }) => ({ cwd, branch })),
+    "each finished block carries the directory and the branch the shell had reported",
   );
   let previous = -1;
   for (const block of kept) {

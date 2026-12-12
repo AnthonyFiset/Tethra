@@ -186,6 +186,11 @@ def prepare_rig(job):
     rig = job["rigDir"]
     if os.path.lexists(rig):
         shutil.rmtree(rig)
+    above = os.path.realpath(rig)
+    while above != os.path.dirname(above):
+        above = os.path.dirname(above)
+        if os.path.lexists(os.path.join(above, ".git")):
+            raise CaptureError("%s is inside the repository %s, which the shell would report as its own" % (rig, above))
     home = os.path.join(rig, "home", "rig")
     tmp = os.path.join(rig, "tmp")
     os.makedirs(tmp)

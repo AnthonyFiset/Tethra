@@ -266,12 +266,40 @@ function expectedBlocks(scenario) {
  * that was cut although it is shorter than LABEL_ROOM is not.
  */
 const LABEL_ROOM = 100;
+// apps/ui/src/terminal/blockModel.ts
+const NARROW_COLS = 40;
 const labels = (label, command) =>
   label === command || (label.endsWith("\u2026") && [...label].length >= LABEL_ROOM && command.startsWith(label.slice(0, -1)));
+
+/**
+ * Where each command of the recording ran, in the order they ran: the last
+ * directory and branch the shell had reported by then. `null` for a directory
+ * it did not report.
+ */
+function placesOf(scenario) {
+  const places = [];
+  let cwd = null;
+  let branch = null;
+  for (const { event } of scenario.events ?? []) {
+    if (event.kind === "cwd") cwd = event.path;
+    else if (event.kind === "branch") branch = event.name;
+    else if (event.phase === "outputStart") places.push({ cwd, branch });
+  }
+  return places;
+}
+
+/** The directory as a header shows it: the home as a tilde, and of a long
+ * path the end. */
+function showsPath(meta, cwd) {
+  const shown = cwd.replace(/^\/home\/[^/]+/, "~");
+  if ([...shown].length <= 32) return meta.split(" ").includes(shown);
+  return meta.includes("\u2026") && meta.includes(shown.slice(shown.lastIndexOf("/")));
+}
 
 function headersMatch(scenario, report) {
   const reasons = [];
   const look = lastLook(report);
+  const places = placesOf(scenario);
   // A block whose rows were erased (clear) keeps no line; it is not counted.
   const kept = look.state.blocks
     .filter((block) => block.kind !== "active" && block.promptLine >= 0)
@@ -287,7 +315,11 @@ function headersMatch(scenario, report) {
     reasons.push(`the scenario lists ${scenario.expect.commands.length} commands, the recording ran ${ran.length}`);
     return reasons;
   }
-  if (!named) return [...reasons, ...railsMatch(scenario, report)].slice(0, 4);
+  if (!named) {
+    const again = look.state.blocks.filter((block) => block.kind !== "active" && block.rerun);
+    if (again.length > 0) reasons.push(`${again.length} commands can be run again, on the word of marks that are not signed`);
+    return [...reasons, ...railsMatch(scenario, report)].slice(0, 4);
+  }
   // The finished commands whose rows are on screen, top to bottom.
   const expected = [];
   for (const entry of livePrompts(look)) {
@@ -301,6 +333,7 @@ function headersMatch(scenario, report) {
       // mark before the prompt is drawn, on the prompt's first cell).
       commandRow: entry.prompt.b !== null && (entry.prompt.b > entry.prompt.a || entry.prompt.col > 0) ? visibleRow(look, entry.prompt.b) : null,
       label: scenario.expect.commands[entry.order],
+      place: places[entry.order],
       state: entry.prompt.exit ? "failed" : "ok",
     });
   }
@@ -323,6 +356,18 @@ function headersMatch(scenario, report) {
       }
       if (header.state !== item.state) {
         reasons.push(`the header of ${text(item.label)} shows ${header.state}, the command ${item.state === "failed" ? "failed" : "succeeded"}`);
+      }
+      // A terminal of few columns has no room for the place beside a command.
+      const meta = header.meta ?? "";
+      if (look.state.cols < NARROW_COLS) return;
+      if (!item.place?.cwd) reasons.push(`the recording does not say in which directory ${text(item.label)} ran`);
+      else if (!showsPath(meta, item.place.cwd)) reasons.push(`the header of ${text(item.label)} says ${text(meta)}, the command ran in ${item.place.cwd}`);
+      const branches = new Set((scenario.events ?? []).map(({ event }) => event.kind === "branch" && event.name).filter(Boolean));
+      for (const branch of branches) {
+        const says = meta.split(" ").includes(branch);
+        if (says !== (item.place?.branch === branch)) {
+          reasons.push(`the header of ${text(item.label)} says ${text(meta)}, the command ran ${item.place?.branch ? `on the branch ${item.place.branch}` : "outside a repository"}`);
+        }
       }
     });
   }

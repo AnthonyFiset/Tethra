@@ -15,19 +15,23 @@
 //! dump_shell_integration ssh-persistent <name>  the command of a persistent (tmux) session
 //! dump_shell_integration tmux-version           the version stamped on persistent sessions
 //! ```
+//!
+//! The command for a host has a place for the key of its session. With
+//! `--secret <64 hex digits>` as the last two arguments it is filled in, as
+//! the app does when it opens the session; without them the place stays.
 
 use std::io::Write;
 use std::process::ExitCode;
 
 use ssh_client_core::terminal::{
-    BASH_INTEGRATION, HookShell, TMUX_INTEGRATION_VERSION, ZSH_INTEGRATION, local_shell_plan,
-    ssh_bash_wrapper_command, ssh_default_wrapper_command, ssh_persistent_wrapper_command,
-    ssh_zsh_wrapper_command,
+    BASH_INTEGRATION, HookShell, SessionSecret, TMUX_INTEGRATION_VERSION, ZSH_INTEGRATION,
+    fill_mark_key, local_shell_plan, ssh_bash_wrapper_command, ssh_default_wrapper_command,
+    ssh_persistent_wrapper_command, ssh_zsh_wrapper_command,
 };
 
 const USAGE: &str = "usage: dump_shell_integration \
 zsh | bash | local-zsh <dir> | local-bash <dir> | ssh-default | ssh-zsh | ssh-bash \
-| ssh-persistent <name> | tmux-version";
+| ssh-persistent <name> | tmux-version  [--secret <hex>]";
 
 /// What the app does to open a local tab: a login shell, and no `ZDOTDIR` of
 /// the user's.
@@ -66,13 +70,28 @@ fn script_for(what: &str, argument: Option<&str>) -> Result<String, String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut secret = None;
+    if let Some(at) = args.iter().position(|arg| arg == "--secret") {
+        secret = args
+            .get(at + 1)
+            .and_then(|hex| SessionSecret::from_hex(hex));
+        if secret.is_none() || args.len() != at + 2 {
+            eprintln!("dump_shell_integration: --secret takes 64 lower-case hex digits\n{USAGE}");
+            return ExitCode::from(2);
+        }
+        args.truncate(at);
+    }
     let Some(what) = args.first() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
     match script_for(what, args.get(1).map(String::as_str)) {
         Ok(script) => {
+            let script = match &secret {
+                Some(secret) => fill_mark_key(&script, Some(secret)).to_string(),
+                None => script,
+            };
             // Bytes as they are: no added newline, so a hash of the output is a
             // hash of the script.
             let mut out = std::io::stdout().lock();

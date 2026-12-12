@@ -27,7 +27,7 @@
 //   expect.screen      for the check "screen-text": {"snap": <a look's name>}
 //                      with "row" and "text", "includes" or "excludes"
 // Written by the recording: markKey, captured (shell and tmux versions, the
-// blob id of the hook source), scrub (the stamp), events, steps.
+// id of the hook sources), scrub (the stamp), events, steps.
 //
 // Bytes that were recorded elsewhere come without a recipe: the person writes
 // the steps as well, each with "label" and "out" (base64), and where a key was
@@ -35,7 +35,7 @@
 // `node scripts/replay.mjs scrub <file>` writes the rest.
 
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,7 +43,13 @@ export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 export const REPLAY_DIR = path.join(REPO, "apps", "ui", "tests", "replay");
 export const SCENARIO_DIR = path.join(REPLAY_DIR, "scenarios");
 export const FIXTURE_DIR = path.join(REPLAY_DIR, "fixtures");
-export const HOOKS_SOURCE = "crates/core/src/terminal/shell_integration.rs";
+// What decides the bytes a hooked shell sends: the hooks, and the code that
+// starts a shell with them, here and on a host.
+const HOOKS_SOURCES = [
+  "crates/core/src/terminal/hooks",
+  "crates/core/src/terminal/shell_integration.rs",
+  "crates/core/src/terminal/shell_startup.rs",
+];
 
 export const FORMAT = 1;
 
@@ -66,6 +72,30 @@ export function workDir() {
 export function replayDirs(root) {
   const base = root ? path.resolve(root) : REPLAY_DIR;
   return { base, scenarios: path.join(base, "scenarios"), fixtures: path.join(base, "fixtures") };
+}
+
+/** Every file below a directory that a commit could hold, links included. */
+export function filesUnder(dir) {
+  const found = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...filesUnder(full));
+    else if ((entry.isFile() || entry.isSymbolicLink()) && entry.name !== ".DS_Store") found.push(full);
+  }
+  return found.sort();
+}
+
+/** One id for the hook sources as they are on disk. */
+export function hooksId() {
+  const hash = createHash("sha1");
+  for (const source of HOOKS_SOURCES) {
+    const full = path.join(REPO, source);
+    for (const file of lstatSync(full).isDirectory() ? filesUnder(full) : [full]) {
+      const bytes = readFileSync(file);
+      hash.update(`${path.relative(REPO, file)} ${bytes.length}\n`).update(bytes);
+    }
+  }
+  return hash.digest("hex");
 }
 
 export function listScenarioFiles(dir = SCENARIO_DIR) {

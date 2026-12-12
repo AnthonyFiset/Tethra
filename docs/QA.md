@@ -271,8 +271,9 @@ server it starts.
 
 The gate (`scripts/ci-check.sh`) has three steps for the corpus:
 `replay-hygiene` (below), `mark-parity` (the events stored with each
-recording are what the app's parser reads from its bytes; the Node tier
-asserts that the mock backend reads the same) and `replay-ui` (the command
+recording, directories, branches and command texts included, are what the
+app's parser reads from its bytes; the Node tier asserts that the mock backend
+reads the same) and `replay-ui` (the command
 above with `--require webkit`; off macOS it prints a note and passes).
 
 ### What is checked
@@ -304,8 +305,8 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
    every fifth step and at every named look) and `audit-end`.
 4. **Header consistency**: every finished command that is still on screen
    shows a header with its own text (a long one may be cut if it ends in an
-   ellipsis) and its own exit colour, on its own prompt. Check
-   `headers-match`; scenarios `plain-commands-*` (local,
+   ellipsis), its own exit colour and the directory and branch that the shell
+   had reported when it ran, on its own prompt. Check `headers-match`; scenarios `plain-commands-*` (local,
    through the SSH wrapper and inside tmux). The recorded Ubuntu `apt`
    session is not converted yet: replay it by hand, see below.
 5. **Torture replay**: not converted yet; by hand, see below.
@@ -342,15 +343,17 @@ replay whether the scenario names it or not.
 What the checks on block chrome ask depends on the recording's marks. Any
 program can print a mark, so one that the shell did not sign proves nothing.
 The hooks of 0.5.1 and before do not sign, and a tmux session that was started
-with them goes on sending such marks after an update. There the UI puts
-nothing over a row and names no command: `no-raw-prompt`, `no-output-cover`
+with them goes on sending such marks after an update. The four `old-hooks-*`
+scenarios (zsh, bash, zsh inside tmux, and a full-screen program) are such
+sessions, recorded with 0.5.1. They have no recipe, so `capture` never replaces
+them. There the UI puts nothing over a row, names no command and offers none to
+run again: `no-raw-prompt`, `no-output-cover`
 and `cursor-row` fail on any header or cover, and `headers-match` asks for one
 status rail per finished command, beside its own rows and in the colour of how
 it ended, and for the exit status in words where a failed command's row has
 room. (The duration and the time follow it where there is more room, as plain
 text over cells that are blank.) The judge reads from the recorded bytes
-whether the marks carry the scenario's key (`markKey`). Recorded again with
-hooks that sign, the same files are judged by the list above.
+whether the marks carry the scenario's key (`markKey`).
 
 A check that had nothing to look at fails: no check passes by not looking.
 A scenario that names no check is an `ERROR`, and an item of
@@ -368,9 +371,7 @@ passes again the run fails and says so: the fix lands together with the
 edit that turns its scenario into a guard (take the check out of
 `expect.fails`; when none is left, set `expect.status` to `required`).
 
-| Id | Defect | Scenario |
-|---|---|---|
-| `blocks-D2` | Marks not signed: a prompt that the shell builds by command substitution leaks into the input box | `gitprompt-labels-zsh` |
+There is none at the moment.
 
 ### Recording
 
@@ -386,7 +387,9 @@ path, a host name or a token ends up. Three things keep them out:
 - **The rig.** `capture` starts the shell on a pseudo-terminal the way the
   app starts it, with the hook scripts this checkout builds
   (`cargo run -p core --example dump_shell_integration`), in a private
-  `HOME` copied from `apps/ui/tests/replay/fixtures/<fixture>/home`, with the
+  `HOME` copied from `apps/ui/tests/replay/fixtures/<fixture>/home` to a
+  temporary directory outside every repository (the hook would report the
+  branch of one around it), with the
   user name and the host name `rig`, a minimal `PATH` and `TZ=UTC`. tmux
   scenarios get a socket directory and a server of their own, which is
   stopped afterwards; the socket the app uses is never opened. It needs
@@ -402,7 +405,8 @@ path, a host name or a token ends up. Three things keep them out:
   not count where it starts a longer word (`mark` in `market`), and the
   example names the fixtures use (`alice`, `bob`, `carol`) never count: the
   gate must pass for whoever runs it. What was recorded before the scrub
-  stays in `target/` and is deleted once the scenario is written.
+  stays in `target/` and is deleted once the scenario is written. A mark that
+  states the length of its text gets the length the text has afterwards.
   Bytes from elsewhere go through `node scripts/replay.mjs scrub <file>`;
   it knows the names of the machine it runs on, not of the one they came
   from, so read those with `show`.
@@ -440,8 +444,9 @@ replays. Until then `check` names the stale recordings in a `recapture:`
 line; `check --strict-stale` makes that a failure.
 
 Each scenario carries `markKey`, the fixed test key its shell was started
-with. Hooks that sign their marks will put it into the recorded stream, and
-the gate already refuses a mark with any other key.
+with: in the environment for a local shell, in the command for one on a host
+or in tmux. The hooks put it into the recorded stream, and the gate refuses a
+mark with any other key.
 
 ### Transcripts that are still replayed by hand
 

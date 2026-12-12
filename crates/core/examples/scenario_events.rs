@@ -34,17 +34,57 @@ impl Placed {
     }
 }
 
-/// The event as the app serializes it for the UI, if the mark is one of a
-/// block. A scenario does not list directories and branches.
-fn wire_event(mark: &ShellMark) -> Option<Value> {
-    let (phase, exit_code) = match mark {
-        ShellMark::PromptStart { .. } => ("promptStart", None),
-        ShellMark::CommandStart => ("commandStart", None),
-        ShellMark::OutputStart { .. } => ("outputStart", None),
-        ShellMark::CommandEnd { exit_code } => ("commandEnd", *exit_code),
-        _ => return None,
+/// The event as the app serializes it for the UI (`TerminalEvent` of the app
+/// crate). The UI tests compare it field by field with the mock backend's,
+/// whose type is generated from that one.
+fn wire_event(mark: &ShellMark) -> Value {
+    let block = |phase: &str, exit_code: Option<i32>, command: Value, integration: Value| {
+        json!({
+            "kind": "block",
+            "phase": phase,
+            "exit_code": exit_code,
+            "command": command,
+            "integration": integration,
+        })
     };
-    Some(json!({ "kind": "block", "phase": phase, "exit_code": exit_code }))
+    match mark {
+        ShellMark::PromptStart { integration } => {
+            let integration = integration.as_ref().map(|it| {
+                json!({
+                    "version": it.version,
+                    "shell": it.shell,
+                    "bracketed_paste": it.bracketed_paste,
+                })
+            });
+            block("promptStart", None, Value::Null, json!(integration))
+        }
+        ShellMark::CommandStart => block("commandStart", None, Value::Null, Value::Null),
+        ShellMark::OutputStart { command } => {
+            let command = command.as_ref().map(|it| {
+                json!({
+                    "text": it.text,
+                    "truncated": it.truncated,
+                    "partial": it.partial,
+                    "late": it.late,
+                })
+            });
+            block("outputStart", None, json!(command), Value::Null)
+        }
+        ShellMark::CommandEnd { exit_code } => {
+            block("commandEnd", *exit_code, Value::Null, Value::Null)
+        }
+        ShellMark::Cwd {
+            host,
+            path,
+            verified,
+        } => json!({ "kind": "cwd", "host": host, "path": path, "verified": verified }),
+        ShellMark::Branch {
+            name,
+            detached,
+            verified,
+        } => json!({ "kind": "branch", "name": name, "detached": detached, "verified": verified }),
+        ShellMark::LineReport { body } => json!({ "kind": "lineReport", "body": body }),
+    }
 }
 
 /// The production parser over one recorded stream. The single place that names
@@ -65,10 +105,10 @@ fn parse_marks(chunks: &[Vec<u8>], mark_key: Option<&str>) -> Vec<Placed> {
                     }
                     None => delivered += range.len() as u64,
                 },
-                Segment::Mark(mark) => events.extend(wire_event(&mark).map(|event| Placed {
+                Segment::Mark(mark) => events.push(Placed {
                     at: delivered,
-                    event,
-                })),
+                    event: wire_event(&mark),
+                }),
             }
         }
     }
