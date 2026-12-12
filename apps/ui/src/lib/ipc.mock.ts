@@ -501,7 +501,9 @@ function claimReplayHooks(): void {
     // What the Rust backend (output_pump.rs) does with a read: the bytes go
     // on unchanged, marks included, and each mark's event follows the last
     // byte of its mark.
-    const chunk = Uint8Array.from(atob(b64), (character) => character.charCodeAt(0));
+    const text = atob(b64);
+    const chunk = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i += 1) chunk[i] = text.charCodeAt(i);
     for (const event of pumpOutput(chunk, feedScanner)) {
       if (event.kind === "block") {
         const stats = (w.__tethraFeedStats ??= {}) as Record<string, number>;

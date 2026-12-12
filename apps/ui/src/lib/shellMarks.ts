@@ -659,7 +659,10 @@ export function pumpOutput(
 function base64(bytes: Uint8Array): string {
   let binary = "";
   for (let start = 0; start < bytes.length; start += 4096) {
-    binary += String.fromCharCode(...bytes.subarray(start, start + 4096));
+    // `apply` takes the bytes as they lie. Spread into arguments they go
+    // through an iterator one by one, which costs more than all the rest.
+    const part = bytes.subarray(start, start + 4096) as unknown as number[];
+    binary += String.fromCharCode.apply(null, part);
   }
   return btoa(binary);
 }
