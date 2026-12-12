@@ -24,7 +24,7 @@
 ### Vault
 
 - **Typing keeps the vault open:** a key press, click, scroll or paste in any window now restarts the idle lock. Nothing done in a terminal used to count, so a long session ended with the vault locked and every SSH session, file browser and tunnel closed. Keys typed into the native Metal terminal do not count yet.
-- **Sessions close within seconds of an idle lock:** it could take half a minute.
+- **An idle lock closes its connections within seconds:** SSH sessions, file browsers and tunnels could stay open for half a minute after it.
 
 ### Native macOS Terminal Engine
 
