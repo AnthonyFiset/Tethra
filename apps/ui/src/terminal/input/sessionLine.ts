@@ -18,11 +18,24 @@
 // Text reaches the line through `insertText`, wherever it comes from. A
 // character that a shell acts on is never typed for anyone but the user's own
 // keys: text that has one goes the way of a paste, as it is.
+//
+// Where the shell can be asked what there is to complete, Tab asks. The question
+// is a sequence that only that shell may get to read, so it is put only while
+// the line is all there is on the screen to read keys. Otherwise, and where the
+// shell cannot be asked, Tab is the shell's own.
 
 import type { IMarker, Terminal } from "@xterm/xterm";
 import type { PasteSource } from "../paste";
 import type { PromptState } from "../promptState";
 import { PASTE_START_MARKER } from "../pure/ptyText";
+import {
+  indexOf,
+  isDirectory,
+  isPlain,
+  tookOnly,
+  tooLong,
+  type Answer,
+} from "./completion";
 import { historyOf } from "./history";
 import type { KeyAction } from "./keymap";
 import {
@@ -44,6 +57,8 @@ import { hasRoom, restOf, suggest, takenBy } from "./suggest";
 
 const BACKSPACE = "\x7f";
 const TO_START = "\x15";
+const TAB = "\t";
+const CTRL_C = "\x03";
 
 /** Up and Down, and Control+P and Control+N. */
 const CLIMBS: ReadonlySet<string> = new Set([
@@ -58,6 +73,12 @@ const CLIMBS: ReadonlySet<string> = new Set([
 /** Keys that only move the cursor, on its line or to another one of the same command. */
 const MOVES = /^(?:[\x01\x02\x05\x06]|\x1b[bf]|\x1b[[O][CDFH])$/;
 
+/** Keys that change the line and do nothing else, whatever the shell. */
+const EDITS =
+  /^(?:[\x01\x02\x05\x06\b\x0b\x15\x17\x19\x1f\x7f]|\x16\n|\x1b(?:[bfd\b\x7f]|[[O][CDFH]|\[3~))$/;
+/** Keys that are whole by themselves. Some bring up a menu, or a program that takes the next ones. */
+const WHOLE = /^(?:[\t\x03\x04\x0c\x0e\x10\x12-\x14]|\x1b(?:[[O][AB]|\[Z))$/;
+
 /** How long a redraw may make the line look like something else. */
 const LOST_MS = 150;
 /** How long after the last key of a search the terminal may go on showing it. */
@@ -66,6 +87,12 @@ const SEARCHED_MS = 2000;
 const PATIENCE_MS = 3000;
 /** How long a key that changes nothing is taken to be on its way. */
 const ANSWER_MS = 1000;
+/**
+ * A completion takes the time it takes. After this long, though, what is typed
+ * behind a candidate that was chosen is not held back any more, and Tab is a key
+ * again.
+ */
+const ASKED_MS = 10_000;
 /** Time between two looks at the terminal while something is waited for. */
 const LOOK_MS = 40;
 
@@ -99,6 +126,16 @@ export interface LineHost {
   runs(): boolean;
   /** Bytes for the shell. They arrive in the order of the calls. */
   send(bytes: string): void;
+  /** The shell of this prompt can be asked what there is to complete, and the user wants a list. */
+  offers(): boolean;
+  /**
+   * Has the shell complete the line, or take candidate number `choice` of its
+   * last answer. It gets that behind everything it was sent before. False when
+   * it cannot be asked now: then it got nothing.
+   */
+  complete(choice?: number): Promise<boolean>;
+  /** There is something to choose from. `row`: how often Tab was pressed while the shell was busy. */
+  choices(answer: Answer, row: number): void;
   /**
    * The way of a paste: the text is cleaned, and the user is asked before
    * anything could run. `prepare` runs once it is settled that it goes ahead,
@@ -163,7 +200,37 @@ interface Paste {
   settle(comes: boolean): void;
 }
 
-type Waiting = Change | Paste | { kind: "action"; action: LineAction };
+/** A candidate that the user has chosen from `from`. */
+interface Wanted {
+  from: Answer;
+  index: number;
+  /** What is in it is to be shown next, if it is a directory. */
+  enter: boolean;
+}
+
+/** The shell is asked to complete the line, or to put a candidate on it. */
+interface Question {
+  kind: "question";
+  wanted: Wanted | null;
+  /** The number the candidate has in the answer it is taken from. Null: the shell is asked for one. */
+  choice: number | null;
+  /** On its way to the shell, or there. */
+  sent: "leaving" | "gone" | null;
+  since: number;
+  /** Whether it has worked out. Null as long as something depends on it. */
+  worked: boolean | null;
+}
+
+const questionFor = (wanted: Wanted | null): Question => ({
+  kind: "question",
+  wanted,
+  choice: null,
+  sent: null,
+  since: 0,
+  worked: null,
+});
+
+type Waiting = Change | Paste | Question | { kind: "action"; action: LineAction };
 
 const NOWHERE: SeenLine = {
   text: null,
@@ -207,6 +274,17 @@ export class SessionLine {
   /** What came up for a search is none: a picker, for one. It has the keys until it is gone. */
   private picker = false;
   private waiting: Waiting[] = [];
+  /**
+   * The question whose answer is out. `stale`: the line has changed since, and
+   * the answer is none any more. `again`: Tab was pressed this often meanwhile.
+   */
+  private asked: { question: Question; stale: boolean; again: number; since: number } | null = null;
+  /** What the shell has said, as long as it got nothing since. */
+  private answer: Answer | null = null;
+  /** This prompt got a key that may be the first of several, and what follows would be a part of it. */
+  private halfKey = false;
+  /** It got one that may have brought up something else that reads the keys. */
+  private strange = false;
   /** What the app suggests behind `line`. */
   private offered: { line: string; rest: string } | null = null;
   /** Takes the last command out of what may be suggested. */
@@ -266,6 +344,12 @@ export class SessionLine {
   /** Escape was pressed on this line. The shell may do something for a letter, and not write it. */
   get lettersObey(): boolean {
     return this.line.mayObey;
+  }
+
+  /** The shell was asked something, and the box waits for what comes of it. */
+  get asks(): boolean {
+    const { asked, waiting } = this;
+    return asked?.stale === false || (waiting[0]?.kind === "question" && waiting[0].wanted !== null);
   }
 
   /** The command the box sent last. */
@@ -409,6 +493,82 @@ export class SessionLine {
     return at.caret === offset || this.change({ start: offset, end: offset, text: "" });
   }
 
+  /** Has the shell put a candidate on the line. Nothing is typed for that: it does it by itself. */
+  pick(from: Answer, index: number, enter = false): void {
+    this.waiting.push(questionFor({ from, index, enter }));
+    this.advance();
+    this.show();
+  }
+
+  /** The user does not want to see any more what the shell is busy with. False when that is nothing. */
+  stopAsking(): boolean {
+    const { asked } = this;
+    if (!asked || asked.stale || this.waiting.some((held) => held !== asked.question)) return false;
+    asked.stale = true;
+    asked.again = 0;
+    this.show();
+    return true;
+  }
+
+  /**
+   * The shell has answered. Null when none comes any more: it shows a new
+   * prompt, or runs a command.
+   */
+  answered(answer: Answer | null): void {
+    const { asked } = this;
+    this.asked = null;
+    this.answer = null;
+    if (answer === null) this.halfKey = this.strange = false;
+    if (!asked) return;
+    const { question } = asked;
+    const { wanted } = question;
+    question.sent = "gone";
+    if (!answer) {
+      question.worked ??= wanted === null;
+      this.refresh();
+      return;
+    }
+    // What waits behind the question is about to change the line.
+    const behind = this.waiting.includes(question) ? this.waiting.length - 1 : this.waiting.length;
+    const stale = asked.stale || (!wanted && behind > 0);
+    const before = this.line.shown;
+    if (!stale && isPlain(answer) && !tooLong(answer, before)) this.line.told(answer.at);
+    if (!stale) this.answer = answer;
+    if (wanted) this.pickAnswered(question, wanted, answer);
+    else question.worked = true;
+    this.refresh();
+    if (wanted) return;
+    const listed = answer.candidates.length > 0 && isPlain(answer);
+    if (!stale && (tooLong(answer, before) || (answer.total > 1 && !listed))) {
+      // The box could not follow in such a line. The shell can.
+      this.carryOut({ kind: "send", bytes: TAB });
+    } else if (!stale && answer.total > 1) {
+      this.host.choices(answer, asked.again);
+    } else if (asked.again > 0) {
+      this.tab(asked.again - 1);
+    }
+    this.show();
+  }
+
+  private pickAnswered(question: Question, wanted: Wanted, answer: Answer): void {
+    const { from, index, enter } = wanted;
+    const candidate = from.candidates[index];
+    if (question.choice === null && answer.total > 1) {
+      // The shell knows the line again as it is, and has its list: now take it.
+      const there = indexOf(candidate, answer);
+      if (there < 0) question.worked = false;
+      else {
+        question.wanted = { from: answer, index: there, enter };
+        question.sent = null;
+      }
+      return;
+    }
+    question.worked = question.choice === null ? tookOnly(candidate, answer) : answer.total === 1;
+    if (!question.worked || !enter || !isDirectory(candidate)) return;
+    const at = this.waiting.indexOf(question);
+    if (at >= 0) this.waiting.splice(at + 1, 0, questionFor(null));
+  }
+
   /** Tells the box to show the line, and looks for something to suggest behind it. */
   private show(): void {
     this.offered = this.offer();
@@ -491,6 +651,7 @@ export class SessionLine {
   }
 
   private pasteComes(): void {
+    this.sends();
     this.line.key(PASTE_START_MARKER);
     this.place?.keySent();
   }
@@ -524,7 +685,7 @@ export class SessionLine {
   private get ahead(): { at: LineAt; certain: boolean } {
     let at = this.line.shown;
     for (const held of this.waiting) {
-      if (held.kind === "paste") return { at, certain: false };
+      if (held.kind === "paste" || held.kind === "question") return { at, certain: false };
       const next = held.kind === "change" ? held.goal : outcomeOf(held.action, at);
       if (!next) return { at, certain: false };
       at = next;
@@ -570,7 +731,9 @@ export class SessionLine {
   private advance(): void {
     while (this.waiting.length > 0) {
       const [first] = this.waiting;
-      const made = first.kind === "change" ? this.make(first) : true;
+      let made: boolean | null = true;
+      if (first.kind === "change") made = this.make(first);
+      if (first.kind === "question") made = this.ask(first);
       if (made === null) {
         this.lookAgain(LOOK_MS);
         return;
@@ -588,29 +751,129 @@ export class SessionLine {
         this.carryOut(first.action);
         continue;
       }
-      if (!made) this.giveUp(first);
+      if (first.kind === "question") {
+        // The list is gone, and the line is as it was. That needs no words.
+        if (!made) this.giveUp(true);
+        continue;
+      }
+      // The cursor is seen to be where it was. That needs none either.
+      if (!made) this.giveUp(first.start === first.end && first.text === "");
       first.settle(made);
     }
   }
 
-  /** What waits behind a change that was not made. Characters and keys still go to the shell. */
-  private giveUp(failed: Change): void {
+  /**
+   * What waits behind something that did not work out. Characters and keys still
+   * go to the shell. `quiet`: the user is told only of an Enter that does not.
+   */
+  private giveUp(quiet: boolean): void {
     const rest = this.waiting;
     const enter = rest.findIndex((held) => held.kind === "action" && held.action.kind === "submit");
     const goes = enter < 0 ? rest : rest.slice(0, enter);
-    this.waiting = goes.filter((held) => held.kind !== "change");
+    this.waiting = goes.filter((held) => held.kind !== "change" && held.kind !== "question");
     for (const held of rest) {
-      if (held.kind !== "action" && !this.waiting.includes(held)) held.settle(false);
+      if ("settle" in held && !this.waiting.includes(held)) held.settle(false);
     }
-    // The cursor is seen to be where it was. That needs no words.
-    const moves = failed.start === failed.end && failed.text === "";
-    if (!moves || enter >= 0) this.host.gaveUp(enter >= 0);
+    if (!quiet || enter >= 0) this.host.gaveUp(enter >= 0);
   }
 
   private drop(): void {
     const { waiting } = this;
     this.waiting = [];
-    for (const held of waiting) if (held.kind !== "action") held.settle(false);
+    for (const held of waiting) if ("settle" in held) held.settle(false);
+  }
+
+  /** Something goes to the shell. What it has said of the line, or is about to say, is about an older one. */
+  private sends(): void {
+    this.answer = null;
+    if (!this.asked) return;
+    this.asked.stale = true;
+    this.asked.again = 0;
+  }
+
+  // ---- asking the shell
+
+  /** Tab. `again`: how often it was pressed since. */
+  private tab(again = 0): void {
+    const { asked } = this;
+    if (!asked || this.waiting.length > 0) {
+      const question = questionFor(null);
+      this.waiting.push(question);
+      this.advance();
+      if (this.asked?.question === question) this.asked.again = again;
+    } else if (this.linesUp() && this.now() - asked.since < ASKED_MS) {
+      // One question at a time. What the key is for is clear once it is answered.
+      asked.again += 1;
+    } else {
+      this.carryOut({ kind: "send", bytes: TAB });
+    }
+  }
+
+  /**
+   * Nothing but the shell's line editor has the keys, and it waits for a new
+   * one. Any other program would show what it is sent, and the question is not
+   * for its eyes.
+   */
+  private linesUp(): boolean {
+    const { line, place } = this;
+    if (!place || !this.atPrompt || this.typedLocal !== null) return false;
+    if (this.halfKey || (this.strange && !line.certain)) return false;
+    if (line.searches || line.goesOn || line.mayObey || line.unreadable) return false;
+    this.look(place);
+    const { whole, sure } = this.seen;
+    return (
+      whole && sure && !this.search && !this.picker && !this.isUncovered && place.nothingBelow()
+    );
+  }
+
+  /** Goes on with `question`. Null while there is something to wait for, and then whether it worked out. */
+  private ask(question: Question): boolean | null {
+    const { wanted, sent } = question;
+    if (sent) {
+      if (question.worked !== null || sent === "leaving") return question.worked;
+      const patience = question.choice === null ? ASKED_MS : PATIENCE_MS;
+      return this.now() - question.since < patience ? null : false;
+    }
+    if (this.asked) {
+      if (!wanted) this.asked.again += 1;
+      return !wanted;
+    }
+    if (!this.host.offers() || !this.linesUp()) {
+      if (!wanted) this.carryOut({ kind: "send", bytes: TAB });
+      return !wanted;
+    }
+    const choice = wanted && this.answer === wanted.from ? wanted.index + 1 : null;
+    this.answer = null;
+    Object.assign(question, { choice, sent: "leaving", since: this.now() });
+    this.asked = { question, stale: false, again: 0, since: this.now() };
+    // The shell does what it does on Tab.
+    this.recalled = null;
+    this.line.key(TAB);
+    this.place?.keySent();
+    this.host.complete(choice ?? undefined).then(
+      (went) => this.handedOver(question, went),
+      () => this.handedOver(question, null),
+    );
+    return null;
+  }
+
+  /** The shell has the question. `went` is false where it could not be asked, and null where nothing reaches it. */
+  private handedOver(question: Question, went: boolean | null): void {
+    // It may have answered before this is known.
+    if (question.sent !== "leaving") return;
+    question.sent = "gone";
+    if (!question.wanted) question.worked = true;
+    if (!went) {
+      const wantedStill = this.asked?.question === question && !this.asked.stale;
+      if (this.asked?.question === question) this.asked = null;
+      question.worked ??= false;
+      if (went === false && wantedStill && !question.wanted && this.waiting.includes(question)) {
+        this.strange = true;
+        this.host.send(TAB);
+      }
+    }
+    this.advance();
+    this.show();
   }
 
   /** Goes on with `change`. Null while there is something to wait for, and then whether it was made. */
@@ -676,6 +939,7 @@ export class SessionLine {
   private press(key: string, way: Steps, change: Change): void {
     const { line } = this;
     const before = line.shown;
+    this.sends();
     for (let i = 0; i < way.least; i += 1) {
       if (key === BACKSPACE) line.erase();
       else line.key(key);
@@ -702,12 +966,22 @@ export class SessionLine {
     if (action.kind === "goTo" || action.kind === "deleteTo") {
       if (this.toEnd(action)) return;
       if (action.bytes !== null) this.act({ kind: "send", bytes: action.bytes });
-    } else if (this.waiting.length > 0 && !(action.kind === "send" && action.bytes === "\x03")) {
+    } else if (action.kind === "send" && action.bytes === TAB) {
+      this.tab();
+    } else if (this.waiting.length > 0 && !(action.kind === "send" && action.bytes === CTRL_C)) {
       this.waiting.push({ kind: "action", action });
     } else {
-      // Control+C drops the line, and with it what was to become of it.
+      // Control+C drops the line, and with it what was to become of it. Only a
+      // question that is on its way to the shell still goes in front.
+      const [first] = this.waiting;
       this.drop();
-      this.carryOut(action);
+      if (first?.kind === "question" && first.sent === "leaving") {
+        first.wanted = null;
+        this.waiting = [first, { kind: "action", action }];
+        this.sends();
+      } else {
+        this.carryOut(action);
+      }
     }
   }
 
@@ -733,6 +1007,11 @@ export class SessionLine {
 
   private carryOut(action: LineAction): void {
     const { line, place } = this;
+    this.sends();
+    if (action.kind === "send" && !EDITS.test(action.bytes)) {
+      this.strange = true;
+      this.halfKey ||= !WHOLE.test(action.bytes);
+    }
     // The prompt is known from how the line was before the first key. Where it
     // ends may have been found since the last look.
     if (place?.touched === false) {
@@ -762,7 +1041,7 @@ export class SessionLine {
           place?.keySent();
         }
         if (recalls || (searched && !line.searches)) this.recalled = this.writes;
-        if (action.bytes === "\x03") this.endSearch();
+        if (action.bytes === CTRL_C) this.endSearch();
         this.host.send(action.bytes);
         break;
       case "submit":

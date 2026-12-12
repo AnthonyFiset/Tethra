@@ -9,7 +9,7 @@ import {
 } from "react";
 import { Check, CircleDashed, Lock, Search, X } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
-import { readClipboardText, writeClipboardText } from "../lib/ipc";
+import { completeLine, readClipboardText, writeClipboardText } from "../lib/ipc";
 import { adjustFontSize, getPref, usePref } from "../lib/prefs";
 import {
   getBlockChromeSnapshot,
@@ -21,7 +21,7 @@ import {
 } from "../terminal/blocks";
 import { getInputLane, sendBody } from "../terminal/inputLane";
 import { pushNotice } from "../terminal/notices";
-import { stopPasteInFlight, type PasteSource } from "../terminal/paste";
+import { pasteBusy, stopPasteInFlight, type PasteSource } from "../terminal/paste";
 import { getPromptState } from "../terminal/promptState";
 import {
   clearTerminalViewport,
@@ -36,6 +36,15 @@ import {
   registerPromptLine,
   type EditorCommand,
 } from "../terminal/input/commands";
+import {
+  lookFurther,
+  moreText,
+  narrowed,
+  rowsOf,
+  type Answer,
+  type ChoiceRow,
+  type Match,
+} from "../terminal/input/completion";
 import { textBeforeCursor } from "../terminal/input/cursorRows";
 import { EditorSurface, type SurfaceHost } from "../terminal/input/editorSurface";
 import {
@@ -48,8 +57,17 @@ import {
 import { historyOf, type PastCommand } from "../terminal/input/history";
 import { InputMenu, menuRowId, type MenuRow } from "../terminal/input/InputMenu";
 import { clipboardKey, deletesSelection, resolveKey, type KeyAction } from "../terminal/input/keymap";
+import type { LineAt } from "../terminal/input/lineModel";
+import { offersCompletion, onAnswer } from "../terminal/input/lineReports";
 import { matchLocal } from "../terminal/input/localCommands";
-import { menuStep, narrow, rowOf, TakingKey, type PastRow } from "../terminal/input/menuModel";
+import {
+  choiceStep,
+  menuStep,
+  narrow,
+  rowOf,
+  TakingKey,
+  type PastRow,
+} from "../terminal/input/menuModel";
 import {
   readInputMetrics,
   sameMetrics,
@@ -133,6 +151,22 @@ interface PastMenu {
   at: number;
 }
 
+/** The menu with what the shell can complete, as long as it is open. */
+interface ChoiceMenu {
+  answer: Answer;
+  /** The line it is narrowed to, what is left of it then, and the chosen one of that. */
+  line: LineAt;
+  matches: readonly Match[];
+  row: number;
+}
+
+/** The shell can be asked for the rest of a list that it did not send whole. That is one more row. */
+const rowsIn = ({ answer, line, matches }: ChoiceMenu): number =>
+  matches.length + (lookFurther(answer, line) ? 1 : 0);
+
+/** A completion that takes less than this is not worth a word. */
+const BUSY_MS = 300;
+
 /**
  * The row that is chosen among the app's own commands. A slash by itself is as
  * likely the beginning of a path, so nothing is chosen then until an arrow does.
@@ -202,6 +236,22 @@ export function PromptPanel({
   const [chosenLocal, setChosenLocal] = useState<{ typed: string; row: number } | null>(null);
   const chosenLocalRef = useRef(chosenLocal);
   const takingRef = useRef(new TakingKey());
+  /** The same for the one with what the shell can complete. */
+  const [choices, setChoices] = useState<ChoiceMenu | null>(null);
+  const choicesRef = useRef<ChoiceMenu | null>(null);
+  /** The shell was asked about the line, and after a while that is said. */
+  const [asks, setAsks] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!asks) return;
+    const id = window.setTimeout(() => setBusy(true), BUSY_MS);
+    return () => {
+      window.clearTimeout(id);
+      setBusy(false);
+    };
+  }, [asks]);
+  /** Settles once the session has all that was sent to it from here. */
+  const handedRef = useRef<Promise<unknown>>(Promise.resolve());
   const menuId = useId();
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
@@ -222,6 +272,7 @@ export function PromptPanel({
     const line = new SessionLine(lineHost());
     lineRef.current = line;
     const unregister = registerLine(sessionId, line);
+    const unhear = onAnswer(sessionId, (answer) => line.answered(answer));
     setLocalCmd(null);
     setUncover(false);
     setUncoverLivePrompt(sessionId, false);
@@ -257,9 +308,12 @@ export function PromptPanel({
     return () => {
       unsubscribe();
       unregister();
+      unhear();
       line.dispose();
       lineRef.current = null;
+      setAsks(false);
       openPast(null);
+      openChoices(null);
     };
     // lineHost reads nothing but sessionId.
   }, [sessionId]);
@@ -292,6 +346,7 @@ export function PromptPanel({
     const runs = programRuns();
     line.program(runs);
     if (runs) openPast(null);
+    if (runs) openChoices(null);
     setPresumed(line.presumed);
     // The line goes together with the panel's change to the status line: an
     // empty box in between would be a flicker at every command.
@@ -311,7 +366,10 @@ export function PromptPanel({
     prepare?: () => Promise<void>,
   ): void {
     if (source === "shortcut" && !prepare && onPasteRef.current) onPasteRef.current(text);
-    else void pasteTerminalText(sessionId, text, { source, prepare }).catch(() => undefined);
+    else {
+      const pasted = pasteTerminalText(sessionId, text, { source, prepare }).catch(() => undefined);
+      handedRef.current = Promise.all([handedRef.current, pasted]);
+    }
   }
 
   /**
@@ -330,12 +388,26 @@ export function PromptPanel({
 
   /** What the line has of the session, and what it tells the box. */
   function lineHost(): LineHost {
+    const line = () => lineRef.current as SessionLine;
     return {
       terminal: () => getTerminalInstance(sessionId) ?? null,
       readLine: () => readActiveShellInputLine(sessionId),
       reported: () => getPromptState(sessionId),
       runs: programRuns,
       send: (bytes) => void send(bytes),
+      offers: () => getPref("inputCompletionMenu") && offersCompletion(sessionId),
+      complete: async (choice) => {
+        await handedRef.current;
+        // In pieces, with keys waiting behind them. The shell would take the
+        // question for a part of the text.
+        return pasteBusy(sessionId) ? false : completeLine(sessionId, choice);
+      },
+      choices: (answer, again) => {
+        const { view } = line();
+        const matches = narrowed(answer, view);
+        if (!matches?.length || !surfaceRef.current?.focused || pastRef.current) return;
+        openChoices({ answer, line: view, matches, row: Math.min(again, matches.length - 1) });
+      },
       paste: pasteIntoSession,
       named: (command) => noteSubmittedCommand(sessionId, command),
       suggests: () => getPref("inputSuggestions"),
@@ -382,8 +454,12 @@ export function PromptPanel({
     setSearch((current) => (sameSearch(current, search) ? current : search));
     const open = pastRef.current;
     if (open && open.line !== text) openPast({ ...open, line: text, row: 0 });
+    followChoices(view);
+    setAsks(lineRef.current?.asks ?? false);
     const found = search && foundIn(search);
-    surfaceRef.current?.render(text, view.caret, view.suggestion, view.command, found);
+    // The right arrow is for the list while one is open.
+    const suggestion = choicesRef.current ? "" : view.suggestion;
+    surfaceRef.current?.render(text, view.caret, suggestion, view.command, found);
   }
 
   // ---- the menus
@@ -391,6 +467,31 @@ export function PromptPanel({
   function openPast(menu: PastMenu | null): void {
     pastRef.current = menu;
     setPast(menu);
+  }
+
+  function openChoices(menu: ChoiceMenu | null): void {
+    if (menu === choicesRef.current) return;
+    choicesRef.current = menu;
+    setChoices(menu);
+  }
+
+  /** The line has become `line`. The list goes when nothing in it fits that any more. */
+  function followChoices(line: LineAt): void {
+    const open = choicesRef.current;
+    if (!open || (open.line.text === line.text && open.line.caret === line.caret)) return;
+    const next = { ...open, line, matches: narrowed(open.answer, line) ?? [], row: 0 };
+    openChoices(rowsIn(next) > 0 ? next : null);
+  }
+
+  /** Has the shell put a candidate on the line. `enter`: then show what is in it. */
+  function takeChoice(row: number, enter = false): void {
+    const open = choicesRef.current;
+    const line = lineRef.current;
+    openChoices(null);
+    if (!open || !line) return;
+    const match = open.matches[row];
+    if (match) line.pick(open.answer, match.index, enter);
+    else line.perform({ kind: "send", bytes: "\t" });
   }
 
   /** Keeps what has ended, before its block can go. False when the shell has proven nothing. */
@@ -409,6 +510,7 @@ export function PromptPanel({
       openPast(null);
       return true;
     }
+    openChoices(null);
     const line = lineRef.current;
     const terminal = getTerminalInstance(sessionId);
     if (!line || !terminal) return false;
@@ -457,7 +559,17 @@ export function PromptPanel({
   }
 
   /** Does what `action` is for in an open menu. False when the key is not about that. */
-  function menuKey(action: KeyAction): boolean {
+  function menuKey(action: KeyAction, { key, repeat }: KeyboardEvent): boolean {
+    const choosing = choicesRef.current;
+    if (choosing) {
+      const step = choiceStep(action, choosing.row, rowsIn(choosing));
+      if (step.kind === "take" || step.kind === "enter") {
+        takingRef.current.took(key);
+        takeChoice(choosing.row, step.kind === "enter");
+      } else if (step.kind === "choose") openChoices({ ...choosing, row: step.row });
+      else if (step.kind === "close" || step.leaves) openChoices(null);
+      return step.kind !== "pass";
+    }
     const open = pastRef.current;
     if (open) {
       const rows = narrow(open.past, open.line);
@@ -470,6 +582,12 @@ export function PromptPanel({
     }
     const line = lineRef.current;
     const typed = line?.local;
+    if (line?.asks && action.kind === "send") {
+      // Held for a moment, Tab is pressed once. And Escape is about the list
+      // that is to come: the shell does not get it.
+      if (action.bytes === "\t" && repeat) return true;
+      if (action.bytes === "\x1b" && line.stopAsking()) return true;
+    }
     if (!line || typed == null || action.kind === "scroll") return false;
     const { commands } = matchLocal(typed);
     const row = localRow(typed, chosenLocalRef.current);
@@ -621,7 +739,9 @@ export function PromptPanel({
     const data = encoder.encode(bytes);
     try {
       const lane = getInputLane(sessionId);
-      await (lane ? lane.typed(data) : sendBody(sessionId, data));
+      const sent = lane ? lane.typed(data) : sendBody(sessionId, data);
+      handedRef.current = Promise.allSettled([handedRef.current, sent]);
+      await sent;
     } catch {
       // The session took no input: its line is what the terminal shows.
     }
@@ -824,7 +944,7 @@ export function PromptPanel({
     // Where Option is Meta, the accent that an input method has begun over the
     // same key is not wanted, nor is the letter it would go on.
     surface?.discard();
-    if (menuKey(action)) return true;
+    if (menuKey(action, event)) return true;
 
     // While a large paste is going out, Esc stops it, as it does in the
     // terminal. The shell does not get the key.
@@ -919,7 +1039,9 @@ export function PromptPanel({
   // The list belongs to the line. It goes when the box shows something else.
   const lineShown = active && (view.state === "idle" || view.state === "local");
   useEffect(() => {
-    if (!lineShown) openPast(null);
+    if (lineShown) return;
+    openPast(null);
+    openChoices(null);
   }, [lineShown]);
 
   const pastRows = useMemo<PastRow[]>(
@@ -942,8 +1064,27 @@ export function PromptPanel({
       })),
     [local?.map(({ name }) => name).join()],
   );
-  const row = past ? Math.min(past.row, pastRows.length - 1) : localRow(localCmd ?? "", chosenLocal);
-  const menuOpen = past !== null || (local !== null && local.length > 0);
+  const choiceRows = useMemo<MenuRow[]>(() => {
+    if (!choices) return [];
+    const { answer, line, matches } = choices;
+    const rows = rowsOf(matches, answer).map(drawnChoice);
+    const further = lookFurther(answer, line);
+    if (further) {
+      rows.push({
+        key: "further",
+        spoken: further,
+        content: <span className="tin-menu-further">{further}</span>,
+        apart: true,
+      });
+    }
+    return rows;
+  }, [choices?.answer, choices?.line]);
+  const row = choices
+    ? choices.row
+    : past
+      ? Math.min(past.row, pastRows.length - 1)
+      : localRow(localCmd ?? "", chosenLocal);
+  const menuOpen = choices !== null || past !== null || (local !== null && local.length > 0);
 
   const host = hostLabel ? displaySafe(hostLabel, HOST_LABEL_MAX) : "";
 
@@ -1002,7 +1143,9 @@ export function PromptPanel({
                 onBlur={() => {
                   setFocused(false);
                   // The app's window can lose the keyboard and give it back here.
-                  if (document.activeElement !== areaRef.current) openPast(null);
+                  if (document.activeElement === areaRef.current) return;
+                  openPast(null);
+                  openChoices(null);
                 }}
                 onPaste={(event) => {
                   const text = event.clipboardData?.getData("text/plain");
@@ -1087,7 +1230,25 @@ export function PromptPanel({
               )}
             </div>
           ) : null}
-          {past ? (
+          {busy && asks && lineShown ? (
+            <div className="tin-wait" role="status">
+              <span className="tin-status-dot" data-tone="running" aria-hidden="true" />
+              Completing…
+            </div>
+          ) : null}
+          {choices ? (
+            <InputMenu
+              key={answerKey(choices.answer)}
+              id={menuId}
+              label="Completions"
+              rows={choiceRows}
+              row={row}
+              empty=""
+              more={lookFurther(choices.answer, choices.line) ? "" : moreText(choices.answer)}
+              wordAt={() => caretRef.current?.leftOf(choices.answer.start) ?? null}
+              onTake={takeChoice}
+            />
+          ) : past ? (
             <InputMenu
               key="past"
               id={menuId}
@@ -1116,6 +1277,36 @@ export function PromptPanel({
       </div>
     </div>
   );
+}
+
+const answerKeys = new WeakMap<Answer, string>();
+let answerCount = 0;
+
+/** Each answer has a list of its own, laid out for its names. */
+function answerKey(answer: Answer): string {
+  let key = answerKeys.get(answer);
+  if (!key) answerKeys.set(answer, (key = `choices-${(answerCount += 1)}`));
+  return key;
+}
+
+/** A candidate: what is typed of it, the rest, what it is, and its kind. */
+function drawnChoice(choice: ChoiceRow, index: number): MenuRow {
+  const { typed, name, about, group, apart, spoken } = choice;
+  return {
+    key: String(index),
+    spoken,
+    apart,
+    content: (
+      <>
+        <span className="tin-menu-command">
+          {typed ? <mark>{typed}</mark> : null}
+          {name}
+        </span>
+        <span className="tin-menu-about">{about}</span>
+        {group ? <span className="tin-menu-group">{group}</span> : null}
+      </>
+    ),
+  };
 }
 
 const STATUS_SIGNS = { ok: Check, failed: X, unknown: CircleDashed } as const;

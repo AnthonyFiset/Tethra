@@ -957,3 +957,17 @@ test("what the next key does is known while the line is, and only then", () => {
   assert.equal(new Box(null).line.known, false);
   assert.equal(new Box("echo one").enter().line.known, false);
 });
+
+test("what the shell says of its line holds until the terminal shows it, and no key is waited for", () => {
+  const box = new Box("git ch");
+  box.line.key(TAB);
+  assert.equal(box.line.certain, false);
+  box.line.told({ text: "git che", caret: 7 });
+  assert.equal(box.text, "git che");
+  // The terminal was behind: it comes to show the same, or says otherwise.
+  box.line.read("git che", "");
+  assert.deepEqual([box.text, box.line.certain], ["git che", true]);
+  box.line.key(TAB);
+  box.line.told({ text: "git che", caret: 7 });
+  assert.equal(box.line.certain, true, "it is what the terminal shows already");
+});

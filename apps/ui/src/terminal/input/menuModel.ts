@@ -2,7 +2,8 @@
 //
 // The keyboard stays in the box while a menu is open. What is typed goes to the
 // shell as always, and the menu follows the line. It keeps only the keys that
-// are about the list: up, down, Enter and Escape.
+// are about the list: up, down, Enter and Escape, and in the list of what the
+// shell can complete Tab, Home, End and the right arrow as well.
 //
 // Pure.
 
@@ -140,22 +141,51 @@ export function menuStep(action: KeyAction, row: number, rows: number): MenuStep
   }
 }
 
+/** What a key does in the list of what the shell can complete. */
+export type ChoiceStep =
+  | MenuStep
+  /** The chosen row is taken, and what is in it is shown next. */
+  | { kind: "enter" };
+
+/** See `menuStep`. Any key that can change the line otherwise than by typing closes this list. */
+export function choiceStep(action: KeyAction, row: number, rows: number): ChoiceStep {
+  if (action.kind === "goTo" && action.bytes !== null) {
+    return { kind: "choose", row: action.end === "start" ? 0 : rows - 1 };
+  }
+  if (action.kind === "goTo" || action.kind === "deleteTo") return { kind: "pass", leaves: true };
+  if (action.kind === "send") {
+    switch (action.bytes) {
+      case "\t":
+        return { kind: "choose", row: (row + 1) % rows };
+      case "\x1b[Z":
+        return { kind: "choose", row: (row + rows - 1) % rows };
+      case "\x1b[C":
+      case "\x1bOC":
+        return { kind: "enter" };
+      case "\x7f":
+        return { kind: "pass", leaves: false };
+    }
+  }
+  const step = menuStep(action, row, rows);
+  return step.kind === "pass" ? { ...step, leaves: action.kind === "send" } : step;
+}
+
 /**
- * The Enter that has taken something from a menu, until it is let go. What was
- * taken is on the line then, and a key that is held for a moment is no second
- * Enter: it runs nothing and answers no question.
+ * The key that has taken something from a menu, until it is let go. What was
+ * taken is on the line then, and an Enter that is held for a moment is no second
+ * one: it runs nothing and answers no question.
  */
 export class TakingKey {
-  private down = false;
+  private down: string | null = null;
 
-  /** The key that is down now has taken something. */
-  took(): void {
-    this.down = true;
+  /** `key`, which is down now, has taken something. */
+  took(key = "Enter"): void {
+    this.down = key;
   }
 
   /** Whether `event`, the next one of the keyboard, is only that key being held. */
   holds(event: Pick<KeyboardEvent, "type" | "key" | "repeat">): boolean {
-    this.down &&= event.type === "keydown" && event.key === "Enter" && event.repeat;
-    return this.down;
+    if (event.type !== "keydown" || event.key !== this.down || !event.repeat) this.down = null;
+    return this.down !== null;
   }
 }

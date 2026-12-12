@@ -700,6 +700,99 @@
   color: var(--color-fg-muted);
 }
 
+/* What the shell can complete. The names stand in a column, at their word. */
+.tin-menu[data-words] {
+  width: max-content;
+  min-width: min(200px, 100% - 2 * var(--tin-menu-x));
+  max-width: min(560px, 100% - 2 * var(--tin-menu-x));
+}
+
+.tin-menu[data-words]:not([data-one-column]) {
+  width: min(560px, 100% - 2 * var(--tin-menu-x));
+}
+
+.tin-menu[data-words] .tin-menu-row {
+  gap: 16px;
+}
+
+.tin-menu[data-words] .tin-menu-command {
+  flex: none;
+  width: var(--tin-menu-name, auto);
+  max-width: 100%;
+}
+
+/* What is typed of a name is told by its weight, and not by a colour alone. */
+.tin-menu[data-words] .tin-menu-command > mark {
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.tin-menu-about,
+.tin-menu-group,
+.tin-menu-further {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tin-menu-about {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.tin-menu-group {
+  flex: 0 1 auto;
+  max-width: 35%;
+}
+
+.tin-menu[data-one-column] .tin-menu-about,
+.tin-menu[data-one-column] .tin-menu-group {
+  display: none;
+}
+
+.tin-menu-row[aria-selected="true"] .tin-menu-about {
+  color: var(--color-fg-muted);
+}
+
+.tin-menu-row[data-apart]::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: var(--tin-menu-pad);
+  left: var(--tin-menu-pad);
+  height: 1px;
+  background: var(--color-line);
+}
+
+.tin-menu-more {
+  position: sticky;
+  bottom: calc(-1 * var(--tin-menu-edge));
+  height: var(--tin-menu-row);
+  margin: 0 calc(-1 * var(--tin-menu-edge)) calc(-1 * var(--tin-menu-edge));
+  padding: 0 calc(var(--tin-menu-edge) + var(--tin-menu-pad));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-top: 1px solid var(--color-line);
+  background: var(--color-elevated);
+}
+
+/* The shell is busy with a completion. It stands where the list will. */
+.tin-wait {
+  position: absolute;
+  bottom: 100%;
+  left: var(--tin-menu-x);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--tin-menu-row);
+  padding: 0 calc(var(--tin-menu-edge) + var(--tin-menu-pad));
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-elevated);
+  font-family: var(--tin-ui-font);
+  font-size: var(--tin-ui-size);
+  color: var(--color-fg-muted);
+}
+
 .tin-search {
   right: 0;
   left: var(--tin-rail);
