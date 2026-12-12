@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Terminal } from "@xterm/xterm";
+import type { IMarker, Terminal } from "@xterm/xterm";
 import { Lock } from "lucide-react";
-import { sendTerminalInput } from "../lib/ipc";
+import { detectChromeStyle } from "../lib/chrome";
+import { adjustFontSize, getPref } from "../lib/prefs";
 import {
   getBlockChromeSnapshot,
   noteSubmittedCommand,
@@ -10,9 +11,20 @@ import {
   setUncoverLivePrompt,
   subscribeBlockChanges,
 } from "../terminal/blocks";
-import { noteUserBytes } from "../terminal/inputLane";
+import { getInputLane, sendBody } from "../terminal/inputLane";
+import { getPromptState, type PromptState } from "../terminal/promptState";
 import { clearTerminalViewport, getTerminalInstance } from "../terminal/registry";
 import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
+import { textBeforeCursor } from "../terminal/input/cursorRows";
+import {
+  isUnclaimedKey,
+  registerEditor,
+  releaseSessionFocus,
+  settleSessionFocus,
+} from "../terminal/input/focus";
+import { resolveKey, type KeyAction } from "../terminal/input/keymap";
+import { LinePlace, type SeenLine } from "../terminal/input/linePlace";
+import { localStep, matchLocal, type LocalCommand } from "../terminal/input/localCommands";
 import {
   readInputMetrics,
   sameMetrics,
@@ -24,18 +36,14 @@ import {
   panelView,
   type PanelConnection,
 } from "../terminal/input/panelState";
-import {
-  isUnclaimedKey,
-  registerEditor,
-  releaseSessionFocus,
-  settleSessionFocus,
-} from "../terminal/input/focus";
+import { PromptLine } from "../terminal/input/promptLine";
 import {
   followRuns,
   runCommandText,
   runEnded,
   runStartedAt,
 } from "../terminal/input/runClock";
+import { trackOption, type OptionState } from "../terminal/pure/optionKey";
 import { displaySafe } from "../terminal/pure/displaySafe";
 import { SessionContextBar } from "./SessionContextBar";
 import "../terminal/input/input.css";
@@ -58,30 +66,13 @@ interface PromptPanelProps {
 
 const encoder = new TextEncoder();
 
+const BACKSPACE = "\x7f";
+
 const PLACEHOLDER = "Run a command";
 const HOST_LABEL_MAX = 64;
 
-/** How many wrapped rows above the cursor's row still belong to one prompt. */
-const PROMPT_ROWS_JOINED = 4;
-
-/**
- * The text in front of the cursor on its row, together with the rows that
- * row wraps from: what a program printed last without ending the line.
- */
-function textBeforeCursor(terminal: Terminal): string {
-  const buffer = terminal.buffer.active;
-  let y = buffer.baseY + buffer.cursorY;
-  let line = buffer.getLine(y);
-  if (!line) return "";
-  let text = line.translateToString(false, 0, buffer.cursorX);
-  for (let joined = 0; line.isWrapped && joined < PROMPT_ROWS_JOINED; joined++) {
-    y -= 1;
-    line = buffer.getLine(y);
-    if (!line) break;
-    text = line.translateToString(false) + text;
-  }
-  return text;
-}
+/** Time for the shell's own `clear` to be drawn before the scrollback goes. */
+const CLEAR_DRAWN_MS = 350;
 
 /**
  * What the block tracker knows about the command that is running now: its
@@ -97,79 +88,22 @@ function runningCommand(sessionId: string): { text: string; key: number | undefi
   return active ? { text: active.commandText, key: active.meta.startedAt ?? undefined } : null;
 }
 
-/** Map a keyboard event to raw PTY bytes (xterm-compatible). */
-function encodeKeyToPty(event: KeyboardEvent): Uint8Array | null {
-  if (event.isComposing) return null;
-  // App chords (⌘K, ⌘F, ⌘C, ⌘V, …) stay with the UI.
-  if (event.metaKey) return null;
-
-  if (event.ctrlKey && !event.altKey) {
-    const k = event.key.length === 1 ? event.key.toLowerCase() : "";
-    if (k >= "a" && k <= "z") {
-      return new Uint8Array([k.charCodeAt(0) - 96]);
-    }
-    if (event.key === " " || event.key === "@") return new Uint8Array([0x00]);
-    if (event.key === "[") return new Uint8Array([0x1b]);
-    if (event.key === "\\") return new Uint8Array([0x1c]);
-    if (event.key === "]") return new Uint8Array([0x1d]);
-    if (event.key === "^" || event.key === "6") return new Uint8Array([0x1e]);
-    if (event.key === "_") return new Uint8Array([0x1f]);
-    if (event.key === "Enter") return new Uint8Array([0x0a]); // LF
-    return null;
-  }
-
-  if (event.altKey && !event.ctrlKey) {
-    if (event.key === "Backspace") return new Uint8Array([0x1b, 0x7f]);
-    if (event.key === "ArrowLeft") return encoder.encode("\x1bb");
-    if (event.key === "ArrowRight") return encoder.encode("\x1bf");
-    if (event.key.length === 1) return encoder.encode(`\x1b${event.key}`);
-    return null;
-  }
-
-  switch (event.key) {
-    case "Enter":
-      return event.shiftKey
-        ? encoder.encode("\x1b\r")
-        : new Uint8Array([0x0d]);
-    case "Backspace":
-      return new Uint8Array([0x7f]);
-    case "Tab":
-      return event.shiftKey
-        ? encoder.encode("\x1b[Z")
-        : new Uint8Array([0x09]);
-    case "Escape":
-      return new Uint8Array([0x1b]);
-    case "ArrowUp":
-      return encoder.encode("\x1b[A");
-    case "ArrowDown":
-      return encoder.encode("\x1b[B");
-    case "ArrowRight":
-      return encoder.encode("\x1b[C");
-    case "ArrowLeft":
-      return encoder.encode("\x1b[D");
-    case "Home":
-      return encoder.encode("\x1b[H");
-    case "End":
-      return encoder.encode("\x1b[F");
-    case "Delete":
-      return encoder.encode("\x1b[3~");
-    case "PageUp":
-      return encoder.encode("\x1b[5~");
-    case "PageDown":
-      return encoder.encode("\x1b[6~");
-    default:
-      if (event.key.length === 1) return encoder.encode(event.key);
-      return null;
-  }
+/**
+ * Whether the shell's line editor has a use for function keys and modified
+ * arrows. No shell tells the app about its key bindings, and one that does not
+ * know such a key types a part of it into the line, so none is taken to.
+ */
+function shellKnowsModifiedKeys(): boolean {
+  return false;
 }
 
 /**
- * Warp-style session input: every keystroke is forwarded live to the PTY.
- * The box mirrors the shell's own input line (OSC 133 prompt → cursor) so
- * Tab completion and history appear here. No divergent local draft.
+ * The session's input. The shell has the line: every key goes to it at once,
+ * and the box shows the line as the terminal shows it, so completion and
+ * history work as the shell does them. There is no draft of the app's own.
  *
- * Fallback (if mirror stays empty after live keys): uncover the live PS1
- * and show a caret-only box — see `uncover` state.
+ * When the line cannot be told from the rest of the screen, the shell's own
+ * prompt is uncovered and the box only takes the keys: see `uncover`.
  */
 export function PromptPanel({
   sessionId,
@@ -182,57 +116,81 @@ export function PromptPanel({
   meta,
   onPaste,
 }: PromptPanelProps): React.JSX.Element {
-  const [mirror, setMirror] = useState("");
-  /**
-   * Optimistic local echo: printable keys render immediately instead of
-   * waiting for the remote shell's echo (a full network round trip on SSH).
-   * `base` is the mirror value the prediction started from; as echoed
-   * characters arrive they consume the predicted prefix.
-   */
-  const [pending, setPending] = useState("");
-  /** Source of truth for the un-echoed prediction (state mirrors it). */
-  const pendingRef = useRef("");
-  const pendingBase = useRef("");
-  /** Consecutive refreshes where the shell line contradicted the prediction. */
-  const pendingMismatches = useRef(0);
-  const mirrorRef = useRef("");
+  /** What the box knows of the shell's line. */
+  const lineRef = useRef(new PromptLine());
+  /** The line as the box shows it. */
+  const [shown, setShown] = useState("");
+  /** A command that was sent and has not reported its start yet, though it is time. */
+  const [presumed, setPresumed] = useState("");
   const [interactive, setInteractive] = useState(false);
   /** A command is executing (OSC 133 C..D) — keys belong to it. */
   const [runningCmd, setRunningCmd] = useState(() =>
     sessionHasRunningCommand(sessionId),
   );
-  /** Mirror failed → uncover live PS1; box is caret-only. */
+  /** The line cannot be read: the live prompt is uncovered, the box is caret-only. */
   const [uncover, setUncover] = useState(false);
-  /** Local slash-command being composed ("/clear") — keys NOT forwarded. */
-  const [localCmd, setLocalCmd] = useState<string | null>(null);
-  const localCmdRef = useRef<string | null>(null);
-  const [cmdHint, setCmdHint] = useState<string | null>(null);
-  const areaRef = useRef<HTMLTextAreaElement>(null);
   const uncoverRef = useRef(false);
   uncoverRef.current = uncover;
-  const mirrorMisses = useRef(0);
-  const forwardedSinceMirror = useRef(0);
-  /** True when last forward was an edit key (not Enter/arrows that clear the line). */
-  const lastForwardWasEdit = useRef(false);
+  /** What was typed of one of the app's own commands ("/clear"). The shell has none of it. */
+  const [localCmd, setLocalCmd] = useState<string | null>(null);
+  const localCmdRef = useRef<string | null>(null);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+
+  /** Finds the shell's line on the terminal. */
+  const placeRef = useRef<LinePlace | null>(null);
+  /** What the shell had reported when the line was read last. */
+  const reportedRef = useRef<PromptState | null>(null);
+  /**
+   * The Enter whose outcome is being looked for: the row it was pressed on,
+   * and what the shell had reported and the terminal had received by then.
+   */
+  const enterRef = useRef<{
+    row: IMarker | undefined;
+    reported: PromptState;
+    writes: number;
+  } | null>(null);
+  /** Counts the writes the terminal has parsed, and how many there were at the last read. */
+  const writesRef = useRef(0);
+  const readWritesRef = useRef(0);
+  const lookTimer = useRef<number | undefined>(undefined);
+
+  /** Counts the commands whose start mark arrived while the panel was mounted. */
+  const [runStarts, setRunStarts] = useState(0);
 
   useEffect(() => {
-    setMirror("");
-    mirrorRef.current = "";
-    pendingRef.current = "";
-    setPending("");
-    pendingBase.current = "";
+    lineRef.current = new PromptLine();
+    setLocal(null);
     setUncover(false);
     uncoverRef.current = false;
-    localCmdRef.current = null;
-    setLocalCmd(null);
-    setCmdHint(null);
-    mirrorMisses.current = 0;
-    lastForwardWasEdit.current = false;
     setUncoverLivePrompt(sessionId, false);
-    setRunningCmd(sessionHasRunningCommand(sessionId));
-    return subscribeBlockChanges(sessionId, () => {
-      setRunningCmd(sessionHasRunningCommand(sessionId));
+    const running = sessionHasRunningCommand(sessionId);
+    setRunningCmd(running);
+    followProgram();
+    // The run clock follows the command marks themselves, not what the panel
+    // has drawn. Between two draws a command can end and the next one start,
+    // and that one can clear the screen before the panel looks at it.
+    const follow = followRuns(sessionId, running, () => {
+      const seen = runningCommand(sessionId);
+      // The tracker cannot always tell which command it is. The line that was
+      // sent from here can.
+      const sent = lineRef.current.name;
+      return { key: seen?.key, text: seen?.text || sent };
     });
+    const unsubscribe = subscribeBlockChanges(sessionId, () => {
+      const runs = sessionHasRunningCommand(sessionId);
+      // In this order: the command takes its name from the line, then the line
+      // is given up for it.
+      if (follow(runs)) setRunStarts((count) => count + 1);
+      followProgram();
+      setRunningCmd(runs);
+    });
+    return () => {
+      unsubscribe();
+      window.clearTimeout(lookTimer.current);
+      placeRef.current?.dispose();
+      enterRef.current?.row?.dispose();
+      placeRef.current = reportedRef.current = enterRef.current = null;
+    };
   }, [sessionId]);
 
   useEffect(() => {
@@ -245,29 +203,32 @@ export function PromptPanel({
       // Alt-screen only happens for non-tmux flows now; tmux draws inline
       // (smcup disabled), so running-command state carries the signal.
       setInteractive(terminal.buffer.active.type === "alternate");
+      followProgram();
     };
     sync();
     const sub = terminal.buffer.onBufferChange(() => sync());
     return () => sub.dispose();
   }, [sessionId]);
 
-  const busyWithApp = interactive || runningCmd;
+  /**
+   * Tells the line whether a program has the keyboard, at the moment that
+   * changes. While one has, the box holds nothing: what was typed between
+   * Enter and the command's start went to the command, and may be a password.
+   */
+  function followProgram(): void {
+    lineRef.current.program(
+      sessionHasRunningCommand(sessionId) ||
+        getTerminalInstance(sessionId)?.buffer.active.type === "alternate",
+    );
+    showLine();
+  }
 
-  // While a program has the keyboard the box holds nothing. What was typed
-  // after Enter but before the command's start mark arrived went to the
-  // command and may be a password: it is not kept in the box, and it does not
-  // come up again with the next prompt.
-  const busyRef = useRef(busyWithApp);
-  busyRef.current = busyWithApp;
-  useLayoutEffect(() => {
-    if (!busyWithApp) return;
-    mirrorRef.current = "";
-    setMirror("");
-    pendingRef.current = "";
-    setPending("");
-    pendingBase.current = "";
-    pendingMismatches.current = 0;
-  }, [busyWithApp]);
+  function showLine(): void {
+    setShown(lineRef.current.text);
+    setPresumed(lineRef.current.presumed);
+  }
+
+  const busyWithApp = interactive || runningCmd;
 
   // What follows only decides what the panel displays. No key is routed by it.
 
@@ -314,19 +275,6 @@ export function PromptPanel({
   /** The command that is running, and since when, for the status line. */
   const [run, setRun] = useState<{ command: string; since: number } | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  /** Counts the commands whose start mark arrived while the panel was mounted. */
-  const [runStarts, setRunStarts] = useState(0);
-  // The run clock follows the command marks themselves, not what the panel
-  // has drawn. Between two draws a command can end and the next one start,
-  // and that one can clear the screen before the panel looks at it.
-  useEffect(() => {
-    const follow = followRuns(sessionId, sessionHasRunningCommand(sessionId), () =>
-      runningCommand(sessionId),
-    );
-    return subscribeBlockChanges(sessionId, () => {
-      if (follow(sessionHasRunningCommand(sessionId))) setRunStarts((count) => count + 1);
-    });
-  }, [sessionId]);
   useEffect(() => {
     if (!busyWithApp) {
       runEnded(sessionId);
@@ -355,7 +303,7 @@ export function PromptPanel({
 
   const view = panelView({
     active,
-    runningCmd,
+    runningCmd: runningCmd || presumed !== "",
     interactive,
     uncover,
     localCmd,
@@ -371,93 +319,91 @@ export function PromptPanel({
   }, [view.state]);
 
   /** The text in the editor. */
-  const shownText = localCmd ?? (uncover ? "" : mirror + pending);
+  const shownText = localCmd ?? shown;
   // The editor line is one row high. When the text wraps, keep its last row,
-  // where the typing happens, in view.
+  // where the typing happens, in view. A change of width wraps it anew.
   useLayoutEffect(() => {
     const area = areaRef.current;
     if (area) area.scrollTop = area.scrollHeight;
   }, [shownText, metrics]);
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    const sized = new ResizeObserver(() => {
+      area.scrollTop = area.scrollHeight;
+    });
+    sized.observe(area);
+    return () => sized.disconnect();
+  }, []);
 
-  function refreshMirror(): void {
-    if (busyRef.current) return;
-    if (uncoverRef.current) {
-      setMirror("");
-      return;
-    }
-    const line = readActiveShellInputLine(sessionId);
-    if (line == null) {
-      mirrorRef.current = "";
-      setMirror("");
-      pendingRef.current = "";
-      setPending("");
-      pendingBase.current = "";
-      return;
-    }
-    // Reconcile prediction: echoed characters consume the predicted prefix;
-    // anything the shell echoed differently (completion, control) drops the
-    // remaining prediction — the shell's line is always the truth. A SINGLE
-    // mismatched refresh is not proof though: shell/tmux redraws transiently
-    // rewrite the row mid-echo, and dropping instantly made typed characters
-    // vanish-then-reappear. On a grace-kept mismatch NEITHER pending NOR the
-    // mirror may update — advancing the mirror while keeping the prediction
-    // displayed the echoed text twice ("sudo apt updateate").
-    const chars = pendingRef.current;
-    const base = pendingBase.current;
-    let nextPending = chars;
-    let acceptLine = true;
-    if (!chars) {
-      pendingBase.current = line;
-      pendingMismatches.current = 0;
-    } else if (
-      line.startsWith(base) &&
-      chars.startsWith(line.slice(base.length))
-    ) {
-      const echoed = line.slice(base.length);
-      pendingBase.current = line;
-      pendingMismatches.current = 0;
-      nextPending = chars.slice(echoed.length);
-    } else if (pendingMismatches.current < 1) {
-      // Transient contradiction — freeze the whole view for one refresh.
-      pendingMismatches.current += 1;
-      acceptLine = false;
-    } else {
-      pendingBase.current = line;
-      pendingMismatches.current = 0;
-      nextPending = "";
-    }
-    if (!acceptLine) return;
-    pendingRef.current = nextPending;
-    setPending(nextPending);
-    mirrorRef.current = line;
-    setMirror(line);
-    if (forwardedSinceMirror.current > 0) {
-      // Empty after Enter/arrows is expected — do not trip uncover fallback.
-      if (!lastForwardWasEdit.current) {
-        mirrorMisses.current = 0;
-      } else if (line.length === 0 && forwardedSinceMirror.current >= 2) {
-        mirrorMisses.current += 1;
-      } else if (line.length > 0) {
-        mirrorMisses.current = 0;
-      }
-      forwardedSinceMirror.current = 0;
-      if (mirrorMisses.current >= 3) {
-        uncoverRef.current = true;
-        setUncover(true);
-        setUncoverLivePrompt(sessionId, true);
-        setMirror("");
-        scheduleBlockOverlaySync(sessionId);
-      }
-    }
+  function seeLine(place: LinePlace): SeenLine {
+    return place.see(readActiveShellInputLine(sessionId));
   }
 
-  // Keep mirror synced to shell output / cursor motion.
+  /** Takes over what the terminal shows of the line now. */
+  function refreshLine(): void {
+    const terminal = getTerminalInstance(sessionId);
+    if (!terminal) return;
+    const line = lineRef.current;
+    const place = (placeRef.current ??= new LinePlace(terminal));
+    const reported = getPromptState(sessionId);
+    if (reportedRef.current !== reported) {
+      reportedRef.current = reported;
+      line.marked();
+      place.prompted();
+    }
+    const seen = seeLine(place);
+    if (line.waiting) lookAfterEnter(terminal, place, reported, seen.text);
+    if (!line.waiting) {
+      line.read(seen.text, seen.behind, writesRef.current !== readWritesRef.current);
+      readWritesRef.current = writesRef.current;
+    }
+    if (line.unreadable !== uncoverRef.current) showShellPrompt(line.unreadable);
+    showLine();
+  }
+
+  /** Puts the shell's own prompt in view, or covers it again. */
+  function showShellPrompt(uncovered: boolean): void {
+    uncoverRef.current = uncovered;
+    setUncover(uncovered);
+    setUncoverLivePrompt(sessionId, uncovered);
+    scheduleBlockOverlaySync(sessionId);
+  }
+
+  /** Shows the line what the last Enter has led to so far, and comes back when it asks. */
+  function lookAfterEnter(
+    terminal: Terminal,
+    place: LinePlace,
+    reported: PromptState,
+    seen: string | null,
+  ): void {
+    const entered = enterRef.current;
+    if (!entered) return;
+    const row = entered.row?.isDisposed === false ? entered.row.line : null;
+    const again = lineRef.current.look({
+      ran:
+        reported.phase === "running" ||
+        reported.commandEpoch !== entered.reported.commandEpoch,
+      prompted: reported !== entered.reported,
+      wrote: writesRef.current !== entered.writes,
+      rowsBelow: row === null ? 0 : place.rowsBelow(row),
+      column: terminal.buffer.active.cursorX,
+      line: seen,
+    });
+    window.clearTimeout(lookTimer.current);
+    if (again !== null) lookTimer.current = window.setTimeout(refreshLine, again);
+  }
+
+  // Keep the line synced to shell output and cursor motion.
   useEffect(() => {
     const terminal = getTerminalInstance(sessionId);
     if (!terminal || busyWithApp) return;
-    const tick = () => refreshMirror();
+    const tick = () => refreshLine();
     const d1 = terminal.onRender(() => tick());
-    const d2 = terminal.onWriteParsed(() => tick());
+    const d2 = terminal.onWriteParsed(() => {
+      writesRef.current += 1;
+      tick();
+    });
     const id = window.setInterval(tick, 200);
     tick();
     return () => {
@@ -468,120 +414,131 @@ export function PromptPanel({
     // uncover/interactive toggle rebind
   }, [sessionId, busyWithApp, uncover]);
 
-  function exitLocalCommand(): void {
-    localCmdRef.current = null;
-    setLocalCmd(null);
-  }
-
-  function runLocalCommand(cmd: string): void {
-    if (cmd === "/clear") {
-      // Shell clear empties the tmux pane (so redraws stay clean); the
-      // viewport clear also wipes local scrollback once the redraw lands.
-      noteSubmittedCommand(sessionId, "clear");
-      noteUserBytes(sessionId);
-      void sendTerminalInput(sessionId, encoder.encode("clear\n"), {
-        force: true,
-      });
-      window.setTimeout(() => clearTerminalViewport(sessionId), 350);
-      return;
-    }
-    setCmdHint(`Unknown command: ${cmd}`);
-    window.setTimeout(() => setCmdHint(null), 2500);
-  }
-
-  /**
-   * Slash commands: "/" on an EMPTY line enters local mode — keys stay in
-   * the app (nothing reaches the shell) until Enter runs the command or
-   * Escape/Backspace exits. Typing "/clear" used to send the literal text
-   * to bash ("/clear: No such file or directory").
-   */
-  function handleLocalCommandKey(event: KeyboardEvent): boolean {
-    const current = localCmdRef.current;
-    if (current === null) {
-      if (
-        event.key === "/" &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        mirrorRef.current === "" &&
-        pendingRef.current === ""
-      ) {
-        localCmdRef.current = "/";
-        setLocalCmd("/");
-        return true;
-      }
-      return false;
-    }
-    if (event.metaKey || event.ctrlKey) {
-      return false;
-    }
-    if (event.key === "Escape") {
-      exitLocalCommand();
-      return true;
-    }
-    if (event.key === "Backspace") {
-      const next = current.slice(0, -1);
-      if (!next) {
-        exitLocalCommand();
-      } else {
-        localCmdRef.current = next;
-        setLocalCmd(next);
-      }
-      return true;
-    }
-    if (event.key === "Enter") {
-      const cmd = current.trim();
-      exitLocalCommand();
-      runLocalCommand(cmd);
-      return true;
-    }
-    if (event.key.length === 1 && !event.altKey) {
-      localCmdRef.current = current + event.key;
-      setLocalCmd(localCmdRef.current);
-      return true;
-    }
-    // Arrows / Tab etc. are inert while composing a slash command.
-    return true;
-  }
-
-  /** Optimistic echo for the box only — the shell's echo reconciles it. */
-  function predictKey(event: KeyboardEvent): void {
-    if (uncoverRef.current || event.metaKey || event.ctrlKey || event.altKey) {
-      return;
-    }
-    if (event.key.length === 1) {
-      if (!pendingRef.current) pendingBase.current = mirrorRef.current;
-      pendingRef.current += event.key;
-      setPending(pendingRef.current);
-    } else if (event.key === "Backspace") {
-      pendingRef.current = pendingRef.current.slice(0, -1);
-      setPending(pendingRef.current);
-    } else {
-      if (event.key === "Enter") {
-        // We own the editor: record the exact submitted line so the next
-        // command block is labeled from truth, not from racy row scanning.
-        noteSubmittedCommand(sessionId, mirrorRef.current + pendingRef.current);
-      }
-      // Tab / Enter / arrows / Escape — the shell rewrites the line.
-      pendingRef.current = "";
-      setPending("");
-      pendingBase.current = mirrorRef.current;
-    }
-  }
-
-  async function forwardBytes(
-    data: Uint8Array,
-    opts?: { edit?: boolean },
-  ): Promise<void> {
-    forwardedSinceMirror.current += 1;
-    lastForwardWasEdit.current = Boolean(opts?.edit);
-    noteUserBytes(sessionId);
+  /** Everything the box sends to the session goes through here. */
+  async function send(bytes: string): Promise<void> {
+    const data = encoder.encode(bytes);
     try {
-      await sendTerminalInput(sessionId, data, { force: true });
+      const lane = getInputLane(sessionId);
+      await (lane ? lane.payload(data) : sendBody(sessionId, data));
     } catch {
-      // leave mirror; shell state unchanged
+      // The session took no input: its line is what the terminal shows.
     }
-    requestAnimationFrame(() => refreshMirror());
+    requestAnimationFrame(() => refreshLine());
+  }
+
+  function submit(bytes: string): void {
+    const terminal = getTerminalInstance(sessionId);
+    const line = lineRef.current;
+    const place = placeRef.current;
+    const reported = getPromptState(sessionId);
+    const watched = line.waiting;
+    const whole = place !== null && seeLine(place).whole && place.nothingBelow();
+    const name = line.enter(reported.phase === "prompt", whole);
+    if (name !== null) noteSubmittedCommand(sessionId, name);
+    if (terminal && line.waiting && !watched) {
+      enterRef.current?.row?.dispose();
+      enterRef.current = {
+        row: terminal.registerMarker(0),
+        reported,
+        writes: writesRef.current,
+      };
+    }
+    place?.keySent();
+    // What the command prints appears at the bottom.
+    terminal?.scrollToBottom();
+    void send(bytes);
+  }
+
+  function carryOut(action: KeyAction): void {
+    const line = lineRef.current;
+    const place = placeRef.current;
+    switch (action.kind) {
+      case "text":
+        line.type(action.text);
+        place?.typed();
+        void send(action.text);
+        break;
+      case "send":
+        if (action.bytes === BACKSPACE) {
+          line.erase();
+          place?.typed();
+        } else {
+          line.key(action.bytes);
+          place?.keySent();
+        }
+        void send(action.bytes);
+        break;
+      case "submit":
+        submit(action.bytes);
+        break;
+      case "scroll":
+        getTerminalInstance(sessionId)?.scrollPages(action.pages);
+        break;
+      case "zoom":
+        adjustFontSize(action.step);
+        break;
+    }
+    showLine();
+  }
+
+  function setLocal(typed: string | null): void {
+    localCmdRef.current = typed;
+    setLocalCmd(typed);
+  }
+
+  function runLocal(command: LocalCommand): void {
+    if (command.name !== "/clear") return;
+    // The shell clears the screen itself, so that tmux has it empty as well.
+    carryOut({ kind: "text", text: "clear" });
+    carryOut({ kind: "submit", bytes: "\n" });
+    window.setTimeout(() => clearTerminalViewport(sessionId), CLEAR_DRAWN_MS);
+  }
+
+  /** Which Option keys are down, for a setting that gives each of them its own job. */
+  const optionRef = useRef<OptionState>({ left: false, right: false });
+  useEffect(() => {
+    const track = (event: KeyboardEvent) => trackOption(optionRef.current, event);
+    window.addEventListener("keydown", track, true);
+    window.addEventListener("keyup", track, true);
+    return () => {
+      window.removeEventListener("keydown", track, true);
+      window.removeEventListener("keyup", track, true);
+    };
+  }, []);
+
+  /** Does what a key pressed at the prompt is for. False when it is not the box's key. */
+  function handleKey(event: KeyboardEvent): boolean {
+    const terminal = getTerminalInstance(sessionId);
+    const action = resolveKey(event, {
+      mac: detectChromeStyle() === "mac",
+      appCursor: terminal?.modes.applicationCursorKeysMode ?? false,
+      modifiedKeys: shellKnowsModifiedKeys(),
+      optionKey: getPref("optionKey"),
+      option: optionRef.current,
+    });
+    if (action.kind === "none") return false;
+    event.preventDefault();
+    event.stopPropagation();
+
+    // A slash at the start of a line may begin one of the app's own commands.
+    // Until that is settled the shell gets nothing of it.
+    const typed = localCmdRef.current;
+    const forLine =
+      action.kind === "text" || action.kind === "send" || action.kind === "submit";
+    if (typed !== null && forLine) {
+      const step = localStep(typed, action);
+      setLocal(step.kind === "keep" ? step.typed : null);
+      if (step.kind === "run") runLocal(step.command);
+      if (step.kind === "shell") {
+        carryOut({ kind: "text", text: step.typed });
+        if (step.key) carryOut(step.key);
+      }
+    } else if (action.kind === "text" && action.text === "/" && lineRef.current.empty) {
+      setLocal("/");
+    } else {
+      carryOut(action);
+    }
+    return true;
   }
 
   // The focus router knows this session's editor while the panel is mounted,
@@ -643,26 +600,7 @@ export function PromptPanel({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !isUnclaimedKey(event)) return;
 
-      if (handleLocalCommandKey(event)) {
-        event.preventDefault();
-        event.stopPropagation();
-        areaRef.current?.focus({ preventScroll: true });
-        return;
-      }
-
-      const bytes = encodeKeyToPty(event);
-      if (!bytes) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-      areaRef.current?.focus({ preventScroll: true });
-      predictKey(event);
-      const edit =
-        event.key.length === 1 ||
-        event.key === "Backspace" ||
-        event.key === "Tab" ||
-        event.key === "Delete";
-      void forwardBytes(bytes, { edit });
+      if (handleKey(event)) areaRef.current?.focus({ preventScroll: true });
     };
 
     window.addEventListener("keydown", onKeyDown, true);
@@ -718,41 +656,35 @@ export function PromptPanel({
           onBlur={() => setFocused(false)}
           onPaste={(event) => {
             const text = event.clipboardData?.getData("text/plain");
-            if (text) {
-              event.preventDefault();
-              event.stopPropagation();
-              onPaste?.(text);
-            }
-          }}
-          onChange={() => {
-            // Controlled mirror — shell owns the line; ignore local edits.
-          }}
-          onKeyDown={(event) => {
-            if (busyWithApp) return;
-            if (handleLocalCommandKey(event.nativeEvent)) {
-              event.preventDefault();
-              event.stopPropagation();
-              return;
-            }
-            const bytes = encodeKeyToPty(event.nativeEvent);
-            if (!bytes) return;
+            if (!text) return;
             event.preventDefault();
             event.stopPropagation();
-            predictKey(event.nativeEvent);
-            const edit =
-              event.key.length === 1 ||
-              event.key === "Backspace" ||
-              event.key === "Tab" ||
-              event.key === "Delete";
-            void forwardBytes(bytes, { edit });
+            // What was typed after a slash is the beginning of the line the
+            // text goes into.
+            const typed = localCmdRef.current;
+            if (typed !== null) {
+              setLocal(null);
+              carryOut({ kind: "text", text: typed });
+            }
+            lineRef.current.key(text);
+            placeRef.current?.keySent();
+            onPaste?.(text);
+          }}
+          onChange={() => {
+            // The shell has the line: nothing is edited here.
+          }}
+          onKeyDown={(event) => {
+            if (!busyWithApp && handleKey(event.nativeEvent)) event.stopPropagation();
           }}
         />
         {view.state === "running" ? (
           <div className="tin-status" role="status">
             <span className="tin-status-dot" data-tone="running" aria-hidden="true" />
             <span className="tin-status-label">Running</span>
-            {run?.command ? (
-              <span className="tin-status-command">{displaySafe(run.command)}</span>
+            {run?.command || presumed ? (
+              <span className="tin-status-command">
+                {displaySafe(run?.command || presumed)}
+              </span>
             ) : null}
             {run ? (
               <span className="tin-status-time" role="timer" aria-live="off">
@@ -793,15 +725,12 @@ export function PromptPanel({
         ) : null}
         {view.state === "local" ? (
           <div className="tin-aside" role="status">
-            <span>
-              <span className="tin-aside-command">/clear</span> clears the screen and
-              scrollback
-            </span>
+            {matchLocal(localCmd ?? "").commands.map((command) => (
+              <span key={command.name}>
+                <span className="tin-aside-command">{command.name}</span> {command.summary}
+              </span>
+            ))}
             <span>Esc cancels</span>
-          </div>
-        ) : cmdHint && view.editorShown ? (
-          <div className="tin-aside" role="status">
-            <span>{cmdHint}</span>
           </div>
         ) : null}
       </div>
