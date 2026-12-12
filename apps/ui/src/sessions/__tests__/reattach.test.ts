@@ -309,12 +309,13 @@ test("reattaching writes nothing to the PTY, whatever the pane is doing", async 
   t.after(unlisten);
   t.mock.timers.enable({ apis: ["setTimeout"] });
 
-  const answers: (Partial<Pane> | Error)[] = [
-    { state: "prompt", command: "zsh" },
-    { state: "running", command: "sleep" },
-    { state: "tui", command: "vim" },
-    { state: "unknown" },
-    { state: "gone" },
+  // The first three become a state, which the real applyPromptSeed is given.
+  const answers: (Pane | Error)[] = [
+    pane({ state: "prompt", command: "zsh" }),
+    pane({ state: "running", command: "sleep" }),
+    pane({ state: "tui", command: "vim" }),
+    pane({ state: "unknown" }),
+    pane({ state: "gone" }),
     new Error("vault is locked"),
   ];
   const before = mock.mockPaneStateQueries().length;
