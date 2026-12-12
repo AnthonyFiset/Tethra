@@ -3,8 +3,11 @@
 //! Renders crisp monospace glyphs with automatic CoreText font-cascade fallback
 //! (Symbols, Powerline, CJK, combining diacritics, and Apple Color Emoji) into
 //! two Metal textures:
-//! - `mono_texture` (`R8Unorm`, 2048×2048): grayscale coverage for tinted text
-//! - `color_texture` (`BGRA8Unorm`, 1024×1024): full-color emoji glyphs
+//! - `mono` (`R8Unorm`, 2048×2048): grayscale coverage for tinted text
+//! - `color` (`BGRA8Unorm`, 1024×1024): full-color emoji glyphs
+//!
+//! One that is full is emptied, and grows if what is on the screen needs more
+//! than half of it.
 
 // This code runs under AppKit callbacks and inside frames, where a panic is a
 // crash in someone's terminal. The lints keep panicking shortcuts out of it;
@@ -40,6 +43,9 @@ use objc2_metal::{
 
 const MONO_ATLAS_SIZE: u32 = 2048;
 const COLOR_ATLAS_SIZE: u32 = 1024;
+/// How often the side of a texture can double. Four times the side is enough
+/// for a 6K screen of text with no two characters alike.
+const DOUBLINGS: u32 = 2;
 const GLYPH_PAD: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -60,7 +66,7 @@ pub struct CachedGlyph {
     /// Offset from the cell's top-left corner in physical pixels.
     pub offset_x: f32,
     pub offset_y: f32,
-    /// True if stored in `color_texture` (Apple Color Emoji), false for `mono_texture`.
+    /// True if stored in the `color` texture (Apple Color Emoji), false for `mono`.
     pub is_color: bool,
     /// True if glyph is empty (e.g. space) and needs no textured quad.
     pub empty: bool,
@@ -115,21 +121,81 @@ impl ShelfPacker {
         self.row_height = self.row_height.max(h);
         Some(pos)
     }
+}
 
-    fn reset(&mut self) {
-        self.cursor_x = GLYPH_PAD;
-        self.cursor_y = GLYPH_PAD;
-        self.row_height = 0;
+/// A texture with glyphs, and how much of it is in use.
+pub struct Sheet {
+    pub texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    format: MTLPixelFormat,
+    packer: ShelfPacker,
+    /// The side it does not grow beyond.
+    pub longest_side: u32,
+    /// How many glyphs are in it.
+    held: usize,
+    /// How many of them the frame that is being drawn has needed so far.
+    used: usize,
+    /// How many the frame before that needed.
+    used_before: usize,
+}
+
+impl Sheet {
+    fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        format: MTLPixelFormat,
+        side: u32,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            texture: create_atlas_texture(device, side, format)?,
+            format,
+            packer: ShelfPacker::new(side),
+            longest_side: side << DOUBLINGS,
+            held: 0,
+            used: 0,
+            used_before: 0,
+        })
     }
+
+    /// Whether the glyphs on the screen are what fills it. Thrown out, they
+    /// would all have to be drawn again, and soon once more.
+    fn is_too_small(&self) -> bool {
+        self.used.max(self.used_before) * 2 > self.held
+    }
+
+    /// Goes on with an empty texture, of twice the side if it should `grow`. A
+    /// frame that is still on its way to the screen keeps the old one.
+    fn empty(&mut self, device: &ProtocolObject<dyn MTLDevice>, grow: bool) {
+        let side = self.packer.size;
+        let fresh = |side| {
+            let texture = create_atlas_texture(device, side, self.format).ok()?;
+            Some((texture, side))
+        };
+        let larger = (side * 2).min(self.longest_side);
+        let got = grow.then(|| fresh(larger)).flatten();
+        // With no memory for either, the old one is written over.
+        if let Some((texture, side)) = got.or_else(|| fresh(side)) {
+            self.texture = texture;
+            self.packer.size = side;
+        }
+        self.packer = ShelfPacker::new(self.packer.size);
+        self.held = 0;
+        self.used = 0;
+    }
+}
+
+struct KeptGlyph {
+    glyph: CachedGlyph,
+    /// The last frame it was needed for.
+    frame: u64,
 }
 
 pub struct GlyphAtlas {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
-    pub mono_texture: Retained<ProtocolObject<dyn MTLTexture>>,
-    pub color_texture: Retained<ProtocolObject<dyn MTLTexture>>,
-    mono_packer: ShelfPacker,
-    color_packer: ShelfPacker,
-    cache: HashMap<GlyphKey, CachedGlyph>,
+    pub mono: Sheet,
+    pub color: Sheet,
+    cache: HashMap<GlyphKey, KeptGlyph>,
+    /// The number of the frame that is being drawn.
+    frame: u64,
+    generation: u64,
     font_regular: CFRetained<CTFont>,
     font_bold: CFRetained<CTFont>,
     font_italic: CFRetained<CTFont>,
@@ -148,20 +214,19 @@ impl GlyphAtlas {
         line_height: f64,
         scale: f32,
     ) -> Result<Self, String> {
-        let mono_texture = create_atlas_texture(&device, MONO_ATLAS_SIZE, MTLPixelFormat::R8Unorm)?;
-        let color_texture =
-            create_atlas_texture(&device, COLOR_ATLAS_SIZE, MTLPixelFormat::BGRA8Unorm)?;
+        let mono = Sheet::new(&device, MTLPixelFormat::R8Unorm, MONO_ATLAS_SIZE)?;
+        let color = Sheet::new(&device, MTLPixelFormat::BGRA8Unorm, COLOR_ATLAS_SIZE)?;
 
         let (font_regular, font_bold, font_italic, font_bold_italic, metrics) =
             build_fonts(font_family, font_size_pt, line_height, scale);
 
         Ok(Self {
             device,
-            mono_texture,
-            color_texture,
-            mono_packer: ShelfPacker::new(MONO_ATLAS_SIZE),
-            color_packer: ShelfPacker::new(COLOR_ATLAS_SIZE),
+            mono,
+            color,
             cache: HashMap::with_capacity(512),
+            frame: 0,
+            generation: 0,
             font_regular,
             font_bold,
             font_italic,
@@ -204,30 +269,79 @@ impl GlyphAtlas {
         true
     }
 
+    /// Throws out every glyph, between two frames.
     pub fn clear_cache(&mut self) {
+        self.generation += 1;
         self.cache.clear();
-        self.mono_packer.reset();
-        self.color_packer.reset();
-        // Zero out atlas textures so no ghost pixels leak across font switches.
-        if let Ok(tex) =
-            create_atlas_texture(&self.device, MONO_ATLAS_SIZE, MTLPixelFormat::R8Unorm)
-        {
-            self.mono_texture = tex;
-        }
-        if let Ok(tex) =
-            create_atlas_texture(&self.device, COLOR_ATLAS_SIZE, MTLPixelFormat::BGRA8Unorm)
-        {
-            self.color_texture = tex;
+        self.mono.empty(&self.device, false);
+        self.color.empty(&self.device, false);
+    }
+
+    /// The glyphs that are asked for from here on are those of one frame.
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
+        for sheet in [&mut self.mono, &mut self.color] {
+            sheet.used_before = std::mem::take(&mut sheet.used);
         }
     }
 
+    /// Changes whenever glyphs were thrown out. What `get_or_rasterize` said
+    /// before that no longer holds.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// How often a frame can need its glyphs looked up. A second time if a
+    /// texture was full of the glyphs of other frames, and a third time if those
+    /// of this one do not fit either. It gets four times the room then, and it
+    /// needs less than twice what there was.
+    pub const MOST_PASSES: usize = 3;
+
     pub fn get_or_rasterize(&mut self, key: &GlyphKey) -> CachedGlyph {
-        if let Some(&cached) = self.cache.get(key) {
-            return cached;
+        if let Some(kept) = self.cache.get_mut(key) {
+            let glyph = kept.glyph;
+            let seen_in = std::mem::replace(&mut kept.frame, self.frame);
+            if seen_in != self.frame && !glyph.empty {
+                self.sheet(glyph.is_color).used += 1;
+            }
+            return glyph;
         }
         let glyph = self.rasterize(key);
-        self.cache.insert(key.clone(), glyph);
+        let frame = self.frame;
+        self.cache.insert(key.clone(), KeptGlyph { glyph, frame });
         glyph
+    }
+
+    fn sheet(&mut self, is_color: bool) -> &mut Sheet {
+        if is_color {
+            &mut self.color
+        } else {
+            &mut self.mono
+        }
+    }
+
+    /// Puts the picture of a glyph into its texture and returns where it is
+    /// there, as parts of the side. If it has no room the others have to go.
+    fn place(&mut self, is_color: bool, w: u32, h: u32, pixels: &[u8]) -> Option<[f32; 4]> {
+        let (x, y) = match self.sheet(is_color).packer.alloc(w, h) {
+            Some(at) => at,
+            None => {
+                self.generation += 1;
+                self.cache
+                    .retain(|_, kept| kept.glyph.empty || kept.glyph.is_color != is_color);
+                let device = self.device.clone();
+                let sheet = self.sheet(is_color);
+                sheet.empty(&device, sheet.is_too_small());
+                sheet.packer.alloc(w, h)?
+            }
+        };
+        let sheet = self.sheet(is_color);
+        sheet.held += 1;
+        sheet.used += 1;
+        let bytes_per_pixel = if is_color { 4 } else { 1 };
+        upload_region(&sheet.texture, x, y, w, h, w * bytes_per_pixel, pixels);
+        let side = sheet.packer.size as f32;
+        Some([x, y, x + w, y + h].map(|at| at as f32 / side))
     }
 
     fn font_for(&self, bold: bool, italic: bool) -> &CTFont {
@@ -264,46 +378,13 @@ impl GlyphAtlas {
         let draw_x = pad_x as f64;
         let draw_y = (pad_y + self.metrics.descent_px) as f64;
 
-        if is_color {
+        let pixels = if is_color {
             let mut pixels = vec![0u8; (bmp_w * bmp_h * 4) as usize];
             let rendered = rasterize_bgra(&line, bmp_w, bmp_h, draw_x, draw_y, &mut pixels);
             if !rendered {
                 return empty_glyph();
             }
-            let pos = match self.color_packer.alloc(bmp_w, bmp_h) {
-                Some(p) => p,
-                None => {
-                    self.clear_cache();
-                    match self.color_packer.alloc(bmp_w, bmp_h) {
-                        Some(p) => p,
-                        None => return empty_glyph(),
-                    }
-                }
-            };
-            upload_region(
-                &self.color_texture,
-                pos.0,
-                pos.1,
-                bmp_w,
-                bmp_h,
-                bmp_w * 4,
-                &pixels,
-            );
-            let s = COLOR_ATLAS_SIZE as f32;
-            CachedGlyph {
-                uv: [
-                    pos.0 as f32 / s,
-                    pos.1 as f32 / s,
-                    (pos.0 + bmp_w) as f32 / s,
-                    (pos.1 + bmp_h) as f32 / s,
-                ],
-                width_px: bmp_w as f32,
-                height_px: bmp_h as f32,
-                offset_x: -pad_x,
-                offset_y: -pad_y,
-                is_color: true,
-                empty: false,
-            }
+            pixels
         } else {
             let mut rgba = vec![0u8; (bmp_w * bmp_h * 4) as usize];
             let rendered = rasterize_mono(&line, bmp_w, bmp_h, draw_x, draw_y, &mut rgba);
@@ -329,40 +410,19 @@ impl GlyphAtlas {
             if !any_ink {
                 return empty_glyph();
             }
-            let pos = match self.mono_packer.alloc(bmp_w, bmp_h) {
-                Some(p) => p,
-                None => {
-                    self.clear_cache();
-                    match self.mono_packer.alloc(bmp_w, bmp_h) {
-                        Some(p) => p,
-                        None => return empty_glyph(),
-                    }
-                }
-            };
-            upload_region(
-                &self.mono_texture,
-                pos.0,
-                pos.1,
-                bmp_w,
-                bmp_h,
-                bmp_w,
-                &alpha,
-            );
-            let s = MONO_ATLAS_SIZE as f32;
-            CachedGlyph {
-                uv: [
-                    pos.0 as f32 / s,
-                    pos.1 as f32 / s,
-                    (pos.0 + bmp_w) as f32 / s,
-                    (pos.1 + bmp_h) as f32 / s,
-                ],
-                width_px: bmp_w as f32,
-                height_px: bmp_h as f32,
-                offset_x: -pad_x,
-                offset_y: -pad_y,
-                is_color: false,
-                empty: false,
-            }
+            alpha
+        };
+        let Some(uv) = self.place(is_color, bmp_w, bmp_h, &pixels) else {
+            return empty_glyph();
+        };
+        CachedGlyph {
+            uv,
+            width_px: bmp_w as f32,
+            height_px: bmp_h as f32,
+            offset_x: -pad_x,
+            offset_y: -pad_y,
+            is_color,
+            empty: false,
         }
     }
 }
@@ -724,5 +784,55 @@ fn rasterize_bgra(
         CGContext::set_text_position(Some(&ctx), draw_x, draw_y);
         line.draw(&ctx);
         true
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use objc2_metal::MTLCreateSystemDefaultDevice;
+
+    fn key(c: char) -> GlyphKey {
+        GlyphKey {
+            text: c.into(),
+            bold: false,
+            italic: false,
+            wide: true,
+        }
+    }
+
+    /// The two textures fill up on their own, and what is in the one that has
+    /// room stays.
+    #[test]
+    fn a_texture_that_is_full_leaves_the_other_alone() {
+        let Some(device) = MTLCreateSystemDefaultDevice() else {
+            eprintln!("skipped: no Metal device");
+            return;
+        };
+        let mut atlas = GlyphAtlas::new(device.clone(), "Menlo", 12.5, 1.0, 2.0).unwrap();
+        // Room for a few emoji only.
+        atlas.color = Sheet::new(&device, MTLPixelFormat::BGRA8Unorm, 128).unwrap();
+        let text: Vec<GlyphKey> = ('一'..='丐').map(key).collect();
+        let mut emoji = ('🍇'..='🍓').map(key);
+        atlas.begin_frame();
+        let places: Vec<_> = text.iter().map(|k| atlas.get_or_rasterize(k).uv).collect();
+        while atlas.generation() == 0 {
+            atlas.get_or_rasterize(&emoji.next().expect("an emoji that finds no room"));
+        }
+        // One frame alone filled it, so it grew. Only the last emoji is in it.
+        assert_eq!((atlas.color.packer.size, atlas.color.held), (256, 1));
+        assert_eq!(atlas.color.used, 1);
+        assert_eq!(
+            (atlas.mono.packer.size, atlas.mono.held),
+            (2048, text.len())
+        );
+        let same: Vec<_> = text.iter().map(|k| atlas.get_or_rasterize(k).uv).collect();
+        assert_eq!(same, places);
+        assert_eq!(atlas.mono.held, text.len());
+        assert_eq!(atlas.mono.used, text.len(), "counted once per frame");
+        atlas.begin_frame();
+        atlas.get_or_rasterize(&text[0]);
+        assert_eq!((atlas.mono.used, atlas.mono.used_before), (1, text.len()));
     }
 }

@@ -313,18 +313,9 @@ impl MetalRenderer {
         cmd_buf.commit();
     }
 
-    /// Encode a full frame into `target`; returns the uncommitted command buffer.
-    fn encode(
-        &mut self,
-        target: &ProtocolObject<dyn MTLTexture>,
-        snapshot: &RenderSnapshot,
-        drawable_w: u32,
-        drawable_h: u32,
-    ) -> Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+    /// Fill the lists with what the cells of `snapshot` look like.
+    fn list_cells(&mut self, snapshot: &RenderSnapshot, pad_x: f32, pad_y: f32) {
         let m = self.atlas.metrics;
-        let pad_x = (PAD_X_PT * m.scale).round();
-        let pad_y = (PAD_Y_PT * m.scale).round();
-
         self.bg_quads.clear();
         self.fg_quads.clear();
         self.glyphs.clear();
@@ -445,6 +436,32 @@ impl MetalRenderer {
                     is_color: u32::from(cached.is_color),
                     _pad: [0; 3],
                 });
+            }
+        }
+    }
+
+    /// Encode a full frame into `target`; returns the uncommitted command buffer.
+    fn encode(
+        &mut self,
+        target: &ProtocolObject<dyn MTLTexture>,
+        snapshot: &RenderSnapshot,
+        drawable_w: u32,
+        drawable_h: u32,
+    ) -> Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+        let m = self.atlas.metrics;
+        let pad_x = (PAD_X_PT * m.scale).round();
+        let pad_y = (PAD_Y_PT * m.scale).round();
+        let default_bg = snapshot.background;
+        let cursor = snapshot.cursor;
+
+        // When the atlas throws out glyphs on the way, what was listed before
+        // points at a texture that is gone.
+        self.atlas.begin_frame();
+        for _ in 0..GlyphAtlas::MOST_PASSES {
+            let generation = self.atlas.generation();
+            self.list_cells(snapshot, pad_x, pad_y);
+            if self.atlas.generation() == generation {
+                break;
             }
         }
 
@@ -621,8 +638,8 @@ impl MetalRenderer {
                     0,
                 );
                 encoder.setVertexBuffer_offset_atIndex(Some(buf.as_ref()), 0, 1);
-                encoder.setFragmentTexture_atIndex(Some(self.atlas.mono_texture.as_ref()), 0);
-                encoder.setFragmentTexture_atIndex(Some(self.atlas.color_texture.as_ref()), 1);
+                encoder.setFragmentTexture_atIndex(Some(self.atlas.mono.texture.as_ref()), 0);
+                encoder.setFragmentTexture_atIndex(Some(self.atlas.color.texture.as_ref()), 1);
                 encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
                     MTLPrimitiveType::Triangle,
                     0,
@@ -1070,6 +1087,241 @@ mod tests {
             search_match: false,
             search_active: false,
         }
+    }
+
+    /// A frame of wide cells, one glyph each. There are always the same empty
+    /// cells around a glyph, so none reaches into the picture of another.
+    struct Spread {
+        glyphs: Vec<char>,
+        per_row: usize,
+    }
+
+    impl Spread {
+        const COLS: usize = 3;
+        const ROWS: usize = 2;
+
+        fn new(glyphs: impl IntoIterator<Item = char>) -> Self {
+            Self {
+                glyphs: glyphs.into_iter().collect(),
+                per_row: 50,
+            }
+        }
+
+        /// The frame with only the glyphs of `part`, each in its own place.
+        fn snapshot(&self, part: std::ops::Range<usize>) -> RenderSnapshot {
+            let bg = Rgba::from_rgb(0x0d, 0x0d, 0x0d);
+            let fg = Rgba::from_rgb(0xff, 0xff, 0xff);
+            let cells = part
+                .map(|i| RenderCell {
+                    wide: true,
+                    ..cell(
+                        (i % self.per_row * Self::COLS) as u16,
+                        (i / self.per_row * Self::ROWS) as u16,
+                        self.glyphs[i],
+                        fg,
+                        bg,
+                    )
+                })
+                .collect();
+            RenderSnapshot {
+                cols: self.per_row * Self::COLS,
+                rows: self.glyphs.len().div_ceil(self.per_row) * Self::ROWS,
+                background: bg,
+                cursor_color: fg,
+                cursor_text: bg,
+                selection_bg: bg,
+                search_match_bg: bg,
+                search_active_bg: bg,
+                scrollbar_thumb: bg,
+                cells,
+                cursor: RenderCursor {
+                    col: 0,
+                    row: 0,
+                    shape: CursorStylePref::Bar,
+                    visible: false,
+                },
+                display_offset: 0,
+                history_size: 0,
+                focused: true,
+                alt_screen: false,
+            }
+        }
+
+        fn draw(&self, r: &mut MetalRenderer, part: std::ops::Range<usize>) -> Vec<u8> {
+            let (w, h) = self.size(&r.metrics());
+            render_offscreen(r, &self.snapshot(part), w, h)
+        }
+
+        fn size(&self, m: &CellMetrics) -> (u32, u32) {
+            let whole = self.snapshot(0..0);
+            (
+                (whole.cols as f32 * m.width_px + 4.0 * PAD_X_PT * m.scale) as u32,
+                (whole.rows as f32 * m.height_px + 4.0 * PAD_Y_PT * m.scale) as u32,
+            )
+        }
+
+        /// What each glyph's place in `px` shows, with half of the empty cells
+        /// around it.
+        fn places<'a>(
+            &'a self,
+            px: &'a [u8],
+            m: &'a CellMetrics,
+        ) -> impl Iterator<Item = Vec<&'a [u8]>> {
+            let w = self.size(m).0 as usize;
+            let left = (PAD_X_PT * m.scale).round() - m.width_px * 0.5;
+            let top = (PAD_Y_PT * m.scale).round() - m.height_px * 0.5;
+            (0..self.glyphs.len()).map(move |i| {
+                let x = left + (i % self.per_row * Self::COLS) as f32 * m.width_px;
+                let y = top + (i / self.per_row * Self::ROWS) as f32 * m.height_px;
+                let x0 = x.max(0.0) as usize;
+                let x1 = (x + Self::COLS as f32 * m.width_px) as usize;
+                let y0 = y.max(0.0) as usize;
+                let y1 = (y + Self::ROWS as f32 * m.height_px) as usize;
+                (y0..y1)
+                    .map(|y| &px[(y * w + x0) * 4..(y * w + x1) * 4])
+                    .collect()
+            })
+        }
+
+        /// How many glyphs of `px` are not what a renderer draws that never has
+        /// more than a few of them, and how many of those are not there at all.
+        fn wrong(&self, px: &[u8], m: &CellMetrics) -> (usize, usize) {
+            const FEW: usize = 200;
+            let mut missing = 0;
+            let mut wrong = 0;
+            let mut few = test_renderer(12.5, m.scale).expect("a second renderer");
+            for from in (0..self.glyphs.len()).step_by(FEW) {
+                few.atlas.clear_cache();
+                let part = from..(from + FEW).min(self.glyphs.len());
+                let right = self.draw(&mut few, part.clone());
+                let both = self.places(px, m).zip(self.places(&right, m));
+                for (is, should_be) in both.skip(from).take(part.len()) {
+                    let ink = |rows: &[&[u8]]| {
+                        let mut pixels = rows.iter().flat_map(|row| row.chunks_exact(4));
+                        pixels.any(|px| px[..3] != [0x0d; 3])
+                    };
+                    assert!(ink(&should_be), "the reference has no picture of a glyph");
+                    if is != should_be {
+                        wrong += 1;
+                        missing += usize::from(!ink(&is));
+                    }
+                }
+            }
+            (wrong, missing)
+        }
+    }
+
+    fn ideographs(from: u32, count: u32) -> impl Iterator<Item = char> {
+        (from..from + count).filter_map(|i| char::from_u32(0x4e00 + i))
+    }
+
+    /// The sides of the textures for text and for emoji.
+    fn sides(r: &MetalRenderer) -> (usize, usize) {
+        (r.atlas.mono.texture.width(), r.atlas.color.texture.width())
+    }
+
+    /// The atlas is full of the glyphs of earlier frames. One that brings new
+    /// ones begins with some that are still there.
+    #[test]
+    fn a_frame_that_fills_the_atlas_shows_the_right_glyphs() {
+        // With few glyphs in a frame the atlas is only full of old ones. With
+        // many it is too small.
+        for (per_frame, sides_after) in [(390, (2048, 1024)), (1_950, (4096, 1024))] {
+            let Some(mut r) = test_renderer(12.5, 2.0) else {
+                return;
+            };
+            let m = r.metrics();
+            let before = Spread::new(ideographs(0, 1_950));
+            for from in (0..1_950).step_by(per_frame) {
+                before.draw(&mut r, from..from + per_frame);
+            }
+            assert_eq!(sides(&r), (2048, 1024), "it was full before its time");
+            let frame = Spread::new(ideographs(0, 100).chain(ideographs(5_000, 250)));
+            let px = frame.draw(&mut r, 0..350);
+            assert_eq!(frame.wrong(&px, &m), (0, 0), "(wrong, missing) of 350");
+            assert_eq!(sides(&r), sides_after, "{per_frame} in each frame");
+        }
+    }
+
+    /// More glyphs in one frame than the atlas has room for.
+    #[test]
+    fn a_frame_with_more_glyphs_than_the_atlas_holds_shows_them_all() {
+        // Full of old glyphs it makes room for the frame first, and finds out
+        // only then that this is not enough.
+        for old in [0, 1_500] {
+            let Some(mut r) = test_renderer(12.5, 2.0) else {
+                return;
+            };
+            let m = r.metrics();
+            let before = Spread::new(ideographs(5_000, old));
+            for from in (0..old as usize).step_by(300) {
+                before.draw(&mut r, from..from + 300);
+            }
+            let frame = Spread::new(ideographs(0, 2_300));
+            let px = frame.draw(&mut r, 0..2_300);
+            assert_eq!(frame.wrong(&px, &m), (0, 0), "(wrong, missing) of 2300");
+            assert_eq!(sides(&r), (4096, 1024), "{old} old ones");
+        }
+    }
+
+    /// Text and emoji have a texture each, and one frame can fill both.
+    #[test]
+    fn a_frame_that_fills_both_textures_shows_the_right_glyphs() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let m = r.metrics();
+        let emoji = (0x1f300u32..0x1f321).chain(0x1f330..0x1f394);
+        let emoji = emoji.chain(0x1f3a0..0x1f3cb).chain(0x1f3e0..0x1f3f1);
+        let emoji = emoji.chain(0x1f400..0x1f4fe).chain(0x1f600..0x1f650);
+        let emoji = emoji.chain(0x1f680..0x1f6c6).chain(0x1f90c..0x1fa00);
+        let mut text = ideographs(0, 2_300);
+        let mixed = emoji.filter_map(char::from_u32).flat_map(|emoji| {
+            let some: Vec<char> = text.by_ref().take(3).collect();
+            some.into_iter().chain([emoji])
+        });
+        let frame = Spread::new(mixed.collect::<Vec<_>>());
+        let count = frame.glyphs.len();
+        let px = frame.draw(&mut r, 0..count);
+        assert_eq!(frame.wrong(&px, &m), (0, 0), "(wrong, missing) of {count}");
+        assert_eq!(sides(&r), (4096, 2048));
+    }
+
+    /// Somebody reads on in a text in which hardly a character on the screen is
+    /// like another. The atlas makes room once, and not every few steps, which
+    /// is a stall each time.
+    #[test]
+    fn reading_on_in_a_long_text_does_not_draw_its_glyphs_again_and_again() {
+        for down in [true, false] {
+            let Some(mut r) = test_renderer(12.5, 2.0) else {
+                return;
+            };
+            let before = r.atlas.generation();
+            for step in 0..30u32 {
+                let step = if down { step } else { 29 - step };
+                let screen = Spread::new(ideographs(step * 40, 1_900));
+                screen.draw(&mut r, 0..1_900);
+            }
+            assert_eq!(r.atlas.generation() - before, 1, "down: {down}");
+        }
+    }
+
+    /// No texture is large enough for this frame. It is drawn all the same, with
+    /// what there is room for, and the next one is right again.
+    #[test]
+    fn a_frame_too_large_for_any_atlas_is_drawn_and_the_next_one_is_right() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let m = r.metrics();
+        r.atlas.mono.longest_side = 2048;
+        let frame = Spread::new(ideographs(0, 2_300));
+        let px = frame.draw(&mut r, 0..2_300);
+        assert_ne!(frame.wrong(&px, &m), (0, 0), "there was room after all");
+        let next = Spread::new(ideographs(0, 350));
+        let px = next.draw(&mut r, 0..350);
+        assert_eq!(next.wrong(&px, &m), (0, 0), "(wrong, missing) of 350");
+        assert_eq!(sides(&r), (2048, 1024));
     }
 
     /// Renders a row of 'H' glyphs OFFSCREEN and reads the pixels back: every
