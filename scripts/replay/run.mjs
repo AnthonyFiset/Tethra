@@ -255,6 +255,8 @@ async function chromeEngine(binary, profile) {
     "--no-pings",
     "--proxy-server=127.0.0.1:9",
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
+    // WebRTC would send its datagrams past the proxy.
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     // Never the login keychain or a saved-password store.
     "--use-mock-keychain",
     "--password-store=basic",
