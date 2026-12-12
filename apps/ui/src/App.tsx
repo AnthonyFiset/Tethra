@@ -23,7 +23,11 @@ import {
   surfaceForSettingsSection,
   type SettingsSectionId,
 } from "./components/SettingsModal";
-import { onOpenSettings, settingsTarget } from "./components/settings/openSettings";
+import {
+  onOpenSettings,
+  openSettings as openSettingsAt,
+  settingsTarget,
+} from "./components/settings/openSettings";
 import { AgentsSurface } from "./surfaces/AgentsSurface";
 import { AssistSurface } from "./surfaces/AssistSurface";
 import { IdentitiesSurface } from "./surfaces/IdentitiesSurface";
@@ -156,6 +160,7 @@ import {
   setBlockRerunHandler,
 } from "./terminal/blocks";
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
+import { bindSettingsOpener } from "./terminal/features";
 import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
 import { focusSessionInputAfterEvent } from "./terminal/input/focus";
@@ -1153,6 +1158,12 @@ function Workspace({
       }),
     [status.unlocked],
   );
+
+  // The "Settings" button of a terminal's notice leads to the row it names.
+  useEffect(() => {
+    bindSettingsOpener((row) => void openSettingsAt(row));
+    return () => bindSettingsOpener(undefined);
+  }, []);
 
   function openSurface(surface: SurfaceId): void {
     setSettingsOpen(false);
