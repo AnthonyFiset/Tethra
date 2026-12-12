@@ -24,12 +24,14 @@ mod probe {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+    use objc2::{class, msg_send, sel};
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use terminal_metal::{
-        NativeTerminalConfig, NativeTerminalEvent, NativeTerminalManager, TerminalRect,
+        Clipboard, ClipboardNotice, NativeTerminalAction, NativeTerminalConfig,
+        NativeTerminalEvent, NativeTerminalManager, PasteOutcome, PasteReason, TerminalRect,
     };
     use uuid::Uuid;
 
@@ -70,9 +72,13 @@ mod probe {
 
     /// A window with a 1440 x 900 pt content area that is never ordered in.
     fn hidden_window() -> usize {
+        hidden_window_of(class!(NSWindow))
+    }
+
+    fn hidden_window_of(kind: &AnyClass) -> usize {
         unsafe {
             let rect = NSRect::new(NSPoint::new(60.0, 60.0), NSSize::new(1440.0, 900.0));
-            let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+            let window: *mut AnyObject = msg_send![kind, alloc];
             let window: *mut AnyObject = msg_send![
                 window,
                 initWithContentRect: rect,
@@ -82,6 +88,53 @@ mod probe {
             ];
             let _: () = msg_send![window, setReleasedWhenClosed: false];
             window as usize
+        }
+    }
+
+    /// The window that says it is the key window, or 0.
+    static KEY_WINDOW: AtomicUsize = AtomicUsize::new(0);
+
+    /// Two hidden windows that can be told to say they are the key window.
+    /// The system makes no window key that is not on screen, and one that is
+    /// would take the keyboard from whoever is using this computer.
+    fn two_windows_that_can_be_key() -> (usize, usize) {
+        extern "C" fn is_key(this: &AnyObject, _cmd: Sel) -> Bool {
+            let this = std::ptr::from_ref(this) as usize;
+            Bool::new(KEY_WINDOW.load(Ordering::SeqCst) == this)
+        }
+        let mut kind = ClassBuilder::new(c"TethraProbeWindow", class!(NSWindow))
+            .expect("the class is made once");
+        unsafe { kind.add_method(sel!(isKeyWindow), is_key as extern "C" fn(_, _) -> _) };
+        let kind = kind.register();
+        (hidden_window_of(kind), hidden_window_of(kind))
+    }
+
+    /// Hands the keyboard to `window`, or to another app for 0, and posts
+    /// what AppKit posts about that.
+    fn make_key(window: usize) {
+        #[link(name = "AppKit", kind = "framework")]
+        unsafe extern "C" {
+            static NSWindowDidBecomeKeyNotification: *const AnyObject;
+            static NSWindowDidResignKeyNotification: *const AnyObject;
+        }
+        let before = KEY_WINDOW.swap(window, Ordering::SeqCst);
+        if before == window {
+            return;
+        }
+        unsafe {
+            let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+            for (about, name) in [
+                (before, NSWindowDidResignKeyNotification),
+                (window, NSWindowDidBecomeKeyNotification),
+            ] {
+                if about != 0 {
+                    let _: () = msg_send![
+                        center,
+                        postNotificationName: name,
+                        object: about as *mut AnyObject
+                    ];
+                }
+            }
         }
     }
 
@@ -138,6 +191,184 @@ mod probe {
             out.extend_from_slice(format!("{tag}{i:06} {}\r\n", "x".repeat(72)).as_bytes());
         }
         out
+    }
+
+    /// A clipboard that lives in this process: the user's clipboard is
+    /// neither read nor changed by a check.
+    #[derive(Default)]
+    struct OwnClipboard {
+        text: Mutex<Option<String>>,
+        reads: AtomicUsize,
+        writes: AtomicUsize,
+        /// Makes reading it panic.
+        read_fails: AtomicBool,
+        /// Makes writing it fail, as when another app takes it over halfway.
+        write_fails: AtomicBool,
+    }
+
+    impl OwnClipboard {
+        fn set(&self, text: &str) {
+            *self.text.lock().unwrap() = Some(text.to_string());
+        }
+    }
+
+    impl Clipboard for OwnClipboard {
+        fn read(&self) -> Option<String> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.read_fails.load(Ordering::SeqCst) {
+                panic!("the clipboard cannot be read");
+            }
+            self.text.lock().unwrap().clone()
+        }
+
+        fn write(&self, text: &str) -> bool {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            if self.write_fails.load(Ordering::SeqCst) {
+                return false;
+            }
+            *self.text.lock().unwrap() = Some(text.to_string());
+            true
+        }
+    }
+
+    /// A manager with a clipboard of its own, and what it emitted.
+    struct Desk {
+        manager: Arc<NativeTerminalManager>,
+        clipboard: Arc<OwnClipboard>,
+        /// The bytes of every Input event, in order.
+        input: Arc<Mutex<Vec<Vec<u8>>>>,
+        /// Every action a view asked the app for, by name.
+        actions: Arc<Mutex<Vec<String>>>,
+        /// What the app was told about programs using the clipboard.
+        notices: Arc<Mutex<Vec<ClipboardNotice>>>,
+        /// Every time a view said it gained or lost the keyboard.
+        keyboard: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            let clipboard = Arc::new(OwnClipboard::default());
+            let input = Arc::new(Mutex::new(Vec::new()));
+            let actions = Arc::new(Mutex::new(Vec::new()));
+            let notices = Arc::new(Mutex::new(Vec::new()));
+            let keyboard = Arc::new(Mutex::new(Vec::new()));
+            let (sent, asked) = (Arc::clone(&input), Arc::clone(&actions));
+            let (told, moved) = (Arc::clone(&notices), Arc::clone(&keyboard));
+            let manager = NativeTerminalManager::with_clipboard(
+                move |event| match event {
+                    NativeTerminalEvent::Input { data, .. } => sent.lock().unwrap().push(data),
+                    NativeTerminalEvent::Action { action, .. } => {
+                        let name = match action {
+                            NativeTerminalAction::Paste => "paste".to_string(),
+                            other => format!("{other:?}"),
+                        };
+                        asked.lock().unwrap().push(name);
+                    }
+                    NativeTerminalEvent::Clipboard { notice, .. } => {
+                        told.lock().unwrap().push(notice);
+                    }
+                    NativeTerminalEvent::Focused { .. } => {
+                        moved.lock().unwrap().push("gained");
+                    }
+                    NativeTerminalEvent::Blurred { .. } => {
+                        moved.lock().unwrap().push("lost");
+                    }
+                    _ => {}
+                },
+                Arc::clone(&clipboard) as Arc<dyn Clipboard>,
+            );
+            Self {
+                manager,
+                clipboard,
+                input,
+                actions,
+                notices,
+                keyboard,
+            }
+        }
+
+        /// What became of the keyboard since the last call: what the app was
+        /// told, and the focus reports the program in the terminal got.
+        fn take_keyboard(&self) -> (Vec<&'static str>, String) {
+            let reports = self.take_input().concat();
+            (
+                std::mem::take(&mut *self.keyboard.lock().unwrap()),
+                String::from_utf8_lossy(&reports).replace('\x1b', "^"),
+            )
+        }
+
+        fn take_notices(&self) -> Vec<ClipboardNotice> {
+            pump();
+            std::mem::take(&mut *self.notices.lock().unwrap())
+        }
+
+        /// Feeds output from another thread, as the output pump does: what
+        /// the manager owes the main thread then waits on the main queue.
+        /// `then_prompt` tells a prompt boundary from that thread as well.
+        fn feed_off_main(&self, id: Uuid, bytes: &'static [u8], then_prompt: bool) {
+            let manager = Arc::clone(&self.manager);
+            std::thread::spawn(move || {
+                manager.feed_output(id, bytes);
+                if then_prompt {
+                    manager.recover_at_prompt_boundary(id);
+                }
+            })
+            .join()
+            .expect("the feeding thread");
+        }
+
+        /// Feeds each of `outputs` on its own from another thread. The main
+        /// thread does nothing else until all of them have been fed, as when
+        /// it is busy with a menu or a drag.
+        fn feed_all_off_main(&self, id: Uuid, outputs: Vec<Vec<u8>>) {
+            let manager = Arc::clone(&self.manager);
+            std::thread::spawn(move || {
+                for output in outputs {
+                    manager.feed_output(id, &output);
+                }
+            })
+            .join()
+            .expect("the feeding thread");
+        }
+
+        fn set_osc52(&self, osc52: &str) {
+            self.manager.update_config(NativeTerminalConfig {
+                osc52: osc52.to_string(),
+                ..NativeTerminalConfig::default()
+            });
+        }
+
+        fn session(&self) -> Uuid {
+            let id = Uuid::now_v7();
+            self.manager
+                .create_session(id, 80, 24, NativeTerminalConfig::default());
+            id
+        }
+
+        /// The Input events since the last call, each as its bytes.
+        fn take_input(&self) -> Vec<Vec<u8>> {
+            pump();
+            std::mem::take(&mut *self.input.lock().unwrap())
+        }
+
+        fn take_actions(&self) -> Vec<String> {
+            pump();
+            std::mem::take(&mut *self.actions.lock().unwrap())
+        }
+
+        /// Feeds what bash 3.2 with the shipped hook writes around a command
+        /// whose output switched bracketed paste on: the output, then the
+        /// prompt, which neither asks for the mode nor switches it off. The
+        /// prompt boundary is told the way the output pump tells it.
+        fn prompt_after_hostile_output(&self, id: Uuid) {
+            self.manager
+                .feed_output(id, b"\x1b]133;C\x07hostile\x1b[?2004hdone\r\n");
+            self.manager.feed_output(id, b"\x1b[0m\x1b]133;D;0\x07");
+            self.manager.recover_at_prompt_boundary(id);
+            self.manager.feed_output(id, b"\x1b]133;A\x07");
+            self.manager.recover_at_prompt_boundary(id);
+            self.manager.feed_output(id, b"\x1b]133;B\x07$ ");
+        }
     }
 
     struct Probe {
@@ -808,6 +1039,716 @@ mod probe {
         }
     }
 
+    impl Probe {
+        /// A paste goes through the manager the way the app's paste command
+        /// and the view's context menu send it.
+        fn paste(&mut self) {
+            let desk = Desk::new();
+            let two_lines = "id\nwhoami\n";
+            let bracketed = b"\x1b[200~id\rwhoami\x1b[201~".to_vec();
+
+            // A shell that never asked for bracketed paste, at a prompt that
+            // follows output which switched the mode on.
+            let id = desk.session();
+            desk.prompt_after_hostile_output(id);
+            let held = desk.manager.paste_text(id, two_lines, &[]);
+            let written = desk.take_input();
+            self.check(
+                "paste/held-after-hostile-output",
+                held == PasteOutcome::NeedsConfirm {
+                    text: "id\nwhoami".to_string(),
+                    lines: 2,
+                    removed: 0,
+                    reasons: vec![PasteReason::Multiline],
+                } && written.is_empty(),
+                format!("paste of 2 lines -> {held:?}; written to the PTY: {written:?}"),
+            );
+            let agreed = desk
+                .manager
+                .paste_text(id, two_lines, &[PasteReason::Multiline]);
+            let written = desk.take_input();
+            self.check(
+                "paste/sent-when-agreed",
+                agreed
+                    == PasteOutcome::Sent {
+                        bytes: bracketed.len(),
+                    }
+                    && written == [bracketed.clone()],
+                format!("the same paste, agreed to -> {agreed:?}; written {written:?}"),
+            );
+
+            // The clipboard is read when no text is given. What comes back is
+            // the cleaned text: no marker, no control code.
+            desk.clipboard.set("a \x1b[20\x1b[201~1~\x03\r\nid\r\n");
+            let reads = desk.clipboard.reads.load(Ordering::SeqCst);
+            let from_clipboard = desk.manager.paste_text(id, "", &[]);
+            let written = desk.take_input();
+            self.check(
+                "paste/clipboard-is-cleaned",
+                from_clipboard
+                    == PasteOutcome::NeedsConfirm {
+                        text: "a \nid".to_string(),
+                        lines: 2,
+                        removed: 3,
+                        reasons: vec![PasteReason::Multiline, PasteReason::ControlsRemoved],
+                    }
+                    && written.is_empty()
+                    && desk.clipboard.reads.load(Ordering::SeqCst) == reads + 1,
+                format!("paste of the clipboard -> {from_clipboard:?}; written {written:?}"),
+            );
+
+            // With the question switched off several lines go out unasked,
+            // but not text that control codes were taken out of.
+            desk.manager.update_config(NativeTerminalConfig {
+                confirm_multiline_paste: false,
+                ..NativeTerminalConfig::default()
+            });
+            let unasked = desk.manager.paste_text(id, two_lines, &[]);
+            let written = desk.take_input();
+            let still_held = desk.manager.paste_text(id, "id\x03\nwhoami\n", &[]);
+            let nothing = desk.take_input();
+            self.check(
+                "paste/setting-off",
+                unasked
+                    == PasteOutcome::Sent {
+                        bytes: bracketed.len(),
+                    }
+                    && written == [bracketed.clone()]
+                    && matches!(
+                        &still_held,
+                        PasteOutcome::NeedsConfirm { reasons, .. }
+                            if reasons == &[PasteReason::ControlsRemoved]
+                    )
+                    && nothing.is_empty(),
+                format!(
+                    "confirmMultilinePaste off: 2 lines -> {unasked:?}; 2 lines with a \
+                     control code -> {still_held:?}, written {nothing:?}"
+                ),
+            );
+            desk.manager.update_config(NativeTerminalConfig::default());
+
+            // A program that asked for bracketed paste itself gets the block
+            // unasked, in pieces of at most 4096 bytes and in order.
+            let editor = desk.session();
+            desk.manager.feed_output(editor, b"\x1b[?2004h");
+            let long = format!("{}\n{}\n", "中".repeat(2000), "y".repeat(6000));
+            let sent = desk.manager.paste_text(editor, &long, &[]);
+            let pieces = desk.take_input();
+            let joined: Vec<u8> = pieces.concat();
+            let mut expected = b"\x1b[200~".to_vec();
+            expected.extend_from_slice(long.replace('\n', "\r").as_bytes());
+            expected.extend_from_slice(b"\x1b[201~");
+            self.check(
+                "paste/chunks",
+                sent == PasteOutcome::Sent {
+                    bytes: expected.len(),
+                } && joined == expected
+                    && pieces.len() == 3
+                    && pieces.iter().all(|piece| piece.len() <= 4096)
+                    && pieces
+                        .iter()
+                        .all(|piece| std::str::from_utf8(piece).is_ok()),
+                format!(
+                    "12002 bytes into a program that asked for bracketed paste -> {sent:?} in \
+                     pieces of {:?} bytes, each of them whole characters",
+                    pieces.iter().map(Vec::len).collect::<Vec<_>>()
+                ),
+            );
+
+            // Text over the limit is refused before it is looked at. Cleaned,
+            // this one would be a single line.
+            let oversized = format!("{}ls", "\x1b[0m".repeat(16 * 1024 * 1024));
+            let refused = desk.manager.paste_text(editor, &oversized, &[]);
+            let written = desk.take_input();
+            self.check(
+                "paste/oversized",
+                refused
+                    == PasteOutcome::TooLarge {
+                        bytes: 64 * 1024 * 1024 + 2,
+                    }
+                    && written.is_empty(),
+                format!("64 MiB of colour codes and `ls` -> {refused:?}; written {written:?}"),
+            );
+
+            // A large text takes a while to clean. The output of the session
+            // it goes to does not wait for that.
+            let large = format!("{}ls", "\x1b[0m".repeat(2 * 1024 * 1024));
+            let manager = Arc::clone(&desk.manager);
+            let pasting = std::thread::spawn(move || {
+                let start = Instant::now();
+                let outcome = manager.paste_text(editor, &large, &[]);
+                (outcome, start.elapsed())
+            });
+            let (mut fed, mut longest) = (0, Duration::ZERO);
+            while !pasting.is_finished() {
+                let start = Instant::now();
+                desk.manager.feed_output(editor, b"x");
+                longest = longest.max(start.elapsed());
+                fed += 1;
+            }
+            let (cleaned, took) = pasting.join().expect("the pasting thread");
+            let written = desk.take_input();
+            self.check(
+                "paste/output-goes-on",
+                cleaned == PasteOutcome::Sent { bytes: 14 }
+                    && written == [b"\x1b[200~ls\x1b[201~".to_vec()]
+                    && fed >= 10
+                    && longest * 2 < took,
+                format!(
+                    "8 MiB of colour codes and `ls` -> {cleaned:?} after {took:?}; meanwhile \
+                     {fed} outputs were fed, and the longest took {longest:?}"
+                ),
+            );
+
+            // The same program inside a terminal multiplexer: the mode being
+            // on says nothing about the pane.
+            let pane = desk.session();
+            desk.manager.set_multiplexed(pane, true);
+            desk.manager.feed_output(pane, b"\x1b[?2004h");
+            let in_pane = desk.manager.paste_text(pane, two_lines, &[]);
+            let written = desk.take_input();
+            let nowhere = desk.manager.paste_text(Uuid::now_v7(), two_lines, &[]);
+            self.check(
+                "paste/multiplexed",
+                matches!(&in_pane, PasteOutcome::NeedsConfirm { reasons, .. }
+                    if reasons == &[PasteReason::Multiline])
+                    && written.is_empty()
+                    && nowhere == PasteOutcome::NoSession,
+                format!(
+                    "2 lines into a multiplexed session -> {in_pane:?}; into no session -> \
+                     {nowhere:?}"
+                ),
+            );
+
+            // Paste from the view's context menu.
+            let attached = desk.manager.attach_to_window(
+                id,
+                self.window,
+                rect(40.0, 40.0, 640.0, 480.0),
+                true,
+            );
+            pump();
+            desk.take_input();
+            desk.take_actions();
+            desk.clipboard.set(two_lines);
+            self.menu_paste();
+            let (written, actions) = (desk.take_input(), desk.take_actions());
+            desk.clipboard.set("ls -la");
+            self.menu_paste();
+            let (one_line, no_action) = (desk.take_input(), desk.take_actions());
+            self.check(
+                "paste/context-menu",
+                attached.is_ok()
+                    && written.is_empty()
+                    && actions == ["paste"]
+                    && one_line == [b"\x1b[200~ls -la\x1b[201~".to_vec()]
+                    && no_action.is_empty(),
+                format!(
+                    "attach {attached:?}; menu Paste of 2 lines wrote {written:?} and asked the \
+                     app for {actions:?}; of one line wrote {one_line:?} and asked for \
+                     {no_action:?}"
+                ),
+            );
+            desk.manager.dispose_all();
+            pump();
+        }
+
+        /// A view has the keyboard while it is the first responder of the key
+        /// window, and it says when that begins and when it ends.
+        fn keyboard(&mut self) {
+            let desk = Desk::new();
+            let (here, elsewhere) = two_windows_that_can_be_key();
+            let pane = rect(40.0, 40.0, 640.0, 480.0);
+            let id = desk.session();
+            let attached = desk.manager.attach_to_window(id, here, pane, true);
+            // Another pane of the same window, which never has the keyboard.
+            let beside = desk.session();
+            let next_to_it = rect(700.0, 40.0, 640.0, 480.0);
+            let split = desk
+                .manager
+                .attach_to_window(beside, here, next_to_it, true);
+            pump();
+            // The programs in both asked to hear about focus.
+            for pane in [id, beside] {
+                desk.manager.feed_output(pane, b"\x1b[?1004h");
+            }
+            desk.take_keyboard();
+
+            let told = |gone: &(Vec<&'static str>, String), words: &[&str], reports: &str| {
+                gone.0 == words && gone.1 == reports
+            };
+            desk.manager.focus(id);
+            let behind = desk.take_keyboard();
+            make_key(here);
+            let came = desk.take_keyboard();
+            make_key(elsewhere);
+            let left = desk.take_keyboard();
+            make_key(here);
+            let back = desk.take_keyboard();
+            self.check(
+                "keyboard/follows-the-window",
+                attached.is_ok()
+                    && split.is_ok()
+                    && told(&behind, &[], "")
+                    && told(&came, &["gained"], "^[I")
+                    && told(&left, &["lost"], "^[O")
+                    && told(&back, &["gained"], "^[I"),
+                format!(
+                    "attach {attached:?}; first responder of a window that is not the key \
+                     window: {behind:?}; the window becomes key: {came:?}; the user goes to \
+                     another window: {left:?}; and comes back: {back:?}"
+                ),
+            );
+
+            // Moved to a window that is not the key window, the view has the
+            // keyboard no longer, and the window it left is nothing to it.
+            let moved = desk.manager.attach_to_window(id, elsewhere, pane, true);
+            let moved_out = desk.take_keyboard();
+            desk.manager.focus(id);
+            make_key(0);
+            make_key(here);
+            let old_window = desk.take_keyboard();
+            make_key(elsewhere);
+            let new_window = desk.take_keyboard();
+            self.check(
+                "keyboard/follows-the-view",
+                moved.is_ok()
+                    && told(&moved_out, &["lost"], "^[O")
+                    && told(&old_window, &[], "")
+                    && told(&new_window, &["gained"], "^[I"),
+                format!(
+                    "moved to another window: {moved_out:?}; the old window loses and gains the \
+                     keyboard: {old_window:?}; the new one gains it: {new_window:?}"
+                ),
+            );
+
+            // A frame that is never closed is drawn when its time is up, also
+            // where the user is looking on from another window.
+            make_key(0);
+            desk.take_keyboard();
+            desk.manager.feed_output(id, b"\x1b[?2026hoverdue");
+            let held = desk.manager.recent_text(id, 200);
+            for _ in 0..20 {
+                pump();
+            }
+            let drawn = desk.manager.recent_text(id, 200);
+            self.check(
+                "keyboard/open-frame-in-the-background",
+                held.is_empty() && drawn == "overdue",
+                format!("an open frame shows {held:?} at once and {drawn:?} a second later"),
+            );
+
+            desk.manager.dispose_all();
+            pump();
+            make_key(here);
+            make_key(0);
+            let after = desk.take_keyboard();
+            self.check(
+                "keyboard/disposed",
+                told(&after, &[], ""),
+                format!("windows come and go after the view is gone: {after:?}"),
+            );
+        }
+
+        /// What a program may do with the clipboard through OSC 52: from the
+        /// bytes it writes to what reaches the clipboard, the PTY and the app.
+        fn osc52(&mut self) {
+            use base64::Engine as _;
+            let write = |selection: &str, payload: &[u8]| -> Vec<u8> {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(payload);
+                format!("\x1b]52;{selection};{encoded}\x07").into_bytes()
+            };
+            let is_cursor_report =
+                |bytes: &Vec<u8>| bytes.starts_with(b"\x1b[") && bytes.ends_with(b"R");
+            // A cursor report is asked for before the clipboard and after it.
+            const QUERY: &[u8] = b"\x1b[6n\x1b]52;c;?\x07\x1b[6n";
+            let reads = |desk: &Desk| desk.clipboard.reads.load(Ordering::SeqCst);
+            let writes = |desk: &Desk| desk.clipboard.writes.load(Ordering::SeqCst);
+            let held = |desk: &Desk| desk.clipboard.text.lock().unwrap().clone();
+
+            let desk = Desk::new();
+            let id = desk.session();
+
+            // As a new session is set: a program may write, not read.
+            let text = "h\u{e9}llo \u{1f600}";
+            desk.manager.feed_output(id, &write("c", text.as_bytes()));
+            let told = desk.take_notices();
+            self.check(
+                "osc52/write",
+                held(&desk).as_deref() == Some(text)
+                    && writes(&desk) == 1
+                    && told
+                        == [ClipboardNotice::Written {
+                            // The emoji is one character, as it is in what
+                            // the xterm.js terminal says about a copy.
+                            chars: 7,
+                            bytes: 11,
+                        }],
+                format!(
+                    "write of {text:?}: the clipboard holds {:?} after {} write(s); the app \
+                     was told {told:?}",
+                    held(&desk),
+                    writes(&desk)
+                ),
+            );
+
+            desk.manager
+                .feed_output(id, &write("c", &vec![b'x'; 10 * 1000 * 1000]));
+            let too_large = desk.take_notices();
+            desk.manager
+                .feed_output(id, &write("c", &vec![b'y'; 1024 * 1024]));
+            let at_cap = desk.take_notices();
+            let cap_text = held(&desk).map(|t| t.len());
+            desk.clipboard.set("kept");
+            desk.manager.feed_output(id, &write("p", b"primary"));
+            desk.manager.feed_output(id, b"\x1b]52;c;\x07");
+            let ignored = desk.take_notices();
+            self.check(
+                "osc52/write-cap",
+                too_large == [ClipboardNotice::WriteTooLarge { bytes: 10_000_000 }]
+                    && at_cap
+                        == [ClipboardNotice::Written {
+                            chars: 1024 * 1024,
+                            bytes: 1024 * 1024,
+                        }]
+                    && cap_text == Some(1024 * 1024)
+                    && ignored.is_empty()
+                    && held(&desk).as_deref() == Some("kept")
+                    && writes(&desk) == 2,
+                format!(
+                    "10 MB write -> {too_large:?}; 1 MiB write -> {at_cap:?}, the clipboard \
+                     then held {cap_text:?} bytes; a write to the primary selection and an \
+                     empty write -> {ignored:?}, the clipboard still holds {:?}; {} writes \
+                     in all",
+                    held(&desk),
+                    writes(&desk)
+                ),
+            );
+
+            desk.clipboard.set("secret");
+            let (reads_before, _) = (reads(&desk), desk.take_input());
+            desk.feed_off_main(id, QUERY, false);
+            let (written, told) = (desk.take_input(), desk.take_notices());
+            self.check(
+                "osc52/read-refused",
+                written.len() == 2
+                    && written.iter().all(is_cursor_report)
+                    && reads(&desk) == reads_before
+                    && told == [ClipboardNotice::ReadRefused],
+                format!(
+                    "read under `write`: {} replies to the PTY, all cursor reports: {}; \
+                     clipboard reads {}; the app was told {told:?}",
+                    written.len(),
+                    written.iter().all(is_cursor_report),
+                    reads(&desk) - reads_before
+                ),
+            );
+
+            desk.set_osc52("off");
+            desk.manager.feed_output(id, &write("c", b"nope!"));
+            desk.manager.feed_output(id, b"\x1b]52;c;?\x07");
+            let (written, told) = (desk.take_input(), desk.take_notices());
+            self.check(
+                "osc52/off",
+                written.is_empty()
+                    && reads(&desk) == reads_before
+                    && held(&desk).as_deref() == Some("secret")
+                    && told
+                        == [
+                            ClipboardNotice::WriteRefused { bytes: 5 },
+                            ClipboardNotice::ReadRefused,
+                        ],
+                format!(
+                    "under `off` a write and a read: written to the PTY {written:?}; the \
+                     clipboard holds {:?}; the app was told {told:?}",
+                    held(&desk)
+                ),
+            );
+
+            // A value that is not one of the three is `write`.
+            desk.set_osc52("everything");
+            desk.manager.feed_output(id, b"\x1b]52;c;?\x07");
+            let (written, told) = (desk.take_input(), desk.take_notices());
+            self.check(
+                "osc52/unknown-setting",
+                written.is_empty()
+                    && reads(&desk) == reads_before
+                    && told == [ClipboardNotice::ReadRefused],
+                format!("read under an unknown setting: written {written:?}, told {told:?}"),
+            );
+
+            desk.set_osc52("readWrite");
+            desk.feed_off_main(id, QUERY, false);
+            let (written, told) = (desk.take_input(), desk.take_notices());
+            self.check(
+                "osc52/read-allowed",
+                written.len() == 3
+                    && is_cursor_report(&written[0])
+                    && written[1] == b"\x1b]52;c;c2VjcmV0\x07"
+                    && is_cursor_report(&written[2])
+                    && reads(&desk) == reads_before + 1
+                    && told == [ClipboardNotice::Read { bytes: 6 }],
+                format!(
+                    "read under `readWrite`: {} replies, the second {:?}; clipboard reads \
+                     {}; the app was told {told:?}",
+                    written.len(),
+                    written
+                        .get(1)
+                        .map(|reply| String::from_utf8_lossy(reply).into_owned()),
+                    reads(&desk) - reads_before
+                ),
+            );
+
+            desk.clipboard.set(&"z".repeat(1024 * 1024 + 1));
+            desk.manager.feed_output(id, b"\x1b]52;c;?\x07");
+            let (written, told) = (desk.take_input(), desk.take_notices());
+            self.check(
+                "osc52/read-too-large",
+                written == [b"\x1b]52;c;\x07".to_vec()]
+                    && told
+                        == [ClipboardNotice::ReadTooLarge {
+                            bytes: 1024 * 1024 + 1,
+                        }],
+                format!(
+                    "read of a clipboard of 1 MiB + 1: replies {:?}; the app was told {told:?}",
+                    written
+                        .iter()
+                        .map(|reply| String::from_utf8_lossy(reply).into_owned())
+                        .collect::<Vec<_>>()
+                ),
+            );
+
+            // The reply is made on the main queue. A prompt that begins
+            // first, or the setting being taken back first, cancels it.
+            desk.clipboard.set("secret");
+            let reads_before = reads(&desk);
+            desk.feed_off_main(id, b"\x1b]52;c;?\x07\x1b]133;D;0\x07", true);
+            let (after_prompt, told_prompt) = (desk.take_input(), desk.take_notices());
+            desk.feed_off_main(id, b"\x1b]52;c;?\x07", false);
+            desk.set_osc52("write");
+            let (after_change, told_change) = (desk.take_input(), desk.take_notices());
+            self.check(
+                "osc52/read-overtaken",
+                after_prompt.is_empty()
+                    && told_prompt.is_empty()
+                    && after_change.is_empty()
+                    && told_change.is_empty()
+                    && reads(&desk) == reads_before,
+                format!(
+                    "a read overtaken by a prompt: written {after_prompt:?}, told \
+                     {told_prompt:?}; by the setting going back to `write`: written \
+                     {after_change:?}, told {told_change:?}; clipboard reads {}",
+                    reads(&desk) - reads_before
+                ),
+            );
+
+            // A program can ask far faster than the main thread, which owns
+            // the clipboard, carries it out. Of copies that wait in a row
+            // only the newest is made, and a refusal is told once.
+            let busy = desk.session();
+            let writes_before = writes(&desk);
+            desk.feed_all_off_main(
+                busy,
+                (0..2000)
+                    .map(|n| write("c", format!("copy {n}").as_bytes()))
+                    .collect(),
+            );
+            let told = desk.take_notices();
+            self.check(
+                "osc52/many-writes",
+                writes(&desk) - writes_before == 1
+                    && held(&desk).as_deref() == Some("copy 1999")
+                    && told == [ClipboardNotice::Written { chars: 9, bytes: 9 }],
+                format!(
+                    "2000 copies while the main thread was busy: {} write(s), the clipboard \
+                     holds {:?}, the app was told {} time(s)",
+                    writes(&desk) - writes_before,
+                    held(&desk),
+                    told.len()
+                ),
+            );
+
+            desk.feed_all_off_main(busy, vec![b"\x1b]52;c;?\x07".to_vec(); 2000]);
+            let refused = desk.take_notices();
+            self.check(
+                "osc52/many-refused",
+                refused == [ClipboardNotice::ReadRefused],
+                format!(
+                    "2000 refused reads: the app was told {} time(s), first {:?}",
+                    refused.len(),
+                    refused.first()
+                ),
+            );
+
+            // Allowed reads: each answer can be as large as the clipboard, so
+            // few wait at a time. The replies around them all go out.
+            desk.set_osc52("readWrite");
+            let reads_before = reads(&desk);
+            let _ = desk.take_input();
+            desk.feed_all_off_main(busy, vec![QUERY.to_vec(); 2000]);
+            let written = desk.take_input();
+            let reports = written.iter().filter(|w| is_cursor_report(w)).count();
+            let answered = written.len() - reports;
+            let _ = desk.take_notices();
+            self.check(
+                "osc52/many-reads",
+                reports == 4000 && answered == 8 && reads(&desk) - reads_before == 8,
+                format!(
+                    "2000 allowed reads with 4000 cursor reports: {reports} reports, \
+                     {answered} answers, {} reads of the clipboard",
+                    reads(&desk) - reads_before
+                ),
+            );
+
+            // A read gets what the program had put there before it asked.
+            desk.feed_all_off_main(
+                busy,
+                vec![
+                    write("c", b"first"),
+                    b"\x1b]52;c;?\x07".to_vec(),
+                    write("c", b"second"),
+                ],
+            );
+            let written = desk.take_input();
+            let told = desk.take_notices();
+            self.check(
+                "osc52/copy-read-copy",
+                written == [b"\x1b]52;c;Zmlyc3Q=\x07".to_vec()]
+                    && held(&desk).as_deref() == Some("second")
+                    && told.len() == 3,
+                format!(
+                    "copy `first`, read, copy `second`: answered {:?}, the clipboard holds \
+                     {:?}, told {told:?}",
+                    written
+                        .iter()
+                        .map(|reply| String::from_utf8_lossy(reply).into_owned())
+                        .collect::<Vec<_>>(),
+                    held(&desk)
+                ),
+            );
+            desk.clipboard.set("secret");
+
+            // So does one that asks in the same breath, which is how a script
+            // finds out whether a terminal speaks OSC 52.
+            let mut in_one = write("c", b"third");
+            in_one.extend_from_slice(b"\x1b]52;c;?\x07");
+            in_one.extend_from_slice(&write("c", b"fourth"));
+            desk.feed_all_off_main(busy, vec![in_one]);
+            let written = desk.take_input();
+            let _ = desk.take_notices();
+            self.check(
+                "osc52/copy-read-copy-in-one-write",
+                written == [b"\x1b]52;c;dGhpcmQ=\x07".to_vec()]
+                    && held(&desk).as_deref() == Some("fourth"),
+                format!(
+                    "the same in one write, `third` then `fourth`: answered {:?}, the \
+                     clipboard holds {:?}",
+                    written
+                        .iter()
+                        .map(|reply| String::from_utf8_lossy(reply).into_owned())
+                        .collect::<Vec<_>>(),
+                    held(&desk)
+                ),
+            );
+
+            // Replies go out in the order they were asked for: a program asks
+            // for the clipboard, then for a report every terminal answers, to
+            // know that there is nothing more to wait for.
+            desk.feed_all_off_main(busy, vec![b"\x1b]52;c;?\x07".to_vec(), b"\x1b[6n".to_vec()]);
+            let written = desk.take_input();
+            let _ = desk.take_notices();
+            self.check(
+                "osc52/report-after-read",
+                written.len() == 2
+                    && written[0].starts_with(b"\x1b]52;c;")
+                    && is_cursor_report(&written[1]),
+                format!(
+                    "a read, then a cursor report in a later write: {:?}",
+                    written
+                        .iter()
+                        .map(|reply| String::from_utf8_lossy(reply).into_owned())
+                        .collect::<Vec<_>>()
+                ),
+            );
+            desk.clipboard.set("secret");
+
+            // A copy the system does not carry out is not passed over in
+            // silence: the user would paste something else without knowing.
+            desk.clipboard.write_fails.store(true, Ordering::SeqCst);
+            desk.feed_all_off_main(busy, vec![b"\x1b]52;c;bmV3\x07".to_vec()]);
+            let told = desk.take_notices();
+            desk.clipboard.write_fails.store(false, Ordering::SeqCst);
+            self.check(
+                "osc52/write-fails",
+                told == [ClipboardNotice::WriteFailed { bytes: 3 }],
+                format!("a copy of 3 bytes that the system refused: the app was told {told:?}"),
+            );
+
+            // An answer that fails holds up nothing: neither the replies that
+            // wait for it nor those that come later.
+            desk.clipboard.read_fails.store(true, Ordering::SeqCst);
+            desk.feed_all_off_main(busy, vec![QUERY.to_vec(), b"\x1b[6n".to_vec()]);
+            let waited = desk.take_input();
+            desk.clipboard.read_fails.store(false, Ordering::SeqCst);
+            desk.manager.feed_output(busy, b"\x1b[6n");
+            let later = desk.take_input();
+            let _ = desk.take_notices();
+            self.check(
+                "osc52/answer-fails",
+                waited.len() == 3
+                    && waited.iter().all(is_cursor_report)
+                    && later.len() == 1
+                    && later.iter().all(is_cursor_report),
+                format!(
+                    "reading the clipboard panicked: of 3 cursor reports {} came, and {} of 1 \
+                     asked for later",
+                    waited.len(),
+                    later.len()
+                ),
+            );
+
+            // A session takes the setting it is created with.
+            let closed = Uuid::now_v7();
+            desk.manager.create_session(
+                closed,
+                80,
+                24,
+                NativeTerminalConfig {
+                    osc52: "off".to_string(),
+                    ..NativeTerminalConfig::default()
+                },
+            );
+            desk.manager.feed_output(closed, &write("c", b"nope!"));
+            let told = desk.take_notices();
+            self.check(
+                "osc52/created-off",
+                told == [ClipboardNotice::WriteRefused { bytes: 5 }]
+                    && held(&desk).as_deref() == Some("secret"),
+                format!(
+                    "a session created under `off`: a write -> {told:?}; the clipboard \
+                     holds {:?}",
+                    held(&desk)
+                ),
+            );
+            desk.manager.dispose_all();
+            pump();
+        }
+
+        /// Chooses Paste in the context menu of the view added last.
+        fn menu_paste(&self) {
+            unsafe {
+                let window = self.window as *mut AnyObject;
+                let content: *mut AnyObject = msg_send![window, contentView];
+                let subviews: *mut AnyObject = msg_send![content, subviews];
+                let view: *mut AnyObject = msg_send![subviews, lastObject];
+                if !view.is_null() {
+                    let nobody: *mut AnyObject = std::ptr::null_mut();
+                    let _: () = msg_send![view, tethraMenuPaste: nobody];
+                }
+            }
+        }
+    }
+
     pub fn run() {
         if !terminal_metal::is_available() {
             println!("skipped: no Metal device");
@@ -853,6 +1794,18 @@ mod probe {
         }
         if selected("containment") {
             probe.containment();
+            groups += 1;
+        }
+        if selected("paste") {
+            probe.paste();
+            groups += 1;
+        }
+        if selected("osc52") {
+            probe.osc52();
+            groups += 1;
+        }
+        if selected("keyboard") {
+            probe.keyboard();
             groups += 1;
         }
 

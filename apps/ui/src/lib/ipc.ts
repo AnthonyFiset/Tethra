@@ -1138,6 +1138,31 @@ export async function readClipboardText(): Promise<string> {
 export function vaultNoteActivity(): Promise<void> {
   return invoke("vault_note_activity");
 }
+
+export type PaneState = import("./generated/PaneState").PaneState;
+export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
+
+/**
+ * What the tmux pane behind an SSH terminal is doing, asked of the host
+ * beside the terminal's PTY: nothing is typed into the pane. A tab that has
+ * just reattached asks, because tmux replays no shell marks.
+ *
+ * `unknown` when the host could not say (no tmux, no second channel, a
+ * timeout, a local terminal), and also when the shell is in the foreground
+ * without reading a line: it is asking a question, and a key typed then would
+ * answer it. The same when a program has taken the shell's place (`exec ssh
+ * box`) or tmux's copy mode has the pane's keys. `prompt` means the shell is
+ * reading a line with its editor. That is the host's best answer and not a
+ * promise: a program waiting for a single key it does not show looks the same
+ * from outside. `command` and `cwd` are chosen by programs on the host, so
+ * show them only through the display filter.
+ *
+ * The answer is about the moment it was asked. Only with `shellMarks` will the
+ * shell say what comes next; keep no answer without them, ask again instead.
+ */
+export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
+  return invoke("mux_pane_state", { sessionId });
+}
 // endregion: sessions
 
 // region: term-core
@@ -1157,6 +1182,46 @@ export function nativeTerminalSetVisible(
 ): Promise<void> {
   return invoke<void>("native_terminal_set_visible", { sessionId, visible });
 }
+
+/** What became of a paste into a native terminal. */
+export type NativePasteOutcome =
+  import("./generated/NativePasteOutcomeDto").NativePasteOutcomeDto;
+/** Why a paste is held until the user has agreed to it. */
+export type NativePasteReason =
+  import("./generated/NativePasteReasonDto").NativePasteReasonDto;
+
+/**
+ * Pastes `text` into a native terminal, or the clipboard when `text` is null.
+ * The text is cleaned first. A paste the user has to agree to is not written:
+ * the answer carries the cleaned text and the reasons. Ask, then call again
+ * with that text and the reasons the user agreed to in `confirmed`.
+ */
+export function nativeTerminalPasteChecked(
+  sessionId: string,
+  text: string | null,
+  confirmed: NativePasteReason[],
+): Promise<NativePasteOutcome> {
+  return invoke<NativePasteOutcome>("native_terminal_paste", {
+    sessionId,
+    text,
+    confirmed,
+  });
+}
+
+/** What programs in a terminal may do with the clipboard through OSC 52. */
+export type NativeOsc52Policy = "off" | "write" | "readWrite";
+/**
+ * What a program in a native terminal did with the clipboard, or tried to.
+ * It carries sizes and never the text.
+ */
+export type NativeClipboardNotice =
+  import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
+/** The native terminal event that carries one. */
+export type NativeClipboardEvent = {
+  kind: "clipboard";
+  sessionId: string;
+  notice: NativeClipboardNotice;
+};
 // endregion: metal
 
 // region: verification
