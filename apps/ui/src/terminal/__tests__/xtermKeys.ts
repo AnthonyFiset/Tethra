@@ -26,7 +26,7 @@ interface Core {
   _compositionHelper?: unknown;
   browser: { isMac: boolean };
   element?: unknown;
-  textarea?: unknown;
+  textarea?: { value: string; focus(): void };
   coreMouseService: {
     triggerMouseEvent(event: Record<string, unknown>): boolean;
   };
@@ -44,8 +44,8 @@ function core(terminal: Terminal): Core {
 export function openKeyboard(terminal: Terminal): void {
   const c = core(terminal);
   c.browser = { ...c.browser, isMac: true };
-  // Nothing is being composed: every key goes on to the encoder.
-  c._compositionHelper = { keydown: () => true };
+  // What xterm's own does: a key of the input method is not for the encoder.
+  c._compositionHelper = { keydown: (event: KeyboardEvent) => event.keyCode !== 229 };
   c.element = { classList: { add: () => undefined, remove: () => undefined, contains: () => false } };
   c.textarea = { value: "", focus: () => undefined };
 }

@@ -31,12 +31,22 @@ const INPUT_METHOD = 229;
 const heldOptions: OptionState = { left: false, right: false };
 
 /**
+ * Whether an input method has this key. The start of an accent comes as such a
+ * key, too; but with Option held, whether there is to be one is for the user's
+ * setting to say.
+ */
+function inputMethodHas(event: KeyboardEvent): boolean {
+  if (event.key === "Dead" && event.altKey && isMac()) return false;
+  return event.isComposing || event.keyCode === INPUT_METHOD;
+}
+
+/**
  * What an Option chord comes to under the user's setting, for a part of the
  * app that turns keys into bytes itself. Null when it is no Option chord, or
  * one the setting says nothing about, and always away from a Mac.
  */
 export function optionKeyFor(event: KeyboardEvent): OptionKeyAction | null {
-  if (!isMac() || event.isComposing || event.keyCode === INPUT_METHOD) return null;
+  if (!isMac() || inputMethodHas(event)) return null;
   return optionKeyAction(event, getPref("optionKey"), heldOptions);
 }
 
@@ -50,7 +60,7 @@ export function installKeys(ctx: FeatureContext): void {
     const mac = isMac();
     trackOption(heldOptions, event);
 
-    if (event.isComposing || event.keyCode === INPUT_METHOD) {
+    if (inputMethodHas(event)) {
       // The input method has this key. What it types reaches xterm as text,
       // unless xterm takes the Option key for Meta and looks no further.
       if (mac && event.altKey) terminal.options.macOptionIsMeta = false;
@@ -76,6 +86,17 @@ export function installKeys(ctx: FeatureContext): void {
       if (option.kind === "ascii") {
         event.preventDefault();
         terminal.input(option.char);
+        return false;
+      }
+      if (option.kind === "meta" && event.key === "Dead") {
+        event.preventDefault();
+        // WebKit has begun the accent before it tells of the key, so that
+        // preventing the key is too late. An accent ends, for macOS too, when
+        // the field it stands in is emptied; left there, it would go into the
+        // next letter.
+        if (terminal.textarea) terminal.textarea.value = "";
+        const chord = optionKeyAction(event, ctx.pref("optionKey"), heldOptions);
+        if (chord && "send" in chord) terminal.input(chord.send);
         return false;
       }
       // xterm looks at this for every key it is given.

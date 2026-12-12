@@ -44,14 +44,40 @@ for (const setting of OPTION_SETTINGS) {
         holdOption(session.terminal, side, false);
         assert.equal(typed(session), expected, chord.name);
         assert.equal(prevented, !composes && (meta || chord.key.length > 1), `${chord.name}: who handles the key`);
-
-        // The accent ends with the next key; it must not swallow the next chord here.
-        if (composes) press(session.terminal, { key: "x", code: "KeyX", keyCode: 88 });
-        typed(session);
       }
     });
   }
 }
+
+test("an accent that has begun is dropped when the Option key is Meta, and stays when it composes", async (t) => {
+  // WebKit puts the accent in xterm's text field and only then tells of the
+  // key. Left there, it would go into the next letter: Option+U, U typed "ü".
+  const { terminal, log } = await open(t);
+  const field = terminal.textarea;
+  assert.ok(field);
+  const optionE: KeyPress = { key: "Dead", code: "KeyE", keyCode: 229, isComposing: true, ...OPTION };
+
+  field.value = "ls \u00b4";
+  assert.equal(press(terminal, optionE).prevented, true);
+  assert.equal(field.value, "", "emptying the field is what ends an accent");
+  assert.deepEqual(log.splice(0), [["user", `${ESC}e`]]);
+
+  // Where the key has no letter xterm knows nothing to send.
+  press(terminal, { ...optionE, code: "Backquote" });
+  assert.deepEqual(log.splice(0), [["user", `${ESC}\``]]);
+
+  setPref("optionKey", "compose");
+  field.value = "ls \u00b4";
+  assert.equal(press(terminal, optionE).prevented, false);
+  assert.equal(field.value, "ls \u00b4");
+  assert.deepEqual(log, []);
+
+  // An accent on a key of its own, without Option, is never Meta.
+  setPref("optionKey", "meta");
+  assert.equal(press(terminal, { ...optionE, code: "Equal", altKey: false }).prevented, false);
+  assert.equal(field.value, "ls \u00b4");
+  assert.deepEqual(log, []);
+});
 
 test("a key with a name sends the same under every Option setting", async (t) => {
   const session = await open(t);
@@ -127,6 +153,11 @@ test("what is typed outside the terminal with Option is the same as in it, for e
   assert.deepEqual(optionKeyFor(optionB as KeyboardEvent), { compose: true });
   assert.equal(optionKeyFor({ ...optionB, isComposing: true } as KeyboardEvent), null);
   assert.equal(optionKeyFor({ ...optionB, keyCode: 229 } as KeyboardEvent), null);
+  // The start of an accent has that key code, too, and is a chord all the same.
+  const accent = { ...optionB, key: "Dead", code: "KeyN", keyCode: 229, isComposing: true } as KeyboardEvent;
+  assert.deepEqual(optionKeyFor(accent), { compose: true });
+  resetPref("optionKey");
+  assert.deepEqual(optionKeyFor(accent), { send: `${ESC}n` });
 });
 
 test("away from a Mac, Alt is Meta whatever the setting, though it arrives with the key's own letter", async (t) => {

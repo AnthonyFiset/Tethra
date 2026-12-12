@@ -29,9 +29,10 @@ export function isMeta(setting: OptionKeyPref, side: OptionSide): boolean {
   return table.sides[setting][side] === "meta";
 }
 
-/** The chord as the event of a key press. */
+/** The chord as the event of a key press. An accent has begun before the page is told of its key. */
 export function chordEvent(chord: OptionChord) {
   return {
+    isComposing: chord.key === "Dead",
     key: chord.key,
     code: chord.code,
     keyCode: chord.keyCode,
