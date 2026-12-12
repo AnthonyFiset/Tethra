@@ -233,11 +233,14 @@ export function PromptPanel({
    * Enter and the command's start went to the command, and may be a password.
    */
   function followProgram(): void {
-    lineRef.current.program(
+    const runs =
       sessionHasRunningCommand(sessionId) ||
-        getTerminalInstance(sessionId)?.buffer.active.type === "alternate",
-    );
-    showLine();
+      getTerminalInstance(sessionId)?.buffer.active.type === "alternate";
+    lineRef.current.program(runs);
+    setPresumed(lineRef.current.presumed);
+    // The line goes together with the panel's change to the status line: an
+    // empty box in between would be a flicker at every command.
+    if (!runs) paint();
   }
 
   function showLine(): void {
@@ -255,6 +258,7 @@ export function PromptPanel({
   const busyWithApp = interactive || runningCmd;
   const busyRef = useRef(busyWithApp);
   busyRef.current = busyWithApp;
+  useLayoutEffect(() => paint(), [busyWithApp]);
 
   // What follows only decides what the panel displays. No key is routed by it.
 
