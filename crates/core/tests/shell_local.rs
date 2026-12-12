@@ -9,13 +9,15 @@
 
 mod support;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::Duration;
 
 use ssh_client_core::terminal::{
-    BlockEvent, Osc133Parser, TMUX_INTEGRATION_VERSION, ssh_persistent_wrapper_command,
+    BlockEvent, HookShell, Osc133Parser, TMUX_INTEGRATION_VERSION, local_shell_plan,
+    ssh_persistent_wrapper_command,
 };
 use support::{
     COLS, Earlier, Hooks, Lab, PATIENCE, Place, ROWS, ResetRules, Setup, Shell, bells,
@@ -69,6 +71,78 @@ fn prints_a_prompt_mark(shell: Shell) {
         let turn = lab.run_line("false");
         assert_eq!(turn.sequence(), "CDAB", "{shell:?} {place:?}");
         assert_eq!(turn.exit_status(), Some(1), "{shell:?} {place:?}");
+    }
+}
+
+/// A slip in one of these files takes the hook from every local tab, and the
+/// other tests then only say that no prompt mark came.
+#[test]
+fn the_files_of_a_local_tab_parse() {
+    for (shell, kind, no_start_up_files) in [
+        (Shell::Zsh, HookShell::Zsh, "-f"),
+        (Shell::Bash, HookShell::Bash, "--norc"),
+    ] {
+        let Some(program) = shell.program() else {
+            continue;
+        };
+        let dir = tempfile::tempdir().expect("temp dir");
+        let plan = local_shell_plan(kind, &dir.path().display().to_string(), None, true);
+        for (name, content) in plan.files {
+            let path = dir.path().join(name);
+            fs::write(&path, content).expect("file of a local tab");
+            let parsed = Command::new(&program)
+                .args([no_start_up_files, "-n"])
+                .arg(&path)
+                .env_clear()
+                .env("HOME", dir.path())
+                .output()
+                .expect("run the shell");
+            assert!(
+                parsed.status.success() && parsed.stderr.is_empty(),
+                "{shell:?} cannot read {name}: {}",
+                String::from_utf8_lossy(&parsed.stderr)
+            );
+        }
+    }
+}
+
+/// The start-up files of a local tab need names for themselves. They take
+/// them along, whatever the hook is: here one that reports the prompt and does
+/// nothing else.
+#[test]
+fn only_the_hook_stays_in_a_local_tab() {
+    let hooks = Hooks {
+        zsh: "__tethra_precmd() { printf '\\033]133;A\\007' }\n__tethra_preexec() { true }\n",
+        bash: "__tethra_hook() { PROMPT_COMMAND=\"printf '\\033]133;A\\007'\"; }\n",
+    };
+    for (shell, names, of_the_hook) in [
+        (
+            Shell::Zsh,
+            "print -l ${(k)functions} ${(k)parameters} $precmd_functions; sched",
+            &["__tethra_precmd", "__tethra_preexec"][..],
+        ),
+        // The first command is for `$_`, which holds the last word of the one
+        // before.
+        (
+            Shell::Bash,
+            "true x; set; declare -F",
+            &["__tethra_hook"][..],
+        ),
+    ] {
+        let Some(lab) = &mut Lab::start_with(shell, Place::Direct, hooks) else {
+            continue;
+        };
+        let look = format!("{{ {names}; }} > ~/names\n");
+        fs::write(lab.home().join("look"), look).expect("a file to run");
+        lab.run_line(". ~/look");
+        let names = fs::read_to_string(lab.home().join("names")).expect("the names");
+        let of_the_app: BTreeSet<&str> = names
+            .split(|char: char| !char.is_alphanumeric() && char != '_')
+            .filter(|name| name.starts_with("__tethra_") || name.starts_with("TETHRA_"))
+            .collect();
+        assert_eq!(Vec::from_iter(of_the_app), of_the_hook, "{shell:?}");
+        // The start-up file of bash has one of the shell's own names, too.
+        assert!(!names.contains("declare -f bind"), "{shell:?}");
     }
 }
 
@@ -912,17 +986,12 @@ fn a_shell_in_a_pane_that_cannot_ask_tmux_keeps_the_envelope() {
         let Some(mut lab) = Lab::start(shell, Place::Tmux) else {
             continue;
         };
-        // All that this shell finds is the lab's own directory of programs.
+        // All that the next shell finds is the lab's own directory of
+        // programs, which is the first one on its PATH.
         lab.add_program("tty", "exec /usr/bin/tty");
-        let restart = match shell {
-            Shell::Zsh => "PATH= /bin/zsh -i",
-            Shell::Bash => "PATH= /bin/bash --rcfile ~/.tethra_bashrc -i",
-            Shell::Dash => unreachable!("not one of Shell::ALL"),
-        };
+        lab.add_to_rc("PATH=${PATH%%:*}");
         // A prompt is seen when its marks have come through tmux.
-        lab.run_line(&format!(
-            "exec /usr/bin/env -u TETHRA_SHELL_INTEGRATION {restart}"
-        ));
+        lab.restart_shell("");
         let turn = lab.run_line("type tmux >/dev/null 2>&1 || echo no-tmux-here");
         assert_eq!(turn.sequence(), "CDAB", "{shell:?}");
         let screen = lab.screen();

@@ -9,6 +9,7 @@ mod mark_key;
 mod osc133;
 mod shell_integration;
 mod shell_marks;
+mod shell_startup;
 
 pub use attention::{AttentionKind, AttentionParser};
 pub use key_cutter::KeyCutter;
@@ -22,3 +23,4 @@ pub use shell_integration::{
 pub use shell_marks::{
     CommandLine, Integration, MAX_MARK_BODY, Segment, ShellMark, ShellMarkParser, segment,
 };
+pub use shell_startup::{HookShell, LocalShellPlan, local_shell_plan};
