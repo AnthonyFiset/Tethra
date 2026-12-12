@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { themeTokens } from "../../__tests__/stylesheet";
-import { materialTokens } from "../materials";
+import { applyMaterialCss, materialTokens } from "../materials";
 
 const SURFACE_STEPS = [
   "--color-active",
@@ -73,5 +73,38 @@ test("a material sets the chrome's surface steps and nothing else", () => {
   // element beats every stylesheet, the theme's included.
   for (const kind of ["opaque", "vibrant", "custom", "acrylic"] as const) {
     assert.deepEqual(Object.keys(materialTokens(kind, 92)).sort(), SURFACE_STEPS, kind);
+  }
+});
+
+/** The parts of a document that a material writes to. */
+function fakeDocument() {
+  const properties: Record<string, string> = {};
+  return {
+    properties,
+    documentElement: {
+      dataset: {} as Record<string, string>,
+      style: {
+        setProperty(name: string, value: string) {
+          properties[name] = value;
+        },
+      },
+    },
+    body: { style: { backgroundColor: "" } },
+  };
+}
+
+test("applying a material writes those steps to the root element and no other property", (t) => {
+  const doc = fakeDocument();
+  Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+  t.after(() => Reflect.deleteProperty(globalThis, "document"));
+
+  // On one page, one after the other: each replaces what the last one wrote.
+  for (const kind of ["vibrant", "custom", "acrylic", "opaque"] as const) {
+    applyMaterialCss(kind, 92);
+    assert.deepEqual(doc.properties, materialTokens(kind, 92), kind);
+    assert.equal(doc.documentElement.dataset.material, kind);
+    // Behind the chrome is the window's material, or the base colour.
+    const behind = kind === "opaque" ? themeTokens()["--color-base"] : "transparent";
+    assert.equal(doc.body.style.backgroundColor, behind, kind);
   }
 });
