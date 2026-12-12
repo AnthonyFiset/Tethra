@@ -27,6 +27,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, Handler, Processor, Rgb};
 use parking_lot::Mutex;
@@ -170,7 +171,9 @@ impl std::fmt::Debug for ClipboardRead {
 /// Shared event collector hooked into `alacritty_terminal::Term`.
 #[derive(Clone, Default)]
 struct ProxyState {
-    replies: Vec<Reply>,
+    /// What programs are told because they asked.
+    replies: Vec<Vec<u8>>,
+    color_questions: Vec<ColorQuestion>,
     osc52: Osc52Policy,
     clipboard_store: Option<String>,
     /// The first allowed read of this feed.
@@ -180,14 +183,15 @@ struct ProxyState {
     bell: bool,
 }
 
-/// What a program is told because it asked.
+/// A question about a color that is not answered yet. Only the terminal knows
+/// its colors, and it is busy while it passes the question on.
 #[derive(Clone)]
-enum Reply {
-    Bytes(Vec<u8>),
-    /// The color of this number, as these bytes. It is looked up once the
-    /// output with the question has been read: a program that sets a color and
-    /// asks for it gets the one it set.
-    Color(usize, std::sync::Arc<dyn Fn(Rgb) -> String + Sync + Send>),
+struct ColorQuestion {
+    /// Its place in the replies, which is kept for it.
+    reply: usize,
+    /// The number of the color.
+    index: usize,
+    as_bytes: std::sync::Arc<dyn Fn(Rgb) -> String + Sync + Send>,
 }
 
 #[derive(Clone)]
@@ -200,6 +204,17 @@ struct OwedRead {
 }
 
 impl ProxyState {
+    /// Answers the questions about colors that are still open with the colors
+    /// as they are now: what a program set one to, else that of the theme.
+    fn answer_colors(&mut self, set: &Colors, theme: &[Rgb8; NUMBERED]) {
+        for question in self.color_questions.drain(..) {
+            let [r, g, b] = color_in(set, theme, question.index.min(CURSOR));
+            if let Some(reply) = self.replies.get_mut(question.reply) {
+                *reply = (question.as_bytes)(Rgb { r, g, b }).into_bytes();
+            }
+        }
+    }
+
     /// Keeps one notice of each kind for a feed: a program can repeat a
     /// request as often as it likes.
     fn note(&mut self, notice: ClipboardNotice) {
@@ -264,7 +279,7 @@ impl EventListener for TethraEventProxy {
         let mut st = self.inner.lock();
         match event {
             Event::PtyWrite(text) => {
-                st.replies.push(Reply::Bytes(text.into_bytes()));
+                st.replies.push(text.into_bytes());
             }
             Event::ClipboardStore(target, text) => st.clipboard_write(target, text),
             Event::ClipboardLoad(_, reply) => st.clipboard_read(reply),
@@ -278,7 +293,13 @@ impl EventListener for TethraEventProxy {
                 st.bell = true;
             }
             Event::ColorRequest(index, as_bytes) => {
-                st.replies.push(Reply::Color(index, as_bytes));
+                let reply = st.replies.len();
+                st.replies.push(Vec::new());
+                st.color_questions.push(ColorQuestion {
+                    reply,
+                    index,
+                    as_bytes,
+                });
             }
             _ => {}
         }
@@ -493,10 +514,7 @@ impl TerminalEngine {
     /// The color of this number, one of `NUMBERED`: what a program set it to,
     /// else the theme's.
     fn color(&self, index: usize) -> Rgb8 {
-        match self.term.colors()[index] {
-            Some(Rgb { r, g, b }) => [r, g, b],
-            None => self.numbered[index],
-        }
+        color_in(self.term.colors(), &self.numbered, index)
     }
 
     pub fn cols(&self) -> usize {
@@ -548,7 +566,23 @@ impl TerminalEngine {
     /// what it was holding back: it holds back a frame until the end of it.
     fn parse(&mut self, bytes: &[u8]) -> bool {
         let before = self.held_back();
-        self.keeping_the_view(|processor, term| processor.advance(term, bytes));
+        let (proxy, theme) = (self.proxy.clone(), self.numbered);
+        self.keeping_the_view(|processor, term| {
+            // A program can ask for a color and set it in one go. It is told
+            // the one it had when it asked.
+            let mut rest = bytes;
+            // The question mark can be the last of the read before.
+            let ended = bytes.first().filter(|byte| ENDS_COMMAND.contains(byte));
+            let mut end = ended.map(|_| 1).or_else(|| end_of_question(rest));
+            while let Some(at) = end {
+                let (asked, behind) = rest.split_at(at);
+                processor.advance(term, asked);
+                proxy.inner.lock().answer_colors(term.colors(), &theme);
+                rest = behind;
+                end = end_of_question(rest);
+            }
+            processor.advance(term, rest);
+        });
         let after = self.held_back();
         let shown = match (before, after) {
             (_, None) => !bytes.is_empty(),
@@ -672,16 +706,8 @@ impl TerminalEngine {
     /// replies, requests to the clipboard, a title, a bell.
     fn hand_out(&mut self, outcome: &mut VtFeedOutcome) {
         let mut st = self.proxy.inner.lock();
-        outcome.pty_writes = std::mem::take(&mut st.replies)
-            .into_iter()
-            .map(|reply| match reply {
-                Reply::Bytes(bytes) => bytes,
-                Reply::Color(index, as_bytes) => {
-                    let [r, g, b] = self.color(index.min(CURSOR));
-                    as_bytes(Rgb { r, g, b }).into_bytes()
-                }
-            })
-            .collect();
+        st.answer_colors(self.term.colors(), &self.numbered);
+        outcome.pty_writes = std::mem::take(&mut st.replies);
         outcome.clipboard_store = st.clipboard_store.take();
         outcome.clipboard_notices = std::mem::take(&mut st.clipboard_notices);
         outcome.clipboard_read = st.clipboard_read.take().map(|read| ClipboardRead {
@@ -1357,6 +1383,38 @@ const COLORED_BY: Flags = Flags::INVERSE.union(Flags::BOLD).union(Flags::DIM);
 
 fn opaque([r, g, b]: Rgb8) -> Rgba {
     Rgba::from_rgb(r, g, b)
+}
+
+/// The color of this number, one of `NUMBERED`: what a program set it to, else
+/// the theme's.
+fn color_in(set: &Colors, theme: &[Rgb8; NUMBERED], index: usize) -> Rgb8 {
+    match set[index] {
+        Some(Rgb { r, g, b }) => [r, g, b],
+        None => theme[index],
+    }
+}
+
+/// What an operating system command ends with, or the first byte of that.
+const ENDS_COMMAND: [u8; 2] = [0x07, 0x1b];
+
+/// Where the first question in `bytes` ends that can be one about a color: a
+/// command whose last character is a question mark.
+fn end_of_question(bytes: &[u8]) -> Option<usize> {
+    // Nearly all output has none. Whole blocks are looked over at once.
+    let [bell, escape] = ENDS_COMMAND;
+    let is_one = |pair: &[u8]| (pair[0] == b'?') & ((pair[1] == bell) | (pair[1] == escape));
+    let mut from = 0;
+    while from + 1 < bytes.len() {
+        let block = &bytes[from..bytes.len().min(from + 513)];
+        if block
+            .windows(2)
+            .fold(false, |found, pair| found | is_one(pair))
+        {
+            return block.windows(2).position(is_one).map(|at| from + at + 2);
+        }
+        from += 512;
+    }
+    None
 }
 
 /// The number of a color that a cell names. None for a 24-bit one.
@@ -2575,6 +2633,36 @@ mod tests {
         assert_eq!(colors(&eng, 1), ["101010 000000"]);
         eng.set_palette(TerminalPalette::default());
         assert_eq!(colors(&eng, 1), ["7a7c82 0d0d0d"]);
+    }
+
+    /// A program that keeps the color it found, to put it back at its end, asks
+    /// for it and sets its own in one go.
+    #[test]
+    fn a_question_about_a_color_is_answered_with_the_one_it_had_then() {
+        for (output, answers) in [
+            (
+                "\x1b]11;?\x07\x1b]11;#300000\x07\x1b]11;?\x07",
+                "^]11;rgb:0d0d/0d0d/0d0d\x07^]11;rgb:3030/0000/0000\x07",
+            ),
+            (
+                "\x1b]4;1;?\x1b\\\x1b]4;1;#010203\x1b\\\x1b[5n\x1b]4;1;?\x1b\\",
+                "^]4;1;rgb:e5e5/5454/4b4b^\\^[0n^]4;1;rgb:0101/0202/0303^\\",
+            ),
+            (
+                "\x1b]12;#010203\x07\x1b]12;?\x07\x1b]112\x07\x1b]12;?\x07",
+                "^]12;rgb:0101/0202/0303\x07^]12;rgb:3d3d/8e8e/f0f0\x07",
+            ),
+        ] {
+            // The same however the output is cut into reads.
+            for cut in 0..output.len() {
+                let mut eng = TerminalEngine::with_defaults(20, 4);
+                let (first, second) = output.as_bytes().split_at(cut);
+                let mut replies = eng.feed(first).pty_writes.concat();
+                replies.extend(eng.feed(second).pty_writes.concat());
+                let replies = String::from_utf8(replies).unwrap().replace('\x1b', "^");
+                assert_eq!(replies, answers, "cut at {cut}");
+            }
+        }
     }
 
     /// Run in a release build, with nothing else going on:
