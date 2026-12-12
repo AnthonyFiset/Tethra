@@ -343,3 +343,14 @@ test("a tab leaves its window only when the other one has it", () => {
   assert.ok(closing.indexOf("await sendTabs(") < closing.indexOf("disposeTerminal("));
   assert.ok(closing.indexOf("disposeTerminal(") < closing.indexOf("await destroy()"));
 });
+
+test("the directory and the branch come the way of the output", () => {
+  // A shell says them before its first prompt. Two tabs that opened at once had
+  // no directory: what said it found no terminal, and nobody had kept it.
+  assert.match(
+    body("attachOutput"),
+    /event\.kind === "cwd" \|\| event\.kind === "branch"\) \{\s+deliverPlace\(sessionId, event\);/,
+  );
+  const registry = readFileSync(path.join("apps", "ui", "src", "terminal", "registry.ts"), "utf8");
+  assert.doesNotMatch(registry, /onTerminalEvent/, "and not past it");
+});

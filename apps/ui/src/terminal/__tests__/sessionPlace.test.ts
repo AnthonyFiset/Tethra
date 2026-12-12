@@ -49,6 +49,8 @@ async function open(t: TestContext): Promise<Session> {
       registry.writeTerminal(id, Uint8Array.from(atob(event.data), (c) => c.charCodeAt(0)));
     } else if (event.kind === "block") {
       deliverBlockEvent(id, event);
+    } else {
+      registry.deliverPlace(id, event);
     }
   });
   t.after(() => {
@@ -164,7 +166,11 @@ test("the rule is the same for a session of the native engine", async (t) => {
   hooks.__tethraSkipFixture = true;
   const { sessionId } = await mock.openTerminal("no-such-host", 80, 24);
   registerNativeMetalSession(sessionId, { onInput: () => undefined, onResize: () => undefined });
-  t.after(() => registry.disposeTerminal(sessionId));
+  const stop = await mock.onTerminalEvent((id, event) => registry.deliverPlace(id, event));
+  t.after(() => {
+    stop();
+    registry.disposeTerminal(sessionId);
+  });
   setSessionLocal(sessionId, true);
   print(printedCwd("file://h/printed"));
   assert.equal(actionCwd(sessionId), undefined);

@@ -4,7 +4,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { onTerminalEvent, writeClipboardText } from "../lib/ipc";
+import { writeClipboardText } from "../lib/ipc";
 import type { TerminalEvent } from "../lib/generated/TerminalEvent";
 import {
   getPref,
@@ -634,7 +634,8 @@ export function createTerminal(
 /**
  * The directory and the branch a session's shell reports, from the output
  * pump, which reads them from every session's output and checks who wrote
- * them. They change once the terminal has parsed the output before the
+ * them. They come the way of the output: a new shell says both before its
+ * terminal is there, and what is early is kept with the rest. They change once the terminal has parsed the output before the
  * report, like the blocks of the prompt that follows.
  */
 export function deliverPlace(sessionId: string, event: TerminalEvent): void {
@@ -651,8 +652,6 @@ export function deliverPlace(sessionId: string, event: TerminalEvent): void {
     else owner?.onGitBranch?.(told);
   });
 }
-
-void onTerminalEvent(deliverPlace).catch(() => undefined);
 
 /** Tell the PTY the size the terminal has now. */
 function sendSize(sessionId: string, record: TerminalRecord): void {
