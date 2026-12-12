@@ -68,7 +68,10 @@ objc2-core-text = { version = "0.3", features = [
 objc2-foundation = { version = "0.3", features = [
     "NSArray",
     "NSAttributedString",
+    "NSDate",
+    "NSDateFormatter",
     "NSDictionary",
+    "NSFormatter",
     "NSGeometry",
     "NSNotification",
     "NSObject",

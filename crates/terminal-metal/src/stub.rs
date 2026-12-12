@@ -10,6 +10,7 @@ use crate::clipboard::{Clipboard, ClipboardNotice};
 use crate::geometry::TerminalRect;
 use crate::paste::{PasteOutcome, PasteReason};
 use crate::theme::NativePalette;
+use crate::vt::PaneFacts;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,6 +131,10 @@ pub enum NativeTerminalEvent {
     RenderFault {
         session_id: Uuid,
     },
+    AsksAboutPane {
+        session_id: Uuid,
+        connection: u64,
+    },
     Disposed {
         session_id: Uuid,
     },
@@ -187,6 +192,8 @@ impl NativeTerminalManager {
     }
 
     pub fn on_shell_mark(&self, _session_id: Uuid, _mark: &ShellMark) {}
+
+    pub fn pane_is(&self, _session_id: Uuid, _connection: u64, _facts: PaneFacts) {}
 
     pub fn recover_at_prompt_boundary(&self, _session_id: Uuid) {}
 

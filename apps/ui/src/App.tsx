@@ -2275,9 +2275,9 @@ function Workspace({
       return;
     }
     if (kept) noLongerWaits();
-    // The native engine keeps its history by itself, under the same id. tmux
-    // draws over the screen it shows, or below it: nothing is lost, and one
-    // screen may stand there twice. Its rows cannot be compared from here.
+    // The native engine keeps its history by itself, under the same id, and
+    // compares the screen that tmux draws with the one it shows: see
+    // crates/terminal-metal/src/reconnect.rs.
     if ((pane.muxName || pane.keepsSession) && (pane.restored || pane.everConnected)) {
       // Reattach (restore/reconnect): tmux redraws the screen and replays no
       // shell mark, so the host is asked what the pane is doing. Nothing is

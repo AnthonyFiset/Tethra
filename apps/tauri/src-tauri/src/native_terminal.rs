@@ -16,13 +16,15 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use terminal_metal::paste::{PASTE_MAX_BYTES, PASTE_PIECE_BYTES, paste_pieces};
 use terminal_metal::{
     Clipboard, ClipboardNotice, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent,
-    NativeTerminalManager, PasteOutcome, PasteReason, SystemClipboard, TerminalRect,
+    NativeTerminalManager, PaneActivity, PaneFacts, PasteOutcome, PasteReason, SystemClipboard,
+    TerminalRect,
 };
 use tokio::sync::{mpsc, oneshot};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::session_cmds::{may_be_written, refuse_locked};
+use crate::mux::{PaneState, PaneStateDto};
+use crate::session_cmds::{may_be_written, mux_pane_state, refuse_locked};
 use crate::{AppState, LocalSessions, Sessions, parse_uuid, redacted_error};
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -233,6 +235,10 @@ pub fn build_manager(
         let state = behind.try_state::<AppState>()?;
         Some(Arc::clone(&state.manager))
     });
+    let asked = app.clone();
+    let panes = move |session_id, connection| {
+        find_out_about_pane(asked.clone(), session_id, connection);
+    };
     let vault = move || {
         let state = app.try_state::<AppState>()?;
         Some(Arc::clone(state.repo.vault()))
@@ -241,7 +247,46 @@ pub fn build_manager(
         clipboard: SystemClipboard,
         locks: Arc::clone(&locks),
     };
-    NativeTerminalManager::with_clipboard(event_sink(ui, input, vault, locks), Arc::new(clipboard))
+    NativeTerminalManager::with_clipboard(
+        event_sink(ui, input, vault, locks, panes),
+        Arc::new(clipboard),
+    )
+}
+
+/// Asks the host what the pane of a session is doing that has its connection
+/// back, and tells the engine. It travels beside the PTY, as every question
+/// about a pane does: nothing is typed. `connection`: the one that the engine
+/// asks about. The session may have another one when the answer comes.
+fn find_out_about_pane(app: AppHandle, session_id: Uuid, connection: u64) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let said = mux_pane_state(app.state(), session_id.to_string()).await;
+        state
+            .native_terminal
+            .pane_is(session_id, connection, pane_facts(said.ok()));
+    });
+}
+
+/// What the engine makes use of in the answer about a pane. None: there is no
+/// such session any more, or the vault is locked, which has closed it.
+fn pane_facts(said: Option<PaneStateDto>) -> PaneFacts {
+    let Some(pane) = said else {
+        return PaneFacts {
+            lost: true,
+            ..PaneFacts::default()
+        };
+    };
+    PaneFacts {
+        lost: false,
+        no_tmux: pane.state == PaneState::NoTmux,
+        activity: match pane.state {
+            PaneState::Prompt => PaneActivity::Prompt,
+            PaneState::Running => PaneActivity::Running,
+            PaneState::Tui => PaneActivity::Tui,
+            PaneState::Unknown | PaneState::Gone | PaneState::NoTmux => PaneActivity::Unknown,
+        },
+        session_age: pane.session_age.map(Duration::from_secs),
+    }
 }
 
 /// Gives what knows whether the vault is locked, once there is something.
@@ -279,6 +324,7 @@ fn event_sink(
     input: InputRouter,
     vault: impl Fn() -> Option<Arc<Vault>> + Send + Sync + 'static,
     locks: Locks,
+    panes: impl Fn(Uuid, u64) + Send + Sync + 'static,
 ) -> impl Fn(NativeTerminalEvent) + Send + Sync + 'static {
     move |event| match event {
         NativeTerminalEvent::Input { session_id, data } => {
@@ -342,6 +388,10 @@ fn event_sink(
                 action,
             });
         }
+        NativeTerminalEvent::AsksAboutPane {
+            session_id,
+            connection,
+        } => panes(session_id, connection),
         NativeTerminalEvent::RenderFault { session_id } => {
             tracing::error!(
                 %session_id,
@@ -1135,6 +1185,38 @@ mod tests {
     }
 
     #[test]
+    fn the_engine_is_told_what_the_host_says_about_a_pane() {
+        let facts = |state, session_age| {
+            let mut said = crate::mux::PaneReport::bare(state).dto();
+            said.session_age = session_age;
+            pane_facts(Some(said))
+        };
+        let known = |activity| PaneFacts {
+            activity,
+            session_age: Some(Duration::from_secs(90)),
+            ..PaneFacts::default()
+        };
+        assert_eq!(
+            facts(PaneState::Prompt, Some(90)),
+            known(PaneActivity::Prompt)
+        );
+        assert_eq!(
+            facts(PaneState::Running, Some(90)),
+            known(PaneActivity::Running)
+        );
+        assert_eq!(facts(PaneState::Tui, Some(90)), known(PaneActivity::Tui));
+        assert_eq!(
+            facts(PaneState::Unknown, Some(90)),
+            known(PaneActivity::Unknown)
+        );
+        assert_eq!(facts(PaneState::Gone, None), PaneFacts::default());
+        let without = facts(PaneState::NoTmux, None);
+        assert!(without.no_tmux && !without.lost);
+        // The session was not found: its connection is gone again.
+        assert!(pane_facts(None).lost);
+    }
+
+    #[test]
     fn a_config_from_an_older_ui_still_asks_about_several_lines() {
         let config: NativeTerminalConfig = serde_json::from_value(serde_json::json!({
             "fontFamily": "JetBrains Mono",
@@ -1325,7 +1407,7 @@ mod tests {
             let asked = Arc::clone(&manager);
             let locks: Locks = Arc::new(move || Some(Arc::clone(&asked)));
             Self {
-                handle: Arc::new(event_sink(ui, input.clone(), look, locks)),
+                handle: Arc::new(event_sink(ui, input.clone(), look, locks, |_, _| {})),
                 manager,
                 input,
                 local,

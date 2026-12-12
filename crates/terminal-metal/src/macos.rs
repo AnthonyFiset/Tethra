@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSView, NSWindow};
-use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
+use objc2_foundation::{
+    MainThreadMarker, NSDate, NSDateFormatter, NSDateFormatterStyle, NSPoint, NSRect, NSSize,
+};
 use objc2_metal::MTLCreateSystemDefaultDevice;
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
@@ -36,7 +38,9 @@ use crate::panic_guard::contained;
 use crate::paste::{PasteOutcome, PasteReason};
 use crate::theme::NativePalette;
 use crate::view::{SessionShared, SystemClipboard, TethraMetalTerminalView};
-use crate::vt::{ClipboardRead, CursorStylePref, TerminalEngine, VtFeedOutcome};
+use crate::vt::{
+    ClipboardRead, CursorStylePref, GridSize, PaneFacts, TerminalEngine, VtFeedOutcome,
+};
 
 pub type EventSink = Arc<dyn Fn(NativeTerminalEvent) + Send + Sync>;
 
@@ -173,6 +177,14 @@ pub enum NativeTerminalEvent {
     /// its last good frame until its size, scale or font changes.
     RenderFault {
         session_id: Uuid,
+    },
+    /// The session has its connection back, and its screen waits for what can
+    /// be found out about the pane: [`NativeTerminalManager::pane_is`]. Without
+    /// an answer it is shown after a while all the same.
+    AsksAboutPane {
+        session_id: Uuid,
+        /// Which connection of the session it is.
+        connection: u64,
     },
     /// The session is gone. No `Input` and no `Resize` for it comes after
     /// this.
@@ -407,6 +419,11 @@ impl NativeTerminalManager {
 
     /// Makes the engine of a terminal that has been opened.
     ///
+    /// A terminal that has one already was opened anew, because its connection
+    /// was lost or closed. It keeps its engine and what is on it. `cols` and
+    /// `rows` are what its host was told, and its output from here on is the new
+    /// connection's: see [`TerminalEngine::begin_connection`].
+    ///
     /// `config` is what the settings were when the terminal was asked for,
     /// and its host may have taken long to answer. Settings that were told
     /// to `update_config` hold instead: they are as new, or newer.
@@ -421,14 +438,39 @@ impl NativeTerminalManager {
         // Looked up with the sessions locked: a change that is not told yet
         // will find this session among them.
         let config = self.config.lock().clone().unwrap_or(config);
-        if let Some(existing) = sessions.get(&session_id) {
+        if let Some(existing) = sessions.get(&session_id).cloned() {
             existing.set_osc52_policy(Osc52Policy::from_pref(&config.osc52));
             set_palette(&mut existing.engine.lock(), &config);
             *existing.config.lock() = config;
+            drop(sessions);
+            self.begin_connection(&existing, GridSize::new(cols, rows));
             return;
         }
         let shared = self.new_session(session_id, cols, rows, config);
         sessions.insert(session_id, shared);
+    }
+
+    fn begin_connection(&self, shared: &Arc<SessionShared>, told: GridSize) {
+        let mut size = told;
+        self.step_of(shared, |engine| {
+            size = GridSize::new(engine.cols(), engine.rows());
+            engine.begin_connection(told, time_of_day())
+        });
+        if size != told {
+            // Its view was given another size meanwhile and has said so, to a
+            // connection that was gone.
+            shared.emit_to_pty(NativeTerminalEvent::Resize {
+                session_id: shared.session_id,
+                cols: size.cols as u32,
+                rows: size.rows as u32,
+            });
+        }
+    }
+
+    /// What was found out about the pane of a session, after it asked with
+    /// [`NativeTerminalEvent::AsksAboutPane`].
+    pub fn pane_is(&self, session_id: Uuid, connection: u64, facts: PaneFacts) {
+        self.step(session_id, |engine| engine.pane_is(connection, facts));
     }
 
     fn new_session(
@@ -501,7 +543,7 @@ impl NativeTerminalManager {
         let mut open_until = None;
         let dirty = run_on_engine(shared, |engine| {
             let outcome = step(engine);
-            open_until = engine.frame_deadline();
+            open_until = engine.deadline();
             outcome
         });
         if let Some(deadline) = open_until {
@@ -876,6 +918,17 @@ impl NativeTerminalManager {
     }
 }
 
+/// The time of day as the user has set the clock of this Mac.
+fn time_of_day() -> String {
+    let time = NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(
+        &NSDate::now(),
+        NSDateFormatterStyle::NoStyle,
+        NSDateFormatterStyle::ShortStyle,
+    );
+    // The system writes a narrow space that many fonts do not have.
+    time.to_string().replace('\u{202f}', " ")
+}
+
 /// Gives `engine` the colors of `config`. A terminal is opened whatever its
 /// colors are: ones that cannot be read are left out.
 fn set_palette(engine: &mut TerminalEngine, config: &NativeTerminalConfig) {
@@ -951,6 +1004,12 @@ pub(crate) fn run_on_engine(
         if shared.refusals.lock().tells(&notice, Instant::now()) {
             shared.emit(NativeTerminalEvent::Clipboard { session_id, notice });
         }
+    }
+    if let Some(connection) = outcome.asks_about_pane {
+        shared.emit(NativeTerminalEvent::AsksAboutPane {
+            session_id,
+            connection,
+        });
     }
     if let Some(cwd) = outcome.cwd {
         shared.emit(NativeTerminalEvent::Cwd { session_id, cwd });
