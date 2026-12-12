@@ -607,8 +607,11 @@ async fn a_terminal_that_comes_to_a_session_gets_its_history() {
             "1"
         );
         let seen = String::from_utf8(seen).expect("text");
-        // Behind this comes the screen, as tmux draws it.
-        let history = &seen[..seen.rfind("\x1b8").expect("a history")];
+        // Behind it comes the screen, as tmux draws it. Where the answer was late
+        // tmux has drawn it before as well.
+        let end = seen.rfind("\x1b8").expect("a history");
+        let start = seen[..end].rfind("\x1b7").expect("its beginning");
+        let history = &seen[start..end];
         assert!(!history.contains(['\u{9c}', '\u{9d}']), "{history:?}");
         assert!(seen.contains("\x1b[0;31mred\x1b[0m"), "no colour");
         let last = seen.rfind("\x1b[3J").unwrap_or(0);
