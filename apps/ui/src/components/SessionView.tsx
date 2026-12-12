@@ -6,7 +6,7 @@ import {
   subscribeTerminalBlocksUi,
 } from "../lib/prefs";
 import {
-  sessionScreenApp,
+  sessionWantsRawInput,
   setBlockSessionContext,
   subscribeBlockChanges,
 } from "../terminal/blocks";
@@ -79,11 +79,11 @@ export function SessionView({
   // Full-screen app (Claude Code, Codex, vim…) owns the session: drop the
   // prompt panel entirely so the terminal gets the rows and keys go straight
   // to xterm. The panel returns on the next shell prompt.
-  const [screenApp, setScreenApp] = useState(() => sessionScreenApp(sessionId));
+  const [screenApp, setScreenApp] = useState(() => sessionWantsRawInput(sessionId));
   useEffect(() => {
-    setScreenApp(sessionScreenApp(sessionId));
+    setScreenApp(sessionWantsRawInput(sessionId));
     return subscribeBlockChanges(sessionId, () => {
-      setScreenApp(sessionScreenApp(sessionId));
+      setScreenApp(sessionWantsRawInput(sessionId));
     });
   }, [sessionId]);
   useEffect(() => {

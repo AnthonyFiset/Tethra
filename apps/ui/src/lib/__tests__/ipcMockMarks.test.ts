@@ -1,6 +1,6 @@
 // The mock backend stands in for the app's output pump: what the replay hook
 // `__tethraFeedB64` is fed must come out as the pump sends it. The bytes are
-// handed on unchanged, marks included, and each mark's event comes after
+// handed on, marks included and the key left out, and each mark's event comes after
 // every byte up to the end of the mark and before any byte after it. The
 // shared vector file says what those events are, so a replay in the mock UI
 // cannot pass on a grammar the app does not have.
@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import * as mock from "../ipc.mock";
-import { KEY, bytesOf, cut, difference, latin1, same, slices, vectors } from "./markVectors";
+import { KEY, bytesOf, cut, difference, handedOn, latin1, placed, same, slices, vectors } from "./markVectors";
 
 const hooks = window as unknown as {
   __tethraSkipFixture?: boolean;
@@ -23,15 +23,13 @@ interface Replay {
   output: string;
   /** Every other event, with the number of bytes that had come out before it. */
   events: { at: number; event: mock.TerminalEvent }[];
-  /** The most bytes that had been fed and not yet handed on when a feed returned. */
-  heldBack: number;
 }
 
 /** Opens a new session and feeds it the reads through the replay hook. */
 async function replay(reads: Uint8Array[]): Promise<Replay> {
   hooks.__tethraSkipFixture = true;
   const { sessionId } = await mock.openTerminal("no-such-host", 80, 24);
-  const seen: Replay = { sessionId, output: "", events: [], heldBack: 0 };
+  const seen: Replay = { sessionId, output: "", events: [] };
   const unlisten = await mock.onTerminalEvent((id, event) => {
     if (id !== sessionId) return;
     if (event.kind === "data") {
@@ -44,11 +42,8 @@ async function replay(reads: Uint8Array[]): Promise<Replay> {
     }
   });
   try {
-    let fed = 0;
     for (const read of reads) {
       assert.equal(hooks.__tethraFeedB64(btoa(latin1(read))), true);
-      fed += read.length;
-      seen.heldBack = Math.max(seen.heldBack, fed - seen.output.length);
     }
   } finally {
     unlisten();
@@ -95,9 +90,8 @@ test("the mock backend emits what the vector file says, however the stream is fe
     for (const [way, reads] of ways) {
       const seen = await replay(reads);
       const reason =
-        (seen.output === vector.bytes ? null : "the output is not handed on unchanged") ??
-        (seen.heldBack === 0 ? null : `${seen.heldBack} bytes wait for a later feed`) ??
-        difference(seen.events, vector.events);
+        (seen.output === handedOn(vector.bytes, vector.keyed, reads) ? null : "the output is not what is to be handed on") ??
+        difference(seen.events, placed(vector, reads));
       if (reason !== null) {
         failures.push(`${vector.name}, ${way}: ${reason}`);
         break;
@@ -113,10 +107,19 @@ test("the mock backend emits what the vector file says, however the stream is fe
   assert.ok(events > 1000, `${events} events`);
 });
 
-test("no event of the mock backend carries the key", async () => {
+test("nothing waits for a later feed", async () => {
+  // Every character somebody types is on the screen at once, the start of a
+  // key too.
+  for (const typed of ["echo a;", "x;k", `;k=${KEY.slice(0, 7)}`]) {
+    assert.equal((await replay([bytesOf(typed)])).output, typed);
+  }
+});
+
+test("nothing the mock backend sends carries the key", async () => {
   let events = 0;
   for (const vector of vectors.filter((vector) => vector.keyed)) {
     const seen = await replay([bytesOf(vector.bytes)]);
+    assert.ok(!seen.output.includes(`;k=${KEY}`), vector.name);
     for (const { event } of seen.events) {
       assert.ok(!JSON.stringify(event).includes(KEY), `${vector.name}: ${JSON.stringify(event)}`);
       events += 1;

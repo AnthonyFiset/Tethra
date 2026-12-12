@@ -3,6 +3,8 @@
 import type { ISearchOptions } from "@xterm/addon-search";
 import type { Terminal } from "@xterm/xterm";
 
+import { fenceLines } from "../font/fence";
+import { alignColumns } from "../font/widths";
 import { resolveTheme } from "./resolve";
 import type { ResolvedTheme, TerminalThemeDef } from "./types";
 
@@ -107,9 +109,11 @@ export interface Appearance {
   /** Write the current theme into the document. Safe to call at any time, any number of times. */
   applyToDocument(): void;
   /**
-   * Keep `terminal` on the current theme from now on, find matches included.
-   * Returns the way to stop. Attaching a terminal that is already attached
-   * changes nothing and returns the same function.
+   * Keep `terminal` on the current theme from now on, find matches included,
+   * its right-to-left text between the lines around it (font/fence.ts) and
+   * its columns straight (font/widths.ts). Returns the way to stop.
+   * Attaching a terminal that is already attached changes nothing and returns
+   * the same function.
    */
   attach(terminal: Terminal): () => void;
   /** Read the choice again and bring the document and every attached terminal to it. */
@@ -156,12 +160,16 @@ export function createAppearance(source: AppearanceSource): Appearance {
   function follow(terminal: Terminal): () => void {
     const ref = new WeakRef(terminal);
     const lowerActiveMatch = liftActiveMatch(terminal, current);
+    const removeFences = fenceLines(terminal);
+    const leaveColumns = alignColumns(terminal);
     const detach = () => {
       // Already detached, and perhaps attached again since.
       if (attached.get(terminal) !== detach) return;
       attached.delete(terminal);
       refs.delete(ref);
       lowerActiveMatch();
+      removeFences();
+      leaveColumns();
     };
     refs.add(ref);
     attached.set(terminal, detach);

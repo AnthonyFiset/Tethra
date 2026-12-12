@@ -14,11 +14,19 @@
 - **Programs cannot read the clipboard unasked:** a program in a terminal may still copy to the clipboard, and the app says so; reading it is refused unless Settings allows it.
 - **Pasted text cannot end the paste by itself:** a text could hide the marker that ends a paste and have the rest of it typed.
 - **Insert and Re-run leave a command as it was:** `echo hi >copy.txt` arrived as `echo hi opy.txt`.
+- **Re-run cannot run several lines by itself:** in a shell that does not tell a paste from typing, such as the Mac's own bash, each line of the command ran as it arrived. The app now shows every line and asks first.
+- **Copy output takes all of it:** it stopped at the last 20,000 rows and did not say so. It also works while the command runs, and the app says how many lines it copied and whether older ones had already left the scrollback.
+- **"Share block" is called "Copy block":** it goes to the clipboard and nowhere else.
+- **Commands keep their status and buttons while `ssh` or `mosh` runs:** the ones before it lost them for as long as it did.
+- **The wheel over a command's header scrolls the terminal,** and the header's tooltip shows every line of a long command.
 - **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window.
+- **A paste no longer stops the other tabs:** while a program did not read what was pasted into it, other tabs could take no input, and tabs could not be opened or closed.
+- **Links on Windows no longer pass through a command shell:** an address is checked again before it is opened and goes to the browser as it is.
 - **Ctrl-b works in persistent tabs:** the hidden tmux kept the key for itself, so vim, less and the shell never got it, and Ctrl-b followed by c opened a second window that nothing in the app shows.
 - **zsh prompts on hosts:** options that start-up files such as oh-my-zsh set were undone, so a prompt could show the text `$(git_prompt_info)` and `auto_cd` did nothing.
 - **Accents on hosts without a locale:** persistent tabs showed `_` for every letter outside ASCII.
 - **A quiet agent is not waiting for you:** thirty seconds without output rang the bell of a project's tab.
+- **Boxes and prompt symbols join:** boxes, trees and bars are closed from row to row and have straight sides at every font size and line height, in bold and italic text too. Powerline separators, the branch mark and the padlock appear without a Nerd Font.
 
 ### Hosts
 
@@ -40,7 +48,7 @@
 
 ### Vault
 
-- **Typing keeps the vault open:** a key press, click, scroll or paste in any window now restarts the idle lock. Nothing done in a terminal used to count, so a long session ended with the vault locked and every SSH session, file browser and tunnel closed. Keys typed into the native Metal terminal do not count yet.
+- **Typing keeps the vault open:** a key press, click, scroll or paste in any window now restarts the idle lock. Nothing done in a terminal used to count, so a long session ended with the vault locked and every SSH session, file browser and tunnel closed.
 - **An idle lock closes its connections within seconds:** SSH sessions, file browsers and tunnels could stay open for half a minute after it.
 - **Locking does not wait for a host:** the vault is locked first and its connections are closed after that. A host that took nothing in could keep the vault open, on sleep and screen lock too.
 - **A local tab comes back after an unlock:** its shell lived on, but the pane was black and the prompt box typed into a shell nobody could see.
@@ -55,6 +63,9 @@
 - **The same rules for pastes and the clipboard as in the other engine,** and a notice when input did not reach the program.
 - **Cmd+V on every keyboard layout:** it was recognised by the letter the key types, so it did nothing on Cyrillic, Greek, Arabic, Hebrew, Thai and other layouts.
 - **An Enter behind a paste cannot run half of it:** when the paste was cut short, what was typed after it is dropped too, with a notice.
+- **Right characters on a full screen:** a screen with many different Chinese or Japanese characters or emoji showed blanks and wrong ones, and stalled while scrolling.
+- **Reading back stays in place:** text in the scrollback moved away by itself while a program scrolled or deleted lines in part of the screen, above all in persistent tabs, and what was selected there could turn into other lines.
+- **Full-screen programs behave as in other terminals:** the older alternate screens (modes 47 and 1047), a soft reset and redraws in one piece work, and a program that dies in the middle of a redraw no longer leaves the pane frozen until its next output.
 
 ## v0.5.1 — 2026-12-08
 

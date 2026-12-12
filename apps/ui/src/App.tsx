@@ -155,11 +155,8 @@ import { deliverBlockEvent } from "./terminal/blockEvents";
 import { injectShellText } from "./terminal/inject";
 import { wireNativeEngine } from "./terminal/nativeWiring";
 import { clearScrollbackSnapshot } from "./terminal/scrollback";
-import {
-  lastBlockCommand,
-  sessionRunsAgentCommand,
-  setBlockRerunHandler,
-} from "./terminal/blocks";
+import { rerunLastBlock } from "./terminal/blockMenuBridge";
+import { sessionRunsAgentCommand, setBlockRerunHandler } from "./terminal/blocks";
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
 import { bindSettingsOpener } from "./terminal/features";
 import { SplitPanes } from "./terminal/SplitPanes";
@@ -875,12 +872,6 @@ function Workspace({
         const bytes = decodeBase64(event.data);
         writeTerminal(sessionId, bytes);
         appendTranscript(sessionId, bytes);
-        if (event.dropped) {
-          writeTerminalMessage(
-            sessionId,
-            "\x1b[33mSome output was dropped because rendering fell behind.\x1b[0m",
-          );
-        }
       } else if (event.kind === "block") {
         reattachSeeds.current.get(sessionId)?.noteShellMark();
         const exitRaw = event as {
@@ -1389,10 +1380,7 @@ function Workspace({
         if (terminalActive) setAssistOpen(true);
         break;
       case "terminal.rerun_last":
-        if (terminalActive && active) {
-          const cmd = lastBlockCommand(active.sessionId);
-          if (cmd) injectShellText(active.sessionId, cmd, { run: false });
-        }
+        if (terminalActive && active) void rerunLastBlock(active.sessionId);
         break;
       case "go.palette":
         setPaletteOpen(true);

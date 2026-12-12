@@ -63,12 +63,18 @@ function termSnapshot(sessionId: string, opts?: { scrollback?: number }) {
   }
   const overlay = Array.from(
     document.querySelectorAll(".tethra-block-overlay-root > *"),
-  ).map((el) => ({
-    cls: (el as HTMLElement).className,
-    top: (el as HTMLElement).style.top,
-    height: (el as HTMLElement).style.height,
-    text: (el.textContent ?? "").slice(0, 120),
-  }));
+  ).map((el) => {
+    // Where it is drawn, from the overlay's top: blocks are placed by a
+    // transform, which no style property tells.
+    const box = el.getBoundingClientRect();
+    const root = (el.parentElement as HTMLElement).getBoundingClientRect();
+    return {
+      cls: (el as HTMLElement).className,
+      top: `${Math.round(box.top - root.top)}px`,
+      height: `${Math.round(box.height)}px`,
+      text: (el.textContent ?? "").slice(0, 120),
+    };
+  });
   return {
     sessionId,
     cols: t.cols,

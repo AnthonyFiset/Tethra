@@ -5,7 +5,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cellHeightFromChar, sameMetrics, snapToDevicePixels, type InputMetrics } from "../metrics";
+import type { Terminal } from "@xterm/xterm";
+
+import {
+  cellHeightFromChar,
+  readInputMetrics,
+  sameMetrics,
+  snapToDevicePixels,
+  type InputMetrics,
+} from "../metrics";
 
 test("a row is the character rounded up to device pixels, times the line height, rounded down", () => {
   assert.equal(cellHeightFromChar(17, 2, 1), 17);
@@ -59,4 +67,24 @@ test("metrics are compared by value", () => {
   assert.equal(sameMetrics(metrics, { ...metrics, cell: 16.5 }), false);
   assert.equal(sameMetrics(metrics, { ...metrics, font: "serif" }), false);
   assert.equal(sameMetrics(metrics, { ...metrics, ligatures: "common-ligatures" }), false);
+});
+
+test("the editor's font list is the grid's without the glyph font", () => {
+  const gridWith = (fontFamily: string) =>
+    ({
+      options: { fontFamily, fontSize: 12.5, lineHeight: 1 },
+      element: {
+        querySelector: () => ({ style: { height: "17px" } }),
+        style: { fontVariantLigatures: "" },
+      },
+    }) as unknown as Terminal;
+
+  const metrics = readInputMetrics(gridWith('"Tethra Blocks", "Menlo", "JetBrains Mono", monospace'));
+  assert.deepEqual(metrics, {
+    font: '"Menlo", "JetBrains Mono", monospace',
+    size: 12.5,
+    cell: 17,
+    ligatures: "none",
+  });
+  assert.equal(readInputMetrics(gridWith('"Menlo", monospace'))?.font, '"Menlo", monospace');
 });

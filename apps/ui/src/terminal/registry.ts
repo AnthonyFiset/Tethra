@@ -345,8 +345,8 @@ export function createTerminal(
   const existing = terminals.get(sessionId);
   if (existing) return existing;
 
-  // Font metrics must come from Terminal options (not CSS). lineHeight stays
-  // 1.0 — above that, block/box glyphs band (see prefs DEFAULTS.lineHeight).
+  // Font metrics must come from Terminal options (not CSS). Lines and blocks
+  // join at every line height; prefs DEFAULTS.lineHeight says why it is 1.0.
   // Re-assert after open/fit — xterm 6's TextMetrics path can measure a
   // fallback face before JetBrains loads.
   const fontSize = getTerminalFontSize();
@@ -663,6 +663,13 @@ export function attachTerminal(
     record.disposables.push({
       dispose: attachTerminalAppearance(record.terminal),
     });
+    // xterm's DOM renderer remembers the last selection it has drawn, and draws
+    // it again after a resize although it was cleared in between.
+    record.disposables.push(
+      record.terminal.onResize(() => {
+        if (!record.terminal.hasSelection()) record.terminal.clearSelection();
+      }),
+    );
     // WKWebView (Tauri on macOS) often returns a WebGL context that never
     // paints — black terminal with chrome still drawing. Prefer DOM there;
     // Chromium keeps WebGL when the probe succeeds.
@@ -990,13 +997,16 @@ function hasUsableCellMetrics(terminal: Terminal): boolean {
 }
 
 /**
- * "Tethra Blocks" leads the stack: a generated face (scripts/
- * gen-blocks-font.py) mapping ONLY block elements U+2580–259F, inked across
- * the full ascent..descent cell. The renderer takes those 32 glyphs from it
- * and everything else from the user's font — without it, block glyphs cover
- * only the em and TUI art gets background stripes between rows (xterm 6's
- * core renderer has no custom-glyph drawing; the WebGL addon that does never
- * paints reliably in WKWebView).
+ * "Tethra Blocks" leads the stack: the generated glyph font (scripts/
+ * gen-blocks-font.py). It maps only box drawing, block elements and powerline
+ * shapes (U+2500–259F, U+E0A0–E0A3, U+E0B0–E0B7), drawn so that they join at
+ * every cell edge; the renderer takes everything else from the user's font.
+ * xterm 6's core renderer draws no such glyphs itself, and the WebGL addon
+ * that does never paints reliably in WKWebView.
+ *
+ * This stack is for the grid alone, whose rows cut off what the glyph font
+ * draws past them. Other text in the terminal's face leaves that family out,
+ * or a block on one line covers the lines above and below.
  */
 function terminalFontStack(): string {
   return `"Tethra Blocks", "${getTerminalFontFamily()}", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace`;

@@ -404,10 +404,9 @@ export function sessionWantsRawInput(sessionId: string): boolean {
   return sessionFullScreen(sessionId) || sessionRunsRemoteShell(sessionId);
 }
 
-/** True while the prompt panel must get out of the way: the terminal is the
- * whole UI then. */
+/** True while a full-screen program owns the terminal. */
 export function sessionScreenApp(sessionId: string): boolean {
-  return sessionWantsRawInput(sessionId);
+  return sessionFullScreen(sessionId);
 }
 
 function lineOf(marker: IMarker | null | undefined): number | null {

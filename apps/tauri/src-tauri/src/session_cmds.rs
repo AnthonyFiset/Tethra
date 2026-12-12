@@ -469,11 +469,10 @@ mod tests {
     /// all run with nobody there, so no other source file names a reporter.
     /// The glue for the native view may, in one place: the arm for the event
     /// the view sends on the person's own input, calling the reporter by its
-    /// full path. The view sends no such event yet, and `UserActivity` is the
-    /// name accepted for it. No other arm may: bytes for the PTY, a change of
-    /// size or focus and what a program printed come without a key being
-    /// pressed, and an action the person picks comes with a key or a click
-    /// that `UserActivity` has reported already.
+    /// full path. That event is `UserActivity`. No other arm may: bytes for
+    /// the PTY, a change of size or focus and what a program printed come
+    /// without a key being pressed, and an action the person picks comes with
+    /// a key or a click that `UserActivity` has reported already.
     #[test]
     fn only_the_handler_of_a_persons_input_reports_activity() {
         const PERSONS_INPUT: [&str; 1] = ["UserActivity"];

@@ -10,6 +10,7 @@ import {
   mockNativePaste,
   mockNativeTerminalFrames,
   mockNativeTerminalVisibility,
+  mockPumpEvent,
   type NativeClipboardNotice,
   type NativePasteOutcome,
   type NativeTerminalAction,
@@ -23,6 +24,8 @@ import {
   attachNativeMetalSession,
   bindNativeGlobalHandlers,
   currentNativeTerminalConfig,
+  getNativeMetalCwd,
+  getNativeMetalGitBranch,
   handleNativeTerminalEvent,
   hideNativeMetalSession,
   isNativeMetalFocusedInWindow,
@@ -618,6 +621,41 @@ test("what a program did with the clipboard is passed on to be shown", () => {
 });
 
 // ---------------------------------------------------------------- actions
+
+test("a native session has the directory and the branch its shell reports", () => {
+  const id = "native-place";
+  const told: string[] = [];
+  registerNativeMetalSession(id, {
+    onInput: () => {},
+    onResize: () => {},
+    onCwd: (cwd) => told.push(`in ${cwd}`),
+    onGitBranch: (branch) => told.push(`on ${branch || "no branch"}`),
+  });
+  const cwd = (path: string) =>
+    mockPumpEvent(id, { kind: "cwd", host: "mac", path, verified: true });
+  const branch = (name: string | null) =>
+    mockPumpEvent(id, { kind: "branch", name, detached: false, verified: true });
+
+  cwd("/srv/app");
+  branch("main");
+  assert.deepEqual(told.splice(0), ["in /srv/app", "on main"]);
+  assert.equal(getNativeMetalCwd(id), "/srv/app");
+  assert.equal(getNativeMetalGitBranch(id), "main");
+
+  // The engine says it in its own words.
+  handleNativeTerminalEvent({ kind: "cwd", sessionId: id, cwd: "/srv" });
+  handleNativeTerminalEvent({ kind: "gitBranch", sessionId: id, branch: "dev" });
+  assert.deepEqual(told.splice(0), ["in /srv", "on dev"]);
+
+  // Out of the repository: the label goes.
+  branch(null);
+  assert.deepEqual(told.splice(0), ["on no branch"]);
+  assert.equal(getNativeMetalGitBranch(id), "");
+
+  // A session of the other engine is not this module's.
+  mockPumpEvent("not-native", { kind: "cwd", host: "", path: "/", verified: false });
+  assert.deepEqual(told, []);
+});
 
 test("what is chosen in a view happens only in the window that shows it", () => {
   const id = "action-1";

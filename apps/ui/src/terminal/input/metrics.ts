@@ -5,7 +5,7 @@ import type { Terminal } from "@xterm/xterm";
  * line can be set in exactly the same face, size and row height.
  */
 export interface InputMetrics {
-  /** The grid's `font-family` list. */
+  /** The grid's `font-family` list, without the glyph font. */
   font: string;
   /** The grid's font size, in CSS pixels. */
   size: number;
@@ -63,6 +63,13 @@ function measureCharHeight(font: string, size: number): number {
 }
 
 /**
+ * The glyph font that leads the grid's list. It draws lines and blocks far
+ * past their row, and only the grid cuts its rows off: in the editor a block
+ * would cover the text of the lines above and below.
+ */
+const GLYPH_FONT = /^"Tethra Blocks",\s*/;
+
+/**
  * The metrics of `terminal`'s grid, or null when they cannot be known yet.
  *
  * The row height comes from the rows the terminal has laid out. Before the
@@ -90,7 +97,7 @@ export function readInputMetrics(terminal: Terminal | undefined): InputMetrics |
   }
   if (!(cell > 0)) return null;
   return {
-    font,
+    font: font.replace(GLYPH_FONT, ""),
     size,
     cell,
     ligatures: terminal.element?.style.fontVariantLigatures || "none",

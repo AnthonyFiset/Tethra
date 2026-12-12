@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use ssh_client_core::model::PtySize;
+use ssh_client_core::vault::Vault;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use terminal_metal::paste::{PASTE_MAX_BYTES, PASTE_PIECE_BYTES, paste_pieces};
 use terminal_metal::{
@@ -224,13 +225,19 @@ pub fn build_manager(
     let input = InputRouter::new(Arc::clone(&ui), ptys);
     // Commands that write to a native terminal take it from here.
     app.manage(input.clone());
-    NativeTerminalManager::new(event_sink(ui, input))
+    // The app's state is put together after this, and around the manager.
+    let vault = move || {
+        let state = app.try_state::<AppState>()?;
+        Some(Arc::clone(state.repo.vault()))
+    };
+    NativeTerminalManager::new(event_sink(ui, input, vault))
 }
 
 /// What becomes of each event of a native terminal.
 fn event_sink(
     ui: UiEvents,
     input: InputRouter,
+    vault: impl Fn() -> Option<Arc<Vault>> + Send + Sync + 'static,
 ) -> impl Fn(NativeTerminalEvent) + Send + Sync + 'static {
     move |event| match event {
         NativeTerminalEvent::Input { session_id, data } => {
@@ -242,6 +249,15 @@ fn event_sink(
             rows,
         } => {
             input.send(session_id, PtyMsg::Resize { cols, rows });
+        }
+        NativeTerminalEvent::UserActivity => {
+            // Keys typed in a native view never pass the web view, which
+            // reports for everything else.
+            if let Some(vault) = vault() {
+                tauri::async_runtime::spawn(async move {
+                    crate::session_cmds::note_user_activity(&vault).await;
+                });
+            }
         }
         NativeTerminalEvent::Disposed { session_id } => input.close(session_id),
         NativeTerminalEvent::Focused { session_id } => {
@@ -647,7 +663,7 @@ impl SessionPtys {
     /// Every session is in these tables, and opening and closing one needs
     /// them as well. So the table is not kept locked until a remote PTY has
     /// room: the caller comes back. A local PTY does not say whether it has
-    /// room. Its table stays locked until the program has read enough.
+    /// room, but it takes input beside its session, with the table free.
     async fn hand_over(&self, session_id: Uuid, work: &PtyWork) -> Handed {
         if let Some(pty) = self.remote.lock().await.get_mut(&session_id) {
             // Each of these puts one command into the PTY's own queue and
@@ -666,24 +682,23 @@ impl SessionPtys {
             };
         }
 
-        let mut local = Arc::clone(&self.local).lock_owned().await;
-        if !local.contains_key(&session_id) {
-            return Handed::NoSession;
-        }
+        let input = match self.local.lock().await.get(&session_id) {
+            Some(pty) => pty.input(),
+            None => return Handed::NoSession,
+        };
+        let Some(input) = input else {
+            return Handed::Failed("this terminal takes no input".into());
+        };
         // This blocks for as long as the program does not read, so it does
         // not run on a thread that other sessions need.
         let work = work.clone();
-        let handed = tauri::async_runtime::spawn_blocking(move || {
-            let pty = local.get_mut(&session_id)?;
-            Some(match work {
-                PtyWork::Write(data) => pty.write(&data),
-                PtyWork::Resize { cols, rows } => pty.resize(platform::PtySize::new(cols, rows)),
-            })
+        let handed = tauri::async_runtime::spawn_blocking(move || match work {
+            PtyWork::Write(data) => input.write(data),
+            PtyWork::Resize { cols, rows } => input.resize(platform::PtySize::new(cols, rows)),
         });
         match handed.await {
-            Ok(Some(Ok(()))) => Handed::Over,
-            Ok(Some(Err(error))) => Handed::Failed(error.to_string()),
-            Ok(None) => Handed::NoSession,
+            Ok(Ok(())) => Handed::Over,
+            Ok(Err(error)) => Handed::Failed(error.to_string()),
             Err(error) => Handed::Failed(error.to_string()),
         }
     }
@@ -1187,8 +1202,22 @@ mod tests {
             self.tell(Told::Size(size.cols, size.rows))
         }
 
+        fn input(&self) -> Option<Box<dyn platform::LocalPtyInput>> {
+            Some(Box::new(self.clone()))
+        }
+
         fn close(self: Box<Self>) -> platform::Result<()> {
             Ok(())
+        }
+    }
+
+    impl platform::LocalPtyInput for FakePty {
+        fn write(&self, data: Vec<u8>) -> platform::Result<()> {
+            self.tell(Told::Data(data))
+        }
+
+        fn resize(&self, size: platform::PtySize) -> platform::Result<()> {
+            self.tell(Told::Size(size.cols, size.rows))
         }
     }
 
@@ -1200,6 +1229,10 @@ mod tests {
         local: LocalSessions,
         /// What the UI was told, as it reads it.
         ui: Log<serde_json::Value>,
+        /// The app's vault, if it has one yet.
+        vault: Arc<Mutex<Option<Arc<Vault>>>>,
+        /// How often the vault was looked for.
+        vault_looked_for: Arc<AtomicUsize>,
     }
 
     impl Bench {
@@ -1220,11 +1253,20 @@ mod tests {
                 most,
                 ..InputRouter::new(Arc::clone(&ui), ptys)
             };
+            let vault = Arc::new(Mutex::new(None));
+            let vault_looked_for = Arc::new(AtomicUsize::new(0));
+            let (has, looked_for) = (Arc::clone(&vault), Arc::clone(&vault_looked_for));
+            let look = move || {
+                looked_for.fetch_add(1, Ordering::SeqCst);
+                has.lock().unwrap().clone()
+            };
             Self {
-                handle: Arc::new(event_sink(ui, input.clone())),
+                handle: Arc::new(event_sink(ui, input.clone(), look)),
                 input,
                 local,
                 ui: told,
+                vault,
+                vault_looked_for,
             }
         }
 
@@ -1282,6 +1324,102 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+    }
+
+    #[test]
+    fn only_what_a_person_did_is_for_the_vault() {
+        let bench = Bench::new();
+        let (session_id, pty) = bench.open();
+        // Keys, replies to programs, and reports of focus and the mouse all
+        // look like this.
+        bench.type_in(session_id, b"\x1b[12;40R");
+        bench.resize(session_id, 100, 30);
+        pty.told.wait(|told| told.len() == 2);
+        for event in [
+            NativeTerminalEvent::Focused { session_id },
+            NativeTerminalEvent::Blurred { session_id },
+            NativeTerminalEvent::Cwd {
+                session_id,
+                cwd: "/srv/app".into(),
+            },
+            NativeTerminalEvent::GitBranch {
+                session_id,
+                branch: "main".into(),
+            },
+            NativeTerminalEvent::Clipboard {
+                session_id,
+                notice: ClipboardNotice::Written { bytes: 5, chars: 5 },
+            },
+            NativeTerminalEvent::Action {
+                session_id,
+                action: NativeTerminalAction::Find,
+            },
+            NativeTerminalEvent::RenderFault { session_id },
+            NativeTerminalEvent::Disposed { session_id },
+        ] {
+            (bench.handle)(event);
+        }
+        assert_eq!(bench.vault_looked_for.load(Ordering::SeqCst), 0);
+        // An app that has no vault yet is no reason to fail.
+        (bench.handle)(NativeTerminalEvent::UserActivity);
+        assert_eq!(bench.vault_looked_for.load(Ordering::SeqCst), 1);
+    }
+
+    /// From the view's event to the idle timer of a real vault, in real time.
+    #[test]
+    fn a_person_in_a_native_terminal_keeps_the_vault_open() {
+        const IDLE: Duration = Duration::from_millis(1_500);
+        /// A directory that is gone after the test.
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let scratch =
+            Scratch(std::env::temp_dir().join(format!("tethra-activity-{}", Uuid::now_v7())));
+        let paths = platform_desktop::FixedAppPaths {
+            data: scratch.0.join("data"),
+            cache: scratch.0.join("cache"),
+        };
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        let secrets = platform_desktop::MemorySecretStore::default();
+        let vault = Vault::open_with_idle(Arc::new(paths), Arc::new(secrets), IDLE).unwrap();
+        let vault = Arc::new(vault);
+        let password = ssh_client_core::model::SecretString::new("activity");
+        tauri::async_runtime::block_on(vault.create(&password, false)).unwrap();
+
+        let bench = Bench::new();
+        let (session_id, _pty) = bench.open();
+        *bench.vault.lock().unwrap() = Some(Arc::clone(&vault));
+        let is_open = || tauri::async_runtime::block_on(vault.is_unlocked()).unwrap();
+        // Replies to a program, again and again, until `until`.
+        let reply_until = |until: Instant| {
+            while Instant::now() < until {
+                bench.type_in(session_id, b"\x1b[12;40R");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        for _ in 0..4 {
+            let start = Instant::now();
+            reply_until(start + IDLE / 2);
+            (bench.handle)(NativeTerminalEvent::UserActivity);
+            let used = Instant::now();
+            reply_until(start + IDLE + IDLE / 4);
+            let (open, looked) = (is_open(), Instant::now());
+            // A machine that stalls for long enough proves nothing.
+            if used - start < IDLE * 3 / 4 && looked - used < IDLE * 7 / 8 {
+                assert!(open, "somebody used the terminal, and the vault locked");
+                reply_until(used + IDLE + IDLE / 4);
+                assert!(!is_open(), "only replies were sent, and it is still open");
+                return;
+            }
+            // So soon after the last report the next one is not passed on.
+            std::thread::sleep(Duration::from_secs(5));
+            tauri::async_runtime::block_on(vault.unlock(&password)).unwrap();
+        }
+        panic!("this machine never kept the pace the test needs");
     }
 
     #[test]
@@ -1616,6 +1754,24 @@ mod tests {
                 "`{call}` is no longer a single send: {body}"
             );
         }
+    }
+
+    #[test]
+    fn a_program_that_does_not_read_holds_up_no_other_session() {
+        let bench = Bench::new();
+        let (busy, stuck) = bench.open();
+        let (other, pty) = bench.open();
+        let not_reading = stuck.reading.lock();
+        bench.type_in(busy, b"a paste");
+        std::thread::sleep(Duration::from_millis(100));
+        bench.type_in(other, b"x");
+        assert_eq!(pty.told.wait(|told| !told.is_empty()), [data(b"x")]);
+        // Sessions can be opened and closed meanwhile.
+        assert!(bench.local.try_lock().is_ok(), "the table is locked");
+
+        drop(not_reading);
+        let told = stuck.told.wait(|told| !told.is_empty());
+        assert_eq!(told, [data(b"a paste")]);
     }
 
     #[test]

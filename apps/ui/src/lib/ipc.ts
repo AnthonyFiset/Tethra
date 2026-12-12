@@ -1118,6 +1118,32 @@ export async function readClipboardText(): Promise<string> {
 // line, so parallel branches merge cleanly. Removed before the PR.
 
 // region: pump
+/**
+ * Tell the output pump that this window has dealt with `bytes` more of a
+ * session's output: what its data events held, decoded and before anything
+ * was filtered out of it, once the terminal has parsed it.
+ *
+ * While more than 4 MiB are unacknowledged the pump takes nothing more from
+ * the session, and it goes on below 1 MiB. The program that prints waits
+ * meanwhile, so a flood slows it down instead of piling up here until output
+ * is thrown away. That begins with a session's first acknowledgement, which
+ * may be one of 0 bytes; a session that no window acknowledges is never held.
+ *
+ * One call for every 256 KiB, and one 50 ms after the last output, is often
+ * enough. A session that has ended is no error.
+ */
+export function terminalAck(sessionId: string, bytes: number): Promise<void> {
+  return invoke("terminal_ack", { sessionId, bytes });
+}
+
+/**
+ * Everything a session has sent so far counts as dealt with. A window calls
+ * it when it begins to show a session and when it stops: it will not
+ * acknowledge what was sent before the one and after the other.
+ */
+export function terminalAckAll(sessionId: string): Promise<void> {
+  return terminalAck(sessionId, Number.MAX_SAFE_INTEGER);
+}
 // endregion: pump
 
 // region: sessions
