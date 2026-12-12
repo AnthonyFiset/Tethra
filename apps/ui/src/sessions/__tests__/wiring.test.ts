@@ -338,6 +338,7 @@ test("a tab leaves its window only when the other one has it", () => {
   const refused = move.indexOf("if (!moved) {");
   assert.ok(refused > 0 && refused < move.indexOf('t: "handOver"'));
   const closing = app.slice(app.indexOf("onCurrentWebviewCloseRequested("));
+  assert.match(closing, /^[^]*?if \(closing\) return;\s*closing = true;[^]*?await sendTabs\(/);
   assert.ok(closing.indexOf("await sendTabs(") < closing.indexOf("disposeTerminal("));
   assert.ok(closing.indexOf("disposeTerminal(") < closing.indexOf("await destroy()"));
 });

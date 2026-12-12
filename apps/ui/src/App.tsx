@@ -1141,9 +1141,13 @@ function Workspace({
     if (isMainWindow()) return;
 
     let unlisten: (() => void) | undefined;
+    let closing = false;
 
     void onCurrentWebviewCloseRequested(async ({ preventDefault, destroy }) => {
       preventDefault();
+      // It takes a moment to hand the tabs over, and they go only once.
+      if (closing) return;
+      closing = true;
 
       const { panes } = store.getState();
       const given =
