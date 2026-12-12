@@ -1,19 +1,47 @@
 /**
- * Inject shell text into a live terminal without dialog/focus junk.
+ * Puts a command on a session's command line for the user: Assist, the tools
+ * hint, a block's Re-run, Rerun Last Block. Pasting has its own path
+ * (paste.ts).
  *
- * UI buttons that insert (tools hint, Assist, block rerun) must use this —
- * not raw `sendTerminalInput` / xterm paste. Click/focus races produce xterm
- * DA and OSC 10/11 color report replies that bash treats as typed input:
+ * A button that inserts uses this, never raw `sendTerminalInput`. The click
+ * that closes a dialog, and the focus that moves with it, make xterm send
+ * reports that a shell takes for typing, in front of the command:
  *   `1;2c0;276;0c10;rgb:e8e8/e8e8/e8e811;rgb:0d0d/0d0d/0d0dnpm install …`
+ * So the terminal's own input is held off for a moment, the line is cleared,
+ * and only then is the command written. An insert that leaves the line alone
+ * does none of that: it moves no focus and drops no key, or the user's next
+ * Enter would be lost.
  *
- * Paste (⌘V / context menu / Edit→Paste) also routes here with
- * `{ clearLine: false }`. That path must NOT arm blur/suppress — doing so
- * stole focus and dropped the next Enter for ~2.5s (v0.2.10 regression).
+ * The text is not always the user's own. A block's command is what a program
+ * in the terminal reported, and Assist has read the terminal's output. Text
+ * that a shell could act on before the user has pressed Enter, because it
+ * holds a line break or a tab, is written without a question only to a shell
+ * that has said it takes it as one block. Otherwise the user is asked first,
+ * with all of the text on show.
  */
 
 import { sendTerminalInput, suppressPtyUserInput } from "../lib/ipc";
 import { getInputLane } from "./inputLane";
-import { sanitizePtyText } from "./pure/ptyText";
+import { isNativeMetalSession, pasteNativeMetalText } from "./nativeMetal";
+import {
+  CONFIRM_DELAY_MS,
+  askBeforeWriting,
+  insertReceiver,
+  pasteBusy,
+  pasteTarget,
+  type PasteQuestionInput,
+} from "./paste";
+import {
+  PASTE_CONFIRM_BYTES,
+  PASTE_END_MARKER,
+  PASTE_START_MARKER,
+  countLines,
+  decidePaste,
+  sanitizePtyText,
+  type PasteReason,
+  type PtyTextReport,
+} from "./pure/ptyText";
+import { utf8Length } from "./pure/sizeText";
 
 const encoder = new TextEncoder();
 
@@ -111,34 +139,6 @@ export function sanitizeShellPayload(text: string): string {
   return sanitizePtyText(text).text;
 }
 
-/**
- * Wrap multi-line payloads in bracketed-paste markers so the shell treats
- * embedded newlines as literal input instead of submitting each line.
- * Applied after sanitize (which strips foreign ESC sequences).
- */
-export function withBracketedPaste(text: string): string {
-  if (!text.includes("\n")) return text;
-  return `\u001b[200~${text}\u001b[201~`;
-}
-
-export interface InjectShellOptions {
-  /** Append Enter after the text. */
-  run?: boolean;
-  /**
-   * Send Ctrl-U first so a polluted prompt (device reports, half-typed junk)
-   * is cleared before the command. Default true for insert buttons.
-   * Paste passes false.
-   */
-  clearLine?: boolean;
-  /**
-   * Arm blur / onData suppress / click shield. Default: same as clearLine
-   * (on for insert, off for paste). Paste must not blur or suppress Enter.
-   */
-  armGates?: boolean;
-  /** How long to suppress xterm onData + IPC input after gated inject. */
-  suppressMs?: number;
-}
-
 function armGates(suppressMs: number): void {
   suppressPtyUserInput(suppressMs);
   gates?.suppressAll(suppressMs);
@@ -165,60 +165,231 @@ function forceInput(sessionId: string, payload: string): Promise<void> {
   return sendTerminalInput(sessionId, bytes, { force: true });
 }
 
+export interface InjectShellOptions {
+  /** Press Enter after the text. */
+  run?: boolean;
+  /**
+   * Clear the line before the command (default), with the terminal's own
+   * input held off meanwhile. False writes the text where the cursor is, and
+   * moves no focus and drops no key.
+   */
+  clearLine?: boolean;
+}
+
+/** What became of an insert. Only "inserted" put the text on the command line. */
+export type InsertResult =
+  | { kind: "inserted" }
+  /**
+   * The text could run something before the user has pressed Enter, so none of
+   * it was written. `question` holds all of it and the reasons. `ask` puts
+   * the question to the user and, on a yes, inserts.
+   */
+  | {
+      kind: "needsConfirm";
+      question: PasteQuestionInput;
+      ask(): Promise<InsertResult>;
+    }
+  /** The user was asked and said no. */
+  | { kind: "declined" }
+  /**
+   * There is nothing to ask either: no text is left to insert, it is too
+   * large, a paste or another question is in the way, or the session has no
+   * terminal.
+   */
+  | { kind: "refused"; reason: "empty" | "tooLarge" | "busy" | "noSession" };
+
+/** One request to insert, from the click to the last byte. */
+interface Insert {
+  sessionId: string;
+  /** The cleaned text, without line breaks before or after it. */
+  report: PtyTextReport;
+  run: boolean;
+  clearLine: boolean;
+}
+
+const CTRL_U = "\u0015";
+/** How long the terminal's own input is held off around an insert. */
+const SUPPRESS_MS = 2500;
+
+const nextFrame = (): Promise<void> =>
+  new Promise((resolve) => requestAnimationFrame(() => resolve()));
+const delay = (ms: number): Promise<void> =>
+  new Promise((resolve) => window.setTimeout(resolve, ms));
+
+function newInsert(sessionId: string, text: string, options: InjectShellOptions): Insert {
+  const cleaned = sanitizePtyText(text);
+  const command = cleaned.text.replace(/^\n+|\n+$/g, "");
+  return {
+    sessionId,
+    report: {
+      ...cleaned,
+      text: command,
+      lines: countLines(command),
+      endsWithNewline: false,
+      bytes: utf8Length(command),
+    },
+    run: options.run === true,
+    clearLine: options.clearLine !== false,
+  };
+}
+
 /**
- * Single entry point for every "type this into the terminal" UI action.
- * Insert buttons should call {@link armShellInjectGate} on pointerdown.
- * Paste should use `{ clearLine: false }` and never arm gates.
+ * Why `insert` may not be written to the session as it is now, or undefined
+ * when it may. `agreed` holds the reasons the user has already said yes to.
  */
-export function injectShellText(
+function objectionTo(
+  insert: Insert,
+  agreed: ReadonlySet<PasteReason>,
+): InsertResult | undefined {
+  const { sessionId, report } = insert;
+  // It would land inside the paste, or under a question about other text.
+  if (pasteBusy(sessionId)) return { kind: "refused", reason: "busy" };
+  // An insert is one write. A text that a paste would send in pieces, after
+  // a question about its size, is no command line.
+  if (report.bytes > PASTE_CONFIRM_BYTES) return { kind: "refused", reason: "tooLarge" };
+  const receiver = insertReceiver(sessionId);
+  const decision = decidePaste(report, {
+    lineSafe: receiver === "block",
+    // The preference is about what the user copied. This text came another
+    // way, so it asks whatever was chosen there.
+    confirmMultiline: true,
+  });
+  if (decision.action === "reject") return { kind: "refused", reason: decision.reason };
+  if (decision.action === "send") return undefined;
+  if (decision.reasons.every((reason) => agreed.has(reason))) return undefined;
+  if (!receiver) return { kind: "refused", reason: "noSession" };
+  const question: PasteQuestionInput = {
+    kind: "insert",
+    reasons: decision.reasons,
+    receiver,
+    text: report.text,
+    lines: report.lines,
+    removed: report.removed,
+    bytes: report.bytes,
+    lastLineWaits: !insert.run,
+    changed: agreed.size > 0,
+    canStopAsking: false,
+  };
+  return {
+    kind: "needsConfirm",
+    question,
+    ask: () => askThenInsert(insert, question, agreed),
+  };
+}
+
+async function askThenInsert(
+  insert: Insert,
+  question: PasteQuestionInput,
+  agreed: ReadonlySet<PasteReason>,
+): Promise<InsertResult> {
+  const { sessionId } = insert;
+  if (pasteBusy(sessionId)) return { kind: "refused", reason: "busy" };
+  // The button that was clicked may have put a shield over the window. It is
+  // cut short: from then on a click on the question is an answer to it.
+  gates?.armShield(CONFIRM_DELAY_MS);
+  const answer = await askBeforeWriting(sessionId, question);
+  if (!answer.go) {
+    gates?.focus?.(sessionId);
+    return { kind: "declined" };
+  }
+  return insertNow(insert, new Set([...agreed, ...question.reasons]));
+}
+
+/**
+ * Carry out an insert unless something speaks against it. Up to the closed
+ * gates, or up to the first byte of an insert that leaves the line alone,
+ * this runs at once: no key typed after the call gets in between.
+ */
+async function insertNow(
+  insert: Insert,
+  agreed: ReadonlySet<PasteReason>,
+): Promise<InsertResult> {
+  const objection = objectionTo(insert, agreed);
+  if (objection) return objection;
+  const { sessionId } = insert;
+  try {
+    if (!insert.clearLine) {
+      await writeCommand(insert);
+      return { kind: "inserted" };
+    }
+
+    armGates(SUPPRESS_MS);
+    // Wait for the dialog to go, and for the focus and the reports that go
+    // with it. The gates stay closed the whole time, so none of that reaches
+    // the PTY.
+    await nextFrame();
+    await nextFrame();
+    armGates(SUPPRESS_MS);
+    // Clears what is already on the line.
+    await forceInput(sessionId, CTRL_U);
+    await delay(50);
+    armGates(SUPPRESS_MS - 300);
+    // The shell may have left its prompt meanwhile, or switched bracketed
+    // paste off. Nothing is awaited between this look and the write.
+    const late = objectionTo(insert, agreed);
+    if (late) return late;
+    await writeCommand(insert);
+    // The focus that comes back is reported too.
+    armGates(1200);
+    return { kind: "inserted" };
+  } catch {
+    // The session went away under the write.
+    return { kind: "refused", reason: "noSession" };
+  } finally {
+    gates?.focus?.(sessionId);
+  }
+}
+
+/** Write the command itself, after one more Ctrl-U when the line is cleared. */
+async function writeCommand({ sessionId, report, run, clearLine }: Insert): Promise<void> {
+  const { text } = report;
+  // A second Ctrl-U: whatever landed on the line since the first goes too.
+  const clear = clearLine ? CTRL_U : "";
+  const enter = run ? "\n" : "";
+  const asBlock = /[\n\t]/.test(text);
+  if (asBlock && isNativeMetalSession(sessionId)) {
+    // Only the native engine knows its terminal's mode, so it writes the
+    // text as it writes a paste.
+    if (clear) await forceInput(sessionId, clear);
+    await pasteNativeMetalText(sessionId, text);
+    if (enter) await forceInput(sessionId, enter);
+    return;
+  }
+  // Markers only for a terminal that is bracketing: a shell that never asked
+  // for them takes them as text. Without them each line break is an Enter.
+  const command =
+    asBlock && pasteTarget(sessionId).wrap
+      ? `${PASTE_START_MARKER}${text}${PASTE_END_MARKER}`
+      : text.replace(/\n/g, "\r");
+  await forceInput(sessionId, `${clear}${command}${enter}`);
+}
+
+/**
+ * Put `text` on the session's command line, without an Enter after it. When
+ * that could run something by itself, not one byte is written and the result
+ * says so (`needsConfirm`); the caller decides whether to put its question.
+ */
+export function insertCommandText(
+  sessionId: string,
+  text: string,
+  options: Pick<InjectShellOptions, "clearLine"> = {},
+): Promise<InsertResult> {
+  return insertNow(newInsert(sessionId, text, { clearLine: options.clearLine }), new Set());
+}
+
+/**
+ * Insert `text` and, when that takes a question, put it to the user at once.
+ * This is what a button calls; on pointerdown it should also have called
+ * {@link armShellInjectGate}.
+ */
+export async function injectShellText(
   sessionId: string,
   text: string,
   options: InjectShellOptions = {},
-): void {
-  const clean = sanitizeShellPayload(text).replace(/^\n+|\n+$/g, "");
-  if (!clean) return;
-
-  const clearLine = options.clearLine !== false;
-  const useGates = options.armGates ?? clearLine;
-  const suppressMs = options.suppressMs ?? 2500;
-  const run = options.run === true;
-  const payload = withBracketedPaste(clean);
-  const body = `${payload}${run ? "\n" : ""}`;
-
-  if (!useGates) {
-    // Paste / soft inject: do not blur or suppress keyboard. Always-on
-    // device-report filtering in registry still strips DA/OSC replies.
-    void forceInput(sessionId, body).finally(() => {
-      gates?.focus?.(sessionId);
-    });
-    return;
-  }
-
-  armGates(suppressMs);
-
-  // Wait for dialog teardown + any pending xterm focus/DA work, then clear and
-  // inject. Gates stay armed the whole time so replies never reach the PTY.
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      armGates(suppressMs);
-
-      const deliver = async (): Promise<void> => {
-        // Kill whatever is on the bash edit buffer before the command.
-        await forceInput(sessionId, "\u0015");
-        await new Promise<void>((resolve) => {
-          window.setTimeout(resolve, 50);
-        });
-        armGates(Math.max(800, suppressMs - 300));
-        // Second Ctrl-U: anything that landed in the gap dies too.
-        await forceInput(sessionId, `\u0015${body}`);
-        // Hold gates after inject so post-insert focus reports die too.
-        armGates(Math.max(600, Math.min(suppressMs, 1200)));
-        gates?.focus?.(sessionId);
-      };
-
-      void deliver();
-    });
-  });
+): Promise<InsertResult> {
+  let result = await insertNow(newInsert(sessionId, text, options), new Set());
+  while (result.kind === "needsConfirm") result = await result.ask();
+  return result;
 }
 
 /** Arm suppression early (button pointerdown) before the click handler. */

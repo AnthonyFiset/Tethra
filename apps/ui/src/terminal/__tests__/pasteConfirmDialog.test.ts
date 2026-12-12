@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server.browser";
 
-import { CONFIRM_DELAY_MS, PastePreviewView, mayConfirm } from "../PasteConfirmDialog";
+import { PastePreviewView, mayConfirm } from "../PasteConfirmDialog";
+import { CONFIRM_DELAY_MS } from "../paste";
 import { DISPLAY_MARK } from "../pure/displaySafe";
 
 interface Shown {

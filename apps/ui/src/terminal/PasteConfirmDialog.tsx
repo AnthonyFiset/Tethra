@@ -20,6 +20,7 @@ import { Button } from "../components/ui/Button";
 import { Dialog } from "../components/ui/Dialog";
 import { cn } from "../lib/cn";
 import {
+  CONFIRM_DELAY_MS,
   answerPasteQuestion,
   cancelPasteQuestion,
   getPasteQuestion,
@@ -37,13 +38,7 @@ import {
 } from "./pure/pasteQuestion";
 import { countText } from "./pure/sizeText";
 
-/**
- * A yes this soon after the question appeared is not taken: the Enter of a
- * paste-then-Enter habit lands on the button before anyone has read a word.
- */
-export const CONFIRM_DELAY_MS = 350;
-
-/** Whether a yes given at `now` counts for a question. */
+/** Whether a yes given at `now` counts for a question: not before it can have been read. */
 export function mayConfirm(question: Pick<PasteQuestion, "askedAt">, now: number): boolean {
   return now - question.askedAt >= CONFIRM_DELAY_MS;
 }

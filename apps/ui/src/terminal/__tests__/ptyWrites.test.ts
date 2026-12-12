@@ -21,6 +21,7 @@ import { bindInjectGates, injectShellText } from "../inject";
 import { createInputLane, getInputLane } from "../inputLane";
 import { getNotices, subscribeNotices } from "../notices";
 import { answerPasteQuestion, getPasteQuestion } from "../paste";
+import { applyPromptEvent } from "../promptState";
 import {
   blurAllTerminals,
   createTerminal,
@@ -321,8 +322,10 @@ test("Insert with run ends the command with a line feed", async (t) => {
   assert.deepEqual(log, [["forced", CTRL_U], ["forced", `${CTRL_U}ls -la\n`], ["focus"]]);
 });
 
-test("a multi-line insert is wrapped in paste markers", async (t) => {
-  const { sessionId, log } = await openSession(t);
+test("a multi-line insert is wrapped in paste markers for a shell that said it takes them", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  await output(t, terminal, `${ESC}[?2004h`);
+  applyPromptEvent(sessionId, { phase: "promptStart", integration: { bracketed_paste: true } });
   injectShellText(sessionId, "for f in *\ndo echo $f\ndone\n", { run: false });
   await advance(t, 80);
   assert.deepEqual(log, [

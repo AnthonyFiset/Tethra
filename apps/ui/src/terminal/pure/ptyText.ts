@@ -193,7 +193,8 @@ export interface PasteTarget {
   lineSafe: boolean;
 }
 
-/** What ends a bracketed paste; the terminal sends it after the text. */
+/** What a terminal sends before and after a bracketed paste. */
+export const PASTE_START_MARKER = "\u001b[200~";
 export const PASTE_END_MARKER = "\u001b[201~";
 
 /**
@@ -208,7 +209,7 @@ export function encodePaste(
   target: PasteTarget,
 ): Uint8Array {
   const body = pasteBody(report, target.lineSafe).replace(/\n/g, "\r");
-  const payload = target.wrap ? `\u001b[200~${body}${PASTE_END_MARKER}` : body;
+  const payload = target.wrap ? `${PASTE_START_MARKER}${body}${PASTE_END_MARKER}` : body;
   return new TextEncoder().encode(payload);
 }
 

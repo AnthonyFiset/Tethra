@@ -39,7 +39,6 @@ export type PasteSource =
   | "domPaste"
   | "middleClick"
   | "drop"
-  | "insert"
   | "api";
 
 /**
@@ -142,23 +141,32 @@ export function middleClickPastes(sessionId: string): boolean {
 }
 
 /**
- * Whether the shell at the session's prompt itself reported that it takes a
- * bracketed paste, and the terminal is bracketing. This is the only state in
- * which text that came out of the terminal may be written back with a line
- * break and no question.
+ * What is known about the program that would receive text the app puts on the
+ * command line. The rule is stricter than for a paste, because that text may
+ * have come out of the terminal: a block's command is whatever a program
+ * reported, and a program can switch bracketed paste on as well. So the text
+ * goes out as one block ("block") only to a shell that has said itself, at
+ * the prompt it is at now, that it takes one. Undefined for a session without
+ * a terminal, which has no place for a question either.
  */
-export function shellTakesBlock(sessionId: string): boolean {
+export function insertReceiver(sessionId: string): Receiver | undefined {
+  // The mode of the native engine's terminal cannot be read from here.
+  if (isNativeMetalSession(sessionId)) return "unverified";
   const port = ports.get(sessionId);
-  if (!port) return false;
+  if (!port) return undefined;
+  const { receiver } = receiverOf(port);
+  if (receiver !== "block") return receiver;
   const { phase, shellBracketedPaste } = port.ctx.prompt();
-  return (
-    port.ctx.terminal.modes.bracketedPasteMode &&
-    phase === "prompt" &&
-    shellBracketedPaste === true
-  );
+  return phase === "prompt" && shellBracketedPaste === true ? "block" : "unverified";
 }
 
 // ------------------------------------------------------------ the question
+
+/**
+ * How long a question has to be on show before a yes counts: the Enter of a
+ * paste-then-Enter habit lands on it before anyone has read a word.
+ */
+export const CONFIRM_DELAY_MS = 350;
 
 /** A question that is waiting for the user's answer. The object never changes. */
 export interface PasteQuestion extends PasteQuestionFacts {
