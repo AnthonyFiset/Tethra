@@ -76,6 +76,11 @@ fn every_script_finds_tmux_and_names_its_sessions_exactly() {
         ("alive", mux_alive_script(SHORT), vec!["'=tethra-lab0'"]),
         ("watch", watch, vec!["\"=$_s\"", "\"=$_s:\""]),
         ("pane state", pane_state, vec!["\"$_t\""]),
+        (
+            "kept output",
+            mux_kept_script(SHORT).expect("a plain name"),
+            vec!["'=tethra-lab0:'"],
+        ),
     ];
     for (what, script, exact) in scripts {
         assert!(script.starts_with(PATH_PRELUDE), "{what}: {script}");
@@ -438,4 +443,83 @@ fn a_local_terminal_says_what_runs_in_it() {
         assert_eq!(local_pane_report(&place).state, PaneState::Unknown);
     }
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// What a session has kept comes back line by line, also what has left the
+/// screen, and nothing in it is an order for a terminal any more.
+#[test]
+fn what_a_session_has_kept_comes_back_as_text() {
+    let Some(lab) = Lab::start() else { return };
+    let Some(bash) = installed("bash") else {
+        return;
+    };
+    lab.session(SHORT, &bash, &lab.home());
+    lab.type_text(
+        SHORT,
+        r"for i in $(seq 1 60); do echo line $i; done; printf 'a\tbcd\tefghijkl\tm\n'; printf 'C1:\302\235133;A;v=2\302\234:\302\233?2004h:\303\251 end\n'",
+    );
+    lab.press(SHORT, "Enter");
+    let by = Instant::now() + WAIT;
+    for login in login_shells() {
+        let kept = loop {
+            let said = run(&lab, &login, &mux_kept_script(SHORT).expect("a plain name"));
+            let kept = parse_kept(&said).expect("an answer");
+            if kept.iter().any(|line| line.starts_with("C1:")) {
+                // tmux has kept the two sequences as they were.
+                assert!(
+                    said.contains('\u{9d}') && said.contains('\u{9b}'),
+                    "{said:?}"
+                );
+                break kept;
+            }
+            assert!(Instant::now() < by, "{kept:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(kept.iter().all(|line| !line.chars().any(char::is_control)));
+        assert!(
+            kept.contains(&"C1:133;A;v=2:?2004h:\u{e9} end".to_owned()),
+            "{kept:?}"
+        );
+        // A tab is as wide as it is on the screen.
+        let tabs = "a       bcd     efghijkl        m";
+        assert!(kept.iter().any(|line| line == tabs), "{kept:?}");
+        for i in 1..=60 {
+            let line = format!("line {i}");
+            assert_eq!(
+                kept.iter().filter(|kept| **kept == line).count(),
+                1,
+                "{line}"
+            );
+        }
+    }
+    // No session, no answer: not an empty one either.
+    let mut shell = std::process::Command::new("/bin/sh");
+    let gone = mux_kept_script(LONG).expect("a plain name");
+    shell
+        .arg("-c")
+        .arg(gone.replace("-L tethra ", &format!("-L {LAB_LABEL} ")));
+    let (_, stdout, _) = lab.printed(&mut shell, WAIT);
+    assert_eq!(parse_kept(&stdout), None);
+}
+
+#[test]
+fn a_session_says_how_old_it_is_by_the_clock_of_its_host() {
+    let Some(lab) = Lab::start() else { return };
+    let Some(bash) = installed("bash") else {
+        return;
+    };
+    lab.session(SHORT, &bash, &lab.home());
+    std::thread::sleep(Duration::from_millis(2100));
+    for login in login_shells() {
+        let said = run(
+            &lab,
+            &login,
+            &mux_pane_state_script(SHORT).expect("a plain name"),
+        );
+        let age = parse_pane_state(&said).dto().session_age;
+        assert!(
+            age.is_some_and(|age| (2..60).contains(&age)),
+            "{age:?}: {said}"
+        );
+    }
 }

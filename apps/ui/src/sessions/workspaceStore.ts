@@ -34,7 +34,10 @@ export interface OpenedSession {
 export interface WorkspacePorts<Opened extends OpenedSession = OpenedSession> {
   /** Opens a session for the pane at the backend, and nothing else. */
   open: (pane: Pane) => Promise<Opened>;
-  /** Gives an open session its terminal and starts to listen to it. */
+  /**
+   * Gives an open session its terminal and starts to listen to it. A session
+   * with the id that the pane has already comes to the terminal that is there.
+   */
   show: (pane: Pane, opened: Opened) => void;
   /** The pane is connected and shows the session. */
   shown: (pane: Pane, opened: Opened) => void;
@@ -251,6 +254,7 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
     const attempt = keyOf(id, gen);
     const dealtWith = this.events.expect();
     this.#underWay.set(attempt, undefined);
+    if (pane.sessionId !== undefined) this.events.hold(pane.sessionId);
     let opened: Opened | undefined;
     try {
       opened = await this.#ports.open(pane);
@@ -258,14 +262,17 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
       if (!wanted) {
         // The pane was closed, or another window has it now, while the host
         // was still answering. Nobody else knows of this session.
+        if (pane.sessionId !== undefined) this.events.letGo(pane.sessionId);
         this.#ports.close(pane.kind, opened.sessionId);
         this.#endUnseen(attempt);
         return;
       }
       this.#ports.show(wanted, opened);
     } catch (reason) {
+      if (pane.sessionId !== undefined) this.events.letGo(pane.sessionId);
       if (opened) {
-        this.events.forget(opened.sessionId);
+        // The pane goes on with the terminal it has.
+        if (opened.sessionId !== pane.sessionId) this.events.forget(opened.sessionId);
         this.#ports.close(pane.kind, opened.sessionId);
       }
       this.dispatch({

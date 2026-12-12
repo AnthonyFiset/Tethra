@@ -7,9 +7,10 @@
 //! Also here: which key a terminal's shell signs its marks with. That never
 //! leaves this process.
 
+use std::collections::HashSet;
 use std::pin::pin;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -22,7 +23,10 @@ use tokio::sync::mpsc;
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::mux::{PaneReport, PaneState, PaneStateDto, mux_pane_state_script, parse_pane_state};
+use crate::mux::{
+    PaneReport, PaneState, PaneStateDto, mux_kept_script, mux_pane_state_script, parse_kept,
+    parse_pane_state,
+};
 use crate::{AppState, parse_uuid, redacted_error};
 
 /// How often, at most, user activity is passed on to the vault. The shortest
@@ -189,6 +193,95 @@ pub async fn mux_pane_state(
         side.exec(&script, limit).await
     });
     Ok(report.await.dto())
+}
+
+/// How long a host gets to print what a session has kept. It can be some
+/// megabytes, over a connection that is slow.
+const KEPT_OUTPUT_LIMIT: Duration = Duration::from_secs(20);
+
+/// The newest lines that the tmux session behind a terminal has kept, oldest
+/// first and down to the bottom of its screen, as text without any control
+/// character. A window asks when the user wants to see what was printed while
+/// there was no connection. It travels beside the PTY, like
+/// [`mux_pane_state`].
+#[tauri::command]
+pub async fn mux_kept_output(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<String>, String> {
+    ensure_unlocked(state.repo.vault(), &state.manager).await?;
+    let id = parse_uuid(&session_id, "session")?;
+    let asked = {
+        let sessions = state.sessions.lock().await;
+        sessions
+            .get(&id)
+            .map(|handle| (handle.side_exec(), handle.mux_session().map(str::to_owned)))
+    };
+    let Some((side, Some(name))) = asked else {
+        return Err("the host keeps no output of this terminal".into());
+    };
+    let answer = side.exec(&mux_kept_script(&name)?, KEPT_OUTPUT_LIMIT).await;
+    let answer = answer.map_err(host_error)?;
+    parse_kept(&String::from_utf8_lossy(&answer.stdout))
+        .ok_or_else(|| "the host has nothing to show".into())
+}
+
+/// The ids of sessions that are being opened for a terminal which had them
+/// before.
+static TAKEN_AGAIN: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(Mutex::default);
+
+fn taken_again() -> MutexGuard<'static, HashSet<Uuid>> {
+    TAKEN_AGAIN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How long the end of a session may take to be dealt with.
+const LAST_ONE_GONE: Duration = Duration::from_secs(2);
+
+/// The id for a session that is about to be opened. Nobody else gets the same
+/// one while this is there.
+pub(crate) struct SessionId(Uuid);
+
+impl SessionId {
+    pub(crate) fn get(&self) -> Uuid {
+        self.0
+    }
+}
+
+impl Drop for SessionId {
+    fn drop(&mut self) {
+        taken_again().remove(&self.0);
+    }
+}
+
+/// The id for a session that is about to be opened. A terminal that has lost
+/// its session asks for the id of that one (`wanted`), so that everything that
+/// goes by it stays as it is in the window. It gets it once nothing is left of
+/// the old session (`in_use`), which is the case long before a user or a timer
+/// asks for another connection. Failing that it is a new id, and the window
+/// makes a new terminal for it.
+pub(crate) async fn session_to_open<Used>(
+    wanted: Option<&str>,
+    in_use: impl Fn(Uuid) -> Used,
+) -> Result<SessionId, String>
+where
+    Used: Future<Output = bool>,
+{
+    if let Some(wanted) = wanted {
+        let id = parse_uuid(wanted, "session")?;
+        if taken_again().insert(id) {
+            let claimed = SessionId(id);
+            let since = tokio::time::Instant::now();
+            while in_use(id).await {
+                if since.elapsed() >= LAST_ONE_GONE {
+                    drop(claimed);
+                    return Ok(SessionId(Uuid::now_v7()));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            return Ok(claimed);
+        }
+    }
+    Ok(SessionId(Uuid::now_v7()))
 }
 
 /// What a terminal on this machine is doing, if the system can tell.
@@ -447,6 +540,41 @@ mod tests {
     use super::*;
 
     const SECOND: Duration = Duration::from_secs(1);
+
+    #[tokio::test]
+    async fn a_terminal_gets_the_id_of_its_last_session_once_that_is_gone() {
+        let old = Uuid::now_v7();
+        let wanted = old.to_string();
+        let free = |_| async { false };
+
+        let first = session_to_open(Some(&wanted), free).await.unwrap();
+        assert_eq!(first.get(), old);
+        // Another window asks for the same one at the same time.
+        let second = session_to_open(Some(&wanted), free).await.unwrap();
+        assert_ne!(second.get(), old);
+        drop(first);
+        let again = session_to_open(Some(&wanted), free).await.unwrap();
+        assert_eq!(again.get(), old);
+        drop(again);
+
+        // What is left of the old session goes away while this one waits.
+        let looks = AtomicUsize::new(0);
+        let clearing = |_| async { looks.fetch_add(1, Ordering::Relaxed) < 3 };
+        let id = session_to_open(Some(&wanted), clearing).await.unwrap();
+        assert_eq!(id.get(), old);
+        drop(id);
+
+        assert_ne!(session_to_open(None, free).await.unwrap().get(), old);
+        assert!(session_to_open(Some("../x"), free).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_session_that_is_open_keeps_its_id() {
+        let open = Uuid::now_v7();
+        let wanted = open.to_string();
+        let id = session_to_open(Some(&wanted), |_| async { true }).await;
+        assert_ne!(id.unwrap().get(), open);
+    }
 
     #[test]
     fn activity_is_passed_on_once_per_interval() {

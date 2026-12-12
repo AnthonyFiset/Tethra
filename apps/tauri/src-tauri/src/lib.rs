@@ -1149,6 +1149,7 @@ async fn open_terminal(
     mux_session: Option<String>,
     native_engine: Option<bool>,
     native_config: Option<terminal_metal::NativeTerminalConfig>,
+    session_id: Option<String>,
 ) -> Result<OpenTerminalResultDto, String> {
     let mux_session = match mux_session.as_deref().map(str::trim) {
         Some(name) if !name.is_empty() => {
@@ -1173,7 +1174,13 @@ async fn open_terminal(
         return Err("vault is locked".into());
     }
     let host_id = parse_uuid(&host_id, "host")?;
-    let session_id = Uuid::now_v7();
+    // A terminal that gets its tmux session back asks for the id it had.
+    let claimed = session_cmds::session_to_open(session_id.as_deref(), |id| {
+        let sessions = Arc::clone(&state.sessions);
+        async move { sessions.lock().await.contains_key(&id) }
+    })
+    .await?;
+    let session_id = claimed.get();
     let opened = state
         .manager
         .open_pty_named(host_id, PtySize::new(cols, rows), mux_session.as_deref())
@@ -1225,9 +1232,10 @@ async fn open_terminal(
     let sessions = Arc::clone(&state.sessions);
     tauri::async_runtime::spawn(async move {
         pump.await;
-        // Its tab may stay, but there is no terminal behind it any more.
-        sessions.lock().await.remove(&session_id);
         tunnel::stop_session_tunnels(&app.state::<AppState>(), session_id).await;
+        // Its tab may stay, but there is no terminal behind it any more. Last:
+        // a connection made anew takes the id over once it is free.
+        sessions.lock().await.remove(&session_id);
     });
     Ok(OpenTerminalResultDto {
         session_id: session_id.to_string(),
@@ -1793,6 +1801,7 @@ pub fn run() {
             // region: sessions
             session_cmds::vault_note_activity,
             session_cmds::mux_pane_state,
+            session_cmds::mux_kept_output,
             session_cmds::probe_session,
             launch_files::write_launch_script,
             launch_files::discard_launch_files,
