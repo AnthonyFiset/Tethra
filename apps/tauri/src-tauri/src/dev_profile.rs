@@ -28,6 +28,7 @@ use ssh_client_core::model::SecretString;
 use ssh_client_core::ssh::SessionManager;
 use ssh_client_core::vault::Vault;
 use tauri::ipc::{Invoke, InvokeBody};
+use tauri::webview::PlatformWebview;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use terminal_metal::dev_harness;
 
@@ -137,8 +138,16 @@ pub fn start(app: &tauri::App, vault: &Vault, manager: &SessionManager) -> Resul
     if !is_our_page(page, profile.ui_port) {
         return Err(format!("the page is {page:?}, not the launcher's own"));
     }
-    if !config.app.windows.iter().all(|window| window.incognito) {
-        return Err("the page would keep its data beside that of the real app".into());
+    // WebKit keeps the data of every page below the home directory.
+    let home = dev_harness::home_directory();
+    if !home
+        .canonicalize()
+        .is_ok_and(|home| home.starts_with(&profile.root))
+    {
+        return Err(format!(
+            "the page would keep its data in {}",
+            home.display()
+        ));
     }
     let password = profile.secret("vault-password")?;
     tauri::async_runtime::block_on(vault.create(&password, false))
@@ -167,10 +176,19 @@ pub fn start(app: &tauri::App, vault: &Vault, manager: &SessionManager) -> Resul
         .map_err(|error| error.to_string())
 }
 
-fn draw_unseen(webview: tauri::webview::PlatformWebview) {
+fn draw_unseen(webview: PlatformWebview) {
     let hidden = dev_harness::keep_painting(webview.inner() as usize, webview.ns_window() as usize);
     if let Err(reason) = hidden {
         refuse(&reason);
+    }
+    give_back(&webview);
+}
+
+/// What `with_webview` hands out is retained for whoever asks. Without this the
+/// page of a window that is closed would run on.
+fn give_back(webview: &PlatformWebview) {
+    for object in [webview.inner(), webview.controller(), webview.ns_window()] {
+        dev_harness::release(object as usize);
     }
 }
 
@@ -369,6 +387,7 @@ pub async fn dev_picture(window: WebviewWindow) -> Result<String, String> {
             dev_harness::snapshot_png(webview.inner() as usize, move |png| {
                 let _ = done.send(png);
             });
+            give_back(&webview);
         })
         .map_err(|error| error.to_string())?;
     let png = picture.await.map_err(|error| error.to_string())??;

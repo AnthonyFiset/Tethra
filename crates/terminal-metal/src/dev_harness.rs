@@ -13,6 +13,7 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use block2::{Block, RcBlock};
@@ -391,6 +392,18 @@ pub fn keep_painting(wk_webview: usize, ns_window: usize) -> Result<(), String> 
         let _: () = msg_send![web, setHidden: false];
     }
     Ok(())
+}
+
+/// Gives back an object that Tauri's `with_webview` has handed out, once. Main
+/// thread only.
+pub fn release(object: usize) {
+    // SAFETY: Tauri 2.11 gives each of them away with `Retained::into_raw`.
+    drop(unsafe { objc2::rc::Retained::from_raw(object as *mut AnyObject) });
+}
+
+/// Where macOS has this process keep what belongs to a user.
+pub fn home_directory() -> PathBuf {
+    PathBuf::from(objc2_foundation::NSHomeDirectory().to_string())
 }
 
 /// What of this process could be seen, as AppKit has it.

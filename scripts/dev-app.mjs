@@ -69,13 +69,14 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * What the build gets in place of parts of tauri.conf.json. The address of the
- * page is compiled into the app. The window keeps nothing on disk (incognito),
- * and the real app's web data is not touched.
+ * page is compiled into the app. Its windows have their web data in common, as
+ * in the real app. WebKit keeps it below the home directory, and the app does
+ * not go on when that is not the one of the copy.
  */
 export function tauriConfig(uiPort, conf = JSON.parse(readFileSync(path.join(TAURI, "tauri.conf.json"), "utf8"))) {
   return {
     build: { devUrl: localUrl(uiPort), beforeDevCommand: "" },
-    app: { windows: conf.app.windows.map((window) => ({ ...window, visible: false, focus: false, incognito: true })) },
+    app: { windows: conf.app.windows.map((window) => ({ ...window, visible: false, focus: false })) },
   };
 }
 

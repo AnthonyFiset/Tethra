@@ -56,12 +56,12 @@ describe("the dev app", () => {
     assert.ok(!JSON.stringify([config, environment]).includes("localhost"));
   });
 
-  test("its windows are those of the app, and keep nothing on disk", () => {
+  test("its windows are those of the app, and nobody sees them", () => {
     const { windows } = devApp.tauriConfig(1).app;
     const real = JSON.parse(readFileSync("apps/tauri/src-tauri/tauri.conf.json", "utf8")).app.windows;
     assert.deepEqual(
       windows,
-      real.map((window: object) => ({ ...window, visible: false, focus: false, incognito: true })),
+      real.map((window: object) => ({ ...window, visible: false, focus: false })),
     );
   });
 
