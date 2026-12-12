@@ -364,15 +364,16 @@ struct TmuxOption {
 
 /// How the configuration file of a new server carries a setting.
 enum InConf {
-    /// As a line of the file. tmux reports a line it cannot run, such as an
-    /// option it does not know, and goes on with the next one. A line it
-    /// cannot read is another matter: tmux then drops the whole file. One
-    /// with `\;` in it is such a line, so only a single command goes here.
+    /// As a line of the file. tmux goes on after a line it cannot run, but
+    /// reports it in the first tab, on a page over the shell that takes
+    /// every key until the user closes it. For an option that a tmux still
+    /// in use does not know, `-q` keeps it quiet. A line tmux cannot read is
+    /// worse: it then drops the whole file. One with `\;` in it is such a
+    /// line, so only a single command goes here.
     Line,
-    /// As a job the server runs in the background, errors dropped: for what
-    /// a tmux still in use may refuse, where the report of a failed line
-    /// would be the first thing shown in a new tab. The setting lands a
-    /// moment after the server starts.
+    /// As a job the server runs in the background, errors dropped: for a
+    /// value that a tmux still in use may refuse, which `-q` does not cover.
+    /// The setting lands a moment after the server starts.
     Job,
 }
 
@@ -413,11 +414,10 @@ const TMUX_SERVER_OPTIONS: &[TmuxOption] = &[
         conf: InConf::Line,
         attach: OnAttach::Batch(0),
     },
-    // Without it tmux swallows the OSC 133 marks and OSC 52. A line of the
-    // file although tmux before 3.3 refuses it: the first prompt of a new
-    // server must already get its marks through.
+    // Without it tmux swallows the OSC 133 marks and OSC 52. tmux before 3.3
+    // has no such option and always lets them through.
     TmuxOption {
-        set: "set -g allow-passthrough on",
+        set: "set -gq allow-passthrough on",
         or_else: None,
         conf: InConf::Line,
         attach: OnAttach::Alone,
@@ -487,9 +487,9 @@ const TMUX_SERVER_OPTIONS: &[TmuxOption] = &[
     // Shift+Enter and CSI u keys for agents; tmux before 3.2 has no such
     // option.
     TmuxOption {
-        set: "set -s extended-keys on",
+        set: "set -sq extended-keys on",
         or_else: None,
-        conf: InConf::Job,
+        conf: InConf::Line,
         attach: OnAttach::Alone,
     },
     // A bell in any window reaches the app as a real bell: it is how a
@@ -896,14 +896,13 @@ mod tests {
         assert!(cmd.find(&indented[0]) < cmd.find("has-session"));
     }
 
-    /// The two texts as tmux and the host's shell get them. The first
-    /// fourteen lines of the file are the ones release 0.5.1 wrote.
+    /// The two texts as tmux and the host's shell get them.
     #[test]
     fn tmux_settings_are_written_as_expected() {
         assert_eq!(
             tmux_conf_lines().join("\n"),
             r#"set -g status off
-set -g allow-passthrough on
+set -gq allow-passthrough on
 set -g set-clipboard on
 set -sg escape-time 0
 set -g focus-events on
@@ -912,7 +911,7 @@ set -g default-terminal "tmux-256color"
 set -ga terminal-overrides ",*256col*:Tc"
 set -ga terminal-overrides ",*:smcup@:rmcup@"
 set -g history-limit 100000
-run-shell -b 'tmux -L tethra set -s extended-keys on 2>/dev/null || true'
+set -sq extended-keys on
 setw -g monitor-bell on
 set -g visual-bell off
 set -g bell-action any
@@ -923,10 +922,10 @@ run-shell -b 'tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/nu
             tmux_attach_lines().join("\n"),
             r#"tmux -L tethra set -g status off \; set -g set-clipboard on \; set -sg escape-time 0 \; set -g focus-events on \; setw -g aggressive-resize on \; set -g default-terminal "tmux-256color" \; set -g history-limit 100000 \; set -g visual-bell off \; set -g bell-action any 2>/dev/null || true
 tmux -L tethra setw -g monitor-bell on \; set -g silence-action none 2>/dev/null || true
-tmux -L tethra set -g allow-passthrough on 2>/dev/null || true
+tmux -L tethra set -gq allow-passthrough on 2>/dev/null || true
 tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q ':Tc' || tmux -L tethra set -ga terminal-overrides ",*256col*:Tc" 2>/dev/null || true
 tmux -L tethra show -g terminal-overrides 2>/dev/null | grep -q 'smcup@' || tmux -L tethra set -ga terminal-overrides ",*:smcup@:rmcup@" 2>/dev/null || true
-tmux -L tethra set -s extended-keys on 2>/dev/null || true
+tmux -L tethra set -sq extended-keys on 2>/dev/null || true
 tmux -L tethra set -g prefix None \; set -g prefix2 None 2>/dev/null || tmux -L tethra unbind-key -a \; bind-key C-b send-prefix 2>/dev/null || true"#
         );
     }

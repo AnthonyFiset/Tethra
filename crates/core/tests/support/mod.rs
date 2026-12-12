@@ -166,6 +166,10 @@ pub struct Setup {
     pub rc: &'static str,
     /// `LANG` where the tab starts. `None` is a host without any locale.
     pub lang: Option<&'static str>,
+    /// Options this tmux does not know, as an older one does not: in all the
+    /// app tells it they have a name that no tmux knows. Only for a tab on a
+    /// host that starts its server.
+    pub unknown_options: &'static [&'static str],
 }
 
 impl Setup {
@@ -178,6 +182,7 @@ impl Setup {
             earlier: None,
             rc: "",
             lang: Some("en_US.UTF-8"),
+            unknown_options: &[],
         }
     }
 
@@ -488,10 +493,16 @@ impl Lab {
             earlier,
             rc,
             lang,
+            unknown_options,
         } = setup;
         assert!(
             earlier.is_none() || (place == Place::Tmux && matches!(tab, Tab::Ssh)),
             "only a tab on a host, in tmux, can meet an earlier tab"
+        );
+        assert!(
+            unknown_options.is_empty()
+                || (place == Place::Tmux && matches!(tab, Tab::Ssh) && earlier.is_none()),
+            "only a tab on a host that starts its server tells tmux its options"
         );
         assert!(
             rc.is_empty() || rc.ends_with('\n'),
@@ -599,7 +610,7 @@ impl Lab {
                 env.push(("TMPPREFIX", root.join("zsh").display().to_string()));
                 let wrapper = match place {
                     Place::Direct => ssh_default_wrapper_command(),
-                    Place::Tmux => persistent_tab_command(),
+                    Place::Tmux => on_an_older_tmux(persistent_tab_command(), unknown_options),
                 };
                 // sshd hands the command to the user's login shell.
                 vec![program.clone(), "-c".to_owned(), wrapper]
@@ -1147,6 +1158,23 @@ fn persistent_tab_command() -> String {
     let (start, end) = tmux_conf_span(&command);
     let conf = lab_conf(&command[start..end]);
     format!("{}{conf}{}", &command[..start], &command[end..])
+}
+
+/// The command as a tmux gets it that does not know `options`. Such a tmux
+/// has no switch for the passthrough envelope either: it always takes it
+/// off, so the lab switches that on itself.
+fn on_an_older_tmux(command: String, options: &[&str]) -> String {
+    let mut command = command;
+    for option in options {
+        let unknown = command.replace(option, &format!("no-{option}"));
+        assert_ne!(unknown, command, "the command does not mention {option}");
+        command = unknown;
+    }
+    if options.contains(&"allow-passthrough") {
+        let (_, end) = tmux_conf_span(&command);
+        command.insert_str(end, "set -g allow-passthrough on\n");
+    }
+    command
 }
 
 /// The tmux configuration that command gives a new server.

@@ -1397,21 +1397,16 @@ fn server_option(lab: &Lab, name: &str) -> String {
         .map_or_else(|| "unknown".to_owned(), |value| value.trim().to_owned())
 }
 
-/// A new server makes two of its settings from jobs in the background: they
-/// land a moment after it starts. Give them that moment before looking at
-/// the server or typing at it.
-fn wait_for_server_jobs(lab: &Lab) {
-    lab.wait_until(PATIENCE, |lab| {
-        server_option(lab, "prefix") == "None" && server_option(lab, "extended-keys") == "on"
-    });
+/// A new server frees the prefix key from a job in the background: that lands
+/// a moment after it starts. Give it that moment before looking at the server
+/// or typing at it.
+fn wait_for_server_job(lab: &Lab) {
+    lab.wait_until(PATIENCE, |lab| server_option(lab, "prefix") == "None");
 }
 
-/// Whichever tab started the server, and whichever build, a tab this build
-/// opens leaves the server with one set of options, and takes nothing away
-/// from what is running on it: tmux stays out of sight, the marks arrive,
-/// the session is stamped, and the sessions that were there are still there.
-#[test]
-fn a_tab_leaves_every_server_with_the_same_options() {
+/// Every option of the lab's server that is not what a tab of this build
+/// leaves behind, but for those its tmux does not know.
+fn server_option_problems(lab: &Lab, unknown: &[&str]) -> Vec<String> {
     const OPTIONS: [(&str, &str); 15] = [
         ("status", "off"),
         ("allow-passthrough", "on"),
@@ -1429,6 +1424,35 @@ fn a_tab_leaves_every_server_with_the_same_options() {
         ("bell-action", "any"),
         ("silence-action", "none"),
     ];
+    wait_for_server_job(lab);
+    let overrides = server_option(lab, "terminal-overrides");
+    OPTIONS
+        .iter()
+        .filter(|(name, _)| !unknown.contains(name))
+        .map(|(name, value)| (*name, *value, server_option(lab, name)))
+        .chain([
+            (
+                "truecolor overrides",
+                "1",
+                overrides.matches(":Tc").count().to_string(),
+            ),
+            (
+                "inline overrides",
+                "1",
+                overrides.matches("smcup@").count().to_string(),
+            ),
+        ])
+        .filter(|(_, wanted, found)| found != wanted)
+        .map(|(name, wanted, found)| format!("{name} is {found}, not {wanted}"))
+        .collect()
+}
+
+/// Whichever tab started the server, and whichever build, a tab this build
+/// opens leaves the server with one set of options, and takes nothing away
+/// from what is running on it: tmux stays out of sight, the marks arrive,
+/// the session is stamped, and the sessions that were there are still there.
+#[test]
+fn a_tab_leaves_every_server_with_the_same_options() {
     let mut problems = Vec::new();
     for shell in Shell::ALL {
         for earlier in SERVERS {
@@ -1468,33 +1492,43 @@ fn a_tab_leaves_every_server_with_the_same_options() {
                 "{shell:?} {earlier:?}: tmux entered the alternate screen"
             );
 
-            wait_for_server_jobs(&lab);
-            let overrides = server_option(&lab, "terminal-overrides");
-            let found = OPTIONS
-                .iter()
-                .map(|(name, value)| (*name, *value, server_option(&lab, name)))
-                .chain([
-                    (
-                        "truecolor overrides",
-                        "1",
-                        overrides.matches(":Tc").count().to_string(),
-                    ),
-                    (
-                        "inline overrides",
-                        "1",
-                        overrides.matches("smcup@").count().to_string(),
-                    ),
-                ]);
-            for (name, wanted, found) in found {
-                if found != wanted {
-                    problems.push(format!(
-                        "{shell:?}, server before the tab {earlier:?}: {name} is {found}, not {wanted}"
-                    ));
-                }
-            }
+            problems.extend(
+                server_option_problems(&lab, &[]).iter().map(|problem| {
+                    format!("{shell:?}, server before the tab {earlier:?}: {problem}")
+                }),
+            );
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A tmux that does not know an option says so, and it says it in the tab:
+/// on a page of its own over the shell, which takes every key until the user
+/// closes it. `allow-passthrough` came with tmux 3.3 and `extended-keys` with
+/// 3.2, and distributions with an older one are in use.
+#[test]
+fn an_older_tmux_opens_the_tab_at_its_prompt() {
+    for shell in Shell::ALL {
+        for unknown_options in [
+            &["allow-passthrough"][..],
+            &["allow-passthrough", "extended-keys"][..],
+        ] {
+            let Some(mut lab) = Lab::open(Setup {
+                unknown_options,
+                ..Setup::ssh(shell, Place::Tmux)
+            }) else {
+                return;
+            };
+            assert_eq!(lab.pane("#{pane_in_mode}"), "0", "{shell:?}");
+            assert_eq!(lab.run_line("true").sequence(), "CDAB", "{shell:?}");
+            // Every other setting is there all the same.
+            assert_eq!(
+                server_option_problems(&lab, unknown_options),
+                Vec::<String>::new(),
+                "{shell:?} without {unknown_options:?}"
+            );
+        }
+    }
 }
 
 /// The hidden tmux must take no key from the program in the tab. With tmux's
@@ -1510,7 +1544,7 @@ fn ctrl_b_reaches_the_program() {
             };
             let windows = |lab: &Lab| lab.tmux(&["list-windows", "-a"]).lines().count();
             let windows_before = windows(&lab);
-            wait_for_server_jobs(&lab);
+            wait_for_server_job(&lab);
             if !program_reads(&mut lab, b"\x02c", "^Bc") {
                 problems.push(format!(
                     "{shell:?}, server before the tab {earlier:?}: Ctrl-b and c did not reach the program; windows on the server before {windows_before}, after {}",
@@ -1553,7 +1587,7 @@ fn where_tmux_keeps_its_prefix_ctrl_b_twice_reaches_the_program() {
         let Some(mut lab) = Lab::open(persistent_tab(shell, None)) else {
             return;
         };
-        wait_for_server_jobs(&lab);
+        wait_for_server_job(&lab);
         lab.tmux(&["set", "-g", "prefix", "C-b"]);
         lab.tmux(&or_else);
         let windows = |lab: &Lab| lab.tmux(&["list-windows", "-a"]).lines().count();
