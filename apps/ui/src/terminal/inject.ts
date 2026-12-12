@@ -13,6 +13,7 @@
 
 import { sendTerminalInput, suppressPtyUserInput } from "../lib/ipc";
 import { getInputLane } from "./inputLane";
+import { sanitizePtyText } from "./pure/ptyText";
 
 const encoder = new TextEncoder();
 
@@ -101,24 +102,13 @@ export function looksLikeDeviceReport(data: string): boolean {
 }
 
 /**
- * Keep only what a human would type into a shell: strip CSI/OSC/C0,
- * preserve newlines and ordinary printable text (incl. tabs).
+ * The text of a command as an insert writes it: line ends as LF, no escape
+ * sequence, no control character but TAB and LF, and every printable
+ * character as it was. `ls >config.txt` and `echo 1;2c` are commands,
+ * however much their ends look like a terminal's reply.
  */
 export function sanitizeShellPayload(text: string): string {
-  return stripDeviceReports(
-    text
-      .replace(/\r\n/g, "\n")
-      .replace(/\r/g, "\n")
-      // CSI + common private modes
-      .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
-      // OSC (BEL or ST terminated)
-      .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, "")
-      // Other ESC sequences
-      .replace(/\u001b[PX^_][^\u001b]*\u001b\\/g, "")
-      .replace(/\u001b./g, "")
-      // leftover C0 except TAB/LF
-      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ""),
-  );
+  return sanitizePtyText(text).text;
 }
 
 /**
