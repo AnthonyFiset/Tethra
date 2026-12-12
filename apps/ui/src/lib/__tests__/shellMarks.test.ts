@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { KEY, bytesOf, cut, latin1, same, slices, vectors } from "./markVectors";
+import { KEY, LONGEST_BODY, bytesOf, cut, latin1, same, slices, vectors } from "./markVectors";
 import {
   MAX_DATA_EVENT,
   MAX_MARK_BODY,
@@ -298,6 +298,10 @@ test("pure noise is handed on unchanged", () => {
 });
 
 test("the cap is the longest body that is read", () => {
+  // Both parsers are held to the file's number: a stream this long has no
+  // place in the file itself.
+  assert.equal(MAX_MARK_BODY, LONGEST_BODY);
+
   // The body is everything after the number: here `;D;` and a filler.
   const stream = (body: number) => ascii(`\x1b]133;D;${"x".repeat(body - ";D;".length)}\x07`);
   assert.deepEqual(events(new ShellMarkScanner().push(stream(MAX_MARK_BODY))), [commandEnd(null)]);
@@ -378,10 +382,11 @@ test("pumpOutput puts at most 64 KiB into one data event", () => {
   const before = new Uint8Array(2 * MAX_DATA_EVENT + 10).fill(0x61);
   const after = new Uint8Array(MAX_DATA_EVENT + 1).fill(0x62);
   const prompt = osc("133;A");
-  const shape = pumpOutput(concat(before, prompt, after), new ShellMarkScanner()).map((event) =>
-    event.kind === "data" ? atob(event.data).length : event,
-  );
-  assert.deepEqual(shape, [
+  const shapeOf = (chunk: Uint8Array) =>
+    pumpOutput(chunk, new ShellMarkScanner()).map((event) =>
+      event.kind === "data" ? atob(event.data).length : event,
+    );
+  assert.deepEqual(shapeOf(concat(before, prompt, after)), [
     MAX_DATA_EVENT,
     MAX_DATA_EVENT,
     10 + prompt.length,
@@ -389,6 +394,8 @@ test("pumpOutput puts at most 64 KiB into one data event", () => {
     MAX_DATA_EVENT,
     1,
   ]);
+  // A chunk that fills its events exactly is not followed by an empty one.
+  assert.deepEqual(shapeOf(before.subarray(0, 2 * MAX_DATA_EVENT)), [MAX_DATA_EVENT, MAX_DATA_EVENT]);
   // Bytes of every value survive the trip through base64.
   const every = Uint8Array.from({ length: 3 * 256 + 1 }, (_, index) => index % 256);
   const [only, ...rest] = pumpOutput(every, new ShellMarkScanner());

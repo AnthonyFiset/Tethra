@@ -41,6 +41,9 @@ reportWhole();
 /** The key of the keyed sessions of the file. */
 export const KEY: string = file.key;
 
+/** The most bytes of a string after its number that are read. */
+export const LONGEST_BODY: number = file.longest_body;
+
 export const bytesOf = (text: string) => Uint8Array.from(text, (character) => character.charCodeAt(0));
 
 /** One character per byte. */
