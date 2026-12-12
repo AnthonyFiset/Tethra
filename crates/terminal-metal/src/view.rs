@@ -45,7 +45,9 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use crate::clipboard::{Clipboard, ClipboardQueue, Osc52Policy, RefusalLimit};
-use crate::macos::{EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent};
+use crate::macos::{
+    EventSink, NativeTerminalAction, NativeTerminalConfig, NativeTerminalEvent, run_on_engine,
+};
 use crate::panic_guard::{FrameOutcome, RenderFaultGate, contained};
 use crate::paste::{PasteOutcome, PasteReason, is_oversized, sanitize_paste};
 use crate::renderer::MetalRenderer;
@@ -110,10 +112,10 @@ impl SessionShared {
     /// Sends replies to what a program asked the terminal for, in one
     /// message. Behind a read of the clipboard that is not answered yet they
     /// wait for its answer.
-    pub fn send_replies(&self, replies: Vec<Vec<u8>>) {
-        // The lock is kept: the main thread sends those that waited under it
-        // as well, so none of these overtakes them.
-        let mut queue = self.clipboard_queue.lock();
+    ///
+    /// `queue` is the session's own, locked by the caller: replies are only
+    /// sent under that lock, so that none overtakes those of another thread.
+    pub fn send_replies(&self, queue: &mut ClipboardQueue, replies: Vec<Vec<u8>>) {
         match queue.behind_last_read() {
             Some(waiting) => waiting.extend(replies),
             None => self.send_input(replies.concat()),
@@ -628,7 +630,7 @@ define_class!(
         #[unsafe(method(tethraMenuClear:))]
         fn menu_clear(&self, _sender: Option<&AnyObject>) {
             contained("tethraMenuClear:", (), || {
-                self.ivars().shared.engine.lock().clear_scrollback();
+                run_on_engine(&self.ivars().shared, TerminalEngine::clear_scrollback);
                 self.render_now();
             });
         }
@@ -905,7 +907,7 @@ impl TethraMetalTerminalView {
         }
         // A DEC 2026 frame whose time is up is drawn wherever the keyboard
         // is: the user may be looking on from another window.
-        let flushed = ivars.shared.engine.lock().flush_stale_sync();
+        let flushed = run_on_engine(&ivars.shared, TerminalEngine::flush_stale_sync);
         let blinks = ivars.shared.focused.load(Ordering::Relaxed)
             && ivars.shared.config.lock().cursor_blink
             && ivars.last_activity.get().elapsed() >= Duration::from_millis(530);

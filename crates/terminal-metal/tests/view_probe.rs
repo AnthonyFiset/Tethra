@@ -356,6 +356,12 @@ mod probe {
         /// The Input events since the last call, each as its bytes.
         fn take_input(&self) -> Vec<Vec<u8>> {
             pump();
+            self.take_input_so_far()
+        }
+
+        /// What was sent up to now. The main thread gets no chance to do what
+        /// it was asked to do later, or what it does every now and then.
+        fn take_input_so_far(&self) -> Vec<Vec<u8>> {
             std::mem::take(&mut *self.input.lock().unwrap())
         }
 
@@ -468,18 +474,25 @@ mod probe {
             }
         }
 
-        /// The view added to the window last: its frame as `[x, y, width,
-        /// height]` in the content view's coordinates, whose origin is the
-        /// bottom-left corner, and whether it is hidden.
-        fn newest_view(&self) -> Option<([f64; 4], bool)> {
+        /// The view added to the window last, or null.
+        fn last_view(&self) -> *mut AnyObject {
             unsafe {
                 let window = self.window as *mut AnyObject;
                 let content: *mut AnyObject = msg_send![window, contentView];
                 let subviews: *mut AnyObject = msg_send![content, subviews];
-                let view: *mut AnyObject = msg_send![subviews, lastObject];
-                if view.is_null() {
-                    return None;
-                }
+                msg_send![subviews, lastObject]
+            }
+        }
+
+        /// The view added to the window last: its frame as `[x, y, width,
+        /// height]` in the content view's coordinates, whose origin is the
+        /// bottom-left corner, and whether it is hidden.
+        fn newest_view(&self) -> Option<([f64; 4], bool)> {
+            let view = self.last_view();
+            if view.is_null() {
+                return None;
+            }
+            unsafe {
                 let frame: NSRect = msg_send![view, frame];
                 let hidden: bool = msg_send![view, isHidden];
                 Some((
@@ -1414,6 +1427,122 @@ mod probe {
                 messages == ["^[?6c^[0n^[1;3R^[?2004;2$y"],
                 format!("four questions in one piece of output: {messages:?}"),
             );
+
+            // A program asks inside a frame of synchronized output and does
+            // not close it: it waits for the reply. The frame's time is up
+            // soon, and its questions are answered then and not with the
+            // output that comes next.
+            let pane = rect(40.0, 40.0, 640.0, 480.0);
+            let attached = desk.manager.attach_to_window(id, self.window, pane, true);
+            desk.clipboard.set("secret");
+            desk.set_osc52("readWrite");
+            let _ = desk.take_input();
+            const ASKS: &[u8] = b"\x1b[?2026h\x1b[5n\x1b]52;c;?\x07\x1b[c";
+            desk.feed_off_main(id, ASKS, false);
+            let at_once = shown(&desk.take_input_so_far());
+            for _ in 0..20 {
+                pump();
+            }
+            let when_due = shown(&desk.take_input()).concat();
+            desk.feed_off_main(id, b"x", false);
+            let later = shown(&desk.take_input());
+            self.check(
+                "replies/open-frame",
+                attached.is_ok()
+                    && at_once.is_empty()
+                    && when_due == "^[0n^]52;c;c2VjcmV0\u{7}^[?6c"
+                    && later.is_empty(),
+                format!(
+                    "questions in a frame that stays open: answered at once {at_once:?}, a \
+                     second later {when_due:?}, with the next output {later:?}"
+                ),
+            );
+
+            // So are those in a frame that is cut short by a clear or a
+            // reset. The program copied something before it read the
+            // clipboard, and that is what it reads.
+            const COPIES_AND_ASKS: &[u8] =
+                b"\x1b[?2026h\x1b[5n\x1b]52;c;bWluZQ==\x07\x1b]52;c;?\x07\x1b[c";
+            let mut cut_short = Vec::new();
+            for way in ["clear", "reset", "the menu's clear"] {
+                desk.clipboard.set("secret");
+                desk.feed_off_main(id, COPIES_AND_ASKS, false);
+                match way {
+                    "clear" => desk.manager.clear(id),
+                    "reset" => desk.manager.reset(id),
+                    _ => self.menu_clear(),
+                }
+                let answered = shown(&desk.take_input_so_far()).concat();
+                desk.feed_off_main(id, b"x", false);
+                cut_short.push((way, answered, shown(&desk.take_input())));
+            }
+            self.check(
+                "replies/frame-cut-short",
+                cut_short.iter().all(|(_, answered, later)| {
+                    answered == "^[0n^]52;c;bWluZQ==\u{7}^[?6c" && later.is_empty()
+                }),
+                format!(
+                    "what cut the frame short, its answers, with the next output: {cut_short:?}"
+                ),
+            );
+
+            // A prompt cuts it short as well, but the program that asked is
+            // gone by then: a reply would be typed at the prompt.
+            desk.feed_off_main(id, b"\x1b[?2026h\x1b[5n\x1b[c\x1b]133;D;0\x07", true);
+            desk.feed_off_main(id, b"$ ", false);
+            let typed = shown(&desk.take_input());
+            let screen = desk.manager.recent_text(id, 200);
+            self.check(
+                "replies/frame-ended-by-a-prompt",
+                typed.is_empty() && screen.ends_with("$"),
+                format!("typed at the prompt: {typed:?}; the screen ends with {screen:?}"),
+            );
+
+            // The main thread lets go of frames while the output pump feeds
+            // more: every reply keeps its turn. The column of each cursor
+            // report tells which question it answers.
+            let column_of = |n: usize| n % 61 + 1;
+            let manager = Arc::clone(&desk.manager);
+            let feeding = Arc::new(AtomicBool::new(true));
+            let fed = Arc::clone(&feeding);
+            let pump_thread = std::thread::spawn(move || {
+                for n in 0..20_000usize {
+                    let asks = format!("\x1b[?2026h\x1b[{}G\x1b[6n", column_of(n));
+                    manager.feed_output(id, asks.as_bytes());
+                    if n % 2 == 0 {
+                        manager.feed_output(id, b"\x1b[?2026l");
+                    }
+                }
+                fed.store(false, Ordering::SeqCst);
+            });
+            while feeding.load(Ordering::SeqCst) {
+                desk.manager.clear(id);
+            }
+            pump_thread.join().expect("the feeding thread");
+            desk.manager.clear(id);
+            let columns: Vec<usize> = desk
+                .take_replies()
+                .iter()
+                .filter_map(|reply| {
+                    let text = String::from_utf8_lossy(reply);
+                    let column = text.strip_suffix('R')?.rsplit(';').next()?;
+                    column.parse().ok()
+                })
+                .collect();
+            let swapped = columns
+                .iter()
+                .enumerate()
+                .filter(|(n, column)| **column != column_of(*n))
+                .count();
+            self.check(
+                "replies/two-threads",
+                columns.len() == 20_000 && swapped == 0,
+                format!(
+                    "20000 questions, in frames that two threads let go of: {} replies, \
+                     {swapped} out of their turn",
+                    columns.len()
+                ),
+            );
             desk.manager.dispose_all();
             pump();
         }
@@ -1804,15 +1933,17 @@ mod probe {
 
         /// Chooses Paste in the context menu of the view added last.
         fn menu_paste(&self) {
-            unsafe {
-                let window = self.window as *mut AnyObject;
-                let content: *mut AnyObject = msg_send![window, contentView];
-                let subviews: *mut AnyObject = msg_send![content, subviews];
-                let view: *mut AnyObject = msg_send![subviews, lastObject];
-                if !view.is_null() {
-                    let nobody: *mut AnyObject = std::ptr::null_mut();
-                    let _: () = msg_send![view, tethraMenuPaste: nobody];
-                }
+            let (view, nobody) = (self.last_view(), std::ptr::null_mut::<AnyObject>());
+            if !view.is_null() {
+                let _: () = unsafe { msg_send![view, tethraMenuPaste: nobody] };
+            }
+        }
+
+        /// Chooses Clear there.
+        fn menu_clear(&self) {
+            let (view, nobody) = (self.last_view(), std::ptr::null_mut::<AnyObject>());
+            if !view.is_null() {
+                let _: () = unsafe { msg_send![view, tethraMenuClear: nobody] };
             }
         }
     }
