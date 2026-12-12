@@ -1613,14 +1613,21 @@ function Workspace({
     );
     if (opened.launch) {
       void launchProject(opened.sessionId, pane, opened.launch);
-    } else if (pane.gen === 1) {
-      // Probes stay off the critical path.
+    } else if (pane.gen === 1 && isFirstOfTab(pane.id)) {
+      // Probes stay off the critical path. A split is on a machine that has
+      // been asked already.
       void maybeShowToolsHint(
         opened.sessionId,
         pane.kind === "local" ? undefined : pane.hostId,
         [],
       );
     }
+  }
+
+  /** Whether the pane is the one its tab was opened with. */
+  function isFirstOfTab(paneId: string): boolean {
+    const tab = tabOfPane(store.getState(), paneId);
+    return Boolean(tab && tabPaneIds(tab)[0] === paneId);
   }
 
   /** Forgets what this window knows of a session: the pane is gone, or has another one. */
