@@ -22,6 +22,7 @@ import { cn } from "../lib/cn";
 import { attentionDotClass } from "../lib/sessionAttention";
 import { DEFAULT_TINT, tintInk } from "../lib/tagColors";
 import { Logo } from "./Logo";
+import { RailDrawer } from "./RailDrawer";
 import { Tooltip } from "./ui/Tooltip";
 
 export type RailNavId =
@@ -105,6 +106,11 @@ interface LeftRailProps {
    * plus new-session and Settings (Warp-style; toggled from the titlebar).
    */
   variant?: "nav" | "sessions";
+  /**
+   * In a narrow window the rail is a drawer over the content: as wide as the
+   * drawer, never collapsed, and gone once something in it was chosen.
+   */
+  drawer?: { open: boolean; onClose: () => void };
   collapsed: boolean;
   vaultStatus: VaultStatusDto;
   syncStatus?: SyncStatusDto | null;
@@ -141,8 +147,34 @@ function vaultStateLine(
   return { text: "unlocked", dotClass: "bg-success" };
 }
 
-export function LeftRail({
+export function LeftRail(props: LeftRailProps): React.JSX.Element {
+  const { drawer } = props;
+  if (!drawer) return <Rail {...props} />;
+  const thenClose =
+    <T extends unknown[]>(act: (...args: T) => void) =>
+    (...args: T) => {
+      act(...args);
+      drawer.onClose();
+    };
+  return (
+    <RailDrawer open={drawer.open} onClose={drawer.onClose}>
+      <Rail
+        {...props}
+        collapsed={false}
+        onNav={thenClose(props.onNav)}
+        onGoHome={thenClose(props.onGoHome)}
+        onOpenVault={thenClose(props.onOpenVault)}
+        onSettings={thenClose(props.onSettings)}
+        onOpenRunning={thenClose(props.onOpenRunning)}
+        onNewSession={props.onNewSession && thenClose(props.onNewSession)}
+      />
+    </RailDrawer>
+  );
+}
+
+function Rail({
   variant = "nav",
+  drawer,
   collapsed,
   vaultStatus,
   syncStatus,
@@ -165,7 +197,12 @@ export function LeftRail({
 
   if (variant === "sessions") {
     return (
-      <aside className="flex w-rail shrink-0 flex-col border-r border-elevated bg-rail px-2.5 py-3">
+      <aside
+        className={cn(
+          "flex flex-col border-r border-elevated bg-rail px-2.5 py-3",
+          drawer ? "min-h-0 flex-1" : "w-rail shrink-0",
+        )}
+      >
         <div className="flex shrink-0 items-center px-2.5 pb-1.5 text-[10px] font-semibold tracking-[0.09em] text-fg-subtle uppercase">
           Sessions
           <span className="flex-1" />
@@ -192,6 +229,7 @@ export function LeftRail({
                 <button
                   type="button"
                   aria-label={item.label}
+                  aria-current={isActive || undefined}
                   onClick={() => onOpenRunning(item)}
                   className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[12px]"
                 >
@@ -210,7 +248,7 @@ export function LeftRail({
                 </button>
                 <span
                   className={cn(
-                    "size-[7px] shrink-0 rounded-full group-hover:hidden",
+                    "size-[7px] shrink-0 rounded-full group-focus-within:hidden group-hover:hidden",
                     item.offline ? "bg-line-strong" : attentionDotClass(state),
                   )}
                 />
@@ -219,12 +257,12 @@ export function LeftRail({
                     type="button"
                     aria-label={`Close ${item.label}`}
                     onClick={() => onCloseSession(item.openSessionId!)}
-                    className="hidden size-4 shrink-0 cursor-pointer place-items-center rounded text-fg-subtle group-hover:grid hover:text-fg"
+                    className="hidden size-4 shrink-0 cursor-pointer place-items-center rounded text-fg-subtle group-focus-within:grid group-hover:grid hover:text-fg"
                   >
                     <X size={11} strokeWidth={2.5} />
                   </button>
                 ) : (
-                  <span className="hidden size-4 shrink-0 group-hover:block" />
+                  <span className="hidden size-4 shrink-0 group-focus-within:block group-hover:block" />
                 )}
               </div>
             );
@@ -260,8 +298,12 @@ export function LeftRail({
   return (
     <aside
       className={cn(
-        "flex shrink-0 flex-col border-r border-elevated bg-rail py-3 transition-[width] duration-150",
-        collapsed ? "w-rail-collapsed px-1.5" : "w-rail px-2.5",
+        "flex flex-col border-r border-elevated bg-rail py-3 transition-[width] duration-150",
+        drawer
+          ? "min-h-0 flex-1 px-2.5"
+          : collapsed
+            ? "w-rail-collapsed shrink-0 px-1.5"
+            : "w-rail shrink-0 px-2.5",
       )}
     >
       {collapsed ? (
@@ -332,6 +374,7 @@ export function LeftRail({
               key={item.id}
               type="button"
               aria-label={item.label}
+              aria-current={active ? "page" : undefined}
               onClick={() => onNav(item.id)}
               className={cn(
                 "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",

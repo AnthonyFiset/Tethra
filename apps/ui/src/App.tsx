@@ -436,6 +436,9 @@ function Workspace({
   const [railHidden, setRailHidden] = useState(
     () => localStorage.getItem("tethra.railHidden") === "1",
   );
+  /** The sidebar of a narrow window lies over the content, on request. */
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerFrom = useRef<HTMLElement | null>(null);
   /** Home filter: overview, hosts-only, or projects-only. */
   const [launcherSection, setLauncherSection] = useState<
     "all" | "hosts" | "projects"
@@ -578,7 +581,10 @@ function Workspace({
 
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 767px)");
-    const onChange = () => setNarrow(mq.matches);
+    const onChange = () => {
+      setNarrow(mq.matches);
+      setDrawerOpen(false);
+    };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
@@ -629,6 +635,7 @@ function Workspace({
       setPendingDelete(undefined);
       setPaletteOpen(false);
       setSettingsOpen(false);
+      setDrawerOpen(false);
     } else {
       void vaultSetIdleLockSecs(getIdleLockSecs()).catch(() => undefined);
       if (getLandingPref() === "workspace") {
@@ -821,6 +828,13 @@ function Workspace({
   }, []);
 
   function toggleRail(): void {
+    // What a narrow window shows for a moment is not the choice for a wide one.
+    if (narrow) {
+      const from = document.activeElement;
+      if (!drawerOpen) drawerFrom.current = from instanceof HTMLElement ? from : null;
+      setDrawerOpen(!drawerOpen);
+      return;
+    }
     // Warp-style: ⌘B / titlebar button fully shows or hides the sidebar.
     setRailHidden((value) => {
       localStorage.setItem("tethra.railHidden", value ? "0" : "1");
@@ -1207,7 +1221,7 @@ function Workspace({
     railNav !== "files";
 
   /** A dialog is in front of everything else. */
-  const dialogOpen =
+  const pageDialogOpen =
     paletteOpen ||
     settingsOpen ||
     aboutOpen ||
@@ -1217,6 +1231,26 @@ function Workspace({
     Boolean(pendingDelete) ||
     Boolean(pendingDeleteProject) ||
     importOpen;
+  const dialogOpen = drawerOpen || pageDialogOpen;
+
+  // A dialog that opens takes the drawer's place.
+  useEffect(() => {
+    if (pageDialogOpen) setDrawerOpen(false);
+  }, [pageDialogOpen]);
+
+  // When the drawer closes, the session on screen gets the keyboard; on the
+  // other pages it goes back to where it was before the drawer opened. A
+  // dialog that has just opened keeps it.
+  const drawerWasOpen = useRef(false);
+  useEffect(() => {
+    const closed = drawerWasOpen.current && !drawerOpen;
+    drawerWasOpen.current = drawerOpen;
+    if (!closed || pageDialogOpen || !status.unlocked) return;
+    const pane = appMode === "workspace" ? currentPane() : undefined;
+    if (pane && pane.kind !== "sftp") focusSessionInputAfterEvent(pane.sessionId);
+    else if (drawerFrom.current?.isConnected) drawerFrom.current.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawerOpen]);
 
   function handleMenuCommand(commandId: string): void {
     if (!status.unlocked && !worksWhileLocked(commandId)) return;
@@ -1502,6 +1536,7 @@ function Workspace({
     if (!pane) return;
     activatePane(paneId);
     enterWorkspace();
+    setDrawerOpen(false);
     if (pane.kind !== "sftp") focusTerminal(viewOf(pane).sessionId);
   }
 
@@ -2719,17 +2754,22 @@ function Workspace({
           setLauncherSection("all");
           goLauncher();
         }}
-        railHidden={railHidden}
+        railHidden={narrow ? !drawerOpen : railHidden}
         onToggleRail={toggleRail}
       />
 
       <UpdateBanner />
 
       <div className="flex min-h-0 flex-1">
-        {!railHidden && (
+        {(narrow || !railHidden) && (
           <LeftRail
             variant={inWorkspace ? "sessions" : "nav"}
             collapsed={inWorkspace ? false : railCollapsed}
+            drawer={
+              narrow
+                ? { open: drawerOpen, onClose: () => setDrawerOpen(false) }
+                : undefined
+            }
             vaultStatus={status}
             syncStatus={syncInfo}
             hostCount={hosts.length}

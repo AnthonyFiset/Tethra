@@ -147,15 +147,20 @@ export function TitleBar({
 
       <button
         type="button"
+        aria-label="Search hosts and commands"
         onClick={onOpenPalette}
         className={cn(
-          "relative z-10 flex h-[26px] w-full max-w-[300px] cursor-pointer items-center gap-2 rounded-md border border-line bg-surface px-2.5",
+          "relative z-10 flex h-[26px] w-full max-w-[300px] min-w-9 cursor-pointer items-center gap-2 rounded-md border border-line bg-surface px-2.5",
           "text-[12px] text-fg-subtle transition-colors hover:border-line-strong hover:bg-hover hover:text-fg-muted",
         )}
       >
-        <Search size={13} />
-        <span className="flex-1 truncate text-left">Search hosts and commands</span>
-        <kbd className="rounded border border-line px-1 py-px font-sans text-[10px] text-fg-subtle">
+        <Search size={13} className="shrink-0" />
+        <span className="flex-1 truncate text-left max-md:hidden">
+          Search hosts and commands
+        </span>
+        {/* Where there is no room for the sentence, its first word. */}
+        <span className="min-w-0 flex-1 truncate text-left md:hidden">Search</span>
+        <kbd className="max-sm:hidden rounded border border-line px-1 py-px font-sans text-[10px] text-fg-subtle">
           {mod}K
         </kbd>
       </button>

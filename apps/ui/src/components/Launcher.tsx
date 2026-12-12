@@ -208,11 +208,13 @@ export function Launcher({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {showHosts && (
-      <div className="shrink-0 px-7 pt-[22px]">
-        <form onSubmit={submitQuick} className="flex gap-2.5">
+      <div className="shrink-0 px-7 pt-[22px] max-md:px-4 max-md:pt-4">
+        <form onSubmit={submitQuick} className="flex gap-2.5 max-md:flex-wrap">
           <div
             className={cn(
               "flex h-[46px] min-w-0 flex-1 items-center gap-3 rounded-[11px] border border-line-strong bg-surface px-[18px]",
+              // A line of its own, with the buttons under it.
+              "max-md:basis-full",
               "shadow-[0_8px_24px] shadow-shade/55",
             )}
           >
@@ -224,13 +226,13 @@ export function Launcher({
               spellCheck={false}
               autoCapitalize="off"
               autoCorrect="off"
-              className="min-w-0 flex-1 border-0 bg-transparent font-mono text-[13px] text-fg-subtle outline-none placeholder:text-fg-subtle"
+              className="min-w-0 flex-1 border-0 bg-transparent font-mono text-[13px] text-ellipsis text-fg-subtle outline-none placeholder:text-fg-subtle"
             />
           </div>
           <button
             type="submit"
             disabled={!quick.trim()}
-            className="h-[46px] shrink-0 cursor-pointer rounded-[11px] bg-accent px-6 text-[13.5px] font-semibold text-on-accent transition-opacity hover:bg-accent-hover disabled:opacity-40"
+            className="h-[46px] shrink-0 cursor-pointer rounded-[11px] bg-accent px-6 max-md:h-9 max-md:flex-1 text-[13.5px] font-semibold text-on-accent transition-opacity hover:bg-accent-hover disabled:opacity-40"
           >
             Connect
           </button>
@@ -239,7 +241,7 @@ export function Launcher({
               type="button"
               onClick={onOpenLocal}
               title="Open a terminal on this machine"
-              className="flex h-[46px] shrink-0 cursor-pointer items-center gap-2 rounded-[11px] border border-line-strong bg-surface px-4 text-[13px] font-medium text-fg-muted transition-colors hover:border-fg-subtle hover:bg-hover hover:text-fg"
+              className="flex h-[46px] shrink-0 cursor-pointer items-center gap-2 rounded-[11px] border border-line-strong bg-surface px-4 max-md:h-9 max-md:flex-1 max-md:justify-center text-[13px] font-medium text-fg-muted transition-colors hover:border-fg-subtle hover:bg-hover hover:text-fg"
             >
               <TerminalSquare size={14} strokeWidth={2} />
               Local terminal
@@ -250,13 +252,13 @@ export function Launcher({
       )}
 
       {error && (
-        <div className="shrink-0 px-7 pt-3">
+        <div className="shrink-0 px-7 pt-3 max-md:px-4">
           <ErrorBanner>{error}</ErrorBanner>
         </div>
       )}
 
       {!emptyVault && showHosts && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 px-7 pt-4">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 px-7 pt-4 max-md:px-4">
           {activeTags.map((tag) => (
             <button
               key={tag}
@@ -280,8 +282,7 @@ export function Launcher({
                 {tag}
               </button>
             ))}
-          <span className="flex-1" />
-          <div ref={sortMenuRef} className="relative">
+          <div ref={sortMenuRef} className="relative ml-auto">
             <button
               type="button"
               aria-haspopup="menu"
@@ -328,7 +329,7 @@ export function Launcher({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col gap-[22px] overflow-y-auto px-7 pt-5 pb-6">
+      <div className="flex min-h-0 flex-1 flex-col gap-[22px] overflow-y-auto px-7 pt-5 pb-6 max-md:px-4">
         {emptyVault ? (
           <section className="rounded-panel border border-line-strong bg-elevated px-6 py-8">
             <h2 className="m-0 text-[15px] font-semibold text-fg">
@@ -681,7 +682,7 @@ function HostTile({
           ) : null}
         </div>
       </div>
-      <div className="absolute top-1/2 right-3 hidden -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 md:flex">
+      <div className="absolute top-1/2 right-3 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           <button
             type="button"
             title="Files"
@@ -781,7 +782,7 @@ function ProjectTile({
           ) : null}
         </div>
       </div>
-      <div className="absolute top-1/2 right-3 hidden -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 md:flex">
+      <div className="absolute top-1/2 right-3 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
         <button
           type="button"
           title="Edit"
