@@ -30,8 +30,10 @@ pub(crate) enum TerminalEvent {
         /// version. `null`: an older or foreign shell integration.
         integration: Option<TerminalIntegration>,
     },
-    /// OSC 7, percent-decoded. `verified`: the shell integration of this
-    /// session wrote it, not a program's output.
+    /// The working directory, percent-decoded. `verified`: it came in an OSC
+    /// 133 G that carried the session's key, and that mark's `branch` follows.
+    /// Otherwise it came in an OSC 7, which any program can send. None of
+    /// those is reported once a mark has carried the key.
     Cwd {
         host: String,
         path: String,

@@ -18,7 +18,7 @@
  * being buffered.
  *
  * - `133 ; A|B|C|D|G …`: prompt start, end of the prompt, command start,
- *   command end, git branch;
+ *   command end, git branch with the working directory;
  * - `7 ; file://host/path`: working directory;
  * - `7701 ; …`: a report from the shell's line editor.
  *
@@ -131,12 +131,12 @@ function isOurs(number: number | null): boolean {
  * reports are ignored. The first mark that carries the key makes the session
  * verified for good: from then on a mark without the key produces nothing.
  *
- * OSC 7 has no room for a key. A working directory is verified when the
- * session is verified and the string that follows it, with no byte between,
- * is a keyed `133;G`, which is how the hooks write the pair. A verified
- * session therefore reports a working directory once it knows what follows:
- * at the end of that string, or at the first byte that shows no such string
- * follows. Every other session reports it at once, unverified.
+ * OSC 7 has no room for a key, so it never counts as a mark that carries
+ * one: a session that is not verified reports it, as unverified, and a
+ * verified session does not. Where it stands says nothing about who sent it.
+ * One write to a terminal is not atomic, so the bytes of another program can
+ * land inside the hook's own write, directly in front of a keyed mark. The
+ * verified working directory is the `cwd=` field of a keyed `133;G`.
  */
 export class ShellMarkScanner {
   /**
@@ -165,8 +165,6 @@ export class ShellMarkScanner {
   /** The key's digits as bytes; `null` for a session without a key. */
   private readonly key: Uint8Array | null;
   private seenKey = false;
-  /** A working directory waiting to learn whether a keyed `133;G` follows. */
-  private heldCwd: { host: string; path: string } | null = null;
 
   /**
    * `key`: the key the session's shell was given, 32 lower-case hex digits.
@@ -195,7 +193,6 @@ export class ShellMarkScanner {
       const byte = data[i];
       switch (this.state) {
         case GROUND:
-          if (byte !== 0x1b) this.releaseCwd(i, out);
           // Plain output: nothing to do until the next byte that can start
           // a string.
           while (i < data.length && data[i] !== 0x1b && data[i] !== 0xc2) {
@@ -216,20 +213,17 @@ export class ShellMarkScanner {
         case ESCAPE:
           if (byte === 0x5d) {
             this.beginString();
+          } else if (byte === 0x18 || byte === 0x1a) {
+            this.state = GROUND;
+          } else if (byte <= 0x1f || byte === 0x7f) {
+            // A terminal executes or ignores these without leaving the
+            // escape sequence, and a second ESC starts it again: `]` can
+            // still follow.
+          } else if (byte === 0xc2) {
+            this.state = GROUND;
+            continue;
           } else {
-            this.releaseCwd(i, out);
-            if (byte === 0x18 || byte === 0x1a) {
-              this.state = GROUND;
-            } else if (byte <= 0x1f || byte === 0x7f) {
-              // A terminal executes or ignores these without leaving the
-              // escape sequence, and a second ESC starts it again: `]` can
-              // still follow.
-            } else if (byte === 0xc2) {
-              this.state = GROUND;
-              continue;
-            } else {
-              this.state = GROUND;
-            }
+            this.state = GROUND;
           }
           break;
         default:
@@ -260,10 +254,10 @@ export class ShellMarkScanner {
                 this.endString(i + 1, out);
                 this.state = GROUND;
               } else if (byte === 0x9d) {
-                this.abortString(i, out);
+                this.abortString();
                 this.beginString();
               } else {
-                this.abortString(i, out);
+                this.abortString();
               }
               i += 1;
               continue;
@@ -275,16 +269,16 @@ export class ShellMarkScanner {
           } else if (byte === 0x1b) {
             this.escape = true;
           } else if (byte === 0x18 || byte === 0x1a) {
-            this.abortString(i, out);
+            this.abortString();
           } else if (byte <= 0x1f) {
             // Every other C0 control is dropped and the string goes on.
           } else {
             this.c2 = byte === 0xc2;
             if (this.state === OSC_NUMBER) {
-              this.numberStep(byte, i, out);
+              this.numberStep(byte);
             } else if (this.state === OSC_BODY) {
               if (this.bodyLength >= MAX_MARK_BODY) {
-                this.skipString(i, out);
+                this.skipString();
               } else {
                 this.keep(byte);
               }
@@ -308,11 +302,11 @@ export class ShellMarkScanner {
    * One byte of the OSC number, or the byte that ends it. Decides as early
    * as possible whether the string is one of the three kinds.
    */
-  private numberStep(byte: number, at: number, out: IndexedMark[]): void {
+  private numberStep(byte: number): void {
     if (byte >= 0x30 && byte <= 0x39) {
       const number = (this.number ?? 0) * 10 + (byte - 0x30);
       if (number > LARGEST_NUMBER) {
-        this.skipString(at, out);
+        this.skipString();
       } else {
         this.number = number;
       }
@@ -320,7 +314,7 @@ export class ShellMarkScanner {
       this.keep(byte);
       this.state = OSC_BODY;
     } else {
-      this.skipString(at, out);
+      this.skipString();
     }
   }
 
@@ -336,15 +330,13 @@ export class ShellMarkScanner {
   }
 
   /** The rest of this string is of no interest. */
-  private skipString(at: number, out: IndexedMark[]): void {
-    this.releaseCwd(at, out);
+  private skipString(): void {
     this.forgetBody();
     this.state = OSC_SKIP;
   }
 
   /** The string was cut off and nothing of it counts. */
-  private abortString(at: number, out: IndexedMark[]): void {
-    this.releaseCwd(at, out);
+  private abortString(): void {
     this.forgetBody();
     this.state = GROUND;
   }
@@ -362,35 +354,21 @@ export class ShellMarkScanner {
   private endString(end: number, out: IndexedMark[]): void {
     const ours = this.state === OSC_BODY && isOurs(this.number);
     const body = this.body.subarray(0, this.bodyLength);
-    if (ours && this.strings) {
-      this.strings.push(`${this.number}${decodeLossy(body)}`);
-    }
-    if (!ours) {
-      this.releaseCwd(end, out);
-    } else if (this.number === CWD) {
-      // An earlier working directory was followed by this string, not by a
-      // branch mark.
-      this.releaseCwd(end, out);
-      const cwd = parseCwd(body);
-      if (cwd) {
-        this.heldCwd = cwd;
-        // Legacy treatment: there is nothing to wait for.
-        if (!this.seenKey) this.releaseCwd(end, out);
-      }
-    } else {
+    if (ours) {
+      this.strings?.push(`${this.number}${decodeLossy(body)}`);
       // The key is tested before anything else is read, so the check
-      // depends on no decoding.
-      const keyed = this.endsWithKey(body);
+      // depends on no decoding. OSC 7 has no key field: all of it is the
+      // directory.
+      const keyed = this.number !== CWD && this.endsWithKey(body);
       const fields = keyed
         ? body.subarray(0, body.length - KEY_FIELD_LENGTH)
         : body;
       if (keyed) this.seenKey = true;
-      const event =
-        keyed || !this.seenKey
-          ? parseMark(this.number === PROMPT, fields, keyed)
-          : null;
-      this.settleCwd(end, keyed && event?.kind === "branch", out);
-      if (event) out.push({ at: end, event });
+      if (keyed || !this.seenKey) {
+        for (const event of parseMark(this.number, fields, keyed)) {
+          if (event) out.push({ at: end, event });
+        }
+      }
     }
     this.forgetBody();
   }
@@ -409,21 +387,6 @@ export class ShellMarkScanner {
     }
     return difference === 0;
   }
-
-  /**
-   * Reports the waiting working directory as unverified: the byte at `at`
-   * shows that no keyed branch mark follows it.
-   */
-  private releaseCwd(at: number, out: IndexedMark[]): void {
-    this.settleCwd(at, false, out);
-  }
-
-  private settleCwd(at: number, verified: boolean, out: IndexedMark[]): void {
-    if (this.heldCwd === null) return;
-    const { host, path } = this.heldCwd;
-    this.heldCwd = null;
-    out.push({ at, event: { kind: "cwd", host, path, verified } });
-  }
 }
 
 function block(phase: TerminalBlockPhase): Extract<MarkEvent, { kind: "block" }> {
@@ -431,17 +394,26 @@ function block(phase: TerminalBlockPhase): Extract<MarkEvent, { kind: "block" }>
 }
 
 /**
- * `fields` is what follows the number, without the key. `prompt`: the string
- * is an OSC 133, otherwise it is a line report.
+ * The events of one string, in the order they are reported. `fields` is what
+ * follows the number, without the key.
  */
 function parseMark(
-  prompt: boolean,
+  number: number | null,
   fields: Uint8Array,
   keyed: boolean,
-): MarkEvent | null {
+): (MarkEvent | null)[] {
   const text = decodeLossy(fields[0] === 0x3b ? fields.subarray(1) : fields);
-  if (prompt) return parsePromptMark(text, keyed);
-  return keyed ? { kind: "lineReport", body: text } : null;
+  switch (number) {
+    case PROMPT:
+      return [
+        keyed ? parseBranchCwd(text) : null,
+        parsePromptMark(text, keyed),
+      ];
+    case CWD:
+      return [parseCwd(text, false)];
+    default:
+      return [keyed ? { kind: "lineReport", body: text } : null];
+  }
 }
 
 /**
@@ -521,16 +493,33 @@ function parsePromptMark(text: string, keyed: boolean): MarkEvent | null {
   }
 }
 
-/** `body` is what follows the `7` of an OSC 7 string. */
-function parseCwd(body: Uint8Array): { host: string; path: string } | null {
-  const text = decodeLossy(body);
-  if (!text.startsWith(";file://")) return null;
-  const rest = text.slice(";file://".length);
+/**
+ * The directory in the `cwd=` field of a keyed `133;G`. `text` is what
+ * follows `133;`, without the key.
+ *
+ * The first field is the branch, whatever it looks like. The hook sends the
+ * field once. A mark with two holds bytes the hook did not write, and nothing
+ * tells which of the two is the hook's, so it gives no directory.
+ */
+function parseBranchCwd(text: string): MarkEvent | null {
+  if (!text.startsWith("G;")) return null;
+  const fields = text.split(";").slice(2);
+  const urls = fields.filter((field) => field.startsWith("cwd="));
+  if (urls.length !== 1) return null;
+  return parseCwd(urls[0].slice("cwd=".length), true);
+}
+
+/** `file://host/path`, host and path percent-encoded. */
+function parseCwd(url: string, verified: boolean): MarkEvent | null {
+  if (!url.startsWith("file://")) return null;
+  const rest = url.slice("file://".length);
   const slash = rest.indexOf("/");
   if (slash < 0) return null;
   return {
+    kind: "cwd",
     host: percentDecode(rest.slice(0, slash)),
     path: percentDecode(rest.slice(slash)),
+    verified,
   };
 }
 
@@ -600,9 +589,7 @@ function hexValue(digit: number): number {
  * the first byte and end at the last: joined, they are `chunk`, for any
  * input and any chunking, by construction. Marks come in stream order, each
  * after every byte up to and including its terminator and before any byte
- * after it. The working directory of a verified session waits for what
- * follows it (see `ShellMarkScanner`): it comes where that became known,
- * before the mark of the string that follows it.
+ * after it.
  *
  * `scanner` holds the session's place in its stream: pass the same one for
  * every chunk of a session. Without one, `chunk` is read as the whole output
