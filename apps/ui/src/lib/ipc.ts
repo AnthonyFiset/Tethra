@@ -1,6 +1,6 @@
 import { getVersion, setTheme } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { listen as listenInPage, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen as listenInPage, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   WebviewWindow,
@@ -1183,20 +1183,34 @@ export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
   return invoke("mux_pane_state", { sessionId });
 }
 
+/** How a terminal comes to a tmux session that may have been there before it. */
+export interface KeptSessionOpts {
+  nativeEngine?: boolean;
+  nativeConfig?: NativeTerminalConfig;
+  /**
+   * For a terminal that has nothing yet: how many of the lines that the host
+   * keeps above the screen come first in its output, as text and colours.
+   */
+  historyRows?: number;
+  /** The client that this tab had there in an earlier run (`PaneStateDto.client`). It is ended. */
+  former?: string;
+}
+
 /**
- * Connects a terminal to its tmux session again after its connection was lost.
- * It keeps the id it had (`sessionId`), so everything that goes by the id
- * stays as it is. An answer with another id is possible as well: then nothing
- * of the old session is taken over, as with `openTerminal`.
+ * Connects a terminal to its tmux session again: after its connection was lost,
+ * after a relaunch, or because a kept session was opened. It keeps the id it had
+ * (`sessionId`), so everything that goes by the id stays as it is. An answer
+ * with another id is possible as well: then nothing of the old session is taken
+ * over, as with `openTerminal`.
  */
 export function reopenTerminal(
-  sessionId: string,
+  sessionId: string | undefined,
   hostId: string,
   size: { cols: number; rows: number },
   muxSession: string,
-  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+  opts?: KeptSessionOpts,
 ): Promise<OpenTerminalResultDto> {
-  return invoke<OpenTerminalResultDto>("open_terminal", {
+  return invoke<OpenTerminalResultDto>("open_kept_terminal", {
     hostId,
     cols: size.cols,
     rows: size.rows,
@@ -1204,8 +1218,54 @@ export function reopenTerminal(
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
     promptRow: getPromptRow(),
-    sessionId,
+    sessionId: sessionId ?? null,
+    historyRows: opts?.historyRows ?? 0,
+    former: opts?.former ?? null,
   });
+}
+
+export type OpenSessionDto = import("./generated/OpenSessionDto").OpenSessionDto;
+export type OpenSessionsDto = import("./generated/OpenSessionsDto").OpenSessionsDto;
+
+/**
+ * The shells, connections and file browsers that are open in the backend. A
+ * page that is loaded anew finds there what it had before.
+ */
+export function openSessions(): Promise<OpenSessionsDto> {
+  return invoke<OpenSessionsDto>("open_sessions");
+}
+
+/** This window shows these sessions now, and no others. */
+export function noteShownSessions(sessionIds: string[]): Promise<void> {
+  return invoke("note_shown_sessions", { sessionIds });
+}
+
+/**
+ * Has what runs in a terminal draw its screen again, by a change of size and
+ * back. Nothing is typed into it.
+ */
+export function redrawTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+  return invoke("redraw_terminal", { sessionId, cols, rows });
+}
+
+/**
+ * Puts a mark between the events of every terminal. All windows get it at the
+ * same place: what comes before it is the same in each of them.
+ */
+export function markTerminalEvents(mark: string): Promise<void> {
+  return emit("terminal-events-mark", mark);
+}
+
+export function onTerminalEventsMark(handler: (mark: string) => void): Promise<UnlistenFn> {
+  return listen<string>("terminal-events-mark", (event) => handler(event.payload));
+}
+
+/**
+ * Ends the other clients of the tmux session behind a terminal, on other
+ * computers and in other tabs. They say then that they are detached.
+ */
+export function endOtherClients(sessionId: string): Promise<void> {
+  return invoke("end_other_clients", { sessionId });
 }
 
 /**
@@ -1215,11 +1275,11 @@ export function reopenTerminal(
  * session. The answer names another session if the old id was not free yet.
  */
 export function attachTerminal(
-  sessionId: string,
+  sessionId: string | undefined,
   hostId: string,
   size: { cols: number; rows: number },
   muxSession: string,
-  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+  opts?: KeptSessionOpts,
 ): Promise<OpenTerminalResultDto> {
   return invoke<OpenTerminalResultDto>("attach_terminal", {
     hostId,
@@ -1228,7 +1288,9 @@ export function attachTerminal(
     muxSession,
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
-    sessionId,
+    sessionId: sessionId ?? null,
+    historyRows: opts?.historyRows ?? 0,
+    former: opts?.former ?? null,
   });
 }
 

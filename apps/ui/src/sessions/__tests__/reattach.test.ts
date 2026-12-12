@@ -33,6 +33,8 @@ const AT_PROMPT: Pane = {
   sessionCreated: 1796936561,
   bracketedPaste: false,
   shellMarks: true,
+  elsewhere: [],
+  client: null,
 };
 
 function pane(patch: Partial<Pane>): Pane {
@@ -397,7 +399,8 @@ test("opening or reattaching a terminal types nothing into it", () => {
         "doing: ask the host with seedAfterReattach instead",
     );
   }
-  assert.match(steps.showSession, /seedAfterReattach\(/, "a reattached terminal no longer asks its host");
+  assert.match(body("seedSoon"), /seedAfterReattach\(/);
+  assert.match(steps.showSession, /seedSoon\(/, "a reattached terminal no longer asks its host");
 });
 
 test("a reattached terminal is told about its output, its shell marks and its end", () => {

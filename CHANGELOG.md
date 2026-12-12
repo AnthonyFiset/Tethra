@@ -87,6 +87,8 @@
 - **Hosts with a tmux older than 3.3:** the first tab opened on a page with a tmux error, and what was typed went nowhere until that page was closed.
 - **A dead connection is noticed within seconds** after the computer wakes up or the network changes.
 - **A persistent tab stays as it was when its connection is lost:** after the computer slept or the network changed, its scrollback and every command in it were gone. The tab now goes on where it was, with a half-typed line and what still runs, and says when output may be missing; "Load missed output" shows it.
+- **A tab that comes back shows its history:** after a relaunch, on another computer or opened from the host's card, a persistent tab had one screen and nothing above it, though tmux keeps thousands of lines. They are above the screen now, in their colours, up to 5,000. Settings has fewer or none.
+- **The same session on another computer:** where its window has another size, tmux shows both what fits the smaller one, and lines of a long output do not reach the scrollback. The tab says so, and "Use it only here" ends the other ones. What Tethra itself has left on the host after a lost connection is ended when it connects again.
 - **On a host without tmux the old output stays on the screen** when the connection is made again, with a line that says that the shell below it is a new one.
 - **Ending a tmux session cannot end another one** whose name begins the same.
 - **One host out of reach no longer silences the others:** sessions on every other host can ask for attention again, and an agent that began to wait while the computer slept is reported after it wakes up.
@@ -102,6 +104,9 @@
 - **A tab says what became of its session:** a connection that fails keeps its tab and says what went wrong and what helps, with "Try again" and "Edit host". One that is lost is tried again after 1, 2, 5, 10, 20 and 30 seconds, with a countdown and "Connect now", and what was on the screen stays readable meanwhile. A persistent session that was detached can be reattached or ended.
 - **Two new hosts at once:** the question about an unknown host key waits for the one before it and names its host. The second one used to take the place of the first while it was being read.
 - **Cmd+W closes one tab,** and none behind an open dialog.
+- **The tabs come back as they were:** after a relaunch a split was two tabs in a list. Order, splits, zoom, the tab in front and the directories of local tabs are restored, for every window. No command and no output is stored for it. "Open the last tabs again" in Settings switches it off.
+- **A page that loads anew keeps its sessions:** when macOS ended the page's process for want of memory, the shells and connections went on with nobody to see or close them, and each tab opened a second one. The tabs take back what is still there.
+- **A tab moved to a new window keeps its output,** and cannot get lost when the window is slow to open. Closing that window brings its tabs back to the main one.
 - **Nothing happens to a terminal you cannot see:** with the overview or a dialog in front, Cmd+V pasted into the tab behind it, and "Clear" and "Re-run last command" acted on it.
 - **A closed tab can be taken back:** Shift+Cmd+T, or "Reopen" in the notice, brings it back for ten seconds, with the same shell, place and scrollback. New Local Tab, which had that key, is now Shift+Cmd+N.
 - **Closing a tab asks when something runs in it.** On a host with tmux the program can go on without the tab, and the host's card lists what is kept there, to come back to or to end. A shell at its prompt is ended with its tab: it used to stay on the host for good. Settings can answer the question once for all.

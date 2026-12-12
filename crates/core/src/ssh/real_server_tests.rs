@@ -26,7 +26,8 @@ use uuid::Uuid;
 use super::session_end_tests::{LIMIT, end_of, exited};
 use super::test_server::listen;
 use super::{
-    HostStore, InMemoryHostStore, ProbeAnswer, PtyOpenResult, SessionManager, StaticAuthProvider,
+    HostStore, InMemoryHostStore, KeptHistory, MuxClient, ProbeAnswer, PtyOpenResult,
+    SessionManager, StaticAuthProvider,
 };
 use crate::model::{Host, PtySize};
 
@@ -461,7 +462,7 @@ async fn a_shell_goes_on_behind_the_lock() {
     let size = PtySize::new(80, 24);
     let refused = manager.open_pty_named(*host_id, size, Some(name)).await;
     assert!(matches!(refused, Err(crate::Error::VaultLocked)));
-    let refused = manager.attach_pty(*host_id, size, name).await;
+    let refused = manager.attach_pty(*host_id, size, name, None).await;
     assert!(matches!(refused, Err(crate::Error::VaultLocked)));
 
     manager.set_locked(false);
@@ -487,7 +488,7 @@ async fn a_session_that_a_project_has_made_is_attached_to_and_left_alone() {
         manager.has_session(*host_id, name, limit).await.unwrap(),
         Some(false)
     );
-    let nothing = manager.attach_pty(*host_id, size, name).await;
+    let nothing = manager.attach_pty(*host_id, size, name, None).await;
     let nothing = nothing.expect("the host runs the command");
     let end = nothing.end.await.expect("an end");
     assert!(
@@ -521,7 +522,10 @@ async fn a_session_that_a_project_has_made_is_attached_to_and_left_alone() {
     let part = manager.has_session(*host_id, "tethra-0190", limit).await;
     assert_eq!(part.unwrap(), Some(false));
     for _ in 0..2 {
-        let mut pty = manager.attach_pty(*host_id, size, name).await.unwrap();
+        let mut pty = manager
+            .attach_pty(*host_id, size, name, None)
+            .await
+            .unwrap();
         let mut seen = String::new();
         while !seen.contains("agent-is-here") {
             let more = tokio::time::timeout(LIMIT, pty.output.recv()).await;
@@ -535,6 +539,178 @@ async fn a_session_that_a_project_has_made_is_attached_to_and_left_alone() {
     let mut pty = pty.expect("open it as a host tab");
     type_line(&mut pty, "echo up-$((1+1))", "up-2").await;
     assert_ne!(server.tmux(&pane), before, "a host tab ends such a session");
+}
+
+/// Reads a terminal until it has printed nothing for a while.
+async fn until_quiet(pty: &mut PtyOpenResult, quiet: Duration) -> Vec<u8> {
+    let mut seen = Vec::new();
+    while let Ok(Some(more)) = tokio::time::timeout(quiet, pty.output.recv()).await {
+        seen.extend_from_slice(&more);
+    }
+    seen
+}
+
+/// A tab that has nothing yet gets the lines above the screen, also while the
+/// program goes on to print: every line once and in order.
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_terminal_that_comes_to_a_session_gets_its_history() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    let (manager, host_id) = &client;
+    let (size, quiet) = (PtySize::new(80, 24), Duration::from_millis(600));
+    let wait = "while [ ! -e go ]; do sleep 0.01; done";
+    let script = format!(
+        "i=0; while [ $i -lt 400 ]; do i=$((i+1)); printf 'line %d \\033[31mred\\033[0m \\302\\2359;bad\\302\\234\\n' $i; done; {wait}; \
+         while [ $i -lt 1500 ]; do i=$((i+1)); echo line $i; [ $((i%20)) = 0 ] && sleep 0.005; done; exec sleep 600"
+    );
+    let folder = server.folder.path().join("home");
+    let made = server.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "kept",
+        "-c",
+        folder.to_str().unwrap(),
+        "--",
+        "sh",
+        "-c",
+        &script,
+    ]);
+    assert!(made.0, "{made:?}");
+    // As every tab of the app has it: the lines reach the scrollback.
+    let scrolls = ",*:smcup@:rmcup@:indn@";
+    server.tmux(&["set", "-g", "status", "off"]);
+    server.tmux(&["set", "-ga", "terminal-overrides", scrolls]);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    for (nth, busy) in [false, true, true].into_iter().enumerate() {
+        let mut pty = manager
+            .attach_pty(*host_id, size, "kept", None)
+            .await
+            .unwrap();
+        if busy {
+            std::fs::write(folder.join("go"), "").expect("let it print");
+        }
+        let side = pty.handle.side_exec();
+        let history = KeptHistory::ask(side, "kept", 5000);
+        pty.output = history.put_into(size, pty.output).await;
+        let seen = until_quiet(&mut pty, quiet).await;
+        if let Some(folder) = std::env::var_os("TETHRA_TEST_KEEP") {
+            let name = format!("history-{nth}.bin");
+            std::fs::write(Path::new(&folder).join(name), &seen).expect("keep it");
+        }
+        assert_eq!(
+            server
+                .tmux(&["display", "-p", "-t", "=kept:", "#{session_attached}"])
+                .1,
+            "1"
+        );
+        let seen = String::from_utf8(seen).expect("text");
+        // Behind this comes the screen, as tmux draws it.
+        let history = &seen[..seen.rfind("\x1b8").expect("a history")];
+        assert!(!history.contains(['\u{9c}', '\u{9d}']), "{history:?}");
+        assert!(seen.contains("\x1b[0;31mred\x1b[0m"), "no colour");
+        let last = seen.rfind("\x1b[3J").unwrap_or(0);
+        let numbers: Vec<u32> = seen[last..]
+            .split("line ")
+            .skip(1)
+            .filter_map(|text| {
+                text.split(|c: char| !c.is_ascii_digit())
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        // Each time the whole screen is drawn its rows come once more.
+        let mut reached = 0;
+        for number in &numbers {
+            assert!(*number <= reached + 1, "{number} after {reached}");
+            reached = reached.max(*number);
+        }
+        assert_eq!(numbers[0], 1);
+        let all = if busy { 1500 } else { 400 };
+        assert_eq!(reached, all);
+        pty.handle.close().await.expect("close");
+    }
+}
+
+/// The client that a connection leaves behind is ended by the tab that comes
+/// back, and by nobody who has not had it.
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_tab_ends_the_client_that_it_has_left_behind_and_no_other() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    let (manager, host_id) = &client;
+    let (size, quiet) = (PtySize::new(80, 24), Duration::from_millis(400));
+    let count = || {
+        let (_, all) = server.tmux(&["list-clients", "-t", "=one", "-F", "#{client_tty}"]);
+        all.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let mut left = server.shell(&client, Some("one")).await;
+    let former = left
+        .handle
+        .client()
+        .expect("the host says which client it is");
+    let first = count();
+    // Another computer is another connection.
+    let other = server.client().await;
+    let mut elsewhere = server.shell(&other, Some("one")).await;
+    assert_eq!(count().len(), 2);
+
+    // The wrong process, and the right one of another connection.
+    for wrong in [
+        MuxClient {
+            process: former.process + 1,
+            ..former
+        },
+        MuxClient {
+            parent: former.parent + 1,
+            ..former
+        },
+    ] {
+        let mut pty = manager
+            .open_pty_again(*host_id, size, "one", false, Some(wrong))
+            .await
+            .unwrap();
+        until_quiet(&mut pty, quiet).await;
+        assert_eq!(count().len(), 3, "{wrong:?} is nobody's");
+        pty.handle.close().await.expect("close");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut back = manager
+        .open_pty_again(*host_id, size, "one", false, Some(former))
+        .await
+        .unwrap();
+    let seen = until_quiet(&mut back, quiet).await;
+    let text = String::from_utf8_lossy(&seen);
+    assert!(!text.contains("7701;tethra-client"), "{text:?}");
+    assert_eq!(count().len(), 2);
+    assert!(!count().contains(&first[0]), "{:?}", count());
+    let end = end_of(&mut left).await;
+    assert!(
+        matches!(
+            end,
+            PtyEnd::Exited {
+                mux_alive: Some(true),
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+
+    // And all the others go when the user says so.
+    let me = back.handle.client().expect("a client");
+    let said = back
+        .handle
+        .exec(&me.end_others_command("one"), LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&said.stdout), "ended\n");
+    assert_eq!(count().len(), 1);
+    end_of(&mut elsewhere).await;
+    type_line(&mut back, "echo up-$((2+2))", "up-4").await;
 }
 
 /// The server passes on to a program all that was typed before it hangs up on
@@ -618,6 +794,36 @@ async fn a_shell_behind_a_real_server_proves_what_it_says() {
         assert_eq!(cwd, ("/".to_owned(), true));
         if name.is_some() {
             kept = Some(secret);
+        }
+        pty.handle.close().await.expect("close");
+    }
+}
+
+/// A page that is loaded anew has nothing of what a terminal shows. The same
+/// connection goes on, and what runs at its end draws again when its size
+/// changes and changes back.
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_terminal_on_a_host_draws_again_when_its_size_changes_and_back() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    for name in [None, Some("redraw")] {
+        let mut pty = server.shell(&client, name).await;
+        let quiet = Duration::from_millis(600);
+        until_quiet(&mut pty, quiet).await;
+        let full_screen =
+            "sh -c \"trap 'printf DRAWN-%d 2' WINCH; while :; do sleep 0.05; done\"\n";
+        for (line, drawn) in [("", "ready> "), (full_screen, "DRAWN-2")] {
+            pty.handle.write(line.as_bytes()).await.expect("type");
+            until_quiet(&mut pty, quiet).await;
+            for rows in [23, 24] {
+                let size = PtySize::new(80, rows);
+                pty.handle.resize(size).await.expect("a new size");
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            let again = until_quiet(&mut pty, quiet).await;
+            let again = String::from_utf8_lossy(&again);
+            assert!(again.contains(drawn), "{name:?} {line:?} drew {again:?}");
         }
         pty.handle.close().await.expect("close");
     }

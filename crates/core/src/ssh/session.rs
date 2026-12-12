@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::future::poll_fn;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,7 @@ use super::handler::ClientHandler;
 use super::links::{
     ANSWER_LIMIT, Door, Link, Links, Tried, UnlockedTime, VaultLock, client_config, dial,
 };
+use super::mux_client::{ClientInOutput, MuxClient, TELL_CLIENT};
 use super::sftp::SftpSession;
 use crate::model::{AuthMaterial, Host, KnownHostKey, PtySize, SecretBytes, SecretString};
 use crate::terminal::{SessionSecret, fill_mark_key};
@@ -214,9 +215,16 @@ pub struct PtyExec {
     /// Weak: a clone of the sender would keep the PTY's command queue open
     /// after its handle is dropped, and the PTY would never be closed.
     pty: mpsc::WeakSender<PtyCommand>,
+    client: Arc<OnceLock<MuxClient>>,
 }
 
 impl PtyExec {
+    /// The tmux client at the host that the terminal is, or was. The host says it
+    /// before anything else; until then, and without tmux, there is none.
+    pub fn client(&self) -> Option<MuxClient> {
+        self.client.get().copied()
+    }
+
     /// Run `command` without a terminal and collect what it prints. Gives up
     /// after `limit`, and before that on a command that has printed more than
     /// 16 MB. Only the channel this call opened is ever closed; the PTY and the
@@ -330,6 +338,11 @@ impl PtyHandle {
         self.mux_session.as_deref()
     }
 
+    /// See [`PtyExec::client`].
+    pub fn client(&self) -> Option<MuxClient> {
+        self.side.client()
+    }
+
     /// Something that runs commands beside this PTY and can be used after a
     /// borrow of the handle has ended. See [`PtyExec`].
     pub fn side_exec(&self) -> PtyExec {
@@ -405,9 +418,18 @@ impl Clock {
 
 /// The command that attaches to a tmux session and leaves it as it is. `-u`:
 /// the app's terminal is UTF-8 whatever locale the host has.
-fn attach_command(name: &str) -> String {
+fn attach_command(name: &str, former: Option<MuxClient>) -> String {
     let script = format!("{PATH_PRELUDE}exec tmux -u -L tethra attach-session -t '={name}'\n");
-    crate::terminal::stage0_encode(&script)
+    in_tmux(name, former, &script)
+}
+
+/// The command for a tab in the tmux session `name`: `script`, after it has told
+/// which client this is and has ended the `former` one.
+fn in_tmux(name: &str, former: Option<MuxClient>, script: &str) -> String {
+    let ends = former.map_or_else(String::new, |former| {
+        format!("{PATH_PRELUDE}{}", former.end_script(name))
+    });
+    crate::terminal::stage0_encode(&format!("{TELL_CLIENT}{ends}{script}"))
 }
 
 /// What a terminal on a host is opened for.
@@ -415,19 +437,21 @@ fn attach_command(name: &str) -> String {
 enum Opens<'a> {
     /// A shell, inside the tmux session of this name where the host has tmux.
     /// `prompt_row`: whether it leaves an empty row in front of its prompts.
+    /// `former`: the client that this tab had there before, see [`MuxClient`].
     Shell {
         mux_session: Option<&'a str>,
         prompt_row: bool,
+        former: Option<MuxClient>,
     },
     /// A tmux session that is there, as it is.
-    Session(&'a str),
+    Session(&'a str, Option<MuxClient>),
 }
 
 impl<'a> Opens<'a> {
     fn mux_session(self) -> Option<&'a str> {
         match self {
             Self::Shell { mux_session, .. } => mux_session,
-            Self::Session(name) => Some(name),
+            Self::Session(name, _) => Some(name),
         }
     }
 }
@@ -533,6 +557,26 @@ impl SessionManager {
         let opens = Opens::Shell {
             mux_session,
             prompt_row,
+            former: None,
+        };
+        let open = self.open_unlocked(host_id, size, opens);
+        self.links.vault.unless_set(open).await
+    }
+
+    /// [`open_pty_spaced`](Self::open_pty_spaced) for a tab that had the session
+    /// before. Its `former` client is ended first, if the host still has it.
+    pub async fn open_pty_again(
+        &self,
+        host_id: Uuid,
+        size: PtySize,
+        mux_session: &str,
+        prompt_row: bool,
+        former: Option<MuxClient>,
+    ) -> Result<PtyOpenResult> {
+        let opens = Opens::Shell {
+            mux_session: Some(mux_session),
+            prompt_row,
+            former,
         };
         let open = self.open_unlocked(host_id, size, opens);
         self.links.vault.unless_set(open).await
@@ -541,14 +585,16 @@ impl SessionManager {
     /// Open a PTY on a tmux session that is there, whoever made it, and do
     /// nothing to it. Where there is none the PTY ends at once:
     /// [`open_pty_named`](Self::open_pty_named) would start a shell in its
-    /// place, and replace a session that another kind of tab has made.
+    /// place, and replace a session that another kind of tab has made. The
+    /// `former` client of the same tab is ended first.
     pub async fn attach_pty(
         &self,
         host_id: Uuid,
         size: PtySize,
         mux_session: &str,
+        former: Option<MuxClient>,
     ) -> Result<PtyOpenResult> {
-        let open = self.open_unlocked(host_id, size, Opens::Session(mux_session));
+        let open = self.open_unlocked(host_id, size, Opens::Session(mux_session, former));
         self.links.vault.unless_set(open).await
     }
 
@@ -684,13 +730,20 @@ impl SessionManager {
 
         let mut secret = None;
         match opens {
-            Opens::Session(name) => channel.exec(true, attach_command(name)).await?,
+            Opens::Session(name, former) => {
+                let cmd = attach_command(name, former);
+                channel.exec(true, cmd.as_str()).await?;
+            }
             Opens::Shell {
                 mux_session,
                 prompt_row,
+                former,
             } if integrate => {
                 let wrapper = match mux_session {
-                    Some(name) => crate::terminal::ssh_persistent_wrapper_command(name),
+                    Some(name) => {
+                        let script = crate::terminal::ssh_persistent_wrapper_script(name);
+                        in_tmux(name, former, &script)
+                    }
                     None => crate::terminal::ssh_default_wrapper_command(),
                 };
                 let wrapper = crate::terminal::with_prompt_row(&wrapper, prompt_row);
@@ -700,9 +753,11 @@ impl SessionManager {
             }
             Opens::Shell {
                 mux_session: Some(name),
+                former,
                 ..
             } => {
-                let cmd = crate::terminal::ssh_persistent_plain_command(name);
+                let script = crate::terminal::ssh_persistent_plain_script(name);
+                let cmd = in_tmux(name, former, &script);
                 channel.exec(true, cmd.as_str()).await?;
             }
             Opens::Shell {
@@ -716,21 +771,24 @@ impl SessionManager {
         let (out_tx, out_rx) = mpsc::channel::<Bytes>(256);
         let (end_tx, end_rx) = oneshot::channel();
         let behind = Arc::new(AtomicBool::new(false));
+        let client = Arc::new(OnceLock::new());
         let side = PtyExec {
             host_id,
             gate: Arc::clone(&self.gate),
             vault: self.links.vault.clone(),
             link: Arc::downgrade(&link),
             pty: cmd_tx.downgrade(),
+            client: Arc::clone(&client),
         };
 
         let gate = Arc::clone(&self.gate);
         let links = Arc::clone(&self.links);
         let app_is_behind = Arc::clone(&behind);
         let mux_name = mux_session.map(str::to_owned);
+        let told = mux_name.is_some().then(|| Arc::clone(&client));
         let reader = tokio::spawn(async move {
             let (seen, rest) =
-                run_pty_loop(channel, cmd_rx, &mut stop_rx, out_tx, &app_is_behind).await;
+                run_pty_loop(channel, cmd_rx, &mut stop_rx, out_tx, &app_is_behind, told).await;
             let end = tokio::select! {
                 biased;
                 // The app closes the terminal while the host is being asked:
@@ -1388,8 +1446,10 @@ async fn run_pty_loop(
     stop: &mut mpsc::Receiver<Stop>,
     output: mpsc::Sender<Bytes>,
     behind: &AtomicBool,
+    client: Option<Arc<OnceLock<MuxClient>>>,
 ) -> (ChannelEnd, ChannelReadHalf) {
     let (mut incoming, outgoing) = channel.split();
+    let mut reads = ClientInOutput::new(client.is_some());
     let mut end = ChannelEnd::default();
     {
         let mut input = pin!(send_input(&outgoing, cmds));
@@ -1421,14 +1481,23 @@ async fn run_pty_loop(
                 message = incoming.wait(), if waiting.is_none() => match message {
                     Some(
                         ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. },
-                    ) => match output.try_send(data) {
-                        Ok(()) => {}
-                        Err(TrySendError::Full(data)) => waiting = Some(data),
-                        Err(TrySendError::Closed(_)) => {
-                            end.stopped = true;
-                            break;
+                    ) => {
+                        let (data, told) = reads.take(data);
+                        if let (Some(client), Some(told)) = (&client, told) {
+                            let _ = client.set(told);
                         }
-                    },
+                        if data.is_empty() {
+                            continue;
+                        }
+                        match output.try_send(data) {
+                            Ok(()) => {}
+                            Err(TrySendError::Full(data)) => waiting = Some(data),
+                            Err(TrySendError::Closed(_)) => {
+                                end.stopped = true;
+                                break;
+                            }
+                        }
+                    }
                     Some(ChannelMsg::Eof) => break,
                     Some(message) => {
                         end.note(&message);
@@ -1447,6 +1516,10 @@ async fn run_pty_loop(
             let input = (!all_sent).then_some(input);
             end.dead = !close_channel(&outgoing, input, &mut incoming).await;
         }
+    }
+    let held = reads.rest();
+    if !held.is_empty() {
+        let _ = output.try_send(held);
     }
     // The command queue went with the input: a write to the handle fails from
     // here on. The app sees the end of the output now, and the reason later.

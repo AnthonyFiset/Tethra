@@ -28,6 +28,7 @@ const WITH_CODE: ReadonlyArray<readonly [keyof TerminalCaps, string]> = [
   ["linkOpen", "terminal.links"],
   ["closeTabOnExit", "terminal.closeTabOnExit"],
   ["closeRunning", "terminal.closeRunning"],
+  ["restoreHistoryRows", "terminal.history"],
   ["screenReaderMode", "terminal.screenReader"],
   ["bell", "terminal.bell"],
 ];
@@ -87,7 +88,7 @@ test("every row has an address in its own section, and no two rows share one", a
 });
 
 test("the rows Settings shows, by address", async () => {
-  assert.deepEqual(await rowsOf("general"), ["general.landing", "general.updates"]);
+  assert.deepEqual(await rowsOf("general"), ["general.landing", "general.restoreTabs", "general.updates"]);
   assert.deepEqual(await rowsOf("appearance"), [
     "appearance.mode",
     "appearance.theme",

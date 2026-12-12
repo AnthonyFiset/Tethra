@@ -1081,6 +1081,7 @@ export function resetTerminalPrefs(): void {
   resetPref("linkOpen");
   resetPref("closeTabOnExit");
   resetPref("closeRunning");
+  resetPref("restoreHistoryRows");
   resetPref("blockStickyHeader");
   resetPref("inputSuggestions");
   resetPref("inputCompletionMenu");

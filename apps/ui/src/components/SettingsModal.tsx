@@ -34,12 +34,14 @@ import {
   getTerminalCursorStyle,
   getTerminalLigatures,
   getTerminalScrollback,
+  resetPref,
   resetTerminalPrefs,
   setChromeOpacity,
   setDefaultShell,
   setLandingPref,
   setLoginShell,
   setMaterialPref,
+  setPref,
   setTerminalBlocksUi,
   setTerminalCopyOnSelect,
   setTerminalCursorBlink,
@@ -108,7 +110,7 @@ const SECTIONS: Array<{
     id: "general",
     label: "General",
     icon: <Settings2 size={14} />,
-    keywords: "startup landing updates vault sync assist agents identities",
+    keywords: "startup landing restore tabs updates vault sync assist agents identities",
   },
   {
     id: "appearance",
@@ -120,7 +122,7 @@ const SECTIONS: Array<{
     id: "terminal",
     label: "Terminal",
     icon: <TerminalSquare size={14} />,
-    keywords: "font family size weight line height ligature cursor scrollback copy paste clipboard links option alt meta key close tab exit",
+    keywords: "font family size weight line height ligature cursor scrollback copy paste clipboard links option alt meta key close tab exit history",
   },
   {
     id: "shell",
@@ -468,6 +470,14 @@ function GeneralSection({
           <option value="workspace">Last workspace</option>
         </select>
       </PrefRow>
+      {TERMINAL_CAPS.restoreWorkspace && (
+        <FlagRow
+          row="general.restoreTabs"
+          title="Open the last tabs again"
+          detail="With their order and splits, when Tethra starts. A tab on a host with tmux goes on with what ran in it. A local one gets a new shell in the directory it was in."
+          pref="restoreWorkspace"
+        />
+      )}
       <PrefRow
         row="general.updates"
         title="Check for updates"
@@ -667,6 +677,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
     getTerminalCursorStyle(),
   );
   const [scrollback, setScrollback] = useState(() => getTerminalScrollback());
+  const historyRows = usePref("restoreHistoryRows");
   const [copyOnSelect, setCopyOnSelect] = useState(() =>
     getTerminalCopyOnSelect(),
   );
@@ -935,6 +946,26 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           pref="closeRunning"
           labels={{ ask: "Ask", detach: "Keep it running", end: "End it" }}
         />
+      )}
+      {TERMINAL_CAPS.restoreHistoryRows && (
+        <PrefRow
+          row="terminal.history"
+          title="History in a tab that comes back"
+          detail="Lines that tmux has kept on the host, above the screen of the tab"
+          defaultLabel={`${DEFAULTS.restoreHistoryRows.toLocaleString()} lines`}
+          onReset={() => resetPref("restoreHistoryRows")}
+        >
+          <select
+            aria-label="History in a tab that comes back"
+            className={SELECT}
+            value={historyRows}
+            onChange={(event) => setPref("restoreHistoryRows", Number(event.target.value))}
+          >
+            <option value={0}>None</option>
+            <option value={1000}>1,000</option>
+            <option value={5000}>5,000</option>
+          </select>
+        </PrefRow>
       )}
       {TERMINAL_CAPS.screenReaderMode && (
         <FlagRow

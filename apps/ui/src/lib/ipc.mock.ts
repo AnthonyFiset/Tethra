@@ -1876,8 +1876,10 @@ export function getAppVersion(): Promise<string> {
   return Promise.resolve("0.4.0-mock");
 }
 
+/** `?window=` makes a page of the mock another window of the app than the main one. */
 export function currentWebviewLabel(): string {
-  return "main";
+  const asked = typeof location === "undefined" ? undefined : location.search;
+  return new URLSearchParams(asked).get("window") ?? "main";
 }
 
 export function onCurrentWebviewCloseRequested(
@@ -1889,10 +1891,19 @@ export function onCurrentWebviewCloseRequested(
   return Promise.resolve(() => undefined);
 }
 
+const openedWindows: string[] = [];
+
 export async function createWebviewWindow(
-  _label: string,
+  label: string,
   _options: CreateWebviewWindowOptions,
-): Promise<void> {}
+): Promise<void> {
+  openedWindows.push(label);
+}
+
+/** Mock only: the labels of the windows that the app has opened, in order. */
+export function mockOpenedWindows(): string[] {
+  return [...openedWindows];
+}
 
 export async function activateWindowChrome(): Promise<void> {}
 
@@ -1998,6 +2009,8 @@ const UNKNOWN_PANE: PaneStateDto = {
   sessionAge: null,
   bracketedPaste: null,
   shellMarks: false,
+  elsewhere: [],
+  client: null,
 };
 
 const paneAnswers = new Map<string, Partial<PaneStateDto> | Error>();
@@ -2026,14 +2039,74 @@ export function mockSetPaneState(
 /** What the next connection of a session draws first, as bytes in base64. */
 const redraws = new Map<string, string[]>();
 
+export type KeptSessionOpts = import("./ipc").KeptSessionOpts;
+
+export type OpenSessionDto = import("./generated/OpenSessionDto").OpenSessionDto;
+export type OpenSessionsDto = import("./generated/OpenSessionsDto").OpenSessionsDto;
+
+/** Mock only: the page is the whole app, so each load of it is a new run. */
+const run = crypto.randomUUID();
+const shownNow: string[][] = [];
+const redrawn: string[] = [];
+
+export function openSessions(): Promise<OpenSessionsDto> {
+  // A test says here what the page finds when it is loaded anew.
+  const given = sessionStorage.getItem("tethra.mock.openSessions");
+  const nothing = { run, windows: [currentWebviewLabel()], sessions: [] };
+  return Promise.resolve(given ? (JSON.parse(given) as OpenSessionsDto) : nothing);
+}
+
+export function noteShownSessions(sessionIds: string[]): Promise<void> {
+  shownNow.push(sessionIds);
+  return Promise.resolve();
+}
+
+export function redrawTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+  redrawn.push(`${sessionId} ${cols}x${rows}`);
+  return Promise.resolve();
+}
+
+/** Mock only: the terminals that were to draw again, and what the window has said it shows. */
+export function mockRedrawn(): { redrawn: string[]; shown: string[][] } {
+  return { redrawn: [...redrawn], shown: [...shownNow] };
+}
+
+const eventMarkListeners = new Set<(mark: string) => void>();
+
+export function markTerminalEvents(mark: string): Promise<void> {
+  for (const listener of [...eventMarkListeners]) listener(mark);
+  return Promise.resolve();
+}
+
+export function onTerminalEventsMark(handler: (mark: string) => void): Promise<UnlistenFn> {
+  eventMarkListeners.add(handler);
+  return Promise.resolve(() => void eventMarkListeners.delete(handler));
+}
+
+const keptOpens: ({ sessionId?: string; muxSession: string } & KeptSessionOpts)[] = [];
+
+/** Mock only: how the app has come to sessions that were there before, in order. */
+export function mockKeptOpens(): typeof keptOpens {
+  return [...keptOpens];
+}
+
+export function endOtherClients(sessionId: string): Promise<void> {
+  muxCalls.push(`only ${sessionId}`);
+  const pane = paneAnswers.get(sessionId);
+  if (pane && !(pane instanceof Error)) paneAnswers.set(sessionId, { ...pane, elsewhere: [] });
+  return Promise.resolve();
+}
+
 /** The mock host keeps every session, and draws what a test has given it. */
 export async function reopenTerminal(
-  sessionId: string,
+  sessionId: string | undefined,
   hostId: string,
   size: { cols: number; rows: number },
   muxSession: string,
+  opts?: KeptSessionOpts,
 ): Promise<OpenTerminalResultDto> {
-  if (!redraws.has(sessionId)) return openTerminal(hostId, size.cols, size.rows, muxSession);
+  keptOpens.push({ sessionId, muxSession, ...opts });
+  if (!sessionId || !redraws.has(sessionId)) return openTerminal(hostId, size.cols, size.rows, muxSession);
   const drawn = redraws.get(sessionId) ?? [];
   redraws.delete(sessionId);
   hostSessions.add(sessionId);
@@ -2152,6 +2225,8 @@ if (typeof window !== "undefined") {
     hostSessions.delete(sessionId);
     emitTerminal(sessionId, (end ? { kind: "closed", end } : { kind: "closed" }) as TerminalEvent);
   };
+  w.__tethraOpenedWindows = mockOpenedWindows;
+  w.__tethraRedrawn = mockRedrawn;
   /** What a terminal's machine says runs in it, and the sessions of a host. */
   w.__tethraPaneState = mockSetPaneState;
   /** What tmux draws when the session gets its next connection, and what it has kept. */

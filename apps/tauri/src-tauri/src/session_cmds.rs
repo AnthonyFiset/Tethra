@@ -22,7 +22,8 @@ use bytes::Bytes;
 use serde::Serialize;
 use ssh_client_core::model::PtySize;
 use ssh_client_core::ssh::{
-    Action, ExecResult, ProbeAnswer, PtyExec, PtyOpenResult, SessionManager, UnlockedTime,
+    Action, ExecResult, KeptHistory, MuxClient, ProbeAnswer, PtyExec, PtyOpenResult,
+    SessionManager, UnlockedTime,
 };
 use ssh_client_core::terminal::{HookShell, SessionSecret};
 use ssh_client_core::vault::Vault;
@@ -202,6 +203,19 @@ pub(crate) async fn serve_terminal(
     terminal: NewTerminal,
     opened: PtyOpenResult,
 ) -> Result<OpenTerminalResultDto, String> {
+    serve_with_history(app, state, terminal, opened, 0).await
+}
+
+/// [`serve_terminal`] for one that has nothing yet and comes to a session that
+/// may have been there for long: its output begins with the newest
+/// `history_rows` of what that has kept.
+async fn serve_with_history(
+    app: &AppHandle,
+    state: &AppState,
+    terminal: NewTerminal,
+    opened: PtyOpenResult,
+    history_rows: u32,
+) -> Result<OpenTerminalResultDto, String> {
     let session_id = terminal.id.get();
     let NewTerminal {
         then,
@@ -245,8 +259,21 @@ pub(crate) async fn serve_terminal(
             .native_terminal
             .set_multiplexed(session_id, mux_session.is_some());
     }
-    let (secret, output) =
-        shell_secret(side, mux_session.as_deref(), opened.secret, opened.output).await;
+    // Both questions are on their way at the same time.
+    let history = mux_session
+        .as_deref()
+        .filter(|_| history_rows > 0)
+        .map(|name| KeptHistory::ask(side.clone(), name, history_rows));
+    let (secret, mut output) = shell_secret(
+        side.clone(),
+        mux_session.as_deref(),
+        opened.secret,
+        opened.output,
+    )
+    .await;
+    if let Some(history) = history {
+        output = history.put_into(PtySize::new(cols, rows), output).await;
+    }
     let speaking = Speaking::begins(session_id);
     let pump = output_pump::forward_output(
         session_id,
@@ -259,6 +286,9 @@ pub(crate) async fn serve_terminal(
     let (app, sessions) = (app.clone(), Arc::clone(&state.sessions));
     tauri::async_runtime::spawn(async move {
         pump.await;
+        if let Some(client) = side.client() {
+            left_behind().insert(session_id, client);
+        }
         tunnel::stop_session_tunnels(&app.state::<AppState>(), session_id).await;
         // Its tab may stay, but there is no terminal behind it any more. Last:
         // a connection made anew takes the id over once it is free.
@@ -270,6 +300,115 @@ pub(crate) async fn serve_terminal(
         agent_forward: opened.agent_forward.as_str().into(),
         agent_forward_hint: opened.agent_forward.hint().map(str::to_string),
     })
+}
+
+/// The client that a terminal says it had at its session before. A window has it
+/// from [`mux_pane_state`], also one of an earlier run.
+///
+/// Within one run of the app the terminal does not have to say it: its last
+/// connection is remembered by the terminal's id.
+fn former_client(told: Option<&str>, session_id: Option<&str>) -> Option<MuxClient> {
+    let remembered = || {
+        let id = Uuid::parse_str(session_id?).ok()?;
+        left_behind().remove(&id)
+    };
+    remembered().or_else(|| told.and_then(MuxClient::parse))
+}
+
+/// The client that each terminal had at its host when its connection ended. The
+/// host may not have noticed that yet.
+static LEFT_BEHIND: LazyLock<Mutex<HashMap<Uuid, MuxClient>>> = LazyLock::new(Mutex::default);
+
+fn left_behind() -> MutexGuard<'static, HashMap<Uuid, MuxClient>> {
+    LEFT_BEHIND.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Opens a terminal in a tmux session that may be there already: for a tab that
+/// comes back after a relaunch, has lost its connection, or shows a session that
+/// the host has kept. Where the session is gone a new one takes its name.
+///
+/// `history_rows`: how many of the lines above the screen come with it, for a
+/// terminal that is empty. `former`: the client that the tab had there before,
+/// which is ended first. `session_id`: the id that the terminal had, see
+/// [`session_to_open`].
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn open_kept_terminal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    host_id: String,
+    cols: u32,
+    rows: u32,
+    mux_session: String,
+    native_engine: Option<bool>,
+    native_config: Option<terminal_metal::NativeTerminalConfig>,
+    prompt_row: Option<bool>,
+    session_id: Option<String>,
+    history_rows: Option<u32>,
+    former: Option<String>,
+) -> Result<OpenTerminalResultDto, String> {
+    ensure_unlocked(state.repo.vault(), &state.manager).await?;
+    let then = state.manager.unlocked().map_err(host_error)?;
+    let host_id = parse_uuid(&host_id, "host")?;
+    let name = mux_name(&mux_session)?.to_owned();
+    let id = session_to_open(session_id.as_deref(), |id| {
+        let sessions = Arc::clone(&state.sessions);
+        async move { sessions.lock().await.contains_key(&id) }
+    })
+    .await?;
+    let size = PtySize::new(cols, rows);
+    let former = former_client(former.as_deref(), session_id.as_deref());
+    let opened = state
+        .manager
+        .open_pty_again(host_id, size, &name, prompt_row.unwrap_or(false), former)
+        .await
+        .map_err(host_error)?;
+    let terminal = NewTerminal {
+        id,
+        then,
+        host_id,
+        cols,
+        rows,
+        mux_session: Some(name),
+        native: native_engine
+            .unwrap_or(false)
+            .then(|| native_config.unwrap_or_default()),
+    };
+    serve_with_history(&app, &state, terminal, opened, history_rows.unwrap_or(0)).await
+}
+
+/// Ends the other clients of the session that a terminal shows: other computers
+/// and other tabs, which then say that they are detached. Only for a user who
+/// has asked for it.
+#[tauri::command]
+pub async fn end_other_clients(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    ensure_unlocked(state.repo.vault(), &state.manager).await?;
+    let id = parse_uuid(&session_id, "session")?;
+    let asked = {
+        let sessions = state.sessions.lock().await;
+        sessions.get(&id).and_then(|handle| {
+            let name = handle.mux_session()?;
+            Some((
+                handle.side_exec(),
+                handle.client()?.end_others_command(name),
+            ))
+        })
+    };
+    let Some((side, command)) = asked else {
+        return Err("the host does not say which of them is this one".into());
+    };
+    let said = side.exec(&command, KEY_LIMIT).await.map_err(host_error)?;
+    if String::from_utf8_lossy(&said.stdout)
+        .lines()
+        .any(|line| line == "ended")
+    {
+        Ok(())
+    } else {
+        Err("the host did not say that they are gone".into())
+    }
 }
 
 /// How long a host gets to say whether it has a session, with the login.
@@ -294,6 +433,8 @@ pub async fn attach_terminal(
     native_engine: Option<bool>,
     native_config: Option<terminal_metal::NativeTerminalConfig>,
     session_id: Option<String>,
+    history_rows: Option<u32>,
+    former: Option<String>,
 ) -> Result<OpenTerminalResultDto, String> {
     ensure_unlocked(state.repo.vault(), &state.manager).await?;
     let then = state.manager.unlocked().map_err(host_error)?;
@@ -316,7 +457,12 @@ pub async fn attach_terminal(
     .await?;
     let opened = state
         .manager
-        .attach_pty(host_id, PtySize::new(cols, rows), &name)
+        .attach_pty(
+            host_id,
+            PtySize::new(cols, rows),
+            &name,
+            former_client(former.as_deref(), session_id.as_deref()),
+        )
         .await
         .map_err(host_error)?;
     let terminal = NewTerminal {
@@ -330,7 +476,7 @@ pub async fn attach_terminal(
             .unwrap_or(false)
             .then(|| native_config.unwrap_or_default()),
     };
-    serve_terminal(&app, &state, terminal, opened).await
+    serve_with_history(&app, &state, terminal, opened, history_rows.unwrap_or(0)).await
 }
 
 /// Run a script of the app's own on a host and return what it printed. `what`
@@ -379,11 +525,15 @@ pub async fn mux_pane_state(
     // every terminal waits for the same lock.
     let asked = {
         let sessions = state.sessions.lock().await;
-        sessions
-            .get(&id)
-            .map(|handle| (handle.side_exec(), handle.mux_session().map(str::to_owned)))
+        sessions.get(&id).map(|handle| {
+            (
+                handle.side_exec(),
+                handle.mux_session().map(str::to_owned),
+                handle.client(),
+            )
+        })
     };
-    let Some((side, name)) = asked else {
+    let Some((side, name, client)) = asked else {
         let place = match state.local_sessions.lock().await.get(&id) {
             Some(handle) => handle.place(),
             None => return Err("session not found".into()),
@@ -393,7 +543,7 @@ pub async fn mux_pane_state(
     let report = pane_report(name.as_deref(), |script, limit| async move {
         side.exec(&script, limit).await
     });
-    Ok(report.await.dto())
+    Ok(report.await.dto_for(client))
 }
 
 /// How long a host gets to print what a session has kept. It can be some
@@ -1048,7 +1198,7 @@ mod tests {
     #[test]
     fn whatever_reaches_a_host_checks_the_lock_before_anything_else() {
         let source = include_str!("session_cmds.rs");
-        let steps: [(&str, &[&str]); 4] = [
+        let steps: [(&str, &[&str]); 6] = [
             (
                 "pub async fn attach_terminal(",
                 &[
@@ -1057,6 +1207,14 @@ mod tests {
                     "state.sessions",
                     "attach_pty(",
                 ],
+            ),
+            (
+                "pub async fn open_kept_terminal(",
+                &["parse_uuid(", "state.sessions", "open_pty_again("],
+            ),
+            (
+                "pub async fn end_other_clients(",
+                &["parse_uuid(", "state.sessions", "side_exec()"],
             ),
             (
                 "pub async fn mux_pane_state(",

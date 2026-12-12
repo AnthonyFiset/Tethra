@@ -75,6 +75,8 @@ export interface Pane {
   /** File browser: where it starts. */
   readonly remotePath?: string;
   readonly localPath?: string;
+  /** A shell on this computer: the directory it begins in, if that is still one. */
+  readonly startIn?: string;
 
   /** The backend's id of the session shown, also after that session has ended. */
   readonly sessionId?: string;
@@ -90,6 +92,8 @@ export interface Pane {
   /** What the program in the session last said about itself. Show it through displaySafe. */
   readonly cwd?: string;
   readonly gitBranch?: string;
+  /** The client that this pane has at its tmux session, in the backend's words. */
+  readonly client?: string;
   /** `off`, `active` or `unavailable`: SSH agent forwarding for this session. */
   readonly agentForward?: string;
   readonly agentForwardHint?: string;
@@ -159,6 +163,8 @@ export type NewPane = Pick<Pane, "id" | "kind" | "hostId" | "title"> &
       | "remotePath"
       | "localPath"
       | "restored"
+      | "keepsSession"
+      | "startIn"
       /** Set: the session is open already and nothing has to be connected. */
       | "sessionId"
     >
@@ -254,7 +260,7 @@ export type WorkspaceAction =
   | {
       t: "noteSession";
       sessionId: string;
-      facts: Partial<Pick<Pane, "cwd" | "gitBranch">>;
+      facts: Partial<Pick<Pane, "cwd" | "gitBranch" | "client">>;
     };
 
 // --- Reading the state ------------------------------------------------------

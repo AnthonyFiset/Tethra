@@ -87,6 +87,15 @@ export class SessionEvents {
     this.#kept.delete(sessionId);
   }
 
+  /**
+   * Somebody else has dealt with everything that came for a held session until
+   * now. Only an end goes on to its handler: the session has no other.
+   */
+  dropHeld(sessionId: string): void {
+    const kept = this.#kept.get(sessionId);
+    if (kept) kept.events = kept.events.filter((event) => event.kind === "closed");
+  }
+
   /** From now on `handler` gets the session's events; what was kept, with `handOver`. */
   listen(sessionId: string, handler: SessionEventHandler): void {
     this.#handlers.set(sessionId, handler);

@@ -95,6 +95,8 @@ async function cutOff(recording: CutRecording, host: Host = {}): Promise<Back & 
     sessionAge: host.age === undefined ? 3600 : host.age,
     bracketedPaste: true,
     shellMarks: true,
+    elsewhere: [],
+    client: null,
   };
   const connection = reconnectInPlace(id, {
     shellSince: Date.now() - 60_000,

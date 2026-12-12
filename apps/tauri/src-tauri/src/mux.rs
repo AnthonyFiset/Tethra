@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use serde::Serialize;
-use ssh_client_core::ssh::{Action, PATH_PRELUDE};
+use ssh_client_core::ssh::{Action, MuxClient, PARENT_OF, PATH_PRELUDE};
 use ssh_client_core::terminal::{SessionSecret, TMUX_INTEGRATION_VERSION};
 use tauri::State;
 use ts_rs::TS;
@@ -1094,6 +1094,13 @@ pub struct PaneStateDto {
     /// reports its next prompt and its next command itself. Without them
     /// nothing will, and what is said here goes out of date unnoticed.
     shell_marks: bool,
+    /// The sizes, columns and rows, of the other clients of the session that
+    /// have another one than this terminal. tmux redraws the pane for all of
+    /// them then where it would scroll it, and lines are lost on the way.
+    elsewhere: Vec<[u32; 2]>,
+    /// The terminal's own client at the host, to name when the terminal attaches
+    /// again. Means nothing to anybody else.
+    client: Option<String>,
 }
 
 /// Everything the pane-state script said. It stays in this process:
@@ -1114,6 +1121,8 @@ pub(crate) struct PaneReport {
     /// What the shell in the pane was given to sign its marks with. It never
     /// reaches a window.
     pub(crate) secret: Option<SessionSecret>,
+    /// Who looks at the session.
+    pub(crate) clients: Vec<SeenClient>,
 }
 
 impl PaneReport {
@@ -1131,11 +1140,22 @@ impl PaneReport {
             bracketed_paste: None,
             shell_marks: false,
             secret: None,
+            clients: Vec::new(),
         }
     }
 
     pub(crate) fn dto(&self) -> PaneStateDto {
+        self.dto_for(None)
+    }
+
+    /// What the window of the terminal gets whose client is `me`.
+    pub(crate) fn dto_for(&self, me: Option<MuxClient>) -> PaneStateDto {
+        let mine = me.and_then(|me| self.clients.iter().find(|client| client.is(me)));
+        let others = self.clients.iter();
+        let others = others.filter(|one| mine.is_some_and(|mine| mine.size != one.size));
         PaneStateDto {
+            elsewhere: others.map(|client| client.size).collect(),
+            client: me.map(|me| me.to_string()),
             state: self.state,
             command: self.command.clone(),
             cwd: self.cwd.clone(),
@@ -1147,6 +1167,32 @@ impl PaneReport {
             bracketed_paste: self.bracketed_paste,
             shell_marks: self.shell_marks,
         }
+    }
+}
+
+/// A client of a tmux session, as the host lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SeenClient {
+    process: u32,
+    parent: u32,
+    size: [u32; 2],
+}
+
+impl SeenClient {
+    fn parse(text: &str) -> Option<Self> {
+        let mut numbers = text.split('.').map(|digits| digits.parse().ok());
+        let mut next = || numbers.next().flatten();
+        Some(Self {
+            process: next()?,
+            // One that has gone since has none.
+            parent: next().unwrap_or(0),
+            size: [next()?, next()?],
+        })
+    }
+
+    /// tmux's client is the process that the tab's command runs in, or its child.
+    fn is(&self, client: MuxClient) -> bool {
+        client.process == self.process || client.process == self.parent
     }
 }
 
@@ -1289,8 +1335,11 @@ case "$_c" in
   *"/zsh -l -i"|*"/bash --rcfile "*"/tethra-si."*" -i") _h=hooks ;;
   *) _h=none ;;
 esac
+{PARENT_OF}_l=$(tmux -u -L tethra list-clients -t "$_t" -F '#{{client_pid}} #{{client_width}} #{{client_height}}' 2>/dev/null | while IFS=' ' read -r _c _x _y; do
+  printf '%s.%s.%s.%s,' "$_c" "$(_parent "$_c")" "$_x" "$_y"
+done)
 _k=$(tmux -u -L tethra show-options -qv -t "$_t" @tethra_iv \; show-options -qv -t "$_t" @tethra_k 2>/dev/null | tr '\n' '.')
-printf '%s\n' "{PANE_ANSWER}ok|$_fg|$_h|$_k"
+printf '%s\n' "{PANE_ANSWER}ok|$_fg|$_h|$_k|$_l"
 printf '%s\n' "$_o"
 echo '{PANE_ANSWER_END}'
 "#
@@ -1431,12 +1480,15 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
     if end <= start {
         return unknown();
     }
-    let status: Vec<&str> = lines[start][PANE_ANSWER.len()..].splitn(4, '|').collect();
-    let (foreground, hooks, kept) = match status[..] {
+    let status: Vec<&str> = lines[start][PANE_ANSWER.len()..].splitn(5, '|').collect();
+    let (foreground, hooks, kept, clients) = match status[..] {
         ["gone"] => return PaneReport::bare(PaneState::Gone),
         ["notmux"] => return PaneReport::bare(PaneState::NoTmux),
-        ["ok", foreground, hooks @ ("hooks" | "none")] => (foreground, hooks, ""),
-        ["ok", foreground, hooks @ ("hooks" | "none"), kept] => (foreground, hooks, kept),
+        ["ok", foreground, hooks @ ("hooks" | "none")] => (foreground, hooks, "", ""),
+        ["ok", foreground, hooks @ ("hooks" | "none"), kept] => (foreground, hooks, kept, ""),
+        ["ok", foreground, hooks @ ("hooks" | "none"), kept, clients] => {
+            (foreground, hooks, kept, clients)
+        }
         _ => return unknown(),
     };
     // tmux prints nothing for a name or a directory it does not know, and the
@@ -1488,6 +1540,7 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
         },
         shell_marks: hooks == "hooks",
         secret: kept_secret(kept),
+        clients: clients.split(',').filter_map(SeenClient::parse).collect(),
     }
 }
 
@@ -1540,9 +1593,10 @@ mod pane_state_tests {
         let script = script();
         assert!(script.starts_with(PATH_PRELUDE));
         assert!(script.contains("_t='=tethra-ab12cd34:'"));
-        // One run of tmux says what the pane is doing and one what the session
-        // keeps, and every command they are given reads that one target.
-        assert_eq!(script.matches("tmux -").count(), 2);
+        // One run of tmux says what the pane is doing, one who looks at it and
+        // one what the session keeps, and every command they are given reads
+        // that one target.
+        assert_eq!(script.matches("tmux -").count(), 3);
         assert_eq!(
             script
                 .matches("tmux -u -L tethra has-session -t \"$_t\" ")
@@ -1556,7 +1610,8 @@ mod pane_state_tests {
                 .count(),
             2
         );
-        assert_eq!(script.matches(" -t ").count(), 6);
+        assert!(script.contains("list-clients -t \"$_t\" "));
+        assert_eq!(script.matches(" -t ").count(), 7);
     }
 
     #[test]
@@ -1660,6 +1715,7 @@ mod pane_state_tests {
             bracketed_paste: Some(false),
             shell_marks: false,
             secret: None,
+            clients: Vec::new(),
         }
     }
 
@@ -1995,6 +2051,8 @@ mod pane_state_tests {
                 "sessionAge": null,
                 "bracketedPaste": false,
                 "shellMarks": false,
+                "elsewhere": [],
+                "client": null,
             })
         );
         let states = [
@@ -2008,6 +2066,30 @@ mod pane_state_tests {
         assert_eq!(states, ["prompt", "running", "tui", "unknown", "gone"]);
         let bare = serde_json::to_value(PaneReport::bare(PaneState::Gone).dto()).expect("ok");
         assert_eq!(bare["bracketedPaste"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn only_clients_of_another_size_are_told_and_only_to_a_terminal_that_is_known() {
+        let said = |clients: &str| {
+            let text = format!(
+                "tethra-pane|ok|shell|hooks|3.|{clients}
+1|0|0|0|80|24|0|5|0|0|0|0|9
+zsh
+/
+tethra-pane|end
+"
+            );
+            parse_pane_state(&text)
+        };
+        let me = MuxClient::parse("40.7");
+        let sizes = |clients: &str, me| said(clients).dto_for(me).elsewhere;
+        let all = "41.40.80.24,50.9.80.24,60.9.100.30,61..79.24,broken,1.2.3,";
+        assert_eq!(sizes(all, me), [[100, 30], [79, 24]]);
+        assert_eq!(sizes("40.7.80.24,50.9.100.24", me), [[100, 24]]);
+        assert!(sizes("50.9.100.24", me).is_empty(), "this one is not there");
+        assert!(sizes(all, None).is_empty());
+        assert_eq!(said("").state, PaneState::Prompt);
+        assert_eq!(said("").dto_for(me).client.as_deref(), Some("40.7"));
     }
 
     // ---------------------------------------------------------------------
@@ -2775,6 +2857,84 @@ mod pane_state_tests {
         lab.press("tethra-lab0", "Enter");
         let off = lab.wait_for(sh, "tethra-lab0", PaneState::Running);
         assert_eq!(off.bracketed_paste, Some(false));
+    }
+
+    /// A terminal attached to the session `s1` as the app's tab is, and what its
+    /// command says about itself before tmux takes over.
+    fn attached(
+        lab: &Lab,
+        cols: u32,
+        rows: u32,
+    ) -> (Box<dyn platform::LocalPtySession>, MuxClient) {
+        use platform::{LocalPty as _, PtySize, ShellSpec};
+        let spec = ShellSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("echo \"me=$$.$PPID.\"; tmux -u -L {LAB_LABEL} attach-session -t =s1"),
+            ],
+            cwd: Some(lab.home()),
+            env: vec![
+                ("TMUX_TMPDIR".into(), lab.root.display().to_string()),
+                ("HOME".into(), lab.home().display().to_string()),
+                ("PATH".into(), lab.path()),
+                ("TERM".into(), "xterm-256color".into()),
+            ],
+        };
+        let size = PtySize::new(cols, rows);
+        let (pty, mut output) = platform_desktop::DesktopLocalPty
+            .spawn(spec, size)
+            .expect("a terminal");
+        let mut said = String::new();
+        let me = loop {
+            said.push_str(&String::from_utf8_lossy(
+                &output.blocking_recv().expect("it says who it is"),
+            ));
+            if let Some((me, _)) = said
+                .split_once("me=")
+                .and_then(|(_, rest)| rest.split_once(".\r"))
+            {
+                break MuxClient::parse(me).expect("two processes");
+            }
+        };
+        std::thread::spawn(move || while output.blocking_recv().is_some() {});
+        (pty, me)
+    }
+
+    #[test]
+    fn the_host_says_who_else_looks_at_the_session_and_how_large_their_window_is() {
+        let Some(lab) = Lab::start() else { return };
+        let Some(sh) = installed("sh") else { return };
+        lab.session("s1", &sh, &lab.home());
+        let count = |wanted: usize| {
+            let started = Instant::now();
+            loop {
+                let report = lab.ask_with(&sh, "s1");
+                if report.clients.len() == wanted {
+                    return report;
+                }
+                assert!(started.elapsed() < WAIT, "{:?}", report.clients);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        assert!(count(0).dto_for(None).elsewhere.is_empty());
+        let (mine, me) = attached(&lab, 80, 24);
+        assert!(
+            count(1).dto_for(Some(me)).elsewhere.is_empty(),
+            "it is alone"
+        );
+        let (same, _) = attached(&lab, 80, 24);
+        assert!(
+            count(2).dto_for(Some(me)).elsewhere.is_empty(),
+            "one of the same size"
+        );
+        let (other, them) = attached(&lab, 100, 30);
+        let report = count(3);
+        assert_eq!(report.dto_for(Some(me)).elsewhere, [[100, 30]]);
+        assert_eq!(report.dto_for(Some(them)).elsewhere, [[80, 24], [80, 24]]);
+        for pty in [other, same, mine] {
+            pty.close().expect("it closes");
+        }
     }
 
     /// A tmux that does not know a fact prints nothing in its place. The

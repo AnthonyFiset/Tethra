@@ -21,6 +21,9 @@ export const REATTACH_QUIET_MS = 150;
  */
 export const REATTACH_LIMIT_MS = 1000;
 
+/** No more lines than this come from what a host keeps, whatever the scrollback holds. */
+export const KEPT_ROWS_MAX = 5000;
+
 /** The state of a pane's prompt for the time before the shell's first mark. */
 export interface PromptSeed {
   state: "prompt" | "running" | "tui";
