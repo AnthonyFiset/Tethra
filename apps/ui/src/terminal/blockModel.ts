@@ -149,7 +149,7 @@ export function rightPromptAt(grid: GridReader, row: number, endCol: number): Ri
 
 /** Where the typed text on a row has to end because `right` still stands
  * there; undefined: it does not. */
-export function beforeRightPrompt(
+function beforeRightPrompt(
   grid: GridReader,
   row: number,
   fromCol: number,
@@ -260,6 +260,38 @@ export function screenInput(
     text += grid.rowText(end, 0, false);
   }
   return { text: text.trimEnd(), end };
+}
+
+/**
+ * The line being typed, from the end of the prompt to its own end, wherever
+ * the cursor is in it. Spaces up to the cursor are part of it ("cd " before
+ * Tab). null when the cursor is not on that line (a later line of a command
+ * of several lines, a question the shell asks below).
+ */
+export function typedLine(
+  grid: GridReader,
+  from: { row: number; col: number },
+  cursor: { row: number; col: number },
+  right: RightPrompt | null,
+): string | null {
+  if (cursor.row < from.row) return null;
+  let text = "";
+  let toCursor = 0;
+  for (let row = from.row, more = true; more; row++) {
+    const start = row === from.row ? from.col : 0;
+    const until = row === from.row ? beforeRightPrompt(grid, row, start, right) : undefined;
+    more = until === undefined && row + 1 < grid.rowCount && lineContinues(grid, row + 1);
+    let end = until ?? grid.cols;
+    // zsh fills the cell a wide character did not fit with an inverse space.
+    const last = more ? grid.cell(row, end - 1) : null;
+    if (last?.inverse && last.chars === " ") end -= 1;
+    if (row === cursor.row) {
+      toCursor = text.length + grid.rowText(row, start, false, Math.min(Math.max(start, cursor.col), end)).length;
+    }
+    if (!more && row < cursor.row) return null;
+    text += grid.rowText(row, start, false, end);
+  }
+  return text.slice(0, Math.max(text.trimEnd().length, toCursor));
 }
 
 export interface PlacementInput {

@@ -357,8 +357,35 @@ test("a typed line is one line where it breaks at a space or after a wide charac
   const wide = await open(t, "z28_wide");
   await wide.playThrough(`echo ${day.repeat(9)}`);
   assert.deepEqual(screenText(wide.terminal).slice(0, 2), [`> echo ${day.repeat(7)}`, day.repeat(2)]);
-  assert.equal(readActiveShellInputLine(wide.sessionId)?.trimEnd(), `echo ${day.repeat(9)}`);
+  assert.equal(readActiveShellInputLine(wide.sessionId), `echo ${day.repeat(9)}`);
   assert.deepEqual(replacedRows(wide.sessionId), [["live", 0, 1]]);
+  // One cell was left, too few for the next character: zsh filled it.
+  const filled = await open(t, "z32_widepad");
+  await filled.playThrough(`echo ${day.repeat(9)}`);
+  assert.deepEqual(screenText(filled.terminal).slice(0, 2), [`> echo ${day.repeat(6)}`, day.repeat(3)]);
+  assert.equal(readActiveShellInputLine(filled.sessionId), `echo ${day.repeat(9)}`);
+});
+
+test("the box has the whole typed line wherever the cursor is in it", async (t) => {
+  const replay = await open(t, "z33_wraphome");
+  await replay.playThrough("\x01");
+  assert.equal(cursorRow(replay.terminal), 0);
+  assert.deepEqual(screenText(replay.terminal).slice(0, 2), ["rig@rig proj % echo one two three four f", "ive six seven"]);
+  assert.equal(readActiveShellInputLine(replay.sessionId), "echo one two three four five six seven");
+  await replay.playThrough("x");
+  assert.equal(readActiveShellInputLine(replay.sessionId), "xecho one two three four five six seven");
+});
+
+test("while bash searches its history the box shows the search, not a piece of it", async (t) => {
+  const replay = await open(t, "b19_search");
+  await replay.playThrough("al");
+  const shown = "(reverse-i-search)`al': echo alpha";
+  assert.equal(rowText(replay.terminal, cursorRow(replay.terminal)), shown);
+  assert.equal(readActiveShellInputLine(replay.sessionId), shown);
+  // The prompt is gone from its row: the row itself stays on screen.
+  assert.deepEqual(replacedRows(replay.sessionId).filter(([kind]) => kind === "live"), []);
+  await replay.play();
+  assert.deepEqual(seenBlocks(replay.sessionId).at(-1), ran("echo alpha", [4, 4], 0));
 });
 
 test("a prompt whose end was read from the cursor is replaced only where the app says what the user types", async (t) => {

@@ -11,12 +11,10 @@ import {
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
 import {
   PROMPT_MAX_ROWS,
-  beforeRightPrompt,
   chromeViewOf,
   gridOf,
   hasLineBreak,
   joinOutput,
-  lineContinues,
   placeCommand,
   planChrome,
   redrawnPromptTop,
@@ -24,6 +22,7 @@ import {
   rightPromptAt,
   screenInput,
   topOfLines,
+  typedLine,
   verifyRegion,
   type BlockChrome,
   type LabelSource,
@@ -787,9 +786,9 @@ function mirrorOrigin(tracker: BlockTracker, live: LiveCycle): { row: number; co
  * line). Used to mirror completions / history into the bottom input box.
  *
  * Where the shell marked the end of its prompt, the line is what follows
- * that position. Otherwise (an old hook, or the cursor is on a later line of
- * a multi-line buffer) the cursor's row is read and a prompt-shaped prefix
- * is stripped from it.
+ * that position. Otherwise (an old hook, a later line of a multi-line
+ * buffer, a history search) the cursor's row is read and a prompt-shaped
+ * prefix is stripped from it.
  */
 export function readActiveShellInputLine(sessionId: string): string | null {
   const tracker = trackers.get(sessionId);
@@ -799,26 +798,19 @@ export function readActiveShellInputLine(sessionId: string): string | null {
   const buf = terminal.buffer.normal;
   const cursorAbs = buf.baseY + buf.cursorY;
 
+  const grid = gridOf(terminal);
+  const { promptText, right } = tracker.live;
+  const aRow = lineOf(tracker.live.a);
   const origin = mirrorOrigin(tracker, tracker.live);
-  if (origin && cursorAbs >= origin.row) {
-    const grid = gridOf(terminal);
-    const until = beforeRightPrompt(grid, origin.row, origin.col, tracker.live.right);
-    let text = "";
-    let before = 0;
-    let oneLine = true;
-    for (let y = origin.row; y <= cursorAbs; y++) {
-      if (y > origin.row && !lineContinues(grid, y)) {
-        oneLine = false;
-        break;
-      }
-      before = text.length;
-      text += grid.rowText(y, y === origin.row ? origin.col : 0, false, y === origin.row ? until : undefined);
-    }
-    if (oneLine) {
-      const cursorAt = before + buf.cursorX - (cursorAbs === origin.row ? origin.col : 0);
-      const upto = Math.max(text.trimEnd().length, Math.min(Math.max(cursorAt, 0), text.length));
-      return text.slice(0, upto);
-    }
+  // While something else stands where the prompt was (bash's history search
+  // writes its own there) the end of the prompt is the end of nothing.
+  const standing =
+    origin !== null &&
+    (promptText === null ||
+      (aRow !== null && verifyRegion(grid, aRow, promptText, true) === origin.row));
+  if (origin && standing) {
+    const line = typedLine(grid, origin, { row: cursorAbs, col: buf.cursorX }, right);
+    if (line !== null) return line;
   }
 
   const promptLine = lineOf(tracker.live.a);

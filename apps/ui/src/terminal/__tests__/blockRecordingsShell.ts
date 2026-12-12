@@ -404,6 +404,30 @@ export const SHELL_RECORDINGS: Record<string, MarkedRecording> = {
       ["true\r", "t\x08true\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=true" + K + EOL + sp(99) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[77C[right]\x1b[84D\x1b[?2004h"],
     ],
   },
+  z32_widepad: {
+    shell: "zsh",
+    cols: 20,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + "                   \r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J> \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["echo \u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}", "e\x08echo \u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\x1b[7m \x1b[27m\u{65e5}\x1b[K\u{65e5}\u{65e5}"],
+      ["\r", "\x1b[?2004l\r\r\n\x1b]133;C;cmdline_url=echo %E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5%E6%97%A5" + K + "\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}\r\n" + EOL + "                   \r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J> \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+    ],
+  },
+  z33_wraphome: {
+    shell: "zsh",
+    cols: 40,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", EOL + sp(39) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+      ["echo one two three four five six seven", "e\x08echo one two three four f \r\x1b[Ki\rive six seven"],
+      ["\x01", "\x1b[A\x1b[2C"],
+      ["x", "xecho one two three four five six seven\x1b[A\x1b[2C"],
+      ["\r", "\x1b[?2004l\x1b[1B\r\r\n\x1b]133;C;cmdline_url=xecho one two three four five six seven" + K + "zsh: command not found: xecho\r\n" + EOL + sp(39) + "\r \r" + RESET + "\x1b7\x1b[r\x1b8\x1b]133;D;127" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=zsh" + K + "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jrig@rig proj % \x1b]133;B" + K + "\x1b[K\x1b[?2004h"],
+    ],
+  },
   b01_comment: {
     shell: "bash",
     cols: 100,
@@ -610,6 +634,20 @@ export const SHELL_RECORDINGS: Record<string, MarkedRecording> = {
       ["", ""],
       ["echo b\r", "echo b\r\n\x1b]133;C;cmdline_url=echo b" + K + "b\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "[5] $ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
       ["true\r", "true\r\n\x1b]133;C;cmdline_url=true" + K + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "[6] $ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+    ],
+  },
+  b19_search: {
+    shell: "bash",
+    cols: 100,
+    rows: 30,
+    key: RECORDING_KEY,
+    steps: [
+      ["", RESET + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "\x1b[?1034hrig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      ["echo alpha\r", "echo alpha\r\n\x1b]133;C;cmdline_url=echo alpha" + K + "alpha\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      ["echo beta\r", "echo beta\r\n\x1b]133;C;cmdline_url=echo beta" + K + "beta\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
+      ["\x12", "\r(reverse-i-search)`': "],
+      ["al", "\x08\x08\x08a': echo beta\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08l': echo alpha\x08\x08\x08\x08\x08"],
+      ["\r", "\r\x1b[8Prig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K + "\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\r\n\x1b]133;C;cmdline_url=echo alpha" + K + "alpha\r\n" + RESET + "\x1b]133;D;0" + K + "\x1b]7;file://rig/home/rig/proj\x07\x1b]133;G;main" + K + "\x1b]133;A;v=2;sh=bash" + K + "rig@box:~/proj$ \x1b7\x1b[r\x1b8\x1b]133;B" + K],
     ],
   },
 };

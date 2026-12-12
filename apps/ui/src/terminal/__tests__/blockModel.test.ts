@@ -17,6 +17,7 @@ import {
   screenInput,
   statusText,
   tailBlank,
+  typedLine,
   verifyRegion,
   type ChromeView,
   type GridReader,
@@ -125,6 +126,22 @@ test("a right prompt is what stands apart from the prompt near the right margin"
   // A correction: the row below asks, and the label has no right prompt.
   const asked = gridOfRows([at("~ $ gti", 39), "zsh: correct 'gti' to 'git' [nyae]? y", ""]);
   assert.equal(place(asked, { a: 0, b: [0, 4], c: 2, prompt: ["~$"], right: found, text: "git" }).label, "gti");
+});
+
+test("the typed line is read from the end of the prompt to its own end", () => {
+  const long = "echo " + "x".repeat(30);
+  const grid = gridOfRows([`$ ${long}abc`, "def  ", "README  src", "$ cd", "for> do"], []);
+  const line = (from: [number, number], cursor: [number, number]) =>
+    typedLine(grid, { row: from[0], col: from[1] }, { row: cursor[0], col: cursor[1] }, null);
+  // The cursor at its end, after a typed space, and back on its first row.
+  assert.equal(line([0, 2], [1, 3]), `${long}abcdef`);
+  assert.equal(line([0, 2], [1, 4]), `${long}abcdef `);
+  assert.equal(line([0, 2], [0, 5]), `${long}abcdef`);
+  // Not on it: below the line, below a line that did not go on, above it.
+  assert.equal(line([0, 2], [2, 0]), null);
+  assert.equal(line([3, 2], [4, 7]), null);
+  assert.equal(line([3, 2], [1, 0]), null);
+  assert.equal(line([3, 2], [3, 5]), "cd ");
 });
 
 test("a prompt that fills its row has the command on the next one", () => {
