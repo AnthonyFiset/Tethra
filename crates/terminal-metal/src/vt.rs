@@ -5,7 +5,9 @@
 //! - Atomic `DEC 2026` synchronized output framing (buffers bytes between
 //!   `CSI ? 2026 h` and `CSI ? 2026 l` with a 150ms safety deadline so coding
 //!   agents like Claude Code and Codex paint with zero flicker or tearing).
-//! - Extract OSC 7 (working directory) and OSC 133;G (git branch).
+//! - Take the working directory, the git branch and the prompt boundaries from
+//!   the shell's marks, which the output pump reads and verifies. The engine
+//!   reads no marks from the output itself.
 //! - Decide what an OSC 52 clipboard request does: a write within the size
 //!   cap is handed out to be put on the clipboard, a read is handed out to be
 //!   answered only where the policy allows reading, and what is refused gets
@@ -27,6 +29,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 use parking_lot::Mutex;
+use ssh_client_core::terminal::ShellMark;
 
 use crate::clipboard::{ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
 use crate::geometry::{MAX_GRID_COLS, MAX_GRID_ROWS};
@@ -264,9 +267,8 @@ impl EventListener for TethraEventProxy {
     }
 }
 
-/// Lightweight streaming OSC scanner for OSC 7 (cwd) & OSC 133;G (git branch),
-/// plus DEC 2026 (`CSI ? 2026 h/l`) synchronized output boundaries and the
-/// request for bracketed paste (`CSI ? 2004 h`).
+/// Lightweight streaming scanner for DEC 2026 (`CSI ? 2026 h/l`) synchronized
+/// output boundaries and the request for bracketed paste (`CSI ? 2004 h`).
 #[derive(Debug, Default)]
 struct StreamInspector {
     state: InspState,
@@ -278,15 +280,11 @@ enum InspState {
     #[default]
     Ground,
     Esc,
-    Osc,
-    OscEsc,
     Csi,
 }
 
 #[derive(Debug, Default)]
 struct InspectOutcome {
-    cwd: Option<String>,
-    git_branch: Option<String>,
     saw_sync_start: bool,
     saw_sync_end: bool,
     /// Bracketed paste was switched on somewhere in this stretch of output.
@@ -304,10 +302,6 @@ impl StreamInspector {
                     }
                 }
                 InspState::Esc => match b {
-                    b']' => {
-                        self.state = InspState::Osc;
-                        self.buf.clear();
-                    }
                     b'[' => {
                         self.state = InspState::Csi;
                         self.buf.clear();
@@ -316,28 +310,6 @@ impl StreamInspector {
                         self.state = InspState::Ground;
                     }
                 },
-                InspState::Osc => {
-                    if b == 0x07 {
-                        self.finish_osc(&mut out);
-                        self.state = InspState::Ground;
-                    } else if b == 0x1b {
-                        self.state = InspState::OscEsc;
-                    } else if self.buf.len() < 1024 {
-                        self.buf.push(b);
-                    } else {
-                        self.buf.clear();
-                        self.state = InspState::Ground;
-                    }
-                }
-                InspState::OscEsc => {
-                    if b == b'\\' {
-                        self.finish_osc(&mut out);
-                        self.state = InspState::Ground;
-                    } else {
-                        self.buf.clear();
-                        self.state = InspState::Ground;
-                    }
-                }
                 InspState::Csi => {
                     if (0x40..=0x7e).contains(&b) {
                         if (b == b'h' || b == b'l')
@@ -370,72 +342,9 @@ impl StreamInspector {
         out
     }
 
-    fn finish_osc(&mut self, out: &mut InspectOutcome) {
-        if let Ok(text) = std::str::from_utf8(&self.buf) {
-            if let Some(rest) = text.strip_prefix("7;") {
-                if let Some(cwd) = parse_osc7(rest) {
-                    out.cwd = Some(cwd);
-                }
-            } else if let Some(rest) = text.strip_prefix("133;G;") {
-                let branch = rest.trim();
-                if !branch.is_empty() {
-                    out.git_branch = Some(branch.to_string());
-                }
-            }
-        }
-        self.buf.clear();
-    }
-
     fn reset(&mut self) {
         self.state = InspState::Ground;
         self.buf.clear();
-    }
-}
-
-fn parse_osc7(data: &str) -> Option<String> {
-    let trimmed = data.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(after_scheme) = trimmed.strip_prefix("file://") {
-        let slash = after_scheme.find('/')?;
-        let raw_path = &after_scheme[slash..];
-        let decoded = percent_decode(raw_path);
-        if decoded.is_empty() {
-            None
-        } else {
-            Some(decoded)
-        }
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
     }
 }
 
@@ -521,7 +430,8 @@ pub struct TerminalEngine {
     search_case_sensitive: bool,
     search_matches: Vec<SearchMatch>,
     search_active: Option<usize>,
-    /// Last reported CWD / git branch.
+    /// The shell's directory and git branch as its last marks said. An empty
+    /// branch: the directory is in no repository.
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
     /// A prompt has begun and nothing has asked for bracketed paste since.
@@ -650,14 +560,6 @@ impl TerminalEngine {
         }
 
         let inspected = self.inspector.scan(bytes);
-        if let Some(cwd) = inspected.cwd {
-            self.cwd = Some(cwd.clone());
-            outcome.cwd = Some(cwd);
-        }
-        if let Some(branch) = inspected.git_branch {
-            self.git_branch = Some(branch.clone());
-            outcome.git_branch = Some(branch);
-        }
         if inspected.asked_for_bracketed_paste {
             self.paste_mode_unvouched = false;
         }
@@ -742,6 +644,37 @@ impl TerminalEngine {
         }
         if force_close {
             self.processor.advance(&mut self.term, b"\x1b[?2026l");
+        }
+    }
+
+    /// Takes in what one of the shell's marks says. Every byte up to the end
+    /// of the mark has been fed, and none after it.
+    #[must_use = "what a program copied is in it"]
+    pub fn on_shell_mark(&mut self, mark: &ShellMark) -> VtFeedOutcome {
+        match mark {
+            // A command ended or a prompt starts: whatever a program left
+            // behind is over.
+            ShellMark::CommandEnd { .. } | ShellMark::PromptStart { .. } => {
+                self.recover_at_prompt_boundary()
+            }
+            ShellMark::Cwd { path, .. } => {
+                self.cwd = Some(path.clone());
+                VtFeedOutcome {
+                    cwd: Some(path.clone()),
+                    ..VtFeedOutcome::default()
+                }
+            }
+            ShellMark::Branch { name, .. } => {
+                let branch = name.clone().unwrap_or_default();
+                self.git_branch = Some(branch.clone());
+                VtFeedOutcome {
+                    git_branch: Some(branch),
+                    ..VtFeedOutcome::default()
+                }
+            }
+            ShellMark::CommandStart
+            | ShellMark::OutputStart { .. }
+            | ShellMark::LineReport { .. } => VtFeedOutcome::default(),
         }
     }
 
@@ -1302,6 +1235,7 @@ mod tests {
     use super::*;
     use crate::clipboard::{ClipboardNotice, OSC52_MAX_BYTES, Osc52Policy};
     use crate::paste::{PasteReason, PasteTarget, sanitize_paste};
+    use ssh_client_core::terminal::{MarkKey, Segment, ShellMarkParser, segment};
 
     #[test]
     fn a_grid_size_is_bounded_whatever_is_asked_for() {
@@ -1338,14 +1272,109 @@ mod tests {
         assert_eq!((eng.cols(), eng.rows()), (MAX_GRID_COLS, MAX_GRID_ROWS));
     }
 
+    const MARK_KEY: &str = "00112233445566778899aabbccddeeff";
+
+    /// What a shell writes at a prompt in a repository, with the session's
+    /// key where the shell puts it. Whoever has the key can write marks.
+    fn keyed_prompt() -> String {
+        format!(
+            "\x1b]133;D;0;k={MARK_KEY}\x07\
+             \x1b]7;file://host/srv/a%20b\x07\
+             \x1b]133;G;main;cwd=%2Fsrv%2Fa%20b;k={MARK_KEY}\x07\
+             \x1b]133;A;v=2;sh=zsh;bp=1;k={MARK_KEY}\x07$ \
+             \x1b]133;B;k={MARK_KEY}\x07"
+        )
+    }
+
+    /// Feeds `output` as the output pump does, the marks one by one between
+    /// the bytes around them, and says what came of each step.
+    fn feed_as_the_pump_does(
+        eng: &mut TerminalEngine,
+        marks: &mut ShellMarkParser,
+        output: &[u8],
+    ) -> Vec<VtFeedOutcome> {
+        segment(marks, output)
+            .into_iter()
+            .map(|part| match part {
+                Segment::Data(range) => eng.feed(&output[range]),
+                Segment::Mark(mark) => eng.on_shell_mark(&mark),
+            })
+            .collect()
+    }
+
     #[test]
-    fn feeds_text_and_extracts_osc7_and_git_branch() {
+    fn the_engine_reads_no_marks_from_the_output() {
         let mut eng = TerminalEngine::with_defaults(80, 24);
-        let res = eng.feed(b"\x1b]7;file://mac/Users/me/proj\x07\x1b]133;G;main\x07hello world");
-        assert!(res.dirty);
-        assert_eq!(res.cwd.as_deref(), Some("/Users/me/proj"));
-        assert_eq!(res.git_branch.as_deref(), Some("main"));
-        assert!(eng.recent_text(24).contains("hello world"));
+        let out = eng.feed(keyed_prompt().as_bytes());
+        assert!(out.dirty);
+        assert_eq!((out.cwd, out.git_branch), (None, None));
+        assert_eq!((&eng.cwd, &eng.git_branch), (&None, &None));
+        assert_eq!((eng.recent_text(24).as_str(), eng.prompt_epoch()), ("$", 0));
+    }
+
+    #[test]
+    fn the_directory_and_the_branch_are_what_the_marks_say() {
+        let mut eng = TerminalEngine::with_defaults(80, 24);
+        let mut marks = ShellMarkParser::with_key(MarkKey::from_hex(MARK_KEY));
+        let mut told = Vec::new();
+        for output in [
+            keyed_prompt(),
+            // Out of the repository.
+            format!("\x1b]7;file://host/srv\x07\x1b]133;G;;cwd=%2Fsrv;k={MARK_KEY}\x07"),
+        ] {
+            for out in feed_as_the_pump_does(&mut eng, &mut marks, output.as_bytes()) {
+                let shown = format!("{out:?}");
+                assert!(!shown.contains(MARK_KEY), "{shown}");
+                told.extend(out.cwd.map(|cwd| format!("in {cwd}")));
+                told.extend(out.git_branch.map(|branch| format!("on {branch:?}")));
+            }
+        }
+        assert_eq!(told, ["in /srv/a b", "on \"main\"", "in /srv", "on \"\""]);
+        assert_eq!(eng.cwd.as_deref(), Some("/srv"));
+        assert_eq!(eng.git_branch.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_prompt_mark_leaves_the_screen_a_program_left_behind() {
+        let end = ShellMark::CommandEnd { exit_code: None };
+        let start = ShellMark::PromptStart { integration: None };
+        for (mark, over) in [
+            (&end, true),
+            (&start, true),
+            (&ShellMark::CommandStart, false),
+            (&ShellMark::OutputStart { command: None }, false),
+            (
+                &ShellMark::Cwd {
+                    host: String::new(),
+                    path: "/".into(),
+                    verified: false,
+                },
+                false,
+            ),
+            (
+                &ShellMark::Branch {
+                    name: None,
+                    detached: false,
+                    verified: false,
+                },
+                false,
+            ),
+            (&ShellMark::LineReport { body: "z".into() }, false),
+        ] {
+            let mut eng = TerminalEngine::with_defaults(80, 24);
+            // A program drew a screen of its own, hid the cursor and died.
+            eng.feed(b"before\r\n\x1b[?1049h\x1b[?25lprogram");
+            assert!(eng.in_alt_screen());
+            let epoch = eng.prompt_epoch();
+
+            let out = eng.on_shell_mark(mark);
+            assert_eq!(out.dirty, over, "{mark:?}");
+            assert_eq!(eng.in_alt_screen(), !over, "{mark:?}");
+            assert_eq!(eng.mode().contains(TermMode::SHOW_CURSOR), over, "{mark:?}");
+            assert_eq!(eng.prompt_epoch() - epoch, u64::from(over), "{mark:?}");
+            let text = if over { "before" } else { "program" };
+            assert_eq!(eng.recent_text(24).trim(), text, "{mark:?}");
+        }
     }
 
     #[test]

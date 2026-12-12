@@ -29,6 +29,7 @@ mod probe {
     use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
     use objc2::{class, msg_send, sel};
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use ssh_client_core::terminal::ShellMark;
     use terminal_metal::{
         Clipboard, ClipboardNotice, NativeTerminalAction, NativeTerminalConfig,
         NativeTerminalEvent, NativeTerminalManager, PasteOutcome, PasteReason, TerminalRect,
@@ -50,6 +51,9 @@ mod probe {
     unsafe extern "C" {
         fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
     }
+
+    /// The mark of a prompt whose shell says nothing about itself.
+    const PROMPT_START: ShellMark = ShellMark::PromptStart { integration: None };
 
     /// Lets the main dispatch queue and the run loop do their pending work.
     fn pump() {
@@ -362,7 +366,7 @@ mod probe {
             std::thread::spawn(move || {
                 manager.feed_output(id, bytes);
                 if then_prompt {
-                    manager.recover_at_prompt_boundary(id);
+                    manager.on_shell_mark(id, &PROMPT_START);
                 }
             })
             .join()
@@ -434,9 +438,11 @@ mod probe {
             self.manager
                 .feed_output(id, b"\x1b]133;C\x07hostile\x1b[?2004hdone\r\n");
             self.manager.feed_output(id, b"\x1b[0m\x1b]133;D;0\x07");
-            self.manager.recover_at_prompt_boundary(id);
+            let exit_code = Some(0);
+            self.manager
+                .on_shell_mark(id, &ShellMark::CommandEnd { exit_code });
             self.manager.feed_output(id, b"\x1b]133;A\x07");
-            self.manager.recover_at_prompt_boundary(id);
+            self.manager.on_shell_mark(id, &PROMPT_START);
             self.manager.feed_output(id, b"\x1b]133;B\x07$ ");
         }
     }

@@ -4,7 +4,7 @@
 //! - `vt`: Pure-Rust VT100/xterm terminal emulator powered by `alacritty_terminal`
 //!   (24-bit TrueColor, 256-color, DEC 2026 synchronized output, alternate screen,
 //!   bracketed paste, SGR mouse tracking, semantic word/line selection, scrollback,
-//!   search, OSC 7/52/133;G extraction).
+//!   search, OSC 52). The shell's marks come from the app's output pump.
 //! - `theme`: Tethra color palette, 256-color table, cursor & selection styling.
 //! - `atlas` (macOS): CoreText + CoreGraphics Retina glyph rasterizer and
 //!   dynamic texture atlas (grayscale text + BGRA color emoji + font fallback).

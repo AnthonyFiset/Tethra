@@ -26,6 +26,7 @@ import {
   nativeTerminalSetVisible,
   nativeTerminalUpdateConfig,
   onNativeTerminalEvent,
+  onTerminalEvent,
   type NativeClipboardEvent,
   type NativeClipboardNotice,
   type NativeInputErrorEvent,
@@ -36,6 +37,7 @@ import {
   type NativeTerminalConfig,
   type NativeTerminalRect,
   type NativeTerminalUiEvent,
+  type TerminalEvent,
 } from "../lib/ipc";
 import {
   getTerminalBlocksUi,
@@ -752,12 +754,28 @@ export function handleNativeTerminalEvent(
   }
 }
 
+/**
+ * The directory and the branch a native session's shell reports, from the
+ * output pump, which reads them for every session and tells every window.
+ * The engine says the same for each mark the pump hands on to it.
+ */
+function notePlaceFromPump(sessionId: string, event: TerminalEvent): void {
+  if (event.kind === "cwd") {
+    handleNativeTerminalEvent({ kind: "cwd", sessionId, cwd: event.path });
+  } else if (event.kind === "branch") {
+    // Outside a repository there is no name, and no label to show.
+    const branch = event.name ?? "";
+    handleNativeTerminalEvent({ kind: "gitBranch", sessionId, branch });
+  }
+}
+
 function ensureGlobalEventListener(): void {
   if (eventListenerWired) return;
   eventListenerWired = true;
   void onNativeTerminalEvent(handleNativeTerminalEvent).catch(() => {
     eventListenerWired = false;
   });
+  void onTerminalEvent(notePlaceFromPump).catch(() => undefined);
 }
 
 // Exclude tooltips (`[data-radix-popper-content-wrapper]` + `[role="tooltip"]`)

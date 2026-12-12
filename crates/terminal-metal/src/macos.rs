@@ -25,6 +25,7 @@ use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use objc2_metal::MTLCreateSystemDefaultDevice;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use ssh_client_core::terminal::ShellMark;
 use uuid::Uuid;
 
 use crate::clipboard::{
@@ -385,6 +386,14 @@ impl NativeTerminalManager {
     /// Returns `true` if the session is managed by the native Metal engine.
     pub fn feed_output(&self, session_id: Uuid, bytes: &[u8]) -> bool {
         self.step(session_id, |engine| engine.feed(bytes))
+    }
+
+    /// One of the shell's marks in the session's output. It comes after
+    /// `feed_output` of every byte up to the end of the mark and before any
+    /// byte after it. The directory, the branch and the prompt boundaries of
+    /// a session come from here; nothing reads them from the output.
+    pub fn on_shell_mark(&self, session_id: Uuid, mark: &ShellMark) {
+        self.step(session_id, |engine| engine.on_shell_mark(mark));
     }
 
     pub fn recover_at_prompt_boundary(&self, session_id: Uuid) {
@@ -930,6 +939,47 @@ mod tests {
             [("the step is taken", true), ("the reply is sent", true)]
         );
         assert!(!shared.clipboard_queue.is_locked());
+    }
+
+    #[test]
+    fn the_directory_and_the_branch_of_a_session_are_told_from_its_marks() {
+        let told: Arc<Mutex<Vec<String>>> = Arc::default();
+        let note = Arc::clone(&told);
+        let manager = NativeTerminalManager::with_clipboard(
+            move |event| note.lock().push(format!("{event:?}")),
+            Arc::new(NoClipboard),
+        );
+        let [id, other] = [1, 2].map(Uuid::from_u128);
+        manager.create_session(id, 80, 24, NativeTerminalConfig::default());
+
+        manager.feed_output(id, b"\x1b]7;file:///etc\x07\x1b]133;G;main\x07$ ");
+        assert_eq!(told.lock().as_slice(), [""; 0], "the output tells nothing");
+
+        for session in [id, other] {
+            manager.on_shell_mark(
+                session,
+                &ShellMark::Cwd {
+                    host: "host".into(),
+                    path: "/srv".into(),
+                    verified: true,
+                },
+            );
+            manager.on_shell_mark(
+                session,
+                &ShellMark::Branch {
+                    name: Some("main".into()),
+                    detached: false,
+                    verified: true,
+                },
+            );
+        }
+        assert_eq!(
+            *told.lock(),
+            [
+                format!("Cwd {{ session_id: {id}, cwd: \"/srv\" }}"),
+                format!("GitBranch {{ session_id: {id}, branch: \"main\" }}"),
+            ]
+        );
     }
 
     #[test]
