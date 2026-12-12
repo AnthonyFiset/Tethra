@@ -45,20 +45,29 @@ fn encode_b64(data: &[u8]) -> String {
 /// gets the legacy treatment (see [`ShellMarkParser`]).
 pub async fn forward_output(
     session_id: Uuid,
-    mut receiver: mpsc::Receiver<Bytes>,
+    receiver: mpsc::Receiver<Bytes>,
     mark_key: Option<MarkKey>,
     app: AppHandle,
     native: Arc<NativeTerminalManager>,
 ) {
-    let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut pump = Pump::new(mark_key);
-    let mut sink = AppSink {
+    let sink = AppSink {
         app,
         native,
         session: session_id,
         session_id: session_id.to_string(),
     };
+    forward(receiver, mark_key, sink).await;
+}
+
+/// Moves a session's output to `sink` until it ends.
+async fn forward(
+    mut receiver: mpsc::Receiver<Bytes>,
+    mark_key: Option<MarkKey>,
+    mut sink: impl Sink,
+) {
+    let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut pump = Pump::new(mark_key);
 
     loop {
         tokio::select! {
