@@ -797,10 +797,13 @@ fn bash_hands_the_status_on_and_keeps_the_users_trap() {
         lab.run_line("rm ~/log; (exit 7)");
         lab.run_line("sh -c 'exit 5' last-word; echo marker");
         lab.run_line("test a = other-word; echo marker");
+        lab.run_line("sh -c 'exit 6' a-line-before");
+        lab.run_line("echo marker");
         let log = fs::read_to_string(lab.home().join("log")).expect("the log");
         assert_eq!(
             log,
-            "prompt saw 7\ntrap saw 5 and last-word\nprompt saw 0\ntrap saw 1 and other-word\nprompt saw 0\n",
+            "prompt saw 7\ntrap saw 5 and last-word\nprompt saw 0\ntrap saw 1 and other-word\nprompt saw 0\n\
+             prompt saw 6\ntrap saw 6 and a-line-before\nprompt saw 0\n",
             "{place:?}"
         );
         // One lab at a time.
