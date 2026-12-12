@@ -1,0 +1,162 @@
+// Where the cursor stands on the grid, and what is around it.
+//
+// Rows are counted from the top of the scrollback, like an xterm marker's
+// `line`. A line that is longer than the grid is wide takes several of them.
+
+import type { Terminal } from "@xterm/xterm";
+
+/** How many rows of a program's last line are looked at. */
+const OUTPUT_ROWS = 4;
+/** The most rows a command line is followed over. Output can wrap onto thousands. */
+const LINE_ROWS = 64;
+
+export function cursorRow(terminal: Terminal): number {
+  const buffer = terminal.buffer.active;
+  return buffer.baseY + buffer.cursorY;
+}
+
+/**
+ * The text in front of the cursor on its row, together with the rows that
+ * row wraps from: what a program printed last without ending the line.
+ */
+export function textBeforeCursor(terminal: Terminal): string {
+  const buffer = terminal.buffer.active;
+  let y = cursorRow(terminal);
+  let line = buffer.getLine(y);
+  if (!line) return "";
+  let text = line.translateToString(false, 0, buffer.cursorX);
+  for (let joined = 0; line.isWrapped && joined < OUTPUT_ROWS; joined++) {
+    y -= 1;
+    line = buffer.getLine(y);
+    if (!line) break;
+    text = line.translateToString(false) + text;
+  }
+  return text;
+}
+
+/** A line with the cursor on it, and all the rows it takes. */
+export interface CursorLine {
+  rows: number;
+  /** Its text. Blanks at the end count as far as the cursor. */
+  text: string;
+  /** The part of it behind the cursor, without blanks at the end. */
+  behind: string;
+}
+
+/**
+ * The line that begins on row `from`. Null when the cursor is on another
+ * line, or when the line goes on for longer than anybody's command.
+ */
+export function cursorLine(terminal: Terminal, from: number): CursorLine | null {
+  const buffer = terminal.buffer.active;
+  const cursor = cursorRow(terminal);
+  if (from < 0 || from > cursor || cursor - from > LINE_ROWS) return null;
+  let before = "";
+  let behind = "";
+  let y = from;
+  for (;;) {
+    const line = buffer.getLine(y);
+    if (!line) return null;
+    const end = terminal.cols - (leavesLastColumn(terminal, y) ? 1 : 0);
+    const split = y < cursor ? end : y > cursor ? 0 : Math.min(buffer.cursorX, end);
+    before += line.translateToString(false, 0, split);
+    behind += line.translateToString(false, split, end);
+    if (!goesOn(terminal, y, y < cursor)) break;
+    y += 1;
+  }
+  if (y < cursor) return null;
+  behind = behind.trimEnd();
+  return { rows: y - from + 1, text: before + behind, behind };
+}
+
+/** The text between the cursor and the end of its line, without blanks at the end. */
+export function textBehindCursor(terminal: Terminal): string {
+  return cursorLine(terminal, cursorRow(terminal))?.behind ?? "";
+}
+
+/**
+ * Whether the line on row `y` goes on in the next. xterm marks a row that the
+ * one above wrapped onto, but zsh clears each row it reaches, and that takes
+ * the mark off. It does so only when the row above is full to its last
+ * column. `certain`: the cursor is further down, so there is a next row.
+ * Otherwise a full row can also have a prompt at its right edge.
+ */
+function goesOn(terminal: Terminal, y: number, certain: boolean): boolean {
+  const buffer = terminal.buffer.active;
+  const next = buffer.getLine(y + 1);
+  if (!next) return false;
+  if (next.isWrapped) return true;
+  return isFullRow(terminal, y) && (certain || next.translateToString(true).trim() !== "");
+}
+
+/** Something stands in the row's last column. */
+function isFullRow(terminal: Terminal, y: number): boolean {
+  const last = terminal.buffer.active.getLine(y)?.getCell(terminal.cols - 1);
+  return last !== undefined && (last.getChars() !== "" || last.getWidth() === 0);
+}
+
+/**
+ * The line of row `y` may go on in the next, as far as that row tells. Not when
+ * it ends in blanks: zsh fills the row of unfinished output with them before it
+ * draws its prompt below.
+ */
+export function mayGoOn(terminal: Terminal, y: number): boolean {
+  const text = terminal.buffer.active.getLine(y)?.translateToString(false) ?? "";
+  return isFullRow(terminal, y) && !text.endsWith("  ");
+}
+
+/** A character that is two columns wide and did not fit has left the last one empty. */
+function leavesLastColumn(terminal: Terminal, y: number): boolean {
+  const buffer = terminal.buffer.active;
+  const last = buffer.getLine(y)?.getCell(terminal.cols - 1);
+  if (!buffer.getLine(y + 1)?.isWrapped || !last) return false;
+  return last.getWidth() === 1 && last.getChars() === "";
+}
+
+/** How many rows above the cursor's row its line begins. */
+export function rowsWrapped(terminal: Terminal): number {
+  const buffer = terminal.buffer.active;
+  const row = cursorRow(terminal);
+  let first = row;
+  while (first > 0 && row - first < LINE_ROWS && buffer.getLine(first)?.isWrapped) first -= 1;
+  return row - first;
+}
+
+/**
+ * The last row that starts with `text` and from which the line goes on to the
+ * cursor, the cursor's own row included. Null when there is none.
+ */
+export function lastRowStarting(terminal: Terminal, text: string): number | null {
+  const buffer = terminal.buffer.active;
+  const cursor = cursorRow(terminal);
+  for (let y = cursor; y >= 0 && cursor - y <= LINE_ROWS; y--) {
+    if (y < cursor && !goesOn(terminal, y, true)) return null;
+    if (buffer.getLine(y)?.translateToString(false).startsWith(text)) return y;
+  }
+  return null;
+}
+
+/** Nothing is on the screen below the cursor's line: no menu and no picker. */
+export function nothingBelow(terminal: Terminal): boolean {
+  const buffer = terminal.buffer.active;
+  const cursor = cursorRow(terminal);
+  const below = cursor + (cursorLine(terminal, cursor)?.rows ?? 1);
+  for (let y = below; y < buffer.baseY + terminal.rows; y++) {
+    if (buffer.getLine(y)?.translateToString(true).trim()) return false;
+  }
+  return true;
+}
+
+/**
+ * How many rows the cursor stands below `row`. The rows that only carry on a
+ * line from the row above are not counted. Negative when it stands above.
+ */
+export function rowsBelow(terminal: Terminal, row: number): number {
+  const cursor = cursorRow(terminal);
+  if (cursor <= row) return cursor - row;
+  let count = 0;
+  for (let y = row; y < cursor; y++) {
+    if (!goesOn(terminal, y, true)) count += 1;
+  }
+  return count;
+}
