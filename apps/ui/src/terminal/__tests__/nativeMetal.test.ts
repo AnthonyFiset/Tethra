@@ -10,6 +10,7 @@ import {
   mockNativeTerminalVisibility,
   type NativeClipboardNotice,
   type NativePasteOutcome,
+  type NativeTerminalAction,
 } from "../../lib/ipc.mock";
 import {
   setTerminalBlocksUi,
@@ -454,6 +455,41 @@ test("what a program did with the clipboard is passed on to be shown", () => {
   });
   handleNativeTerminalEvent({ kind: "clipboard", sessionId: id, notice: notices[0] });
   setNativeClipboardNoticeHandler(null);
+});
+
+// ---------------------------------------------------------------- actions
+
+test("what is chosen in a view happens only in the window that shows it", () => {
+  const id = "action-1";
+  registerNativeMetalSession(id, {
+    onInput: () => undefined,
+    onResize: () => undefined,
+  });
+  const actions: NativeTerminalAction[] = [
+    { kind: "assist", selection: null },
+    { kind: "find" },
+    { kind: "splitRight" },
+    { kind: "splitDown" },
+    { kind: "closeTab" },
+    { kind: "zoomDelta", delta: 1 },
+    { kind: "zoomReset" },
+    { kind: "switchTab", index: 2 },
+  ];
+  const acted: Array<[string, string]> = [];
+  bindNativeGlobalHandlers({
+    onAction: (sessionId, action) => acted.push([sessionId, action.kind]),
+  });
+  try {
+    for (const action of actions) {
+      handleNativeTerminalEvent({ kind: "action", sessionId: id, action });
+      // The same event as another window's view sends it. Closing a tab
+      // there must not close the tab that is in front here.
+      handleNativeTerminalEvent({ kind: "action", sessionId: "action-elsewhere", action });
+    }
+    assert.deepEqual(acted, actions.map((action) => [id, action.kind]));
+  } finally {
+    bindNativeGlobalHandlers({});
+  }
 });
 
 // ------------------------------------------------------------------ focus

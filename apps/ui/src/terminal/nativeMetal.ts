@@ -645,6 +645,9 @@ export function handleNativeTerminalEvent(
       }
       break;
     case "action":
+      // Every window hears every event, and an action works on the tab that
+      // is in front: only the window that shows the session takes it up.
+      if (!rec) break;
       if (event.action.kind === "paste") {
         // The view held back a paste from its context menu. The user is
         // asked here, and the engine reads the clipboard again itself.
