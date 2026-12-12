@@ -37,6 +37,8 @@ export interface StandInEvent {
   metaKey: boolean;
   ctrlKey: boolean;
   altKey: boolean;
+  shiftKey: boolean;
+  isComposing: boolean;
   defaultPrevented: boolean;
   /** No further listener of the window gets the event, and its target does not either. */
   stopped: boolean;
@@ -246,6 +248,8 @@ export class StandInPage {
       metaKey: false,
       ctrlKey: false,
       altKey: false,
+      shiftKey: false,
+      isComposing: false,
       defaultPrevented: false,
       stopped: false,
       reachesTarget: true,
@@ -263,19 +267,23 @@ export class StandInPage {
   /** Sends an event down to its target, past the listeners of the window. */
   deliver(event: StandInEvent): void {
     this.#window.send(event.type, event);
-    if (event.type === "keydown" && event.reachesTarget) event.target.received.push(event.key);
+    if (event.type !== "keydown" || !event.reachesTarget) return;
+    const { ctrlKey, altKey, shiftKey, key } = event;
+    const held = [ctrlKey && "Ctrl+", altKey && "Alt+", shiftKey && "Shift+"].filter(Boolean);
+    event.target.received.push(held.join("") + key);
   }
 
   /**
    * Sends one key event to whatever has focus and returns it as the listeners
    * left it. What a press types goes to whatever has focus after the key-down,
-   * unless that was prevented: a character, and in WebKit an Escape too.
+   * unless that was prevented: a character, also one composed with Ctrl and
+   * Alt, which is AltGr, and in WebKit an Escape too.
    */
   key(type: "keydown" | "keyup", key: string, init: Partial<StandInEvent> = {}): StandInEvent {
     const event = this.#event(type, this.document.activeElement, { key, code: key, ...init });
     this.deliver(event);
     const types =
-      (key.length === 1 && !event.ctrlKey) ||
+      (key.length === 1 && (event.altKey || !event.ctrlKey)) ||
       key === "Enter" ||
       (key === "Escape" && this.engine === "webkit");
     if (type === "keydown" && types && !event.defaultPrevented) {

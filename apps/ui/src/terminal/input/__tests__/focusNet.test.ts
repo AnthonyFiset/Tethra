@@ -306,18 +306,65 @@ test("a key that lands on nothing while a program runs reaches its terminal, onc
       page.key("keyup", key);
       assert.deepEqual(ws.terminal.received, [key], `${key} in ${engine}`);
     }
-    // A character, composed with Option or not, is typed by the rest of its press.
-    for (const [key, init] of [["x", {}], [" ", {}], ["\u00e5", { altKey: true }]] as const) {
+    // A character, composed with Option or AltGr or not, is typed by the rest of its press.
+    const characters = [
+      ["x", {}],
+      [" ", {}],
+      ["\u00e5", { altKey: true }],
+      ["@", { ctrlKey: true, altKey: true }],
+    ] as const;
+    for (const [key, init] of characters) {
       ws.terminal.blur();
       ws.terminal.received.length = 0;
       page.key("keydown", key, init);
       page.key("keyup", key, init);
       assert.deepEqual(ws.terminal.received, [`typed ${key}`], `${key} in ${engine}`);
     }
+    // A chord arrives with the keys that are held for it.
+    for (const [key, init, arrives] of [
+      ["c", { ctrlKey: true }, "Ctrl+c"],
+      ["Tab", { shiftKey: true }, "Shift+Tab"],
+      ["ArrowLeft", { altKey: true }, "Alt+ArrowLeft"],
+    ] as const) {
+      ws.terminal.blur();
+      ws.terminal.received.length = 0;
+      page.key("keydown", key, init);
+      page.key("keyup", key, init);
+      assert.deepEqual(ws.terminal.received, [arrives], `${arrives} in ${engine}`);
+    }
+  }
+});
+
+test("a key that lands on nothing is the browser's own while it types nothing yet", () => {
+  ws.running = true;
+  const presses = [
+    ["Shift", { shiftKey: true }],
+    ["Control", { ctrlKey: true }],
+    // The accent waits for its letter, an input method for the rest of its word.
+    ["Dead", { altKey: true }],
+    ["Process", { isComposing: true }],
+  ] as const;
+  for (const [key, init] of presses) {
+    ws.terminal.focus();
     ws.terminal.blur();
     ws.terminal.received.length = 0;
-    page.key("keydown", "c", { ctrlKey: true });
-    assert.deepEqual(ws.terminal.received, ["c"], `Ctrl+C in ${engine}`);
+    const event = page.key("keydown", key, init);
+    assert.equal(event.defaultPrevented, false, key);
+    assert.equal(event.stopped, false, key);
+    assert.deepEqual(ws.terminal.received, [], key);
+  }
+});
+
+test("a key that lands on nothing at a prompt is left to the panel", () => {
+  for (const key of ["ArrowUp", "Backspace", "Tab"]) {
+    ws.editor.blur();
+    ws.editor.received.length = 0;
+    const event = page.key("keydown", key);
+    assert.equal(isUnclaimedKey(event as unknown as KeyboardEvent), true);
+    assert.equal(event.stopped, false, key);
+    assert.equal(event.defaultPrevented, false, key);
+    assert.deepEqual(ws.editor.received, [], key);
+    page.key("keyup", key);
   }
 });
 
