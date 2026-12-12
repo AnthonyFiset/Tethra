@@ -1,22 +1,39 @@
 //! What connects to a host, and what uses a connection that is there already.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use platform::PtyEnd;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 use super::links::{Door, Links, dial};
-use super::session_end_tests::{LIMIT, SOON};
+use super::session_end_tests::{LIMIT, SOON, end_of};
 use super::test_server::{Line, TestServer, listen};
-use super::{HostStore, PtyOpenResult, SessionManager};
+use super::{HostStore, ProbeAnswer, PtyOpenResult, SessionManager};
 use crate::Error;
 use crate::model::{Host, PtySize};
 
 async fn open(manager: &SessionManager, host_id: Uuid) -> PtyOpenResult {
-    let opened = manager.open_pty(host_id, PtySize::new(80, 24));
+    open_named(manager, host_id, None).await
+}
+
+async fn open_named(manager: &SessionManager, host_id: Uuid, name: Option<&str>) -> PtyOpenResult {
+    let opened = manager.open_pty_named(host_id, PtySize::new(80, 24), name);
     let opened = tokio::time::timeout(LIMIT, opened).await;
     opened.expect("it opens in time").expect("open a terminal")
+}
+
+/// The tmux session of a terminal in these tests.
+const NAME: Option<&str> = Some("tethra-ab12cd34");
+
+/// What a server does with the question whether it has that session.
+const HAS_SESSION: &str = "has-session";
+
+async fn probe(manager: &SessionManager, pty: &PtyOpenResult) -> ProbeAnswer {
+    let answer = manager.probe(&pty.handle.probe()).await;
+    answer.expect("an answer")
 }
 
 /// Run a command and give back what it printed.
@@ -299,7 +316,7 @@ async fn nobody_reaches_a_host_while_the_vault_is_locked() {
     let (manager, host_id) = server.client().await;
     let mut pty = open(&manager, host_id).await;
     let other = open(&manager, host_id).await;
-    let side = pty.handle.side_exec();
+    let (side, probe) = (pty.handle.side_exec(), pty.handle.probe());
     // One connection is idle now and the other has a terminal on it.
     other.handle.close().await.expect("close");
     ask(&manager, host_id, "true").await;
@@ -321,6 +338,7 @@ async fn nobody_reaches_a_host_while_the_vault_is_locked() {
             manager.open_pty(host_id, PtySize::new(80, 24)).await.err(),
         ),
         ("a file transfer", manager.sftp(host_id).await.err()),
+        ("a probe", manager.probe(&probe).await.err()),
     ];
     for (what, err) in refused {
         assert!(matches!(err, Some(Error::VaultLocked)), "{what}: {err:?}");
@@ -418,6 +436,169 @@ async fn the_connections_to_one_host_can_be_ended() {
     drop(link);
     assert_eq!(links.drain(None).len(), 1);
     assert!(links.drain(None).is_empty());
+}
+
+#[tokio::test]
+async fn a_connection_that_works_passes_the_probe() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let mut pty = open(&manager, host_id).await;
+
+    let asked = Instant::now();
+    assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Alive);
+
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert!(pty.handle.is_open());
+    still_echoes(&mut pty, "still here").await;
+    assert_eq!(server.seen().logins(), 1);
+}
+
+/// The computer has slept, and nobody has told it that its connections are
+/// gone. The terminal ends within seconds and not within a minute, and what
+/// opens it again does not have to log in.
+#[tokio::test]
+async fn the_probe_ends_a_terminal_whose_connection_is_dead() {
+    let server = TestServer::start().await;
+    server.stand_in(HAS_SESSION, "exit 0").await;
+    let (manager, host_id) = server.client().await;
+    let mut pty = open_named(&manager, host_id, NAME).await;
+    server.set_line(0, Line::Silent).await;
+
+    let asked = Instant::now();
+    assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Ended);
+    assert_eq!(end_of(&mut pty).await, PtyEnd::Lost);
+    assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
+    assert!(!pty.handle.is_open());
+
+    assert_eq!(server.seen().logins(), 2);
+    open(&manager, host_id).await;
+    assert_eq!(server.seen().logins(), 2);
+    // Asked again, it knows at once.
+    let asked = Instant::now();
+    assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Ended);
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        asked.elapsed()
+    );
+}
+
+/// No network at all looks the same from here. Ending the terminal would only
+/// take it away: it cannot be opened again now, and may well recover.
+#[tokio::test]
+async fn the_probe_leaves_a_terminal_alone_while_the_host_is_out_of_reach() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let mut pty = open_named(&manager, host_id, NAME).await;
+    server.set_line(0, Line::Silent).await;
+    server.stop_listening().await;
+
+    assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Unknown);
+
+    server.set_line(0, Line::Up).await;
+    still_echoes(&mut pty, "still here").await;
+}
+
+/// A host's terminals are all asked about at the same time, and it can take a
+/// while to find out that there is no way to a host.
+#[tokio::test]
+async fn a_host_out_of_reach_is_tried_once_for_all_its_terminals() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let first = open_named(&manager, host_id, NAME).await;
+    let second = open_named(&manager, host_id, NAME).await;
+    let third = open(&manager, host_id).await;
+    for which in 0..3 {
+        server.set_line(which, Line::Silent).await;
+    }
+    let tried = server.turn_everybody_away().await;
+
+    let answers = tokio::join!(
+        probe(&manager, &first),
+        probe(&manager, &second),
+        probe(&manager, &third)
+    );
+    let unknown = ProbeAnswer::Unknown;
+    assert_eq!(answers, (unknown, unknown, unknown));
+    assert_eq!(tried.load(Ordering::SeqCst), 1);
+
+    // It is tried again for the next question.
+    assert_eq!(probe(&manager, &first).await, unknown);
+    assert_eq!(tried.load(Ordering::SeqCst), 2);
+}
+
+/// With no tmux to come back to, the shell and what runs in it end with the
+/// terminal. Such a connection is given time to come back to life. A host
+/// without tmux runs a plain shell, whatever the terminal was opened for.
+#[tokio::test]
+async fn the_probe_waits_longer_for_a_shell_that_would_be_lost() {
+    let server = TestServer::start().await;
+    server.stand_in(HAS_SESSION, "exit 127").await;
+    let (manager, host_id) = server.client().await;
+    let mut plain = open(&manager, host_id).await;
+    let mut named = open_named(&manager, host_id, NAME).await;
+    for which in 0..2 {
+        server.set_line(which, Line::Silent).await;
+    }
+    let wake = async {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        for which in 0..2 {
+            server.set_line(which, Line::Up).await;
+        }
+    };
+
+    let (first, second, ()) = tokio::join!(probe(&manager, &plain), probe(&manager, &named), wake);
+
+    assert_eq!((first, second), (ProbeAnswer::Alive, ProbeAnswer::Alive));
+    still_echoes(&mut plain, "still here").await;
+    still_echoes(&mut named, "here as well").await;
+}
+
+/// Output the app has no room for holds the whole connection up, and the
+/// answer to the probe waits behind it.
+#[tokio::test]
+async fn the_probe_does_not_take_a_busy_app_for_a_dead_connection() {
+    let server = TestServer::start().await;
+    server.stand_in(HAS_SESSION, "exit 0").await;
+    let (manager, host_id) = server.client().await;
+    let mut pty = open_named(&manager, host_id, NAME).await;
+    let terminal = server.terminal().await;
+    let printed = Arc::new(AtomicUsize::new(0));
+    let lines = 3000;
+    let flood = tokio::spawn({
+        let printed = Arc::clone(&printed);
+        async move {
+            for _ in 0..lines {
+                terminal.print(vec![b'x'; 1000]).await;
+                printed.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    // Until nothing moves any more.
+    let mut before = 0;
+    loop {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let now = printed.load(Ordering::SeqCst);
+        if now > 0 && now == before {
+            break;
+        }
+        before = now;
+    }
+
+    assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Unknown);
+
+    let mut taken = 0;
+    while taken < lines * 1000 {
+        let more = tokio::time::timeout(LIMIT, pty.output.recv()).await;
+        taken += more.expect("the rest comes").expect("it is open").len();
+    }
+    flood.await.expect("no panic");
+    assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Alive);
+    assert_eq!(server.seen().logins(), 1);
 }
 
 /// The SSH library does not get round to ending a connection while input waits

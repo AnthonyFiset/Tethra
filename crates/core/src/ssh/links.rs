@@ -13,7 +13,7 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use russh::Disconnect;
 use russh::client::{Config, Handle};
@@ -334,7 +334,12 @@ struct HostLinks {
     idle: Vec<Arc<Link>>,
     /// The server allows nothing beside a terminal.
     one_channel: bool,
+    trying: Trying,
 }
+
+/// Held by whoever is finding out whether a host can be reached at all. Says
+/// when somebody last found that it cannot.
+type Trying = Arc<tokio::sync::Mutex<Option<Instant>>>;
 
 impl Links {
     fn hosts(&self) -> MutexGuard<'_, HashMap<Uuid, HostLinks>> {
@@ -347,6 +352,13 @@ impl Links {
         let open = &mut hosts.entry(host_id).or_default().open;
         open.retain(|other| other.strong_count() > 0);
         open.push(Arc::downgrade(link));
+    }
+
+    /// An idle connection, which stays where it is.
+    pub(super) fn idle(&self, host_id: Uuid, door: &Door) -> Option<Arc<Link>> {
+        let hosts = self.hosts();
+        let mut idle = hosts.get(&host_id)?.idle.iter().rev();
+        idle.find(|link| link.is_fit(door)).cloned()
     }
 
     /// Take an idle connection, for a terminal. `agent`: the terminal wants
@@ -431,6 +443,10 @@ impl Links {
     /// The server has turned down a channel beside a terminal.
     pub(super) fn allows_one_channel(&self, host_id: Uuid) {
         self.hosts().entry(host_id).or_default().one_channel = true;
+    }
+
+    pub(super) fn trying(&self, host_id: Uuid) -> Trying {
+        Arc::clone(&self.hosts().entry(host_id).or_default().trying)
     }
 
     /// Forget the connections that have no terminal on them, to one host or to

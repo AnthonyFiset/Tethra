@@ -25,7 +25,9 @@ use uuid::Uuid;
 
 use super::session_end_tests::{LIMIT, end_of, exited};
 use super::test_server::listen;
-use super::{HostStore, InMemoryHostStore, PtyOpenResult, SessionManager, StaticAuthProvider};
+use super::{
+    HostStore, InMemoryHostStore, ProbeAnswer, PtyOpenResult, SessionManager, StaticAuthProvider,
+};
 use crate::model::{Host, PtySize};
 
 struct RealServer {
@@ -384,6 +386,29 @@ async fn a_command_runs_after_one_that_never_stopped_printing() {
         assert_eq!(long.expect("run").stdout.len(), 8 << 20);
     }
     assert_eq!(server.logins(), 1, "{}", server.log());
+}
+
+#[tokio::test]
+#[ignore = "starts the system's sshd on loopback"]
+async fn a_connection_that_has_gone_silent_is_found_out_in_seconds() {
+    let server = RealServer::start("").await;
+    let client = server.client().await;
+    let name = Some("tethra-ab12");
+    let mut pty = server.shell(&client, name).await;
+    type_line(&mut pty, "KEPT=here; echo set-$((1+1))", "set-2").await;
+    server.signal("-STOP");
+
+    let asked = Instant::now();
+    let answer = client.0.probe(&pty.handle.probe()).await;
+    assert_eq!(answer.expect("an answer"), ProbeAnswer::Ended);
+    let end = told("the host has stopped answering", &mut pty, asked).await;
+    assert_eq!(end, PtyEnd::Lost);
+    assert!(asked.elapsed() < Duration::from_secs(5));
+
+    // Opened again, it is the same shell, and there was one login for it.
+    let mut pty = server.shell(&client, name).await;
+    type_line(&mut pty, "echo still-$KEPT", "still-here").await;
+    assert_eq!(server.logins(), 2, "{}", server.log());
 }
 
 #[tokio::test]

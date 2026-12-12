@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -171,8 +172,13 @@ enum PtyCommand {
 
 /// The app wants a terminal to end. It does not wait in line behind the
 /// commands: those may be stuck behind a host that takes nothing in.
-#[derive(Debug)]
-struct Stop;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// It is not needed any more.
+    Close,
+    /// Its connection is dead.
+    GiveUp,
+}
 
 /// Interactive PTY session handle.
 pub struct PtyHandle {
@@ -181,6 +187,8 @@ pub struct PtyHandle {
     stop: mpsc::Sender<Stop>,
     reader: tokio::task::JoinHandle<()>,
     side: PtyExec,
+    /// Set while the app has no room for more output.
+    behind: Arc<AtomicBool>,
     mux_session: Option<String>,
 }
 
@@ -239,6 +247,30 @@ impl PtyExec {
     }
 }
 
+/// Finds out whether a terminal's connection still works. Like [`PtyExec`] it
+/// can be used after a borrow of the [`PtyHandle`] has ended, and keeps
+/// nothing open. See [`SessionManager::probe`].
+#[derive(Clone)]
+pub struct PtyProbe {
+    host_id: Uuid,
+    link: Weak<Link>,
+    stop: mpsc::WeakSender<Stop>,
+    behind: Arc<AtomicBool>,
+    mux_session: Option<String>,
+}
+
+/// What [`SessionManager::probe`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeAnswer {
+    /// The connection works.
+    Alive,
+    /// Nobody can tell now. The terminal is as it was.
+    Unknown,
+    /// The terminal has ended, now or before, and its [`PtyOpenResult::end`]
+    /// says how.
+    Ended,
+}
+
 /// Result of [`SessionManager::open_pty`].
 pub struct PtyOpenResult {
     pub handle: PtyHandle,
@@ -270,7 +302,7 @@ impl PtyHandle {
     /// the close up for about a second and no longer.
     pub async fn close(self) -> Result<()> {
         drop(self.cmds);
-        let _ = self.stop.try_send(Stop);
+        let _ = self.stop.try_send(Stop::Close);
         let _ = self.reader.await;
         Ok(())
     }
@@ -292,6 +324,18 @@ impl PtyHandle {
         self.side.clone()
     }
 
+    /// Something that tells whether this PTY's connection still works. See
+    /// [`SessionManager::probe`].
+    pub fn probe(&self) -> PtyProbe {
+        PtyProbe {
+            host_id: self.side.host_id,
+            link: self.side.link.clone(),
+            stop: self.stop.downgrade(),
+            behind: Arc::clone(&self.behind),
+            mux_session: self.mux_session.clone(),
+        }
+    }
+
     /// Run `command` without a terminal on the connection this PTY already
     /// uses. See [`PtyExec::exec`].
     pub async fn exec(&self, command: &str, limit: Duration) -> Result<ExecResult> {
@@ -301,6 +345,15 @@ impl PtyHandle {
 
 /// How long a command may take when the caller does not say.
 const EXEC_LIMIT: Duration = Duration::from_secs(120);
+
+/// How much longer a silent connection is given when the shell on it would end
+/// with it. The network may have been away for a while, and it takes a
+/// connection up to as long again to come back to life.
+const LAST_LIMIT: Duration = Duration::from_secs(15);
+
+/// How long a host may take to let us in anew before it counts as out of
+/// reach.
+const REACH_LIMIT: Duration = Duration::from_secs(10);
 
 /// Owns host/auth/policy/gate and opens SSH sessions.
 ///
@@ -502,6 +555,7 @@ impl SessionManager {
         let (stop_tx, mut stop_rx) = mpsc::channel::<Stop>(1);
         let (out_tx, out_rx) = mpsc::channel::<Bytes>(256);
         let (end_tx, end_rx) = oneshot::channel();
+        let behind = Arc::new(AtomicBool::new(false));
         let side = PtyExec {
             host_id,
             gate: Arc::clone(&self.gate),
@@ -512,14 +566,19 @@ impl SessionManager {
 
         let gate = Arc::clone(&self.gate);
         let links = Arc::clone(&self.links);
+        let app_is_behind = Arc::clone(&behind);
         let mux_name = mux_session.map(str::to_owned);
         let reader = tokio::spawn(async move {
-            let (seen, rest) = run_pty_loop(channel, cmd_rx, &mut stop_rx, out_tx).await;
+            let (seen, rest) =
+                run_pty_loop(channel, cmd_rx, &mut stop_rx, out_tx, &app_is_behind).await;
             let end = tokio::select! {
                 biased;
                 // The app closes the terminal while the host is being asked:
                 // nobody waits for the answer.
-                _ = stop_rx.recv(), if !seen.stopped => PtyEnd::Closed,
+                stop = stop_rx.recv(), if !seen.stopped => match stop {
+                    Some(Stop::GiveUp) => classify_pty_end(&seen, false, None),
+                    Some(Stop::Close) | None => PtyEnd::Closed,
+                },
                 end = how_it_ended(&seen, host_id, gate.as_ref(), &links.vault, &link, mux_name.as_deref()) => end,
             };
             tracing::info!(%host_id, up = link.is_up(), dead = seen.dead, ?end, "PTY channel ended");
@@ -538,6 +597,7 @@ impl SessionManager {
                 stop: stop_tx,
                 reader,
                 side,
+                behind,
                 mux_session: mux_session.map(str::to_owned),
             },
             output: out_rx,
@@ -617,6 +677,107 @@ impl SessionManager {
                 .map_err(Error::from)?
         };
         self.links.vault.unless_set(run).await
+    }
+
+    /// Find out whether a terminal's connection still works, and end the
+    /// terminal if it does not.
+    ///
+    /// A connection can be dead for a minute before anything shows it, for
+    /// example after the computer has slept. This asks the host for a sign of
+    /// life. If there is none, it may also be that there is no network right
+    /// now, and then ending the terminal would help nobody. So the host is
+    /// connected to anew first: the terminal is only ended if that works, and
+    /// whoever opens it again finds that connection waiting.
+    pub async fn probe(&self, probe: &PtyProbe) -> Result<ProbeAnswer> {
+        let ask = async {
+            let is_open = || probe.stop.upgrade().is_some_and(|stop| !stop.is_closed());
+            let Some(link) = probe.link.upgrade().filter(|_| is_open()) else {
+                return Ok(ProbeAnswer::Ended);
+            };
+            let or_ended = |answer| {
+                Ok(if is_open() {
+                    answer
+                } else {
+                    ProbeAnswer::Ended
+                })
+            };
+            // Nothing is read from a connection while the app is behind with
+            // the output that came over it, so nothing can be said about it.
+            let is_behind = || probe.behind.load(Ordering::SeqCst);
+            if link.answers(ANSWER_LIMIT).await {
+                return or_ended(ProbeAnswer::Alive);
+            }
+            if !link.is_up() {
+                // The terminal finds that out by itself.
+                return Ok(ProbeAnswer::Ended);
+            }
+            if is_behind() {
+                return or_ended(ProbeAnswer::Unknown);
+            }
+            let before = link.heard();
+            let Ok(fresh) = self.reach(probe.host_id, link.agent).await else {
+                return or_ended(ProbeAnswer::Unknown);
+            };
+            if !self.can_return(probe, &fresh).await {
+                link.answers(LAST_LIMIT).await;
+            }
+            if link.heard() != before {
+                return or_ended(ProbeAnswer::Alive);
+            }
+            if is_behind() {
+                return or_ended(ProbeAnswer::Unknown);
+            }
+            tracing::info!(host_id = %probe.host_id, "a terminal's connection is dead");
+            if let Some(stop) = probe.stop.upgrade() {
+                let _ = stop.try_send(Stop::GiveUp);
+            }
+            Ok(ProbeAnswer::Ended)
+        };
+        self.links.vault.unless_set(ask).await
+    }
+
+    /// Whether what a terminal shows is still there when it is opened again: a
+    /// tmux session on the host. It may have none under that name, because a
+    /// host without tmux runs a plain shell. Asked on `link`, which works.
+    async fn can_return(&self, probe: &PtyProbe, link: &Arc<Link>) -> bool {
+        let Some(name) = &probe.mux_session else {
+            return false;
+        };
+        let (gate, vault) = (self.gate.as_ref(), &self.links.vault);
+        let asked = mux_has_session(probe.host_id, gate, vault, link, name);
+        let answer = tokio::time::timeout(MUX_ANSWER_LIMIT, asked).await;
+        matches!(answer, Ok(Ok(Some(true))))
+    }
+
+    /// Make sure that a host can be reached now, by a connection that the next
+    /// terminal can use. Whoever asks while somebody else is trying gets the
+    /// same answer.
+    async fn reach(&self, host_id: Uuid, agent: bool) -> Result<Arc<Link>> {
+        let asked = Instant::now();
+        let trying = self.links.trying(host_id);
+        let mut failed = trying.lock().await;
+        if failed.is_some_and(|failed| failed > asked) {
+            return Err(Error::SessionClosed);
+        }
+        let reached = self.reach_anew(host_id, agent).await;
+        *failed = reached.is_err().then(Instant::now);
+        reached
+    }
+
+    async fn reach_anew(&self, host_id: Uuid, agent: bool) -> Result<Arc<Link>> {
+        let host = self.hosts.get(host_id).await?;
+        if let Some(link) = self.links.idle(host_id, &Door::of(&host)) {
+            if link.answers(ANSWER_LIMIT).await {
+                return Ok(link);
+            }
+            self.links.retire(host_id, &link);
+        }
+        let agent = agent.then(LocalAgentEndpoint::detect).flatten();
+        let link = tokio::time::timeout(REACH_LIMIT, self.connect(&host, agent)).await;
+        let link = link.map_err(|_elapsed| timed_out())??;
+        self.links.add(host_id, &link);
+        self.links.keep(host_id, &link);
+        Ok(link)
     }
 
     pub async fn sftp(&self, host_id: Uuid) -> Result<SftpSession> {
@@ -916,7 +1077,7 @@ struct ChannelEnd {
     /// The connection ended before the server had closed the channel.
     cut: bool,
     /// The connection is of no use to anybody: it takes nothing, not even word
-    /// that the terminal is done with.
+    /// that the terminal is done with, or it was found to be dead.
     dead: bool,
 }
 
@@ -955,6 +1116,7 @@ async fn run_pty_loop(
     cmds: mpsc::Receiver<PtyCommand>,
     stop: &mut mpsc::Receiver<Stop>,
     output: mpsc::Sender<Bytes>,
+    behind: &AtomicBool,
 ) -> (ChannelEnd, ChannelReadHalf) {
     let (mut incoming, outgoing) = channel.split();
     let mut end = ChannelEnd::default();
@@ -965,10 +1127,14 @@ async fn run_pty_loop(
         // that is what slows the host down.
         let mut waiting: Option<Bytes> = None;
         loop {
+            behind.store(waiting.is_some(), Ordering::SeqCst);
             tokio::select! {
                 biased;
-                _ = stop.recv() => {
-                    end.stopped = true;
+                stop = stop.recv() => {
+                    match stop {
+                        Some(Stop::GiveUp) => end.dead = true,
+                        Some(Stop::Close) | None => end.stopped = true,
+                    }
                     break;
                 }
                 // The handle is going: `stop` is next.
@@ -1015,7 +1181,7 @@ async fn run_pty_loop(
     // here on. The app sees the end of the output now, and the reason later.
     drop(output);
 
-    if !(end.stopped || end.closed || end.cut) {
+    if !(end.stopped || end.closed || end.cut || end.dead) {
         // The last output has come. How the command ended is told after it.
         let report = async {
             while !(end.closed || end.cut) {
@@ -1025,14 +1191,15 @@ async fn run_pty_loop(
                 }
             }
         };
-        let stopped = tokio::select! {
+        let stop = tokio::select! {
             biased;
-            _ = stop.recv() => true,
-            () = report => false,
-            () = tokio::time::sleep(REPORT_LIMIT) => false,
+            stop = stop.recv() => Some(stop.unwrap_or(Stop::Close)),
+            () = report => None,
+            () = tokio::time::sleep(REPORT_LIMIT) => None,
         };
-        end.stopped = stopped;
-        if !(end.closed || end.cut) {
+        end.stopped = stop == Some(Stop::Close);
+        end.dead = stop == Some(Stop::GiveUp);
+        if !(end.closed || end.cut || end.dead) {
             // The server may never close it. It is done with either way.
             let told = tokio::time::timeout(CLOSE_LIMIT, outgoing.close()).await;
             end.dead = told.is_err();

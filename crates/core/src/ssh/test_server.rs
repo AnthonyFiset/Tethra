@@ -273,6 +273,34 @@ impl TestServer {
             .expect("hang up");
     }
 
+    /// From now on nobody can connect. The connections there are stay.
+    pub(crate) async fn stop_listening(&self) {
+        self.accept.abort();
+        while TcpStream::connect(("127.0.0.1", self.port)).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// From now on whoever connects is hung up on after a moment, as by a box
+    /// on the way that is in trouble. Counts those who try. The connections
+    /// there are stay.
+    pub(crate) async fn turn_everybody_away(&self) -> Arc<AtomicUsize> {
+        self.stop_listening().await;
+        let listener = listen_on(self.port).expect("the same port");
+        let tried = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&tried);
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    drop(socket);
+                });
+            }
+        });
+        tried
+    }
+
     /// From now on every further channel is turned down.
     pub(crate) fn refuse_channels(&self) {
         self.reach.full.store(true, Ordering::SeqCst);

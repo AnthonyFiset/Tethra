@@ -23,8 +23,8 @@ pub use fingerprint::{PresentedHostKey, fingerprint_sha256, presented_from_publi
 pub use platform::PtyEnd;
 pub use session::{
     AuthProvider, ExecResult, HostKeyDecision, HostKeyPolicy, HostStore, InMemoryHostStore,
-    PATH_PRELUDE, PtyExec, PtyHandle, PtyOpenResult, SessionManager, StaticAuthProvider,
-    TofuHostKeyPolicy, parse_private_key_bytes, private_key_appears_encrypted,
+    PATH_PRELUDE, ProbeAnswer, PtyExec, PtyHandle, PtyOpenResult, PtyProbe, SessionManager,
+    StaticAuthProvider, TofuHostKeyPolicy, parse_private_key_bytes, private_key_appears_encrypted,
 };
 pub use sftp::{
     RemoteDirEntry, RemoteFileStat, RemoteFileType, SftpSession, TransferControl, TransferProgress,
