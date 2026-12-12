@@ -109,6 +109,17 @@ describe("the dev app", () => {
     assert.equal(readFileSync(path.join(dir, "opened"), "utf8"), "https://example.com/?a=1&b='$(x)'\n");
   });
 
+  test("its shells find that stand-in first, login shells too", { skip: process.platform !== "darwin" }, (t) => {
+    const dir = directory(t);
+    devApp.createProfile(dir);
+    const env = devApp.appEnvironment({ dir, ports: { ui: 1, bridge: 2 }, visible: false, launcher: 1 });
+    // /etc/zprofile and /etc/profile put the directories of the system first.
+    for (const shell of ["/bin/zsh", "/bin/bash"]) {
+      const out = execFileSync(shell, ["-l", "-i", "-c", "command -v open"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      assert.equal(out, `${dir}/bin/open\n`, shell);
+    }
+  });
+
   test("every checkout has ports of its own, the same as those of its rig", () => {
     assert.deepEqual(worktree.appPorts("15210"), { ui: 15210, bridge: 15211 });
     assert.throws(() => worktree.appPorts("80"), /not a port/);

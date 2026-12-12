@@ -118,9 +118,12 @@ export function createProfile(dir) {
   ]) {
     writeFileSync(path.join(dir, name), text, { mode: 0o600, flag: "wx" });
   }
-  // Prompts without the name of this account or this Mac, for pictures.
-  writeFileSync(path.join(dir, "home", ".zshrc"), "unset HISTFILE\nPROMPT='%1~ %# '\n");
-  writeFileSync(path.join(dir, "home", ".bash_profile"), "unset HISTFILE\nPS1='\\w\\$ '\n");
+  // Prompts without the name of this account or this Mac, for pictures. And the
+  // stand-ins first: /etc/zprofile and /etc/profile put the programs of the
+  // system in front of them, and `open` in a shell would start the browser.
+  const shared = `unset HISTFILE\nexport PATH="${path.join(dir, "bin")}:$PATH"\n`;
+  writeFileSync(path.join(dir, "home", ".zshrc"), `${shared}PROMPT='%1~ %# '\n`);
+  for (const name of [".bash_profile", ".bashrc"]) writeFileSync(path.join(dir, "home", name), `${shared}PS1='\\w\\$ '\n`);
   writeFileSync(path.join(dir, "bin", "open"), `#!/bin/sh\nprintf '%s\\n' "$@" >>"${path.join(dir, "opened")}"\n`, {
     mode: 0o700,
   });
