@@ -771,6 +771,10 @@ test("the command has a header's room first, and nothing beside it is ever cut",
     // over how the command ended.
     assert.equal(afterTools, place ? 19 : times ? 0 : status, String(cols));
   }
+  // On a row of its own it stands at the start, and the buttons at the end.
+  const narrow = headerText({ ...block, commandText: "make" }, 2, 24, 70_000);
+  assert.deepEqual([narrow.ownRow, narrow.meta.at, narrow.meta.status], [true, "", "exit 101"]);
+  assert.equal(narrow.afterTools, 0);
 });
 
 test("a header's text: how the command ended, the command and what is left out of it", () => {

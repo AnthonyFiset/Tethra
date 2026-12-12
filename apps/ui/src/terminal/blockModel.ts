@@ -977,10 +977,11 @@ export function headerText(
   const missing = (["cwd", "branch", "took", "at"] as const).filter((item) => all[item] !== meta[item]);
   if (missing.length > 0) title.push(missing.map((item) => all[item]).join("  "));
   // The buttons stand over the directory. Where that is not shown they stand
-  // over the times, and else before the exit status.
+  // over the times, and else before the exit status. On a row of its own the
+  // exit status is at the other end.
   let afterTools = 0;
   if (meta.at !== "" && (ownRow || placeWidth(meta) > 0)) afterTools = TIMES;
-  else if (meta.at === "") afterTools = statusCells(meta);
+  else if (meta.at === "" && !ownRow) afterTools = statusCells(meta);
   return { tone, meta, ownRow, label, more, title: title.join("\n"), afterTools };
 }
 
