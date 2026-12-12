@@ -12,6 +12,7 @@
 //                      through the "ssh" wrapper, or through it inside "tmux"
 //   fixture            the directory under fixtures/ that becomes the HOME
 //   cols, rows         the size of the terminal
+//   env                optional: variables to set for the shell, null to unset
 //   recipe             what to type (see expandRecipe)
 //   expect.status      "required", or "known-defect:<id>" while a defect the
 //                      scenario shows is not fixed (docs/QA.md lists them)

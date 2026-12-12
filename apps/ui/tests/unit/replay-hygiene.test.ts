@@ -356,8 +356,11 @@ describe("node scripts/replay.mjs check", () => {
         /^FAIL fixtures\/plain\/home\/\.linked\n\s+home-path: /m,
         tree(t, (_scenario, root) => symlinkSync(`${HOME}/.zshrc`, path.join(root, "fixtures", "plain", "home", ".linked"))),
       ],
+      // An expectation under a mistyped name is one that nothing judges.
+      [/unknown field "expect\.exit": nothing judges it/, tree(t, (scenario) => Object.assign(scenario.expect, { exit: [7, 7, 7, 7, 7] }))],
       // Bytes this gate would not decode: in a field it has not heard of, in a
       // folder below scenarios/, in a file of another kind.
+      [/unknown field "original": nothing reads it/, tree(t, (scenario) => Object.assign(scenario, { original: bytes(`${HOME}/x`).toString("base64") }))],
       [
         /step 3: unknown field "before"/,
         tree(t, (scenario) => Object.assign(scenario.steps[3], { before: bytes(`${HOME}/x`).toString("base64") })),
