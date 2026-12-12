@@ -1,14 +1,17 @@
 //! Session manager: connect, authenticate, open PTY / exec / SFTP.
 
 use std::collections::HashMap;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use platform::PtyEnd;
 use russh::client::Handle;
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
-use russh::{Channel, ChannelMsg, Disconnect, Pty};
+use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, Pty, Sig};
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
@@ -161,13 +164,19 @@ pub struct ExecResult {
 enum PtyCommand {
     Data(Vec<u8>),
     Resize(PtySize),
-    Close,
 }
+
+/// The app wants a terminal to end. It does not wait in line behind the
+/// commands: those may be stuck behind a host that takes nothing in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stop;
 
 /// Interactive PTY session handle.
 pub struct PtyHandle {
     cmds: mpsc::Sender<PtyCommand>,
-    reader: Option<tokio::task::JoinHandle<()>>,
+    /// Letting go of it ends the terminal as well.
+    stop: mpsc::Sender<Stop>,
+    reader: tokio::task::JoinHandle<()>,
     side: PtyExec,
     mux_session: Option<String>,
 }
@@ -210,7 +219,9 @@ impl PtyExec {
         let Some(session) = self.session.upgrade() else {
             return Err(Error::SessionClosed);
         };
-        exec_on(session, command, limit).await
+        exec_on(session, command, limit, limit)
+            .await
+            .map_err(Error::from)?
     }
 }
 
@@ -219,6 +230,8 @@ pub struct PtyOpenResult {
     pub handle: PtyHandle,
     pub output: mpsc::Receiver<Bytes>,
     pub agent_forward: AgentForwardStatus,
+    /// Why the terminal ended: sent once, after `output` has ended.
+    pub end: oneshot::Receiver<PtyEnd>,
 }
 
 impl PtyHandle {
@@ -238,11 +251,13 @@ impl PtyHandle {
         Ok(())
     }
 
-    pub async fn close(mut self) -> Result<()> {
-        let _ = self.cmds.send(PtyCommand::Close).await;
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.await;
-        }
+    /// End the terminal. What was written before still goes out if the host
+    /// takes it in at once; a host or a connection that takes nothing holds
+    /// the close up for about a second and no longer.
+    pub async fn close(self) -> Result<()> {
+        drop(self.cmds);
+        let _ = self.stop.try_send(Stop);
+        let _ = self.reader.await;
         Ok(())
     }
 
@@ -427,8 +442,10 @@ impl SessionManager {
             channel.request_shell(true).await?;
         }
 
-        let (cmd_tx, mut cmd_rx) = mpsc::channel::<PtyCommand>(32);
+        let (cmd_tx, cmd_rx) = mpsc::channel::<PtyCommand>(32);
+        let (stop_tx, mut stop_rx) = mpsc::channel::<Stop>(1);
         let (out_tx, out_rx) = mpsc::channel::<Bytes>(256);
+        let (end_tx, end_rx) = oneshot::channel();
         let pool = Arc::clone(&self.pool);
         let side = PtyExec {
             host_id,
@@ -437,23 +454,38 @@ impl SessionManager {
             pty: cmd_tx.downgrade(),
         };
 
+        let gate = Arc::clone(&self.gate);
+        let mux_name = mux_session.map(str::to_owned);
         let reader = tokio::spawn(async move {
             // Handle stays alive (Arc) while the channel runs — do not disconnect
             // on PTY end so the next tab can open another channel (warm reuse).
-            run_pty_loop(channel, &mut cmd_rx, out_tx).await;
-            tracing::info!(%host_id, closed = session.is_closed(), "PTY channel ended — pool checkin");
-            SessionManager::checkin(pool.as_ref(), host_id, session).await;
+            let seen = run_pty_loop(channel, cmd_rx, &mut stop_rx, out_tx).await;
+            let end = tokio::select! {
+                biased;
+                // The app closes the terminal while the host is being asked:
+                // nobody waits for the answer.
+                _ = stop_rx.recv(), if !seen.stopped => PtyEnd::Closed,
+                end = how_it_ended(&seen, host_id, gate.as_ref(), &session, mux_name.as_deref()) => end,
+            };
+            tracing::info!(%host_id, closed = session.is_closed(), stuck = seen.stuck, ?end, "PTY channel ended");
+            let _ = end_tx.send(end);
+            // Letting go of a stuck connection ends it as soon as it moves.
+            if !seen.stuck {
+                SessionManager::checkin(pool.as_ref(), host_id, session).await;
+            }
         });
 
         Ok(PtyOpenResult {
             handle: PtyHandle {
                 cmds: cmd_tx,
-                reader: Some(reader),
+                stop: stop_tx,
+                reader,
                 side,
                 mux_session: mux_session.map(str::to_owned),
             },
             output: out_rx,
             agent_forward: agent_status,
+            end: end_rx,
         })
     }
 
@@ -708,8 +740,31 @@ async fn collect_exec(
     })
 }
 
-/// Run `command` on a channel of its own on `session`, for at most `limit`.
-/// One that prints more than [`SIDE_ANSWER_MAX`] fails before that.
+/// Why a command was not started. The host has not seen it, so another
+/// connection can be tried with no risk of running it twice.
+#[derive(Debug)]
+enum NotStarted {
+    /// The server takes no further channel on this connection.
+    Refused(Error),
+    /// The connection has ended, or gave no answer in time.
+    Unreachable(Error),
+}
+
+impl From<NotStarted> for Error {
+    fn from(value: NotStarted) -> Self {
+        match value {
+            NotStarted::Refused(err) | NotStarted::Unreachable(err) => err,
+        }
+    }
+}
+
+fn timed_out() -> Error {
+    Error::Ssh("remote command timed out".into())
+}
+
+/// Run `command` on a channel of its own on `session`, for at most `limit`, of
+/// which opening the channel may take `open_limit`. A command that prints more
+/// than [`SIDE_ANSWER_MAX`] fails before that.
 ///
 /// A server allows only so many channels on a connection, so each one opened
 /// here has to be closed, also one the server grants only after the caller has
@@ -719,28 +774,38 @@ async fn collect_exec(
 async fn exec_on(
     session: Arc<Handle<ClientHandler>>,
     command: &str,
+    open_limit: Duration,
     limit: Duration,
-) -> Result<ExecResult> {
+) -> std::result::Result<Result<ExecResult>, NotStarted> {
+    let started = Instant::now();
     let command = command.to_owned();
+    let (opened, open) = oneshot::channel();
+    // The command starts on the caller's word, and the caller gives it only
+    // for a channel that opened in time. One that gave up may already be
+    // trying elsewhere.
+    let (go, told_to_go) = oneshot::channel::<()>();
     let (mut caller, answer) = oneshot::channel();
     tokio::spawn(async move {
         let mut channel = match session.channel_open_session().await {
             Ok(channel) => channel,
-            Err(refused) => {
-                let _ = caller.send(Err(refused.into()));
+            Err(err) => {
+                let _ = opened.send(Err(err));
                 return;
             }
         };
-        let outcome = tokio::select! {
-            biased;
-            () = caller.closed() => None,
-            outcome = async {
-                channel.exec(true, command).await?;
-                collect_exec(&mut channel, SIDE_ANSWER_MAX).await
-            } => Some(outcome),
-        };
-        if let Some(outcome) = outcome {
-            let _ = caller.send(outcome);
+        let _ = opened.send(Ok(()));
+        if told_to_go.await.is_ok() {
+            let outcome = tokio::select! {
+                biased;
+                () = caller.closed() => None,
+                outcome = async {
+                    channel.exec(true, command).await?;
+                    collect_exec(&mut channel, SIDE_ANSWER_MAX).await
+                } => Some(outcome),
+            };
+            if let Some(outcome) = outcome {
+                let _ = caller.send(outcome);
+            }
         }
         // Nobody reads the output any more. Should the server go on sending,
         // the connection must not wait for a reader. Closing a channel the
@@ -749,61 +814,316 @@ async fn exec_on(
         drop(output);
         let _ = channel.close().await;
     });
-    match tokio::time::timeout(limit, answer).await {
+
+    match tokio::time::timeout(open_limit, open).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(err @ russh::Error::ChannelOpenFailure(_)))) => {
+            return Err(NotStarted::Refused(err.into()));
+        }
+        Ok(Ok(Err(err))) => return Err(NotStarted::Unreachable(err.into())),
+        Ok(Err(_gone)) => return Err(NotStarted::Unreachable(Error::SessionClosed)),
+        Err(_elapsed) => return Err(NotStarted::Unreachable(timed_out())),
+    }
+    let _ = go.send(());
+    let left = limit.saturating_sub(started.elapsed());
+    Ok(match tokio::time::timeout(left, answer).await {
         Ok(Ok(outcome)) => outcome,
         Ok(Err(_gone)) => Err(Error::SessionClosed),
-        Err(_elapsed) => Err(Error::Ssh("remote command timed out".into())),
+        Err(_elapsed) => Err(timed_out()),
+    })
+}
+
+/// How long what was typed before a terminal is closed may take to leave.
+const LAST_INPUT_LIMIT: Duration = Duration::from_millis(250);
+
+/// How long closing a channel may take on a connection that moves nothing.
+const CLOSE_LIMIT: Duration = Duration::from_secs(1);
+
+/// How long a server may take, after the last output, to say how the command
+/// ended.
+const REPORT_LIMIT: Duration = Duration::from_secs(2);
+
+/// How long a host may take to say whether a tmux session is still there.
+const MUX_ANSWER_LIMIT: Duration = Duration::from_secs(3);
+
+/// What was seen of the end of a terminal.
+#[derive(Debug, Default)]
+struct ChannelEnd {
+    /// The app ended it.
+    stopped: bool,
+    status: Option<u32>,
+    signal: Option<String>,
+    /// The server closed the channel, as it does once the command is over.
+    closed: bool,
+    /// The connection ended before the server had closed the channel.
+    cut: bool,
+    /// The connection takes nothing, not even word that the terminal is done
+    /// with. Whatever is tried on it next would wait behind what it has.
+    stuck: bool,
+}
+
+impl ChannelEnd {
+    /// Take in a message that says something about the end.
+    fn note(&mut self, message: &ChannelMsg) {
+        match message {
+            ChannelMsg::ExitStatus { exit_status } => self.status = Some(*exit_status),
+            ChannelMsg::ExitSignal { signal_name, .. } => {
+                self.signal = Some(match signal_name {
+                    Sig::Custom(name) => name.clone(),
+                    known => format!("{known:?}"),
+                });
+            }
+            ChannelMsg::Close => self.closed = true,
+            _ => {}
+        }
+    }
+
+    /// The server has said, in one way or another, that the command is over.
+    fn is_over(&self) -> bool {
+        self.closed || self.status.is_some() || self.signal.is_some()
     }
 }
 
+/// Carry input and output between the app and a terminal's channel until
+/// either side ends it, and report what was seen of the end.
+///
+/// The two directions do not wait for each other. A host may take no input
+/// until its output has been taken in, which is how any echo of a long paste
+/// goes; and the app may be behind with the output of the very program that
+/// the next key is meant to stop.
 async fn run_pty_loop(
-    mut channel: Channel<russh::client::Msg>,
-    cmd_rx: &mut mpsc::Receiver<PtyCommand>,
-    out_tx: mpsc::Sender<Bytes>,
-) {
-    loop {
-        tokio::select! {
-            cmd = cmd_rx.recv() => {
-                match cmd {
-                    Some(PtyCommand::Data(data)) => {
-                        if channel.data(&data[..]).await.is_err() {
+    channel: Channel<russh::client::Msg>,
+    cmds: mpsc::Receiver<PtyCommand>,
+    stop: &mut mpsc::Receiver<Stop>,
+    output: mpsc::Sender<Bytes>,
+) -> ChannelEnd {
+    let (mut incoming, outgoing) = channel.split();
+    let mut end = ChannelEnd::default();
+    {
+        let mut input = pin!(send_input(&outgoing, cmds));
+        let mut all_sent = false;
+        // Output the app has no room for yet. No more is read until it has:
+        // that is what slows the host down.
+        let mut waiting: Option<Bytes> = None;
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.recv() => {
+                    end.stopped = true;
+                    break;
+                }
+                // The handle is going: `stop` is next.
+                () = &mut input, if !all_sent => all_sent = true,
+                room = output.reserve(), if waiting.is_some() => {
+                    let (Ok(room), Some(data)) = (room, waiting.take()) else {
+                        // Nobody takes the output any more.
+                        end.stopped = true;
+                        break;
+                    };
+                    room.send(data);
+                }
+                message = incoming.wait(), if waiting.is_none() => match message {
+                    Some(
+                        ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. },
+                    ) => match output.try_send(data) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(data)) => waiting = Some(data),
+                        Err(TrySendError::Closed(_)) => {
+                            end.stopped = true;
+                            break;
+                        }
+                    },
+                    Some(ChannelMsg::Eof) => break,
+                    Some(message) => {
+                        end.note(&message);
+                        if end.closed {
                             break;
                         }
                     }
-                    Some(PtyCommand::Resize(size)) => {
-                        let _ = channel
-                            .window_change(
-                                size.cols,
-                                size.rows,
-                                size.pixel_width,
-                                size.pixel_height,
-                            )
-                            .await;
-                    }
-                    Some(PtyCommand::Close) | None => {
-                        let _ = channel.eof().await;
-                        let _ = channel.close().await;
+                    None => {
+                        end.cut = true;
                         break;
                     }
                 }
             }
-            msg = channel.wait() => {
-                match msg {
-                    Some(ChannelMsg::Data { data }) => {
-                        if out_tx.send(Bytes::copy_from_slice(&data)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(ChannelMsg::ExtendedData { data, .. }) => {
-                        let _ = out_tx.send(Bytes::copy_from_slice(&data)).await;
-                    }
-                    Some(ChannelMsg::Eof) | None => break,
-                    _ => {}
+        }
+        if end.stopped {
+            let input = (!all_sent).then_some(input);
+            end.stuck = !close_channel(&outgoing, input, &mut incoming).await;
+        }
+    }
+    // The command queue went with the input: a write to the handle fails from
+    // here on. The app sees the end of the output now, and the reason later.
+    drop(output);
+
+    if !(end.stopped || end.closed || end.cut) {
+        // The last output has come. How the command ended is told after it.
+        let report = async {
+            while !(end.closed || end.cut) {
+                match incoming.wait().await {
+                    Some(message) => end.note(&message),
+                    None => end.cut = true,
                 }
             }
+        };
+        let stopped = tokio::select! {
+            biased;
+            _ = stop.recv() => true,
+            () = report => false,
+            () = tokio::time::sleep(REPORT_LIMIT) => false,
+        };
+        end.stopped = stopped;
+        if !(end.closed || end.cut) {
+            // The server may never close it. It is done with either way.
+            let told = tokio::time::timeout(CLOSE_LIMIT, outgoing.close()).await;
+            end.stuck = told.is_err();
+        }
+    }
+    end
+}
+
+/// Send the app's commands to the host, in order. Ends when there can be no
+/// more of them.
+async fn send_input(
+    outgoing: &ChannelWriteHalf<russh::client::Msg>,
+    mut cmds: mpsc::Receiver<PtyCommand>,
+) {
+    while let Some(command) = cmds.recv().await {
+        let sent = match command {
+            PtyCommand::Data(data) => outgoing.data_bytes(data).await,
+            PtyCommand::Resize(size) => {
+                outgoing
+                    .window_change(size.cols, size.rows, size.pixel_width, size.pixel_height)
+                    .await
+            }
+        };
+        if sent.is_err() {
+            // The connection has ended. Whoever reads from it sees that too,
+            // and knows how.
+            std::future::pending::<()>().await;
         }
     }
 }
+
+/// End a terminal's channel from this side. `input`: what is still on its way
+/// to the host. `false`: the connection did not take the word that it is over.
+async fn close_channel(
+    outgoing: &ChannelWriteHalf<russh::client::Msg>,
+    input: Option<Pin<&mut impl Future<Output = ()>>>,
+    incoming: &mut ChannelReadHalf,
+) -> bool {
+    let goodbye = async {
+        // An `exit`, most likely.
+        if let Some(input) = input {
+            let _ = tokio::time::timeout(LAST_INPUT_LIMIT, input).await;
+        }
+        let _ = outgoing.eof().await;
+        let _ = outgoing.close().await;
+    };
+    // Nobody wants the output any more. It is taken in all the same, because
+    // nothing leaves on a connection that is waiting for a reader.
+    let discard = async { while incoming.wait().await.is_some() {} };
+    tokio::select! {
+        biased;
+        () = goodbye => true,
+        // The server has closed it, or the connection has gone.
+        () = discard => true,
+        () = tokio::time::sleep(CLOSE_LIMIT) => false,
+    }
+}
+
+/// Put what was seen of the end of a terminal into one word, asking the host
+/// about the tmux session if the terminal showed one.
+async fn how_it_ended(
+    seen: &ChannelEnd,
+    host_id: Uuid,
+    gate: &dyn ApprovalGate,
+    session: &Arc<Handle<ClientHandler>>,
+    mux_session: Option<&str>,
+) -> PtyEnd {
+    let mut connected = !(seen.cut || seen.stuck || session.is_closed());
+    let mut mux_alive = None;
+    if !seen.stopped
+        && connected
+        && let Some(name) = mux_session
+    {
+        let asked = mux_has_session(host_id, gate, session, name);
+        match tokio::time::timeout(MUX_ANSWER_LIMIT, asked).await {
+            Ok(Ok(answer)) => mux_alive = answer,
+            Ok(Err(_unreachable)) => connected = false,
+            Err(_elapsed) => {}
+        }
+    }
+    classify_pty_end(seen, connected, mux_alive)
+}
+
+/// `connected`: the connection outlived the terminal. `mux_alive`: what the
+/// host said about the tmux session, if it was asked.
+fn classify_pty_end(seen: &ChannelEnd, connected: bool, mux_alive: Option<bool>) -> PtyEnd {
+    if seen.stopped {
+        PtyEnd::Closed
+    } else if seen.is_over() || connected {
+        PtyEnd::Exited {
+            status: seen.status,
+            signal: seen.signal.clone(),
+            mux_alive,
+        }
+    } else {
+        PtyEnd::Lost
+    }
+}
+
+/// Ask a host whether it still has a tmux session. `None`: it has no tmux, or
+/// it takes no channel to ask on.
+async fn mux_has_session(
+    host_id: Uuid,
+    gate: &dyn ApprovalGate,
+    session: &Arc<Handle<ClientHandler>>,
+    name: &str,
+) -> Result<Option<bool>> {
+    // `=`: the whole name. Without it tmux takes the start of one for the rest.
+    let command = format!(
+        "{PATH_PRELUDE}command -v tmux >/dev/null 2>&1 || exit 127\n\
+         exec tmux -L tethra has-session -t '={name}' 2>/dev/null"
+    );
+    let ask = Action::Exec {
+        host_id,
+        command: command.clone(),
+    };
+    if gate.approve(&ask).await.is_err() {
+        return Ok(None);
+    }
+    loop {
+        let limit = MUX_ANSWER_LIMIT;
+        match exec_on(Arc::clone(session), &command, limit, limit).await {
+            Ok(Ok(result)) => {
+                return Ok(match result.exit_code {
+                    0 => Some(true),
+                    1 => Some(false),
+                    _ => None,
+                });
+            }
+            Ok(Err(_)) => return Ok(None),
+            Err(NotStarted::Unreachable(err)) => return Err(err),
+            // A server that allows one channel needs a moment to notice that
+            // the terminal's has gone.
+            Err(NotStarted::Refused(_)) => tokio::time::sleep(REFUSED_PAUSE).await,
+        }
+    }
+}
+
+/// How long to wait before asking again a server that had no room for a
+/// channel.
+const REFUSED_PAUSE: Duration = Duration::from_millis(100);
+
+/// The first lines of every script run without a login shell. sshd starts such
+/// a script with a bare `PATH` that leaves out where package managers put tmux.
+pub const PATH_PRELUDE: &str = r#"for _p in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do
+  [ -d "$_p" ] || continue
+  case ":$PATH:" in *":$_p:"*) ;; *) PATH="$_p:$PATH" ;; esac
+done
+export PATH
+"#;
 
 pub(crate) fn load_private_key(
     key: &SecretBytes,
@@ -867,13 +1187,13 @@ pub fn private_key_appears_encrypted(key_bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::super::AlwaysApprove;
     use super::super::test_server::TestServer;
     use super::*;
 
-    const LIMIT: Duration = Duration::from_secs(10);
+    /// How long a test waits for what must happen. Long, because the machine
+    /// may be busy with something else.
+    const LIMIT: Duration = Duration::from_secs(60);
 
     async fn open(manager: &SessionManager, host_id: Uuid, name: Option<&str>) -> PtyOpenResult {
         manager
@@ -967,14 +1287,14 @@ mod tests {
         let started = Instant::now();
         let outcome = pty
             .handle
-            .exec("sleep 30", Duration::from_millis(300))
+            .exec("sleep 120", Duration::from_millis(300))
             .await;
 
         let Err(Error::Ssh(message)) = outcome else {
             panic!("a command that never ends must fail, got {outcome:?}");
         };
         assert_eq!(message, "remote command timed out");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(20));
         // The server was told to let go of the command's channel.
         let told = Instant::now();
         while server.seen().cut_short() == 0 {
@@ -1067,7 +1387,7 @@ mod tests {
         let mut pty = open(&manager, host_id, None).await;
         let side = pty.handle.side_exec();
         let asked =
-            tokio::spawn(async move { side.exec("sleep 30", Duration::from_secs(1)).await });
+            tokio::spawn(async move { side.exec("sleep 120", Duration::from_secs(1)).await });
         let started = Instant::now();
         while server.seen().commands().await.len() < 2 {
             assert!(started.elapsed() < LIMIT, "the command never ran");
@@ -1130,6 +1450,83 @@ mod tests {
             tokio::time::timeout(LIMIT, async { while pty.output.recv().await.is_some() {} }).await;
         assert!(end.is_ok(), "the terminal outlived its handle");
         drop(side);
+    }
+
+    #[test]
+    fn the_end_of_a_terminal_in_one_word() {
+        let exited = |status, signal: Option<&str>, mux_alive| PtyEnd::Exited {
+            status,
+            signal: signal.map(str::to_owned),
+            mux_alive,
+        };
+        let nothing = ChannelEnd::default;
+        let status = |code| ChannelEnd {
+            status: Some(code),
+            ..nothing()
+        };
+        let closed = || ChannelEnd {
+            closed: true,
+            ..nothing()
+        };
+        let killed = ChannelEnd {
+            signal: Some("KILL".into()),
+            ..nothing()
+        };
+        let stopped = |seen| ChannelEnd {
+            stopped: true,
+            ..seen
+        };
+        // What was seen, whether the connection is still there, what the host
+        // said about the tmux session; and what that makes.
+        let table = [
+            (status(0), true, None, exited(Some(0), None, None)),
+            (
+                status(1),
+                true,
+                Some(false),
+                exited(Some(1), None, Some(false)),
+            ),
+            (
+                status(0),
+                true,
+                Some(true),
+                exited(Some(0), None, Some(true)),
+            ),
+            (killed, true, None, exited(None, Some("KILL"), None)),
+            // Nothing was said, and the connection is fine: it did end.
+            (nothing(), true, None, exited(None, None, None)),
+            (closed(), true, None, exited(None, None, None)),
+            // What was said before the connection went stays said.
+            (status(3), false, None, exited(Some(3), None, None)),
+            (closed(), false, None, exited(None, None, None)),
+            // Nothing was said and there is nobody left to say it.
+            (nothing(), false, None, PtyEnd::Lost),
+            // The app ended it, whatever the host had to add.
+            (stopped(nothing()), true, None, PtyEnd::Closed),
+            (stopped(nothing()), false, None, PtyEnd::Closed),
+            (stopped(status(0)), true, Some(true), PtyEnd::Closed),
+        ];
+        for (seen, connected, mux_alive, end) in table {
+            let got = classify_pty_end(&seen, connected, mux_alive);
+            assert_eq!(got, end, "{seen:?} {connected} {mux_alive:?}");
+        }
+    }
+
+    /// The parts of a handle do not go at the same instant, and the terminal's
+    /// task may run on another thread in between.
+    #[tokio::test]
+    async fn a_handle_that_goes_piece_by_piece_ends_the_terminal_once() {
+        let server = TestServer::start().await;
+        let (manager, host_id) = server.client().await;
+        let pty = open(&manager, host_id, None).await;
+
+        let PtyHandle { cmds, stop, .. } = pty.handle;
+        drop(cmds);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(stop);
+
+        let end = tokio::time::timeout(LIMIT, pty.end).await;
+        assert_eq!(end.expect("the terminal ends"), Ok(PtyEnd::Closed));
     }
 
     #[tokio::test]

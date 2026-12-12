@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use bytes::Bytes;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::Result;
 
@@ -34,6 +34,30 @@ impl PtySize {
     }
 }
 
+/// Why the output of a terminal ended, on this machine or on a host.
+///
+/// It is known only after the output has ended, so it arrives on a channel of
+/// its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PtyEnd {
+    /// The program in the terminal ended.
+    Exited {
+        /// Its exit status. `None` when a signal ended it, or when nobody said
+        /// how it ended.
+        status: Option<u32>,
+        /// The signal that ended it, without `SIG`: `KILL`, `HUP`.
+        signal: Option<String>,
+        /// Whether the tmux session the terminal showed is still there: `true`
+        /// after a detach, `false` after an exit. `None` when the terminal
+        /// showed none, and when the host could not be asked.
+        mux_alive: Option<bool>,
+    },
+    /// The connection to the host went away. Nothing is known of the program.
+    Lost,
+    /// The app closed the terminal.
+    Closed,
+}
+
 pub trait LocalPty: Send + Sync {
     fn is_available(&self) -> bool;
     fn default_shell(&self) -> Option<ShellSpec>;
@@ -48,4 +72,11 @@ pub trait LocalPtySession: Send {
     fn write(&mut self, data: &[u8]) -> Result<()>;
     fn resize(&mut self, size: PtySize) -> Result<()>;
     fn close(self: Box<Self>) -> Result<()>;
+
+    /// Why the session ended: sent once, when the shell has ended or the app
+    /// has closed it. `None` after the first call, and where the platform
+    /// cannot tell.
+    fn take_end(&mut self) -> Option<oneshot::Receiver<PtyEnd>> {
+        None
+    }
 }
