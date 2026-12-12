@@ -470,16 +470,20 @@ fi
 _tw=$(mktemp "${{TMPDIR:-/tmp}}/tethra-wrap.XXXXXX") || _plain
 cat > "$_tw" <<'TETHRA_EOF_WRAP' || _plain
 if [ "${{1:-}}" = wait ]; then
-  # Waits for tmux, which runs this file again in a new session.
-  _tw=$0 _tc=$2
+  # Waits for tmux, which runs this file again in a new session, or never, when
+  # another tab has made the session just now. So this process outlives the
+  # connection by the moment it takes to remove the files.
+  _tw=$0 _tc=$2 _gone=
+  trap '_gone=1' HUP TERM
   tmux -u -L tethra -f "$_tc" new-session -A -s '{name}' -- sh "$_tw" "$_tc" "$(command -v tmux)"
   _status=$?
   # The session's first process removes its file before anything else. Where
   # it is still there, tmux has said above why it starts none.
-  if [ "$_status" = 0 ] || [ ! -e "$_tw" ]; then
+  if [ -n "$_gone" ] || [ "$_status" = 0 ] || [ ! -e "$_tw" ]; then
     rm -f -- "$_tw" "$_tc"
     exit "$_status"
   fi
+  trap - HUP TERM
   rm -f -- "$_tc"
   echo 'Tethra: this tab runs without tmux, so it ends when the connection does.' >&2
   set --

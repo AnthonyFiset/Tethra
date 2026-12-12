@@ -417,3 +417,45 @@ fn variables_the_host_has_locked_cause_no_message() {
         assert!(find(heard, b"readonly").is_none(), "{rc}{}", show(heard));
     }
 }
+
+/// Tabs that open one session at the same time, as after a connection that was
+/// lost. Those that find it made by another have written files nobody needs,
+/// with the key in them, and those go with the tab.
+#[test]
+fn tabs_that_open_one_session_at_once_leave_no_file() {
+    if !has_tmux() || !Path::new("/bin/zsh").exists() {
+        return;
+    }
+    let host = Host::new("/bin/zsh");
+    let script = persistent_tab_script();
+    let mut tabs: Vec<Terminal> = (0..4).map(|_| host.connect(&script)).collect();
+    for tab in &mut tabs {
+        let shows = |bytes: &[u8]| find(bytes, b"%").is_some();
+        assert!(
+            tab.hears(0, PATIENCE, shows),
+            "{}",
+            show(tab.heard_since(0))
+        );
+    }
+    // What every process on a terminal gets when its connection is lost.
+    let all = Command::new("ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output();
+    let all = String::from_utf8_lossy(&all.expect("ps").stdout).into_owned();
+    let tmp = host.tmp.display().to_string();
+    let theirs = all.lines().filter(|line| line.contains(&tmp));
+    let pids: Vec<&str> = theirs
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert!(pids.len() >= 4, "{all}");
+    Command::new("kill")
+        .arg("-HUP")
+        .args(pids)
+        .status()
+        .expect("kill");
+    let closed = Instant::now();
+    while closed.elapsed() < PATIENCE && !Host::files(&host.tmp).is_empty() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(Host::files(&host.tmp), Vec::<String>::new());
+}
