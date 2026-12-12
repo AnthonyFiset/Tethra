@@ -119,6 +119,9 @@ describe("the verdict", () => {
   test("a replay that broke off, or never came to rest at a named look, is an ERROR", () => {
     const broke = verdictAfter(EVERYDAY, (r) => (r.error = "waited 20000 ms for a host card"));
     assert.deepEqual(broke, { verdict: "ERROR", reasons: ["waited 20000 ms for a host card"] });
+    // The runner is told apart what the machine did from what the page did.
+    const starved = verdictAfter(EVERYDAY, (r) => Object.assign(r, { error: "the page was not being painted", starved: true }));
+    assert.deepEqual(starved, { verdict: "ERROR", starved: true, reasons: ["the page was not being painted"] });
     const restless = verdictAfter(EVERYDAY, (r) => (r.snaps[0].settled = false));
     assert.equal(restless.verdict, "ERROR");
     assert.match(restless.reasons[0], /still changing at "after ls"/);

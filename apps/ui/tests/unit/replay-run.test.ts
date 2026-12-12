@@ -135,6 +135,10 @@ describe("node scripts/replay.mjs run", () => {
       assert.equal(busy.status, 0, busy.output);
       assert.match(busy.output, /^PASS {2}one .*\n {6}second try; the first: fresh-frames: .* 3 and 18 frames in 300 ms/m);
       assert.match(busy.output, /^replay: 2 scenarios in chrome: 2 passed$/m);
+      const brokeOff = { ...report(18), error: "the page was not being painted: 0 frames in 3000 ms", starved: true };
+      const held = replay(t, { reports: [brokeOff, report(18)] });
+      assert.equal(held.status, 0, held.output);
+      assert.match(held.output, /^PASS {2}one .*\n {6}second try; the first: .* 0 frames in 3000 ms$/m);
 
       // Never painted: an ERROR, not a pass and not a third try.
       const hidden = replay(t, { reports: [report(3), report(3), report(3), report(3), report(18)] });
@@ -146,7 +150,10 @@ describe("node scripts/replay.mjs run", () => {
       assert.equal(wrong.status, 1, wrong.output);
       assert.match(wrong.output, /^FAIL {2}one .*\n {6}keys-sent: /m);
       assert.match(wrong.output, /^replay: 2 scenarios in chrome: 1 passed, 1 failed$/m);
-      assert.ok(isGone(busy.pid) && isGone(hidden.pid) && isGone(wrong.pid), "the browser is gone");
+      const broken = replay(t, { reports: [{ ...report(18), error: "waited 20000 ms for a host card" }, report(18)] });
+      assert.match(broken.output, /^ERROR one .*\n {6}waited 20000 ms for a host card$/m);
+      assert.match(broken.output, /^replay: 2 scenarios in chrome: 1 passed, 1 could not be judged$/m);
+      for (const { pid } of [busy, held, hidden, wrong, broken]) assert.ok(isGone(pid), "the browser is gone");
     });
 
     test("a browser that stops answering is ended, and the run comes to its end", (t) => {

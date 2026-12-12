@@ -24,6 +24,8 @@ const report = {
   snaps: [],
   stray: [],
   error: null,
+  // Set with `error` when the replay broke off because the page was not painted.
+  starved: false,
 };
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -297,15 +299,18 @@ try {
    * changing for `still` ms and over two frames. The overlay follows the
    * terminal in an animation frame: time alone says nothing on a machine that
    * is too busy to give the page one. Reports whether the page came to rest
-   * within the limit. */
+   * within the limit; breaks the replay off when the page was not painted in
+   * all that time, because it shows an old picture from here on. */
   async function quiet(still) {
     const start = performance.now();
     let last = look();
     let since = performance.now();
     let frames = 0;
+    let painted = 0;
     let waiting = true;
     const count = () => {
       frames += 1;
+      painted += 1;
       if (waiting) requestAnimationFrame(count);
     };
     requestAnimationFrame(count);
@@ -322,7 +327,11 @@ try {
         const state = hooks.state(sessionId);
         const pending = state && state.model && typeof state.model.pending === "number" ? state.model.pending : 0;
         if (pending === 0 && now - since >= still && frames >= 2) return true;
-        if (now - start > limits.quiet) return false;
+        if (now - start > limits.quiet) {
+          if (painted >= 2) return false;
+          report.starved = true;
+          throw new Error(`the page was not being painted: ${painted} frames in ${limits.quiet} ms`);
+        }
       }
     } finally {
       waiting = false;

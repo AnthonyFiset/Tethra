@@ -417,7 +417,7 @@ export const CHECK_NAMES = Object.keys(CHECKS);
  * too, until the scenario stops naming it: what was fixed becomes a guard.
  */
 export function judge(scenario, report) {
-  if (report.error) return { verdict: "ERROR", reasons: [report.error] };
+  if (report.error) return { verdict: "ERROR", ...(report.starved && { starved: true }), reasons: [report.error] };
   const stale = freshFrames(scenario, report);
   if (stale.length > 0) return { verdict: "ERROR", starved: true, reasons: stale.map((reason) => `fresh-frames: ${reason}`) };
   // A look in passing ("mid") is judged as it was; a named look and the last
