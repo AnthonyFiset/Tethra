@@ -193,8 +193,9 @@ pub struct PtyExec {
 
 impl PtyExec {
     /// Run `command` without a terminal and collect what it prints. Gives up
-    /// after `limit`. Only the channel this call opened is ever closed; the
-    /// PTY and the connection are left as they are, whatever happens.
+    /// after `limit`, and before that on a command that has printed more than
+    /// 16 MB. Only the channel this call opened is ever closed; the PTY and the
+    /// connection are left as they are, whatever happens.
     pub async fn exec(&self, command: &str, limit: Duration) -> Result<ExecResult> {
         self.gate
             .approve(&Action::Exec {
