@@ -21,6 +21,7 @@ import {
   redrawnPromptTop,
   regionText,
   screenInput,
+  topOfLines,
   verifyRegion,
   type BlockChrome,
   type LabelSource,
@@ -168,6 +169,9 @@ interface LiveCycle {
   /** What the prompt reads, up to its end (see `regionText`); null while that
    * is not known, or when it is blank. */
   promptText: string[] | null;
+  /** Lines from the prompt-start mark to the end of the prompt; 0 while the
+   * end is not known. */
+  promptLines: number;
   redraws: number;
   startedAt: number;
   /** The command this cycle started, while it runs. */
@@ -205,6 +209,8 @@ interface BlockTracker {
   seed: { state: "prompt" | "running" | "tui"; command?: string } | null;
   /** A mark was applied: the shell has spoken. */
   marksSeen: boolean;
+  /** How many lines the last prompts took, newest last (see `promptHeight`). */
+  promptLines: { shell: string; counts: number[] };
   /** Finished commands whose rows show another text than the shell reported. */
   disagreements: number;
 }
@@ -262,6 +268,8 @@ export type BlockChromeSnapshot = {
 
 const MAX_COMMAND_BLOCKS = 80;
 const MAX_PROMPT_ONLY = 40;
+/** Prompts remembered to tell how tall a prompt is. */
+const PROMPT_SAMPLES = 5;
 const SETTLE_TRIES = 4;
 const SETTLE_MS = 250;
 const HINT_MAX_AGE_MS = 30_000;
@@ -287,6 +295,7 @@ function ensure(sessionId: string): BlockTracker {
       inputReported: false,
       seed: null,
       marksSeen: false,
+      promptLines: { shell: "", counts: [] },
       disagreements: 0,
     };
     trackers.set(sessionId, tracker);
@@ -1100,6 +1109,7 @@ function newCycle(
     bAt: 0,
     inputSeqAtB: tracker.inputSeq,
     promptText: null,
+    promptLines: 0,
     redraws: 0,
     startedAt: item.at,
     block: null,
@@ -1109,6 +1119,12 @@ function newCycle(
 function dropLive(tracker: BlockTracker): void {
   const live = tracker.live;
   if (!live) return;
+  if (live.promptLines > 0) {
+    const shell = live.integration?.shell ?? "";
+    const seen = tracker.promptLines;
+    const counts = seen.shell === shell ? seen.counts.slice(1 - PROMPT_SAMPLES) : [];
+    tracker.promptLines = { shell, counts: [...counts, live.promptLines] };
+  }
   live.b?.marker.dispose();
   if (!live.aTaken) live.a.dispose();
   tracker.live = null;
@@ -1208,8 +1224,25 @@ function endPromptWithoutCommand(
   });
 }
 
+/**
+ * How many of the lines between the prompt-start mark and the end of the
+ * prompt are the prompt. The shell may print between the two: a finished
+ * job, new mail, what the user's own PROMPT_COMMAND says (a directory's
+ * environment was loaded). A prompt is as tall as the prompts before it, so
+ * the lowest of the last few is believed. zsh's hook sends the mark after
+ * everything else that runs before a prompt, so there the first prompt is
+ * believed as it is; elsewhere only its last line.
+ */
+function promptHeight(tracker: BlockTracker, live: LiveCycle): number {
+  const shell = live.integration?.shell ?? "";
+  const { shell: seen, counts } = tracker.promptLines;
+  if (seen === shell && counts.length > 0) return Math.min(...counts);
+  return shell === "zsh" ? Number.POSITIVE_INFINITY : 1;
+}
+
 function setEndOfPrompt(
   terminal: Terminal,
+  tracker: BlockTracker,
   live: LiveCycle,
   pos: { row: number; col: number },
   quality: EndOfPrompt["quality"],
@@ -1218,7 +1251,18 @@ function setEndOfPrompt(
   live.b = { marker: markerAt(terminal, pos.row), col: pos.col, quality };
   const aRow = lineOf(live.a);
   if (aRow === null) return;
-  const text = regionText(gridOf(terminal), aRow, pos.row, pos.col);
+  const grid = gridOf(terminal);
+  let text = regionText(grid, aRow, pos.row, pos.col);
+  live.promptLines = Math.max(live.promptLines, text.length);
+  const height = promptHeight(tracker, live);
+  if (text.length > height) {
+    // The lines above the prompt stay: they belong to no block.
+    if (!live.aTaken) live.a.dispose();
+    live.a = markerAt(terminal, topOfLines(grid, pos.row, height, aRow));
+    live.aCol = 0;
+    live.aTaken = false;
+    text = text.slice(-height);
+  }
   live.promptText = text.some((line) => line !== "") ? text : null;
 }
 
@@ -1254,7 +1298,7 @@ function promptEnded(
     moveToRedrawnPrompt(terminal, tracker, live, pos);
   }
   if (afterPromptStart(live, pos, true)) {
-    setEndOfPrompt(terminal, live, pos, "exact");
+    setEndOfPrompt(terminal, tracker, live, pos, "exact");
     live.bPending = false;
     return;
   }
@@ -1317,7 +1361,7 @@ function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): voi
       } else {
         const pos = cursorOf(terminal);
         if (afterPromptStart(live, pos, false)) {
-          setEndOfPrompt(terminal, live, pos, "sampled");
+          setEndOfPrompt(terminal, tracker, live, pos, "sampled");
         }
       }
     }

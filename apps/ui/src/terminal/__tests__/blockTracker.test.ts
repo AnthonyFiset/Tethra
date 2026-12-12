@@ -137,6 +137,38 @@ test("the 80 newest commands and the 40 newest bare prompts are remembered, no m
   assert.equal(after.filter((b) => b.entry === "command").length, 80);
 });
 
+test("a prompt is as tall as the prompts before it; what the shell prints above it stays", async (t) => {
+  const K = RECORDING_KEY;
+  const drawn = (shell: string, lines: string): string =>
+    mark(`A;v=2;sh=${shell}`, K) + lines + mark("B", K);
+  const enter = "\r\n" + mark("C;cmdline_url=true", K) + mark("D;0", K);
+  const live = (id: string) => replacedRows(id).at(-1);
+
+  // zsh's hook runs last before a prompt, so its first prompt is whole.
+  const zsh = await open(t, K);
+  await zsh.feed(drawn("zsh", "~/proj\r\n$ "));
+  assert.deepEqual(live(zsh.sessionId), ["live", 0, 1]);
+  // Two lines from then on; a third one above them is not the prompt.
+  await zsh.feed("true" + enter + drawn("zsh", "You have mail\r\n~/proj\r\n$ "));
+  assert.deepEqual(live(zsh.sessionId), ["live", 3, 4]);
+
+  // bash runs the user's own commands between its hook and the prompt: of
+  // its first prompt only the last line is sure.
+  const bash = await open(t, K);
+  await bash.feed(drawn("bash", "~/proj\r\n$ "));
+  assert.deepEqual(live(bash.sessionId), ["live", 1, 1]);
+  await bash.feed("true" + enter + drawn("bash", "~/proj\r\n$ "));
+  assert.deepEqual(live(bash.sessionId), ["live", 2, 3]);
+  await bash.feed("true" + enter + drawn("bash", "[1]+  Done   sleep 1\r\n~/proj\r\n$ "));
+  assert.deepEqual(live(bash.sessionId), ["live", 5, 6]);
+
+  // A prompt that stays taller (another theme) is whole after five of them.
+  for (let i = 0; i < 4; i++) await bash.feed("true" + enter + drawn("bash", "\r\n~/proj\r\n$ "));
+  assert.deepEqual(live(bash.sessionId), ["live", 17, 18]);
+  await bash.feed("true" + enter + drawn("bash", "\r\n~/proj\r\n$ "));
+  assert.deepEqual(live(bash.sessionId), ["live", 19, 21]);
+});
+
 test("a command is inserted only at a prompt the shell opened as version 2 or later", async (t) => {
   const key = RECORDING_KEY;
   const replay = await open(t, key);

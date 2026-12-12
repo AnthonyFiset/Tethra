@@ -157,6 +157,11 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
     blocks: [ran("( sleep 0.6; echo copied one; echo copied two ) &!", [0, 0], 0), ran("true", [1, 3], 0), ran("echo after", [4, 4], 0)],
     replaced: [["header", 0, 0], ["header", 4, 4], ["live", 6, 6]],
   },
+  // zsh says that mail arrived between the start of its prompt and the prompt.
+  z30_mail: {
+    blocks: [ran("sleep 1.2; echo x >> ~/mbox", [0, 0], 0), ran("true", [2, 2], 0), ran("echo done", [3, 3], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["header", 3, 3], ["live", 5, 5]],
+  },
   // bash runs nothing for a comment line.
   b01_comment: {
     blocks: [left("# hello", [0, 0]), ran("echo after", [1, 1], 0)],
@@ -204,6 +209,12 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
     blocks: [ran("echo hi", [0, 0], 0), left("!!", [2, 2]), ran("echo hi", [3, 3], 0), ran("echo there", [5, 5], 0)],
     replaced: [["header", 0, 0], ["header", 2, 2], ["header", 3, 3], ["header", 5, 5], ["live", 7, 7]],
   },
+  // The same in bash, which also says above its next prompt that the job is
+  // done.
+  b14_background: {
+    blocks: [ran("( sleep 0.5; echo copied one; echo copied two ) &", [0, 0], 0), ran("true", [2, 4], 0), ran("echo after", [6, 6], 0)],
+    replaced: [["header", 0, 0], ["header", 6, 6], ["live", 8, 8]],
+  },
   // Three rows joined by a backslash at the end of each.
   b15_backslash: {
     blocks: [ran("echo run   --name x   image", [0, 2], 0), ran("true", [4, 4], 0)],
@@ -214,6 +225,16 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
   b16_space: {
     blocks: [ran("echo a", [0, 0], 0), ran("echo a", [3, 3], 0), ran("echo c", [5, 5], 0), ran("true", [7, 7], 0)],
     replaced: [["header", 5, 5], ["header", 7, 7], ["live", 8, 8]],
+  },
+  // What the user's own PROMPT_COMMAND prints, and a job that is done.
+  b17_notices: {
+    blocks: [ran("sleep 0.2 &", [0, 0], 0), ran("cd src", [2, 2], 0), ran("ls", [6, 6], 0), ran("true", [8, 8], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["header", 6, 6], ["header", 8, 8], ["live", 9, 9]],
+  },
+  // The same above a prompt that reads differently every time.
+  b18_clockjobs: {
+    blocks: [ran("sleep 0.2 &", [0, 0], 0), ran("sleep 0.5 &", [2, 2], 0), ran("echo a", [5, 5], 0), ran("echo b", [8, 8], 0), ran("true", [10, 10], 0)],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["header", 5, 5], ["header", 8, 8], ["header", 10, 10], ["live", 11, 11]],
   },
 };
 
@@ -405,11 +426,15 @@ const READABLE: Record<string, string[]> = {
   z25_widen: ["first line", "last line"],
   // A job in the background prints at the prompt, before a command is typed
   // there (bash) and in the middle of one (zsh).
-  b14_background: ["rig@box:~/proj$ copied one", "copied two"],
+  b14_background: ["rig@box:~/proj$ copied one", "copied two", "[1]+  Done"],
   z29_background: ["rig@rig proj % trcopied one", "copied two"],
   // What the shell left out of its report.
   b12_heredoc: ["> body", "> EOF"],
   b16_space: ["rig@box:~/proj$  echo a; echo b", "rig@box:~/proj$  echo a | cat"],
+  // What the shell prints between the start of its prompt and the prompt.
+  z30_mail: ["You have mail in the box"],
+  b17_notices: ["direnv: loading ~/proj/src/.envrc", "[1]+  Done", "(wd now: ~/proj/src)"],
+  b18_clockjobs: ["[1]   Done", "[2]+  Done"],
 };
 
 for (const [name, printed] of Object.entries(READABLE)) {

@@ -415,6 +415,17 @@ export function verifyRegion(
   return row - 1;
 }
 
+/** First row of the last `lines` lines that end on `endRow` (the rows a line
+ * is wrapped onto count as one), not above `floor`. */
+export function topOfLines(grid: GridReader, endRow: number, lines: number, floor: number): number {
+  let top = endRow;
+  for (let left = lines; top > floor; top--) {
+    if (!grid.isWrapped(top)) left -= 1;
+    if (left <= 0) break;
+  }
+  return top;
+}
+
 /** A prompt taller than this is not believed. */
 export const PROMPT_MAX_ROWS = 8;
 
@@ -434,12 +445,7 @@ export function redrawnPromptTop(
   for (let top = endRow; top >= Math.max(floor, endRow - PROMPT_MAX_ROWS); top--) {
     if (verifyRegion(grid, top, before, true) === endRow) return top;
   }
-  let top = endRow;
-  for (let lines = before.length; top > floor; top--) {
-    if (!grid.isWrapped(top)) lines -= 1;
-    if (lines === 0) break;
-  }
-  return top;
+  return topOfLines(grid, endRow, before.length, floor);
 }
 
 /**
