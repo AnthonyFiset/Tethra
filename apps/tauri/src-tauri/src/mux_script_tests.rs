@@ -172,6 +172,50 @@ fn a_session_is_watched_under_its_own_name_only() {
     }
 }
 
+/// What the app's poll goes by when the terminal of a session rings: tmux
+/// notes the bell down although somebody hears it, and keeps the note until
+/// the next question.
+#[test]
+fn a_bell_is_noted_down_also_while_a_terminal_is_attached() {
+    let Some(lab) = Lab::start() else { return };
+    let Some(bash) = installed("bash") else {
+        return;
+    };
+    let login = login_shells().remove(0);
+    let attached = || {
+        let target = format!("={LONG}:");
+        let count = [
+            "display-message",
+            "-p",
+            "-t",
+            &target,
+            "#{session_attached}",
+        ];
+        lab.tmux(&count).trim() == "1"
+    };
+    let wait_until = |what: &str, is_so: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while !is_so() {
+            assert!(started.elapsed() < WAIT, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    lab.session(LONG, &bash, &lab.home());
+    let terminal = format!("env -u TMUX tmux -L {LAB_LABEL} attach -t '={LONG}'");
+    lab.tmux(&["new-session", "-d", "-s", "terminal", &terminal]);
+    wait_until("no terminal is attached", &attached);
+    assert_eq!(alerts(&lab, &login, &[LONG]), ["none"]);
+
+    lab.type_text(LONG, r"printf '\a'");
+    lab.press(LONG, "Enter");
+    let note = lab.home().join(".tethra/alerts").join(LONG);
+    let noted = || std::fs::read_to_string(&note).is_ok_and(|note| note == "bell");
+    wait_until("the bell was not noted down", &noted);
+    assert!(attached());
+    assert_eq!(alerts(&lab, &login, &[LONG]), ["waiting"]);
+    assert_eq!(alerts(&lab, &login, &[LONG]), ["none"]);
+}
+
 /// The marker of a running session is dropped when the host says that the
 /// session has gone, and for nothing less.
 #[test]

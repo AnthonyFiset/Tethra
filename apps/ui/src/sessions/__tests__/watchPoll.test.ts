@@ -4,7 +4,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { SessionWatchDto } from "../../lib/generated/SessionWatchDto";
-import { WATCH_INTERVAL_MS, WatchPoll, type WatchedSession } from "../watchPoll";
+import {
+  WATCH_INTERVAL_MS,
+  WatchPoll,
+  type WatchedSession,
+  type WatchPollOptions,
+} from "../watchPoll";
 
 interface Question {
   hostId: string;
@@ -27,7 +32,7 @@ function polling(...sessions: WatchedSession[]) {
   const state = { sessions, now: 1_000 };
   const questions: Question[] = [];
   const reports: string[] = [];
-  const poll = new WatchPoll({
+  const options: WatchPollOptions = {
     sessions: () => state.sessions,
     report: (hostId, watches) => {
       for (const { muxSession, alert } of watches) {
@@ -52,10 +57,16 @@ function polling(...sessions: WatchedSession[]) {
           },
         });
       }),
-  });
+  };
+  let poll = new WatchPoll(options);
   return {
     state,
     poll,
+    /** The app is locked and unlocked again, which makes a new poll. */
+    afterALock: () => {
+      poll.stop();
+      poll = new WatchPoll(options);
+    },
     /** The questions asked since the last call. */
     asked: () => questions.splice(0),
     askedAbout: () =>
@@ -190,6 +201,72 @@ test("what rang while a session was attached is not news once it is detached", a
     await asked()[0].answer("a");
     assert.deepEqual(news(), ["h/a waiting"]);
   }
+});
+
+test("a bell that the user has heard is no news after the app was locked", async () => {
+  const { state, poll, afterALock, asked, news, tick } = polling(
+    on("h", "a", true),
+    on("h", "b", true),
+  );
+  // As tmux does it: a bell is noted down although a terminal is attached,
+  // and the note stays until somebody asks.
+  const notes = new Set<string>();
+  const questionsIn = async (rounds: number): Promise<number> => {
+    let questions = 0;
+    for (let round = 0; round < rounds; round++) {
+      tick();
+      for (const { muxSessions, answer } of asked()) {
+        questions += 1;
+        await answer(...muxSessions.filter((name) => notes.delete(name)));
+      }
+    }
+    return questions;
+  };
+  const questions = [await questionsIn(3)];
+  notes.add("a");
+  poll.rang("h", "a");
+  questions.push(await questionsIn(1), await questionsIn(60));
+
+  // The lock closes the terminals.
+  afterALock();
+  state.sessions = [on("h", "a"), on("h", "b")];
+  notes.add("b");
+  await questionsIn(1);
+  assert.deepEqual(news(), ["h/a none", "h/b waiting"]);
+  assert.deepEqual(questions, [1, 1, 0], "one for a start, and one for the bell");
+});
+
+test("a host that could not be asked about a bell is asked again", async () => {
+  const { poll, asked, askedAbout, tick } = polling(on("h", "a", true), on("h", "b", true));
+  poll.round();
+  await asked()[0].answer();
+  poll.rang("h", "b");
+  tick();
+  const [question] = asked();
+  assert.deepEqual(question.muxSessions, ["b"]);
+  await question.fail();
+  tick(5_000);
+  const [again] = asked();
+  assert.deepEqual(again.muxSessions, ["b"]);
+  // It rings once more before the answer is there, which says nothing of that.
+  poll.rang("h", "b");
+  await again.answer();
+  tick();
+  assert.deepEqual(askedAbout(), ["h: b"]);
+});
+
+test("a host is asked once more about a session that gets a terminal", async () => {
+  const { state, poll, asked, askedAbout, tick, news } = polling(on("h", "a"));
+  poll.round();
+  await asked()[0].answer();
+  assert.deepEqual(news(), ["h/a none"]);
+  // It rings, and the user opens it before the next round.
+  state.sessions = [on("h", "a", true)];
+  tick();
+  await asked()[0].answer("a");
+  assert.deepEqual(news(), [], "a terminal shows it");
+  for (let round = 0; round < 10; round++) tick();
+  assert.deepEqual(askedAbout(), []);
 });
 
 test("what a host tells after it was out of reach is news", async () => {

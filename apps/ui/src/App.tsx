@@ -906,6 +906,11 @@ function Workspace({
         if (event.source === "silence") {
           return;
         }
+        if (event.source === "bel") {
+          const runningId = ptyToRunning.current.get(sessionId);
+          const running = runningSessionsRef.current.find((s) => s.id === runningId);
+          if (running) watchPoll.current?.rang(running.hostId, running.muxSession);
+        }
         // A bare BEL is only agent attention when an agent is actually
         // running here (project session, or a known agent CLI in the
         // current block). Shell bells — tab-completion, ^G — must never
