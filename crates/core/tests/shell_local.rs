@@ -120,6 +120,26 @@ fn a_tab_on_a_host_starts_from_the_command_the_app_sends() {
     }
 }
 
+/// Ubuntu starts zsh's completion system for every user, in the file zsh
+/// reads before the user's own, and the completion system asks a question at
+/// the terminal when others can write to one of its directories. Nobody
+/// answers in a lab. The lines stand in the lab's rc file here.
+#[test]
+fn the_completion_system_of_ubuntu_asks_a_lab_nothing() {
+    let Some(mut lab) = Lab::open(Setup {
+        rc: concat!(
+            "if [[ -z $skip_global_compinit ]]; then\n",
+            "  mkdir -m 777 ~/open && fpath=(~/open $fpath)\n",
+            "  autoload -U compinit && compinit\n",
+            "fi\n",
+        ),
+        ..Setup::new(Shell::Zsh, Place::Direct)
+    }) else {
+        return;
+    };
+    assert_eq!(lab.run_line("true").sequence(), "CDAB");
+}
+
 /// A test run can be killed before it drops its labs: Ctrl-C, a timeout. A
 /// tmux server is a daemon, so the lab's server, and the shell in it, must
 /// end by themselves once the lab's terminals are gone. That holds for every

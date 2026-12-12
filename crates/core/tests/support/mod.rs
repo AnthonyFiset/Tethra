@@ -8,6 +8,11 @@
 //! server whose socket lives in that directory. The developer's dotfiles,
 //! history and tmux servers are never touched.
 //!
+//! What a lab cannot keep out is the machine itself: the programs, the files
+//! under `/etc` that every shell reads before the user's own, the locales.
+//! Every lab prints a line about them, see [`machine`], and cargo shows it
+//! with a test that fails.
+//!
 //! Waiting is by prompt mark, never by sleeping: [`Lab::run_line`] returns
 //! once the shell has drawn its next prompt.
 //!
@@ -23,7 +28,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use platform::{LocalPty, LocalPtySession, PtySize, ShellSpec};
@@ -49,8 +54,26 @@ pub const PATIENCE: Duration = Duration::from_secs(30);
 const TMUX_LABEL: &str = "tethra-sh";
 const TMUX_SESSION: &str = "lab";
 
-/// Where tmux is looked for.
+/// Where the shells and tmux are looked for.
+const SHELL_DIRS: [&str; 3] = ["/bin", "/usr/bin", "/usr/local/bin"];
 const TMUX_DIRS: [&str; 4] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+
+/// What the shells read before the user's own files, on a Mac and where
+/// Debian and Ubuntu keep it. No lab can switch these off without starting
+/// its shell in another way than the app does.
+const SYSTEM_FILES: [&str; 11] = [
+    "/etc/profile",
+    "/etc/bashrc",
+    "/etc/bash.bashrc",
+    "/etc/zshenv",
+    "/etc/zprofile",
+    "/etc/zshrc",
+    "/etc/zlogin",
+    "/etc/zsh/zshenv",
+    "/etc/zsh/zprofile",
+    "/etc/zsh/zshrc",
+    "/etc/zsh/zlogin",
+];
 
 /// Labs run one at a time: a loaded machine is the main source of flaky
 /// terminal timing.
@@ -207,7 +230,7 @@ impl Setup {
             tab: Tab::Local(Hooks::CURRENT),
             earlier: None,
             rc: "",
-            lang: Some("en_US.UTF-8"),
+            lang: Some(utf8_locale()),
             unknown_options: &[],
         }
     }
@@ -567,7 +590,8 @@ impl Lab {
             rc.is_empty() || rc.ends_with('\n'),
             "the rc lines of a lab end their last line"
         );
-        let program = installed(shell.name(), &["/bin", "/usr/bin", "/usr/local/bin"])?;
+        println!("{}", machine());
+        let program = installed(shell.name(), &SHELL_DIRS)?;
         let tmux = match place {
             Place::Direct => None,
             Place::Tmux => Some(installed("tmux", &TMUX_DIRS)?),
@@ -593,8 +617,13 @@ impl Lab {
             ("PATH", path),
             ("TERM", "xterm-256color".to_owned()),
             ("TMUX_TMPDIR", root.display().to_string()),
+            // The system's files, see SYSTEM_FILES: on a Mac they save the
+            // shell's session and warn about the old bash. Ubuntu's start
+            // zsh's completion system, which asks a question at the terminal
+            // when others can write to one of its directories.
             ("SHELL_SESSIONS_DISABLE", "1".to_owned()),
             ("BASH_SILENCE_DEPRECATION_WARNING", "1".to_owned()),
+            ("skip_global_compinit", "1".to_owned()),
             // The hooks may ask git for the branch: keep it away from the
             // machine's configuration and from a repository above the lab.
             ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
@@ -1314,12 +1343,76 @@ fn on_lab_socket(text: &str) -> String {
     moved
 }
 
+/// What the labs take from the machine, in one line: the system, the version
+/// of each program, the files of [`SYSTEM_FILES`] that are there, whether the
+/// terminal of a tmux pane is known, and the locale. `?` stands for what
+/// nobody here can say.
+pub fn machine() -> &'static str {
+    static MACHINE: OnceLock<String> = OnceLock::new();
+    MACHINE.get_or_init(|| {
+        let says = |program: &Path, words: &[&str]| -> String {
+            let output = Command::new(program).args(words).output();
+            let text = output.map_or(String::new(), |output| {
+                String::from_utf8_lossy(&output.stdout).into_owned()
+            });
+            text.lines().next().unwrap_or("?").to_owned()
+        };
+        let version = |name: &str, dirs: &[&str], word: &str| {
+            look_for(name, dirs).map_or("?".to_owned(), |path| says(&path, &[word]))
+        };
+        let files: Vec<&str> = SYSTEM_FILES
+            .into_iter()
+            .filter(|file| Path::new(file).exists())
+            .collect();
+        // Without its description zsh draws in a pane as on a typewriter.
+        let pane_terminal = Command::new("infocmp").arg("tmux-256color").output();
+        let pane_terminal = match pane_terminal {
+            Ok(output) if output.status.success() => "known",
+            _ => "unknown",
+        };
+        format!(
+            "machine: {}; {}; {}; dash: {}; {}; {}; tmux-256color {pane_terminal}; LANG={}",
+            says(Path::new("uname"), &["-srm"]),
+            version("zsh", &SHELL_DIRS, "--version"),
+            version("bash", &SHELL_DIRS, "--version"),
+            // dash does not know its version; Debian's list of packages does.
+            says(Path::new("dpkg-query"), &["-W", "dash"]),
+            version("tmux", &TMUX_DIRS, "-V"),
+            files.join(" "),
+            utf8_locale(),
+        )
+    })
+}
+
+/// The UTF-8 locale of a lab that has one. Every Mac has the first of these;
+/// a Linux machine may have only the second, and a shell that is given a
+/// locale its machine does not have works in none without a word.
+fn utf8_locale() -> &'static str {
+    static LOCALE: OnceLock<&'static str> = OnceLock::new();
+    LOCALE.get_or_init(|| {
+        let known = Command::new("locale").arg("-a").output();
+        let known = known.map_or(String::new(), |output| {
+            // Linux writes `en_US.utf8`.
+            String::from_utf8_lossy(&output.stdout).replace(".utf8", ".UTF-8")
+        });
+        let [usual, other] = ["en_US.UTF-8", "C.UTF-8"];
+        if known.lines().any(|name| name == other) && !known.lines().any(|name| name == usual) {
+            other
+        } else {
+            usual
+        }
+    })
+}
+
+fn look_for(name: &str, dirs: &[&str]) -> Option<PathBuf> {
+    dirs.iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|path| path.is_file())
+}
+
 /// The program's path, or `None` (after saying so) when it is not installed.
 fn installed(name: &str, dirs: &[&str]) -> Option<PathBuf> {
-    let found = dirs
-        .iter()
-        .map(|dir| Path::new(dir).join(name))
-        .find(|path| path.is_file());
+    let found = look_for(name, dirs);
     if found.is_none() {
         if std::env::var_os("TETHRA_REQUIRE_SHELLS").is_some_and(|value| value == "1") {
             panic!("{name} is not installed and TETHRA_REQUIRE_SHELLS=1");
