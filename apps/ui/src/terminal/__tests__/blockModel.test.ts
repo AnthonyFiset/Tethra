@@ -99,6 +99,9 @@ test("rows that show more than the prompt and the command are not replaced", () 
   assert.equal(at(["$ echo hi there"]), null);
   // The prompt is not there any more: the command may follow a short one.
   assert.equal(at(["> echo hi"]), 0);
+  const loop = ["> for i in 1; do", "> echo $i", "> done"];
+  const shorter = { b: [0, 15] as [number, number], prompt: ["rig@rigproj%"], text: "for i in 1; do\necho $i\ndone" };
+  assert.equal(at(loop, shorter), 2);
   assert.equal(at(["copied one", "echo hi"]), null);
   assert.equal(at(["a progress bar that takes the row 45% echo hi"]), null);
   // It was never known: whatever precedes the command is taken for it.
@@ -107,6 +110,7 @@ test("rows that show more than the prompt and the command are not replaced", () 
   assert.equal(at(["$ !e", "echo hi"]), 1);
   assert.equal(at(["> !e", "echo hi"]), 1);
   assert.equal(at(["$ !e", "copied one", "echo hi"]), null);
+  assert.equal(at(["$ !e", "echo hi", "copied one"]), null);
 });
 
 test("a right prompt is what stands apart from the prompt near the right margin", () => {
@@ -338,11 +342,13 @@ test("the plan: nothing once a full-screen program owns the session", () => {
 });
 
 test("the plan: an unverified block is never replaced, a verified one only while its rows read as they did", () => {
-  const unverified = BLOCKS.map((b) => ({ ...b, verified: false, coverable: false }));
-  assert.deepEqual(
-    planChrome(view(ROWS, 5), snapshot(unverified)).map((p) => p.cover),
-    [null, null, null],
-  );
+  for (const coverable of [false, true]) {
+    const unverified = BLOCKS.map((b) => ({ ...b, verified: false, coverable }));
+    assert.deepEqual(
+      planChrome(view(ROWS, 5), snapshot(unverified)).map((p) => p.cover),
+      [null, null, null],
+    );
+  }
   // Row 2 was drawn over.
   const changed = [...ROWS];
   changed[2] = "$ true";
@@ -408,6 +414,10 @@ test("the plan: the live prompt is replaced only while its rows read as the shel
     planChrome(view(changed, 5), snapshot(BLOCKS)).map((p) => p.blockId),
     ["block-1", "block-2", "block-3"],
   );
+  // The same on the first row of all.
+  const only = entry({ ...BLOCKS[3], promptLine: 0, commandLine: 0, endLine: 0 });
+  assert.deepEqual(planChrome(view(["Password: "], 0), snapshot([only])), []);
+  assert.equal(planChrome(view(["$ "], 0), snapshot([only])).length, 1);
   // Typed text after the prompt is still the prompt's row.
   const typed = [...ROWS];
   typed[5] = "$ git st";

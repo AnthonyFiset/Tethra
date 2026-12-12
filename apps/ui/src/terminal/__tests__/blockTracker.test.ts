@@ -162,11 +162,57 @@ test("a prompt is as tall as the prompts before it; what the shell prints above 
   await bash.feed("true" + enter + drawn("bash", "[1]+  Done   sleep 1\r\n~/proj\r\n$ "));
   assert.deepEqual(live(bash.sessionId), ["live", 5, 6]);
 
+  // Another shell's prompt, started at this one: what it is like is not known
+  // from the prompts before it.
+  const inner = await open(t, K);
+  await inner.feed(drawn("zsh", "~/proj\r\n$ "));
+  await inner.feed("bash\r\n" + mark("C;cmdline_url=bash", K));
+  await inner.feed(drawn("bash", "direnv: loading\r\nbash$ "));
+  assert.deepEqual(live(inner.sessionId), ["live", 3, 3]);
+
+  // More rows than a prompt is believed to take.
+  const tall = await open(t, K);
+  await tall.feed(drawn("zsh", "x\r\n".repeat(9) + "$ "));
+  assert.deepEqual(replacedRows(tall.sessionId), []);
+
+  // Drawn again on a cleared screen, in one line this time: what scrolled out
+  // above the screen is not a part of it.
+  const cleared = await open(t, K);
+  await cleared.feed(drawn("zsh", "~/proj\r\n$ ") + "true\r\n" + mark("C;cmdline_url=true", K));
+  await cleared.feed("a line\r\n".repeat(40) + mark("D;0", K) + drawn("zsh", "~/proj\r\n$ "));
+  const top = cleared.terminal.buffer.normal.baseY;
+  assert.ok(top > 0);
+  await cleared.feed("\x1b[H\x1b[2J$ " + mark("B", K));
+  assert.deepEqual(live(cleared.sessionId), ["live", top, top]);
+
   // A prompt that stays taller (another theme) is whole after five of them.
   for (let i = 0; i < 4; i++) await bash.feed("true" + enter + drawn("bash", "\r\n~/proj\r\n$ "));
   assert.deepEqual(live(bash.sessionId), ["live", 17, 18]);
   await bash.feed("true" + enter + drawn("bash", "\r\n~/proj\r\n$ "));
   assert.deepEqual(live(bash.sessionId), ["live", 19, 21]);
+});
+
+test("a prompt does not start above the end of the command before it, wherever its mark came to stand", async (t) => {
+  const K = RECORDING_KEY;
+  const replay = await open(t, K);
+  // The view was opened while a command ran. The mark of the next prompt
+  // arrives with the cursor at the top of the screen; the prompt is drawn
+  // where the output ended.
+  await replay.feed("an older line\r\n" + started(K, "echo hi") + "hi\r\n" + mark("D;0", K));
+  await replay.feed("\x1b[H" + mark("A;v=2;sh=zsh", K) + "\x1b[4;1H$ " + mark("B", K));
+  assert.deepEqual(replacedRows(replay.sessionId), [["live", 3, 3]]);
+});
+
+test("a command that starts with no prompt before it is believed only with the shell's report", async (t) => {
+  // The view was opened while the shell was at its prompt already.
+  const legacy = await open(t, null);
+  await legacy.feed(started(null, "vim x"));
+  assert.deepEqual(commands(legacy.sessionId).map((b) => [b.verified, b.commandText, b.status]), [[false, "", "running"]]);
+  const keyed = await open(t, RECORDING_KEY);
+  await keyed.feed(started(RECORDING_KEY, "vim x"));
+  assert.deepEqual(commands(keyed.sessionId).map((b) => [b.verified, b.commandText, b.status]), [[true, "vim x", "running"]]);
+  // Its prompt was not seen: no row is replaced.
+  for (const { sessionId } of [legacy, keyed]) assert.deepEqual(replacedRows(sessionId), []);
 });
 
 test("a command is inserted only at a prompt the shell opened as version 2 or later", async (t) => {

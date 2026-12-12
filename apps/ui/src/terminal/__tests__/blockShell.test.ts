@@ -333,6 +333,15 @@ test("the box mirrors the line the shell holds, read from the end of the prompt"
   assert.ok(rowText(right.terminal, cursorRow(right.terminal)).endsWith("[right]"));
   assert.equal(readActiveShellInputLine(right.sessionId), "half typed");
 
+  // It can be another one at each prompt (a clock).
+  const { steps, ...rest } = SHELL_RECORDINGS.z31_rprompt;
+  const later = steps.map(([keys, received], i) => [keys, i === 0 ? received : received.replaceAll("[right]", "[12:01]")] as RecordedStep);
+  const clock = await openMarkedReplay({ ...rest, steps: later }, `shell-${++sessions}`);
+  t.after(() => clock.close());
+  await clock.playThrough("half typed");
+  assert.ok(rowText(clock.terminal, cursorRow(clock.terminal)).endsWith("[12:01]"));
+  assert.equal(readActiveShellInputLine(clock.sessionId), "half typed");
+
   // Typed while the command before it ran, the first key a space: the line is
   // on the row before anything could be read there without it.
   const ahead = await open(t, "z36_ahead");
