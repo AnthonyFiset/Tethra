@@ -160,6 +160,10 @@ jobs:
           args: ${{ matrix.args }}
           includeUpdaterJson: true
 
+      # The release is still a draft here, and stays one when this fails.
+      - name: Check that nothing of the test harness is in the app
+        run: node scripts/check-release.mjs target/${{ matrix.rust_target }}/release
+
   # Auto-publish after all platform artifacts are on the draft (no manual click).
   publish-release:
     name: publish-release
