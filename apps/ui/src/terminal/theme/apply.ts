@@ -181,7 +181,11 @@ export function createAppearance(source: AppearanceSource): Appearance {
     if (theme === announced) return;
     announced = theme;
     for (const listener of [...listeners]) {
-      // A listener that ran before this one may have ended it.
+      // A listener that ran before this one may have changed the theme again.
+      // Everyone has heard of that change by now; to go on would leave the
+      // rest with the theme that was replaced.
+      if (announced !== theme) return;
+      // Or it may have ended this one.
       if (!listeners.has(listener)) continue;
       try {
         listener.call(theme);

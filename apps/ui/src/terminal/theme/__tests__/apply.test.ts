@@ -392,6 +392,34 @@ test("a listener stopped by an earlier listener in the same round is not called"
   assert.deepEqual(heard, ["first"]);
 });
 
+test("when a listener changes the choice itself, the others are left with the theme in use", () => {
+  const { appearance, choice } = setup();
+  const last: Record<string, string> = {};
+  let refuse = true;
+  // The first time, paper is refused: back to the dark theme while the round
+  // that announces paper is still going on.
+  appearance.onChange((theme) => {
+    last.first = theme.def.id;
+    if (!refuse || theme.def.id !== "paper") return;
+    refuse = false;
+    choice.id = "tethra-dark";
+    appearance.refresh();
+  });
+  appearance.onChange((theme) => {
+    last.second = theme.def.id;
+  });
+
+  choice.id = "paper";
+  appearance.refresh();
+  assert.equal(appearance.currentTheme().def.id, "tethra-dark");
+  assert.deepEqual(last, { first: "tethra-dark", second: "tethra-dark" });
+
+  // The next change is announced to everyone as usual.
+  choice.id = "paper";
+  appearance.refresh();
+  assert.deepEqual(last, { first: "paper", second: "paper" });
+});
+
 test("the debug state says which theme is in use and whether the document has it", (t) => {
   const { doc, children } = fakeDocument();
   const { appearance, choice } = setup({ document: doc });
