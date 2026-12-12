@@ -128,7 +128,7 @@ export function CommandPalette({
                 placeholder="Search hosts, projects, and commands…"
                 className="h-full min-w-0 flex-1 bg-transparent text-[14.5px] text-ellipsis text-fg outline-none placeholder:text-fg-subtle"
               />
-              <kbd className="rounded-md border border-line px-1.5 py-0.5 font-sans text-[10px] text-fg-subtle">
+              <kbd className="max-[400px]:hidden rounded-md border border-line px-1.5 py-0.5 font-sans text-[10px] text-fg-subtle">
                 esc
               </kbd>
             </div>

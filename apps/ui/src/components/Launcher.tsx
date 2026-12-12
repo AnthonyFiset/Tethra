@@ -661,7 +661,8 @@ function HostTile({
       >
         {host.label.trim().charAt(0).toUpperCase() || "?"}
       </span>
-      <div className="min-w-0 flex-1 overflow-hidden">
+      {/* The text ends before the buttons that come with the pointer, and the mark at its end gives way to them. */}
+      <div className="min-w-0 flex-1 overflow-hidden group-focus-within:pr-[118px] group-hover:pr-[118px]">
         <span className="block truncate text-[12.5px] font-semibold text-fg">
           {host.label}
         </span>
@@ -671,18 +672,18 @@ function HostTile({
             {host.port !== 22 ? `:${host.port}` : ""}
           </span>
           {agentUp ? (
-            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[10.5px] text-fg-muted">
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[10.5px] text-fg-muted group-focus-within:hidden group-hover:hidden">
               <span className="size-1.5 rounded-full bg-success" />
               agent up
             </span>
           ) : authChip ? (
-            <span className="shrink-0 whitespace-nowrap rounded-[5px] border border-line px-1.5 py-px text-[10px] text-fg-muted">
+            <span className="shrink-0 whitespace-nowrap rounded-[5px] border border-line px-1.5 py-px text-[10px] text-fg-muted group-focus-within:hidden group-hover:hidden">
               {authChip}
             </span>
           ) : null}
         </div>
       </div>
-      <div className="absolute top-1/2 right-3 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+      <div className="absolute top-1/2 right-2.5 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           <button
             type="button"
             title="Files"
@@ -767,7 +768,7 @@ function ProjectTile({
       <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-elevated text-fg-muted">
         <FolderKanban size={16} strokeWidth={2} />
       </span>
-      <div className="min-w-0 flex-1 overflow-hidden">
+      <div className="min-w-0 flex-1 overflow-hidden group-focus-within:pr-[82px] group-hover:pr-[82px]">
         <span className="block truncate text-[12.5px] font-semibold text-fg">
           {project.name}
         </span>
@@ -776,13 +777,13 @@ function ProjectTile({
             {opening ? "Opening…" : projectSubtitle(project, hosts)}
           </span>
           {agentLabel ? (
-            <span className="shrink-0 whitespace-nowrap rounded-[5px] border border-line px-1.5 py-px text-[10px] text-fg-muted">
+            <span className="shrink-0 whitespace-nowrap rounded-[5px] border border-line px-1.5 py-px text-[10px] text-fg-muted group-focus-within:hidden group-hover:hidden">
               {agentLabel}
             </span>
           ) : null}
         </div>
       </div>
-      <div className="absolute top-1/2 right-3 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+      <div className="absolute top-1/2 right-2.5 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
         <button
           type="button"
           title="Edit"
