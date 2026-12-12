@@ -172,8 +172,9 @@ const RULES = [
 ];
 
 // A found secret is never printed whole: a failing gate must not spread it.
+// A third of it at most, or a short one (a name, an address) would be.
 function mask(text) {
-  const shown = text.slice(0, 6).replace(/[^\x20-\x7e]/g, "?");
+  const shown = text.slice(0, Math.min(6, Math.floor(text.length / 3))).replace(/[^\x20-\x7e]/g, "?");
   return `${shown}... (${text.length} bytes)`;
 }
 

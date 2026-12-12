@@ -113,6 +113,9 @@ describe("the leak list", () => {
     assert.equal(leak.rule, "github-token");
     assert.equal(leak.at, 6);
     assert.equal(leak.found, `${HOST_TOKEN.slice(0, 6)}... (${HOST_TOKEN.length} bytes)`);
+    // A short one is cut as well: here six characters would be all of it.
+    const [name] = findLeaksInStream(bytes("owner: farrow"), { identity: { login: "farrow" } });
+    assert.equal(name.found, "fa... (6 bytes)");
   });
 
   test("the machine that checks counts too: its own login, home and host names", () => {
