@@ -219,8 +219,11 @@ path, a host name or a token ends up. Three things keep them out:
   the machine in its settings), refuses to write a recording in which a
   leak rule still fires, and stamps what it wrote. A login or host name of
   two or three letters is replaced only where it stands as a word of its
-  own, and the gate does not look for it. What was recorded before the
-  scrub stays in `target/` and is deleted once the scenario is written.
+  own, and the gate does not look for it. One of up to seven letters does
+  not count where it starts a longer word (`mark` in `market`), and the
+  names in the examples here (`alice`, `bob`, `carol`) never count: the
+  gate must pass for whoever runs it. What was recorded before the scrub
+  stays in `target/` and is deleted once the scenario is written.
   Bytes from elsewhere go through `node scripts/replay.mjs scrub <file>`;
   it knows the names of the machine it runs on, not of the one they came
   from, so read those with `show`.
