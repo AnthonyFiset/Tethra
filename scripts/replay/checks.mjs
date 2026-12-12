@@ -17,7 +17,12 @@
 // prompt has taken is dropped; any other repaint needs "screen-text".
 
 const text = (value) => JSON.stringify(value);
-const decode = (b64) => Buffer.from(b64 ?? "", "base64").toString("latin1");
+// Bytes as a person reads them: as UTF-8 where they are that, else one by one.
+const decode = (b64) => {
+  const bytes = Buffer.from(b64 ?? "", "base64");
+  const read = bytes.toString("utf8");
+  return Buffer.from(read, "utf8").equals(bytes) ? read : bytes.toString("latin1");
+};
 
 const looks = (report, kinds) => report.snaps.filter((look) => kinds.includes(look.kind));
 const lastLook = (report) => report.snaps[report.snaps.length - 1];

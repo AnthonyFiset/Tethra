@@ -207,6 +207,11 @@ describe("each check fails on what it exists to catch", () => {
     failsWith(["keys-sent"], /step 3 \(Enter\): the UI sent "\\n" to the shell, the recording was made with "\\r"/, (r) => {
       r.steps[3].sent = b64("\n");
     });
+    // Named as they were typed; bytes that are no text are shown one by one.
+    failsWith(["keys-sent"], /the UI sent "\xff\xe9" to the shell, the recording was made with "日"/, (r, s) => {
+      s.steps[3].sent = Buffer.from("日", "utf8").toString("base64");
+      r.steps[3].sent = b64("\xff\xe9");
+    });
   });
 
   test("keys-sent: the UI sent something that no key asked for", () => {
