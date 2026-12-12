@@ -196,3 +196,27 @@ test("a session that has ended on its host is not asked for again by itself", ()
   assert.equal(connectErrorText(gone), "the session on the host has ended");
   assert.equal(sessionIsGone("no route to host"), false);
 });
+
+test("a tab that the other window has goes here, also when nobody says what it showed", async (t) => {
+  const other = otherWindow();
+  const source: TabSource = {
+    tabs: () => ({ tabs: [], panes: [pane("a")] }),
+    content: () => new Promise(() => undefined),
+  };
+  let over: boolean | undefined;
+  void sendTabs({ type: "adopt", toLabel: "workspace-9" }, source).then((given) => (over = given));
+  await settle();
+  const { id } = other.heard[0];
+  const later = setTimeout;
+  const heard = (): Promise<void> => new Promise((resolve) => later(resolve, 30));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  other.say({ type: "adopted", id }).catch(() => undefined);
+  await heard();
+  assert.equal(over, undefined, "what it showed may take a moment");
+  // The other window does not wait any longer either.
+  t.mock.timers.tick(10_000);
+  await heard();
+  assert.equal(over, true);
+  assert.deepEqual(other.heard.at(-1), { type: "content", id, toLabel: "workspace-9", texts: {} });
+  other.close();
+});
