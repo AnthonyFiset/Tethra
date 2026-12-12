@@ -2060,6 +2060,45 @@ export function nativeTerminalSetVisible(
   mockNativeTerminalVisibility.set(sessionId, visible);
   return Promise.resolve();
 }
+
+export type NativePasteOutcome =
+  import("./generated/NativePasteOutcomeDto").NativePasteOutcomeDto;
+export type NativePasteReason =
+  import("./generated/NativePasteReasonDto").NativePasteReasonDto;
+
+/**
+ * What `nativeTerminalPasteChecked` was called with, and the answers a test
+ * has lined up for it. The mock has no native engine: with no answer lined up
+ * it says there is no such session.
+ */
+export const mockNativePaste: {
+  calls: Array<{
+    sessionId: string;
+    text: string | null;
+    confirmed: NativePasteReason[];
+  }>;
+  answers: NativePasteOutcome[];
+} = { calls: [], answers: [] };
+
+export function nativeTerminalPasteChecked(
+  sessionId: string,
+  text: string | null,
+  confirmed: NativePasteReason[],
+): Promise<NativePasteOutcome> {
+  mockNativePaste.calls.push({ sessionId, text, confirmed: [...confirmed] });
+  return Promise.resolve(
+    mockNativePaste.answers.shift() ?? { kind: "noSession" },
+  );
+}
+
+export type NativeOsc52Policy = "off" | "write" | "readWrite";
+export type NativeClipboardNotice =
+  import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
+export type NativeClipboardEvent = {
+  kind: "clipboard";
+  sessionId: string;
+  notice: NativeClipboardNotice;
+};
 // endregion: metal
 
 // region: verification
