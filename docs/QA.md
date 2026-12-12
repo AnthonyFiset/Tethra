@@ -344,8 +344,11 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
     anew and every header is still on its own prompt. Scenarios
     `resize-running-*` (alone and inside tmux).
 13. **A tab comes back to its tmux session** after its connection was lost:
-    the app types nothing into the pane, knows whether a command is running
-    there, and the next command has its header. Scenarios `reattach-*`.
+    the app types nothing into the pane, also where a command is half typed,
+    and knows whether one is running there. tmux keeps the shell's marks to
+    itself, so the prompt it draws again is a plain row: the command typed at
+    it gets a rail and no header, and the one after it has its header again.
+    Scenarios `reattach-*`.
 14. **Pastes**: several lines for a shell that would run them one by one are
     shown and asked about first, and nothing is sent before the answer; a
     shell or a program that takes a paste as one block gets it without a
@@ -398,6 +401,7 @@ edit that turns its scenario into a guard (take the check out of
 
 | Id | Defect | Scenario |
 |---|---|---|
+| `reattach-box` | After a tab came back to its tmux session, the input box stays empty until the next prompt: it shows neither the command that was half typed nor what is typed to it. The terminal shows both, and the shell gets every key | `reattach-typed-tmux-zsh` |
 | `tmux-resize` | After the window changed its width, tmux draws its screen anew, and the headers of the commands on it are gone: their rows show as the shell drew them | `resize-running-tmux-zsh` |
 
 ### Recording
