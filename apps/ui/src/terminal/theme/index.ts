@@ -9,15 +9,17 @@ import type { ITheme, Terminal } from "@xterm/xterm";
 import { getPref, subscribePref } from "../../lib/prefs";
 import {
   createAppearance,
-  searchDecorationsFor,
+  liveSearchDecorations,
   type AppearanceDebugState,
   type SearchDecorations,
 } from "./apply";
+import type { TerminalPalette } from "./palette";
 import { BUILT_IN_THEMES } from "./themes";
 import type { ResolvedTheme, TerminalThemeDef } from "./types";
 
 export { THEME_STYLE_ID } from "./apply";
 export type { AppearanceDebugState, SearchDecorations } from "./apply";
+export type { TerminalPalette } from "./palette";
 export { TERM_VAR_NAMES } from "./types";
 export type {
   Hex,
@@ -31,11 +33,15 @@ export type {
 const appearance = createAppearance({
   themes: BUILT_IN_THEMES,
   themeId: () => getPref("terminalTheme"),
+  contrast: () => getPref("contrast"),
   document: () => (typeof document === "undefined" ? undefined : document),
 });
 
 // The choice changed, in this window or in another one.
 subscribePref("terminalTheme", () => appearance.refresh());
+subscribePref("contrast", () => appearance.refresh());
+
+const findColours = liveSearchDecorations(() => appearance.currentTheme());
 
 // The document carries the theme from the moment this module is loaded, which
 // is before the first frame: chrome that reads `--term-*` never sees them
@@ -61,9 +67,26 @@ export function currentXtermTheme(): ITheme {
   return appearance.currentTheme().xterm;
 }
 
-/** The colours of find matches, in the shape the search addon takes. Read at each search. */
+/**
+ * The colours in use as plain data, for an engine that is not xterm: the
+ * theme's, and how the contrast preference wants text held to them. The same
+ * object for as long as neither changes.
+ */
+export function currentPalette(): TerminalPalette {
+  return appearance.currentPalette();
+}
+
+/** Call `listener` after the palette has changed; returns the way to stop. */
+export function onPaletteChange(listener: (palette: TerminalPalette) => void): () => void {
+  return appearance.onPaletteChange(listener);
+}
+
+/**
+ * The colours of find matches, in the shape the search addon takes. Matches
+ * that are on screen follow when the theme changes.
+ */
 export function searchDecorations(): SearchDecorations {
-  return searchDecorationsFor(appearance.currentTheme());
+  return findColours;
 }
 
 /** Write the theme into the document again. Done at load; harmless to repeat. */
@@ -73,8 +96,8 @@ export function applyAppearanceToDocument(): void {
 
 /**
  * Keep `terminal` on the theme in use, now and whenever the choice changes,
- * its right-to-left text between the lines drawn around it, and its columns
- * straight from row to row. Call it once the terminal is open; call the
+ * its text in colours that can be read on what is behind it, its right-to-left
+ * text between the lines drawn around it, and its columns straight from row to row. Call it once the terminal is open; call the
  * returned function when the terminal is disposed. Attaching the same terminal
  * again is harmless.
  */

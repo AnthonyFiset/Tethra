@@ -318,6 +318,18 @@
   }
 }
 
+/*
+ * The character under a block cursor. The cursor's blinking gives it its
+ * colour; without the animation a colour the cell states for itself (a 24-bit
+ * one, or one of terminal/theme/drawText.ts) would win over the cursor's, and
+ * the character could vanish in it.
+ */
+@media (prefers-reduced-motion: reduce) {
+  [data-terminal-surface] .xterm .xterm-rows .xterm-cursor.xterm-cursor-block {
+    color: var(--term-cursor-accent) !important;
+  }
+}
+
 /* M12 — OSC 133 block chrome via viewport overlay (Warp anatomy) */
 .tethra-block-overlay-root {
   z-index: 2;

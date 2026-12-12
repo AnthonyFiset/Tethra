@@ -8,7 +8,13 @@ import { runInNewContext } from "node:vm";
 import { SearchAddon } from "@xterm/addon-search";
 import { Terminal, type IDecorationOptions } from "@xterm/xterm";
 
-import { createAppearance, searchDecorationsFor, THEME_STYLE_ID, writeThemeStyle } from "../apply";
+import {
+  createAppearance,
+  liveSearchDecorations,
+  searchDecorationsFor,
+  THEME_STYLE_ID,
+  writeThemeStyle,
+} from "../apply";
 import { resolveTheme } from "../resolve";
 import { TETHRA_DARK } from "../themes/tethra-dark";
 import type { ResolvedTheme, TerminalThemeDef } from "../types";
@@ -81,6 +87,7 @@ function setup(options: { document?: Document } = {}) {
   const appearance = createAppearance({
     themes: [TETHRA_DARK, PAPER],
     themeId: () => choice.id,
+    contrast: () => "named",
     document: () => options.document,
   });
   return { appearance, choice };
@@ -128,7 +135,7 @@ test("an element that is already in the document is used, not doubled", () => {
 
 test("an appearance needs a theme", () => {
   assert.throws(
-    () => createAppearance({ themes: [], themeId: () => "x", document: () => undefined }),
+    () => createAppearance({ themes: [], themeId: () => "x", contrast: () => "named", document: () => undefined }),
     /at least one theme/,
   );
 });
@@ -425,6 +432,8 @@ test("the debug state says which theme is in use and whether the document has it
   const { appearance, choice } = setup({ document: doc });
   assert.deepEqual(appearance.debugState(), {
     themeId: "tethra-dark",
+    contrast: "named",
+    textColouring: "not open",
     storedThemeId: "tethra-dark",
     appearance: "dark",
     vars: { bg: "#0d0d0d", fg: "#ededee", accent: "#3d8ef0" },
@@ -448,6 +457,8 @@ test("the debug state says which theme is in use and whether the document has it
   choice.id = "paper";
   assert.deepEqual(appearance.debugState(), {
     themeId: "paper",
+    contrast: "named",
+    textColouring: "not open",
     storedThemeId: "paper",
     appearance: "light",
     // The accent as resolved, not as the theme states it.
@@ -568,4 +579,56 @@ test("no other decoration of an attached terminal is changed, and a detached one
       { fill: "#705318", layer: undefined },
     ],
   );
+});
+
+test("matches that are marked take the colours of the new theme by themselves", async (t) => {
+  const { appearance, choice } = setup();
+  const { terminal, search } = await createSearchable(t, "one two one");
+  appearance.attach(terminal);
+  const decorations = liveSearchDecorations(() => appearance.currentTheme());
+  assert.equal(search.findNext("one", { decorations }), true);
+  const before = drawnMatches(terminal);
+  assert.equal(before.length, 3);
+
+  choice.id = "paper";
+  appearance.refresh();
+  // The addon waits a fifth of a second after a write before it looks again.
+  await new Promise((done) => setTimeout(done, 400));
+  // Which match is the active one depends on the selection, which a terminal
+  // that is not open does not have: only the colours are looked at.
+  const { search: found } = resolveTheme(PAPER);
+  assert.deepEqual(
+    drawnMatches(terminal).map(({ fill, text }) => ({ fill, text })),
+    before.map(({ layer }) =>
+      layer === "top"
+        ? { fill: found.active, text: PAPER.foreground }
+        : { fill: found.match, text: undefined },
+    ),
+  );
+  assert.equal(terminal.buffer.active.getLine(0)?.translateToString(true), "one two one");
+});
+
+test("another contrast is heard of by those who draw the palette, and is no change of theme", () => {
+  let contrast: "named" | "all" = "named";
+  const appearance = createAppearance({
+    themes: [TETHRA_DARK, PAPER],
+    themeId: () => "tethra-dark",
+    contrast: () => contrast,
+    document: () => undefined,
+  });
+  const themes: string[] = [];
+  const palettes: string[] = [];
+  appearance.onChange((theme) => themes.push(theme.def.id));
+  const stop = appearance.onPaletteChange((palette) => palettes.push(`${palette.themeId} ${palette.contrast}`));
+  appearance.refresh();
+  contrast = "all";
+  appearance.refresh();
+  appearance.refresh();
+  assert.deepEqual(themes, []);
+  assert.deepEqual(palettes, ["tethra-dark all"]);
+  assert.equal(appearance.currentPalette().minimumContrast, 4.5);
+  stop();
+  contrast = "named";
+  appearance.refresh();
+  assert.equal(palettes.length, 1);
 });

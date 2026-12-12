@@ -3,9 +3,13 @@
 import type { ISearchOptions } from "@xterm/addon-search";
 import type { Terminal } from "@xterm/xterm";
 
+import type { ContrastPref } from "../../lib/prefs";
 import { fenceLines } from "../font/fence";
 import { alignColumns } from "../font/widths";
+import { keepTextColoured, type TextColouring, type TextKeeper } from "./drawText";
+import { paletteOf, type TerminalPalette } from "./palette";
 import { resolveTheme } from "./resolve";
+import { textColours, type TextColours } from "./textColours";
 import type { ResolvedTheme, TerminalThemeDef } from "./types";
 
 /** The id of the style element that carries the theme's custom properties. */
@@ -48,6 +52,24 @@ export function searchDecorationsFor(theme: ResolvedTheme): SearchDecorations {
 }
 
 /**
+ * The same colours, read from `theme` at the moment each is used.
+ *
+ * The search addon keeps the object it is given and marks the matches anew
+ * from it whenever the terminal's content changes. With fixed values, matches
+ * marked before a change of theme would go on being marked in the old colours.
+ */
+export function liveSearchDecorations(theme: () => ResolvedTheme): SearchDecorations {
+  const live = {} as SearchDecorations;
+  for (const key of Object.keys(searchDecorationsFor(theme())) as (keyof SearchDecorations)[]) {
+    Object.defineProperty(live, key, {
+      enumerable: true,
+      get: () => searchDecorationsFor(theme())[key],
+    });
+  }
+  return live;
+}
+
+/**
  * Draws the find match the user is on in the theme's colours for it. Returns
  * the way to undo it.
  *
@@ -81,6 +103,8 @@ export interface AppearanceSource {
   readonly themes: readonly TerminalThemeDef[];
   /** The stored choice: a theme id. Read whenever the theme is needed. */
   readonly themeId: () => string;
+  /** How far the colours of text are moved so that it can be read. */
+  readonly contrast: () => ContrastPref;
   /** The document to write the theme into; undefined where there is none. */
   readonly document: () => Document | undefined;
 }
@@ -92,6 +116,13 @@ export interface AppearanceDebugState {
   /** The stored choice. It differs from `themeId` when it names no theme. */
   storedThemeId: string;
   appearance: "dark" | "light";
+  contrast: ContrastPref;
+  /**
+   * How the colours of text are looked after: for each colour on its own, or,
+   * in at least one terminal, by xterm's blunter rule. "not open" when no
+   * terminal draws anything yet.
+   */
+  textColouring: TextColouring;
   /** The theme's `--term-bg`, `--term-fg` and `--term-accent`. */
   vars: { bg: string; fg: string; accent: string };
   /** Whether the document's theme style element holds the theme in use. */
@@ -106,11 +137,13 @@ export interface Appearance {
   listThemes(): readonly TerminalThemeDef[];
   /** The theme the stored choice selects, resolved. */
   currentTheme(): ResolvedTheme;
+  /** The colours in use as plain data, the contrast preference included. */
+  currentPalette(): TerminalPalette;
   /** Write the current theme into the document. Safe to call at any time, any number of times. */
   applyToDocument(): void;
   /**
    * Keep `terminal` on the current theme from now on, find matches included,
-   * its right-to-left text between the lines around it (font/fence.ts) and
+   * its text in colours that can be read (textColours.ts), its right-to-left text between the lines around it (font/fence.ts) and
    * its columns straight (font/widths.ts). Returns the way to stop.
    * Attaching a terminal that is already attached changes nothing and returns
    * the same function.
@@ -120,7 +153,43 @@ export interface Appearance {
   refresh(): void;
   /** Call `listener` after the theme in use has changed; returns the way to stop. */
   onChange(listener: (theme: ResolvedTheme) => void): () => void;
+  /** Call `listener` after the palette has changed: another theme, or another contrast. */
+  onPaletteChange(listener: (palette: TerminalPalette) => void): () => void;
   debugState(): AppearanceDebugState;
+}
+
+/** Tells listeners when a value is another one than before. */
+function announcer<T>(initial: T) {
+  let announced = initial;
+  const listeners = new Set<{ readonly call: (value: T) => void }>();
+  return {
+    count: () => listeners.size,
+    listen(listener: (value: T) => void): () => void {
+      const entry = { call: listener };
+      listeners.add(entry);
+      return () => {
+        listeners.delete(entry);
+      };
+    },
+    announce(value: T): void {
+      if (value === announced) return;
+      announced = value;
+      for (const listener of [...listeners]) {
+        // A listener that ran before this one may have changed the value
+        // again. Everyone has heard of that change by now; to go on would
+        // leave the rest with the value that was replaced.
+        if (announced !== value) return;
+        // Or it may have ended this one.
+        if (!listeners.has(listener)) continue;
+        try {
+          listener.call(value);
+        } catch (error) {
+          // One failing listener must not keep the others from hearing.
+          console.error("appearance: a theme listener threw", error);
+        }
+      }
+    },
+  };
 }
 
 /**
@@ -137,13 +206,17 @@ export function createAppearance(source: AppearanceSource): Appearance {
   // comes back to life if the theme returns.
   const current = (): ResolvedTheme => resolveTheme(byId.get(source.themeId()) ?? themes[0]);
 
-  /** The theme last announced to listeners. */
-  let announced = current();
-  const listeners = new Set<{ readonly call: (theme: ResolvedTheme) => void }>();
+  const palette = (): TerminalPalette => paletteOf(current(), source.contrast());
+
+  const themeListeners = announcer(current());
+  const paletteListeners = announcer(palette());
+
+  /** The colours of text in use. Asked for once for every piece of text drawn. */
+  let inks: TextColours = textColours(current(), source.contrast());
 
   // Terminals are held weakly: one that is dropped without being detached
   // can still be collected.
-  const attached = new WeakMap<Terminal, () => void>();
+  const attached = new WeakMap<Terminal, { readonly detach: () => void; readonly text: TextKeeper }>();
   const refs = new Set<WeakRef<Terminal>>();
 
   function liveTerminals(): Terminal[] {
@@ -157,80 +230,79 @@ export function createAppearance(source: AppearanceSource): Appearance {
   }
 
   /** Start keeping `terminal` on the theme; returns the way to stop. */
-  function follow(terminal: Terminal): () => void {
+  function follow(terminal: Terminal): { readonly detach: () => void; readonly text: TextKeeper } {
     const ref = new WeakRef(terminal);
     const lowerActiveMatch = liftActiveMatch(terminal, current);
     const removeFences = fenceLines(terminal);
     const leaveColumns = alignColumns(terminal);
+    const text = keepTextColoured(terminal, () => inks);
     const detach = () => {
       // Already detached, and perhaps attached again since.
-      if (attached.get(terminal) !== detach) return;
+      if (attached.get(terminal) !== following) return;
       attached.delete(terminal);
       refs.delete(ref);
       lowerActiveMatch();
       removeFences();
       leaveColumns();
+      text.stop();
     };
+    const following = { detach, text };
     refs.add(ref);
-    attached.set(terminal, detach);
-    return detach;
+    attached.set(terminal, following);
+    return following;
   }
 
   /** Bring the document, the attached terminals and the listeners to the current theme. */
   function sync(): void {
     const theme = current();
+    inks = textColours(theme, source.contrast());
     const doc = source.document();
     if (doc) writeThemeStyle(doc, theme.css);
     for (const terminal of liveTerminals()) {
       // xterm compares by identity: a terminal already on this theme is left
       // alone, with no repaint.
-      terminal.options.theme = theme.xterm;
-    }
-    if (theme === announced) return;
-    announced = theme;
-    for (const listener of [...listeners]) {
-      // A listener that ran before this one may have changed the theme again.
-      // Everyone has heard of that change by now; to go on would leave the
-      // rest with the theme that was replaced.
-      if (announced !== theme) return;
-      // Or it may have ended this one.
-      if (!listeners.has(listener)) continue;
-      try {
-        listener.call(theme);
-      } catch (error) {
-        // One failing listener must not keep the others from hearing.
-        console.error("appearance: a theme listener threw", error);
+      if (terminal.options.theme !== theme.xterm) {
+        terminal.options.theme = theme.xterm;
+        // The search addon marks its matches anew after a write, here with
+        // none of the terminal's content touched (see liveSearchDecorations).
+        terminal.write("");
       }
+      attached.get(terminal)?.text.update();
     }
+    themeListeners.announce(theme);
+    paletteListeners.announce(palette());
   }
 
   return {
     listThemes: () => themes,
     currentTheme: current,
+    currentPalette: palette,
     applyToDocument: sync,
     refresh: sync,
 
     attach(terminal) {
-      const detach = attached.get(terminal) ?? follow(terminal);
+      const { detach } = attached.get(terminal) ?? follow(terminal);
       sync();
       return detach;
     },
 
-    onChange(listener) {
-      const entry = { call: listener };
-      listeners.add(entry);
-      return () => {
-        listeners.delete(entry);
-      };
-    },
+    onChange: themeListeners.listen,
+    onPaletteChange: paletteListeners.listen,
 
     debugState() {
       const theme = current();
       const element = source.document()?.getElementById(THEME_STYLE_ID);
+      const terminals = liveTerminals();
+      const colouring = terminals.map((terminal) => attached.get(terminal)?.text.how());
       return {
         themeId: theme.def.id,
         storedThemeId: source.themeId(),
         appearance: theme.def.appearance,
+        contrast: source.contrast(),
+        textColouring:
+          colouring.find((how) => how === "xterm's minimum contrast") ??
+          colouring.find((how) => how === "each colour") ??
+          "not open",
         vars: {
           bg: theme.vars["--term-bg"],
           fg: theme.vars["--term-fg"],
@@ -243,8 +315,8 @@ export function createAppearance(source: AppearanceSource): Appearance {
             : element.textContent === theme.css
               ? "current"
               : "stale",
-        terminals: liveTerminals().length,
-        listeners: listeners.size,
+        terminals: terminals.length,
+        listeners: themeListeners.count() + paletteListeners.count(),
       };
     },
   };
