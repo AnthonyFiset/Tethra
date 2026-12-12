@@ -45,6 +45,26 @@
     "screen": [
       {
         "snap": "after the flood",
+        "row": 0,
+        "text": "line 474 of a program that prints without a pause"
+      },
+      {
+        "snap": "after the flood",
+        "row": 13,
+        "text": "line 487 of a program that prints without a pause"
+      },
+      {
+        "snap": "after the flood",
+        "row": 26,
+        "text": "line 500 of a program that prints without a pause"
+      },
+      {
+        "snap": "after the flood",
+        "row": 28,
+        "text": "flood: the last line"
+      },
+      {
+        "snap": "after the flood",
         "includes": "line 500 of a program that prints without a pause"
       },
       {
