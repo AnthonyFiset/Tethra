@@ -2,6 +2,7 @@ import * as RadixDialog from "@radix-ui/react-dialog";
 import { Command } from "cmdk";
 import {
   AppWindow,
+  CircleStop,
   Columns2,
   DownloadCloud,
   FolderKanban,
@@ -17,6 +18,7 @@ import {
   Settings,
   Sparkles,
   TerminalSquare,
+  Undo2,
   Search as SearchIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -46,6 +48,14 @@ interface CommandPaletteProps {
   onFiles: (host: HostSummaryDto) => void;
   onOpenProject: (project: ProjectSummaryDto) => void;
   onReattach: (session: RunningSessionSummaryDto) => void;
+  onSessions: (host: HostSummaryDto) => void;
+  /** The pane in use is in view. */
+  canClose: boolean;
+  /** Its host can go on with its session. */
+  canKeep: boolean;
+  canReopen: boolean;
+  onCloseTab: (wish: "close" | "detach" | "end") => void;
+  onReopenTab: () => void;
   onLocal: () => void;
   onGoLauncher: () => void;
   onGoWorkspace: () => void;
@@ -79,6 +89,12 @@ export function CommandPalette({
   onFiles,
   onOpenProject,
   onReattach,
+  onSessions,
+  canClose,
+  canKeep,
+  canReopen,
+  onCloseTab,
+  onReopenTab,
   onLocal,
   onGoLauncher,
   onGoWorkspace,
@@ -202,6 +218,36 @@ export function CommandPalette({
                     </Item>
                   </>
                 )}
+                {canReopen && (
+                  <Item
+                    value="reopen closed tab undo close"
+                    icon={<Undo2 size={15} />}
+                    detail="⇧⌘T"
+                    onSelect={() => run(onReopenTab)}
+                  >
+                    Reopen closed tab
+                  </Item>
+                )}
+                {canClose && canKeep && (
+                  <>
+                    <Item
+                      value="close tab keep session running detach"
+                      icon={<Radio size={15} />}
+                      detail="It goes on at its host"
+                      onSelect={() => run(() => onCloseTab("detach"))}
+                    >
+                      Close tab, keep session running
+                    </Item>
+                    <Item
+                      value="end session and close tab kill"
+                      icon={<CircleStop size={15} />}
+                      detail="Whatever runs in it ends"
+                      onSelect={() => run(() => onCloseTab("end"))}
+                    >
+                      End session and close tab
+                    </Item>
+                  </>
+                )}
                 <Item
                   value="new window workspace"
                   icon={<AppWindow size={15} />}
@@ -272,6 +318,17 @@ export function CommandPalette({
                       onSelect={() => run(() => onFiles(host))}
                     >
                       Browse {host.label}
+                    </Item>
+                  ))}
+                  {hosts.map((host) => (
+                    <Item
+                      key={`sessions-${host.id}`}
+                      value={`sessions running reattach tmux ${host.label} ${host.hostname}`}
+                      icon={<Radio size={15} />}
+                      detail="Reattach or end"
+                      onSelect={() => run(() => onSessions(host))}
+                    >
+                      Sessions on {host.label}
                     </Item>
                   ))}
                 </Group>

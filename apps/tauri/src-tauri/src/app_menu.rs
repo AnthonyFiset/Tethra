@@ -77,7 +77,7 @@ fn build_macos<R: Runtime>(
         .item(&item(
             "file.new_local",
             "New Local Tab",
-            Some("CmdOrCtrl+Shift+T"),
+            Some("CmdOrCtrl+Shift+N"),
         )?)
         .item(&item("file.new_window", "New Window", Some("CmdOrCtrl+N"))?)
         .separator()
@@ -89,6 +89,11 @@ fn build_macos<R: Runtime>(
         .item(&item("file.import_ssh", "Import ~/.ssh/config…", None)?)
         .separator()
         .item(&item("file.close_tab", "Close Tab", Some("CmdOrCtrl+W"))?)
+        .item(&item(
+            "file.reopen_tab",
+            "Reopen Closed Tab",
+            Some("CmdOrCtrl+Shift+T"),
+        )?)
         .build()?;
 
     // Custom Copy/Paste/Select All so they work in a terminal (xterm); the

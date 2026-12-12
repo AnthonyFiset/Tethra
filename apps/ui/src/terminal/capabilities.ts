@@ -62,7 +62,7 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
 
   // Tabs and sessions
   closeTabOnExit: true,
-  closeRunning: false,
+  closeRunning: true,
   restoreWorkspace: false,
   restoreHistoryRows: false,
   clearTerminalsOnLock: false,

@@ -55,3 +55,17 @@ test("a lock takes all of them away", () => {
   assert.equal(shown(), undefined);
   assert.deepEqual(prompts.answer(true, 1_000), []);
 });
+
+test("a question that is over goes away, and the next one is not accepted by the same click", () => {
+  const { prompts, shown } = asked();
+  prompts.ask(prompt("1", "a"));
+  prompts.ask(prompt("2", "b"));
+  prompts.ask(prompt("3", "c"));
+  prompts.over("2", 900);
+  assert.equal(shown(), "1", "one that waits behind it leaves it alone");
+  prompts.over("1", 1_000);
+  assert.equal(shown(), "3");
+  assert.deepEqual(prompts.answer(true, 1_000 + SAME_CLICK_MS - 1), []);
+  prompts.over("1", 1_400);
+  assert.deepEqual(ids(prompts.answer(true, 1_000 + SAME_CLICK_MS)), ["3"]);
+});

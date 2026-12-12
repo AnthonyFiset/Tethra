@@ -902,6 +902,15 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           labels={{ clean: "After a clean exit", always: "Always", never: "Never" }}
         />
       )}
+      {TERMINAL_CAPS.closeRunning && (
+        <ChoiceRow
+          row="terminal.closeRunning"
+          title="When a tab with a running program is closed"
+          detail="Only a host with tmux can keep it running. Elsewhere, Tethra asks instead. What it cannot see on a host is never ended."
+          pref="closeRunning"
+          labels={{ ask: "Ask", detach: "Keep it running", end: "End it" }}
+        />
+      )}
       {TERMINAL_CAPS.bell && (
         <ChoiceRow
           row="terminal.bell"

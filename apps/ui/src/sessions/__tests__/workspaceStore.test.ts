@@ -8,7 +8,15 @@ import type { TerminalEnd } from "../../lib/generated/TerminalEnd";
 import type { TerminalEvent } from "../../lib/generated/TerminalEvent";
 import { connectErrorIsPermanent, connectErrorText } from "../connectError";
 import { KEPT_LIMIT, SessionEvents } from "../sessionEvents";
-import { BACKOFF_MS, MAX_AUTO_ATTEMPTS, type NewPane, type Pane, panesInOrder } from "../tabState";
+import {
+  BACKOFF_MS,
+  type CloseVerdict,
+  MAX_AUTO_ATTEMPTS,
+  type NewPane,
+  type Pane,
+  closedPanes,
+  panesInOrder,
+} from "../tabState";
 import { CONNECTS_PER_HOST, WorkspaceStore } from "../workspaceStore";
 
 interface Asked {
@@ -29,6 +37,10 @@ function aWindow(t: TestContext) {
   /** Sessions the backend has and nobody has ended. */
   const alive = new Set<string>();
   const terminals = new Set<string>();
+  /** Sessions in which a program is known to run. */
+  const running = new Set<string>();
+  const shellsOver: string[] = [];
+  const hidden: string[] = [];
   let sessions = 0;
   const store: WorkspaceStore = new WorkspaceStore({
     open: (pane) =>
@@ -61,6 +73,7 @@ function aWindow(t: TestContext) {
     shown: (pane) => log.push(`shown ${pane.id}`),
     forget: (pane) => {
       log.push(`forget ${pane.sessionId}`);
+      running.delete(pane.sessionId ?? "");
       assert.ok(terminals.delete(pane.sessionId ?? ""), "a terminal was given up twice");
     },
     over: (pane) => void log.push(`over ${pane.sessionId}`),
@@ -68,7 +81,11 @@ function aWindow(t: TestContext) {
       log.push(`close ${sessionId}`);
       alive.delete(sessionId);
     },
-    endShell: (pane) => log.push(`end ${pane.muxName}`),
+    endShell: (pane, onlyIdle) =>
+      log.push(`end ${pane.muxName}${onlyIdle ? " if nothing runs in it" : ""}`),
+    shellOver: (pane) => shellsOver.push(pane.id),
+    hidden: (pane) => hidden.push(pane.id),
+    runs: (pane) => running.has(pane.sessionId ?? ""),
   });
   const openTab = (id: string, more: Partial<NewPane> = {}): void =>
     store.dispatch({
@@ -82,6 +99,9 @@ function aWindow(t: TestContext) {
     asked,
     log,
     alive,
+    running,
+    shellsOver,
+    hidden,
     terminals,
     openTab,
     /** The last request of a pane for a session. */
@@ -201,22 +221,108 @@ test("a session that ends before its tab has heard of it is not taken for a live
   assert.equal(win.asked.length, 1, "a start that fails is not repeated");
 });
 
-test("closing a tab ends its session and the shell its host keeps", async (t) => {
+/** Closes panes the way a user does, who can have them back for ten seconds. */
+function close(win: ReturnType<typeof aWindow>, verdicts: Record<string, CloseVerdict>, id = "undo"): void {
+  win.store.dispatch({
+    t: "closePanes",
+    ids: Object.keys(verdicts),
+    undo: { id, until: Date.now() + 10_000, verdicts },
+  });
+}
+
+test("closing an idle tab ends its session and the shell its host keeps, once it cannot come back", async (t) => {
   const win = aWindow(t);
   win.openTab("a");
   win.openTab("project", { projectId: "p1" });
   const a = await win.last("a").answer();
   const project = await win.last("project").answer();
   win.since();
-  win.store.dispatch({ t: "closePanes", ids: ["a", "project"] });
-  assert.deepEqual(win.since(), [`forget ${a}`, `close ${a}`, "end tethra-a", `forget ${project}`, `close ${project}`]);
+  close(win, { a: "end", project: "end" });
+  assert.deepEqual(win.hidden, ["a", "project"], "what they show can be kept at once");
+  await win.pass(9_999);
+  assert.deepEqual(win.since(), [], "for ten seconds nothing is touched");
+  await win.pass(1);
+  assert.deepEqual(win.since(), [`forget ${a}`, `close ${a}`, "end tethra-a if nothing runs in it", `forget ${project}`, `close ${project}`]);
   assert.deepEqual([...win.alive], []);
   win.openTab("b");
   const b = await win.last("b").answer();
   win.since();
   // As when its host is deleted from the vault.
-  win.store.dispatch({ t: "closePanes", ids: ["b"], keepShells: true });
-  assert.deepEqual(win.since(), [`forget ${b}`, `close ${b}`]);
+  win.store.dispatch({ t: "closePanes", ids: ["b"] });
+  assert.deepEqual(win.since(), [`forget ${b}`, `close ${b}`], "no word about the shell: it goes on");
+});
+
+test("a tab that comes back keeps its session, and the time that ran for it ends nothing", async (t) => {
+  const win = aWindow(t);
+  win.openTab("a");
+  const a = await win.last("a").answer();
+  win.since();
+  close(win, { a: "end" });
+  await win.pass(9_000);
+  win.say(a, "still here");
+  win.store.dispatch({ t: "reopen" });
+  await win.pass(60_000);
+  assert.deepEqual(win.since(), ["a gets still here"]);
+  assert.deepEqual(win.order(), ["a"]);
+  assert.equal(win.state("a"), "connected");
+});
+
+test("no shell ends that went on, that nobody could see, or that has begun something since", async (t) => {
+  const win = aWindow(t);
+  for (const id of ["kept", "unseen", "lost", "late", "asked"]) win.openTab(id);
+  for (const id of ["kept", "unseen", "lost", "late", "asked"]) await win.last(id).answer(`s-${id}`);
+  await win.pass(60_000);
+  win.since();
+  close(win, { kept: "keep", unseen: "keepUnseen", lost: "end", late: "end", asked: "endAsked" });
+  win.end("s-lost", LOST);
+  // A line entered just before the tab was closed, and what runs on purpose.
+  win.running.add("s-late").add("s-asked");
+  await win.pass(10_000);
+  assert.deepEqual(win.since().filter((line) => line.startsWith("end ")), ["end tethra-asked"]);
+  assert.deepEqual([...win.alive], []);
+});
+
+test("the user can end what was kept, and shells of a deleted host go on", async (t) => {
+  const win = aWindow(t);
+  for (const id of ["a", "b"]) {
+    win.openTab(id);
+    await win.last(id).answer(`s-${id}`);
+  }
+  win.since();
+  close(win, { a: "keepUnseen" }, "one");
+  win.store.dispatch({ t: "letGo", id: "one", shells: "end" });
+  assert.deepEqual(win.since(), ["forget s-a", "close s-a", "end tethra-a"]);
+  close(win, { b: "endAsked" }, "two");
+  win.store.dispatch({ t: "letGo", id: "two", shells: "keep" });
+  assert.deepEqual(win.since(), ["forget s-b", "close s-b"]);
+  await win.pass(60_000);
+  assert.deepEqual(win.since(), []);
+});
+
+test("a lock ends no shell of a tab that was just closed", async (t) => {
+  const win = aWindow(t);
+  win.openTab("a");
+  await win.last("a").answer("s-a");
+  win.since();
+  close(win, { a: "endAsked" });
+  win.store.dispatch({ t: "lock" });
+  await win.pass(60_000);
+  assert.deepEqual(win.since(), ["forget s-a"]);
+});
+
+test("a shell that ended by itself is reported, and one that only lost its window is not", async (t) => {
+  const win = aWindow(t);
+  for (const id of ["exit", "kept", "lost", "status"]) {
+    win.openTab(id);
+    await win.last(id).answer(`s-${id}`);
+  }
+  await win.pass(60_000);
+  win.since();
+  win.end("s-exit", EXIT);
+  win.end("s-status", { kind: "exited", status: 3, signal: null, mux_alive: null });
+  win.end("s-kept", { kind: "exited", status: 0, signal: null, mux_alive: true });
+  win.end("s-lost", LOST);
+  assert.deepEqual(win.shellsOver, ["exit", "status"]);
 });
 
 test("what is not ended: a shell that is gone, one left running on purpose, one that never began", async (t) => {
@@ -229,14 +335,15 @@ test("what is not ended: a shell that is gone, one left running on purpose, one 
   win.end(over, { kind: "exited", status: 1, signal: null, mux_alive: false });
   win.end(detached, { kind: "exited", status: 0, signal: null, mux_alive: true });
   win.since();
-  win.store.dispatch({ t: "closePanes", ids: ["over", "detached", "never"] });
+  close(win, { over: "goes", detached: "keep", never: "goes" });
+  await win.pass(60_000);
   assert.deepEqual(win.since().filter((line) => line.startsWith("end ")), []);
 });
 
 test("a tab closed while it connects leaves no session and no shell behind", async (t) => {
   const win = aWindow(t);
   win.openTab("a");
-  win.store.dispatch({ t: "closePanes", ids: ["a"] });
+  close(win, { a: "goes" });
   assert.deepEqual(win.since(), ["open a"], "there is no shell to end yet");
   const late = await win.last("a").answer();
   assert.deepEqual(win.since(), [`close ${late}`, "end tethra-a"]);
@@ -244,15 +351,28 @@ test("a tab closed while it connects leaves no session and no shell behind", asy
   assert.deepEqual(win.order(), []);
 });
 
-test("a tab closed while it comes back to its shell ends the shell once, after the attempt", async (t) => {
+test("a tab closed while it comes back to its shell keeps the shell: nobody has seen what runs", async (t) => {
   const win = aWindow(t);
   win.openTab("a", { restored: true });
   win.openTab("b", { restored: true });
-  win.store.dispatch({ t: "closePanes", ids: ["a", "b"] });
+  close(win, { a: "keepUnseen", b: "end" });
   assert.deepEqual(win.since(), ["open a", "open b"]);
   const late = await win.last("a").answer();
   await win.last("b").refuse("session closed");
-  assert.deepEqual(win.since(), [`close ${late}`, "end tethra-a", "end tethra-b"]);
+  await win.pass(60_000);
+  assert.deepEqual(win.since(), [`close ${late}`]);
+});
+
+test("the shell of a tab that came back goes on when its host is deleted while it connects", async (t) => {
+  const win = aWindow(t);
+  win.openTab("a", { restored: true });
+  win.openTab("new");
+  win.store.dispatch({ t: "closePanes", ids: ["a", "new"] });
+  win.since();
+  const back = await win.last("a").answer();
+  const first = await win.last("new").answer();
+  // Nobody has ever typed into the shell that this attempt began.
+  assert.deepEqual(win.since(), [`close ${back}`, `close ${first}`, "end tethra-new"]);
 });
 
 test("a tab another window took while it connected loses this attempt and keeps its shell", async (t) => {
@@ -347,7 +467,9 @@ test("whatever is closed, dropped and answered in any order, no session is left 
         break;
       }
       case 5:
-        if (pane) win.store.dispatch({ t: "closePanes", ids: [pane.id] });
+        if (pick(3) === 0) win.store.dispatch({ t: "reopen" });
+        else if (pane && pick(3) === 0) win.store.dispatch({ t: "closePanes", ids: [pane.id] });
+        else if (pane) close(win, { [pane.id]: "end" }, `u${n}`);
         break;
       case 6:
         if (pane?.sessionId && win.alive.has(pane.sessionId)) win.end(pane.sessionId, pick(2) === 0 ? LOST : EXIT);
@@ -359,7 +481,8 @@ test("whatever is closed, dropped and answered in any order, no session is left 
           win.alive.clear();
         } else await win.pass(pick(40_000));
     }
-    const shown = Object.values(win.store.getState().panes).flatMap((entry) => entry.sessionId ?? []);
+    const state = win.store.getState();
+    const shown = [...Object.values(state.panes), ...closedPanes(state)].flatMap((entry) => entry.sessionId ?? []);
     assert.deepEqual([...win.terminals].sort(), [...shown].sort(), `step ${n}: terminals and panes`);
     const tabless = [...win.alive].filter((id) => !shown.includes(id));
     assert.deepEqual(tabless, [], `step ${n}: sessions that nobody shows`);

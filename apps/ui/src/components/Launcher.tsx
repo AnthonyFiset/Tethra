@@ -30,12 +30,16 @@ interface LauncherProps {
   runningSessions: RunningSessionSummaryDto[];
   sessionAttention?: Record<string, import("../lib/sessionAttention").SessionAttention>;
   openHostIds?: ReadonlySet<string>;
+  /** How many sessions a host goes on with that have no tab. */
+  keptByHost?: ReadonlyMap<string, number>;
   error?: string;
   connectingHostId?: string;
   openingFilesHostId?: string;
   openingProjectId?: string;
   onConnect: (host: HostSummaryDto, opts?: { forceNew?: boolean }) => void;
   onFiles: (host: HostSummaryDto) => void;
+  /** Shows the sessions that go on at a host without a tab. */
+  onSessions: (host: HostSummaryDto) => void;
   onAgent: (host: HostSummaryDto) => void;
   onEditHost: (host: HostSummaryDto) => void;
   onDeleteHost: (host: HostSummaryDto) => void;
@@ -64,12 +68,14 @@ export function Launcher({
   runningSessions,
   sessionAttention,
   openHostIds,
+  keptByHost,
   error,
   connectingHostId,
   openingFilesHostId,
   openingProjectId,
   onConnect,
   onFiles,
+  onSessions,
   onEditHost,
   onDeleteHost,
   onOpenProject,
@@ -462,6 +468,8 @@ export function Launcher({
                     connecting={connectingHostId === host.id}
                     openingFiles={openingFilesHostId === host.id}
                     agentUp={(runningByHost.get(host.id) ?? 0) > 0}
+                    kept={keptByHost?.get(host.id) ?? 0}
+                    onSessions={() => onSessions(host)}
                     onConnect={(forceNew) => onConnect(host, { forceNew })}
                     onFiles={() => onFiles(host)}
                     onEdit={() => onEditHost(host)}
@@ -615,8 +623,10 @@ function HostTile({
   connecting,
   openingFiles,
   agentUp,
+  kept,
   onConnect,
   onFiles,
+  onSessions,
   onEdit,
   onDelete,
 }: {
@@ -624,8 +634,11 @@ function HostTile({
   connecting: boolean;
   openingFiles: boolean;
   agentUp: boolean;
+  /** Sessions that go on there without a tab. */
+  kept: number;
   onConnect: (forceNew?: boolean) => void;
   onFiles: () => void;
+  onSessions: () => void;
   onEdit: () => void;
   onDelete: () => void;
 }): React.JSX.Element {
@@ -644,6 +657,8 @@ function HostTile({
         if (!connecting) onConnect(event.metaKey || event.ctrlKey);
       }}
       onKeyDown={(event) => {
+        // A button on the card has its own meaning for these keys.
+        if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           if (!connecting) onConnect(event.metaKey || event.ctrlKey);
@@ -680,6 +695,18 @@ function HostTile({
             </span>
           ) : null}
         </div>
+        {kept > 0 && (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onSessions();
+            }}
+            className="mt-1 max-w-full cursor-pointer truncate text-left text-[11px] text-accent hover:underline"
+          >
+            {kept === 1 ? "1 session running" : `${kept} sessions running`}
+          </button>
+        )}
       </div>
       <div className="absolute top-1/2 right-3 hidden -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 md:flex">
           <button

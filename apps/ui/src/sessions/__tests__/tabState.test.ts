@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { collectSessionIds } from "../../terminal/layout";
 import {
   BACKOFF_MS,
+  type CloseVerdict,
   MAX_AUTO_ATTEMPTS,
   type NewPane,
   type Pane,
@@ -15,6 +16,7 @@ import {
   type WorkspaceAction,
   type WorkspaceState,
   activeTabOf,
+  closedPanes,
   emptyWorkspace,
   focusedPane,
   panesInOrder,
@@ -321,6 +323,8 @@ const ENDS: EndRow[] = [
   { name: "left after Ctrl-C, on a host without tmux", end: exited(130), pane: PLAIN, left: true, becomes: "closed" },
   { name: "left as soon as it was open", end: exited(0), at: 200, pane: LOCAL, left: true, becomes: "closed" },
   { name: "left, and the setting keeps every tab", end: exited(1), at: 200, pane: LOCAL, closeOnExit: "never", left: true, becomes: { s: "ended", status: 1, signal: null } },
+  { name: "left in tmux as soon as it was open", end: exited(0, false), at: 200, left: true, becomes: "closed" },
+  { name: "tmux's client failed while the shell was at its prompt", end: exited(1, null), left: true, becomes: { s: "ended", status: null, signal: null } },
   { name: "killed at its prompt", end: exited(null, null, "KILL"), pane: LOCAL, left: true, becomes: { s: "ended", status: null, signal: "KILL" } },
   { name: "detached at its prompt", end: exited(0, true), left: true, becomes: { s: "detached" } },
   { name: "lost at its prompt", end: LOST, left: true, becomes: { s: "waiting", attempt: 1 } },
@@ -470,6 +474,94 @@ test("a tab whose panes did not come along is not taken", () => {
   holdsTogether(both);
 });
 
+// --- A closed tab comes back ----------------------------------------------------------
+
+const undo = (id: string, verdicts: Record<string, CloseVerdict> = {}) => ({ id, until: 10_000, verdicts });
+
+test("a closed tab comes back at its old place, with its panes, its session and the keys", () => {
+  const before = opened(opened(run(emptyWorkspace, open("a"), open("b"), split("b", "c"), open("d")), "b"), "c");
+  const front = run(before, { t: "focusPane", id: "b" });
+  const closed = run(front, { t: "closePanes", ids: ["b", "c"], undo: undo("u1") });
+  assert.deepEqual(order(closed), ["a", "d"]);
+  assert.deepEqual(planEffects(front, closed), [
+    { do: "hidden", pane: front.panes.b },
+    { do: "hidden", pane: front.panes.c },
+    { do: "hold", id: "u1", until: 10_000 },
+  ]);
+  const elsewhere = run(closed, { t: "selectTab", tabId: "tab-a" }, { t: "reopen" });
+  assert.deepEqual(elsewhere, front, "as if it had never been closed");
+  assert.deepEqual(planEffects(closed, elsewhere), [], "and nothing connects");
+});
+
+test("a pane closed out of a split goes back to where it was, also when the split has changed", () => {
+  const before = opened(run(emptyWorkspace, open("a"), split("a", "b")), "b");
+  const closed = run(before, { t: "closePanes", ids: ["b"], undo: undo("u1") });
+  assert.deepEqual(run(closed, { t: "reopen", id: "u1" }), before);
+  const changed = run(closed, split("a", "c"), { t: "reopen" });
+  holdsTogether(changed);
+  assert.deepEqual([...order(changed)].sort(), ["a", "b", "c"]);
+  assert.equal(changed.panes.b, closed.closed?.[0].panes[0]);
+});
+
+test("the last one closed comes back first, and several closed in one go come back together", () => {
+  let ws = emptyWorkspace;
+  for (const id of ["a", "b", "c", "d"]) ws = opened(run(ws, open(id)), id);
+  const all = ws;
+  ws = run(
+    ws,
+    { t: "closePanes", ids: ["a", "c"], undo: undo("others") },
+    { t: "closePanes", ids: ["b"], undo: undo("b") },
+  );
+  ws = run(ws, { t: "reopen" });
+  assert.deepEqual(order(ws), ["b", "d"]);
+  ws = run(ws, { t: "reopen" });
+  assert.deepEqual(order(ws), order(all));
+  assert.equal(run(ws, { t: "reopen" }), ws);
+});
+
+test("one of several tabs closed in one go comes back without the others", () => {
+  let ws = emptyWorkspace;
+  for (const id of ["a", "b", "c"]) ws = opened(run(ws, open(id)), id);
+  const all = ws;
+  ws = run(ws, { t: "closePanes", ids: ["a", "b"], undo: undo("others") }, { t: "reopen", pane: "b" });
+  assert.deepEqual(order(ws), ["b", "c"]);
+  assert.equal(ws.active, "tab-b");
+  assert.deepEqual(closedPanes(ws).map((pane) => pane.id), ["a"]);
+  assert.equal(run(ws, { t: "reopen", pane: "b" }), ws, "that one is open");
+  assert.deepEqual(order(run(ws, { t: "reopen" })), order(all));
+});
+
+test("a closed tab whose connection is lost keeps its shell, and connects when it comes back", () => {
+  const before = opened(run(emptyWorkspace, open("a"), open("b", LOCAL)), "a");
+  const ws = opened(before, "b");
+  const closed = run(ws, { t: "closePanes", ids: ["a", "b"], undo: undo("u1", { a: "end", b: "goes" }) });
+  const lost = run(closed, { t: "ended", sessionId: "a.1", at: 5, end: LOST }, { t: "ended", sessionId: "b.1", at: 5, end: exited(0) });
+  assert.deepEqual(closedPanes(lost).map((pane) => [pane.id, pane.status.s]), [["a", "waiting"]], "a shell that ended does not come back");
+  const back = run(lost, { t: "reopen" });
+  assert.deepEqual(planEffects(lost, back), [{ do: "connect", id: "a", gen: 2 }]);
+});
+
+test("a lock and another window take what was closed with them", () => {
+  const ws = opened(opened(run(emptyWorkspace, open("a"), open("b", LOCAL)), "a"), "b");
+  const closed = run(ws, { t: "closePanes", ids: ["a"], undo: undo("u1") }, { t: "closePanes", ids: ["b"], undo: undo("u2") });
+  const locked = run(closed, { t: "lock" });
+  assert.deepEqual(closedPanes(locked).map((pane) => pane.id), ["b"]);
+  assert.equal(run(locked, { t: "reopen", id: "u1" }), locked);
+});
+
+test("a pane closed without a word about its shell keeps it", () => {
+  const ws = opened(run(emptyWorkspace, open("a")), "a");
+  const closed = run(ws, { t: "closePanes", ids: ["a"], undo: undo("u1") });
+  assert.deepEqual(planEffects(closed, run(closed, { t: "letGo", id: "u1" })), [
+    { do: "gone", pane: ws.panes.a, verdict: "keepUnseen" },
+  ]);
+});
+
+test("what never had a session is gone at once", () => {
+  const ws = run(emptyWorkspace, open("a"), { t: "closePanes", ids: ["a"], undo: undo("u1") });
+  assert.deepEqual(ws, emptyWorkspace);
+});
+
 // --- Whatever happens -----------------------------------------------------------------
 
 /** A small generator with a fixed seed, so that a failure can be repeated. */
@@ -504,6 +596,15 @@ function anyAction(ws: WorkspaceState, pick: (below: number) => number, n: numbe
     () => ({ t: "toggleZoom" }),
     () => ({ t: "unzoom" }),
     () => ({ t: "closePanes", ids: pick(4) === 0 && tab ? collectSessionIds(tab.layout) : [some] }),
+    () => ({
+      t: "closePanes",
+      ids: pick(3) === 0 ? ids : pick(3) === 0 && tab ? collectSessionIds(tab.layout) : [some],
+      undo: { id: `u${n}`, until: n * 1_000, verdicts: pick(2) === 0 ? {} : { [some]: "end" } },
+    }),
+    () => ({ t: "reopen", id: ws.closed?.[pick(ws.closed.length * 2)]?.id }),
+    () => ({ t: "reopen", pane: closedPanes(ws)[pick(Math.max(1, closedPanes(ws).length))]?.id ?? "none" }),
+    () => ({ t: "letGo", id: ws.closed?.[pick(ws.closed.length)]?.id ?? "none" }),
+    () => ({ t: "ended", sessionId: closedPanes(ws)[pick(Math.max(1, closedPanes(ws).length))]?.sessionId ?? "", at: n * 1_000, end: anEnd[pick(anEnd.length)] }),
     () => ({ t: "noteSession", sessionId: pane?.sessionId ?? "", facts: { cwd: `/${n}` } }),
     ...(pick(12) === 0 ? [(): WorkspaceAction => ({ t: "lock" })] : []),
     ...(pick(12) === 0 ? [(): WorkspaceAction => ({ t: "handOver", tabId: tab?.id ?? "none" })] : []),
@@ -529,7 +630,11 @@ function holdsTogether(ws: WorkspaceState): void {
   }
   assert.equal(ws.active !== undefined, ws.tabs.length > 0);
   if (ws.active !== undefined) assert.ok(tabIds.includes(ws.active));
-  const sessions = Object.values(ws.panes).flatMap((pane) => pane.sessionId ?? []);
+  const held = closedPanes(ws);
+  assert.ok(ws.closed === undefined || ws.closed.every((entry) => entry.panes.length > 0));
+  assert.equal(new Set(held.map((pane) => pane.id)).size, held.length, "one pane closed twice");
+  assert.ok(held.every((pane) => !ws.panes[pane.id]), "a pane is open and closed");
+  const sessions = [...Object.values(ws.panes), ...held].flatMap((pane) => pane.sessionId ?? []);
   assert.equal(new Set(sessions).size, sessions.length, "one session in two panes");
   assert.deepEqual(JSON.parse(JSON.stringify(ws)), ws);
 }
@@ -551,7 +656,9 @@ test("after any sequence of actions the tabs hold together and every id is for l
           assert.ok(pane.gen >= before.gen);
         }
         assert.deepEqual(
-          Object.keys(next.panes).filter((id) => !ws.panes[id] && seen.includes(id)),
+          Object.keys(next.panes).filter(
+            (id) => !ws.panes[id] && seen.includes(id) && !closedPanes(ws).some((pane) => pane.id === id),
+          ),
           [],
           "a pane that was closed is back",
         );
@@ -575,7 +682,8 @@ test("every session that opens is given back exactly once, and every wait and at
       const action: WorkspaceAction = last
         ? { t: "closePanes", ids: Object.keys(ws.panes) }
         : anyAction(ws, pick, n);
-      const next = run(ws, action);
+      let next = run(ws, action);
+      if (last) next = run(next, ...(next.closed ?? []).map(({ id }) => ({ t: "letGo", id }) as const));
       const effects = planEffects(ws, next);
       for (const effect of effects) {
         if (effect.do === "connect") {
@@ -583,9 +691,12 @@ test("every session that opens is given back exactly once, and every wait and at
           assert.ok(!attempts.has(key), `attempt ${key} was asked for twice`);
           attempts.add(key);
           assert.deepEqual(next.panes[effect.id].status.s, "connecting");
-        } else if (effect.do !== "wait" && effect.pane.sessionId !== undefined) {
+        } else if ((effect.do === "gone" || effect.do === "replaced") && effect.pane.sessionId !== undefined) {
           assert.ok(held.delete(effect.pane.sessionId), `${effect.pane.sessionId} was given back twice`);
         }
+      }
+      for (const pane of closedPanes(next)) {
+        if (pane.sessionId !== undefined) held.add(pane.sessionId);
       }
       for (const pane of Object.values(next.panes)) {
         if (pane.sessionId !== undefined) held.add(pane.sessionId);

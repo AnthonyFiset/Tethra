@@ -716,6 +716,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
   setPref("closeTabOnExit", "never");
   setPref("blockStickyHeader", false);
   setPref("closeRunning", "end");
+  setPref("landing", "workspace");
   const told = recorder();
   const stop = subscribePref("*", told.listener);
   resetTerminalPrefs();
@@ -737,11 +738,12 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
     "optionKey",
     "linkOpen",
     "closeTabOnExit",
+    "closeRunning",
     "blockStickyHeader",
   ];
   assert.deepEqual(told.names, reset);
   for (const name of reset) assert.equal(getPref(name), DEFAULTS[name], name);
-  assert.equal(getPref("closeRunning"), "end", "a preference outside the list is left alone");
+  assert.equal(getPref("landing"), "workspace", "a preference outside the list is left alone");
 });
 
 test("usePref gives a component the current value", () => {

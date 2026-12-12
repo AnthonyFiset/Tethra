@@ -1139,12 +1139,14 @@ export type PaneState = import("./generated/PaneState").PaneState;
 export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
 
 /**
- * What the tmux pane behind an SSH terminal is doing, asked of the host
- * beside the terminal's PTY: nothing is typed into the pane. A tab that has
- * just reattached asks, because tmux replays no shell marks.
+ * What a terminal is doing, asked of its machine beside the terminal's PTY:
+ * nothing is typed into it. For a host that is the tmux pane behind the
+ * terminal. A tab that has just reattached asks, because tmux replays no shell
+ * marks, and so does one that is about to close.
  *
- * `unknown` when the host could not say (no tmux, no second channel, a
- * timeout, a local terminal), and also when the shell is in the foreground
+ * `noTmux` when the host has none: the shell ends with its terminal.
+ * `unknown` when the machine could not say (no second channel, a timeout),
+ * and also when the shell is in the foreground
  * without reading a line: it is asking a question, and a key typed then would
  * answer it. The same when a program has taken the shell's place (`exec ssh
  * box`) or tmux's copy mode has the pane's keys. `prompt` means the shell is
@@ -1158,6 +1160,25 @@ export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
  */
 export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
   return invoke("mux_pane_state", { sessionId });
+}
+
+export type MuxSessionDto = import("./generated/MuxSessionDto").MuxSessionDto;
+
+/**
+ * The sessions a host goes on with, whoever has them open. Connects to the
+ * host when there is no connection, so only ask when the user wants to know.
+ * Rejects when the host gave no whole answer: that is not an empty list.
+ */
+export function listMuxSessions(hostId: string): Promise<MuxSessionDto[]> {
+  return invoke("list_mux_sessions", { hostId });
+}
+
+/**
+ * Ends the session of a tab that was closed at its prompt, unless the host
+ * sees more in it than that prompt. Resolves to `false` when it goes on.
+ */
+export function endIdleMuxSession(hostId: string, muxSession: string): Promise<boolean> {
+  return invoke("end_idle_mux_session", { hostId, muxSession });
 }
 
 export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
@@ -1199,6 +1220,16 @@ export function writeLaunchScript(projectId: string, script: string): Promise<La
  */
 export function discardLaunchFiles(paths: string[]): Promise<void> {
   return invoke("discard_launch_files", { paths });
+}
+
+/**
+ * A question about a host key is over: answered in this window or another, or
+ * nobody waits for the answer any more. The handler gets its `promptId`.
+ */
+export function onHostKeyPromptOver(
+  handler: (promptId: string) => void,
+): Promise<UnlistenFn> {
+  return listen<string>("host-key-prompt-over", (event) => handler(event.payload));
 }
 // endregion: sessions
 

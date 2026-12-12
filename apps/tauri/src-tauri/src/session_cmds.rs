@@ -154,14 +154,15 @@ pub(crate) async fn run_on_host(
 /// answers in a few hundredths of a second.
 const PANE_STATE_LIMIT: Duration = Duration::from_secs(2);
 
-/// What the tmux pane behind an open SSH terminal is doing: waiting at its
-/// prompt, running a program, showing a full-screen one. A tab that has just
-/// reattached asks once, so that it can set itself up without typing anything
-/// into the pane.
+/// What the shell behind an open terminal is doing: waiting at its prompt,
+/// running a program, showing a full-screen one. A tab that has just reattached
+/// asks once, so that it can set itself up without typing anything into the
+/// pane, and a tab that is about to close asks what would end with it.
 ///
 /// The question travels on the terminal's own connection, beside its PTY.
-/// Whatever keeps the host from answering (no tmux, a server that allows one
-/// channel, a timeout) comes back as `unknown`, never as a guess.
+/// Whatever keeps the host from answering (a server that allows one channel, a
+/// timeout) comes back as `unknown`, never as a guess. For a terminal on this
+/// machine the system is asked.
 #[tauri::command]
 pub async fn mux_pane_state(
     state: State<'_, AppState>,
@@ -178,16 +179,29 @@ pub async fn mux_pane_state(
             .map(|handle| (handle.side_exec(), handle.mux_session().map(str::to_owned)))
     };
     let Some((side, name)) = asked else {
-        // A local terminal has no host to ask.
-        if state.local_sessions.lock().await.contains_key(&id) {
-            return Ok(PaneReport::bare(PaneState::Unknown).dto());
-        }
-        return Err("session not found".into());
+        let place = match state.local_sessions.lock().await.get(&id) {
+            Some(handle) => handle.place(),
+            None => return Err("session not found".into()),
+        };
+        return Ok(local_report(place).await.dto());
     };
     let report = pane_report(name.as_deref(), |script, limit| async move {
         side.exec(&script, limit).await
     });
     Ok(report.await.dto())
+}
+
+/// What a terminal on this machine is doing, if the system can tell.
+async fn local_report(place: Option<platform::ShellPlace>) -> PaneReport {
+    let unknown = PaneReport::bare(PaneState::Unknown);
+    #[cfg(unix)]
+    if let Some(place) = place {
+        let asked = tokio::task::spawn_blocking(move || crate::mux::local_pane_report(&place));
+        return asked.await.unwrap_or(unknown);
+    }
+    #[cfg(not(unix))]
+    let _ = place;
+    unknown
 }
 
 /// What the pane of the tmux session `name` is doing. `run` puts the question
