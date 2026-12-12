@@ -334,33 +334,25 @@ const CHECKS = [
     async (app) => {
       const seen = await onPage(
         app,
-        async ({ rows, until, pause, run }, { id }) => {
+        async ({ rows, until, run, question }, { id }) => {
           const before = rows(id);
+          const gate = () => document.querySelector("input[type=password]");
           await dev.lock();
-          await until("the lock screen", () => document.querySelector("input[type=password]"));
-          const locked = await dev.vault();
+          await until("the lock screen", gate);
+          const locked = !(await dev.vault()).unlocked;
           await dev.unlock();
-          await until("the lock screen to go", () => !document.querySelector("input[type=password]"));
-          await pause(1500);
-          const seen = { locked: locked.unlocked === false, alive: dev.sessions().includes(id), shown: dev.layout().terminal !== null };
-          if (!seen.alive || !seen.shown) return seen;
-          seen.same = JSON.stringify(rows(id)) === JSON.stringify(before);
+          await until("the lock screen to go", () => !gate());
+          // The app comes back at the overview, or at the tabs: a setting says
+          // where. From the overview the tab is one click away.
+          if (dev.layout().terminal === null) dev.clickText("Local");
+          await until("the terminal", () => dev.layout().terminal !== null);
+          const same = JSON.stringify(rows(id)) === JSON.stringify(before);
           const block = await run(id, "echo back");
-          return { ...seen, output: dev.blockText(id, block.id, "output")?.text };
+          return { locked, same, sessions: dev.sessions().length, question: question() !== null, output: dev.blockText(id, block.id, "output")?.text };
         },
         { id: tab },
       );
-      expect("the vault was locked, and the shell lives on", [seen.locked, seen.alive], [true, true]);
-      if (!seen.shown) {
-        // For the next check: the way a person goes back to it.
-        await onPage(app, async ({ until }, { id }) => {
-          document.querySelector('button[aria-label="Close Local"]')?.parentElement?.querySelector("button, [role=button]")?.click();
-          if (dev.layout().terminal === null) dev.clickText("Local");
-          await until("the tab", () => dev.layout().terminal !== null && dev.sessions().includes(id));
-        }, { id: tab });
-        throw new Missing("the tab is still there, but after the unlock the overview is shown in its place");
-      }
-      expect("the tab after the unlock", [seen.same, seen.output], [true, "back"]);
+      expect("the tab after the unlock", seen, { locked: true, same: true, sessions: 1, question: false, output: "back" });
     },
   ],
   [
@@ -387,17 +379,20 @@ const CHECKS = [
 
 const devApp = (command) => spawnSync(process.execPath, [DEV_APP, command], { stdio: ["ignore", "inherit", "inherit"] }).status;
 
-async function drawn(app) {
+/** That the page is drawn, so that what it shows counts, and out of everybody's way. */
+async function ready(app) {
   const { visibility, perSecond } = await app.eval("return dev.frames()");
   if (visibility !== "visible" || perSecond < 20) {
     throw new Error(`WebKit does not draw the page (${visibility}, ${perSecond} frames a second), so nothing it shows counts`);
   }
+  const { visible, ...seen } = await app.eval("return dev.presence()");
+  if (!visible) expect("what can be seen of the app", seen, { dockIcon: false, active: false, windowsInTheWay: 0 });
 }
 
 async function main() {
   const app = connectApp();
   mkdirSync(OUT, { recursive: true });
-  await drawn(app);
+  await ready(app);
   const count = { PASS: 0, FAIL: 0, MISSING: 0 };
   for (const [index, [name, check]] of CHECKS.entries()) {
     let result = "PASS";
@@ -428,7 +423,7 @@ async function main() {
       break;
     }
   }
-  await drawn(app);
+  await ready(app);
   const left = CHECKS.length - count.PASS - count.FAIL - count.MISSING;
   console.log(
     `app-qa: ${count.PASS} passed, ${count.FAIL} failed, ${count.MISSING} not available on this branch` +
@@ -445,8 +440,7 @@ try {
   code = await main();
 } catch (error) {
   console.error(`app-qa: ${error.message}`);
-  code = code === 2 ? 2 : 1;
 } finally {
-  if (ours) devApp("down");
+  if (ours && devApp("down") !== 0) code ||= 1;
 }
 process.exit(code);
