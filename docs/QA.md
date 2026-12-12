@@ -19,6 +19,12 @@ bash login shell — an Ubuntu-VPS stand-in) and runs:
   - persistence: shell + environment survive disconnect/reattach; session
     is version-stamped (`@tethra_iv`)
   - migration: sessions from pre-passthrough builds are replaced on attach
+  - `listed_program_output_survives_through_ssh_tmux`: the output of a command
+    named like a full-screen program survives the next prompt, also after an
+    alternate-screen program ran in the pane
+  - `program_killed_in_the_alternate_screen_is_recovered_through_ssh_tmux`: a
+    program killed in the alternate screen leaves the pane on the normal
+    screen, with the earlier output
   - keystroke echo latency through ssh+tmux (median must stay < 250ms
     locally; observed ~1ms — catches pipeline stalls)
 - `crates/core/tests/ssh_integration.rs` (exec, pty, sftp, host keys)
@@ -27,6 +33,19 @@ CI runs this script too, in the `terminal-qa` job of
 `.github/workflows/ci.yml`. Until that job has proven itself on GitHub's
 runners, a failure there does not fail the workflow: run the script locally
 before shipping a terminal change.
+
+The shell hooks have a suite of their own that needs no Docker:
+
+```bash
+cargo test -p core --test shell_local
+```
+
+It runs the hooks in real zsh and bash on a local pty, directly and inside a
+private tmux server, and reads what reaches the terminal between a command's
+output and the next prompt. **Required for any change to the hooks.**
+`scripts/ci-check.sh` and CI run it too (step `test-shells`); there a shell that
+is not installed is a failure, where the command above skips its tests and
+says so.
 
 ## 1a. Real Mac app drive (WKWebView + tmux + PTY truth) — REQUIRED for TUI/agent work
 
@@ -160,6 +179,16 @@ Mandatory replay assertions (each caught a real shipped bug):
    `❯` — never the typed text, never a finished block's header. (Finished
    blocks text-matching the live row painted the user's in-progress typing
    into the terminal.)
+9. **Output stays, whatever the program is called**: replay a stream of a
+   program whose name sounds full-screen but which prints inline, or feed it
+   by hand: A+B+PS1, the echo of `top -l 1`, C, six plain rows, D;0 and a
+   fresh A+B+PS1. The command row and all six rows are in the buffer after
+   the second prompt. (0.5.1 went by the name and erased them.)
+10. **A program killed in the alternate screen**: feed C, `ESC[?1049h` and a
+    frame, then, with no `ESC[?1049l`, D;137 and a fresh prompt.
+    `__tethraDev.term(sid).buffer.active.type` is `normal` after that prompt,
+    and the output from before the program is still there.
+
 `window.__tethraTermDebug(sid)` exposes `mirror` and `blockState`
 (markers disposed? open phases?) for diagnosing failures.
 
