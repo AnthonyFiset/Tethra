@@ -920,17 +920,19 @@ fn a_trap_for_every_command_stays_out_of_the_zsh_hook() {
     assert_eq!(seen.trim(), "3");
 }
 
-/// A line that is a subshell gets no mark before it runs, and leaves the
-/// terminal's modes on like any other. Also one bash does not keep in its
+/// The modes a program has left on are off again at the prompt. In bash a line
+/// that is a subshell gets no mark before it runs, and leaves them on like any
+/// other. Also one bash does not keep in its
 /// history a second time, of which the hook learns nothing.
 #[test]
-fn modes_a_subshell_leaves_on_in_bash_are_reset() {
-    for place in Place::ALL {
+fn modes_a_subshell_leaves_on_are_reset() {
+    let shells = Shell::ALL.into_iter();
+    for (shell, place) in shells.flat_map(|shell| Place::ALL.map(|place| (shell, place))) {
         let Some(mut lab) = Lab::open(Setup {
             rc: "HISTCONTROL=ignoreboth\n",
-            ..keyed(Setup::new(Shell::Bash, place))
+            ..keyed(Setup::new(shell, place))
         }) else {
-            return;
+            continue;
         };
         lab.add_program("modes", "printf 'on\\033[?1000h\\033[?2004h'");
         for time in ["first", "second"] {
@@ -946,7 +948,7 @@ fn modes_a_subshell_leaves_on_in_bash_are_reset() {
                 }
                 assert!(
                     find(&heard[on..], mode.as_bytes()).is_some(),
-                    "{place:?} {time} {mode:?}: {}",
+                    "{shell:?} {place:?} {time} {mode:?}: {}",
                     show(&heard)
                 );
             }
