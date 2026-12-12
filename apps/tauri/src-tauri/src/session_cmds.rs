@@ -7,15 +7,18 @@
 //! Also here: which key a terminal's shell signs its marks with. That never
 //! leaves this process.
 
+use std::pin::pin;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use serde::Serialize;
 use ssh_client_core::ssh::{Action, ExecResult, ProbeAnswer, PtyExec, SessionManager};
 use ssh_client_core::terminal::{HookShell, MarkKey, SessionSecret};
 use ssh_client_core::vault::Vault;
 use tauri::State;
+use tokio::sync::mpsc;
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -217,15 +220,73 @@ where
 /// another shell, with the secret it got when it was made. So the session is
 /// asked, beside the terminal, which takes as long as its shell needs to draw
 /// the first prompt or a little longer.
+///
+/// `output` is the terminal's, and comes back with everything that the host
+/// has sent meanwhile still in it.
 pub(crate) async fn mark_key(
     side: PtyExec,
     mux_session: Option<&str>,
     given: Option<SessionSecret>,
-) -> Option<MarkKey> {
+    output: mpsc::Receiver<Bytes>,
+) -> (Option<MarkKey>, mpsc::Receiver<Bytes>) {
     let report = pane_report(mux_session, |script, limit| async move {
         side.exec(&script, limit).await
     });
-    key_in_force(report.await, given)
+    let (report, output) = beside(report, output).await;
+    (key_in_force(report, given), output)
+}
+
+/// How much of a terminal's output is kept while its host is asked something.
+const KEPT_LIMIT: usize = 16 << 20;
+
+/// Wait for `answer`, which comes over the connection that also carries
+/// `output`.
+///
+/// That connection stands still once the queue of `output` is full and nobody
+/// takes anything from it: for the answer, and for every other terminal on it.
+/// A program that prints without a pause fills the queue in a moment. So it is
+/// emptied before that, and what was taken comes first in the output that is
+/// returned. Most terminals have said next to nothing by then, and theirs is
+/// returned as it was.
+async fn beside<T>(
+    answer: impl Future<Output = T>,
+    mut output: mpsc::Receiver<Bytes>,
+) -> (T, mpsc::Receiver<Bytes>) {
+    let mut answer = pin!(answer);
+    let mut look = tokio::time::interval(Duration::from_millis(5));
+    let (mut early, mut kept) = (Vec::new(), 0);
+    let answer = loop {
+        tokio::select! {
+            biased;
+            answer = &mut answer => break answer,
+            _ = look.tick(), if kept < KEPT_LIMIT => {
+                while output.len() > output.max_capacity() / 2
+                    && let Ok(data) = output.try_recv()
+                {
+                    kept += data.len();
+                    early.push(data);
+                }
+            }
+        }
+    };
+    if early.is_empty() {
+        return (answer, output);
+    }
+    // It holds one piece, so the host is slowed down when the app is.
+    let (sender, receiver) = mpsc::channel(1);
+    tokio::spawn(async move {
+        for data in early {
+            if sender.send(data).await.is_err() {
+                return;
+            }
+        }
+        while let Some(data) = output.recv().await {
+            if sender.send(data).await.is_err() {
+                return;
+            }
+        }
+    });
+    (answer, receiver)
 }
 
 /// A session that says no secret is one of two. It is being made at this
@@ -690,6 +751,66 @@ mod tests {
             let expected = key.map(|digit| secret(digit).mark_key().clone());
             assert_eq!(found, expected, "{said_by_the_host:?} and {given:?}");
         }
+    }
+
+    /// A connection as a terminal and a question share it: what the host sends
+    /// for one of them waits for what it has sent before for the other.
+    async fn asked_beside(chunks: u32) -> Vec<Bytes> {
+        let (terminal, output) = mpsc::channel(8);
+        let (host, answer) = tokio::sync::oneshot::channel();
+        let connection = tokio::spawn(async move {
+            for number in 0..chunks {
+                let data = Bytes::from(number.to_string());
+                terminal.send(data).await.expect("somebody listens");
+            }
+            host.send("the key").expect("somebody asked");
+            for text in ["later", "last"] {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                terminal.send(text.into()).await.expect("still there");
+            }
+        });
+        let asked = tokio::time::timeout(Duration::from_secs(2), beside(answer, output)).await;
+        let (answer, mut output) = asked.expect("the host gets its answer through");
+        assert_eq!(answer, Ok("the key"));
+        let mut read = Vec::new();
+        while let Some(data) = output.recv().await {
+            read.push(data);
+        }
+        connection.await.expect("all was sent");
+        read
+    }
+
+    /// The pane of a tab that comes back may hold a program that prints
+    /// without a pause. The answer has to get past that, and nothing of it may
+    /// be lost or change its place.
+    #[tokio::test]
+    async fn a_host_is_heard_while_its_terminal_prints_without_a_pause() {
+        for chunks in [0, 1, 4, 5, 8, 9, 40, 500] {
+            let read = asked_beside(chunks).await;
+            let numbers = (0..chunks).map(|number| number.to_string());
+            let texts = ["later", "last"].map(str::to_owned);
+            let expected: Vec<String> = numbers.chain(texts).collect();
+            assert_eq!(read, expected, "{chunks}");
+        }
+    }
+
+    /// The end of a terminal whose output was kept is as good as any other:
+    /// the sender hears that nobody listens, and the reader that nobody sends.
+    #[tokio::test]
+    async fn a_terminal_that_ends_while_its_host_is_asked_is_read_to_the_end() {
+        let (terminal, output) = mpsc::channel(8);
+        for _ in 0..8 {
+            terminal.try_send(Bytes::from_static(b"x")).expect("room");
+        }
+        let answer = tokio::time::sleep(Duration::from_millis(50));
+        let sender = terminal.clone();
+        let ((), mut output) = beside(answer, output).await;
+        drop(terminal);
+        output.recv().await.expect("the first");
+        drop(output);
+        let closed = async { while sender.send(Bytes::from_static(b"y")).await.is_ok() {} };
+        let closed = tokio::time::timeout(Duration::from_secs(2), closed).await;
+        assert!(closed.is_ok(), "the sender never hears of it");
     }
 
     /// With a file of the system's like these, zsh never reads the one that

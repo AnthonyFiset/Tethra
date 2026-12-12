@@ -1273,10 +1273,11 @@ async fn open_terminal(
             .native_terminal
             .set_multiplexed(session_id, mux_session.is_some());
     }
-    let mark_key = session_cmds::mark_key(side, mux_session.as_deref(), opened.secret).await;
+    let (mark_key, output) =
+        session_cmds::mark_key(side, mux_session.as_deref(), opened.secret, opened.output).await;
     let pump = output_pump::forward_output(
         session_id,
-        opened.output,
+        output,
         Some(opened.end),
         mark_key,
         app,
