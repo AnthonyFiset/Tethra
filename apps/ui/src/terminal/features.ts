@@ -20,6 +20,8 @@ import {
   installPromptState,
   type PromptState,
 } from "./promptState";
+import { installSizeReports } from "./sizeReports";
+import { installTitles } from "./titles";
 import { installUnicode } from "./unicode";
 
 /** The preferences the terminal core enforces. */
@@ -119,6 +121,8 @@ const FEATURES: Array<(ctx: FeatureContext) => void> = [
   installPaste,
   installKeys,
   installLinks,
+  installSizeReports,
+  installTitles,
 ];
 
 /** Install every feature on a new terminal and return the context they share. */

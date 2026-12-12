@@ -46,6 +46,28 @@ const UNKNOWN: Readonly<PromptState> = Object.freeze({
 
 const states = new Map<string, Readonly<PromptState>>();
 
+type PromptListener = (phase: TerminalBlockPhase) => void;
+const listeners = new Map<string, Set<PromptListener>>();
+
+/**
+ * Hear of a session's block events, each at its place in the output and once
+ * the state is up to date with it.
+ */
+export function onPromptEvent(
+  sessionId: string,
+  listener: PromptListener,
+): { dispose(): void } {
+  let own = listeners.get(sessionId);
+  if (!own) listeners.set(sessionId, (own = new Set()));
+  own.add(listener);
+  return {
+    dispose: () => {
+      own.delete(listener);
+      if (own.size === 0 && listeners.get(sessionId) === own) listeners.delete(sessionId);
+    },
+  };
+}
+
 /** Start tracking a session; the state is forgotten when it is disposed. */
 export function installPromptState(ctx: {
   sessionId: string;
@@ -91,4 +113,5 @@ export function applyPromptEvent(sessionId: string, event: PromptEvent): void {
     next.shellBracketedPaste = shellBracketedPaste;
   }
   states.set(sessionId, Object.freeze(next));
+  for (const listener of listeners.get(sessionId) ?? []) listener(event.phase);
 }

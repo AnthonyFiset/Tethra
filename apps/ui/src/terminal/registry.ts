@@ -398,6 +398,16 @@ export function createTerminal(
     // instead of pushing agent redraw frames into scrollback and yanking view.
     scrollOnEraseInDisplay: false,
     scrollOnUserInput: true,
+    // What a program may ask and do with CSI t: the size (sizeReports.ts), and
+    // putting the title away and back. Not among them is asking for the title:
+    // output could put text of its choice on the command line with it.
+    windowOptions: {
+      getWinSizePixels: true,
+      getCellSizePixels: true,
+      getWinSizeChars: true,
+      pushTitle: true,
+      popTitle: true,
+    },
     theme: currentXtermTheme(),
   });
   applyTerminalFont(terminal, fontSize, fontFamily, lineHeight);

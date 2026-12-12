@@ -103,6 +103,11 @@ export function setSessionMultiplexed(sessionId: string, on: boolean): void {
   setMultiplexedWidths(sessionId, on);
 }
 
+/** Whether the app started a session inside a multiplexer, as it has said. */
+export function isSessionMultiplexed(sessionId: string): boolean {
+  return ports.get(sessionId)?.multiplexed ?? false;
+}
+
 /**
  * What will receive text written to the session now. Bracketed paste on the
  * terminal is the word of whatever owns the outer screen. It is the receiving
