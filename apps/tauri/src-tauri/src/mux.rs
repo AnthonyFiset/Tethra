@@ -954,9 +954,10 @@ pub enum PaneState {
     Running,
     /// As `Running`, and the program has switched to the alternate screen.
     Tui,
-    /// The host could not say: no tmux, an answer cut short, a timeout, or a
+    /// The host could not say: no tmux, an answer cut short, a timeout, a
     /// shell in the foreground that is not reading a line (it is asking a
-    /// question with one of its builtins, or it has no line editor).
+    /// question with one of its builtins, or it has no line editor), or a
+    /// program that took the shell's place (`exec ssh box`).
     Unknown,
     /// tmux has no session of that name.
     Gone,
@@ -1064,6 +1065,20 @@ const PANE_ANSWER_END: &str = "tethra-pane|end";
 const PANE_COMMAND_MAX: usize = 256;
 const PANE_CWD_MAX: usize = 4096;
 
+/// The shells that read a line with an editor, by the name tmux gives the
+/// program in a pane: without its directory and without a login shell's `-`.
+const LINE_EDITING_SHELLS: [&str; 20] = [
+    "ash", "bash", "csh", "dash", "elvish", "fish", "ksh", "lksh", "mksh", "nu", "oksh", "osh",
+    "pwsh", "rbash", "rzsh", "sh", "tcsh", "xonsh", "yash", "zsh",
+];
+
+/// Whether `command` is the name of a shell. Some systems put a version behind
+/// it (`zsh5`, `bash-5.2`).
+fn is_shell(command: &str) -> bool {
+    let version = |c: char| c.is_ascii_digit() || matches!(c, '.' | '-');
+    LINE_EDITING_SHELLS.contains(&command.trim_end_matches(version))
+}
+
 /// A script that reports what the active pane of the tmux session `name` is
 /// doing. It reads; it types nothing into the pane and changes nothing.
 ///
@@ -1084,7 +1099,8 @@ const PANE_CWD_MAX: usize = 4096;
 /// with its editor has taken the terminal out of line mode and echoes nothing
 /// itself. Only then does the status line say `shell`. A shell in the
 /// foreground with any other modes is `wait`, and one whose terminal could not
-/// be read stays `unknown`.
+/// be read stays `unknown`. Whether that first process is a shell at all the
+/// script does not judge: [`parse_pane_state`] goes by its name.
 pub(crate) fn mux_pane_state_script(name: &str) -> Result<String, String> {
     let name = sanitize_mux_name(name)?;
     // The rule a name passes when its terminal is opened. It also keeps `:`
@@ -1198,10 +1214,13 @@ pub(crate) fn parse_pane_state(stdout: &str) -> PaneReport {
     let (Some(history_size), Some(session_created)) = (small(6), number(7)) else {
         return unknown();
     };
-    // `shell` is a shell that reads a line. One that leads the foreground in
-    // any other way (`wait`) is not known to be at its prompt.
+    // `shell` is the pane's first process reading key by key, as a shell does
+    // at its prompt. It need not be a shell: after `exec less`, or in a session
+    // whose command is a coding agent, another program has that place and reads
+    // the same way. A shell that leads the foreground in any other way (`wait`)
+    // is not known to be at its prompt either.
     let state = match (foreground, alternate, dead) {
-        ("shell", 0, 0) => PaneState::Prompt,
+        ("shell", 0, 0) if is_shell(command) => PaneState::Prompt,
         ("job", 0, 0) => PaneState::Running,
         ("job", 1, 0) => PaneState::Tui,
         _ => PaneState::Unknown,
@@ -1457,6 +1476,44 @@ mod pane_state_tests {
                 "{answer}"
             );
         }
+    }
+
+    /// `exec less`, `exec ssh box`, or a session whose command is a coding
+    /// agent: the pane's first process leads the foreground with its terminal
+    /// in a line editor's modes, and there is no shell that could be at its
+    /// prompt.
+    #[test]
+    fn only_a_shell_can_be_at_a_prompt() {
+        let facts = "8267|0|5|0|80|24|0|1796936561|0|0|0|0|/dev/ttys000";
+        for shell in [
+            "bash", "zsh", "fish", "sh", "ash", "dash", "ksh", "mksh", "tcsh", "nu", "pwsh",
+            // As some systems name a version of their own.
+            "zsh5", "bash-5.2", "ksh93",
+        ] {
+            let report = recorded("ok|shell", facts, shell);
+            assert_eq!(report.state, PaneState::Prompt, "{shell}");
+            assert_eq!(report.command, shell);
+        }
+        for program in [
+            "less",
+            "ssh",
+            "python3.12",
+            "node",
+            "claude",
+            "2.1.0",
+            "nvim",
+            "top",
+            "shellcheck",
+            "bashtop",
+            "",
+            "5",
+        ] {
+            let report = recorded("ok|shell", facts, program);
+            assert_eq!(report.state, PaneState::Unknown, "{program}");
+            assert_eq!(report.command, program);
+        }
+        // A shell started from the shell stays a running program.
+        assert_eq!(recorded("ok|job", facts, "zsh").state, PaneState::Running);
     }
 
     #[test]
@@ -2046,6 +2103,32 @@ mod pane_state_tests {
                 PaneState::Unknown,
                 "{shell}"
             );
+        }
+    }
+
+    /// `exec` puts a program in the shell's place: the pane's first process
+    /// leads the foreground as the shell did, and one that reads single keys
+    /// has the terminal in a line editor's modes. Its keys are its own.
+    #[test]
+    fn a_program_in_the_shells_place_is_not_at_a_prompt() {
+        let Some(lab) = Lab::start() else { return };
+        for (index, shell) in pane_shells().iter().enumerate() {
+            let name = format!("tethra-lab{index}");
+            lab.session(&name, shell, &lab.home());
+            lab.type_text(&name, "stty -icanon -echo; exec cat");
+            lab.press(&name, "Enter");
+            let sh = Path::new("/bin/sh");
+            let started = Instant::now();
+            while lab.ask_with(sh, &name).command != "cat" {
+                assert!(started.elapsed() < WAIT, "{}", lab.screen(&name));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+
+            for login in login_shells() {
+                let report = lab.ask_with(&login, &name);
+                assert_eq!(report.state, PaneState::Unknown, "{}", login.display());
+                assert_eq!(report.command, "cat");
+            }
         }
     }
 
