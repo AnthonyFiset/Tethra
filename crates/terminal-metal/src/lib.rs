@@ -30,6 +30,8 @@ pub mod vt;
 
 #[cfg(target_os = "macos")]
 mod atlas;
+#[cfg(all(target_os = "macos", debug_assertions, feature = "dev-harness"))]
+pub mod dev_harness;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
