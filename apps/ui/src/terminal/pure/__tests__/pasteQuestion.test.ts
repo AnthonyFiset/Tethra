@@ -300,6 +300,42 @@ test("an emoji made of several characters is seen as one, and stays whole", () =
   }
 });
 
+/** The tabs and stand-ins drawn in a line: each becomes an element of its own. */
+function marksIn(lines: readonly { parts: string[] }[]): number {
+  return lines.reduce(
+    (count, { parts }) => count + parts.join("\t").split(/[\t\ufffd]/).length - 1,
+    0,
+  );
+}
+
+test("tabs and stand-ins take more of every limit, so no text is more than a window can lay out", () => {
+  for (const mark of ["\t", "\u200b"]) {
+    // At first sight: fifteen lines with nothing else in them.
+    const first = pastePreview(Array.from({ length: 40 }, () => mark.repeat(2000)).join("\n"), { all: false });
+    assert.ok(marksIn([...first.head, ...first.tail]) <= 3000, "closed");
+    assert.equal(first.head[0].cut + marksIn([first.head[0]]), 2000, "what is left out is counted");
+
+    // A line the user opens.
+    const long = pastePreview(mark.repeat(250_000), { all: false, open: new Set([1]) }).head[0];
+    const drawn = marksIn([long]);
+    assert.ok(drawn > 10_000 && drawn <= 20_000, String(drawn));
+    assert.equal(long.cut + drawn, 250_000);
+    assert.equal(long.open, true);
+
+    // The open fold.
+    const fold = pastePreview(Array.from({ length: 5000 }, () => mark.repeat(200)).join("\n"), { all: true });
+    const all = marksIn([...fold.head, ...fold.tail]);
+    assert.ok(all > 20_000 && all <= 41_000, String(all));
+    assert.ok(fold.hidden > 0);
+    assert.equal(fold.head.length + fold.hidden + fold.tail.length, 5000);
+  }
+  // A table is drawn as far as one of plain text would be.
+  const row = Array.from({ length: 20 }, (_, i) => `cell ${i}`).join("\t");
+  const table = pastePreview(Array.from({ length: 500 }, () => row).join("\n"), { all: true });
+  assert.equal(table.hidden, 0);
+  assert.equal(table.head[499].cut, 0);
+});
+
 test("a long line is cut after 2,000 characters and says how many are left, without splitting a character", () => {
   const exact = pastePreview("x".repeat(PREVIEW_LINE_CHARS), { all: false }).head[0];
   assert.equal(exact.cut, 0);

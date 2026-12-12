@@ -30,11 +30,10 @@ import {
 } from "./paste";
 import { DISPLAY_MARK } from "./pure/displaySafe";
 import {
-  PREVIEW_MAX_CHARS,
-  PREVIEW_MAX_LINES,
   hasLineLongerThan,
   pastePreview,
   pasteQuestionCopy,
+  previewHoldsAll,
   type PreviewLine,
 } from "./pure/pasteQuestion";
 import { countText } from "./pure/sizeText";
@@ -271,7 +270,7 @@ export function PastePreviewView({
   const hasTab = drawn.some((line) => line.parts.length > 1);
   const hasMark = drawn.some((line) => line.parts.some((part) => part.includes(DISPLAY_MARK)));
   // Only then does opening the fold show every line.
-  const allFit = preview.total <= PREVIEW_MAX_LINES && text.length <= PREVIEW_MAX_CHARS;
+  const allFit = useMemo(() => previewHoldsAll(text), [text]);
 
   const row = (line: PreviewLine): ReactNode => (
     <Fragment key={line.number}>
@@ -282,23 +281,16 @@ export function PastePreviewView({
         data-selectable
         className="min-w-0 whitespace-pre-wrap [direction:ltr] [overflow-wrap:anywhere] [unicode-bidi:bidi-override]"
       >
-        {line.parts.map((part, index) => (
-          <Fragment key={index}>
-            {index > 0 && (
-              <span
-                role="img"
-                aria-label="tab"
-                className={cn(
-                  "inline-block min-w-[2ch] text-center",
-                  tabIsReason ? "text-warning" : "text-fg-subtle",
-                )}
-              >
-                {TAB_MARK}
-              </span>
-            )}
-            <Marked text={part} />
-          </Fragment>
-        ))}
+        {line.open ? (
+          // An opened line can be a hundred times as long as any other.
+          textSections(line.parts.join("\t")).map((section, index) => (
+            <span key={index} className="inline-block w-full [unicode-bidi:bidi-override]">
+              <Tabbed parts={section.split("\t")} standOut={tabIsReason} />
+            </span>
+          ))
+        ) : (
+          <Tabbed parts={line.parts} standOut={tabIsReason} />
+        )}
         {line.cut > 0 &&
           (line.open ? (
             <span className={cn("ml-2", TEXT_NOTE)}>
@@ -376,21 +368,80 @@ export function PastePreviewView({
   );
 }
 
+/** Parts of a line with a mark for the tab between every two of them. */
+function Tabbed({
+  parts,
+  standOut,
+}: {
+  parts: readonly string[];
+  standOut: boolean;
+}): React.JSX.Element {
+  return (
+    <>
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {index > 0 && (
+            <span
+              role="img"
+              aria-label="tab"
+              className={cn(
+                "inline-block min-w-[2ch] text-center",
+                standOut ? "text-warning" : "text-fg-subtle",
+              )}
+            >
+              {TAB_MARK}
+            </span>
+          )}
+          <Marked text={part} />
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
 /** A part of a line, with each stand-in for an unseen character set apart. */
 function Marked({ text }: { text: string }): React.JSX.Element {
-  if (!text.includes(DISPLAY_MARK)) return <>{text}</>;
+  if (!text.includes(DISPLAY_MARK)) return <>{textRuns(text)}</>;
   return (
     <>
       {text.split(DISPLAY_MARK).map((piece, index) => (
         <Fragment key={index}>
           {index > 0 && (
-            <span role="img" aria-label="unseen character" className="text-warning">
+            // A box of its own: WebKit needs ten seconds to lay out a line
+            // with sixteen thousand of these as plain inline elements.
+            <span
+              role="img"
+              aria-label="unseen character"
+              className="inline-block text-warning"
+            >
               {DISPLAY_MARK}
             </span>
           )}
-          {piece}
+          {textRuns(piece)}
         </Fragment>
       ))}
     </>
   );
+}
+
+// WebKit lays out a long run of text again from its start for every row it
+// breaks, and looks through everything that stands in one line of text for
+// each of them. With letters that join or carry marks a few kilobytes of
+// pasted text held the window for seconds. So text is drawn in runs that fit
+// in a row, each a text node of its own, and a line the user has opened in
+// sections, each laid out by itself.
+//
+// Both are counted in letters: an accent stays with its letter and an emoji
+// with its parts, up to eight of them, since a text can pile up thousands.
+const RUN = /(?:[^](?:[\p{M}\p{Emoji_Modifier}]|\u200d[^]){0,8}){1,24}/gu;
+const SECTION = /(?:[^](?:[\p{M}\p{Emoji_Modifier}]|\u200d[^]){0,8}){1,2000}/gu;
+
+/** `text` in pieces that are drawn as one text node each. */
+export function textRuns(text: string): string[] {
+  return text.match(RUN) ?? [];
+}
+
+/** `text` in pieces that are laid out one by one. */
+export function textSections(text: string): string[] {
+  return text.match(SECTION) ?? [];
 }

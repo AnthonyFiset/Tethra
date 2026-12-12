@@ -115,6 +115,12 @@ export const PREVIEW_MAX_CHARS = 400_000;
 export const PREVIEW_LINE_CHARS = 2000;
 /** and the most once the user has opened that line. */
 export const PREVIEW_OPEN_LINE_CHARS = 200_000;
+/**
+ * What a tab or a stand-in for an unseen character takes of those limits.
+ * Each is drawn as an element of its own, and that costs a window far more
+ * than a character: a megabyte of tabs would hold it for a minute and a half.
+ */
+export const PREVIEW_MARK_CHARS = 10;
 
 export interface PreviewLine {
   /** The line's number in the text, from 1. */
@@ -149,25 +155,24 @@ export interface PreviewOptions {
   open?: ReadonlySet<number>;
 }
 
+/** The index after the code point at `at`. */
+function nextCodePoint(text: string, at: number): number {
+  const unit = text.charCodeAt(at);
+  const next = text.charCodeAt(at + 1);
+  return at + (unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? 2 : 1);
+}
+
 /** The index just after the first `count` code points of `text`. */
 function endOfCodePoints(text: string, count: number): number {
   let at = 0;
-  for (let seen = 0; seen < count && at < text.length; seen++) {
-    const unit = text.charCodeAt(at);
-    const next = text.charCodeAt(at + 1);
-    at += unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? 2 : 1;
-  }
+  for (let seen = 0; seen < count && at < text.length; seen++) at = nextCodePoint(text, at);
   return at;
 }
 
 /** How many code points `text` holds from index `from` on. */
 function codePointsFrom(text: string, from: number): number {
   let count = 0;
-  for (let at = from; at < text.length; count++) {
-    const unit = text.charCodeAt(at);
-    const next = text.charCodeAt(at + 1);
-    at += unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? 2 : 1;
-  }
+  for (let at = from; at < text.length; count++) at = nextCodePoint(text, at);
   return count;
 }
 
@@ -187,21 +192,39 @@ function visible(part: string): string {
   return displaySafe(marked, Number.MAX_SAFE_INTEGER);
 }
 
-function previewLine(number: number, raw: string, open: boolean): PreviewLine {
-  const limit = open ? PREVIEW_OPEN_LINE_CHARS : PREVIEW_LINE_CHARS;
-  let shown = raw;
-  let cut = 0;
-  // A line this short cannot hold more characters than the limit.
-  if (raw.length > limit) {
-    const end = endOfCodePoints(raw, limit);
-    shown = raw.slice(0, end);
-    cut = codePointsFrom(raw, end);
+/** How far into `drawn` a limit of `room` characters reaches, and what of it is used. */
+function fit(drawn: string, room: number): { end: number; used: number } {
+  let used = 0;
+  let end = 0;
+  while (end < drawn.length) {
+    const takes = drawn[end] === "\t" || drawn[end] === DISPLAY_MARK ? PREVIEW_MARK_CHARS : 1;
+    if (used + takes > room) break;
+    used += takes;
+    end = nextCodePoint(drawn, end);
   }
+  return { end, used };
+}
+
+/** A line as it is drawn, and what it takes of the limit for all lines together. */
+function previewLine(
+  number: number,
+  raw: string,
+  open: boolean,
+): { line: PreviewLine; used: number } {
+  const limit = open ? PREVIEW_OPEN_LINE_CHARS : PREVIEW_LINE_CHARS;
+  // No more than this can fit; the rest of a line of megabytes is only counted.
+  const looked = raw.length > limit ? endOfCodePoints(raw, limit) : raw.length;
+  const drawn = raw.slice(0, looked).split("\t").map(visible).join("\t");
+  const { end, used } = fit(drawn, limit);
   return {
-    number,
-    parts: shown.split("\t").map(visible),
-    cut,
-    open,
+    line: {
+      number,
+      parts: drawn.slice(0, end).split("\t"),
+      // Every character is drawn as one, so both remainders count characters.
+      cut: codePointsFrom(raw, looked) + codePointsFrom(drawn, end),
+      open,
+    },
+    used,
   };
 }
 
@@ -228,8 +251,8 @@ export function pastePreview(text: string, options: PreviewOptions): PastePrevie
     if (drawn > PREVIEW_MAX_CHARS) break;
     let end = text.indexOf("\n", start);
     if (end === -1) end = text.length;
-    const line = previewLine(number, text.slice(start, end), open.has(number));
-    for (const part of line.parts) drawn += part.length;
+    const { line, used } = previewLine(number, text.slice(start, end), open.has(number));
+    drawn += used;
     head.push(line);
     start = end + 1;
   }
@@ -241,11 +264,16 @@ export function pastePreview(text: string, options: PreviewOptions): PastePrevie
   let end = text.endsWith("\n") ? text.length - 1 : text.length;
   for (let number = total; number > total - tailCount; number--) {
     const lineStart = end === 0 ? 0 : text.lastIndexOf("\n", end - 1) + 1;
-    tail.unshift(previewLine(number, text.slice(lineStart, end), open.has(number)));
+    tail.unshift(previewLine(number, text.slice(lineStart, end), open.has(number)).line);
     end = lineStart - 1;
   }
 
   return { total, head, hidden: total - head.length - tail.length, tail };
+}
+
+/** Whether every line of `text` is drawn once the fold is open. */
+export function previewHoldsAll(text: string): boolean {
+  return pastePreview(text, { all: true }).hidden === 0;
 }
 
 /** Whether any line of `text` holds more than `chars` UTF-16 units. */
