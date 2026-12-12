@@ -9,8 +9,8 @@
  *   `1;2c0;276;0c10;rgb:e8e8/e8e8/e8e811;rgb:0d0d/0d0d/0d0dnpm install …`
  * So the terminal's own input is held off for a moment, the line is cleared,
  * and only then is the command written. An insert that leaves the line alone
- * does none of that: it moves no focus and drops no key, or the user's next
- * Enter would be lost.
+ * does none of that, or the user's next Enter would be lost. After either one
+ * the terminal has the keyboard.
  *
  * The text is not always the user's own. A block's command is what a program
  * in the terminal reported, and Assist has read the terminal's output. Text
@@ -170,8 +170,8 @@ export interface InjectShellOptions {
   run?: boolean;
   /**
    * Clear the line before the command (default), with the terminal's own
-   * input held off meanwhile. False writes the text where the cursor is, and
-   * moves no focus and drops no key.
+   * input held off meanwhile. False writes the text where the cursor is, at
+   * once, and drops no key.
    */
   clearLine?: boolean;
 }
@@ -371,8 +371,10 @@ async function writeCommand({ sessionId, report, run, clearLine }: Insert): Prom
 
 /**
  * Put `text` on the session's command line, without an Enter after it. When
- * that could run something by itself, not one byte is written and the result
+ * that could run something by itself, none of it is written and the result
  * says so (`needsConfirm`); the caller decides whether to put its question.
+ * The line can be empty by then: the shell is looked at again after it was
+ * cleared.
  */
 export function insertCommandText(
   sessionId: string,
