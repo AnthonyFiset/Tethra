@@ -47,7 +47,7 @@
 
 ### Vault
 
-- **Typing keeps the vault open:** a key press, click, scroll or paste in any window now restarts the idle lock. Nothing done in a terminal used to count, so a long session ended with the vault locked and every SSH session, file browser and tunnel closed. Keys typed into the native Metal terminal do not count yet.
+- **Typing keeps the vault open:** a key press, click, scroll or paste in any window now restarts the idle lock. Nothing done in a terminal used to count, so a long session ended with the vault locked and every SSH session, file browser and tunnel closed.
 - **An idle lock closes its connections within seconds:** SSH sessions, file browsers and tunnels could stay open for half a minute after it.
 - **Locking does not wait for a host:** the vault is locked first and its connections are closed after that. A host that took nothing in could keep the vault open, on sleep and screen lock too.
 - **A local tab comes back after an unlock:** its shell lived on, but the pane was black and the prompt box typed into a shell nobody could see.
@@ -62,6 +62,9 @@
 - **The same rules for pastes and the clipboard as in the other engine,** and a notice when input did not reach the program.
 - **Cmd+V on every keyboard layout:** it was recognised by the letter the key types, so it did nothing on Cyrillic, Greek, Arabic, Hebrew, Thai and other layouts.
 - **An Enter behind a paste cannot run half of it:** when the paste was cut short, what was typed after it is dropped too, with a notice.
+- **Right characters on a full screen:** a screen with many different Chinese or Japanese characters or emoji showed blanks and wrong ones, and stalled while scrolling.
+- **Reading back stays in place:** text in the scrollback moved away by itself while a program scrolled or deleted lines in part of the screen, above all in persistent tabs, and what was selected there could turn into other lines.
+- **Full-screen programs behave as in other terminals:** the older alternate screens (modes 47 and 1047), a soft reset and redraws in one piece work, and a program that dies in the middle of a redraw no longer leaves the pane frozen until its next output.
 
 ## v0.5.1 — 2026-12-08
 

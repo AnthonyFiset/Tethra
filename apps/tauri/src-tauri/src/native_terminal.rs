@@ -663,7 +663,7 @@ impl SessionPtys {
     /// Every session is in these tables, and opening and closing one needs
     /// them as well. So the table is not kept locked until a remote PTY has
     /// room: the caller comes back. A local PTY does not say whether it has
-    /// room. Its table stays locked until the program has read enough.
+    /// room, but it takes input beside its session, with the table free.
     async fn hand_over(&self, session_id: Uuid, work: &PtyWork) -> Handed {
         if let Some(pty) = self.remote.lock().await.get_mut(&session_id) {
             // Each of these puts one command into the PTY's own queue and
@@ -682,24 +682,23 @@ impl SessionPtys {
             };
         }
 
-        let mut local = Arc::clone(&self.local).lock_owned().await;
-        if !local.contains_key(&session_id) {
-            return Handed::NoSession;
-        }
+        let input = match self.local.lock().await.get(&session_id) {
+            Some(pty) => pty.input(),
+            None => return Handed::NoSession,
+        };
+        let Some(input) = input else {
+            return Handed::Failed("this terminal takes no input".into());
+        };
         // This blocks for as long as the program does not read, so it does
         // not run on a thread that other sessions need.
         let work = work.clone();
-        let handed = tauri::async_runtime::spawn_blocking(move || {
-            let pty = local.get_mut(&session_id)?;
-            Some(match work {
-                PtyWork::Write(data) => pty.write(&data),
-                PtyWork::Resize { cols, rows } => pty.resize(platform::PtySize::new(cols, rows)),
-            })
+        let handed = tauri::async_runtime::spawn_blocking(move || match work {
+            PtyWork::Write(data) => input.write(data),
+            PtyWork::Resize { cols, rows } => input.resize(platform::PtySize::new(cols, rows)),
         });
         match handed.await {
-            Ok(Some(Ok(()))) => Handed::Over,
-            Ok(Some(Err(error))) => Handed::Failed(error.to_string()),
-            Ok(None) => Handed::NoSession,
+            Ok(Ok(())) => Handed::Over,
+            Ok(Err(error)) => Handed::Failed(error.to_string()),
             Err(error) => Handed::Failed(error.to_string()),
         }
     }
@@ -1203,8 +1202,22 @@ mod tests {
             self.tell(Told::Size(size.cols, size.rows))
         }
 
+        fn input(&self) -> Option<Box<dyn platform::LocalPtyInput>> {
+            Some(Box::new(self.clone()))
+        }
+
         fn close(self: Box<Self>) -> platform::Result<()> {
             Ok(())
+        }
+    }
+
+    impl platform::LocalPtyInput for FakePty {
+        fn write(&self, data: Vec<u8>) -> platform::Result<()> {
+            self.tell(Told::Data(data))
+        }
+
+        fn resize(&self, size: platform::PtySize) -> platform::Result<()> {
+            self.tell(Told::Size(size.cols, size.rows))
         }
     }
 
@@ -1741,6 +1754,24 @@ mod tests {
                 "`{call}` is no longer a single send: {body}"
             );
         }
+    }
+
+    #[test]
+    fn a_program_that_does_not_read_holds_up_no_other_session() {
+        let bench = Bench::new();
+        let (busy, stuck) = bench.open();
+        let (other, pty) = bench.open();
+        let not_reading = stuck.reading.lock();
+        bench.type_in(busy, b"a paste");
+        std::thread::sleep(Duration::from_millis(100));
+        bench.type_in(other, b"x");
+        assert_eq!(pty.told.wait(|told| !told.is_empty()), [data(b"x")]);
+        // Sessions can be opened and closed meanwhile.
+        assert!(bench.local.try_lock().is_ok(), "the table is locked");
+
+        drop(not_reading);
+        let told = stuck.told.wait(|told| !told.is_empty());
+        assert_eq!(told, [data(b"a paste")]);
     }
 
     #[test]

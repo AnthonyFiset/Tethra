@@ -189,13 +189,10 @@ impl Sink for AppSink {
 /// - with nothing but verified marks from the first one on that carries the
 ///   session's key (see [`ShellMarkParser`]).
 ///
-/// All the engine can be told today is that the shell is back at a prompt. It
-/// reads the working directory and the branch from the bytes itself, for
-/// display only: any program can print those.
+/// The engine takes the working directory and the branch from it, and that the
+/// shell is back at a prompt.
 fn on_shell_mark(native: &NativeTerminalManager, session: Uuid, mark: &ShellMark) {
-    if back_at_a_prompt(mark) {
-        native.recover_at_prompt_boundary(session);
-    }
+    native.on_shell_mark(session, mark);
 }
 
 /// Whether the app still has the session. Whoever closes one takes it out of
@@ -334,15 +331,6 @@ fn hand_on(piece: &[u8], native: bool, pending: &mut Vec<u8>, sink: &mut impl Si
     } else {
         pending.extend_from_slice(piece);
     }
-}
-
-/// A command ended or a prompt starts: whatever a program left behind (an
-/// alternate screen, say) is over.
-fn back_at_a_prompt(mark: &ShellMark) -> bool {
-    matches!(
-        mark,
-        ShellMark::CommandEnd { .. } | ShellMark::PromptStart { .. }
-    )
 }
 
 fn attention_event(signal: AttentionKind) -> TerminalEvent {
@@ -743,31 +731,6 @@ mod tests {
         assert!(pump.flow.is_full());
     }
 
-    #[test]
-    fn only_a_prompt_boundary_makes_the_native_engine_recover() {
-        assert!(back_at_a_prompt(&ShellMark::CommandEnd { exit_code: None }));
-        assert!(back_at_a_prompt(&ShellMark::PromptStart {
-            integration: None
-        }));
-        for mark in [
-            ShellMark::CommandStart,
-            ShellMark::OutputStart { command: None },
-            ShellMark::Cwd {
-                host: String::new(),
-                path: "/".into(),
-                verified: true,
-            },
-            ShellMark::Branch {
-                name: None,
-                detached: false,
-                verified: true,
-            },
-            ShellMark::LineReport { body: "L".into() },
-        ] {
-            assert!(!back_at_a_prompt(&mark), "{mark:?}");
-        }
-    }
-
     /// A session of the native engine itself, with no window to draw in.
     #[cfg(target_os = "macos")]
     struct Engine {
@@ -906,6 +869,42 @@ mod tests {
             pump.push(stream.as_bytes(), &mut engine);
             assert_eq!(engine.text(), shown, "{mark}");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_engine_reports_the_directory_and_the_branch_of_the_shell() {
+        use terminal_metal::NativeTerminalEvent;
+
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = Arc::clone(&told);
+        let native = NativeTerminalManager::new(move |event| match event {
+            NativeTerminalEvent::Cwd { cwd, .. } => listener.lock().unwrap().push(cwd),
+            NativeTerminalEvent::GitBranch { branch, .. } => {
+                listener.lock().unwrap().push(format!("on {branch}"));
+            }
+            _ => {}
+        });
+        let key = "0123456789abcdef0123456789abcdef";
+        let keyed = |body: &str| format!("\x1b]{body};k={key}\x07");
+
+        let mut pump = Pump::new(MarkKey::from_hex(key));
+        let mut engine = Engine::open(&native);
+        let shell = [
+            enclosed(key, "G", "main;cwd=file://h/srv"),
+            keyed("133;A"),
+            // What a program prints is not the shell's.
+            "\x1b]7;file://h/etc\x07\x1b]133;G;fake\x07".into(),
+            // Out of the repository.
+            enclosed(key, "G", ";cwd=file://h/home/me"),
+        ];
+        for text in shell {
+            pump.push(text.as_bytes(), &mut engine);
+        }
+        assert_eq!(
+            told.lock().unwrap()[..],
+            ["/srv", "on main", "/home/me", "on "]
+        );
     }
 
     #[test]
