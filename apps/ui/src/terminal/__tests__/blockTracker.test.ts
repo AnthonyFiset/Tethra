@@ -7,6 +7,8 @@ import { test, type TestContext } from "node:test";
 import {
   getBlockChromeSnapshot,
   lastBlockCommand,
+  noteUserInput,
+  readActiveShellInputLine,
   rerunBlock,
   sessionScreenApp,
   setBlockRerunHandler,
@@ -170,10 +172,10 @@ test("a prompt is as tall as the prompts before it; what the shell prints above 
   await inner.feed(drawn("bash", "direnv: loading\r\nbash$ "));
   assert.deepEqual(live(inner.sessionId), ["live", 3, 3]);
 
-  // More rows than a prompt is believed to take.
+  // More rows than a prompt is believed to take: only its last line is sure.
   const tall = await open(t, K);
   await tall.feed(drawn("zsh", "x\r\n".repeat(9) + "$ "));
-  assert.deepEqual(replacedRows(tall.sessionId), []);
+  assert.deepEqual(replacedRows(tall.sessionId), [["live", 9, 9]]);
 
   // Drawn again on a cleared screen, in one line this time: what scrolled out
   // above the screen is not a part of it.
@@ -201,6 +203,103 @@ test("a prompt does not start above the end of the command before it, wherever i
   await replay.feed("an older line\r\n" + started(K, "echo hi") + "hi\r\n" + mark("D;0", K));
   await replay.feed("\x1b[H" + mark("A;v=2;sh=zsh", K) + "\x1b[4;1H$ " + mark("B", K));
   assert.deepEqual(replacedRows(replay.sessionId), [["live", 3, 3]]);
+});
+
+test("what the shell prints above a prompt is not under the next command's status (session that cannot prove its marks)", async (t) => {
+  const replay = await open(t, null);
+  const id = replay.sessionId;
+  const ask = (above: string) => mark("A", null) + mark("B", null) + above + "~/proj\r\n$ ";
+  await replay.feed(ask(""));
+  await replay.feed(started(null, "sleep 1 &") + mark("D;0", null) + ask("[1]+  Done   sleep 1\r\n"));
+  await replay.feed(started(null, "false") + mark("D;1", null) + ask(""));
+  // Both lines of each prompt, and not the line above the second one.
+  assert.deepEqual(statusRails(id), [["ok", 0, 1], ["failed", 3, 4]]);
+});
+
+/** `seq 1 40`: the rows that arrive before its end mark, and those behind. */
+const burst = (late: number, inLine = 0): [string, string] => {
+  const rows = Array.from({ length: 40 }, (_, i) => `row ${i + 1}\r\n`);
+  const all = rows.join("");
+  const at = rows.slice(0, 40 - late).join("").length + inLine;
+  return [all.slice(0, at), all.slice(at)];
+};
+const ALL_ROWS = Array.from({ length: 40 }, (_, i) => `row ${i + 1}`);
+
+// Inside tmux a mark can arrive before the text that tmux read with it.
+for (const [how, late, inLine, kept] of [
+  ["more rows than a prompt takes", 24, 0, 40],
+  ["the rest of a line and two rows", 3, 4, 40],
+  ["whole rows, as few as a prompt takes", 3, 0, 37],
+] as const) {
+  test(`output that arrives behind its own end is never under the next command's status: ${how}`, async (t) => {
+    const replay = await open(t, null);
+    const id = replay.sessionId;
+    const [before, behind] = burst(late, inLine);
+    await replay.feed(prompt(null));
+    await replay.feed(started(null, "seq 1 40") + before);
+    await replay.feed(mark("D;0", null) + mark("A", null) + mark("B", null) + behind + "$ ");
+    await replay.feed(started(null, "false") + mark("D;1", null) + prompt(null));
+    // It is the rest of the output where it cannot be anything else; a few
+    // whole rows can be what the shell prints above a prompt.
+    assert.deepEqual(commands(id).map((b) => b.outputText), [ALL_ROWS.slice(0, kept).join("\n"), ""]);
+    assert.deepEqual(statusRails(id), [["ok", 0, kept], ["failed", 41, 41]]);
+  });
+}
+
+test("a line typed ahead of the prompt does not bring the output before it under its status", async (t) => {
+  const replay = await open(t, null);
+  const [before, behind] = burst(24);
+  await replay.feed(prompt(null) + started(null, "seq 1 40") + before);
+  // The prompt and the line come in one piece: the prompt was never seen alone.
+  await replay.feed(mark("D;0", null) + mark("A", null) + mark("B", null) + behind + "$ " + started(null, "false"));
+  await replay.feed(mark("D;1", null) + prompt(null));
+  assert.deepEqual(statusRails(replay.sessionId), [["ok", 0, 40], ["failed", 41, 41]]);
+});
+
+test("an end of prompt that arrives at the start of a row is looked at again", async (t) => {
+  const K = RECORDING_KEY;
+  const ask = mark("A;v=2;sh=zsh", K);
+  const type = (replay: MarkedReplay, text: string): Promise<void> => {
+    noteUserInput(replay.sessionId);
+    return replay.feed(text);
+  };
+  const live = (id: string) => replacedRows(id).filter(([what]) => what === "live");
+
+  // It came behind the last rows of a burst and ahead of the prompt.
+  for (const [late, inLine, kept] of [[24, 0, 40], [3, 4, 40], [3, 0, 37]]) {
+    const [before, behind] = burst(late, inLine);
+    const replay = await open(t, K);
+    await replay.feed(ask + "$ " + mark("B", K));
+    await type(replay, started(K, "seq 1 40") + before);
+    await replay.feed(mark("D;0", K) + ask + behind);
+    await replay.feed(mark("B", K) + "$ ");
+    assert.deepEqual(live(replay.sessionId), [["live", 41, 41]]);
+    await type(replay, "false");
+    assert.equal(readActiveShellInputLine(replay.sessionId), "false");
+    await type(replay, "\r\n" + mark("C;cmdline_url=false", K) + mark("D;1", K) + ask + "$ " + mark("B", K));
+    assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 41, 41], ["live", 42, 42]]);
+    assert.deepEqual(statusRails(replay.sessionId), [["ok", 0, kept], ["failed", 41, 41]]);
+    assert.deepEqual(commands(replay.sessionId).map((b) => b.outputText), [ALL_ROWS.slice(0, kept).join("\n"), ""]);
+  }
+
+  // A prompt that ends with a line break: the mark stands where it belongs.
+  const below = await open(t, K);
+  await below.feed(ask + "~/proj\r\n" + mark("B", K));
+  await type(below, "ls");
+  assert.deepEqual(live(below.sessionId), [["live", 0, 1]]);
+  assert.equal(readActiveShellInputLine(below.sessionId), "ls");
+  await below.feed("\x1b[H\x1b[2J~/proj\r\n" + mark("B", K) + "ls");
+  assert.deepEqual(live(below.sessionId), [["live", 0, 1]]);
+  assert.equal(readActiveShellInputLine(below.sessionId), "ls");
+
+  // Typed ahead: nothing tells where the prompt ends and the line starts.
+  const ahead = await open(t, K);
+  await ahead.feed(ask + "$ " + mark("B", K));
+  await type(ahead, started(K, "sleep 1"));
+  await type(ahead, "");
+  await ahead.feed(mark("D;0", K) + ask + "a notice\r\n");
+  await ahead.feed(mark("B", K) + "$ ls");
+  assert.deepEqual(live(ahead.sessionId), []);
 });
 
 test("a command start that arrives on the typed row, or before the line is there, leaves that row to the prompt", async (t) => {

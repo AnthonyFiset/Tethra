@@ -3,10 +3,18 @@
 // marks passed through it.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 
 import { getBlockChromeSnapshot, rerunBlock, setBlockRerunHandler } from "../blocks";
-import { cursorRow, replacedRows, screenText, seenBlocks, statusRails } from "./blockInspect";
+import {
+  cursorRow,
+  replacedRows,
+  rowText,
+  screenText,
+  seenBlocks,
+  statusRails,
+} from "./blockInspect";
 import {
   TMUX_FIRST_HOOKS,
   TMUX_FIRST_HOOKS_BASH,
@@ -189,4 +197,22 @@ test("inside tmux with a prompt of two lines: a command's output starts below it
     ["failed", 7, 8],
     ["ok", 9, 11],
   ]);
+});
+
+test("inside tmux, where the marks of a burst came in the middle of it: the next status is on its own rows", async (t) => {
+  // One of the captures the app's QA page plays: the first hooks in bash, in
+  // a tmux on a Linux host. The end of `find … | head -200` and the next
+  // prompt are announced 24 rows before the output ends.
+  const bytes = Buffer.from(readFileSync("apps/ui/public/qa-torture.b64", "utf8"), "base64");
+  const replay = await replayed(
+    t,
+    { shell: "bash", cols: 120, rows: 30, key: "", steps: [["", bytes.toString("utf8")]] },
+    { key: null },
+  );
+  const end = cursorRow(replay.terminal);
+  assert.match(rowText(replay.terminal, end - 2), /\$ echo done-\$\(\(90\+9\)\)$/);
+  assert.equal(rowText(replay.terminal, end - 1), "done-99");
+  assert.deepEqual(statusRails(replay.sessionId), [["ok", end - 2, end - 1]]);
+  assert.deepEqual(finished(replay.sessionId).at(-1), [end - 2, 0, "done-99"]);
+  assert.deepEqual(replacedRows(replay.sessionId), []);
 });

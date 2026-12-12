@@ -171,6 +171,8 @@ interface LiveCycle {
    * cursor is sampled until the user types. */
   bPending: boolean;
   bAt: number;
+  /** The first of those marks came where the prompt's text had yet to come. */
+  bEarly: boolean;
   inputSeqAtB: number;
   typedAhead: boolean;
   /** What the prompt reads, up to its end (see `regionText`); null while that
@@ -179,6 +181,8 @@ interface LiveCycle {
   /** Lines from the prompt-start mark to the end of the prompt; 0 while the
    * end is not known. */
   promptLines: number;
+  /** The marks came ahead of the last rows of the output before them. */
+  outran: boolean;
   redraws: number;
   startedAt: number;
   /** The command this cycle started, while it runs. */
@@ -1117,10 +1121,12 @@ function newCycle(
     b: null,
     bPending: false,
     bAt: 0,
+    bEarly: false,
     inputSeqAtB: tracker.inputSeq,
     typedAhead: false,
     promptText: null,
     promptLines: 0,
+    outran: false,
     redraws: 0,
     startedAt: item.at,
     block: null,
@@ -1244,14 +1250,62 @@ function endPromptWithoutCommand(
  * job, new mail, what the user's own PROMPT_COMMAND says (a directory's
  * environment was loaded). A prompt is as tall as the prompts before it, so
  * the lowest of the last few is believed. zsh's hook sends the mark after
- * everything else that runs before a prompt, so there the first prompt is
- * believed as it is; elsewhere only its last line.
+ * everything else that runs before a prompt, and an old hook does not say
+ * what is between, so there the first prompt is believed as it is, unless it
+ * has more rows than a prompt takes; elsewhere only its last line.
  */
-function promptHeight(tracker: BlockTracker, live: LiveCycle): number {
+function promptHeight(tracker: BlockTracker, live: LiveCycle, far: boolean): number {
   const shell = live.integration?.shell ?? "";
   const { shell: seen, counts } = tracker.promptLines;
   if (seen === shell && counts.length > 0) return Math.min(...counts);
-  return shell === "zsh" ? Number.POSITIVE_INFINITY : 1;
+  return !far && (shell === "zsh" || !live.verified) ? Number.POSITIVE_INFINITY : 1;
+}
+
+/**
+ * The prompt ends at `pos`: reads it, and moves its start below the lines
+ * that are not a part of it. Those stay on screen and belong to no block,
+ * except where the marks did not keep their place in the output: tmux can
+ * pass them on before the text it read together with them. The rows that
+ * follow a mark in the middle of a line, or more rows than a prompt takes,
+ * are then the rest of the last command's output.
+ */
+function readPrompt(
+  terminal: Terminal,
+  tracker: BlockTracker,
+  live: LiveCycle,
+  pos: { row: number; col: number },
+  inPlace: boolean,
+): string[] | null {
+  const aRow = lineOf(live.a);
+  if (aRow === null) return null;
+  const grid = gridOf(terminal);
+  const text = regionText(grid, aRow, pos.row, pos.col);
+  const far = pos.row - aRow > PROMPT_MAX_ROWS;
+  if (!far) live.promptLines = Math.max(live.promptLines, text.length);
+  const height = promptHeight(tracker, live, far);
+  if (text.length <= height) return text;
+  const top = topOfLines(grid, pos.row, height, aRow);
+  if (!inPlace && (far || live.aCol > 0 || live.outran)) {
+    live.outran = true;
+    extendOutput(terminal, tracker, aRow, top);
+  }
+  if (!live.aTaken) live.a.dispose();
+  live.a = markerAt(terminal, top);
+  live.aCol = 0;
+  live.aTaken = false;
+  return text.slice(-height);
+}
+
+/** The command that seemed to end on row `from` goes on to row `to`. */
+function extendOutput(terminal: Terminal, tracker: BlockTracker, from: number, to: number): void {
+  const block = tracker.blocks.at(-1);
+  if (!block || block.kind !== "command" || lineOf(block.d) !== from) return;
+  if (block.ahead && !block.verified) readAhead(terminal, block);
+  block.d?.dispose();
+  block.d = markerAt(terminal, to);
+  block.dCol = 0;
+  const out = lineOf(block.out);
+  block.outputText = out === null ? "" : joinOutput(gridOf(terminal), out, to, 0);
 }
 
 function setEndOfPrompt(
@@ -1263,27 +1317,14 @@ function setEndOfPrompt(
 ): void {
   live.b?.marker.dispose();
   live.b = { marker: markerAt(terminal, pos.row), col: pos.col, quality };
-  const aRow = lineOf(live.a);
-  if (aRow === null) return;
-  const grid = gridOf(terminal);
-  let text = regionText(grid, aRow, pos.row, pos.col);
-  live.promptLines = Math.max(live.promptLines, text.length);
-  const height = promptHeight(tracker, live);
-  if (text.length > height) {
-    // The lines above the prompt stay: they belong to no block.
-    if (!live.aTaken) live.a.dispose();
-    live.a = markerAt(terminal, topOfLines(grid, pos.row, height, aRow));
-    live.aCol = 0;
-    live.aTaken = false;
-    text = text.slice(-height);
-  }
-  live.promptText = text.some((line) => line !== "") ? text : null;
+  const text = readPrompt(terminal, tracker, live, pos, quality === "exact" && pos.col > 0);
+  if (text) live.promptText = text.some((line) => line !== "") ? text : null;
 }
 
 /** Whether `pos` can be the end of the prompt that starts at the live mark. */
 function afterPromptStart(live: LiveCycle, pos: { row: number; col: number }, strictly: boolean): boolean {
   const aRow = lineOf(live.a);
-  if (aRow === null || pos.row - aRow > PROMPT_MAX_ROWS) return false;
+  if (aRow === null) return false;
   if (pos.row > aRow) return true;
   return pos.row === aRow && (strictly ? pos.col > live.aCol : pos.col >= live.aCol);
 }
@@ -1303,19 +1344,27 @@ function promptEnded(
   if (!live || (tracker.state !== "prompt" && tracker.state !== "input")) return;
   const first = tracker.state === "prompt";
   tracker.state = "input";
-  if (!live.verified) return;
   if (first) {
     live.bAt = Date.now();
     live.inputSeqAtB = tracker.inputSeq;
     live.typedAhead = tracker.typedAhead;
     tracker.typedAhead = false;
+  }
+  if (!live.verified) {
+    live.bPending = first;
+    return;
+  }
+  if (first) {
+    // No text before it on its row: the prompt ends with a line break, or is
+    // not drawn yet. The cursor will tell, unless something was typed ahead.
+    live.bEarly = pos.col === 0 || (lineOf(live.a) === pos.row && pos.col <= live.aCol);
   } else {
     live.redraws += 1;
     moveToRedrawnPrompt(terminal, tracker, live, pos);
   }
-  if (afterPromptStart(live, pos, true)) {
+  if (afterPromptStart(live, pos, true) && !(live.bEarly && live.typedAhead)) {
     setEndOfPrompt(terminal, tracker, live, pos, "exact");
-    live.bPending = false;
+    live.bPending = live.bEarly && pos.col === 0;
     return;
   }
   // The mark is not where a prompt's end can be: it outran the prompt
@@ -1367,14 +1416,19 @@ function moveToRedrawnPrompt(
 function settle(terminal: Terminal, tracker: BlockTracker, live: LiveCycle): void {
   if (tracker.state === "prompt" || tracker.state === "input") {
     reanchorIfLost(terminal, tracker, live);
-    if (live.verified && live.bPending && tracker.state === "input") {
+    if (live.bPending && tracker.state === "input") {
+      const pos = cursorOf(terminal);
       if (!lineUntouched(tracker, live)) {
         live.bPending = false;
-      } else {
-        const pos = cursorOf(terminal);
-        if (afterPromptStart(live, pos, false)) {
-          setEndOfPrompt(terminal, tracker, live, pos, "sampled");
+      } else if (!live.verified) {
+        // An old hook's mark never says where its prompt ends, and nothing
+        // else here is told from where the cursor is.
+        if (Date.now() - live.bAt > SETTLE_MS) live.bPending = false;
+        else if (pos.col > 0 && afterPromptStart(live, pos, true)) {
+          readPrompt(terminal, tracker, live, pos, false);
         }
+      } else if (afterPromptStart(live, pos, false) && (live.b?.quality !== "exact" || pos.col > 0)) {
+        setEndOfPrompt(terminal, tracker, live, pos, "sampled");
       }
     }
     // The shell draws its right prompt after the end of the prompt. Until
@@ -1454,6 +1508,15 @@ function commandStarted(
     live = newCycle(terminal, tracker, pos, item, item.command !== null);
     live.unanchored = true;
     tracker.live = live;
+  }
+
+  if (!live.verified && live.bPending && Date.now() - live.bAt <= SETTLE_MS) {
+    // The line was typed ahead, so its prompt was never seen without it.
+    const row = pos.col === 0 ? pos.row - 1 : pos.row;
+    const start = lineOf(live.a);
+    if (start !== null && row - start > PROMPT_MAX_ROWS) {
+      readPrompt(terminal, tracker, live, { row, col: terminal.cols }, false);
+    }
   }
 
   // Only a cycle whose prompt start was verified shows the shell's text.
