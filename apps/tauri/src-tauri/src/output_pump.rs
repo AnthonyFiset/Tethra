@@ -1,9 +1,13 @@
 //! Shared terminal output batching and backpressure for SSH and local PTYs.
 //!
-//! Raw bytes are forwarded unchanged. OSC 133 markers and attention signals
-//! (BEL / OSC 9 / OSC 777) are parsed in parallel and emitted as structured
-//! events beside the stream. Waiting never comes from output silence — only
-//! those explicit agent signals (same path as desktop notifications).
+//! Raw bytes are forwarded unchanged. The shell's marks (OSC 133, 7 and 7701)
+//! and attention signals (BEL / OSC 9 / OSC 777) are parsed in parallel and
+//! emitted as structured events beside the stream. Waiting never comes from
+//! output silence — only those explicit agent signals (same path as desktop
+//! notifications).
+//!
+//! A mark's event is sent after every byte up to the end of the mark and
+//! before any byte after it, and marks keep their order.
 //!
 //! Events are broadcast on the app event bus so any OS window can attach to a
 //! session (multi-window presentation layer).
@@ -12,13 +16,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ssh_client_core::terminal::{AttentionKind, AttentionParser, BlockEvent, Osc133Parser};
+use ssh_client_core::terminal::{
+    AttentionKind, AttentionParser, MarkKey, Segment, ShellMark, ShellMarkParser, segment,
+};
 use tauri::{AppHandle, Emitter};
 use terminal_metal::NativeTerminalManager;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::{AgentAttentionState, TerminalBlockPhase, TerminalEvent, TerminalEventEnvelope};
+use crate::AgentAttentionState;
+use crate::terminal_event::{TerminalEnd, TerminalEvent, TerminalEventEnvelope};
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(6);
 const MAX_CHUNK: usize = 64 * 1024;
@@ -31,104 +38,186 @@ fn encode_b64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(data)
 }
 
+/// Forwards one session's output until it ends.
+///
+/// `mark_key` is the key this session's shell integration was given, if it
+/// was given one. Marks that carry it are trusted; without a key every mark
+/// gets the legacy treatment (see [`ShellMarkParser`]).
 pub async fn forward_output(
     session_id: Uuid,
     mut receiver: mpsc::Receiver<Bytes>,
+    mark_key: Option<MarkKey>,
     app: AppHandle,
     native: Arc<NativeTerminalManager>,
 ) {
     let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut pending = Vec::with_capacity(MAX_CHUNK);
-    let mut dropped = false;
-    let mut osc133 = Osc133Parser::new();
-    let mut attention = AttentionParser::new();
-    let session_uuid = session_id;
-    let session_id = session_id.to_string();
+    let mut pump = Pump::new(mark_key);
+    let mut sink = AppSink {
+        app,
+        native,
+        session: session_id,
+        session_id: session_id.to_string(),
+    };
 
     loop {
         tokio::select! {
             message = receiver.recv() => {
                 match message {
-                    Some(data) => {
-                        if native.has_session(session_uuid) {
-                            // Zero-copy native Metal path: feed raw PTY bytes straight
-                            // into the Rust VT engine (no base64 / JSON / WKWebView hops).
-                            let mut cursor = 0usize;
-                            for (end, event) in osc133.push_indexed(&data) {
-                                if end > cursor {
-                                    native.feed_output(session_uuid, &data[cursor..end]);
-                                    cursor = end;
-                                }
-                                if matches!(
-                                    event,
-                                    BlockEvent::CommandEnd { .. } | BlockEvent::PromptStart
-                                ) {
-                                    native.recover_at_prompt_boundary(session_uuid);
-                                }
-                                emit(&app, &session_id, block_event(event));
-                            }
-                            if cursor < data.len() {
-                                native.feed_output(session_uuid, &data[cursor..]);
-                            }
-                        } else {
-                            // WebView xterm.js path: emit data segments before each OSC 133
-                            // marker so the UI places gutter markers after the right lines.
-                            let mut cursor = 0usize;
-                            for (end, event) in osc133.push_indexed(&data) {
-                                if end > cursor {
-                                    pending.extend_from_slice(&data[cursor..end]);
-                                    cursor = end;
-                                }
-                                if !pending.is_empty() {
-                                    flush_one(&mut pending, &app, &session_id, &mut dropped);
-                                }
-                                emit(&app, &session_id, block_event(event));
-                            }
-                            if cursor < data.len() {
-                                pending.extend_from_slice(&data[cursor..]);
-                            }
-                            if pending.len() > MAX_PENDING {
-                                drop_middle(&mut pending);
-                                dropped = true;
-                            }
-                            if pending.len() >= MAX_CHUNK {
-                                flush_one(&mut pending, &app, &session_id, &mut dropped);
-                            }
-                        }
-
-                        for signal in attention.push(&data) {
-                            emit(
-                                &app,
-                                &session_id,
-                                attention_event(signal),
-                            );
-                        }
-                    }
+                    Some(data) => pump.push(&data, &mut sink),
                     None => {
-                        while !pending.is_empty() {
-                            flush_one(&mut pending, &app, &session_id, &mut dropped);
-                        }
-                        emit(&app, &session_id, TerminalEvent::Closed);
+                        pump.close(TerminalEnd::Closed, &mut sink);
                         break;
                     }
                 }
             }
-            _ = ticker.tick(), if !pending.is_empty() => {
-                flush_one(&mut pending, &app, &session_id, &mut dropped);
-            }
+            _ = ticker.tick(), if pump.has_pending() => pump.flush_one(&mut sink),
         }
     }
 }
 
-fn emit(app: &AppHandle, session_id: &str, event: TerminalEvent) {
-    let _ = app.emit(
-        "terminal-event",
-        TerminalEventEnvelope {
-            session_id: session_id.to_string(),
-            event,
-        },
-    );
+/// Where one session's output goes.
+trait Sink {
+    /// Whether the native engine draws this session.
+    fn is_native(&self) -> bool;
+    /// Raw bytes for the native engine.
+    fn feed_native(&mut self, data: &[u8]);
+    /// A mark for the native engine, which has been fed every byte before it
+    /// and none after it.
+    fn native_mark(&mut self, mark: &ShellMark);
+    /// One event for the UI.
+    fn emit(&mut self, event: TerminalEvent);
+}
+
+/// The app's event bus and the native engine.
+struct AppSink {
+    app: AppHandle,
+    native: Arc<NativeTerminalManager>,
+    session: Uuid,
+    session_id: String,
+}
+
+impl Sink for AppSink {
+    fn is_native(&self) -> bool {
+        self.native.has_session(self.session)
+    }
+
+    fn feed_native(&mut self, data: &[u8]) {
+        self.native.feed_output(self.session, data);
+    }
+
+    fn native_mark(&mut self, mark: &ShellMark) {
+        // The engine still reads working directory and branch from the bytes
+        // it is fed. All it takes from a mark is that the shell is back at a
+        // prompt.
+        if back_at_a_prompt(mark) {
+            self.native.recover_at_prompt_boundary(self.session);
+        }
+    }
+
+    fn emit(&mut self, event: TerminalEvent) {
+        let _ = self.app.emit(
+            "terminal-event",
+            TerminalEventEnvelope {
+                session_id: self.session_id.clone(),
+                event,
+            },
+        );
+    }
+}
+
+/// One session's output on its way to the UI: what was read and not yet
+/// sent, and the parsers that watch the stream.
+struct Pump {
+    pending: Vec<u8>,
+    dropped: bool,
+    marks: ShellMarkParser,
+    attention: AttentionParser,
+}
+
+impl Pump {
+    fn new(mark_key: Option<MarkKey>) -> Self {
+        Self {
+            pending: Vec::with_capacity(MAX_CHUNK),
+            dropped: false,
+            marks: ShellMarkParser::with_key(mark_key),
+            attention: AttentionParser::new(),
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// One chunk read from the session.
+    fn push(&mut self, data: &[u8], sink: &mut impl Sink) {
+        // Native Metal path: raw PTY bytes go straight into the Rust VT
+        // engine (no base64 / JSON / WKWebView hops). WebView xterm.js path:
+        // they wait here for the next flush.
+        let native = sink.is_native();
+        for part in segment(&mut self.marks, data) {
+            match part {
+                Segment::Data(range) if native => sink.feed_native(&data[range]),
+                Segment::Data(range) => {
+                    self.pending.extend_from_slice(&data[range]);
+                    if self.pending.len() > MAX_PENDING {
+                        drop_middle(&mut self.pending);
+                        self.dropped = true;
+                    }
+                }
+                Segment::Mark(mark) => {
+                    // Everything that came before the mark goes out before
+                    // its event, however much is waiting, so the UI applies
+                    // the event at the right place.
+                    self.flush_all(sink);
+                    if native {
+                        sink.native_mark(&mark);
+                    }
+                    sink.emit(mark.into());
+                }
+            }
+        }
+        if self.pending.len() >= MAX_CHUNK {
+            self.flush_one(sink);
+        }
+
+        for signal in self.attention.push(data) {
+            sink.emit(attention_event(signal));
+        }
+    }
+
+    /// The session ended: send what is left, then say so.
+    fn close(&mut self, end: TerminalEnd, sink: &mut impl Sink) {
+        self.flush_all(sink);
+        sink.emit(TerminalEvent::Closed { end });
+    }
+
+    /// Sends everything that is pending, a chunk at a time.
+    fn flush_all(&mut self, sink: &mut impl Sink) {
+        while !self.pending.is_empty() {
+            self.flush_one(sink);
+        }
+    }
+
+    /// Sends up to one chunk of what is pending.
+    fn flush_one(&mut self, sink: &mut impl Sink) {
+        let split = self.pending.len().min(MAX_CHUNK);
+        let remainder = self.pending.split_off(split);
+        let data = std::mem::replace(&mut self.pending, remainder);
+        sink.emit(TerminalEvent::Data {
+            data: encode_b64(&data),
+            dropped: std::mem::take(&mut self.dropped),
+        });
+    }
+}
+
+/// A command ended or a prompt starts: whatever a program left behind (an
+/// alternate screen, say) is over.
+fn back_at_a_prompt(mark: &ShellMark) -> bool {
+    matches!(
+        mark,
+        ShellMark::CommandEnd { .. } | ShellMark::PromptStart { .. }
+    )
 }
 
 fn attention_event(signal: AttentionKind) -> TerminalEvent {
@@ -144,41 +233,6 @@ fn attention_event(signal: AttentionKind) -> TerminalEvent {
             source: "osc".into(),
         },
     }
-}
-
-fn block_event(event: BlockEvent) -> TerminalEvent {
-    match event {
-        BlockEvent::PromptStart => TerminalEvent::Block {
-            phase: TerminalBlockPhase::PromptStart,
-            exit_code: None,
-        },
-        BlockEvent::CommandStart => TerminalEvent::Block {
-            phase: TerminalBlockPhase::CommandStart,
-            exit_code: None,
-        },
-        BlockEvent::OutputStart => TerminalEvent::Block {
-            phase: TerminalBlockPhase::OutputStart,
-            exit_code: None,
-        },
-        BlockEvent::CommandEnd { exit_code } => TerminalEvent::Block {
-            phase: TerminalBlockPhase::CommandEnd,
-            exit_code,
-        },
-    }
-}
-
-fn flush_one(pending: &mut Vec<u8>, app: &AppHandle, session_id: &str, dropped: &mut bool) {
-    let split = pending.len().min(MAX_CHUNK);
-    let remainder = pending.split_off(split);
-    let data = std::mem::replace(pending, remainder);
-    emit(
-        app,
-        session_id,
-        TerminalEvent::Data {
-            data: encode_b64(&data),
-            dropped: std::mem::take(dropped),
-        },
-    );
 }
 
 fn drop_middle(pending: &mut Vec<u8>) {
@@ -241,6 +295,548 @@ fn safe_tail_start(buf: &[u8], mut start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sink that keeps what it is given, in order.
+    #[derive(Default)]
+    struct Recorder {
+        native: bool,
+        /// The output handed on so far: to the UI in data events, or to the
+        /// native engine.
+        output: Vec<u8>,
+        /// The size of each data event.
+        data_events: Vec<usize>,
+        /// How many data events said that output was dropped.
+        dropped: usize,
+        /// Every other event, with how much output had been handed on before
+        /// it.
+        events: Vec<(usize, serde_json::Value)>,
+        /// Every mark the native engine was given, with how much output it
+        /// had been fed before.
+        native_marks: Vec<(usize, ShellMark)>,
+    }
+
+    impl Recorder {
+        fn native() -> Self {
+            Self {
+                native: true,
+                ..Self::default()
+            }
+        }
+
+        /// The events read from marks, without the attention signals.
+        fn marks(&self) -> Vec<(usize, serde_json::Value)> {
+            self.events
+                .iter()
+                .filter(|(_, event)| event["kind"] != "attention")
+                .cloned()
+                .collect()
+        }
+
+        /// The block events as `(output before the event, phase)`.
+        fn phases(&self) -> Vec<(usize, String)> {
+            self.events
+                .iter()
+                .filter(|(_, event)| event["kind"] == "block")
+                .map(|(at, event)| (*at, event["phase"].as_str().unwrap().to_string()))
+                .collect()
+        }
+    }
+
+    impl Sink for Recorder {
+        fn is_native(&self) -> bool {
+            self.native
+        }
+
+        fn feed_native(&mut self, data: &[u8]) {
+            assert!(!data.is_empty(), "the engine is not woken for nothing");
+            self.output.extend_from_slice(data);
+        }
+
+        fn native_mark(&mut self, mark: &ShellMark) {
+            self.native_marks.push((self.output.len(), mark.clone()));
+        }
+
+        fn emit(&mut self, event: TerminalEvent) {
+            use base64::Engine;
+            let event = serde_json::to_value(&event).unwrap();
+            if event["kind"] == "data" {
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(event["data"].as_str().unwrap())
+                    .unwrap();
+                assert!(!data.is_empty(), "no empty data event");
+                assert!(data.len() <= MAX_CHUNK);
+                self.data_events.push(data.len());
+                self.dropped += usize::from(event["dropped"] == true);
+                self.output.extend_from_slice(&data);
+            } else {
+                self.events.push((self.output.len(), event));
+            }
+        }
+    }
+
+    const COMMAND_END: &[u8] = b"\x1b]133;D;0\x07";
+
+    #[test]
+    fn a_mark_never_overtakes_the_output_before_it() {
+        // 40 KiB are waiting for the next tick when a read brings 30 KiB more
+        // and then a mark: more than one data event comes before the mark.
+        let mut pump = Pump::new(None);
+        let mut ui = Recorder::default();
+        pump.push(&vec![b'a'; 40 * 1024], &mut ui);
+        assert!(ui.output.is_empty(), "nothing is sent before the tick");
+
+        let mut read = vec![b'b'; 30 * 1024];
+        read.extend_from_slice(COMMAND_END);
+        let mark_end = 40 * 1024 + read.len();
+        read.extend_from_slice(b"after");
+        pump.push(&read, &mut ui);
+
+        assert_eq!(ui.phases(), [(mark_end, "commandEnd".to_string())]);
+        assert_eq!(ui.data_events, [MAX_CHUNK, mark_end - MAX_CHUNK]);
+        assert!(ui.output.ends_with(COMMAND_END));
+
+        // What follows the mark waits for the tick, as any output does.
+        pump.flush_one(&mut ui);
+        assert!(ui.output.ends_with(b"after"));
+        assert_eq!(ui.output.len(), mark_end + 5);
+    }
+
+    #[test]
+    fn a_mark_comes_after_all_of_a_large_read() {
+        let mut read = vec![b'x'; 300 * 1024];
+        read.extend_from_slice(COMMAND_END);
+        read.extend_from_slice(b"\x1b]133;A\x07");
+        let mut pump = Pump::new(None);
+        let mut ui = Recorder::default();
+        pump.push(&read, &mut ui);
+
+        let end = 300 * 1024 + COMMAND_END.len();
+        assert_eq!(
+            ui.phases(),
+            [
+                (end, "commandEnd".to_string()),
+                (read.len(), "promptStart".to_string()),
+            ]
+        );
+        // Four full data events and the rest before the first mark, then the
+        // second mark's own bytes.
+        assert_eq!(
+            ui.data_events,
+            [
+                MAX_CHUNK,
+                MAX_CHUNK,
+                MAX_CHUNK,
+                MAX_CHUNK,
+                end - 4 * MAX_CHUNK,
+                read.len() - end,
+            ]
+        );
+        assert_eq!(ui.output, read);
+    }
+
+    #[test]
+    fn the_end_of_a_session_comes_after_its_last_output() {
+        let mut pump = Pump::new(None);
+        let mut ui = Recorder::default();
+        pump.push(&vec![b'z'; 100 * 1024], &mut ui);
+        pump.push(b"bye", &mut ui);
+        assert!(pump.has_pending());
+        pump.close(TerminalEnd::Closed, &mut ui);
+        assert!(!pump.has_pending());
+        assert_eq!(
+            ui.events,
+            [(
+                100 * 1024 + 3,
+                serde_json::json!({"kind": "closed", "end": {"kind": "closed"}})
+            )]
+        );
+        assert!(ui.output.ends_with(b"zbye"));
+    }
+
+    #[test]
+    fn the_end_of_a_session_sends_every_chunk_that_waits() {
+        // One read of several chunks: the first goes out at once, the rest
+        // waits for ticks that never come because the session ends.
+        let read = vec![b'q'; 300 * 1024];
+        let mut pump = Pump::new(None);
+        let mut ui = Recorder::default();
+        pump.push(&read, &mut ui);
+        assert_eq!(ui.data_events, [MAX_CHUNK]);
+
+        pump.close(TerminalEnd::Closed, &mut ui);
+        assert!(!pump.has_pending());
+        assert_eq!(ui.output, read);
+        assert_eq!(ui.data_events.len(), 5);
+        assert_eq!(ui.events.len(), 1);
+        assert_eq!(ui.events[0].0, read.len(), "the end comes last");
+    }
+
+    #[test]
+    fn output_is_batched_until_the_tick_or_a_full_chunk() {
+        let mut pump = Pump::new(None);
+        let mut ui = Recorder::default();
+        pump.push(b"one", &mut ui);
+        pump.push(b"two", &mut ui);
+        assert!(ui.data_events.is_empty());
+        pump.flush_one(&mut ui);
+        assert_eq!(ui.data_events, [6]);
+        assert!(!pump.has_pending());
+
+        // A full chunk does not wait for the tick.
+        pump.push(&vec![b'x'; MAX_CHUNK + 10], &mut ui);
+        assert_eq!(ui.data_events, [6, MAX_CHUNK]);
+        assert!(pump.has_pending());
+    }
+
+    #[test]
+    fn dropped_output_keeps_its_marks_and_their_order() {
+        // One read far over the cap, a mark, and output after it.
+        let line = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd\r\n";
+        let mut read = Vec::new();
+        while read.len() < 3 * MAX_PENDING {
+            read.extend_from_slice(line);
+        }
+        read.extend_from_slice(COMMAND_END);
+        read.extend_from_slice(b"\x1b]133;A\x07$ ");
+        let mut pump = Pump::new(None);
+        let mut ui = Recorder::default();
+        pump.push(&read, &mut ui);
+        pump.close(TerminalEnd::Closed, &mut ui);
+
+        assert_eq!(ui.dropped, 1, "one data event says that output was dropped");
+        assert!(ui.output.len() <= MAX_PENDING + 16);
+        assert!(
+            ui.output
+                .windows(DROPPED_MARKER.len())
+                .any(|window| window == DROPPED_MARKER)
+        );
+        // Both marks are reported, each right after its own bytes.
+        let prompt = ui.output.len() - 2;
+        let end = prompt - 8;
+        assert_eq!(
+            ui.phases(),
+            [
+                (end, "commandEnd".to_string()),
+                (prompt, "promptStart".to_string()),
+            ]
+        );
+        assert!(ui.output[..end].ends_with(COMMAND_END));
+        assert!(ui.output.ends_with(b"\x1b]133;A\x07$ "));
+    }
+
+    #[test]
+    fn the_native_engine_is_fed_directly_and_told_each_mark_in_place() {
+        let mut read = b"out".to_vec();
+        read.extend_from_slice(COMMAND_END);
+        read.extend_from_slice(b"\x1b]7;file://h/srv\x07\x1b]133;G;main\x07\x1b]133;A\x07$ ");
+        let mut pump = Pump::new(None);
+        let mut engine = Recorder::native();
+        pump.push(&read, &mut engine);
+
+        assert!(engine.data_events.is_empty(), "nothing goes through the UI");
+        assert!(!pump.has_pending());
+        assert_eq!(engine.output, read);
+        let at = |needle: &[u8]| {
+            read.windows(needle.len())
+                .position(|window| window == needle)
+                .unwrap()
+                + needle.len()
+        };
+        assert_eq!(
+            engine.native_marks,
+            [
+                (
+                    at(COMMAND_END),
+                    ShellMark::CommandEnd { exit_code: Some(0) }
+                ),
+                (
+                    at(b"/srv\x07"),
+                    ShellMark::Cwd {
+                        host: "h".into(),
+                        path: "/srv".into(),
+                        verified: false,
+                    }
+                ),
+                (
+                    at(b"main\x07"),
+                    ShellMark::Branch {
+                        name: Some("main".into()),
+                        detached: false,
+                        verified: false,
+                    }
+                ),
+                (
+                    at(b"133;A\x07"),
+                    ShellMark::PromptStart { integration: None }
+                ),
+            ]
+        );
+        // The UI gets the same events at the same places.
+        let places: Vec<usize> = engine.marks().iter().map(|(at, _)| *at).collect();
+        let told: Vec<usize> = engine.native_marks.iter().map(|(at, _)| *at).collect();
+        assert_eq!(places, told);
+        assert_eq!(engine.marks()[1].1["kind"], "cwd");
+    }
+
+    #[test]
+    fn only_a_prompt_boundary_makes_the_native_engine_recover() {
+        assert!(back_at_a_prompt(&ShellMark::CommandEnd { exit_code: None }));
+        assert!(back_at_a_prompt(&ShellMark::PromptStart {
+            integration: None
+        }));
+        for mark in [
+            ShellMark::CommandStart,
+            ShellMark::OutputStart { command: None },
+            ShellMark::Cwd {
+                host: String::new(),
+                path: "/".into(),
+                verified: true,
+            },
+            ShellMark::Branch {
+                name: None,
+                detached: false,
+                verified: true,
+            },
+            ShellMark::LineReport { body: "L".into() },
+        ] {
+            assert!(!back_at_a_prompt(&mark), "{mark:?}");
+        }
+    }
+
+    #[test]
+    fn attention_signals_are_still_reported() {
+        let mut pump = Pump::new(None);
+        let mut ui = Recorder::default();
+        pump.push(b"ding\x07 \x1b]9;Need input\x07", &mut ui);
+        let kinds: Vec<(&str, &str)> = ui
+            .events
+            .iter()
+            .map(|(_, event)| {
+                (
+                    event["kind"].as_str().unwrap(),
+                    event["source"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(kinds, [("attention", "bel"), ("attention", "osc")]);
+        assert_eq!(ui.events[1].1["message"], "Need input");
+        assert!(ui.marks().is_empty());
+    }
+
+    // The shared vector file: what the pump emits for each stream, and where.
+
+    const VECTORS: &str =
+        include_str!("../../../../crates/core/tests/data/shell_marks_vectors.json");
+
+    struct Vector {
+        name: String,
+        keyed: bool,
+        bytes: Vec<u8>,
+        reads: Option<Vec<usize>>,
+        events: Vec<(usize, serde_json::Value)>,
+    }
+
+    fn vectors() -> (String, Vec<Vector>) {
+        let file: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+        let vectors = file["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|vector| Vector {
+                name: vector["name"].as_str().unwrap().to_string(),
+                keyed: vector["keyed"].as_bool().unwrap(),
+                bytes: vector["bytes"]
+                    .as_str()
+                    .unwrap()
+                    .chars()
+                    .map(|c| u8::try_from(u32::from(c)).expect("one byte per character"))
+                    .collect(),
+                reads: vector["reads"].as_array().map(|reads| {
+                    reads
+                        .iter()
+                        .map(|read| read.as_u64().unwrap() as usize)
+                        .collect()
+                }),
+                events: vector["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|e| (e["at"].as_u64().unwrap() as usize, e["event"].clone()))
+                    .collect(),
+            })
+            .collect();
+        (file["key"].as_str().unwrap().to_string(), vectors)
+    }
+
+    fn pump_for(keyed: bool, key: &str) -> Pump {
+        Pump::new(keyed.then(|| MarkKey::from_hex(key).expect("the file's key is a key")))
+    }
+
+    /// Cuts `bytes` into reads of the given lengths.
+    fn cut<'a>(bytes: &'a [u8], lengths: &[usize]) -> Vec<&'a [u8]> {
+        let mut rest = bytes;
+        let mut reads = Vec::new();
+        for length in lengths {
+            let (read, tail) = rest.split_at(*length);
+            reads.push(read);
+            rest = tail;
+        }
+        assert!(rest.is_empty(), "the reads cover the stream");
+        reads
+    }
+
+    #[test]
+    fn the_pump_emits_what_the_vector_file_says() {
+        let (key, vectors) = vectors();
+        assert!(vectors.len() > 100, "{}", vectors.len());
+        let mut events = 0;
+        for vector in &vectors {
+            let name = &vector.name;
+            let bytes = &vector.bytes[..];
+            let mut ways = vec![vec![bytes], bytes.chunks(1).collect()];
+            if let Some(reads) = &vector.reads {
+                ways.push(cut(bytes, reads));
+            }
+            for reads in ways {
+                for native in [false, true] {
+                    let mut pump = pump_for(vector.keyed, &key);
+                    let mut sink = Recorder {
+                        native,
+                        ..Recorder::default()
+                    };
+                    for read in &reads {
+                        pump.push(read, &mut sink);
+                    }
+                    pump.close(TerminalEnd::Closed, &mut sink);
+                    let (_, closed) = sink.events.pop().expect("the session closes");
+                    assert_eq!(closed["kind"], "closed", "{name}");
+
+                    assert_eq!(
+                        sink.output, bytes,
+                        "{name}: the output is handed on unchanged"
+                    );
+                    assert_eq!(sink.marks(), vector.events, "{name}");
+                    assert_eq!(
+                        sink.native_marks.len(),
+                        if native { vector.events.len() } else { 0 }
+                    );
+                    for ((told, _), (at, _)) in sink.native_marks.iter().zip(&vector.events) {
+                        assert_eq!(told, at, "{name}: the engine is told at the same place");
+                    }
+                    events += vector.events.len();
+                }
+            }
+        }
+        assert!(events > 1000, "{events}");
+    }
+
+    #[test]
+    fn no_event_carries_the_key() {
+        let (key, vectors) = vectors();
+        let mut keyed_events = 0;
+        for vector in vectors.iter().filter(|vector| vector.keyed) {
+            let mut pump = pump_for(true, &key);
+            let mut ui = Recorder::default();
+            pump.push(&vector.bytes, &mut ui);
+            pump.close(TerminalEnd::Closed, &mut ui);
+            for (_, event) in &ui.events {
+                assert!(
+                    !event.to_string().contains(&key),
+                    "{}: {event}",
+                    vector.name
+                );
+                keyed_events += 1;
+            }
+        }
+        assert!(keyed_events > 100, "{keyed_events}");
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// A long stream made of the vector file's streams, in random order, with
+    /// stretches of plain and of random output between them.
+    fn random_stream(rng: &mut Rng, vectors: &[Vector]) -> Vec<u8> {
+        let mut stream = Vec::new();
+        for _ in 0..1 + rng.below(24) {
+            match rng.below(8) {
+                0 => {
+                    let length = rng.below(150 * 1024);
+                    stream.extend(std::iter::repeat_n(b'.', length));
+                }
+                1 => {
+                    for _ in 0..rng.below(4096) {
+                        stream.push(rng.next() as u8);
+                    }
+                }
+                _ => stream.extend_from_slice(&vectors[rng.below(vectors.len())].bytes),
+            }
+        }
+        stream
+    }
+
+    #[test]
+    fn any_chunking_gives_the_same_output_and_the_same_events_in_place() {
+        let (key, vectors) = vectors();
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let (mut marks_seen, mut large) = (0, 0);
+        for round in 0..300 {
+            let stream = random_stream(&mut rng, &vectors);
+            let keyed = round % 2 == 0;
+
+            // What the marks are and where, from one pass over the stream.
+            let mut parser = ShellMarkParser::with_key(
+                keyed.then(|| MarkKey::from_hex(&key).expect("the file's key is a key")),
+            );
+            let want: Vec<(usize, serde_json::Value)> = parser
+                .push_indexed(&stream)
+                .into_iter()
+                .map(|(at, mark)| (at, serde_json::to_value(TerminalEvent::from(mark)).unwrap()))
+                .collect();
+            marks_seen += want.len();
+
+            for native in [false, true] {
+                let mut pump = pump_for(keyed, &key);
+                let mut sink = Recorder {
+                    native,
+                    ..Recorder::default()
+                };
+                let mut rest = &stream[..];
+                while !rest.is_empty() {
+                    let longest = [1, 7, 300, 4096, MAX_CHUNK, 3 * MAX_CHUNK][rng.below(6)];
+                    let (read, tail) = rest.split_at(rng.below(longest + 1).min(rest.len()));
+                    rest = tail;
+                    large += usize::from(pump.pending.len() + read.len() > MAX_CHUNK);
+                    pump.push(read, &mut sink);
+                    // The tick comes at any time.
+                    if pump.has_pending() && rng.below(3) == 0 {
+                        pump.flush_one(&mut sink);
+                    }
+                }
+                pump.close(TerminalEnd::Closed, &mut sink);
+                sink.events.pop();
+
+                assert_eq!(sink.dropped, 0);
+                assert!(sink.output == stream, "round {round}: the output changed");
+                assert_eq!(sink.marks(), want, "round {round}");
+                assert_eq!(sink.native_marks.len(), if native { want.len() } else { 0 });
+            }
+        }
+        assert!(marks_seen > 5000, "{marks_seen}");
+        assert!(large > 200, "{large}");
+    }
 
     #[test]
     fn middle_drop_is_bounded_and_marked() {

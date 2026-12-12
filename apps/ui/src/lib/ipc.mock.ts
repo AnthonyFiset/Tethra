@@ -529,6 +529,8 @@ if (typeof window !== "undefined") {
             | "outputStart"
             | "commandEnd",
           exit_code: exit != null && Number.isNaN(exit) ? null : exit,
+          command: null,
+          integration: null,
         });
       }
     }
@@ -685,7 +687,13 @@ function emitMockSessionFixture(sessionId: string): void {
     phase: "promptStart" | "commandStart" | "outputStart" | "commandEnd",
     exit_code: number | null = null,
   ) => {
-    emitTerminal(sessionId, { kind: "block", phase, exit_code });
+    emitTerminal(sessionId, {
+      kind: "block",
+      phase,
+      exit_code,
+      command: null,
+      integration: null,
+    });
   };
 
   void (async () => {
@@ -1544,7 +1552,7 @@ export function resizeTerminal(
 }
 
 export function closeTerminal(sessionId: string): Promise<void> {
-  emitTerminal(sessionId, { kind: "closed" });
+  emitTerminal(sessionId, { kind: "closed", end: { kind: "closed" } });
   for (const key of [...state.tunnelRuntime.keys()]) {
     if (key.startsWith(`${sessionId}:`)) state.tunnelRuntime.delete(key);
   }
