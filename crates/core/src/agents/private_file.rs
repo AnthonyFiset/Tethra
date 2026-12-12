@@ -176,15 +176,17 @@ fn host_script(purpose: Purpose, unread_after: u64) -> String {
 f=$(mktemp "${{TMPDIR:-/tmp}}/{name}.XXXXXX") || exit 1
 {{ {head}cat; }} > "$f" && chmod 600 "$f" || {{ rm -f "$f"; exit 1; }}
 (trap '' HUP; sleep {unread_after}; rm -f "$f") </dev/null >/dev/null 2>&1 &
-printf '%s\n%s' "$f" "${{SHELL##*/}}"
+printf '\n%s\n%s' "$f" "${{SHELL##*/}}"
 "#,
         name = purpose.name(),
     )
 }
 
-/// What [`host_script`] printed.
+/// What [`host_script`] printed, on the last two lines: a start-up file of the
+/// account may have printed something before it.
 fn read_answer(said: &str) -> Result<LaunchFile> {
     let (path, shell) = said.rsplit_once('\n').unwrap_or((said, ""));
+    let path = path.rsplit('\n').next().unwrap_or(path);
     if !path.starts_with('/') || path.chars().any(char::is_control) {
         return Err(Error::Other(
             "the host did not say where the file is".into(),
@@ -405,7 +407,7 @@ mod tests {
         ] {
             assert!(read_answer(said).is_err(), "{said:?}");
         }
-        let file = read_answer("/tmp/x\n").unwrap();
+        let file = read_answer("\n/tmp/x\n").unwrap();
         assert_eq!((file.path.as_str(), file.shell), ("/tmp/x", None));
     }
 
@@ -416,6 +418,7 @@ mod tests {
         // The whole command is made of constants; what is written is its input.
         assert!(host_script(Purpose::Keys, 60).contains("{ cat; } > \"$f\""));
     }
+
     fn here() -> ProjectLocation {
         ProjectLocation::Local { path: "/".into() }
     }
@@ -447,6 +450,25 @@ mod tests {
         // What was written is in no command the host was given.
         let commands = server.seen().commands().await.join("\n");
         assert!(!commands.contains("key=1"), "{commands}");
+    }
+
+    /// The rest of the app works on a host whose `.bashrc` prints something, so
+    /// an agent gets its key there as well.
+    #[tokio::test]
+    async fn a_host_that_greets_takes_files() {
+        for greeting in ["Welcome to /srv!\\n\\nLast login: never\\n", "no line end"] {
+            let server = TestServer::start().await;
+            let (manager, host_id) = server.client().await;
+            let command = stage0_encode(&host_script(Purpose::Keys, 60));
+            let greets = format!("printf '{greeting}'; {command}");
+            server.stand_in("umask 077", &greets).await;
+            let file =
+                write_private_file(&manager, &there(host_id), Purpose::Keys, "key=1\n").await;
+            let file = file.unwrap();
+            assert_eq!(fs::read_to_string(&file.path).unwrap(), "key=1\n");
+            discard_launch_files(&manager, std::slice::from_ref(&file.path)).await;
+            assert!(!Path::new(&file.path).exists());
+        }
     }
 
     #[tokio::test]
