@@ -273,7 +273,7 @@ export function expandRecipe(recipe) {
     } else if (typeof item.pty === "string") {
       push(
         {
-          label: `to the shell ${JSON.stringify(item.pty)}`,
+          label: `to the shell ${JSON.stringify(item.pty.length > 40 ? `${item.pty.slice(0, 40)}...` : item.pty)}`,
           send: item.pty,
           checkBox: "box" in item,
           wait: waitOf(item, { quiet: 150, first: 600, max: 6000 }),

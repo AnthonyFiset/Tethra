@@ -1,27 +1,91 @@
-// The recorder of the replay harness (scripts/replay/capture.py): which tmux a
-// recorded session talks to. The session runs the app's own wrapper, and that
-// names the socket the app uses. No shell is recorded here and no tmux runs:
-// the rig's `tmux` is asked what it would call.
+// The recorder of the replay harness (scripts/replay/capture.py). What runs in
+// the tests is a plain bash in the rig with a few lines in place of the app's
+// hooks, so none needs cargo, tmux or zsh.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
-test("every tmux call of a recorded session goes to the recording's own socket", (t) => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "tethra-replay-tmux-"));
+const RECORDER = path.join("scripts", "replay", "capture.py");
+const NO_PYTHON = spawnSync("python3", ["--version"]).error ? "python3 is not installed, and without it nothing can be recorded" : false;
+
+function scratch(t: TestContext): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "tethra-replay-capture-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** Runs one Python expression that can see the recorder's functions. */
+function python(code: string, ...args: string[]): string {
+  const { status, stdout, stderr } = spawnSync("python3", ["-B", "-c", `import sys; sys.path.insert(0, "scripts/replay"); import capture; ${code}`, ...args], {
+    encoding: "utf8",
+  });
+  assert.equal(status, 0, stderr);
+  return stdout;
+}
+
+interface Sent {
+  send: string;
+  wait?: Record<string, unknown>;
+}
+
+/** Records a bash that runs `rc` and is then sent each step. */
+function record(t: TestContext, rc: string, steps: Sent[]) {
+  const dir = scratch(t);
+  mkdirSync(path.join(dir, "fixture"));
+  const job = path.join(dir, "job.json");
+  const raw = path.join(dir, "raw.json");
+  writeFileSync(
+    job,
+    JSON.stringify({
+      name: "a-test",
+      shell: "bash",
+      via: "direct",
+      cols: 80,
+      rows: 24,
+      fixtureDir: path.join(dir, "fixture"),
+      rigDir: path.join(dir, "rig"),
+      scripts: { bash: rc },
+      startup: { until: "ready", quiet: 50, max: 10000 },
+      steps: steps.map(({ send, wait }, index) => ({ label: `step ${index + 1}`, sent: Buffer.from(send).toString("base64"), wait })),
+    }),
+  );
+  const run = spawnSync("python3", ["-B", RECORDER, job, raw], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
+  assert.equal(run.signal, null, "the recorder was still waiting after 30 s");
+  const outs = () => (JSON.parse(readFileSync(raw, "utf8")) as { outs: string[] }).outs.map((out) => Buffer.from(out, "base64").toString("latin1"));
+  return { status: run.status, stderr: run.stderr, outs };
+}
+
+test("a long paste is recorded whole, with everything the program wrote meanwhile", { skip: NO_PYTHON }, (t) => {
+  // cat gives every byte back while more are on their way to it.
+  const paste = `${"0123456789abcdef".repeat(12500)}END`;
+  const { status, stderr, outs } = record(t, "stty raw -echo; echo ready; exec cat", [{ send: paste, wait: { until: "END", quiet: 50, max: 20000 } }]);
+  assert.equal(status, 0, stderr);
+  assert.ok(outs()[1] === paste, `${paste.length} bytes were sent, ${outs()[1].length} came back`);
+});
+
+test("a recording that cannot go on says why", { skip: NO_PYTHON }, (t) => {
+  const ended = record(t, "echo ready; exit", [{ send: "l", wait: {} }]);
+  assert.equal(ended.status, 1);
+  assert.match(ended.stderr, /^capture: a-test: step 1 \(step 1\): the shell ended and left 1 of 1 bytes\n$/);
+
+  const silent = record(t, "stty raw -echo; echo ready; read -r -n 1; exit", [{ send: "q", wait: { until: "never", max: 5000 } }]);
+  assert.equal(silent.status, 1);
+  assert.match(silent.stderr, /the shell ended before the pattern 'never' appeared; got 0 bytes/);
+
+  const deaf = record(t, "stty raw -echo; echo ready; exec sleep 60", [{ send: "z".repeat(100000), wait: { max: 300 } }]);
+  assert.equal(deaf.status, 1);
+  assert.match(deaf.stderr, /the shell did not take within 300 ms \d+ of 100000 bytes/);
+});
+
+test("every tmux call of a recorded session goes to the recording's own socket", { skip: NO_PYTHON }, (t) => {
+  const dir = scratch(t);
   const real = path.join(dir, "real-tmux");
   writeFileSync(real, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
-
-  const print = "import sys; sys.path.insert(0, 'scripts/replay'); import capture; sys.stdout.write(capture.TMUX_SHIM % (sys.argv[1], 'recording'))";
-  const shim = spawnSync("python3", ["-B", "-c", print, real], { encoding: "utf8" });
-  if (shim.error) return t.skip("python3 is not installed, and without it nothing can be recorded either");
-  assert.equal(shim.status, 0, shim.stderr);
-  mkdirSync(path.join(dir, "bin"));
-  const tmux = path.join(dir, "bin", "tmux");
-  writeFileSync(tmux, shim.stdout, { mode: 0o755 });
+  const tmux = path.join(dir, "tmux");
+  writeFileSync(tmux, python("sys.stdout.write(capture.TMUX_SHIM % (sys.argv[1], 'recording'))", real), { mode: 0o755 });
 
   const called = (...args: string[]) => {
     const { status, stdout, stderr } = spawnSync(tmux, args, { encoding: "utf8" });

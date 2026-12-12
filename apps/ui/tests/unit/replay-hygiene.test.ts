@@ -199,6 +199,8 @@ describe("recipes and expectations", () => {
       ],
     );
     assert.deepEqual(steps.map((step) => Boolean(step.local)), [false, false, false, true, true, false, false]);
+    // A label is a name for the reader of a report, not a second copy of a long paste.
+    assert.equal(expandRecipe([{ pty: "z".repeat(5000) }])[0].label, `to the shell "${"z".repeat(40)}..."`);
     assert.throws(() => expandRecipe([{ dance: true }]), /unknown item/);
   });
 

@@ -51,58 +51,76 @@ def now_ms():
     return time.monotonic() * 1000.0
 
 
-def read_step(fd, wait):
-    """Bytes the shell writes after one send.
+def exchange(fd, data, wait):
+    """Sends `data` and returns the bytes the shell writes after it.
 
     Without `until`: wait up to `first` ms for the first byte (a key may echo
     nothing), then until `quiet` ms pass in silence. With `until` (a regular
     expression over the bytes of this step): read until it matches, then until
-    `quiet` ms of silence. `max` bounds both; a pattern that never shows is an
-    error, because the recording would stop in the middle of a command.
+    `quiet` ms of silence. `pause` holds that count up first. `max` bounds all
+    of it; a pattern that never shows is an error, because the recording would
+    stop in the middle of a command.
+
+    The answer is read while the bytes go out. A shell that echoes a long paste
+    stops reading once nobody takes the echo, and whoever only writes then
+    waits for it for ever.
     """
     quiet = float(wait.get("quiet", 60))
     first = float(wait.get("first", 400))
+    pause = float(wait.get("pause", 0))
     limit = float(wait.get("max", 4000))
     until = wait.get("until")
     pattern = re.compile(until.encode("latin-1")) if until else None
+    left = memoryview(data)
     buf = b""
     start = now_ms()
-    last = start
+    last = start + pause
     matched = pattern is None
-    while True:
+    ended = False
+    while not ended:
         now = now_ms()
-        if now - start >= limit:
+        rest = limit + pause - (now - start)
+        if rest <= 0:
             break
-        if matched:
-            if buf or pattern is not None:
-                if now - last >= quiet:
-                    break
-                timeout = min(quiet - (now - last), limit - (now - start))
-            else:
-                if now - start >= first:
-                    break
-                timeout = min(first - (now - start), limit - (now - start))
-        else:
-            timeout = limit - (now - start)
-        ready, _, _ = select.select([fd], [], [], max(timeout, 0.0) / 1000.0)
-        if not ready:
-            continue
-        try:
-            chunk = os.read(fd, 65536)
-        except OSError as error:
-            if error.errno == errno.EIO:
+        timeout = rest
+        if matched and not left:
+            silence = quiet if buf or pattern is not None else first
+            if now - last >= silence:
                 break
-            raise
-        if not chunk:
-            break
-        buf += chunk
-        last = now_ms()
-        if not matched and pattern.search(buf):
-            matched = True
+            timeout = min(silence - (now - last), rest)
+        ready, free, _ = select.select([fd], [fd] if left else [], [], timeout / 1000.0)
+        try:
+            if free:
+                left = left[os.write(fd, left):]
+                last = max(last, now_ms())
+            if ready:
+                chunk = os.read(fd, 65536)
+                ended = not chunk
+                buf += chunk
+                last = max(last, now_ms())
+                if not matched and pattern.search(buf):
+                    matched = True
+        except BlockingIOError:
+            continue
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            ended = True
+    if left:
+        raise CaptureError(
+            "the shell %s %d of %d bytes"
+            % ("ended and left" if ended else "did not take within %d ms" % limit, len(left), len(data))
+        )
     if not matched:
         raise CaptureError(
-            "the pattern %r did not appear within %d ms; got %d bytes ending %r"
-            % (until, limit, len(buf), buf[-120:])
+            "%s; got %d bytes ending %r"
+            % (
+                "the shell ended before the pattern %r appeared" % until
+                if ended
+                else "the pattern %r did not appear within %d ms" % (until, limit),
+                len(buf),
+                buf[-120:],
+            )
         )
     return buf
 
@@ -461,26 +479,24 @@ def record(job):
             os.execve(argv[0], argv, env)
         finally:
             os._exit(127)
+    os.set_blocking(master, False)
 
     outs = []
     problems = []
     try:
         try:
-            outs.append(read_step(master, job["startup"]))
-            for index, step in enumerate(job["steps"]):
+            outs.append(exchange(master, b"", job["startup"]))
+            # Step 0 is the start of the shell, as in the stored scenario.
+            for index, step in enumerate(job["steps"], 1):
                 data = base64.b64decode(step.get("sent") or "")
-                if data:
-                    os.write(master, data)
                 wait = step.get("wait") or {}
                 if not data and not wait.get("until") and "pause" not in wait:
                     # Nothing was sent and nothing is awaited: the step is a
                     # check point of the replay, the shell is not involved.
                     outs.append(b"")
                     continue
-                if "pause" in wait:
-                    time.sleep(float(wait["pause"]) / 1000.0)
                 try:
-                    outs.append(read_step(master, wait))
+                    outs.append(exchange(master, data, wait))
                 except CaptureError as error:
                     raise CaptureError("step %d (%s): %s" % (index, step.get("label"), error))
         finally:
