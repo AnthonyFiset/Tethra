@@ -47,6 +47,12 @@ const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
 const FRAME_START: &[u8] = b"\x1b[?2026h";
 const DEFAULT_SCROLLBACK: usize = 10_000;
 
+/// How many lines more than it is to keep the history has room for while the
+/// parser takes a step. A history that cannot get longer does not tell how many
+/// have come. The core gets new rows by the thousand, so fewer would take as
+/// much memory.
+const SPARE_HISTORY: usize = 1_000;
+
 /// Visual cursor style matching Tethra's prefs (`block` | `bar` | `underline`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorStylePref {
@@ -353,7 +359,7 @@ struct View {
 /// Complete per-session VT state machine.
 pub struct TerminalEngine {
     term: Term<TethraEventProxy>,
-    /// How many lines the history can hold.
+    /// How many lines the history keeps.
     most_history: usize,
     processor: Processor,
     proxy: TethraEventProxy,
@@ -407,7 +413,7 @@ impl TerminalEngine {
         let proxy = TethraEventProxy::default();
         let most_history = scrollback.clamp(500, 100_000);
         let config = TermConfig {
-            scrolling_history: most_history,
+            scrolling_history: most_history + SPARE_HISTORY,
             // Every OSC 52 request comes through to the event proxy, which
             // holds the policy: a refusal has to be seen to be told.
             osc52: Osc52::CopyPaste,
@@ -561,8 +567,8 @@ impl TerminalEngine {
     /// has no history and hides the other, so the view is put back once the
     /// program has left it.
     ///
-    /// A history that is full does not tell how many lines have come, and the
-    /// view goes where alacritty moves it.
+    /// If more lines have come than the history has room for, nobody knows how
+    /// many, and the view goes where alacritty moves it.
     fn keeping_the_view(&mut self, step: impl FnOnce(&mut Processor, &mut Term<TethraEventProxy>)) {
         let before = if self.in_alt_screen() {
             self.main_view
@@ -578,9 +584,19 @@ impl TerminalEngine {
         // It gets shorter too: a window that grows under the alternate screen
         // takes lines back out of it.
         let stays = (before.offset + history).saturating_sub(before.history);
-        if offset > stays && history < self.most_history {
+        if offset > stays && history < self.most_history + SPARE_HISTORY {
             let back = i32::try_from(offset - stays).unwrap_or(i32::MAX);
             self.term.scroll_display(Scroll::Delta(-back));
+        }
+        self.forget_the_oldest_lines();
+    }
+
+    /// Cuts the history down to what it is to keep.
+    fn forget_the_oldest_lines(&mut self) {
+        let grid = self.term.grid_mut();
+        if grid.history_size() > self.most_history {
+            grid.update_history(self.most_history);
+            grid.update_history(self.most_history + SPARE_HISTORY);
         }
     }
 
@@ -719,6 +735,7 @@ impl TerminalEngine {
             return false;
         }
         self.term.resize(next);
+        self.forget_the_oldest_lines();
         if !self.search_query.is_empty() {
             self.recompute_search();
         }
@@ -2634,46 +2651,58 @@ mod tests {
     /// whatever part of the screen a program scrolls meanwhile.
     #[test]
     fn a_view_that_is_scrolled_up_stays_with_its_text() {
-        for (what, start, again) in [
-            ("lines on the whole screen", "\x1b[8H", "\r\nbody"),
-            ("lines below a header", "\x1b[2;8r\x1b[8H", "\r\nbody"),
-            ("lines deleted in the middle", "", "\x1b[4H\x1b[M"),
-            ("a part of the screen, up", "\x1b[3;6r", "\x1b[2S"),
-            ("a part of the screen, down", "\x1b[3;6r", "\x1b[2T"),
-            (
-                "both, in one frame",
-                "",
-                "\x1b[?2026h\x1b[4H\x1b[M\x1b[8H\r\nbody\x1b[?2026l",
-            ),
-            (
-                "a frame nobody ends",
-                "",
-                "\x1b[?2026h\x1b[4H\x1b[M\x1b[8H\r\nbody",
-            ),
-        ] {
-            let mut engine = TerminalEngine::new(30, 8, 10_000);
-            for i in 0..100 {
-                engine.feed(format!("line {i}\r\n").as_bytes());
-            }
-            engine.feed(start.as_bytes());
-            engine.scroll_display(20);
-            assert_eq!(first_row(&engine), "line 73", "{what}");
-            for times in 1..=200 {
-                engine.feed(again.as_bytes());
-                engine.release_frame();
-                assert_eq!(first_row(&engine), "line 73", "{what}, {times} times");
+        // A history with room, and one that is full: that one gets no longer
+        // when lines go into it.
+        for (most, lines, top) in [(10_000, 100, "line 73"), (500, 700, "line 673")] {
+            for (what, start, again) in [
+                ("lines on the whole screen", "\x1b[8H", "\r\nbody"),
+                ("lines below a header", "\x1b[2;8r\x1b[8H", "\r\nbody"),
+                ("lines deleted in the middle", "", "\x1b[4H\x1b[M"),
+                ("a part of the screen, up", "\x1b[3;6r", "\x1b[2S"),
+                ("a part of the screen, down", "\x1b[3;6r", "\x1b[2T"),
+                (
+                    "both, in one frame",
+                    "",
+                    "\x1b[?2026h\x1b[4H\x1b[M\x1b[8H\r\nbody\x1b[?2026l",
+                ),
+                (
+                    "a frame nobody ends",
+                    "",
+                    "\x1b[?2026h\x1b[4H\x1b[M\x1b[8H\r\nbody",
+                ),
+            ] {
+                let mut engine = TerminalEngine::new(30, 8, most);
+                for i in 0..lines {
+                    engine.feed(format!("line {i}\r\n").as_bytes());
+                }
+                engine.feed(start.as_bytes());
+                engine.scroll_display(20);
+                assert_eq!(first_row(&engine), top, "{what}");
+                for times in 1..=200 {
+                    engine.feed(again.as_bytes());
+                    engine.release_frame();
+                    assert_eq!(first_row(&engine), top, "{what}, {times} times");
+                }
             }
         }
-        // A history that is full gets no longer when lines go into it.
+    }
+
+    /// The room there is for a step is not seen from outside.
+    #[test]
+    fn a_history_keeps_no_more_than_it_is_to() {
         let mut engine = TerminalEngine::new(30, 8, 500);
-        for i in 0..700 {
-            engine.feed(format!("line {i}\r\n").as_bytes());
+        let kept = |engine: &TerminalEngine| engine.snapshot(true, true).history_size;
+        for lines in [400, 400, 5_000] {
+            engine.feed(&b"line\r\n".repeat(lines));
         }
-        engine.scroll_display(20);
-        for _ in 0..200 {
-            engine.feed(b"body\r\n");
-            assert_eq!(first_row(&engine), "line 673");
-        }
+        assert_eq!(kept(&engine), 500);
+        // A window that gets smaller pushes lines up into it.
+        engine.resize(30, 3);
+        assert_eq!(kept(&engine), 500);
+        engine.feed(b"\x1b[?1049h");
+        engine.resize(30, 2);
+        engine.feed(b"\x1b[?1049l");
+        assert_eq!(kept(&engine), 500);
     }
 
     /// The same when the alternate screen hides the view before it could be put
