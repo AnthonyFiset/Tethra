@@ -1279,6 +1279,13 @@ export type NativeClipboardEvent = {
 // endregion: metal
 
 // region: verification
+/**
+ * A command that only an app started by scripts/dev-app.mjs has. Every other
+ * app rejects it.
+ */
+export function devInvoke<T = unknown>(command: string): Promise<T> {
+  return invoke<T>(command);
+}
 // endregion: verification
 
 // region: other
