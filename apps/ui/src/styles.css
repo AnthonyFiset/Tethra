@@ -271,6 +271,12 @@
     user-select: text;
   }
 
+  /* Half the strength of the text, which is the default, is too faint on the
+     light side. */
+  ::placeholder {
+    color: var(--color-fg-subtle);
+  }
+
   :focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;

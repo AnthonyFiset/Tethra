@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { tagHue, tintInk } from "../lib/tagColors";
 import { contrastRatio, mix, parseHex, toHex } from "../terminal/theme/color";
 import type { Hex } from "../terminal/theme/types";
-import { lightTokens, themeTokens } from "./stylesheet";
+import { lightTokens, ruleDeclarations, themeTokens } from "./stylesheet";
 
 const SIDES = { dark: themeTokens(), light: { ...themeTokens(), ...lightTokens() } };
 type Side = keyof typeof SIDES;
@@ -60,6 +60,11 @@ test("every text colour can be read on every surface", () => {
     }),
     [],
   );
+});
+
+test("a placeholder has one of those colours, not the browser's or the framework's half strength", () => {
+  // That is 3.2:1 on the light side.
+  assert.equal(ruleDeclarations("::placeholder")?.color, "var(--color-fg-subtle)");
 });
 
 test("a primary button can be read, also under the pointer", () => {
