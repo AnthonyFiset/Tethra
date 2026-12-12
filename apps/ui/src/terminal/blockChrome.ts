@@ -695,6 +695,18 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   });
   listen(window, "pointerup", letGo, { capture: true });
   listen(window, "pointercancel", letGo, { capture: true });
+  // The overlay stands beside the terminal in the page, not in it: the wheel
+  // over a header would end there, and scrolling would stall whenever one
+  // comes under the pointer.
+  listen(
+    options.root,
+    "wheel",
+    (event) => {
+      const screen = terminal.element?.querySelector(".xterm-screen");
+      if (screen && !screen.dispatchEvent(new WheelEvent(event.type, event))) event.preventDefault();
+    },
+    { passive: false },
+  );
 
   return {
     draw,

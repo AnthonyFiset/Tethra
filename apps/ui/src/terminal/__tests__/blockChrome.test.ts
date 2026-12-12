@@ -38,6 +38,8 @@ async function open(
   t: TestContext,
   recording: string | MarkedRecording = "z24_failed_then_ok",
   options?: MarkedReplayOptions,
+  /** What the terminal is in the page. */
+  element?: unknown,
 ): Promise<Open> {
   const sessionId = `chrome-${++sessions}`;
   const from = typeof recording === "string" ? SHELL_RECORDINGS[recording] : recording;
@@ -47,7 +49,9 @@ async function open(
   const seen = { shown: true };
   const layer = createBlockLayer({
     root: page.host,
-    terminal: replay.terminal,
+    terminal: element
+      ? (Object.create(replay.terminal, { element: { value: element } }) as typeof replay.terminal)
+      : replay.terminal,
     snapshot: () => getBlockChromeSnapshot(sessionId),
     fullScreen: () => sessionFullScreen(sessionId),
     request: () => {
@@ -614,6 +618,40 @@ test("the menu of one block ends when another one opens, and when nothing shows 
   setBlockMenuListener(null);
   assert.deepEqual(ended, ["first", "second"]);
   assert.deepEqual(shown, ["open", "open"]);
+});
+
+test("the wheel over a header, a rail or a button is the terminal's", async (t) => {
+  class Wheel {
+    constructor(
+      readonly type: string,
+      readonly from: { deltaY: number },
+    ) {}
+  }
+  Object.defineProperty(globalThis, "WheelEvent", { value: Wheel, configurable: true });
+  t.after(() => Reflect.deleteProperty(globalThis, "WheelEvent"));
+  const got: [string, number][] = [];
+  let handled = true;
+  const screen = {
+    dispatchEvent(event: Wheel) {
+      got.push([event.type, event.from.deltaY]);
+      return !handled;
+    },
+  };
+  const { page, replay, changed, layer } = await open(t, "z24_failed_then_ok", undefined, {
+    querySelector: (selector: string) => (selector === ".xterm-screen" ? screen : null),
+  });
+  await replay.play();
+  changed();
+  page.fire(page.surface, "pointermove", { clientY: 100 + TOP });
+  layer.draw();
+  for (const selector of [".tethra-block-chrome-group", ".tethra-block-rail", '[data-tool="copyCommand"]']) {
+    const { prevented } = page.fire(page.all(selector)[0], "wheel", { deltaY: -40 });
+    assert.deepEqual(got.splice(0), [["wheel", -40]], selector);
+    assert.equal(prevented, true);
+  }
+  // Nowhere left to scroll to: what is around the terminal may have it.
+  handled = false;
+  assert.equal(page.fire(page.all(".tethra-block-rail")[0], "wheel", { deltaY: -40 }).prevented, false);
 });
 
 test("an agent's session always offers its menu on the live prompt, and says when the agent waits", async (t) => {
