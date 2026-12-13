@@ -1,10 +1,9 @@
 # NEXT — candidate tasks (prioritized)
 
 > **v0.5.1 released 2026-12-08** (native Metal terminal + terminal fixes — see
-> `CHANGELOG.md`, PR #5 pending merge). Owner decisions: blocks UI back ON by
-> default (Metal engine requires blocks OFF to activate on macOS), tmux v4
-> killing older sessions accepted, Mac QA passed. Tag will be created on `main`
-> after PR merge.
+> `CHANGELOG.md`; PR #5, merged and tagged). Owner decisions: blocks UI back ON
+> by default (Metal engine requires blocks OFF to activate on macOS), tmux v4
+> killing older sessions accepted, Mac QA passed.
 >
 > **v0.5.0 shipped 2026-08-31** (visual overhaul — see `CHANGELOG.md`,
 > `ROADMAP.md` rev 8, archived brief `docs/archive/NEXT-v0.5.0.md`).

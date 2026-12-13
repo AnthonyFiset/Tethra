@@ -4,9 +4,9 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 
 **As of:** 2026-12-12  
 **Repo:** https://github.com/AnthonyFiset/Tethra (public)  
-**Branch / commit:** `main` (v0.5.1 pending merge: native Metal terminal + terminal fixes)  
-**Latest tag:** `v0.5.0` (shipped 2026-08-31)  
-**Latest release:** v0.5.1 (2026-12-08) — pending tag after PR #5 merge  
+**Branch / commit:** `main` (v0.5.1: native Metal terminal + terminal fixes, PR #5)  
+**Latest tag:** `v0.5.1` (2026-12-08)  
+**Latest release:** v0.5.1 (2026-12-08)  
 **In work:** branch `claude/terminal-warp-parity`, the terminal overhaul. Not merged, not released.  
 **Current task:** [`NEXT.md`](NEXT.md) — look at that branch on a Mac, then merge it  
 **Status / plan:** [`ROADMAP.md`](ROADMAP.md) — **only** place milestone status lives
@@ -48,7 +48,9 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 > **v0.5.1 terminal engine (Dec 2026 — shipped as PR #5):**
 > - New `crates/terminal-metal`: macOS-only Metal GPU + CoreText + AppKit engine
 >   with alacritty_terminal VT backend, instanced cell/glyph rendering, dynamic
->   glyph atlas, native keyboard/IME/pasteboard. Stubs to no-op on other platforms.
+>   glyph atlas, native keyboard and pasteboard. No input methods: it reads keys
+>   straight from the key events, so Japanese or a dead key does not reach it.
+>   Stubs to no-op on other platforms.
 > - Settings → Terminal → Engine: Auto / Native Metal / xterm.js. **Auto picks Metal
 >   on macOS only when blocks UI is disabled**; with blocks enabled (the default),
 >   Auto uses xterm.js to render the block chrome.
