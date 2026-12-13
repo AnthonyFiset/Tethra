@@ -76,6 +76,27 @@ test("find starts at the last match that is on screen and goes up from there", a
   assert.deepEqual(place(), [11, 0]);
 });
 
+test("a step marks the match it leaves and the one it goes to, and no other anew", async (t) => {
+  const session = await open(t);
+  const { terminal } = session;
+  // Without a page there is nothing to draw a mark on.
+  let made = 0;
+  const there = new Set<number>();
+  terminal.registerDecoration = () => {
+    const mark = ++made;
+    there.add(mark);
+    return { onDispose: () => undefined, onRender: () => undefined, dispose: () => void there.delete(mark) } as never;
+  };
+  await session.feed(`${"-".repeat(60)}\r\n`.repeat(11));
+  const { find, last } = finder(t, session);
+  find.look("-", false);
+  assert.deepEqual([last(), made, there.size], [[659, 660], 660, 660]);
+  find.step("-", false, -1);
+  assert.deepEqual([last(), made, there.size], [[658, 660], 662, 660]);
+  find.clear();
+  assert.equal(there.size, 0);
+});
+
 test("the prompt under a header is not found, and each line of a command is", async (t) => {
   const session = await open(t);
   await session.feed(PROMPT + ran("echo a", "needle\r\n") + ran("for i in a\ndo echo needle\ndone", "x\r\n"));
