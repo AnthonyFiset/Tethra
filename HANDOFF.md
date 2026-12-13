@@ -110,6 +110,21 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 >   stays open after three tries gets a notice, and is tried again with later output if the host never told. `scrollbackRows.ts` writes into xterm.js's own
 >   buffer, so **look at it with every update of xterm.js.** Where tmux threw output away, the shell's marks went
 >   with it: `lostMarks.ts`. The native engine has none of this.
+> - **A program with the other screen** (`terminal/takenScreen.ts`, `pure/givenBack.ts`): tmux never tells its client that
+>   `less` or vim has the alternate screen, and the pages go through the terminal's own rows. Only the host's answer to
+>   `mux_kept_rows` says so (`alternate_on`). Once the program has ended, the rows from before are looked up among what
+>   tmux has kept and put back, with the headers of their commands. A screen that is taken for less than a tenth of a
+>   second is not noticed in time.
+> - **Clear** has to reach tmux, which draws again from its own copy: `muxClear.ts` asks the host first
+>   (`mux_clear`), and the terminal follows. Where nobody answers only the terminal is emptied.
+> - **Scripts beside the terminal** run in the login shell of the account, which can be csh, tcsh or fish. They travel in
+>   `stage0_encode`, and their answer stands behind a mark, because a start-up file may print something first. No
+>   answer means "not known", never "no".
+> - **What a host sends is not trusted.** `sftp.rs` takes only plain names from a listing and stops at 128 levels or a million
+>   entries. `countLimits.ts` cuts the counts that xterm.js would carry out one by one, `links.rs` gives up a host
+>   that does not greet within 30 seconds or lets nobody in within another 60 (the time somebody looks at its key does
+>   not count). Its keepalive must not be shorter than the first of these: before the login russh goes round without a
+>   pause once that clock has run out.
 > - **One client per computer:** what a lost connection leaves behind at the host is ended by the tab that comes back
 >   (`ssh/mux_client.rs`). A host without tmux has no such client, and nobody may be told one.
 > - **The tabs of a window** are noted in `localStorage` (`sessions/workspaceRecord.ts`): order, splits, directories,
