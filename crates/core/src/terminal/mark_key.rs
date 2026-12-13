@@ -134,8 +134,14 @@ pub enum LineOp {
     /// Put this candidate of the last answer on the line. The first is 1.
     Choose(u32),
     /// Delete from `start` up to `end` and put the cursor there, if the line
-    /// has `length` characters. The places are counted in characters.
-    Edit { start: u32, end: u32, length: u32 },
+    /// has `length` characters. The places are counted in characters. From then
+    /// on the shell's line reports carry `number`.
+    Edit {
+        start: u32,
+        end: u32,
+        length: u32,
+        number: u32,
+    },
 }
 
 impl SessionSecret {
@@ -176,8 +182,13 @@ impl SessionSecret {
             LineOp::Choose(number) => {
                 typed.extend_from_slice(format!(";p;{number}").as_bytes());
             }
-            LineOp::Edit { start, end, length } => {
-                typed.extend_from_slice(format!(";e;{start};{end};{length}").as_bytes());
+            LineOp::Edit {
+                start,
+                end,
+                length,
+                number,
+            } => {
+                typed.extend_from_slice(format!(";e;{start};{end};{length};{number}").as_bytes());
             }
         }
         typed.push(0x07);
@@ -390,6 +401,27 @@ mod tests {
             format!("{}\u{e9}{}", &digits[..31], &digits[33..]),
         ] {
             assert!(SessionSecret::from_hex(&bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_is_one_key_with_the_token_and_numbers() {
+        let (digits, secret) = secret();
+        let token = &digits[MarkKey::LEN..];
+        let edit = LineOp::Edit {
+            start: 1,
+            end: 20,
+            length: 300,
+            number: 4_000,
+        };
+        let ops = [
+            (LineOp::Complete, "m"),
+            (LineOp::Choose(7), "p;7"),
+            (edit, "e;1;20;300;4000"),
+        ];
+        for (op, said) in ops {
+            let typed = format!("\x1b[7701~{token};{said}\x07");
+            assert_eq!(secret.line_op(op).as_slice(), typed.as_bytes());
         }
     }
 

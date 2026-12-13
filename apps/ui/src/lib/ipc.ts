@@ -752,16 +752,17 @@ export function completeLine(sessionId: string, choice?: number): Promise<boolea
 /**
  * Has the shell of a session delete from `start` up to `end` and put the cursor
  * there, if the line at its prompt has `length` characters. It says what its
- * line is then, in an event `lineReport`, `L;…`. Places are counted in
- * characters. False: as for `completeLine`.
+ * line is then, in an event `lineReport`, `L;…`, and those carry `number` from
+ * there on. Places are counted in characters. False: as for `completeLine`.
  */
 export function editLine(
   sessionId: string,
   start: number,
   end: number,
   length: number,
+  number: number,
 ): Promise<boolean> {
-  return invoke<boolean>("edit_line", { sessionId, start, end, length });
+  return invoke<boolean>("edit_line", { sessionId, start, end, length, number });
 }
 
 export function resizeTerminal(

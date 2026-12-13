@@ -6,9 +6,11 @@ use std::time::Duration;
 use super::completion::{KEY, SECRET, TOKEN, decoded, op, reports};
 use super::support::{Lab, PATIENCE, Place, Setup, Shell, find, show};
 
-/// A line as it was told: the cursor, whether letters are commands, the text
-/// and what is suggested behind it.
-type Line = (usize, bool, String, String);
+const NUMBER: usize = 271_828;
+
+/// A line as it was told: the cursor, whether letters are commands, the text,
+/// what is suggested behind it, and the number of the last request.
+type Line = (usize, bool, String, String, usize);
 
 fn open(shell: Shell, place: Place, rc: &'static str) -> Option<Lab> {
     let setup = Setup {
@@ -21,11 +23,12 @@ fn open(shell: Shell, place: Place, rc: &'static str) -> Option<Lab> {
 
 fn line(report: &str) -> Option<Line> {
     let fields: Vec<&str> = report.strip_prefix("L;")?.split(';').collect();
-    let [cursor, vi, text, behind] = fields[..] else {
+    let [cursor, vi, text, behind, number] = fields[..] else {
         return None;
     };
     let cursor = cursor.parse().expect("a number");
-    Some((cursor, vi == "1", decoded(text), decoded(behind)))
+    let number = number.parse().expect("a number");
+    Some((cursor, vi == "1", decoded(text), decoded(behind), number))
 }
 
 /// Types `keys` and returns the last line that is told of, once it is `text`.
@@ -62,7 +65,7 @@ fn escape(lab: &mut Lab) -> String {
 }
 
 fn edit(start: usize, end: usize, length: usize) -> Vec<u8> {
-    op(&format!("{TOKEN};e;{start};{end};{length}"))
+    op(&format!("{TOKEN};e;{start};{end};{length};{NUMBER}"))
 }
 
 #[test]
@@ -101,28 +104,29 @@ fn a_part_of_a_told_line_is_deleted_on_demand() {
             continue;
         };
         tells(&mut lab, "a漢c\x16\ndef".as_bytes(), 7, "a漢c\ndef");
-        tells(&mut lab, &edit(1, 5, 7), 1, "aef");
+        assert_eq!(tells(&mut lab, &edit(1, 5, 7), 1, "aef").4, NUMBER);
         // It is answered for a single line too.
         tells(&mut lab, &edit(3, 3, 3), 3, "aef");
         tells(&mut lab, b"\x16\nx", 5, "aef\nx");
         // The cursor alone, and what does not fit the line or is no number.
         tells(&mut lab, &edit(0, 0, 5), 0, "aef\nx");
         for wrong in [
-            "e;0;1;4",
-            "e;3;2;5",
-            "e;0;6;5",
-            "e;0;1",
-            "e;0;1;5;1",
-            "e;;1;5",
-            "e;x;1;5",
-            "e;BUFFER;1;5",
-            "e;0;1;0x5",
-            "e;-1;1;5",
+            "e;0;1;4;1",
+            "e;3;2;5;1",
+            "e;0;6;5;1",
+            "e;0;1;5",
+            "e;0;1;5;1;1",
+            "e;;1;5;1",
+            "e;x;1;5;1",
+            "e;BUFFER;1;5;1",
+            "e;0;1;0x5;1",
+            "e;-1;1;5;1",
+            "e;0;1;5;x",
         ] {
             tells(&mut lab, &op(&format!("{TOKEN};{wrong}")), 0, "aef\nx");
         }
         // Who does not have the token is not heard.
-        let from = lab.type_keys(&op(&format!("{KEY};e;0;1;5")));
+        let from = lab.type_keys(&op(&format!("{KEY};e;0;1;5;1")));
         lab.terminal().listen(Duration::from_millis(300));
         assert!(
             reports(&mut lab, from)

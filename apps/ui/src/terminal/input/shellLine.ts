@@ -39,6 +39,8 @@ export interface ToldLine extends LineAt {
   suggestion: string;
   /** Letters are commands: the line editor is in the command mode of vi. */
   obeys: boolean;
+  /** The number of the last change that the app has asked for, and the shell has read. */
+  number: number;
 }
 
 /** Every session whose shell has said something at its prompt. */
@@ -80,9 +82,13 @@ const UNSEEN = /(?![\u200c\u200d])[\p{Cf}\u2028\u2029]/u;
  */
 export function parseLine(body: string): ToldLine | "unshown" | null {
   if (body === "L;-") return "unshown";
-  const [kind, stands, vi, ...texts] = body.split(";");
-  if (kind !== "L" || texts.length !== 2 || !/^\d{1,9}$/.test(stands)) return null;
-  const [text, suggestion] = texts.map(decoded);
+  const fields = body.split(";");
+  const [kind, stands, vi] = fields;
+  const number = fields[5] ?? "";
+  if (kind !== "L" || fields.length !== 6 || ![stands, number].every((n) => /^\d{1,9}$/.test(n))) {
+    return null;
+  }
+  const [text, suggestion] = fields.slice(3, 5).map(decoded);
   // The shell counts characters, and a string has its units.
   const characters = [...text];
   if (Number(stands) > characters.length) return null;
@@ -92,6 +98,7 @@ export function parseLine(body: string): ToldLine | "unshown" | null {
     caret: characters.slice(0, Number(stands)).join("").length,
     suggestion: CONTROL.test(suggestion) || UNSEEN.test(suggestion) ? "" : suggestion,
     obeys: vi === "1",
+    number: Number(number),
   };
 }
 

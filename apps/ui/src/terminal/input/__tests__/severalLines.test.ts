@@ -28,8 +28,10 @@ class Zsh {
   history: string[] = [];
   private back = 0;
   private column: number | null = null;
-  private due: (string | [number, number, number])[] = [];
+  private due: (string | [number, number, number, number])[] = [];
   private tells = false;
+  private number = 0;
+  private again = false;
   /** Its line can be changed on demand. */
   edits = true;
 
@@ -41,37 +43,41 @@ class Zsh {
     this.due.push(...(bytes.match(/\x1b\[200~.*?\x1b\[201~|\x1b\[.|\x16.|\x1b.|./gsu) ?? []));
   }
 
-  edit(edit: [number, number, number]): boolean {
+  edit(edit: [number, number, number, number]): boolean {
     if (this.edits) this.due.push(edit);
     return this.edits;
   }
 
   get idle(): boolean {
-    return this.due.length === 0;
+    return this.due.length === 0 && !this.again;
   }
 
   /** Reads up to `most` of what has arrived. Returns its report and what it draws. */
   read(most: number): { report: string | null; draws: string } {
-    const read = this.due.splice(0, most);
+    // zsh can draw the line once more without having read a key.
+    const read = this.again ? [] : this.due.splice(0, most);
     for (const one of read) this.press(one);
     const several = /[\n\t]/.test(this.line);
     const body = `L;${this.caret};0;${this.line
       .replaceAll("\\", "\\\\")
       .replaceAll(";", "\\x3b")
       .replaceAll("\n", "\\x0a")
-      .replaceAll("\t", "\\x09")};`;
+      .replaceAll("\t", "\\x09")};;${this.number}`;
     // When it was asked it always answers.
     const asked = read.some((one) => typeof one !== "string");
-    const report = asked || (read.length > 0 && (several || this.tells)) ? body : null;
+    const drawn = read.length > 0 || this.again;
+    const report = asked || (drawn && (several || this.tells)) ? body : null;
+    this.again = asked;
     this.tells = several;
     const front = this.text.slice(0, this.caret).join("");
-    const drawn = `${PROMPT}${front}\x1b7${this.line.slice(front.length)}\x1b8`;
-    return { report, draws: `\r\x1b[2J\x1b[H${drawn.replaceAll("\n", "\r\n")}` };
+    const shows = `${PROMPT}${front}\x1b7${this.line.slice(front.length)}\x1b8`;
+    return { report, draws: `\r\x1b[2J\x1b[H${shows.replaceAll("\n", "\r\n")}` };
   }
 
-  private press(key: string | [number, number, number]): void {
+  private press(key: string | [number, number, number, number]): void {
     if (typeof key !== "string") {
-      const [start, end, length] = key;
+      const [start, end, length, number] = key;
+      this.number = number;
       if (length === this.text.length) {
         this.text.splice(start, end - start);
         this.caret = start;
@@ -303,11 +309,29 @@ test("the end of a line is looked for behind what only the shell knows the outco
   (await box.settle()).has("one\natwo\nthree", 5);
   box.do({ kind: "goTo", end: "end", bytes: null }).type("b");
   (await box.settle()).has("one\natwob\nthree", 9);
+  // A click in between still has its place.
+  box.key(UP).do({ kind: "goTo", end: "start", bytes: null });
+  box.line.moveTo(8);
+  (await box.type("c").settle()).has("one\natwocb\nthree", 9);
+  box.key(BACKSPACE, RIGHT);
+  (await box.settle()).has("one\natwob\nthree", 9);
   box.line.insertText({ start: 9, end: 9 }, "\n1\n2", "shortcut");
   box.do({ kind: "goTo", end: "start", bytes: null }).type("c");
   box.do({ kind: "deleteTo", end: "end", bytes: null });
   (await box.settle()).has("one\natwob\n1\nc\nthree", 13);
   assert.deepEqual(box.gaveUp, []);
+});
+
+test("what the shell tells of keys before a change is no answer to that", async (t) => {
+  const box = await Box.open(t, "one\ntwo");
+  await box.settle();
+  box.line.moveTo(5);
+  await box.hears(1);
+  box.line.moveTo(2);
+  await box.hears(1);
+  box.type("X");
+  box.line.moveTo(1);
+  (await box.type("Y").settle()).has("oYnXe\ntwo", 2);
 });
 
 test("the arrows go through the lines first and then through the history", async (t) => {
@@ -372,7 +396,7 @@ test("a line that the shell does not tell is shown by the shell", async (t) => {
   await box.settle();
   box.line.tells("unshown");
   assert.equal(box.uncovered, true);
-  box.line.tells(parseLine("L;3;0;a\\x0ab;"));
+  box.line.tells(parseLine("L;3;0;a\\x0ab;;0"));
   box.shows("a\nb", 3);
 });
 

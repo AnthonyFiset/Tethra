@@ -60,14 +60,14 @@ test("a box that has gone does not take the answers from the one in its place", 
 
 test("a box is told the line of the shell, also one that comes after it was told", () => {
   const told: unknown[] = [];
-  heard("c", report("L;3;0;a\\x0ab;"));
+  heard("c", report("L;3;0;a\\x0ab;;0"));
   const stop = onLine("c", (line) => told.push(line && line !== "unshown" ? line.text : line));
   assert.deepEqual(told.splice(0), ["a\nb"]);
-  heard("c", report("L;1;0;a;"));
-  heard("c", report("L;x;0;a;"));
+  heard("c", report("L;1;0;a;;0"));
+  heard("c", report("L;x;0;a;;0"));
   heard("c", report("L;-"));
   assert.deepEqual(told.splice(0), ["a", "unshown"], "what cannot be read is not told");
-  heard("c", report("L;3;0;a\\x0ab;"));
+  heard("c", report("L;3;0;a\\x0ab;;0"));
   heard("c", block("outputStart"));
   assert.deepEqual(told.splice(0), ["a\nb", null]);
   stop();

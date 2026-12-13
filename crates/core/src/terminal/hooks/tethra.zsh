@@ -488,7 +488,8 @@ __tethra_op() {
     __tethra_c_answer
   elif [[ "$REPLY" == "$__tethra_op_token;e;"* ]]; then
     __tethra_l_edit "${REPLY#"$__tethra_op_token;e;"}"
-    __tethra_l_report
+    # zsh draws the line next, and tells it, also a single one.
+    __tethra_l_on=1
   fi
   return 0
 }
@@ -1024,19 +1025,20 @@ __tethra_e_keys() {
 # a tab can be read off the terminal. Of several, it cannot be told from there
 # which rows are theirs and which belong to a list that was drawn under them.
 #
-#   7701;L;<cursor>;<vi>;<line>;<behind>   the line, and what a plugin suggests
-#                       behind it. vi=1: letters are commands. Sent each time
-#                       that the line is drawn, also when no key has changed
-#                       it, and once more when it has come to be a single one.
+#   7701;L;<cursor>;<vi>;<line>;<behind>;<number>   the line, and what a plugin
+#                       suggests behind it. vi=1: letters are commands. Sent
+#                       each time that the line is drawn, also when no key has
+#                       changed it, and once more when it has come to be a
+#                       single one. The number is that of the last request.
 #   7701;L;-            it is too long to be sent each time, or it has
 #                       characters that nothing could show
 #
-#   ESC [ 7701 ~ <token>;e;<start>;<end>;<length> BEL
+#   ESC [ 7701 ~ <token>;e;<start>;<end>;<length>;<number> BEL
 #                       delete from start up to end and put the cursor there,
 #                       if the line has this length; l=1 at the prompt: ask me
 #
 # Texts are written as in an answer, and places are counted in characters.
-typeset -gi __tethra_l_able=0 __tethra_l_on=0
+typeset -gi __tethra_l_able=0 __tethra_l_on=0 __tethra_l_number=0
 
 # Before each time that zsh draws the line. Nearly always there is nothing to
 # say, so nothing comes before that is found out, and it is one command: a trap
@@ -1063,6 +1065,7 @@ __tethra_l_report() {
     if __tethra_l_encode "$BUFFER"; then
       body="$CURSOR;$vi;$REPLY;"
       __tethra_l_encode "$behind" && body+=$REPLY
+      body+=";$__tethra_l_number"
     fi
   fi
   __tethra_marks "7701;L;$body$__tethra_k"
@@ -1079,7 +1082,8 @@ __tethra_l_encode() {
 __tethra_l_edit() {
   builtin emulate -L zsh
   local -a at=("${(@s:;:)1}")
-  [[ $1 == <0-999999>\;<0-999999>\;<0-999999> ]] || return 0
+  [[ $1 == <0-999999>\;<0-999999>\;<0-999999>\;<0-999999999> ]] || return 0
+  __tethra_l_number=$at[4]
   (( at[3] == ${#BUFFER} && at[1] <= at[2] && at[2] <= at[3] )) || return 0
   (( at[1] < at[2] )) && BUFFER=${BUFFER[1,at[1]]}${BUFFER[at[2]+1,-1]}
   CURSOR=$at[1]

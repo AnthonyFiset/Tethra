@@ -416,11 +416,11 @@ export function PromptPanel({
         return among ? false : completeLine(sessionId, choice);
       },
       can: () => shellCan(sessionId),
-      edit: async (start, end, length) => {
+      edit: async (start, end, length, number) => {
         const handed = handedRef.current;
         await handed.arrived();
         const among = pasteBusy(sessionId) && !handed.holdsPaste;
-        return among ? false : editLine(sessionId, start, end, length);
+        return among ? false : editLine(sessionId, start, end, length, number);
       },
       escapeHangs: () => getInputLane(sessionId)?.escapeHangs() != null,
       escapeTaken: () => getInputLane(sessionId)?.escapeTaken(),

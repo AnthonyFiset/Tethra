@@ -224,7 +224,8 @@ pub(crate) async fn complete_line(
 
 /// Has the shell of a session delete a part of the line at its prompt and put
 /// the cursor there: from `start` up to `end`, in characters, if the line has
-/// `length` of them. The shell says in a line report what its line is then.
+/// `length` of them. The shell says in a line report what its line is then, and
+/// the reports carry `number` from there on.
 ///
 /// False: as for [`complete_line`].
 #[tauri::command]
@@ -234,9 +235,16 @@ pub(crate) async fn edit_line(
     start: u32,
     end: u32,
     length: u32,
+    number: u32,
 ) -> Result<bool, String> {
     let session = parse_uuid(&session_id, "session")?;
-    type_op(&state, session, LineOp::Edit { start, end, length }).await
+    let edit = LineOp::Edit {
+        start,
+        end,
+        length,
+        number,
+    };
+    type_op(&state, session, edit).await
 }
 
 async fn type_op(state: &AppState, session: Uuid, op: LineOp) -> Result<bool, String> {
@@ -336,6 +344,7 @@ mod tests {
             start: 0,
             end: 1,
             length: 5,
+            number: 1,
         };
         for (events, asked) in [
             ("A edits B", true),

@@ -18,22 +18,22 @@ test("what a line editor can do is what it says, and no more", () => {
 });
 
 test("a line is told with its ends and its cursor", () => {
-  const line = parseLine("L;3;1;\\x09漢👍\\x0aa\\x3b\\\\x0a; -l");
-  assert.deepEqual(line, { text: "\t漢👍\na;\\x0a", caret: 4, suggestion: " -l", obeys: true });
+  const line = parseLine("L;3;1;\\x09漢👍\\x0aa\\x3b\\\\x0a; -l;7");
+  assert.deepEqual(line, { text: "\t漢👍\na;\\x0a", caret: 4, suggestion: " -l", obeys: true, number: 7 });
   assert.equal(charactersIn("\t漢👍\na", 4), 3);
   assert.equal(charactersIn("a👩‍👧"), 4, "as the shell counts");
 });
 
 test("what cannot be read is no line, and what nobody could see is not shown", () => {
-  for (const body of ["L;", "L;1;0;a", "L;2;0;a;", "L;-1;0;a;", "L;1;0;a;b;c", "C;1;0;a;"]) {
+  for (const body of ["L;", "L;1;0;a", "L;1;0;a;", "L;2;0;a;;0", "L;-1;0;a;;0", "L;1;0;a;b;c", "C;1;0;a;;0"]) {
     assert.equal(parseLine(body), null, body);
   }
   for (const text of ["a\\x1b[31m", "a\\x0d", "a\u202eb", "a\u2028b", "a\u200bb"]) {
-    assert.equal(parseLine(`L;0;0;${text};`), "unshown", JSON.stringify(text));
+    assert.equal(parseLine(`L;0;0;${text};;0`), "unshown", JSON.stringify(text));
   }
   assert.equal(parseLine("L;-"), "unshown");
   // Two people in one picture, and the same in what is suggested.
-  assert.notEqual(parseLine("L;0;0;👩‍👧;"), "unshown");
-  const line = parseLine("L;1;0;a;b\\x1b");
+  assert.notEqual(parseLine("L;0;0;👩‍👧;;0"), "unshown");
+  const line = parseLine("L;1;0;a;b\\x1b;0");
   assert.ok(line && line !== "unshown" && line.suggestion === "");
 });

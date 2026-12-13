@@ -100,6 +100,8 @@ const LOST_MS = 150;
 const SEARCHED_MS = 2000;
 /** How long a change waits for the terminal to show what it is about. */
 const PATIENCE_MS = 3000;
+/** How long the shell may still tell of what its line was before the last keys. */
+const PASSING_MS = 500;
 /** How long a key that changes nothing is taken to be on its way. */
 const ANSWER_MS = 1000;
 /**
@@ -162,7 +164,7 @@ export interface LineHost {
    * its line has `length` characters. False when it cannot be asked now: then
    * it got nothing.
    */
-  edit(start: number, end: number, length: number): Promise<boolean>;
+  edit(start: number, end: number, length: number, number: number): Promise<boolean>;
   /** The Escape key was sent last, and what comes next may be taken for a part of it. */
   escapeHangs(): boolean;
   /** It has been read by something that is gone. */
@@ -228,9 +230,9 @@ interface Change extends LineEdit {
   loose: boolean;
   /**
    * The shell is asked to make it: the question is on its way, or it has gone
-   * when this many lines had been told. "keys": it cannot be asked.
+   * with this number. "keys": it cannot be asked.
    */
-  asked: "leaving" | "keys" | { told: number } | null;
+  asked: "leaving" | "keys" | { number: number } | null;
   settle(made: boolean): void;
 }
 
@@ -339,7 +341,9 @@ export class SessionLine {
   /** It is one of these, and the shell does not say which. */
   private unshown = false;
   /** How often it has told one, and whether the last of them has been taken over. */
-  private tellings = 0;
+  private numberTold = -1;
+  /** Of the last change that the shell was asked for. */
+  private number: number;
   private fresh = false;
   /** The line has become this single one, and the terminal has yet to show it. */
   private leaves: { line: ToldLine; since: number } | null = null;
@@ -365,6 +369,8 @@ export class SessionLine {
     private readonly now: () => number = Date.now,
   ) {
     this.line = new PromptLine(now);
+    // Not one that the shell has had before the page was loaded again.
+    this.number = now() % 1_000_000;
   }
 
   dispose(): void {
@@ -652,7 +658,7 @@ export class SessionLine {
       this.untold();
       return;
     }
-    this.tellings += 1;
+    this.numberTold = line === "unshown" ? this.number : line.number;
     const before = this.told;
     this.untold();
     if (line === "unshown") this.unshown = true;
@@ -793,21 +799,37 @@ export class SessionLine {
     });
   }
 
-  /** The line once all that waits is done, as far as that can be told. */
-  private get ahead(): { at: LineAt; certain: boolean } {
+  /**
+   * The line once all that waits is done, as far as that can be told. `still`:
+   * where it cannot, only the cursor has moved, and the text is the same unless
+   * a key goes to the history.
+   */
+  private get ahead(): { at: LineAt; certain: boolean; still: boolean } {
     let at = this.line.shown;
+    let lost = false;
     for (const held of this.waiting) {
-      if (held.kind !== "change" && held.kind !== "action") return { at, certain: false };
-      const next = held.kind === "change" ? held.goal : outcomeOf(held.action, at, this.line.senses);
-      if (!next) return { at, certain: false };
-      at = next;
+      if (held.kind === "change") {
+        at = held.goal;
+        lost = false;
+        continue;
+      }
+      const key = held.kind === "action" ? held.action : null;
+      const next = key && !lost ? outcomeOf(key, at, this.line.senses) : null;
+      const bytes = key?.kind === "send" ? key.bytes : "";
+      const moves = held.kind === "edge" && held.action.kind === "goTo";
+      if (next) at = next;
+      else if (moves || MOVES.test(bytes) || CLIMBS.has(bytes)) lost = true;
+      else return { at, certain: false, still: false };
     }
-    return { at, certain: this.waiting.length > 0 || this.line.reachable };
+    const certain = !lost && (this.waiting.length > 0 || this.line.reachable);
+    return { at, certain, still: true };
   }
 
   private change(edit: LineEdit, settle: (made: boolean) => void = () => undefined): boolean {
-    const { at, certain } = this.ahead;
-    if (!certain || edit.start > edit.end || edit.end > at.text.length) return false;
+    const { at, certain, still } = this.ahead;
+    // A line that the shell tells is looked at again before it is changed.
+    if (!(certain || (still && this.told !== null && this.line.reachable))) return false;
+    if (edit.start > edit.end || edit.end > at.text.length) return false;
     if (!this.reaches(edit, at)) return false;
     this.waiting.push(this.changeOf(edit, at, settle));
     this.advance();
@@ -1078,26 +1100,28 @@ export class SessionLine {
     const at = line.shown;
     if (asked === "leaving") return null;
     if (asked && typeof asked === "object") {
-      if (this.tellings === asked.told) return patient ? null : false;
+      // What it was asked to do is behind the keys of which it may still tell.
+      if (this.numberTold !== asked.number) return patient ? null : false;
       const rest = edited(change.from, { start, end, text: "" });
       if (at.text !== rest || at.caret !== start) return start === end && change.text === "";
     } else {
       if (!line.reachable) return false;
       if (!line.settled) return patient ? null : false;
-      if (at.text !== change.from) return false;
+      // It may be one that the line has been meanwhile.
+      if (at.text !== change.from) return this.now() - change.since < PASSING_MS ? null : false;
       if (start < end || at.caret !== start) {
         change.asked = "leaving";
         this.sends();
         const places = [start, end, at.text.length].map((to) => charactersIn(at.text, to));
-        const { tellings: told } = this;
+        const number = (this.number += 1);
         const gone = (went: boolean) => {
           // Where it cannot be asked, there are the keys.
-          change.asked = went ? { told } : "keys";
+          change.asked = went ? { number } : "keys";
           change.since = this.now();
           this.advance();
           this.show();
         };
-        host.edit(places[0], places[1], places[2]).then(gone, () => gone(false));
+        host.edit(places[0], places[1], places[2], number).then(gone, () => gone(false));
         return null;
       }
     }
