@@ -2546,15 +2546,28 @@ tethra-pane|end
         /// A report can say the pane is running while the name is still the
         /// shell's, for the moment its own prompt command takes.
         fn wait_for_command(&self, login_shell: &Path, name: &str, command: &str) -> PaneReport {
+            self.wait_named(login_shell, name, PaneState::Running, command)
+        }
+
+        /// As [`Self::wait_for`], until the pane is in `state` and the
+        /// foreground program has this name. A report can name the shell for
+        /// the moment its own prompt command takes.
+        fn wait_named(
+            &self,
+            login_shell: &Path,
+            name: &str,
+            state: PaneState,
+            command: &str,
+        ) -> PaneReport {
             let started = Instant::now();
             loop {
                 let report = self.ask_with(login_shell, name);
-                if report.state == PaneState::Running && report.command == command {
+                if report.state == state && report.command == command {
                     return report;
                 }
                 assert!(
                     started.elapsed() < WAIT,
-                    "the pane never ran {command}: {report:?}\n{}",
+                    "the pane never ran {command} as {state:?}: {report:?}\n{}",
                     self.screen(name)
                 );
                 std::thread::sleep(Duration::from_millis(20));
@@ -2625,7 +2638,9 @@ tethra-pane|end
             lab.type_text(&name, "sleep 30");
             lab.press(&name, "Enter");
             for login in login_shells() {
-                let running = lab.wait_for(&login, &name, PaneState::Running);
+                // Running can still name the shell while its prompt command
+                // goes. The foreground program is sleep once that is over.
+                let running = lab.wait_for_command(&login, &name, "sleep");
                 assert_eq!(running.command, "sleep", "{}", login.display());
             }
             lab.press(&name, "C-c");
@@ -2635,7 +2650,7 @@ tethra-pane|end
             lab.type_text(&name, r"printf '\033[?1049h'; sleep 30");
             lab.press(&name, "Enter");
             for login in login_shells() {
-                let tui = lab.wait_for(&login, &name, PaneState::Tui);
+                let tui = lab.wait_named(&login, &name, PaneState::Tui, "sleep");
                 assert_eq!(tui.command, "sleep", "{}", login.display());
             }
         }
