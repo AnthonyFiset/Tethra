@@ -99,7 +99,8 @@ export function PrefRow({
             className={cn(
               "mt-0.5 text-left text-micro",
               onReset && !atDefault
-                ? "cursor-pointer text-accent hover:underline"
+                ? // Can be hit down to the edge of the row, and not in the text above.
+                  "relative cursor-pointer text-accent after:absolute after:inset-x-0 after:-top-0.5 after:-bottom-3 hover:underline"
                 : "cursor-default text-fg-subtle",
             )}
           >
@@ -153,7 +154,7 @@ export function ToggleRow({
         aria-checked={checked}
         onClick={() => onChange(!checked)}
         className={cn(
-          "relative h-6 w-10 cursor-pointer rounded-full border transition-colors",
+          "relative h-6 w-10 cursor-pointer rounded-full border transition-colors after:absolute after:-inset-[3px]",
           checked
             ? "border-accent bg-accent hover:border-accent-hover hover:bg-accent-hover active:bg-accent"
             : "border-line-strong bg-active hover:border-fg-subtle",

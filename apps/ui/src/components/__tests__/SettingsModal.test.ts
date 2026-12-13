@@ -359,6 +359,24 @@ test("the section that is open is the current one of the list", async () => {
   }
 });
 
+test("what is drawn smaller than 28 px can be hit on 28 px", async () => {
+  setPref("fontSize", 18);
+  setPref("contrast", "all");
+  try {
+    for (const section of ["appearance", "terminal"] as const) {
+      const html = (await render(section)) as string;
+      const small = (html.match(/<button[^>]*>/g) ?? []).filter(
+        (tag) => /[" ](?:size-[3-6]|h-[3-6]|text-micro)[" ]/.test(tag) && !/ disabled=""|aria-disabled="true"/.test(tag),
+      );
+      assert.ok(small.length > 0, section);
+      assert.deepEqual(small.filter((tag) => !/ after:absolute /.test(tag)), [], section);
+    }
+  } finally {
+    resetPref("fontSize");
+    resetPref("contrast");
+  }
+});
+
 test("a stored theme that does not exist shows as the one that is used for it", async () => {
   setPref("terminalTheme", "no-such-theme");
   try {
