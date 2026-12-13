@@ -6,7 +6,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import type { PaneStateDto } from "../../lib/ipc";
-import { mockSetPaneState } from "../../lib/ipc.mock";
+import { mockSetPaneState, muxPaneState } from "../../lib/ipc.mock";
 import { ANSWER_LIMIT_MS, askForPromptEnd, isAsked, noteAnswer, type Size } from "../blockAsk";
 import { deliverBlockEvent, type BlockEvent } from "../blockEvents";
 import {
@@ -16,6 +16,7 @@ import {
   seedPromptState,
   shellWasLeft,
 } from "../blocks";
+import { endLostCommand } from "../lostMarks";
 import { outputs, replacedRows } from "./blockInspect";
 import { RECORDING_KEY as K } from "./blockRecordingsShell";
 import { openMarkedReplay, type MarkedReplay } from "./blockReplay";
@@ -163,6 +164,41 @@ for (const [what, drawn] of [
     assert.deepEqual(outputs(replay.sessionId), ["half of it"]);
   });
 }
+
+test("a command that ended while the connection was gone keeps its header when the shell is asked", async (t) => {
+  const recording = { shell: "zsh" as const, cols: 80, rows: 12, key: K, steps: [] };
+  const replay = await openMarkedReplay(recording, `found-${++sessions}`, { key: K });
+  t.after(() => replay.close());
+  const { sessionId } = replay;
+  const prompt = `${mark("A;v=2;sh=zsh")}> ${mark("B")}`;
+  const numbers = Array.from({ length: 20 }, (_, n) => `number ${n + 1}`);
+  await replay.feed(`${prompt}seq 20\r\n${ran("seq 20")}${numbers.join("\r\n")}\r\n${mark("D;0")}${prompt}`);
+  await replay.feed(`sleep 9; echo late\r\n${ran("sleep 9; echo late")}`);
+
+  // The connection is back, and the prompt of now is on the screen of tmux.
+  const screen = [...numbers.slice(-9), "> sleep 9; echo late", "late", "> "];
+  const place = (rows: number): string => `\x1b[1;1H\x1b[1;${rows}r\x1b[${rows};3H`;
+  const drawing = (rows: string[]): string =>
+    `\x1b[?25l\x1b[H${rows.map((row) => `${row}\x1b[K`).join("\r\n")}\x1b[?12l\x1b[?25h`;
+  const pane = { ...PANE, size: [80, 12], cursor: [2, 11] } as unknown as PaneStateDto;
+  mockSetPaneState(sessionId, pane);
+  t.after(() => mockSetPaneState(sessionId, null));
+  await replay.feed(`\x1b[12;1f\n\x1b[1;1f${place(12)}${drawing(screen)}`);
+  await endLostCommand(sessionId, () => true, muxPaneState);
+  seedPromptState(sessionId, { state: "prompt" });
+  await replay.feed("");
+  assert.equal(isAsked(sessionId), true);
+  // One row less, the answer of the shell, and one row more again. tmux sends the
+  // cursor to its place first, and the last row has the prompt of before there.
+  for (const rows of [11, 12]) {
+    await replay.feed(place(rows));
+    await replay.feed(drawing(screen.slice(-rows)));
+    await replay.feed(`\r\x1b[K> ${mark("B")}`);
+  }
+  assert.deepEqual(outputs(sessionId), [numbers.join("\n"), "late"]);
+  const row = screen.length - 3 + replay.terminal.buffer.normal.baseY;
+  assert.deepEqual(replacedRows(sessionId).slice(-2), [["header", row, row], ["live", row + 2, row + 2]]);
+});
 
 test("a new prompt of an old hook is not taken for the one that is asked for", async (t) => {
   for (const before of ["", "no line end"]) {

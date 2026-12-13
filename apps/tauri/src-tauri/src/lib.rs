@@ -1801,6 +1801,7 @@ pub fn run() {
             mux::list_mux_sessions,
             mux::end_idle_mux_session,
             session_cmds::mux_kept_rows,
+            session_cmds::mux_clear,
             fonts::list_fixed_width_fonts,
             dropped_files::read_dropped_file,
             open_file::file_editors,

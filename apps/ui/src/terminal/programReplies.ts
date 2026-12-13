@@ -1,9 +1,9 @@
 /**
  * Answers what programs ask about the terminal itself: what it is (DA1, DA2,
- * XTVERSION), its colours (OSC 4, 10, 11 and 12), and whether they are light
- * or dark (`CSI ? 996 n`, and mode 2031, which is told of a change). Editors
- * and agents choose their colours by it; some wait for the answer before they
- * draw anything.
+ * XTVERSION), its colours (OSC 4, 10, 11 and 12), whether they are light or
+ * dark (`CSI ? 996 n`, and mode 2031, which is told of a change), and where the
+ * cursor is (`CSI 6 n`). Editors and agents choose their colours by it; some
+ * wait for the answer before they draw anything.
  *
  * An answer is fixed or comes from the theme, never from what a program has
  * said: not even the colours a program has set are told to the next one.
@@ -236,6 +236,18 @@ export function installProgramReplies(ctx: FeatureContext): void {
   ctx.onDispose(parser.registerOscHandler(10, askedFrom(10)));
   ctx.onDispose(parser.registerOscHandler(11, askedFrom(11)));
   ctx.onDispose(parser.registerOscHandler(12, askedFrom(12)));
+  // Where the cursor is. At a prompt the shell's line editor can ask, and xterm
+  // tells it at once. So it does for `CSI 5 n` anywhere: shell functions have
+  // text put at the next prompt by its answer.
+  const cursorPlace = (prefix: string) => ([what]: (number | number[])[]): boolean => {
+    if (what !== 6 || atPrompt()) return false;
+    const { cursorX, cursorY } = terminal.buffer.active;
+    // tmux tells its programs itself.
+    if (!tmux || !drawnByTmux()) hold(`${ESC}[${prefix}${cursorY + 1};${cursorX + 1}R`);
+    return true;
+  };
+  ctx.onDispose(parser.registerCsiHandler({ final: "n" }, cursorPlace("")));
+  ctx.onDispose(parser.registerCsiHandler({ prefix: "?", final: "n" }, cursorPlace("?")));
   const holdSetting = (data: string): void => answer(data);
   holders.set(sessionId, holdSetting);
   ctx.onDispose({

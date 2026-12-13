@@ -1203,11 +1203,16 @@ export function setDockBadge(_count: number): Promise<void> {
 
 export async function focusMainWindow(): Promise<void> {}
 
-export async function sendAgentNotification(_options: {
+/** Mock only: what the desktop was told, newest last. */
+export const sentNotifications: { title: string; body: string }[] = [];
+
+export async function sendAgentNotification(options: {
   title: string;
   body: string;
   runningSessionId: string;
-}): Promise<void> {}
+}): Promise<void> {
+  sentNotifications.push({ title: options.title, body: options.body });
+}
 
 export async function onAgentNotificationAction(
   handler: (runningSessionId: string) => void,
@@ -2318,6 +2323,20 @@ export async function muxKeptRows(
   keptRowsAsked.push({ sessionId, muxSession, rows });
   await new Promise((resolve) => setTimeout(resolve, 5));
   return keptRows?.(sessionId, rows) ?? null;
+}
+
+let clearMux: ((sessionId: string, keep: number) => boolean) | undefined;
+
+/** No tmux is behind a mock session, unless a test plays it. */
+export async function muxClear(sessionId: string, _muxSession: string, keep: number): Promise<boolean> {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  if (!clearMux) throw new Error("the host has not cleared the session");
+  return clearMux(sessionId, keep);
+}
+
+/** Mock only: what `muxClear` does from here on. */
+export function mockMuxClear(does: typeof clearMux): void {
+  clearMux = does;
 }
 
 /** Mock only: answers for `muxKeptRows`. Returns the questions from here on. */

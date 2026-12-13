@@ -6,16 +6,20 @@ import {
   getNotifyFailed,
   getNotifyWaiting,
 } from "./prefs";
+import { programMessage } from "../terminal/pure/displaySafe";
 import type { AgentAttentionState } from "./generated/AgentAttentionState";
 
 export async function maybeNotifyAttention(options: {
   state: AgentAttentionState;
   title: string;
   body?: string;
+  /** What the program said. It chooses its words, and the notification has
+   * Tethra's name over it. */
+  message?: string;
   /** Passed back via notification extra for click-to-reattach. */
   runningSessionId: string;
 }): Promise<void> {
-  const { state, title, body, runningSessionId } = options;
+  const { state, title, body, message = "", runningSessionId } = options;
   if (state === "waiting" && !getNotifyWaiting()) return;
   if (state === "done" && !getNotifyDone()) return;
   if (state === "failed" && !getNotifyFailed()) return;
@@ -31,7 +35,7 @@ export async function maybeNotifyAttention(options: {
   try {
     await sendAgentNotification({
       title: `Tethra · ${title}`,
-      body: body ?? `Session ${label}`,
+      body: body ?? (programMessage(message) || `Session ${label}`),
       runningSessionId,
     });
   } catch {

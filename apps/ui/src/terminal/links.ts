@@ -56,6 +56,8 @@ export interface TerminalLink {
 export interface HoveredLink extends TerminalLink {
   /** What may be done with it. */
   verdict: LinkVerdict | FileTarget;
+  /** The host of an address that stands in its text, where it is another one. */
+  shownHost?: string;
 }
 
 interface Port {
@@ -72,12 +74,14 @@ export function getHoveredLink(sessionId: string): HoveredLink | undefined {
 
 // ------------------------------------------------------------ the question
 
-/** A link that signs in and waits for the user's yes. The object never changes. */
+/** A link that signs in, or that leads to another host than its text says, and
+ * waits for the user's yes. The object never changes. */
 export interface LinkQuestion {
   /** A new number for every question. */
   id: number;
   sessionId: string;
   target: WebTarget;
+  shownHost?: string;
 }
 
 const waiting = new Map<string, { question: LinkQuestion; resolve(go: boolean): void }>();
@@ -116,10 +120,10 @@ export function answerLinkQuestion(sessionId: string, id: number, go: boolean): 
   entry.resolve(go);
 }
 
-function ask(sessionId: string, target: WebTarget): Promise<boolean> {
+function ask(sessionId: string, target: WebTarget, shownHost?: string): Promise<boolean> {
   cancelLinkQuestion(sessionId); // the user has gone on to another link
   return new Promise((resolve) => {
-    const question = Object.freeze({ id: ++lastQuestionId, sessionId, target });
+    const question = Object.freeze({ id: ++lastQuestionId, sessionId, target, shownHost });
     waiting.set(sessionId, { question, resolve });
     changed();
   });
@@ -149,8 +153,8 @@ export function copyLinkAddress(link: HoveredLink, sessionId: string): Promise<v
   return copyAddress(sessionId, verdict.kind === "open" ? verdict.url : verdict.text);
 }
 
-async function openWeb(sessionId: string, target: WebTarget): Promise<void> {
-  if (signsIn(target) && !(await ask(sessionId, target))) return;
+async function openWeb(sessionId: string, target: WebTarget, shownHost?: string): Promise<void> {
+  if ((signsIn(target) || shownHost) && !(await ask(sessionId, target, shownHost))) return;
   try {
     await openExternal(target.url);
   } catch {
@@ -183,6 +187,8 @@ export interface LinkRequest {
    * only when the user has chosen that in Settings.
    */
   modifier?: boolean;
+  /** Its text is an address of this host, and the link leads to another one. */
+  shownHost?: string;
 }
 
 /**
@@ -192,18 +198,25 @@ export interface LinkRequest {
  */
 export function openTerminalLink(
   target: string,
-  { sessionId, modifier = true }: LinkRequest,
+  { sessionId, modifier = true, shownHost }: LinkRequest,
 ): void {
   if (!modifier && getPref("linkOpen") !== "click") return;
   const verdict = classifyTarget(target);
-  if (verdict.kind === "open") void openWeb(sessionId, verdict);
+  if (verdict.kind === "open") void openWeb(sessionId, verdict, shownHost);
   else void copyInstead(sessionId, verdict);
 }
 
 /** Follow a link that was asked for: with the click, the key or the line of a menu that does so. */
-function follow({ source, target, verdict }: HoveredLink, sessionId: string): void {
+function follow({ source, target, verdict, shownHost }: HoveredLink, sessionId: string): void {
   if (verdict.kind === "file") void openFileTarget(sessionId, verdict);
-  else openTerminalLink(target, { sessionId, source });
+  else openTerminalLink(target, { sessionId, source, shownHost });
+}
+
+/** An address that the output has on those cells. */
+function addressOn(terminal: Terminal, source: LinkSource, target: string, range: CellRange): HoveredLink {
+  const verdict = classifyTarget(target);
+  const shownHost = verdict.kind === "open" ? otherHostShown(terminal, range, verdict.host) : undefined;
+  return { source, target, verdict, shownHost };
 }
 
 /** What a menu offers for a link. */
@@ -264,7 +277,7 @@ function linksOnLine(terminal: Terminal, y: number): PlacedLink[] {
   )._core;
   const found: PlacedLink[] = [];
   const add = (source: LinkSource, target: string, range: CellRange): void => {
-    found.push({ link: { source, target, verdict: classifyTarget(target) }, range });
+    found.push({ link: addressOn(terminal, source, target, range), range });
   };
   for (const provider of core?._linkProviderService?.linkProviders?.slice(0, 1) ?? []) {
     provider.provideLinks(y, (links) => {
@@ -279,14 +292,10 @@ function linksOnLine(terminal: Terminal, y: number): PlacedLink[] {
 }
 
 /** What is said about a link: in the tooltip, and above the menu that a key opens. */
-function tellOf(terminal: Terminal, { link, range }: PlacedLink, gesture: string): TooltipLine[] {
-  const { verdict } = link;
+function tellOf({ link }: PlacedLink, gesture: string): TooltipLine[] {
+  const { verdict, shownHost } = link;
   if (verdict.kind === "file") return fileTooltipLines(verdict.shown, `${gesture} ${fileHint(verdict)}`);
-  return linkTooltipLines({
-    verdict,
-    shownHost: verdict.kind === "open" ? otherHostShown(terminal, range, verdict.host) : undefined,
-    gesture,
-  });
+  return linkTooltipLines({ verdict, shownHost, gesture });
 }
 
 /** The column where the search for a link begins, and the lines on the screen, the nearest first. */
@@ -321,7 +330,7 @@ function nearby(terminal: Terminal, placed: PlacedLink): NearbyLink {
   const firstRow = range.start.y - 1 - terminal.buffer.active.viewportY;
   return {
     link,
-    about: tellOf(terminal, placed, "").filter(({ kind }) => kind !== "hint"),
+    about: tellOf(placed, "").filter(({ kind }) => kind !== "hint"),
     row: Math.max(0, firstRow),
     column: firstRow < 0 ? 0 : range.start.x - 1,
   };
@@ -482,7 +491,7 @@ export function installLinks(ctx: FeatureContext): void {
     const row = Math.min(terminal.rows - 1, Math.max(0, Math.floor((at.y - box.top) / rowHeight)));
     const column = viewportY + row + 1 === range.start.y ? range.start.x - 1 : 0;
     const withKey = detectChromeStyle() === "mac" ? "⌘ click" : "Ctrl+click";
-    const lines = tellOf(terminal, on, link.source !== "file" && plainClickOpens() ? "Click" : withKey);
+    const lines = tellOf(on, link.source !== "file" && plainClickOpens() ? "Click" : withKey);
     tooltip.show(element, lines, {
       top: box.top + row * rowHeight,
       bottom: box.top + (row + 1) * rowHeight,
@@ -602,14 +611,9 @@ export function installLinks(ctx: FeatureContext): void {
     if (!plainClickOpens()) return;
     // A click that ends a selection, or one made by dragging, is no request.
     if (hover?.hadSelection || terminal.hasSelection()) return;
-    openTerminalLink(link.target, { sessionId, source: link.source, modifier: false });
+    const shownHost = hover?.link.target === link.target ? hover.link.shownHost : undefined;
+    openTerminalLink(link.target, { sessionId, source: link.source, modifier: false, shownHost });
   };
-
-  const address = (source: LinkSource, target: string): HoveredLink => ({
-    source,
-    target,
-    verdict: classifyTarget(target),
-  });
 
   ctx.onDispose(
     terminal.registerLinkProvider({
@@ -617,7 +621,7 @@ export function installLinks(ctx: FeatureContext): void {
         callback(
           provideLinksFor(terminal, y, {
             activate: (event, target) => clicked(event, { source: "detected", target }),
-            hover: (event, target, { range }) => enter(event, address("detected", target), range),
+            hover: (event, target, { range }) => enter(event, addressOn(terminal, "detected", target, range), range),
             leave,
           }),
         ),
@@ -675,7 +679,7 @@ export function installLinks(ctx: FeatureContext): void {
     // xterm would keep quiet about the others, and they are copied.
     allowNonHttpProtocols: true,
     activate: (event, target) => clicked(event, { source: "osc8", target }),
-    hover: (event, target, range) => enter(event, address("osc8", target), range),
+    hover: (event, target, range) => enter(event, addressOn(terminal, "osc8", target, range), range),
     leave,
   };
   ctx.onDispose({

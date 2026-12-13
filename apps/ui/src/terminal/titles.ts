@@ -17,6 +17,7 @@
  */
 
 import { useCallback, useSyncExternalStore } from "react";
+import { isLaunchLine } from "../projects/launch";
 import { paneBusy } from "./blocks";
 import type { FeatureContext } from "./features";
 import { onPromptEvent } from "./promptState";
@@ -87,7 +88,8 @@ export function installTitles(ctx: FeatureContext): void {
         commandTimer = setTimeout(() => {
           // Only a shell that signs its marks says what it runs.
           const [line = ""] = (paneBusy(sessionId).command ?? "").split("\n", 1);
-          command = displaySafe(line, MAX_TITLE).trim();
+          // The app's own line says nothing to anybody.
+          command = isLaunchLine(line) ? "" : displaySafe(line, MAX_TITLE).trim();
           state.refresh();
         }, COMMAND_MS);
       }

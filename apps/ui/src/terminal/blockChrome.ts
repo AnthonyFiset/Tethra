@@ -7,7 +7,7 @@
 // output that changes nothing about a block leaves its elements alone: a button
 // keeps the focus, a tooltip stays open, and nothing is laid out anew.
 
-import type { Terminal } from "@xterm/xterm";
+import type { IMarker, Terminal } from "@xterm/xterm";
 import { drawBlockIcon, type BlockIconName } from "./blockIcons";
 import { blockNumber } from "./blockChoice";
 import { focusButton, type BlockSurface } from "./blockKeys";
@@ -58,7 +58,7 @@ import {
   type BlockChromeSnapshot,
 } from "./blocks";
 import { drawnPieces } from "./pure/characters";
-import { displaySafe } from "./pure/displaySafe";
+import { programMessage } from "./pure/displaySafe";
 import { freeRows, freeRowsThatCount, rowsDown, type FreeRows } from "./pure/rowsPlace";
 import type { FindMatch } from "./find";
 import { selectedColumns, selectsColumns } from "./selectedText";
@@ -783,6 +783,22 @@ export interface BlockLayer extends BlockSurface {
   dispose(): void;
 }
 
+/** So many empty rows at the top are left as they are: a prompt takes some, and
+ * so does a command of a few lines. */
+const FILLED_FROM = 4;
+
+/** Kept by terminal: a pane that changes its place is drawn by a new layer. */
+interface Fill {
+  /** The first row of the prompt at which the shell waits, and the last row
+   * that was above the screen when it came. */
+  cameAt: { prompt: IMarker; above: IMarker | null } | null;
+  /** So many rows the view was moved back to fill the window, the one at its
+   * top, and the size it had; null: it stands at the end, or where the user has
+   * scrolled to. */
+  moved: { rows: number; top: IMarker; cols: number; height: number } | null;
+}
+const fills = new WeakMap<Terminal, Fill>();
+
 export function createBlockLayer(options: LayerOptions): BlockLayer {
   const { terminal } = options;
   const root = new Part(options.root);
@@ -823,6 +839,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   spoken.set("role", "status");
   /** The command that ran when the overlay was last drawn. */
   let ran: string | null = null;
+  /** The last one that had ended then; undefined: it was not drawn yet. */
+  let over: string | null | undefined;
   /** How many blocks were chosen when that was last said. */
   let saidChosen = 1;
   let banner: Banner | null = null;
@@ -877,6 +895,49 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     );
   }
 
+  /**
+   * The shell draws a command of many lines on its own screen while it is in
+   * the box, and that copy is hidden. What it has pushed out of the screen
+   * comes back into view, or the window would be all but empty above the box.
+   * Returns whether the view has moved.
+   */
+  function fillWindow(snapshot: BlockChromeSnapshot): boolean {
+    const { type, baseY, viewportY, cursorY } = terminal.buffer.active;
+    if (type !== "normal") return false;
+    const { cols, rows } = terminal;
+    const mark = (row: number): IMarker => terminal.registerMarker(row - baseY - cursorY);
+    const fill = fills.get(terminal) ?? { cameAt: null, moved: null };
+    fills.set(terminal, fill);
+    const newest = snapshot.blocks[snapshot.blocks.length - 1];
+    const prompt = newest?.entry === "live" && newest.verified ? newest.promptLine : null;
+    if (prompt === null || fill.cameAt?.prompt.line !== prompt) {
+      fill.cameAt?.prompt.dispose();
+      fill.cameAt?.above?.dispose();
+      // Above the screen nothing is drawn again, and the marker stays.
+      fill.cameAt = prompt === null ? null : { prompt: mark(prompt), above: baseY > 0 ? mark(baseY - 1) : null };
+    }
+    const { cameAt, moved } = fill;
+    if (cameAt && prompt === baseY && baseY > 0 && cursorY < rows - 1 && cameAt.above?.line !== baseY - 1) {
+      // With the prompt at its top the screen was cleared, and is to be empty.
+      cameAt.above?.dispose();
+      cameAt.above = mark(baseY - 1);
+    }
+    const scrolled = baseY - viewportY;
+    const ours =
+      moved !== null &&
+      (scrolled === moved.rows || viewportY === moved.top.line || cols !== moved.cols || rows !== moved.height);
+    moved?.top.dispose();
+    fill.moved = null;
+    if (scrolled > 0 && !ours) return false;
+    const top = cameAt?.above && !cameAt.above.isDisposed ? cameAt.above.line + 1 : 0;
+    const out = cameAt && free && boxed && options.atBox?.() ? Math.min(free.free, baseY - top) : 0;
+    const pushed = out < FILLED_FROM ? 0 : out;
+    if (pushed > 0) fill.moved = { rows: pushed, top: mark(baseY - pushed), cols, height: rows };
+    if (scrolled === pushed) return false;
+    terminal.scrollToLine(baseY - pushed);
+    return true;
+  }
+
   /** Moves the rows, and all that stands on them, to where they belong. */
   function placeRows(): void {
     const height = stage.rowHeight();
@@ -918,6 +979,10 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     if (snapshot && terminal.buffer.active.type === "normal") {
       forgetMoved();
       measureFree(view, snapshot);
+      if (fillWindow(snapshot)) {
+        draw();
+        return;
+      }
     }
     if (!snapshot || options.fullScreen()) {
       clear();
@@ -1056,14 +1121,17 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   /** Says that a command failed or that a long one ended, and how many blocks
    * are chosen once it is more than one. */
   function announce(snapshot: BlockChromeSnapshot): void {
-    const running = snapshot.blocks.find((block) => block.running)?.id ?? null;
-    if (ran !== null && ran !== running) {
-      const ended = snapshot.blocks.find((block) => block.id === ran);
-      const words = ended && endedText(ended);
-      if (words) spoken.text(words);
-    }
-    // The same words again are news only after something else was there.
-    if (running !== null && running !== ran) spoken.text("");
+    const { blocks } = snapshot;
+    const running = blocks.find((block) => block.running)?.id ?? null;
+    const ended = blocks.filter((block) => block.entry === "command" && !block.running).at(-1);
+    // Most commands are over before they were ever drawn while they ran. With
+    // the one before gone as well, the last one that is left is an old one.
+    const isNews = over !== undefined && (over === null || blocks.some((block) => block.id === over));
+    const words = ended && ended.id !== over && isNews ? endedText(ended) : null;
+    over = ended?.id ?? null;
+    // The same words again are news only where the text is not the same.
+    if (words) spoken.text(words === spoken.el.textContent ? `${words}\u00a0` : words);
+    else if (running !== null && running !== ran) spoken.text("");
     ran = running;
     const { choice } = snapshot;
     if (!choice || choice.first === choice.last) {
@@ -1106,7 +1174,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     banner.el.style("width", px(Math.max(120, frame.width - ACTIONS_WIDTH - 10)));
     // The message can be an agent's own words.
     banner.message.text(
-      waitingMessage ? displaySafe(waitingMessage) : "Waiting for you — the agent needs your input",
+      programMessage(waitingMessage ?? "") || "Waiting for you — the agent needs your input",
     );
     banner.el.hold(banner.dot, banner.message, banner.spacer, onReview ? banner.review : null);
     return banner.el;

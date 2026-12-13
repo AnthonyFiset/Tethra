@@ -1452,6 +1452,59 @@ pub(crate) fn parse_kept(stdout: &str) -> Option<Vec<String>> {
     Some(kept.iter().map(plain).collect())
 }
 
+const CLEAR_ANSWER: &str = "tethra-clear|";
+
+/// A script that empties a session when its user clears the terminal: the row
+/// that is `keep` rows above the cursor becomes the first one, and tmux forgets
+/// what was above it.
+///
+/// Only the output of the pane can do that to its screen, so the script writes
+/// to the terminal that the pane's programs write to. The cursor goes up with
+/// its row. Neither a shell at its prompt nor a program that prints below its
+/// command has to draw anything again, and nobody is sent a key. A program on
+/// the other screen keeps what it has drawn; there only the lines above go.
+pub(crate) fn mux_clear_script(name: &str, keep: u32) -> Result<String, String> {
+    let name = mux_name(name)?;
+    // Line feeds (`ESC D`) and not `CSI S`, which a tmux of before 2017 does not
+    // know. The last one, `CSI 3 J`, has tmux drop the lines of before.
+    Ok(format!(
+        r#"{PATH_PRELUDE}_t='={name}:'
+IFS='|' read -r _tty _y _h _alt <<TETHRA_CLEAR_EOF
+$(tmux -u -L tethra display-message -p -t "$_t" '#{{pane_tty}}|#{{cursor_y}}|#{{pane_height}}|#{{alternate_on}}' 2>/dev/null)
+TETHRA_CLEAR_EOF
+[ -n "$_h" ] || exit 0
+if [ "$_alt" = 1 ]; then
+  tmux -u -L tethra clear-history -t "$_t" 2>/dev/null && echo '{CLEAR_ANSWER}above'
+  exit 0
+fi
+_up=$((_y-{keep}))
+_down=$((_h-1-_y))
+_s=
+if [ "$_up" -gt 0 ]; then
+  [ "$_down" -le 0 ] || _s="\\033[${{_down}}B"
+  _i=0
+  while [ "$_i" -lt "$_up" ]; do _s="$_s\\033D"; _i=$((_i+1)); done
+  _s="$_s\\033[$((_up+_down))A"
+fi
+printf "$_s\\033[3J" 2>/dev/null >"$_tty" && echo '{CLEAR_ANSWER}screen'
+"#
+    ))
+}
+
+/// What [`mux_clear_script`] has done: `true` the screen, `false` only the lines
+/// above it. `None`: nothing.
+pub(crate) fn parse_mux_clear(stdout: &str) -> Option<bool> {
+    let said = stdout
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(CLEAR_ANSWER));
+    match said? {
+        "screen" => Some(true),
+        "above" => Some(false),
+        _ => None,
+    }
+}
+
 /// A script that asks this machine what the terminal `tty` is doing whose shell
 /// is the process `pid`. Its first line is the foreground, in the words of
 /// [`mux_pane_state_script`]; the second is the name of the program there.

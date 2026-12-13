@@ -138,7 +138,8 @@ export function TerminalFindBar({
   return (
     <div
       ref={barRef}
-      className="absolute top-2 right-2 z-40 flex max-w-[calc(100%-16px)] items-center gap-1 rounded-md border border-line-strong bg-elevated px-1.5 py-1 shadow-lg shadow-shade/65"
+      // Below a pinned header (blockChrome.ts says how far it reaches).
+      className="absolute top-2 right-2 z-40 mt-(--block-pinned-h) flex max-w-[calc(100%-16px)] items-center gap-1 rounded-md border border-line-strong bg-elevated px-1.5 py-1 shadow-lg shadow-shade/65"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();

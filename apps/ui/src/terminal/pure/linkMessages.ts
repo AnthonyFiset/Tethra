@@ -73,6 +73,10 @@ function signInFacts(target: WebTarget, userMax: number): string {
   return `at ${whole(target.host)} with ${[user, password].filter(Boolean).join(" and ")}`;
 }
 
+function otherHostFacts(shownHost: string, { host }: WebTarget): string {
+  return `The text shows ${displaySafe(shownHost, SHOWN_HOST_MAX)}, but the link goes to ${whole(host)}.`;
+}
+
 export function linkTooltipLines({ verdict, shownHost, gesture }: LinkFacts): TooltipLine[] {
   if (verdict.kind === "copyOnly") {
     const why = verdict.reason === "tooLong" ? "Too long to open." : "Not a web link.";
@@ -90,7 +94,7 @@ export function linkTooltipLines({ verdict, shownHost, gesture }: LinkFacts): To
   if (shownHost) {
     lines.push({
       kind: "warning",
-      text: `The text shows ${displaySafe(shownHost, SHOWN_HOST_MAX)}, but the link goes to ${whole(verdict.host)}.`,
+      text: otherHostFacts(shownHost, verdict),
     });
   }
   lines.push({ kind: "hint", text: `${gesture} to open` });
@@ -120,14 +124,16 @@ export interface LinkQuestionCopy {
   confirm: string;
 }
 
-/** The question before a link that signs in. */
-export function linkQuestionCopy(target: WebTarget): LinkQuestionCopy {
+/** The question before a link that signs in, or whose text is the address of
+ * another host. */
+export function linkQuestionCopy(target: WebTarget, shownHost?: string): LinkQuestionCopy {
+  const signIn = [
+    `It signs in ${signInFacts(target, USER_IN_QUESTION_MAX)}.`,
+    "What stands before the @ in an address can be chosen to look like another site.",
+  ];
   return {
     title: "Open this link?",
-    sentences: [
-      `It signs in ${signInFacts(target, USER_IN_QUESTION_MAX)}.`,
-      "What stands before the @ in an address can be chosen to look like another site.",
-    ],
+    sentences: [...(shownHost ? [otherHostFacts(shownHost, target)] : []), ...(signsIn(target) ? signIn : [])],
     host: whole(target.host),
     rest: restOf(target),
     confirm: "Open link",

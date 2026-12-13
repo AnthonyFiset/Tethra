@@ -33,8 +33,8 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::mux::{
-    PaneReport, PaneState, PaneStateDto, local_script_output, mux_kept_script, mux_name,
-    mux_pane_state_script, parse_kept, parse_pane_state,
+    PaneReport, PaneState, PaneStateDto, local_script_output, mux_clear_script, mux_kept_script,
+    mux_name, mux_pane_state_script, parse_kept, parse_mux_clear, parse_pane_state,
 };
 use crate::{AppState, OpenTerminalResultDto, output_pump, parse_uuid, redacted_error, tunnel};
 
@@ -644,19 +644,7 @@ pub async fn mux_kept_rows(
     let id = parse_uuid(&session_id, "session")?;
     let rows = rows.clamp(1, KEPT_ROWS_MAX);
     let script = stage0_encode(&kept_rows_script(mux_name(&mux_session)?, rows));
-    let side = {
-        let sessions = state.sessions.lock().await;
-        sessions.get(&id).map(|handle| handle.side_exec())
-    };
-    let answer = if let Some(side) = side {
-        let answer = side.exec(&script, KEPT_ROWS_LIMIT).await;
-        answer.map_err(host_error)?.stdout
-    } else {
-        if !state.local_sessions.lock().await.contains_key(&id) {
-            return Err("session not found".into());
-        }
-        local_script_output(script, KEPT_ROWS_LIMIT).await?
-    };
+    let answer = beside_terminal(&state, id, script, KEPT_ROWS_LIMIT).await?;
     Ok(parse_kept_rows(&answer, rows).map(|kept| KeptRowsDto {
         cols: kept.cols,
         rows: kept.rows,
@@ -666,6 +654,51 @@ pub async fn mux_kept_rows(
         full_screen: kept.full_screen,
         text: kept.text,
     }))
+}
+
+/// Run a script beside the PTY of a terminal, on its host or on this machine,
+/// and return what it printed.
+async fn beside_terminal(
+    state: &AppState,
+    id: Uuid,
+    script: String,
+    limit: Duration,
+) -> Result<Vec<u8>, String> {
+    let side = {
+        let sessions = state.sessions.lock().await;
+        sessions.get(&id).map(|handle| handle.side_exec())
+    };
+    if let Some(side) = side {
+        let answer = side.exec(&script, limit).await;
+        return Ok(answer.map_err(host_error)?.stdout);
+    }
+    if !state.local_sessions.lock().await.contains_key(&id) {
+        return Err("session not found".into());
+    }
+    local_script_output(script, limit).await
+}
+
+/// How long a host gets to empty a session. Somebody has asked for it and waits.
+const CLEAR_LIMIT: Duration = Duration::from_secs(3);
+
+/// Empty the tmux session `mux_session` as its user clears the terminal: the row
+/// that is `keep` rows above the cursor becomes the first one of the screen, and
+/// what was above it is gone, for every window and for what tmux draws later.
+/// `true`: tmux draws the screen like that now. `false`: a program has the other
+/// screen, and only the rows above it went. An error: nothing has changed.
+#[tauri::command]
+pub async fn mux_clear(
+    state: State<'_, AppState>,
+    session_id: String,
+    mux_session: String,
+    keep: u32,
+) -> Result<bool, String> {
+    ensure_unlocked(state.repo.vault(), &state.manager).await?;
+    let id = parse_uuid(&session_id, "session")?;
+    let script = stage0_encode(&mux_clear_script(&mux_session, keep)?);
+    let answer = beside_terminal(&state, id, script, CLEAR_LIMIT).await?;
+    parse_mux_clear(&String::from_utf8_lossy(&answer))
+        .ok_or_else(|| "the host has not cleared the session".into())
 }
 
 /// The ids of sessions that are being opened for a terminal which had them

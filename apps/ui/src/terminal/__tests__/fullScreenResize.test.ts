@@ -10,6 +10,7 @@ import { Terminal } from "@xterm/xterm";
 import type { TerminalBlockPhase } from "../../lib/generated/TerminalBlockPhase";
 import { deliverBlockEvent } from "../blockEvents";
 import { noteSubmittedCommand, sessionScreenApp, subscribeBlockChanges } from "../blocks";
+import { setSessionMultiplexed } from "../paste";
 import { applyTerminalPrefs, createTerminal, disposeTerminal, fitTerminal, writeTerminal } from "../registry";
 import { createSizeHold } from "../sizeHold";
 import { ESC, advance, mockClock } from "./ptySession";
@@ -405,6 +406,55 @@ test("the window may be resized while any other command runs", async (t) => {
   await advance(t, 1);
   assert.deepEqual(stage.told, [{ rows: 30, late: 60 }]);
 });
+
+test("tmux hears at once of a pane that was split, and of one that is dragged when it rests", async (t) => {
+  const stage = await open(t);
+  setSessionMultiplexed(stage.sessionId, true);
+  // Until it has heard of it, every screen it draws is as high as before.
+  stage.room(16);
+  assert.deepEqual(stage.told, [{ rows: 16, late: 0 }]);
+  await advance(t, 60);
+  assert.ok(stage.told.splice(0).every(({ rows }) => rows === 16));
+  for (let rows = 15; rows >= 10; rows--) {
+    stage.room(rows);
+    await advance(t, 16);
+  }
+  assert.deepEqual(stage.told, []);
+  await advance(t, 60);
+  assert.deepEqual(stage.told.splice(0), [{ rows: 10, late: 60 }]);
+  stage.room(WITH_BOX);
+  assert.deepEqual(stage.told, [], "screens that are lower than the terminal do no harm");
+});
+
+/** What tmux has of these lines in a window of that width, with `rows` rows on
+ * its screen: the rows above it and those on it. A line that needs more rows
+ * than before pushes the first ones up, also where the last ones are empty. */
+function asTmux(lines: string[], cols: number, rows: number): { above: string[]; screen: string[] } {
+  const all = lines.flatMap((line) => line.match(new RegExp(`.{1,${cols}}`, "g")) ?? [""]);
+  const empty = Array.from({ length: rows - lines.length }, () => "");
+  return { above: all.slice(0, all.length - lines.length), screen: [...all.slice(all.length - lines.length), ...empty] };
+}
+
+for (const [cols, rows] of [[58, WITH_BOX], [30, 20], [79, WITH_BOX]]) {
+  test(`inside tmux a screen that is not full loses no row in a window of ${cols} columns`, async (t) => {
+    const command = "$ for i in $(seq 1 100); do echo one more line of it; sleep 0.02; done";
+    const lines = [command, "one more line of it", "one more line of it", ""];
+    const stage = await open(t);
+    setSessionMultiplexed(stage.sessionId, true);
+    stage.output(`${ESC}[?1h${ESC}=${ESC}[H${ESC}[2J${lines.join("\r\n")}`);
+    await advance(t, 100);
+    const { normal } = stage.terminal.buffer;
+    const read = (from: number, to: number): string[] =>
+      Array.from({ length: to - from }, (_, i) => normal.getLine(from + i)?.translateToString(true) ?? "");
+    stage.room(rows, cols);
+    const { above, screen } = asTmux(lines, cols, rows);
+    assert.deepEqual(read(0, normal.baseY), above);
+    assert.equal(normal.baseY + normal.cursorY, above.length + screen.indexOf(""), "the cursor stays in its line");
+    stage.output(`${ESC}[?25l${ESC}[H${screen.map((row) => `${row}${ESC}[K`).join("\r\n")}${ESC}[?25h`);
+    await advance(t, 100);
+    assert.deepEqual(read(0, normal.length), [...above, ...screen], "once tmux has drawn it");
+  });
+}
 
 test("another width is not the box's doing and does not wait", async (t) => {
   const stage = await open(t);

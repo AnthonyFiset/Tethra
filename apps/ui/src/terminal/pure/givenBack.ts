@@ -32,6 +32,9 @@ export interface Drawn {
   rows: Rows;
   /** The first one that the program may have drawn on. */
   first: number;
+  /** From this one on they are those of tmux. Above it is a line of the app's
+   * own, where the connection was lost. */
+  since: number;
   /** There were some above it, and they have all left the scrollback since. */
   lost: boolean;
   /** How many rows the screen has. */
@@ -67,7 +70,7 @@ export interface Change {
 /** "moved": the two do not show the same screen. "more": rows from further up
  * could tell the place. "unsure": nothing can. */
 export function planGivenBack(drawn: Drawn, kept: KeptRows): Change | "moved" | "more" | "unsure" {
-  const { rows, first, screen } = drawn;
+  const { rows, first, since, screen } = drawn;
   const here = (row: number): string => plainRow(rows.at(row) ?? "");
   const there = (row: number): string => plainRow(kept.rows.at(row) ?? "");
   const last = rows.length - screen;
@@ -79,7 +82,7 @@ export function planGivenBack(drawn: Drawn, kept: KeptRows): Change | "moved" | 
   const { place } = found;
   // A taller screen can show rows again that were above it. They are not to be
   // there twice.
-  const up = Math.min(first, Math.max(0, place - end));
+  const up = Math.min(first - since, Math.max(0, place - end));
   const change = {
     from: first - up,
     to: last,
@@ -103,7 +106,7 @@ export function planGivenBack(drawn: Drawn, kept: KeptRows): Change | "moved" | 
  * told. Not `sure`: what is above it reads the same, and that can be so in more
  * than one place. */
 function placeOf(
-  { first, lost, screen, place: counted, exact }: Drawn,
+  { first, since, lost, screen, place: counted, exact }: Drawn,
   { rows, more, whole }: KeptRows,
   here: (row: number) => string,
   there: (row: number) => string,
@@ -111,7 +114,7 @@ function placeOf(
   // Nothing is left of what was before, and all of it comes from tmux.
   if (lost) return { place: 0, sure: false };
   const place = counted === null ? null : counted - more;
-  const count = Math.min(first, LOOKS_AT);
+  const count = Math.min(first - since, LOOKS_AT);
   const above = Array.from({ length: count }, (_, row) => here(first - count + row));
   const fits = (at: number): boolean =>
     at >= count && at <= rows.length && above.every((text, row) => there(at - count + row) === text);

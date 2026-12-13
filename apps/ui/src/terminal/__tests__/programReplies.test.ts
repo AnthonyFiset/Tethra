@@ -119,6 +119,37 @@ test("nothing arrives at a prompt", async (t) => {
   assert.deepEqual(sent, []);
 });
 
+test("where the cursor is hears the program that asked, or the shell at its prompt, and nobody else", async (t) => {
+  const { id, sent, print, mark, wait } = bench(t);
+  mark("outputStart");
+  // The place is the one at the question, whatever is printed until the answer.
+  print(`one\r\ntwo${ESC}[6n${ESC}[?6n three\r\n`);
+  await wait(10);
+  assert.deepEqual(sent.splice(0), [], "it waits: the command can be over by now");
+  await wait();
+  assert.deepEqual(sent.splice(0), [`${ESC}[2;4R${ESC}[?2;4R`]);
+
+  // `cat` of a file that has the question in it.
+  print(`${ESC}[6n\r\n`);
+  mark("commandEnd");
+  mark("promptStart");
+  await wait();
+  assert.deepEqual(sent.splice(0), []);
+
+  // The line editor asks, and waits for it.
+  print(`$ ${ESC}[6n`);
+  await wait(10);
+  assert.deepEqual(sent.splice(0), [`${ESC}[4;3R`]);
+
+  // tmux answers its programs itself, and would type this one.
+  setSessionMultiplexed(id, true);
+  t.after(() => setSessionMultiplexed(id, false));
+  mark("outputStart");
+  print(`${ESC}[6n`);
+  await wait();
+  assert.deepEqual(sent.splice(0), [`${ESC}[4;3R`], "no tmux has shown itself: it is a plain shell");
+});
+
 test("a file full of questions is no program that asks", async (t) => {
   const { sent, print, mark, wait } = bench(t);
   mark("outputStart");

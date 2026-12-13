@@ -184,7 +184,8 @@ test("the agent of a project is gone back to without a word typed, and started o
 });
 
 test("what a program says is not read out in front of the lock screen", () => {
-  assert.match(body("attachOutput"), /body: locked \? "Activity in a terminal" : merged\.message/);
+  // With a body of the app's own the message is not shown (../../lib/agentNotify.ts).
+  assert.match(body("attachOutput"), /body: locked \? "Activity in a terminal" : undefined,\s*message: merged\.message,/);
 });
 
 test("a lock in the middle of a reconnect ends it, and the old screen stays", () => {

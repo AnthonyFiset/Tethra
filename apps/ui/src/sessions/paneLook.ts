@@ -53,7 +53,9 @@ export function lookInto(pane: Pane, { shell, machine }: Sources = SOURCES): See
   return inTime(machine(sessionId)).then((answer): Seen => {
     switch (answer?.state) {
       case "gone":
-        return { state: "gone", outlivesTab: false };
+        // The shell in the tab says that something runs, and no session of the
+        // tab's name is there: tmux could not start, and the shell runs without.
+        return sure ? { ...sure, outlivesTab: false } : { state: "gone", outlivesTab: false };
       case "noTmux":
         return { ...(sure ?? { state: "unknown" }), outlivesTab: false };
       case "running":

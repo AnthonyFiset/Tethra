@@ -55,8 +55,8 @@ function QuestionDialog({
   question: LinkQuestion;
   place: RefObject<Place>;
 }): React.JSX.Element {
-  const { sessionId, id, target } = question;
-  const copy = linkQuestionCopy(target);
+  const { sessionId, id, target, shownHost } = question;
+  const copy = linkQuestionCopy(target, shownHost);
   const { confirmProps, mayAnswer } = useQuestionOnShow({
     sessionId,
     id,

@@ -220,6 +220,8 @@ test("signed marks are believed at once; without them the machine is asked", asy
   assert.deepEqual(await look(HOST, null, { state: "prompt", command: "zsh" }), [{ state: "idle", outlivesTab: true }, 1]);
   assert.deepEqual(await look(HOST, null, { state: "tui", command: "vim" }), [{ state: "running", command: "vim", outlivesTab: true }, 1]);
   assert.deepEqual(await look(HOST, null, { state: "gone" }), [{ state: "gone", outlivesTab: false }, 1]);
+  // tmux is there and could not start: the shell of the tab runs without it.
+  assert.deepEqual(await look(HOST, make, { state: "gone" }), [{ ...make, outlivesTab: false }, 1]);
   for (const silent of [{ state: "unknown" }, new Error("no channel")] as const) {
     assert.deepEqual(await look(HOST, null, silent), [{ state: "unknown", outlivesTab: true }, 1]);
     assert.deepEqual(await look(LOCAL, { state: "unknown" }, silent), [{ state: "unknown", outlivesTab: false }, 1]);

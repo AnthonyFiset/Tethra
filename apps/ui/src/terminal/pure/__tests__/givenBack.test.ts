@@ -25,17 +25,37 @@ interface Session {
    * something else was there. */
   counted?: number | null;
   lost?: boolean;
+  /** What the terminal has above the rows of `all`, and tmux has not. */
+  own?: readonly string[];
 }
 
-function play({ all, top = 0, place, drawn, screen, asked = Infinity, counted = place, lost = false }: Session): {
+function play({
+  all,
+  top = 0,
+  place,
+  drawn,
+  screen,
+  asked = Infinity,
+  counted = place,
+  lost = false,
+  own = [],
+}: Session): {
   plan: Change | string;
   rows: string[];
 } {
   const history = all.length - screen;
   const more = Math.max(0, history - asked);
-  const rows = [...(lost ? [] : all.slice(top, place)), ...drawn, ...all.slice(history)];
-  const first = lost ? 0 : place - top;
-  const terminal: Drawn = { rows, first, lost, screen, place: counted, exact: counted === place };
+  const rows = [...own, ...(lost ? [] : all.slice(top, place)), ...drawn, ...all.slice(history)];
+  const first = lost ? 0 : own.length + place - top;
+  const terminal: Drawn = {
+    rows,
+    first,
+    since: own.length,
+    lost,
+    screen,
+    place: counted,
+    exact: counted === place,
+  };
   const kept = all.slice(more);
   const plan = planGivenBack(terminal, { rows: kept, more, whole: more === 0 });
   if (typeof plan === "string") return { plan, rows };
@@ -113,9 +133,27 @@ test("where the place is not sure, nothing is changed", () => {
   assert.deepEqual(play({ all: twice, top: 5, place: 100, drawn: PAGES, screen: 24 }).rows, twice.slice(5));
 });
 
+test("only the rows since the connection was lost are compared", () => {
+  const all = numbered("row", 0, 100);
+  const own = [...numbered("row", 0, 40), "Reconnected. Output may be missing here."];
+  const base = { all, drawn: PAGES, screen: 24, own };
+  for (const top of [50, 72, 75]) {
+    const right = [...own, ...all.slice(top)];
+    assert.deepEqual(play({ ...base, top, place: 75 }).rows, right, `${75 - top} rows since`);
+  }
+  // Counted for something else, the rows have to tell, and some few cannot.
+  assert.deepEqual(play({ ...base, top: 50, place: 75, counted: 70 }).rows, [...own, ...all.slice(50)]);
+  assert.equal(play({ ...base, top: 73, place: 75, counted: 70 }).plan, "unsure");
+  assert.equal(play({ ...base, top: 75, place: 75, counted: null }).plan, "unsure");
+  // Of the rows that the screen shows again now, those since then go.
+  const { plan, rows } = play({ ...base, top: 73, place: 76, screen: 30 });
+  assert.deepEqual(plan, { from: own.length, to: own.length + 73, put: { from: 70, to: 70 }, above: -6 });
+  assert.deepEqual(rows, [...own, ...all.slice(70)]);
+});
+
 test("two that do not show the same screen are not compared", () => {
   const rows = [...numbered("row", 0, 50), ...PAGES, ...numbered("row", 50, 74)];
-  const drawn = { rows, first: 50, lost: false, screen: 24, place: 50, exact: true };
+  const drawn = { rows, first: 50, since: 0, lost: false, screen: 24, place: 50, exact: true };
   const kept = (all: string[]) => ({ rows: all, more: 0, whole: true });
   assert.equal(planGivenBack(drawn, kept(numbered("row", 0, 75))), "moved");
   assert.equal(planGivenBack(drawn, kept(numbered("row", 60, 74))), "moved");

@@ -292,6 +292,8 @@ interface EndRow {
   pane?: Partial<NewPane>;
   closeOnExit?: "clean" | "always" | "never";
   left?: boolean;
+  /** It came back by itself after it was lost, with that attempt. */
+  attempts?: number;
   becomes: Partial<PaneStatus> | "closed";
 }
 const LOCAL = { kind: "local", hostId: "local", muxName: undefined } as const;
@@ -309,6 +311,8 @@ const ENDS: EndRow[] = [
   { name: "killed without tmux", end: exited(null, null, "TERM"), pane: PLAIN, becomes: { s: "ended", status: null, signal: "TERM" } },
   { name: "status 0 with a signal is no clean exit", end: exited(0, null, "HUP"), pane: PLAIN, becomes: { s: "ended", signal: "HUP" } },
   { name: "a login shell that cannot start", end: exited(2), at: 200, pane: PLAIN, becomes: { s: "failed", what: "start", error: "exit 2", permanent: true } },
+  { name: "an agent in tmux that ends as soon as its connection is back", end: exited(0, false), at: 200, attempts: 2, becomes: "closed" },
+  { name: "a login shell that cannot start when it is asked for again", end: exited(2), at: 200, attempts: 2, pane: PLAIN, becomes: { s: "failed", what: "start" } },
   { name: "the same in tmux, which reports its own status", end: exited(0, false), at: 200, becomes: { s: "failed", what: "start", error: "", permanent: true } },
   { name: "a clock set back is no short life", end: exited(0, false), at: -3_600_000, becomes: "closed" },
   { name: "exit in a local shell", end: exited(0), pane: LOCAL, becomes: "closed" },
@@ -334,7 +338,11 @@ for (const row of ENDS) {
     const before = run(
       opened(run(emptyWorkspace, open("x"), open("a", row.pane)), "x"),
     );
-    const ws = ends(opened(before, "a", 0), "a", row.at ?? 60_000, row.end, row.closeOnExit, row.left);
+    const first = opened(before, "a", 0);
+    const a = first.panes.a!;
+    const status = { ...a.status, attempts: row.attempts ?? 0 } as PaneStatus;
+    const live = { ...first, panes: { ...first.panes, a: { ...a, status } } };
+    const ws = ends(live, "a", row.at ?? 60_000, row.end, row.closeOnExit, row.left);
     assert.equal(ws.panes.x, before.panes.x);
     if (row.becomes === "closed") {
       assert.deepEqual(order(ws), ["x"]);

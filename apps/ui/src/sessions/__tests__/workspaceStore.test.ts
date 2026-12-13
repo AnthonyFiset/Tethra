@@ -584,6 +584,38 @@ test("twelve tabs of one host are opened a few at a time, in order, and all of t
   assert.deepEqual(ofOne().map((entry) => entry.pane.id), ids);
 });
 
+test("a host that never answers keeps no place for a tab that was closed", async (t) => {
+  const win = aWindow(t);
+  const hung = Array.from({ length: CONNECTS_PER_HOST }, (_, i) => `hung${i}`);
+  for (const id of hung) win.openTab(id, { hostId: "one" });
+  const first = win.last(hung[0]);
+  await first.answer("s-first");
+  win.end("s-first", LOST);
+  await win.pass(BACKOFF_MS[0]);
+  for (const id of ["next", "after"]) win.openTab(id, { hostId: "one" });
+  const asked = (id: string): number => win.asked.filter((entry) => entry.pane.id === id).length;
+  assert.deepEqual([asked(hung[0]), asked("next"), asked("after")], [2, 0, 0]);
+  // One goes for good, as a tab that never had a session does. The other can come back.
+  close(win, { [hung[1]]: "goes" });
+  assert.deepEqual([asked("next"), asked("after")], [1, 0]);
+  close(win, { [hung[0]]: "keep" });
+  assert.deepEqual([asked("next"), asked("after")], [1, 1]);
+  await win.last("next").answer();
+  await win.last("after").answer();
+  assert.deepEqual([win.state("next"), win.state("after")], ["connected", "connected"]);
+
+  // It comes back, and waits for the answer to the attempt that it had: two of
+  // one pane would end each other's session.
+  const before = win.last(hung[0]);
+  win.store.dispatch({ t: "reopen" });
+  await win.pass(60_000);
+  assert.equal(asked(hung[0]), 2);
+  await before.refuse("connect timed out");
+  assert.equal(asked(hung[0]), 3);
+  await win.last(hung[0]).answer("s-first");
+  assert.equal(win.state(hung[0]), "connected");
+});
+
 test("one terminal that cannot be shown is that pane's failure alone", async (t) => {
   const win = aWindow(t);
   win.openTab("a");

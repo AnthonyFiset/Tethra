@@ -92,11 +92,10 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
 
   #todo: { effect: Effect; because: WorkspaceAction }[] = [];
 
-  /** Attempts that wait for their turn at a host, and how many each host has now. */
+  /** Attempts that wait for their turn at a host. */
   #line: { id: string; gen: number }[] = [];
-  readonly #connecting = new Map<string, number>();
-  /** The panes among them, each at most once. */
-  readonly #busy = new Set<string>();
+  /** The attempt that each pane has under way, each at most one. */
+  readonly #busy = new Map<string, { gen: number; hostId: string }>();
   /** Attempts under way. What became of the pane, if it is gone by now. */
   readonly #underWay = new Map<string, { pane: Pane; because: WorkspaceAction } | undefined>();
 
@@ -167,6 +166,7 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
       case "hidden":
         this.#stopWaiting(effect.pane.id);
         this.#ports.hidden?.(effect.pane);
+        this.#nextInLine();
         return;
       case "hold":
         this.#holds.set(
@@ -183,6 +183,7 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
         return;
       case "gone":
         this.#letGo(effect.pane, because, effect.verdict);
+        this.#nextInLine();
     }
   }
 
@@ -235,24 +236,35 @@ export class WorkspaceStore<Opened extends OpenedSession = OpenedSession> {
     return pane?.gen === gen && pane.status.s === "connecting" ? pane : undefined;
   }
 
+  /**
+   * The attempts at a host that somebody still waits for. A host that has
+   * stopped answering in the middle of a login may keep an attempt for as long
+   * as it likes, and one whose pane was closed must not take the place of the
+   * next.
+   */
+  #atHost(hostId: string): number {
+    const wanted = [...this.#busy].filter(
+      ([id, attempt]) => attempt.hostId === hostId && this.#wants(id, attempt.gen),
+    );
+    return wanted.length;
+  }
+
   #nextInLine(): void {
     const waiting = this.#line;
     this.#line = [];
     for (const { id, gen } of waiting) {
       const pane = this.#wants(id, gen);
       if (!pane) continue;
-      const atHost = this.#connecting.get(pane.hostId) ?? 0;
+      const full = pane.kind !== "local" && this.#atHost(pane.hostId) >= CONNECTS_PER_HOST;
       // The answer to an attempt from before a lock may still be on its way.
       // Two at a time would get in the way of each other's session.
-      if ((pane.kind !== "local" && atHost >= CONNECTS_PER_HOST) || this.#busy.has(id)) {
+      if (full || this.#busy.has(id)) {
         this.#line.push({ id, gen });
         continue;
       }
-      this.#connecting.set(pane.hostId, atHost + 1);
-      this.#busy.add(id);
+      this.#busy.set(id, { gen, hostId: pane.hostId });
       void this.#attempt(pane).finally(() => {
         this.#busy.delete(id);
-        this.#connecting.set(pane.hostId, (this.#connecting.get(pane.hostId) ?? 1) - 1);
         this.#nextInLine();
       });
     }

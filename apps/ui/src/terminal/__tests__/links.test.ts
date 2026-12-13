@@ -386,8 +386,8 @@ test("away from a Mac the key is Ctrl", async (t) => {
   assert.deepEqual(opened, ["https://example.com/"]);
 });
 
-test("a hyperlink leads to its target, and one whose text shows another host says so", async (t) => {
-  const { pointer } = await open(
+test("a hyperlink leads to its target, and one whose text shows another host says so and asks", async (t) => {
+  const { pointer, sessionId } = await open(
     t,
     `${hyperlink("https://other.test/x", "click here")}\r\n${hyperlink("https://other.test/x", "https://example.com/login")}`,
   );
@@ -405,8 +405,17 @@ test("a hyperlink leads to its target, and one whose text shows another host say
     "The text shows example.com, but the link goes to other.test.",
     "⌘ click to open",
   ]);
+  // Whoever is quicker than the tooltip is asked, with the target and not the text.
+  pointer.move(3, 1);
+  pointer.move(3, 2);
   pointer.click(CMD);
-  assert.deepEqual(opened, ["https://other.test/x"], "the target, not the text");
+  await settled();
+  assert.deepEqual(opened, [], "not before a yes");
+  const question = getLinkQuestion(sessionId);
+  assert.deepEqual([question?.target.host, question?.shownHost], ["other.test", "example.com"]);
+  answerLinkQuestion(sessionId, question!.id, true);
+  await settled();
+  assert.deepEqual(opened, ["https://other.test/x"]);
 });
 
 test("a hyperlink to a file or to another scheme is copied and not opened", async (t) => {
@@ -591,6 +600,9 @@ test("a hyperlink found without a pointer says where it leads, and follows the s
   assert.deepEqual(near.about.map(({ kind }) => kind), ["host", "rest", "warning"]);
   assert.equal(near.about[0].text, "evil.example");
   linkActions(near.link, session.sessionId).openLink?.();
+  await settled();
+  assert.deepEqual(opened, []);
+  answerLinkQuestion(session.sessionId, getLinkQuestion(session.sessionId)!.id, true);
   await settled();
   assert.deepEqual(opened, ["https://evil.example/x"]);
 

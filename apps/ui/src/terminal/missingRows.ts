@@ -143,6 +143,7 @@ const CLEARED_MAX = 50;
 export interface Filler {
   /** Says in which session of tmux the terminal is; null: in none. */
   setMux(name: string | null): void;
+  mux(): string | null;
   write(output: Uint8Array, received: number, onParsed?: () => void): void;
   cut(): void;
   /** Whether another width has to wait a moment: lines that are broken at other
@@ -287,6 +288,9 @@ export function installMissingRows(host: FillHost): Filler {
     if (terminal.buffer.active.type !== "normal" || (!cut && host.hasScreen())) return;
     const { baseY } = normalNow();
     if (baseY === 0) return;
+    // Where the window got smaller before tmux had drawn anything, blank rows
+    // went up, and tmux knows of none. No output is above them.
+    if (baseY <= terminal.rows && textOf(0, baseY).every((text) => text.trim() === "")) return;
     tidy();
     const from = Math.max(0, baseY - rows);
     const last = places.at(-1);
@@ -499,13 +503,15 @@ export function installMissingRows(host: FillHost): Filler {
     const first = screen.above && !lost ? screen.above.line + 1 : 0;
     const counted = screen.history !== null && screen.cols === terminal.cols;
     // With a line of the app's own among them they are not all from tmux.
-    const isCut = places.some((place) => place.cut && place.to.line > first);
+    const cuts = places.filter((place) => place.cut).map((place) => place.to.line);
+    const isCut = cuts.some((row) => row > first);
     const plan = isCut
       ? "unsure"
       : planGivenBack(
           {
             rows: { length: normal.length, at: (row) => normal.getLine(row)?.translateToString(true) },
             first,
+            since: Math.max(0, ...cuts),
             lost,
             screen: terminal.rows,
             place: counted ? screen.history! - screen.moved : null,
@@ -715,6 +721,7 @@ export function installMissingRows(host: FillHost): Filler {
       mux = takesRows(terminal) ? name : null;
       runs = createScrollRuns();
     },
+    mux: () => mux,
     write(output, received, onParsed) {
       if (mux === null) {
         flow.write(output, received, onParsed);

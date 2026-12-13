@@ -38,12 +38,14 @@ import {
 import { createFind, type FindMatch, type Rows, type TerminalFind } from "./find";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import { cellsByMemory, keepCell, type Measured } from "./cellMemory";
+import { limitCounts } from "./countLimits";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
 import { currentTerminalFont } from "./font";
 import { bindUserInputListener, createInputLane } from "./inputLane";
 import {
   cancelPasteQuestion,
+  isSessionMultiplexed,
   pasteText,
   type PasteSource,
 } from "./paste";
@@ -67,6 +69,7 @@ import {
 import { applyPromptEvent, type PromptEvent } from "./promptState";
 import { cellsIn, type Cells } from "./pure/cellsIn";
 import { cleanCopiedText } from "./pure/copyText";
+import { pushRows } from "./scrollbackRows";
 import { selectedText } from "./selectedText";
 import { coveredRows } from "./shownRows";
 import { noteClearAsked, watchErasing } from "./erasing";
@@ -82,6 +85,8 @@ import {
   shownCwd,
 } from "./sessionPlace";
 import { endLostCommand } from "./lostMarks";
+import { limitMarks } from "./markLimit";
+import { clearInMux } from "./muxClear";
 import { installMissingRows, rowsMissing, type Filler } from "./missingRows";
 import { pushNotice } from "./notices";
 import { createOutputFlow, type OutputFlow } from "./outputFlow";
@@ -90,6 +95,7 @@ import { programReply } from "./programReplies";
 import { pixels } from "./sizeReports";
 import { createSizeHold, type Handover, type SizeHold } from "./sizeHold";
 import { SyncClearFilter } from "./syncFilter";
+import { hasOtherScreen } from "./takenScreen";
 import { widthsOpened } from "./unicode";
 import {
   cancelPendingFocus,
@@ -121,7 +127,8 @@ interface TerminalRecord {
   webgl?: WebglAddon;
   /** Runs while the PTY has yet to hear of the terminal's new size. */
   resizeTimer?: number;
-  /** The rows the PTY has heard of. */
+  /** The columns and the rows the PTY has heard of. */
+  toldCols?: number;
   toldRows?: number;
   /** Keeps the number of rows while a full-screen program starts or ends. */
   sizeHold: SizeHold;
@@ -512,7 +519,8 @@ export function createTerminal(
     ),
   );
 
-  disposables.push(watchErasing(sessionId, terminal));
+  disposables.push(watchErasing(sessionId, terminal), limitCounts(terminal));
+  limitMarks(terminal);
 
   // ED3 outside the alternate screen: scrollback wiped on purpose (project
   // launch wipe, `clear`). Finished blocks have no rows left to anchor to.
@@ -575,12 +583,17 @@ export function createTerminal(
   terminal.onResize(() => {
     const record = terminals.get(sessionId);
     if (!record) return;
+    const alone = record.resizeTimer === undefined;
     window.clearTimeout(record.resizeTimer);
     if (!record.initialResizeSent) {
       record.initialResizeSent = true;
       sendSize(sessionId, record);
       return;
     }
+    // tmux draws its whole screen whenever it likes, for the size that it knows.
+    // In a terminal that has much less room by now, as after a split, each of
+    // these screens pushes rows into the scrollback that are there already.
+    if (alone && hasMuchLessRoom(record) && isSessionMultiplexed(sessionId)) sendSize(sessionId, record);
     record.resizeTimer = window.setTimeout(() => sendSize(sessionId, record), 60);
   });
 
@@ -702,10 +715,19 @@ export function deliverPlace(sessionId: string, event: TerminalEvent): void {
   });
 }
 
+/** The edge of a window or a pane that is dragged takes fewer columns or rows in one step. */
+const LEAP = 5;
+
+/** Whether the terminal has lost much of the room that the PTY knows of, and at a stroke. */
+function hasMuchLessRoom({ terminal, toldCols = 0, toldRows = 0 }: TerminalRecord): boolean {
+  return toldCols - terminal.cols >= LEAP || toldRows - terminal.rows >= LEAP;
+}
+
 /** Tell the PTY the size the terminal has now. */
 function sendSize(sessionId: string, record: TerminalRecord): void {
   window.clearTimeout(record.resizeTimer);
   record.resizeTimer = undefined;
+  record.toldCols = record.terminal.cols;
   record.toldRows = record.terminal.rows;
   inputHandlers.get(sessionId)?.onResize(record.terminal.cols, record.terminal.rows);
 }
@@ -917,7 +939,7 @@ export function fitTerminal(sessionId: string): void {
   const cols = record.fit.proposeDimensions()?.cols;
   const otherWidth = cols !== undefined && cols !== record.terminal.cols;
   if (otherWidth && record.filler.holdsWidth(() => fitTerminal(sessionId))) return;
-  fitToContainer(record);
+  fitToContainer(sessionId, record);
   scheduleBlockOverlaySync(sessionId);
 }
 
@@ -928,7 +950,10 @@ export function fitTerminal(sessionId: string): void {
  * the program knows of. The box may go and be back before the PTY has heard
  * of it, and then it should not hear of it at all.
  */
-function fitToContainer(record: TerminalRecord): void {
+function fitToContainer(sessionId: string, record: TerminalRecord): void {
+  const { terminal } = record;
+  const { cols, buffer } = terminal;
+  const { cursorY } = buffer.active;
   try {
     const room = record.fit.proposeDimensions();
     if (
@@ -940,6 +965,13 @@ function fitToContainer(record: TerminalRecord): void {
       return;
     }
     record.fit.fit();
+    // Lines that need more rows now move what is below them down, as long as
+    // the scrollback is empty and there are empty rows below. tmux lets the rows
+    // at the top go into its history instead and draws the screen without them,
+    // so they would be nowhere. A program that has its other screen keeps them.
+    if (terminal.cols < cols && isSessionMultiplexed(sessionId) && !hasOtherScreen(sessionId)) {
+      pushRows(terminal, buffer.active.cursorY - Math.min(cursorY, terminal.rows - 1));
+    }
     const measured = measure(record.terminal);
     if (measured) keepCell("xterm", measured);
   } catch {
@@ -1046,7 +1078,7 @@ export function applyTerminalPrefs(): void {
     record.terminal.options.scrollback = scrollback;
     record.terminal.options.screenReaderMode = screenReaderMode;
     if (record.terminal.element) {
-      fitToContainer(record);
+      fitToContainer(sessionId, record);
       logTerminalMetrics(sessionId, record.terminal);
     }
     scheduleBlockOverlaySync(sessionId);
@@ -1244,12 +1276,7 @@ export function clearTerminalViewport(sessionId: string): void {
     clearNativeMetalSession(sessionId);
     return;
   }
-  const record = terminals.get(sessionId);
-  if (!record) return;
-  record.flow.after(() => {
-    record.terminal.clear();
-    scheduleBlockOverlaySync(sessionId);
-  });
+  terminals.get(sessionId)?.flow.after(() => clearTerminal(sessionId));
 }
 
 export function focusTerminal(sessionId: string): void {
@@ -1299,10 +1326,25 @@ export function clearTerminal(sessionId: string): void {
     clearNativeMetalSession(sessionId);
     return;
   }
-  const terminal = getTerminalInstance(sessionId);
-  terminal?.clear();
+  const record = terminals.get(sessionId);
+  if (!record) return;
+  const { terminal, flow, filler } = record;
+  const onCleared = (): void => scheduleBlockOverlaySync(sessionId);
+  const mux = filler.mux();
+  if (mux === null) {
+    terminal.clear();
+    onCleared();
+  } else {
+    const isThere = (): boolean => terminals.get(sessionId) === record;
+    void clearInMux({ sessionId, terminal, flow, mux, isThere, onCleared }).then((cleared) => {
+      // Nobody answers at the host. What is here goes all the same.
+      if (cleared || !isThere()) return;
+      terminal.clear();
+      onCleared();
+    });
+  }
   // Its rows are gone, and xterm would leave the mark of it on empty ones.
-  terminal?.clearSelection();
+  terminal.clearSelection();
 }
 
 export function resetTerminal(sessionId: string): void {

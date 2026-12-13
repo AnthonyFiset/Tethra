@@ -1118,6 +1118,9 @@ function followPrompt(
   // The shell drew its prompt again further down (a job in the background
   // ended): what is above stays where it was.
   const left = at !== null && at < row && verifyRegion(grid, at, text, true) !== null;
+  // While the shell is asked, tmux draws for a row less and for one more again,
+  // and the cursor is there first: below is the prompt of the drawing before.
+  if (left && isAsked(sessionId)) return lost;
   if (left && !tracker.drawnAgain) measureLast(terminal, tracker, row);
   if (!live.aTaken) live.a.dispose();
   live.a = markerAt(terminal, row);
@@ -1277,7 +1280,9 @@ function align(terminal: Terminal, tracker: BlockTracker, next: number, put?: Pu
     block.regionRows = end - row + 1;
     if (below !== null && (seen || !block.below)) {
       if (block.below) follow(terminal, block, end, below);
-      if (put && seen) outputBetween(terminal, block, end, below);
+      // An end that went with rows that were drawn over comes back with them.
+      if (seen && put) outputBetween(terminal, block, end, below, 0);
+      else if (seen && tracker.redrawn && block.below?.d !== null) outputBetween(terminal, block, end, below, baseY);
       if (block.below ? anew || block.below.a.cols !== grid.cols : seen) measure(terminal, block, below);
     }
     below = lowest = row;
@@ -1439,8 +1444,9 @@ function follow(terminal: Terminal, block: Block, end: number, below: number): v
 }
 
 /** Puts the marks of a block's output that went with other rows on those between
- * its typed line, which ends on row `end`, and what is below it. */
-function outputBetween(terminal: Terminal, block: Block, end: number, below: number): void {
+ * its typed line, which ends on row `end`, and what is below it. Above row
+ * `drawn` nothing has come back, and an end that is not there was cleared. */
+function outputBetween(terminal: Terminal, block: Block, end: number, below: number, drawn: number): void {
   if (block.kind !== "command" || below <= end) return;
   if (lineOf(block.out) === null) block.out = markerAt(terminal, end + 1);
   if (whereIs(terminal, block.d)) return;
@@ -1448,6 +1454,7 @@ function outputBetween(terminal: Terminal, block: Block, end: number, below: num
   const grid = gridOf(terminal);
   let last = below - 1;
   while (last > end && grid.rowText(last) === "") last -= 1;
+  if (last < drawn) return;
   block.d = placeAt(terminal, { row: last + 1, col: 0 });
 }
 
@@ -4070,12 +4077,13 @@ export function endWithSession(sessionId: string, terminal: Terminal): void {
  * ED3 (`CSI 3 J`) destroyed the scrollback on purpose — the project launch
  * wipe, or a user `clear`. Every finished block's rows are gone with it, so
  * drop them instead of keeping headerless ghosts. The live cycle is kept —
- * its prompt is re-marked by the next mark.
+ * its prompt is re-marked by the next mark. `behind`: a program has the screen
+ * and gives it back as it was.
  */
-export function forgetFinishedBlocks(sessionId: string): void {
+export function forgetFinishedBlocks(sessionId: string, behind = false): void {
   const tracker = trackers.get(sessionId);
   // Nothing of what a program has drawn over is there any more.
-  forgetScreen(sessionId);
+  if (!behind) forgetScreen(sessionId);
   if (!tracker || (tracker.blocks.length === 0 && !tracker.newest)) return;
   for (const block of tracker.blocks) disposeBlock(block);
   tracker.blocks = [];

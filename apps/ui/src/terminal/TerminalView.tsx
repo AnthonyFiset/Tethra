@@ -423,6 +423,7 @@ export function TerminalView({
       {(!nativeMetal || faultShown) && (
         <TerminalNotices
           sessionId={sessionId}
+          label={label}
           visible={visible}
           findOpen={findOpen}
         />

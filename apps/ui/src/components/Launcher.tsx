@@ -89,6 +89,10 @@ export function Launcher({
   agentLabel,
 }: LauncherProps): React.JSX.Element {
   const [quick, setQuick] = useState("");
+  const quickRef = useRef<HTMLInputElement>(null);
+  // "Start typing", it says: home comes by a key or a button, and then the
+  // keyboard is nowhere.
+  useEffect(() => quickRef.current?.focus({ preventScroll: true }), []);
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
   const showProjects = section !== "hosts";
@@ -226,6 +230,7 @@ export function Launcher({
           >
             <span className="font-mono text-sm font-semibold text-accent">❯</span>
             <input
+              ref={quickRef}
               value={quick}
               onChange={(event) => setQuick(event.target.value)}
               placeholder="ssh user@host — or start typing to find a host"

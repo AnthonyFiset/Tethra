@@ -262,6 +262,23 @@ test("where the connection was lost the app does not say that output came too fa
   assert.deepEqual(getNotices(session.id), []);
 });
 
+test("blank rows that only this terminal has above its screen are no output that is missing", async (t) => {
+  // The window loses rows while the cursor is on the last one, before tmux has
+  // drawn anything. Then it draws the screen for each thing it is set to.
+  const session = open(t, "rig");
+  const { id, terminal } = session;
+  const drawn = `\x1b[?25l\x1b[H$ \x1b[K${"\r\n\x1b[K".repeat(9)}\x1b[1;3H\x1b[?25h`;
+  // Before its prompt zsh writes a row of blanks, for output without a line end.
+  await play(session, [`\x1b[1;1H${" ".repeat(40)}\x1b[12;1H`, [40, 10], drawn.repeat(20)]);
+  assert.equal(terminal.buffer.normal.baseY, 2);
+  // zsh clears the screen for each new size, and tmux keeps that prompt.
+  const text = `\r\n$ \r\n$ ${"\r\n".repeat(9)}`;
+  mockKeptRows(() => ({ cols: 40, rows: 10, above: 2, history: 2, whole: true, fullScreen: false, text }));
+  for (let times = 0; times < 4; times++) await rowsSettled(id);
+  assert.equal(rowsMissing(id, 0, Infinity), false);
+  assert.deepEqual(getNotices(id), []);
+});
+
 test("nothing is missing below the line of a lost connection where tmux draws its screen once more", async (t) => {
   const line = (i: number): string => `line ${i} of the output`;
   const lines = (from: number, to: number): string[] => Array.from({ length: to - from }, (_, i) => line(from + i));

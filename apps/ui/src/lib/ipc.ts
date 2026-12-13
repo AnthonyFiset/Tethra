@@ -1448,6 +1448,16 @@ export function muxKeptRows(
   return invoke("mux_kept_rows", { sessionId, muxSession, rows });
 }
 
+/**
+ * Empties the tmux session that a terminal shows: the row that is `keep` rows
+ * above the cursor becomes the first one, and what was above it is gone, in what
+ * tmux has kept too. True: tmux draws that now. False: a program has the other
+ * screen, and only the rows above it went. Rejects where nothing was done.
+ */
+export function muxClear(sessionId: string, muxSession: string, keep: number): Promise<boolean> {
+  return invoke("mux_clear", { sessionId, muxSession, keep });
+}
+
 /** A fixed-width font family of this machine. */
 export type FontFamily = import("./generated/FontFamilyDto").FontFamilyDto;
 

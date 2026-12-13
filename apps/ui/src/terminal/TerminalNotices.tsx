@@ -6,6 +6,7 @@ import {
   getNotices,
   holdNotice,
   progressFraction,
+  setNoticesName,
   setNoticesShown,
   subscribeNotices,
   type DrawnNotice,
@@ -185,6 +186,8 @@ function NoticeRow({ notice, leaving }: DrawnNotice): React.JSX.Element {
 
 interface TerminalNoticesProps {
   sessionId: string;
+  /** What the user calls the session. */
+  label?: string;
   /** Whether the session's terminal is on screen. */
   visible: boolean;
   /** The find bar is open: the strip sits below it. */
@@ -198,10 +201,13 @@ interface TerminalNoticesProps {
  */
 export function TerminalNotices({
   sessionId,
+  label,
   visible,
   findOpen,
 }: TerminalNoticesProps): React.JSX.Element {
   const drawn = useDrawnNotices(sessionId);
+
+  useEffect(() => setNoticesName(sessionId, label ?? ""), [sessionId, label]);
 
   // Rows keep their time while nobody can see them.
   useEffect(() => {
@@ -238,10 +244,11 @@ export function TerminalNotices({
       aria-atomic="false"
       data-terminal-notices
       className={cn(
-        "pointer-events-none absolute z-30 @container flex flex-col items-end gap-1.5",
-        // Below the find bar, the rows share its right edge. They stand below
-        // a pinned header as well (blockChrome.ts says how far it reaches).
-        findOpen ? "inset-x-2 top-13" : "inset-x-3 top-2 mt-(--block-pinned-h)",
+        // They stand below a pinned header, as the find bar does (blockChrome.ts
+        // says how far it reaches).
+        "pointer-events-none absolute z-30 @container mt-(--block-pinned-h) flex flex-col items-end gap-1.5",
+        // Below the find bar, the rows share its right edge.
+        findOpen ? "inset-x-2 top-13" : "inset-x-3 top-2",
       )}
     >
       {visible &&

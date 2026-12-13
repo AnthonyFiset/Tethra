@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
+import { launchLine } from "../../projects/launch";
 import { createTerminal, disposeTerminal, scheduleFlushBlockPhases, writeTerminal } from "../registry";
 import { getProgramTitle, setTitleShown, subscribeProgramTitle } from "../titles";
 import { RECORDING_KEY } from "./blockRecordingsShell";
@@ -149,3 +150,21 @@ for (const [kind, key] of [
     assert.equal(getProgramTitle(sessionId), "");
   });
 }
+
+test("the line with which the app starts an agent is no title", async (t) => {
+  const key = RECORDING_KEY;
+  const replay = await openMarkedReplay({ shell: "zsh", cols: 80, rows: 24, key, steps: [] }, "titles-launch", { key });
+  t.after(() => replay.close());
+  const { sessionId } = replay;
+  const mark = (body: string): string => `\x1b]133;${body};k=${key}\x07`;
+  const line = launchLine({ path: "/private/tmp/tethra-launch.x1Yz9Q", shell: "zsh" }).trim();
+  await replay.feed(`${mark("A;v=2;sh=zsh")}$ ${mark("B")}`);
+  scheduleFlushBlockPhases(sessionId, { phase: "promptStart" });
+  await replay.feed(`${line}\r\n${mark(`C;cmdline_url=${encodeURIComponent(line)}`)}`);
+  scheduleFlushBlockPhases(sessionId, { phase: "outputStart" });
+  await new Promise((done) => setTimeout(done, 1700));
+  assert.equal(getProgramTitle(sessionId), "");
+  writeTerminal(sessionId, new TextEncoder().encode("\u001b]2;agent: ready\u0007"));
+  await new Promise((done) => setTimeout(done, 450));
+  assert.equal(getProgramTitle(sessionId), "agent: ready");
+});

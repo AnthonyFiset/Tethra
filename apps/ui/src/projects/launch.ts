@@ -44,6 +44,13 @@ export function launchLine(file: { path: string; shell: string | null }): string
   return ` . ${typedPath(file.path)}\n`;
 }
 
+/** Whether a command is such a line of the app's own, and not one that somebody
+ * typed. The backend names the file so (private_file.rs), and {@link typedPath}
+ * can write it in digits. */
+export function isLaunchLine(command: string): boolean {
+  return /^\s*(?:\.|sh)\s.*\/tethra(?:-|\\055)launch(?:[.-]|\\055)[^/]+$/.test(command);
+}
+
 /**
  * Whether a script has to go into a file. A single line needs none: it is
  * shorter than what a terminal can lose, and no line end comes before text.
