@@ -777,7 +777,7 @@ test("an agent's session always offers its menu on its newest command, and says 
   assert.deepEqual(page.one(".tethra-block-tools").children.map((el) => el.getAttribute("data-tool")), ["copyCommand", "copyOutput", "rerun", "more"]);
 
   const banner = page.one(".tethra-block-waiting");
-  assert.equal(banner.children[1].textContent, "Allow �git push?");
+  assert.equal(banner.children[1].textContent, "Program message: Allow �git push?");
   const under = TOP + (cursorRow(replay.terminal) + 1) * ROW;
   assert.equal(banner.style.getPropertyValue("top"), `${under + 4}px`);
   page.fire(page.one(".tethra-block-review-btn"), "click", { detail: 1 });

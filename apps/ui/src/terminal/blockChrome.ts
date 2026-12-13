@@ -58,7 +58,7 @@ import {
   type BlockChromeSnapshot,
 } from "./blocks";
 import { drawnPieces } from "./pure/characters";
-import { displaySafe } from "./pure/displaySafe";
+import { programMessage } from "./pure/displaySafe";
 import { freeRows, freeRowsThatCount, rowsDown, type FreeRows } from "./pure/rowsPlace";
 import type { FindMatch } from "./find";
 import { selectedColumns, selectsColumns } from "./selectedText";
@@ -1106,7 +1106,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     banner.el.style("width", px(Math.max(120, frame.width - ACTIONS_WIDTH - 10)));
     // The message can be an agent's own words.
     banner.message.text(
-      waitingMessage ? displaySafe(waitingMessage) : "Waiting for you — the agent needs your input",
+      programMessage(waitingMessage ?? "") || "Waiting for you — the agent needs your input",
     );
     banner.el.hold(banner.dot, banner.message, banner.spacer, onReview ? banner.review : null);
     return banner.el;

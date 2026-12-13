@@ -135,3 +135,10 @@ export function displaySafe(text: string, max = 200): string {
   }
   return kept.join("") + ELLIPSIS;
 }
+
+/** What a program wants to tell the user, with words before it that say so:
+ * nobody is to take it for what Tethra says. Empty where nothing can be read. */
+export function programMessage(text: string): string {
+  const safe = displaySafe(text, 120).trim();
+  return safe && `Program message: ${safe}`;
+}
