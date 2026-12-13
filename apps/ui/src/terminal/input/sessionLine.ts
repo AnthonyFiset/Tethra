@@ -732,6 +732,11 @@ export class SessionLine {
     return text !== "" && this.insertText({ start: end, end }, text, "api");
   }
 
+  /** The shell tells what the line is, or will as soon as it has read the keys that make it `text`. */
+  private toldSoon(text: string): boolean {
+    return this.told !== null || (isTold(text) && this.host.can()?.tells === true);
+  }
+
   /** The shell has reported a prompt, and no command since. */
   private get atPrompt(): boolean {
     return this.host.reported().phase === "prompt" && !this.host.runs();
@@ -833,7 +838,7 @@ export class SessionLine {
     const { at, certain, still } = this.ahead;
     const waits = this.waiting.some((held) => held.kind === "paste" || held.kind === "question");
     // A line that the shell tells is looked at again before it is changed.
-    if (!certain && (waits || !this.told || !this.line.reachable)) return false;
+    if (!certain && (waits || !this.toldSoon(at.text) || !this.line.reachable)) return false;
     if (edit.start > edit.end || edit.end > at.text.length) return false;
     if (!this.reaches(edit, at)) return false;
     // It is for what is shown. Where the line will be another one by then, the
@@ -1049,7 +1054,7 @@ export class SessionLine {
   private make(change: Change): boolean | null {
     const { line } = this;
     const moves = change.start === change.end && change.text === "";
-    const tells = this.told !== null || this.leaves !== null;
+    const tells = this.leaves !== null || this.toldSoon(line.shown.text);
     if (change.asked !== "keys" && (change.asked || tells)) return this.makeInShell(change);
     // A search has ended, and the terminal has yet to show the line again.
     if (this.search && !line.searches) {
@@ -1215,7 +1220,7 @@ export class SessionLine {
   /** The cursor, or everything up to there, to one end of the line. False when its key is to be sent. */
   private toEnd(action: ToEnd): boolean {
     const { at, certain } = this.ahead;
-    if (this.told) {
+    if (this.toldSoon(at.text)) {
       // Nothing to take over where the cursor may be somewhere else by then.
       const known = certain && (this.waiting.length > 0 || this.line.known);
       const takes = known && action.kind === "goTo" && action.end === "end";

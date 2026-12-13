@@ -342,6 +342,15 @@ test("the end of a line is looked for behind what only the shell knows the outco
   assert.deepEqual(box.gaveUp, []);
 });
 
+test("all the keys for a second line can come before the shell has read one", async (t) => {
+  const box = await Box.open(t);
+  box.type("one\ntw").key(UP).do({ kind: "goTo", end: "end", bytes: null }).type("!");
+  box.key(DOWN).do({ kind: "goTo", end: "end", bytes: null }).type("o");
+  box.line.moveTo(0);
+  (await box.type("#").settle()).has("#one!\ntwo", 1);
+  assert.deepEqual(box.gaveUp, []);
+});
+
 test("what the shell tells of keys before a change is no answer to that", async (t) => {
   const box = await Box.open(t, "one\ntwo");
   await box.settle();
