@@ -139,7 +139,7 @@ import {
 } from "./lib/ipc";
 import { ProjectFormModal } from "./projects/ProjectFormModal";
 import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
-import { muxSessionName, projectLaunchScript } from "./projects/launch";
+import { muxSessionName, projectLaunchScript, sleep } from "./projects/launch";
 import { firstPrompt, markAgentStarts, startAgent } from "./projects/startAgent";
 import { CloseQuestionDialog } from "./sessions/CloseQuestionDialog";
 import { ClosedTabToast, type TabNote } from "./sessions/ClosedTabToast";
@@ -317,6 +317,9 @@ function paneDirectionOf(commandId: string): PaneDirection | undefined {
 const MISSED_OFFER_MS = 5 * 60_000;
 /** And one that only says what has happened. */
 const NEW_SHELL_NOTICE_MS = 12_000;
+
+/** An agent that is missing is over before that, and one that starts is not. */
+const AGENT_STARTS_MS = 3_000;
 
 /**
  * A tmux session of its own for a new terminal on a host: the shell lives
@@ -2671,8 +2674,11 @@ function Workspace({
     // nothing is typed any more, and no agent starts without its key.
     const goesOn = (): boolean => isLive(sessionId) && !lockedRef.current;
     try {
-      if (probe && shouldShowToolsHint(probe)) {
-        setMuxHint({ probe, sessionId });
+      // The host was asked by a shell that has not read the user's own files:
+      // an agent that it did not find may start all the same.
+      const lacking = probe?.missing.filter((tool) => tool.id === "tmux") ?? [];
+      if (probe && shouldShowToolsHint({ ...probe, missing: lacking })) {
+        setMuxHint({ probe: { ...probe, missing: lacking }, sessionId });
       }
 
       const keys: { handle: ByokEnvHandleDto | null } = { handle: null };
@@ -2721,6 +2727,12 @@ function Workspace({
       if (!started) return;
       // The session on the host is as old as this, not as the shell around it.
       shellsSince.current.set(sessionId, Date.now());
+      if (probe && probe.missing.length > lacking.length && shouldShowToolsHint(probe)) {
+        // Where the agent is missing, the shell is back at its prompt at once.
+        void sleep(AGENT_STARTS_MS).then(() => {
+          if (goesOn() && getPromptState(sessionId).phase === "prompt") setMuxHint({ probe, sessionId });
+        });
+      }
       const byok = keys.handle;
       if (byok?.keyLabel) {
         setAgentNotice(
