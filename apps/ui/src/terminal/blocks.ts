@@ -32,6 +32,8 @@ import {
   beforeRightPrompt,
   chromeViewOf,
   distanceBetween,
+  endOfLines,
+  endOfTyped,
   gridOf,
   joinOutput,
   lineContinues,
@@ -269,6 +271,11 @@ interface LiveCycle {
   /** Its rows were wiped and it was found again: the blocks above it may be
    * back as well. */
   refound: boolean;
+  /** The line of several lines that the prompt box has, if it has one, and what
+   * this was before: the shell tells its line first, and then draws it. */
+  inBox: readonly (string | null)[];
+  /** The box has the last line of a command whose first ones were sent. */
+  restInBox: boolean;
   /** Rows below the marks that turned out not to be the prompt's. */
   passed: number;
   /** Those rows are the rest of the output before the marks. */
@@ -405,6 +412,9 @@ export type BlockChromeEntry = {
   /** How many of these lines, from the first on, are the prompt's alone. They
    * stay as the shell drew them. */
   headLines: number;
+  /** Of the prompt being typed at: the rows that the prompt box has as well,
+   * where those are not its own and those of one line behind it. */
+  boxed?: { from: number; to: number } | null;
   /** The rows of its prompt and typed line have left the scrollback, and rows
    * of its output have not: those are 0..endLine. */
   startGone: boolean;
@@ -1771,6 +1781,43 @@ export function getUncoverLivePrompt(sessionId: string): boolean {
 }
 
 /**
+ * PromptPanel says what it has where that is not one line behind the prompt:
+ * `several`, a line of several lines, or with `rest` the last line of a command
+ * whose first ones were sent.
+ */
+export function setLineInBox(sessionId: string, several: string | null, rest: boolean): void {
+  const live = trackers.get(sessionId)?.live;
+  if (!live) return;
+  const now = live.inBox[0] ?? null;
+  if (now === several && live.restInBox === rest) return;
+  if (now !== several) live.inBox = [several, now];
+  live.restInBox = rest;
+  syncChrome(sessionId);
+}
+
+/** The rows that such a line is on (see `BlockChromeEntry.boxed`). */
+function rowsInBox(
+  terminal: Terminal,
+  tracker: BlockTracker,
+  live: LiveCycle,
+  first: number,
+  cursorRow: number,
+): { from: number; to: number } | null {
+  const grid = gridOf(terminal);
+  if (live.restInBox) {
+    let from = cursorRow;
+    while (from > first && lineContinues(grid, from)) from -= 1;
+    return { from, to: endOfTyped(grid, cursorRow) };
+  }
+  const origin = mirrorOrigin(tracker, live);
+  for (const text of live.inBox) {
+    const to = origin && text !== null ? endOfLines(grid, origin, text, tracker.right) : null;
+    if (to !== null) return { from: first, to };
+  }
+  return null;
+}
+
+/**
  * What the app knows of a pane before its shell has sent any mark (a
  * session attached while a command runs, a restored pane). It only answers
  * "is something running here" until the first real mark replaces it; no
@@ -2743,6 +2790,7 @@ function snapshotOf(
         mirrorOrigin(tracker, live) !== null,
       regionLogical: live.verified ? live.promptText?.slice(said) ?? null : null,
       headLines: (live.promptText?.length ?? 1) - 1 - said,
+      boxed: rowsInBox(terminal, tracker, live, first, cursorRow),
       startGone: false,
       rerunBlocked: "Nothing ran here.",
       output: "none",
@@ -2986,6 +3034,8 @@ function newCycle(
     promptLines: 0,
     toCursor: null,
     refound: false,
+    inBox: [],
+    restInBox: false,
     passed: 0,
     outran: false,
     redraws: 0,

@@ -358,6 +358,37 @@ export function flowMatch(
 }
 
 /**
+ * The last row of the typed line `text`, which starts at `from` and has several
+ * lines, or null where the rows show another one. Lines at its start and its
+ * end can have nothing on them yet, and behind it can be what the shell
+ * suggests.
+ */
+export function endOfLines(
+  grid: GridReader,
+  from: { row: number; col: number },
+  text: string,
+  right: RightPrompt | null,
+): number | null {
+  const lines = text.split("\n").map((line) => line.trim() !== "");
+  const last = lines.length - 1;
+  const blank = lines.includes(true) ? lines.indexOf(true) : lines.length;
+  for (let i = 0; i < blank; i++) {
+    const row = from.row + i;
+    if (screenInput(grid, row, i === 0 ? from.col : 0, row, right).text !== "") return null;
+  }
+  if (blank > last) return from.row + last;
+  const col = blank === 0 ? from.col : 0;
+  const end = flowMatch(grid, from.row + blank, col, grid.rowCount - 1, text, null, true, right);
+  return end === null ? null : end + last - lines.lastIndexOf(true);
+}
+
+/** The last row of the typed line that is on `row` too. */
+export function endOfTyped(grid: GridReader, row: number): number {
+  while (row + 1 < grid.rowCount && lineContinues(grid, row + 1)) row += 1;
+  return row;
+}
+
+/**
  * What the screen shows from (row, col) to the end of the typed line: that
  * row, joined with the rows the line goes on over, without the right prompt.
  */
@@ -1625,16 +1656,11 @@ function planBlock(
     if (!block.regionLogical) return null;
     const promptEnd = verifyRegion(view.grid, first, block.regionLogical, true);
     if (promptEnd === null || view.cursorRow < promptEnd) return null;
-    if (view.cursorRow < view.viewportStart || view.cursorRow - first >= screenRows) return null;
     // Between the prompt and the cursor there is nothing but the typed line.
-    for (let row = promptEnd + 1; row <= view.cursorRow; row++) {
-      if (!lineContinues(view.grid, row)) return null;
-    }
-    return {
-      ...place(promptEnd),
-      cover: { kind: "live", firstRow: first, lastRow: view.cursorRow },
-      rail: null,
-    };
+    const { from, to } = block.boxed ?? { from: first, to: endOfTyped(view.grid, promptEnd) };
+    if (view.cursorRow < from || view.cursorRow > to) return null;
+    if (to < view.viewportStart || to - from >= screenRows) return null;
+    return { ...place(promptEnd), cover: { kind: "live", firstRow: from, lastRow: to }, rail: null };
   }
 
   let last = Math.min(block.endLine, floor - 1);
@@ -1694,7 +1720,14 @@ export function waitingFrom(view: ChromeView, snapshot: BlockChromeSnapshot): nu
   // Asked of the screen the shell draws on, wherever the reader has scrolled to.
   const rows = view.viewportEnd - view.viewportStart;
   const screen = { ...view, viewportStart: view.screenStart, viewportEnd: view.screenStart + rows };
-  if (view.screenApp || !planBlock(screen, snapshot, live, Number.POSITIVE_INFINITY)) return null;
+  const waits = view.screenApp ? null : planBlock(screen, snapshot, live, Number.POSITIVE_INFINITY);
+  if (!waits?.cover) return null;
+  // The shell lists under its line what there is to choose from.
+  for (let row = waits.cover.lastRow + 1; row <= screen.viewportEnd; row++) {
+    if (!view.grid.isEmpty(row)) return null;
+  }
+  // The first lines of a command are not in the box once they were sent.
+  if (waits.cover.firstRow > live.promptLine) return waits.cover.firstRow;
   let from = live.promptLine;
   for (let i = blocks.length - 2; i >= 0; i--) {
     const block = blocks[i];

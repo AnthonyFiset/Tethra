@@ -26,6 +26,7 @@ import {
   noteSubmittedCommand,
   readActiveShellInputLine,
   sessionHasRunningCommand,
+  setLineInBox,
   setUncoverLivePrompt,
   subscribeBlockChanges,
 } from "../terminal/blocks";
@@ -531,6 +532,7 @@ export function PromptPanel({
     const view = lineRef.current?.view;
     if (!view) return;
     const { text, search, unknown } = view;
+    setLineInBox(sessionId, lineRef.current?.several ?? null, view.goesOn);
     setBelow(view.below);
     setGoesOn(view.goesOn);
     setSearch((current) => (sameSearch(current, search) ? current : search));

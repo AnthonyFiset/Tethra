@@ -10,6 +10,7 @@ import {
   copiedText,
   drawingAt,
   drawingsOf,
+  endOfLines,
   exitTag,
   flowMatch,
   formatBlockTime,
@@ -419,6 +420,25 @@ test("the plan: while a command runs its rail stays beside its own prompt rows",
     { blockId: "block-1", firstRow: 0, start: 0, cover: { kind: "header", firstRow: 0, lastRow: 0 }, rail: { firstRow: 0, lastRow: 1 } },
     { blockId: "block-2", firstRow: 2, start: 2, cover: { kind: "header", firstRow: 2, lastRow: 2 }, rail: { firstRow: 2, lastRow: 2 } },
   ]);
+});
+
+test("where a typed line of several lines ends", () => {
+  const ends = (rows: string[], text: string, right: RightPrompt | null = null, wrapped: number[] = []) =>
+    endOfLines(gridOfRows(rows, wrapped), { row: 0, col: 2 }, text, right);
+  const loop = ["$ for a in 1 2; do", "    echo $a", "done", "", ""];
+  assert.equal(ends(loop, "for a in 1 2; do\n\techo $a\ndone"), 2);
+  // Lines with nothing on them yet, behind it, before it and alone.
+  assert.equal(ends(loop, "for a in 1 2; do\n\techo $a\ndone\n  \n"), 4);
+  assert.equal(ends(["$ ", "", "ls -l", ""], "\n\nls -l\n"), 3);
+  assert.equal(ends(["$ ", ""], "\n"), 1);
+  // A line that goes on over two rows, and what the shell suggests behind it.
+  const long = "x".repeat(50);
+  assert.equal(ends([`$ ${long.slice(38)}`, "ls"], `${long}\nls`), null);
+  assert.equal(ends([`$ ${long.slice(0, 38)}`, long.slice(38), "ls -l"], `${long}\nls`, null, [1]), 2);
+  // Another line than the one on the screen, and one that is drawn in part.
+  assert.equal(ends(loop, "for a in 1 2; do\n\techo $b\ndone"), null);
+  assert.equal(ends(["$ ls", "ls -l"], "\nls -l"), null);
+  assert.equal(ends(["$ for a in 1 2; do", "    echo $a", ""], "for a in 1 2; do\n\techo $a\ndone"), null);
 });
 
 test("the plan: nothing is drawn on the cursor's row while a command runs", () => {

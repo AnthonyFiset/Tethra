@@ -451,6 +451,11 @@ export class SessionLine {
     return this.line.mayObey;
   }
 
+  /** The line as the shell has told it, while that has several lines. */
+  get several(): string | null {
+    return this.told?.text ?? null;
+  }
+
   /** The shell was asked something, and the box waits for what comes of it. */
   get asks(): boolean {
     const { asked, waiting } = this;

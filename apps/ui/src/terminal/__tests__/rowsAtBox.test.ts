@@ -6,7 +6,14 @@ import { test, type TestContext } from "node:test";
 
 import { createBlockLayer } from "../blockChrome";
 import { describeBlock } from "../blockModel";
-import { getBlockChromeSnapshot, readWaitingPrompt, sessionFullScreen, startedSince } from "../blocks";
+import {
+  getBlockChromeSnapshot,
+  readWaitingPrompt,
+  sessionFullScreen,
+  setLineInBox,
+  setUncoverLivePrompt,
+  startedSince,
+} from "../blocks";
 import { FakeElement, Page, rowsAt } from "./blockPage";
 import { RECORDING_KEY } from "./blockRecordingsShell";
 import { openMarkedReplay } from "./blockReplay";
@@ -181,6 +188,74 @@ test("prompts left empty above the one that waits are free as well", async (t) =
   await say(prompt() + run("echo one", "one\r\n") + prompt(0));
   assert.equal(await say(`\r\n${prompt()}`), ROWS - 2);
   assert.equal(await say(`\r\n${prompt()}`), ROWS - 2);
+});
+
+/** The rows of the waiting prompt and its line that are hidden, from the first to behind the last. */
+const hidden = (page: Page): number[][] =>
+  [...page.host.querySelectorAll(".tethra-block-overlay-blank")].map((el) => (el as unknown as FakeElement).edges.map((at) => (at - 8) / ROW));
+
+test("a line over several rows is hidden whole, wherever in it the cursor is", async (t) => {
+  const { say, page } = await open(t);
+  await say(prompt() + run("echo one", "one\r\n") + prompt(0));
+  assert.equal(await say("w".repeat(150)), ROWS - 2);
+  assert.deepEqual(hidden(page), [[2, 5]]);
+  for (const key of ["\x1b[A", "\x1b[A\r\x1b[2C"]) {
+    assert.equal(await say(key), ROWS - 2);
+    assert.deepEqual(hidden(page), [[2, 5]]);
+  }
+});
+
+test("a line of several lines is hidden as far as the box has it", async (t) => {
+  const { say, page, sessionId, terminal } = await open(t);
+  await say(prompt() + run("echo one", "one\r\n") + prompt(0));
+  const at = () => [hidden(page), terminal.buffer.active.cursorY];
+  // The shell says its line first, and then draws it. A tab is drawn as blanks.
+  setLineInBox(sessionId, "if true; then\n\techo two\nfi", false);
+  assert.equal(await say(""), ROWS - 2);
+  assert.deepEqual(at(), [[[2, 3]], 2]);
+  assert.equal(await say("if true; then\r\n        echo two\r\nfi"), ROWS - 2);
+  assert.deepEqual(at(), [[[2, 5]], 4]);
+  assert.equal(await say("\x1b[2A"), ROWS - 2);
+  assert.deepEqual(at(), [[[2, 5]], 2]);
+  // Until the change is drawn, the rows show the line as it was.
+  setLineInBox(sessionId, "if true; then\n\techo two three\nfi\n\n", false);
+  assert.equal(await say(""), ROWS - 2);
+  assert.deepEqual(at(), [[[2, 5]], 2]);
+  assert.equal(await say("\x1b[B\r\x1b[16C three\r\n\r\n\r\n"), ROWS - 2);
+  assert.deepEqual(at(), [[[2, 7]], 6]);
+  // What is on the rows is no longer in the box: they can be seen, down to the cursor.
+  setLineInBox(sessionId, "echo else", false);
+  setLineInBox(sessionId, null, false);
+  assert.equal(await say(""), ROWS - 7);
+  assert.deepEqual(at(), [[], 6]);
+  // The next prompt knows nothing of that line.
+  assert.equal(await say(`\r\n${prompt()}`), ROWS - 5);
+  assert.deepEqual(at(), [[[7, 8]], 7]);
+});
+
+test("the first lines of a command that were sent stay, and what is typed now is in the box", async (t) => {
+  const { say, page, sessionId } = await open(t);
+  await say(prompt() + run("echo one", "one\r\n") + prompt(0));
+  // "% cat <<END" and "first" are in no box any more.
+  await say("cat <<END\r\nheredoc> first\r\nheredoc> sec");
+  setLineInBox(sessionId, null, true);
+  assert.equal(await say(""), ROWS - 4);
+  assert.deepEqual(hidden(page), [[4, 5]]);
+  await say("w".repeat(60));
+  assert.deepEqual(hidden(page), [[4, 6]]);
+  // Where the box cannot tell the line, the terminal shows it.
+  setUncoverLivePrompt(sessionId, true);
+  assert.equal(await say(""), ROWS - 6);
+  assert.deepEqual(hidden(page), []);
+});
+
+test("what the shell lists below its line stays in view", async (t) => {
+  const { say, page } = await open(t);
+  await say(prompt() + run("echo one", "one\r\n") + prompt(0));
+  assert.equal(await say("ls /usr/li\r\nlib/      libexec/\x1b[A\r\x1b[12C"), ROWS - 4);
+  assert.deepEqual(hidden(page), [[2, 3]]);
+  // It takes the list away with the next letter.
+  assert.equal(await say("\x1b[Jb"), ROWS - 2);
 });
 
 test("a line the shell printed above its prompt is not taken for the prompt", async (t) => {
