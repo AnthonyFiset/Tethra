@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use russh::{Channel, Disconnect};
 use russh_sftp::client::SftpSession as RawSftp;
@@ -13,6 +14,12 @@ use super::links::Link;
 use crate::{Error, Result};
 
 const CHUNK: usize = 64 * 1024;
+
+/// How deep folders may lie in each other in a folder that is saved, and how
+/// much there may be in it. A host can list a folder inside a folder for ever,
+/// on purpose or by a mount that leads back to where it is.
+const TREE_DEPTH_MAX: usize = 128;
+const TREE_MAX: usize = 1_000_000;
 
 /// Where a transfer goes on that was broken off: behind what has arrived.
 ///
@@ -116,6 +123,13 @@ impl TransferControl {
 
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Returns soon after it has been cancelled.
+    async fn cancelled(&self) {
+        while !self.is_cancelled() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 }
 
@@ -504,14 +518,19 @@ impl SftpSession {
             ));
         }
 
-        let mut plan: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
         let mut notes = Vec::new();
-        self.walk_remote_tree(&remote_root, &local_root, &mut plan, &mut notes)
-            .await?;
+        let walk = self.walk_remote_tree(&remote_root, &local_root, TREE_MAX, &mut notes);
+        let plan = tokio::select! {
+            plan = walk => plan?,
+            () = control.cancelled() => return Err(Error::TransferCancelled),
+        };
 
         let files_total = plan.iter().filter(|(_, _, is_dir)| !*is_dir).count() as u64;
         let mut total_bytes = 0u64;
         for (remote, _, is_dir) in &plan {
+            if control.is_cancelled() {
+                return Err(Error::TransferCancelled);
+            }
             if *is_dir {
                 continue;
             }
@@ -595,36 +614,52 @@ impl SftpSession {
         Ok(result)
     }
 
+    /// What there is to do to save a folder: remote path, local path, and
+    /// whether it is a folder. One comes before what is in it. `most`: how
+    /// much may be in it.
     async fn walk_remote_tree(
         &self,
-        remote_dir: &Path,
-        local_dir: &Path,
-        plan: &mut Vec<(PathBuf, PathBuf, bool)>,
+        remote_root: &Path,
+        local_root: &Path,
+        most: usize,
         notes: &mut Vec<String>,
-    ) -> Result<()> {
-        plan.push((remote_dir.to_path_buf(), local_dir.to_path_buf(), true));
-        let (entries, strays) = self.list_with_strays(remote_dir).await?;
-        notes.extend(strays.iter().map(|stray| {
-            let folder = remote_dir.display();
-            format!("skipped {stray:?}, which is not in {folder} though the host says so")
-        }));
-        for entry in entries {
-            let remote_child = remote_dir.join(&entry.name);
-            let local_child = local_dir.join(&entry.name);
-            match entry.file_type {
-                RemoteFileType::Dir => {
-                    Box::pin(self.walk_remote_tree(&remote_child, &local_child, plan, notes))
-                        .await?;
-                }
-                RemoteFileType::Symlink => {
-                    notes.push(format!("skipped symlink {}", remote_child.display()));
-                }
-                RemoteFileType::File | RemoteFileType::Other => {
-                    plan.push((remote_child, local_child, false));
+    ) -> Result<Vec<(PathBuf, PathBuf, bool)>> {
+        let mut plan = Vec::new();
+        let mut seen = 0;
+        let mut folders = vec![(remote_root.to_path_buf(), local_root.to_path_buf(), 0)];
+        while let Some((remote_dir, local_dir, depth)) = folders.pop() {
+            let (entries, strays) = self.list_with_strays(&remote_dir).await?;
+            seen += entries.len() + strays.len();
+            if seen > most {
+                let folder = remote_root.display();
+                let why = format!("{folder} holds more than {most} files and folders");
+                return Err(Error::Sftp(why));
+            }
+            notes.extend(strays.iter().map(|stray| {
+                let folder = remote_dir.display();
+                format!("skipped {stray:?}, which is not in {folder} though the host says so")
+            }));
+            plan.push((remote_dir.clone(), local_dir.clone(), true));
+            for entry in entries {
+                let remote_child = remote_dir.join(&entry.name);
+                let local_child = local_dir.join(&entry.name);
+                match entry.file_type {
+                    RemoteFileType::Dir if depth == TREE_DEPTH_MAX => {
+                        let folder = remote_root.display();
+                        let why = format!("{folder} has folders more than {depth} deep");
+                        return Err(Error::Sftp(why));
+                    }
+                    RemoteFileType::Dir => folders.push((remote_child, local_child, depth + 1)),
+                    RemoteFileType::Symlink => {
+                        notes.push(format!("skipped symlink {}", remote_child.display()));
+                    }
+                    RemoteFileType::File | RemoteFileType::Other => {
+                        plan.push((remote_child, local_child, false));
+                    }
                 }
             }
         }
-        Ok(())
+        Ok(plan)
     }
 
     pub async fn canonicalize(&self, path: impl AsRef<Path>) -> Result<PathBuf> {
@@ -717,9 +752,11 @@ fn paths_would_nest(remote: &Path, local: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     use super::super::test_server::{FILE, TestServer};
     use super::{SftpSession, TransferControl, goes_on_at};
+    use crate::Error;
 
     /// The file browser on a host whose folders hold what `listing` says.
     async fn browser(
@@ -802,6 +839,59 @@ mod tests {
         let listed = files.list("photos").await.expect("a list");
         let names: Vec<_> = listed.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["cat.txt", "more"]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_without_end_is_not_saved() {
+        let home = tempfile::tempdir().expect("a home");
+        let (_server, files) = browser(|_| vec![("a".into(), true)]).await;
+
+        let deep = home.path().join("deep");
+        let saved = files
+            .get_tree("deep", &deep, &TransferControl::new(), |_| Ok(()))
+            .await;
+
+        assert!(matches!(saved, Err(Error::Sftp(_))), "{saved:?}");
+        assert_eq!(all_in(home.path()), []);
+
+        // Neither is one that has no end in breadth.
+        let (_server, files) = browser(|_| nine_folders()).await;
+        let mut notes = Vec::new();
+        let walk = files.walk_remote_tree(Path::new("wide"), &deep, 500, &mut notes);
+        let walked = walk.await;
+        let Err(Error::Sftp(why)) = walked else {
+            panic!("{walked:?}");
+        };
+        assert_eq!(why, "wide holds more than 500 files and folders");
+    }
+
+    fn nine_folders() -> Vec<(String, bool)> {
+        (1..10).map(|name| (name.to_string(), true)).collect()
+    }
+
+    #[tokio::test]
+    async fn a_transfer_can_be_given_up_while_the_host_lists() {
+        let home = tempfile::tempdir().expect("a home");
+        // Not deep, and still more than anybody can wait for.
+        let (_server, files) = browser(|folder| {
+            let is_deep = folder.matches('/').count() > 20;
+            if is_deep { Vec::new() } else { nine_folders() }
+        })
+        .await;
+
+        let control = TransferControl::new();
+        let gives_up = control.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            gives_up.cancel();
+        });
+        let wide = home.path().join("wide");
+        let saved = files.get_tree("wide", &wide, &control, |_| Ok(()));
+        let saved = tokio::time::timeout(Duration::from_secs(10), saved).await;
+
+        let saved = saved.expect("it goes on after it was given up");
+        assert!(matches!(saved, Err(Error::TransferCancelled)), "{saved:?}");
+        assert_eq!(all_in(home.path()), []);
     }
 
     #[test]
