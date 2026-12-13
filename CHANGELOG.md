@@ -5,16 +5,21 @@
 ### Terminal
 
 - **A command's output stays on screen:** 0.5.1 erased it at the next prompt after programs it took for full-screen ones by their name, such as `claude -p`, `top -l 1`, `man -k`, `less` and `more`, and after an agent started from a project had exited. When a command ends, Tethra now only switches off the terminal modes the program left on. A persistent tab created by 0.5.1 keeps the old behaviour until its shell is restarted.
+- **A few characters cannot freeze the app:** thirteen of them, in a file shown with `cat` or in what a host prints, had the terminal scroll two billion times, and every tab stood still. Thousands of accents on one letter held it up for seconds.
+- **"Clear" in a persistent tab is for good:** only the picture was emptied. What had been cleared, a printed key for example, came back after the next pager, with another size of the window or after an unlock. What tmux has kept goes too now.
 - **Killed full-screen programs:** a program that dies in the alternate screen no longer leaves a persistent tab stuck on its last frame, whatever the program is called.
 - **Block boundaries after large output:** a command's end mark and its exit status no longer arrive before the end of the output that came before them when more than 64 KiB was waiting to be drawn.
 - **Lines that look like a prompt are no longer painted over:** text such as `root@web1:~# apt update` in a file, or the prompts of a shell inside `sudo -i`, `docker exec` or a further `ssh`, vanished as soon as the tab's own shell was back at its prompt.
 - **Fewer false "Waiting for you":** an agent that copied more than a few lines of text to the clipboard could be marked as waiting for an answer.
 - **Tethra started inside tmux:** its local tabs show command blocks, and a `tmux` command typed in one no longer acts on the tmux that Tethra was started from.
 - **A paste of several lines asks first:** when the program in the terminal would run each line as it arrives, the app shows the text, marks what cannot be seen in it and says what it took out. Inside tmux it always asks. The question can be switched off in Settings.
-- **Programs cannot read the clipboard unasked:** a program in a terminal may still copy to the clipboard, and the app says so; reading it is refused unless Settings allows it.
+- **Programs cannot read the clipboard unasked:** a program in a terminal may still copy to the clipboard, and the app says so, with the name of the tab when that is not the one in front; reading it is refused unless Settings allows it.
+- **A notification says whose words it shows:** a program can ask for one with any text, and that stood there as if Tethra had said it. It is marked as the program's.
+- **A file with a question to the terminal types nothing:** after `cat` of a binary file or a recorded session the answer, such as `1R`, stood at the next prompt.
+- **Letters and colours come back:** after a killed program or a file that had switched the terminal to line pieces, the next prompt shows letters. Terminal > Reset also gives back colours that a program has changed.
 - **Pasted text cannot end the paste by itself:** a text could hide the marker that ends a paste and have the rest of it typed.
 - **Commands that start with a slash run:** `/usr/bin/true` was taken for a command of the app and never reached the shell.
-- **Keys at the prompt do what they do in a terminal:** Ctrl+Left and Ctrl+Right move by words, Option with a letter no longer leaves stray characters in the line, Shift+Enter adds a line in bash too, Cmd+Z undoes, Page Up and Page Down scroll, and Cmd with plus, minus and zero changes the size of the text.
+- **Keys at the prompt do what they do in a terminal:** Ctrl+Left and Ctrl+Right move by words, Option with a letter no longer leaves stray characters in the line, Shift+Enter adds a line in bash too, Cmd+Z undoes and in zsh Shift+Cmd+Z does it again, Page Up and Page Down scroll, and Cmd with plus, minus and zero changes the size of the text. In a shell with the keys of vi they stay in insert mode.
 - **The prompt box has the shell's line and nothing else:** the line a search has found instead of a mix of both, the whole of a command that wraps, and no longer the clock that some prompts have at the right edge.
 - **The prompt box shows the shell's cursor:** where it is and in the shape set for the terminal. A click puts it there, Cmd+Left, Cmd+Right, Home and End go to the ends of the line in every shell and editing mode, and text typed over a selection takes its place anywhere in the line.
 - **A long command is in view as a whole:** the prompt box wraps it and grows, up to eight rows, without resizing the terminal. What a shell plugin suggests stands behind the cursor in a muted colour.
@@ -25,7 +30,7 @@
 - **Ctrl+C on an empty prompt does nothing.** It left an empty prompt behind each time.
 - **The line that is typed is in view:** when the shell shows it instead of the prompt box, the terminal scrolls down to it.
 - **A half-typed command is back after a restart:** a tab that came back to its session on the host had an empty prompt box until the next command, and no directory. It shows the line that waits there and where it is, and that command has a header. Nothing is typed into the session to find out.
-- **Input methods, emoji and dictation work at the prompt:** text composed in Japanese, Chinese or Korean never reached the shell, while the letters typed for it did. It now arrives once, when it is accepted. So does what the emoji picker and dictation enter, and a correction replaces what it corrects.
+- **Input methods, emoji and dictation work at the prompt:** text composed in Japanese, Chinese or Korean never reached the shell, while the letters typed for it did. It now arrives once, when it is accepted. So does what the emoji picker and dictation enter, and a correction replaces what it corrects. An emoji made of several parts, such as a flag or a family, is passed and deleted as one.
 - **A key that is held repeats:** holding `j` in vim moved by one line, because macOS showed its menu of accents instead. Who wants that menu back runs `defaults write app.tethra.desktop ApplePressAndHoldEnabled -bool true`.
 - **Selected text in the prompt box can be edited:** typing, Delete, Cmd+X and Cmd+V act on it, and Cmd+C copies it.
 - **Text dropped into the prompt box runs nothing:** text with several lines, tabs or hidden characters asks first, as a paste does.
@@ -84,7 +89,7 @@
 - **Links on Windows no longer pass through a command shell:** an address is checked again before it is opened and goes to the browser as it is.
 - **Ctrl-b works in persistent tabs:** the hidden tmux kept the key for itself, so vim, less and the shell never got it, and Ctrl-b followed by c opened a second window that nothing in the app shows.
 - **zsh prompts on hosts:** options that start-up files such as oh-my-zsh set were undone, so a prompt could show the text `$(git_prompt_info)` and `auto_cd` did nothing.
-- **Accents on hosts without a locale:** persistent tabs showed `_` for every letter outside ASCII.
+- **Accents on hosts without a locale:** persistent tabs showed `_` for every letter outside ASCII. Such letters can be typed there as well: the shell took each for two or more.
 - **A quiet agent is not waiting for you:** thirty seconds without output rang the bell of a project's tab.
 - **Local tabs start like the Mac's own Terminal:** zsh reads `~/.zshenv` and then your other start-up files in their usual order, also when `ZDOTDIR` keeps them elsewhere, and its history is the one in your home directory. It used to be a file of its own in a temporary directory, where what you typed in earlier versions stays. bash starts as a login shell: it reads `/etc/profile` and the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile`, once, and `~/.bash_logout` when you leave. A `~/.bashrc` that none of these reads is no longer read, unless "Login shell" is switched off in Settings. bash tabs on a host are login shells in the same way.
 - **The "Login shell" setting works:** it did nothing for zsh and bash.
@@ -113,9 +118,10 @@
 
 - **Coming back to a persistent session types nothing:** reattaching used to press Enter in it, which could run a half-typed command or answer a waiting question. The app now asks the host what the session is doing, beside the terminal and on the same connection.
 - **Starting a project:** the launch script was typed into the new shell, and on a Mac it could arrive damaged: the agent did not start, in zsh every time the project had a key, in bash often. The script now goes into a private file on the machine where the shell runs, which the shell removes as it reads it, and one short line is typed. It is typed as soon as the prompt is there. A host where that is not possible gets the script typed as before, and one with no room for any file no longer closes the tab. If the tab is closed before the agent starts, the file with its keys is removed, on a host too. Agents draw inline now, as host tabs do, so what they printed stays in the scrollback, and the input box comes back when an agent that runs without tmux ends. Projects start in fish, csh and nu as well.
+- **What a project's agent lacks:** when the project's key cannot be used the app says so, and why. An agent that only your shell's start-up files can find is no longer called missing while it runs.
 - **Scrollback of persistent tabs:** of a long output on a host with tmux, and of what an agent printed, nearly nothing was left to scroll back to: of 3,000 lines some 50 to 100. All of it stays now. tmux leaves lines out when many come at once: the app notices, fetches them a moment later, and says so where it cannot. In a tab that is open during the update, from the next time it connects.
 - **Keys per project:** an agent could work with the key of another project, or with none, depending on what had been opened before. Each project's agent now gets its own key, and no other session gets it. A tmux server that 0.5.1 started keeps the key it has until it ends. On their way to a host the keys no longer stand on a command line, where other users of that host could read them.
-- **Hosts with another login shell than zsh or bash:** with dash the terminal closed as soon as it opened. csh, tcsh, dash and ksh open now, also on a host where tmux cannot start.
+- **Hosts with another login shell than zsh or bash:** with dash the terminal closed as soon as it opened. csh, tcsh, dash and ksh open now, also on a host where tmux cannot start. With csh, tcsh and fish the app can also tell which sessions still run and end them, and it finds tmux.
 - **Hosts with a tmux older than 3.3:** the first tab opened on a page with a tmux error, and what was typed went nowhere until that page was closed.
 - **A dead connection is noticed within seconds** after the computer wakes up or the network changes.
 - **A persistent tab stays as it was when its connection is lost:** after the computer slept or the network changed, its scrollback and every command in it were gone. The tab now goes on where it was, with a half-typed line and what still runs, and says when output may be missing; "Load missed output" shows it.
@@ -125,10 +131,14 @@
 - **Ending a tmux session cannot end another one** whose name begins the same.
 - **One host out of reach no longer silences the others:** sessions on every other host can ask for attention again, and an agent that began to wait while the computer slept is reported after it wakes up.
 - **Tunnels that start with a host** start once, with its first terminal, and stop with its last. Each further tab on the host tried to start them again.
+- **A tunnel that has lost its connection** is started again while a tab is open on its host, and says so where that fails. It went on being called active, and every call to its port was closed.
+- **A host that answers only half is given up:** one that took the connection and never finished the login left its tab at "Connecting" for ever and kept a processor busy. One that gives no terminal says so in the tab instead of showing a prompt that takes no keys.
 - **A tab can be closed while its program floods the screen** or does not read what was pasted into it.
 - **Fewer logins:** the commands the app runs on a host share one connection instead of logging in each time.
 - **A paused upload arrives whole:** "Resume" took the length of the file on this computer for what the host had. Nothing more was sent, and the part that was there was called complete. Uploads and downloads now go on behind what has arrived.
-- **Folders in the file browser:** one that was paused can be sent or fetched again from the list, which used to fail every time. An upload without a fault no longer ends with "1 of 3 failed".
+- **Folders in the file browser:** one that was paused can be sent or fetched again from the list, which used to fail every time. An upload without a fault no longer ends with "1 of 3 failed". A folder that the host keeps closed is left out and named, and all the others arrive. Closing one file browser no longer cancels the transfers of the others.
+- **A folder from a host stays in the folder you chose:** the host gives the names of the files in it, and one such as `../../.zshrc` was written where it said. Such names are left out and listed now, a folder without an end no longer ends the app, and a transfer can be stopped while the host still lists.
+- **A file name cannot pass for another one:** the file browser marks hidden characters and those that turn the direction of the text, with which `gpj.command` could read as a picture.
 
 ### Tabs
 
@@ -157,7 +167,7 @@
 
 - **Light mode:** Settings has Light, Dark and Match system. The window, its menus and the terminal change together, and each side keeps the theme chosen for it.
 - **Themes for the terminal:** eleven, four of them light: Tethra, Catppuccin, Gruvbox and Solarized in dark and light, Dracula, Nord and Tokyo Night.
-- **Themes of your own:** Settings > Appearance takes the theme files of Warp, iTerm2, kitty and Ghostty, chosen there or dropped on the page. Each stands beside the others of its side, dark or light, and can be removed. A file it cannot use is refused with the reason.
+- **Themes of your own:** Settings > Appearance takes the theme files of Warp, iTerm2, kitty and Ghostty, chosen there or dropped on the page. Each stands beside the others of its side, dark or light, and can be removed, which asks first. A file it cannot use is refused with the reason.
 - **Icons of prompt themes and file lists:** the signs of powerlevel10k, starship, eza and lsd were blank unless the terminal's own font had them. They now come from an icon font that is installed, such as Symbols Nerd Font or MesloLGS NF, whatever font the letters are in.
 - **Fonts:** Settings lists the fixed-width fonts of this computer, and any other can be typed by its name; size, line height and weight are beside it. A font that is not installed, or whose letters differ in width, is refused with the reason.
 - **Text that cannot be read is corrected:** the terminal's own sixteen colors keep a minimum contrast, also in front of each other, as in a black `FAIL` on red. Settings has the strength.
@@ -173,6 +183,7 @@
 - **Settings keeps the keyboard while it works:** checking for updates or changing the window material used to drop the focus, and the next key could land in the terminal behind the dialog.
 - **Narrow windows give the terminal their whole width:** the list of sessions lies over it when it is asked for, with Cmd+B or its button, and goes again with a choice, Esc or a click beside it. The window goes down to 420 pixels.
 - **"Reset" stands only beside a setting that you have changed.**
+- **Smaller things:** a section of Settings opens at its top, small buttons and switches are easier to hit, the file browser writes sizes as the rest of the app does ("512 bytes", "1 KB"), and Home has the keyboard in its search field when it is shown.
 
 ### Vault
 
@@ -201,6 +212,7 @@
 - **Cmd+V on every keyboard layout:** it was recognised by the letter the key types, so it did nothing on Cyrillic, Greek, Arabic, Hebrew, Thai and other layouts.
 - **An Enter behind a paste cannot run half of it:** when the paste was cut short, what was typed after it is dropped too, with a notice.
 - **Right characters on a full screen:** a screen with many different Chinese or Japanese characters or emoji showed blanks and wrong ones, and stalled while scrolling.
+- **Copying keeps every row,** also one that begins with half of a wide character.
 - **Reading back stays in place:** text in the scrollback moved away by itself while a program scrolled or deleted lines in part of the screen, above all in persistent tabs, and what was selected there could turn into other lines.
 - **Full-screen programs behave as in other terminals:** the older alternate screens (modes 47 and 1047), a soft reset and redraws in one piece work, and a program that dies in the middle of a redraw no longer leaves the pane frozen until its next output.
 

@@ -1492,13 +1492,10 @@ printf "$_s\\033[3J" 2>/dev/null >"$_tty" && echo '{CLEAR_ANSWER}screen'
 }
 
 /// What [`mux_clear_script`] has done: `true` the screen, `false` only the lines
-/// above it. `None`: nothing.
+/// above it. `None`: nothing. What a host greets with need not end its line.
 pub(crate) fn parse_mux_clear(stdout: &str) -> Option<bool> {
-    let said = stdout
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix(CLEAR_ANSWER));
-    match said? {
+    let (_greeting, said) = stdout.rsplit_once(CLEAR_ANSWER)?;
+    match said.trim_end() {
         "screen" => Some(true),
         "above" => Some(false),
         _ => None,

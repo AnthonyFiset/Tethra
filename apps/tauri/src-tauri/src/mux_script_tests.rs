@@ -614,6 +614,8 @@ fn a_cleared_session_keeps_the_line_of_its_cursor_and_nothing_else() {
     }
     // No such session: nothing is said, and nothing written anywhere.
     assert_eq!(clear(Path::new("/bin/sh"), 0), None);
+    let greeted = "Welcome to web-1. tethra-clear|screen\n";
+    assert_eq!(parse_mux_clear(greeted), Some(true));
 }
 
 #[test]
