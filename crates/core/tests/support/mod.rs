@@ -690,9 +690,9 @@ impl Lab {
         let mut local_start = Vec::new();
         let command = match tab {
             Tab::Local(hooks) => {
-                let (kind, hook) = match shell {
-                    Shell::Zsh => (HookShell::Zsh, hooks.zsh),
-                    Shell::Bash => (HookShell::Bash, hooks.bash),
+                let kind = match shell {
+                    Shell::Zsh => HookShell::Zsh,
+                    Shell::Bash => HookShell::Bash,
                     Shell::Dash => shell.has_no_hooks(),
                 };
                 fs::write(home.join(shell.login_rc_file()), &user_rc).expect("user rc");
@@ -703,8 +703,11 @@ impl Lab {
                     plan = plan.with_prompt_row();
                 }
                 for (name, content) in plan.files {
-                    let is_hook = [ZSH_INTEGRATION, BASH_INTEGRATION].contains(&content);
-                    let content = if is_hook { hook } else { content };
+                    let content = match content {
+                        ZSH_INTEGRATION => hooks.zsh,
+                        BASH_INTEGRATION => hooks.bash,
+                        other => other,
+                    };
                     fs::write(start_up.join(name), content).expect("start-up file");
                 }
                 let secret =

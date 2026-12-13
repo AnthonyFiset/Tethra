@@ -34,7 +34,9 @@ builtin unset __tethra_key
 typeset -gi __tethra_state=0 __tethra_detached=0
 # An empty row above a prompt: 0 never, 1 not yet, 2 from now on.
 typeset -gi __tethra_rows=0
-[[ ${__tethra_row-} == 1 ]] && __tethra_rows=1
+[[ ${__tethra_row-} == [12] ]] && __tethra_rows=$__tethra_row
+# A shell that takes the place of another one ends the command that did it.
+[[ -n ${__tethra_takes-} ]] && __tethra_state=1
 typeset -g __tethra_B= __tethra_pwd= __tethra_gitdir= __tethra_gitat=
 
 # Every function zsh calls starts with these three lines. The options and the
@@ -169,6 +171,7 @@ __tethra_precmd() {
   builtin trap - DEBUG ZERR
   local REPLY url text
   local -a marks
+  __tethra_unwatch
   __tethra_unwrap
   if (( __tethra_state == 1 )); then
     # A program can exit with modes left on: mouse and focus reporting, a
@@ -343,6 +346,117 @@ __tethra_preexec() {
   __tethra_marks "$REPLY"
   __tethra_write "$REPLY"
   __tethra_state=1
+  __tethra_watch "$3"
+}
+
+# A shell that takes the place of this one: `exec zsh`, a reload of the
+# configuration. It starts the way this one did, so that the tab keeps what
+# the hook gives it, through a function named exec. That function is there
+# only while a line runs in which exec is seen to start a shell: the file that
+# `exec 3<file` opens would be closed again when a function returns.
+typeset -gi __tethra_watches=0
+
+# Defines it, if the line $1 wants it. $1 has the aliases replaced, and what
+# is looked through is that and the functions it calls; of oh-my-zsh, whose
+# reload is the function of a function, that one too.
+__tethra_watch() {
+  builtin setopt local_options extended_glob
+  local line=${1[1,8192]} text word before='(|*[[:space:];&|({])'
+  word=${line%%[[:space:];|&]*}
+  [[ $word == [[:alnum:]_.:-]## ]] || word=
+  text=$line$'\n'${word:+${functions[$word]-}}
+  [[ $word == omz ]] && text+=$'\n'${functions[_omz::${${line#omz[[:space:]]##}%%[[:space:];|&]*}]-}
+  [[ $text == ${~before}exec[[:space:]]##[^\<\>\;\&\|$'\n']#(zsh|bash|\$)* ]] || return 0
+  # Somebody else's, or one that opens a file for what comes after it.
+  (( ${+functions[exec]} || ${+aliases[exec]} )) && return
+  [[ $line == ${~before}(source|.|eval)[[:space:]]* ]] && return
+  for word in ${(z)line}; do
+    [[ $word == [[:alnum:]_.:-]## ]] && text+=$'\n'${functions[$word]-}
+  done
+  [[ $text == ${~before}exec[[:space:]]##([0-9]#|\{[^\}[:space:]]##\}|\&)[\<\>]* ]] && return
+  functions[exec]='__tethra_exec "$@"'
+  __tethra_watches=1
+}
+__tethra_unwatch() {
+  (( __tethra_watches )) || return 0
+  __tethra_watches=0
+  [[ ${functions[exec]-} == *__tethra_exec* ]] && builtin unfunction exec
+  return 0
+}
+
+# What exec is meanwhile. What the new shell is told is in its environment
+# alone: these variables end with this function, whatever becomes of it.
+__tethra_exec() {
+  builtin emulate -L zsh
+  builtin setopt no_all_export no_err_exit no_err_return no_xtrace
+  builtin trap - DEBUG ZERR
+  local REPLY dir= login=
+  local -a reply
+  if __tethra_successor "$@"; then
+    local -x TETHRA_TAKES_OVER=1
+    [[ -n $__tethra_k ]] && local -x TETHRA_MARK_KEY=${__tethra_k#';k='}$__tethra_op_token
+    (( __tethra_rows )) && local -x TETHRA_PROMPT_ROW=2
+    (( $#__tethra_texts )) && local -x TETHRA_HOOK_RM=1
+    if [[ $REPLY == zsh ]]; then
+      [[ ${(t)ZDOTDIR-} == *export* ]] && local -x TETHRA_USER_ZDOTDIR=$ZDOTDIR
+      local -x ZDOTDIR=$dir TETHRA_ZSH_HOOK=$dir/tethra.zsh
+    else
+      [[ -n $login ]] && local -x TETHRA_BASH_LOGIN=1
+      local -x TETHRA_BASH_HOOK=$dir/tethra.bash
+    fi
+    builtin exec "$reply[@]"
+    return
+  fi
+  builtin exec "$@"
+}
+
+# Whether `exec $@` puts a zsh or a bash here that a user types into, by its
+# name and with no more than the options that say so. Then REPLY is which,
+# reply is how to start it, and its files are in dir.
+__tethra_successor() {
+  local shell arg
+  local -a first
+  [[ $ZSH_SUBSHELL == 0 && -t 0 && -t 1 && -t 2 ]] || return
+  while [[ ${1-} == -l ]]; do first=(-l) login=1; shift; done
+  (( $# )) || return
+  shell=$1; shift
+  REPLY=${shell:t}
+  [[ $REPLY == (zsh|bash) ]] || return
+  [[ $shell == */* ]] || shell=${commands[$shell]-}
+  [[ -f $shell && -x $shell ]] || return
+  for arg; do
+    case $arg in
+      -l | --login | -li | -il) login=1 ;;
+      -i) ;;
+      *) return 1 ;;
+    esac
+  done
+  __tethra_files || return
+  case $REPLY in
+    zsh) reply=($first "$shell" "$@") ;;
+    bash) reply=("$shell" --rcfile "$dir/bashrc" -i) ;;
+  esac
+}
+
+# The directory with the start-up files in dir. On a host they are written
+# again, for the new shell alone, which removes them.
+__tethra_files() {
+  local name
+  local -i at=0
+  if (( ! $#__tethra_texts )); then
+    dir=$__tethra_dir
+    [[ -n $dir && -d $dir && -O $dir ]] || return
+    for name in .zshenv tethra.zsh bashrc tethra.bash; do
+      [[ -f $dir/$name && -O $dir/$name ]] || return
+    done
+    return 0
+  fi
+  dir=$(command mktemp -d "${TMPDIR:-/tmp}/tethra-si.XXXXXX" 2>/dev/null) || return
+  for name in .zshenv tethra.zsh bashrc tethra.bash; do
+    builtin print -r -- "$__tethra_texts[++at]" >|"$dir/$name" && continue
+    command rm -rf -- "$dir"
+    return 1
+  done 2>/dev/null
 }
 
 # zle-line-init: the prompt has been drawn, the cursor is at its end. Sends

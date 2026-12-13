@@ -119,20 +119,30 @@ pub fn ssh_default_wrapper_script() -> String {
         r#"export COLORTERM="${{COLORTERM:-truecolor}}"
 # Inside tmux the variable says tmux, which programs there go by.
 [ -n "${{TMUX:-}}" ] || {{ TERM_PROGRAM=Tethra; export TERM_PROGRAM; }}
-{start_dir}{path_bootstrap}{find_login_shell}case "${{_shell##*/}}" in
-  zsh)
-    _td=$(mktemp -d "${{TMPDIR:-/tmp}}/tethra-si.XXXXXX") || exec "$_shell" -l -i
-    # Where the system's own file moves ZDOTDIR, zsh would not read the file
-    # below, and would keep the variables that file takes away.
-    if grep -q '^[^#]*ZDOTDIR' /etc/zshenv /etc/zsh/zshenv 2>/dev/null &&
-      [ "$(ZDOTDIR="$_td" "$_shell" -c 'printf "\n%s" "$ZDOTDIR"' 2>/dev/null | tail -n 1)" != "$_td" ]; then
-      rmdir -- "$_td"
-      exec "$_shell" -l -i
-    fi
+{start_dir}{path_bootstrap}{find_login_shell}# The files of both shells: one may take the place of the other.
+_tethra_files() {{
+  _td=$(mktemp -d "${{TMPDIR:-/tmp}}/tethra-si.XXXXXX") || exec "$_shell" -l -i
+  {{
     cat > "$_td/tethra.zsh" <<'TETHRA_EOF_HOOK' &&
 {zsh_hook}TETHRA_EOF_HOOK
-    cat > "$_td/.zshenv" <<'TETHRA_EOF_START' || {{ rm -rf -- "$_td"; exec "$_shell" -l -i; }}
+    cat > "$_td/.zshenv" <<'TETHRA_EOF_START' &&
 {zsh_start}TETHRA_EOF_START
+    cat > "$_td/tethra.bash" <<'TETHRA_EOF_HOOK' &&
+{bash_hook}TETHRA_EOF_HOOK
+    cat > "$_td/bashrc" <<'TETHRA_EOF_START'
+{bash_start}TETHRA_EOF_START
+  }} || {{ rm -rf -- "$_td"; exec "$_shell" -l -i; }}
+}}
+case "${{_shell##*/}}" in
+  zsh)
+    _tethra_files
+    # Where the system's own file moves ZDOTDIR, zsh would not read the file
+    # it is given, and would keep the variables that file takes away.
+    if grep -q '^[^#]*ZDOTDIR' /etc/zshenv /etc/zsh/zshenv 2>/dev/null &&
+      [ "$(ZDOTDIR="$_td" "$_shell" -c 'printf "\n%s" "$ZDOTDIR"' 2>/dev/null | tail -n 1)" != "$_td" ]; then
+      rm -rf -- "$_td"
+      exec "$_shell" -l -i
+    fi
     if [ -n "${{ZDOTDIR+set}}" ]; then
       TETHRA_USER_ZDOTDIR="$ZDOTDIR"
       export TETHRA_USER_ZDOTDIR
@@ -143,11 +153,7 @@ pub fn ssh_default_wrapper_script() -> String {
     exec "$_shell" -l -i
     ;;
   bash)
-    _td=$(mktemp -d "${{TMPDIR:-/tmp}}/tethra-si.XXXXXX") || exec "$_shell" -l -i
-    cat > "$_td/tethra.bash" <<'TETHRA_EOF_HOOK' &&
-{bash_hook}TETHRA_EOF_HOOK
-    cat > "$_td/bashrc" <<'TETHRA_EOF_START' || {{ rm -rf -- "$_td"; exec "$_shell" -l -i; }}
-{bash_start}TETHRA_EOF_START
+    _tethra_files
     TETHRA_BASH_HOOK="$_td/tethra.bash" TETHRA_BASH_LOGIN=1 TETHRA_HOOK_RM=1
     TETHRA_MARK_KEY='{key}' TETHRA_PROMPT_ROW='{row}'
     export TETHRA_BASH_HOOK TETHRA_BASH_LOGIN TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW
@@ -891,6 +897,13 @@ mod tests {
     fn hooks_write_to_the_terminal_and_start_no_program() {
         for hook in [BASH_INTEGRATION, ZSH_INTEGRATION] {
             let hook = without_comments(hook);
+            // But the part that puts another shell in the place of this one:
+            // that is a command of the user's, and no prompt follows it here.
+            let (before, part) = hook.split_once("\n__tethra_exec() {").expect("a part");
+            let (_, after) = part
+                .split_once("\n  done 2>/dev/null\n}\n")
+                .expect("its end");
+            let hook = format!("{before}\n{after}");
             let starts = |line: &str, program: &str| {
                 let line = line.trim_start();
                 line.starts_with(&format!("{program} "))

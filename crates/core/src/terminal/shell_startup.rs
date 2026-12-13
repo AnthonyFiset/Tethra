@@ -21,7 +21,8 @@ pub enum HookShell {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalShellPlan {
     /// The files the directory has to hold before the shell starts: name and
-    /// content, in the order in which to write them. The shell executes them,
+    /// content, in the order in which to write them. Those of the other shell
+    /// are with them: `exec bash` in a zsh keeps the hook. The shell executes them,
     /// so nobody but the user may be able to change them.
     pub files: Vec<(&'static str, &'static str)>,
     pub args: Vec<String>,
@@ -67,10 +68,7 @@ pub fn local_shell_plan(
                 env.push(variable("TETHRA_USER_ZDOTDIR", value));
             }
             LocalShellPlan {
-                files: vec![
-                    ("tethra.zsh", ZSH_INTEGRATION),
-                    (".zshenv", ZSH_BOOTSTRAP_ZSHENV),
-                ],
+                files: START_UP_FILES.to_vec(),
                 args,
                 env,
             }
@@ -81,16 +79,21 @@ pub fn local_shell_plan(
                 env.push(variable("TETHRA_BASH_LOGIN", "1"));
             }
             LocalShellPlan {
-                files: vec![
-                    ("tethra.bash", BASH_INTEGRATION),
-                    ("bashrc", BASH_BOOTSTRAP_RCFILE),
-                ],
+                files: START_UP_FILES.to_vec(),
                 args: vec!["--rcfile".into(), format!("{dir}/bashrc"), "-i".into()],
                 env,
             }
         }
     }
 }
+
+/// Each start-up file behind the hook it loads.
+const START_UP_FILES: [(&str, &str); 4] = [
+    ("tethra.zsh", ZSH_INTEGRATION),
+    (".zshenv", ZSH_BOOTSTRAP_ZSHENV),
+    ("tethra.bash", BASH_INTEGRATION),
+    ("bashrc", BASH_BOOTSTRAP_RCFILE),
+];
 
 /// `.zshenv` of the app's directory, here or on a host.
 pub(super) const ZSH_BOOTSTRAP_ZSHENV: &str = include_str!("hooks/zshenv");
@@ -120,13 +123,7 @@ mod tests {
                 ("TETHRA_ZSH_HOOK", "/private dir/tethra.zsh"),
             ]
         );
-        assert_eq!(
-            plan.files,
-            [
-                ("tethra.zsh", ZSH_INTEGRATION),
-                (".zshenv", ZSH_BOOTSTRAP_ZSHENV)
-            ]
-        );
+        assert_eq!(plan.files, START_UP_FILES);
 
         // An empty value is a value: zsh then looks in the root directory.
         for theirs in ["/home/user/.config/zsh", ""] {
@@ -156,13 +153,7 @@ mod tests {
             let plan = local_shell_plan(HookShell::Bash, "/private dir", zdotdir, false);
             assert_eq!(plan.args, args);
             assert_eq!(variables(&plan), [hook]);
-            assert_eq!(
-                plan.files,
-                [
-                    ("tethra.bash", BASH_INTEGRATION),
-                    ("bashrc", BASH_BOOTSTRAP_RCFILE)
-                ]
-            );
+            assert_eq!(plan.files, START_UP_FILES);
         }
     }
 
@@ -181,8 +172,9 @@ mod tests {
                 .flat_map(str::split_whitespace)
                 .collect();
             let plan = local_shell_plan(shell, "/private", Some("/theirs"), true).with_prompt_row();
-            // The app adds the key, and a host the order to remove the files.
-            let more = ["TETHRA_MARK_KEY", "TETHRA_HOOK_RM"];
+            // The app adds the key, a host the order to remove the files, and
+            // a shell that gives its place to this one says so.
+            let more = ["TETHRA_MARK_KEY", "TETHRA_HOOK_RM", "TETHRA_TAKES_OVER"];
             let names = plan.env.iter().map(|(name, _)| name.as_str());
             for name in names.chain(more) {
                 // The variable zsh itself reads gets the user's value back.

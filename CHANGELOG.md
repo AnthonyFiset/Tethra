@@ -77,6 +77,7 @@
 - **Emoji keep their row in order:** a family, a flag or a skin tone, which is several characters drawn as one, pushed the rest of its line aside. In persistent tabs every emoji now takes the cells that tmux gives it.
 - **No character is lost between two pieces of output:** a dash, a bullet or a quotation mark could be missing where the output happened to be cut in the middle of it.
 - **A screen reader can read the terminal:** VoiceOver and others get its rows and hear new output. Settings has the switch, under Terminal.
+- **`exec zsh` and `omz reload` keep the command blocks and the prompt box:** a shell that takes the place of the tab's own, zsh or bash, here and on hosts, had neither.
 
 ### Hosts
 
