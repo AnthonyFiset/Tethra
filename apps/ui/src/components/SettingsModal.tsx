@@ -381,7 +381,9 @@ function SettingsBody({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Above what scrolls, so that nothing passes under the dialog's close button. */}
         <SectionHeading section={section} />
-        <div ref={rows} className="min-h-0 flex-1 scroll-y-5 py-5 pl-5">
+        {/* Another element for each, so that a section begins at its first row
+            and not as far down as the one before was read. */}
+        <div key={section} ref={rows} className="min-h-0 flex-1 scroll-y-5 py-5 pl-5">
           {section === "general" && (
             <GeneralSection
               appVersion={appVersion}
