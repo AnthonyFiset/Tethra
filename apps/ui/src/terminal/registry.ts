@@ -66,6 +66,7 @@ import { cellsIn, type Cells } from "./pure/cellsIn";
 import { cleanCopiedText } from "./pure/copyText";
 import { selectedText } from "./selectedText";
 import { coveredRows } from "./shownRows";
+import { noteClearAsked, watchErasing } from "./erasing";
 import {
   SCROLLBACK_LINE_CAP,
   loadScrollbackSnapshot,
@@ -250,8 +251,10 @@ const terminals = new Map<string, TerminalRecord>();
 // The block model reads the end of a prompt from where the cursor comes to
 // rest, and has to stop as soon as the user types. A native terminal keeps no
 // block state, and neither does a session whose terminal has gone.
-bindUserInputListener((sessionId) => {
-  if (terminals.has(sessionId)) noteUserInput(sessionId);
+bindUserInputListener((sessionId, clears) => {
+  if (!terminals.has(sessionId)) return;
+  noteUserInput(sessionId);
+  if (clears) noteClearAsked(sessionId);
 });
 
 // QA harness hook: read the live buffer state so Playwright can assert what
@@ -499,6 +502,8 @@ export function createTerminal(
       onDecMode(false),
     ),
   );
+
+  disposables.push(watchErasing(sessionId, terminal));
 
   // ED3 outside the alternate screen: scrollback wiped on purpose (project
   // launch wipe, `clear`). Finished blocks have no rows left to anchor to.
@@ -1254,7 +1259,10 @@ export function clearTerminal(sessionId: string): void {
     clearNativeMetalSession(sessionId);
     return;
   }
-  terminals.get(sessionId)?.terminal.clear();
+  const terminal = getTerminalInstance(sessionId);
+  terminal?.clear();
+  // Its rows are gone, and xterm would leave the mark of it on empty ones.
+  terminal?.clearSelection();
 }
 
 export function resetTerminal(sessionId: string): void {
