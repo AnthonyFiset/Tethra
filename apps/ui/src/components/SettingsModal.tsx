@@ -69,7 +69,6 @@ import {
 import type { MaterialCapabilities } from "../lib/ipc";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
-import { ErrorBanner, Field } from "./ui/Field";
 import { applyTerminalPrefs } from "../terminal/registry";
 import { TERMINAL_CAPS } from "../terminal/capabilities";
 import { ContrastRow } from "./settings/ContrastRow";
@@ -88,9 +87,6 @@ import { ChoiceRow, FlagRow, PrefRow, RowTarget, SELECT, ToggleRow } from "./set
 import { ThemePicker } from "./settings/ThemePicker";
 
 export type { SettingsSectionId } from "./settings/openSettings";
-
-/** Former settings sections that are now first-class surfaces. */
-export type MigratedSettingsSection = "vault" | "sync" | "ai" | "agents";
 
 export function surfaceForSettingsSection(
   section: string,
@@ -151,24 +147,6 @@ const SECTIONS: Array<{
     keywords: "diagnostics reset layout version catalog",
   },
 ];
-
-/** Map palette search terms → settings section. */
-export function settingsSectionForQuery(
-  query: string,
-): SettingsSectionId | undefined {
-  const q = query.trim().toLowerCase();
-  if (!q) return undefined;
-  for (const entry of SECTIONS) {
-    if (
-      entry.label.toLowerCase().includes(q) ||
-      entry.keywords.includes(q) ||
-      entry.id.includes(q)
-    ) {
-      return entry.id;
-    }
-  }
-  return undefined;
-}
 
 export const SETTINGS_PALETTE_ENTRIES = SECTIONS.map((entry) => ({
   id: entry.id,

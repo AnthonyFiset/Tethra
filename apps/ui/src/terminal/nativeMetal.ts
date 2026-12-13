@@ -15,7 +15,6 @@ import {
   nativeTerminalCopySelection,
   nativeTerminalDispose,
   nativeTerminalFocus,
-  nativeTerminalGetSelection,
   nativeTerminalInputWritten,
   nativeTerminalPasteChecked,
   nativeTerminalRecentText,
@@ -632,11 +631,6 @@ export function copyNativeMetalSelection(sessionId: string): Promise<boolean> {
   return nativeTerminalCopySelection(sessionId).catch(() => false);
 }
 
-export function getNativeMetalSelection(sessionId: string): Promise<string> {
-  if (!nativeSessions.has(sessionId)) return Promise.resolve("");
-  return nativeTerminalGetSelection(sessionId).catch(() => "");
-}
-
 export function clearNativeMetalSession(sessionId: string): void {
   if (!nativeSessions.has(sessionId)) return;
   void nativeTerminalClear(sessionId).catch(() => undefined);
@@ -711,12 +705,6 @@ export function disposeNativeMetalSession(sessionId: string): void {
   rec.endNotices?.();
   searchListeners.delete(sessionId);
   void nativeTerminalDispose(sessionId).catch(() => undefined);
-}
-
-export function disposeAllNativeMetalSessions(): void {
-  for (const id of [...nativeSessions.keys()]) {
-    disposeNativeMetalSession(id);
-  }
 }
 
 /**

@@ -1903,10 +1903,6 @@ export function setUncoverLivePrompt(
   syncChrome(sessionId);
 }
 
-export function getUncoverLivePrompt(sessionId: string): boolean {
-  return trackers.get(sessionId)?.uncoverLivePrompt ?? false;
-}
-
 /**
  * PromptPanel says what it has where that is not one line behind the prompt:
  * `several`, a line of several lines, or with `rest` the last line of a command

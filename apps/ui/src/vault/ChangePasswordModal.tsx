@@ -1,7 +1,6 @@
 import { useRef, useState, type FormEvent, type RefObject } from "react";
 import { vaultChangePassword } from "../lib/ipc";
 import { Button } from "../components/ui/Button";
-import { Dialog } from "../components/ui/Dialog";
 import { ErrorBanner, Field } from "../components/ui/Field";
 
 function takeValue(ref: RefObject<HTMLInputElement | null>): string {
@@ -103,27 +102,5 @@ export function ChangePasswordPanel({
         </Button>
       </div>
     </form>
-  );
-}
-
-interface ChangePasswordModalProps {
-  onClose: () => void;
-}
-
-export function ChangePasswordModal({
-  onClose,
-}: ChangePasswordModalProps): React.JSX.Element {
-  return (
-    <Dialog
-      open
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-      kicker="Vault"
-      title="Change master password"
-      description="Rewraps the vault key under a new password. Encrypted host rows are not re-encrypted. Other devices adopt the new wrap on their next sync — then unlock with this password."
-    >
-      <ChangePasswordPanel onDone={onClose} onCancel={onClose} />
-    </Dialog>
   );
 }

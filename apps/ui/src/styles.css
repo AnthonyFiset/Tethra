@@ -136,9 +136,6 @@
   --text-micro--line-height: 1.4;
 
   --breakpoint-surface-nav: 1000px;
-
-  --width-rail: 224px;
-  --width-rail-collapsed: 52px;
 }
 
 @layer base {
@@ -402,16 +399,6 @@
       138px,
       var(--tauri-plugin-decoration-right-clearance, 138px)
     );
-  }
-
-  /* Legacy alias — prefer .titlebar */
-  .pl-traffic-lights {
-    padding-left: 12px;
-  }
-
-  [data-chrome="mac"] .pl-traffic-lights,
-  [data-platform="macos"] .pl-traffic-lights {
-    padding-left: 78px;
   }
 }
 

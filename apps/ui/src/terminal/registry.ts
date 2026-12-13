@@ -38,7 +38,6 @@ import {
 import { createFind, type FindMatch, type Rows, type TerminalFind } from "./find";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import { cellsByMemory, keepCell, type Measured } from "./cellMemory";
-import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
 import { currentTerminalFont } from "./font";
 import { bindUserInputListener, createInputLane } from "./inputLane";
@@ -52,7 +51,6 @@ import {
   clearNativeMetalSearch,
   clearNativeMetalSession,
   copyNativeMetalSelection,
-  disposeAllNativeMetalSessions,
   disposeNativeMetalSession,
   focusNativeMetalSession,
   getNativeMetalCwd,
@@ -100,7 +98,6 @@ import {
 import {
   attachTerminalAppearance,
   currentXtermTheme,
-  refreshTerminalAppearance,
   searchDecorations,
 } from "./theme";
 import {
@@ -1229,11 +1226,6 @@ async function waitForTerminalFonts(
   ]);
 }
 
-/** Bring the document and every open terminal to the theme in use. */
-export function refreshTerminalTheme(): void {
-  refreshTerminalAppearance();
-}
-
 export function writeTerminalMessage(sessionId: string, message: string): void {
   terminals.get(sessionId)?.flow.control(`\r\n${message}\r\n`);
 }
@@ -1397,31 +1389,6 @@ export function disposeTerminal(sessionId: string): void {
   terminals.delete(sessionId);
 }
 
-/** Phase 1 adapter implementing the engine-agnostic surface boundary. */
-export const xtermEngineAdapter: TerminalEngineAdapter = {
-  capabilities: {
-    kind: "xterm",
-    gpuAccelerated: false,
-    nativeClipboard: true,
-    synchronizedOutput: true,
-    bracketedPaste: true,
-    osc52Clipboard: true,
-  },
-  create: (sessionId, callbacks) => {
-    createTerminal(sessionId, callbacks);
-  },
-  attach: attachTerminal,
-  write: writeTerminal,
-  paste: pasteTerminalText,
-  getSelectionForCopy: getTerminalSelectionForCopy,
-  copySelection: (sessionId) => copyTerminalSelection(sessionId),
-  focus: focusTerminal,
-  fit: fitTerminal,
-  clear: clearTerminal,
-  reset: resetTerminal,
-  dispose: disposeTerminal,
-};
-
 /**
  * Snapshot scrollback for a project before disposing the UI terminal.
  * Call while the terminal still exists.
@@ -1466,20 +1433,9 @@ export async function restoreProjectScrollback(
   });
 }
 
-export function disposeAllTerminals(): void {
-  disposeAllNativeMetalSessions();
-  for (const sessionId of [...terminals.keys()]) {
-    disposeTerminal(sessionId);
-  }
-}
-
 /** Dev bridge: every live session id (mounted or hidden). */
 export function listTerminalSessionIds(): string[] {
   return Array.from(terminals.keys());
-}
-
-export function hasTerminal(sessionId: string): boolean {
-  return terminals.has(sessionId);
 }
 
 /**
