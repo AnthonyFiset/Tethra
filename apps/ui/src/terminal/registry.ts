@@ -1,5 +1,4 @@
 import { FitAddon } from "@xterm/addon-fit";
-import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
@@ -33,7 +32,7 @@ import {
   sessionRunsAgentCommand,
   sessionScreenApp,
 } from "./blocks";
-import { searchIn, type Rows } from "./blockFind";
+import { createFind, type FindMatch, type Rows, type TerminalFind } from "./find";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import { cellsByMemory, keepCell, type Measured } from "./cellMemory";
 import type { TerminalEngineAdapter } from "./engine";
@@ -65,6 +64,8 @@ import {
 import { applyPromptEvent, type PromptEvent } from "./promptState";
 import { cellsIn, type Cells } from "./pure/cellsIn";
 import { cleanCopiedText } from "./pure/copyText";
+import { selectedText } from "./selectedText";
+import { coveredRows } from "./shownRows";
 import {
   SCROLLBACK_LINE_CAP,
   loadScrollbackSnapshot,
@@ -105,9 +106,9 @@ import {
 interface TerminalRecord {
   terminal: Terminal;
   fit: FitAddon;
-  search: SearchAddon;
-  /** The search of some rows only, while Find is limited to them. */
-  searchInRows?: SearchAddon;
+  find: TerminalFind;
+  /** The rows Find is limited to, asked for when it looks. */
+  findRows?: () => Rows | null;
   serialize: SerializeAddon;
   webgl?: WebglAddon;
   /** Runs while the PTY has yet to hear of the terminal's new size. */
@@ -436,8 +437,16 @@ export function createTerminal(
   const serialize = new SerializeAddon();
   terminal.loadAddon(serialize);
 
-  const search = new SearchAddon();
-  terminal.loadAddon(search);
+  const find = createFind({
+    terminal,
+    covered: (first, last) => coveredRows(sessionId, terminal, first, last),
+    colours: searchDecorations,
+    get rows() {
+      return terminals.get(sessionId)?.findRows;
+    },
+    found: (at, count) => findListeners.get(sessionId)?.forEach((fn) => fn(at, count)),
+    marked: () => scheduleBlockOverlaySync(sessionId),
+  });
 
   // Keys and xterm's replies go to the session's input callback; the lane
   // itself writes paste and insert bodies, which no suppression may stop.
@@ -445,7 +454,7 @@ export function createTerminal(
     user: (bytes) => inputHandlers.get(sessionId)?.onInput(bytes),
   });
 
-  const disposables: { dispose(): void }[] = [lane];
+  const disposables: { dispose(): void }[] = [lane, find];
 
   // DECSET / DECRST: full-screen-app signals. Handlers return false so
   // xterm still applies the mode itself.
@@ -531,7 +540,7 @@ export function createTerminal(
     lane.userBytes(Uint8Array.from(data, (char) => char.charCodeAt(0) & 0xff));
   });
   terminal.onSelectionChange(() => {
-    const text = terminal.getSelection();
+    const text = selectedText(sessionId, terminal);
     if (text) {
       lastSelections.set(sessionId, { text, at: Date.now() });
       const copied = getTerminalCopyOnSelect() ? cleanCopiedText(text) : "";
@@ -621,7 +630,7 @@ export function createTerminal(
     terminal,
     flow,
     fit,
-    search,
+    find,
     serialize,
     syncFilter: new SyncClearFilter(),
     tui: freshTuiState(),
@@ -1257,7 +1266,8 @@ export function resetTerminal(sessionId: string): void {
 }
 
 export function getTerminalSelection(sessionId: string): string {
-  return terminals.get(sessionId)?.terminal.getSelection() ?? "";
+  const terminal = getTerminalInstance(sessionId);
+  return terminal ? selectedText(sessionId, terminal) : "";
 }
 
 /**
@@ -1324,7 +1334,6 @@ export function disposeTerminal(sessionId: string): void {
   for (const disposable of record.disposables) {
     disposable.dispose();
   }
-  record.searchInRows?.dispose();
   record.serialize.dispose();
   record.webgl?.dispose();
   record.terminal.dispose();
@@ -1416,79 +1425,69 @@ export function hasTerminal(sessionId: string): boolean {
   return terminals.has(sessionId);
 }
 
-/** Find next match in scrollback. Returns whether a match was selected. */
+/**
+ * Looks for what was typed into the find bar so far: the last match at or above
+ * the end of what is on screen, from where the steps go on. Returns whether
+ * there is one.
+ */
+export function findInTerminal(sessionId: string, term: string, caseSensitive = false): boolean {
+  if (isNativeMetalSession(sessionId)) return findTerminalPrevious(sessionId, term, { caseSensitive });
+  return terminals.get(sessionId)?.find.look(term, caseSensitive) ?? false;
+}
+
+/** Goes to the next match below. Returns whether there is one. */
 export function findTerminalNext(
   sessionId: string,
   term: string,
-  options?: { caseSensitive?: boolean; incremental?: boolean },
+  options?: { caseSensitive?: boolean },
 ): boolean {
-  if (isNativeMetalSession(sessionId)) {
-    if (!term) return false;
-    searchNativeMetalSession(
-      sessionId,
-      term,
-      options?.caseSensitive ?? false,
-      true,
-    );
-    return true;
-  }
-  const record = terminals.get(sessionId);
-  if (!record || !term) return false;
-  return (record.searchInRows ?? record.search).findNext(term, {
-    caseSensitive: options?.caseSensitive ?? false,
-    incremental: options?.incremental ?? false,
-    decorations: searchDecorations(),
-  });
+  return stepFind(sessionId, term, options?.caseSensitive ?? false, 1);
 }
 
+/** Goes to the next match above. Returns whether there is one. */
 export function findTerminalPrevious(
   sessionId: string,
   term: string,
   options?: { caseSensitive?: boolean },
 ): boolean {
+  return stepFind(sessionId, term, options?.caseSensitive ?? false, -1);
+}
+
+function stepFind(sessionId: string, term: string, caseSensitive: boolean, by: 1 | -1): boolean {
+  if (!term) return false;
   if (isNativeMetalSession(sessionId)) {
-    if (!term) return false;
-    searchNativeMetalSession(
-      sessionId,
-      term,
-      options?.caseSensitive ?? false,
-      false,
-    );
+    searchNativeMetalSession(sessionId, term, caseSensitive, by === 1);
     return true;
   }
-  const record = terminals.get(sessionId);
-  if (!record || !term) return false;
-  return (record.searchInRows ?? record.search).findPrevious(term, {
-    caseSensitive: options?.caseSensitive ?? false,
-    decorations: searchDecorations(),
-  });
+  return terminals.get(sessionId)?.find.step(term, caseSensitive, by) ?? false;
 }
 
 export function clearTerminalSearch(sessionId: string): void {
-  if (isNativeMetalSession(sessionId)) {
-    clearNativeMetalSearch(sessionId);
-    return;
-  }
-  const record = terminals.get(sessionId);
-  if (!record) return;
-  for (const search of [record.search, record.searchInRows]) {
-    search?.clearDecorations();
-    search?.clearActiveDecoration();
-  }
+  if (isNativeMetalSession(sessionId)) clearNativeMetalSearch(sessionId);
+  else terminals.get(sessionId)?.find.clear();
 }
 
 /**
  * Limits Find to the rows that `rows` names whenever it looks; null: Find
- * looks everywhere again. The marks of before are gone either way. Listeners
- * of the results have to be put on anew.
+ * looks everywhere again. The marks of before are gone either way.
  */
 export function limitTerminalSearch(sessionId: string, rows: (() => Rows | null) | null): void {
   const record = terminals.get(sessionId);
   if (!record) return;
-  clearTerminalSearch(sessionId);
-  record.searchInRows?.dispose();
-  record.searchInRows = rows ? searchIn(record.terminal, rows) : undefined;
+  record.find.clear();
+  record.findRows = rows ?? undefined;
 }
+
+/** What a header on one of those rows marks in its command. */
+export function findMarksIn(
+  sessionId: string,
+  first: number,
+  last: number,
+): { match: FindMatch; at: boolean }[] {
+  return terminals.get(sessionId)?.find.marksIn(first, last) ?? [];
+}
+
+const findListeners = new Map<string, Set<(at: number, count: number) => void>>();
 
 export function onTerminalSearchResults(
   sessionId: string,
@@ -1497,10 +1496,10 @@ export function onTerminalSearchResults(
   if (isNativeMetalSession(sessionId)) {
     return onNativeSearchResults(sessionId, handler);
   }
-  const record = terminals.get(sessionId);
-  if (!record) return () => undefined;
-  const d = (record.searchInRows ?? record.search).onDidChangeResults((event) => {
-    handler(event.resultIndex, event.resultCount);
-  });
-  return () => d.dispose();
+  const all = findListeners.get(sessionId) ?? new Set();
+  findListeners.set(sessionId, all.add(handler));
+  return () => {
+    all.delete(handler);
+    if (all.size === 0 && findListeners.get(sessionId) === all) findListeners.delete(sessionId);
+  };
 }

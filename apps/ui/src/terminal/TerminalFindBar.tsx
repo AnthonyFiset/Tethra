@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { cn } from "../lib/cn";
 import {
   clearTerminalSearch,
+  findInTerminal,
   findTerminalNext,
   findTerminalPrevious,
   limitTerminalSearch,
@@ -108,10 +109,7 @@ export function TerminalFindBar({
       setResultCount(0);
       return;
     }
-    findTerminalNext(sessionId, query, {
-      caseSensitive,
-      incremental: true,
-    });
+    findInTerminal(sessionId, query, caseSensitive);
   }, [query, caseSensitive, open, placeKey, sessionId]);
 
   if (!open) return null;
@@ -152,8 +150,9 @@ export function TerminalFindBar({
         if (event.key === "Enter" && event.target === inputRef.current) {
           event.preventDefault();
           event.stopPropagation();
-          if (event.shiftKey) prev();
-          else next();
+          // Up, from the newest match to older ones.
+          if (event.shiftKey) next();
+          else prev();
         }
       }}
     >
@@ -194,7 +193,7 @@ export function TerminalFindBar({
       </span>
       <button
         type="button"
-        title="Previous (Shift+Enter)"
+        title="Previous (Enter)"
         aria-label="Previous match"
         onClick={prev}
         className="grid size-7 cursor-pointer place-items-center rounded text-fg-muted hover:bg-hover hover:text-fg"
@@ -203,7 +202,7 @@ export function TerminalFindBar({
       </button>
       <button
         type="button"
-        title="Next (Enter)"
+        title="Next (Shift+Enter)"
         aria-label="Next match"
         onClick={next}
         className="grid size-7 cursor-pointer place-items-center rounded text-fg-muted hover:bg-hover hover:text-fg"

@@ -570,7 +570,7 @@ test("at the foot of the screen nothing stands over a prompt's own rows while it
   const at = (first: number, last: number, all = blocks) =>
     drawingsOf({ ...view(rows, 7), viewportStart: first, viewportEnd: last }, snapshot(all), 10)
       .filter((d) => d.block.id !== "block-1")
-      .map((d) => [d.block.id, d.top, d.divided, d.cover, d.rail, d.room]);
+      .map((d) => [d.block.id, d.top, d.divided, d.cover && { kind: d.cover.kind, lastRow: d.cover.lastRow }, d.rail, d.room]);
   // The empty row alone, then the prompt's first text, then the command.
   assert.deepEqual(at(0, 2), [["block-2", 2.5, true, null, null, 0]]);
   assert.deepEqual(at(0, 3), [["block-2", 2.5, true, null, { firstRow: 3, lastRow: 3 }, 0]]);
@@ -743,7 +743,7 @@ test("the buttons never stand over how a command ended, at any width and size of
         });
         const drawing: BlockDrawing = {
           block, top: 0, bottom: rows, divided: false, firstRow: 0, row: 0, lastRow: rows - 1,
-          cut: { above: false, below: false }, cover: { kind: "header", lastRow: rows - 1 }, ownPlace: false, sticky: false, rail: null, room: 0,
+          cut: { above: false, below: false }, cover: { kind: "header", lastRow: rows - 1, rows, above: 0 }, ownPlace: false, sticky: false, rail: null, room: 0,
         };
         const place = toolsPlace([drawing], context, block.id, []);
         assert.equal(place?.tools.length, 4);
@@ -755,7 +755,7 @@ test("the buttons never stand over how a command ended, at any width and size of
         const { meta, ownRow, afterTools } = headerText(block, rows, cols, 0);
         const width = cols * cell;
         const toolsFrom = width - afterTools * character - tools.length * 24;
-        const status = 12 * character;
+        const status = meta.status === "" ? 0 : 12 * character;
         const inPlace = Math.max(18, meta.cwd.length + 2);
         const beside = (meta.at === "" ? 0 : 19) + (meta.cwd === "" ? 0 : inPlace);
         const statusFrom = ownRow ? 0 : width - beside * character - status;
@@ -936,7 +936,8 @@ test("the command has a header's room first, and nothing beside it is ever cut",
     const { meta, afterTools } = headerText(block, 1, cols, 70_000);
     const place = meta.cwd || meta.branch ? Math.max(18, [meta.cwd, meta.branch].filter(Boolean).join("--").length + 2) : 0;
     const times = meta.at ? 19 : 0;
-    const status = `${meta.status}`.length + 4;
+    // Where hardly the command has room the glyph alone says that it failed.
+    const status = meta.status === "" ? 0 : meta.status.length + 4;
     if (meta.at || meta.cwd || meta.branch) {
       assert.ok(2 + command.length + 2 + status + place + times <= cols, `${cols}: ${JSON.stringify(meta)}`);
     }

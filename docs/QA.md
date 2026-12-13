@@ -214,9 +214,9 @@ so a piece of work for one window has to look where it is first:
 
 Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
 1. **Launch `claude` in a local shell**: after the first frame `screenApp` is
-   true, `layout().promptPanel` is null (panel hidden), `snapshot().overlay`
-   is empty, and the viewport holds ONLY the app's frame — no PS1 row, no
-   previous output bleeding through.
+   true, `layout().promptPanel` is null (panel hidden), and the rows from
+   claude's own header down hold ONLY the app's frame — no PS1 row, no
+   previous output bleeding through. Commands above it keep their headers.
 2. **Project launch on a remote host**: the app puts the launch script into a
    file on the host and types one line that reads it (` . '…/tethra-launch.…'`).
    The scrollback must NOT contain that line, nor the script (`for _p in …`,

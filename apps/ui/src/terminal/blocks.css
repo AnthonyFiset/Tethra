@@ -243,21 +243,73 @@
   color: var(--term-danger);
 }
 
-/* Broken at any character, as the terminal breaks a line: the model counts the
-   rows a command takes that way. */
+/* The model breaks the command into rows (see `breakLines`): what is selected
+   and what is found in it is marked by the cells of those. */
 .tethra-block-overlay-root .tethra-block-header-cmd-text {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: var(--block-rows, 1);
-  line-clamp: var(--block-rows, 1);
   min-width: 0;
   overflow: hidden;
-  white-space: pre-wrap;
-  word-break: break-all;
+  white-space: pre;
   font-size: var(--block-font-size);
   font-weight: 600;
   line-height: var(--block-row-h);
   color: var(--term-fg);
+}
+
+/* The lines and blocks of the terminal's font reach over the edges of their row,
+   and where there are several rows they are cut there. */
+.tethra-block-overlay-root .tethra-block-header-cmd-row {
+  display: block;
+  height: var(--block-row-h);
+  overflow: hidden;
+}
+
+/* A character that is drawn in another font than the terminal's. */
+.tethra-block-overlay-root .tethra-block-header-char {
+  display: inline-block;
+  width: calc(var(--cells) * var(--block-cell-w));
+  height: var(--block-row-h);
+  overflow: visible;
+  vertical-align: top;
+}
+
+/* What is selected and what Find has found, behind the text of a header and on
+   the same cells as in the rows around it. */
+.tethra-block-overlay-root .tethra-block-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.tethra-block-overlay-root .tethra-block-mark {
+  position: absolute;
+  top: calc(var(--row) * var(--block-row-h));
+  left: calc(var(--from) * var(--block-cell-w));
+  width: calc(var(--cells) * var(--block-cell-w));
+  height: var(--block-row-h);
+}
+
+.tethra-block-overlay-root .tethra-block-mark.is-selected {
+  background: var(--term-selection-inactive);
+}
+
+[data-terminal-surface]:has(.xterm.focus) .tethra-block-mark.is-selected {
+  background: var(--term-selection);
+}
+
+.tethra-block-overlay-root .tethra-block-mark.is-match {
+  background: var(--term-search-match);
+  outline: 1px solid var(--term-search-match-border);
+  outline-offset: -1px;
+}
+
+.tethra-block-overlay-root .tethra-block-mark.is-at {
+  background: var(--term-search-active);
+  outline: 1px solid var(--term-search-active-border);
+  outline-offset: -1px;
+}
+
+.tethra-block-overlay-root :is(.tethra-block-header-cmd, .tethra-block-header-meta-line) {
+  position: relative;
 }
 
 /* A line that was typed and left without running it. */

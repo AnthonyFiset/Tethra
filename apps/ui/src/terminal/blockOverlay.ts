@@ -1,6 +1,8 @@
 import type { Terminal } from "@xterm/xterm";
 import { getPref, getTerminalBlocksUi, subscribePref } from "../lib/prefs";
-import { getBlockChromeView, sessionFullScreen, startedSince } from "./blocks";
+import { blockEntry, chosenBlocks, getBlockChromeView, rowsAreTaken, sessionFullScreen, startedSince, type BlockChromeEntry } from "./blocks";
+import { getHoveredLink } from "./links";
+import { findMarksIn } from "./registry";
 import { createBlockLayer, type BlockLayer } from "./blockChrome";
 import { pressBlockKey, pressFocusedButton, type BlockKeyPlace } from "./blockKeys";
 import { createEndButton, type EndButton } from "./endButton";
@@ -118,7 +120,10 @@ export function setBlockOverlayHost(
       root,
       terminal,
       snapshot: (first, last) => getBlockChromeView(sessionId, first, last),
-      fullScreen: () => sessionFullScreen(sessionId),
+      fullScreen: () => rowsAreTaken(sessionId),
+      programDraws: () => sessionFullScreen(sessionId),
+      marks: (first, last) => findMarksIn(sessionId, first, last),
+      linkAtPointer: () => getHoveredLink(sessionId) !== undefined,
       request: () => requestSync(host),
       sticky: () => getPref("blockStickyHeader"),
       leave: () => focusSessionInput(sessionId),
@@ -160,6 +165,20 @@ export function setBlockOverlayHost(
  */
 export function placeTerminalRows(sessionId: string, covered?: number): void {
   hosts.get(sessionId)?.layer.place(covered);
+}
+
+/** The command whose rows are at a height of the window. Without one, for the
+ * keyboard: the chosen one, else the newest that has ended or runs. */
+export function blockForMenu(sessionId: string, y?: number): BlockChromeEntry | null {
+  const host = hosts.get(sessionId);
+  if (!host || !getTerminalBlocksUi()) return null;
+  if (y !== undefined) return host.layer.blockAt(y);
+  const chosen = chosenBlocks(sessionId);
+  if (chosen) return blockEntry(sessionId, chosen.focus);
+  const { buffer, rows } = host.terminal;
+  const { viewportY } = buffer.active;
+  const all = getBlockChromeView(sessionId, viewportY, viewportY + rows - 1)?.blocks ?? [];
+  return all.filter(({ entry, endLine }) => entry === "command" && endLine >= 0).at(-1) ?? null;
 }
 
 /** Draws the overlay now, when the terminal has just drawn its rows. */

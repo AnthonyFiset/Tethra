@@ -789,13 +789,16 @@ test("while a shell on another machine runs the commands before it keep their he
     await replay.feed("\x1b[?1049l");
     assert.equal(replacedRows(replay.sessionId).length, 4, line);
   }
-  // A full-screen program here hides them all, and reads every key too.
+  // A program that has the screen here reads every key too. While it draws in
+  // the rows below its own command, those above keep their headers.
   const replay = await open(t, "z24_failed_then_ok");
   await replay.play();
   assert.equal(sessionWantsRawInput(replay.sessionId), false);
   await replay.feed(`vim x\r\n\x1b]133;C;cmdline_url=vim x;k=${RECORDING_KEY}\x07`);
-  assert.deepEqual(replacedRows(replay.sessionId), []);
+  assert.equal(replacedRows(replay.sessionId).length, 4);
   assert.equal(sessionWantsRawInput(replay.sessionId), true);
+  await replay.feed("\x1b[?1049h\x1b[Hx");
+  assert.deepEqual(replacedRows(replay.sessionId), []);
   // So does nothing else that merely runs.
   const plain = await open(t, "z24_failed_then_ok");
   await plain.play();

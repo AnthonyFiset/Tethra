@@ -202,8 +202,10 @@ test("the keys that blocks take, and the ones they leave alone", () => {
   for (const name of [...chords, "ArrowUp", "a", "Ctrl+c", "Meta+Alt+ArrowUp", "Ctrl+Meta+ArrowUp"]) {
     assert.equal(prompt_(name, false), null, name);
   }
-  // With a choice on show, what is typed and what the app has is still theirs.
-  for (const name of ["Enter", "ArrowUp", "a", "Ctrl+c", "Tab", "Meta+v", "Meta+k", "Meta+a", "Alt+Escape"]) {
+  // With a choice on show, what is typed goes where it would and ends it.
+  for (const name of ["Enter", "a", "Backspace"]) assert.deepEqual(prompt_(name, true), { do: "drop" }, name);
+  // What else the prompt and the app have is still theirs.
+  for (const name of ["ArrowUp", "Ctrl+c", "Tab", "Meta+v", "Meta+k", "Meta+a", "Alt+Escape"]) {
     assert.equal(prompt_(name, true), null, name);
   }
   assert.deepEqual(prompt_("Escape", true), { do: "drop" });

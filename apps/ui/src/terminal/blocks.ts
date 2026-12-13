@@ -491,7 +491,7 @@ function notify(sessionId: string): void {
 function syncChrome(sessionId: string): void {
   const tracker = trackers.get(sessionId);
   // Its rows are the program's now, and nothing of a block is seen.
-  if (tracker?.choice && sessionFullScreen(sessionId)) tracker.choice = null;
+  if (tracker?.choice && rowsAreTaken(sessionId)) tracker.choice = null;
   scheduleBlockOverlaySync(sessionId);
   notify(sessionId);
 }
@@ -503,7 +503,9 @@ export function notifyTuiChange(sessionId: string): void {
 
 /**
  * Whether a full-screen program draws the session: Claude Code, Codex, vim,
- * htop… Every cell is the program's then, and block chrome must not paint.
+ * htop… The keys are the program's then, and so are the rows it draws on. Which
+ * those are is asked of `rowsAreTaken` and, for a program that draws in the
+ * normal screen, of the rows themselves: see `planChrome`.
  *
  * Signals, any one suffices:
  * - xterm alternate buffer (plain vim/htop without tmux),
@@ -527,6 +529,18 @@ export function sessionFullScreen(sessionId: string): boolean {
   if (!tui) return false;
   if (tui.agentLaunched || tui.sync || tui.mouse) return true;
   return sessionRunsScreenCommand(sessionId);
+}
+
+/**
+ * Whether every row is a program's: it has the other screen, or the app started
+ * it in place of a shell, and nothing of a block is drawn. A program that draws
+ * in the normal screen, below the prompt it was started at, leaves the rows
+ * above it alone, and the commands there keep their headers.
+ */
+export function rowsAreTaken(sessionId: string): boolean {
+  if (getTerminalInstance(sessionId)?.buffer.active.type === "alternate") return true;
+  if (trackers.get(sessionId)?.seed?.state === "tui") return true;
+  return getTuiState(sessionId)?.agentLaunched ?? false;
 }
 
 /**
@@ -1694,7 +1708,7 @@ export function debugBlockState(sessionId: string): Record<string, unknown> {
   const snapshot = getBlockChromeSnapshot(sessionId);
   let chrome: BlockChrome[] = [];
   if (terminal && snapshot) {
-    chrome = planChrome(chromeViewOf(terminal, sessionFullScreen(sessionId)), snapshot);
+    chrome = planChrome(chromeViewOf(terminal, rowsAreTaken(sessionId)), snapshot);
   }
   const describe = (block: Block) => ({
     id: block.id,
@@ -1903,6 +1917,34 @@ function isDrawn(tracker: BlockTracker, terminal: Terminal | undefined, index: n
   return end >= 0 && startLeft(terminal, tracker, block, index);
 }
 
+/**
+ * The screen is about to be erased from row `row` on, and what is above it stays.
+ * The end of the output above is marked at the start of that row: the mark goes
+ * with what is erased, and is set anew.
+ */
+export function keepEndAbove(sessionId: string, terminal: Terminal, row: number): void {
+  const ending = trackers.get(sessionId)?.blocks.filter(({ d }) => whereIs(terminal, d)?.row === row) ?? [];
+  if (row === 0 || ending.length === 0) return;
+  const above = markerAt(terminal, row - 1);
+  queueMicrotask(() => {
+    const last = lineOf(above);
+    above.dispose();
+    for (const block of ending) {
+      if (last === null || whereIs(terminal, block.d)) continue;
+      disposePlace(block.d);
+      block.d = placeAt(terminal, { row: last + 1, col: 0 });
+    }
+  });
+}
+
+/** The first row of the prompt at which the shell waits for a line. Nothing but
+ * the shell draws then. null: a command runs, or tmux draws what is shown. */
+export function waitingPromptRow(sessionId: string): number | null {
+  const tracker = trackers.get(sessionId);
+  if (!tracker || tracker.state !== "input" || tracker.redrawn || tracker.redraws) return null;
+  return lineOf(tracker.live?.a);
+}
+
 /** The finished blocks and the command that runs. */
 function listOf(tracker: BlockTracker, over?: Set<Block>): BlockList {
   const { blocks } = tracker;
@@ -1950,7 +1992,7 @@ export function stepChoice(
 ): BlockChromeEntry | "end" | null {
   const tracker = trackers.get(sessionId);
   // Turned off, the blocks are nowhere to be seen.
-  if (!tracker || !getTerminalBlocksUi() || sessionFullScreen(sessionId)) return null;
+  if (!tracker || !getTerminalBlocksUi() || rowsAreTaken(sessionId)) return null;
   const list = listOf(tracker, drawnOver(tracker));
   const terminal = getTerminalInstance(sessionId);
   // It goes to what can be seen. What is chosen already stays while its rows
@@ -2281,15 +2323,20 @@ function outputEnd(
 }
 
 /** Whether a command whose first rows are gone lost them to the scrollback,
- * which drops its oldest rows: the rows that are left are its output then, from
- * the very first row on. */
+ * which drops its oldest rows: the rows that are left are its own then, from the
+ * very first row on. */
 function startLeft(
   terminal: Terminal | undefined,
   tracker: BlockTracker,
   block: Block,
   index: number,
 ): boolean {
-  if (!terminal || lineOf(block.a) !== null || lineOf(block.out) !== null) return false;
+  if (!terminal || lineOf(block.a) !== null) return false;
+  if (lineOf(block.out) !== null) {
+    // Some of the rows it was typed on are there still. Nothing older is.
+    const full = index < tracker.cold || scrollbackFull(terminal);
+    return full && lineOf(block.above) === null && endAbove(terminal, tracker, index) === 0;
+  }
   const now = outputNow(terminal, tracker, block, index, null);
   return now !== null && now.startGone && now.from === 0;
 }
@@ -2304,6 +2351,17 @@ function unplaced(terminal: Terminal | undefined, tracker: BlockTracker, over: S
   for (const block of onScreen) {
     const row = lineOf(block.a);
     if (row !== null && row >= baseY) over.add(block);
+  }
+}
+
+/** While a program draws the screen only the rows can tell whether they are still
+ * those of a command that ran before. Where the shell did not prove itself there
+ * is nothing to compare them with. */
+function unproven(terminal: Terminal | undefined, tracker: BlockTracker, over: Set<Block>): void {
+  if (!terminal) return;
+  const { baseY } = terminal.buffer.normal;
+  for (const block of tracker.blocks.slice(tracker.cold)) {
+    if (!block.regionLogical && (lineOf(block.a) ?? -1) >= baseY) over.add(block);
   }
 }
 
@@ -2328,8 +2386,8 @@ function entryOf(
     endLine = Math.max(commandLine, lastRow ?? commandLine);
   } else if (startGone && lastRow !== null) {
     promptLine = 0;
-    commandLine = -1;
-    endLine = lastRow;
+    commandLine = (lineOf(block.out) ?? 0) - 1;
+    endLine = Math.max(0, lastRow);
   } else {
     // Its rows are gone (the screen was wiped under it). Unique negative rows
     // keep it out of every drawing and row comparison.
@@ -2452,6 +2510,8 @@ function snapshotOf(
   }
   const over = drawnOver(tracker);
   unplaced(terminal, tracker, over);
+  const drawn = sessionFullScreen(sessionId);
+  if (drawn) unproven(terminal, tracker, over);
   const gone = { count: 0, over };
   const entry = (block: Block, index: number): BlockChromeEntry => {
     const made = entryOf(terminal, tracker, block, index, cursorRow, gone);
@@ -2486,7 +2546,9 @@ function snapshotOf(
       // Its rows are replaced because the box shows what is typed there, so
       // the box must know where the typed line starts. While tmux draws, the
       // cursor can be further up, on a command whose row reads like a prompt.
+      // A program that has the keys has no box.
       coverable:
+        !drawn &&
         a !== null &&
         a <= cursorRow &&
         live.aCol === 0 &&
@@ -2516,7 +2578,8 @@ function snapshotOf(
     context: tracker.context,
     uncoverLivePrompt: tracker.uncoverLivePrompt,
     running: tracker.state === "running",
-    painted: terminal !== undefined && live !== null && painted(terminal, tracker, live),
+    painted:
+      drawn || (terminal !== undefined && live !== null && painted(terminal, tracker, live)),
     choice: choice && { ...boundsOf(choice), focus: blockId(choice.focus) },
   };
 }
@@ -3517,6 +3580,20 @@ function commandEnded(
   tracker.posD?.marker.dispose();
   tracker.posD = { marker: markerAt(terminal, pos.row), col: pos.col };
   tracker.state = "idle";
+}
+
+/**
+ * The session is over, and with it the command that ran last. How it ended is
+ * not known: the shell had no chance to say it.
+ */
+export function endWithSession(sessionId: string, terminal: Terminal): void {
+  const tracker = trackers.get(sessionId);
+  const block = tracker?.live?.block;
+  if (!tracker || !block) return;
+  closeBlock(sessionId, terminal, tracker, block, null, Date.now(), cursorOf(terminal), false);
+  dropLive(tracker);
+  tracker.state = "idle";
+  syncChrome(sessionId);
 }
 
 /**

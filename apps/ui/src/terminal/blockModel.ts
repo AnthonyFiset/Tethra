@@ -5,6 +5,7 @@
 
 import type { Terminal } from "@xterm/xterm";
 import type { BlockChromeEntry, BlockChromeSnapshot, BlocksText, BlockText } from "./blocks";
+import { cellsOf, charactersOf } from "./pure/characters";
 import { displaySafe } from "./pure/displaySafe";
 
 /** Where a block's label came from. */
@@ -1075,6 +1076,9 @@ export function headerMeta(block: BlockChromeEntry, now: number): HeaderMeta {
   return said;
 }
 
+/** Cells a command has at least, beside how it ended. */
+const LEAST_CELLS = 4;
+
 /** What a header says. */
 export interface HeaderText {
   /** How the command ended. Its glyph has another colour and, where it failed,
@@ -1093,7 +1097,29 @@ export interface HeaderText {
   title: string;
   /** Characters of the meta that stay to the right of the block's buttons. */
   afterTools: number;
+  /** The rows of the command as they are drawn, top to bottom: what is selected
+   * and what is found goes by them. */
+  lines: HeaderLine[];
 }
+
+/** One row of a command in its header. */
+export interface HeaderLine {
+  /** Which of the header's rows it is, from 0 on. */
+  row: number;
+  /** The part of the label it shows, as string indexes into `headerWords`. */
+  from: number;
+  to: number;
+  text: string;
+  /** Something follows that there is no row for. */
+  cut: boolean;
+}
+
+/** The command as a header shows it: the lines of its label. */
+export const headerWords = ({ label }: HeaderText): string =>
+  label ? [label.text, ...label.rest].join("\n") : "";
+
+/** The first column of a command in its header. */
+export const HEADER_TEXT_COL = 2;
 
 /** Cells a text takes, or fewer than this: what may be wide counts as two. */
 function cellsAtMost(text: string): number {
@@ -1117,6 +1143,43 @@ const metaWidth = (meta: HeaderMeta): number =>
 /** In a row of its own, with the buttons between the place and the times. */
 const rowWidth = (meta: HeaderMeta): number =>
   metaWidth(meta) - placeWidth(meta) + widthOf(meta.cwd) + widthOf(meta.branch) + META.place;
+
+/**
+ * `text` broken into rows of `width` cells, at any character, as the terminal
+ * breaks a line. `rows` are there for it, and the last of them says when that is
+ * not enough.
+ */
+function breakLines(text: string, width: number, rows: number): HeaderLine[] {
+  const lines: HeaderLine[] = [];
+  let from = 0;
+  for (const line of text.split("\n")) {
+    let start = 0;
+    let cells = 0;
+    for (const { from: at, cells: wide } of charactersOf(line)) {
+      if (cells > 0 && cells + wide > width) {
+        lines.push({ row: 0, from: from + start, to: from + at, text: line.slice(start, at), cut: false });
+        start = at;
+        cells = 0;
+      }
+      cells += wide;
+    }
+    lines.push({ row: 0, from: from + start, to: from + line.length, text: line.slice(start), cut: false });
+    from += line.length + 1;
+    if (lines.length > rows) break;
+  }
+  const shown = lines.slice(0, Math.max(1, rows));
+  if (lines.length > shown.length) {
+    const last = shown[shown.length - 1];
+    last.cut = true;
+    // The sign for it takes a cell.
+    if (cellsOf(last.text) >= width) {
+      last.text = last.text.slice(0, charactersOf(last.text).at(-1)?.from ?? 0);
+      last.to = last.from + last.text.length;
+    }
+  }
+  shown.forEach((line, at) => (line.row = at));
+  return shown;
+}
 
 /** Rows that lines take in a column of `width` cells, broken at any character. */
 function rowsTaken(lines: readonly string[], width: number): number {
@@ -1158,7 +1221,11 @@ export function headerText(
   const ownRow = rows > Math.max(1, rowsTaken(lines, width));
   const cut = label ? lines.length <= label.moreLines : false;
   const moreCells = cut ? "+99 lines".length + COMMAND_GAP : 0;
-  const beside = (): number => width - moreCells - COMMAND_GAP - metaWidth(meta);
+  const besideMeta = (): number => {
+    const taken = metaWidth(meta);
+    return width - (taken > 0 ? taken + COMMAND_GAP : 0);
+  };
+  const beside = (): number => besideMeta() - moreCells;
   const fits = (): boolean =>
     ownRow ? rowWidth(meta) <= cols : rowsTaken(lines, beside()) <= rows;
   for (const item of ["cwd", "branch", "at", "took"] as const) {
@@ -1167,6 +1234,8 @@ export function headerText(
     // How long it took has no column without the time.
     if (item === "at") meta.took = "";
   }
+  // A header without its command says nothing. The glyph says that it failed.
+  if (label && !ownRow && beside() < Math.min(LEAST_CELLS, cellsAtMost(label.text))) meta.status = "";
 
   let left = label?.moreLines ?? 0;
   // What has rows of its own is there to read, unless one of the lines may take
@@ -1181,7 +1250,7 @@ export function headerText(
     const long = cellsAtMost(label.text) + COMMAND_GAP + TIMES + META.place > width;
     if (long || label.title !== label.text) title.push(label.title);
   }
-  const missing = (["cwd", "branch", "took", "at"] as const).filter((item) => all[item] !== meta[item]);
+  const missing = (["status", "cwd", "branch", "took", "at"] as const).filter((item) => all[item] !== meta[item]);
   if (missing.length > 0) title.push(missing.map((item) => all[item]).join("  "));
   // The buttons stand over the directory. Where that is not shown they stand
   // over the times, and else before the exit status. On a row of its own the
@@ -1189,7 +1258,12 @@ export function headerText(
   let afterTools = 0;
   if (meta.at !== "" && (ownRow || placeWidth(meta) > 0)) afterTools = TIMES;
   else if (meta.at === "" && !ownRow) afterTools = statusCells(meta);
-  return { tone, meta, ownRow, label, more, title: title.join("\n"), afterTools };
+  const cells = Math.max(1, (ownRow ? width : besideMeta()) - (more === "" ? 0 : moreCells));
+  const words = label ? lines.join("\n") : "";
+  let broken = label ? breakLines(words, cells, ownRow ? rows - 1 : rows) : [];
+  // What is said about the command has the first row, and the command the last.
+  if (ownRow) broken = broken.map((line) => ({ ...line, row: line.row + rows - broken.length }));
+  return { tone, meta, ownRow, label, more, title: title.join("\n"), afterTools, lines: broken };
 }
 
 /** The first column of a row from which on there is nothing on it. */
@@ -1406,6 +1480,8 @@ export interface ChromeView {
   grid: GridReader;
   /** A full-screen program owns the session. */
   screenApp: boolean;
+  /** Rows of the screen, where the view is of more or fewer of them than that. */
+  screenRows?: number;
 }
 
 export function chromeViewOf(
@@ -1457,6 +1533,13 @@ function startOf(grid: GridReader, first: number, last: number): number {
   return first + (below - above) / 2;
 }
 
+/** Whether the prompt says where the command ran in rows of its own above the
+ * typed line, which stay: the header does not say it again. */
+export function saysPlaceAbove(grid: GridReader, { cover, firstRow }: BlockChrome): boolean {
+  if (cover?.kind !== "header") return false;
+  return cover.firstRow > (startsEmpty(grid, firstRow, cover.firstRow) ? firstRow + 1 : firstRow);
+}
+
 /** A prompt that starts with an empty row: space, not a part of the command. */
 const startsEmpty = (grid: GridReader, first: number, last: number): boolean =>
   first < last && grid.isEmpty(first);
@@ -1501,7 +1584,7 @@ function planBlock(
   floor: number,
 ): BlockChrome | null {
   const first = block.promptLine;
-  const screenRows = view.viewportEnd - view.viewportStart + 1;
+  const screenRows = view.screenRows ?? view.viewportEnd - view.viewportStart + 1;
   if (first > view.viewportEnd) return null;
   const place = (end: number): Omit<BlockChrome, "cover" | "rail"> => ({
     blockId: block.id,
@@ -1511,7 +1594,8 @@ function planBlock(
 
   if (block.startGone) {
     // Rows of its output are left, from the first row of the scrollback on.
-    // Its header has no rows to stand on.
+    // Its header has no rows of its own: it stands at the top of the screen
+    // (see `staysInView`).
     const railEnd = Math.min(block.endLine, floor - 1, view.cursorRow - 1);
     if (railEnd < view.viewportStart) return null;
     const rail = block.running ? null : { firstRow: first, lastRow: railEnd };
@@ -1644,8 +1728,9 @@ export interface BlockDrawing {
   ownPlace: boolean;
   /** Whether rows of it are above the screen, and below it. */
   cut: { above: boolean; below: boolean };
-  /** What stands in place of its typed line, from `row` on. */
-  cover: { kind: "header" | "live" | "blank"; lastRow: number } | null;
+  /** What stands in place of its typed line, from `row` on. It takes `rows` rows,
+   * and `above` of them are above the screen. */
+  cover: { kind: "header" | "live" | "blank"; lastRow: number; rows: number; above: number } | null;
   /** Its header stands on the first row of the screen, over its output: the
    * rows it was typed on are above (see `staysInView`). */
   sticky: boolean;
@@ -1669,6 +1754,10 @@ export interface BlockDrawing {
  * just goes on pushes the start of the command further and further up: one
  * screen above the program's own, nothing but that has happened, unless it
  * went back to the first row since.
+ *
+ * Where the rows it was typed on have left the scrollback, the first row that is
+ * left can come out from under it no more. Without the header nothing would say
+ * what all the others are.
  */
 function staysInView(
   view: ChromeView,
@@ -1676,15 +1765,18 @@ function staysInView(
   block: BlockChromeEntry,
   plan: BlockChrome,
 ): boolean {
-  if (plan.cover?.kind !== "header" || block.entry !== "command") return false;
-  if (block.commandText.trim() === "" || plan.cover.lastRow >= view.viewportStart) return false;
+  if (block.entry !== "command" || block.commandText.trim() === "") return false;
+  if (block.startGone) {
+    if (!block.verified) return false;
+  } else if (plan.cover?.kind !== "header" || plan.cover.lastRow >= view.viewportStart) return false;
   if (view.cursorRow === view.viewportStart) return false;
   if (painted && view.viewportStart >= view.screenStart) return false;
   const screenRows = view.viewportEnd - view.viewportStart + 1;
   return (
     !block.running ||
+    block.startGone ||
     view.viewportStart < view.screenStart ||
-    plan.cover.firstRow <= view.screenStart - screenRows
+    (plan.cover?.firstRow ?? 0) <= view.screenStart - screenRows
   );
 }
 
@@ -1717,7 +1809,8 @@ export function drawingsOf(
     }
     const coverRow = cover ? onScreen(cover.lastRow) : -1;
     const railRow = rail ? onScreen(rail.lastRow) : -1;
-    const stays = sticky && staysInView(view, snapshot.painted, block, item);
+    const stands = sticky || (block.startGone && view.viewportStart === 0);
+    const stays = stands && staysInView(view, snapshot.painted, block, item);
     // What ends above the screen is not drawn.
     if (coverRow < 0 && railRow < 0 && !stays) continue;
     const textRow = cover?.firstRow ?? rail?.firstRow ?? item.firstRow;
@@ -1747,9 +1840,17 @@ export function drawingsOf(
       firstRow,
       lastRow,
       row,
-      ownPlace: cover?.kind === "header" && textRow > seen,
+      ownPlace: saysPlaceAbove(view.grid, item),
       cut: { above: item.firstRow < view.viewportStart, below: block.endLine > view.viewportEnd },
-      cover: begins && coverRow >= 0 ? { kind: cover.kind, lastRow: coverRow } : null,
+      cover:
+        begins && coverRow >= 0
+          ? {
+              kind: cover.kind,
+              lastRow: coverRow,
+              rows: cover.lastRow - cover.firstRow + 1,
+              above: Math.max(0, view.viewportStart - cover.firstRow),
+            }
+          : null,
       sticky: stays,
       rail:
         rail && railRow >= 0 && rail.firstRow <= view.viewportEnd
@@ -1884,9 +1985,9 @@ export function toolsInHeader(
   character: number,
   now: number,
 ): BlockTool[] {
-  const { block, cover, row, sticky } = drawing;
+  const { block, cover, sticky } = drawing;
   if (!cover && !sticky) return tools;
-  const { meta, ownRow, afterTools } = headerText(block, sticky ? 1 : cover!.lastRow - row + 1, cols, now);
+  const { meta, ownRow, afterTools } = headerText(block, sticky ? 1 : cover!.rows, cols, now);
   let room = cols * cell - afterTools * character;
   // On a row of its own the exit status is at the start of it, and beside a
   // command in front of where it ran and of the times.

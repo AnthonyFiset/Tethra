@@ -4,13 +4,14 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { createBlockLayer, measureRows, type BlockLayer } from "../blockChrome";
+import { createBlockLayer, measureRows, wordAt, type BlockLayer } from "../blockChrome";
 import { requestBlockMenu, setBlockMenuListener, type BlockMenuRequest } from "../blockMenuBridge";
 import { formatBlockTime } from "../blockModel";
 import { getBlockChromeSnapshot, sessionFullScreen, setBlockSessionContext } from "../blocks";
 import { getNotices } from "../notices";
 import { cursorRow, replacedRows, rowText, statusRails } from "./blockInspect";
 import { FakeElement, Page, rowsAt, sameElement } from "./blockPage";
+import { giveSelection, selectTo } from "./selectionStandIn";
 import { RECORDING_KEY, SHELL_RECORDINGS } from "./blockRecordingsShell";
 import {
   openMarkedReplay,
@@ -914,8 +915,9 @@ test("no header stays where there is none: the shell proved nothing, or the rows
   assert.equal(atTop(unsigned.page), null);
   assert.equal(unsigned.page.all(".tethra-block-rail").length, 1);
 
-  // The start of the output left the scrollback. The first row there is could
-  // not be read anywhere else, and there is nothing to go back to.
+});
+
+test("a long command keeps its header when its first rows have left the scrollback", async (t) => {
   const trimmed = await open(t);
   await trimmed.replay.play(1);
   trimmed.replay.terminal.resize(100, 10);
@@ -924,8 +926,10 @@ test("no header stays where there is none: the shell proved nothing, or the rows
   for (const row of [0, 5, 20]) {
     trimmed.replay.terminal.scrollToLine(row);
     trimmed.changed();
-    assert.equal(atTop(trimmed.page), null, String(row));
+    assert.equal(atTop(trimmed.page), "seq 60", String(row));
   }
+  const back = trimmed.page.all("button").map((button) => button.getAttribute("aria-label") ?? "");
+  assert.ok(back.includes("To the first line that is left of seq 60. Succeeded"), back.join());
 });
 
 test("the time in a running command's header goes on while nothing is printed", async (t) => {
@@ -991,4 +995,36 @@ test("a line stands between blocks, and a failed one has another sign, not just 
     // The prompt being typed at: the box shows it.
     ["", false, "", ""],
   ]);
+});
+
+test("each row of a command is drawn by itself, and what is selected in it is marked", async (t) => {
+  const { page, replay, changed } = await open(t);
+  const loop = "for i in a\ndo echo '\u2588\u2557'\ndone";
+  await replay.play();
+  giveSelection(replay.terminal);
+  const first = cursorRow(replay.terminal);
+  const typed = loop.replace(/\n/g, "\r\n");
+  await replay.feed(`${typed}\r\n${mark("C", `;cmdline_url=${encodeURIComponent(loop)}`)}x\r\n${prompt(0)}`);
+  selectTo(replay.terminal, [4, first], [5, first + 2]);
+  changed();
+  const groups = page.all(".tethra-block-chrome-group");
+  const header = groups.find((group) => group.querySelectorAll(".tethra-block-header-cmd-row").length > 0)!;
+  assert.ok(header, groups.map((group) => group.textContent).join(" | "));
+  assert.deepEqual(
+    header.querySelectorAll(".tethra-block-header-cmd-row").map((row) => row.textContent),
+    ["for i in a\n", "do echo '\u2588\u2557'\n", "done"],
+  );
+  const marks = header.querySelectorAll(".is-selected").map(({ style }) =>
+    ["--row", "--from", "--cells"].map((name) => Number(style.getPropertyValue(name))));
+  const { cols } = replay.terminal;
+  assert.deepEqual(marks, [[0, 4, cols - 4], [1, 0, cols], [2, 0, 5]]);
+});
+
+test("a word is what the terminal takes for one", () => {
+  const text = "cat (src/a.ts) next\nline";
+  const word = (at: number): string => {
+    const { from, to } = wordAt(text, at, " ()");
+    return text.slice(from, to);
+  };
+  assert.deepEqual([0, 4, 8, 15, 18, 20].map(word), ["cat", "(", "src/a.ts", "next", "next", "line"]);
 });

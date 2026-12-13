@@ -121,6 +121,9 @@ export function promptKey(
   }
   const bare = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
   if (event.key === "Escape" && bare) return { do: "drop" };
+  // What is typed goes where it would, and is not about the blocks.
+  const types = event.key.length === 1 && !event.metaKey && !event.ctrlKey;
+  if (types || (event.key === "Enter" && bare) || event.key === "Backspace") return { do: "drop" };
   return found;
 }
 

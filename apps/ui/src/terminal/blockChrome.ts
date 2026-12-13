@@ -26,6 +26,7 @@ import {
   endedText,
   gridOf,
   headerText,
+  headerWords,
   labelOf,
   metaSize,
   outputLines,
@@ -42,6 +43,7 @@ import {
   type BlockTool,
   type ChromeView,
   type GridReader,
+  type HeaderLine,
   type HeaderText,
   type ToolsPlace,
 } from "./blockModel";
@@ -55,8 +57,12 @@ import {
   type BlockChromeEntry,
   type BlockChromeSnapshot,
 } from "./blocks";
+import { drawnPieces } from "./pure/characters";
 import { displaySafe } from "./pure/displaySafe";
 import { freeRows, freeRowsThatCount, rowsDown, type FreeRows } from "./pure/rowsPlace";
+import type { FindMatch } from "./find";
+import { selectedColumns, selectsColumns } from "./selectedText";
+import { columnOf, wordsBetween } from "./shownRows";
 import { createRowsStage, rendererRowHeight, type RowsStage } from "./rowsStage";
 
 /** Where the terminal's rows are, in CSS pixels from the overlay's top left. */
@@ -173,6 +179,11 @@ class Part<E extends HTMLElement = HTMLElement> {
     });
   }
 
+  /** Whether a value that stands for something written another way is new. */
+  changes(what: string, value: string): boolean {
+    return this.differs(what, value);
+  }
+
   private differs(what: string, value: string | null): boolean {
     if ((this.written.get(what) ?? null) === value) return false;
     this.written.set(what, value);
@@ -243,6 +254,7 @@ interface BlockParts {
 
 interface HeaderParts {
   el: Part;
+  marks: Part;
   command: Part;
   mark: Part;
   text: Part;
@@ -282,6 +294,7 @@ function makeHeader(classes: string): HeaderParts {
   el.set("aria-hidden", "true");
   return {
     el,
+    marks: make("div", "tethra-block-marks"),
     command: make("span", "tethra-block-header-cmd"),
     mark,
     text: make("span", "tethra-block-header-cmd-text"),
@@ -332,13 +345,67 @@ const RAIL_WIDTH = 10;
 /** Blocks that follow each other read as separate segments. */
 const RAIL_INSET = 2;
 
+/** Where a header's row has a mark, in cells. */
+interface HeaderMark {
+  row: number;
+  from: number;
+  to: number;
+  kind: "selected" | "match" | "at";
+}
+
+/** Draws the marks behind what stands on the rows of a header. */
+function writeMarks(parts: Part, marks: readonly HeaderMark[]): void {
+  const says = marks.map(({ row, from, to, kind }) => `${kind} ${row} ${from} ${to}`).join("\n");
+  if (!parts.changes("marks", says)) return;
+  parts.el.textContent = "";
+  for (const { row, from, to, kind } of marks) {
+    const mark = make("div", `tethra-block-mark is-${kind}`);
+    mark.style("--row", String(row));
+    mark.style("--from", String(from));
+    mark.style("--cells", String(to - from));
+    parts.el.appendChild(mark.el);
+  }
+}
+
+/**
+ * Writes the command. Each of its rows is an element of its own where there are
+ * several: they break where the model says, and the lines and blocks of the
+ * terminal's font, which reach over the edges of a row to meet those of the
+ * next one, are cut at them. A character that the font has not got stands in as
+ * many cells as in the terminal.
+ */
+function writeWords(into: Part, lines: readonly HeaderLine[]): void {
+  const plain = lines.length <= 1 && drawnPieces(lines[0]?.text ?? "").every(({ cells }) => cells === null);
+  const textOf = (line: HeaderLine): string => line.text + (line.cut ? "…" : "");
+  if (plain) {
+    into.text(lines[0] ? textOf(lines[0]) : "");
+    return;
+  }
+  const says = lines.map((line) => `${line.from} ${textOf(line)}`).join("\n");
+  if (!into.changes("text", `\n${says}`)) return;
+  into.el.textContent = "";
+  lines.forEach((line, at) => {
+    const row = make("span", "tethra-block-header-cmd-row");
+    const next = lines[at + 1];
+    // The text of the whole has the breaks of the command, and no others.
+    const ends = next && next.from > line.to ? "\n" : "";
+    for (const { text, cells } of drawnPieces(textOf(line) + ends)) {
+      const piece = make("span", cells === null ? "" : "tethra-block-header-char");
+      piece.text(text);
+      if (cells !== null) piece.style("--cells", String(cells));
+      row.el.appendChild(piece.el);
+    }
+    into.el.appendChild(row.el);
+  });
+}
+
 /** Writes a header's text, and says with classes how it is laid out. */
 function writeHeader(
   parts: HeaderParts,
   base: string,
   block: BlockChromeEntry,
   text: HeaderText,
-  rows: number,
+  marks: readonly HeaderMark[],
   tools: boolean,
 ): void {
   const { tone, meta, ownRow, label, more } = text;
@@ -351,8 +418,7 @@ function writeHeader(
   parts.mark.set("class", `tethra-block-header-prompt is-${tone}`);
   parts.mark.text(GLYPH[tone]);
   if (label) {
-    parts.text.text([label.text, ...label.rest].join("\n"));
-    parts.text.style("--block-rows", String(ownRow ? rows - 1 : rows));
+    writeWords(parts.text, text.lines);
     parts.more.text(more);
   }
   parts.command.hold(parts.mark, label && parts.text, more === "" ? null : parts.more);
@@ -372,7 +438,13 @@ function writeHeader(
     meta.at ? parts.at : null,
   );
   const says = meta.status !== "" || place || meta.at !== "";
-  parts.el.hold(ownRow && says ? parts.meta : null, parts.command, !ownRow && says ? parts.meta : null);
+  writeMarks(parts.marks, marks);
+  parts.el.hold(
+    marks.length > 0 ? parts.marks : null,
+    ownRow && says ? parts.meta : null,
+    parts.command,
+    !ownRow && says ? parts.meta : null,
+  );
 }
 
 /**
@@ -406,6 +478,7 @@ function writeBlock(
   now: number,
   tools: { el: Part; count: number } | null,
   tinted: boolean,
+  marks: readonly HeaderMark[],
 ): void {
   const { block, row: firstRow, cover, rail } = drawing;
   const { box, group, blank, header, end, sticky } = parts;
@@ -441,13 +514,15 @@ function writeBlock(
     // A prompt that was left empty, or the one that waits while the prompt box
     // has its line: nothing to say, the rows just go quiet.
     blank.style("height", px(heightTo(cover.lastRow)));
+    writeMarks(blank, marks);
     tag(blank, block);
   } else if (cover) {
     group.style("height", px(heightTo(cover.lastRow)));
     tag(group, block);
-    const rows = cover.lastRow - firstRow + 1;
-    const text = headerText(block, rows, cols, now, drawing.ownPlace);
-    writeHeader(header, "tethra-block-overlay-header is-region", block, text, rows, tools !== null);
+    const text = headerText(block, cover.rows, cols, now, drawing.ownPlace);
+    // It goes up with its rows, as everything on the terminal's rows does.
+    header.el.style("top", px(-cover.above * frame.rowHeight));
+    writeHeader(header, "tethra-block-overlay-header is-region", block, text, marks, tools !== null);
     tools?.el.style("--block-after", String(text.afterTools));
     // On the group: the header lets the pointer through to it.
     group.set("title", text.title === "" ? null : text.title);
@@ -464,9 +539,12 @@ function writeBlock(
     sticky.el.style("--block-sticky-inset", px(above / 2));
     tag(sticky.el, block);
     const text = headerText(block, 1, cols, now);
-    writeHeader(sticky.header, "tethra-block-sticky-header", block, text, 1, tools !== null);
+    writeHeader(sticky.header, "tethra-block-sticky-header", block, text, [], tools !== null);
     tools?.el.style("--block-after", String(text.afterTools));
-    const words = `Back to the start of ${labelOf(block.commandText, block.incomplete).text}`;
+    const { text: command } = labelOf(block.commandText, block.incomplete);
+    const words = block.startGone
+      ? `To the first line that is left of ${command}`
+      : `Back to the start of ${command}`;
     sticky.start.set("title", [words, text.title].filter((line) => line !== "").join("\n"));
     sticky.start.set("aria-label", `${words}. ${statusText(block, now)}`);
     sticky.el.hold(sticky.header.el, sticky.start, tools && tools.el);
@@ -608,6 +686,24 @@ const optionId = (sessionId: string, blockId: string): string => `${sessionId}-$
 /** Width at the end of a header that its actions take. */
 const ACTIONS_WIDTH = 108;
 
+/** Pixels that a hand moves the pointer by while it clicks. */
+const CLICK_SLACK = 4;
+
+/** The word of `text` at a string index: up to the characters that the terminal
+ * takes for the end of one. On one of those it is that alone. */
+export function wordAt(text: string, at: number, separators: string): { from: number; to: number } {
+  const ends = (index: number): boolean => {
+    const one = text[index];
+    return one === undefined || one === "\n" || separators.includes(one);
+  };
+  let from = at;
+  let to = at + 1;
+  if (ends(at)) return { from, to };
+  while (from > 0 && !ends(from - 1)) from -= 1;
+  while (!ends(to)) to += 1;
+  return { from, to };
+}
+
 /** Says that an agent waits for an answer. */
 interface Banner {
   el: Part;
@@ -636,8 +732,14 @@ export interface LayerOptions {
   /** The blocks with a row from `first` to `last`, and what is being typed at
    * or runs. */
   snapshot(first: number, last: number): BlockChromeSnapshot | undefined;
-  /** A full-screen program owns the session. */
+  /** A program has every row: nothing is drawn. */
   fullScreen(): boolean;
+  /** A program draws in the rows below its own command. */
+  programDraws?(): boolean;
+  /** The matches of Find that stand in a header on those rows. */
+  marks?(first: number, last: number): { match: FindMatch; at: boolean }[];
+  /** Whether there is a link under the pointer. */
+  linkAtPointer?(): boolean;
   /** Asks for `draw` in the next frame. */
   request(): void;
   /** Where there is no layout a test says what can be seen and where it is. */
@@ -663,6 +765,8 @@ export interface BlockLayer extends BlockSurface {
   place(covered?: number): void;
   /** Whether the terminal can be seen. */
   seen(): boolean;
+  /** The command, or the line that was left, at a height of the window. */
+  blockAt(y: number): BlockChromeEntry | null;
   /** Takes the keyboard away from blocks that nobody sees any more: their pane
    * went behind the home view or another tab. Returns whether it did. */
   letGoUnseen(): boolean;
@@ -720,6 +824,11 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   let byKeyboard = false;
   /** The block a button of the toolbar is pressed for, until it is let go. */
   let pressed: string | null = null;
+  /** A press on a header went to the terminal, and the button is still down. */
+  let dragged = false;
+  /** Where the pointer was pressed last, and whether the one block that was
+   * chosen then is the one there. */
+  let pressedAt: { x: number; y: number; chosen: boolean } | null = null;
   /** The menu that was opened from here, until it is closed. */
   let menu: { blockId: string } | null = null;
   /** Draws again when the time in the header of a running command is another. */
@@ -862,7 +971,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
           selected.end.y >= first + drawing.firstRow
         );
       if (tinted) grounds.push(writeGround(parts, drawing, frame));
-      writeBlock(parts, drawing, frame, terminal.cols, size, now, tools, tinted);
+      writeBlock(parts, drawing, frame, terminal.cols, size, now, tools, tinted, marksOn(drawing, first));
       if (isListed(drawing.block)) writeOption(parts, drawing, snapshot, frame, grid);
       return parts.box;
     });
@@ -888,6 +997,31 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     if (startedAt != null) {
       clock = setTimeout(options.request, untilNextSecond(startedAt, now));
     }
+  }
+
+  /** What is selected on the rows of a header, and what Find has found there. */
+  function marksOn({ row, cover }: BlockDrawing, top: number): HeaderMark[] {
+    if (!cover || cover.kind === "live") return [];
+    const { cols } = terminal;
+    const first = top + row - cover.above;
+    const marks: HeaderMark[] = [];
+    const selected = terminal.getSelectionPosition();
+    if (selected) {
+      const columns = selectsColumns(terminal);
+      for (let at = 0; at < cover.rows; at++) {
+        const part = selectedColumns(selected, first + at, cols, columns);
+        if (part) marks.push({ row: at, ...part, kind: "selected" });
+      }
+    }
+    for (const { match, at } of options.marks?.(first, first + cover.rows - 1) ?? []) {
+      let { row: on, col, cells } = match;
+      for (; cells > 0; on += 1, col = 0) {
+        const wide = Math.min(cols - col, cells);
+        marks.push({ row: on - first, from: col, to: col + wide, kind: at ? "at" : "match" });
+        cells -= wide;
+      }
+    }
+    return marks;
   }
 
   /** Says that a command failed or that a long one ended, and how many blocks
@@ -924,7 +1058,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   ): Part | null {
     const { waiting, waitingMessage, onReview } = snapshot.context;
     const block = snapshot.blocks.find((entry) => entry.kind === "active");
-    if (!waiting || !block) return null;
+    // Under its command are the rows of the program that asks.
+    if (!waiting || !block || options.programDraws?.()) return null;
     const row = block.endLine - viewportStart;
     if (row < 0 || row >= terminal.rows) return null;
     banner ??= makeBanner();
@@ -963,14 +1098,20 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     hovered = null;
   }
 
-  function blockAtPointer(): string | null {
-    if (!last || pointerY === null) return null;
+  const blockAtPointer = (): string | null => (pointerY === null ? null : blockAtHeight(pointerY));
+
+  /** A height in the window as a place in the rows (see `BlockDrawing.top`). */
+  function rowAtHeight(height: number): number | null {
+    if (!last) return null;
     const { edges, rootTop } = last.frame;
-    const y = pointerY - rootTop;
+    const y = height - rootTop;
     const row = edges.findIndex((edge, at) => edge <= y && y < (edges[at + 1] ?? edge));
-    if (row < 0) return null;
-    const at = row + (y - edges[row]) / (edges[row + 1] - edges[row]);
-    return drawingAt(last.drawings, at)?.block.id ?? null;
+    return row < 0 ? null : row + (y - edges[row]) / (edges[row + 1] - edges[row]);
+  }
+
+  function blockAtHeight(height: number): string | null {
+    const at = rowAtHeight(height);
+    return last && at !== null ? (drawingAt(last.drawings, at)?.block.id ?? null) : null;
   }
 
   /** The block whose rail or toolbar has the keyboard's focus, or the one the
@@ -1099,6 +1240,46 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     endInView: () => endInView,
   };
 
+  /** The block at a height of the window; null: none, or one that has nothing to
+   * do with a choice. */
+  function blockAt(y: number): BlockChromeEntry | null {
+    if (!last) return null;
+    const id = blockAtHeight(y);
+    const block = last.drawings.find((drawing) => drawing.block.id === id)?.block;
+    return block && isListed(block) ? block : null;
+  }
+
+  /**
+   * Selects what is double-clicked in a header: the word there, and with one
+   * more click all of the command. The terminal would look for a word in the row
+   * that the header stands on.
+   */
+  function selectInHeader(event: MouseEvent): void {
+    const group = (event.target as Element).closest(".tethra-block-chrome-group");
+    const drawing = last?.drawings.find(({ block }) => block.id === (group && blockOf(group)));
+    if (!last || !drawing?.cover) return;
+    const { frame } = last;
+    const text = headerText(drawing.block, drawing.cover.rows, terminal.cols, Date.now(), drawing.ownPlace);
+    const words = headerWords(text);
+    const x = event.clientX - options.root.getBoundingClientRect().left - frame.left;
+    const col = Math.floor((x * terminal.cols) / frame.width);
+    const on = rowAtHeight(event.clientY);
+    if (on === null) return;
+    const line = text.lines.find(({ row }) => row === Math.floor(on) - drawing.row + drawing.cover!.above);
+    const at = line && wordsBetween(line, 0, col + 1);
+    if (!line || !at) return;
+    const ends = event.detail > 2 ? { from: 0, to: words.length } : wordAt(words, at.to - 1, separators());
+    const begins = text.lines.find(({ from, to }) => from <= ends.from && ends.from < to);
+    const stops = text.lines.find(({ from, to }) => from < ends.to && ends.to <= to) ?? text.lines.at(-1);
+    if (!begins || !stops) return;
+    const first = terminal.buffer.active.viewportY + drawing.row - drawing.cover.above;
+    const from = columnOf(begins, ends.from);
+    const cells = (stops.row - begins.row) * terminal.cols + columnOf(stops, ends.to) - from;
+    endChoice(last.snapshot.sessionId);
+    terminal.select(from, first + begins.row, cells);
+  }
+  const separators = (): string => terminal.options.wordSeparator ?? " ()[]{}',\"`";
+
   /** The block whose header is at that place, when it can be chosen. */
   const headerAt = (target: EventTarget | null): BlockChromeEntry | null => {
     const group = (target as Element | null)?.closest?.(".tethra-block-chrome-group");
@@ -1136,10 +1317,28 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       pressed = blockOf(button);
     }
   });
+  // A selection that begins on a header begins on the row that the header
+  // stands on. The terminal follows the pointer from there on by itself, and
+  // takes the keyboard as after any press in its text.
+  listen(options.root, "mousedown", (event) => {
+    if (event.button !== 0 || buttonOf(event.target) || !headerAt(event.target)) return;
+    event.preventDefault();
+    if (event.detail > 1) {
+      selectInHeader(event);
+      return;
+    }
+    // With Shift it is the choice that goes on to here, unless text is selected.
+    if (event.shiftKey && !terminal.hasSelection()) return;
+    dragged = true;
+    const screen = terminal.element?.querySelector(".xterm-screen");
+    screen?.dispatchEvent(new MouseEvent("mousedown", event));
+  });
   listen(options.root, "click", (event) => {
     const button = buttonOf(event.target);
     if (!button) {
       const block = headerAt(event.target);
+      // The pointer selected text on its way, or a word with its second press.
+      if (terminal.hasSelection() || event.detail > 1) return;
       if (!block || !last || !chooseBlock(last.snapshot.sessionId, block.id, event.shiftKey)) return;
       surfaceOfKeys.focusList();
       // The pointer is at the block, and stays the one that says where the
@@ -1174,6 +1373,33 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     const at = { x: event.clientX, y: event.clientY, align: "start" as const };
     const back = (): void => surfaceOfKeys.focusList();
     openMenuOf(block, at, back, actionsOnSeveral(sessionId, block.id));
+  });
+  // A click on the output of a command chooses it. The keyboard stays where it
+  // is: at the prompt the arrows go on to mean the history, and what is typed
+  // ends the choice.
+  listen(
+    surface,
+    "pointerdown",
+    (event) => {
+      const { ids } = (last && chosenBlocks(last.snapshot.sessionId)) ?? { ids: [] };
+      const on = blockAt(event.clientY)?.id ?? null;
+      pressedAt = { x: event.clientX, y: event.clientY, chosen: ids.length === 1 && ids[0] === on };
+    },
+    { capture: true },
+  );
+  listen(surface, "click", (event) => {
+    const from = pressedAt;
+    pressedAt = null;
+    const inText = (event.target as Element | null)?.closest?.(".xterm-screen");
+    if (!from || !last || !inText || event.button !== 0 || event.detail > 1) return;
+    if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+    // A second click on the same one lets it go, which the press has done.
+    if (from.chosen || Math.hypot(event.clientX - from.x, event.clientY - from.y) > CLICK_SLACK) return;
+    if (terminal.hasSelection() || terminal.modes.mouseTrackingMode !== "none") return;
+    if (options.linkAtPointer?.() || options.programDraws?.()) return;
+    const block = blockAt(event.clientY);
+    // What a command that runs shows may be a program that waits for a key.
+    if (block && !block.running) chooseBlock(last.snapshot.sessionId, block.id);
   });
   // A press in the terminal's text leaves the blocks, as a press beside the
   // entries of any list does.
@@ -1225,6 +1451,11 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   });
   listen(window, "pointerup", letGo, { capture: true });
   listen(window, "pointercancel", letGo, { capture: true });
+  listen(window, "mouseup", () => {
+    const was = dragged;
+    dragged = false;
+    if (was && last && terminal.hasSelection()) endChoice(last.snapshot.sessionId);
+  });
   // The overlay stands beside the terminal in the page, not in it: the wheel
   // over a header would end there, and scrolling would stall whenever one
   // comes under the pointer.
@@ -1243,6 +1474,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     draw,
     seen: shown,
     endInView: surfaceOfKeys.endInView,
+    blockAt,
     letGoUnseen() {
       const active = document.activeElement as HTMLElement | null;
       if (!root.el.contains(active) || shown()) return false;
