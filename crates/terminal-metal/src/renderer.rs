@@ -2334,4 +2334,19 @@ mod tests {
             assert!(!cells.iter().any(stronger), "{sign}");
         }
     }
+
+    /// A program can give a character as many marks as it likes, and some of
+    /// them are pictures that stand beside it.
+    #[test]
+    fn a_picture_with_many_marks_does_not_cover_the_row() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        for sign in ["🚀", "☎"] {
+            let text = format!("{sign}{}", "\u{20e3}".repeat(300));
+            let page = Page::of(&mut r, (12, 1), &text);
+            assert!(!page.is_blank(0..1, 0), "{sign}");
+            assert!(page.is_blank(3..12, 0), "{sign}");
+        }
+    }
 }

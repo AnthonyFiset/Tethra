@@ -444,7 +444,9 @@ impl GlyphAtlas {
         let mut cell_w = self.metrics.width_px * if wide { 2.0 } else { 1.0 };
         if found.has_color {
             // A picture in a single cell is wider than that and stays whole.
-            cell_w = cell_w.max(found.width as f32);
+            // Marks can make it as long as a program likes, so there is an end.
+            let widest = self.metrics.width_px * 2.0;
+            cell_w = cell_w.max((found.width as f32).min(widest));
         }
         let cell_h = self.metrics.height_px;
         // Generous horizontal padding so italic overhangs & wide symbols never clip.
