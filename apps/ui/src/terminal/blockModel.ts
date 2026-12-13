@@ -577,6 +577,23 @@ export function regionText(
   return lines;
 }
 
+/** So many rows with text on them do not read like others by chance. */
+const ROWS_THAT_TELL = 3;
+
+/**
+ * Whether a screen still shows `before`, the rows of one that was drawn earlier:
+ * on their rows, or further up with the first ones gone.
+ */
+export function showsTheRest(before: readonly string[], now: readonly string[]): boolean {
+  const told = before.reduce((count, row) => count + (row === "" ? 0 : 1), 0);
+  const enough = Math.min(told, ROWS_THAT_TELL);
+  for (let up = 0, left = told; enough > 0 && left >= enough; up++) {
+    if (before.every((row, at) => at < up || now[at - up] === row)) return true;
+    if (before[up] !== "") left -= 1;
+  }
+  return false;
+}
+
 /**
  * Whether the rows from `first` still read as `expected` (from `regionText`).
  * Returns the last row of the region as it is laid out now, or null when the

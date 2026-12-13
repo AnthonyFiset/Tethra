@@ -72,6 +72,8 @@ export interface FillHost {
   /** tmux has thrown output away, and has been calm since. Marks of the shell
    * can have been in it. `isCalm`: that is still so. */
   onThrownAway?(isCalm: () => boolean): void;
+  /** No program had the other screen of tmux when the host was asked at `at`. */
+  onNoOtherScreen?(at: number): void;
   /** The backend, which a test replaces. */
   ask?: typeof muxKeptRows;
 }
@@ -501,6 +503,7 @@ export function installMissingRows(host: FillHost): Filler {
     if (covered) for (const place of places) place.covered = true;
     if (!answer) return inVain();
     if (covered) return false;
+    host.onNoOtherScreen?.(askedAt);
     // Before there is a terminal of that size: the host can say any.
     if (answer.cols !== terminal.cols || answer.rows !== terminal.rows) return inVain();
     // It is never on the page and nobody listens to it: whatever the text is,

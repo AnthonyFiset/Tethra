@@ -6,11 +6,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 
+import type { Terminal } from "@xterm/xterm";
+
 import { getTerminalBlocksUi, setTerminalBlocksUi } from "../../lib/prefs";
 import { chromeViewOf, drawingsOf, planChrome } from "../blockModel";
 import {
   getBlockChromeSnapshot,
   getBlockChromeView,
+  noteNoOtherScreen,
   noteUserInput,
   rerunBlock,
   sessionFullScreen,
@@ -416,4 +419,110 @@ test("the header of a long command does not stay over a program that draws the s
     // The pager is gone, and the first row is the command's own.
     assert.ok(stays());
   }
+});
+
+/** A command that prints for a long time: its 24 rows, and not the pager after them. */
+async function printing(t: TestContext): Promise<MarkedReplay & { held(): string | null }> {
+  const { steps, ...rest } = TMUX_PAGER;
+  const replay = await openMarkedReplay({ ...rest, steps: [] }, `tmux-${++serial}`);
+  t.after(() => replay.close());
+  const { terminal, sessionId } = replay;
+  for (const [keys, output] of steps.slice(0, 5)) {
+    if (keys !== "") noteUserInput(sessionId);
+    const pager = output.indexOf("\x1b[9S\x1b[H");
+    await replay.feed(pager > 0 ? output.slice(0, pager) : output);
+  }
+  assert.equal(rowText(terminal, cursorRow(terminal) - 1), "24");
+  return {
+    ...replay,
+    held() {
+      const view = chromeViewOf(terminal, sessionFullScreen(sessionId));
+      const blocks = getBlockChromeView(sessionId, view.viewportStart, view.viewportEnd);
+      const drawn = blocks ? drawingsOf(view, blocks, 8, true).find((drawing) => drawing.sticky) : null;
+      return drawn?.block.running ? drawn.block.commandText : null;
+    },
+  };
+}
+
+/** What tmux sends to draw these rows as the whole screen, and the cursor below them. */
+const drawn = (rows: readonly string[], height: number): string =>
+  `\x1b[?25l\x1b[H${Array.from({ length: height }, (_, at) => `${rows[at] ?? ""}\x1b[K`).join("\r\n")}` +
+  `\x1b[?12l\x1b[?25h\x1b[${rows.length + 1};1H`;
+
+const printed = (terminal: Terminal): string[] => screenText(terminal).slice(0, terminal.buffer.active.cursorY);
+
+const COMMAND = "slow; git log";
+
+test("a long command keeps its header when tmux draws the same screen again", async (t) => {
+  const { terminal, feed, held } = await printing(t);
+  assert.equal(held(), COMMAND);
+  await feed(drawn(printed(terminal), terminal.rows));
+  assert.equal(held(), COMMAND, "the same rows");
+  // Two more lines came in between, and it draws them with the others.
+  await feed(drawn([...printed(terminal).slice(2), "25", "26"], terminal.rows));
+  assert.equal(held(), COMMAND, "further up by what was printed since");
+  // In pieces: until the last one nobody can tell.
+  const bytes = drawn(printed(terminal), terminal.rows);
+  for (const piece of pieces(bytes, 7)) await feed(piece);
+  assert.equal(held(), COMMAND, "in pieces");
+});
+
+test("what tmux draws for a window of another size does not take a running command's header away", async (t) => {
+  const { terminal, feed, held } = await printing(t);
+  const before = printed(terminal);
+  terminal.resize(terminal.cols, terminal.rows + 2);
+  // The pane has two rows of its history in view again.
+  await feed(drawn(["14", "15", ...before], terminal.rows));
+  await feed("27\r\n28\r\n29\r\n30\r\n31\r\n32\r\n33\r\n");
+  assert.equal(held(), COMMAND);
+});
+
+test("a program that takes the screen gets its first row, and output that goes on has the header again", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const clock = t.mock.timers;
+  const { terminal, sessionId, feed, held } = await printing(t);
+  const pager = ["commit 1", "Author: rig", "", "    change", "", "commit 2", "Author: rig", "", "    change"];
+  await feed(drawn(pager, terminal.rows));
+  assert.equal(held(), null, "a pager");
+  // It writes the rest of its first screen, and then goes on with every key.
+  await feed("\r\ncommit 3\r\nAuthor: rig\r\n");
+  assert.equal(held(), null, "its first screen");
+  clock.tick(5000);
+  for (let page = 0; page < 3; page++) {
+    noteUserInput(sessionId);
+    await feed("\r\nmore\r\nand more\r\n");
+    clock.tick(2000);
+    await feed("\x1b[K:");
+  }
+  assert.equal(held(), null, "rows that went up with a key");
+
+  // After a burst tmux shows the end of it: rows nobody has seen before.
+  await feed(drawn(["901", "902", "903", "904", "905", "906", "907", "908", "909"], terminal.rows));
+  assert.equal(held(), null);
+  noteUserInput(sessionId);
+  await feed("\r\n910\r\n");
+  clock.tick(1500);
+  await feed("911\r\n");
+  assert.equal(held(), null, "what comes next may still be drawing");
+  await feed("912\r\n");
+  assert.equal(held(), COMMAND, "rows go up, and not for a key");
+});
+
+test("more than a screen of output at once is told from a pager by what the host says", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const clock = t.mock.timers;
+  const { sessionId, feed, held } = await printing(t);
+  const burst = (from: number): string =>
+    `\x1b[9S\x1b[H${Array.from({ length: 9 }, (_, i) => `${from + i}\x1b[K`).join("\r\n")}\r\n\x1b[K`;
+  await feed(burst(101));
+  assert.equal(held(), null, "it can be the first page of a pager");
+  clock.tick(10);
+  const asked = Date.now();
+  noteNoOtherScreen(sessionId, asked);
+  assert.equal(held(), COMMAND);
+  // An answer about what was there before the next one says nothing about that.
+  clock.tick(10);
+  await feed(burst(201));
+  noteNoOtherScreen(sessionId, asked);
+  assert.equal(held(), null);
 });

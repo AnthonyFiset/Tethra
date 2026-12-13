@@ -544,3 +544,33 @@ test("another width waits for the rows, but not for long", async (t) => {
     await new Promise((resolve) => setTimeout(resolve, 2100));
   }
 });
+
+test("the host says whether a program has the other screen, and when it was asked", async (t) => {
+  const { steps, kept } = RECORDINGS["short rows"];
+  const terminal = new Terminal({ cols: 40, rows: 12, scrollback: 5000, allowProposedApi: true });
+  t.after(() => terminal.dispose());
+  let answer: KeptRowsDto | null = { ...kept, fullScreen: true };
+  const told: number[] = [];
+  const filler = installMissingRows({
+    sessionId: `other-screen-${++opened}`,
+    terminal,
+    flow: { write: (data, _received, onParsed) => terminal.write(data, onParsed), after: (then) => terminal.write("", then) },
+    hasScreen: () => false,
+    onFilled: () => undefined,
+    onMissing: () => undefined,
+    onNoOtherScreen: (at) => told.push(at),
+    ask: () => Promise.resolve(answer),
+  });
+  t.after(() => filler.dispose());
+  filler.setMux("rig");
+  for (const [says, times] of [[answer, 0], [null, 0], [kept, 1]] as const) {
+    answer = says;
+    const begun = Date.now();
+    for (const step of steps) filler.write(bytes(step as string), 0);
+    await parsed(terminal);
+    await filler.settled(2000);
+    assert.equal(told.length, times, JSON.stringify(says?.fullScreen ?? null));
+    if (times > 0) assert.ok(told[0] > begun && told[0] <= Date.now());
+    await new Promise((resolve) => setTimeout(resolve, 600));
+  }
+});

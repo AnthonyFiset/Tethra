@@ -33,6 +33,7 @@ import {
   rowEnd,
   runningFor,
   screenInput,
+  showsTheRest,
   statusText,
   toolsInHeader,
   toolsPlace,
@@ -1087,4 +1088,18 @@ test("the line is found where zsh spells a character out that it cannot draw", (
   assert.equal(found(["$ echo <200d>"], "echo <200d>"), 0);
   assert.equal(found(["$ echo \u200d"], "echo <200d>"), null);
   assert.equal(found(["$ echo <0061>"], "echo a"), null);
+});
+
+test("a screen that was drawn again shows the rows it had, further up by what was printed since", () => {
+  const before = ["a", "", "b", "c", "d"];
+  assert.ok(showsTheRest(before, ["a", "", "b", "c", "d", ""]));
+  assert.ok(showsTheRest(before, ["b", "c", "d", "e", "f", ""]), "two rows went up");
+  assert.ok(!showsTheRest(before, ["c", "d", "e", "f", "g", "h"]), "two rows read the same by chance");
+  assert.ok(!showsTheRest(before, ["a", "", "b", "c", "x", ""]), "a row has changed");
+  assert.ok(!showsTheRest(before, ["", "", "", "", "", ""]));
+  // The line that was typed, and nothing printed yet.
+  assert.ok(showsTheRest(["$ make"], ["$ make", "", ""]));
+  assert.ok(!showsTheRest(["$ make"], ["commit 1", "", ""]));
+  assert.ok(!showsTheRest([], ["", ""]), "nothing was there to tell by");
+  assert.ok(!showsTheRest(["", ""], ["", ""]));
 });

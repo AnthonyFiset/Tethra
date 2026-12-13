@@ -46,6 +46,7 @@ import {
   rowAfterText,
   rowAtText,
   screenInput,
+  showsTheRest,
   together,
   topOfLines,
   typedLine,
@@ -273,6 +274,14 @@ interface LiveCycle {
   /** How often something went to the first row of the screen, to draw from there
    * down: since the prompt started, and once a command runs since that did. */
   homes: number;
+  /** The last time it did, or a key was pressed, and `inputSeq` then. */
+  homedAt: number;
+  homedAtInput: number;
+  /** What the rows above the cursor read when tmux began to draw the screen a
+   * command runs in, until it is done. */
+  before: string[] | null;
+  /** The first row of the screen, once nothing has gone there for a while. */
+  top: IMarker | null;
   startedAt: number;
   /** The command this cycle started, while it runs. */
   block: Block | null;
@@ -822,10 +831,12 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
     // It hides the cursor and starts at the first cell when it draws all rows.
     terminal.parser.registerCsiHandler({ final: "H" }, ([row = 1, col = 1]) => {
       const home = Number(row) <= 1 && Number(col) <= 1;
-      homed = Number(row) <= 1 && tracker.live !== null;
-      if (homed && tracker.live) tracker.live.homes += 1;
       const hidden = getTuiState(sessionId)?.cursorHidden;
-      if (home && tracker.redrawn && hidden) {
+      const anew = home && tracker.redrawn && hidden === true;
+      // What it draws for a window of another size is nobody's doing.
+      homed = Number(row) <= 1 && tracker.live !== null && !(anew && !tracker.drawnForSize);
+      if (homed) goesHome(terminal, tracker, anew);
+      if (anew) {
         tracker.drawnAgain = tracker.drawnForSize = true;
         tracker.drawnAt = Date.now();
       } else if (!home && terminal.buffer.active.cursorY === terminal.rows - 1) {
@@ -933,6 +944,7 @@ function wiped(tracker: BlockTracker): void {
   disposeBlock(tracker.live?.block ?? undefined);
   tracker.live?.a.dispose();
   tracker.live?.b?.marker.dispose();
+  tracker.live?.top?.dispose();
   tracker.posD?.marker.dispose();
 }
 
@@ -1367,6 +1379,14 @@ function findRunning(terminal: Terminal, tracker: BlockTracker, block: Block): n
 /** tmux has drawn a screen after that time, in milliseconds. */
 const DRAWS_MS = 150;
 
+/** For how many milliseconds more tmux may be drawing. It hides the cursor
+ * while it does, and so does many a program for as long as it runs: what tells
+ * that all rows are there is the end of drawing, or that nothing more came. */
+function stillDraws(sessionId: string, tracker: BlockTracker): number {
+  if (!getTuiState(sessionId)?.cursorHidden || tracker.drawnAt === 0) return 0;
+  return Math.max(0, tracker.drawnAt + DRAWS_MS - Date.now());
+}
+
 /** While a command runs: what `settle` does at a prompt. */
 function alignRunning(sessionId: string, terminal: Terminal, tracker: BlockTracker): void {
   const block = tracker.live?.block;
@@ -1378,10 +1398,7 @@ function alignRunning(sessionId: string, terminal: Terminal, tracker: BlockTrack
     if (cutAtTop(terminal, tracker)) align(terminal, tracker, at);
     return;
   }
-  // tmux hides the cursor while it draws, and so does many a program for as long
-  // as it runs: what tells that all rows are there is the end of drawing, or
-  // that nothing more came.
-  const left = getTuiState(sessionId)?.cursorHidden && tracker.drawnAt > 0 ? tracker.drawnAt + DRAWS_MS - Date.now() : 0;
+  const left = stillDraws(sessionId, tracker);
   if (left > 0) {
     // Rows that are drawn where they were keep their marks meanwhile.
     const last = tracker.blocks.length > tracker.cold ? tracker.blocks.at(-1) : undefined;
@@ -2697,6 +2714,67 @@ function snapshotOf(
   };
 }
 
+/** Something goes to the first row of the screen; `anew`: tmux, to draw all of it. */
+function goesHome(terminal: Terminal, tracker: BlockTracker, anew: boolean): void {
+  const { live } = tracker;
+  if (!live) return;
+  if (anew && live.homes === 0 && tracker.state === "running") {
+    const { baseY, cursorY } = terminal.buffer.active;
+    live.before = rowsOf(terminal, baseY, baseY + cursorY);
+  }
+  live.homes += 1;
+  live.homedAt = Date.now();
+  live.homedAtInput = tracker.inputSeq;
+}
+
+function rowsOf(terminal: Terminal, from: number, until: number): string[] {
+  const grid = gridOf(terminal);
+  return Array.from({ length: until - from }, (_, at) => grid.rowText(from + at));
+}
+
+/** By then a program has drawn what it draws when it starts or for a key, in milliseconds. */
+const TAKES_MS = 1000;
+
+/**
+ * Not all that goes to the first row while a command runs is a program that
+ * takes the screen. tmux draws everything again some seconds after it was
+ * attached, after a burst of output and for another client. Then the same rows
+ * stand there, further up by what was printed since; or rows go up later on and
+ * not for a key, as they do for output and not for a pager.
+ */
+function goesOnPrinting(sessionId: string, terminal: Terminal, tracker: BlockTracker): void {
+  const { live } = tracker;
+  if (!live || live.homes <= 0 || tracker.state !== "running" || terminal.buffer.active.type !== "normal") return;
+  const { baseY } = terminal.buffer.normal;
+  if (live.before && !stillDraws(sessionId, tracker)) {
+    if (showsTheRest(live.before, rowsOf(terminal, baseY, baseY + terminal.rows))) live.homes = 0;
+    live.before = null;
+  }
+  if (tracker.inputSeq !== live.homedAtInput) {
+    live.homedAtInput = tracker.inputSeq;
+    live.homedAt = Date.now();
+  }
+  const top = lineOf(live.top);
+  const quiet = Date.now() - live.homedAt >= TAKES_MS;
+  if (quiet && top !== null && top < baseY) live.homes = 0;
+  if (quiet && top !== null && live.homes > 0) return;
+  live.top?.dispose();
+  live.top = quiet && live.homes > 0 ? markerAt(terminal, baseY) : null;
+}
+
+/**
+ * The host was asked at `at`, and no program had the other screen. What went to
+ * the first row before was output: more than a screen of it that comes at once
+ * is drawn by tmux from there down, as the first page of a pager is.
+ */
+export function noteNoOtherScreen(sessionId: string, at: number): void {
+  const live = trackers.get(sessionId)?.live;
+  if (!live || live.homes <= 0 || live.homedAt >= at) return;
+  live.homes = 0;
+  live.before = null;
+  syncChrome(sessionId);
+}
+
 /** A command that went to the first row draws the screen: tmux keeps the
  * alternate screen of a pager or an editor to itself, and not every program
  * that takes one is known by its name. At a prompt nothing does while the
@@ -2752,6 +2830,7 @@ export function flushBlockPhases(sessionId: string, terminal: Terminal): void {
 /** Brings the blocks in step with what is in the terminal now. */
 function keepUp(sessionId: string, terminal: Terminal, tracker: BlockTracker): void {
   tracker.stirred = true;
+  goesOnPrinting(sessionId, terminal, tracker);
   if (tracker.live) settle(sessionId, terminal, tracker, tracker.live);
   tidy(terminal, tracker);
 }
@@ -2855,6 +2934,10 @@ function newCycle(
     outran: false,
     redraws: 0,
     homes: 0,
+    homedAt: 0,
+    homedAtInput: 0,
+    before: null,
+    top: null,
     startedAt: item.at,
     block: null,
   };
@@ -2870,6 +2953,7 @@ function dropLive(tracker: BlockTracker): void {
     tracker.promptLines = { shell, counts: [...counts, live.promptLines] };
   }
   live.b?.marker.dispose();
+  live.top?.dispose();
   if (!live.aTaken) live.a.dispose();
   tracker.live = null;
 }
@@ -3488,6 +3572,9 @@ function commandStarted(
   live.block = block;
   tracker.choice = null;
   live.homes = 0;
+  live.before = null;
+  live.top?.dispose();
+  live.top = null;
   tracker.state = "running";
   tracker.resized = false;
   tracker.adrift = false;

@@ -21,6 +21,7 @@ import {
   debugBlockState,
   disposeBlockTracker,
   getPhaseLog,
+  noteNoOtherScreen,
   noteSubmittedCommand,
   noteUserInput,
   recordOpLog,
@@ -656,6 +657,7 @@ export function createTerminal(
     },
     onFilled: () => scheduleBlockOverlaySync(sessionId),
     onThrownAway: (isCalm) => void endLostCommand(sessionId, isCalm),
+    onNoOtherScreen: (at) => noteNoOtherScreen(sessionId, at),
     onMissing: () =>
       notify({ key: "rowsMissing", tone: "warning", text: ROWS_MISSING, rateLimitMs: 60_000 }),
   });
