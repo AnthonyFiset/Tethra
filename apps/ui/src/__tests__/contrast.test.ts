@@ -62,6 +62,30 @@ test("every text colour can be read on every surface", () => {
   );
 });
 
+test("every word on the chosen row of the prompt box's list can be read", () => {
+  const css = readFileSync("apps/ui/src/terminal/input/input.css", "utf8");
+  const chosen = '.tin-menu-row[aria-selected="true"]';
+  const rules = [...css.matchAll(/^([^{}]+?)\s*\{([^}]*)\}/gm)].map(([, of, what]) => ({
+    of: of.replace(/\/\*[^]*?\*\//g, "").split(",").map((each) => each.trim()),
+    what,
+  }));
+  const value = (selector: string, name: string) =>
+    rules.filter((rule) => rule.of.includes(selector))
+      .map((rule) => new RegExp(`(?:^|[\\s;])${name}: var\\(--color-([\\w-]+)\\)`).exec(rule.what)?.[1])
+      .filter((each) => each !== undefined)
+      .at(-1);
+  const back = value(chosen, "background") ?? "";
+  assert.deepEqual(
+    problems((side, say) => {
+      for (const word of ["command", "note", "about", "group", "further"]) {
+        const ink = value(`${chosen} .tin-menu-${word}`, "color") ?? "fg-subtle";
+        say(`${word} (${ink} on ${back})`, contrastRatio(colour(side, ink), colour(side, back)), 4.5);
+      }
+    }),
+    [],
+  );
+});
+
 test("a placeholder has one of those colours, not the browser's or the framework's half strength", () => {
   // That is 3.2:1 on the light side.
   assert.equal(ruleDeclarations("::placeholder")?.color, "var(--color-fg-subtle)");
