@@ -592,6 +592,7 @@ function AppearanceSection({
           "What shows through the sidebar and the title bar. The terminal is always solid."
         }
         defaultLabel="Opaque"
+        atDefault={material === DEFAULTS.material}
         onReset={() => {
           setChromeOpacityState(DEFAULTS.chromeOpacity);
           setChromeOpacity(DEFAULTS.chromeOpacity);
@@ -622,6 +623,7 @@ function AppearanceSection({
           title="Chrome opacity"
           detail="Sidebar, title bar and launcher. The terminal is always solid."
           defaultLabel={`${DEFAULTS.chromeOpacity}%`}
+          atDefault={chromeOpacity === DEFAULTS.chromeOpacity}
           onReset={() => {
             setChromeOpacityState(DEFAULTS.chromeOpacity);
             setChromeOpacity(DEFAULTS.chromeOpacity);
@@ -696,6 +698,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
         title="Font size"
         detail="Open terminals follow at once."
         defaultLabel={`${DEFAULTS.fontSize}px`}
+        atDefault={fontSize === DEFAULTS.fontSize}
         onReset={() => {
           setTerminalFontSize(DEFAULTS.fontSize);
           apply();
@@ -722,6 +725,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
         title="Line height"
         detail="The height of a row, as a multiple of the font's own."
         defaultLabel={String(DEFAULTS.lineHeight)}
+        atDefault={lineHeight === DEFAULTS.lineHeight}
         onReset={() => {
           setTerminalLineHeight(DEFAULTS.lineHeight);
           apply();
@@ -764,6 +768,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
             : "In the terminal. The prompt box always has a bar."
         }
         defaultLabel={CURSOR_NAMES[DEFAULTS.cursorStyle]}
+        atDefault={cursorStyle === DEFAULTS.cursorStyle}
         onReset={() => {
           setCursorStyle(DEFAULTS.cursorStyle);
           setTerminalCursorStyle(DEFAULTS.cursorStyle);
@@ -805,6 +810,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
         title="Scrollback"
         detail="Lines retained above the viewport"
         defaultLabel={`${DEFAULTS.scrollback.toLocaleString()} lines`}
+        atDefault={scrollback === DEFAULTS.scrollback}
         onReset={() => {
           setScrollback(DEFAULTS.scrollback);
           setTerminalScrollback(DEFAULTS.scrollback);
@@ -953,6 +959,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           title="History in a tab that comes back"
           detail="Lines that tmux has kept on the host, above the screen of the tab"
           defaultLabel={`${DEFAULTS.restoreHistoryRows.toLocaleString()} lines`}
+          atDefault={historyRows === DEFAULTS.restoreHistoryRows}
           onReset={() => resetPref("restoreHistoryRows")}
         >
           <select
@@ -1014,6 +1021,7 @@ function ShellSection(): React.JSX.Element {
         title="Default local shell"
         detail="Empty uses $SHELL / system default. Applies to new local terminals."
         defaultLabel="System"
+        atDefault={shell === DEFAULTS.defaultShell}
         onReset={() => {
           setShell(DEFAULTS.defaultShell);
           setDefaultShell(DEFAULTS.defaultShell);

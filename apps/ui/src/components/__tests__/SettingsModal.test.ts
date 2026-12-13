@@ -33,6 +33,15 @@ const WITH_CODE: ReadonlyArray<readonly [keyof TerminalCaps, string]> = [
   ["bell", "terminal.bell"],
 ];
 
+/** What Settings is made of. The runner starts every test in the repository root. */
+const FOLDER = "apps/ui/src/components";
+const SOURCES = [
+  `${FOLDER}/SettingsModal.tsx`,
+  ...readdirSync(`${FOLDER}/settings`)
+    .filter((name) => name.endsWith(".tsx"))
+    .map((name) => `${FOLDER}/settings/${name}`),
+];
+
 /** The addresses of the rows Settings shows in `section`, top to bottom. */
 async function rowsOf(
   section: SettingsSectionId,
@@ -137,25 +146,47 @@ test("a request for an opacity row has a row to go to only while the window is t
   assert.equal(missingRow(request, await rowsOf("appearance", "opaque")), true);
 });
 
+test("a row offers its default back only where it stands at something else", async () => {
+  const offers = async () => {
+    const found: string[] = [];
+    for (const id of SETTINGS_SECTIONS) {
+      const rows = (await render(id)).split(/data-settings-row="/).slice(1);
+      for (const row of rows) if (row.includes("· Reset")) found.push(row.slice(0, row.indexOf('"')));
+    }
+    return found;
+  };
+  assert.deepEqual(await offers(), [], "a fresh install has nothing to reset");
+
+  setPref("fontSize", 16);
+  setPref("copyOnSelect", !PREFS.copyOnSelect.def);
+  setPref("fontWeight", 500);
+  assert.deepEqual(await offers(), ["terminal.fontWeight", "terminal.fontSize", "terminal.copyOnSelect"]);
+  // A choice that is the default again is the default.
+  setPref("fontSize", PREFS.fontSize.def);
+  setPref("copyOnSelect", PREFS.copyOnSelect.def);
+  setPref("fontWeight", PREFS.fontWeight.def);
+  assert.deepEqual(await offers(), []);
+
+  // No row is left out: where there is a way back, it says when it is of use.
+  for (const source of SOURCES) {
+    const text = readFileSync(source, "utf8");
+    const count = (what: RegExp) => [...text.matchAll(what)].length;
+    assert.equal(count(/\bonReset=\{/g), count(/\batDefault=\{/g), source);
+  }
+});
+
 test("no control of Settings is disabled for the time its action runs", () => {
   // A control that is disabled while it holds the keyboard focus gives the
   // focus up: it falls to the page behind Settings, and the next key press is
   // typed into the terminal there. What a row shows without a reset is a
   // label, disabled for good, and so is a control that is switched off in
-  // every state. The runner starts every test in the repository root.
-  const folder = "apps/ui/src/components";
-  const sources = [
-    `${folder}/SettingsModal.tsx`,
-    ...readdirSync(`${folder}/settings`)
-      .filter((name) => name.endsWith(".tsx"))
-      .map((name) => `${folder}/settings/${name}`),
-  ];
-  const conditions = sources.flatMap((source) =>
+  // every state.
+  const conditions = SOURCES.flatMap((source) =>
     [...readFileSync(source, "utf8").matchAll(/(?<![-\w])disabled=\{([^}]*)\}/g)].map(
       (match) => `${source}: ${match[1]}`,
     ),
   );
-  assert.deepEqual(conditions, [`${folder}/settings/rows.tsx: !onReset`]);
+  assert.deepEqual(conditions, [`${FOLDER}/settings/rows.tsx: !onReset`]);
 });
 
 /** The opening tag of the first element in `html` that has `attribute`. */

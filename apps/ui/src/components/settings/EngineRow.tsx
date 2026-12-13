@@ -23,6 +23,7 @@ export function EngineRow(): React.JSX.Element | null {
         </>
       }
       defaultLabel={options && "Automatic"}
+      atDefault={pref === PREFS.terminalEngine.def}
       onReset={options && (() => setPref("terminalEngine", PREFS.terminalEngine.def))}
     >
       {options ? (

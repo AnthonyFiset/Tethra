@@ -149,6 +149,7 @@ export function ThemePicker(): React.JSX.Element {
                 : `Waits until the system is ${each}.`
             }
             defaultLabel={shipped?.name}
+            atDefault={themePair()[each] === standard}
             onReset={() => shipped && setTheme(shipped)}
             below
           >

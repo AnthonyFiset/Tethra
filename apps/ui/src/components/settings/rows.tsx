@@ -30,6 +30,7 @@ export function PrefRow({
   title,
   detail,
   defaultLabel,
+  atDefault,
   onReset,
   below,
   more,
@@ -40,6 +41,8 @@ export function PrefRow({
   title: string;
   detail: React.ReactNode;
   defaultLabel?: string;
+  /** It stands at its default, so there is nothing to reset. */
+  atDefault?: boolean;
   onReset?: () => void;
   /** Put the control under the text, over the whole width, in place of beside it. */
   below?: boolean;
@@ -89,16 +92,19 @@ export function PrefRow({
           <button
             type="button"
             disabled={!onReset}
-            onClick={onReset}
+            // Not disabled by its own click, which would take the focus away.
+            aria-disabled={atDefault}
+            tabIndex={atDefault ? -1 : undefined}
+            onClick={atDefault ? undefined : onReset}
             className={cn(
               "mt-0.5 text-left text-micro",
-              onReset
+              onReset && !atDefault
                 ? "cursor-pointer text-accent hover:underline"
-                : "text-fg-subtle",
+                : "cursor-default text-fg-subtle",
             )}
           >
             Default: {defaultLabel}
-            {onReset ? " · Reset" : ""}
+            {onReset && !atDefault ? " · Reset" : ""}
           </button>
         )}
       </div>
@@ -137,6 +143,7 @@ export function ToggleRow({
       title={title}
       detail={detail}
       defaultLabel={defaultOn ? "On" : "Off"}
+      atDefault={checked === defaultOn}
       onReset={() => onChange(defaultOn)}
     >
       <button
@@ -197,6 +204,7 @@ export function ChoiceRow<K extends ChoicePref>({
     <PrefRow
       {...row}
       defaultLabel={names[standard as string]}
+      atDefault={value === standard}
       onReset={() => setPref(pref, standard)}
     >
       <select

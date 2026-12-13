@@ -191,6 +191,7 @@ export function FontRows(): React.JSX.Element {
           </>
         }
         defaultLabel={familyName(PREFS.fontFamily.def)}
+        atDefault={family === PREFS.fontFamily.def}
         onReset={() => setPref("fontFamily", PREFS.fontFamily.def)}
         more={byName && <FontByName fonts={fonts} onDone={() => setByName(false)} />}
       >
@@ -201,6 +202,7 @@ export function FontRows(): React.JSX.Element {
         title="Font weight"
         detail="Of plain text. Bold text is always heavier."
         defaultLabel="Regular"
+        atDefault={weight === PREFS.fontWeight.def}
         onReset={() => setPref("fontWeight", PREFS.fontWeight.def)}
       >
         <select

@@ -35,6 +35,7 @@ export function useAppearance(): { mode: AppearanceMode; side: "light" | "dark" 
 
 export function AppearanceRow(): React.JSX.Element {
   const { mode, side } = useAppearance();
+  const standard: AppearanceMode = PREFS.followSystemTheme.def ? "system" : "dark";
   const group = useRef<HTMLDivElement>(null);
 
   function move(event: React.KeyboardEvent): void {
@@ -58,7 +59,8 @@ export function AppearanceRow(): React.JSX.Element {
       }
       // The shipped theme is dark and the system is not followed.
       defaultLabel={PREFS.followSystemTheme.def ? "Match system" : "Dark"}
-      onReset={() => setAppearanceMode(PREFS.followSystemTheme.def ? "system" : "dark")}
+      atDefault={mode === standard}
+      onReset={() => setAppearanceMode(standard)}
     >
       <div
         ref={group}

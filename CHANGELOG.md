@@ -135,6 +135,7 @@
 - **Changes reach every open terminal, in every window:** a terminal in another window kept its old font, line height, cursor and scrollback until something there applied the settings again.
 - **Settings keeps the keyboard while it works:** checking for updates or changing the window material used to drop the focus, and the next key could land in the terminal behind the dialog.
 - **Narrow windows give the terminal their whole width:** the list of sessions lies over it when it is asked for, with Cmd+B or its button, and goes again with a choice, Esc or a click beside it. The window goes down to 420 pixels.
+- **"Reset" stands only beside a setting that you have changed.**
 
 ### Vault
 
