@@ -868,10 +868,92 @@ fn program_killed_in_the_alternate_screen_is_recovered_in_tmux() {
             "1",
             "{shell:?}: the cursor stayed hidden"
         );
-        assert_eq!(
-            lab.pane("#{scroll_region_upper} #{scroll_region_lower}"),
-            format!("0 {}", ROWS - 1),
-            "{shell:?}: the scroll region stayed set"
+    }
+}
+
+/// On the normal screen, too, a program can die with a part of the rows set to
+/// scroll. Every line of what comes next would go through those rows alone.
+/// Where the shell starts no row of its own for the prompt, or leaves none
+/// empty above it, the prompt itself has to see to it.
+#[test]
+fn a_program_killed_with_a_scroll_region_leaves_none() {
+    for (shell, rc, row) in [
+        (Shell::Zsh, "", true),
+        (Shell::Zsh, "unsetopt prompt_cr\n", true),
+        (Shell::Bash, "", true),
+        (Shell::Bash, "", false),
+    ] {
+        let Some(mut lab) = Lab::open(Setup {
+            rc,
+            row,
+            ..Setup::new(shell, Place::Tmux)
+        }) else {
+            continue;
+        };
+        let region = "#{scroll_region_upper} #{scroll_region_lower}";
+        lab.add_program(
+            "regiondie",
+            "printf '\\033[3;6r\\033[3;1H'; sleep 1; kill -9 $$",
+        );
+        let from = lab.type_keys(b"regiondie\r");
+        assert!(
+            lab.wait_until(PATIENCE, |lab| lab.pane(region) == "2 5"),
+            "{shell:?}: the program has set none"
+        );
+        lab.prompt_after(from);
+        assert!(
+            lab.wait_until(PATIENCE, |lab| lab.pane(region)
+                == format!("0 {}", ROWS - 1)),
+            "{shell:?}: the scroll region stayed set: {}",
+            lab.pane(region)
+        );
+    }
+}
+
+/// With a ZDOTDIR of the user's own zsh finds its files there, and what the
+/// shell starts finds the variable as it was.
+#[test]
+fn a_zdotdir_of_the_users_own_is_where_zsh_finds_its_files() {
+    let Some(mut lab) = Lab::start(Shell::Zsh, Place::Direct) else {
+        return;
+    };
+    let own = lab.home().join("zsh files");
+    fs::create_dir(&own).expect("directory");
+    let rc = fs::read_to_string(lab.home().join(".zshrc")).expect("rc file");
+    fs::write(own.join(".zshrc"), format!("{rc}\nown_rc=read\n")).expect("rc file");
+    fs::write(own.join(".zshenv"), "own_env=read\n").expect("environment file");
+    lab.restart_shell(&format!("TETHRA_USER_ZDOTDIR='{}'", own.display()));
+    let turn = lab.run_line("echo \"$own_env $own_rc\"; printenv ZDOTDIR");
+    assert!(
+        turn.text()
+            .contains(&format!("read read\r\n{}\r\n", own.display())),
+        "{}",
+        turn.text()
+    );
+}
+
+/// Tab goes from one candidate to the next in bash as well, where it would
+/// ring the bell and print all of them with every press.
+#[test]
+fn tab_puts_one_candidate_after_the_other_into_the_line_of_bash() {
+    let Some(mut lab) = Lab::start(Shell::Bash, Place::Direct) else {
+        return;
+    };
+    for name in ["word-one", "word-two"] {
+        fs::write(lab.home().join(name), "").expect("file");
+    }
+    // After the last one comes what was typed, and a newer readline puts in
+    // first what all of them have in common.
+    let after = |lab: &mut Lab, tabs: usize| {
+        printed_by(lab, &format!("printf '%s\\n' wo{}\r", "\t".repeat(tabs)))
+    };
+    let printed: Vec<String> = (2..=4).map(|tabs| after(&mut lab, tabs)).collect();
+    for one in ["word-one", "word-two"] {
+        assert!(
+            printed
+                .iter()
+                .any(|text| text.starts_with(&format!("{one}\r\n"))),
+            "{one}: {printed:?}"
         );
     }
 }
