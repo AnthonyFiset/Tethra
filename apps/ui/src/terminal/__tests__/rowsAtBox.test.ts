@@ -249,6 +249,21 @@ test("the first lines of a command that were sent stay, and what is typed now is
   assert.deepEqual(hidden(page), []);
 });
 
+test("a line of several lines that was given up is one entry with all of them", async (t) => {
+  const { say, page, sessionId } = await open(t);
+  await say(prompt() + run("echo one", "one\r\n") + prompt(0));
+  setLineInBox(sessionId, "if true; then\n\techo two\nfi", false);
+  await say("if true; then\r\n        echo two\r\nfi");
+  setLineInBox(sessionId, null, false);
+  // Four rows are used: the first command, its output, and those three.
+  assert.equal(await say(`\r\n${prompt(130)}`), ROWS - 5);
+  assert.deepEqual(hidden(page), [[5, 6]]);
+  const given = getBlockChromeSnapshot(sessionId)?.blocks[1];
+  assert.equal(given?.entry, "promptOnly");
+  assert.equal(given.commandText, "if true; then\n\techo two\nfi");
+  assert.deepEqual([given.promptLine, given.commandLine, given.endLine], [2, 4, 4]);
+});
+
 test("what the shell lists below its line stays in view", async (t) => {
   const { say, page } = await open(t);
   await say(prompt() + run("echo one", "one\r\n") + prompt(0));

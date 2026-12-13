@@ -1810,9 +1810,20 @@ function rowsInBox(
     return { from, to: endOfTyped(grid, cursorRow) };
   }
   const origin = mirrorOrigin(tracker, live);
+  const shown = origin && linesInBox(grid, tracker, live, origin);
+  return shown && { from: first, to: shown.to };
+}
+
+/** The line of several lines that the box has and the rows behind `origin` show, down to row `to`. */
+function linesInBox(
+  grid: GridReader,
+  tracker: BlockTracker,
+  live: LiveCycle,
+  origin: { row: number; col: number },
+): { text: string; to: number } | null {
   for (const text of live.inBox) {
-    const to = origin && text !== null ? endOfLines(grid, origin, text, tracker.right) : null;
-    if (to !== null) return { from: first, to };
+    const to = text === null ? null : endOfLines(grid, origin, text, tracker.right);
+    if (text !== null && to !== null) return { text, to };
   }
   return null;
 }
@@ -3141,7 +3152,11 @@ function endPromptWithoutCommand(
   if (!live.verified || live.aCol !== 0 || aRow === null || !live.b || bRow === null) return;
   if (bRow < aRow || bRow >= nextRow) return;
   const grid = gridOf(terminal);
-  const typed = screenInput(grid, bRow, live.b.col, nextRow - 1, tracker.right);
+  const several = linesInBox(grid, tracker, live, { row: bRow, col: live.b.col });
+  const typed =
+    several && several.to < nextRow
+      ? { text: several.text.trimEnd(), end: several.to }
+      : screenInput(grid, bRow, live.b.col, nextRow - 1, tracker.right);
   // Nothing was typed at it: a program in the background printed that.
   if (typed.text !== "" && tracker.inputReported && tracker.inputSeq === live.inputSeqAtB) return;
   const end = typed.text === "" ? bRow : typed.end;
