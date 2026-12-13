@@ -359,6 +359,7 @@ function SettingsBody({
           <button
             key={entry.id}
             type="button"
+            aria-current={section === entry.id ? "page" : undefined}
             onClick={() => setSection(entry.id)}
             className={cn(
               "flex shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/50",

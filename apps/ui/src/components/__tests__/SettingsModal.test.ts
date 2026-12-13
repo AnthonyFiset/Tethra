@@ -351,6 +351,14 @@ test("a theme is removed at the second press, and a double click is one press", 
   assert.ok(kept);
 });
 
+test("the section that is open is the current one of the list", async () => {
+  for (const section of ["general", "terminal", "advanced"] as const) {
+    const buttons = (await render(section)).match(/<button[^>]*aria-current="page"[^>]*>.*?<\/button>/gs) ?? [];
+    assert.equal(buttons.length, 1, section);
+    assert.match(buttons[0], new RegExp(`>${section}<`, "i"));
+  }
+});
+
 test("a stored theme that does not exist shows as the one that is used for it", async () => {
   setPref("terminalTheme", "no-such-theme");
   try {
