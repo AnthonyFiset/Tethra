@@ -808,7 +808,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
       <ToggleRow
         row="terminal.cursorBlink"
         title="Cursor blink"
-        detail="In the terminal."
+        detail="In the terminal and in the prompt box."
         defaultOn={DEFAULTS.cursorBlink}
         checked={cursorBlink}
         onChange={(on) => {
