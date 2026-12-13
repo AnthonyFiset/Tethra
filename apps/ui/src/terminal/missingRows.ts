@@ -290,7 +290,7 @@ export function installMissingRows(host: FillHost): Filler {
     if (baseY === 0) return;
     // Where the window got smaller before tmux had drawn anything, blank rows
     // went up, and tmux knows of none. No output is above them.
-    if (baseY <= terminal.rows && textOf(0, baseY).every((text) => text === "")) return;
+    if (baseY <= terminal.rows && textOf(0, baseY).every((text) => text.trim() === "")) return;
     tidy();
     const from = Math.max(0, baseY - rows);
     const last = places.at(-1);
