@@ -2280,7 +2280,7 @@ export async function muxKeptRows(
   return keptRows?.(sessionId, rows) ?? null;
 }
 
-let clearMux: ((sessionId: string, keep: number) => boolean) | undefined;
+let clearMux: ((sessionId: string, keep: number) => boolean | Promise<boolean>) | undefined;
 
 /** No tmux is behind a mock session, unless a test plays it. */
 export async function muxClear(sessionId: string, _muxSession: string, keep: number): Promise<boolean> {

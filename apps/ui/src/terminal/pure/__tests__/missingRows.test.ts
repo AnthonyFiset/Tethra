@@ -94,6 +94,25 @@ test("where tmux has lost its history, what it has came after the rows above", (
   assert.deepEqual(none.fills, []);
 });
 
+test("where both were emptied, what came in between is here only, and all that came after it is put in", () => {
+  // Rows 1 to 4 came before tmux had done it, and it has drawn none of 5 to 20.
+  const kept: Kept = { rows: named("row ", 5, 60), whole: true };
+  const rows = [...named("row ", 1, 4), ...named("row ", 21, 60)];
+  const gaps = [{ from: 4, to: 4 }];
+  const shown: Shown = { rows, gaps, screen: 10, most: 100 };
+  assert.deepEqual(planFill(shown, kept).closed, [], "they could be from anywhere");
+  const plan = planFill({ ...shown, wiped: true }, kept);
+  assert.deepEqual(plan.closed, [0]);
+  assert.deepEqual(filled(rows, gaps, kept, plan), named("row ", 1, 60));
+
+  // Two such places, and one that has nothing to do with it.
+  const more = [...named("row ", 1, 2), ...named("row ", 4, 4), ...named("row ", 5, 20), ...named("row ", 31, 60)];
+  const places = [{ from: 2, to: 2 }, { from: 3, to: 3 }, { from: 19, to: 19 }];
+  const all = planFill({ rows: more, gaps: places, screen: 10, most: 100, wiped: true }, kept);
+  assert.deepEqual(all.closed, [0, 1, 2]);
+  assert.deepEqual(filled(more, places, kept, all), [...named("row ", 1, 2), ...named("row ", 4, 60)]);
+});
+
 test("the widths that the two give a sign make no other row of it", () => {
   assert.equal(plainRow("❤️  heart"), plainRow("❤ heart  "));
   assert.notEqual(plainRow("a  b"), plainRow("a b"));
@@ -322,4 +341,72 @@ test("whatever is left out, only what stood there is put in", () => {
   }
   assert.ok(complete > runs * 0.4, `${complete} of ${runs} were completed`);
   assert.ok(filledGaps > open, `${filledGaps} places filled, ${open} left open`);
+});
+
+test("whatever comes before and after both were emptied, only what stood there is put in", () => {
+  let state = 1_812;
+  const random = (below: number): number => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return (state >>> 8) % below;
+  };
+  const screen = 6;
+  let [emptied, closed, open] = [0, 0, 0];
+  for (let run = 0; run < 20_000; run++) {
+    const texts = [2, 3, 1000, 1000][random(4)];
+    const truth = Array.from({ length: 30 + random(90) }, () => (random(6) === 0 ? "" : `t${random(texts)} and more`));
+    /** tmux has nothing of what came before this one. */
+    const start = random(Math.min(20, truth.length - screen));
+    const rows: string[] = [];
+    const is: number[] = [];
+    const gaps: Gap[] = [];
+    for (let at = 0; at < truth.length; ) {
+      for (let count = 1 + random(25); count > 0 && at < truth.length; count--, at++) {
+        rows.push(truth[at]);
+        is.push(at);
+      }
+      const missing = random(3) === 0 ? 0 : random(12);
+      if (at + missing > truth.length - screen) {
+        for (; at < truth.length; at++) {
+          rows.push(truth[at]);
+          is.push(at);
+        }
+        break;
+      }
+      gaps.push({ from: rows.length, to: rows.length });
+      at += missing;
+    }
+    if (rows.length < screen || gaps.length === 0) continue;
+    const kept: Kept = { rows: truth.slice(start), whole: true };
+    const plan = planFill({ rows, gaps, screen, most: 1000, wiped: true }, kept);
+    assert.equal(plan.moved, false);
+    assert.equal(new Set(plan.closed).size, plan.closed.length);
+    // Between two places that stay open, the text from the first row that was
+    // put in is one that tmux has had, in one piece.
+    const text = (some: readonly string[]): string => some.map((row) => `${row}\n`).join("");
+    const told = `\n${text(kept.rows)}`;
+    let piece: string[] = [];
+    let isPut = false;
+    let from = 0;
+    const ends = (): void => {
+      if (isPut) assert.ok(told.includes(`\n${text(piece)}`), `run ${run}`);
+      [piece, isPut] = [[], false];
+    };
+    for (const [gap, { to }] of [...gaps, { from: rows.length, to: rows.length }].entries()) {
+      if (isPut) piece.push(...rows.slice(from, to));
+      from = to;
+      if (gap === gaps.length || !plan.closed.includes(gap)) {
+        ends();
+        open += gap === gaps.length ? 0 : 1;
+        continue;
+      }
+      closed += 1;
+      const fill = plan.fills.find((one) => one.gap === gap);
+      if (fill) piece.push(...kept.rows.slice(fill.from, fill.to));
+      isPut ||= fill !== undefined;
+      if (is[to - 1] < start && is[to] >= start) emptied += 1;
+    }
+    if (plan.closed.length < gaps.length) continue;
+    assert.deepEqual(filled(rows, gaps, kept, plan).slice(-kept.rows.length), kept.rows, `run ${run}`);
+  }
+  assert.ok(emptied > 1_000 && closed > 25_000, JSON.stringify({ emptied, closed, open }));
 });

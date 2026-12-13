@@ -4074,18 +4074,29 @@ export function endWithSession(sessionId: string, terminal: Terminal): void {
  * wipe, or a user `clear`. Every finished block's rows are gone with it, so
  * drop them instead of keeping headerless ghosts. The live cycle is kept —
  * its prompt is re-marked by the next mark. `behind`: a program has the screen
- * and gives it back as it was.
+ * and gives it back as it was. `above`: only the rows above this one go.
  */
-export function forgetFinishedBlocks(sessionId: string, behind = false): void {
+export function forgetFinishedBlocks(
+  sessionId: string,
+  { behind = false, above = Infinity }: { behind?: boolean; above?: number } = {},
+): void {
   const tracker = trackers.get(sessionId);
   // Nothing of what a program has drawn over is there any more.
   if (!behind) forgetScreen(sessionId);
   if (!tracker || (tracker.blocks.length === 0 && !tracker.newest)) return;
-  for (const block of tracker.blocks) disposeBlock(block);
-  tracker.blocks = [];
-  tracker.cold = 0;
-  tracker.rows?.clear();
-  tracker.newest = null;
+  const terminal = getTerminalInstance(sessionId);
+  let gone = tracker.blocks.length;
+  if (terminal && above !== Infinity) {
+    const stays = tracker.blocks.findIndex((block) => firstRowOf(terminal, block) >= above);
+    if (stays >= 0) gone = stays;
+  }
+  const isAll = gone === tracker.blocks.length;
+  for (const block of tracker.blocks.splice(0, gone)) disposeBlock(block);
+  tracker.cold = Math.max(0, tracker.cold - gone);
+  if (isAll) {
+    tracker.rows?.clear();
+    tracker.newest = null;
+  }
   syncChrome(sessionId);
 }
 

@@ -42,6 +42,9 @@ export interface Shown {
   before?: { row: number; gap: number };
   /** The rows at which commands begin, with their prompts. */
   begins?: ReadonlySet<number>;
+  /** The history was emptied, here and at tmux. What came in the moment between
+   * the two is at the top here, and tmux has none of it. */
+  wiped?: boolean;
 }
 
 export interface Kept {
@@ -138,7 +141,8 @@ function agreeAbove(part: Int32Array, all: Int32Array): Int32Array {
  * some row on: the terminal was cleared, or tmux was, or a program has drawn
  * there. `seen`: there are such rows, but not at one place only. `starts`: what
  * was kept has to begin within them. `old`: so many of the rows were there
- * before the output that the gap is in.
+ * before the output that the gap is in. `wiped`: some can be from before what
+ * was kept, and then it takes more than one to know the others by.
  */
 function placeOfFirst(
   part: Int32Array,
@@ -148,6 +152,7 @@ function placeOfFirst(
   fits: (place: number) => boolean,
   starts: boolean,
   old: number,
+  wiped: boolean,
 ): { top: number | null; seen: boolean } {
   const { length } = part;
   if (length === 0) return { top: null, seen: false };
@@ -172,7 +177,7 @@ function placeOfFirst(
   const agreed = length - best;
   // What ends where the kept rows begin fills the terminal with them.
   const fillsIt = fills && (best === top || (best === length && seen && old > 0));
-  const certain = whole || fillsIt || proves(part.subarray(agreed, Math.max(agreed, old)));
+  const certain = (whole && (seen || !wiped)) || fillsIt || proves(part.subarray(agreed, Math.max(agreed, old)));
   if (top === null || places > 1 || !certain) return { top: null, seen };
   if (best === length) return { top, seen };
   // It ends there for no other reason only where nothing was left out.
@@ -281,7 +286,8 @@ function planWith(shown: Shown, kept: Kept, fills: boolean): Plan {
     };
     // As below: what is above piece 0 stays open in any case.
     const old = i > 0 && kept.dropped ? to - from : older(i);
-    return placeOfFirst(x.subarray(from, to), h, kept.whole || isBelow(from), fills, fits, starts, old);
+    const whole = kept.whole || isBelow(from);
+    return placeOfFirst(x.subarray(from, to), h, whole, fills, fits, starts, old, shown.wiped === true);
   };
   /** The piece at the top, or the one that what was kept begins in. */
   let first = low.findIndex((at) => at !== null) - 1;
@@ -294,6 +300,16 @@ function planWith(shown: Shown, kept: Kept, fills: boolean): Plan {
   // were cleared from its history. All it has came after them.
   const wiped = kept.whole && h.length < length(0) && !seen && top === null;
   if (wiped && !agreesAnywhere(x.subarray(pieces[0].from, pieces[0].to), h) && begins(0, 0)) top = 0;
+  if (shown.wiped && kept.whole) {
+    const has = new Set(h);
+    const texts = (i: number): number[] => [...x.subarray(pieces[i].from, pieces[i].to)].filter((text) => text !== 0);
+    let last = -1;
+    for (let i = 0; i < count && !texts(i).some((text) => has.has(text)); i++) if (texts(i).length > 0) last = i;
+    if (last >= 0) {
+      [first, top] = [last, 0];
+      for (let gap = 0; gap < last; gap++) plan.closed.push(gap);
+    }
+  }
 
   // The highest place of every piece, from the first one down. Where it is the
   // lowest, too, the piece can be nowhere else.

@@ -7,7 +7,9 @@ import { test, type TestContext } from "node:test";
 import type { TerminalBlockPhase } from "../../lib/generated/TerminalBlockPhase";
 import { mockKeptRows, mockMuxClear } from "../../lib/ipc.mock";
 import { deliverBlockEvent } from "../blockEvents";
-import { setSessionMux } from "../missingRows";
+import { getInputLane } from "../inputLane";
+import { rowsMissing, setSessionMux } from "../missingRows";
+import { getNotices } from "../notices";
 import { clearTerminal, clearTerminalViewport, createTerminal, disposeTerminal, writeTerminal } from "../registry";
 import { noteDrawnAnew, screenTaken } from "../takenScreen";
 import { seenBlocks } from "./blockInspect";
@@ -20,7 +22,11 @@ let opened = 0;
 function open(t: TestContext) {
   mockClock(t);
   const sessionId = `clear-${++opened}`;
-  const { terminal } = createTerminal(sessionId, { onInput: () => undefined, onResize: () => undefined });
+  let typed = "";
+  const { terminal } = createTerminal(sessionId, {
+    onInput: (bytes) => void (typed += new TextDecoder().decode(bytes)),
+    onResize: () => undefined,
+  });
   terminal.resize(40, ROWS);
   setSessionMux(sessionId, "rig");
   mockKeptRows(() => null);
@@ -48,6 +54,8 @@ function open(t: TestContext) {
     output,
     mark,
     prompt,
+    /** What has gone to the host of all that was typed. */
+    sent: (): string => typed,
     /** Every row down to the last one with text. */
     rows: (): string[] => {
       const { normal } = terminal.buffer;
@@ -122,6 +130,76 @@ test("Clear while a program prints loses nothing of what it prints then", async 
   clearTerminal(tab.sessionId);
   await advance(t, 200);
   assert.deepEqual(tab.rows(), Array.from({ length: 2 * ROWS }, (_, n) => `new ${n}`));
+});
+
+test("what is typed behind Clear waits until the host has cleared, or does not answer", async (t) => {
+  const tab = open(t);
+  tab.prompt("$ ");
+  tab.output("cat secret\r\n");
+  tab.mark("outputStart");
+  tab.output(lines(1, 30));
+  tab.mark("commandEnd");
+  tab.prompt("$ ");
+  tab.output("ls");
+  await advance(t, 100);
+
+  // A host that is far away: its answer comes first, then what tmux has drawn.
+  mockMuxClear((_, keep) => new Promise<boolean>((answer) => {
+    setTimeout(() => answer(true), 200);
+    setTimeout(() => tab.scroll(keep), 220);
+  }));
+  clearTerminal(tab.sessionId);
+  await advance(t, 150);
+  getInputLane(tab.sessionId)!.user("\r");
+  await advance(t, 40);
+  assert.equal(tab.sent(), "", "the host would clear away what it prints");
+  await advance(t, 50);
+  assert.equal(tab.sent(), "\r");
+  assert.deepEqual(tab.rows(), ["$ ls"]);
+  // Its output is all there, with its header.
+  tab.output("\r\n");
+  tab.mark("outputStart");
+  tab.output(lines(1, 3));
+  tab.mark("commandEnd");
+  tab.prompt("$ ");
+  await advance(t, 100);
+  assert.deepEqual(tab.rows(), ["$ ls", "old 1", "old 2", "old 3", "$ "]);
+  assert.equal(seenBlocks(tab.sessionId).length, 1);
+
+  mockMuxClear(() => new Promise<boolean>(() => undefined));
+  clearTerminal(tab.sessionId);
+  getInputLane(tab.sessionId)!.user("\x03");
+  await advance(t, 2000);
+  assert.equal(tab.sent(), "\r");
+  await advance(t, 2000);
+  assert.equal(tab.sent(), "\r\x03", "not forever");
+});
+
+test("Clear while a program prints on a host that is far away: nobody says that rows are missing", async (t) => {
+  const tab = open(t);
+  tab.prompt("$ ");
+  tab.output("tail -f log\r\n");
+  tab.mark("outputStart");
+  tab.output(lines(1, 30));
+  await advance(t, 100);
+  mockMuxClear(() => new Promise<boolean>((answer) => {
+    // Printed before the host clears, and seen here after that was asked for.
+    setTimeout(() => tab.output(lines(31, 35)), 80);
+    setTimeout(() => {
+      tab.scroll(0);
+      tab.output(lines(36, 70));
+      answer(true);
+    }, 200);
+  }));
+  const text = lines(36, 70);
+  mockKeptRows(() => ({ cols: 40, rows: ROWS, above: 26, history: 26, whole: true, fullScreen: false, text }));
+  clearTerminal(tab.sessionId);
+  await advance(t, 400);
+  // All that came since is there, and the rest comes as it did.
+  assert.deepEqual(tab.rows(), lines(31, 70).split("\r\n").slice(0, -1));
+  await advance(t, 10_000);
+  assert.deepEqual(getNotices(tab.sessionId), []);
+  assert.equal(rowsMissing(tab.sessionId, 0, Infinity), false);
 });
 
 test("Clear behind a program with the other screen leaves it what it has drawn", async (t) => {

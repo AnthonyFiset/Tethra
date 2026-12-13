@@ -1331,7 +1331,7 @@ export function clearTerminal(sessionId: string): void {
     onCleared();
   } else {
     const isThere = (): boolean => terminals.get(sessionId) === record;
-    void clearInMux({ sessionId, terminal, flow, mux, isThere, onCleared }).then((cleared) => {
+    void clearInMux({ sessionId, terminal, flow, filler, mux, isThere, onCleared }).then((cleared) => {
       // Nobody answers at the host. What is here goes all the same.
       if (cleared || !isThere()) return;
       terminal.clear();

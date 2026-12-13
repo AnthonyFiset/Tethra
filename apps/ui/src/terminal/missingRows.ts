@@ -146,6 +146,11 @@ export interface Filler {
   mux(): string | null;
   write(output: Uint8Array, received: number, onParsed?: () => void): void;
   cut(): void;
+  /** tmux empties its history, and for a moment the terminal is not where tmux
+   * is: nobody is asked until the function is called that this returns. It is
+   * told whether the rows are gone here as well; "more": a program went on
+   * printing, and what came before tmux had done it is still here. */
+  clearing(): (isCleared: boolean | "more") => void;
   /** Whether another width has to wait a moment: lines that are broken at other
    * places are not found again next to a place where rows are missing, or where
    * some have to go. `then` is called when it need not any more. */
@@ -193,6 +198,10 @@ export function installMissingRows(host: FillHost): Filler {
    * it gives it back, but tmux draws then. */
   let covered = false;
   let cleared: Cleared[] = [];
+  /** So many times it is being cleared by the user. */
+  let emptying = 0;
+  /** The first row since then, where a program went on printing. */
+  let wiped: IMarker | null = null;
   let order = 0;
   /** The row above the screen when tmux last told its rows, how many were above
    * the screen there, and the last of them. */
@@ -458,6 +467,7 @@ export function installMissingRows(host: FillHost): Filler {
             ? { row: there(begun.row.line) + (begun.typed ? 1 : 0), gap: places.findIndex(isOpen) }
             : undefined,
         begins: new Set(rowsOfCommands(sessionId).map((row) => there(row))),
+        wiped: wiped !== null && terminal.markers.includes(wiped),
       },
       kept,
     );
@@ -675,7 +685,7 @@ export function installMissingRows(host: FillHost): Filler {
     clearTimeout(timer);
     timer = undefined;
     tidy();
-    if (disposed || asking || mux === null || !hasWork()) return;
+    if (disposed || asking || emptying > 0 || mux === null || !hasWork()) return;
     if (terminal.buffer.active.type !== "normal" || host.hasScreen()) return;
     asking = true;
     const begun = (askedAt = Date.now());
@@ -761,6 +771,25 @@ export function installMissingRows(host: FillHost): Filler {
         note(0, true);
       });
     },
+    clearing() {
+      emptying += 1;
+      return (isCleared) => {
+        emptying -= 1;
+        if (disposed) return;
+        if (isCleared) {
+          forget();
+          for (const { above } of cleared) above.dispose();
+          cleared = [];
+          tidy();
+          for (const place of places) place.tries = 0;
+          wiped?.dispose();
+          wiped = isCleared === "more" && terminal.buffer.active.type === "normal" ? markRow(0) : null;
+        }
+        if (emptying > 0) return;
+        if (hasWork()) schedule();
+        else release();
+      };
+    },
     holdsWidth(then) {
       tidy();
       const since = Date.now() - widthHeld;
@@ -833,6 +862,7 @@ export function installMissingRows(host: FillHost): Filler {
       release();
       drop(new Set(places));
       begun?.row.dispose();
+      wiped?.dispose();
       for (const hook of hooks) hook.dispose();
       if (fillers.get(sessionId) === filler) fillers.delete(sessionId);
     },
