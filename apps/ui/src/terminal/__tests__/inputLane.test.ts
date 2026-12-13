@@ -307,3 +307,25 @@ test("keys are typing, also the ones that look much like a report", () => {
     assert.equal(isTerminalReport(key), false, JSON.stringify(key));
   }
 });
+
+test("it is known whether an Escape still hangs", (t) => {
+  const { lane } = rig(t);
+  assert.equal(lane.escapeHangs(), null);
+  for (const [sent, hangs] of [
+    [ESC, true],
+    ["a", false],
+    [`${ESC}[D`, false],
+    [`${ESC}${ESC}`, false],
+    [`ab${ESC}`, true],
+  ] as const) {
+    lane.user(sent);
+    assert.equal(lane.escapeHangs() !== null, hangs, JSON.stringify(sent));
+  }
+  // What the terminal itself says is no key.
+  lane.user(DA1);
+  assert.notEqual(lane.escapeHangs(), null);
+  lane.escapeTaken();
+  assert.equal(lane.escapeHangs(), null);
+  void lane.typed(encoder.encode(ESC));
+  assert.notEqual(lane.escapeHangs(), null);
+});

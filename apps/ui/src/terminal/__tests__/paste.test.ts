@@ -10,7 +10,8 @@ import { Terminal } from "@xterm/xterm";
 import { mockNativePaste } from "../../lib/ipc.mock";
 import { getPref, resetPref, setTerminalBlocksUi } from "../../lib/prefs";
 import { installFeatures } from "../features";
-import { createInputLane } from "../inputLane";
+import { noteShellCan, parseCan } from "../input/shellLine";
+import { createInputLane, getInputLane } from "../inputLane";
 import { disposeNativeMetalSession, registerNativeMetalSession } from "../nativeMetal";
 import { getNotices } from "../notices";
 import {
@@ -1061,4 +1062,41 @@ test("a write that fails ends the paste without an unhandled error", async (t) =
     terminal.dispose();
   });
   assert.equal(await pasteText(sessionId, "x".repeat(10_000), { source: "api" }), "rejected");
+});
+
+// ------------------------------------------------------------ behind an Escape
+
+test("behind an Escape that still hangs a paste asks first, and waits where that ends by itself", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  // Nothing else keeps the process while a paste waits.
+  const alive = setInterval(() => undefined, 1000);
+  t.after(() => clearInterval(alive));
+  const lane = getInputLane(sessionId);
+  assert.ok(lane);
+  await output(t, terminal, `${ESC}[?2004h`);
+  atPrompt(sessionId, true);
+  // Nothing is bound to the key, or the shell does not say.
+  for (const can of [null, parseCan("I;v=1;s=zsh;c=0;esc=0;two=0;l=1")]) {
+    noteShellCan(sessionId, can);
+    lane.user(ESC);
+    const pasted = pasteTerminalText(sessionId, "one\ntwo");
+    await turns();
+    assert.equal(question(sessionId).receiver, "lines");
+    sayNo(sessionId);
+    assert.equal(await pasted, false);
+    lane.user("x");
+  }
+  // In vi mode it does something by itself, and what comes later is another key.
+  noteShellCan(sessionId, parseCan("I;v=1;s=zsh;c=0;esc=10;two=0;l=1"));
+  t.after(() => noteShellCan(sessionId, null));
+  lane.user(ESC);
+  const from = performance.now();
+  assert.equal(await pasteTerminalText(sessionId, "one\ntwo"), true);
+  assert.ok(performance.now() - from >= 100);
+  assert.ok(forced(log).endsWith(PASTE_END));
+  // A program has its own way with keys.
+  noteShellCan(sessionId, null);
+  applyPromptEvent(sessionId, { phase: "outputStart" });
+  lane.user(ESC);
+  assert.equal(await pasteTerminalText(sessionId, "one\ntwo"), true);
 });
