@@ -69,6 +69,7 @@ import {
 import { applyPromptEvent, type PromptEvent } from "./promptState";
 import { cellsIn, type Cells } from "./pure/cellsIn";
 import { cleanCopiedText } from "./pure/copyText";
+import { pushRows } from "./scrollbackRows";
 import { selectedText } from "./selectedText";
 import { coveredRows } from "./shownRows";
 import { noteClearAsked, watchErasing } from "./erasing";
@@ -92,6 +93,7 @@ import { programReply } from "./programReplies";
 import { pixels } from "./sizeReports";
 import { createSizeHold, type Handover, type SizeHold } from "./sizeHold";
 import { SyncClearFilter } from "./syncFilter";
+import { hasOtherScreen } from "./takenScreen";
 import { widthsOpened } from "./unicode";
 import {
   cancelPendingFocus,
@@ -934,7 +936,7 @@ export function fitTerminal(sessionId: string): void {
   const cols = record.fit.proposeDimensions()?.cols;
   const otherWidth = cols !== undefined && cols !== record.terminal.cols;
   if (otherWidth && record.filler.holdsWidth(() => fitTerminal(sessionId))) return;
-  fitToContainer(record);
+  fitToContainer(sessionId, record);
   scheduleBlockOverlaySync(sessionId);
 }
 
@@ -945,7 +947,10 @@ export function fitTerminal(sessionId: string): void {
  * the program knows of. The box may go and be back before the PTY has heard
  * of it, and then it should not hear of it at all.
  */
-function fitToContainer(record: TerminalRecord): void {
+function fitToContainer(sessionId: string, record: TerminalRecord): void {
+  const { terminal } = record;
+  const { cols, buffer } = terminal;
+  const { cursorY } = buffer.active;
   try {
     const room = record.fit.proposeDimensions();
     if (
@@ -957,6 +962,13 @@ function fitToContainer(record: TerminalRecord): void {
       return;
     }
     record.fit.fit();
+    // Lines that need more rows now move what is below them down, as long as
+    // the scrollback is empty and there are empty rows below. tmux lets the rows
+    // at the top go into its history instead and draws the screen without them,
+    // so they would be nowhere. A program that has its other screen keeps them.
+    if (terminal.cols < cols && isSessionMultiplexed(sessionId) && !hasOtherScreen(sessionId)) {
+      pushRows(terminal, buffer.active.cursorY - Math.min(cursorY, terminal.rows - 1));
+    }
     const measured = measure(record.terminal);
     if (measured) keepCell("xterm", measured);
   } catch {
@@ -1063,7 +1075,7 @@ export function applyTerminalPrefs(): void {
     record.terminal.options.scrollback = scrollback;
     record.terminal.options.screenReaderMode = screenReaderMode;
     if (record.terminal.element) {
-      fitToContainer(record);
+      fitToContainer(sessionId, record);
       logTerminalMetrics(sessionId, record.terminal);
     }
     scheduleBlockOverlaySync(sessionId);

@@ -426,6 +426,36 @@ test("tmux hears at once of a pane that was split, and of one that is dragged wh
   assert.deepEqual(stage.told, [], "screens that are lower than the terminal do no harm");
 });
 
+/** What tmux has of these lines in a window of that width, with `rows` rows on
+ * its screen: the rows above it and those on it. A line that needs more rows
+ * than before pushes the first ones up, also where the last ones are empty. */
+function asTmux(lines: string[], cols: number, rows: number): { above: string[]; screen: string[] } {
+  const all = lines.flatMap((line) => line.match(new RegExp(`.{1,${cols}}`, "g")) ?? [""]);
+  const empty = Array.from({ length: rows - lines.length }, () => "");
+  return { above: all.slice(0, all.length - lines.length), screen: [...all.slice(all.length - lines.length), ...empty] };
+}
+
+for (const [cols, rows] of [[58, WITH_BOX], [30, 20], [79, WITH_BOX]]) {
+  test(`inside tmux a screen that is not full loses no row in a window of ${cols} columns`, async (t) => {
+    const command = "$ for i in $(seq 1 100); do echo one more line of it; sleep 0.02; done";
+    const lines = [command, "one more line of it", "one more line of it", ""];
+    const stage = await open(t);
+    setSessionMultiplexed(stage.sessionId, true);
+    stage.output(`${ESC}[?1h${ESC}=${ESC}[H${ESC}[2J${lines.join("\r\n")}`);
+    await advance(t, 100);
+    const { normal } = stage.terminal.buffer;
+    const read = (from: number, to: number): string[] =>
+      Array.from({ length: to - from }, (_, i) => normal.getLine(from + i)?.translateToString(true) ?? "");
+    stage.room(rows, cols);
+    const { above, screen } = asTmux(lines, cols, rows);
+    assert.deepEqual(read(0, normal.baseY), above);
+    assert.equal(normal.baseY + normal.cursorY, above.length + screen.indexOf(""), "the cursor stays in its line");
+    stage.output(`${ESC}[?25l${ESC}[H${screen.map((row) => `${row}${ESC}[K`).join("\r\n")}${ESC}[?25h`);
+    await advance(t, 100);
+    assert.deepEqual(read(0, normal.length), [...above, ...screen], "once tmux has drawn it");
+  });
+}
+
 test("another width is not the box's doing and does not wait", async (t) => {
   const stage = await open(t);
   stage.run("./editor");

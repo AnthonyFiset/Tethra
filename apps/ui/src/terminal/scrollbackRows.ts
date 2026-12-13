@@ -26,12 +26,16 @@ interface NormalBuffer {
   lines: Lines;
   ybase: number;
   ydisp: number;
+  y: number;
 }
 
 type Cell = [number, number];
 
 interface Core {
   buffers?: { normal?: NormalBuffer };
+  /** A row leaves the screen upwards, and an empty one of that look comes in below. */
+  scroll?(look: unknown): void;
+  _inputHandler?: { _eraseAttrData?(): unknown };
   _bufferService?: { isUserScrolling?: boolean; _onScroll?: { fire(row: number): void } };
   _selectionService?: {
     _model?: { selectionStart?: Cell; selectionEnd?: Cell; isSelectAllActive?: boolean };
@@ -62,6 +66,19 @@ export const takesRows = (terminal: Terminal): boolean => bufferOf(terminal) !==
 export function marginsOf(terminal: Terminal): { top: number; bottom: number } {
   const buffer = coreOf(terminal)?.buffers?.normal as { scrollTop?: number; scrollBottom?: number } | undefined;
   return { top: buffer?.scrollTop ?? 0, bottom: buffer?.scrollBottom ?? terminal.rows - 1 };
+}
+
+/** Lets that many rows go from the top of the screen into the scrollback. The
+ * cursor stays in its line. */
+export function pushRows(terminal: Terminal, count: number): void {
+  const core = coreOf(terminal);
+  const buffer = bufferOf(terminal);
+  const look = core?._inputHandler?._eraseAttrData?.();
+  if (!core?.scroll || !buffer || look === undefined) return;
+  for (let left = Math.min(count, buffer.y); left > 0; left--) {
+    core.scroll(look);
+    buffer.y -= 1;
+  }
 }
 
 /** Rows `from` up to `to` of the other terminal. They take the place of rows
