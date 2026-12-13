@@ -12,6 +12,7 @@
 
 import { displaySafe } from "../pure/displaySafe";
 import type { LineAt } from "./lineModel";
+import { decoded } from "./reportText";
 
 export interface Candidate {
   /** Its plain name. A directory ends in `/`. */
@@ -58,12 +59,6 @@ export function parseAnswer(body: string): Answer | null {
   }
   if (candidates.length > total) return null;
   return { total, at: { text, caret: unit(stands) }, start: unit(first), candidates };
-}
-
-function decoded(field: string): string {
-  return field.replace(/\\(?:\\|x([0-9a-fA-F]{2}))/g, (_, code?: string) =>
-    code ? String.fromCharCode(Number.parseInt(code, 16)) : "\\",
-  );
 }
 
 /** The shell left the line alone because it is too long to be told. */

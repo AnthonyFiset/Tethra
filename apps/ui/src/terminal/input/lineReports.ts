@@ -1,5 +1,6 @@
 // What a session's shell says about its command line, apart from the marks
-// around it: whether it can be asked to complete the line, and its answers.
+// around it: what can be asked of it, its answers, and the line itself while
+// that has several lines.
 //
 // The backend passes a report on only when the shell has signed it, so a
 // program that prints one is not heard.
@@ -8,17 +9,21 @@ import type { TerminalEvent } from "../../lib/generated/TerminalEvent";
 import { onTerminalEvent } from "../../lib/ipc";
 import { getTerminalInstance } from "../registry";
 import { parseAnswer, type Answer } from "./completion";
+import { isTold, noteShellCan, parseCan, parseLine, shellCan, type ToldLine } from "./shellLine";
 
 /** Null: whatever was asked, no answer comes any more. */
 type AnswerListener = (answer: Answer | null) => void;
+/** Null: the line is gone. */
+type LineListener = (line: ToldLine | "unshown" | null) => void;
 
-/** The sessions whose shell can be asked at the prompt it has shown last. */
-const offering = new Set<string>();
 const listeners = new Map<string, AnswerListener>();
+const lineListeners = new Map<string, LineListener>();
+/** The lines of several lines, as they were told last: a box can come later than that. */
+const lines = new Map<string, ToldLine>();
 
 /** Whether the shell can be asked to complete the line at its prompt. */
 export function offersCompletion(sessionId: string): boolean {
-  return offering.has(sessionId);
+  return shellCan(sessionId)?.completes ?? false;
 }
 
 /**
@@ -26,30 +31,52 @@ export function offersCompletion(sessionId: string): boolean {
  * terminal shows the output from before it. Returns what takes it back.
  */
 export function onAnswer(sessionId: string, listener: AnswerListener): () => void {
-  listeners.set(sessionId, listener);
+  return hear(listeners, sessionId, listener);
+}
+
+/** The same for what the shell says its line is. */
+export function onLine(sessionId: string, listener: LineListener): () => void {
+  const stop = hear(lineListeners, sessionId, listener);
+  const line = lines.get(sessionId);
+  if (line) tell(lineListeners, sessionId, line);
+  return stop;
+}
+
+function hear<T>(all: Map<string, T>, sessionId: string, listener: T): () => void {
+  all.set(sessionId, listener);
   return () => {
-    if (listeners.get(sessionId) === listener) listeners.delete(sessionId);
+    if (all.get(sessionId) === listener) all.delete(sessionId);
   };
 }
 
 export function heard(sessionId: string, event: TerminalEvent): void {
-  if (event.kind === "closed") offering.delete(sessionId);
+  if (event.kind === "closed") {
+    noteShellCan(sessionId, null);
+    lines.delete(sessionId);
+  }
   if (event.kind === "block") {
-    if (event.phase === "promptStart") offering.delete(sessionId);
+    if (event.phase === "promptStart") noteShellCan(sessionId, null);
     // A new prompt, or a command that runs: the line that was asked about is gone.
-    if (event.phase === "promptStart" || event.phase === "outputStart") tell(sessionId, null);
+    if (event.phase === "promptStart" || event.phase === "outputStart") {
+      lines.delete(sessionId);
+      tell(listeners, sessionId, null);
+      tell(lineListeners, sessionId, null);
+    }
   }
   if (event.kind !== "lineReport") return;
-  if (event.body.startsWith("I;")) {
-    if (event.body.split(";").includes("c=1")) offering.add(sessionId);
-    else offering.delete(sessionId);
-  }
-  if (event.body.startsWith("C;")) tell(sessionId, parseAnswer(event.body));
+  const { body } = event;
+  if (body.startsWith("I;")) noteShellCan(sessionId, parseCan(body));
+  if (body.startsWith("C;")) tell(listeners, sessionId, parseAnswer(body));
+  const line = body.startsWith("L;") ? parseLine(body) : null;
+  if (!line) return;
+  if (line !== "unshown" && isTold(line.text)) lines.set(sessionId, line);
+  else lines.delete(sessionId);
+  tell(lineListeners, sessionId, line);
 }
 
-function tell(sessionId: string, answer: Answer | null): void {
-  if (!listeners.has(sessionId)) return;
-  const told = () => listeners.get(sessionId)?.(answer);
+function tell<T>(all: Map<string, (what: T) => void>, sessionId: string, what: T): void {
+  if (!all.has(sessionId)) return;
+  const told = () => all.get(sessionId)?.(what);
   try {
     const terminal = getTerminalInstance(sessionId);
     if (terminal) terminal.write("", told);
