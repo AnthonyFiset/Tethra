@@ -175,12 +175,13 @@ __tethra_precmd() {
   __tethra_unwatch
   __tethra_unwrap
   if (( __tethra_state == 1 )); then
-    # A program can exit with modes left on: mouse and focus reporting, a
+    # A program can exit with modes left on: line pieces in the place of
+    # letters, mouse and focus reporting, a
     # keyboard protocol, bracketed paste, a hidden cursor, a colour. Only
     # modes are reset here. Nothing moves the cursor and nothing is erased,
     # because the shell cannot know what is on the screen around its prompt
     # (zsh clears below its prompt by itself).
-    local reset=$'\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[?2004l\033[>4m\033[<u'
+    local reset=$'\033(B\017\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[?2004l\033[>4m\033[<u'
     if __tethra_in_pane; then
       # Only tmux knows whether the pane is in the alternate screen: leave it
       # when tmux says so, and says that the pane is this shell's terminal. A

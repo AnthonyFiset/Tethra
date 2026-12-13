@@ -941,7 +941,7 @@ mod tests {
     /// carriage return.
     #[test]
     fn exit_cleanup_resets_modes_and_cannot_erase_output() {
-        const RESETS: &str = r"\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[?2004l\033[>4m\033[<u";
+        const RESETS: &str = r"\033(B\017\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[?2004l\033[>4m\033[<u";
         for hook in [BASH_INTEGRATION, ZSH_INTEGRATION] {
             assert_eq!(hook.matches(RESETS).count(), 1);
             // No erase from the start of the line, no screen clear.

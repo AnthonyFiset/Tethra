@@ -1611,7 +1611,8 @@ impl ResetRules {
 /// Check that the bytes a hook wrote before a prompt cannot move the cursor
 /// or erase anything: outside OSC and DCS strings they may only reset modes.
 ///
-/// Allowed: SGR reset, show cursor, the mouse and focus reporting modes and
+/// Allowed: the plain letters back (ESC ( B and shift in), SGR reset, show
+/// cursor, the mouse and focus reporting modes and
 /// bracketed paste off, the two keyboard protocol resets, synchronized output off, the triple
 /// save cursor / reset scroll region / restore cursor, and the erase of
 /// [`ResetRules`]. Everything else is an error that names the first
@@ -1643,6 +1644,13 @@ pub fn check_prompt_reset(shell: Shell, bytes: &[u8], rules: ResetRules) -> Resu
     let mut at = 0;
     while at < bytes.len() {
         let rest = &bytes[at..];
+        if let Some(letters) = [&b"\x1b(B"[..], b"\x0f"]
+            .iter()
+            .find(|letters| rest.starts_with(letters))
+        {
+            at += letters.len();
+            continue;
+        }
         if rest[0] != 0x1b {
             return match rest[0] {
                 b'\r' => fail("a carriage return"),
