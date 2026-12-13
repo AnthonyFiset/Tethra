@@ -28,6 +28,7 @@ import {
   createTerminal,
   disposeTerminal,
   pasteTerminalText,
+  scheduleFlushBlockPhases,
   suppressAllTerminalUserInput,
 } from "../registry";
 
@@ -170,10 +171,12 @@ test("typed text that only looks like a device report is sent as typed", async (
   );
 });
 
-test("xterm's answers to identity queries are dropped; a cursor position report is sent", async (t) => {
-  const { terminal, log } = await openSession(t);
-  await output(t, terminal, `${ESC}[c`); // primary device attributes: xterm answers ESC[?1;2c
-  await output(t, terminal, `${ESC}[>c`); // secondary: ESC[>0;276;0c
+test("answers to identity queries are held back, and dropped at a prompt; a cursor position report is sent", async (t) => {
+  const { sessionId, terminal, log } = await openSession(t);
+  scheduleFlushBlockPhases(sessionId, { phase: "promptStart" });
+  await output(t, terminal, `${ESC}[c`); // primary device attributes
+  await output(t, terminal, `${ESC}[>c`); // secondary
+  await output(t, terminal, `${ESC}]4;1;?\u0007${ESC}]11;?\u0007`); // xterm would answer these, too
   assert.deepEqual(log, []);
 
   await output(t, terminal, `ab${ESC}[6n`);

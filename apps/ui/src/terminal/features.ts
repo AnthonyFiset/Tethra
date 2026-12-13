@@ -20,6 +20,7 @@ import {
   installPromptState,
   type PromptState,
 } from "./promptState";
+import { installProgramReplies } from "./programReplies";
 import { installSizeReports } from "./sizeReports";
 import { installTitles } from "./titles";
 import { installUnicode } from "./unicode";
@@ -122,6 +123,7 @@ const FEATURES: Array<(ctx: FeatureContext) => void> = [
   installKeys,
   installLinks,
   installSizeReports,
+  installProgramReplies,
   installTitles,
 ];
 

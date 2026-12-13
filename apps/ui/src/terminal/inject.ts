@@ -48,7 +48,7 @@ const encoder = new TextEncoder();
 
 /** xterm OSC 10/11/12 color payload: rgb:rrrr/gggg/bbbb (1–4 hex digits each). */
 const RGB = "rgb:[0-9a-fA-F]{1,4}/[0-9a-fA-F]{1,4}/[0-9a-fA-F]{1,4}";
-const OSC_RGB = new RegExp(`\\u001b\\]1[012];${RGB}(?:\\u0007|\\u001b\\\\)?`, "g");
+const OSC_RGB = new RegExp(`\\u001b\\](?:1[012]|4;\\d+);${RGB}(?:\\u0007|\\u001b\\\\)?`, "g");
 const BARE_OSC_RGB = new RegExp(`1[012];${RGB}`, "g");
 /** CSI DA / DA secondary and their ESC-stripped leftovers. */
 const CSI_DA = /\u001b\[\??[\d;]*c/g;

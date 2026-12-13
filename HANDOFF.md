@@ -179,6 +179,12 @@ Closing a tab, by its ×, ⌘W or the menu (`apps/ui/src/sessions/closeDecision.
 6. **`window-vibrancy`** — pin compatible with Tauri (historically `=0.6.0`).
 7. **Node 22** — older Node skips Tailwind oxide → empty CSS utilities.
 8. **Updater key rotation (2026-08-20)** — installs before the post-rotation build cannot auto-update; they need a one-time manual reinstall. Do not regenerate the keypair without cause.
+9. **A shell inside a shell has no blocks and no box.** `exec zsh`, `exec bash` and `omz reload` put another shell in the place of the tab's own and keep both (`__tethra_exec` in `crates/core/src/terminal/hooks`). A shell that is typed as a command (`bash`, `sudo -i`, `ssh host`, `docker exec -it`) runs inside the block of that command, as any program does. This is the larger gap, and what stands in the way differs:
+   - `bash` and `zsh`: the start-up files and the function named `exec` would do for them too, under the name of the shell. What is missing is a level in the marks. The outer command is still open, so the inner shell's `C` and `D` must not close it, its `exit` has to bring the outer prompt back, and the key has to tell the two apart.
+   - `sudo -i` and `su -`: sudo starts with an empty environment, so neither the key nor the directory of the start-up files arrives, and another user cannot read files of mode 600. It needs `sudo --preserve-env=…` (often not allowed) or a file descriptor that the first line of the new shell reads.
+   - `ssh host`: the line that a host's tab is opened with (`stage0_encode`) could go behind the host's name, with `-t`. But it needs a key of its own, because that host must not learn the one of this session, and the user's own options of `ssh` and `RemoteCommand` have to stay what they are.
+   - A shell that cannot be told (fish, dash, a container without files) stays as it is now.
+10. **Answers to programs.** What a program asks about the terminal is answered by `apps/ui/src/terminal/programReplies.ts` and nowhere else; xterm's own answers are dropped in `registry.ts`. The app's tmux may be told colours at any time, and takes those off its input. It must not be told DA1, DA2 or XTVERSION: tmux 3.7b types what comes later than five seconds after its question into the shell.
 
 ---
 
