@@ -184,20 +184,19 @@ export function installProgramReplies(ctx: FeatureContext): void {
       return false;
     }),
   );
-  for (const first of [10, 11, 12]) {
-    ctx.onDispose(
-      parser.registerOscHandler(first, (data) => {
-        // `10;?;?` asks for 10 and for 11.
-        data.split(";").forEach((word, at) => {
-          if (word !== "?") return;
-          // tmux has no use for that of the cursor, and would type it out.
-          if (first + at === 12) answer(ownColour(12));
-          else answerAnybody(ownColour(first + at));
-        });
-        return false;
-      }),
-    );
-  }
+  // `10;?;?` asks for 10 and for 11.
+  const askedFrom = (first: number) => (data: string): boolean => {
+    data.split(";").forEach((word, at) => {
+      if (word !== "?") return;
+      // tmux has no use for that of the cursor, and would type it out.
+      if (first + at === 12) answer(ownColour(12));
+      else answerAnybody(ownColour(first + at));
+    });
+    return false;
+  };
+  ctx.onDispose(parser.registerOscHandler(10, askedFrom(10)));
+  ctx.onDispose(parser.registerOscHandler(11, askedFrom(11)));
+  ctx.onDispose(parser.registerOscHandler(12, askedFrom(12)));
   const holdSetting = (data: string): void => answer(data);
   holders.set(sessionId, holdSetting);
   ctx.onDispose({

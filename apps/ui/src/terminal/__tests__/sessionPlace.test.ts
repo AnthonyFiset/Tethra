@@ -226,7 +226,11 @@ test("no terminal reads marks from its own stream", async (t) => {
     [...text.matchAll(/registerOscHandler\(\s*([^,\s]+)/g)].map((match) => `${file}: ${match[1]}`),
   );
   // A number that is not written out could be any. Each one has to be named here.
-  assert.deepEqual(registered, ["apps/ui/src/terminal/clipboardPolicy.ts: 52"]);
+  assert.deepEqual(registered, [
+    "apps/ui/src/terminal/clipboardPolicy.ts: 52",
+    // Questions about colours.
+    ...[4, 10, 11, 12].map((number) => `apps/ui/src/terminal/programReplies.ts: ${number}`),
+  ]);
 });
 
 test("no code starts a local shell in a directory that was only reported", () => {
