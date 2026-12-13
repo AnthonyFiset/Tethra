@@ -1504,6 +1504,90 @@ fn option_with_an_arrow_moves_by_a_word() {
     }
 }
 
+/// With the keys of vi Escape ends the insert mode, and a key that a terminal
+/// sends as Escape and something behind it does the same where the shell has
+/// nothing on it: the letters typed next are commands then. These are the keys
+/// that the app sends for editing, alone and through tmux.
+#[test]
+fn the_keys_that_edit_a_line_stay_in_the_insert_mode_of_vi() {
+    const WORD_LEFT: &str = "\x1b[1;3D";
+    let cases: [(&str, String, &str, &str); 8] = [
+        (
+            "Option+Left",
+            WORD_LEFT.into(),
+            "one two Xthree",
+            "one two Xthree",
+        ),
+        (
+            "Option+Right",
+            format!("{WORD_LEFT}{WORD_LEFT}\x1b[1;3C"),
+            "one two Xthree",
+            "one twoX three",
+        ),
+        (
+            "Option+Backspace",
+            "\x1b[7703~".into(),
+            "one two X",
+            "one two X",
+        ),
+        (
+            "Option+Delete",
+            format!("{WORD_LEFT}{WORD_LEFT}\x1b[3;3~"),
+            "one X three",
+            "one X three",
+        ),
+        (
+            "Delete",
+            format!("{WORD_LEFT}\x1b[3~"),
+            "one two Xhree",
+            "one two Xhree",
+        ),
+        (
+            "Undo",
+            "\x17\x1f".into(),
+            "one two threeX",
+            "one two threeX",
+        ),
+        (
+            "Shift+Tab",
+            "\x1b[Z".into(),
+            "one two threeX",
+            "one two threeX",
+        ),
+        (
+            "Up and Down",
+            "\x1b[A\x1b[B".into(),
+            "one two threeX",
+            "one two threeX",
+        ),
+    ];
+    for shell in Shell::ALL {
+        for place in Place::ALL {
+            let Some(mut lab) = Lab::start(shell, place) else {
+                return;
+            };
+            let (vi, emacs) = match shell {
+                Shell::Zsh => ("bindkey -v", "bindkey -e"),
+                _ => ("set -o vi", "set -o emacs"),
+            };
+            for mode in [vi, emacs] {
+                lab.run_line(mode);
+                for (key, bytes, zsh, bash) in &cases {
+                    let expected = if shell == Shell::Zsh { zsh } else { bash };
+                    lab.run_line(&format!("> ~/printed echo one two three{bytes}X"));
+                    let printed = fs::read_to_string(lab.home().join("printed"));
+                    let printed = printed.expect("what the command printed");
+                    assert_eq!(
+                        &printed.trim_end(),
+                        expected,
+                        "{shell:?} {place:?} {mode}: {key}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// What the alert hook of a project tab writes for a session, once it has.
 fn alert_file(lab: &Lab, session: &str) -> Option<String> {
     fs::read_to_string(lab.home().join(".tethra/alerts").join(session)).ok()

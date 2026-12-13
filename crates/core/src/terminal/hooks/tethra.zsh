@@ -1605,25 +1605,36 @@ preexec_functions=(__tethra_preexec ${preexec_functions:#__tethra_preexec})
     fi
   } && __tethra_l_able=1
 
-# Option with an arrow to the side moves by a word, as in other terminals. zsh
-# does not know what a terminal sends for it and types the end of that, ";3D".
-# A key that the user's files have bound stays theirs.
+# Keys that edit a line. zsh does not know what a terminal sends for Option with
+# an arrow to the side or with Delete, and Delete alone only where a file of the
+# system has told it. It types the end of that, ";3D", and with the keys of vi it
+# leaves the insert mode, where the letters typed next are commands. The app has
+# a key that no terminal has: ESC [ 7703 ~ deletes the word in front of the
+# cursor. A key that the user's files have bound stays theirs.
 [[ -o zle ]] && () {
   builtin emulate -L zsh
-  local keymap
-  local -a keymaps bound
+  local keymap key widget
+  local -a keymaps keys bound
   keymaps=(main emacs viins vicmd)
+  keys=(
+    '^[[1;3D' backward-word '^[[1;3C' forward-word
+    '^[[3~' delete-char '^[[3;3~' kill-word '^[[7703~' backward-kill-word
+    '^_' undo
+  )
   # Asked in one subshell for all of them: each costs the first prompt time.
   bound=("${(@f)$(
     for keymap in $keymaps; do
-      builtin bindkey -M $keymap '^[[1;3D'
-      builtin bindkey -M $keymap '^[[1;3C'
+      for key widget in $keys; do builtin bindkey -M $keymap $key; done
     done
+    builtin bindkey -M viins '^[[Z'
   )}")
   for keymap in $keymaps; do
-    [[ $bound[1] == *undefined-key ]] && builtin bindkey -M $keymap '^[[1;3D' backward-word
-    [[ $bound[2] == *undefined-key ]] && builtin bindkey -M $keymap '^[[1;3C' forward-word
-    shift 2 bound
+    for key widget in $keys; do
+      [[ $bound[1] == *(undefined-key|self-insert) ]] && builtin bindkey -M $keymap $key $widget
+      shift bound
+    done
   done
+  # Shift+Tab, which does nothing with the other keys, leaves it as well.
+  [[ $bound[1] == *undefined-key ]] && builtin bindkey -M viins '^[[Z' reverse-menu-complete
 } 2>/dev/null
 :

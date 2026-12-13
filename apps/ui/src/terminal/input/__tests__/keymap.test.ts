@@ -93,12 +93,15 @@ const MAC: KeyContext = {
   mac: true,
   appCursor: false,
   modifiedKeys: false,
+  viKeys: false,
   optionKey: "meta",
   option: { left: true, right: false },
 };
 const APP_CURSOR: KeyContext = { ...MAC, appCursor: true };
 /** A shell whose line editor knows the function keys and the modified arrows. */
 const KNOWS_KEYS: KeyContext = { ...MAC, modifiedKeys: true };
+/** One with the keys of vi, where Escape and a letter are two keys. */
+const VI: KeyContext = { ...MAC, viKeys: true };
 const PC: KeyContext = { ...MAC, mac: false, option: { left: false, right: false } };
 
 const none: KeyAction = { kind: "none" };
@@ -417,6 +420,44 @@ test("Option with an editing key is the same in every Option setting", () => {
       { ...MAC, optionKey },
     );
   }
+});
+
+test("with the keys of vi the word keys have no Escape that the shell would take by itself", () => {
+  for (const optionKey of ["meta", "compose", "leftMeta", "rightMeta"] as const) {
+    check(
+      [
+        ["opt+Left", send("\x1b[1;3D")],
+        ["opt+Right", send("\x1b[1;3C")],
+        ["ctrl+Left", send("\x1b[1;3D")],
+        ["ctrl+Right", send("\x1b[1;3C")],
+        ["opt+Backspace", send("\x1b[7703~")],
+        ["shift+opt+Backspace", send("\x1b[7703~")],
+        ["ctrl+opt+Backspace", send("\x1b[7703~")],
+        ["opt+Delete", send("\x1b[3;3~")],
+        // Without a binding they are an Escape, and a command that opens a line.
+        ["F1", nothing],
+        ["F4", nothing],
+        ["opt+F3", nothing],
+        // The others are what they are everywhere.
+        ["Left", send("\x1b[D")],
+        ["Backspace", send("\x7f")],
+        ["Delete", send("\x1b[3~")],
+        ["opt+Enter", send("\x16\n")],
+        ["cmd+z", send("\x1f")],
+        // Escape itself is for the mode, twice as well.
+        ["Escape", send("\x1b")],
+        ["opt+Escape", send("\x1b\x1b")],
+      ],
+      { ...VI, optionKey },
+    );
+  }
+  // Who presses Meta and a letter there means Escape and that letter.
+  check([["opt+b", send("\x1bb"), "∫"]], VI);
+  check([["F1", send("\x1bOP")]], { ...VI, modifiedKeys: true });
+  for (const key of ["opt+Backspace", "opt+Delete"]) {
+    assert.equal(deletesSelection(resolveKey(press(key), VI)), true, key);
+  }
+  assert.equal(deletesSelection(resolveKey(press("opt+Left"), VI)), false);
 });
 
 test("Command", () => {

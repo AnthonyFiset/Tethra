@@ -1047,10 +1047,12 @@ export function PromptPanel({
     const mac = detectChromeStyle() === "mac";
     const command = clipboardKey(event, mac);
     const terminal = getTerminalInstance(sessionId);
+    const can = shellCan(sessionId);
     const action = resolveKey(event, {
       mac,
       appCursor: terminal?.modes.applicationCursorKeysMode ?? false,
       modifiedKeys: shellKnowsModifiedKeys(),
+      viKeys: (can?.escape ?? 0) > 0,
       optionKey: getPref("optionKey"),
       option: optionRef.current,
     });

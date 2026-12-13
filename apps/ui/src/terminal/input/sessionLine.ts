@@ -88,11 +88,11 @@ const CLIMBS: ReadonlySet<string> = new Set([
 ]);
 
 /** Keys that only move the cursor, on its line or to another one of the same command. */
-const MOVES = /^(?:[\x01\x02\x05\x06]|\x1b[bf]|\x1b[[O][CDFH])$/;
+const MOVES = /^(?:[\x01\x02\x05\x06]|\x1b[bf]|\x1b(?:\[1;3[CD]|[[O][CDFH]))$/;
 
 /** Keys that change the line and do nothing else, whatever the shell. */
 const EDITS =
-  /^(?:[\x01\x02\x05\x06\b\x0b\x15\x17\x19\x1f\x7f]|\x16\n|\x1b(?:[bfd\b\x7f]|[[O][CDFH]|\[3~))$/;
+  /^(?:[\x01\x02\x05\x06\b\x0b\x15\x17\x19\x1f\x7f]|\x16\n|\x1b(?:[bfd\b\x7f]|[[O][CDFH]|\[(?:1;3[CD]|3(?:;3)?~|7703~)))$/;
 /** Keys that are whole by themselves. Some bring up a menu, or a program that takes the next ones. */
 const WHOLE = /^(?:\x1b\x1b|[\t\x03\x04\x0c\x0e\x10\x12-\x14]|\x1b(?:[[O][AB]|\[Z))$/;
 

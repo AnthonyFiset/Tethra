@@ -124,6 +124,11 @@ const LEAVE_EMPTY: ReadonlySet<string> = new Set([
   "\x1bOF",
   "\x1bOH",
   "\x1b[3~",
+  // By words, for a shell with the keys of vi.
+  "\x1b[1;3C",
+  "\x1b[1;3D",
+  "\x1b[3;3~",
+  "\x1b[7703~",
 ]);
 
 /** Keys that leave the cursor at the end of the line if it was there. */
@@ -138,6 +143,7 @@ const MOVE_LEFT: ReadonlySet<string> = new Set([
   "\x1b[H",
   "\x1bOH",
   "\x1bb",
+  "\x1b[1;3D",
 ]);
 
 /** What is known of the shell that reads a key. */

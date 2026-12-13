@@ -61,7 +61,8 @@ export function hasRoom(line: string, rest: string, columns: number): boolean {
 
 /** Keys that go to the right by a character, and Control+E. The end of the line has no use for them. */
 const TAKE_ALL: ReadonlySet<string> = new Set(["\x1b[C", "\x1bOC", "\x05", "\x06"]);
-const TAKE_WORD = "\x1bf";
+/** Option with the right arrow, in both of its forms. */
+const TAKE_WORD: ReadonlySet<string> = new Set(["\x1bf", "\x1b[1;3C"]);
 
 /**
  * The part of `suggestion` that the key behind `action` takes over, when it is
@@ -70,6 +71,6 @@ const TAKE_WORD = "\x1bf";
 export function takenBy(action: KeyAction, suggestion: string): string {
   if (action.kind === "goTo") return action.end === "end" ? suggestion : "";
   if (action.kind !== "send") return "";
-  if (action.bytes === TAKE_WORD) return /^ *[^ ]*/.exec(suggestion)?.[0] ?? "";
+  if (TAKE_WORD.has(action.bytes)) return /^ *[^ ]*/.exec(suggestion)?.[0] ?? "";
   return TAKE_ALL.has(action.bytes) ? suggestion : "";
 }

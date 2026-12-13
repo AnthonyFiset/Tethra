@@ -704,12 +704,15 @@ bind 'set colored-stats on' 2>/dev/null
 bind 'set colored-completion-prefix on' 2>/dev/null
 bind 'set visible-stats on' 2>/dev/null
 
-# Option with an arrow to the side moves by a word, as in other terminals.
-# readline does not know what a terminal sends for it and types the end of
-# that, ";3D". A key that the user's inputrc has bound stays as it is.
+# Option with an arrow to the side moves by a word, and with Delete it deletes
+# one, as in other terminals. readline does not know what a terminal sends for
+# it and types the end of that, ";3D", or leaves the insert mode of vi, where
+# the letters typed next are commands. ESC [ 7703 ~ is a key of the app's own: it
+# deletes the word in front of the cursor. A key that the user's inputrc has
+# bound stays as it is.
 __tethra_words() {
   unset -f __tethra_words
-  local keymap bound
+  local keymap bound key back=menu-complete-backward
   # Functions and macros, one subshell for all of them: it costs the first
   # prompt time. The escape is written as \e or as \M-.
   bound=$(
@@ -718,9 +721,13 @@ __tethra_words() {
       builtin bind -m $keymap -s
     done
   )
-  for keymap in emacs vi-insert vi-command; do
-    case $bound in *'[1;3D": '*) ;; *) builtin bind -m $keymap '"\e[1;3D": backward-word' ;; esac
-    case $bound in *'[1;3C": '*) ;; *) builtin bind -m $keymap '"\e[1;3C": forward-word' ;; esac
+  for key in '1;3D": backward-word' '1;3C": forward-word' '3;3~": kill-word' '7703~": backward-kill-word'; do
+    case $bound in *"[${key%: *}: "*) continue ;; esac
+    for keymap in emacs vi-insert vi-command; do builtin bind -m $keymap "\"\\e[$key"; done
   done
+  # Shift+Tab above is for the mode that bash starts in. Before 4.0 it has no
+  # way back to the last candidate.
+  [ "${BASH_VERSINFO[0]}" -ge 4 ] || back=complete
+  builtin bind -m vi-insert "\"\\e[Z\": $back"
 } 2>/dev/null
 __tethra_words
