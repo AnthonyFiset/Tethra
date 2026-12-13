@@ -172,7 +172,7 @@ setopt warn_create_global ksh_arrays nomatch
     // One that comes late, as the plugins of some managers do.
     const LATE: &str = r#"
 autoload -Uz add-zle-hook-widget
-__paints() { region_highlight=("0 1 fg=green") }
+__paints() { region_highlight=("0 1 fg=green"); POSTDISPLAY=${BUFFER[-1]} }
 zle -N __paints
 __late() { add-zle-hook-widget line-pre-redraw __paints; precmd_functions=(${precmd_functions:#__late}) }
 precmd_functions+=(__late)
@@ -182,7 +182,9 @@ precmd_functions+=(__late)
             return;
         };
         tells(&mut lab, b"ab\x16\ne", 4, "ab\ne");
-        tells(&mut lab, b"\x7f", 3, "ab\n");
+        let told = tells(&mut lab, b"f", 5, "ab\nef");
+        assert!([" -- more", "f"].contains(&told.3.as_str()), "{told:?}");
+        tells(&mut lab, b"\x7f\x7f", 3, "ab\n");
         assert!(find(lab.terminal().heard_since(0), b"\x1b[32m").is_some());
     }
     let Some(mut lab) = open(Shell::Zsh, Place::Direct, RC) else {

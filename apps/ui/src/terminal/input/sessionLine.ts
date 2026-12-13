@@ -573,15 +573,7 @@ export class SessionLine {
   moveTo(offset: number): boolean {
     if (this.typedLocal !== null) return false;
     const { at, certain } = this.ahead;
-    const edit = { start: offset, end: offset, text: "" };
-    if ((certain && at.caret === offset) || this.change(edit)) return true;
-    // It is a place in what is shown. The line will be another one by then, and
-    // the place is looked for in that.
-    const known = this.waiting.every((held) => held.kind !== "paste" && held.kind !== "question");
-    if (!known || !this.told || !this.line.reachable || offset > at.text.length) return false;
-    this.waiting.push({ ...this.changeOf(edit, at, () => undefined), elsewhere: true });
-    this.advance();
-    return true;
+    return (certain && at.caret === offset) || this.change({ start: offset, end: offset, text: "" });
   }
 
   /** Has the shell put a candidate on the line. Nothing is typed for that: it does it by itself. */
@@ -839,11 +831,14 @@ export class SessionLine {
 
   private change(edit: LineEdit, settle: (made: boolean) => void = () => undefined): boolean {
     const { at, certain, still } = this.ahead;
+    const waits = this.waiting.some((held) => held.kind === "paste" || held.kind === "question");
     // A line that the shell tells is looked at again before it is changed.
-    if (!(certain || (still && this.told !== null && this.line.reachable))) return false;
+    if (!certain && (waits || !this.told || !this.line.reachable)) return false;
     if (edit.start > edit.end || edit.end > at.text.length) return false;
     if (!this.reaches(edit, at)) return false;
-    this.waiting.push(this.changeOf(edit, at, settle));
+    // It is for what is shown. Where the line will be another one by then, the
+    // place is looked for in that.
+    this.waiting.push({ ...this.changeOf(edit, at, settle), elsewhere: !certain && !still });
     this.advance();
     this.show();
     return true;
@@ -1121,11 +1116,10 @@ export class SessionLine {
       if (!line.reachable) return false;
       if (!line.settled) return patient ? null : false;
       if (change.elsewhere) {
-        const place = placeIn(at.text, change.from, start);
-        if (place === null) return true;
-        change.start = change.end = place;
-        change.from = at.text;
-        change.elsewhere = false;
+        const [from, to] = [start, end].map((place) => placeIn(at.text, change.from, place));
+        const part = change.from.slice(start, end);
+        if (from === null || to === null || at.text.slice(from, to) !== part) return false;
+        Object.assign(change, { start: from, end: to, from: at.text, elsewhere: false });
         return this.makeInShell(change);
       }
       // It may be one that the line has been meanwhile.

@@ -271,6 +271,12 @@ __tethra_can() {
   local -i able=0
   __tethra_c_able
   [[ -n $REPLY ]] && able=1
+  # What the plugins suggest is known behind all of them.
+  local -a drawn
+  if builtin zstyle -a zle-line-pre-redraw widgets drawn && [[ $drawn[-1] != *:__tethra_l_redraw ]]; then
+    add-zle-hook-widget -d line-pre-redraw __tethra_l_redraw
+    add-zle-hook-widget line-pre-redraw __tethra_l_redraw
+  fi 2>/dev/null
   __tethra_e_keys
   REPLY="7701;I;v=1;s=zsh;sv=$ZSH_VERSION;c=$able;$REPLY;l=$__tethra_l_able$__tethra_k"
 }

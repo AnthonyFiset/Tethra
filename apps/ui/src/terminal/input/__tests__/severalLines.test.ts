@@ -325,7 +325,16 @@ test("the end of a line is looked for behind what only the shell knows the outco
   box.key(BACKSPACE).line.moveTo(1);
   box.key(BACKSPACE).line.moveTo(8);
   (await box.settle()).has("one\natwob\nthree", 8);
-  box.key(RIGHT);
+  // And a part that was selected there.
+  box.line.moveTo(0);
+  box.key("\x1bb").do({ kind: "goTo", end: "start", bytes: null }).type("1");
+  assert.equal(box.line.insertText({ start: 4, end: 6 }, "X", "api"), true);
+  (await box.type("Y").settle()).has("1one\nXYwob\nthree", 7);
+  box.line.insertText({ start: 5, end: 7 }, "at", "api");
+  box.line.insertText({ start: 0, end: 1 }, "", "api");
+  (await box.settle()).has("one\natwob\nthree", 0);
+  box.line.moveTo(9);
+  await box.settle();
   box.line.insertText({ start: 9, end: 9 }, "\n1\n2", "shortcut");
   box.do({ kind: "goTo", end: "start", bytes: null }).type("c");
   box.do({ kind: "deleteTo", end: "end", bytes: null });
