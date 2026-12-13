@@ -157,7 +157,9 @@ vault of its own, a local shell draws its first prompt, a command gets a block
 with its exact text, status and output, a failing one is marked, vim gives the
 screen back, a paste of two lines does not run unasked, Cmd+click opens an
 address, of two tabs only the one in front has the keys, a lock and an unlock
-keep the tab, `exit` closes it. Each line is `PASS`, `FAIL` (with a picture in `target/dev/app-qa/`) or `MISSING`:
+keep the tab, a tab that prints moves to a window of its own and back without
+losing a row, `exit` closes it, a first tab is as wide as its window. Each line
+is `PASS`, `FAIL` (with a picture in `target/dev/app-qa/`) or `MISSING`:
 the app says itself that it does not do this yet. A `MISSING` is never a pass.
 
 To look at anything else, start the app and drive it:
@@ -180,9 +182,9 @@ This app is not your Tethra, and meets nothing of it:
   own in `$TMPDIR`, and its secrets in memory. It does not touch the keychain,
   your dotfiles or `~/.ssh`. So no agent is signed in there, and a program is
   found only in the system's directories and those of Homebrew.
-- Without `--visible` nobody sees it: no Dock icon, never the active app, a
-  window that is transparent and lets clicks through. It needs no permission
-  of macOS. The clipboard, dialogs, notifications and the updater are
+- Without `--visible` nobody sees it: no Dock icon, never the active app, and
+  every window it opens is transparent and lets clicks through. It needs no
+  permission of macOS. The clipboard, dialogs, notifications and the updater are
   stand-ins, and an address that is opened goes into the file `opened` of the
   directory, not to a browser. With `--visible` the window, the clipboard and
   the dialogs are real.
@@ -203,6 +205,12 @@ For a host to connect to, `scripts/host-rig.sh up` makes one on this Mac.
 xterm and the prompt panel both accept them), `paste(text)`, `click(sel)`,
 `clickText(text)`, `clickCell(id, col, row, {metaKey})`, `lock()`, `unlock()`,
 `picture()`, `console()`.
+
+The app can have several windows there, as yours can (they share what the page
+stores, in the home of the copy). Every page asks the driver for work in turn,
+so a piece of work for one window has to look where it is first:
+`window.__TAURI_INTERNALS__.metadata.currentWebview.label` is `main` or
+`workspace-…`. `inWindow` in `scripts/app-qa.mjs` does that.
 
 Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
 1. **Launch `claude` in a local shell**: after the first frame `screenApp` is
