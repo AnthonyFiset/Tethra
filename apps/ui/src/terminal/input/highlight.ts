@@ -45,13 +45,13 @@ const RUNNERS: ReadonlyMap<string, string> = new Map([
   ["builtin", ""],
   ["command", ""],
   ["doas", "uC"],
-  ["env", "uCS"],
+  ["env", "uCPS"],
   ["exec", "a"],
   ["nice", "n"],
   ["nocorrect", ""],
   ["noglob", ""],
   ["nohup", ""],
-  ["sudo", "CDRTUghpu"],
+  ["sudo", "CDRTUghprtu"],
   ["xargs", "EILPdns"],
 ]);
 
@@ -192,7 +192,9 @@ export function tokenize(text: string, { comments = false }: TokenizeOptions = {
         if (BEFORE_COMMAND.has(read)) expects = "command";
         else if (BEFORE_NAME.has(read)) expects = "name";
         else if (read.startsWith("-") && runner !== null) {
-          const takes = read.length === 2 && runner.includes(read[1]);
+          // As the last of several in one word as well: `-Hu`.
+          const first = [...read].findIndex((one) => runner?.includes(one));
+          const takes = first > 0 && first === read.length - 1 && !read.startsWith("--");
           expects = takes ? "value" : "command";
         } else if (runs !== undefined) runner = runs;
         else expects = "argument";

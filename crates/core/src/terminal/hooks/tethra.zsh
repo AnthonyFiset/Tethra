@@ -1257,7 +1257,7 @@ __tethra_w_look() {
 # command in front may have changed is not looked at: a name that it was given
 # (`brew install x && x`), and all names behind one that can define some.
 __tethra_w_commands() {
-  local word runner= told=
+  local word runner= takes tells told=
   local -a words=("${(@z)BUFFER}") given
   local -i i command=1 first=1 changes=0
   for (( i = 1; i <= $#words; i++ )); do
@@ -1289,8 +1289,20 @@ __tethra_w_commands() {
       (foreach|case|function|coproc|end|esac) break ;;
       (-*)
         if [[ -n $runner ]]; then
-          [[ $runner == sudo && $word == -[CDRTUghpu] || $runner == (env|doas) && $word == -[uCS] ||
-            $runner == nice && $word == -n || $runner == exec && $word == -a ]] && (( i++ ))
+          # Options that take the next word, also as the last of several in one
+          # (-Hu), and those with which no command is run. Of a long one nobody
+          # can say whether it takes a word.
+          takes=- tells=-
+          case $runner in
+            (sudo) takes=CDRTUghprtu tells=KVeilv ;;
+            (doas) takes=Cu tells=L ;;
+            (env) takes=CPSu ;;
+            (exec) takes=a ;;
+            (nice) takes=n ;;
+            (command) tells=Vv ;;
+          esac
+          [[ $word == (--[^=]##|-[^-$takes]#[$tells]*) ]] && { given+=("$word"); command=0 }
+          [[ $word == -[^-$takes]#[$takes] ]] && (( i++ ))
           continue
         fi ;;
     esac

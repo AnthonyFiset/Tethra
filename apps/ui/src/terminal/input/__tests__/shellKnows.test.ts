@@ -16,6 +16,7 @@ test("a name counts only where the line has it as the name of a command", () => 
     ["echo gti", ["gti"], []],
     ["true; gti | gtj && (gtk)", ["gti", "gtj", "gtk"], ["gti", "gtj", "gtk"]],
     ["sudo gti; A=1 gtj", ["gti", "gtj"], ["gti", "gtj"]],
+    ["sudo -Hu web gti; env -iu HOME gtj", ["gti", "gtj"], ["gti", "gtj"]],
     // The shell's word is another one than the line's.
     ["gti status", ["gt"], []],
     ["gti'x' a", ["gti"], []],
