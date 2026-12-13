@@ -1335,7 +1335,8 @@ mod tests {
 
     #[test]
     fn whatever_reaches_a_host_checks_the_lock_before_anything_else() {
-        let source = include_str!("session_cmds.rs");
+        // A Windows checkout may store the file with CR LF.
+        let source = include_str!("session_cmds.rs").replace("\r\n", "\n");
         let steps: [(&str, &[&str]); 7] = [
             (
                 "pub async fn attach_terminal(",
@@ -1388,7 +1389,7 @@ mod tests {
             ),
         ];
         for (command, steps) in steps {
-            let body = between(source, command, "\n}\n");
+            let body = between(&source, command, "\n}\n");
             let checked = body
                 .find("ensure_unlocked(state.repo.vault(), &state.manager).await?;")
                 .unwrap_or_else(|| panic!("{command} no longer checks that the vault is unlocked"));
@@ -1406,9 +1407,9 @@ mod tests {
     /// a timer, must not hold the vault open by doing so.
     #[test]
     fn asking_about_a_pane_reports_no_activity() {
-        let source = include_str!("session_cmds.rs");
-        let command = between(source, "pub async fn mux_pane_state(", "\n}\n");
-        let report = between(source, "async fn pane_report<", "\n}\n");
+        let source = include_str!("session_cmds.rs").replace("\r\n", "\n");
+        let command = between(&source, "pub async fn mux_pane_state(", "\n}\n");
+        let report = between(&source, "async fn pane_report<", "\n}\n");
         assert_no_reporter(command, "mux_pane_state");
         assert_no_reporter(report, "pane_report");
     }
@@ -1698,9 +1699,11 @@ mod tests {
     /// answer the terminal gives a program. Neither place may report activity.
     #[test]
     fn pty_write_paths_do_not_report_activity() {
-        let command = between(include_str!("lib.rs"), "async fn terminal_input(", "\n}\n");
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let native = include_str!("native_terminal.rs").replace("\r\n", "\n");
+        let command = between(&lib, "async fn terminal_input(", "\n}\n");
         let native_queue = between(
-            include_str!("native_terminal.rs"),
+            &native,
             "NativeTerminalEvent::Input {",
             "NativeTerminalEvent::Resize {",
         );

@@ -2277,6 +2277,11 @@ tethra-pane|end
                 COUNT.fetch_add(1, Ordering::SeqCst)
             ));
             fs::create_dir_all(root.join("home")).expect("lab directory");
+            // Ubuntu's zshrc runs compinit unless this is set in .zshenv, and
+            // asks a question when a completion directory is writable by
+            // others. The question blocks the prompt. The variable is how
+            // that file says to leave compinit out.
+            fs::write(root.join("home/.zshenv"), "skip_global_compinit=1\n").expect("lab zshenv");
             // tmux reports directories with symlinks resolved.
             let root = root.canonicalize().expect("lab directory path");
             let lab = Lab { root, tmux };

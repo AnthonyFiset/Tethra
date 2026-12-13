@@ -1948,7 +1948,8 @@ mod tests {
         // `SessionPtys::hand_over` drops a call that has to wait and makes it
         // again later. Were there anything to wait for once the bytes are on
         // their way, they would be sent a second time.
-        let source = include_str!("../../../../crates/core/src/ssh/session.rs");
+        let source =
+            include_str!("../../../../crates/core/src/ssh/session.rs").replace("\r\n", "\n");
         for call in ["pub async fn write(", "pub async fn resize("] {
             let (_, body) = source.split_once(call).expect(call);
             let (body, _) = body.split_once("\n    }\n").expect(call);

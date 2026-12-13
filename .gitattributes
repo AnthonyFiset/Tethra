@@ -4,3 +4,5 @@ crates/core/src/terminal/hooks/** text eol=lf
 *.sh text eol=lf
 *.bash text eol=lf
 *.zsh text eol=lf
+# Tests match these sources by the line ending they were written with.
+*.rs text eol=lf

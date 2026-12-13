@@ -1844,7 +1844,7 @@ mod tests {
     /// told the app nothing when there was nothing to close.
     #[test]
     fn every_lock_takes_the_same_steps() {
-        let source = include_str!("lib.rs");
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
         let source = &source[..source.find("#[cfg(test)]\nmod tests {").unwrap()];
         for once in [
             ".vault().lock().await",
@@ -1888,34 +1888,70 @@ mod tests {
     /// refused here, whatever the page thinks of the lock.
     #[test]
     fn what_works_with_a_terminal_asks_for_the_lock_first() {
-        let lib = include_str!("lib.rs");
-        let native = include_str!("native_terminal.rs");
-        let files = include_str!("open_file.rs");
-        let dropped = include_str!("dropped_files.rs");
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let native = include_str!("native_terminal.rs").replace("\r\n", "\n");
+        let files = include_str!("open_file.rs").replace("\r\n", "\n");
+        let dropped = include_str!("dropped_files.rs").replace("\r\n", "\n");
         for (source, command, asks) in [
-            (lib, "async fn terminal_input(", "may_be_written("),
-            (lib, "async fn resize_terminal(", "refuse_locked("),
-            (lib, "async fn open_local_terminal(", "ensure_unlocked("),
-            (lib, "fn vault_set_idle_lock_secs(", "refuse_locked("),
-            (files, "async fn find_files(", "refuse_locked("),
-            (files, "async fn open_file(", "refuse_locked("),
-            (dropped, "async fn read_dropped_file(", "refuse_locked("),
-            (native, "fn native_terminal_focus(", "refuse_locked("),
-            (native, "fn native_terminal_paste(", "refuse_locked("),
+            (lib.as_str(), "async fn terminal_input(", "may_be_written("),
+            (lib.as_str(), "async fn resize_terminal(", "refuse_locked("),
             (
-                native,
+                lib.as_str(),
+                "async fn open_local_terminal(",
+                "ensure_unlocked(",
+            ),
+            (
+                lib.as_str(),
+                "fn vault_set_idle_lock_secs(",
+                "refuse_locked(",
+            ),
+            (files.as_str(), "async fn find_files(", "refuse_locked("),
+            (files.as_str(), "async fn open_file(", "refuse_locked("),
+            (
+                dropped.as_str(),
+                "async fn read_dropped_file(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_focus(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_paste(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
                 "fn native_terminal_get_selection(",
                 "refuse_locked(",
             ),
             (
-                native,
+                native.as_str(),
                 "fn native_terminal_copy_selection(",
                 "refuse_locked(",
             ),
-            (native, "fn native_terminal_clear(", "refuse_locked("),
-            (native, "fn native_terminal_reset(", "refuse_locked("),
-            (native, "fn native_terminal_search(", "refuse_locked("),
-            (native, "fn native_terminal_recent_text(", "refuse_locked("),
+            (
+                native.as_str(),
+                "fn native_terminal_clear(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_reset(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_search(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_recent_text(",
+                "refuse_locked(",
+            ),
         ] {
             let body = source.split_once(command).expect(command).1;
             let body = body.split_once("> {\n").expect(command).1;

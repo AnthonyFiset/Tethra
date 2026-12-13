@@ -30,11 +30,14 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
   `ubuntu-latest` is 26.04, and those scripts run there). Closing a local terminal whose program is not reading no
   longer sticks on Linux. A pane-state test was starting dash with bash's flags; the pane is bash and the report is
   still read by `sh`. A report can name the shell for a moment while its prompt command runs, so the test waits until
-  the foreground program is `sleep`. Ubuntu's zshrc runs `compinit` and can ask a question; the host tests set
-  `skip_global_compinit` so that question is not asked. The shell-hook suite passes with `TETHRA_REQUIRE_SHELLS=1`.
+  the foreground program is `sleep`.   Ubuntu's zshrc runs `compinit` and can ask a question; the host tests set
+  `skip_global_compinit`, and the pane lab sets it in `.zshenv`, which is where
+  that file looks, so that question is not asked. The shell-hook suite passes with `TETHRA_REQUIRE_SHELLS=1`.
   Tests that need a Unix shell are not part of the Windows job. The Windows build's unused-import failure on
   `PathBuf` (unix-only) is fixed, and a shell name on `PATH` that is not a shell is not asked to read the hooks.
-  The hook files stay LF on a Windows checkout, so a build there does not embed a CR on every line. The Metal line
+  The hook files and the Rust sources the tests read stay LF on a Windows checkout,
+  and those tests also accept CR LF, so a build there does not embed a CR on every
+  line and a check is not thrown by the line ending. The Metal line
   test only uses cells large enough for the margin it measures, and still requires both an odd and an even width.
   The Mac runner installs tmux before the app tests, which require it. A signal
   to the rig's process group is not read as "ps does not run": `ps` is asked from
