@@ -614,6 +614,26 @@ fn a_cleared_session_keeps_the_line_of_its_cursor_and_nothing_else() {
     }
     // No such session: nothing is said, and nothing written anywhere.
     assert_eq!(clear(Path::new("/bin/sh"), 0), None);
+    // The terminal of a pane that has ended is given to the next one that opens.
+    if let Some(bash) = installed("bash") {
+        lab.session(SHORT, &bash, &lab.home());
+        lab.tmux(&["set", "-g", "remain-on-exit", "on"]);
+        lab.type_text(SHORT, "exit");
+        lab.press(SHORT, "Enter");
+        let is_dead = [
+            "display-message",
+            "-p",
+            "-t",
+            "=tethra-lab0:",
+            "#{pane_dead}",
+        ];
+        let by = Instant::now() + WAIT;
+        while lab.tmux(&is_dead).trim() != "1" {
+            assert!(Instant::now() < by, "the pane has not ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(clear(Path::new("/bin/sh"), 0), None);
+    }
     let greeted = "Welcome to web-1. tethra-clear|screen\n";
     assert_eq!(parse_mux_clear(greeted), Some(true));
 }

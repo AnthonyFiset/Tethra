@@ -1469,10 +1469,12 @@ pub(crate) fn mux_clear_script(name: &str, keep: u32) -> Result<String, String> 
     // know. The last one, `CSI 3 J`, has tmux drop the lines of before.
     Ok(format!(
         r#"{PATH_PRELUDE}_t='={name}:'
-IFS='|' read -r _tty _y _h _alt <<TETHRA_CLEAR_EOF
-$(tmux -u -L tethra display-message -p -t "$_t" '#{{pane_tty}}|#{{cursor_y}}|#{{pane_height}}|#{{alternate_on}}' 2>/dev/null)
+IFS='|' read -r _tty _y _h _alt _dead <<TETHRA_CLEAR_EOF
+$(tmux -u -L tethra display-message -p -t "$_t" '#{{pane_tty}}|#{{cursor_y}}|#{{pane_height}}|#{{alternate_on}}|#{{pane_dead}}' 2>/dev/null)
 TETHRA_CLEAR_EOF
 [ -n "$_h" ] || exit 0
+# The terminal of one that has ended can be somebody else's by now.
+[ "$_dead" != 1 ] || exit 0
 if [ "$_alt" = 1 ]; then
   tmux -u -L tethra clear-history -t "$_t" 2>/dev/null && echo '{CLEAR_ANSWER}above'
   exit 0
