@@ -1,4 +1,5 @@
 import { displaySafe } from "../terminal/pure/displaySafe";
+import { sizeText } from "../terminal/pure/sizeText";
 
 /**
  * A name or a path as it is shown. Whoever made the file has chosen it, and a
@@ -31,17 +32,9 @@ export function joinPath(parent: string, name: string): string {
   return `${parent}/${name}`;
 }
 
+/** A size as the rest of the app writes it, and a dash where there is none. */
 export function formatBytes(value: number | bigint | null | undefined): string {
-  if (value === null || value === undefined) {
-    return "—";
-  }
-  const bytes = Number(value);
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  return value === null || value === undefined ? "—" : sizeText(Number(value));
 }
 
 export function formatUnixTime(value: number | bigint | null | undefined): string {

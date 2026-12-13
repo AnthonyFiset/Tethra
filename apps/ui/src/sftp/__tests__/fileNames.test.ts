@@ -8,7 +8,9 @@ import { renderToStaticMarkup } from "react-dom/server.browser";
 import { TooltipProvider } from "../../components/ui/Tooltip";
 import type { FileEntryDto } from "../../lib/generated/FileEntryDto";
 import { DISPLAY_MARK } from "../../terminal/pure/displaySafe";
+import { sizeText } from "../../terminal/pure/sizeText";
 import { FilePane } from "../FilePane";
+import { formatBytes } from "../path";
 import { TransferQueuePanel } from "../TransferQueuePanel";
 
 const nothing = (): void => undefined;
@@ -52,4 +54,14 @@ test("so it is in the list of transfers, with the file that is under way and wha
   );
   assert.doesNotMatch(html, /\u202e/);
   for (const text of [`>${SEEN}<`, `a/${SEEN}`, `Left out:\n${SEEN}`]) assert.ok(html.includes(text), text);
+});
+
+test("a size is written as in the rest of the app", () => {
+  assert.match(folder(["notes.txt"]), />12 bytes</);
+  for (const size of [0, 1, 512, 1024, 1536, 1024 * 1024 - 40, 5 * 1024 ** 3]) {
+    assert.equal(formatBytes(BigInt(size)), sizeText(size));
+  }
+  // Where the host does not say it.
+  assert.equal(formatBytes(null), "—");
+  assert.equal(formatBytes(undefined), "—");
 });
