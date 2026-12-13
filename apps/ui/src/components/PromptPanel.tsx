@@ -75,6 +75,7 @@ import {
   rowOf,
   TakingKey,
   wantedOf,
+  withOlder,
   type PastRow,
 } from "../terminal/input/menuModel";
 import {
@@ -308,7 +309,12 @@ export function PromptPanel({
     const unolder = onOlder(sessionId, (older) => {
       const { number, query } = olderRef.current;
       const open = pastRef.current;
-      if (open && older?.number === number) openPast({ ...open, older: { ...older, query } });
+      if (!open || older?.number !== number) return;
+      const { older: commands, row } = withOlder(
+        { ...open, older: open.older?.commands ?? [] },
+        older.commands,
+      );
+      openPast({ ...open, older: { query, more: older.more, commands }, row });
     });
     setLocalCmd(null);
     setUncover(false);

@@ -14,6 +14,7 @@ import {
   rowOf,
   TakingKey,
   wantedOf,
+  withOlder,
 } from "../menuModel";
 
 const past = (text: string, change: Partial<PastCommand> = {}): PastCommand => ({
@@ -31,6 +32,21 @@ test("the whole of what is typed comes before its letters one by one", () => {
   assert.deepEqual(texts, ["docker ps", "cd apps", "git push"]);
   assert.equal(narrow(list, "  "), list);
   assert.deepEqual(narrow(list, "zz"), []);
+});
+
+test("what the shell tells later moves nothing away from under the user", () => {
+  const all = (...texts: string[]) => texts.map((text) => past(text, { status: "older" }));
+  const here = [past("git here")];
+  const menu = { past: here, older: all("git push", "echo git", "ls"), line: "git", row: 2 };
+  assert.equal(listed(here, menu.older, "git")[2].text, "echo git");
+  const { older, row } = withOlder(menu, all("git push", "git pull", "echo git", "cat git"));
+  assert.equal(listed(here, older, "git")[row].text, "echo git");
+  assert.equal(older.length, 5, "each is there once");
+  // The first row is the first one, whatever that is.
+  assert.equal(withOlder({ ...menu, past: [], row: 0 }, all("git new")).row, 0);
+  // Found by its letters: the shell, asked for the whole, has nothing.
+  const spread = withOlder({ ...menu, line: "gi ph", row: 0 }, []);
+  assert.deepEqual(listed(here, spread.older, "gi ph").map(({ text }) => text), ["git push"]);
 });
 
 test("a small letter stands for a capital one, and not the other way round", () => {

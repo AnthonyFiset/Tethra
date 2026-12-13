@@ -72,6 +72,24 @@ export function listed(
 }
 
 /**
+ * The list once the shell has told `told` for it. The shell finds only what has
+ * the whole of the text in it. What is there already stays, and may be found by
+ * its letters; and the chosen command stays the chosen one, unless it is the
+ * first row that is.
+ */
+export function withOlder(
+  menu: { past: readonly PastCommand[]; older: readonly PastCommand[]; line: string; row: number },
+  told: readonly PastCommand[],
+): { older: readonly PastCommand[]; row: number } {
+  const { past, line, row } = menu;
+  const texts = new Set(told.map(({ text }) => text));
+  const older = [...told, ...menu.older.filter(({ text }) => !texts.has(text))];
+  const chosen = listed(past, menu.older, line)[row]?.text;
+  const there = row === 0 ? 0 : listed(past, older, line).findIndex(({ text }) => text === chosen);
+  return { older, row: Math.max(0, there) };
+}
+
+/**
  * What to ask the shell's history for when the list is narrowed to `line`.
  * Null when what it has told for `asked` is all there is for this as well, or
  * it cannot be asked for that.
