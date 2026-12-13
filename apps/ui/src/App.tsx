@@ -1381,7 +1381,8 @@ function Workspace({
           at: Date.now(),
           end: event.end,
           closeOnExit: getPref("closeTabOnExit"),
-          left: shellWasLeft(sessionId) || (event.end.kind === "exited" && event.end.status === 0 && wasTypedIn(sessionId)),
+          left: shellWasLeft(sessionId),
+          typed: wasTypedIn(sessionId),
         });
       }
     };

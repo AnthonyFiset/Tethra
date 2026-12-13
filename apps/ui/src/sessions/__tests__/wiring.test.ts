@@ -40,6 +40,8 @@ test("the end of a session is told to the store, with its reason, and decided th
   const handler = body("attachOutput");
   const closed = handler.slice(handler.indexOf('event.kind === "closed"'));
   assert.match(closed, /t: "ended",\s*sessionId,[\s\S]*end: event\.end,[\s\S]*closeOnExit: getPref\("closeTabOnExit"\)/);
+  // Not one for the other: the app types as well, and nobody has left then.
+  assert.match(closed, /left: shellWasLeft\(sessionId\),\s*typed: wasTypedIn\(sessionId\),/);
   assert.doesNotMatch(closed, /setTimeout|openTerminal\(|connect\(/);
 });
 

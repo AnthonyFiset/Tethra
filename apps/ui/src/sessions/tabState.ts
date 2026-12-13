@@ -211,6 +211,8 @@ export type WorkspaceAction =
       closeOnExit?: CloseOnExit;
       /** The user left the shell, whatever status it ended with. */
       left?: boolean;
+      /** Something was typed in it, also by the app. */
+      typed?: boolean;
     }
   /** The wait that was to end at `retryAt` is over. */
   | { t: "retryDue"; id: string; retryAt: number }
@@ -624,6 +626,7 @@ function ended(
   end: TerminalEnd | null | undefined,
   closeOnExit: CloseOnExit,
   left: boolean,
+  typed: boolean,
 ): WorkspaceState {
   // A connection that is closed on this side takes its pane with it, so this
   // is the backend ending a session by itself. Nothing asked for a new one.
@@ -661,8 +664,10 @@ function ended(
   const meant = left && !end.signal && (own || end.status === 0);
   // What came back after a loss had begun long before, and ran on meanwhile.
   const cameBack = attempts > 0 && survivesLoss(pane);
+  // A shell without hooks does not say that it was left, but it had started.
+  const started = typed && end.status === 0 && !end.signal;
   // A clock that was set back says nothing about how long it lasted.
-  if (!meant && !cameBack && lived >= 0 && lived < MIN_LIFETIME_MS) {
+  if (!meant && !started && !cameBack && lived >= 0 && lived < MIN_LIFETIME_MS) {
     return withStatus(ws, pane, {
       s: "failed",
       what: "start",
@@ -799,7 +804,7 @@ function changed(ws: WorkspaceState, action: WorkspaceAction): WorkspaceState {
     case "ended": {
       const pane = paneOfSession(ws, action.sessionId);
       return pane
-        ? ended(ws, pane, action.at, action.end, action.closeOnExit ?? "clean", action.left ?? false)
+        ? ended(ws, pane, action.at, action.end, action.closeOnExit ?? "clean", action.left ?? false, action.typed ?? false)
         : endedClosed(ws, action.sessionId, action.at, action.end);
     }
     case "retryDue": {

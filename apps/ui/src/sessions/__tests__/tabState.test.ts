@@ -80,8 +80,9 @@ function ends(
   end?: Extract<WorkspaceAction, { t: "ended" }>["end"],
   closeOnExit?: "clean" | "always" | "never",
   left?: boolean,
+  typed?: boolean,
 ): WorkspaceState {
-  return run(ws, { t: "ended", sessionId: ws.panes[id].sessionId ?? "", at, end, closeOnExit, left });
+  return run(ws, { t: "ended", sessionId: ws.panes[id].sessionId ?? "", at, end, closeOnExit, left, typed });
 }
 /** Waits out the backoff of the pane. */
 function waited(ws: WorkspaceState, id: string): WorkspaceState {
@@ -292,6 +293,7 @@ interface EndRow {
   pane?: Partial<NewPane>;
   closeOnExit?: "clean" | "always" | "never";
   left?: boolean;
+  typed?: boolean;
   /** It came back by itself after it was lost, with that attempt. */
   attempts?: number;
   becomes: Partial<PaneStatus> | "closed";
@@ -313,6 +315,7 @@ const ENDS: EndRow[] = [
   { name: "a login shell that cannot start", end: exited(2), at: 200, pane: PLAIN, becomes: { s: "failed", what: "start", error: "exit 2", permanent: true } },
   { name: "an agent in tmux that ends as soon as its connection is back", end: exited(0, false), at: 200, attempts: 2, becomes: "closed" },
   { name: "a project's program that ends after its connection came back: its last rows stay", end: exited(0, false), attempts: 1, pane: { projectId: "p" }, becomes: { s: "ended", status: null, signal: null } },
+  { name: "the same, and something had been typed in it: the app starts the program so", end: exited(0, false), attempts: 1, pane: { projectId: "p" }, typed: true, becomes: { s: "ended", status: null, signal: null } },
   { name: "a project's shell that was left after its connection came back", end: exited(0, false), attempts: 1, pane: { projectId: "p" }, left: true, becomes: "closed" },
   { name: "a project's shell without a loss", end: exited(0, false), pane: { projectId: "p" }, becomes: "closed" },
   { name: "a login shell that cannot start when it is asked for again", end: exited(2), at: 200, attempts: 2, pane: PLAIN, becomes: { s: "failed", what: "start" } },
@@ -330,6 +333,8 @@ const ENDS: EndRow[] = [
   { name: "left after Ctrl-C, on a host without tmux", end: exited(130), pane: PLAIN, left: true, becomes: "closed" },
   { name: "left as soon as it was open", end: exited(0), at: 200, pane: LOCAL, left: true, becomes: "closed" },
   { name: "left, and the setting keeps every tab", end: exited(1), at: 200, pane: LOCAL, closeOnExit: "never", left: true, becomes: { s: "ended", status: 1, signal: null } },
+  { name: "a shell without hooks, left as soon as it was open", end: exited(0), at: 200, pane: PLAIN, typed: true, becomes: "closed" },
+  { name: "a shell that fails at once, whatever was typed", end: exited(2), at: 200, pane: PLAIN, typed: true, becomes: { s: "failed", what: "start", error: "exit 2" } },
   { name: "left in tmux as soon as it was open", end: exited(0, false), at: 200, left: true, becomes: "closed" },
   { name: "tmux's client failed while the shell was at its prompt", end: exited(1, null), left: true, becomes: { s: "ended", status: null, signal: null } },
   { name: "killed at its prompt", end: exited(null, null, "KILL"), pane: LOCAL, left: true, becomes: { s: "ended", status: null, signal: "KILL" } },
@@ -345,7 +350,7 @@ for (const row of ENDS) {
     const a = first.panes.a!;
     const status = { ...a.status, attempts: row.attempts ?? 0 } as PaneStatus;
     const live = { ...first, panes: { ...first.panes, a: { ...a, status } } };
-    const ws = ends(live, "a", row.at ?? 60_000, row.end, row.closeOnExit, row.left);
+    const ws = ends(live, "a", row.at ?? 60_000, row.end, row.closeOnExit, row.left, row.typed);
     assert.equal(ws.panes.x, before.panes.x);
     if (row.becomes === "closed") {
       assert.deepEqual(order(ws), ["x"]);
