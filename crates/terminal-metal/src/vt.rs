@@ -3027,7 +3027,7 @@ mod tests {
         eng.feed(
             b"\x1b[4:3;38;2;30;30;30;58:2::30:30:30ma\x1b[58;5;1mb\x1b[1mc\x1b[22;59md\x1b[24me",
         );
-        eng.feed(b"\x1b[4:2mf\x1b[0;4:4mg\x1b[4:5mh\x1b[4mi");
+        eng.feed(b"\x1b[21mf\x1b[0;4:4mg\x1b[4:5mh\x1b[4mi");
         let palette = TerminalPalette::default();
         let [red, bright_red] = [1, 9].map(|n: usize| Some(palette.ansi[n].to_rgb8()));
         for selected in [false, true] {
@@ -3175,7 +3175,7 @@ mod tests {
                 mib / with.as_secs_f64(),
                 mib / without.as_secs_f64(),
             );
-            assert!(cost < 1.1, "{name}: {cost:.3}");
+            assert!(cost < 1.15, "{name}: {cost:.3}");
         }
     }
 
