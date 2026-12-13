@@ -130,6 +130,12 @@ test("a file full of questions is no program that asks", async (t) => {
   mark("promptStart");
   await wait();
   assert.deepEqual(sent, []);
+  // The same without a line end.
+  mark("outputStart");
+  print(ASK.background);
+  print("no end ".repeat(1000));
+  await wait();
+  assert.deepEqual(sent, []);
 });
 
 test("a thousand questions get a thousand answers, and what is typed meanwhile stays whole", async (t) => {
@@ -228,4 +234,44 @@ test("a program that has asked to hear of it is told of another theme", async (t
   setTheme(dark);
   await wait();
   assert.deepEqual(sent, []);
+});
+
+test("on a host without tmux a question at the prompt does not make tmux of it", async (t) => {
+  const { id, sent, print, mark, wait } = bench(t);
+  setSessionMultiplexed(id, true);
+  mark("promptStart");
+  // What something in the background prints, or the rest of a file behind a
+  // mark of its own.
+  print(ASK.primary + ASK.background + ASK.text + ASK.scheme);
+  await wait();
+  assert.deepEqual(sent, []);
+  // Nor are the answers of the next command given without their moment.
+  mark("outputStart");
+  print(ASK.primary + ASK.background);
+  mark("commandEnd");
+  await wait();
+  assert.deepEqual(sent, []);
+  mark("outputStart");
+  print(ASK.primary + ASK.background);
+  await wait();
+  assert.deepEqual(sent, [KIND.primary + theme().background]);
+});
+
+test("more questions than any program has get no answer", async (t) => {
+  const { sent, print, mark, wait } = bench(t);
+  mark("outputStart");
+  // All 256 colours at once is what some ask for.
+  print(`${ESC}]4;${Array.from({ length: 256 }, (_, index) => `${index};?`).join(";")}\u0007`);
+  await wait();
+  assert.equal(sent.join("").split("rgb:").length - 1, 256);
+  sent.length = 0;
+  print(`${ESC}]4${";1;?".repeat(200_000)}\u0007`);
+  await wait();
+  assert.deepEqual(sent, []);
+  print(ASK.background.repeat(20_000));
+  await wait();
+  assert.deepEqual(sent, []);
+  print(ASK.background);
+  await wait();
+  assert.deepEqual(sent, [theme().background]);
 });

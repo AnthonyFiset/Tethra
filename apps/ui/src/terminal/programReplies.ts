@@ -12,7 +12,8 @@
  * takes it for typing. So it is held for a moment and dropped when the command
  * that asked has ended by then (pure/replyGate.ts), when more than a screen
  * has gone by since the question, as with `cat` of a file that has some in it,
- * and at a prompt, where nobody has asked.
+ * when there are more questions than a program has, and at a prompt, where
+ * nobody has asked.
  *
  * In a session whose screen the app's tmux draws, tmux is who asks. It answers
  * its programs by itself, colours with what it has heard from here.
@@ -24,11 +25,14 @@
  * - OSC 4 it hands on from the program in the pane, and the answer back.
  * A host without tmux gives such a tab a plain shell, and nobody says so. But
  * tmux asks for the terminal's kind as soon as it is attached, and a shell
- * comes to its prompt without that.
+ * comes to its prompt without that. Once it has, a question about the kind is
+ * a program's, also one that something in the background asks at the prompt.
  *
  * xterm has answers of its own to most of these. The app drops them
  * (registry.ts): they come too early to be held, or say too much.
  */
+
+import type { IMarker } from "@xterm/xterm";
 
 import { version } from "../../package.json";
 import type { FeatureContext } from "./features";
@@ -45,6 +49,12 @@ const SECONDARY = `${ESC}[>0;276;0c`;
 const NAME = `${ESC}P>|Tethra(${version})${ST}`;
 /** What xterm says when it is asked for a setting (DECRQSS). */
 const SETTING = /^\u001bP[01]\$r[^\u001b]*\u001b\\$/;
+
+/**
+ * The longest answer that is written. A program that wants all 256 colours
+ * gets 7 KB. A file can hold a hundred thousand questions on one line.
+ */
+const ANSWER_MAX = 64 * 1024;
 
 /** `#rrggbb` as terminals write a colour in an answer. */
 function rgb(hex: string): string {
@@ -121,11 +131,28 @@ export function installProgramReplies(ctx: FeatureContext): void {
   // Every line end, and how many there had been at the first question held.
   let lines = 0;
   let askedAt: number | undefined;
+  // Its row, for text that goes on and on without a line end.
+  let askedOn: { marker?: IMarker; buffer: string } | undefined;
+  let held = 0;
+  const noneHeld = (): void => {
+    askedAt = undefined;
+    askedOn?.marker?.dispose();
+    askedOn = undefined;
+    held = 0;
+  };
+  /** How many rows have gone by since the first question held. */
+  const goneBy = (): number => {
+    const ends = lines - (askedAt ?? lines);
+    const { type, baseY, cursorY } = terminal.buffer.active;
+    const { marker, buffer } = askedOn ?? {};
+    if (!marker || buffer !== type) return ends;
+    return marker.isDisposed ? Infinity : Math.max(ends, baseY + cursorY - marker.line);
+  };
   const gate = new ReplyGate({
     send: (answers) => {
-      const gone = lines - (askedAt ?? lines);
-      askedAt = undefined;
-      if (gone <= terminal.rows) send(answers);
+      const due = goneBy() <= terminal.rows && held <= ANSWER_MAX;
+      noneHeld();
+      if (due) send(answers);
     },
     setTimer: (run, ms) => setTimeout(run, ms),
     clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
@@ -143,8 +170,13 @@ export function installProgramReplies(ctx: FeatureContext): void {
 
   const hold = (answer: string): void => {
     if (!answer) return;
-    if (!gate.holding) askedAt = lines;
-    gate.reply(answer);
+    if (!gate.holding) {
+      noneHeld();
+      askedAt = lines;
+      askedOn = { marker: terminal.registerMarker(0), buffer: terminal.buffer.active.type };
+    }
+    held += answer.length;
+    if (held <= ANSWER_MAX) gate.reply(answer);
   };
   /** For a program, and not for the app's tmux. */
   const answer = (text: string): void => {
@@ -159,7 +191,7 @@ export function installProgramReplies(ctx: FeatureContext): void {
   ctx.onDispose(
     parser.registerCsiHandler({ final: "c" }, ([kind = 0]) => {
       // No command runs that could have asked: tmux has been attached.
-      if (ctx.prompt().phase !== "running" && isSessionMultiplexed(sessionId)) tmux = true;
+      if (ctx.prompt().phase !== "running" && isSessionMultiplexed(sessionId)) tmux ??= true;
       if (!kind) answer(PRIMARY);
       return true;
     }),
@@ -178,6 +210,8 @@ export function installProgramReplies(ctx: FeatureContext): void {
   );
   ctx.onDispose(
     parser.registerOscHandler(4, (data) => {
+      // Nobody sets or asks for so many, and xterm takes minutes over them.
+      if (data.length > ANSWER_MAX) return true;
       // The same program as in a tab of its own: tmux only hands it on.
       if (!atPrompt()) hold(paletteAnswers(data));
       // A colour that is set is xterm's business.
@@ -244,7 +278,7 @@ export function installProgramReplies(ctx: FeatureContext): void {
       tmux ??= false;
       if (phase === "commandEnd") {
         gate.noteCommandEnd();
-        askedAt = undefined;
+        noneHeld();
         // A program that was killed has not said that it is done. What is on
         // in a session of tmux is tmux's own.
         if (!drawnByTmux()) listening = false;
