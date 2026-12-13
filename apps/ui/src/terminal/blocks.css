@@ -251,6 +251,8 @@
   white-space: pre;
   font-size: var(--block-font-size);
   font-weight: 600;
+  /* Letters that are only made bold are wider than the cells. */
+  font-synthesis-weight: none;
   line-height: var(--block-row-h);
   color: var(--term-fg);
 }
