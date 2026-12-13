@@ -77,6 +77,7 @@ import {
   shownBranch,
   shownCwd,
 } from "./sessionPlace";
+import { endLostCommand } from "./lostMarks";
 import { installMissingRows, rowsMissing, type Filler } from "./missingRows";
 import { pushNotice } from "./notices";
 import { createOutputFlow, type OutputFlow } from "./outputFlow";
@@ -632,6 +633,7 @@ export function createTerminal(
       return tui.sync || tui.mouse || sessionRunsScreenCommand(sessionId);
     },
     onFilled: () => scheduleBlockOverlaySync(sessionId),
+    onThrownAway: (isCalm) => void endLostCommand(sessionId, isCalm),
     onMissing: () =>
       notify({ key: "rowsMissing", tone: "warning", text: ROWS_MISSING, rateLimitMs: 60_000 }),
   });

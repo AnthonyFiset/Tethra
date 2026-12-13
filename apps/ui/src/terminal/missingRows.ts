@@ -61,6 +61,9 @@ export interface FillHost {
   onFilled(): void;
   /** A place was given up. */
   onMissing(): void;
+  /** tmux has thrown output away, and has been calm since. Marks of the shell
+   * can have been in it. `isCalm`: that is still so. */
+  onThrownAway?(isCalm: () => boolean): void;
   /** The backend, which a test replaces. */
   ask?: typeof muxKeptRows;
 }
@@ -124,6 +127,7 @@ export function installMissingRows(host: FillHost): Filler {
    * for its client, and draws the whole screen after that. */
   let flood = 0;
   let mayRedraw = false;
+  let thrownAway = false;
   /** A program that the app does not know has the screen. It says nothing when
    * it gives it back, but tmux draws then. */
   let covered = false;
@@ -211,6 +215,7 @@ export function installMissingRows(host: FillHost): Filler {
     }
     if (stop.kind === "redraw") {
       mayRedraw = false;
+      thrownAway = true;
       note(0);
       return;
     }
@@ -441,6 +446,11 @@ export function installMissingRows(host: FillHost): Filler {
       notBefore = Date.now() + Math.max(PAUSE_MS, 10 * (Date.now() - begun));
     }
     if (disposed) return;
+    if (thrownAway && !covered && lastOutput < begun) {
+      thrownAway = false;
+      const since = lastOutput;
+      host.onThrownAway?.(() => lastOutput === since);
+    }
     const given = places.filter((place) => isOpen(place) && place.tries >= TRIES);
     for (const place of given) place.state = "missing";
     if (given.some((place) => !place.covered)) host.onMissing();
