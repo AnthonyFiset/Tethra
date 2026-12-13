@@ -512,8 +512,13 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     t.after(() => isAlive(pid) && process.kill(pid, "SIGKILL"));
     assert.equal(existsSync(path.join(dir, "sshd.pid")), false);
 
+    // Again after a while, as a person does: bash forgets an interrupt that
+    // comes when the program that it waits for is about to start.
+    const again = setInterval(() => isAlive(starting.child.pid!) && starting.signal("SIGINT"), 700);
+    t.after(() => clearInterval(again));
     starting.signal("SIGINT");
     assert.equal(await starting.ended, 130);
+    clearInterval(again);
     assert.equal(isAlive(pid), false, "the sshd is still there");
     assert.equal(existsSync(dir), false);
   });
