@@ -729,14 +729,18 @@ fn a_selection_stays_when_tmux_draws_the_screen_once_more() {
         tab.connect(it.size);
         tab.feed(&it.after.concat());
         tab.wait();
-        let selected = |tab: &Tab| tab.engine.selected_text();
-        assert_eq!(selected(&tab).as_deref(), Some("old 22\nold 23"));
+        let selected = |tab: &mut Tab| tab.engine.selected_text();
+        assert_eq!(selected(&mut tab).as_deref(), Some("old 22\nold 23"));
         // It has its answers now.
         tab.feed(&drawing_for(&it));
-        assert_eq!(selected(&tab).as_deref(), Some("old 22\nold 23"), "{name}");
+        assert_eq!(
+            selected(&mut tab).as_deref(),
+            Some("old 22\nold 23"),
+            "{name}"
+        );
         // Other text in its place is not what was selected.
         tab.feed(b"\x1b[H\x1b[Jsomething else");
-        assert_eq!(selected(&tab), None);
+        assert_eq!(selected(&mut tab), None);
     }
 }
 

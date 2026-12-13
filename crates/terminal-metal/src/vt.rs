@@ -1144,7 +1144,7 @@ impl TerminalEngine {
         outcome
     }
 
-    fn what_is_selected(&self) -> Option<Selected> {
+    fn what_is_selected(&mut self) -> Option<Selected> {
         Some(Selected {
             text: self.selected_text()?,
             selection: self.term.selection.clone()?,
@@ -1287,7 +1287,15 @@ impl TerminalEngine {
         self.term.selection = Some(sel);
     }
 
-    pub fn selected_text(&self) -> Option<String> {
+    pub fn selected_text(&mut self) -> Option<String> {
+        let selected = self.term.selection.as_ref()?.to_range(&self.term)?;
+        // A row can begin with the second half of a wide character: a program has
+        // deleted the first. alacritty looks for that one in front of the row, and
+        // then takes nothing of it.
+        for line in selected.start.line.0..=selected.end.line.0 {
+            let first = &mut self.term.grid_mut()[Line(line)][Column(0)];
+            first.flags.remove(Flags::WIDE_CHAR_SPACER);
+        }
         self.term.selection_to_string().filter(|s| !s.is_empty())
     }
 
@@ -3011,6 +3019,35 @@ mod tests {
         let snap = eng.snapshot(false, true);
         assert!(snap.cells[2].selected && snap.cells[2].ch == ' ');
         assert_eq!(eng.selected_text().unwrap_or_default().trim_end(), "abcdef");
+    }
+
+    /// A program can delete or print over one half of a wide character.
+    #[test]
+    fn a_row_that_begins_with_half_a_character_is_copied_like_any_other() {
+        for (halves, second) in [
+            ("", "\u{6f22}\u{5b57} row"),
+            ("\x1b[2;1H\x1b[P", " \u{5b57} row"),
+            ("\x1b[2;1Hx", "x \u{5b57} row"),
+        ] {
+            let mut eng = TerminalEngine::with_defaults(24, 4);
+            eng.feed("first row\r\n\u{6f22}\u{5b57} row\r\nthird row".as_bytes());
+            eng.feed(halves.as_bytes());
+            let all = format!("first row\n{second}\nthird row");
+            let copied = |eng: &mut TerminalEngine| eng.selected_text().unwrap_or_default();
+
+            eng.select_all();
+            assert_eq!(copied(&mut eng).trim_end(), all, "{halves:?}");
+            // That row alone, and from there on.
+            eng.start_selection(0, 1, 3, Side::Left);
+            assert_eq!(copied(&mut eng).trim_end(), second, "{halves:?}");
+            eng.start_selection(0, 1, 1, Side::Left);
+            eng.update_selection(8, 2, Side::Right);
+            assert_eq!(
+                copied(&mut eng),
+                format!("{second}\nthird row"),
+                "{halves:?}"
+            );
+        }
     }
 
     /// As in xterm.js it is the program's own affair, whatever is done for the
