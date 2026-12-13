@@ -2453,6 +2453,12 @@ if (typeof window !== "undefined") {
   w.__tethraAnswerInput = (on: boolean) => {
     answerInput = on;
   };
+  /** What tmux has kept, when it is asked for the rows it did not pass on. The
+   * text is in base64. */
+  w.__tethraKeptRows = ({ text, history, ...size }: { cols: number; rows: number; history: number; text: string }) => {
+    const read = new TextDecoder().decode(Uint8Array.from(atob(text), (char) => char.charCodeAt(0)));
+    mockKeptRows(() => ({ ...size, above: history, history, whole: true, fullScreen: false, text: read }));
+  };
   /** Points the feed hook at a session that is on no host: a local tab. */
   w.__tethraFeedInto = (sessionId: string) => {
     lastTerminalSession = sessionId;

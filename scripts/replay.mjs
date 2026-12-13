@@ -127,6 +127,9 @@ function scrubInto(scenario, outs, identity) {
   scenario.steps = scenario.steps.map((step, index) => ({
     ...step,
     out: scrubBytes(outs[index], replacements, counts).toString("base64"),
+    ...(step.kept && {
+      kept: { ...step.kept, text: scrubBytes(Buffer.from(step.kept.text, "base64"), replacements, counts).toString("base64") },
+    }),
   }));
   const leaks = scenarioLeaks(scenario, identity);
   if (leaks.length > 0) {
@@ -144,9 +147,13 @@ function scenarioLeaks(scenario, identity) {
   const found = [];
   const written = Buffer.concat(stepBytes(scenario));
   for (const leak of findLeaksInStream(written, options)) found.push(`output: ${describeLeak(leak)}`);
+  for (const { kept } of scenario.steps) {
+    const leaks = kept ? findLeaksInStream(Buffer.from(kept.text, "base64"), options) : [];
+    for (const leak of leaks) found.push(`kept rows: ${describeLeak(leak)}`);
+  }
   const sent = Buffer.concat(scenario.steps.map((step) => Buffer.from(step.sent ?? "", "base64")));
   for (const leak of findLeaksInStream(sent, options)) found.push(`input: ${describeLeak(leak)}`);
-  const rest = { ...scenario, steps: scenario.steps.map(({ out: _out, sent: _sent, ...other }) => other) };
+  const rest = { ...scenario, steps: scenario.steps.map(({ out: _out, sent: _sent, kept: _kept, ...other }) => other) };
   for (const leak of findLeaksInStream(Buffer.from(JSON.stringify(rest), "utf8"), options)) {
     found.push(`file text: ${describeLeak(leak)}`);
   }
@@ -278,7 +285,7 @@ function record(files) {
         // On a host the key is in the command, as the app puts it there.
         markKeyEnv: scenario.via === "direct" ? TEST_MARK_KEY + TEST_OP_TOKEN : null,
         startup: { until: PROMPT_READY, quiet: 300, max: 15000 },
-        steps: steps.map(({ label, sent, wait, resize, reattach, asked }) => ({ label, sent, wait, resize, reattach, asked })),
+        steps: steps.map(({ label, sent, wait, resize, reattach, asked, kept }) => ({ label, sent, wait, resize, reattach, asked, kept })),
       };
       const jobFile = path.join(jobDir, `${scenario.name}.json`);
       const rawFile = path.join(rawDir, `${scenario.name}.json`);
@@ -296,7 +303,7 @@ function record(files) {
       scenario.captured = { ...raw.versions, integration };
       scenario.steps = [
         { label: "startup", key: null, sent: "", wait: job.startup, box: "", snap: null, action: null },
-        ...steps,
+        ...steps.map((step, index) => (step.kept ? { ...step, kept: raw.kept[index + 1] } : step)),
       ];
       const identity = { ...raw.private, privateDirs: [tmuxTmp] };
       try {
@@ -329,7 +336,7 @@ const isBase64 = (text) => typeof text === "string" && Buffer.from(text, "base64
 
 // What a recorded step holds. "sent" and "out" are decoded and read for private
 // data; bytes in a field this gate has not heard of would go unread.
-const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out", "paste", "asks", "resize", "reattach", "asked", "flood"]);
+const STEP_FIELDS = new Set(["label", "key", "sent", "local", "wait", "box", "snap", "action", "out", "paste", "asks", "resize", "reattach", "asked", "flood", "kept"]);
 
 // What a scenario holds around its steps (scripts/replay/scenario.mjs says what
 // each field is for). A mistyped one would be skipped without a word, and
@@ -361,6 +368,7 @@ function headProblems(scenario, base, fixtures) {
     if (!scenario.fixture || !existsSync(path.join(fixtures, String(scenario.fixture)))) problems.push(`no fixture named ${JSON.stringify(scenario.fixture)}`);
     try {
       const steps = expandRecipe(scenario.recipe);
+      if (scenario.via !== "tmux" && steps.some((step) => step.kept)) problems.push('only tmux has "kept" rows');
       if (scenario.via !== "tmux" && steps.some((step) => step.reattach)) problems.push('only a session "via" tmux is there to come back to');
     } catch (error) {
       problems.push(error.message);
@@ -423,9 +431,16 @@ function scenarioProblems(file, identity, fixtures) {
       problems.push(`step ${index}: "${field}" is not base64`);
       readable = false;
     }
+    if (step.kept) {
+      const { text, ...numbers } = step.kept;
+      if (!text || !isBase64(text) || Object.keys(numbers).sort().join() !== "cols,history,rows" || !Object.values(numbers).every(Number.isInteger)) {
+        problems.push(`step ${index}: "kept" must hold "cols", "rows", "history" and, as base64, "text"`);
+        readable = false;
+      }
+    }
     if (step.flood && Buffer.from(step.out ?? "", "base64").includes("\x1b]133;")) problems.push(`step ${index}: a flood is a program's output over and over, and this one holds a mark of the shell`);
     for (const field of Object.keys(step)) {
-      if (!STEP_FIELDS.has(field)) problems.push(`step ${index}: unknown field ${JSON.stringify(field)}; only "sent" and "out" are decoded and read`);
+      if (!STEP_FIELDS.has(field)) problems.push(`step ${index}: unknown field ${JSON.stringify(field)}; only "sent", "out" and "kept" are decoded and read`);
     }
   });
   if (!readable) return problems;
