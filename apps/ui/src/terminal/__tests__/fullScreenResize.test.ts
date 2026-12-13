@@ -10,6 +10,7 @@ import { Terminal } from "@xterm/xterm";
 import type { TerminalBlockPhase } from "../../lib/generated/TerminalBlockPhase";
 import { deliverBlockEvent } from "../blockEvents";
 import { noteSubmittedCommand, sessionScreenApp, subscribeBlockChanges } from "../blocks";
+import { setSessionMultiplexed } from "../paste";
 import { applyTerminalPrefs, createTerminal, disposeTerminal, fitTerminal, writeTerminal } from "../registry";
 import { createSizeHold } from "../sizeHold";
 import { ESC, advance, mockClock } from "./ptySession";
@@ -404,6 +405,25 @@ test("the window may be resized while any other command runs", async (t) => {
   assert.deepEqual(stage.told, [], "the sizes of a window that is being dragged are not all told");
   await advance(t, 1);
   assert.deepEqual(stage.told, [{ rows: 30, late: 60 }]);
+});
+
+test("tmux hears at once of a pane that was split, and of one that is dragged when it rests", async (t) => {
+  const stage = await open(t);
+  setSessionMultiplexed(stage.sessionId, true);
+  // Until it has heard of it, every screen it draws is as high as before.
+  stage.room(16);
+  assert.deepEqual(stage.told, [{ rows: 16, late: 0 }]);
+  await advance(t, 60);
+  assert.ok(stage.told.splice(0).every(({ rows }) => rows === 16));
+  for (let rows = 15; rows >= 10; rows--) {
+    stage.room(rows);
+    await advance(t, 16);
+  }
+  assert.deepEqual(stage.told, []);
+  await advance(t, 60);
+  assert.deepEqual(stage.told.splice(0), [{ rows: 10, late: 60 }]);
+  stage.room(WITH_BOX);
+  assert.deepEqual(stage.told, [], "screens that are lower than the terminal do no harm");
 });
 
 test("another width is not the box's doing and does not wait", async (t) => {

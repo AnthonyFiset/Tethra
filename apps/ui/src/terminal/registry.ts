@@ -45,6 +45,7 @@ import { currentTerminalFont } from "./font";
 import { bindUserInputListener, createInputLane } from "./inputLane";
 import {
   cancelPasteQuestion,
+  isSessionMultiplexed,
   pasteText,
   type PasteSource,
 } from "./paste";
@@ -122,7 +123,8 @@ interface TerminalRecord {
   webgl?: WebglAddon;
   /** Runs while the PTY has yet to hear of the terminal's new size. */
   resizeTimer?: number;
-  /** The rows the PTY has heard of. */
+  /** The columns and the rows the PTY has heard of. */
+  toldCols?: number;
   toldRows?: number;
   /** Keeps the number of rows while a full-screen program starts or ends. */
   sizeHold: SizeHold;
@@ -576,12 +578,17 @@ export function createTerminal(
   terminal.onResize(() => {
     const record = terminals.get(sessionId);
     if (!record) return;
+    const alone = record.resizeTimer === undefined;
     window.clearTimeout(record.resizeTimer);
     if (!record.initialResizeSent) {
       record.initialResizeSent = true;
       sendSize(sessionId, record);
       return;
     }
+    // tmux draws its whole screen whenever it likes, for the size that it knows.
+    // In a terminal that has much less room by now, as after a split, each of
+    // these screens pushes rows into the scrollback that are there already.
+    if (alone && hasMuchLessRoom(record) && isSessionMultiplexed(sessionId)) sendSize(sessionId, record);
     record.resizeTimer = window.setTimeout(() => sendSize(sessionId, record), 60);
   });
 
@@ -703,10 +710,19 @@ export function deliverPlace(sessionId: string, event: TerminalEvent): void {
   });
 }
 
+/** The edge of a window or a pane that is dragged takes fewer columns or rows in one step. */
+const LEAP = 5;
+
+/** Whether the terminal has lost much of the room that the PTY knows of, and at a stroke. */
+function hasMuchLessRoom({ terminal, toldCols = 0, toldRows = 0 }: TerminalRecord): boolean {
+  return toldCols - terminal.cols >= LEAP || toldRows - terminal.rows >= LEAP;
+}
+
 /** Tell the PTY the size the terminal has now. */
 function sendSize(sessionId: string, record: TerminalRecord): void {
   window.clearTimeout(record.resizeTimer);
   record.resizeTimer = undefined;
+  record.toldCols = record.terminal.cols;
   record.toldRows = record.terminal.rows;
   inputHandlers.get(sessionId)?.onResize(record.terminal.cols, record.terminal.rows);
 }
