@@ -10,7 +10,7 @@ import { Terminal } from "@xterm/xterm";
 
 import type { KeptRowsDto } from "../../lib/generated/KeptRowsDto";
 import { mockKeptRows } from "../../lib/ipc.mock";
-import { noteCut, rowsMissing, rowsSettled, setSessionMux } from "../missingRows";
+import { type Filler, installMissingRows, noteCut, rowsMissing, rowsSettled, setSessionMux } from "../missingRows";
 import { getNotices } from "../notices";
 import { setSessionMultiplexed } from "../paste";
 import { createTerminal, disposeTerminal, writeTerminal } from "../registry";
@@ -275,4 +275,42 @@ test("a terminal that is closed while the answer is on its way is left alone", a
   await play(session, steps);
   await rowsSettled(session.id);
   assert.equal(rowsMissing(session.id, 0, Infinity), false);
+});
+
+test("another width waits for the rows, but not for long", async (t) => {
+  const { steps, kept } = RECORDINGS["short rows"];
+  const terminal = new Terminal({ cols: 40, rows: 12, scrollback: 5000, allowProposedApi: true });
+  t.after(() => terminal.dispose());
+  let answers = true;
+  const open = (): Filler => {
+    const filler = installMissingRows({
+      sessionId: `width-${++opened}`,
+      terminal,
+      flow: { write: (data, _received, onParsed) => terminal.write(data, onParsed), after: (then) => terminal.write("", then) },
+      hasScreen: () => false,
+      onFilled: () => undefined,
+      onMissing: () => undefined,
+      ask: () => Promise.resolve(answers ? kept : null),
+    });
+    filler.setMux("rig");
+    return filler;
+  };
+  const filler = open();
+  t.after(() => filler.dispose());
+  assert.equal(filler.holdsWidth(() => undefined), false, "nothing is missing");
+  for (const again of [false, true]) {
+    answers = !again;
+    for (const step of steps) filler.write(bytes(step as string), 0);
+    await parsed(terminal);
+    const begun = Date.now();
+    await new Promise<void>((resolve) => assert.ok(filler.holdsWidth(resolve)));
+    assert.ok(Date.now() - begun < 900, "it does not wait for an answer that does not come");
+    assert.equal(filler.missingIn(0, Infinity), again);
+    // Nor for what comes right after that.
+    for (const step of steps) filler.write(bytes(step as string), 0);
+    await parsed(terminal);
+    assert.equal(filler.holdsWidth(() => undefined), false);
+    await filler.settled(2000);
+    await new Promise((resolve) => setTimeout(resolve, 2100));
+  }
 });

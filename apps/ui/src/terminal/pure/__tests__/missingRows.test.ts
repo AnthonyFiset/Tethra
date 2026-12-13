@@ -70,6 +70,18 @@ test("more is asked for while the rows above the first place are further up", ()
   assert.deepEqual([whole.fills, whole.more], [[{ gap: 0, from: 9, to: 590 }], false]);
 });
 
+test("the same output twice is told apart by what is known to be older", () => {
+  const run = ["$ cat file", ...named("row ", 1, 40)];
+  const kept: Kept = { rows: [...run, ...run, "$ "], whole: true };
+  const rows = ["$ cat file", "row 1", ...named("row ", 31, 40), "$ "];
+  const gaps = [{ from: 2, to: 2 }];
+  const shown = { rows, gaps, screen: 11, most: 100 };
+  assert.deepEqual(planFill(shown, kept).fills, []);
+  // The terminal was cleared after the first one.
+  const plan = planFill({ ...shown, since: { row: 0, place: 35 } }, kept);
+  assert.deepEqual(filled(rows, gaps, kept, plan), [...run, "$ "]);
+});
+
 test("where tmux has lost its history, what it has came after the rows above", () => {
   const rows = [...named("old ", 1, 80), "", ...named("row ", 31, 40)];
   const gaps = [{ from: 80, to: 81 }];
@@ -139,7 +151,11 @@ test("whatever is left out, only what stood there is put in", () => {
     const dropped = random(3) === 0 ? random(truth.length - screen) : 0;
     const kept: Kept = { rows: truth.slice(dropped), whole: dropped === 0 };
     const most = random(3) === 0 ? rows.length + random(30) : 1000;
-    const plan = planFill({ rows, gaps, screen, most }, kept);
+    // Some row is known to have come after some other.
+    const row = random(rows.length);
+    const place = Math.max(0, is[row] - random(40)) - dropped;
+    const since = random(2) === 0 && place >= 0 ? { row, place } : undefined;
+    const plan = planFill({ rows, gaps, screen, most, since }, kept);
     const label = `run ${run}`;
     assert.equal(plan.moved, false, label);
 

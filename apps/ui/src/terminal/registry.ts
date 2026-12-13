@@ -887,6 +887,9 @@ export function fitTerminal(sessionId: string): void {
   }
   const record = terminals.get(sessionId);
   if (!record?.terminal.element) return;
+  const cols = record.fit.proposeDimensions()?.cols;
+  const otherWidth = cols !== undefined && cols !== record.terminal.cols;
+  if (otherWidth && record.filler.holdsWidth(() => fitTerminal(sessionId))) return;
   fitToContainer(record);
   scheduleBlockOverlaySync(sessionId);
 }

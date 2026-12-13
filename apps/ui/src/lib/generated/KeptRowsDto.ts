@@ -10,6 +10,10 @@ export type KeptRowsDto = { cols: number, rows: number,
  */
 above: number, 
 /**
+ * How many there are.
+ */
+history: number, 
+/**
  * There was nothing further up.
  */
 whole: boolean, fullScreen: boolean, 

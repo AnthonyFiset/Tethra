@@ -41,6 +41,13 @@ const TIMES = 8;
 const ROWS_MIN = 1000;
 /** Nobody is asked for more than this, whatever the scrollback holds. */
 export const ROWS_MAX = 100_000;
+/** What has to be the same above a place for it to be that one: so many rows,
+ * with so many texts among them. */
+const ABOVE = 40;
+const ABOVE_TEXTS = 4;
+/** How long another width waits for them, and how long after that none does. */
+const WIDTH_MS = 400;
+const WIDTH_PAUSE_MS = 2000;
 /** How long a copy waits for the rows. */
 const PATIENCE_MS = 2000;
 
@@ -91,6 +98,10 @@ export interface Filler {
   setMux(name: string | null): void;
   write(output: Uint8Array, received: number, onParsed?: () => void): void;
   cut(): void;
+  /** Whether another width has to wait a moment: lines that are broken at other
+   * places are not found again next to a place where rows are missing. `then`
+   * is called when it need not any more. */
+  holdsWidth(then: () => void): boolean;
   settled(limit: number): Promise<void>;
   missingIn(from: number, to: number): boolean;
   dispose(): void;
@@ -118,9 +129,13 @@ export function installMissingRows(host: FillHost): Filler {
   let covered = false;
   let cleared: Cleared[] = [];
   let order = 0;
+  /** The first row of the screen when tmux last told its rows, how many were
+   * above it there, and the last of them. */
+  let known: { row: IMarker; history: number; above: string[] } | null = null;
   /** tmux clears the first row last, where a program clears from the first
    * place on. */
   let clearing: string[] | null = null;
+  let widthHeld = -WIDTH_PAUSE_MS;
   let disposed = false;
   let waiting: (() => void)[] = [];
 
@@ -212,6 +227,10 @@ export function installMissingRows(host: FillHost): Filler {
     while (rows.at(-1) === "") rows.pop();
     return rows;
   };
+  const forget = (): void => {
+    known?.row.dispose();
+    known = null;
+  };
   const clear = (rows: string[]): void => {
     // Nothing on it has been drawn.
     rest = 0;
@@ -238,6 +257,7 @@ export function installMissingRows(host: FillHost): Filler {
     terminal.onResize(() => {
       for (const { above } of cleared) above.dispose();
       cleared = [];
+      forget();
     }),
   ];
 
@@ -263,6 +283,7 @@ export function installMissingRows(host: FillHost): Filler {
   const planOver = (
     gaps: readonly Gap[],
     tied: readonly number[],
+    since: { row: number; place: number } | null,
     kept: Kept,
     gone: readonly Cleared[],
   ): Plan | null => {
@@ -291,10 +312,27 @@ export function installMissingRows(host: FillHost): Filler {
         screen: terminal.rows,
         most: most + rows.length - normalNow().length,
         tied: new Set(tied.map((row) => there(row))),
+        since: since ? { row: there(since.row), place: since.place } : undefined,
       },
       kept,
     );
     return parts.length === 0 || plan.moved || plan.closed.includes(0) ? plan : null;
+  };
+
+  /**
+   * The row that was the first one of the screen when tmux last told its rows,
+   * and where it is now in what tmux has kept. A history that was cleared or
+   * has lost its oldest rows counts anew, and nothing says so: the place holds
+   * only where the rows above it are still those that were there.
+   */
+  const sinceKnown = (answer: KeptRowsDto, kept: readonly string[]): { row: number; place: number } | null => {
+    if (!known) return null;
+    const place = known.history - (answer.history - answer.above);
+    const above = known.above.slice(-Math.max(1, place));
+    if (place < above.length || place > answer.above) return null;
+    if (new Set(above).size < ABOVE_TEXTS) return null;
+    if (above.some((text, index) => kept[place - above.length + index] !== text)) return null;
+    return { row: known.row.isDisposed ? 0 : known.row.line, place };
   };
 
   /** Puts in what is certain. Returns whether more rows could tell more. */
@@ -317,9 +355,10 @@ export function installMissingRows(host: FillHost): Filler {
     const at = (marker: IMarker): number => (marker.isDisposed ? 0 : marker.line);
     const gaps: Gap[] = before.map(({ from, to, cut }) => ({ from: at(from), to: to.line, cut }));
     const tied = rowsOfBlocks(sessionId);
+    const since = sinceKnown(answer, keptRows);
     const plan =
-      planOver(gaps, tied, { rows: keptRows, whole: answer.whole }, cleared) ??
-      planOver(gaps, tied, { rows: keptRows, whole: answer.whole }, []);
+      planOver(gaps, tied, since, { rows: keptRows, whole: answer.whole }, cleared) ??
+      planOver(gaps, tied, since, { rows: keptRows, whole: answer.whole }, []);
     if (!plan) return false;
     if (plan.moved) return stuck();
     if (plan.fills.length > 0) {
@@ -332,6 +371,12 @@ export function installMissingRows(host: FillHost): Filler {
       keepBlocksOver(sessionId, () => putRows(terminal, kept, puts));
     }
     drop(new Set(plan.closed.map((gap) => before[gap])));
+    forget();
+    known = {
+      row: terminal.registerMarker(-normalNow().cursorY),
+      history: answer.history,
+      above: keptRows.slice(Math.max(0, answer.above - ABOVE), answer.above),
+    };
     tidy();
     if (plan.fills.length > 0) host.onFilled();
     if (plan.more && answer.above === rows && hasOpen()) return true;
@@ -432,8 +477,21 @@ export function installMissingRows(host: FillHost): Filler {
     cut() {
       flow.after(() => {
         for (const place of places) place.tries = 0;
+        forget();
         note(0, true);
       });
+    },
+    holdsWidth(then) {
+      tidy();
+      const since = Date.now() - widthHeld;
+      if (since < WIDTH_MS && hasOpen()) return true;
+      if (mux === null || !hasOpen() || since < WIDTH_PAUSE_MS) return false;
+      widthHeld = Date.now();
+      void filler.settled(WIDTH_MS).then(() => {
+        widthHeld -= WIDTH_MS;
+        if (!disposed) then();
+      });
+      return true;
     },
     settled(limit) {
       if (mux === null) return Promise.resolve();

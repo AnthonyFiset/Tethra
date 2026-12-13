@@ -607,6 +607,8 @@ pub struct KeptRowsDto {
     rows: u32,
     /// How many rows above the screen there are in the text.
     above: u32,
+    /// How many there are.
+    history: u32,
     /// There was nothing further up.
     whole: bool,
     full_screen: bool,
@@ -648,6 +650,7 @@ pub async fn mux_kept_rows(
         cols: kept.cols,
         rows: kept.rows,
         above: kept.above,
+        history: kept.history,
         whole: kept.whole,
         full_screen: kept.full_screen,
         text: kept.text,

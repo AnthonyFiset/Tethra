@@ -34,6 +34,9 @@ export interface Shown {
   /** Rows that something other than their text is tied to, such as the start
    * of a command. */
   tied?: ReadonlySet<number>;
+  /** Row `row` of the terminal came no earlier than row `place` of what was
+   * kept: what is further up there is none of the rows from it on. */
+  since?: { row: number; place: number };
 }
 
 export interface Kept {
@@ -207,6 +210,15 @@ export function planFill(shown: Shown, kept: Kept): Plan {
   };
   const room = (gap: number): number => (gaps[gap].cut ? 0 : needed(gap));
 
+  /** No row of the terminal can stand further up than this. */
+  const earliest = (row: number): number => {
+    const { since } = shown;
+    return since && row >= since.row ? since.place + row - since.row : -1;
+  };
+
+  /** Whether what was kept goes as far up as this row. */
+  const isBelow = (row: number): boolean => shown.since !== undefined && row >= shown.since.row;
+
   // The lowest place of every piece, from the last one up. That one ends where
   // what is kept ends.
   const low = new Array<number | null>(count + 1).fill(null);
@@ -214,7 +226,7 @@ export function planFill(shown: Shown, kept: Kept): Plan {
   if (below >= 0 && stands(count, below)) low[count] = below;
   else below = h.length - screen;
   for (let i = count - 1; i > 0; i--) {
-    for (let at = below - room(i) - length(i); at >= 0; at--) {
+    for (let at = below - room(i) - length(i); at >= Math.max(0, earliest(pieces[i].from)); at--) {
       if (!stands(i, at)) continue;
       low[i] = below = at;
       break;
@@ -225,9 +237,10 @@ export function planFill(shown: Shown, kept: Kept): Plan {
     const { from, to } = pieces[i];
     const fits = (place: number): boolean => {
       if (i > 0 && place >= to - from) return false;
+      if (place <= earliest(to - 1)) return false;
       return place <= below - room(i) && begins(i, place);
     };
-    return placeOfFirst(x.subarray(from, to), h, kept.whole, fits, starts);
+    return placeOfFirst(x.subarray(from, to), h, kept.whole || isBelow(from), fits, starts);
   };
   /** The piece at the top, or the one that what was kept begins in. */
   let first = low.findIndex((at) => at !== null) - 1;
@@ -251,9 +264,9 @@ export function planFill(shown: Shown, kept: Kept): Plan {
     const last = low[i];
     if (last === null) continue;
     // It could be further up than what was kept goes.
-    if (!anchored && !proves(x.subarray(pieces[i].from, pieces[i].to))) continue;
+    if (!anchored && !isBelow(pieces[i].from) && !proves(x.subarray(pieces[i].from, pieces[i].to))) continue;
     anchored = true;
-    for (let at = above + free; at <= last; at++) {
+    for (let at = Math.max(above + free, earliest(pieces[i].from)); at <= last; at++) {
       if (!stands(i, at)) continue;
       high[i] = at;
       above = at + length(i);

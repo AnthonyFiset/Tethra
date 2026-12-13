@@ -212,6 +212,8 @@ pub struct KeptRows {
     pub rows: u32,
     /// How many rows above the screen are in the text.
     pub above: u32,
+    /// How many there are.
+    pub history: u32,
     /// There was nothing further up.
     pub whole: bool,
     /// The screen is that of a full-screen program, and what is above it is not
@@ -254,6 +256,7 @@ pub fn parse_kept_rows(answer: &[u8], asked: u32) -> Option<KeptRows> {
         cols,
         rows,
         above: history.min(asked),
+        history,
         // tmux drops a tenth of what it keeps when that has reached the limit.
         whole: history <= asked && history < limit - limit / 8,
         full_screen: alternate != 0,

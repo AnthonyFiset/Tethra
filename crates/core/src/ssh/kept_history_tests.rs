@@ -265,6 +265,7 @@ fn the_newest_rows_come_with_the_screen_and_what_is_known_of_them() {
             cols: 80,
             rows: 2,
             above: 3,
+            history: 3,
             whole: true,
             full_screen: false,
             text: "one\r\n\x1b[0;31mtwo\x1b[0m\r\n\r\n$ \r\n".to_owned(),
