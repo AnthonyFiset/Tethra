@@ -16,7 +16,7 @@ import {
   type TermCorePref,
 } from "../features";
 import { createInputLane } from "../inputLane";
-import { getNotices } from "../notices";
+import { getNotices, setNoticesName, setNoticesShown } from "../notices";
 import { applyPromptEvent } from "../promptState";
 import { createTerminal, disposeTerminal } from "../registry";
 
@@ -129,6 +129,19 @@ test("what a program copies is placed on the clipboard, and the user is told", a
     ["osc52-write", "success", "A program copied 1 character to the clipboard"],
   ]);
   assert.deepEqual(sent, []);
+});
+
+test("a copy from a tab that is not in front is told in the one that is", async (t) => {
+  const behind = openSession(t);
+  const front = { sessionId: `${behind.sessionId}-front` };
+  createTerminal(front.sessionId, { onInput: () => undefined, onResize: () => undefined });
+  t.after(() => disposeTerminal(front.sessionId));
+  setNoticesName(behind.sessionId, "web-1");
+  setNoticesShown(front.sessionId, true);
+  t.after(() => setNoticesShown(front.sessionId, false));
+  await output(t, behind.terminal, `${ESC}]52;c;${b64("curl")}${BEL}`);
+  assert.deepEqual(clipboard.writes.slice(-1), ["curl"]);
+  assert.equal(shown(front.sessionId).at(-1)?.[2], "A program in web-1 copied 4 characters to the clipboard");
 });
 
 test("a copy is limited to 1 MiB: a larger one is refused and the user is told", async (t) => {

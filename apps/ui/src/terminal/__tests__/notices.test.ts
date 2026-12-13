@@ -11,6 +11,7 @@ import {
   installNotices,
   progressFraction,
   pushNotice,
+  setNoticesName,
   setNoticesShown,
   subscribeNotices,
   type Notice,
@@ -521,4 +522,41 @@ test("a row that has gone is drawn in its place while it fades, and new rows go 
     [4, "row 4", false],
   ]);
   assert.deepEqual(drawnNotices([], []), []);
+});
+
+test("what concerns every session is said in the one on screen, with the name of its own", (t) => {
+  const time = clock(t);
+  const front = open(t);
+  const behind = open(t, { shown: false });
+  setNoticesName(behind.sessionId, "web-\u202e1");
+  const copied = (n: number): Push => ({
+    key: "copied",
+    text: `A program copied ${n}`,
+    elsewhere: (name) => `A program in ${name} copied ${n}`,
+  });
+  behind.push(copied(1));
+  behind.push(copied(2));
+  behind.push({ key: "other", text: "only here" });
+  assert.deepEqual(front.texts(), [`A program in web-${DISPLAY_MARK}1 copied 2`]);
+  assert.deepEqual(behind.texts(), ["A program copied 2", "only here"]);
+  time.advance(4000);
+  assert.deepEqual(front.texts(), []);
+
+  front.push(copied(3));
+  assert.deepEqual(front.texts(), ["A program copied 3"], "its own is on screen: once is enough");
+  assert.deepEqual(behind.texts().length, 2);
+});
+
+test("with no session on screen it waits for the next one that is", (t) => {
+  clock(t);
+  const one = open(t, { shown: false });
+  const other = open(t, { shown: false });
+  const read: Push = { key: "read", text: "read", elsewhere: (name) => `read in ${name}` };
+  one.push(read);
+  other.push(read);
+  setNoticesShown(one.sessionId, true);
+  assert.deepEqual(one.texts(), ["read", "read in another tab"], "its own, and that of the one without a name");
+  setNoticesShown(one.sessionId, false);
+  setNoticesShown(other.sessionId, true);
+  assert.deepEqual(other.texts(), ["read"], "each is said once");
 });

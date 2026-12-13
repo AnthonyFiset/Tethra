@@ -7,7 +7,7 @@
  * program:
  *
  * - a copy is carried out unless the setting is "off", up to 1 MiB, and the
- *   user is told each time;
+ *   user is told each time, also while another tab is in front;
  * - a read is answered only under "readWrite". Otherwise nothing is sent
  *   back, not even an empty answer: the bytes of an answer would be typed
  *   into whatever is reading the terminal's input, which may be a shell;
@@ -41,10 +41,12 @@ export function installOsc52(ctx: FeatureContext): void {
   const copy = async (text: string): Promise<void> => {
     const written = await ctx.clipboard.writeText(text).catch(() => false);
     if (written) {
+      const what = `copied ${countText(characterCount(text), "character")} to the clipboard`;
       ctx.notify({
         key: "osc52-write",
         tone: "success",
-        text: `A program copied ${countText(characterCount(text), "character")} to the clipboard`,
+        text: `A program ${what}`,
+        elsewhere: (name) => `A program in ${name} ${what}`,
       });
     } else {
       ctx.notify({
@@ -69,7 +71,12 @@ export function installOsc52(ctx: FeatureContext): void {
         text: "The clipboard is larger than 1 MB, so the program got an empty answer.",
       });
     } else {
-      ctx.notify({ key: "osc52-read", tone: "info", text: "A program read the clipboard" });
+      ctx.notify({
+        key: "osc52-read",
+        tone: "info",
+        text: "A program read the clipboard",
+        elsewhere: (name) => `A program in ${name} read the clipboard`,
+      });
     }
   };
 

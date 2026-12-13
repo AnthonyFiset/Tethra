@@ -6,6 +6,7 @@ import {
   getNotices,
   holdNotice,
   progressFraction,
+  setNoticesName,
   setNoticesShown,
   subscribeNotices,
   type DrawnNotice,
@@ -185,6 +186,8 @@ function NoticeRow({ notice, leaving }: DrawnNotice): React.JSX.Element {
 
 interface TerminalNoticesProps {
   sessionId: string;
+  /** What the user calls the session. */
+  label?: string;
   /** Whether the session's terminal is on screen. */
   visible: boolean;
   /** The find bar is open: the strip sits below it. */
@@ -198,10 +201,13 @@ interface TerminalNoticesProps {
  */
 export function TerminalNotices({
   sessionId,
+  label,
   visible,
   findOpen,
 }: TerminalNoticesProps): React.JSX.Element {
   const drawn = useDrawnNotices(sessionId);
+
+  useEffect(() => setNoticesName(sessionId, label ?? ""), [sessionId, label]);
 
   // Rows keep their time while nobody can see them.
   useEffect(() => {

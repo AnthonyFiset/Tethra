@@ -7,7 +7,8 @@
  * draws them and tells the store when a session's strip is on screen.
  *
  * A row's clock runs only while its session is shown and the pointer is not
- * over the row. A notice for a session that is not on screen waits there.
+ * over the row. A notice for a session that is not on screen waits there. One
+ * that concerns more than its session is shown in the one on screen as well.
  */
 
 import { displaySafe } from "./pure/displaySafe";
@@ -34,6 +35,11 @@ export interface NoticeInput {
    * with the same key replaces it or it is dismissed.
    */
   progress?: { done: number; total: number };
+  /**
+   * The text for another session, given the name of this one: something that
+   * the user has to know wherever they are, as with a changed clipboard.
+   */
+  elsewhere?: (name: string) => string;
 }
 
 /** A notice as the strip shows it. The object never changes. */
@@ -84,6 +90,10 @@ const NONE: readonly Notice[] = Object.freeze([]);
 const sessions = new Map<string, SessionRows>();
 /** Sessions whose strip is on screen. */
 const onScreen = new Set<string>();
+/** What the user calls each session. */
+const names = new Map<string, string>();
+/** For the next strip on screen, by session and key: there was none. */
+const unseen = new Map<string, NoticeInput>();
 const listeners = new Set<() => void>();
 let nextId = 0;
 
@@ -154,10 +164,32 @@ export function installNotices(ctx: {
   if (previous) removeAll(previous);
   ctx.onDispose({
     dispose: () => {
-      if (sessions.get(sessionId) === session) sessions.delete(sessionId);
+      if (sessions.get(sessionId) === session) {
+        sessions.delete(sessionId);
+        names.delete(sessionId);
+      }
       removeAll(session);
     },
   });
+}
+
+/** Say what the user calls a session. */
+export function setNoticesName(sessionId: string, name: string): void {
+  names.set(sessionId, name);
+}
+
+/** Show a notice of a session that is not on screen in the one that is. */
+function showElsewhere({ elsewhere, ...input }: NoticeInput): void {
+  const { sessionId, key } = input;
+  if (!elsewhere || onScreen.has(sessionId)) return;
+  const there = {
+    ...input,
+    key: `${key} ${sessionId}`,
+    text: elsewhere(names.get(sessionId) || "another tab"),
+  };
+  const front = [...onScreen].at(-1);
+  if (front !== undefined) pushNotice({ ...there, sessionId: front });
+  else unseen.set(there.key, there);
 }
 
 /**
@@ -226,6 +258,7 @@ export function pushNotice(input: NoticeInput): void {
   row.remainingMs = ttlMs;
   startClock(sessionId, session, row);
   changed(session);
+  showElsewhere(input);
 }
 
 /** Take a row away now. */
@@ -262,6 +295,12 @@ export function setNoticesShown(sessionId: string, shown: boolean): void {
   else onScreen.delete(sessionId);
   const session = sessions.get(sessionId);
   if (!session) return;
+  if (shown) {
+    const waiting = [...unseen.values()];
+    unseen.clear();
+    // Its own are in its strip already.
+    for (const notice of waiting) if (notice.sessionId !== sessionId) pushNotice({ ...notice, sessionId });
+  }
   for (const row of session.rows) {
     if (shown) {
       startClock(sessionId, session, row);
