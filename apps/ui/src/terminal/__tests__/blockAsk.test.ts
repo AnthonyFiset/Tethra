@@ -129,7 +129,7 @@ test("the prompt a tab finds gives the box its line and the first command its he
   assert.deepEqual(replacedRows(replay.sessionId), [["live", 3, 3]], "the mark has the key; only the row it is on is known");
 
   await replay.feed(` of it\r\n${ran("echo half of it")}half of it\r\n${ended}`);
-  assert.deepEqual(replacedRows(replay.sessionId), [["header", 3, 3], ["live", 6, 6]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 3, 3], ["live", 5, 6]]);
   assert.deepEqual(outputs(replay.sessionId), ["half of it"]);
 });
 
@@ -239,5 +239,5 @@ test("a prompt that came while the tab was away is asked for once the command be
   await replay.feed(`\r\x1b[J$ ${mark("B")}`);
   await replay.feed(`ls\r\n${ran("ls")}a\r\n${ended}`);
   assert.deepEqual(outputs(replay.sessionId), ["", "a"]);
-  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 1, 1], ["live", 4, 4]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 0, 0], ["header", 1, 1], ["live", 3, 4]]);
 });

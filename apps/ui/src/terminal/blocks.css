@@ -14,6 +14,8 @@
  *   --block-rows                       rows a command has in its header
  *   --block-after                      characters to the right of the toolbar
  *   --block-line-top                   from a block's box up to its first pixel
+ *   --block-down                       how far down the rows are moved, to stand
+ *                                      next to the prompt box
  *
  * Columns counted in --block-meta-ch have the numbers blockModel.ts works with.
  */
@@ -21,6 +23,48 @@
 .tethra-block-overlay-root {
   z-index: 2;
   pointer-events: none;
+  /* It moves with the rows, and what is moved out of the terminal does not show
+     over the prompt box. Only the banner may reach into that. */
+  transform: translateY(var(--block-down, 0));
+  clip-path: inset(
+    calc(-1 * var(--block-down, 0px)) 0 calc(var(--block-down, 0px) - var(--block-foot, 0px)) 0
+  );
+}
+
+.tethra-block-overlay-root[data-banner] {
+  --block-foot: 44px;
+}
+
+/* The part of the window above the rows. It takes the pointer, which would
+   otherwise be at the first row for as long as it is over it. */
+.tethra-rows-empty {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  pointer-events: auto;
+}
+
+/*
+ * The ground of the rows of a failed command: under the text, so that no letter
+ * changes its colour. The theme makes it so that every one of them keeps the
+ * contrast it has.
+ */
+.tethra-block-ground {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.tethra-block-ground .tethra-block-failed {
+  position: absolute;
+  right: 0;
+  left: 0;
+  background: var(--term-block-fail-bg);
+}
+
+.tethra-block-overlay-root .tethra-block-item.is-tinted {
+  --block-ground: var(--term-block-fail-bg);
 }
 
 /* One for each block on screen: a box without height on the row of its command.
@@ -62,7 +106,7 @@
   left: 0;
   box-sizing: border-box;
   width: 100%;
-  background: var(--term-bg);
+  background: var(--block-ground, var(--term-bg));
   pointer-events: none;
   z-index: 1;
 }
@@ -148,7 +192,7 @@
   line-height: var(--block-row-h);
   color: var(--term-fg-muted);
   /* Opaque: what is typed on the rows below must not show through. */
-  background: var(--term-bg);
+  background: var(--block-ground, var(--term-bg));
   pointer-events: none;
 }
 
@@ -306,6 +350,15 @@
   background: var(--term-danger);
 }
 
+/* The user stopped it: no failure, and no mark of one. */
+.tethra-block-overlay-root [data-state="stopped"] .tethra-block-status-tag {
+  color: inherit;
+}
+
+.tethra-block-overlay-root [data-state="stopped"] .tethra-block-status-tag::before {
+  background: currentColor;
+}
+
 /*
  * The header of a long command at the top of the screen, while the rows it was
  * typed on are above it: the first row, and the padding over it. All of it
@@ -372,7 +425,7 @@
   gap: 2px;
   height: var(--block-row-h);
   padding: 0 1px;
-  background: var(--block-tools-bg, var(--term-bg));
+  background: var(--block-tools-bg, var(--block-ground, var(--term-bg)));
   pointer-events: auto;
   z-index: 4;
 }
@@ -384,7 +437,11 @@
   position: absolute;
   inset: 0 100% 0 auto;
   width: calc(2 * var(--block-cell-w));
-  background: linear-gradient(to right, transparent, var(--block-tools-bg, var(--term-bg)));
+  background: linear-gradient(
+    to right,
+    transparent,
+    var(--block-tools-bg, var(--block-ground, var(--term-bg)))
+  );
   pointer-events: none;
 }
 
@@ -427,6 +484,7 @@
   cursor: default;
 }
 
+.tethra-to-end .tethra-block-icon,
 .tethra-block-overlay-root .tethra-block-icon {
   display: block;
   width: 14px;
@@ -592,6 +650,51 @@
   cursor: pointer;
   color: var(--term-bg);
   background: var(--term-warning);
+}
+
+/*
+ * The way back to the last row. It stands at the right, where a row seldom has
+ * text, beside the scrollbar and clear of the prompt box.
+ */
+.tethra-to-end {
+  position: absolute;
+  right: 20px;
+  bottom: 10px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  max-width: calc(100% - 40px);
+  padding: 0 8px;
+  border: 1px solid var(--term-line-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--term-fg-muted);
+  background: var(--term-surface);
+}
+
+.tethra-to-end:hover {
+  color: var(--term-fg);
+  background: var(--term-surface-hover);
+}
+
+.tethra-to-end:focus-visible {
+  outline: 2px solid var(--term-focus-ring);
+  outline-offset: 1px;
+}
+
+.tethra-to-end .tethra-block-icon {
+  flex: none;
+}
+
+.tethra-to-end span:empty {
+  display: none;
 }
 
 /* More contrast: what is said beside a command in the colour of the command, and

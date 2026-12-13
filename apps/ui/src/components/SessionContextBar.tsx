@@ -13,6 +13,8 @@ interface SessionContextBarProps {
   /** The session's working directory as it is shown, `~` for the home directory. */
   cwd?: string;
   gitBranch?: string;
+  /** What the shell's prompt says beside the directory and the branch. */
+  promptSays?: string;
   /** Name of the host the session runs on. */
   hostLabel?: string;
   /** State of the link to the host. A status dot is drawn only when it is passed. */
@@ -28,6 +30,7 @@ const BRANCH_MAX = 256;
 /** A branch name longer than this is cut in the middle. */
 const BRANCH_SHOWN = 32;
 const HOST_MAX = 64;
+const SAYS_MAX = 256;
 /** Characters of path shown before the row has been measured. */
 const PATH_BUDGET = 64;
 
@@ -44,11 +47,14 @@ const CONNECTION_LABEL: Record<PanelConnection, string> = {
  *
  * The directory and the branch are chosen by programs running in the session,
  * so both are shown through `displaySafe`. The directory is shortened from the
- * left to the room the row has, so its last segments stay readable.
+ * left to the room the row has, so its last segments stay readable. What else
+ * the shell's prompt says stands behind them, in the words of the prompt: the
+ * terminal does not show a prompt whose line is in the box.
  */
 export function SessionContextBar({
   cwd,
   gitBranch,
+  promptSays,
   hostLabel,
   connection,
   meta,
@@ -64,6 +70,7 @@ export function SessionContextBar({
   const shownPath = path ? shortenPath(path, budget) : "";
   const branch = gitBranch ? displaySafe(gitBranch, BRANCH_MAX) : "";
   const shownBranch = middleTruncate(branch, BRANCH_SHOWN);
+  const says = promptSays ? displaySafe(promptSays, SAYS_MAX) : "";
   const host = hostLabel ? displaySafe(hostLabel, HOST_MAX) : "";
 
   /** How many characters of path fit beside the branch. */
@@ -90,7 +97,7 @@ export function SessionContextBar({
 
   useLayoutEffect(() => {
     measure();
-  }, [measure, wholePath, shownBranch]);
+  }, [measure, wholePath, shownBranch, says]);
 
   useLayoutEffect(() => {
     const where = whereRef.current;
@@ -135,6 +142,11 @@ export function SessionContextBar({
           >
             <GitBranch size={12} strokeWidth={2} aria-hidden="true" />
             <span className="tin-chip-text">{shownBranch}</span>
+          </span>
+        ) : null}
+        {says ? (
+          <span className="tin-chip tin-says" title={says}>
+            <span className="tin-chip-text">{says}</span>
           </span>
         ) : null}
       </span>

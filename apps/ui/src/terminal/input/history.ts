@@ -26,7 +26,7 @@ const MAX_PAST_LENGTH = 20_000;
 export interface PastCommand {
   text: string;
   /** "unknown": the shell did not say. */
-  status: "ok" | "failed" | "unknown";
+  status: "ok" | "failed" | "stopped" | "unknown";
   exitCode: number | null;
   /** When it was run, in ms since the epoch. Null when that is not known. */
   at: number | null;
@@ -133,7 +133,7 @@ function isPast({ commandText, incomplete }: EndedBlock): boolean {
 function pastOf({ commandText, status, exitCode, meta }: EndedBlock): PastCommand {
   return {
     text: withoutBlanks(commandText),
-    status: status === "ok" || status === "failed" ? status : "unknown",
+    status: status === "ok" || status === "failed" || status === "stopped" ? status : "unknown",
     exitCode,
     at: meta.startedAt ?? meta.endedAt ?? null,
   };

@@ -1303,7 +1303,8 @@ function Workspace({
         }
         if (event.phase === "commandEnd" && typeof exitCode === "number") {
           applyPtyAttention(sessionId, {
-            state: exitCode === 0 ? "done" : "failed",
+            // Who stops a command with Ctrl+C knows that it has ended.
+            state: exitCode === 0 || exitCode === 130 ? "done" : "failed",
             message: undefined,
           }, "exit");
         } else if (

@@ -7,7 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Check, CircleDashed, Lock, Search, X } from "lucide-react";
+import { Check, CircleDashed, CircleStop, Lock, Search, X } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
 import { completeLine, readClipboardText, writeClipboardText } from "../lib/ipc";
 import { adjustFontSize, getPref, usePref } from "../lib/prefs";
@@ -29,7 +29,8 @@ import {
   getTerminalInstance,
   pasteTerminalText,
 } from "../terminal/registry";
-import { scheduleBlockOverlaySync } from "../terminal/blockOverlay";
+import { placeTerminalRows, scheduleBlockOverlaySync } from "../terminal/blockOverlay";
+import { usePromptSays } from "../terminal/usePromptSays";
 import { CaretLayer } from "../terminal/input/caretLayer";
 import {
   acceptEditorKey,
@@ -255,6 +256,7 @@ export function PromptPanel({
   const handedRef = useRef(new Handed());
   const menuId = useId();
   const areaRef = useRef<HTMLTextAreaElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   /** The text field. It alone writes the field's text: see EditorSurface. */
@@ -648,6 +650,7 @@ export function PromptPanel({
 
   /** The colours of the parts of the line, from the terminal's theme. */
   const palette = useSyncExternalStore(onPaletteChange, currentPalette);
+  const says = usePromptSays(sessionId, { cwd, branch: gitBranch, host: hostLabel });
   const syntax = useMemo(() => syntaxColours(palette), [palette]);
 
   /** The editor's textarea has the keyboard: the rail shows it. */
@@ -724,6 +727,22 @@ export function PromptPanel({
     sized.observe(layer);
     return () => sized.disconnect();
   }, []);
+
+  // What the body of the box covers of the terminal when it has grown: the
+  // rows stand above it, not under it.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const panel = body?.parentElement;
+    if (!body || !panel) return;
+    const tell = () => placeTerminalRows(sessionId, Math.max(0, body.offsetHeight - panel.offsetHeight));
+    tell();
+    const sized = new ResizeObserver(tell);
+    sized.observe(body);
+    return () => {
+      sized.disconnect();
+      placeTerminalRows(sessionId, 0);
+    };
+  }, [sessionId]);
 
   // Keep the line synced to shell output and cursor motion.
   useEffect(() => {
@@ -1116,10 +1135,11 @@ export function PromptPanel({
         } as React.CSSProperties
       }
     >
-      <div className="tin-body">
+      <div ref={bodyRef} className="tin-body">
         <SessionContextBar
           cwd={cwd}
           gitBranch={gitBranch}
+          promptSays={says}
           hostLabel={hostLabel}
           connection={connection}
           meta={meta}
@@ -1316,7 +1336,7 @@ function drawnChoice(choice: ChoiceRow, index: number): MenuRow {
   };
 }
 
-const STATUS_SIGNS = { ok: Check, failed: X, unknown: CircleDashed } as const;
+const STATUS_SIGNS = { ok: Check, failed: X, stopped: CircleStop, unknown: CircleDashed } as const;
 
 /** A command of the list: how it ended, what it was, and when. */
 function drawnPast({ command, text, spans, more, exit, age, spoken }: PastRow): MenuRow {

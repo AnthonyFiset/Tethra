@@ -237,6 +237,12 @@
     background-color: var(--term-bg, #0d0d0d) !important;
   }
 
+  /* The viewport behind it has the background. What marks the rows of a failed
+     command stands between the two (terminal/blocks.css). */
+  [data-terminal-surface] .xterm .xterm-scrollable-element {
+    background-color: transparent !important;
+  }
+
   /* xterm 6 draws its own overlay scrollbar (VS Code's scrollable element),
      so the ::-webkit-scrollbar rules below never reach it: a 14px slab
      painted over the terminal's last columns. Narrow it to the app thumb. */

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { readClipboardText } from "../lib/ipc";
 import { cn } from "../lib/cn";
 import {
@@ -18,9 +18,12 @@ import {
   syncNativeMetalFrame,
 } from "./nativeMetal";
 import {
+  placeTerminalRows,
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
+  syncBlockOverlayNow,
 } from "./blockOverlay";
+import { drawRowsNow } from "./rowsStage";
 import { DropHint } from "./DropHint";
 import { installFileDrop } from "./fileDrop";
 import { LinkConfirmDialog } from "./LinkConfirmDialog";
@@ -80,7 +83,7 @@ interface MenuState {
 
 /** Whether a mouse event landed on the terminal's own text area. */
 function onTerminalText(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest(".xterm") !== null;
+  return target instanceof Element && target.closest(".xterm, .tethra-rows-empty") !== null;
 }
 
 /**
@@ -211,11 +214,16 @@ export function TerminalView({
     let fitRaf: number | undefined;
     const observer = new ResizeObserver(() => {
       if (!visibleRef.current) return;
+      // In the frame that is about to be drawn. The terminal gets its rows in
+      // the next one, and the two have to look the same.
+      placeTerminalRows(sessionId);
       if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
       fitRaf = window.requestAnimationFrame(() => {
         fitRaf = undefined;
         fitTerminal(sessionId);
-        scheduleBlockOverlaySync(sessionId);
+        const terminal = getTerminalInstance(sessionId);
+        if (terminal) drawRowsNow(terminal);
+        syncBlockOverlayNow(sessionId);
       });
     });
     observer.observe(container);
@@ -231,6 +239,15 @@ export function TerminalView({
       setBlockOverlayHost(sessionId, null, null);
     };
   }, [sessionId]);
+
+  // xterm draws nothing while nobody sees it, and begins again a frame after it
+  // can be seen: that frame would have the rows of before, where they stood.
+  useLayoutEffect(() => {
+    const terminal = visible ? getTerminalInstance(sessionId) : undefined;
+    if (!terminal || isNativeMetalSession(sessionId)) return;
+    drawRowsNow(terminal, true);
+    syncBlockOverlayNow(sessionId);
+  }, [visible, sessionId]);
 
   // The pane may have gone, or changed again, before the page is laid out.
   // Then the frame asked for here must not come any more: a pane that has left

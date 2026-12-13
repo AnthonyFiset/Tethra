@@ -1,8 +1,9 @@
 import type { Terminal } from "@xterm/xterm";
 import { getPref, getTerminalBlocksUi, subscribePref } from "../lib/prefs";
-import { getBlockChromeView, sessionFullScreen } from "./blocks";
+import { getBlockChromeView, sessionFullScreen, startedSince } from "./blocks";
 import { createBlockLayer, type BlockLayer } from "./blockChrome";
 import { pressBlockKey, pressFocusedButton, type BlockKeyPlace } from "./blockKeys";
+import { createEndButton, type EndButton } from "./endButton";
 import { focusSessionInput, isUnclaimedKey } from "./input/focus";
 import "./blocks.css";
 
@@ -14,6 +15,7 @@ interface OverlayHost {
   root: HTMLElement;
   terminal: Terminal;
   layer: BlockLayer;
+  end: EndButton;
   disposables: { dispose(): void }[];
   /** The frame that was asked for and has not come yet. */
   frame: number | null;
@@ -70,6 +72,8 @@ function keyboardIn(
 }
 const ROOT = ".tethra-block-overlay-root";
 
+const onMac = (): boolean => /mac/i.test(navigator.platform || navigator.userAgent);
+
 function keyPlace(host: OverlayHost, at: BlockKeyPlace["at"]): BlockKeyPlace {
   const box = document.activeElement;
   const inBox = box instanceof HTMLTextAreaElement && box.selectionStart !== box.selectionEnd;
@@ -79,12 +83,12 @@ function keyPlace(host: OverlayHost, at: BlockKeyPlace["at"]): BlockKeyPlace {
     sessionId: host.sessionId,
     surface: host.layer,
     at,
-    mac: /mac/i.test(navigator.platform || navigator.userAgent),
+    mac: onMac(),
     selection: host.terminal.hasSelection() || inBox || onPage,
   };
 }
 
-subscribePref("blockStickyHeader", () => {
+subscribePref(["blockStickyHeader", "outputPlace"], () => {
   for (const host of hosts.values()) requestSync(host);
 });
 
@@ -118,6 +122,18 @@ export function setBlockOverlayHost(
       request: () => requestSync(host),
       sticky: () => getPref("blockStickyHeader"),
       leave: () => focusSessionInput(sessionId),
+      atBox: () => getTerminalBlocksUi() && getPref("outputPlace") === "box",
+    }),
+    end: createEndButton({
+      surface: root.parentElement ?? root,
+      terminal,
+      go() {
+        terminal.scrollToBottom();
+        focusSessionInput(sessionId);
+      },
+      newest: () => startedSince(sessionId).newest,
+      startedSince: (number) => startedSince(sessionId, number).commands,
+      mac: onMac(),
     }),
     disposables: [],
     frame: null,
@@ -129,10 +145,31 @@ export function setBlockOverlayHost(
     terminal.onRender(moved),
     terminal.onWriteParsed(changed),
     terminal.onResize(changed),
+    // The ground of a failed command goes while its text is selected.
+    terminal.onSelectionChange(moved),
     terminal.buffer.onBufferChange(changed),
   );
   hosts.set(sessionId, host);
   scheduleBlockOverlaySync(sessionId);
+}
+
+/**
+ * The window of the session's terminal, or the prompt box over its foot, has
+ * another height: the rows stand where they belong before the page is drawn.
+ * `covered`: pixels of the terminal that the box stands over.
+ */
+export function placeTerminalRows(sessionId: string, covered?: number): void {
+  hosts.get(sessionId)?.layer.place(covered);
+}
+
+/** Draws the overlay now, when the terminal has just drawn its rows. */
+export function syncBlockOverlayNow(sessionId: string): void {
+  const host = hosts.get(sessionId);
+  if (!host) return;
+  if (host.frame !== null) window.cancelAnimationFrame(host.frame);
+  host.frame = null;
+  host.layer.forget();
+  syncBlockOverlay(host);
 }
 
 /** The session's blocks, or what its terminal shows, may have changed: the
@@ -147,6 +184,7 @@ export function scheduleBlockOverlaySync(sessionId: string): void {
 function requestSync(host: OverlayHost): void {
   if (!getTerminalBlocksUi()) {
     host.layer.clear();
+    host.end.show(host.layer.endInView());
     return;
   }
   if (host.frame !== null) return;
@@ -159,6 +197,7 @@ function requestSync(host: OverlayHost): void {
 function syncBlockOverlay(host: OverlayHost): void {
   if (getTerminalBlocksUi()) host.layer.draw();
   else host.layer.clear();
+  host.end.show(host.layer.endInView());
 }
 
 export function disposeBlockOverlay(sessionId: string): void {
@@ -166,6 +205,7 @@ export function disposeBlockOverlay(sessionId: string): void {
   if (!host) return;
   if (host.frame !== null) window.cancelAnimationFrame(host.frame);
   for (const disposable of host.disposables) disposable.dispose();
+  host.end.dispose();
   host.layer.dispose();
   hosts.delete(sessionId);
   if (lastUsed === host) lastUsed = null;

@@ -1014,6 +1014,8 @@ export function statusText(block: BlockChromeEntry, now: number): string {
       return took
         ? `Failed with exit status ${block.exitCode} after ${took}`
         : `Failed with exit status ${block.exitCode}`;
+    case "stopped":
+      return took ? `Stopped with Ctrl+C after ${took}` : "Stopped with Ctrl+C";
     case "unknown":
       return "Ended. The shell did not report an exit status.";
     default:
@@ -1021,8 +1023,9 @@ export function statusText(block: BlockChromeEntry, now: number): string {
   }
 }
 
-/** The exit status of a failed command as short text. "" otherwise. */
+/** How a command ended that did not go well, as short text. "" otherwise. */
 export function exitTag(block: BlockChromeEntry): string {
+  if (block.status === "stopped") return "stopped";
   return block.status === "failed" ? `exit ${block.exitCode}` : "";
 }
 
@@ -1136,20 +1139,20 @@ export function headerText(
   rows: number,
   cols: number,
   now: number,
+  /** Where it ran is said right above, by the prompt itself. */
+  placeSaid = false,
 ): HeaderText {
-  const live = block.entry === "live";
-  // The live prompt shows the glyph alone: what is typed at it is in the
-  // prompt box, and showing it twice would read as an echo.
   const label =
-    live || block.commandText.trim() === ""
+    block.commandText.trim() === ""
       ? null
       : labelOf(block.commandText, block.incomplete, { rows, cols });
   let tone: HeaderText["tone"] = "none";
-  if (live || block.running) tone = "active";
+  if (block.running) tone = "active";
   else if (block.status === "ok" || block.status === "failed") tone = block.status;
 
   const all = headerMeta(block, now);
   const meta = { ...all };
+  if (placeSaid) meta.cwd = meta.branch = "";
   const lines = label ? [label.text, ...label.rest] : [];
   const width = cols - GLYPH_CELLS;
   const ownRow = rows > Math.max(1, rowsTaken(lines, width));
@@ -1295,6 +1298,7 @@ export function describeBlock(block: BlockChromeEntry, lines: number | null): st
     running: "running",
     ok: "finished",
     failed: `failed with exit status ${block.exitCode}`,
+    stopped: "stopped with Ctrl+C",
     unknown: "ended, exit status not known",
     none: "not run",
   };
@@ -1302,6 +1306,12 @@ export function describeBlock(block: BlockChromeEntry, lines: number | null): st
   if (block.entry === "command" && !block.running && lines !== null) {
     const count = lines === 1 ? "1 line of output" : `${lines.toLocaleString()} lines of output`;
     parts.push(lines === 0 ? "no output" : count);
+  }
+  if (block.entry === "command") {
+    const { shownCwd, cwd, gitBranch } = block.meta;
+    const where = displaySafe(headerPath(shownCwd ?? cwd), 80);
+    if (where !== "") parts.push(`in ${where}`);
+    if (gitBranch) parts.push(`branch ${displaySafe(gitBranch, 28)}`);
   }
   return parts.join(", ");
 }
@@ -1365,6 +1375,9 @@ export interface BlockTool {
  * The toolbar's buttons for a block, in their order. The menu has everything
  * they do and what is left out here. None for a block nothing can be done with.
  */
+const ofAgent = (context: BlockChromeSnapshot["context"]): boolean =>
+  Boolean(context.isAgentSession && context.onJumpToAgent);
+
 export function blockTools(
   block: BlockChromeEntry,
   context: BlockChromeSnapshot["context"],
@@ -1373,8 +1386,7 @@ export function blockTools(
   for (const { id, label, blocked } of blockActions(block).items) {
     if (id !== "copyBlock") tools.push({ id, label, blocked });
   }
-  const ofSession = Boolean(context.isAgentSession && context.onJumpToAgent);
-  if (tools.length === 0 && !ofSession) return [];
+  if (tools.length === 0 && !ofAgent(context)) return [];
   return [...tools, { id: "more", label: "More", blocked: null }];
 }
 
@@ -1426,9 +1438,10 @@ export interface BlockChrome {
   start: number;
   /**
    * Rows replaced by one opaque element. "header": a command's header.
-   * "blank": a prompt that was left empty. "live": the prompt being typed at.
-   * It is the line the command was typed on; the rows a prompt has above that
-   * one stay as the shell drew them.
+   * "blank": a prompt that was left empty. Both are the line the command was
+   * typed on; the rows a prompt has above that one stay as the shell drew them.
+   * "live": the prompt being typed at, all of its rows. The box shows what is
+   * typed at it and where it is, and nothing of it is said twice.
    */
   cover: { kind: "header" | "blank" | "live"; firstRow: number; lastRow: number } | null;
   /** Rows the status rail in the gutter runs along. It hides no cell. */
@@ -1509,15 +1522,14 @@ function planBlock(
     if (!block.regionLogical) return null;
     const promptEnd = verifyRegion(view.grid, first, block.regionLogical, true);
     if (promptEnd === null || view.cursorRow < promptEnd) return null;
-    const typed = typedLineRow(view.grid, first, block.regionLogical, block.headLines);
-    if (view.cursorRow < view.viewportStart || view.cursorRow - typed >= screenRows) return null;
+    if (view.cursorRow < view.viewportStart || view.cursorRow - first >= screenRows) return null;
     // Between the prompt and the cursor there is nothing but the typed line.
     for (let row = promptEnd + 1; row <= view.cursorRow; row++) {
       if (!lineContinues(view.grid, row)) return null;
     }
     return {
       ...place(promptEnd),
-      cover: { kind: "live", firstRow: typed, lastRow: view.cursorRow },
+      cover: { kind: "live", firstRow: first, lastRow: view.cursorRow },
       rail: null,
     };
   }
@@ -1568,6 +1580,42 @@ function planBlock(
 }
 
 /**
+ * The first row of the prompt that waits while the prompt box has the shell's
+ * line, or null: the terminal shows nothing from there on. Prompts right above
+ * it that were left empty say nothing either and count with it.
+ */
+export function waitingFrom(view: ChromeView, snapshot: BlockChromeSnapshot): number | null {
+  const { blocks } = snapshot;
+  const live = blocks[blocks.length - 1];
+  if (live?.entry !== "live") return null;
+  // Asked of the screen the shell draws on, wherever the reader has scrolled to.
+  const rows = view.viewportEnd - view.viewportStart;
+  const screen = { ...view, viewportStart: view.screenStart, viewportEnd: view.screenStart + rows };
+  if (view.screenApp || !planBlock(screen, snapshot, live, Number.POSITIVE_INFINITY)) return null;
+  let from = live.promptLine;
+  for (let i = blocks.length - 2; i >= 0; i--) {
+    const block = blocks[i];
+    if (block.entry !== "promptOnly" || block.commandText !== "" || block.promptLine < 0) break;
+    const plan = planBlock(screen, snapshot, block, from);
+    if (plan?.cover?.kind !== "blank") break;
+    const { firstRow, lastRow } = plan.cover;
+    const quiet = (top: number, end: number): boolean => {
+      for (let row = top; row < end; row++) if (!view.grid.isEmpty(row)) return false;
+      return true;
+    };
+    if (!quiet(lastRow + 1, from)) break;
+    // The rows above its line that say something stay, and it ends with them.
+    const all = quiet(block.promptLine, firstRow);
+    from = all ? block.promptLine : firstRow;
+    if (!all) break;
+  }
+  return from;
+}
+
+/** The status of a command that Ctrl+C ended: 128 and the number of the signal. */
+export const STOPPED = 130;
+
+/**
  * What is drawn for one block. Rows are counted from the top of the screen.
  */
 export interface BlockDrawing {
@@ -1590,6 +1638,9 @@ export interface BlockDrawing {
    * the first row where its rows stay. What is said about it stands there. The
    * last row of the screen while that one is below it. */
   row: number;
+  /** Its prompt has rows of its own above the typed line. They say where it
+   * ran, so its header does not. */
+  ownPlace: boolean;
   /** Whether rows of it are above the screen, and below it. */
   cut: { above: boolean; below: boolean };
   /** What stands in place of its typed line, from `row` on. */
@@ -1643,11 +1694,12 @@ export function drawingsOf(
   snapshot: BlockChromeSnapshot,
   cellWidth: number,
   sticky = false,
+  plans: readonly BlockChrome[] = planChrome(view, snapshot),
 ): BlockDrawing[] {
   const blocks = new Map(snapshot.blocks.map((block) => [block.id, block]));
   const onScreen = (row: number): number => Math.min(row, view.viewportEnd) - view.viewportStart;
   const drawings: BlockDrawing[] = [];
-  for (const item of planChrome(view, snapshot)) {
+  for (const item of plans) {
     const block = blocks.get(item.blockId);
     if (!block) continue;
     const { cover, rail } = item;
@@ -1686,10 +1738,15 @@ export function drawingsOf(
       bottom: lastRow + 1,
       // The first row of the screen has nothing above it. A prompt that nothing
       // was run at has a line only where there is something of it to be seen.
-      divided: Math.floor(top) > 0 && (block.entry !== "promptOnly" || textRow > seen),
+      // The prompt that waits under the box has none: nothing of it shows.
+      divided:
+        Math.floor(top) > 0 &&
+        cover?.kind !== "live" &&
+        (block.entry !== "promptOnly" || textRow > seen),
       firstRow,
       lastRow,
       row,
+      ownPlace: cover?.kind === "header" && textRow > seen,
       cut: { above: item.firstRow < view.viewportStart, below: block.endLine > view.viewportEnd },
       cover: begins && coverRow >= 0 ? { kind: cover.kind, lastRow: coverRow } : null,
       sticky: stays,
@@ -1792,7 +1849,7 @@ export function toolsPlace(
   size = 11,
 ): ToolsPlace | null {
   const on = (drawing: BlockDrawing | undefined, resting: boolean): ToolsPlace | null => {
-    if (!drawing || drawing.cover?.kind === "blank") return null;
+    if (!drawing || drawing.cover?.kind === "blank" || drawing.block.entry === "live") return null;
     const tools = blockTools(drawing.block, context);
     if (tools.length === 0) return null;
     // Where the rows stay the buttons stand on a blank end of the first one,
@@ -1807,7 +1864,10 @@ export function toolsPlace(
     const place = on(byId(id), false);
     if (place) return place;
   }
-  return on(drawings.find((drawing) => drawing.block.entry === "live"), true);
+  // Nobody is at a block. In an agent's session the way back to the agent is
+  // there all the same, on the newest command.
+  if (!ofAgent(context)) return null;
+  return on(drawings.filter(({ block }) => block.entry === "command").pop(), true);
 }
 
 /**

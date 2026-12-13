@@ -72,11 +72,12 @@ export function rowOf(command: PastCommand, line: string, now: number): PastRow 
   const { text, moreLines } = labelOf(command.text);
   const { status, exitCode, at } = command;
   const more = moreLines > 0 ? `${moreLines} more ${moreLines === 1 ? "line" : "lines"}` : "";
-  const exit = status === "failed" ? `exit ${exitCode}` : "";
+  const exit = status === "failed" ? `exit ${exitCode}` : status === "stopped" ? "stopped" : "";
   const age = at === null ? "" : ageOf(now - at);
   const ended = {
     ok: "succeeded",
     failed: `failed with exit status ${exitCode}`,
+    stopped: "stopped with Ctrl+C",
     unknown: "ended, exit status not known",
   }[status];
   return {

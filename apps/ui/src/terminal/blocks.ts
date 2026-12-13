@@ -26,6 +26,7 @@ import {
 } from "./blockChoice";
 import {
   PROMPT_MAX_ROWS,
+  STOPPED,
   holdsControls,
   beforeRightPrompt,
   chromeViewOf,
@@ -356,9 +357,9 @@ export type BlockChromeEntry = {
   entry: "command" | "promptOnly" | "live";
   /**
    * How it ended. "unknown": it ended and the shell did not say how.
-   * "none": nothing ran.
+   * "stopped": the user ended it with Ctrl+C. "none": nothing ran.
    */
-  status: "running" | "ok" | "failed" | "unknown" | "none";
+  status: "running" | "ok" | "failed" | "stopped" | "unknown" | "none";
   /** The live prompt: nothing has started running yet. */
   composing?: boolean;
   running: boolean;
@@ -1540,6 +1541,56 @@ export function subscribeBlockChanges(
   };
 }
 
+/**
+ * The text of the prompt that waits, row by row, with the right prompt last.
+ * Null while there is none that the prompt box stands for: a command runs, or
+ * the shell did not say where its prompt ends.
+ */
+export function readWaitingPrompt(sessionId: string): string[] | null {
+  const tracker = trackers.get(sessionId);
+  const terminal = getTerminalInstance(sessionId);
+  const live = tracker?.live;
+  if (!tracker || !terminal || !live?.verified || live.block || !live.promptText) return null;
+  const first = lineOf(live.a);
+  const origin = mirrorOrigin(tracker, live);
+  if (first === null || origin === null || first > origin.row) return null;
+  const grid = gridOf(terminal);
+  if (verifyRegion(grid, first, live.promptText, true) === null) return null;
+  const from = rowOfLine(grid, first, linesSaidBefore(tracker, live));
+  const lines: string[] = [];
+  for (let row = from; row <= origin.row; row++) {
+    const text = grid.rowText(row, 0, false, row === origin.row ? origin.col : undefined);
+    if (row > from && grid.isWrapped(row)) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  // What the shell draws at the right stays while a line is typed.
+  const { right } = tracker;
+  if (right && beforeRightPrompt(grid, origin.row, origin.col, right) !== undefined) {
+    lines.push(right.text);
+  }
+  return lines;
+}
+
+/** How many commands were started after the block with that number, and the
+ * number of the newest block. */
+export function startedSince(sessionId: string, number = 0): { commands: number; newest: number } {
+  const tracker = trackers.get(sessionId);
+  let commands = 0;
+  let newest = 0;
+  const look = (block: Block | null | undefined): boolean => {
+    if (!block) return true;
+    const own = blockNumber(block.id);
+    newest = Math.max(newest, own);
+    if (own <= number) return false;
+    if (block.kind === "command") commands += 1;
+    return true;
+  };
+  look(tracker?.live?.block);
+  const blocks = tracker?.blocks ?? [];
+  for (let i = blocks.length - 1; i >= 0 && look(blocks[i]); i--);
+  return { commands, newest };
+}
+
 export function setBlockRerunHandler(
   sessionId: string,
   onRerun: ((command: string) => void) | undefined,
@@ -2284,7 +2335,8 @@ function entryOf(
     // keep it out of every drawing and row comparison.
     promptLine = commandLine = endLine = -100000 - gone.count++;
   }
-  const failed = block.exitCode !== null && block.exitCode !== 0;
+  const stopped = block.exitCode === STOPPED;
+  const failed = block.exitCode !== null && block.exitCode !== 0 && !stopped;
   return {
     id: block.id,
     kind: block.running ? "active" : failed ? "failed" : "ok",
@@ -2295,9 +2347,11 @@ function entryOf(
         ? "none"
         : block.exitCode === null
           ? "unknown"
-          : failed
-            ? "failed"
-            : "ok",
+          : stopped
+            ? "stopped"
+            : failed
+              ? "failed"
+              : "ok",
     running: block.running,
     verified: block.verified,
     promptLine,
@@ -2407,12 +2461,14 @@ function snapshotOf(
   const blocks = pick(tracker, entry, terminal);
   if (live?.block) {
     blocks.push(entry(live.block, tracker.blocks.length));
-  } else if (live && cursorRow !== undefined) {
+  } else if (terminal && live && cursorRow !== undefined) {
     const a = lineOf(live.a);
     // Where the shell marked the start of its prompt the live entry starts
     // there. An old hook marks before the prompt is drawn, so its entry
     // follows the cursor row, as it always did.
-    const first = live.verified && a !== null && a <= cursorRow ? a : cursorRow;
+    const marked = live.verified && a !== null && a <= cursorRow;
+    const said = marked ? linesSaidBefore(tracker, live) : 0;
+    const first = marked ? rowOfLine(gridOf(terminal), a, said) : cursorRow;
     blocks.push({
       id: "active",
       kind: "active",
@@ -2437,8 +2493,8 @@ function snapshotOf(
         live.promptText !== null &&
         live.verified &&
         mirrorOrigin(tracker, live) !== null,
-      regionLogical: live.verified ? live.promptText : null,
-      headLines: (live.promptText?.length ?? 1) - 1,
+      regionLogical: live.verified ? live.promptText?.slice(said) ?? null : null,
+      headLines: (live.promptText?.length ?? 1) - 1 - said,
       startGone: false,
       rerunBlocked: "Nothing ran here.",
       output: "none",
@@ -2786,6 +2842,30 @@ function promptHeight(
   const { shell: seen, counts } = tracker.promptLines;
   if (seen === shell && counts.length > 0) return Math.min(...counts);
   return far ? 1 : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * How many of the first lines of the prompt that waits may be something the
+ * shell said before it, which a hook of an older release reports as a part of
+ * it. The box has nothing of these lines, so they have to be seen. The marks do
+ * not tell: it is what stands above a prompt as tall as those before it, and
+ * did not stand there the last time. Empty lines say nothing.
+ */
+function linesSaidBefore(tracker: BlockTracker, live: LiveCycle): number {
+  const { shell, counts } = tracker.promptLines;
+  const text = live.promptText;
+  if (!text || counts.length === 0 || shell !== (live.integration?.shell ?? "")) return 0;
+  const more = Math.max(0, text.length - Math.min(...counts));
+  const before = tracker.blocks.at(-1);
+  const known = before?.regionLogical?.slice(0, before.headLines) ?? [];
+  return text.slice(0, more).some((line) => line !== "" && !known.includes(line)) ? more : 0;
+}
+
+/** The row that line `line` of the text from row `first` on starts on. */
+function rowOfLine(grid: GridReader, first: number, line: number): number {
+  let row = first;
+  for (let left = line; left > 0; row++) if (!grid.isWrapped(row + 1)) left -= 1;
+  return row;
 }
 
 /**

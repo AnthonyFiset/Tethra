@@ -884,6 +884,15 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           labels={{ comfortable: "One row", compact: "None" }}
         />
       )}
+      {TERMINAL_CAPS.outputPlace && (
+        <ChoiceRow
+          row="terminal.outputPlace"
+          title="Where short output stands"
+          detail="Output that does not fill the window. At the top is how terminals without a prompt box do it."
+          pref="outputPlace"
+          labels={{ box: "Next to the prompt box", top: "At the top" }}
+        />
+      )}
       {TERMINAL_CAPS.inputSuggestions && (
         <FlagRow
           row="terminal.suggestions"

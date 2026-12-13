@@ -8,7 +8,7 @@
 // keeps the focus, a tooltip stays open, and nothing is laid out anew.
 
 import type { Terminal } from "@xterm/xterm";
-import { BLOCK_ICON_BOX, BLOCK_ICONS, blockIconWidth, type BlockIconName } from "./blockIcons";
+import { drawBlockIcon, type BlockIconName } from "./blockIcons";
 import { blockNumber } from "./blockChoice";
 import { focusButton, type BlockSurface } from "./blockKeys";
 import {
@@ -30,14 +30,17 @@ import {
   metaSize,
   outputLines,
   placeBanner,
+  planChrome,
   rowEnd,
   statusText,
   toolsInHeader,
   toolsPlace,
   untilNextSecond,
+  waitingFrom,
   type BlockActionId,
   type BlockDrawing,
   type BlockTool,
+  type ChromeView,
   type GridReader,
   type HeaderText,
   type ToolsPlace,
@@ -53,6 +56,8 @@ import {
   type BlockChromeSnapshot,
 } from "./blocks";
 import { displaySafe } from "./pure/displaySafe";
+import { freeRows, freeRowsThatCount, rowsDown, type FreeRows } from "./pure/rowsPlace";
+import { createRowsStage, rendererRowHeight, type RowsStage } from "./rowsStage";
 
 /** Where the terminal's rows are, in CSS pixels from the overlay's top left. */
 export interface RowFrame {
@@ -113,16 +118,6 @@ export function measureRows(root: HTMLElement, terminal: Terminal): RowFrame | n
   };
 }
 
-function rendererRowHeight(terminal: Terminal): number | null {
-  const core = (
-    terminal as unknown as {
-      _core?: { _renderService?: { dimensions?: { css?: { cell?: { height?: number } } } } };
-    }
-  )._core;
-  const height = core?._renderService?.dimensions?.css?.cell?.height;
-  return typeof height === "number" && height > 0 ? height : null;
-}
-
 /** Whether any of the element can be seen. A session behind another one keeps
  * its place and its size and is transparent. */
 export function isShown(el: HTMLElement): boolean {
@@ -137,7 +132,6 @@ export function isShown(el: HTMLElement): boolean {
   return el.getClientRects().length > 0 && el.closest('[aria-hidden="true"]') === null;
 }
 
-const SVG = "http://www.w3.org/2000/svg";
 
 /** An element, and what was last written to it: only what is different is
  * written. Nothing else writes to it. */
@@ -148,15 +142,7 @@ class Part<E extends HTMLElement = HTMLElement> {
 
   /** Puts an icon into it, once. */
   icon(name: BlockIconName): this {
-    const svg = document.createElementNS(SVG, "svg");
-    svg.setAttribute("viewBox", `0 0 ${BLOCK_ICON_BOX} ${BLOCK_ICON_BOX}`);
-    svg.setAttribute("class", "tethra-block-icon");
-    svg.setAttribute("stroke-width", String(blockIconWidth(name)));
-    svg.setAttribute("aria-hidden", "true");
-    const path = document.createElementNS(SVG, "path");
-    path.setAttribute("d", BLOCK_ICONS[name]);
-    svg.appendChild(path);
-    this.el.appendChild(svg);
+    this.el.appendChild(drawBlockIcon(name));
     return this;
   }
 
@@ -241,6 +227,8 @@ function tag(part: Part, block: BlockChromeEntry): void {
 /** The elements of one block. They stand on a box without height that is moved
  * to the row that says what the command is (see `BlockDrawing.row`). */
 interface BlockParts {
+  /** Under the text of a failed command's rows. */
+  ground: Part;
   box: Part;
   option: Part;
   /** The lines of its output, counted for so many rows of that width. A command
@@ -316,6 +304,7 @@ function makeBlock(id: string): BlockParts {
   const option = make("div", "tethra-block-option");
   option.set("role", "option");
   return {
+    ground: make("div", "tethra-block-failed"),
     box: make("div", "tethra-block-item"),
     option,
     counted: null,
@@ -417,6 +406,7 @@ function writeBlock(
   size: number,
   now: number,
   tools: { el: Part; count: number } | null,
+  tinted: boolean,
 ): void {
   const { block, row: firstRow, cover, rail } = drawing;
   const { box, group, blank, header, end, sticky } = parts;
@@ -425,6 +415,7 @@ function writeBlock(
   const classes = ["tethra-block-item"];
   if (drawing.divided) classes.push("is-divided");
   if (tools) classes.push("is-at");
+  if (tinted) classes.push("is-tinted");
   box.set("class", classes.join(" "));
   box.style("left", px(frame.left));
   box.style("width", px(frame.width));
@@ -446,15 +437,17 @@ function writeBlock(
     tag(parts.rail, block);
   }
 
-  if (cover?.kind === "blank") {
-    // A prompt that was left empty: nothing to say, the rows just go quiet.
+  const quiet = cover?.kind === "blank" || cover?.kind === "live";
+  if (cover && quiet) {
+    // A prompt that was left empty, or the one that waits while the prompt box
+    // has its line: nothing to say, the rows just go quiet.
     blank.style("height", px(heightTo(cover.lastRow)));
     tag(blank, block);
   } else if (cover) {
     group.style("height", px(heightTo(cover.lastRow)));
     tag(group, block);
     const rows = cover.lastRow - firstRow + 1;
-    const text = headerText(block, rows, cols, now);
+    const text = headerText(block, rows, cols, now, drawing.ownPlace);
     writeHeader(header, "tethra-block-overlay-header is-region", block, text, rows, tools !== null);
     tools?.el.style("--block-after", String(text.afterTools));
     // On the group: the header lets the pointer through to it.
@@ -464,9 +457,10 @@ function writeBlock(
 
   if (drawing.sticky) {
     // It reaches up over the terminal's padding, where no row is, and its text
-    // stands in the middle of both.
+    // stands in the middle of both. At the top of the window also where the
+    // rows begin further down.
     const above = Math.max(0, frame.edges[0]);
-    sticky.el.style("top", px(-above));
+    sticky.el.style("top", `calc(${px(-above)} - var(--block-down, 0px))`);
     sticky.el.style("height", px(above + heightTo(firstRow)));
     sticky.el.style("--block-sticky-inset", px(above / 2));
     tag(sticky.el, block);
@@ -499,10 +493,18 @@ function writeBlock(
   // The rail comes first: from it, Tab goes on to the toolbar.
   box.hold(
     rail && parts.rail,
-    cover && (cover.kind === "blank" ? blank : group),
+    cover && (quiet ? blank : group),
     drawing.sticky ? sticky.el : null,
     ends ? end.el : null,
   );
+}
+
+/** The ground under the rows of a failed command, as far as they reach. */
+function writeGround({ ground }: BlockParts, drawing: BlockDrawing, frame: RowFrame): Part {
+  const top = heightAt(frame, drawing.top);
+  ground.style("top", px(top));
+  ground.style("height", px(heightAt(frame, drawing.bottom) - top));
+  return ground;
 }
 
 /** The one toolbar of a terminal. It stands on the block that the pointer or
@@ -647,11 +649,19 @@ export interface LayerOptions {
   /** Gives the keyboard to the session: the list that had it has nothing more
    * to choose from. */
   leave?(): void;
+  /** Whether short output stands next to the prompt box. */
+  atBox?(): boolean;
+  /** A test says what moves, and by how much it was moved. */
+  stage?: RowsStage;
 }
 
 export interface BlockLayer extends BlockSurface {
   /** Shows the blocks as they are now. */
   draw(): void;
+  /** The room for the rows may be another: puts the picture where it belongs,
+   * at once and with nothing drawn anew. `covered`: pixels of the terminal that
+   * the prompt box stands over. */
+  place(covered?: number): void;
   /** Whether the terminal can be seen. */
   seen(): boolean;
   /** Takes the keyboard away from blocks that nobody sees any more: their pane
@@ -677,6 +687,18 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   /** What tells whether rows moved or went where no write was reported:
    * `terminal.clear()` is followed by no byte. */
   let rowsWere = "";
+  const stage = options.stage ?? createRowsStage(terminal);
+  const ground = stage.ground && new Part(stage.ground);
+  /** The free rows below the last one that says something. */
+  let free: FreeRows | null = null;
+  /** The session has a shell whose line the prompt box shows. */
+  let boxed = false;
+  /** Pixels of the terminal under a prompt box that has grown over it. */
+  let covered = 0;
+  /** The last row that says something is in view. */
+  let endInView = true;
+  /** Over the part of the window where no row stands. */
+  const empty = make("div", "tethra-rows-empty");
   const pool = new Map<string, BlockParts>();
   const toolbar = makeToolbar();
   const list = makeList();
@@ -709,23 +731,72 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     clock = null;
   }
 
+  /** Reads the rows anew if they are others than they were. */
+  function forgetMoved(): void {
+    const { length, baseY, cursorY } = terminal.buffer.normal;
+    const rowsAre = `${terminal.cols} ${length} ${baseY} ${cursorY}`;
+    if (rowsAre !== rowsWere) grid.forget();
+    rowsWere = rowsAre;
+  }
+
+  /** Counts the free rows as the blocks are now. */
+  function measureFree(view: ChromeView, snapshot: BlockChromeSnapshot): void {
+    const newest = snapshot.blocks[snapshot.blocks.length - 1];
+    const now = newest?.entry === "live" || newest?.running ? newest : null;
+    if (now) boxed = now.verified;
+    const { rows, cols } = terminal;
+    const hidden = waitingFrom(view, snapshot);
+    const screen = { top: view.screenStart, rows, cols, cursorRow: view.cursorRow };
+    free = freeRowsThatCount(
+      free,
+      { free: freeRows(grid, screen, hidden), rows, cols },
+      now?.entry === "live",
+    );
+  }
+
+  /** Moves the rows, and all that stands on them, to where they belong. */
+  function placeRows(): void {
+    const height = stage.rowHeight();
+    const { type, baseY, viewportY } = terminal.buffer.active;
+    let down = 0;
+    // The other screen, of vim and its like, has no rows to go back to.
+    endInView = type !== "normal" || viewportY >= baseY;
+    if (free && boxed && height && type === "normal" && options.atBox?.()) {
+      const { rows } = terminal;
+      const view = { scrolledBack: baseY - viewportY, rows, room: stage.room() ?? rows };
+      // On whole device pixels, where the browser puts the rows themselves. One
+      // pixel of them stays in view: xterm draws nothing while none does.
+      const dpr = window.devicePixelRatio || 1;
+      const wanted = Math.min(rowsDown(free, view) * height - covered, view.room * height - 1);
+      down = Math.round(wanted * dpr) / dpr;
+      endInView ||= baseY - viewportY <= free.free;
+    }
+    stage.put(down);
+    root.style("--block-down", px(down));
+    empty.style("height", px(Math.max(0, down)));
+  }
+
   function draw(): void {
     stopClock();
     // Nobody sees a session behind another one. It is drawn when it is shown.
     if (!shown()) return;
     const first = terminal.buffer.active.viewportY;
     const snapshot = options.snapshot(first, first + terminal.rows - 1);
+    // Also while a program has the keyboard: an agent draws under the rows that
+    // are there, and vim's command stays in its place until vim has its screen.
+    const view = chromeViewOf(terminal, false, grid);
+    if (snapshot && terminal.buffer.active.type === "normal") {
+      forgetMoved();
+      measureFree(view, snapshot);
+    }
     if (!snapshot || options.fullScreen()) {
       clear();
       return;
     }
     // The choice ended: a command started, or its blocks are gone.
     if (document.activeElement === list.el && !snapshot.choice) options.leave?.();
-    const { length, baseY, cursorY } = terminal.buffer.normal;
-    const rowsAre = `${terminal.cols} ${length} ${baseY} ${cursorY}`;
-    if (rowsAre !== rowsWere) grid.forget();
-    rowsWere = rowsAre;
-    const view = chromeViewOf(terminal, false, grid);
+    // Before anything is measured: the overlay moves with the rows.
+    placeRows();
     const frame = view.screenApp ? null : measure();
     if (!frame) {
       clear();
@@ -737,6 +808,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       snapshot,
       frame.width / terminal.cols,
       options.sticky?.() ?? false,
+      planChrome(view, snapshot),
     );
     last = { snapshot, drawings, frame };
     hovered = blockAtPointer();
@@ -770,6 +842,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     root.style("--block-inset", px(frame.left));
     root.style("--block-cells-w", px(frame.width));
     root.style("--block-root-w", px(frame.rootWidth));
+    const selected = terminal.getSelectionPosition();
+    const grounds: Part[] = [];
     const boxes = drawings.map((drawing) => {
       const { id } = drawing.block;
       let parts = pool.get(id);
@@ -779,7 +853,17 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       }
       const tools =
         place?.drawing === drawing ? { el: toolbar.el, count: place.tools.length } : null;
-      writeBlock(parts, drawing, frame, terminal.cols, size, now, tools);
+      // The colour of selected text is made for the terminal's own ground.
+      const tinted =
+        ground !== null &&
+        drawing.block.status === "failed" &&
+        !(
+          selected &&
+          selected.start.y <= first + drawing.lastRow &&
+          selected.end.y >= first + drawing.firstRow
+        );
+      if (tinted) grounds.push(writeGround(parts, drawing, frame));
+      writeBlock(parts, drawing, frame, terminal.cols, size, now, tools, tinted);
       if (isListed(drawing.block)) writeOption(parts, drawing, snapshot, frame, grid);
       return parts.box;
     });
@@ -795,7 +879,10 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     for (const id of pool.keys()) if (!drawn.has(id)) pool.delete(id);
     // The list comes first: from it, Tab goes on to the toolbar.
     const some = listed.length > 0 || snapshot.choice != null;
-    root.hold(some ? list : null, ...boxes, writeBanner(snapshot, frame, view.viewportStart), spoken);
+    ground?.hold(...grounds);
+    const says = writeBanner(snapshot, frame, view.viewportStart);
+    root.set("data-banner", says ? "" : null);
+    root.hold(empty, some ? list : null, ...boxes, says, spoken);
     pinnedTo(drawings[0]?.sticky ? frame.edges[1] : 0);
     const timed = drawings.find(({ block, cover, sticky }) => block.running && (cover || sticky));
     const startedAt = timed?.block.meta.startedAt;
@@ -866,6 +953,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     stopClock();
     const had = root.el.contains(document.activeElement);
     root.hold();
+    ground?.hold();
+    placeRows();
     pinnedTo(0);
     if (had) options.leave?.();
     ran = null;
@@ -1008,6 +1097,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     },
     scrollPages: (pages) => terminal.scrollPages(pages),
     scrollToPrompt: () => terminal.scrollToBottom(),
+    endInView: () => endInView,
   };
 
   /** The block whose header is at that place, when it can be chosen. */
@@ -1094,7 +1184,14 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     (event) => {
       if (event.button !== 0 || !last) return;
       const target = event.target as Element | null;
-      if (target?.closest(".xterm-screen")) endChoice(last.snapshot.sessionId);
+      const beside = target === empty.el;
+      if (beside || target?.closest(".xterm-screen")) endChoice(last.snapshot.sessionId);
+      // Where no row is a press does what it does in the text: the selection
+      // goes, and the session has the keyboard.
+      if (!beside) return;
+      event.preventDefault();
+      terminal.clearSelection();
+      options.leave?.();
     },
     { capture: true },
   );
@@ -1146,6 +1243,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     ...surfaceOfKeys,
     draw,
     seen: shown,
+    endInView: surfaceOfKeys.endInView,
     letGoUnseen() {
       const active = document.activeElement as HTMLElement | null;
       if (!root.el.contains(active) || shown()) return false;
@@ -1153,11 +1251,16 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       return true;
     },
     forget: () => grid.forget(),
+    place(over = covered) {
+      covered = over;
+      if (shown()) placeRows();
+    },
     clear,
     dispose() {
       for (const stop of stopListening) stop();
       stopClock();
       clear();
+      stage.dispose();
     },
   };
 }

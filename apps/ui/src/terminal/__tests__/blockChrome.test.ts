@@ -257,7 +257,7 @@ test("the terminal's own clear, which nobody reports, is seen when the overlay i
   assert.notEqual(rowText(replay.terminal, 0).slice(0, 14), rowText(replay.terminal, cursorRow(replay.terminal)).slice(0, 14));
   replay.terminal.clear();
   layer.draw();
-  assert.deepEqual(page.all(".tethra-block-chrome-group").map(rowsOf), [[0, 0]]);
+  assert.deepEqual(page.all(".tethra-block-overlay-blank").map(rowsOf), [[0, 0]]);
 });
 
 test("a session that cannot be seen is left alone, and is right when it is shown", async (t) => {
@@ -715,7 +715,7 @@ test("the wheel over a header, a rail or a button is the terminal's", async (t) 
     },
   };
   const { page, replay, changed, layer } = await open(t, "z24_failed_then_ok", undefined, {
-    querySelector: (selector: string) => (selector === ".xterm-screen" ? screen : null),
+    querySelector: (selector: string) => (selector === ".xterm-screen" ? { ...screen, style: {} } : null),
   });
   await replay.play();
   changed();
@@ -731,7 +731,7 @@ test("the wheel over a header, a rail or a button is the terminal's", async (t) 
   assert.equal(page.fire(page.all(".tethra-block-rail")[0], "wheel", { deltaY: -40 }).prevented, false);
 });
 
-test("an agent's session always offers its menu on the live prompt, and says when the agent waits", async (t) => {
+test("an agent's session always offers its menu on its newest command, and says when the agent waits", async (t) => {
   const { page, replay, changed } = await open(t);
   const asked: string[] = [];
   setBlockSessionContext(replay.sessionId, {
@@ -743,9 +743,9 @@ test("an agent's session always offers its menu on the live prompt, and says whe
   });
   await replay.play();
   changed();
-  assert.equal(toolbarOn(page), "");
+  assert.equal(toolbarOn(page), "sh -c 'exit 3'");
   assert.ok(page.one(".tethra-block-tools").matches(".is-resting"));
-  assert.deepEqual(page.one(".tethra-block-tools").children.map((el) => el.getAttribute("data-tool")), ["more"]);
+  assert.deepEqual(page.one(".tethra-block-tools").children.map((el) => el.getAttribute("data-tool")), ["copyCommand", "copyOutput", "rerun", "more"]);
 
   const banner = page.one(".tethra-block-waiting");
   assert.equal(banner.children[1].textContent, "Allow �git push?");
@@ -988,7 +988,7 @@ test("a line stands between blocks, and a failed one has another sign, not just 
     ["false", false, "✕", "exit 1"],
     ["true", true, "❯", ""],
     ["sh -c 'exit 3'", true, "✕", "exit 3"],
-    // The prompt being typed at.
-    ["", true, "❯", ""],
+    // The prompt being typed at: the box shows it.
+    ["", false, "", ""],
   ]);
 });

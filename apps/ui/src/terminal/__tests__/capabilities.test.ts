@@ -22,6 +22,7 @@ test("the flags other modules are written against exist under these names", () =
     "linkOpen",
     "optionKey",
     "osc52",
+    "outputPlace",
     "promptCaretStyle",
     "restoreHistoryRows",
     "restoreWorkspace",

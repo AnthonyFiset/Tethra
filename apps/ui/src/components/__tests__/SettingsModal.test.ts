@@ -22,6 +22,7 @@ import {
 /** Rows that are shown once the app does what they say, and what says that it does. */
 const WITH_CODE: ReadonlyArray<readonly [keyof TerminalCaps, string]> = [
   ["blockSpacing", "terminal.blockSpacing"],
+  ["outputPlace", "terminal.outputPlace"],
   ["inputSuggestions", "terminal.suggestions"],
   ["inputCompletionMenu", "terminal.completions"],
   ["blockStickyHeader", "terminal.stickyHeader"],

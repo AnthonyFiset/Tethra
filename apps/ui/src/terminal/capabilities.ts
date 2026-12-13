@@ -45,6 +45,8 @@ export interface TerminalCaps {
   blockStickyHeader: boolean;
   /** The shell leaves an empty row between commands as `blockSpacing` says. */
   blockSpacing: boolean;
+  /** Output that does not fill the window stands where `outputPlace` says. */
+  outputPlace: boolean;
 }
 
 export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
@@ -72,4 +74,5 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
   // Command blocks
   blockStickyHeader: true,
   blockSpacing: true,
+  outputPlace: true,
 };
