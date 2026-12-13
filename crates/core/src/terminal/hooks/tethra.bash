@@ -525,6 +525,8 @@ __tethra_exec() {
     fi
     builtin exec "${start[@]}"
     status=$?
+    # It was for that shell, and rm is another program.
+    unset TETHRA_MARK_KEY
     [ -n "${__tethra_texts[0]-}" ] && command rm -rf -- "$dir"
     __tethra_leave
     return "$status"

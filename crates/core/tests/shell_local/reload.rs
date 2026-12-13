@@ -214,7 +214,23 @@ fn every_other_exec_is_the_shells_own() {
         // One that cannot start. bash goes on, and so does the next command;
         // zsh ends at that, with or without us.
         if setup.shell == Shell::Bash {
-            for line in ["exec ~/none/zsh", "exec /bin/../none/bash -l"] {
+            // One that is there and cannot run is told nothing for nobody: no
+            // other program sees the key when its files go again.
+            let saw = lab.home().join("saw");
+            lab.add_program(
+                "rm",
+                &format!("env >>'{}'; exec /bin/rm \"$@\"", saw.display()),
+            );
+            let broken = lab.home().join("zsh");
+            fs::write(&broken, "#!/none/zsh\n").expect("a program");
+            let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            fs::set_permissions(&broken, runs).expect("it may run");
+            lab.run_line("rm -f ~/nothing; exec ~/zsh; hash -r; rm -f ~/nothing");
+            let saw = fs::read_to_string(saw).expect("what rm saw");
+            assert!(!saw.contains("TETHRA_MARK_KEY="), "{tab}:\n{saw}");
+            assert!(!saw.contains(&SECRET[..32]), "{tab}");
+            assert!(!saw.contains(&SECRET[32..]), "{tab}");
+            for line in ["exec ~/none/zsh", "exec /bin/../none/bash -l", "exec ~/zsh"] {
                 let turn = lab.run_line(line);
                 assert_eq!(turn.sequence(), "CDGAB", "{tab}: {line}");
                 assert_ne!(turn.exit_status(), Some(0), "{tab}: {line}");

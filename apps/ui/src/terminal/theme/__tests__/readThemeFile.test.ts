@@ -222,3 +222,15 @@ test("stored themes come back as they were, and only what is whole comes back", 
   assert.equal(createOwnThemes()(JSON.stringify(many)).length, OWN_THEMES_MAX);
   assert.equal(storedOwnThemes([]), "");
 });
+
+test("a file of the largest size is read at once, however its gaps are made", () => {
+  const gap = " ".repeat(THEME_FILE_MAX - 100);
+  const started = performance.now();
+  // What ends a line to a pattern does not end one to the file.
+  refused(`terminal_colors:\na:${gap}x\u2028x\n`);
+  refused(`terminal_colors:\na: {b:${gap}x\u2028x}\n`);
+  refused(`terminal_colors:\na${gap}x\n`);
+  refused(`background${gap}\u2028`);
+  const took = performance.now() - started;
+  assert.ok(took < 2000, `${took.toFixed(0)} ms`);
+});

@@ -4340,6 +4340,7 @@ dependencies = [
  "bytes",
  "dirs",
  "keyring",
+ "nix 0.28.0",
  "platform",
  "portable-pty",
  "thiserror 2.0.19",

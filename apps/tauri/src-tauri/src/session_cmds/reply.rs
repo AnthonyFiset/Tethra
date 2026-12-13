@@ -21,6 +21,28 @@ pub(super) fn is_terminal_reply(mut data: &[u8]) -> bool {
     true
 }
 
+/// Whether `data` only says what the terminal is, and what its colours and
+/// settings are. A program that wants to know reads it at once and key by key.
+/// The place of the cursor is not among these: scripts ask for it in ways of
+/// their own, and F3 looks like it.
+pub(crate) fn describes_the_terminal(mut data: &[u8]) -> bool {
+    if data.is_empty() {
+        return false;
+    }
+    while !data.is_empty() {
+        let Some(length) = reply(data) else {
+            return false;
+        };
+        let (answer, rest) = data.split_at(length);
+        let is_control = answer.starts_with(b"\x1b[");
+        if is_control && !answer.ends_with(b"c") && !answer.starts_with(b"\x1b[?997;") {
+            return false;
+        }
+        data = rest;
+    }
+    true
+}
+
 /// The length of the answer that `data` begins with.
 fn reply(data: &[u8]) -> Option<usize> {
     match data.get(..2)? {
@@ -126,7 +148,33 @@ fn is_report(text: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_terminal_reply;
+    use super::{describes_the_terminal, is_terminal_reply};
+
+    #[test]
+    fn only_what_describes_the_terminal_needs_a_program_that_reads_keys() {
+        for told in [
+            "\x1b[?1;2c",
+            "\x1b[>0;276;0c",
+            "\x1b[?997;1n",
+            "\x1b]11;rgb:0d0d/0d0d/0d0d\x1b\\",
+            "\x1bP>|Tethra(0.5.1)\x1b\\\x1b[?1;2c\x1b]4;1;rgb:11/22/33\x07",
+            "\x1bP1$r0m\x1b\\",
+        ] {
+            assert!(describes_the_terminal(told.as_bytes()), "{told:?}");
+        }
+        for other in [
+            "",
+            "c",
+            "\x1b[24;80R",
+            "\x1b[0n",
+            "\x1b[I",
+            "\x1b[?2031;1$y",
+            "\x1b[?1;2cx",
+            "\x1b[?1;2c\x1b[1;1R",
+        ] {
+            assert!(!describes_the_terminal(other.as_bytes()), "{other:?}");
+        }
+    }
 
     #[test]
     fn the_answers_that_programs_wait_for_pass() {

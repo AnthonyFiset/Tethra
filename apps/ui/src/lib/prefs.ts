@@ -81,12 +81,12 @@ export type MetalLayerPref = (typeof METAL_LAYERS)[number];
 export type BlockSpacingPref = (typeof BLOCK_SPACINGS)[number];
 /** Where output stands that does not fill the window: next to the prompt box, or at the top. */
 export type OutputPlacePref = (typeof OUTPUT_PLACES)[number];
+/** Where a new tab and a split start: in the folder of the tab in front, or at home. */
+export type NewTabFolderPref = (typeof NEW_TAB_FOLDERS)[number];
 /**
  * Close the tab when its shell ends: after a clean exit or when the user left
  * it, always, or never.
  */
-/** Where a new tab and a split start: in the folder of the tab in front, or at home. */
-export type NewTabFolderPref = (typeof NEW_TAB_FOLDERS)[number];
 export type CloseTabOnExitPref = (typeof CLOSE_TAB_ON_EXIT)[number];
 /** Closing a tab whose program is still running: ask, keep it running, end it. */
 export type CloseRunningPref = (typeof CLOSE_RUNNING)[number];

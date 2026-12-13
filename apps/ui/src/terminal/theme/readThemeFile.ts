@@ -87,8 +87,8 @@ function complete(fields: ReadonlyArray<readonly [name: string, value: Hex | und
 type Tree = Map<string, string | Tree>;
 
 const ANSI_NAMES = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
-/** A key and what follows it. The key may be quoted. */
-const KEY = /^(?:"([^"]*)"|'([^']*)'|([A-Za-z_][\w.-]*))[ \t]*:(?:[ \t]+(.*))?$/;
+/** A key and what follows it, with the gap in front. The key may be quoted. */
+const KEY = /^(?:"([^"]*)"|'([^']*)'|([A-Za-z_][\w.-]*))[ \t]*:(?:[ \t](.*))?$/s;
 
 /** A value on the line of its key: in quotes, or up to a comment. */
 function scalar(written: string): string {

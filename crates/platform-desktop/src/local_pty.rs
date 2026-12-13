@@ -31,6 +31,7 @@ pub struct DesktopLocalPty;
 
 enum Command {
     Write(Vec<u8>, std_mpsc::Sender<Result<()>>),
+    Answer(Vec<u8>, std_mpsc::Sender<Result<()>>),
     Resize(PtySize, std_mpsc::Sender<Result<()>>),
     Close(std_mpsc::Sender<Result<()>>),
 }
@@ -252,6 +253,13 @@ fn spawn_worker(
                     Ok(Command::Write(data, reply)) => {
                         let _ = input.send((data, reply));
                     }
+                    Ok(Command::Answer(data, reply)) => {
+                        if takes_whole_lines(master.as_ref()) {
+                            let _ = reply.send(Ok(()));
+                        } else {
+                            let _ = input.send((data, reply));
+                        }
+                    }
                     Ok(Command::Resize(size, reply)) => {
                         let result = master.resize(to_portable_size(size)).map_err(local_error);
                         let _ = reply.send(result);
@@ -287,6 +295,22 @@ fn spawn_worker(
         .map_err(local_error)
 }
 
+/// Whether programs get what is typed line by line, after an Enter. `cat`,
+/// `sleep` and a build leave it like that. A shell at its prompt does not, nor
+/// does a program that reads single keys or an answer of the terminal.
+#[cfg(unix)]
+fn takes_whole_lines(terminal: &dyn MasterPty) -> bool {
+    use nix::sys::termios::LocalFlags;
+    terminal
+        .get_termios()
+        .is_some_and(|modes| modes.local_flags.contains(LocalFlags::ICANON))
+}
+
+#[cfg(not(unix))]
+fn takes_whole_lines(_: &dyn MasterPty) -> bool {
+    false
+}
+
 /// A session's input goes through the queue of the thread that owns the
 /// terminal, whoever sends it.
 struct DesktopLocalPtyInput(std_mpsc::Sender<Command>);
@@ -294,6 +318,10 @@ struct DesktopLocalPtyInput(std_mpsc::Sender<Command>);
 impl platform::LocalPtyInput for DesktopLocalPtyInput {
     fn write(&self, data: Vec<u8>) -> Result<()> {
         request(&self.0, |reply| Command::Write(data, reply))
+    }
+
+    fn answer(&self, data: Vec<u8>) -> Result<()> {
+        request(&self.0, |reply| Command::Answer(data, reply))
     }
 
     fn resize(&self, size: PtySize) -> Result<()> {
@@ -541,6 +569,47 @@ mod tests {
         session.close().expect("close");
         assert!(input.write(b"x".to_vec()).is_err());
         assert!(input.resize(PtySize::new(80, 24)).is_err());
+    }
+
+    /// An answer of the terminal is for a program that reads single keys.
+    /// Where lines are read it would wait, and be typed at the next prompt.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_reaches_no_program_that_reads_lines() {
+        let spec = ShellSpec {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                "echo lines; read -r line; echo \"[$line]\"; \
+                 stty -icanon -echo; echo keys; head -c 6; echo done"
+                    .into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        };
+        let (session, mut output) = DesktopLocalPty
+            .spawn(spec, PtySize::new(80, 24))
+            .expect("spawn");
+        let input = session.input().expect("input");
+        assert!(
+            output
+                .blocking_recv()
+                .expect("output")
+                .starts_with(b"lines")
+        );
+        input.answer(b"answer".to_vec()).expect("an answer");
+        input.write(b"typed\n".to_vec()).expect("write");
+        let mut received = String::new();
+        while !received.contains("keys") {
+            let more = output.blocking_recv().expect("output");
+            received.push_str(&String::from_utf8_lossy(&more));
+        }
+        assert!(received.contains("[typed]"), "{received}");
+        assert!(!received.contains("answer"), "{received}");
+        input.answer(b"answer".to_vec()).expect("an answer");
+        let received = read_until(output, "done");
+        assert!(received.contains("answerdone"), "{received}");
+        session.close().expect("close");
     }
 
     #[cfg(unix)]
