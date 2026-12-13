@@ -379,45 +379,50 @@ test("a hole below a lost connection is closed too where tmux has kept a lot", a
   assert.deepEqual(getNotices(id), []);
 });
 
-test("a hole is found below a lost connection, also after Ctrl+L", async (t) => {
-  const mark = (body: string): string => `\x1b]133;${body};k=${RECORDING_KEY}\x07`;
-  const prompt = "rig@rig ~ % ";
-  const shown = `${mark("A;v=2;sh=zsh")}${prompt}${mark("B")}`;
-  const line = (i: number): string => `line ${i} of the output`;
-  const lines = (from: number, to: number): string[] => Array.from({ length: to - from }, (_, i) => line(from + i));
-  const id = `missing-${++opened}`;
-  const session = await openMarkedReplay({ shell: "zsh", cols: 40, rows: 12, key: RECORDING_KEY, steps: [] }, id);
-  t.after(() => session.close());
-  setSessionMultiplexed(id, true);
-  setSessionMux(id, "rig");
-  const { terminal, feed } = session;
-  const tmux = [...lines(0, 60), prompt.trimEnd()];
-  await feed(`${lines(0, 50).join("\r\n")}\r\n`);
-  // What the app does when the tab is connected again, and then tmux.
-  await feed(`\x1b[12;1H${"\n".repeat(12)}\x1b[1;1H`);
-  noteCut(id);
-  await feed("Output may be missing here.\x1b[K\x1b[12;1H\n\x1b[1;1H");
-  noteCut(id);
-  await feed(`\x1b[H\x1b[2J${lines(50, 60).join("\r\n")}\r\n${shown}`);
-  // As tmux draws it. It keeps the prompt that was cleared, and this terminal does not.
-  for (let times = 0; times < 2; times++) {
-    noteClearAsked(id);
-    await feed(`\x1b[2;1H\x1b[J\x1b[H\x1b[K${shown}`);
-  }
-  tmux.push(prompt.trimEnd(), `${prompt}print`, ...lines(100, 300));
-  // Output of which tmux passes rows over, and draws the last ones.
-  await feed(`print\r\n${mark("C;cmdline_url=print")}${lines(100, 180).join("\r\n")}\r\n`);
-  const last = `${lines(289, 300).join("\x1b[K\r\n")}\x1b[K\r\n\x1b[K`;
-  writeTerminal(id, bytes(`\x1b[?25l\x1b[H${last}\x1b[?25h`));
-  const text = `${tmux.join("\r\n")}\r\n`;
-  mockKeptRows(() => ({ cols: 40, rows: 12, above: tmux.length - 11, history: tmux.length - 11, whole: true, fullScreen: false, text }));
-  await rowsSettled(id);
-  await parsed(terminal);
-  const rows = textOf(terminal);
-  assert.deepEqual(rows.slice(rows.indexOf(line(100))), lines(100, 300));
-  assert.equal(rowsMissing(id, rows.indexOf(line(100)), Infinity), false);
-  assert.deepEqual(getNotices(id), []);
-});
+for (const program of [false, true]) {
+  const title = "a hole is found below a lost connection, also after Ctrl+L";
+  test(`${title}${program ? " and a program that had the whole window" : ""}`, async (t) => {
+    const mark = (body: string): string => `\x1b]133;${body};k=${RECORDING_KEY}\x07`;
+    const prompt = "rig@rig ~ % ";
+    const shown = `${mark("A;v=2;sh=zsh")}${prompt}${mark("B")}`;
+    const line = (i: number): string => `line ${i} of the output`;
+    const lines = (from: number, to: number): string[] => Array.from({ length: to - from }, (_, i) => line(from + i));
+    const id = `missing-${++opened}`;
+    const session = await openMarkedReplay({ shell: "zsh", cols: 40, rows: 12, key: RECORDING_KEY, steps: [] }, id);
+    t.after(() => session.close());
+    setSessionMultiplexed(id, true);
+    setSessionMux(id, "rig");
+    const { terminal, feed } = session;
+    const tmux = [...lines(0, 60), prompt.trimEnd()];
+    await feed(`${lines(0, 50).join("\r\n")}\r\n`);
+    // What the app does when the tab is connected again, and then tmux.
+    await feed(`\x1b[12;1H${"\n".repeat(12)}\x1b[1;1H`);
+    noteCut(id);
+    await feed("Output may be missing here.\x1b[K\x1b[12;1H\n\x1b[1;1H");
+    noteCut(id);
+    await feed(`\x1b[H\x1b[2J${lines(50, 60).join("\r\n")}\r\n${shown}`);
+    // As tmux draws it. It keeps the prompt that was cleared, and this terminal does not.
+    for (let times = 0; times < 2; times++) {
+      noteClearAsked(id);
+      await feed(`\x1b[2;1H\x1b[J\x1b[H\x1b[K${shown}`);
+    }
+    // It is higher for as long as the prompt box is hidden, and as wide.
+    if (program) for (const rows of [15, 12]) terminal.resize(40, rows);
+    tmux.push(prompt.trimEnd(), `${prompt}print`, ...lines(100, 300));
+    // Output of which tmux passes rows over, and draws the last ones.
+    await feed(`print\r\n${mark("C;cmdline_url=print")}${lines(100, 180).join("\r\n")}\r\n`);
+    const last = `${lines(289, 300).join("\x1b[K\r\n")}\x1b[K\r\n\x1b[K`;
+    writeTerminal(id, bytes(`\x1b[?25l\x1b[H${last}\x1b[?25h`));
+    const text = `${tmux.join("\r\n")}\r\n`;
+    mockKeptRows(() => ({ cols: 40, rows: 12, above: tmux.length - 11, history: tmux.length - 11, whole: true, fullScreen: false, text }));
+    await rowsSettled(id);
+    await parsed(terminal);
+    const rows = textOf(terminal);
+    assert.deepEqual(rows.slice(rows.indexOf(line(100))), lines(100, 300));
+    assert.equal(rowsMissing(id, rows.indexOf(line(100)), Infinity), false);
+    assert.deepEqual(getNotices(id), []);
+  });
+}
 
 test("the rows in view stay", async (t) => {
   const { steps, kept } = RECORDINGS["two bursts"];

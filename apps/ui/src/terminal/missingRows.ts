@@ -198,6 +198,7 @@ export function installMissingRows(host: FillHost): Filler {
    * it gives it back, but tmux draws then. */
   let covered = false;
   let cleared: Cleared[] = [];
+  let width = terminal.cols;
   /** So many times it is being cleared by the user. */
   let emptying = 0;
   /** The first row since then, where a program went on printing. */
@@ -384,12 +385,15 @@ export function installMissingRows(host: FillHost): Filler {
       clearing = null;
       return false;
     }),
-    // They would be broken at other places now.
-    terminal.onResize(() => {
+    terminal.onResize(({ cols }) => {
       tidy();
+      forget();
+      // A program that gets the whole window makes it higher, and no more.
+      if (cols === width) return;
+      width = cols;
+      // They would be broken at other places now.
       for (const { above } of cleared) above.dispose();
       cleared = [];
-      forget();
     }),
   ];
 

@@ -357,6 +357,86 @@ test("whatever is left out, only what stood there is put in", () => {
   assert.ok(filledGaps > open, `${filledGaps} places filled, ${open} left open`);
 });
 
+test("what differs further up has no say in the rows that came since the host was asked last", () => {
+  // Below the line of a lost connection Ctrl+L took a prompt away that tmux has kept.
+  const all = [...named("old ", 1, 40), "$ ", ...named("more ", 1, 20), "$ print", ...named("row ", 1, 60)];
+  const rows = [...all.slice(0, 30), "Reconnected", ...all.slice(35, 40), ...all.slice(41, 62)];
+  const cuts = [{ from: 30, to: 30, cut: true }, { from: 31, to: 31, cut: true }];
+  const gaps = [...cuts, { from: rows.length + 9, to: rows.length + 10 }];
+  rows.push(...named("row ", 1, 9), "", ...named("row ", 51, 60));
+  const kept: Kept = { rows: all, whole: true };
+  const shown = { rows, gaps, screen: 10, most: 1000 };
+  assert.deepEqual(planFill(shown, kept).closed, []);
+  // The host was asked when "more 11" was the first row of the screen.
+  const plan = planFill({ ...shown, since: { row: 46, place: 51 } }, kept);
+  assert.deepEqual([plan.fills, plan.closed, plan.more], [[{ gap: 2, from: 71, to: 112 }], [2], false]);
+  // Nothing more has to be asked for, as it has its rows.
+  const part: Kept = { rows: all.slice(45), whole: false };
+  const told = planFill({ ...shown, since: { row: 46, place: 6 } }, part);
+  assert.deepEqual([told.fills, told.closed, told.more], [[{ gap: 2, from: 26, to: 67 }], [2], false]);
+  // A terminal that is full keeps the rows above, and the commands in them.
+  const full = planFill({ ...shown, most: rows.length, since: { row: 46, place: 51 } }, { ...kept, enough: true });
+  assert.deepEqual([full.fills, full.closed], [[{ gap: 2, from: 71, to: 112 }], [2]]);
+});
+
+test("whatever was left out further up, what came since the host was asked last gets its own rows", () => {
+  let state = 77;
+  const random = (below: number): number => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return (state >>> 8) % below;
+  };
+  const screen = 6;
+  let [closed, open] = [0, 0];
+  for (let run = 0; run < 20_000; run++) {
+    const empty = random(3) === 0 ? 2 : 6;
+    // Only empty rows stand at more than one place, so that all others can be
+    // told from one another below.
+    const truth = Array.from({ length: 60 + random(90) }, (_, i) => (random(empty) === 0 ? "" : `row ${i}`));
+    /** The first row of the screen when the host was asked last. */
+    const asked = 5 + random(truth.length - 20);
+    const rows: string[] = [];
+    const gaps: Gap[] = [];
+    let since = { row: 0, place: 0 };
+    for (let at = 0, piece = 1 + random(25); at < truth.length; at++) {
+      if (at === asked) since = { row: rows.length, place: asked };
+      // Rows that went here alone, and one of the app's own.
+      if (at < asked && random(12) === 0) continue;
+      if (at < asked && random(30) === 0) rows.push("Reconnected");
+      // Also below it, once in a while, and nobody has noted that.
+      if (at > asked && run % 4 === 0 && random(40) === 0) continue;
+      rows.push(truth[at]);
+      if (--piece > 0) continue;
+      piece = 1 + random(25);
+      const missing = 1 + random(20);
+      if (at < asked && at + missing >= asked) continue;
+      if (at + 1 + missing > truth.length - screen) piece = Infinity;
+      else {
+        gaps.push({ from: rows.length, to: rows.length });
+        at += missing;
+      }
+    }
+    if (rows.length < screen || gaps.length === 0) continue;
+    const kept: Kept = { rows: truth, whole: true };
+    const plan = planFill({ rows, gaps, screen, most: 10_000, since }, kept);
+    if (plan.moved) continue;
+    const all = filled(rows, gaps, kept, plan);
+    for (const [gap, { from, to }] of gaps.entries()) {
+      if (from > since.row) plan.closed.includes(gap) ? closed++ : open++;
+      if (!plan.closed.includes(gap)) continue;
+      // From the row with text above the place to the one below it.
+      let [up, down] = [from - 1, to];
+      while (rows[up] === "") up -= 1;
+      while (rows[down] === "") down += 1;
+      if (up < 0 || down >= rows.length) continue;
+      if (gaps.some((other, i) => !plan.closed.includes(i) && other.to > up && other.to <= down)) continue;
+      const text = all.slice(all.lastIndexOf(rows[up], all.indexOf(rows[down])), all.indexOf(rows[down]) + 1);
+      const right = truth.slice(truth.indexOf(rows[up]), truth.indexOf(rows[down]) + 1);
+      assert.deepEqual(text, right, `run ${run}, gap ${gap}`);
+    }
+  }
+  assert.ok(closed > 4 * open, `${closed} places closed, ${open} left open`);
+});
+
 test("whatever comes before and after both were emptied, only what stood there is put in", () => {
   let state = 1_812;
   const random = (below: number): number => {

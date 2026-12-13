@@ -193,6 +193,43 @@ function agreesAnywhere(part: Int32Array, all: Int32Array): boolean {
 }
 
 export function planFill(shown: Shown, kept: Kept): Plan {
+  const plan = planAll(shown, kept);
+  const { rows, gaps, since, before } = shown;
+  const next = since && !plan.moved ? gaps.findIndex(({ from }) => from > since.row) : -1;
+  if (!since || next < 0) return plan;
+  // What came since the host was asked last can be as it is there, and something
+  // further up not: a prompt that was cleared here, and that tmux has kept. So
+  // the rows since then are looked for by themselves. What that says of the
+  // places above them is left out: the rows there are fewer now to know them by.
+  const { row } = since;
+  if (row <= (gaps[next - 1]?.to ?? 0)) return plan;
+  // In a terminal that is full everything above such a place leaves, and what is
+  // tied to those rows with it. Not where that place can be filled alone.
+  const full = plan.fills.find(({ over }) => over);
+  if (full ? full.gap < next || gaps.slice(0, next).some(({ cut }) => !cut) : plan.closed.includes(next)) return plan;
+  if (!proves(numbers()(rows.slice(row, gaps[next].from)))) return plan;
+  const apart = planAll(
+    {
+      ...shown,
+      gaps: [...gaps.slice(0, next), { from: row, to: row, cut: true }, ...gaps.slice(next)],
+      before: before && before.gap >= next ? { ...before, gap: before.gap + 1 } : before,
+    },
+    kept,
+  );
+  const closed = apart.closed.filter((gap) => gap > next).map((gap) => gap - 1);
+  const most = full ? gaps.length - next - 1 : plan.closed.filter((gap) => gap > next).length;
+  if (closed.length <= most || apart.fills.some(({ over }) => over)) return plan;
+  const fills = apart.fills.filter(({ gap }) => gap > next).map((fill) => ({ ...fill, gap: fill.gap - 1 }));
+  const isAbove = (gap: number): boolean => !full && gap < next;
+  return {
+    moved: false,
+    fills: [...plan.fills.filter(({ gap }) => isAbove(gap)), ...fills],
+    closed: [...plan.closed.filter(isAbove), ...closed],
+    more: plan.more && !closed.includes(gaps.findIndex(({ cut }) => !cut)),
+  };
+}
+
+function planAll(shown: Shown, kept: Kept): Plan {
   const plan = planWith(shown, kept, kept.enough === true);
   // With every gap closed, the terminal is full with what was kept, and it does
   // not matter what stood further up. With one left open the rows above it stay.
