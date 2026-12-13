@@ -51,6 +51,17 @@ test("the whole screen drawn again is a stop only where it is asked for", () => 
   assert.deepEqual(kinds(stopsIn(text, text.length, false)), []);
 });
 
+test("a screen that begins in colour is drawn again, too", () => {
+  // What tmux 3.7b sends when the first character of the screen has a look.
+  for (const look of ["\x1b[36m", "\x1b[1m\x1b[38:2::1:2:3m", "\x1b(0", "\x0e", "\x1b[4m\x1b]8;id=a;https://example.com/\x1b\\"]) {
+    const text = `a\x1b[?25l${look}\x1b[Ha6\x1b[39m\x1b[K`;
+    assert.deepEqual(stopsIn(text).filter(({ kind }) => kind === "redraw"), [{ kind: "redraw", at: 1 }], look);
+    assert.deepEqual(kinds(stopsIn(text.replace("\x1b[H", "\x1b[2;1H"))), [], look);
+  }
+  const text = "a\x1b[?25l\x1b[1m\x1b[36m\x1b[Ha6";
+  for (let size = 1; size < text.length; size++) assert.deepEqual(kinds(stopsIn(text, size)), ["redraw"], `pieces of ${size}`);
+});
+
 test("rows were passed over only where more went up than had been drawn", () => {
   const screen = { top: 0, bottom: 11 };
   // The cursor rested on the last row: eleven rows above it are complete.

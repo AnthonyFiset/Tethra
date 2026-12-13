@@ -31,8 +31,10 @@ const LF = 0x0a;
 const CR = 0x0d;
 const ESC = 0x1b;
 const NOTHING = new Uint8Array(0);
-/** `CSI ? 25 l`, `CSI H` */
-const REDRAW = [ESC, 0x5b, 0x3f, 0x32, 0x35, 0x6c, ESC, 0x5b, 0x48];
+/** `CSI ? 25 l` and `CSI H`, which a drawing of the whole screen begins with.
+ * Between the two is the look of its first character, if it has one. */
+const HIDE = [ESC, 0x5b, 0x3f, 0x32, 0x35, 0x6c];
+const HOME = [ESC, 0x5b, 0x48];
 /** The finals of what tmux sends between the end of a drawing and a scroll:
  * cursor to a row or a place, margins, modes, colours, the rest of a line. */
 const BEFORE = new Set([..."dHrhlmK"].map((char) => char.charCodeAt(0)));
@@ -103,12 +105,12 @@ export function createScrollRuns(): ScrollRuns {
       while (end > 0 && bytes[end - 1] === LF) end -= 1;
       const open = lead(bytes, end).start;
 
-      let redraw = redraws ? indexOfAll(bytes, REDRAW, 0) : -1;
+      let redraw = redraws ? redrawIn(bytes, 0) : null;
       const redrawsBefore = (at: number): void => {
-        while (redraw >= 0 && redraw < at) {
+        while (redraw && redraw.at < at) {
           // Or it was found when the end of it came.
-          if (redraw + REDRAW.length > known) stop({ kind: "redraw", at: redraw });
-          redraw = indexOfAll(bytes, REDRAW, redraw + REDRAW.length);
+          if (redraw.end > known) stop({ kind: "redraw", at: redraw.at });
+          redraw = redrawIn(bytes, redraw.end);
         }
       };
 
@@ -132,11 +134,36 @@ export function createScrollRuns(): ScrollRuns {
   };
 }
 
-function indexOfAll(bytes: Uint8Array, part: readonly number[], from: number): number {
-  for (let at = bytes.indexOf(part[0], from); at >= 0; at = bytes.indexOf(part[0], at + 1)) {
-    if (part.every((byte, index) => bytes[at + index] === byte)) return at;
+const isAt = (bytes: Uint8Array, part: readonly number[], at: number): boolean =>
+  part.every((byte, index) => bytes[at + index] === byte);
+
+/** The next beginning of a whole screen from `from` on. */
+function redrawIn(bytes: Uint8Array, from: number): { at: number; end: number } | null {
+  for (let at = bytes.indexOf(ESC, from); at >= 0; at = bytes.indexOf(ESC, at + 1)) {
+    if (!isAt(bytes, HIDE, at)) continue;
+    const look = endOfLook(bytes, at + HIDE.length);
+    if (isAt(bytes, HOME, look)) return { at, end: look + HOME.length };
   }
-  return -1;
+  return null;
+}
+
+/** Where the colours, the character set and the link end that are set at `at`. */
+function endOfLook(bytes: Uint8Array, at: number): number {
+  for (;;) {
+    let end = at;
+    if (bytes[at] === 0x0e || bytes[at] === 0x0f) end = at + 1;
+    else if (bytes[at] === ESC && bytes[at + 1] === 0x28) end = at + 3;
+    else if (bytes[at] === ESC && bytes[at + 1] === 0x5b) {
+      end = at + 2;
+      while (bytes[end] >= 0x30 && bytes[end] <= 0x3b) end += 1;
+      end = bytes[end] === 0x6d ? end + 1 : at;
+    } else if (isAt(bytes, [ESC, 0x5d, 0x38, 0x3b], at)) {
+      const last = bytes.indexOf(ESC, at + 1);
+      end = last > 0 && bytes[last + 1] === 0x5c ? last + 2 : at;
+    }
+    if (end === at || end > bytes.length) return at;
+    at = end;
+  }
 }
 
 /** The screen when tmux scrolled it. Rows are counted from its top. */

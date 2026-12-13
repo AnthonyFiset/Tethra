@@ -118,6 +118,36 @@ for (const [name, { steps, kept }] of Object.entries(RECORDINGS)) {
   });
 }
 
+/** Rows in colour, and a terminal that got only the first ones: tmux threw the
+ * rest away because its client was too slow, and drew the screen anew. */
+const thrownAway = (): { steps: string; kept: KeptRowsDto } => {
+  const row = (i: number): string => `\x1b[36mline ${i} of them\x1b[39m`;
+  const rows = (from: number, to: number): string[] => Array.from({ length: to - from }, (_, i) => row(from + i));
+  const screen = rows(189, 200).join("\x1b[K\r\n").slice("\x1b[36m".length);
+  return {
+    steps: `${rows(0, 80).join("\r\n")}\x1b[?25l\x1b[36m\x1b[H${screen}\x1b[K\r\n$ \x1b[K\x1b[?25h`,
+    kept: {
+      cols: 40,
+      rows: 12,
+      above: 189,
+      history: 189,
+      whole: true,
+      fullScreen: false,
+      text: `${rows(0, 200).join("\r\n")}\r\n$ `,
+    },
+  };
+};
+
+test("rows that tmux threw away come back, also where the new screen begins in colour", async (t) => {
+  const { steps, kept } = thrownAway();
+  const session = open(t, "rig");
+  mockKeptRows(() => kept);
+  await play(session, [steps]);
+  await rowsSettled(session.id);
+  assert.deepEqual(textOf(session.terminal), await keptRows(session.id, kept));
+  assert.equal(rowsMissing(session.id, 0, Infinity), false);
+});
+
 test("a terminal without tmux asks nothing, and is written to as before", async (t) => {
   const asked = mockKeptRows(() => RECORDINGS["short rows"].kept);
   const session = open(t, null);
