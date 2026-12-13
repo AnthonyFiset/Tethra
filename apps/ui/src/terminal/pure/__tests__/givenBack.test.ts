@@ -113,6 +113,17 @@ test("where the place is not sure, nothing is changed", () => {
   assert.deepEqual(play({ all: twice, top: 5, place: 100, drawn: PAGES, screen: 24 }).rows, twice.slice(5));
 });
 
+test("rows that are everywhere prove no place, also where they fit only once", () => {
+  const screen = numbered("end", 0, 24);
+  for (const above of [Array<string>(40).fill(""), Array.from({ length: 40 }, (_, i) => `~ ${i % 3}`)]) {
+    const rows = [...numbered("gone", 0, 5), ...above, ...PAGES, ...screen];
+    const drawn = { rows, first: 45, lost: false, screen: 24, place: null, exact: false };
+    // Those of before the program have left tmux. These were printed later.
+    const kept = [...numbered("row", 0, 50), ...above, ...numbered("later", 0, 30), ...screen];
+    assert.equal(planGivenBack(drawn, { rows: kept, more: 0, whole: true }), "unsure");
+  }
+});
+
 test("two that do not show the same screen are not compared", () => {
   const rows = [...numbered("row", 0, 50), ...PAGES, ...numbered("row", 50, 74)];
   const drawn = { rows, first: 50, lost: false, screen: 24, place: 50, exact: true };

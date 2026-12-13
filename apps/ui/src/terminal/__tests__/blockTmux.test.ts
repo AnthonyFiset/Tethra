@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 
 import type { Terminal } from "@xterm/xterm";
 
+import { mockKeptRows } from "../../lib/ipc.mock";
 import { getTerminalBlocksUi, setTerminalBlocksUi } from "../../lib/prefs";
 import { chromeViewOf, drawingsOf, planChrome } from "../blockModel";
 import {
@@ -20,6 +21,9 @@ import {
   setBlockRerunHandler,
   type BlockChromeEntry,
 } from "../blocks";
+import { rowsSettled, setSessionMux } from "../missingRows";
+import { setSessionMultiplexed } from "../paste";
+import { screenResized } from "../takenScreen";
 import {
   cursorRow,
   outputs,
@@ -49,6 +53,14 @@ import {
   type MarkedReplay,
   type MarkedReplayOptions,
 } from "./blockReplay";
+
+/** All rows that the terminal has, down to the last one with text. */
+function outputsOf(terminal: Terminal): string[] {
+  const { normal } = terminal.buffer;
+  const rows = Array.from({ length: normal.length }, (_, row) => rowText(terminal, row).trimEnd());
+  while (rows.at(-1) === "") rows.pop();
+  return rows;
+}
 
 let serial = 0;
 async function replayed(
@@ -495,6 +507,10 @@ test("a program that takes the screen gets its first row, and output that goes o
     await feed("\x1b[K:");
   }
   assert.equal(held(), null, "rows that went up with a key");
+  // tmux draws the pager's own screen again, for another client.
+  await feed(drawn(printed(terminal), terminal.rows));
+  await feed(drawn(printed(terminal), terminal.rows));
+  assert.equal(held(), null, "those are no rows of the command");
 
   // After a burst tmux shows the end of it: rows nobody has seen before.
   await feed(drawn(["901", "902", "903", "904", "905", "906", "907", "908", "909"], terminal.rows));
@@ -506,6 +522,77 @@ test("a program that takes the screen gets its first row, and output that goes o
   assert.equal(held(), null, "what comes next may still be drawing");
   await feed("912\r\n");
   assert.equal(held(), COMMAND, "rows go up, and not for a key");
+});
+
+test("after a pager a header is where its command was, also where a row of the output reads like it", async (t) => {
+  const KEY = TMUX_PAGER.key;
+  let height = 12;
+  // Behind every mark that it passes on tmux sets the margins.
+  const mark = (letter: string, rest = ""): string =>
+    `\x1b]133;${letter}${rest};k=${KEY}\x07\x1b7\x1b[1;${height}r\x1b8`;
+  const prompt = (status = ""): string => `${status}${mark("A", ";v=2;sh=zsh")}% ${mark("B")}`;
+  const run = (line: string, output: string): string =>
+    `${line}\r\n${mark("C", `;cmdline_url=${encodeURIComponent(line)}`)}${output}`;
+  const DONE = mark("D", ";0");
+  for (const grown of [0, 3]) {
+    height = 12;
+    const replay = await openMarkedReplay({ cols: 40, rows: height, key: KEY, steps: [] } as never, `tmux-${++serial}`);
+    t.after(() => replay.close());
+    const { terminal, sessionId, feed } = replay;
+    setSessionMultiplexed(sessionId, true);
+    setSessionMux(sessionId, "rig");
+    const before = Array.from({ length: 30 }, (_, i) => `line ${i}`);
+    // The notes hold the very row that they were asked for with.
+    const notes = ["% cat notes", "to read them:", "% cat notes"];
+    const rows = ["% seq 30", ...before, ...notes, ...notes, ...notes, "% true", "% less f", ""];
+    await feed(prompt());
+    await feed(run("seq 30", `${before.join("\r\n")}\r\n`) + prompt(DONE));
+    for (let i = 0; i < 3; i++) await feed(run("cat notes", `${notes.slice(1).join("\r\n")}\r\n`) + prompt(DONE));
+    await feed(run("true", "") + prompt(DONE) + run("less f", ""));
+    const lines = (): [string, number][] =>
+      (getBlockChromeSnapshot(sessionId)?.blocks ?? [])
+        .filter(({ entry }) => entry === "command")
+        .map(({ commandText, promptLine }) => [commandText, promptLine]);
+    const stood: [string, number][] = [
+      ["seq 30", 0],
+      ["cat notes", 31],
+      ["cat notes", 34],
+      ["cat notes", 37],
+      ["true", 40],
+      ["less f", 41],
+    ];
+    assert.deepEqual(lines(), stood);
+
+    // What tmux has, with a program on the other screen or without.
+    let page: string[] | null = null;
+    const screen = (): string[] => page ?? rows.slice(-height);
+    const answers = mockKeptRows((id) => {
+      if (id !== sessionId) return null;
+      // It takes rows of its history into view when the window grows.
+      const above = rows.length - height;
+      const text = [...rows.slice(0, above), ...screen()].join("\r\n");
+      return { cols: 40, rows: height, above, history: above, whole: true, fullScreen: page !== null, text };
+    });
+    const pages = (): string[] => Array.from({ length: height }, (_, i) => `page ${i}`);
+    page = pages();
+    await feed(drawn(page, height));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(answers.length, 1);
+    // The box goes, so the window has more rows, and tmux draws all of them.
+    height += grown;
+    terminal.resize(40, height);
+    screenResized(sessionId, terminal);
+    page = pages();
+    await feed(drawn(page, height));
+    await feed(`\x1b[${height};1H\r\nnext page\r\nand the last`);
+    page = null;
+    rows.splice(-1, 1, "% ");
+    const last = rows.slice(-height);
+    await feed(`${drawn(last.slice(0, -1), height)}${prompt(DONE)}`);
+    await rowsSettled(sessionId);
+    assert.deepEqual(outputsOf(terminal), rows.map((row) => row.trimEnd()), `${grown} rows more`);
+    assert.deepEqual(lines(), stood, `${grown} rows more`);
+  }
 });
 
 test("more than a screen of output at once is told from a pager by what the host says", async (t) => {

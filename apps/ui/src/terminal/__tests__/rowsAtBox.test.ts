@@ -221,6 +221,23 @@ test("under a header that stays the rows wait at the box for a window that has g
   assert.equal(grow(ROWS + part), 1);
 });
 
+test("the rows go up to such a header only where it is above the output on a full screen", async (t) => {
+  const many = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\r\n");
+  const { say } = await open(t);
+  // It takes the lower rows away and leaves the cursor there.
+  await say(prompt() + run("seq 30; tput cup 5 0; tput ed", `${many}\r\n\x1b[6;1H\x1b[J`));
+  assert.equal(await say(prompt(0)), ROWS - 5);
+
+  // Its last rows are scrolled into view, above a screen that another command fills.
+  const other = await open(t);
+  const few = Array.from({ length: ROWS - 7 }, (_, i) => `row ${i}`).join("\r\n");
+  await other.say(prompt() + run("seq 30", `${many}\r\n`) + prompt(0));
+  await other.say(run("seq 5", `${few}\r\n`) + prompt(0));
+  for (let i = 0; i < 4; i++) await other.say(`\r\n${prompt()}`);
+  assert.equal(await other.say(`\r\n${prompt()}`), 6, "six prompts in which nothing ran");
+  assert.equal(other.scroll(-2), 4);
+});
+
 test("a prompt of several rows is hidden whole, and comes back over a command that ran", async (t) => {
   const { say, page, sessionId } = await open(t);
   const head = "\r\n~/proj on main (kube: web)\r\n";
@@ -247,6 +264,17 @@ test("prompts left empty above the one that waits are free as well", async (t) =
   await say(prompt() + run("echo one", "one\r\n") + prompt(0));
   assert.equal(await say(`\r\n${prompt()}`), ROWS - 2);
   assert.equal(await say(`\r\n${prompt()}`), ROWS - 2);
+});
+
+test("what was printed above one that was left empty stays", async (t) => {
+  // Between the two, by a program in the background.
+  const { say } = await open(t);
+  await say(prompt() + run("echo one", "one\r\n") + prompt(0));
+  assert.equal(await say(`\r\nwatch out\r\n${prompt()}`), ROWS - 4);
+  // Above the first of them, by the shell.
+  const other = await open(t);
+  await other.say(prompt() + run("echo one", "one\r\n") + prompt(0, "You have mail.\r\n"));
+  assert.equal(await other.say(`\r\n${prompt()}`), ROWS - 3);
 });
 
 /** The rows of the waiting prompt and its line that are hidden, from the first to behind the last. */
@@ -321,6 +349,21 @@ test("a line of several lines that was given up is one entry with all of them", 
   assert.equal(given?.entry, "promptOnly");
   assert.equal(given.commandText, "if true; then\n\techo two\nfi");
   assert.deepEqual([given.promptLine, given.commandLine, given.endLine], [2, 4, 4]);
+});
+
+test("of a line that was given up before it was drawn, the entry has what can be seen", async (t) => {
+  const { say, page, sessionId } = await open(t);
+  await say(prompt() + run("echo one", "one\r\n") + prompt(0));
+  for (const [line, seen] of [["if true; then\n\techo two\nfi", "if true; then"], ["echo two\n", "echo two"]]) {
+    setLineInBox(sessionId, line, false);
+    await say(seen);
+    setLineInBox(sessionId, null, false);
+    await say(`\r\n${prompt(130)}`);
+    const [given] = getBlockChromeSnapshot(sessionId)!.blocks.slice(-2);
+    assert.equal(given.commandText, seen);
+    assert.equal(given.endLine, given.promptLine);
+  }
+  assert.deepEqual(hidden(page), [[4, 5]]);
 });
 
 test("what the shell lists below its line stays in view", async (t) => {
