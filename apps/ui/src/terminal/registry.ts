@@ -85,6 +85,7 @@ import {
   shownCwd,
 } from "./sessionPlace";
 import { endLostCommand } from "./lostMarks";
+import { limitMarks } from "./markLimit";
 import { clearInMux } from "./muxClear";
 import { installMissingRows, rowsMissing, type Filler } from "./missingRows";
 import { pushNotice } from "./notices";
@@ -519,6 +520,7 @@ export function createTerminal(
   );
 
   disposables.push(watchErasing(sessionId, terminal), limitCounts(terminal));
+  limitMarks(terminal);
 
   // ED3 outside the alternate screen: scrollback wiped on purpose (project
   // launch wipe, `clear`). Finished blocks have no rows left to anchor to.
