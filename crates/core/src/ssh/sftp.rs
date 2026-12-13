@@ -1,5 +1,6 @@
 //! SFTP session wrapper over `russh-sftp`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -547,6 +548,8 @@ impl SftpSession {
         let mut bytes_done = 0u64;
 
         tokio::fs::create_dir_all(&local_root).await?;
+        // The files that are saved, by the names that the disk has given them.
+        let mut saved = HashSet::new();
 
         for (remote, local, is_dir) in plan {
             if control.is_cancelled() {
@@ -576,6 +579,16 @@ impl SftpSession {
             if let Some(parent) = local.parent() {
                 let _ = tokio::fs::create_dir_all(parent).await;
             }
+            // Two names on the host can be one here: `Makefile` and `makefile`,
+            // or an accent that is written in two ways.
+            if let Ok(there) = tokio::fs::canonicalize(&local).await
+                && saved.contains(&there)
+            {
+                let (remote, there) = (remote.display(), there.display());
+                let why = format!("{remote}: here this is the name of {there}, which stays");
+                result.failures.push(why);
+                continue;
+            }
 
             let file_bytes = match self
                 .get_with(&remote, &local, 0, control, |p| {
@@ -599,6 +612,9 @@ impl SftpSession {
                     continue;
                 }
             };
+            if let Ok(there) = tokio::fs::canonicalize(&local).await {
+                saved.insert(there);
+            }
             bytes_done += file_bytes;
             result.files_done += 1;
             result.bytes_transferred = bytes_done;
@@ -796,6 +812,39 @@ mod tests {
 
     /// A host that means harm names files that are not in the folder, such as
     /// one that the next shell of this user reads.
+    /// `Makefile` and `makefile` are two files on the host and one on most Macs.
+    #[tokio::test]
+    async fn no_file_of_a_folder_takes_the_place_of_another() {
+        let (_server, files) = browser(|folder| match folder {
+            "src" => [
+                ("Makefile", false),
+                ("makefile", false),
+                ("caf\u{e9}", false),
+                ("cafe\u{301}", false),
+                ("Docs", true),
+                ("docs", true),
+            ]
+            .map(|(name, is_folder)| (name.to_owned(), is_folder))
+            .into(),
+            _ => vec![("index.md".into(), false)],
+        })
+        .await;
+        let home = tempfile::tempdir().expect("a home");
+        let src = home.path().join("src");
+        // What an earlier download has saved there is written again.
+        for _ in 0..2 {
+            let saved = files
+                .get_tree("src", &src, &TransferControl::new(), |_| Ok(()))
+                .await
+                .expect("the folder is saved");
+            let there = all_in(&src);
+            let there = there.iter().filter(|(_, file)| file.is_some()).count();
+            let failed = saved.failures.len();
+            assert_eq!(saved.files_done, there as u64, "{:?}", saved.failures);
+            assert_eq!(there + failed, 6, "{:?}", saved.failures);
+        }
+    }
+
     #[tokio::test]
     async fn what_a_host_lists_is_saved_in_its_folder_and_nowhere_else() {
         let home = tempfile::tempdir().expect("a home");
