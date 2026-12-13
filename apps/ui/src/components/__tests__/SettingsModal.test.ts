@@ -322,6 +322,35 @@ test("a theme from a file stands with the app's own of its side, and can be remo
   assert.doesNotMatch(await render("appearance"), /aria-label="Remove /);
 });
 
+test("a theme is removed at the second press, and a double click is one press", async () => {
+  const { RemoveTheme } = await import("../settings/ThemePicker");
+  const told: string[] = [];
+  const press = (asked: boolean, detail: number): void => {
+    const button = RemoveTheme({
+      name: "Harbour",
+      asked,
+      onAsk: (on) => told.push(on ? "ask" : "leave it"),
+      onRemove: () => told.push("remove"),
+    });
+    button.props.onClick({ detail, currentTarget: { focus: () => told.push("focus") } });
+  };
+  press(false, 1);
+  assert.deepEqual(told.splice(0), ["focus", "ask"], "with the focus, so that it is lost when it goes elsewhere");
+  press(true, 2);
+  assert.deepEqual(told.splice(0), []);
+  press(true, 1);
+  assert.deepEqual(told.splice(0), ["remove"]);
+  // Enter or Space.
+  press(true, 0);
+  assert.deepEqual(told.splice(0), ["remove"]);
+  // WebKit takes the focus off a button that is pressed with the mouse, and
+  // the question would be gone before the click is there.
+  let kept = false;
+  RemoveTheme({ name: "Harbour", asked: true, onAsk: () => {}, onRemove: () => {} })
+    .props.onMouseDown({ preventDefault: () => (kept = true) });
+  assert.ok(kept);
+});
+
 test("a stored theme that does not exist shows as the one that is used for it", async () => {
   setPref("terminalTheme", "no-such-theme");
   try {
