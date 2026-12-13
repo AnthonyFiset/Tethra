@@ -19,13 +19,13 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import type { AgentSpecDto } from "../../lib/ipc";
+import { shellSingleQuote } from "../../terminal/pure/ptyText";
 import {
   RESET_AFTER_TUI,
   WIPE_SCREEN,
   launchLine,
   muxSessionName,
   projectLaunchScript,
-  shellSingleQuote,
   wantsFile,
 } from "../launch";
 import { TETHRA_TMUX_ATTACH, TETHRA_TMUX_CONF, TETHRA_TMUX_CONF_NEW, TETHRA_TMUX_SOCKET } from "../tmuxConf";

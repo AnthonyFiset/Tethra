@@ -1,4 +1,5 @@
 import type { AgentSpecDto } from "../lib/ipc";
+import { shellSingleQuote, shellWord } from "../terminal/pure/ptyText";
 import {
   TETHRA_TMUX_ATTACH,
   TETHRA_TMUX_CONF,
@@ -6,19 +7,9 @@ import {
   TETHRA_TMUX_SOCKET,
 } from "./tmuxConf";
 
-/** Escape a value for single-quoted POSIX shell use. */
-export function shellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-export function shellEscape(value: string): string {
-  if (/^[A-Za-z0-9_./:=+-]+$/.test(value)) return value;
-  return shellSingleQuote(value);
-}
-
 function agentArgv(agent: AgentSpecDto | undefined): string | null {
   if (!agent || !agent.command.trim()) return null;
-  return [agent.command, ...agent.args].map(shellEscape).join(" ");
+  return [agent.command, ...agent.args].map(shellWord).join(" ");
 }
 
 /** Must match `mux_session_name` in crates/core/src/model/project.rs. */

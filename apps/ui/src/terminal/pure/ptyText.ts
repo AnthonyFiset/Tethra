@@ -232,6 +232,20 @@ export function chunkBytes(bytes: Uint8Array, size = 4096): Uint8Array[] {
   return out;
 }
 
+/** `text` in single quotes, which every POSIX shell reads as it stands. */
+export function shellSingleQuote(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * `text` as one word of a script, bare where nothing in it means anything to a
+ * shell. `sh` reads it too, so a control character stays in it as it is: for
+ * a name that is typed into a line there is `shellQuotePath`.
+ */
+export function shellWord(text: string): string {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : shellSingleQuote(text);
+}
+
 /**
  * Shell quoting for a file path dropped on the terminal (bash 3.2 and later,
  * zsh). A plain name stays bare, most names get single quotes, and a name that
@@ -243,11 +257,7 @@ export function chunkBytes(bytes: Uint8Array, size = 4096): Uint8Array[] {
  * them: it would put an earlier command in the place of what follows the `!`.
  */
 export function shellQuotePath(path: string): string {
-  if (path === "") return "''";
-  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(path)) return path;
-  if (!/[\u0000-\u001f\u007f-\u009f]/.test(path)) {
-    return `'${path.replace(/'/g, `'\\''`)}'`;
-  }
+  if (!/[\u0000-\u001f\u007f-\u009f]/.test(path)) return shellWord(path);
   let out = "$'";
   for (const ch of path) {
     const c = ch.codePointAt(0) as number;
