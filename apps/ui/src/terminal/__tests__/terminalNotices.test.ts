@@ -151,7 +151,7 @@ test("nothing is drawn while the session is not on screen", (t) => {
 test("the strip moves down when the find bar is open", (t) => {
   const { markup } = open(t);
   const top = (html: string): string[] => /class="([^"]*)"/.exec(html)?.[1].split(" ").filter((c) => /^(top|mt)-/.test(c)) ?? [];
-  // Without the bar it begins below a pinned header, where there is one.
-  assert.deepEqual(top(markup({ findOpen: false })), ["top-2", "mt-(--block-pinned-h)"]);
-  assert.deepEqual(top(markup({ findOpen: true })), ["top-13"]);
+  // Both begin below a pinned header, where there is one.
+  assert.deepEqual(top(markup({ findOpen: false })), ["mt-(--block-pinned-h)", "top-2"]);
+  assert.deepEqual(top(markup({ findOpen: true })), ["mt-(--block-pinned-h)", "top-13"]);
 });
