@@ -13,6 +13,7 @@ import { chromeViewOf, drawingsOf, planChrome } from "../blockModel";
 import {
   getBlockChromeSnapshot,
   getBlockChromeView,
+  getBlockText,
   noteNoOtherScreen,
   noteUserInput,
   rerunBlock,
@@ -418,6 +419,33 @@ test("the header of a long command does not stay over a program that draws the s
     if (size < 1e6) assert.ok(overOutput > 0, "while its output goes on it stays");
     // The pager is gone, and the first row is the command's own.
     assert.ok(stays());
+  }
+});
+
+test("an output longer than any that is measured has its end again after an editor", async (t) => {
+  const K = TMUX_PAGER.key;
+  const mark = (body: string): string => `\x1b]133;${body};k=${K}\x07`;
+  const prompt = `${mark("A;v=2;sh=zsh")}> ${mark("B")}`;
+  const runs = (command: string): string => `${command}\r\n${mark(`C;cmdline_url=${encodeURIComponent(command)}`)}`;
+  const drawing = (rows: string[]): string => `\x1b[1;1H\x1b[1;12r\x1b[?25l\x1b[H\x1b[J${rows.map((row) => `${row}\x1b[K`).join("\r\n")}\x1b[?25h`;
+  const numbers = Array.from({ length: 2100 }, (_, i) => `number ${i + 1}`);
+  for (const cleared of [false, true]) {
+    const replay = await openMarkedReplay({ shell: "zsh", cols: 80, rows: 12, key: K, steps: [] }, `tmux-${++serial}`, { key: K });
+    t.after(() => replay.close());
+    const { sessionId } = replay;
+    await replay.feed(`${prompt}${runs("seq 2100")}${numbers.join("\r\n")}\r\n${mark("D;0")}${prompt}`);
+    // ^L at the prompt: the last rows of the output are gone for good.
+    if (cleared) await replay.feed(drawing([`${mark("A;v=2;sh=zsh")}> ${mark("B")}`]));
+    await replay.feed(`${runs("echo last")}last\r\n${mark("D;0")}${prompt}${runs("vim x")}`);
+    await replay.feed(drawing(Array(12).fill("~")));
+    const above = cleared ? [] : numbers.slice(-7);
+    await replay.feed(drawing([...above, "> echo last", "last", "> vim x", ""]));
+    await replay.feed(`\r${mark("D;0")}${prompt}`);
+    const [seq, echo] = getBlockChromeSnapshot(sessionId)!.blocks;
+    assert.equal(getBlockText(sessionId, echo.id, "output")?.text, "last");
+    const output = getBlockText(sessionId, seq.id, "output");
+    assert.equal(output?.output?.endGone, cleared, cleared ? "they are gone" : "they are there again");
+    assert.equal(output?.text.split("\n").at(-1), cleared ? "number 2089" : "number 2100");
   }
 });
 

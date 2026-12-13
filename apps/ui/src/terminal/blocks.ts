@@ -1280,7 +1280,9 @@ function align(terminal: Terminal, tracker: BlockTracker, next: number, put?: Pu
     block.regionRows = end - row + 1;
     if (below !== null && (seen || !block.below)) {
       if (block.below) follow(terminal, block, end, below);
-      if (put && seen) outputBetween(terminal, block, end, below);
+      // An end that went with rows that were drawn over comes back with them.
+      if (seen && put) outputBetween(terminal, block, end, below, 0);
+      else if (seen && tracker.redrawn && block.below?.d !== null) outputBetween(terminal, block, end, below, baseY);
       if (block.below ? anew || block.below.a.cols !== grid.cols : seen) measure(terminal, block, below);
     }
     below = lowest = row;
@@ -1442,8 +1444,9 @@ function follow(terminal: Terminal, block: Block, end: number, below: number): v
 }
 
 /** Puts the marks of a block's output that went with other rows on those between
- * its typed line, which ends on row `end`, and what is below it. */
-function outputBetween(terminal: Terminal, block: Block, end: number, below: number): void {
+ * its typed line, which ends on row `end`, and what is below it. Above row
+ * `drawn` nothing has come back, and an end that is not there was cleared. */
+function outputBetween(terminal: Terminal, block: Block, end: number, below: number, drawn: number): void {
   if (block.kind !== "command" || below <= end) return;
   if (lineOf(block.out) === null) block.out = markerAt(terminal, end + 1);
   if (whereIs(terminal, block.d)) return;
@@ -1451,6 +1454,7 @@ function outputBetween(terminal: Terminal, block: Block, end: number, below: num
   const grid = gridOf(terminal);
   let last = below - 1;
   while (last > end && grid.rowText(last) === "") last -= 1;
+  if (last < drawn) return;
   block.d = placeAt(terminal, { row: last + 1, col: 0 });
 }
 
