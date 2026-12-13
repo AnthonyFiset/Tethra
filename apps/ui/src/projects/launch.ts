@@ -48,7 +48,7 @@ export function launchLine(file: { path: string; shell: string | null }): string
  * typed. The backend names the file so (private_file.rs), and {@link typedPath}
  * can write it in digits. */
 export function isLaunchLine(command: string): boolean {
-  return /^\s*(?:\.|sh)\s.*\/tethra(?:-|\\055)launch\.[^/]+$/.test(command);
+  return /^\s*(?:\.|sh)\s.*\/tethra(?:-|\\055)launch(?:[.-]|\\055)[^/]+$/.test(command);
 }
 
 /**

@@ -427,13 +427,16 @@ test("a shell that cannot read a POSIX script leaves it to sh", () => {
   // It is typed into a line editor: see the characters of the script below.
   assert.match(launchLine({ path: "/tmp/d\u00e9j\u00e0/x", shell: "bash" }), /^ \. "\$\(printf '[ -~]*'\)"\n$/);
 
-  for (const path of ["/tmp/a b/tethra-launch.x1Yz9Q", "/tmp/d\u00e9j\u00e0/tethra-launch.x1Yz9Q"]) {
-    for (const shell of [null, "zsh", "fish"]) {
-      const line = launchLine({ path, shell });
-      assert.ok(isLaunchLine(line) && isLaunchLine(line.trim()), line);
+  // On a host `mktemp` makes the name, and on this computer the app.
+  for (const file of ["tethra-launch.x1Yz9Q", "tethra-launch-01a26f1b-033a-79e0-ad42-f50bfce81780"]) {
+    for (const folder of ["/tmp/a b", "/tmp/d\u00e9j\u00e0"]) {
+      for (const shell of [null, "zsh", "fish"]) {
+        const line = launchLine({ path: `${folder}/${file}`, shell });
+        assert.ok(isLaunchLine(line) && isLaunchLine(line.trim()), line);
+      }
     }
   }
-  for (const typed of ["ls /tmp/tethra-launch.x", ". ./env.sh", "sh build.sh", ". /tmp/tethra-launch.x/y"]) {
+  for (const typed of ["ls /tmp/tethra-launch.x", ". /tmp/tethra-launcher", ". ./env.sh", "sh build.sh", ". /tmp/tethra-launch.x/y"]) {
     assert.equal(isLaunchLine(typed), false, typed);
   }
 });
