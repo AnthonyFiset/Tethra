@@ -1853,25 +1853,42 @@ mod tests {
 
     /// Cells of an odd and of an even width at each scale, in rows as high as
     /// the text and higher.
+    ///
+    /// 12.5 and 13.5 points are one of each on some Macs. A newer rasterizer
+    /// rounds both to an even number of pixels at 1x, so the sizes go on until
+    /// both parities have been seen.
     fn cells_of_many_sizes() -> Option<Vec<(String, MetalRenderer)>> {
         let mut all = Vec::new();
         for scale in [1.0, 2.0] {
-            let mut odd = [false; 2];
-            for size_pt in [12.5, 13.5] {
-                for line_height in [1.0, 1.4] {
+            let mut have = [false; 2];
+            let mut size_pt = 9.0;
+            while size_pt <= 22.0 && have != [true; 2] {
+                let parity = {
                     let mut r = test_renderer(size_pt, scale)?;
                     let font = FontRequest {
-                        line_height,
+                        line_height: 1.0,
                         ..font(size_pt)
                     };
                     r.update_font(&font, scale);
-                    let m = r.metrics();
-                    odd[m.width_px as usize % 2] = true;
-                    let name = format!("{}x{} at {scale}x", m.width_px, m.height_px);
-                    all.push((name, r));
+                    r.metrics().width_px as usize % 2
+                };
+                if !have[parity] {
+                    have[parity] = true;
+                    for line_height in [1.0, 1.4] {
+                        let mut r = test_renderer(size_pt, scale)?;
+                        let font = FontRequest {
+                            line_height,
+                            ..font(size_pt)
+                        };
+                        r.update_font(&font, scale);
+                        let m = r.metrics();
+                        let name = format!("{}x{} at {scale}x", m.width_px, m.height_px);
+                        all.push((name, r));
+                    }
                 }
+                size_pt += 0.5;
             }
-            assert_eq!(odd, [true; 2], "an odd and an even width at {scale}x");
+            assert_eq!(have, [true; 2], "an odd and an even width at {scale}x");
         }
         Some(all)
     }

@@ -292,8 +292,15 @@ is_rig() {
 
 # In a sandbox ps does not run. A rig that is up would pass for one that is down,
 # and `down` would delete its directory and leave its sshd.
+# A signal to this process group can end one ps before it answers. That is not
+# a sandbox: the next one still runs.
 need_ps() {
-  ps -o pid= -p $$ >/dev/null 2>&1 || die "ps does not run here, and without it nothing can be said of a rig: is this a sandbox?"
+  local _
+  for _ in 1 2 3 4 5 6 7 8; do
+    ps -o pid= -p $$ >/dev/null 2>&1 && return 0
+    sleep 0.02
+  done
+  die "ps does not run here, and without it nothing can be said of a rig: is this a sandbox?"
 }
 
 # Whether another call is still at work on this rig. The number that it has left

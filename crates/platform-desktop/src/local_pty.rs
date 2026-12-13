@@ -5,7 +5,9 @@ use std::future::poll_fn;
 use std::io::Read;
 #[cfg(not(target_os = "linux"))]
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
