@@ -2,7 +2,7 @@
   "format": 1,
   "name": "gitprompt-labels-zsh",
   "covers": [
-    "blocks-D2"
+    "branch-in-the-prompt"
   ],
   "shell": "zsh",
   "via": "direct",
