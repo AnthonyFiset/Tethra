@@ -70,6 +70,7 @@ import { ContrastRow } from "./settings/ContrastRow";
 import { EngineRow } from "./settings/EngineRow";
 import { AppearanceRow } from "./settings/AppearanceRow";
 import { FontRows } from "./settings/FontRow";
+import { FileEditorRow } from "./settings/FileEditorRow";
 import { ThemeFilesRow } from "./settings/ThemeFilesRow";
 import {
   attachSettingsDialog,
@@ -937,6 +938,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           }}
         />
       )}
+      {TERMINAL_CAPS.fileEditor && <FileEditorRow />}
       {TERMINAL_CAPS.closeTabOnExit && (
         <ChoiceRow
           row="terminal.closeTabOnExit"

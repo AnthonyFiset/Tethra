@@ -118,6 +118,8 @@ export interface Pointer {
   tooltip(): string[] | undefined;
   /** Where the tooltip is. */
   place(): { left: string; top: string };
+  /** The link under the pointer has a line under it. */
+  underlined(): boolean;
   /** The pointer is a hand. */
   hand(): boolean;
   /** How many listeners the link code has on the page and the terminal. */
@@ -127,7 +129,7 @@ export interface Pointer {
 export function openPointer(t: TestContext, terminal: Terminal): Pointer {
   const core = (terminal as unknown as { _core: Core })._core;
   const providers = core._linkProviderService.linkProviders;
-  assert.equal(providers.length, 2, "xterm's own provider for hyperlinks, and Tethra's for addresses");
+  assert.equal(providers.length, 3, "xterm's own provider for hyperlinks, and Tethra's for addresses and files");
   assert.equal(typeof core.coreMouseService.triggerMouseEvent, "function");
 
   const size = { width: terminal.cols * CELL.width, height: terminal.rows * CELL.height };
@@ -157,6 +159,10 @@ export function openPointer(t: TestContext, terminal: Terminal): Pointer {
   let offered: ILink[] = [];
   let current: ILink | undefined;
   let pressedOn: ILink | undefined;
+  let underlined = false;
+  let ownHand = false;
+  /** Counts the questions: xterm forgets an answer that comes after the next one. */
+  let asked = 0;
 
   const bufferRow = (): number => terminal.buffer.active.viewportY + at.row;
   const covers = ({ range }: ILink): boolean => {
@@ -165,23 +171,47 @@ export function openPointer(t: TestContext, terminal: Terminal): Pointer {
     return place(range.start.x, range.start.y) <= here && here <= place(range.end.x, range.end.y);
   };
   const offer = (event: object): void => {
-    current = offered.find(covers);
-    if (!current) return;
-    screen.classList.toggle("xterm-cursor-pointer", true);
-    current.hover?.(event as MouseEvent, current.text);
+    const link = offered.find(covers);
+    if (!link) return;
+    current = link;
+    const { pointerCursor = true, underline = true } = link.decorations ?? {};
+    underlined = underline;
+    if (pointerCursor) screen.classList.toggle("xterm-cursor-pointer", true);
+    ownHand = pointerCursor;
+    link.hover?.(event as MouseEvent, link.text);
+    // Only now can the link change how it is drawn, as in xterm.
+    link.decorations = {
+      pointerCursor,
+      get underline() {
+        return underlined;
+      },
+      set underline(on: boolean) {
+        if (current === link) underlined = on;
+      },
+    };
   };
   const clear = (event: object): void => {
     if (!current) return;
-    screen.classList.toggle("xterm-cursor-pointer", false);
+    // xterm takes away only the hand that it has given.
+    if (ownHand) screen.classList.toggle("xterm-cursor-pointer", false);
+    underlined = false;
     current.leave?.(event as MouseEvent, current.text);
     current = undefined;
   };
   const ask = (event: object): void => {
     line = bufferRow();
     offered = [];
+    const own = ++asked;
+    let late = false;
     for (const provider of providers) {
-      provider.provideLinks(line, (links) => offered.push(...(links ?? [])));
+      provider.provideLinks(line, (links) => {
+        // xterm would take it for an answer to the question of now.
+        assert.equal(own, asked, "an answer about a line the pointer has left");
+        offered.push(...(links ?? []));
+        if (late && !current) offer(lastMove ?? event);
+      });
     }
+    late = true;
     offer(event);
   };
 
@@ -214,8 +244,10 @@ export function openPointer(t: TestContext, terminal: Terminal): Pointer {
         done.stopped = true;
       },
     };
+    Object.assign(globalThis, { event });
     for (const target of targets) if (!done.stopped) target.tell(type, event);
     if (!done.stopped) then?.(event);
+    Reflect.deleteProperty(globalThis, "event");
     event.eventPhase = 0;
     return done;
   };
@@ -277,6 +309,7 @@ export function openPointer(t: TestContext, terminal: Terminal): Pointer {
       const { left, top } = element.querySelector(".xterm-hover")?.style ?? {};
       return { left, top };
     },
+    underlined: () => underlined,
     hand: () => screen.classList.contains("xterm-cursor-pointer"),
     listening: () => page.listening.length + element.listening.length,
   };

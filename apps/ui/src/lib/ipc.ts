@@ -1436,6 +1436,35 @@ export function readDroppedFile(path: string): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("read_dropped_file", { path });
 }
 
+/** A file or a folder of this computer that a path in the output names. */
+export type FoundFile = import("./generated/FoundFileDto").FoundFileDto;
+
+/**
+ * What files can be opened with here, as the preference `fileEditor` names it;
+ * empty on a system where paths are no links.
+ */
+export function fileEditors(): Promise<string[]> {
+  return invoke<string[]>("file_editors");
+}
+
+/**
+ * Which of `paths` are there, in their order. A relative one is looked up in
+ * `folder` and at the top of the repository around it.
+ */
+export function findFiles(paths: string[], folder?: string): Promise<Array<FoundFile | null>> {
+  return invoke<Array<FoundFile | null>>("find_files", { paths, folder: folder ?? null });
+}
+
+/** Opens a file that `findFiles` gave as text in an editor, or shows it in the Finder. */
+export function openFile(
+  path: string,
+  editor: string,
+  line?: number,
+  column?: number,
+): Promise<void> {
+  return invoke("open_file", { path, editor, line: line ?? null, column: column ?? null });
+}
+
 /**
  * Gives the frame, the buttons and the native menus of every window an
  * appearance of the app's own, or, with null, the system's.

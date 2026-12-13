@@ -40,6 +40,10 @@ test("the menu's lines, in order", () => {
   assert.equal(copy.disabled, true, "there is nothing to copy");
   assert.notEqual(paste.disabled, true);
   assert.deepEqual(labels({ ...bare, assist: noop })[0], ["Copy", "Paste", "Assist"]);
+  // A file that opens, and what is only shown.
+  const file = { ...bare, openLink: noop, openLinkLabel: "Open file", copyLink: noop, copyLinkLabel: "Copy path" };
+  assert.deepEqual(labels({ ...file, showLink: noop })[0], ["Open file", "Show in Finder", "Copy path"]);
+  assert.deepEqual(labels({ ...file, openLinkLabel: "Show in Finder" })[0], ["Show in Finder", "Copy path"]);
   // A link that is not a web address.
   assert.deepEqual(labels({ ...bare, copyLink: noop })[0], ["Copy link address"]);
 });

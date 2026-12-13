@@ -287,6 +287,12 @@ test("the preferences other parts of the app rely on: names, keys, defaults, val
     ["optionKey", "tethra.terminal.optionKey", "meta", ["meta", "compose", "leftMeta", "rightMeta"]],
     ["confirmMultilinePaste", "tethra.terminal.confirmMultilinePaste", true],
     ["linkOpen", "tethra.terminal.linkOpen", "cmdClick", ["cmdClick", "click"]],
+    [
+      "fileEditor",
+      "tethra.terminal.fileEditor",
+      "textEditor",
+      ["textEditor", "vscode", "cursor", "zed", "finder"],
+    ],
     ["screenReaderMode", "tethra.terminal.screenReaderMode", false],
     ["unicodeWidths", "tethra.terminal.unicodeWidths", "legacy", ["legacy", "clusters"]],
     ["kittyKeyboard", "tethra.terminal.kittyKeyboard", false],
@@ -718,6 +724,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
   setPref("osc52", "off");
   setPref("optionKey", "compose");
   setPref("linkOpen", "click");
+  setPref("fileEditor", "finder");
   setPref("closeTabOnExit", "never");
   setPref("blockStickyHeader", false);
   setPref("blockSpacing", "compact");
@@ -743,6 +750,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
     "osc52",
     "optionKey",
     "linkOpen",
+    "fileEditor",
     "closeTabOnExit",
     "closeRunning",
     "blockStickyHeader",

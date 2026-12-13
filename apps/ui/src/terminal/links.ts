@@ -1,12 +1,16 @@
 /**
- * Links in a terminal: web addresses in the output, and the hyperlinks that
- * programs print (OSC 8).
+ * Links in a terminal: web addresses in the output, the hyperlinks that
+ * programs print (OSC 8), and in a local tab the files that the output names
+ * (fileLinks.ts).
  *
  * Whatever ran in the terminal wrote them, so a link opens only on the user's
  * own click, with Cmd held unless they have chosen otherwise, and only when
  * it is a web address. Any other target is copied. An address that signs in
  * somewhere is asked about first. The program sees nothing of a click that
  * follows a link.
+ *
+ * Nearly every word of a list of files is the name of one. So a file is
+ * underlined and opened with Cmd held only, whatever the choice for addresses.
  */
 
 import type { ILinkProvider, Terminal } from "@xterm/xterm";
@@ -16,8 +20,18 @@ import { openExternal, writeClipboardText } from "../lib/ipc";
 import { getPref } from "../lib/prefs";
 import { createLinkTooltip } from "./LinkTooltip";
 import type { FeatureContext } from "./features";
+import {
+  fileHint,
+  fileLinksOn,
+  filesOnRows,
+  learnEditors,
+  openFileTarget,
+  showsInFinder,
+  type FileLink,
+  type FileTarget,
+} from "./fileLinks";
 import { pushNotice } from "./notices";
-import { copyOnlyNotice, linkTooltipLines, signsIn, type TooltipLine } from "./pure/linkMessages";
+import { copyOnlyNotice, fileTooltipLines, linkTooltipLines, signsIn, type TooltipLine } from "./pure/linkMessages";
 import {
   classifyTarget,
   otherHostShown,
@@ -26,10 +40,11 @@ import {
   type LinkVerdict,
   type OtherTarget,
   type WebTarget,
+  type XLink,
 } from "./pure/linkText";
 
-/** An address found in the text, or a hyperlink, whose text can be anything. */
-export type LinkSource = "detected" | "osc8";
+/** An address found in the text, a hyperlink, whose text can be anything, or the path of a file. */
+export type LinkSource = "detected" | "osc8" | "file";
 
 export interface TerminalLink {
   source: LinkSource;
@@ -40,7 +55,7 @@ export interface TerminalLink {
 /** The link under the pointer. */
 export interface HoveredLink extends TerminalLink {
   /** What may be done with it. */
-  verdict: LinkVerdict;
+  verdict: LinkVerdict | FileTarget;
 }
 
 interface Port {
@@ -130,6 +145,7 @@ async function copyAddress(sessionId: string, address: string): Promise<void> {
 /** Copy the address of a link: what would be opened, or the target as it is. */
 export function copyLinkAddress(link: HoveredLink, sessionId: string): Promise<void> {
   const { verdict } = link;
+  if (verdict.kind === "file") return copyAddress(sessionId, verdict.path);
   return copyAddress(sessionId, verdict.kind === "open" ? verdict.url : verdict.text);
 }
 
@@ -184,15 +200,37 @@ export function openTerminalLink(
   else void copyInstead(sessionId, verdict);
 }
 
-/** What a menu offers for a link: opening it only when it is a web address. */
-export function linkActions(
-  link: HoveredLink,
-  sessionId: string,
-): { openLink?: () => void; copyLink: () => void } {
-  const { source, target, verdict } = link;
+/** Follow a link that was asked for: with the click, the key or the line of a menu that does so. */
+function follow({ source, target, verdict }: HoveredLink, sessionId: string): void {
+  if (verdict.kind === "file") void openFileTarget(sessionId, verdict);
+  else openTerminalLink(target, { sessionId, source });
+}
+
+/** What a menu offers for a link. */
+export interface LinkActions {
+  openLink?: () => void;
+  openLinkLabel?: string;
+  /** For a file that opens: show where it is instead. */
+  showLink?: () => void;
+  copyLink: () => void;
+  copyLinkLabel?: string;
+}
+
+/** Opening a link only when it is a web address or a file. */
+export function linkActions(link: HoveredLink, sessionId: string): LinkActions {
+  const { verdict } = link;
+  if (verdict.kind === "file") {
+    const shows = showsInFinder(verdict);
+    return {
+      openLink: () => follow(link, sessionId),
+      openLinkLabel: shows ? "Show in Finder" : "Open file",
+      ...(!shows && { showLink: () => void openFileTarget(sessionId, verdict, "finder") }),
+      copyLink: () => void copyLinkAddress(link, sessionId),
+      copyLinkLabel: "Copy path",
+    };
+  }
   return {
-    openLink:
-      verdict.kind === "open" ? () => openTerminalLink(target, { sessionId, source }) : undefined,
+    openLink: verdict.kind === "open" ? () => follow(link, sessionId) : undefined,
     copyLink: () => void copyLinkAddress(link, sessionId),
   };
 }
@@ -209,8 +247,14 @@ export interface NearbyLink {
   column: number;
 }
 
+/** A link with the cells it is in. */
+interface PlacedLink {
+  link: HoveredLink;
+  range: CellRange;
+}
+
 /** Links of a line as the pointer would find them; `y` counts the buffer's lines from 1. */
-function linksOnLine(terminal: Terminal, y: number): Array<TerminalLink & { range: CellRange }> {
+function linksOnLine(terminal: Terminal, y: number): PlacedLink[] {
   // Hyperlinks come from a provider of xterm's own, which it keeps with the
   // others. Where that list has gone, the addresses in the text are left.
   const core = (
@@ -218,61 +262,102 @@ function linksOnLine(terminal: Terminal, y: number): Array<TerminalLink & { rang
       _core?: { _linkProviderService?: { linkProviders?: readonly ILinkProvider[] } };
     }
   )._core;
-  const found: Array<TerminalLink & { range: CellRange }> = [];
+  const found: PlacedLink[] = [];
+  const add = (source: LinkSource, target: string, range: CellRange): void => {
+    found.push({ link: { source, target, verdict: classifyTarget(target) }, range });
+  };
   for (const provider of core?._linkProviderService?.linkProviders?.slice(0, 1) ?? []) {
     provider.provideLinks(y, (links) => {
-      for (const { text, range } of links ?? []) found.push({ source: "osc8", target: text, range });
+      for (const { text, range } of links ?? []) add("osc8", text, range);
     });
   }
   const none = { activate: () => undefined };
   for (const { text, range } of provideLinksFor(terminal, y, none) ?? []) {
-    found.push({ source: "detected", target: text, range });
+    add("detected", text, range);
   }
   return found;
+}
+
+/** What is said about a link: in the tooltip, and above the menu that a key opens. */
+function tellOf(terminal: Terminal, { link, range }: PlacedLink, gesture: string): TooltipLine[] {
+  const { verdict } = link;
+  if (verdict.kind === "file") return fileTooltipLines(verdict.shown, `${gesture} ${fileHint(verdict)}`);
+  return linkTooltipLines({
+    verdict,
+    shownHost: verdict.kind === "open" ? otherHostShown(terminal, range, verdict.host) : undefined,
+    gesture,
+  });
+}
+
+/** Where the search for a link begins, and the rows of the screen from there on, the nearest first. */
+function outwards(terminal: Terminal): { x: number; rows: Array<{ y: number; distance: number }> } {
+  const { viewportY, baseY, cursorX, cursorY } = terminal.buffer.active;
+  const selected = terminal.getSelectionPosition()?.start;
+  const anchor = selected ?? { x: cursorX, y: baseY + cursorY };
+  const row = Math.min(terminal.rows - 1, Math.max(0, anchor.y - viewportY));
+  const rows: Array<{ y: number; distance: number }> = [];
+  for (let distance = 0; distance < terminal.rows; distance++) {
+    for (const at of distance === 0 ? [row] : [row - distance, row + distance]) {
+      if (at >= 0 && at < terminal.rows) rows.push({ y: viewportY + at + 1, distance });
+    }
+  }
+  return { x: anchor.x, rows };
+}
+
+/** The one of these links of line `y` that is nearest to column `x`. */
+function nearestOn(terminal: Terminal, y: number, x: number, links: PlacedLink[]): PlacedLink | undefined {
+  // How many cells lie between the column and the link on this row.
+  const away = ({ start, end }: CellRange): number => {
+    const from = start.y === y ? start.x - 1 : 0;
+    const to = end.y === y ? end.x - 1 : terminal.cols - 1;
+    return Math.max(from - x, x - to, 0);
+  };
+  // Sorting keeps a hyperlink ahead of an address in its own text, as the pointer does.
+  return links.sort((a, b) => away(a.range) - away(b.range))[0];
+}
+
+function nearby(terminal: Terminal, placed: PlacedLink): NearbyLink {
+  const { link, range } = placed;
+  const firstRow = range.start.y - 1 - terminal.buffer.active.viewportY;
+  return {
+    link,
+    about: tellOf(terminal, placed, "").filter(({ kind }) => kind !== "hint"),
+    row: Math.max(0, firstRow),
+    column: firstRow < 0 ? 0 : range.start.x - 1,
+  };
 }
 
 /**
  * The link on screen that is nearest to the selection, or to the cursor when
  * nothing is selected. Rows count first; of two as near, the upper one is
- * taken, because output stands above the prompt.
+ * taken, because output stands above the prompt. A file counts where it is
+ * named in the output, and an address ahead of one on the same row.
  */
-export function findNearbyLink(sessionId: string): NearbyLink | undefined {
+export async function findNearbyLink(sessionId: string): Promise<NearbyLink | undefined> {
   const terminal = ports.get(sessionId)?.ctx.terminal;
   if (!terminal) return undefined;
-  const { viewportY, baseY, cursorX, cursorY } = terminal.buffer.active;
-  const selected = terminal.getSelectionPosition()?.start;
-  const anchor = selected ?? { x: cursorX, y: baseY + cursorY };
-  const row = Math.min(terminal.rows - 1, Math.max(0, anchor.y - viewportY));
-  for (let distance = 0; distance < terminal.rows; distance++) {
-    for (const at of distance === 0 ? [row] : [row - distance, row + distance]) {
-      if (at < 0 || at >= terminal.rows) continue;
-      const y = viewportY + at + 1;
-      // How many cells lie between the anchor's column and the link on this row.
-      const away = ({ start, end }: CellRange): number => {
-        const from = start.y === y ? start.x - 1 : 0;
-        const to = end.y === y ? end.x - 1 : terminal.cols - 1;
-        return Math.max(from - anchor.x, anchor.x - to, 0);
-      };
-      // Sorting keeps a hyperlink ahead of an address in its own text, as the pointer does.
-      const [nearest] = linksOnLine(terminal, y).sort((a, b) => away(a.range) - away(b.range));
-      if (!nearest) continue;
-      const { source, target, range } = nearest;
-      const verdict = classifyTarget(target);
-      const firstRow = range.start.y - 1 - viewportY;
-      return {
-        link: { source, target, verdict },
-        about: linkTooltipLines({
-          verdict,
-          shownHost:
-            verdict.kind === "open" ? otherHostShown(terminal, range, verdict.host) : undefined,
-          gesture: "",
-        }).filter(({ kind }) => kind !== "hint"),
-        row: Math.max(0, firstRow),
-        column: firstRow < 0 ? 0 : range.start.x - 1,
-      };
-    }
+  const { x, rows } = outwards(terminal);
+  let address: PlacedLink | undefined;
+  /** The rows that come before the one of the address. */
+  const before: number[] = [];
+  for (const { y } of rows) {
+    address = nearestOn(terminal, y, x, linksOnLine(terminal, y));
+    if (address) break;
+    before.push(y);
   }
-  return undefined;
+  const files = await filesOnRows(sessionId, terminal, before.map((y) => y - 1));
+  for (const y of before) {
+    const here = files.filter(({ row }) => row === y - 1).map(({ target, range }) => ({ link: fileLink(target), range }));
+    const file = nearestOn(terminal, y, x, here);
+    if (file) return nearby(terminal, file);
+  }
+  return address && nearby(terminal, address);
+}
+
+/** A file as a link. */
+function fileLink(verdict: FileTarget): HoveredLink {
+  const { path, line, column } = verdict;
+  return { source: "file", target: [path, line, column].filter((part) => part !== undefined).join(":"), verdict };
 }
 
 /** Whether a key press asks for the link nearest to the cursor: Cmd+Shift+O, or Ctrl+Shift+O elsewhere. */
@@ -326,6 +411,8 @@ function listen<E extends Event>(
 interface Hover {
   link: HoveredLink;
   range: CellRange;
+  /** Draws the line under it, or takes it away; an address always has one. */
+  underline?(on: boolean): void;
   /** The buffer's first line on screen: once that moves, the pointer is elsewhere. */
   viewportY: number;
   element: HTMLElement;
@@ -344,7 +431,7 @@ interface Hover {
   stops: Array<() => void>;
 }
 
-function isOn(hover: Hover, link: TerminalLink, range: CellRange): boolean {
+function isOn(hover: Hover, link: HoveredLink, range: CellRange): boolean {
   return (
     hover.link.source === link.source &&
     hover.link.target === link.target &&
@@ -368,8 +455,9 @@ export function installLinks(ctx: FeatureContext): void {
   const plainClickOpens = (): boolean =>
     ctx.pref("linkOpen") === "click" && terminal.modes.mouseTrackingMode === "none";
 
-  const showHand = ({ screen, modifier }: Hover): void => {
-    screen.classList.toggle(HAND, modifier || plainClickOpens());
+  const showHand = ({ screen, modifier, link, underline }: Hover): void => {
+    screen.classList.toggle(HAND, modifier || (link.source !== "file" && plainClickOpens()));
+    underline?.(modifier);
   };
 
   const dismissTooltip = (on: Hover): void => {
@@ -381,24 +469,20 @@ export function installLinks(ctx: FeatureContext): void {
     if (!hover) return;
     dismissTooltip(hover);
     for (const stop of hover.stops) stop();
+    // Over a file the hand is ours alone, and xterm leaves it there.
+    if (hover.link.source === "file") hover.screen.classList.remove(HAND);
     hover = undefined;
     port.hovered = undefined;
   };
 
   const showTooltip = (on: Hover): void => {
     const { link, range, viewportY, element, screen, at } = on;
-    const { verdict } = link;
     const box = screen.getBoundingClientRect();
     const rowHeight = box.height / terminal.rows;
     const row = Math.min(terminal.rows - 1, Math.max(0, Math.floor((at.y - box.top) / rowHeight)));
     const column = viewportY + row + 1 === range.start.y ? range.start.x - 1 : 0;
-    const gesture = detectChromeStyle() === "mac" ? "⌘ click" : "Ctrl+click";
-    const lines = linkTooltipLines({
-      verdict,
-      shownHost:
-        verdict.kind === "open" ? otherHostShown(terminal, range, verdict.host) : undefined,
-      gesture: plainClickOpens() ? "Click" : gesture,
-    });
+    const withKey = detectChromeStyle() === "mac" ? "⌘ click" : "Ctrl+click";
+    const lines = tellOf(terminal, on, link.source !== "file" && plainClickOpens() ? "Click" : withKey);
     tooltip.show(element, lines, {
       top: box.top + row * rowHeight,
       bottom: box.top + (row + 1) * rowHeight,
@@ -444,16 +528,25 @@ export function installLinks(ctx: FeatureContext): void {
       release.preventDefault();
       release.stopPropagation();
       if (!doubled && hover && isOn(hover, link, range)) {
-        openTerminalLink(link.target, { sessionId, source: link.source });
+        follow(link, sessionId);
       }
     });
   };
 
-  const enter = (event: MouseEvent, link: TerminalLink, range: CellRange): void => {
+  const enter = (
+    event: MouseEvent,
+    link: HoveredLink,
+    range: CellRange,
+    // An event that is over tells of no movement: the output brought the link
+    // under a pointer at rest, and nobody has asked about it.
+    pointerMoved = event.eventPhase !== 0,
+    underline?: Hover["underline"],
+  ): void => {
     const { viewportY } = terminal.buffer.active;
     if (hover?.viewportY === viewportY && isOn(hover, link, range)) {
       // The row was drawn again: xterm takes the link back and offers it anew.
       hover.leaving = false;
+      hover.underline = underline;
       showHand(hover);
       return;
     }
@@ -462,8 +555,9 @@ export function installLinks(ctx: FeatureContext): void {
     const screen = element?.querySelector<HTMLElement>(".xterm-screen");
     if (!element || !screen) return;
     const on: Hover = {
-      link: { ...link, verdict: classifyTarget(link.target) },
+      link,
       range,
+      underline,
       viewportY,
       element,
       screen,
@@ -488,9 +582,7 @@ export function installLinks(ctx: FeatureContext): void {
     hover = on;
     port.hovered = on.link;
     showHand(on);
-    // An event that is over tells of no movement: the output brought the link
-    // under a pointer at rest, and nobody has asked about it.
-    if (event.eventPhase !== 0) moved(on, event);
+    if (pointerMoved) moved(on, event);
   };
 
   const leave = (): void => {
@@ -513,27 +605,82 @@ export function installLinks(ctx: FeatureContext): void {
     openTerminalLink(link.target, { sessionId, source: link.source, modifier: false });
   };
 
+  const address = (source: LinkSource, target: string): HoveredLink => ({
+    source,
+    target,
+    verdict: classifyTarget(target),
+  });
+
   ctx.onDispose(
     terminal.registerLinkProvider({
       provideLinks: (y, callback) =>
         callback(
           provideLinksFor(terminal, y, {
             activate: (event, target) => clicked(event, { source: "detected", target }),
-            hover: (event, target, { range }) => enter(event, { source: "detected", target }, range),
+            hover: (event, target, { range }) => enter(event, address("detected", target), range),
             leave,
           }),
         ),
+    }),
+  );
+
+  /** A file as xterm takes a link. `moving`: a movement of the pointer has asked for it. */
+  const named = ({ target, range }: FileLink, moving: boolean): XLink => {
+    const link = fileLink(target);
+    const made: XLink = {
+      range,
+      text: link.target,
+      // With the key held `pressed` follows it, and without it nothing does.
+      activate: () => undefined,
+      hover: (event) => {
+        // The answer comes after the event that asked for it.
+        enter(event, link, range, moving || event.eventPhase !== 0, (on) => {
+          if (made.decorations) made.decorations.underline = on;
+        });
+        // xterm puts an object of its own in the place of `decorations` once
+        // this returns, and draws what is set on that alone.
+        queueMicrotask(() => hover && showHand(hover));
+      },
+      leave,
+      decorations: { pointerCursor: false, underline: false },
+    };
+    return made;
+  };
+
+  let disposed = false;
+  let question = 0;
+  void learnEditors();
+  // After the one of the addresses: an address keeps the paths in it.
+  ctx.onDispose(
+    terminal.registerLinkProvider({
+      provideLinks: (y, callback) => {
+        const own = ++question;
+        const moving = window.event?.type === "mousemove";
+        const answer = (files: FileLink[] = []): void =>
+          callback(files.length > 0 ? files.map((file) => named(file, moving)) : undefined);
+        const links = fileLinksOn(sessionId, terminal, y - 1, !moving);
+        if (!(links instanceof Promise)) {
+          answer(links);
+          return;
+        }
+        void links.then((files) => {
+          // The pointer is on another line by now, and xterm would take this
+          // answer for one about that line.
+          if (own === question && !disposed) answer(files);
+        });
+      },
     }),
   );
   terminal.options.linkHandler = {
     // xterm would keep quiet about the others, and they are copied.
     allowNonHttpProtocols: true,
     activate: (event, target) => clicked(event, { source: "osc8", target }),
-    hover: (event, target, range) => enter(event, { source: "osc8", target }, range),
+    hover: (event, target, range) => enter(event, address("osc8", target), range),
     leave,
   };
   ctx.onDispose({
     dispose: () => {
+      disposed = true;
       end();
       stopRelease?.();
       cancelLinkQuestion(sessionId);

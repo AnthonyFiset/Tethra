@@ -14,8 +14,8 @@ import type { LinkVerdict, OtherTarget, WebTarget } from "./linkText";
 /** One line of the tooltip. */
 export interface TooltipLine {
   /**
-   * - "host": the host a web address leads to, whole;
-   * - "rest": the rest of the address, cut at its end;
+   * - "host": the host a web address leads to, or the name of a file, whole;
+   * - "rest": the rest of the address or the path, cut at its end;
    * - "target": a target that is not opened;
    * - "warning": something the user should know before opening it;
    * - "hint": what a click does.
@@ -95,6 +95,18 @@ export function linkTooltipLines({ verdict, shownHost, gesture }: LinkFacts): To
   }
   lines.push({ kind: "hint", text: `${gesture} to open` });
   return lines;
+}
+
+/** What the tooltip says about a file: its name, whole, and the folder it is in. */
+export function fileTooltipLines(shown: string, hint: string): TooltipLine[] {
+  const cut = shown.lastIndexOf("/") + 1;
+  const name = shown.slice(cut) || shown;
+  const folder = shown.slice(0, cut).replace(/(.)\/$/, "$1");
+  return [
+    { kind: "host", text: displaySafe(name, 300) },
+    ...(folder ? [{ kind: "rest" as const, text: displaySafe(folder, REST_MAX) }] : []),
+    { kind: "hint", text: hint },
+  ];
 }
 
 export interface LinkQuestionCopy {

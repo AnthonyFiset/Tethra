@@ -9,7 +9,7 @@ import {
   markAgentLaunched,
   resetTuiState,
 } from "./registry";
-import { placeToShow } from "./sessionPlace";
+import { actionCwd, placeToShow } from "./sessionPlace";
 import { askForPromptEnd, isAsked, noteAnswer } from "./blockAsk";
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
 import {
@@ -109,6 +109,8 @@ interface BlockMeta {
   cwd?: string;
   /** The same as it is shown: `~` stands for the home of the session's account. */
   shownCwd?: string;
+  /** The same again, where a path in the output may be looked up in it. */
+  folder?: string;
   gitBranch?: string;
   /** null: the command was reported after it ran, its start is not known. */
   startedAt: number | null;
@@ -168,6 +170,8 @@ interface Block {
   exitCode: number | null;
   running: boolean;
   cwd: string | undefined;
+  /** `cwd`, if the shell signed the report of it (`actionCwd`). */
+  folder?: string;
   branch: string | undefined;
   startedAt: number | null;
   endedAt: number | null;
@@ -1938,6 +1942,29 @@ export function hasChoice(sessionId: string): boolean {
   return tracker !== undefined && choiceOf(tracker) !== null;
 }
 
+/** The command that printed a row of the terminal, and where it ran. */
+export interface PrintedBy {
+  command: string;
+  /** Where a relative path on the row may be looked up. */
+  folder: string | undefined;
+  /** The row is output, and not a prompt or what was typed at one. */
+  output: boolean;
+}
+
+/** What printed buffer row `row`; undefined where no block has it. */
+export function printedBy(sessionId: string, row: number): PrintedBy | undefined {
+  const block = getBlockChromeView(sessionId, row, row)
+    ?.blocks.filter(({ promptLine, endLine }) => promptLine <= row && row <= endLine)
+    .at(-1);
+  if (!block) return undefined;
+  const live = block.entry === "live";
+  return {
+    command: block.commandText,
+    folder: live ? actionCwd(sessionId) : block.meta.folder,
+    output: block.entry === "command" && (block.startGone || row > block.commandLine),
+  };
+}
+
 /** One block as it is now. */
 export function blockEntry(sessionId: string, id: string): BlockChromeEntry | null {
   let found: BlockChromeEntry | null = null;
@@ -2315,6 +2342,7 @@ function entryOf(
     exitCode: block.exitCode,
     meta: {
       cwd: block.cwd,
+      folder: block.folder,
       gitBranch: block.branch,
       startedAt: block.startedAt,
       endedAt: block.endedAt ?? undefined,
@@ -3181,6 +3209,7 @@ function commandStarted(
     running: true,
     // By now this prompt's directory and branch reports were parsed.
     cwd: getTerminalCwd(sessionId),
+    folder: actionCwd(sessionId),
     branch: getTerminalGitBranch(sessionId),
     startedAt: late ? null : item.at,
     endedAt: null,

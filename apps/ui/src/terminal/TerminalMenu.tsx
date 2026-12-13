@@ -22,12 +22,18 @@ export interface MenuEntry {
 
 /** What the terminal's menu can do. An action left out has no line. */
 export interface TerminalMenuActions {
-  /** With the pointer on a web address. */
+  /** With the pointer on a web address or a file. */
   openLink?: () => void;
+  /** What that line says, unless "Open link". */
+  openLinkLabel?: string;
+  /** With the pointer on a file: shows where it is. */
+  showLink?: () => void;
   /** The key that offers a link without the pointer. */
   linkShortcut?: string;
   /** With the pointer on any link. */
   copyLink?: () => void;
+  /** What that line says, unless "Copy link address". */
+  copyLinkLabel?: string;
   /** The text that Copy would take; empty when nothing is selected. */
   selection: string;
   copy: () => void;
@@ -50,8 +56,11 @@ export function terminalMenuGroups(actions: TerminalMenuActions): MenuEntry[][] 
   ): MenuEntry[] => (run ? [{ label, run, ...more }] : []);
   return [
     [
-      ...entry("Open link", actions.openLink, { shortcut: actions.linkShortcut }),
-      ...entry("Copy link address", actions.copyLink),
+      ...entry(actions.openLinkLabel ?? "Open link", actions.openLink, {
+        shortcut: actions.linkShortcut,
+      }),
+      ...entry("Show in Finder", actions.showLink),
+      ...entry(actions.copyLinkLabel ?? "Copy link address", actions.copyLink),
     ],
     [
       ...entry("Copy", actions.copy, { shortcut: "⌘C", disabled: !actions.selection }),

@@ -41,6 +41,7 @@ mod local_fs;
 mod materials;
 mod mux;
 mod native_terminal;
+mod open_file;
 mod open_sessions;
 mod open_url;
 mod output_pump;
@@ -1811,6 +1812,9 @@ pub fn run() {
             // region: appearance
             fonts::list_fixed_width_fonts,
             dropped_files::read_dropped_file,
+            open_file::file_editors,
+            open_file::find_files,
+            open_file::open_file,
             // endregion: appearance
 
             // region: metal

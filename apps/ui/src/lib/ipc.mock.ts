@@ -2307,6 +2307,47 @@ export async function readDroppedFile(path: string): Promise<ArrayBuffer> {
   return bytes.slice().buffer;
 }
 
+/**
+ * The files of the mock computer: each absolute path, and whether it is a
+ * folder. A test adds its own.
+ */
+export const mockFiles = new Map<string, boolean>();
+/** What was asked of them, what was opened, and with which of these programs. */
+export const mockFileCalls = {
+  editors: ["textEditor", "vscode", "finder"],
+  asked: [] as Array<{ paths: string[]; folder?: string }>,
+  opened: [] as Array<{ path: string; editor: string; line?: number; column?: number }>,
+};
+if (typeof window !== "undefined") {
+  Object.assign(window, { __tethraFiles: mockFiles, __tethraFileCalls: mockFileCalls });
+}
+
+export async function fileEditors(): Promise<string[]> {
+  return [...mockFileCalls.editors];
+}
+
+export async function findFiles(
+  paths: string[],
+  folder?: string,
+): Promise<Array<import("./ipc").FoundFile | null>> {
+  mockFileCalls.asked.push({ paths, folder });
+  return paths.map((written) => {
+    const path = written.startsWith("/") ? written : folder && `${folder}/${written.replace(/^\.\//, "")}`;
+    const isFolder = path === undefined ? undefined : mockFiles.get(path);
+    return path === undefined || isFolder === undefined ? null : { path, folder: isFolder, formatted: /\.html$/.test(path) };
+  });
+}
+
+export async function openFile(
+  path: string,
+  editor: string,
+  line?: number,
+  column?: number,
+): Promise<void> {
+  if (!mockFiles.has(path)) throw new Error("the file is not there any more");
+  mockFileCalls.opened.push({ path, editor, line, column });
+}
+
 /** What the window frame was last given; undefined until it is. */
 export const mockWindowFrame: { appearance?: "light" | "dark" | null; background?: string } = {};
 

@@ -1,3 +1,4 @@
+import type { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { readClipboardText } from "../lib/ipc";
 import { cn } from "../lib/cn";
@@ -31,6 +32,7 @@ import {
   getHoveredLink,
   isLinkKey,
   linkActions,
+  type NearbyLink,
   linkKeyLabel,
   type HoveredLink,
 } from "./links";
@@ -153,9 +155,14 @@ export function TerminalView({
       if (!terminal || !screen) return;
       event.preventDefault();
       event.stopPropagation();
+      void findNearbyLink(sessionId).then((near) => {
+        if (!gone) offer(terminal, screen, near);
+      });
+    };
+    let gone = false;
+    const offer = (terminal: Terminal, screen: Element, near: NearbyLink | undefined): void => {
       const { left, top, width, height } = screen.getBoundingClientRect();
       const { cols, rows, buffer } = terminal;
-      const near = findNearbyLink(sessionId);
       const row = near?.row ?? buffer.active.cursorY;
       const column = near?.column ?? buffer.active.cursorX;
       setMenu({
@@ -167,7 +174,10 @@ export function TerminalView({
       });
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      gone = true;
+      window.removeEventListener("keydown", onKey, true);
+    };
   }, [inUse, nativeMetal, sessionId]);
 
   useEffect(() => {

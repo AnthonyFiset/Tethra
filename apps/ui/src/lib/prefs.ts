@@ -41,6 +41,7 @@ const BELL_MODES = ["off", "visual", "sound"] as const;
 const OSC52_MODES = ["off", "write", "readWrite"] as const;
 const OPTION_KEYS = ["meta", "compose", "leftMeta", "rightMeta"] as const;
 const LINK_OPENS = ["cmdClick", "click"] as const;
+const FILE_EDITORS = ["textEditor", "vscode", "cursor", "zed", "finder"] as const;
 const UNICODE_WIDTHS = ["legacy", "clusters"] as const;
 const METAL_LAYERS = ["above", "below"] as const;
 const BLOCK_SPACINGS = ["comfortable", "compact"] as const;
@@ -69,6 +70,8 @@ export type Osc52Pref = (typeof OSC52_MODES)[number];
  */
 export type OptionKeyPref = (typeof OPTION_KEYS)[number];
 export type LinkOpenPref = (typeof LINK_OPENS)[number];
+/** What a file opens in whose path is clicked in a terminal; "finder" shows it there. */
+export type FileEditorPref = (typeof FILE_EDITORS)[number];
 export type UnicodeWidthsPref = (typeof UNICODE_WIDTHS)[number];
 /** Whether the native terminal view sits above or below the web view. */
 export type MetalLayerPref = (typeof METAL_LAYERS)[number];
@@ -112,6 +115,7 @@ const KEYS = {
   optionKey: "tethra.terminal.optionKey",
   confirmMultilinePaste: "tethra.terminal.confirmMultilinePaste",
   linkOpen: "tethra.terminal.linkOpen",
+  fileEditor: "tethra.terminal.fileEditor",
   screenReaderMode: "tethra.terminal.screenReaderMode",
   unicodeWidths: "tethra.terminal.unicodeWidths",
   kittyKeyboard: "tethra.terminal.kittyKeyboard",
@@ -176,6 +180,8 @@ export const DEFAULTS = {
   optionKey: "meta" as OptionKeyPref,
   confirmMultilinePaste: true,
   linkOpen: "cmdClick" as LinkOpenPref,
+  /** The program macOS has for plain text. */
+  fileEditor: "textEditor" as FileEditorPref,
   screenReaderMode: false,
   unicodeWidths: "legacy" as UnicodeWidthsPref,
   kittyKeyboard: false,
@@ -490,6 +496,8 @@ export const PREFS = {
     DEFAULTS.confirmMultilinePaste,
   ),
   linkOpen: choice(KEYS.linkOpen, LINK_OPENS, DEFAULTS.linkOpen),
+  /** The app names these editors the same way (open_file.rs), and knows which are installed. */
+  fileEditor: choice(KEYS.fileEditor, FILE_EDITORS, DEFAULTS.fileEditor),
   screenReaderMode: flag(KEYS.screenReaderMode, DEFAULTS.screenReaderMode),
   /** No control in Settings. */
   unicodeWidths: choice(KEYS.unicodeWidths, UNICODE_WIDTHS, DEFAULTS.unicodeWidths),
@@ -1084,6 +1092,7 @@ export function resetTerminalPrefs(): void {
   resetPref("osc52");
   resetPref("optionKey");
   resetPref("linkOpen");
+  resetPref("fileEditor");
   resetPref("closeTabOnExit");
   resetPref("closeRunning");
   resetPref("restoreHistoryRows");

@@ -20,7 +20,7 @@
 // Exit code: 0 nothing failed; 1 something did; 2 usage or setup error.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { connectApp } from "./lib/running-app.mjs";
@@ -359,6 +359,37 @@ const CHECKS = [
       }
       expect("what was opened", opened(), `${before}${address}\n`);
       expect("the screen after the clicks", withCmd.rows, plain.rows);
+    },
+  ],
+  [
+    "Cmd+click on a file path opens it as text, and shows a folder",
+    async (app) => {
+      // `open` is the same file of the profile. The home of the app has no editor.
+      const file = path.join(app.root, "opened");
+      const opened = () => (existsSync(file) ? readFileSync(file, "utf8") : "");
+      const home = realpathSync(path.join(app.root, "home"));
+      const script = path.join(home, "qa files", "run me.command");
+      mkdirSync(path.join(home, "qa files", "Some.app"), { recursive: true });
+      writeFileSync(script, "#!/bin/sh\ntouch ran\n", { mode: 0o755 });
+      const before = opened();
+      const click = (text, metaKey) =>
+        onPage(
+          app,
+          async ({ pause }, { id, text, metaKey }) => {
+            const lines = dev.snapshot(id).viewport;
+            const row = lines.findLastIndex((line) => line.includes(text) && !line.includes("echo"));
+            await dev.clickCell(id, lines[row].indexOf(text) + 1, row, { metaKey });
+            await pause(700);
+          },
+          { id: tab, text, metaKey },
+        );
+      await onPage(app, ({ run }, { id }) => run(id, `echo '"qa files/run me.command":3: here'; echo 'qa\\ files/Some.app'`), { id: tab });
+      await click("run me", false);
+      expect("a click without Cmd", opened(), before);
+      await click("run me", true);
+      expect("what was opened", opened(), `${before}-t\n${script}\n`);
+      await click("Some.app", true);
+      expect("what was shown", opened(), `${before}-t\n${script}\n-R\n${path.join(home, "qa files", "Some.app")}\n`);
     },
   ],
   [

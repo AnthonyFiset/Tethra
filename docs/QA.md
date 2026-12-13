@@ -156,7 +156,7 @@ Checks with a real zsh, the real IPC and the real WebKit: the app unlocks a
 vault of its own, a local shell draws its first prompt, a command gets a block
 with its exact text, status and output, a failing one is marked, vim gives the
 screen back, a paste of two lines does not run unasked, Cmd+click opens an
-address, of two tabs only the one in front has the keys, a lock and an unlock
+address, and a file as text, of two tabs only the one in front has the keys, a lock and an unlock
 keep the tab, a tab that prints moves to a window of its own and back without
 losing a row, `exit` closes it, a first tab is as wide as its window. Each line
 is `PASS`, `FAIL` (with a picture in `target/dev/app-qa/`) or `MISSING`:
@@ -185,8 +185,9 @@ This app is not your Tethra, and meets nothing of it:
 - Without `--visible` nobody sees it: no Dock icon, never the active app, and
   every window it opens is transparent and lets clicks through. It needs no
   permission of macOS. The clipboard, dialogs, notifications and the updater are
-  stand-ins, and an address that is opened goes into the file `opened` of the
-  directory, not to a browser. With `--visible` the window, the clipboard and
+  stand-ins, and an address or a file that is opened goes into the file `opened` of the
+  directory, not to a browser or an editor. It knows no editor but those in the
+  `Applications` of its own home. With `--visible` the window, the clipboard and
   the dialogs are real.
 - Only the driver reaches it. The two prove to each other that they hold a
   token from a file that only you can read, and all of it is on 127.0.0.1.

@@ -71,6 +71,11 @@ export function isSessionRemote(sessionId: string): boolean {
   return local.get(sessionId) === false;
 }
 
+/** Whether the session is known to run on this machine, so that its paths are files here. */
+export function isSessionLocal(sessionId: string): boolean {
+  return local.get(sessionId) === true;
+}
+
 /** Say where the home of a session's account can be. It is only ever shown. */
 export function setSessionHome(sessionId: string, dirs: readonly string[]): void {
   homes.set(sessionId, dirs);

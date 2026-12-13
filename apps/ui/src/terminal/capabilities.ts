@@ -16,6 +16,8 @@ export interface TerminalCaps {
   confirmPaste: boolean;
   /** Links open on the gesture `linkOpen` names. */
   linkOpen: boolean;
+  /** A file whose path is clicked opens in what `fileEditor` says. */
+  fileEditor: boolean;
   /** The terminal bell flashes or sounds as `bellMode` says. */
   bell: boolean;
   /** `screenReaderMode` turns the accessible text of the terminal on. */
@@ -53,6 +55,7 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
   osc52: true,
   confirmPaste: true,
   linkOpen: true,
+  fileEditor: true,
   bell: false,
   screenReaderMode: true,
   kittyKeyboard: false,

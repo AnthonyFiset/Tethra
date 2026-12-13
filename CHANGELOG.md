@@ -72,6 +72,7 @@
 - **Boxes and prompt symbols join:** boxes, trees and bars are closed from row to row and have straight sides at every font size and line height, in bold and italic text too. Powerline separators, the branch mark and the padlock appear without a Nerd Font.
 - **A flood of output loses nothing:** when more than 50 MB of it waited to be drawn, lines were dropped without a word, and in a window out of sight the program crawled. It now waits for the terminal instead, and a tab behind another one costs no drawing.
 - **Files dropped on a terminal** or on its prompt box become their paths, quoted for the shell. Nothing runs, and on a host the app says that they are paths of this computer.
+- **File paths in a local tab are links on macOS:** hold Command over a path that git, grep, a compiler or a traceback prints, see which file it is, and click to open it at its line. Relative paths are looked up in the folder the command ran in. Files open as text in an editor and are never run. Folders, and files that are not text, are shown in the Finder. On a host, and on Windows and Linux, paths stay plain text.
 - **A link can be opened without the pointer:** Shift+Cmd+O, or Ctrl+Shift+O on Windows and Linux, opens the menu at the link nearest to the cursor.
 - **Several full colors in one sequence** came out wrong: a digit in the middle of it was doubled.
 - **Emoji keep their row in order:** a family, a flag or a skin tone, which is several characters drawn as one, pushed the rest of its line aside. In persistent tabs every emoji now takes the cells that tmux gives it.
@@ -133,6 +134,7 @@
 
 ### Settings
 
+- **Open files with:** the text editor of macOS, Visual Studio Code, Cursor, Zed or the Finder. Only what is installed is offered.
 - **Font size 13 and line height 1.25 can be chosen again:** both were turned into 12.5 and 1 every time they were read. Settings also shows the values in use, after a zoom with the keyboard too, and line height moves in steps of 0.05.
 - **Changes reach every open terminal, in every window:** a terminal in another window kept its old font, line height, cursor and scrollback until something there applied the settings again.
 - **Settings keeps the keyboard while it works:** checking for updates or changing the window material used to drop the focus, and the next key could land in the terminal behind the dialog.

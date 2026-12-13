@@ -12,6 +12,7 @@ import { renderToString } from "react-dom/server.browser";
 import { PREFS, resetPref, setMaterialPref, setPref, type MaterialPref } from "../../lib/prefs";
 import { TERMINAL_CAPS, type TerminalCaps } from "../../terminal/capabilities";
 import { WARP_DARK } from "../../terminal/theme/__tests__/themeFiles";
+import { learnEditors } from "../../terminal/fileLinks";
 import { BUILT_IN_THEMES } from "../../terminal/theme/themes";
 import {
   missingRow,
@@ -27,6 +28,7 @@ const WITH_CODE: ReadonlyArray<readonly [keyof TerminalCaps, string]> = [
   ["inputCompletionMenu", "terminal.completions"],
   ["blockStickyHeader", "terminal.stickyHeader"],
   ["linkOpen", "terminal.links"],
+  ["fileEditor", "terminal.files"],
   ["closeTabOnExit", "terminal.closeTabOnExit"],
   ["closeRunning", "terminal.closeRunning"],
   ["restoreHistoryRows", "terminal.history"],
@@ -56,6 +58,8 @@ async function render(
   section: SettingsSectionId,
   material: MaterialPref = "opaque",
 ): Promise<string> {
+  // What files can be opened with is known once the app has answered.
+  await learnEditors();
   // On macOS Settings is a dialog in a portal, which a render to a string
   // leaves out. Elsewhere it is a page of the window: render that. The chrome
   // style is read when the modules load, so they are loaded after the switch.
