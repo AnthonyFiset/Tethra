@@ -124,7 +124,7 @@ Output pump: 256 KiB→1 MiB buffer, 8ms→6ms flush. **Command bar & block head
 back ON by default on ALL platforms** (owner decision: blocks with xterm.js is
 default; users wanting Metal can disable blocks in Settings). Removed v0.5 fixes
 (post-attach scrollback sweep, ED2 rewrite, scrollOnEraseInDisplay change, project
-tmux alternate-screen disable). PR #5 pending merge to `main`, tag after merge.
+tmux alternate-screen disable). PR #5, merged to `main` and tagged 2026-12-08.
 
 ### The terminal overhaul — built 2026-12-12, not merged, not released
 

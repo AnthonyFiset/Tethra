@@ -156,8 +156,3 @@ export function setSplitRatio(
     second: setSplitRatio(node.second, splitId, ratio),
   };
 }
-
-/** True when `sessionId` appears somewhere in the tree. */
-export function containsSession(node: LayoutNode, sessionId: string): boolean {
-  return collectSessionIds(node).includes(sessionId);
-}

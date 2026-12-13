@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Pause, Play, RotateCcw, X } from "lucide-react";
 import { IconButton } from "../components/ui/Button";
 import { cn } from "../lib/cn";
-import { formatBytes } from "./path";
+import { formatBytes, shownName } from "./path";
 import type { TransferItem } from "./transferQueue";
 
 interface TransferQueueProps {
@@ -72,7 +72,7 @@ export function TransferQueuePanel({
                   <ArrowDown size={12} className="shrink-0 text-fg-subtle" />
                 )}
                 <span className="min-w-0 flex-1 truncate text-ui text-fg">
-                  {item.label}
+                  {shownName(item.label)}
                 </span>
                 <span
                   className={cn(
@@ -146,7 +146,7 @@ export function TransferQueuePanel({
 
               {item.currentFile && item.status === "running" && (
                 <p className="mt-1 mb-0 truncate text-micro text-fg-subtle">
-                  {item.currentFile}
+                  {shownName(item.currentFile)}
                 </p>
               )}
 
@@ -158,7 +158,7 @@ export function TransferQueuePanel({
                   )}
                   data-selectable
                 >
-                  {item.error}
+                  {item.error.split("\n").map(shownName).join("\n")}
                 </p>
               )}
             </li>

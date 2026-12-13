@@ -81,7 +81,8 @@ export function IconButton({
         "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border transition-colors",
         "disabled:pointer-events-none disabled:opacity-45",
         VARIANTS[variant],
-        size === "sm" ? "size-6" : "size-7",
+        // Small to look at, and as large as the other to hit.
+        size === "sm" ? "relative size-6 after:absolute after:-inset-[3px]" : "size-7",
         className,
       )}
     >

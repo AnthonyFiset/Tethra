@@ -53,5 +53,3 @@ export const SELECTORS = {
   /** A finished block whose command succeeded. */
   markOkClass: "is-ok",
 } as const;
-
-export type SelectorName = keyof typeof SELECTORS;

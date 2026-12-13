@@ -1114,4 +1114,5 @@ export function resetTerminalPrefs(): void {
   resetPref("inputCompletionMenu");
   resetPref("screenReaderMode");
   resetPref("blockSpacing");
+  resetPref("outputPlace");
 }

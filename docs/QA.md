@@ -380,9 +380,18 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
     `keys-sent`; scenarios `paste-*`.
 15. **Wide characters, combining marks and emoji**, in the prompt and in the
     command: the input box, the header and the rows show the same text.
-    Scenarios `wide-text-*`. (zsh draws the joiner inside an emoji such as a
-    woman at a computer as `<200d>`. Such a command gets no header, because its
-    rows show another text than the shell reports.)
+    Scenarios `wide-text-*` and `emoji-spelled-zsh`. (zsh draws the joiner
+    inside an emoji such as a family as `<200d>`. The row shows that, and the
+    header the command as it was typed.)
+16. **What tmux keeps to itself**: a program that prints more at once than
+    tmux passes on has every row in the scrollback, once; a pager leaves none
+    of its pages there, and the rows of before stay. Scenarios
+    `burst-tmux-zsh`, `pager-tmux-*`.
+17. **Prompts and commands of other shapes**: a prompt with the branch, with a
+    clock at the right edge or of two rows; a command that is wider than the
+    window, and one of several lines. Scenarios `gitprompt-labels-zsh`,
+    `rprompt-clock-zsh`, `multiline-prompt-*`, `wrapped-command-zsh`,
+    `loop-multiline-zsh`.
 
 More checks came out of building the corpus. `keys-sent`: what the UI
 sends to the shell for each key is what the recording was made with (Enter

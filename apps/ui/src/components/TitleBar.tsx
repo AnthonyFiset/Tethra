@@ -26,8 +26,19 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
 } from "./ui/DropdownMenu";
-import type { TabDescriptor } from "./TabBar";
 import { Tooltip } from "./ui/Tooltip";
+
+interface TabDescriptor {
+  sessionId: string;
+  title: string;
+  kind: "terminal" | "local" | "sftp";
+  connected: boolean;
+  color?: string | null;
+  /** Vault project name when opened from a project. */
+  projectName?: string;
+  /** Agent waiting indicator for session chrome. */
+  waiting?: boolean;
+}
 
 interface TitleBarProps {
   /** Session tabs shown inline when in workspace. */

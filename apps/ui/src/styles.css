@@ -403,16 +403,6 @@
       var(--tauri-plugin-decoration-right-clearance, 138px)
     );
   }
-
-  /* Legacy alias — prefer .titlebar */
-  .pl-traffic-lights {
-    padding-left: 12px;
-  }
-
-  [data-chrome="mac"] .pl-traffic-lights,
-  [data-platform="macos"] .pl-traffic-lights {
-    padding-left: 78px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

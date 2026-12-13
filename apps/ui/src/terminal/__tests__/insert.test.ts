@@ -13,6 +13,7 @@ import {
   bindInjectGates,
   injectShellText,
   insertCommandText,
+  sanitizeShellPayload,
   withholdKeyboard,
   type InsertResult,
 } from "../inject";
@@ -123,6 +124,7 @@ test("a command is inserted character for character, also where it looks like a 
     injectShellText(sessionId, command);
     await advance(t, SEQUENCE_MS);
     assert.deepEqual(log, cleared(command));
+    assert.equal(sanitizeShellPayload(command), command, "as it is copied");
     t.mock.timers.reset();
   }
 });

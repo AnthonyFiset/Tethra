@@ -1,5 +1,6 @@
 // What a shell says of the line at its prompt, in the reports it signs: what its
-// line editor can do, and the line itself while that has several lines or a tab.
+// line editor can do, and the line itself while that has several lines, a tab or
+// a sign of several characters.
 //
 // One line can be read off the terminal. Of several it cannot be told from
 // there which rows are theirs and which are a list that the shell has drawn
@@ -14,7 +15,7 @@ import { decoded } from "./reportText";
 export interface ShellCan {
   /** It can be asked what there is to complete. */
   completes: boolean;
-  /** It says what its line is while that has several lines, and changes it when it is asked to. */
+  /** It says what its line is while that is told (see below), and changes it when it is asked to. */
   tells: boolean;
   /**
    * The Escape key does something by itself, and after this many milliseconds
@@ -27,13 +28,27 @@ export interface ShellCan {
   escapes: boolean;
   /** It tells what its history has when it is asked to. */
   remembers: boolean;
+  /** It has a key for doing again what was undone. */
+  redoes: boolean;
+  /** It tells no line, and has a key for drawing it anew. */
+  redraws: boolean;
 }
 
 /**
- * The terminal does not show what this line is: it has a line end, or a tab,
- * which looks like blanks there. The shell tells it as long as it is like that.
+ * A sign that is made of several characters: an emoji with a skin tone or a
+ * selector, a flag, a family. tmux makes one of two cells of it, and a shell
+ * adds up what its characters take. After the next key the two do not agree on
+ * where anything is that stands behind it.
  */
-export const isTold = (text: string): boolean => /[\n\t]/.test(text);
+export const hasSign = (text: string): boolean =>
+  /[\u200d\ufe0f\u{1f1e6}-\u{1f1ff}\u{1f3fb}-\u{1f3ff}]/u.test(text);
+
+/**
+ * The terminal does not show what this line is: it has a line end, a tab, which
+ * looks like blanks there, or such a sign. The shell tells it as long as it is
+ * like that.
+ */
+export const isTold = (text: string): boolean => /[\n\t]/.test(text) || hasSign(text);
 
 /** A line as the shell has told it. */
 export interface ToldLine extends LineAt {
@@ -71,6 +86,8 @@ export function parseCan(body: string): ShellCan {
     escape: /^\d{1,5}$/.test(wait) ? Number(wait) : 0,
     escapes: fields.get("two") === "1",
     remembers: fields.get("h") === "1",
+    redoes: fields.get("s") === "zsh",
+    redraws: fields.get("s") === "bash",
   };
 }
 

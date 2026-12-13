@@ -14,7 +14,6 @@ import type { HostSummaryDto } from "./generated/HostSummaryDto";
 import type { IdentityDeleteResultDto } from "./generated/IdentityDeleteResultDto";
 import type { IdentityProbeDto } from "./generated/IdentityProbeDto";
 import type { IdentitySummaryDto } from "./generated/IdentitySummaryDto";
-import type { MuxEnsureResultDto } from "./generated/MuxEnsureResultDto";
 import type { MissingToolDto } from "./generated/MissingToolDto";
 import type { NativeSearchResultDto } from "./generated/NativeSearchResultDto";
 import type { ProjectLocationDto } from "./generated/ProjectLocationDto";
@@ -51,7 +50,6 @@ export type {
   IdentityProbeDto,
   IdentitySummaryDto,
   MissingToolDto,
-  MuxEnsureResultDto,
   NativeSearchResultDto,
   ProjectLocationDto,
   ProjectSummaryDto,
@@ -97,11 +95,7 @@ export interface ProjectMutation {
   assistKeyId?: string | null;
 }
 
-export type ByokEnvHandleDto = {
-  envPath: string;
-  varNames: string[];
-  keyLabel: string;
-};
+export type ByokEnvHandleDto = import("./generated/ByokEnvHandleDto").ByokEnvHandleDto;
 
 export type AssistProviderId = "anthropic" | "openai" | "openaiCompat";
 
@@ -614,19 +608,6 @@ const PRESETS: ProviderPresetDto[] = [
   },
 ];
 
-const MUX_OK: MuxEnsureResultDto = {
-  platform: "macos",
-  available: true,
-  kind: "tmux",
-  path: "/opt/homebrew/bin/tmux",
-  installed: true,
-  title: null,
-  body: null,
-  installCommand: null,
-  canAutoInstall: false,
-  message: null,
-};
-
 function b64Terminal(text: string): string {
   const bytes = new TextEncoder().encode(text);
   let binary = "";
@@ -754,10 +735,6 @@ export async function vaultLock(): Promise<VaultStatusDto> {
   for (const listener of vaultLockedListeners) listener();
   for (const sessionId of [...hostSessions]) await closeTerminal(sessionId);
   return { ...state.vault };
-}
-
-export function vaultGetIdleLockSecs(): Promise<number> {
-  return Promise.resolve(state.idleLockSecs);
 }
 
 export function vaultSetIdleLockSecs(secs: number): Promise<number> {
@@ -1142,18 +1119,6 @@ export function assistExplain(
 
 // --- Mux / tools ---
 
-export function detectLocalMux(): Promise<MuxEnsureResultDto> {
-  return Promise.resolve({ ...MUX_OK });
-}
-
-export function installLocalMux(): Promise<MuxEnsureResultDto> {
-  return Promise.resolve({ ...MUX_OK, installed: true });
-}
-
-export function ensureLocalMux(): Promise<MuxEnsureResultDto> {
-  return detectLocalMux();
-}
-
 export function probeHostTools(
   _hostId: string | undefined,
   _commands: string[],
@@ -1166,10 +1131,6 @@ export function probeHostTools(
     hasBrew: false,
     missing: [] as MissingToolDto[],
   });
-}
-
-export function terminalSessionAlive(sessionId: string): Promise<boolean> {
-  return Promise.resolve(sessionId.startsWith("term-") || sessionId.startsWith("local-"));
 }
 
 export function killMuxSession(
@@ -1407,12 +1368,6 @@ export function nativeTerminalUpdateConfig(
 ): Promise<void> {
   mockNativeTerminalConfigs.push(config);
   return Promise.resolve();
-}
-
-export function nativeTerminalGetSelection(
-  _sessionId: string,
-): Promise<string> {
-  return Promise.resolve("");
 }
 
 export function nativeTerminalCopySelection(

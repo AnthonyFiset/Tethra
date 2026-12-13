@@ -870,10 +870,92 @@ fn program_killed_in_the_alternate_screen_is_recovered_in_tmux() {
             "1",
             "{shell:?}: the cursor stayed hidden"
         );
-        assert_eq!(
-            lab.pane("#{scroll_region_upper} #{scroll_region_lower}"),
-            format!("0 {}", ROWS - 1),
-            "{shell:?}: the scroll region stayed set"
+    }
+}
+
+/// On the normal screen, too, a program can die with a part of the rows set to
+/// scroll. Every line of what comes next would go through those rows alone.
+/// Where the shell starts no row of its own for the prompt, or leaves none
+/// empty above it, the prompt itself has to see to it.
+#[test]
+fn a_program_killed_with_a_scroll_region_leaves_none() {
+    for (shell, rc, row) in [
+        (Shell::Zsh, "", true),
+        (Shell::Zsh, "unsetopt prompt_cr\n", true),
+        (Shell::Bash, "", true),
+        (Shell::Bash, "", false),
+    ] {
+        let Some(mut lab) = Lab::open(Setup {
+            rc,
+            row,
+            ..Setup::new(shell, Place::Tmux)
+        }) else {
+            continue;
+        };
+        let region = "#{scroll_region_upper} #{scroll_region_lower}";
+        lab.add_program(
+            "regiondie",
+            "printf '\\033[3;6r\\033[3;1H'; sleep 1; kill -9 $$",
+        );
+        let from = lab.type_keys(b"regiondie\r");
+        assert!(
+            lab.wait_until(PATIENCE, |lab| lab.pane(region) == "2 5"),
+            "{shell:?}: the program has set none"
+        );
+        lab.prompt_after(from);
+        assert!(
+            lab.wait_until(PATIENCE, |lab| lab.pane(region)
+                == format!("0 {}", ROWS - 1)),
+            "{shell:?}: the scroll region stayed set: {}",
+            lab.pane(region)
+        );
+    }
+}
+
+/// With a ZDOTDIR of the user's own zsh finds its files there, and what the
+/// shell starts finds the variable as it was.
+#[test]
+fn a_zdotdir_of_the_users_own_is_where_zsh_finds_its_files() {
+    let Some(mut lab) = Lab::start(Shell::Zsh, Place::Direct) else {
+        return;
+    };
+    let own = lab.home().join("zsh files");
+    fs::create_dir(&own).expect("directory");
+    let rc = fs::read_to_string(lab.home().join(".zshrc")).expect("rc file");
+    fs::write(own.join(".zshrc"), format!("{rc}\nown_rc=read\n")).expect("rc file");
+    fs::write(own.join(".zshenv"), "own_env=read\n").expect("environment file");
+    lab.restart_shell(&format!("TETHRA_USER_ZDOTDIR='{}'", own.display()));
+    let turn = lab.run_line("echo \"$own_env $own_rc\"; printenv ZDOTDIR");
+    assert!(
+        turn.text()
+            .contains(&format!("read read\r\n{}\r\n", own.display())),
+        "{}",
+        turn.text()
+    );
+}
+
+/// Tab goes from one candidate to the next in bash as well, where it would
+/// ring the bell and print all of them with every press.
+#[test]
+fn tab_puts_one_candidate_after_the_other_into_the_line_of_bash() {
+    let Some(mut lab) = Lab::start(Shell::Bash, Place::Direct) else {
+        return;
+    };
+    for name in ["word-one", "word-two"] {
+        fs::write(lab.home().join(name), "").expect("file");
+    }
+    // After the last one comes what was typed, and a newer readline puts in
+    // first what all of them have in common.
+    let after = |lab: &mut Lab, tabs: usize| {
+        printed_by(lab, &format!("printf '%s\\n' wo{}\r", "\t".repeat(tabs)))
+    };
+    let printed: Vec<String> = (2..=4).map(|tabs| after(&mut lab, tabs)).collect();
+    for one in ["word-one", "word-two"] {
+        assert!(
+            printed
+                .iter()
+                .any(|text| text.starts_with(&format!("{one}\r\n"))),
+            "{one}: {printed:?}"
         );
     }
 }
@@ -1545,6 +1627,95 @@ fn option_with_an_arrow_moves_by_a_word() {
         lab.restart_shell("");
         let own = printed_by(&mut lab, "one two\x1b[1;3Decho \r");
         assert!(own.contains("one two\r\n"), "{shell:?}: {own:?}");
+    }
+}
+
+/// With the keys of vi Escape ends the insert mode, and a key that a terminal
+/// sends as Escape and something behind it does the same where the shell has
+/// nothing on it: the letters typed next are commands then. These are the keys
+/// that the app sends for editing, alone and through tmux.
+#[test]
+fn the_keys_that_edit_a_line_stay_in_the_insert_mode_of_vi() {
+    const WORD_LEFT: &str = "\x1b[1;3D";
+    let cases: [(&str, String, &str, &str); 9] = [
+        (
+            "Option+Left",
+            WORD_LEFT.into(),
+            "one two Xthree",
+            "one two Xthree",
+        ),
+        (
+            "Option+Right",
+            format!("{WORD_LEFT}{WORD_LEFT}\x1b[1;3C"),
+            "one two Xthree",
+            "one twoX three",
+        ),
+        (
+            "Option+Backspace",
+            "\x1b[7703~".into(),
+            "one two X",
+            "one two X",
+        ),
+        (
+            "Option+Delete",
+            format!("{WORD_LEFT}{WORD_LEFT}\x1b[3;3~"),
+            "one X three",
+            "one X three",
+        ),
+        (
+            "Delete",
+            format!("{WORD_LEFT}\x1b[3~"),
+            "one two Xhree",
+            "one two Xhree",
+        ),
+        (
+            "Undo",
+            "\x17\x1f".into(),
+            "one two threeX",
+            "one two threeX",
+        ),
+        (
+            "Shift+Tab",
+            "\x1b[Z".into(),
+            "one two threeX",
+            "one two threeX",
+        ),
+        (
+            "Up and Down",
+            "\x1b[A\x1b[B".into(),
+            "one two threeX",
+            "one two threeX",
+        ),
+        // Only zsh can do again what was undone.
+        ("Redo", "\x17\x1f\x1b[7702~".into(), "one two X", ""),
+    ];
+    for shell in Shell::ALL {
+        for place in Place::ALL {
+            let Some(mut lab) = Lab::start(shell, place) else {
+                return;
+            };
+            let (vi, emacs) = match shell {
+                Shell::Zsh => ("bindkey -v", "bindkey -e"),
+                _ => ("set -o vi", "set -o emacs"),
+            };
+            for mode in [vi, emacs] {
+                lab.run_line(mode);
+                for (key, bytes, zsh, bash) in &cases {
+                    let expected = if shell == Shell::Zsh { zsh } else { bash };
+                    if expected.is_empty() {
+                        continue;
+                    }
+                    lab.run_line(&format!("> ~/printed echo one two three{bytes}X"));
+                    let printed = fs::read_to_string(lab.home().join("printed"));
+                    let printed = printed.expect("what the command printed");
+                    assert_eq!(
+                        &printed.trim_end(),
+                        expected,
+                        "{shell:?} {place:?} {mode}: {key}"
+                    );
+                }
+            }
+        }
     }
 }
 

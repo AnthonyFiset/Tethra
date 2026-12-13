@@ -47,6 +47,7 @@ import {
 import { historyOf } from "./history";
 import type { KeyAction } from "./keymap";
 import {
+  characterBeside,
   editedAt,
   lineEnd,
   lineStart,
@@ -62,7 +63,7 @@ import {
 import { LinePlace, type SeenLine } from "./linePlace";
 import { asTyped, edited, type LineEdit } from "./lineText";
 import { KNOWS_NOTHING, unknownAt, type ShellKnows } from "./shellKnows";
-import { charactersIn, isTold, type ShellCan, type ToldLine } from "./shellLine";
+import { charactersIn, hasSign, isTold, type ShellCan, type ToldLine } from "./shellLine";
 import { localStep, matchLocal, type LocalCommand } from "./localCommands";
 import { outcomeOfKey, PromptLine, type KeySense } from "./promptLine";
 import { looksLikeSearch, readSearch, type SearchState } from "./searchState";
@@ -88,13 +89,34 @@ const CLIMBS: ReadonlySet<string> = new Set([
 ]);
 
 /** Keys that only move the cursor, on its line or to another one of the same command. */
-const MOVES = /^(?:[\x01\x02\x05\x06]|\x1b[bf]|\x1b[[O][CDFH])$/;
+const MOVES = /^(?:[\x01\x02\x05\x06]|\x1b[bf]|\x1b(?:\[1;3[CD]|[[O][CDFH]))$/;
 
 /** Keys that change the line and do nothing else, whatever the shell. */
 const EDITS =
-  /^(?:[\x01\x02\x05\x06\b\x0b\x15\x17\x19\x1f\x7f]|\x16\n|\x1b(?:[bfd\b\x7f]|[[O][CDFH]|\[3~))$/;
+  /^(?:[\x01\x02\x05\x06\b\x0b\x15\x17\x19\x1f\x7f]|\x16\n|\x1b(?:[bfd\b\x7f]|[[O][CDFH]|\[(?:1;3[CD]|3(?:;3)?~|770[23]~)))$/;
 /** Keys that are whole by themselves. Some bring up a menu, or a program that takes the next ones. */
 const WHOLE = /^(?:\x1b\x1b|[\t\x03\x04\x0c\x0e\x10\x12-\x14]|\x1b(?:[[O][AB]|\[Z))$/;
+
+/** What a key does with the one character in front of the cursor, or behind it. */
+interface Beside {
+  before: boolean;
+  deletes: boolean;
+}
+const TO_LEFT: Beside = { before: true, deletes: false };
+const TO_RIGHT: Beside = { before: false, deletes: false };
+const BESIDE: ReadonlyMap<string, Beside> = new Map([
+  [BACKSPACE, { before: true, deletes: true }],
+  ["\b", { before: true, deletes: true }],
+  ["\x1b[3~", { before: false, deletes: true }],
+  ["\x02", TO_LEFT],
+  ["\x1b[D", TO_LEFT],
+  ["\x1bOD", TO_LEFT],
+  ["\x06", TO_RIGHT],
+  ["\x1b[C", TO_RIGHT],
+  ["\x1bOC", TO_RIGHT],
+]);
+/** Has bash draw its line anew. Our hook has bound it, and no terminal has such a key. */
+const REDRAW = "\x1b[7704~";
 
 /** How long a redraw may make the line look like something else. */
 const LOST_MS = 150;
@@ -352,8 +374,10 @@ export class SessionLine {
   private halfKey = false;
   /** It got one that may have brought up something else that reads the keys. */
   private strange = false;
-  /** What the shell says its line is, while that has several lines or a tab. */
+  /** What the shell says its line is, while that is told (see shellLine.ts). */
   private told: ToldLine | null = null;
+  /** What the keys have made of a line of bash whose cursor the terminal does not show. */
+  private counted: LineAt | null = null;
   /** It is one of these, and the shell does not say which. */
   private unshown = false;
   /** How often it has told one, and whether the last of them has been taken over. */
@@ -1163,6 +1187,13 @@ export class SessionLine {
     if (this.search && !line.searches) {
       return this.now() - change.since < PATIENCE_MS ? null : false;
     }
+    if (this.counts) {
+      if (!line.settled || line.doubted) return this.now() - change.since < PATIENCE_MS ? null : false;
+      if (line.shown.text !== change.from) return false;
+      this.sends();
+      this.count(change);
+      return true;
+    }
     for (;;) {
       const there = change.stops.length === 0 && line.shown.caret === change.start;
       if (!line.reachable || !(there || this.reaches(change, line.shown))) return false;
@@ -1303,6 +1334,8 @@ export class SessionLine {
       if (action.bytes !== null) this.act({ kind: "send", bytes: action.bytes });
     } else if (action.kind === "send" && action.bytes === TAB) {
       this.tab();
+    } else if (action.kind === "send" && this.overSign(action.bytes)) {
+      return;
     } else if (this.waiting.length > 0 && !(action.kind === "send" && action.bytes === CTRL_C)) {
       this.waiting.push({ kind: "action", action });
     } else {
@@ -1318,6 +1351,54 @@ export class SessionLine {
         this.carryOut(action);
       }
     }
+  }
+
+  /**
+   * Deletes or passes a sign of several characters as a whole, where the shell
+   * would take one of them. False when the key is not for one, or is to be sent.
+   */
+  private overSign(bytes: string): boolean {
+    const { at } = this.ahead;
+    if (this.line.mayObey || !this.toldSoon(at.text)) return false;
+    const edit = editBeside(bytes, at);
+    if (!edit) return false;
+    const sign = at.text.slice(Math.min(at.caret, edit.start), Math.max(at.caret, edit.end));
+    return hasSign(sign) && this.change(edit);
+  }
+
+  /**
+   * There is such a sign in the line of a bash. That tells no line, and in tmux
+   * the cursor does not stand where bash takes it to be. So the keys are counted.
+   */
+  private get counts(): boolean {
+    const { line, host } = this;
+    const reads = !line.mayObey && !line.searches && !this.search;
+    return reads && host.can()?.redraws === true && hasSign(line.shown.text);
+  }
+
+  /** What becomes of such a line with `action`. Null when only bash knows. */
+  private editOf(action: LineAction): LineEdit | null {
+    const at = this.line.shown;
+    if (action.kind === "send") return editBeside(action.bytes, at);
+    const text = action.kind === "text" ? asTyped(action.text) : null;
+    return text === null ? null : { start: at.caret, end: at.caret, text };
+  }
+
+  /**
+   * Makes `edit` in it: a key goes once for each character that has a width.
+   * What has changed is in the wrong place then, so bash draws the line anew.
+   */
+  private count({ start, end, text }: LineEdit): void {
+    const { line, place, host } = this;
+    const at = line.shown;
+    const over = (key: string, from: number, to: number): string =>
+      key.repeat([...at.text.slice(from, to)].filter((one) => !/[\p{M}\p{Cf}]/u.test(one)).length);
+    const way = over(this.arrow("C"), at.caret, end) + over(this.arrow("D"), end, at.caret);
+    const changes = end > start || text !== "";
+    this.counted = editedAt(at, { start, end, text });
+    line.told(this.counted);
+    place?.keySent();
+    host.send(way + over(BACKSPACE, start, end) + text + (changes ? REDRAW : ""));
   }
 
   /** The cursor, or everything up to there, to one end of the line. False when its key is to be sent. */
@@ -1425,6 +1506,13 @@ export class SessionLine {
     // With a menu below the line these keys go through that.
     const recalls = climbs && (this.recalled !== null || place?.nothingBelow() === true);
     if (action.kind !== "send" || !MOVES.test(action.bytes)) this.recalled = null;
+    const { counts } = this;
+    const edit = counts ? this.editOf(action) : null;
+    this.counted = null;
+    if (edit) {
+      this.count(edit);
+      return;
+    }
     switch (action.kind) {
       case "text": {
         const typed = asTyped(action.text);
@@ -1445,6 +1533,7 @@ export class SessionLine {
         if (recalls || (searched && !line.searches)) this.recalled = this.writes;
         if (action.bytes === CTRL_C) this.endSearch();
         this.host.send(action.bytes);
+        if (counts && EDITS.test(action.bytes) && !MOVES.test(action.bytes)) this.host.send(REDRAW);
         break;
       case "submit":
         this.submit(action.bytes);
@@ -1491,6 +1580,8 @@ export class SessionLine {
     const seen = place.see(this.host.readLine());
     const { text } = seen;
     this.seen = text === null ? seen : withBlanks({ ...seen, text }, this.line.candidates);
+    const { counted } = this;
+    if (counted && hasSign(counted.text) && place.endsWith(counted.text)) this.seen = seenOf(counted);
     const terminal = this.host.terminal();
     if (this.line.searches) this.searchedAt = this.now();
     if (!terminal || this.now() - this.searchedAt >= SEARCHED_MS) {
@@ -1639,7 +1730,7 @@ function isStill(text: string, at: LineAt, loose: boolean): boolean {
   return shows({ text, caret: at.caret }, at);
 }
 
-function seenOf({ text, caret }: ToldLine): SeenLine {
+function seenOf({ text, caret }: LineAt): SeenLine {
   const behind = text.slice(caret);
   return { text, behind, whole: true, sure: true, faint: 0, alike: behind !== "", gaps: [] };
 }
@@ -1660,6 +1751,17 @@ function toLineEnd({ kind, end }: ToEnd, { text, caret }: LineAt): LineEdit | nu
   // Where nothing is left to delete, it is the line end in between.
   if (to === caret) to = toStart ? Math.max(0, to - 1) : Math.min(text.length, to + 1);
   return to === caret ? null : { start: Math.min(caret, to), end: Math.max(caret, to), text: "" };
+}
+
+/** What a key for one character does, where that is all that a person takes for one. Null for other keys. */
+function editBeside(bytes: string, at: LineAt): LineEdit | null {
+  const way = BESIDE.get(bytes);
+  const one = way && characterBeside(at, way.before);
+  if (!way || !one) return null;
+  const start = way.before ? at.caret - one.length : at.caret;
+  const end = start + one.length;
+  const to = way.before ? start : end;
+  return way.deletes ? { start, end, text: "" } : { start: to, end: to, text: "" };
 }
 
 function outcomeOf(action: LineAction, at: LineAt, { vi, breaks }: KeySense): LineAt | null {

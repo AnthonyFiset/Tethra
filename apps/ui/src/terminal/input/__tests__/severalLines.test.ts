@@ -8,7 +8,7 @@ import type { PromptState } from "../../promptState";
 import { narrowed, parseAnswer } from "../completion";
 import { lineEnd, lineStart } from "../lineModel";
 import { SessionLine, type LineAction } from "../sessionLine";
-import { parseCan, parseLine } from "../shellLine";
+import { isTold, parseCan, parseLine } from "../shellLine";
 
 const PROMPT = "% ";
 const UP = "\x1b[A";
@@ -41,7 +41,7 @@ class Zsh {
   }
 
   take(bytes: string): void {
-    this.due.push(...(bytes.match(/\x1b\[200~.*?\x1b\[201~|\x1b\[.|\x16.|\x1b.|./gsu) ?? []));
+    this.due.push(...(bytes.match(/\x1b\[200~.*?\x1b\[201~|\x1b\[3~|\x1b\[.|\x16.|\x1b.|./gsu) ?? []));
   }
 
   edit(edit: [number, number, number, number]): boolean {
@@ -58,7 +58,7 @@ class Zsh {
     // zsh can draw the line once more without having read a key.
     const read = this.again ? [] : this.due.splice(0, most);
     for (const one of read) this.press(one);
-    const several = /[\n\t]/.test(this.line);
+    const several = isTold(this.line);
     const body = `L;${this.caret};0;${this.line
       .replaceAll("\\", "\\\\")
       .replaceAll(";", "\\x3b")
@@ -71,7 +71,8 @@ class Zsh {
     this.again = asked;
     this.tells = several;
     const front = this.text.slice(0, this.caret).join("");
-    const shows = `${PROMPT}${front}\x1b7${this.line.slice(front.length)}\x1b8`;
+    // tmux and zsh do not agree on how wide a sign of several characters is.
+    const shows = `${PROMPT}${front}\x1b7${this.line.slice(front.length)}\x1b8`.replace(/[👍🏽🇨🇦\u200d\ufe0f]/gu, "");
     return { report, draws: `\r\x1b[2J\x1b[H${shows.replaceAll("\n", "\r\n")}` };
   }
 
@@ -95,6 +96,7 @@ class Zsh {
     if (key === LEFT) this.caret = Math.max(0, this.caret - 1);
     else if (key === RIGHT) this.caret = Math.min(text.length, this.caret + 1);
     else if (key === BACKSPACE && this.caret > 0) text.splice(--this.caret, 1);
+    else if (key === "\x1b[3~") text.splice(this.caret, 1);
     else if (key === "\x01") this.caret = this.caret === start ? this.before(start) : start;
     else if (key === "\x05") {
       this.caret = this.caret === end && end < text.length ? this.after(end) : end;
@@ -429,6 +431,35 @@ test("a line that comes to be a single one is never seen as an older one", async
   await box.settle();
   assert.deepEqual(box.zsh.ran, ["echo ab\nc"]);
   assert.equal(box.line.view.text, "");
+});
+
+test("a sign of several characters is one for every key, and the box has what will run", async (t) => {
+  for (const sign of ["👍🏽", "🇨🇦", "👩\u200d👩\u200d👧", "❤\ufe0f"]) {
+    const { length } = sign;
+    const cases: [string[], string, number][] = [
+      [[BACKSPACE], "echo ab cd", 7],
+      [[BACKSPACE, BACKSPACE, "Z"], "echo aZ cd", 7],
+      [[LEFT, "x"], `echo abx${sign} cd`, 8],
+      [[LEFT, BACKSPACE], `echo a${sign} cd`, 6],
+      [[LEFT, RIGHT, "y"], `echo ab${sign}y cd`, 8 + length],
+      [[LEFT, "\x1b[3~", "z"], "echo abz cd", 8],
+    ];
+    for (const [keys, text, caret] of cases) {
+      for (const slow of [false, true]) {
+        const box = await Box.open(t);
+        box.type(`echo ab${sign} cd`).key(LEFT, LEFT, LEFT);
+        await box.settle();
+        for (const key of keys) {
+          if (/^[a-z]$/i.test(key)) box.type(key);
+          else box.key(key);
+          if (slow) await box.settle();
+        }
+        await box.settle();
+        box.has(text, caret);
+        assert.deepEqual(box.gaveUp, []);
+      }
+    }
+  }
 });
 
 test("Tab in a command of several lines opens the list, as in one line", async (t) => {

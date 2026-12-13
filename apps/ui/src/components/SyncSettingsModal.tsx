@@ -11,7 +11,6 @@ import {
 } from "../lib/ipc";
 import { cn } from "../lib/cn";
 import { Button } from "./ui/Button";
-import { Dialog } from "./ui/Dialog";
 import { ErrorBanner, Field, inputClass } from "./ui/Field";
 
 interface SyncSettingsPanelProps {
@@ -275,37 +274,6 @@ export function SyncSettingsPanel({
         )}
       </div>
     </div>
-  );
-}
-
-interface SyncSettingsModalProps {
-  onClose: () => void;
-  onHostsMayHaveChanged: () => void;
-  onVaultReplaced: () => void;
-}
-
-export function SyncSettingsModal({
-  onClose,
-  onHostsMayHaveChanged,
-  onVaultReplaced,
-}: SyncSettingsModalProps): React.JSX.Element {
-  return (
-    <Dialog
-      open
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-      width="lg"
-      kicker="Sync"
-      title="Vault sync"
-      description="Share encrypted host metadata across Mac, Windows, and Linux. Passwords stay device-local unless you opt in per host. Sync runs in the background; use Sync now when you want certainty."
-    >
-      <SyncSettingsPanel
-        onHostsMayHaveChanged={onHostsMayHaveChanged}
-        onVaultReplaced={onVaultReplaced}
-        onClose={onClose}
-      />
-    </Dialog>
   );
 }
 

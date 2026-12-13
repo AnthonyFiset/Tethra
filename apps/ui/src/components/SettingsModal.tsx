@@ -69,7 +69,6 @@ import {
 import type { MaterialCapabilities } from "../lib/ipc";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
-import { ErrorBanner, Field } from "./ui/Field";
 import { applyTerminalPrefs } from "../terminal/registry";
 import { TERMINAL_CAPS } from "../terminal/capabilities";
 import { ContrastRow } from "./settings/ContrastRow";
@@ -88,9 +87,6 @@ import { ChoiceRow, FlagRow, PrefRow, RowTarget, SELECT, ToggleRow } from "./set
 import { ThemePicker } from "./settings/ThemePicker";
 
 export type { SettingsSectionId } from "./settings/openSettings";
-
-/** Former settings sections that are now first-class surfaces. */
-export type MigratedSettingsSection = "vault" | "sync" | "ai" | "agents";
 
 export function surfaceForSettingsSection(
   section: string,
@@ -151,24 +147,6 @@ const SECTIONS: Array<{
     keywords: "diagnostics reset layout version catalog",
   },
 ];
-
-/** Map palette search terms → settings section. */
-export function settingsSectionForQuery(
-  query: string,
-): SettingsSectionId | undefined {
-  const q = query.trim().toLowerCase();
-  if (!q) return undefined;
-  for (const entry of SECTIONS) {
-    if (
-      entry.label.toLowerCase().includes(q) ||
-      entry.keywords.includes(q) ||
-      entry.id.includes(q)
-    ) {
-      return entry.id;
-    }
-  }
-  return undefined;
-}
 
 export const SETTINGS_PALETTE_ENTRIES = SECTIONS.map((entry) => ({
   id: entry.id,
@@ -359,6 +337,7 @@ function SettingsBody({
           <button
             key={entry.id}
             type="button"
+            aria-current={section === entry.id ? "page" : undefined}
             onClick={() => setSection(entry.id)}
             className={cn(
               "flex shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
@@ -381,7 +360,9 @@ function SettingsBody({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Above what scrolls, so that nothing passes under the dialog's close button. */}
         <SectionHeading section={section} />
-        <div ref={rows} className="min-h-0 flex-1 scroll-y-5 py-5 pl-5">
+        {/* Another element for each, so that a section begins at its first row
+            and not as far down as the one before was read. */}
+        <div key={section} ref={rows} className="min-h-0 flex-1 scroll-y-5 py-5 pl-5">
           {section === "general" && (
             <GeneralSection
               appVersion={appVersion}
@@ -805,7 +786,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
       <ToggleRow
         row="terminal.cursorBlink"
         title="Cursor blink"
-        detail="In the terminal."
+        detail="In the terminal and in the prompt box."
         defaultOn={DEFAULTS.cursorBlink}
         checked={cursorBlink}
         onChange={(on) => {

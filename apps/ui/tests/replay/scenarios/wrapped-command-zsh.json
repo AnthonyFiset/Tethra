@@ -2,7 +2,7 @@
   "format": 1,
   "name": "wrapped-command-zsh",
   "covers": [
-    "blocks-D3"
+    "command-wider-than-the-window"
   ],
   "shell": "zsh",
   "via": "direct",

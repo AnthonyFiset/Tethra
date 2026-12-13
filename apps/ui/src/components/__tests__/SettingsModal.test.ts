@@ -9,7 +9,16 @@ import { createElement } from "react";
 // The build of the renderer that needs no Node built-in, as in the app.
 import { renderToString } from "react-dom/server.browser";
 
-import { PREFS, resetPref, setMaterialPref, setPref, type MaterialPref } from "../../lib/prefs";
+import {
+  getPref,
+  PREF_NAMES,
+  PREFS,
+  resetPref,
+  resetTerminalPrefs,
+  setMaterialPref,
+  setPref,
+  type MaterialPref,
+} from "../../lib/prefs";
 import { TERMINAL_CAPS, type TerminalCaps } from "../../terminal/capabilities";
 import { WARP_DARK } from "../../terminal/theme/__tests__/themeFiles";
 import { learnEditors } from "../../terminal/fileLinks";
@@ -184,6 +193,29 @@ test("a row offers its default back only where it stands at something else", asy
   }
 });
 
+test("the reset of the terminal's settings leaves no row of the section out", async () => {
+  // The rows that say what they stand at, and not at what they came with.
+  const changed = async (): Promise<string[]> => {
+    const rows = (await render("terminal")).split(/data-settings-row="/).slice(1);
+    return rows.filter((row) => row.includes("· Reset")).map((row) => row.slice(0, row.indexOf('"')));
+  };
+  // Each takes the first of these that it can be, and is something else then.
+  const values = [
+    true, false, 16, 500, 800, "top", "compact", "click", "home", "never", "end", "off", "all", "block",
+    "compose", "xterm", "vscode", "workspace", "below", "clusters", "Menlo",
+  ];
+  for (const name of PREF_NAMES) {
+    for (const value of values) if (getPref(name) === PREFS[name].def) setPref(name, value as never);
+  }
+  try {
+    assert.deepEqual(await changed(), await rowsOf("terminal"), "all of them are changed");
+    resetTerminalPrefs();
+    assert.deepEqual(await changed(), []);
+  } finally {
+    for (const name of PREF_NAMES) resetPref(name);
+  }
+});
+
 test("no control of Settings is disabled for the time its action runs", () => {
   // A control that is disabled while it holds the keyboard focus gives the
   // focus up: it falls to the page behind Settings, and the next key press is
@@ -290,6 +322,61 @@ test("a theme from a file stands with the app's own of its side, and can be remo
   assert.doesNotMatch(await render("appearance"), /aria-label="Remove /);
 });
 
+test("a theme is removed at the second press, and a double click is one press", async () => {
+  const { RemoveTheme } = await import("../settings/ThemePicker");
+  const told: string[] = [];
+  const press = (asked: boolean, detail: number): void => {
+    const button = RemoveTheme({
+      name: "Harbour",
+      asked,
+      onAsk: (on) => told.push(on ? "ask" : "leave it"),
+      onRemove: () => told.push("remove"),
+    });
+    button.props.onClick({ detail, currentTarget: { focus: () => told.push("focus") } });
+  };
+  press(false, 1);
+  assert.deepEqual(told.splice(0), ["focus", "ask"], "with the focus, so that it is lost when it goes elsewhere");
+  press(true, 2);
+  assert.deepEqual(told.splice(0), []);
+  press(true, 1);
+  assert.deepEqual(told.splice(0), ["remove"]);
+  // Enter or Space.
+  press(true, 0);
+  assert.deepEqual(told.splice(0), ["remove"]);
+  // WebKit takes the focus off a button that is pressed with the mouse, and
+  // the question would be gone before the click is there.
+  let kept = false;
+  RemoveTheme({ name: "Harbour", asked: true, onAsk: () => {}, onRemove: () => {} })
+    .props.onMouseDown({ preventDefault: () => (kept = true) });
+  assert.ok(kept);
+});
+
+test("the section that is open is the current one of the list", async () => {
+  for (const section of ["general", "terminal", "advanced"] as const) {
+    const buttons = (await render(section)).match(/<button[^>]*aria-current="page"[^>]*>.*?<\/button>/gs) ?? [];
+    assert.equal(buttons.length, 1, section);
+    assert.match(buttons[0], new RegExp(`>${section}<`, "i"));
+  }
+});
+
+test("what is drawn smaller than 28 px can be hit on 28 px", async () => {
+  setPref("fontSize", 18);
+  setPref("contrast", "all");
+  try {
+    for (const section of ["appearance", "terminal"] as const) {
+      const html = (await render(section)) as string;
+      const small = (html.match(/<button[^>]*>/g) ?? []).filter(
+        (tag) => /[" ](?:size-[3-6]|h-[3-6]|text-micro)[" ]/.test(tag) && !/ disabled=""|aria-disabled="true"/.test(tag),
+      );
+      assert.ok(small.length > 0, section);
+      assert.deepEqual(small.filter((tag) => !/ after:absolute /.test(tag)), [], section);
+    }
+  } finally {
+    resetPref("fontSize");
+    resetPref("contrast");
+  }
+});
+
 test("a stored theme that does not exist shows as the one that is used for it", async () => {
   setPref("terminalTheme", "no-such-theme");
   try {
@@ -310,11 +397,13 @@ test("every control of Settings has a name", async () => {
 });
 
 test("the palette finds a section by what people call its settings", async () => {
-  const { settingsSectionForQuery } = await import("../SettingsModal");
+  const { SETTINGS_PALETTE_ENTRIES } = await import("../SettingsModal");
+  const found = (word: string) =>
+    SETTINGS_PALETTE_ENTRIES.find((entry) => entry.value.toLowerCase().includes(word))?.id;
   for (const word of ["light", "dark mode", "theme", "iterm", "contrast", "material"]) {
-    assert.equal(settingsSectionForQuery(word), "appearance", word);
+    assert.equal(found(word), "appearance", word);
   }
   for (const word of ["font", "font family", "weight", "line height"]) {
-    assert.equal(settingsSectionForQuery(word), "terminal", word);
+    assert.equal(found(word), "terminal", word);
   }
 });

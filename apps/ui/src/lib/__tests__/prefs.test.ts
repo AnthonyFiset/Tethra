@@ -730,6 +730,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
   setPref("closeTabOnExit", "never");
   setPref("blockStickyHeader", false);
   setPref("blockSpacing", "compact");
+  setPref("outputPlace", "top");
   setPref("closeRunning", "end");
   setPref("landing", "workspace");
   const told = recorder();
@@ -758,6 +759,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
     "closeRunning",
     "blockStickyHeader",
     "blockSpacing",
+    "outputPlace",
   ];
   assert.deepEqual(told.names, reset);
   for (const name of reset) assert.equal(getPref(name), DEFAULTS[name], name);

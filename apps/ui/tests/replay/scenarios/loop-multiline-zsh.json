@@ -2,7 +2,7 @@
   "format": 1,
   "name": "loop-multiline-zsh",
   "covers": [
-    "blocks-D5"
+    "command-of-several-lines"
   ],
   "shell": "zsh",
   "via": "direct",

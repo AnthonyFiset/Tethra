@@ -63,7 +63,11 @@ link, not a section).
   fingerprints, commands.
 - Spacing on a 4px grid; panel radius `--radius-panel` (10px); one border
   color per edge (`--color-line`, `--color-line-strong` for emphasis).
-- Density: this is a pro tool — compact by default, but touch targets ≥28px.
+- Density: this is a pro tool — compact by default, but touch targets ≥28px. A
+  control that is drawn smaller has that much around it which takes the click
+  (`relative after:absolute after:-inset-…`), and nothing to select or to press
+  under it. The one exception are the buttons at the end of a command in the
+  terminal: they are as high as its row, with text to select above and below.
 
 ## 4a. Light and dark
 

@@ -15,6 +15,7 @@ import {
   pasteBody,
   sanitizePtyText,
   shellQuotePath,
+  shellWord,
   type PtyTextReport,
 } from "../ptyText";
 
@@ -305,6 +306,14 @@ test("chunks never cut a UTF-8 sequence and reassemble exactly", () => {
   }
   assert.equal(total, bytes.length);
   assert.equal(decoder.decode(Buffer.concat(chunks)), `${ESC}[200~${text}${ESC}[201~`);
+});
+
+test("a word of a script and a name that is dropped are quoted by one rule", () => {
+  for (const text of ["", "a", "user@host:/srv,50%+1=x", "two words", "it's", "a;b", "~/x", "*", "naïve", "!!"]) {
+    assert.equal(shellWord(text), shellQuotePath(text), JSON.stringify(text));
+  }
+  // Only a line that is typed has another way to say these; `sh` has not.
+  assert.equal(shellWord("a\nb"), "'a\nb'");
 });
 
 test("dropped file paths are quoted for the shell", () => {

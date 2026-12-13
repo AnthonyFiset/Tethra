@@ -8,7 +8,9 @@
 //   the terminal sends for them does nothing in bash, and in vi mode it runs
 //   the line. Control+Enter sends a line feed, which runs the line too.
 // - Option with Left, Right or Delete, and Control with Left or Right, go by
-//   words in the form that shells have bound from the start.
+//   words in the form that shells have bound from the start. That is Escape and
+//   a letter, and those are two keys in a shell with the keys of vi: it gets a
+//   form that our hooks have bound.
 // - Function keys and modified arrows are sent only to a shell that knows them.
 //   A line editor without a binding drops the part of the sequence it can read
 //   and types the rest: Control+Up leaves ";5A" in the line.
@@ -18,6 +20,7 @@
 // - Shift with an arrow, Home or End selects text in the box.
 // - Page Up and Page Down scroll the terminal, and Command with plus, minus or
 //   zero changes the size of its text.
+// - Command with Z is the shell's undo, and with Shift its redo, if it has one.
 // - Command with R, on Windows and Linux Control with Shift and R, opens the
 //   list of the commands that were run in this session.
 // - Control with Tab, Escape, Page Up or Page Down is left to the app. On
@@ -48,6 +51,10 @@ export interface KeyContext {
   appCursor: boolean;
   /** The shell's line editor knows the function keys and the modified arrows. */
   modifiedKeys: boolean;
+  /** It has the keys of vi: Escape is a key by itself, and what comes behind it is another. */
+  viKeys: boolean;
+  /** It can do again what was undone. */
+  redoes: boolean;
   /** What the Option key is for. */
   optionKey: OptionKeyPref;
   /** Which Option keys are down. */
@@ -89,9 +96,20 @@ const ESC = "\x1b";
  * instead of ending it. zsh and bash both do this, in every editing mode.
  */
 const LINE_BREAK = "\x16\n";
-const WORD_LEFT = `${ESC}b`;
-const WORD_RIGHT = `${ESC}f`;
-const DELETE_WORD = `${ESC}d`;
+
+/** The keys that go by words. `erase` is Backspace, `delete` the other one. */
+const WORDS = { left: `${ESC}b`, right: `${ESC}f`, erase: `${ESC}\x7f`, delete: `${ESC}d` };
+/** The same where Escape is a key by itself. No terminal has the third: it is the hooks' and ours. */
+const VI_WORDS: typeof WORDS = {
+  left: `${ESC}[1;3D`,
+  right: `${ESC}[1;3C`,
+  erase: `${ESC}[7703~`,
+  delete: `${ESC}[3;3~`,
+};
+const wordKeys = (ctx: KeyContext) => (ctx.viKeys ? VI_WORDS : WORDS);
+const UNDO = "\x1f";
+/** Not one that a terminal has either: a shell that can do it has no key for it. */
+export const REDO = `${ESC}[7702~`;
 
 const ARROWS: Readonly<Record<string, string>> = {
   ArrowUp: "A",
@@ -232,9 +250,11 @@ export function clipboardKey(
 const DELETES: ReadonlySet<string> = new Set([
   "\x7f",
   "\b",
-  `${ESC}\x7f`,
   `${ESC}[3~`,
-  DELETE_WORD,
+  WORDS.erase,
+  WORDS.delete,
+  VI_WORDS.erase,
+  VI_WORDS.delete,
 ]);
 
 /**
@@ -261,7 +281,7 @@ function commandKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
     case "0":
       return { kind: "zoom", step: "reset" };
   }
-  if (event.shiftKey) return NONE;
+  if (event.shiftKey) return ctx.redoes && /^z$/i.test(event.key) ? send(REDO) : NONE;
   switch (event.key) {
     case "Backspace":
       return { kind: "deleteTo", end: "start", bytes: "\x15" };
@@ -276,7 +296,7 @@ function commandKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
       return { kind: "history" };
     case "z":
     case "Z":
-      return send("\x1f");
+      return send(UNDO);
     default:
       return NONE;
   }
@@ -298,9 +318,10 @@ function namedKey(event: KeyEventLike, ctx: KeyContext): KeyAction | null {
       if (ctrl || (alt && !ctx.mac)) return NONE;
       return send(alt ? ESC + ESC : ESC);
     case "Backspace":
+      if (alt && ctx.viKeys) return send(VI_WORDS.erase);
       return send((alt ? ESC : "") + (ctrl ? "\b" : "\x7f"));
     case "Delete":
-      if (alt && !ctrl) return send(DELETE_WORD);
+      if (alt && !ctrl) return send(wordKeys(ctx).delete);
       if (!ctrl) return send(`${ESC}[3~`);
       return modified(event, ctx, (held) => `${ESC}[3;${held}~`);
     case "ArrowUp":
@@ -336,8 +357,8 @@ function namedKey(event: KeyEventLike, ctx: KeyContext): KeyAction | null {
 function arrowKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   const { shiftKey: shift, ctrlKey: ctrl, altKey: alt } = event;
   const final = ARROWS[event.key];
-  const word =
-    event.key === "ArrowLeft" ? WORD_LEFT : event.key === "ArrowRight" ? WORD_RIGHT : null;
+  const { left, right } = wordKeys(ctx);
+  const word = event.key === "ArrowLeft" ? left : event.key === "ArrowRight" ? right : null;
   if (!ctrl && !alt && !shift) return send(cursorKey(final, ctx));
   // Shift selects text in the box.
   if (shift && !ctrl) return NONE;
@@ -357,7 +378,9 @@ function functionKey(n: number, event: KeyEventLike, ctx: KeyContext): KeyAction
   const held = event.shiftKey || event.ctrlKey || event.altKey;
   if (n <= 4) {
     const final = F1_TO_F4[n - 1];
-    return held ? modified(event, ctx, (m) => `${ESC}[1;${m}${final}`) : send(`${ESC}O${final}`);
+    if (held) return modified(event, ctx, (m) => `${ESC}[1;${m}${final}`);
+    // One that is not bound does nothing, but for the Escape in front of it.
+    return ctx.viKeys && !ctx.modifiedKeys ? SWALLOW : send(`${ESC}O${final}`);
   }
   const number = F5_TO_F12[n - 5];
   return modified(event, ctx, (m) => `${ESC}[${number}${held ? `;${m}` : ""}~`);

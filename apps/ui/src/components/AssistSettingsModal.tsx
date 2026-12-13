@@ -160,29 +160,6 @@ export function AssistSettingsPanel({
   );
 }
 
-interface AssistSettingsModalProps {
-  onClose: () => void;
-}
-
-export function AssistSettingsModal({
-  onClose,
-}: AssistSettingsModalProps): React.JSX.Element {
-  return (
-    <Dialog
-      open
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-      kicker="Assist"
-      title="Providers"
-      description="Pick a provider, paste a key, Test to load live models. Keys stay encrypted in the vault."
-      width="md"
-    >
-      <AssistSettingsPanel onClose={onClose} />
-    </Dialog>
-  );
-}
-
 function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }

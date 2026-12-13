@@ -23,7 +23,6 @@ import type { HostSummaryDto } from "./generated/HostSummaryDto";
 import type { IdentityDeleteResultDto } from "./generated/IdentityDeleteResultDto";
 import type { IdentityProbeDto } from "./generated/IdentityProbeDto";
 import type { IdentitySummaryDto } from "./generated/IdentitySummaryDto";
-import type { MuxEnsureResultDto } from "./generated/MuxEnsureResultDto";
 import type { MissingToolDto } from "./generated/MissingToolDto";
 import type { NativeSearchResultDto } from "./generated/NativeSearchResultDto";
 import type { ProjectLocationDto } from "./generated/ProjectLocationDto";
@@ -40,6 +39,7 @@ import type { TerminalEvent } from "./generated/TerminalEvent";
 import type { TerminalEventEnvelope } from "./generated/TerminalEventEnvelope";
 import type { TestProviderResultDto } from "./generated/TestProviderResultDto";
 import type { ToolsProbeDto } from "./generated/ToolsProbeDto";
+import { oneAfterAnother } from "./inOrder";
 import { listenUntilStopped, stopForGood } from "./listening";
 import { getDefaultShell, getLoginShell, getPromptRow } from "./prefs";
 import type { UpdateInfoDto } from "./generated/UpdateInfoDto";
@@ -62,7 +62,6 @@ export type {
   IdentitySummaryDto,
   MissingToolDto,
   NativeSearchResultDto,
-  MuxEnsureResultDto,
   ProjectLocationDto,
   ProjectSummaryDto,
   ProviderPresetDto,
@@ -145,10 +144,6 @@ export function vaultChangePassword(
 
 export function vaultLock(): Promise<VaultStatusDto> {
   return invoke<VaultStatusDto>("vault_lock");
-}
-
-export function vaultGetIdleLockSecs(): Promise<number> {
-  return invoke<number>("vault_get_idle_lock_secs");
 }
 
 export function vaultSetIdleLockSecs(secs: number): Promise<number> {
@@ -252,11 +247,7 @@ export interface ProjectMutation {
   assistKeyId?: string | null;
 }
 
-export type ByokEnvHandleDto = {
-  envPath: string;
-  varNames: string[];
-  keyLabel: string;
-};
+export type ByokEnvHandleDto = import("./generated/ByokEnvHandleDto").ByokEnvHandleDto;
 
 export function listProjects(): Promise<ProjectSummaryDto[]> {
   return invoke<ProjectSummaryDto[]>("list_projects");
@@ -392,19 +383,6 @@ export function assistExplain(
   });
 }
 
-export function detectLocalMux(): Promise<MuxEnsureResultDto> {
-  return invoke<MuxEnsureResultDto>("detect_local_mux");
-}
-
-export function installLocalMux(): Promise<MuxEnsureResultDto> {
-  return invoke<MuxEnsureResultDto>("install_local_mux");
-}
-
-/** @deprecated Prefer detectLocalMux — no longer auto-installs on open. */
-export function ensureLocalMux(): Promise<MuxEnsureResultDto> {
-  return invoke<MuxEnsureResultDto>("ensure_local_mux");
-}
-
 export function probeHostTools(
   hostId: string | undefined,
   commands: string[],
@@ -413,10 +391,6 @@ export function probeHostTools(
     hostId,
     commands,
   });
-}
-
-export function terminalSessionAlive(sessionId: string): Promise<boolean> {
-  return invoke<boolean>("terminal_session_alive", { sessionId });
 }
 
 export function killMuxSession(
@@ -630,10 +604,6 @@ export function nativeTerminalUpdateConfig(
   return invoke<void>("native_terminal_update_config", { config });
 }
 
-export function nativeTerminalGetSelection(sessionId: string): Promise<string> {
-  return invoke<string>("native_terminal_get_selection", { sessionId });
-}
-
 export function nativeTerminalCopySelection(
   sessionId: string,
 ): Promise<boolean> {
@@ -711,12 +681,11 @@ export function suppressPtyUserInput(durationMs = 800): void {
 }
 
 /**
- * Per-session write chain. `terminal_input` is an async Tauri command — every
- * call is its own task racing for the session lock, so two keystrokes in
- * flight at once could reach the PTY swapped (a burst of `qrstuvw` landed as
- * `rusvtw` over SSH). Serialize here; a failed write never poisons the chain.
+ * `terminal_input` is an async Tauri command: every call is its own task racing
+ * for the session lock, so two keystrokes in flight at once could reach the PTY
+ * swapped (a burst of `qrstuvw` landed as `rusvtw` over SSH).
  */
-const terminalInputChains = new Map<string, Promise<void>>();
+const inOrder = oneAfterAnother();
 
 export function sendTerminalInput(
   sessionId: string,
@@ -727,18 +696,7 @@ export function sendTerminalInput(
     return Promise.resolve();
   }
   const payload = Array.from(data);
-  const prev = terminalInputChains.get(sessionId) ?? Promise.resolve();
-  const next = prev.then(() =>
-    invoke<void>("terminal_input", { sessionId, data: payload }),
-  );
-  const settled = next.catch(() => undefined);
-  terminalInputChains.set(sessionId, settled);
-  void settled.then(() => {
-    if (terminalInputChains.get(sessionId) === settled) {
-      terminalInputChains.delete(sessionId);
-    }
-  });
-  return next;
+  return inOrder(sessionId, () => invoke<void>("terminal_input", { sessionId, data: payload }));
 }
 
 /**

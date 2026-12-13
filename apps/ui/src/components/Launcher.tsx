@@ -275,7 +275,7 @@ export function Launcher({
               key={tag}
               type="button"
               onClick={() => toggleTag(tag)}
-              className="flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-accent/35 bg-accent/12 px-[11px] text-[11.5px] text-accent-soft transition-colors hover:bg-accent/20"
+              className="relative flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-accent/35 bg-accent/12 px-[11px] text-[11.5px] text-accent-soft transition-colors after:absolute after:-inset-[3px] hover:bg-accent/20"
             >
               {tag}
               <X size={9} strokeWidth={3} />
@@ -288,7 +288,7 @@ export function Launcher({
                 key={tag}
                 type="button"
                 onClick={() => toggleTag(tag)}
-                className="h-6 cursor-pointer rounded-full border border-line px-[11px] text-[11.5px] text-fg-muted transition-colors hover:border-line-strong hover:bg-hover active:bg-active hover:text-fg"
+                className="relative h-6 cursor-pointer rounded-full border border-line px-[11px] text-[11.5px] text-fg-muted transition-colors after:absolute after:-inset-[3px] hover:border-line-strong hover:bg-hover active:bg-active hover:text-fg"
               >
                 {tag}
               </button>
@@ -299,7 +299,7 @@ export function Launcher({
               aria-haspopup="menu"
               aria-expanded={sortMenuOpen}
               onClick={() => setSortMenuOpen((open) => !open)}
-              className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg-muted"
+              className="relative flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-subtle transition-colors after:absolute after:inset-x-0 after:-inset-y-1 hover:bg-hover active:bg-active hover:text-fg-muted"
             >
               Arrange by: {sortMode === "recent" ? "Recent" : "Name"}
               <ChevronDown size={11} strokeWidth={2} />
@@ -871,17 +871,4 @@ export function parseQuickConnect(input: string): HostDraft | undefined {
     port,
     username,
   };
-}
-
-export function formatAge(iso: string): string {
-  const then = Date.parse(iso);
-  if (!Number.isFinite(then)) return "—";
-  const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return `${hours}h`;
-  const days = Math.round(hours / 24);
-  return `${days}d`;
 }

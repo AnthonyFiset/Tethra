@@ -1,7 +1,7 @@
 // The choice of a terminal theme. Every theme is shown as a piece of terminal
 // drawn in its own colors, through the same rules the terminal uses.
 import { Check, X } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { cn } from "../../lib/cn";
@@ -69,6 +69,50 @@ function Sample({ def }: { def: TerminalThemeDef }): React.JSX.Element {
 
 type Side = "light" | "dark";
 
+/** Takes a theme of one's own away: the first press asks, the second does it. */
+export function RemoveTheme({
+  name,
+  asked,
+  onAsk,
+  onRemove,
+}: {
+  name: string;
+  asked: boolean;
+  onAsk: (asked: boolean) => void;
+  onRemove: () => void;
+}): React.JSX.Element {
+  const label = asked ? `Really remove ${name}` : `Remove ${name}`;
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      // WebKit does not focus a button that is clicked, and takes the focus
+      // off one that has it.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        if (!asked) {
+          // The question goes when the focus does.
+          event.currentTarget.focus();
+          onAsk(true);
+        } else if (event.detail < 2) {
+          // The second half of a double click is no answer.
+          onRemove();
+        }
+      }}
+      onBlur={() => onAsk(false)}
+      className={cn(
+        "absolute right-1.5 bottom-1 grid h-6 cursor-pointer place-items-center rounded-md outline-none transition-colors after:absolute after:-inset-0.5 focus-visible:ring-2 focus-visible:ring-accent/50",
+        asked
+          ? "bg-danger/10 px-2 text-micro text-danger hover:bg-danger/15 active:bg-danger/20"
+          : "w-6 text-fg-subtle hover:bg-hover hover:text-fg active:bg-active",
+      )}
+    >
+      {asked ? "Remove" : <X aria-hidden size={14} />}
+    </button>
+  );
+}
+
 /**
  * The themes of one side. One of several: the arrow keys move the choice, as in
  * any group of radio buttons, and Tab goes to the chosen one only.
@@ -77,6 +121,8 @@ function ThemeCards({ side, label }: { side: Side; label: string }): React.JSX.E
   const chosen = themePair()[side];
   const themes = listThemes().filter((def) => def.appearance === side);
   const group = useRef<HTMLDivElement>(null);
+  /** The theme that is asked about: press again and it goes. */
+  const [asked, setAsked] = useState<string | null>(null);
 
   function move(event: React.KeyboardEvent): void {
     // Beside the radio buttons stand those that remove a theme.
@@ -101,7 +147,10 @@ function ThemeCards({ side, label }: { side: Side; label: string }): React.JSX.E
   function remove(def: TerminalThemeDef): void {
     // Its button goes with it, and the focus would go to the page: drawn at
     // once, so that the theme chosen in its place is there to take it.
-    flushSync(() => removeOwnTheme(def.id));
+    flushSync(() => {
+      setAsked(null);
+      removeOwnTheme(def.id);
+    });
     group.current?.querySelector<HTMLElement>("[role=radio][aria-checked=true]")?.focus();
   }
 
@@ -132,7 +181,10 @@ function ThemeCards({ side, label }: { side: Side; label: string }): React.JSX.E
           >
             <Sample def={def} />
             <span
-              className={cn("flex items-center gap-2 border-t border-line px-2.5 py-1.5", own && "pr-9")}
+              className={cn(
+                "flex items-center gap-2 border-t border-line px-2.5 py-1.5",
+                own && (asked === def.id ? "pr-18" : "pr-9"),
+              )}
             >
               <span className="min-w-0 flex-1 truncate text-ui text-fg">{def.name}</span>
               {on && <Check aria-hidden size={14} className="shrink-0 text-accent" />}
@@ -143,15 +195,12 @@ function ThemeCards({ side, label }: { side: Side; label: string }): React.JSX.E
         return (
           <div key={def.id} className="relative min-w-0">
             {card}
-            <button
-              type="button"
-              aria-label={`Remove ${def.name}`}
-              title={`Remove ${def.name}`}
-              onClick={() => remove(def)}
-              className="absolute right-1.5 bottom-1 grid size-6 cursor-pointer place-items-center rounded-md text-fg-subtle outline-none transition-colors hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-accent/50"
-            >
-              <X aria-hidden size={14} />
-            </button>
+            <RemoveTheme
+              name={def.name}
+              asked={asked === def.id}
+              onAsk={(on) => setAsked(on ? def.id : null)}
+              onRemove={() => remove(def)}
+            />
           </div>
         );
       })}

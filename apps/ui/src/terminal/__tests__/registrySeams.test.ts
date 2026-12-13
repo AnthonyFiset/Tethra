@@ -168,7 +168,6 @@ test("registry.ts still exports every name other modules import from it", () => 
     "copyTerminalSelection",
     "createTerminal",
     "deliverPlace",
-    "disposeAllTerminals",
     "disposeTerminal",
     "findTerminalNext",
     "findTerminalPrevious",
@@ -180,14 +179,12 @@ test("registry.ts still exports every name other modules import from it", () => 
     "getTerminalSelection",
     "getTerminalSelectionForCopy",
     "getTuiState",
-    "hasTerminal",
     "listTerminalSessionIds",
     "markAgentLaunched",
     "onTerminalSearchResults",
     "pasteTerminalText",
     "persistProjectScrollback",
     "recoverAtPromptBoundary",
-    "refreshTerminalTheme",
     "resetTerminal",
     "resetTuiState",
     "restoreProjectScrollback",
@@ -197,7 +194,6 @@ test("registry.ts still exports every name other modules import from it", () => 
     "suppressTerminalUserInput",
     "writeTerminal",
     "writeTerminalMessage",
-    "xtermEngineAdapter",
     "zoomTerminal",
   ];
   const actual = new Set(Object.keys(registry));
@@ -218,4 +214,30 @@ test("only the start of a synchronized frame passes for a full-screen program", 
   output(sessionId, `${ESC}[?2026h`);
   await parsed(terminal);
   assert.equal(registry.getTuiState(sessionId)?.sync, true);
+});
+
+test("what the terminal answers by itself is not typed, and the keys around it are", (t) => {
+  const sessionId = `seams-${++created}`;
+  let sent = "";
+  const { terminal } = registry.createTerminal(sessionId, {
+    onInput: (bytes) => void (sent += new TextDecoder().decode(bytes)),
+    onResize: () => undefined,
+  });
+  t.after(() => registry.disposeTerminal(sessionId));
+  for (const reply of [`${ESC}[?1;2c`, `${ESC}[>0;276;0c`, `${ESC}]11;rgb:1010/1212/1616${ESC}\\`, `${ESC}]10;rgb:f0f0/f0f0/f0f0${BEL}`]) {
+    sent = "";
+    terminal.input(reply);
+    assert.equal(sent, "", JSON.stringify(reply));
+    // Both can come at once.
+    terminal.input(`ls${reply} -l`);
+    assert.equal(sent, "ls -l", JSON.stringify(reply));
+  }
+  // These look like the end of one, and are text.
+  sent = "";
+  terminal.input("echo 1;2c >c");
+  assert.equal(sent, "echo 1;2c >c");
+});
+
+test("Option is the Meta key in the terminal", (t) => {
+  assert.equal(openSession(t).terminal.options.macOptionIsMeta, true);
 });

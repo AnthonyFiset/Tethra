@@ -85,14 +85,14 @@ export function AssistBar({
         </span>
         <button
           type="button"
-          className="ml-auto text-micro text-accent hover:underline"
+          className="relative ml-auto text-micro text-accent after:absolute after:inset-x-0 after:-top-2 after:-bottom-1.5 hover:underline"
           onClick={onOpenSettings}
         >
           Providers
         </button>
         <button
           type="button"
-          className="text-micro text-fg-subtle hover:text-fg"
+          className="relative text-micro text-fg-subtle after:absolute after:-inset-x-1.5 after:-top-2 after:-bottom-1.5 hover:text-fg"
           onClick={onClose}
         >
           Esc

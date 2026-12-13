@@ -283,7 +283,7 @@
   padding: var(--tin-pad-y) var(--tin-pad-x);
   font-family: var(--tin-font);
   font-size: var(--tin-size);
-  font-weight: 400;
+  font-weight: var(--term-font-weight, 400);
   line-height: var(--tin-cell);
   letter-spacing: 0;
   font-kerning: none;
@@ -772,7 +772,9 @@
   display: none;
 }
 
-.tin-menu-row[aria-selected="true"] .tin-menu-about {
+.tin-menu-row[aria-selected="true"] .tin-menu-about,
+.tin-menu-row[aria-selected="true"] .tin-menu-group,
+.tin-menu-row[aria-selected="true"] .tin-menu-further {
   color: var(--color-fg-muted);
 }
 

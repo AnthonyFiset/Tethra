@@ -28,8 +28,12 @@ class Tmux {
   height = 12;
   /** What the program has on the other screen. */
   page: string[] | null = null;
+  /** Its name says that it takes the screen. */
+  named = false;
   /** How many rows were above the screen when it took that. */
   private history = 0;
+  /** So many more rows come from lines that are too long for the window. */
+  wrapped = 0;
   /** The host does not answer. */
   silent = false;
 
@@ -60,9 +64,9 @@ class Tmux {
   }
   answer(asked: number): KeptRowsDto {
     this.askedAt.push(Date.now());
-    const history = this.page ? this.history : this.above();
+    const history = (this.page ? this.history : this.above()) + this.wrapped;
     const above = Math.min(history, asked);
-    const rows = [...this.rows.slice(history - above, history), ...this.screen()];
+    const rows = [...this.rows.slice(Math.max(0, history - above), history), ...this.screen()];
     return {
       cols: this.terminal.cols, rows: this.height, above, history,
       whole: above === history, fullScreen: this.page !== null, text: rows.join("\r\n"),
@@ -79,7 +83,8 @@ class Tmux {
   /** Draws all of the screen, as tmux does when a program changes it. */
   async redraw(forSize = false): Promise<void> {
     await this.parsed();
-    if (this.by.running) noteDrawnAnew(this.id, this.terminal, { by: this.by, named: false, forSize });
+    const { by, named } = this;
+    if (by.running) noteDrawnAnew(this.id, this.terminal, { by, named, forSize });
     const last = this.page ? this.height : Math.min(this.rows.length, this.height);
     this.send(`\x1b[?25l\x1b[H${this.screen().map((row) => `${row}\x1b[K`).join("\r\n")}\x1b[?25h\x1b[${last};3H`);
     await this.parsed();
@@ -90,6 +95,10 @@ class Tmux {
     this.rows.push("");
     this.send(`${command}\r\n`);
     this.by = { running: true };
+    await this.take(page);
+  }
+  /** The command that runs has the other screen. */
+  async take(page = this.pageFrom(0)): Promise<void> {
     this.history = this.above();
     this.page = page;
     await this.redraw();
@@ -326,6 +335,140 @@ test("the rows in view stay while those below them go", async (t) => {
   await rowsSettled(tmux.id);
   assert.deepEqual(tmux.shown(), tmux.expected());
   assert.equal(tmux.terminal.buffer.active.viewportY, 20);
+});
+
+/** Selects the row with `text`. xterm has no selection outside a page: this
+ * keeps one as it does, in cells of the rows. Returns what is selected. */
+function select(tmux: Tmux, text: string): () => string {
+  const { terminal } = tmux;
+  const row = tmux.shown().indexOf(text);
+  let ends: { selectionStart: [number, number]; selectionEnd: [number, number] } | null = {
+    selectionStart: [0, row],
+    selectionEnd: [text.length, row],
+  };
+  const service = { get _model() { return ends ?? {}; } };
+  Object.assign((terminal as unknown as { _core: object })._core, { _selectionService: service });
+  const at = ([x, y]: [number, number]) => ({ x, y });
+  terminal.getSelectionPosition = () => ends ? { start: at(ends.selectionStart), end: at(ends.selectionEnd) } : undefined;
+  terminal.clearSelection = () => void (ends = null);
+  return () => {
+    if (!ends) return "";
+    const [[from, y], [to]] = [ends.selectionStart, ends.selectionEnd];
+    return terminal.buffer.normal.getLine(y)?.translateToString(false, from, to) ?? "";
+  };
+}
+
+test("a selection goes with the pages that it is in, and stays on the rows that stay", async (t) => {
+  for (const [text, stays] of [["page 5", false], ["row 20", true], ["row 59", true]] as const) {
+    const tmux = new Tmux(t);
+    await tmux.run("seq", ...numbered("row", 60));
+    await tmux.open("less f");
+    await pause(200);
+    await tmux.turn(40);
+    await tmux.close();
+    await tmux.end();
+    const selected = select(tmux, text);
+    assert.equal(selected(), text);
+    await rowsSettled(tmux.id);
+    assert.deepEqual(tmux.shown(), tmux.expected());
+    assert.equal(selected(), stays ? text : "", text);
+  }
+});
+
+test("pages that went by too fast are not missing when the program is over", async (t) => {
+  for (const silent of [false, true]) {
+    const tmux = new Tmux(t);
+    await tmux.run("seq", ...numbered("row", 60));
+    await tmux.open("less f");
+    await pause(200);
+    await tmux.turn(40);
+    assert.equal(rowsMissing(tmux.id, 0, Infinity), true);
+    if (silent) {
+      // Nobody answers, until they are not asked for any more.
+      tmux.silent = true;
+      for (let i = 0; i < 4; i++) await rowsSettled(tmux.id);
+      tmux.silent = false;
+    }
+    await tmux.close();
+    await tmux.end();
+    await rowsSettled(tmux.id);
+    assert.deepEqual(tmux.shown(), tmux.expected());
+    assert.equal(rowsMissing(tmux.id, 0, Infinity), false, silent ? "given up before" : "asked for");
+  }
+});
+
+test("what is drawn before the host was asked goes only where its program is known for taking the screen", async (t) => {
+  for (const named of [false, true]) {
+    const tmux = new Tmux(t);
+    tmux.named = named;
+    await tmux.run("seq", ...numbered("row", 60));
+    await tmux.open("some-tool");
+    await tmux.turn(20);
+    await tmux.close();
+    await tmux.end();
+    const shown = tmux.shown();
+    await rowsSettled(tmux.id);
+    // Without a name it can be what the command had to say.
+    assert.deepEqual(tmux.shown(), named ? tmux.expected() : shown);
+    assert.equal(tmux.asked.length, named ? 1 : 0);
+  }
+});
+
+/** Rows that say nothing about the place they are in. */
+const alike = Array.from({ length: 60 }, (_, i) => `y ${i % 3}`);
+
+test("where the rows above are alike their number tells the place, also in a window that has grown", async (t) => {
+  for (const grown of [0, 3]) {
+    const tmux = new Tmux(t);
+    await tmux.run("yes", ...alike);
+    await tmux.open("less f");
+    await pause(200);
+    if (grown) {
+      tmux.resize(COLS, 12 + grown);
+      await tmux.redraw(true);
+    }
+    await tmux.turn(25);
+    await tmux.close();
+    await tmux.end();
+    await rowsSettled(tmux.id);
+    assert.deepEqual(tmux.shown(), tmux.expected(), `${grown} rows more`);
+  }
+});
+
+test("but not a number that another program of the command was counted with", async (t) => {
+  const tmux = new Tmux(t);
+  await tmux.run("yes", ...alike);
+  await tmux.open("git rebase -i");
+  await tmux.turn(20);
+  // It prints, and opens the editor once more before the host was asked.
+  await tmux.close("y 0", "y 1", "y 2");
+  await tmux.take();
+  await pause(200);
+  await tmux.close();
+  await tmux.end();
+  const shown = tmux.shown();
+  await rowsSettled(tmux.id);
+  assert.deepEqual(tmux.shown(), shown);
+});
+
+test("nor one that was counted at another width", async (t) => {
+  const tmux = new Tmux(t);
+  await tmux.run("seq", ...numbered("row", 60));
+  await tmux.open("less f");
+  // Lines that are too long for the narrow window are two rows there.
+  tmux.resize(30, 12);
+  tmux.wrapped = 30;
+  await tmux.redraw(true);
+  await pause(200);
+  assert.deepEqual(tmux.asked.length, 1);
+  tmux.resize(COLS, 12);
+  tmux.wrapped = 0;
+  await tmux.redraw(true);
+  await tmux.turn(20);
+  await tmux.close();
+  await tmux.end();
+  await rowsSettled(tmux.id);
+  assert.deepEqual(tmux.shown(), tmux.expected());
 });
 
 test("more pages than the scrollback holds: tmux gives all that there is room for", async (t) => {

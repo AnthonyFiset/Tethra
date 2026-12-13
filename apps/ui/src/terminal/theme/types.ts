@@ -83,7 +83,6 @@ export const TERM_VAR_NAMES = [...STATED_VARS, ...TERM_DERIVED_VARS, ...MEASURE_
 
 export type TermVarName = (typeof TERM_VAR_NAMES)[number];
 export type TermDerivedVar = (typeof TERM_DERIVED_VARS)[number];
-export type TermMeasureVar = (typeof MEASURE_VARS)[number];
 
 export interface TerminalThemeDef {
   /** Kebab-case and stable: it is the value the theme preference stores. */

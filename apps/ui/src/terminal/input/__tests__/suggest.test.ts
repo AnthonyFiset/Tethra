@@ -97,7 +97,7 @@ test("the keys that go right take all of it, and Option+Right a word", () => {
     assert.equal(takenBy(send(bytes), rest), rest, JSON.stringify(bytes));
   }
   assert.equal(takenBy({ kind: "goTo", end: "end", bytes: null }, rest), rest);
-  assert.equal(takenBy(send("\x1bf"), rest), " commit");
+  for (const word of ["\x1bf", "\x1b[1;3C"]) assert.equal(takenBy(send(word), rest), " commit");
   assert.equal(takenBy(send("\x1bf"), "atus -s"), "atus");
   const others: KeyAction[] = [
     ...["\t", "\x1b[D", "\x1b[A", "\x1b[B", "\x01", "\x1bb", "\x1b", "\x7f", "\x0b"].map(send),
