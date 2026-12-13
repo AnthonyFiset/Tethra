@@ -1513,6 +1513,23 @@ export function completeLine(sessionId: string, choice?: number): Promise<boolea
   return Promise.resolve(completer(sessionId, choice));
 }
 
+type EditLine = (sessionId: string, start: number, end: number, length: number) => boolean;
+let editor: EditLine = () => false;
+
+/** What the mock's shells do when they are asked to change their line. */
+export function mockEditLine(answer: EditLine): void {
+  editor = answer;
+}
+
+export function editLine(
+  sessionId: string,
+  start: number,
+  end: number,
+  length: number,
+): Promise<boolean> {
+  return Promise.resolve(editor(sessionId, start, end, length));
+}
+
 /** Every size the app has given to a terminal, in order. */
 const sizesSent = new Map<string, [number, number][]>();
 

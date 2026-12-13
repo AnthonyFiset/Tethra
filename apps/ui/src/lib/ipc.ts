@@ -749,6 +749,21 @@ export function completeLine(sessionId: string, choice?: number): Promise<boolea
   return invoke<boolean>("complete_line", { sessionId, choice: choice ?? null });
 }
 
+/**
+ * Has the shell of a session delete from `start` up to `end` and put the cursor
+ * there, if the line at its prompt has `length` characters. It says what its
+ * line is then, in an event `lineReport`, `L;…`. Places are counted in
+ * characters. False: as for `completeLine`.
+ */
+export function editLine(
+  sessionId: string,
+  start: number,
+  end: number,
+  length: number,
+): Promise<boolean> {
+  return invoke<boolean>("edit_line", { sessionId, start, end, length });
+}
+
 export function resizeTerminal(
   sessionId: string,
   cols: number,
