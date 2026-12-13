@@ -8,6 +8,10 @@
 // buffer lines at which the page's own handler saw the shell's marks, so the
 // overlay is compared with the recording, not with the block model's opinion.
 //
+// While a prompt waits the box shows its line, and the terminal shows nothing
+// of it: all its rows are quiet, and the last row above them that says
+// something stands next to the box. "place" asks that of every scenario.
+//
 // A prompt's region is the rows from its start mark to the row above its
 // "command started" mark: the prompt and the command typed at it, however
 // many rows they take. For the prompt being typed at, it ends at the cursor.
@@ -285,7 +289,9 @@ function noOutputCover(scenario, report) {
   let judged = 0;
   for (const look of report.snaps) {
     if (look.state.alternate) continue;
-    const allowed = new Set(livePrompts(look).flatMap((entry) => typedRows(look, entry)));
+    const allowed = new Set(
+      livePrompts(look).flatMap((entry) => (entry.idle ? regionRows(look, entry) : typedRows(look, entry))),
+    );
     const heads = new Set(livePrompts(look).flatMap((entry) => headRows(look, entry)));
     for (const element of [...look.headers, ...look.blanks]) {
       if (!element.shown || element.alpha < 0.5) continue;
@@ -313,17 +319,43 @@ function cursorRow(scenario, report) {
     const rows = regionRows(look, idle);
     if (rows.length === 0) continue;
     judged += 1;
-    const here = look.headers.filter((header) => header.shown && rows.some((row) => covers(header, row)));
-    if (here.length === 0) reasons.push(`${look.label}: no header on the row being typed on (row ${rows[rows.length - 1]})`);
-    for (const header of here) {
-      if (header.state !== "active") {
-        reasons.push(`${look.label}: the header of a finished command (${text(header.label)}) is on the row being typed on`);
-      } else if ((header.label ?? "").trim() !== "") {
-        reasons.push(`${look.label}: the header on the row being typed on shows ${text(header.label)}, it may show its mark only`);
-      }
+    for (const header of look.headers) {
+      if (!header.shown || !rows.some((row) => covers(header, row))) continue;
+      reasons.push(`${look.label}: a header (${text(header.label)}) is on the rows being typed on`);
+    }
+    const typed = rows[rows.length - 1];
+    if (!look.blanks.some((blank) => hides(blank, typed))) {
+      reasons.push(`${look.label}: the row being typed on (row ${typed}) is on show, and the box shows it as well`);
     }
   }
   if (judged === 0) reasons.push("no look was taken while a prompt was being typed at");
+  return [...new Set(reasons)].slice(0, 4);
+}
+
+/** Padding of the terminal, below its last row. */
+const PADDING = 8;
+
+/**
+ * Where the rows stand while a prompt waits and nothing is scrolled back: the
+ * last row that says something is right above the box, however few there are.
+ * The terminal's own state cannot show it, because the rows stay the same.
+ */
+function rowsPlace(scenario, report) {
+  if (!signed(scenario)) return [];
+  const reasons = [];
+  for (const look of report.snaps) {
+    const { state, place, cell } = look;
+    if (state.alternate || state.viewportY !== state.baseY || !look.box.shown) continue;
+    const idle = livePrompts(look).find((entry) => entry.idle);
+    if (!idle || !look.blanks.some((blank) => hides(blank, visibleRow(look, idle.last)))) continue;
+    let used = state.rows - 1;
+    while (used >= 0 && (shownText(look, used).trim() === "" || look.blanks.some((blank) => hides(blank, used)))) used -= 1;
+    if (used < 0) continue;
+    const gap = place.below + (state.rows - 1 - used) * cell;
+    if (Math.abs(gap - PADDING) > 1.5) {
+      reasons.push(`${look.label}: the last row that says something (row ${used}) ends ${Math.round(gap)} px above the box, not ${PADDING}`);
+    }
+  }
   return [...new Set(reasons)].slice(0, 4);
 }
 
@@ -408,6 +440,8 @@ function headersMatch(scenario, report) {
       commandRow: entry.prompt.b !== null && (entry.prompt.b > entry.prompt.a || entry.prompt.col > 0) ? visibleRow(look, entry.prompt.b) : null,
       label: scenario.expect.commands[entry.order],
       place: places[entry.order],
+      // Whether the prompt says above the command where it ran, and can be read.
+      headed: headRows(look, entry).some((row) => shownText(look, row).trim() !== ""),
       startless: entry.prompt.startless,
       state: entry.prompt.exit ? "failed" : "ok",
     });
@@ -438,6 +472,12 @@ function headersMatch(scenario, report) {
       if (look.state.cols < NARROW_COLS) return;
       const free = look.state.cols - [...item.label.split("\n")[0]].length;
       if (free < PLACE_COLS && !/[~/]/.test(meta)) return;
+      if (item.headed) {
+        if (item.place?.cwd && showsPath(meta, item.place.cwd)) {
+          reasons.push(`the header of ${text(item.label)} says ${text(meta)}, and the prompt above it says where the command ran`);
+        }
+        return;
+      }
       if (!item.place?.cwd) reasons.push(`the recording does not say in which directory ${text(item.label)} ran`);
       else if (!showsPath(meta, item.place.cwd)) reasons.push(`the header of ${text(item.label)} says ${text(meta)}, the command ran in ${item.place.cwd}`);
       const branches = new Set((scenario.events ?? []).map(({ event }) => event.kind === "branch" && event.name).filter(Boolean));
@@ -702,6 +742,8 @@ export function judge(scenario, report) {
     const found = check ? check(scenario, report) : ["no such check"];
     if (found.length > 0) failed.set(name, found.map((reason) => `${name}: ${reason}`));
   }
+  const misplaced = rowsPlace(scenario, report);
+  if (misplaced.length > 0) failed.set("place", misplaced.map((reason) => `place: ${reason}`));
   const reasons = [...failed.values()].flat();
   const status = scenario.expect.status;
   if (status === "required") return { verdict: reasons.length > 0 ? "FAIL" : "PASS", reasons };
