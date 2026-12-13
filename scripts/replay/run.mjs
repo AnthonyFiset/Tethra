@@ -7,8 +7,8 @@
 //           port is opened), with a profile directory of its own that is
 //           removed afterwards
 // An engine that is not installed is reported SKIPPED, never passed, and
-// --require makes that a failure. The two engines work through the scenarios
-// side by side.
+// --require makes that a failure. The two engines take each scenario in turn.
+// Together, each was left with too few frames for the paint check to trust.
 //
 // The page comes from --url, or from a server this command starts on 127.0.0.1
 // and stops again by process id: the production build of the mock UI, or with
@@ -570,41 +570,41 @@ export async function commandRun(args) {
       }
       for (const scenario of scenarios) {
         if (stopping) break;
-        const results = await Promise.all(
-          engines.map(async (engine) => {
-            const base = `${scenario.name}.${engine.name}`;
-            const argFile = path.join(own, `${base}.arg.json`);
-            const made = [`${base}.json`, `${base}.png`];
-            // What an earlier run left for this scenario says nothing about this one.
-            for (const name of made) rmSync(path.join(outDir, name), { force: true });
-            writeFileSync(argFile, pageArgument(scenario));
-            const started = Date.now();
-            const replay = async () =>
-              judge(scenario, await engine.run(url, PAGE_SCRIPT, argFile, path.join(own, made[0]), path.join(own, made[1])));
-            let verdict;
-            let first = null;
-            try {
+        const results = [];
+        for (const engine of engines) {
+          if (stopping) break;
+          const base = `${scenario.name}.${engine.name}`;
+          const argFile = path.join(own, `${base}.arg.json`);
+          const made = [`${base}.json`, `${base}.png`];
+          // What an earlier run left for this scenario says nothing about this one.
+          for (const name of made) rmSync(path.join(outDir, name), { force: true });
+          writeFileSync(argFile, pageArgument(scenario));
+          const started = Date.now();
+          const replay = async () =>
+            judge(scenario, await engine.run(url, PAGE_SCRIPT, argFile, path.join(own, made[0]), path.join(own, made[1])));
+          let verdict;
+          let first = null;
+          try {
+            verdict = await replay();
+            // The machine was too busy to paint the page for a moment, at the
+            // start or at the end: nothing was judged, so the replay is made
+            // once more. What was judged stands, pass or fail.
+            if (verdict.starved && !stopping) {
+              first = verdict.reasons[0];
               verdict = await replay();
-              // The machine was too busy to paint the page for a moment, at the
-              // start or at the end: nothing was judged, so the replay is made
-              // once more. What was judged stands, pass or fail.
-              if (verdict.starved && !stopping) {
-                first = verdict.reasons[0];
-                verdict = await replay();
-              }
-            } catch (error) {
-              verdict = { verdict: "ERROR", reasons: [error.message] };
-            } finally {
-              // The report and the picture are kept for whoever reads a failure.
-              for (const name of made) {
-                if (existsSync(path.join(own, name))) copyFileSync(path.join(own, name), path.join(outDir, name));
-                rmSync(path.join(own, name), { force: true });
-              }
-              rmSync(argFile, { force: true });
             }
-            return { engine: engine.name, verdict, first, ms: Date.now() - started };
-          }),
-        );
+          } catch (error) {
+            verdict = { verdict: "ERROR", reasons: [error.message] };
+          } finally {
+            // The report and the picture are kept for whoever reads a failure.
+            for (const name of made) {
+              if (existsSync(path.join(own, name))) copyFileSync(path.join(own, name), path.join(outDir, name));
+              rmSync(path.join(own, name), { force: true });
+            }
+            rmSync(argFile, { force: true });
+          }
+          results.push({ engine: engine.name, verdict, first, ms: Date.now() - started });
+        }
         if (stopping) break;
         for (const { engine, verdict, first, ms } of results) {
           count[verdict.verdict] += 1;

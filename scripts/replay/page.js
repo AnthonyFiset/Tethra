@@ -187,6 +187,10 @@ function keyCode(key) {
 try {
   window.__tethraSkipFixture = true;
   report.env.visibleAtStart = document.visibilityState;
+  // A fresh page, WebKit's in particular, delivers a handful of frames and
+  // then the usual rate. The first window is that start, not a page that has
+  // stopped being painted. What is counted is the rate after it.
+  await framesIn(300);
   report.env.framesAtStart = await framesIn(300);
 
   const hooks = await until("the replay hooks of the page", () => window.__tethraReplay, limits.ready);

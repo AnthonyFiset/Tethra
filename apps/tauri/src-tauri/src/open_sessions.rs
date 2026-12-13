@@ -196,6 +196,7 @@ mod tests {
         all.remove(other);
     }
 
+    #[cfg(unix)]
     async fn until_quiet(
         output: &mut tokio::sync::mpsc::Receiver<bytes::Bytes>,
         quiet: u64,

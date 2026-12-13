@@ -36,7 +36,12 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
   `PathBuf` (unix-only) is fixed, and a shell name on `PATH` that is not a shell is not asked to read the hooks.
   The hook files stay LF on a Windows checkout, so a build there does not embed a CR on every line. The Metal line
   test only uses cells large enough for the margin it measures, and still requires both an odd and an even width.
-  The Mac runner installs tmux before the app tests, which require it.
+  The Mac runner installs tmux before the app tests, which require it. A signal
+  to the rig's process group is not read as "ps does not run": `ps` is asked from
+  a session of its own. The Windows test build does not compile a Unix-only helper
+  (`until_quiet`). A replay counts frames after a fresh page's first window, and
+  the two engines take a scenario in turn, so one browser is not the other's
+  missing frames.
 - The real Mac app in an isolated copy: `scripts/app-qa.mjs`, 16 of 16, and more than 20 drivers that are not in the
   repository (blocks, typing, splits, tabs, pagers, lost connections, the lock, transfers, slow hosts).
 - Random sessions in the real app: short and long output, bursts, `less`, vi, Ctrl+L, zoom, lost connections and locks in

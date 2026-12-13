@@ -292,14 +292,30 @@ is_rig() {
 
 # In a sandbox ps does not run. A rig that is up would pass for one that is down,
 # and `down` would delete its directory and leave its sshd.
-# A signal to this process group can end one ps before it answers. That is not
-# a sandbox: the next one still runs.
+# A signal to this process group can end ps before it answers. That is not a
+# sandbox. ps is started in a session of its own, where that signal does not
+# arrive, and asked again if one still does. A ps that runs and fails is a
+# sandbox.
 need_ps() {
-  local _
-  for _ in 1 2 3 4 5 6 7 8; do
-    ps -o pid= -p $$ >/dev/null 2>&1 && return 0
+  local attempt status=1
+  for attempt in 1 2 3 4 5 6 7 8; do
+    status=0
+    if command -v perl >/dev/null 2>&1; then
+      perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' \
+        ps -o pid= -p $$ >/dev/null 2>&1 || status=$?
+    else
+      ps -o pid= -p $$ >/dev/null 2>&1 || status=$?
+    fi
+    [[ $status -eq 0 ]] && return 0
+    # 128+n is the signal. Anything else means ps ran and refused.
+    if (( status <= 128 )); then
+      break
+    fi
     sleep 0.02
   done
+  if (( status > 128 )); then
+    exit "$status"
+  fi
   die "ps does not run here, and without it nothing can be said of a rig: is this a sandbox?"
 }
 
