@@ -1068,9 +1068,6 @@ test("a write that fails ends the paste without an unhandled error", async (t) =
 
 test("behind an Escape that still hangs a paste asks first, and waits where that ends by itself", async (t) => {
   const { sessionId, terminal, log } = await openSession(t);
-  // Nothing else keeps the process while a paste waits.
-  const alive = setInterval(() => undefined, 1000);
-  t.after(() => clearInterval(alive));
   const lane = getInputLane(sessionId);
   assert.ok(lane);
   await output(t, terminal, `${ESC}[?2004h`);
@@ -1090,9 +1087,13 @@ test("behind an Escape that still hangs a paste asks first, and waits where that
   noteShellCan(sessionId, parseCan("I;v=1;s=zsh;c=0;esc=10;two=0;l=1"));
   t.after(() => noteShellCan(sessionId, null));
   lane.user(ESC);
-  const from = performance.now();
-  assert.equal(await pasteTerminalText(sessionId, "one\ntwo"), true);
-  assert.ok(performance.now() - from >= 100);
+  const before = forced(log);
+  const waits = pasteTerminalText(sessionId, "one\ntwo");
+  t.mock.timers.tick(100);
+  await turns();
+  assert.equal(forced(log), before, "the shell may still wait for the rest of a key");
+  t.mock.timers.tick(20);
+  assert.equal(await waits, true);
   assert.ok(forced(log).endsWith(PASTE_END));
   // A program has its own way with keys.
   noteShellCan(sessionId, null);
