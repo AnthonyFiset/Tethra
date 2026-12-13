@@ -69,11 +69,7 @@ fn build_macos<R: Runtime>(
         .build()?;
 
     let file = SubmenuBuilder::new(app, "File")
-        .item(&item(
-            "file.new_terminal",
-            "New Tab",
-            Some("CmdOrCtrl+T"),
-        )?)
+        .item(&item("file.new_terminal", "New Tab", Some("CmdOrCtrl+T"))?)
         .item(&item(
             "file.new_local",
             "New Local Tab",
