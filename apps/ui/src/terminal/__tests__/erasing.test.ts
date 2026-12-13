@@ -154,6 +154,13 @@ test("a long command keeps its rows when tmux draws the screen for another one",
   assert.equal((last as number) >= 39 && (last as number) < top, true, `${last} ${top}`);
 });
 
+test("where the first row of the screen stays, it is still the command's", async (t) => {
+  const { id, terminal, feed } = await afterLong(t);
+  await feed(`${starts("draw")}\u001b[2;1H\u001b[Jdrawn\r\n${mark("D;0")}${PROMPT}`);
+  assert.equal(terminal.buffer.active.baseY, 40);
+  assert.deepEqual(found(id, "seq 100"), [0, 40, true]);
+});
+
 test("a long command keeps its header when the window gets higher", async (t) => {
   const { id, terminal, feed } = await afterLong(t);
   assert.deepEqual(found(id, "seq 100"), [0, 50, true]);

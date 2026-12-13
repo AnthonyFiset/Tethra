@@ -1978,7 +1978,7 @@ function isDrawn(tracker: BlockTracker, terminal: Terminal | undefined, index: n
 }
 
 /**
- * The screen is about to be erased from its first row on, which is `top`. What a
+ * The screen is about to be erased from row `top` on, to its end. What a
  * command that has ended has above that row stays its own: the mark of its end
  * goes with what is erased, and is set anew where the rows that are left end.
  *

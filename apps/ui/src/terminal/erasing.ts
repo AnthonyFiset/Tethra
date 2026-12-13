@@ -31,15 +31,17 @@ export function watchErasing(sessionId: string, terminal: Terminal): IDisposable
   /** The selected text when rows of it were erased. */
   let erased: string | null = null;
 
-  const keepRows = (): void => {
-    if (!asked.delete(sessionId)) return;
+  /** Whether the rows above the prompt went to the scrollback. */
+  const keepRows = (): boolean => {
+    if (!asked.delete(sessionId)) return false;
     const prompt = waitingPromptRow(sessionId);
     const { baseY, type } = terminal.buffer.active;
-    if (prompt === null || type !== "normal") return;
+    if (prompt === null || type !== "normal") return false;
     const core = (terminal as { _core?: Core })._core;
     const look = core?._inputHandler?._eraseAttrData?.();
-    if (!core?.scroll || look === undefined) return;
+    if (!core?.scroll || look === undefined) return false;
     for (let left = prompt - baseY; left > 0; left--) core.scroll(look);
+    return true;
   };
 
   const heard = [
@@ -47,9 +49,10 @@ export function watchErasing(sessionId: string, terminal: Terminal): IDisposable
       const { cursorX, cursorY } = terminal.buffer.active;
       // tmux begins with the second row, and erases the first one after that.
       if (what === 2 || (what === 0 && cursorX === 0 && cursorY <= 1)) {
-        keepRows();
+        const kept = keepRows();
         const { type, baseY: top } = terminal.buffer.active;
-        if (type === "normal") keepEndAbove(sessionId, terminal, top);
+        const from = kept || what === 2 ? top : top + cursorY;
+        if (type === "normal") keepEndAbove(sessionId, terminal, from);
       }
       const { baseY } = terminal.buffer.active;
       const selected = terminal.getSelectionPosition();
