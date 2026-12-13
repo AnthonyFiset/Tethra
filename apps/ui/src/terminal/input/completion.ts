@@ -102,8 +102,9 @@ export interface Match {
 const QUOTED = /[\s\\'"`$&|;<>()]/;
 
 /**
- * The candidates that still fit when the line has become `line`. Null when it
- * is not the line of the answer with more of the word typed into it: then the
+ * The candidates that still fit when the line has become `line`, in their
+ * order, and of those that put the same text on it only one. Null when it is
+ * not the line of the answer with more of the word typed into it: then the
  * answer says nothing about it.
  */
 export function narrowed(answer: Answer, line: LineAt): Match[] | null {
@@ -127,7 +128,25 @@ export function narrowed(answer: Answer, line: LineAt): Match[] | null {
     if (plain) matches.push({ candidate, index, typed: query.length });
     else if (folded(written, fold).startsWith(query)) matches.push({ candidate, index, typed: 0 });
   });
-  return matches;
+  return once(matches);
+}
+
+/**
+ * The same without those that write what one in front of them does: a branch is
+ * one of the repository and one of those visited last. What the shell says
+ * about either of them stays.
+ */
+function once(matches: readonly Match[]): Match[] {
+  const rows = new Map<string, Match>();
+  for (const match of matches) {
+    const { written, about } = match.candidate;
+    const row = rows.get(written);
+    if (!row) rows.set(written, match);
+    else if (row.candidate.about === "" && about !== "") {
+      rows.set(written, { ...row, candidate: { ...row.candidate, about } });
+    }
+  }
+  return [...rows.values()];
 }
 
 /** Longer than any name is. */
