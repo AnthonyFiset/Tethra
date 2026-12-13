@@ -11,14 +11,14 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use ssh_client_core::model::{TunnelDefinition, TunnelDirection};
 use ssh_client_core::ssh::{TunnelHandle, TunnelOpener};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -282,6 +282,9 @@ async fn start_tunnel(
 ) -> Result<TunnelStatusDto, String> {
     let state = app.state::<AppState>();
     let tunnel_id = def.id;
+    if RESTARTS.has((host_id, tunnel_id)) {
+        return Err("tunnel is already being started".into());
+    }
     let (status, over) = start_tunnel_inner(&state, session_id, host_id, def).await?;
     tauri::async_runtime::spawn(watch_over(
         app.clone(),
@@ -291,6 +294,41 @@ async fn start_tunnel(
         over,
     ));
     Ok(status)
+}
+
+/// The tunnels that the app is starting again by itself. They are in no other
+/// table, and their user can stop them all the same.
+#[derive(Default)]
+struct Restarts(std::sync::Mutex<HashMap<(Uuid, Uuid), Arc<Notify>>>);
+
+static RESTARTS: LazyLock<Restarts> = LazyLock::new(Restarts::default);
+
+impl Restarts {
+    fn all(&self) -> MutexGuard<'_, HashMap<(Uuid, Uuid), Arc<Notify>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What this returns is notified when somebody stops it.
+    fn begin(&self, key: (Uuid, Uuid)) -> Arc<Notify> {
+        let stopped = Arc::new(Notify::new());
+        self.all().insert(key, Arc::clone(&stopped));
+        stopped
+    }
+
+    fn has(&self, key: (Uuid, Uuid)) -> bool {
+        self.all().contains_key(&key)
+    }
+
+    fn stop(&self, key: (Uuid, Uuid)) {
+        if let Some(stopped) = self.all().remove(&key) {
+            stopped.notify_one();
+        }
+    }
+
+    /// It has started, or not. `false`: somebody has stopped it.
+    fn end(&self, key: (Uuid, Uuid)) -> bool {
+        self.all().remove(&key).is_some()
+    }
 }
 
 /// A tunnel whose connection ends sooner than this is not started again. It
@@ -332,12 +370,21 @@ async fn watch_over(
         let again = if started.elapsed() < STARTED_FOR_GOOD {
             Err("the connection of this tunnel has ended".to_owned())
         } else {
-            let status = TunnelStatusDto {
-                state: "starting".into(),
-                ..status_stopped(session_id, &def)
+            let stopped = RESTARTS.begin(key);
+            tell_terminals(&app, state, host_id, &status_starting(session_id, &def)).await;
+            let again = tokio::select! {
+                () = stopped.notified() => return,
+                again = start_tunnel_inner(state, session_id, host_id, def.clone()) => again,
             };
-            tell_terminals(&app, state, host_id, &status).await;
-            start_tunnel_inner(state, session_id, host_id, def.clone()).await
+            if !RESTARTS.end(key) {
+                // In the last moment.
+                let live = state.tunnels.lock().await.remove(&key);
+                if let Some(live) = live {
+                    live.handle.stop().await;
+                }
+                return;
+            }
+            again
         };
         match again {
             Ok((status, next)) => {
@@ -445,6 +492,13 @@ fn status_stopped(session_id: Uuid, def: &TunnelDefinition) -> TunnelStatusDto {
     }
 }
 
+fn status_starting(session_id: Uuid, def: &TunnelDefinition) -> TunnelStatusDto {
+    TunnelStatusDto {
+        state: "starting".into(),
+        ..status_stopped(session_id, def)
+    }
+}
+
 #[tauri::command]
 pub async fn tunnel_list(
     state: State<'_, AppState>,
@@ -466,6 +520,8 @@ pub async fn tunnel_list(
         .map(|def| {
             if let Some(runtime) = live.get(&(host_id, def.id)) {
                 status_active(session_id, def, runtime.bound_port)
+            } else if RESTARTS.has((host_id, def.id)) {
+                status_starting(session_id, def)
             } else {
                 status_stopped(session_id, def)
             }
@@ -535,7 +591,9 @@ pub async fn tunnel_stop(
         .cloned()
         .ok_or_else(|| "tunnel definition not found on host".to_string())?;
 
-    if let Some(live) = state.tunnels.lock().await.remove(&(host_id, tunnel_id)) {
+    let key = (host_id, tunnel_id);
+    RESTARTS.stop(key);
+    if let Some(live) = state.tunnels.lock().await.remove(&key) {
         live.handle.stop().await;
     }
     let status = status_stopped(session_id, &def);
@@ -552,6 +610,23 @@ pub fn export_bindings(cfg: &ts_rs::Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_tunnel_that_is_being_started_again_can_be_stopped() {
+        let all = Restarts::default();
+        let key = (Uuid::new_v4(), Uuid::new_v4());
+        let stopped = all.begin(key);
+        assert!(all.has(key));
+        all.stop(key);
+        // Also where nobody waits for the word yet.
+        stopped.notified().await;
+        assert!(!all.has(key) && !all.end(key));
+
+        all.begin(key);
+        all.stop((key.1, key.0));
+        assert!(all.end(key), "nobody has stopped this one");
+        assert!(!all.has(key));
+    }
 
     #[test]
     fn a_hosts_tunnels_start_with_its_first_terminal_and_stop_with_its_last() {
