@@ -340,6 +340,9 @@ describe("each check fails on what it exists to catch", () => {
     failsWith(["cursor-row"], /place: .*row 1\) ends 76 px above the box, not 8/, at(8));
     failsWith(["cursor-row"], /place: .*ends 25 px above the box/, at(8 - 3 * 17));
     failsWith(["cursor-row"], /place: .*ends -9 px above the box/, at(8 - 5 * 17));
+    const under = (below: number) => (r: Loose) => eachLook(r, (l) => (l.place = { above: 17, below, pinned: true }));
+    assert.equal(verdictAfter(["cursor-row"], under(8 - 4 * 17 + 12)).verdict, "PASS", "a part of a row is left over");
+    failsWith(["cursor-row"], /place: .*ends 28 px above the box/, under(8 - 4 * 17 + 20));
     // Scrolled back, and while no box has the line, there is nothing to ask.
     for (const change of [(l: Loose) => (l.state.viewportY = -1), (l: Loose) => (l.box.shown = false)]) {
       const { reasons } = verdictAfter(["audit-end"], (r) => (at(8)(r), eachLook(r, change)));

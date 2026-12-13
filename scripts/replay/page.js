@@ -362,6 +362,7 @@ try {
     const around = screenElement.closest(".xterm").getBoundingClientRect();
     const promptBody = box()?.closest(".tin-body")?.getBoundingClientRect();
     const foot = promptBody && promptBody.height > 0 ? Math.min(around.bottom, promptBody.top) : around.bottom;
+    const stays = document.querySelector(".tethra-block-sticky")?.getBoundingClientRect();
     const input = box();
     let inputState = { present: false };
     if (input) {
@@ -381,8 +382,12 @@ try {
       state,
       cell: Math.round(cell * 100) / 100,
       /** Pixels from the first row up to the top of the window, and from below
-       * the last one down to its foot. */
-      place: { above: screen.top - around.top, below: foot - screen.bottom },
+       * the last one down to its foot. `pinned`: a header stands at that top. */
+      place: {
+        above: screen.top - around.top,
+        below: foot - screen.bottom,
+        pinned: stays !== undefined && stays.height > 0 && stays.top - around.top < 1,
+      },
       headers,
       blanks,
       groups,

@@ -890,11 +890,13 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       // On whole device pixels, where the browser puts the rows themselves. One
       // pixel of them stays in view: xterm draws nothing while none does.
       const dpr = window.devicePixelRatio || 1;
+      // Such a header is as tall as one row. The rows go on right below it, and
+      // stay where they are when the command ends. With it they wait at the box
+      // where the window has grown and the terminal has yet to get its rows.
+      const toCome = view.room - rows >= 1 ? view.room - rows : 0;
       const wanted = Math.min(
         rowsDown(free, view) * height - covered,
-        // Such a header is as tall as one row. The rows go on right below it,
-        // and stay where they are when the command ends.
-        pinned ? height : view.room * height - 1,
+        pinned ? (1 + toCome) * height : view.room * height - 1,
       );
       down = Math.round(wanted * dpr) / dpr;
       endInView ||= baseY - viewportY <= free.free;

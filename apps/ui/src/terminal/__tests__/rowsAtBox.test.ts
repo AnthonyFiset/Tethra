@@ -38,6 +38,7 @@ async function open(t: TestContext, atBox = () => true) {
   const page = new Page().enter();
   const ground = new FakeElement(page, "div");
   let down = 0;
+  let room = ROWS;
   const layer = createBlockLayer({
     root: page.host,
     terminal,
@@ -50,7 +51,7 @@ async function open(t: TestContext, atBox = () => true) {
     measure: () => ({ ...rowsAt(ROWS, ROW), rootTop: 100 + down }),
     stage: {
       rowHeight: () => ROW,
-      room: () => ROWS,
+      room: () => room,
       put: (to) => {
         down = to;
       },
@@ -77,6 +78,12 @@ async function open(t: TestContext, atBox = () => true) {
     },
     scroll(lines: number): number {
       terminal.scrollLines(lines);
+      layer.draw();
+      return down / ROW;
+    },
+    /** The window has room for so many rows, and the terminal has its old size. */
+    grow(rows: number): number {
+      room = rows;
       layer.draw();
       return down / ROW;
     },
@@ -200,6 +207,18 @@ test("under a header that stays there is no empty row, and nothing moves when th
   assert.equal(scroll(1000), 1);
   // An output that has room stands at the box, below what is empty.
   assert.equal(await say(`\x1b[H\x1b[2J${prompt()}${run("echo", "one\r\n")}${next}`), ROWS - 2);
+});
+
+test("under a header that stays the rows wait at the box for a window that has grown", async (t) => {
+  const { say, grow, page } = await open(t);
+  const many = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\r\n");
+  await say(prompt() + run("seq 30", `${many}\r\n`));
+  const part = 7 / ROW;
+  assert.equal(grow(ROWS + 3 + part), 3 + part, "the box of a running command is gone");
+  assert.equal(await say(prompt(0)), 4 + part);
+  assert.deepEqual(page.one(".tethra-block-sticky").edges, [-ROW, 8], "it stands on them");
+  // Where a part of a row is left over, the header is at the top all the same.
+  assert.equal(grow(ROWS + part), 1);
 });
 
 test("a prompt of several rows is hidden whole, and comes back over a command that ran", async (t) => {

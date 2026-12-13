@@ -338,7 +338,9 @@ const PADDING = 8;
 /**
  * Where the rows stand while a prompt waits and nothing is scrolled back: the
  * last row that says something is right above the box, however few there are.
- * The terminal's own state cannot show it, because the rows stay the same.
+ * Below a header that stays at the top they begin right under it, and the part
+ * of a row that is left over is at the box. The terminal's own state cannot
+ * show it, because the rows stay the same.
  */
 function rowsPlace(scenario, report) {
   if (!signed(scenario)) return [];
@@ -352,7 +354,8 @@ function rowsPlace(scenario, report) {
     while (used >= 0 && (shownText(look, used).trim() === "" || look.blanks.some((blank) => hides(blank, used)))) used -= 1;
     if (used < 0) continue;
     const gap = place.below + (state.rows - 1 - used) * cell;
-    if (Math.abs(gap - PADDING) > 1.5) {
+    const spare = place.pinned ? cell : 0;
+    if (gap < PADDING - 1.5 || gap > PADDING + 1.5 + spare) {
       reasons.push(`${look.label}: the last row that says something (row ${used}) ends ${Math.round(gap)} px above the box, not ${PADDING}`);
     }
   }
