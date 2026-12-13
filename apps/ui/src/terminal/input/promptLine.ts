@@ -20,10 +20,13 @@
 import {
   EMPTY_LINE,
   editedAt,
+  lineEnd,
+  lineStart,
   plainBefore,
   plainBehind,
   shows,
   typedAt,
+  verticalAt,
   type LineAt,
 } from "./lineModel";
 
@@ -69,6 +72,10 @@ const CTRL_S = "\x13";
 const CTRL_U = "\x15";
 const ESCAPE = "\x1b";
 const DELETE = "\x1b[3~";
+const UPWARDS: ReadonlySet<string> = new Set(["\x1b[A", "\x1bOA"]);
+const DOWNWARDS: ReadonlySet<string> = new Set(["\x1b[B", "\x1bOB"]);
+/** A line break, taken as it is. See the keymap. */
+const LINE_BREAK = "\x16\n";
 
 /**
  * Keys that begin a history search. Option+N and Option+P do in bash, which
@@ -133,23 +140,47 @@ const MOVE_LEFT: ReadonlySet<string> = new Set([
   "\x1bb",
 ]);
 
+/** What is known of the shell that reads a key. */
+export interface KeySense {
+  column?: number | null;
+  vi?: boolean;
+  breaks?: boolean;
+}
+
 /**
  * What a key makes of the line. Null when that is not certain. At the end of
  * the line the keys that go right take over what the shell suggests there.
+ *
+ * A text of several lines is one that zsh has told, so here the keys do what
+ * they do in zsh. `column`: the one that the arrows up and down go by, if that
+ * is known. `vi`: an arrow to the side stays on its line. `breaks`: the
+ * key for a line break makes one.
  */
-export function outcomeOfKey(bytes: string, at: LineAt): LineAt | null {
+export function outcomeOfKey(
+  bytes: string,
+  at: LineAt,
+  { column = null, vi = false, breaks = false }: KeySense = {},
+): LineAt | null {
   const { text, caret } = at;
+  const start = lineStart(text, caret);
+  const end = lineEnd(text, caret);
+  if (UPWARDS.has(bytes) || DOWNWARDS.has(bytes)) {
+    return column === null ? null : verticalAt(at, DOWNWARDS.has(bytes), column);
+  }
   switch (bytes) {
+    case LINE_BREAK:
+      return breaks ? typedAt(at, "\n") : null;
     case "\x02":
     case "\x1b[D":
     case "\x1bOD": {
-      if (caret === 0) return at;
+      if (caret === 0 || (vi && caret === start)) return at;
       const passed = plainBefore(at);
       return passed === null ? null : { text, caret: caret - passed.length };
     }
     case "\x06":
     case "\x1b[C":
     case "\x1bOC": {
+      if (vi && caret === end && end < text.length) return at;
       const passed = plainBehind(at);
       return passed === null ? null : { text, caret: caret + passed.length };
     }
@@ -157,15 +188,18 @@ export function outcomeOfKey(bytes: string, at: LineAt): LineAt | null {
       const gone = plainBehind(at);
       return gone === null ? null : editedAt(at, { start: caret, end: caret + gone.length, text: "" });
     }
+    // At an end of a line zsh goes on to the next one.
     case "\x01":
-      return { text, caret: 0 };
+      return caret === start && start > 0 ? null : { text, caret: start };
     case "\x05":
-      return caret < text.length ? { text, caret: text.length } : null;
+      return caret < end ? { text, caret: end } : null;
     case CTRL_K:
-      return { text: text.slice(0, caret), caret };
+      return caret === end && end < text.length
+        ? null
+        : editedAt(at, { start: caret, end, text: "" });
     case CTRL_U:
       // In bash what stands behind the cursor stays, in zsh it goes too.
-      return caret === text.length ? EMPTY_LINE : null;
+      return caret === text.length && start === 0 ? EMPTY_LINE : null;
     default:
       return null;
   }
@@ -236,6 +270,19 @@ export class PromptLine {
   /** Keys whose effect on the line is not known yet, and when the last one was sent. */
   private awaited = 0;
   private awaitedAt = 0;
+  /**
+   * The column that the arrows up and down go by: that of the cursor when the
+   * first of them was pressed. `undefined` when the last key was another one,
+   * and null when it was not known where the cursor was.
+   */
+  private column: number | null | undefined = undefined;
+  /** The shell tells its line while that has several, and this is what it has told last. */
+  private hasTold = false;
+  /** When it has told the same line once more. */
+  private unmoved = -Infinity;
+  /** The shell uses the keys of vi, and breaks lines where it is asked to. See `outcomeOfKey`. */
+  vi = false;
+  breaks = false;
   /** Since the line was seen last, the cursor has gone to the left and nothing else was done. */
   private onlyLeft = true;
 
@@ -390,6 +437,7 @@ export class PromptLine {
    */
   read(line: string | null, behind = "", wrote = true, faint = 0, alike = false): void {
     if (this.running) return;
+    this.hasTold = false;
     if (line) this.misses = 0;
     else if (wrote && this.unechoed >= 2 && this.expected.text.trim() !== "") this.misses += 1;
     if (wrote) this.unechoed = 0;
@@ -471,6 +519,7 @@ export class PromptLine {
   /** Characters were typed. */
   type(text: string): void {
     this.sent = true;
+    this.column = undefined;
     if (!this.editing) return;
     this.unechoed += 1;
     this.onlyLeft = false;
@@ -480,12 +529,14 @@ export class PromptLine {
 
   /** Backspace. */
   erase(): void {
+    this.column = undefined;
     if (!this.editing) return;
     const at = this.expected;
     if (at.text === "" && !this.searching) return;
     this.onlyLeft = false;
     const gone = this.known ? plainBefore(at) : null;
-    if (gone === null) {
+    // In vi mode it may stop where the typing began.
+    if (gone === null || (gone === "\n" && this.vi)) {
       if (at.caret > 0 || !this.known) this.await();
       return;
     }
@@ -493,8 +544,11 @@ export class PromptLine {
     this.guess(editedAt(at, { start: caret - gone.length, end: caret, text: "" }));
   }
 
-  /** Any other key, by the bytes it sent. Enter has its own function. */
-  key(bytes: string): void {
+  /**
+   * Any other key, by the bytes it sent. Enter has its own function.
+   * `elsewhere`: something else than the line is to read it.
+   */
+  key(bytes: string, elsewhere = false): void {
     if (bytes === CTRL_C) this.sent = false;
     else if (!LEAVE_EMPTY.has(bytes)) this.sent = true;
     if (!this.editing) return;
@@ -511,9 +565,11 @@ export class PromptLine {
     }
     if (BEGIN_SEARCH.has(bytes)) this.searching = true;
     else if (!SEARCH_KEYS.has(bytes)) this.searching = false;
-    if (bytes === ESCAPE) this.blind = true;
+    if (bytes === ESCAPE && !elsewhere) this.blind = true;
+    if (!UPWARDS.has(bytes) && !DOWNWARDS.has(bytes)) this.column = undefined;
+    else if (this.column === undefined) this.column = this.known ? columnOf(at) : null;
     if (empty && !this.searching && LEAVE_EMPTY.has(bytes)) return;
-    const next = this.known && this.trusts(bytes) ? outcomeOfKey(bytes, at) : null;
+    const next = this.known && this.trusts(bytes) ? this.outcome(bytes, at) : null;
     if (!MOVE_LEFT.has(bytes)) this.onlyLeft = false;
     if (!STAY_AT_END.has(bytes)) this.moved = true;
     if (!next) this.await();
@@ -630,6 +686,53 @@ export class PromptLine {
     else this.guess(at);
   }
 
+  /**
+   * The same, and it goes on saying so at each change: the terminal does not
+   * count until the line can be read there again. `suggestion`: what the shell
+   * suggests behind it. `obeys`: letters are commands. `fresh`: it has said it
+   * just now, and not before the last read.
+   */
+  tells(at: LineAt, suggestion: string, obeys: boolean, fresh: boolean): void {
+    if (this.running || this.entered) return;
+    this.readable = true;
+    this.misses = this.unechoed = 0;
+    this.contradicted = null;
+    this.suggested = suggestion;
+    this.whole = at.text;
+    const same = (other: LineAt) => other.text === at.text && other.caret === at.caret;
+    if (!fresh && this.hasTold) {
+      this.giveUpOnGuesses(false);
+      this.settle();
+      return;
+    }
+    this.hasTold = true;
+    this.blind = obeys;
+    const [first] = this.guesses;
+    const guess = this.guesses.findIndex(same);
+    if (guess >= 0) {
+      const { key, at: since } = this.guesses[guess];
+      this.slowest = Math.max(this.now() - since, this.slowest * 0.8);
+      if (key !== undefined) this.astray.delete(key);
+      this.guesses.splice(0, guess + 1);
+      this.awaited = 0;
+    } else if (first && first.key === undefined && isPartOf(at, first)) {
+      // The shell has drawn the line when it had read a part of the text.
+    } else if (same(this.seen)) {
+      // It has read something, and that has changed nothing: a key without a
+      // use, or several that undo each other.
+      this.unmoved = this.now();
+    } else {
+      if (first?.key !== undefined) this.wentAstray(first.key);
+      this.guesses = [];
+      const echo = this.echoes.findIndex(same);
+      if (echo >= 0) this.echoes.splice(0, echo + 1);
+      else this.answer();
+    }
+    this.seen = { text: at.text, caret: at.caret };
+    this.moved = at.caret < at.text.length;
+    this.settle();
+  }
+
   /** The shell has reported something: it does answer. */
   marked(): void {
     this.unansweredEnters = 0;
@@ -642,6 +745,16 @@ export class PromptLine {
     this.seen = EMPTY_LINE;
     this.suggested = "";
     this.running = runs;
+  }
+
+  private outcome(bytes: string, at: LineAt): LineAt | null {
+    return outcomeOfKey(bytes, at, { ...this.senses, column: this.column });
+  }
+
+  /** The same for keys that the shell gets later. */
+  get senses(): KeySense {
+    const { vi, breaks } = this;
+    return { vi, breaks };
   }
 
   /** What is typed now goes into the line, and the line can be read. */
@@ -728,7 +841,7 @@ export class PromptLine {
     const { key, at } = first;
     const { slowest } = this;
     let patience = UNANSWERED_MS;
-    if (key !== undefined && slowest > 0) patience = between(LEAST_PATIENCE_MS, 4 * slowest, UNANSWERED_MS);
+    if ((key !== undefined || this.unmoved > at) && slowest > 0) patience = between(LEAST_PATIENCE_MS, 4 * slowest, UNANSWERED_MS);
     if (key === undefined && !wrote) {
       patience = slowest > 0 ? between(UNANSWERED_MS, 20 * slowest, SILENCE_MS) : SILENCE_MS;
     }
@@ -803,11 +916,26 @@ export class PromptLine {
     this.moved = false;
     this.continued = false;
     this.named = false;
+    this.hasTold = false;
+    this.column = undefined;
     this.nextName = "";
     this.whole = "";
     this.unechoed = 0;
     this.misses = 0;
   }
+}
+
+/** In characters, as a shell counts. */
+const columnOf = ({ text, caret }: LineAt): number =>
+  [...text.slice(lineStart(text, caret), caret)].length;
+
+/** `line` is what `guess` was while not all of the text in front of its cursor had been read. */
+function isPartOf(line: LineAt, guess: LineAt): boolean {
+  return (
+    line.caret < guess.caret &&
+    guess.text.startsWith(line.text.slice(0, line.caret)) &&
+    guess.text.slice(guess.caret) === line.text.slice(line.caret)
+  );
 }
 
 function inFrontOf(line: string, behind: string): string {

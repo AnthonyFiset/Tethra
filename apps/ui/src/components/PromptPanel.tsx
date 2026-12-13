@@ -7,9 +7,9 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Check, CircleDashed, Lock, Search, X } from "lucide-react";
+import { Check, CircleDashed, CornerDownRight, Lock, Search, X } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
-import { completeLine, readClipboardText, writeClipboardText } from "../lib/ipc";
+import { completeLine, editLine, readClipboardText, writeClipboardText } from "../lib/ipc";
 import { adjustFontSize, getPref, usePref } from "../lib/prefs";
 import { runningFor, untilNextSecond } from "../terminal/blockModel";
 import {
@@ -60,7 +60,7 @@ import { historyOf, type PastCommand } from "../terminal/input/history";
 import { InputMenu, menuRowId, type MenuRow } from "../terminal/input/InputMenu";
 import { clipboardKey, deletesSelection, resolveKey, type KeyAction } from "../terminal/input/keymap";
 import type { LineAt } from "../terminal/input/lineModel";
-import { offersCompletion, onAnswer } from "../terminal/input/lineReports";
+import { offersCompletion, onAnswer, onLine } from "../terminal/input/lineReports";
 import { matchLocal } from "../terminal/input/localCommands";
 import {
   choiceStep,
@@ -88,6 +88,7 @@ import {
 } from "../terminal/input/runClock";
 import { foundIn, type SearchState } from "../terminal/input/searchState";
 import { registerLine, SessionLine, type LineHost } from "../terminal/input/sessionLine";
+import { shellCan } from "../terminal/input/shellLine";
 import { syntaxColours } from "../terminal/input/syntaxColours";
 import { trackOption, type OptionState } from "../terminal/pure/optionKey";
 import { displaySafe } from "../terminal/pure/displaySafe";
@@ -114,6 +115,8 @@ const encoder = new TextEncoder();
 
 const BACKSPACE = "\x7f";
 const UNDO = "\x1f";
+/** A line break in the line. See the keymap. */
+const LINE_BREAK = "\x16\n";
 
 /** Arrows end a selection at the side they point to. */
 const COLLAPSES: Readonly<Record<string, "start" | "end">> = {
@@ -124,6 +127,7 @@ const COLLAPSES: Readonly<Record<string, "start" | "end">> = {
 };
 
 const PLACEHOLDER = "Run a command";
+const REST_PLACEHOLDER = "Type the rest of the command";
 const HOST_LABEL_MAX = 64;
 
 /** Time for the shell's own `clear` to be drawn before the scrollback goes. */
@@ -229,6 +233,8 @@ export function PromptPanel({
   const [localCmd, setLocalCmd] = useState<string | null>(null);
   /** The shell shows a menu below its line, so the box does not grow over it. */
   const [below, setBelow] = useState(false);
+  /** What was entered is not a whole command, and the shell waits for the rest. */
+  const [goesOn, setGoesOn] = useState(false);
   /** The shell searches its history, as far as that can be read off the terminal. */
   const [search, setSearch] = useState<SearchState | null>(null);
   /** The menu. A key is answered by what it is now, not by what was drawn last. */
@@ -274,6 +280,7 @@ export function PromptPanel({
     lineRef.current = line;
     const unregister = registerLine(sessionId, line);
     const unhear = onAnswer(sessionId, (answer) => line.answered(answer));
+    const untell = onLine(sessionId, (told) => line.tells(told));
     setLocalCmd(null);
     setUncover(false);
     setUncoverLivePrompt(sessionId, false);
@@ -310,6 +317,7 @@ export function PromptPanel({
       unsubscribe();
       unregister();
       unhear();
+      untell();
       line.dispose();
       lineRef.current = null;
       setAsks(false);
@@ -407,6 +415,15 @@ export function PromptPanel({
         const among = pasteBusy(sessionId) && !handed.holdsPaste;
         return among ? false : completeLine(sessionId, choice);
       },
+      can: () => shellCan(sessionId),
+      edit: async (start, end, length) => {
+        const handed = handedRef.current;
+        await handed.arrived();
+        const among = pasteBusy(sessionId) && !handed.holdsPaste;
+        return among ? false : editLine(sessionId, start, end, length);
+      },
+      escapeHangs: () => getInputLane(sessionId)?.escapeHangs() != null,
+      escapeTaken: () => getInputLane(sessionId)?.escapeTaken(),
       choices: (answer, again) => {
         const { view } = line();
         const matches = narrowed(answer, view);
@@ -456,6 +473,7 @@ export function PromptPanel({
     if (!view) return;
     const { text, search } = view;
     setBelow(view.below);
+    setGoesOn(view.goesOn);
     setSearch((current) => (sameSearch(current, search) ? current : search));
     const open = pastRef.current;
     if (open && open.line !== text) openPast({ ...open, line: text, row: 0 });
@@ -972,6 +990,9 @@ export function PromptPanel({
       }
       // The selected text gives way to the character.
       if (action.kind === "text" && line.insertText(selection, action.text, "api")) return true;
+      if (action.kind === "send" && action.bytes === LINE_BREAK) {
+        surfaceHostRef.current.replace({ ...selection, text: "" }, true);
+      }
     }
     perform(action);
     return true;
@@ -1137,8 +1158,8 @@ export function PromptPanel({
                 autoComplete="off"
                 autoCorrect="off"
                 autoCapitalize="off"
-                placeholder={PLACEHOLDER}
-                aria-label={PLACEHOLDER}
+                placeholder={goesOn ? REST_PLACEHOLDER : PLACEHOLDER}
+                aria-label={goesOn ? REST_PLACEHOLDER : PLACEHOLDER}
                 aria-autocomplete="list"
                 aria-haspopup="listbox"
                 aria-controls={menuOpen ? menuId : undefined}
@@ -1235,6 +1256,13 @@ export function PromptPanel({
               ) : (
                 <span className="tin-search-query">{displaySafe(search.query)}</span>
               )}
+            </div>
+          ) : null}
+          {goesOn && lineShown ? (
+            <div className="tin-rest" role="status">
+              <CornerDownRight size={12} strokeWidth={2} aria-hidden="true" />
+              <span className="tin-search-label">The shell waits for the rest of the command</span>
+              <span className="tin-status-note">⌃C gives it up</span>
             </div>
           ) : null}
           {busy && asks && lineShown ? (

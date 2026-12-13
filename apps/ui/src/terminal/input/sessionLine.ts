@@ -2,10 +2,12 @@
 // of it, and every way there is to change it.
 //
 // The shell owns the line. What is shown comes from the terminal and from the
-// keys that were sent (PromptLine), found on the screen by LinePlace. When the
-// terminal shows something that cannot be told from the rest of the screen, a
-// command of several lines for one, this says so, and the shell's own prompt
-// is shown instead.
+// keys that were sent (PromptLine), found on the screen by LinePlace. A line of
+// several lines cannot be told from the rest of the screen. A shell that says
+// what it is, is believed, and the terminal is not looked at until it is a
+// single line again. With any other shell, and when something else cannot be
+// told from the screen, this says so, and the shell's own prompt is shown
+// instead.
 //
 // A change to the line anywhere but at the cursor is made of keys that every
 // shell has: arrows up to the place, Backspace, and typed characters. That is
@@ -14,6 +16,12 @@
 // less than is certain, it looks where each step has led. What is typed in the
 // meantime waits behind it, in order. A change that cannot be made is given up
 // as a whole, and an Enter behind it is not sent: nobody wanted that line run.
+// In a line that the shell tells, it makes the change itself when it is asked.
+//
+// The Escape key is the first character of other keys. A shell that has nothing
+// bound to it waits for the rest, and swallows the next letter or takes the
+// beginning of a paste for text. So it goes only to who is known to have a use
+// for it by itself.
 //
 // Text reaches the line through `insertText`, wherever it comes from. A
 // character that a shell acts on is never typed for anyone but the user's own
@@ -40,6 +48,8 @@ import { historyOf } from "./history";
 import type { KeyAction } from "./keymap";
 import {
   editedAt,
+  lineEnd,
+  lineStart,
   plainBefore,
   shows,
   steps,
@@ -50,8 +60,9 @@ import {
 } from "./lineModel";
 import { LinePlace, type SeenLine } from "./linePlace";
 import { asTyped, edited, type LineEdit } from "./lineText";
+import { charactersIn, isTold, type ShellCan, type ToldLine } from "./shellLine";
 import { localStep, matchLocal, type LocalCommand } from "./localCommands";
-import { outcomeOfKey, PromptLine } from "./promptLine";
+import { outcomeOfKey, PromptLine, type KeySense } from "./promptLine";
 import { looksLikeSearch, readSearch, type SearchState } from "./searchState";
 import { hasRoom, restOf, suggest, takenBy } from "./suggest";
 
@@ -59,6 +70,10 @@ const BACKSPACE = "\x7f";
 const TO_START = "\x15";
 const TAB = "\t";
 const CTRL_C = "\x03";
+const ESCAPE = "\x1b";
+const TWO_ESCAPES = "\x1b\x1b";
+/** Ends a search in the history of either shell, with what it has found on the line. */
+const TO_END = "\x05";
 
 /** Up and Down, and Control+P and Control+N. */
 const CLIMBS: ReadonlySet<string> = new Set([
@@ -77,7 +92,7 @@ const MOVES = /^(?:[\x01\x02\x05\x06]|\x1b[bf]|\x1b[[O][CDFH])$/;
 const EDITS =
   /^(?:[\x01\x02\x05\x06\b\x0b\x15\x17\x19\x1f\x7f]|\x16\n|\x1b(?:[bfd\b\x7f]|[[O][CDFH]|\[3~))$/;
 /** Keys that are whole by themselves. Some bring up a menu, or a program that takes the next ones. */
-const WHOLE = /^(?:[\t\x03\x04\x0c\x0e\x10\x12-\x14]|\x1b(?:[[O][AB]|\[Z))$/;
+const WHOLE = /^(?:\x1b\x1b|[\t\x03\x04\x0c\x0e\x10\x12-\x14]|\x1b(?:[[O][AB]|\[Z))$/;
 
 /** How long a redraw may make the line look like something else. */
 const LOST_MS = 150;
@@ -93,6 +108,12 @@ const ANSWER_MS = 1000;
  * again.
  */
 const ASKED_MS = 10_000;
+/** Two Escapes within this time are a key of their own, where the shell has bound that. */
+const TWICE_MS = 500;
+/** How long what the shell has told last counts after its line has become a single one. */
+const LEAVES_MS = 1000;
+/** What was typed before a prompt came up has been read this long after. */
+const AHEAD_MS = 500;
 /** Time between two looks at the terminal while something is waited for. */
 const LOOK_MS = 40;
 
@@ -134,6 +155,18 @@ export interface LineHost {
    * it cannot be asked now: then it got nothing.
    */
   complete(choice?: number): Promise<boolean>;
+  /** What the shell's line editor can do. Null when it does not say. */
+  can(): ShellCan | null;
+  /**
+   * Has the shell delete from `start` up to `end` and put the cursor there, if
+   * its line has `length` characters. False when it cannot be asked now: then
+   * it got nothing.
+   */
+  edit(start: number, end: number, length: number): Promise<boolean>;
+  /** The Escape key was sent last, and what comes next may be taken for a part of it. */
+  escapeHangs(): boolean;
+  /** It has been read by something that is gone. */
+  escapeTaken(): void;
   /** There is something to choose from. `row`: how often Tab was pressed while the shell was busy. */
   choices(answer: Answer, row: number): void;
   /**
@@ -172,6 +205,8 @@ export interface LineView extends LineAt {
   command: boolean;
   /** The shell searches its history. Then `text` is what it has found. */
   search: SearchState | null;
+  /** What was entered is not a whole command, and this is the next line of it. */
+  goesOn: boolean;
 }
 
 /** A change that waits for its turn, or is being made. */
@@ -191,6 +226,11 @@ interface Change extends LineEdit {
   forward: boolean | null;
   /** Blanks of the line may have come into view, or gone out of it, on the way. */
   loose: boolean;
+  /**
+   * The shell is asked to make it: the question is on its way, or it has gone
+   * when this many lines had been told. "keys": it cannot be asked.
+   */
+  asked: "leaving" | "keys" | { told: number } | null;
   settle(made: boolean): void;
 }
 
@@ -285,6 +325,24 @@ export class SessionLine {
   private halfKey = false;
   /** It got one that may have brought up something else that reads the keys. */
   private strange = false;
+  /** What the shell says its line is, while that has several lines or a tab. */
+  private told: ToldLine | null = null;
+  /** It is one of these, and the shell does not say which. */
+  private unshown = false;
+  /** How often it has told one, and whether the last of them has been taken over. */
+  private tellings = 0;
+  private fresh = false;
+  /** The line has become this single one, and the terminal has yet to show it. */
+  private leaves: { line: ToldLine; since: number } | null = null;
+  /** When the last prompt came up. */
+  private promptedAt = -Infinity;
+  /** When Escape was pressed last and nobody had a use for it. */
+  private escaped = -Infinity;
+  /** A key may have brought up a program that has the keys, and Escape has gone to that. */
+  private opened = false;
+  private left = false;
+  /** The user does not want to see what is suggested behind this line. */
+  private unwanted: string | null = null;
   /** What the app suggests behind `line`. */
   private offered: { line: string; rest: string } | null = null;
   /** Takes the last command out of what may be suggested. */
@@ -319,16 +377,17 @@ export class SessionLine {
         below: false,
         command: false,
         search: null,
+        goesOn: false,
       };
     }
     const { at } = this.ahead;
     const suggestion = (this.waiting.length > 0 ? "" : line.suggestion) || this.offerAt(at);
     const columns = this.host.terminal()?.cols ?? 0;
-    const tall = 2 * (at.text.length + suggestion.length) >= columns;
+    const tall = !this.told && 2 * (at.text.length + suggestion.length) >= columns;
     const below = tall && this.place?.nothingBelow() === false;
     const search = this.waiting.length > 0 || line.waiting ? null : this.search;
     const command = !search && !line.searches && !line.goesOn;
-    return { ...at, suggestion, below, command, search };
+    return { ...at, suggestion, below, command, search, goesOn: line.goesOn };
   }
 
   /** What was typed of one of the app's own commands. */
@@ -367,6 +426,7 @@ export class SessionLine {
     if (runs) {
       this.drop();
       this.endSearch();
+      this.untold();
     }
     this.line.program(runs);
   }
@@ -388,12 +448,17 @@ export class SessionLine {
       this.reported = reported;
       line.marked();
       place.prompted();
-      this.picker = false;
+      this.picker = this.opened = this.left = false;
+      this.promptedAt = this.now();
     }
+    const can = this.host.can();
+    line.vi = (can?.escape ?? 0) > 0;
+    line.breaks = can?.tells ?? false;
     this.look(place);
     if (line.waiting) this.lookAfterEnter(terminal, place, reported);
     if (!line.waiting) this.read(place);
-    this.uncover(line.unreadable || this.lost(LOST_MS));
+    this.uncover(this.unshown || line.unreadable || this.lost(LOST_MS));
+    if (this.sees && place.nothingBelow()) this.closed();
     this.advance();
     if (line.doubted || this.lostSince !== null || this.waiting.length > 0) this.lookAgain(LOOK_MS);
     this.show();
@@ -569,6 +634,39 @@ export class SessionLine {
     if (at >= 0) this.waiting.splice(at + 1, 0, questionFor(null));
   }
 
+  /**
+   * The shell has said what its line is. Null when that is gone: it shows a new
+   * prompt, or runs a command.
+   */
+  tells(line: ToldLine | "unshown" | null): void {
+    if (line === null || this.host.runs()) {
+      this.untold();
+      return;
+    }
+    this.tellings += 1;
+    const before = this.told;
+    this.untold();
+    if (line === "unshown") this.unshown = true;
+    else if (isTold(line.text)) this.told = line;
+    // The terminal is told after us.
+    else if (before || this.waiting.length > 0) this.leaves = { line, since: this.now() };
+    else this.line.told(line);
+    this.fresh = true;
+    this.lostSince = this.recalled = null;
+    this.refresh();
+  }
+
+  private untold(): void {
+    this.told = this.leaves = null;
+    this.unshown = this.fresh = false;
+  }
+
+  /** Nothing is on the screen that a key could have brought up. */
+  private closed(): void {
+    if (this.left) this.host.escapeTaken();
+    this.opened = this.left = false;
+  }
+
   /** Tells the box to show the line, and looks for something to suggest behind it. */
   private show(): void {
     this.offered = this.offer();
@@ -589,7 +687,11 @@ export class SessionLine {
     if (this.search || this.typedLocal !== null) return null;
     if (!this.atPrompt || !this.sees || !line.certain) return null;
     const { at, certain } = this.ahead;
+    if (at.text !== this.unwanted) this.unwanted = null;
+    if (this.unwanted !== null) return null;
     const rest = certain ? suggest(at.text, history.commands) : "";
+    // It is taken over as typed text, and none with a line end can be.
+    if (asTyped(rest) === null) return null;
     if (!hasRoom(at.text, rest, terminal.cols)) return null;
     // What stands below the line is a menu, and the keys go through that.
     return rest !== "" && place.nothingBelow() ? { line: at.text, rest } : null;
@@ -651,6 +753,7 @@ export class SessionLine {
   }
 
   private pasteComes(): void {
+    this.freeEscape();
     this.sends();
     this.line.key(PASTE_START_MARKER);
     this.place?.keySent();
@@ -686,7 +789,7 @@ export class SessionLine {
     let at = this.line.shown;
     for (const held of this.waiting) {
       if (held.kind === "paste" || held.kind === "question") return { at, certain: false };
-      const next = held.kind === "change" ? held.goal : outcomeOf(held.action, at);
+      const next = held.kind === "change" ? held.goal : outcomeOf(held.action, at, this.line.senses);
       if (!next) return { at, certain: false };
       at = next;
     }
@@ -710,6 +813,7 @@ export class SessionLine {
       stops: this.steps(at.text, edit.start, edit.end).exact ? [edit.end] : [edit.start, edit.end],
       forward: null,
       loose: false,
+      asked: null,
       settle,
     });
     this.advance();
@@ -739,6 +843,9 @@ export class SessionLine {
         return;
       }
       this.waiting.shift();
+      // The next one has waited for this one, and not yet for the shell.
+      const [next] = this.waiting;
+      if (next?.kind === "change") next.since = this.now();
       if (first.kind === "paste") {
         this.pasteComes();
         first.settle(true);
@@ -820,10 +927,11 @@ export class SessionLine {
     if (this.halfKey || (this.strange && !line.certain)) return false;
     if (line.searches || line.goesOn || line.mayObey || line.unreadable) return false;
     this.look(place);
-    const { whole, sure } = this.seen;
-    return (
-      whole && sure && !this.search && !this.picker && !this.isUncovered && place.nothingBelow()
-    );
+    const { whole, sure, behind } = this.seen;
+    // Below the cursor are the other lines of the command.
+    const inside = this.told !== null && behind.includes("\n");
+    const free = inside || place.nothingBelow();
+    return whole && sure && !this.search && !this.picker && !this.isUncovered && free;
   }
 
   /** Goes on with `question`. Null while there is something to wait for, and then whether it worked out. */
@@ -880,6 +988,8 @@ export class SessionLine {
   private make(change: Change): boolean | null {
     const { line } = this;
     const moves = change.start === change.end && change.text === "";
+    const tells = this.told !== null || this.leaves !== null;
+    if (change.asked !== "keys" && (change.asked || tells)) return this.makeInShell(change);
     // A search has ended, and the terminal has yet to show the line again.
     if (this.search && !line.searches) {
       return this.now() - change.since < PATIENCE_MS ? null : false;
@@ -929,8 +1039,49 @@ export class SessionLine {
     }
   }
 
+  /** The same for a line that the shell tells. */
+  private makeInShell(change: Change): boolean | null {
+    const { line, host } = this;
+    const { asked, start, end } = change;
+    const patient = this.now() - change.since < PATIENCE_MS;
+    const at = line.shown;
+    if (asked === "leaving") return null;
+    if (asked && typeof asked === "object") {
+      if (this.tellings === asked.told) return patient ? null : false;
+      const rest = edited(change.from, { start, end, text: "" });
+      if (at.text !== rest || at.caret !== start) return start === end && change.text === "";
+    } else {
+      if (!line.reachable) return false;
+      if (!line.settled) return patient ? null : false;
+      if (at.text !== change.from) return false;
+      if (start < end || at.caret !== start) {
+        change.asked = "leaving";
+        this.sends();
+        const places = [start, end, at.text.length].map((to) => charactersIn(at.text, to));
+        const { tellings: told } = this;
+        const gone = (went: boolean) => {
+          // Where it cannot be asked, there are the keys.
+          change.asked = went ? { told } : "keys";
+          change.since = this.now();
+          this.advance();
+          this.show();
+        };
+        host.edit(places[0], places[1], places[2]).then(gone, () => gone(false));
+        return null;
+      }
+    }
+    if (change.text !== "") this.carryOut({ kind: "text", text: change.text });
+    return true;
+  }
+
   /** See lineModel. No number is certain in a line that may have a blank more than is seen. */
   private steps(text: string, start: number, end: number): Steps {
+    if (this.told) {
+      // It is the line itself and nothing in it is drawn as something else. But
+      // in vi mode an arrow does not go past the end of a line.
+      const exact = steps(text, start, end).exact && !(this.line.vi && text.includes("\n"));
+      return { least: exact ? charactersIn(text.slice(start, end)) : 1, exact };
+    }
     const way = steps(text, start, end);
     return { ...way, exact: way.exact && this.seen.gaps.length === 0 };
   }
@@ -963,6 +1114,12 @@ export class SessionLine {
 
   /** An action on the shell's line: now, or after what waits. */
   private act(action: LineAction): void {
+    if (action.kind === "send" && (action.bytes === ESCAPE || action.bytes === TWO_ESCAPES)) {
+      const bytes = this.escape(action.bytes === TWO_ESCAPES);
+      if (bytes === null) return;
+      action = { kind: "send", bytes };
+    }
+    if (action.kind === "send" && action.bytes === CTRL_C && this.rests) return;
     if (action.kind === "goTo" || action.kind === "deleteTo") {
       if (this.toEnd(action)) return;
       if (action.bytes !== null) this.act({ kind: "send", bytes: action.bytes });
@@ -988,6 +1145,7 @@ export class SessionLine {
   /** The cursor, or everything up to there, to one end of the line. False when its key is to be sent. */
   private toEnd(action: Extract<LineAction, { kind: "goTo" | "deleteTo" }>): boolean {
     const { at, certain } = this.ahead;
+    if (this.told) return this.toLineEnd(action, at);
     const end = action.end === "start" ? 0 : at.text.length;
     if (action.kind === "goTo") {
       // Every shell that suggests something takes it over with the arrow.
@@ -1005,12 +1163,84 @@ export class SessionLine {
     return this.change({ start: Math.min(caret, end), end: Math.max(caret, end), text: "" });
   }
 
+  /** The same in one of several lines. The ends are those of the line that the cursor is in. */
+  private toLineEnd(
+    action: Extract<LineAction, { kind: "goTo" | "deleteTo" }>,
+    { text, caret }: LineAt,
+  ): boolean {
+    const toStart = action.end === "start";
+    const end = toStart ? lineStart(text, caret) : lineEnd(text, caret);
+    if (action.kind === "goTo") {
+      if (!toStart && caret === text.length && this.view.suggestion !== "") {
+        this.act({ kind: "send", bytes: this.arrow("C") });
+      } else if (caret !== end) this.moveTo(end);
+      return true;
+    }
+    // Where nothing is left to delete, it is the line end in between.
+    const to = caret !== end ? end : toStart ? Math.max(0, end - 1) : Math.min(text.length, end + 1);
+    if (to !== caret) {
+      this.change({ start: Math.min(caret, to), end: Math.max(caret, to), text: "" });
+    }
+    return true;
+  }
+
+  /**
+   * The Escape key. Returns what of it goes to the shell, or to what the shell
+   * has brought up, and null when it was for the app or for nobody.
+   */
+  private escape(both: boolean): string | null {
+    const can = this.host.can();
+    const alone = (can?.escape ?? 0) > 0;
+    const { search, line, opened } = this;
+    const suggests = this.offerAt(this.ahead.at) !== "";
+    if (suggests) this.unwanted = this.ahead.at.text;
+    // It has the keys, and closes with this one.
+    const apart = this.picker || (opened && (this.isUncovered || this.lostSince !== null));
+    if (apart) this.left = true;
+    if (apart || (alone && !both)) return ESCAPE;
+    if (search || line.searches) return TO_END;
+    if (suggests) return null;
+    const twice = both || this.now() - this.escaped < TWICE_MS;
+    this.escaped = twice ? -Infinity : this.now();
+    return twice && can?.escapes ? TWO_ESCAPES : null;
+  }
+
+  /**
+   * The line is empty, for certain, and nothing else is going on. Control+C
+   * would only leave a row behind.
+   */
+  private get rests(): boolean {
+    const { line, place, seen, host } = this;
+    if (!place || !this.atPrompt || host.reported().shellBracketedPaste === undefined) return false;
+    if (this.waiting.length > 0 || this.asked || this.typedLocal !== null) return false;
+    if (this.told || this.leaves || this.unshown || this.search || this.picker) return false;
+    if (this.halfKey || host.escapeHangs() || line.waiting || line.mayObey) return false;
+    if (this.now() - this.promptedAt < AHEAD_MS || !line.empty || !line.certain) return false;
+    this.look(place);
+    return this.sees && seen.text === "" && this.seen.text === "" && place.nothingBelow();
+  }
+
+  /**
+   * A program that is gone was sent an Escape last. Nobody knows whether it has
+   * read it or the shell has now. On an empty line Backspace does nothing, and
+   * behind an Escape it ends that.
+   */
+  private freeEscape(): void {
+    const { host, line } = this;
+    if (!host.escapeHangs() || !this.atPrompt || !line.empty || line.waiting) return;
+    if (this.told || this.unshown || this.picker || (host.can()?.escape ?? 0) > 0) return;
+    host.send(BACKSPACE);
+  }
+
   private carryOut(action: LineAction): void {
     const { line, place } = this;
+    this.freeEscape();
     this.sends();
     if (action.kind === "send" && !EDITS.test(action.bytes)) {
       this.strange = true;
-      this.halfKey ||= !WHOLE.test(action.bytes);
+      this.halfKey ||= !WHOLE.test(action.bytes) && !(this.left && action.bytes === ESCAPE);
+      const known = CLIMBS.has(action.bytes) || /^[\x03\x04\x0c\x1b]/.test(action.bytes);
+      if (!known && !this.isUncovered) this.opened = true;
     }
     // The prompt is known from how the line was before the first key. Where it
     // ends may have been found since the last look.
@@ -1037,7 +1267,7 @@ export class SessionLine {
           line.erase();
           place?.typed();
         } else {
-          line.key(action.bytes);
+          line.key(action.bytes, this.left);
           place?.keySent();
         }
         if (recalls || (searched && !line.searches)) this.recalled = this.writes;
@@ -1056,7 +1286,8 @@ export class SessionLine {
     const reported = this.host.reported();
     const watched = line.waiting;
     const whole =
-      place !== null && place.see(this.host.readLine()).whole && place.nothingBelow();
+      this.told !== null ||
+      (place !== null && place.see(this.host.readLine()).whole && place.nothingBelow());
     const { text } = line.shown;
     const { sees } = this;
     const name = line.enter(reported.phase === "prompt", whole);
@@ -1080,6 +1311,11 @@ export class SessionLine {
   }
 
   private look(place: LinePlace): void {
+    if (this.told && !this.line.searches && !this.line.waiting) {
+      this.search = null;
+      this.seen = seenOf(this.told);
+      return;
+    }
     const seen = place.see(this.host.readLine());
     const { text } = seen;
     this.seen = text === null ? seen : withBlanks({ ...seen, text }, this.line.candidates);
@@ -1118,6 +1354,18 @@ export class SessionLine {
 
   private read(place: LinePlace): void {
     const { seen, line } = this;
+    if (this.unshown) {
+      line.read(null, "", false);
+      return;
+    }
+    const told = line.searches ? null : (this.told ?? this.leaving(place));
+    if (told) {
+      this.lostSince = this.recalled = null;
+      this.readWrites = this.writes;
+      line.tells(told, told.suggestion, told.obeys, this.fresh);
+      this.fresh = false;
+      return;
+    }
     // Only the row of the cursor can be told, and the line does not reach it:
     // a command of several lines, or a screen that is being drawn again. In
     // such a command the cursor can be on the first line, and that is not all
@@ -1146,6 +1394,23 @@ export class SessionLine {
     }
   }
 
+  /** The single line that the shell has told, for as long as the terminal does not show it. */
+  private leaving(place: LinePlace): ToldLine | null {
+    const { leaves, seen, line } = this;
+    if (!leaves) return null;
+    const { text } = leaves.line;
+    const shown = seen.whole && seen.sure && place.nothingBelow() && seen.text !== null;
+    const there =
+      shown && [text, ...line.candidates].some((one) => one.trimEnd() === seen.text?.trimEnd());
+    const over = !this.fresh && this.now() - leaves.since >= LEAVES_MS;
+    if ((there && !this.fresh) || over) {
+      this.leaves = null;
+      return null;
+    }
+    this.lookAgain(LOOK_MS);
+    return leaves.line;
+  }
+
   private lost(ms: number): boolean {
     return this.lostSince !== null && this.now() - this.lostSince >= ms;
   }
@@ -1153,6 +1418,8 @@ export class SessionLine {
   private uncover(uncovered: boolean): void {
     if (uncovered === this.isUncovered) return;
     this.isUncovered = uncovered;
+    // The user is told to look at it.
+    if (uncovered) this.host.terminal()?.scrollToBottom();
     this.host.uncover(uncovered);
   }
 
@@ -1180,6 +1447,7 @@ export class SessionLine {
     this.takeBack = () => undefined;
     if (line.goesOn) {
       // The command goes on in a line of its own, with a prompt of its own.
+      this.untold();
       place.prompted();
       this.look(place);
     }
@@ -1199,15 +1467,20 @@ function isStill(text: string, at: LineAt, loose: boolean): boolean {
   return shows({ text, caret: at.caret }, at);
 }
 
+function seenOf({ text, caret }: ToldLine): SeenLine {
+  const behind = text.slice(caret);
+  return { text, behind, whole: true, sure: true, faint: 0, alike: behind !== "", gaps: [] };
+}
+
 function inFrontOf({ text, behind }: SeenLine): string | null {
   return text && text.slice(0, text.length - behind.length);
 }
 
 /** What `action` makes of the line. Null when only the shell can tell. */
-function outcomeOf(action: LineAction, at: LineAt): LineAt | null {
+function outcomeOf(action: LineAction, at: LineAt, { vi, breaks }: KeySense): LineAt | null {
   if (action.kind === "text") return typedAt(at, action.text);
   if (action.kind !== "send") return null;
-  if (action.bytes !== BACKSPACE) return outcomeOfKey(action.bytes, at);
+  if (action.bytes !== BACKSPACE) return outcomeOfKey(action.bytes, at, { vi, breaks });
   const { caret } = at;
   const gone = plainBefore(at);
   return gone === null ? null : editedAt(at, { start: caret - gone.length, end: caret, text: "" });

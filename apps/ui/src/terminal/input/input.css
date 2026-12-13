@@ -428,6 +428,11 @@
   transform: translateY(-100%);
 }
 
+/* In front of a line end there is no character to be as wide as. */
+.tin-layer:is([data-cursor="underline"], [data-cursor="block"]) .tin-caret-end::before {
+  width: 1ch;
+}
+
 .tin-layer[data-cursor="block"] > .tin-caret {
   color: var(--tin-caret-accent);
 }
@@ -582,7 +587,8 @@
  * for takes the place of the context row.
  */
 .tin-menu,
-.tin-search {
+.tin-search,
+.tin-rest {
   position: absolute;
   bottom: 100%;
   font-family: var(--tin-ui-font);
@@ -793,7 +799,8 @@
   color: var(--color-fg-muted);
 }
 
-.tin-search {
+.tin-search,
+.tin-rest {
   right: 0;
   left: var(--tin-rail);
   display: flex;
@@ -808,7 +815,16 @@
   pointer-events: none;
 }
 
-.tin-search > svg {
+.tin-rest {
+  --tin-ink: var(--tin-fg-muted);
+}
+
+.tin-rest > .tin-status-note {
+  margin-left: auto;
+}
+
+.tin-search > svg,
+.tin-rest > svg {
   flex: none;
 }
 
