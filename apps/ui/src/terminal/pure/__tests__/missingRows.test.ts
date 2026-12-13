@@ -1,0 +1,184 @@
+// The rows that belong into a gap, where they are certain. The truth is known
+// here: rows are taken out of it at random, and whatever is put in has to be
+// what stood there.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { planFill, plainRow, type Gap, type Kept, type Plan } from "../missingRows";
+
+const named = (prefix: string, from: number, to: number): string[] =>
+  Array.from({ length: to - from + 1 }, (_, i) => `${prefix}${from + i}`);
+
+/** The terminal's rows once the plan is carried out. */
+function filled(rows: readonly string[], gaps: readonly Gap[], kept: Kept, plan: Plan): string[] {
+  const all = [...rows];
+  for (const { gap, from, to, over } of [...plan.fills].reverse()) {
+    const start = over ? gaps[gap].to : gaps[gap].from;
+    all.splice(start, gaps[gap].to - start, ...kept.rows.slice(from, to));
+  }
+  return all;
+}
+
+test("what stood between two pieces is put there, and a row that came in part is written to its end", () => {
+  const kept: Kept = { rows: named("row ", 1, 60), whole: true };
+  const rows = [...named("row ", 1, 9), "ro", "", ...named("row ", 51, 60)];
+  const gaps = [{ from: 9, to: 11 }];
+  const plan = planFill({ rows, gaps, screen: 10, most: 100 }, kept);
+  assert.deepEqual(plan, { moved: false, fills: [{ gap: 0, from: 9, to: 50 }], closed: [0], more: false });
+  assert.deepEqual(filled(rows, gaps, kept, plan), kept.rows);
+});
+
+test("a place where nothing is missing is closed, and nothing is put in", () => {
+  const kept: Kept = { rows: named("row ", 1, 20), whole: true };
+  const plan = planFill({ rows: kept.rows, gaps: [{ from: 10, to: 10 }], screen: 10, most: 100 }, kept);
+  assert.deepEqual(plan, { moved: false, fills: [], closed: [0], more: false });
+});
+
+test("nothing is said while the two show another screen", () => {
+  const kept: Kept = { rows: [...named("row ", 1, 59), "$ ls"], whole: true };
+  const rows = [...named("row ", 1, 9), ...named("row ", 51, 60)];
+  const plan = planFill({ rows, gaps: [{ from: 9, to: 9 }], screen: 10, most: 100 }, kept);
+  assert.deepEqual(plan, { moved: true, fills: [], closed: [], more: false });
+});
+
+test("a piece that stands at two places takes no mark of a command with it", () => {
+  const block = [...named("a", 1, 4), "same", ...named("b", 1, 4), "same", ...named("c", 1, 14)];
+  const rows = [...named("a", 1, 4), "same", ...named("c", 5, 14)];
+  const gaps = [{ from: 4, to: 4 }, { from: 5, to: 5 }];
+  const kept: Kept = { rows: block, whole: true };
+  const plain = planFill({ rows, gaps, screen: 10, most: 100 }, kept);
+  assert.deepEqual(filled(rows, gaps, kept, plain), block);
+  // Where a command started on that row, it is not known which of them it is.
+  const tied = planFill({ rows, gaps, screen: 10, most: 100, tied: new Set([4]) }, kept);
+  assert.deepEqual([tied.fills, tied.closed], [[], []]);
+});
+
+test("nothing is put into a place where the two sides never stood together", () => {
+  const kept: Kept = { rows: named("row ", 1, 60), whole: true };
+  const rows = [...named("row ", 1, 9), ...named("row ", 51, 60)];
+  const plan = planFill({ rows, gaps: [{ from: 9, to: 9, cut: true }], screen: 10, most: 100 }, kept);
+  assert.deepEqual([plan.fills, plan.closed], [[], []]);
+});
+
+test("more is asked for while the rows above the first place are further up", () => {
+  const all = named("row ", 1, 600);
+  const rows = [...named("row ", 1, 9), ...named("row ", 591, 600)];
+  const shown = { rows, gaps: [{ from: 9, to: 9 }], screen: 10, most: 1000 };
+  const part = planFill(shown, { rows: all.slice(-100), whole: false });
+  assert.deepEqual([part.fills, part.more], [[], true]);
+  const whole = planFill(shown, { rows: all, whole: true });
+  assert.deepEqual([whole.fills, whole.more], [[{ gap: 0, from: 9, to: 590 }], false]);
+});
+
+test("where tmux has lost its history, what it has came after the rows above", () => {
+  const rows = [...named("old ", 1, 80), "", ...named("row ", 31, 40)];
+  const gaps = [{ from: 80, to: 81 }];
+  const kept: Kept = { rows: named("row ", 1, 40), whole: true };
+  const plan = planFill({ rows, gaps, screen: 10, most: 1000 }, kept);
+  assert.deepEqual(filled(rows, gaps, kept, plan), [...named("old ", 1, 80), ...kept.rows]);
+  // Not where any of those rows is there.
+  const other = { rows: ["old 80", ...kept.rows], whole: true };
+  const none = planFill({ rows: [...rows.slice(0, 79), "old 80", "x", ...rows.slice(81)], gaps, screen: 10, most: 1000 }, other);
+  assert.deepEqual(none.fills, []);
+});
+
+test("the widths that the two give a sign make no other row of it", () => {
+  assert.equal(plainRow("❤️  heart"), plainRow("❤ heart  "));
+  assert.notEqual(plainRow("a  b"), plainRow("a b"));
+});
+
+test("whatever is left out, only what stood there is put in", () => {
+  // A small generator of its own, so that a failure comes again.
+  let state = 20_260;
+  const random = (below: number): number => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return (state >>> 8) % below;
+  };
+  const screen = 6;
+  let complete = 0;
+  let filledGaps = 0;
+  let open = 0;
+  const runs = 20_000;
+  for (let run = 0; run < runs; run++) {
+    // Few texts: the same rows stand at many places. Many: hardly any.
+    const texts = [1, 2, 3, 8, 1000][random(5)];
+    const word = (): string => (random(6) === 0 ? "" : `t${random(texts)} and more`);
+    const truth = Array.from({ length: 30 + random(120) }, word);
+    const rows: string[] = [];
+    /** The row of the truth that each row of the terminal is. */
+    const is: number[] = [];
+    const gaps: Gap[] = [];
+    let at = 0;
+    const top = random(3) === 0 ? random(10) : 0;
+    at = top;
+    while (at < truth.length) {
+      const count = 1 + random(25);
+      for (let i = 0; i < count && at < truth.length; i++, at++) {
+        rows.push(truth[at]);
+        is.push(at);
+      }
+      const missing = random(4) === 0 ? 0 : 1 + random(20);
+      // What is on the screen is whole.
+      if (at + missing > truth.length - screen) {
+        for (; at < truth.length; at++) {
+          rows.push(truth[at]);
+          is.push(at);
+        }
+        break;
+      }
+      const part = Math.min(missing, random(3));
+      const from = rows.length;
+      for (let i = 0; i < part; i++) {
+        rows.push(truth[at + i].slice(0, random(3)));
+        is.push(at + i);
+      }
+      gaps.push({ from, to: rows.length });
+      at += missing;
+    }
+    if (rows.length < screen || gaps.length === 0) continue;
+    const dropped = random(3) === 0 ? random(truth.length - screen) : 0;
+    const kept: Kept = { rows: truth.slice(dropped), whole: dropped === 0 };
+    const most = random(3) === 0 ? rows.length + random(30) : 1000;
+    const plan = planFill({ rows, gaps, screen, most }, kept);
+    const label = `run ${run}`;
+    assert.equal(plan.moved, false, label);
+
+    const over = plan.fills.find((fill) => fill.over);
+    /** How many rows leave at the top. What was in them is of no interest. */
+    const leaving = filled(rows, gaps, kept, plan).length - most;
+    const added = (before: number): number =>
+      plan.fills.reduce((sum, { gap, from, to }) => {
+        return gap < before ? sum + to - from - (gaps[gap].to - gaps[gap].from) : sum;
+      }, 0);
+    const start = over ? over.gap : 0;
+    if (over) {
+      const { to } = gaps[over.gap];
+      assert.deepEqual(kept.rows.slice(over.from, over.to), truth.slice(is[to] - (over.to - over.from), is[to]), label);
+    }
+    // Closed places one after the other: from the piece above the first of them
+    // to the piece below the last one the text is the truth.
+    for (let gap = start + (over ? 1 : 0); gap < gaps.length; gap++) {
+      if (!plan.closed.includes(gap)) {
+        open += 1;
+        continue;
+      }
+      let last = gap;
+      while (last + 1 < gaps.length && plan.closed.includes(last + 1)) last += 1;
+      const some = plan.fills.filter((fill) => !fill.over && fill.gap >= gap && fill.gap <= last);
+      const pieceStart = gap === 0 ? 0 : gaps[gap - 1].to;
+      const pieceEnd = last + 1 < gaps.length ? gaps[last + 1].from : rows.length;
+      const all = filled(rows, gaps, kept, { ...plan, fills: some });
+      const text = all.slice(pieceStart, all.length - (rows.length - pieceEnd));
+      const end = pieceEnd === rows.length ? truth.length : is[pieceEnd - 1] + 1;
+      const left = Math.max(0, leaving - pieceStart - added(gap));
+      const seen = text.slice(left);
+      if (left === 0) assert.equal(seen.length, end - is[pieceStart], label);
+      assert.deepEqual(seen, truth.slice(end - seen.length, end), label);
+      filledGaps += last - gap + 1;
+      gap = last;
+    }
+    if (plan.closed.length === gaps.length) complete += 1;
+  }
+  assert.ok(complete > runs * 0.4, `${complete} of ${runs} were completed`);
+  assert.ok(filledGaps > open, `${filledGaps} places filled, ${open} left open`);
+});
