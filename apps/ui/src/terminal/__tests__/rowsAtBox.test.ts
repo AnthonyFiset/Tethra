@@ -224,6 +224,11 @@ test("the view is at the end again however a command of many lines was left", as
   await typed();
   await say(`${"\n".repeat(ROWS - 8)}\x1b[8;7H`);
   assert.equal(back(), 0);
+  // And with an empty row in front of the prompt.
+  setLineInBox(sessionId, "", false);
+  await say(`\x1b[${ROWS};1H\r\n${prompt(undefined, "\r\n")}`);
+  await say(`${"\n".repeat(ROWS - 2)}\x1b[2;3H`);
+  assert.equal(back(), 0);
 });
 
 test("the header of a long command stands on the rows that are scrolled back to", async (t) => {
