@@ -31,6 +31,7 @@ import {
   refreshActiveBlock,
   notifyTuiChange,
   sessionRunsAgentCommand,
+  sessionRunsScreenCommand,
   sessionScreenApp,
 } from "./blocks";
 import { searchIn, type Rows } from "./blockFind";
@@ -76,6 +77,8 @@ import {
   shownBranch,
   shownCwd,
 } from "./sessionPlace";
+import { installMissingRows, rowsMissing, type Filler } from "./missingRows";
+import { pushNotice } from "./notices";
 import { createOutputFlow, type OutputFlow } from "./outputFlow";
 import { sizeText } from "./pure/sizeText";
 import { pixels } from "./sizeReports";
@@ -122,6 +125,8 @@ interface TerminalRecord {
   startRow?: number;
   /** Where the session's output and the app's own sequences enter xterm. */
   flow: OutputFlow;
+  /** Takes the output to `flow`, and puts back what tmux did not pass on. */
+  filler: Filler;
   /** Strips ED3 inside DEC 2026 sync blocks. */
   syncFilter: SyncClearFilter;
   /** Full-screen-app signals parsed from the output stream. */
@@ -617,9 +622,25 @@ export function createTerminal(
     }
   };
 
+  const filler = installMissingRows({
+    sessionId,
+    terminal,
+    flow,
+    // What tmux has kept is not what such a program draws.
+    hasScreen: () => {
+      const { tui } = record;
+      return tui.sync || tui.mouse || sessionRunsScreenCommand(sessionId);
+    },
+    onFilled: () => scheduleBlockOverlaySync(sessionId),
+    onMissing: () =>
+      notify({ key: "rowsMissing", tone: "warning", text: ROWS_MISSING, rateLimitMs: 60_000 }),
+  });
+  disposables.push(filler);
+
   const record: TerminalRecord = {
     terminal,
     flow,
+    filler,
     fit,
     search,
     serialize,
@@ -896,9 +917,11 @@ function fitToContainer(record: TerminalRecord): void {
   }
 }
 
+/** `ours`: the app draws it itself, and tmux knows nothing of it. */
 export function writeTerminal(
   sessionId: string,
   data: number[] | Uint8Array,
+  ours = false,
 ): void {
   if (isNativeMetalSession(sessionId)) return;
   const record = terminals.get(sessionId);
@@ -906,11 +929,12 @@ export function writeTerminal(
   const raw = data instanceof Uint8Array ? data : Uint8Array.from(data);
   const bytes = record.syncFilter.push(raw);
   const blocks = getTerminalBlocksUi();
+  const to = ours ? record.flow : record.filler;
   if (!blocks && !import.meta.env.DEV) {
-    record.flow.write(bytes, raw.length);
+    to.write(bytes, raw.length);
     return;
   }
-  record.flow.write(bytes, raw.length, () => {
+  to.write(bytes, raw.length, () => {
     if (import.meta.env.DEV) {
       const tail = new TextDecoder()
         .decode(bytes.slice(-40))
@@ -1298,8 +1322,17 @@ export async function copyTerminalSelection(
   }
   const text = explicitText || getTerminalSelectionForCopy(sessionId);
   if (!text) return false;
-  return writeClipboardText(text);
+  const rows = explicitText ? undefined : terminals.get(sessionId)?.terminal.getSelectionPosition();
+  const copied = await writeClipboardText(text);
+  if (copied && rows && rowsMissing(sessionId, rows.start.y, rows.end.y)) {
+    pushNotice({ sessionId, key: "copiedPart", tone: "warning", text: COPIED_PART });
+  }
+  return copied;
 }
+
+/** Rows that tmux had to leave out and that could not be put back. */
+const ROWS_MISSING = "The output came too fast for tmux to pass on. Some rows of it are missing here.";
+const COPIED_PART = "Copied, but some rows between these did not arrive here.";
 
 export function disposeTerminal(sessionId: string): void {
   forgetPlace(sessionId);

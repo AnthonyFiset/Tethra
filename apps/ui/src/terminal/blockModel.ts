@@ -1322,7 +1322,7 @@ export function endedText(block: BlockChromeEntry): string | null {
 /** What is said once text of a block is on the clipboard. `whole` is false
  * where that is not all there is of it, or was: the text says what is left out. */
 export function copiedText({ command, output }: BlockText): { text: string; whole: boolean } {
-  const { lines, soFar, startGone, endGone } = output ?? NO_OUTPUT;
+  const { lines, soFar, startGone, endGone, gaps } = output ?? NO_OUTPUT;
   const growing = soFar && lines > 0;
   const copied: string[] = [];
   if (command === "whole") copied.push("the command");
@@ -1335,7 +1335,8 @@ export function copiedText({ command, output }: BlockText): { text: string; whol
   if (growing) text += " so far";
   if (startGone) text += "; older lines have left scrollback";
   if (endGone) text += "; the lines after them were cleared";
-  return { text, whole: command !== "part" && !growing && !startGone && !endGone };
+  if (gaps) text += "; some lines between them did not arrive here";
+  return { text, whole: command !== "part" && !growing && !startGone && !endGone && !gaps };
 }
 
 /** What is said once the text of several blocks is on the clipboard. */
@@ -1351,7 +1352,7 @@ export function copiedTexts(
   return { text, whole: without === 0 && !partly && !soFar };
 }
 
-const NO_OUTPUT = { lines: 0, soFar: false, startGone: false, endGone: false };
+const NO_OUTPUT = { lines: 0, soFar: false, startGone: false, endGone: false, gaps: false };
 
 /** A button of the toolbar. "more" opens the block's menu. */
 export interface BlockTool {

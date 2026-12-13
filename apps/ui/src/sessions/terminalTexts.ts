@@ -1,6 +1,7 @@
 /** What terminals show, for another window that goes on with them. */
 import { SerializeAddon } from "@xterm/addon-serialize";
 
+import { rowsSettled } from "../terminal/missingRows";
 import { getTerminalInstance } from "../terminal/registry";
 import type { TerminalText } from "../terminal/windows";
 
@@ -17,6 +18,8 @@ export async function terminalTexts(
     sessionIds.map(async (sessionId) => {
       const terminal = getTerminalInstance(sessionId);
       if (!terminal) return;
+      // The other window cannot tell any more where rows are missing.
+      await rowsSettled(sessionId);
       await new Promise<void>((resolve) => terminal.write("", resolve));
       const { cols, rows } = terminal;
       const serialize = new SerializeAddon();

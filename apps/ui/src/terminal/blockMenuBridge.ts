@@ -14,6 +14,7 @@ import {
   type BlockChromeSnapshot,
   type BlockText,
 } from "./blocks";
+import { rowsSettled } from "./missingRows";
 import { pushNotice, type NoticeInput } from "./notices";
 
 export type BlockMenuRequest = {
@@ -87,7 +88,10 @@ export async function runBlockAction(
   blockId: string,
   action: BlockActionId,
 ): Promise<boolean> {
-  if (action !== "rerun") return copy(sessionId, getBlockText(sessionId, blockId, COPIES[action]));
+  if (action !== "rerun") {
+    if (action !== "copyCommand") await rowsSettled(sessionId);
+    return copy(sessionId, getBlockText(sessionId, blockId, COPIES[action]));
+  }
   const outcome = rerunBlock(sessionId, blockId);
   if (outcome === "copyInstead") offerToCopy(sessionId, getBlockText(sessionId, blockId, "command"));
   return outcome === "inserted";
@@ -106,6 +110,7 @@ export async function copyBlocks(
 ): Promise<boolean> {
   if (ids.length === 1) return runBlockAction(sessionId, ids[0], action);
   const what = COPIES[action];
+  if (what !== "command") await rowsSettled(sessionId);
   const found = getBlocksText(sessionId, ids, what);
   return put(sessionId, found.text, () => copiedTexts(found, what));
 }

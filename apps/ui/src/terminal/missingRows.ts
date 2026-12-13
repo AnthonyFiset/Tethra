@@ -1,0 +1,495 @@
+/**
+ * Puts back the rows that tmux did not pass on.
+ *
+ * In a session that runs in tmux the terminal shows what tmux draws. tmux
+ * draws once for all that it has read from a pane, and what came and left the
+ * screen within that is never drawn: output that comes fast gets to the
+ * scrollback with holes, and a row at the edge of a hole may have only its
+ * beginning. tmux itself has kept all of it.
+ *
+ * So the places where rows can be missing are noted while the output is parsed
+ * (pure/scrollRuns.ts). Once the output is calm, tmux is asked for the rows it
+ * has kept, one question for all the places. Where it is certain which rows
+ * belong there (pure/missingRows.ts), they are put in. Nothing is ever taken
+ * out or moved around, and where a place stays open, copying says so.
+ *
+ * Terminals without tmux have nothing to do with any of this.
+ */
+
+import { Terminal, type IBuffer, type IMarker } from "@xterm/xterm";
+
+import type { KeptRowsDto } from "../lib/generated/KeptRowsDto";
+import { muxKeptRows } from "../lib/ipc";
+import { keepBlocksOver, rowsOfBlocks } from "./blocks";
+import type { OutputFlow } from "./outputFlow";
+import { planFill, type Gap, type Kept, type Plan } from "./pure/missingRows";
+import { createScrollRuns, rowsPassedOver, type ScrollRuns, type Stop } from "./pure/scrollRuns";
+import { marginsOf, putRows, takesRows } from "./scrollbackRows";
+import { lendWidths } from "./unicode";
+
+/** The output is calm after this long without any. */
+const CALM_MS = 300;
+/** Two questions are this far apart, and ten times as long as one takes. */
+const PAUSE_MS = 1000;
+/** Less output than this, and tmux has not thrown any of it away. */
+const FLOOD = 1024;
+/** A place is given up after so many answers that did not settle it. */
+const TRIES = 3;
+/** More than the rows the terminal has since the first place are asked for:
+ * so many times more, and so many at least. */
+const TIMES = 8;
+const ROWS_MIN = 1000;
+/** Nobody is asked for more than this, whatever the scrollback holds. */
+export const ROWS_MAX = 100_000;
+/** How long a copy waits for the rows. */
+const PATIENCE_MS = 2000;
+
+export interface FillHost {
+  sessionId: string;
+  terminal: Terminal;
+  flow: Pick<OutputFlow, "write" | "after">;
+  /** A program has the whole screen. */
+  hasScreen(): boolean;
+  /** Rows were put in. */
+  onFilled(): void;
+  /** A place was given up. */
+  onMissing(): void;
+  /** The backend, which a test replaces. */
+  ask?: typeof muxKeptRows;
+}
+
+interface Place {
+  /** The first row that may not be whole, if the terminal still has it. */
+  from: IMarker;
+  /** The first row below the place. */
+  to: IMarker;
+  /** Of two things on the same row, the one that was noted first is above. */
+  order: number;
+  tries: number;
+  /** "seen": no row was passed over, it is there for `cut` only. */
+  state: "open" | "missing" | "seen";
+  /** A program that the app does not know had the screen after it was noted,
+   * and may have drawn there itself. */
+  covered: boolean;
+  /** What is above it and what is below it never stood together in tmux. */
+  cut: boolean;
+}
+
+/** Rows that were on the screen when a program cleared it. tmux has put them
+ * above the screen, where this terminal has none of them. */
+interface Cleared {
+  /** The row of the terminal that they stood above. */
+  above: IMarker;
+  rows: string[];
+  order: number;
+}
+/** The newest ones, at the most. */
+const CLEARED_MAX = 50;
+
+export interface Filler {
+  /** Says in which session of tmux the terminal is; null: in none. */
+  setMux(name: string | null): void;
+  write(output: Uint8Array, received: number, onParsed?: () => void): void;
+  cut(): void;
+  settled(limit: number): Promise<void>;
+  missingIn(from: number, to: number): boolean;
+  dispose(): void;
+}
+
+const fillers = new Map<string, Filler>();
+
+export function installMissingRows(host: FillHost): Filler {
+  const { sessionId, terminal, flow, ask = muxKeptRows } = host;
+  let mux: string | null = null;
+  let runs: ScrollRuns = createScrollRuns();
+  let places: Place[] = [];
+  /** The row of the screen that the cursor was left on. */
+  let rest = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let notBefore = 0;
+  let asking = false;
+  let lastOutput = 0;
+  /** Output since it was calm. tmux throws some away where much of it waits
+   * for its client, and draws the whole screen after that. */
+  let flood = 0;
+  let mayRedraw = false;
+  /** A program that the app does not know has the screen. It says nothing when
+   * it gives it back, but tmux draws then. */
+  let covered = false;
+  let cleared: Cleared[] = [];
+  let order = 0;
+  /** tmux clears the first row last, where a program clears from the first
+   * place on. */
+  let clearing: string[] | null = null;
+  let disposed = false;
+  let waiting: (() => void)[] = [];
+
+  /** Another object after a reset. */
+  const normalNow = (): IBuffer => terminal.buffer.normal;
+  const isOpen = (place: Place): boolean => place.state === "open";
+  const hasOpen = (): boolean => places.some(isOpen);
+  /** Nobody has to wait any longer. */
+  const release = (): void => {
+    const due = waiting;
+    waiting = [];
+    for (const then of due) then();
+  };
+  const tidy = (): void => {
+    // A terminal that was reset has other rows, and the markers on the old ones
+    // are not told.
+    const last = places.at(-1)?.to;
+    const isNormal = terminal.buffer.active.type === "normal";
+    const reset = last && !last.isDisposed && isNormal && !terminal.markers.includes(last);
+    const gone = (place: Place): boolean => reset || place.to.isDisposed;
+    if (!places.some(gone)) return;
+    for (const place of places) if (gone(place)) place.from.dispose();
+    places = places.filter((place) => !gone(place));
+  };
+  /** There is nothing more to learn from tmux about those that are left. */
+  const giveUp = (): void => {
+    for (const place of places.filter(isOpen)) place.tries = TRIES;
+  };
+  const drop = (some: ReadonlySet<Place>): void => {
+    for (const place of some) {
+      place.from.dispose();
+      place.to.dispose();
+    }
+    places = places.filter((place) => !some.has(place));
+  };
+
+  const note = (rows: number, cut = false): void => {
+    if (terminal.buffer.active.type !== "normal" || (!cut && host.hasScreen())) return;
+    const { baseY, cursorY } = normalNow();
+    if (baseY === 0) return;
+    tidy();
+    const from = Math.max(0, baseY - rows);
+    const last = places.at(-1);
+    const between = (cleared.at(-1)?.order ?? 0) > (last?.order ?? 0);
+    // Nothing was drawn between the two.
+    if (last && !between && last.to.line >= from) {
+      last.cut ||= cut;
+      if (!cut) {
+        last.state = "open";
+        last.tries = 0;
+      }
+      if (last.to.line === baseY) return;
+      last.to.dispose();
+      last.to = terminal.registerMarker(-cursorY);
+      return;
+    }
+    places.push({
+      from: terminal.registerMarker(from - baseY - cursorY),
+      to: terminal.registerMarker(-cursorY),
+      order: ++order,
+      tries: 0,
+      state: cut ? "seen" : "open",
+      covered: false,
+      cut,
+    });
+  };
+
+  const reached = (stop: Stop): void => {
+    if (disposed || terminal.buffer.active.type !== "normal") return;
+    if (stop.kind === "rest") {
+      rest = normalNow().cursorY;
+      return;
+    }
+    if (stop.kind === "redraw") {
+      mayRedraw = false;
+      note(0);
+      return;
+    }
+    const { top, bottom } = marginsOf(terminal);
+    const from = stop.from ?? rest;
+    const rows = rowsPassedOver({ rest, from, lines: stop.lines, top, bottom });
+    if (rows > 0) note(rows);
+  };
+
+  /** The rows of the screen, without those below the last one with text. */
+  const onScreen = (): string[] => {
+    const { baseY } = normalNow();
+    const rows = textOf(baseY, baseY + terminal.rows);
+    while (rows.at(-1) === "") rows.pop();
+    return rows;
+  };
+  const clear = (rows: string[]): void => {
+    // Nothing on it has been drawn.
+    rest = 0;
+    cleared = cleared.filter(({ above }) => !above.isDisposed).slice(1 - CLEARED_MAX);
+    if (rows.length > 0) cleared.push({ above: terminal.registerMarker(-normalNow().cursorY), rows, order: ++order });
+  };
+  const watched = (): boolean =>
+    mux !== null && terminal.buffer.active.type === "normal" && normalNow().cursorX === 0 && !host.hasScreen();
+  const hooks = [
+    terminal.parser.registerCsiHandler({ final: "J" }, ([what]) => {
+      clearing = null;
+      if ((what === 0 || what === 2) && watched()) {
+        if (normalNow().cursorY === 0) clear(onScreen());
+        else if (normalNow().cursorY === 1 && what === 0) clearing = onScreen();
+      }
+      return false;
+    }),
+    terminal.parser.registerCsiHandler({ final: "K" }, () => {
+      if (clearing && watched() && normalNow().cursorY === 0) clear(clearing);
+      clearing = null;
+      return false;
+    }),
+    // They would be broken at other places now.
+    terminal.onResize(() => {
+      for (const { above } of cleared) above.dispose();
+      cleared = [];
+    }),
+  ];
+
+  const schedule = (wait = CALM_MS): void => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (disposed || mux === null || !hasOpen()) return;
+    timer = setTimeout(() => void question(), Math.max(wait, notBefore - Date.now()));
+  };
+
+  const textOf = (first: number, end: number): string[] => {
+    const rows: string[] = [];
+    const normal = normalNow();
+    for (let row = first; row < end; row++) {
+      rows.push(normal.getLine(row)?.translateToString(true) ?? "");
+    }
+    return rows;
+  };
+  /**
+   * What belongs where, with the rows put in front that were cleared from the
+   * screen. null: those do not fit to what tmux has kept.
+   */
+  const planOver = (
+    gaps: readonly Gap[],
+    tied: readonly number[],
+    kept: Kept,
+    gone: readonly Cleared[],
+  ): Plan | null => {
+    const first = Math.max(0, gaps[0].from - kept.rows.length);
+    const parts = gone.filter(({ above }) => !above.isDisposed && above.line >= first);
+    const rows: string[] = [];
+    let next = first;
+    for (const { above, rows: more } of parts) {
+      rows.push(...textOf(next, above.line), ...more);
+      next = above.line;
+    }
+    rows.push(...textOf(next, normalNow().length));
+    const there = (row: number, after = Infinity): number =>
+      parts.reduce((sum, { above, rows: more, order }) => {
+        const isAbove = above.line < row || (above.line === row && order < after);
+        return isAbove ? sum + more.length : sum;
+      }, row - first);
+    const most = (terminal.options.scrollback ?? 0) + terminal.rows;
+    const plan = planFill(
+      {
+        rows,
+        gaps: gaps.map(({ from, to, cut }, i) => {
+          const end = there(to, places[i].order);
+          return { from: end - (to - from), to: end, cut };
+        }),
+        screen: terminal.rows,
+        most: most + rows.length - normalNow().length,
+        tied: new Set(tied.map((row) => there(row))),
+      },
+      kept,
+    );
+    return parts.length === 0 || plan.moved || plan.closed.includes(0) ? plan : null;
+  };
+
+  /** Puts in what is certain. Returns whether more rows could tell more. */
+  const settle = (answer: KeptRowsDto, kept: Terminal, rows: number): boolean => {
+    tidy();
+    const stuck = (): false => {
+      for (const place of places.filter(isOpen)) place.tries += 1;
+      return false;
+    };
+    if (terminal.buffer.active.type !== "normal" || host.hasScreen()) return false;
+    if (answer.cols !== terminal.cols || answer.rows !== terminal.rows) return stuck();
+    const all = kept.buffer.normal;
+    // A line too many or too few, and no row is where it seems to be.
+    const count = all.baseY + all.cursorY + 1;
+    if (count !== answer.above + answer.rows) return stuck();
+    const keptRows: string[] = [];
+    for (let row = 0; row < count; row++) keptRows.push(all.getLine(row)?.translateToString(true) ?? "");
+
+    const before = places;
+    const at = (marker: IMarker): number => (marker.isDisposed ? 0 : marker.line);
+    const gaps: Gap[] = before.map(({ from, to, cut }) => ({ from: at(from), to: to.line, cut }));
+    const tied = rowsOfBlocks(sessionId);
+    const plan =
+      planOver(gaps, tied, { rows: keptRows, whole: answer.whole }, cleared) ??
+      planOver(gaps, tied, { rows: keptRows, whole: answer.whole }, []);
+    if (!plan) return false;
+    if (plan.moved) return stuck();
+    if (plan.fills.length > 0) {
+      const puts = plan.fills.map(({ gap, from, to, over }) => ({
+        gap: gaps[gap],
+        from,
+        to,
+        over,
+      }));
+      keepBlocksOver(sessionId, () => putRows(terminal, kept, puts));
+    }
+    drop(new Set(plan.closed.map((gap) => before[gap])));
+    tidy();
+    if (plan.fills.length > 0) host.onFilled();
+    if (plan.more && answer.above === rows && hasOpen()) return true;
+    giveUp();
+    return false;
+  };
+
+  /** Resolves once `then` has run behind all that was written so far. */
+  const behind = <T>(then: () => T): Promise<T | undefined> =>
+    new Promise((resolve) => flow.after(() => resolve(disposed ? undefined : then())));
+
+  /** Asks for so many rows above the screen. Returns whether more could help. */
+  const fetch = async (name: string, rows: number): Promise<boolean> => {
+    const answer = await ask(sessionId, name, rows).catch(() => null);
+    if (disposed) return false;
+    covered = answer?.fullScreen ?? false;
+    if (covered) for (const place of places) place.covered = true;
+    if (!answer || covered) {
+      if (!answer) for (const place of places.filter(isOpen)) place.tries += 1;
+      return false;
+    }
+    // It is never on the page and nobody listens to it: whatever the text is,
+    // nothing is answered, opened or copied.
+    const kept = new Terminal({
+      cols: answer.cols,
+      rows: 1,
+      scrollback: answer.above + answer.rows,
+      allowProposedApi: true,
+      logLevel: "off",
+    });
+    try {
+      lendWidths(sessionId, kept);
+      await new Promise<void>((done) => kept.write(answer.text, done));
+      return (await behind(() => settle(answer, kept, rows))) ?? false;
+    } finally {
+      kept.dispose();
+    }
+  };
+
+  const question = async (): Promise<void> => {
+    clearTimeout(timer);
+    timer = undefined;
+    tidy();
+    if (disposed || asking || mux === null || !hasOpen()) return;
+    if (terminal.buffer.active.type !== "normal" || host.hasScreen()) return;
+    asking = true;
+    const begun = Date.now();
+    const name = mux;
+    const limit = Math.min(terminal.options.scrollback ?? 0, ROWS_MAX);
+    const first = places.find(isOpen);
+    const since = normalNow().length - (first && !first.from.isDisposed ? first.from.line : 0);
+    const rows = Math.min(limit, Math.max(ROWS_MIN, since * TIMES));
+    try {
+      let more = await fetch(name, rows);
+      if (more && rows < limit) more = await fetch(name, limit);
+      if (more) giveUp();
+    } catch (reason) {
+      console.warn("[tethra] rows that tmux kept could not be put in", reason);
+      for (const place of places.filter(isOpen)) place.tries += 1;
+    } finally {
+      asking = false;
+      notBefore = Date.now() + Math.max(PAUSE_MS, 10 * (Date.now() - begun));
+    }
+    if (disposed) return;
+    const given = places.filter((place) => isOpen(place) && place.tries >= TRIES);
+    for (const place of given) place.state = "missing";
+    if (given.some((place) => !place.covered)) host.onMissing();
+    if (!hasOpen()) release();
+    else if (!covered && Date.now() - lastOutput >= CALM_MS) schedule();
+  };
+
+  const filler: Filler = {
+    setMux(name) {
+      if (mux === name) return;
+      mux = takesRows(terminal) ? name : null;
+      runs = createScrollRuns();
+    },
+    write(output, received, onParsed) {
+      if (mux === null) {
+        flow.write(output, received, onParsed);
+        return;
+      }
+      const now = Date.now();
+      flood = now - lastOutput < CALM_MS ? flood + output.length : output.length;
+      lastOutput = now;
+      mayRedraw ||= flood > FLOOD;
+      let done = 0;
+      for (const stop of runs.read(output, mayRedraw)) {
+        flow.write(output.subarray(done, stop.at), 0, () => undefined);
+        flow.after(() => reached(stop));
+        done = stop.at;
+      }
+      flow.write(output.subarray(done), received, () => {
+        onParsed?.();
+        if (hasOpen()) schedule();
+      });
+    },
+    cut() {
+      flow.after(() => {
+        for (const place of places) place.tries = 0;
+        note(0, true);
+      });
+    },
+    settled(limit) {
+      if (mux === null) return Promise.resolve();
+      return new Promise((resolve) => {
+        const late = setTimeout(resolve, limit);
+        flow.after(() => {
+          tidy();
+          waiting.push(() => {
+            clearTimeout(late);
+            resolve();
+          });
+          if (!hasOpen()) return release();
+          notBefore = 0;
+          if (!asking) void question();
+        });
+      });
+    },
+    missingIn(from, to) {
+      tidy();
+      return places.some(
+        (place) =>
+          place.state !== "seen" && place.to.line > from && (place.from.isDisposed ? 0 : place.from.line) <= to,
+      );
+    },
+    dispose() {
+      disposed = true;
+      clearTimeout(timer);
+      release();
+      drop(new Set(places));
+      for (const hook of hooks) hook.dispose();
+      if (fillers.get(sessionId) === filler) fillers.delete(sessionId);
+    },
+  };
+  fillers.set(sessionId, filler);
+  return filler;
+}
+
+/** Say in which session of tmux the app has started a terminal's shell. */
+export function setSessionMux(sessionId: string, name: string | null): void {
+  fillers.get(sessionId)?.setMux(name);
+}
+
+/** The rows above the screen and those on it never stood together in tmux. */
+export function noteCut(sessionId: string): void {
+  fillers.get(sessionId)?.cut();
+}
+
+/**
+ * Resolves when every row that can be put in is there, at once where none is
+ * missing, and in any case after `limit` milliseconds.
+ */
+export function rowsSettled(sessionId: string, limit = PATIENCE_MS): Promise<void> {
+  return fillers.get(sessionId)?.settled(limit) ?? Promise.resolve();
+}
+
+/** Whether rows can be missing between these rows of a session. */
+export function rowsMissing(sessionId: string, from: number, to: number): boolean {
+  return fillers.get(sessionId)?.missingIn(from, to) ?? false;
+}

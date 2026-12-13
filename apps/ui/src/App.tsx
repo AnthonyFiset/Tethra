@@ -259,6 +259,7 @@ import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
 import { focusSessionInput, focusSessionInputAfterEvent } from "./terminal/input/focus";
 import { noteUserBytes } from "./terminal/inputLane";
+import { setSessionMux } from "./terminal/missingRows";
 import { setSessionMultiplexed } from "./terminal/paste";
 import { homesOf } from "./terminal/pure/homePath";
 import { placeToShow, setSessionHome, setSessionLocal } from "./terminal/sessionPlace";
@@ -1049,10 +1050,16 @@ function Workspace({
     setSessionHome(sessionId, local ? localHomes.current : homesOf(user));
   }
 
+  /** Say that the shell of a session runs in tmux, and in which session of it. */
+  function noteMux(sessionId: string, { muxName, projectId }: Pane): void {
+    setSessionMultiplexed(sessionId, true);
+    setSessionMux(sessionId, muxName ?? (projectId ? muxSessionName(projectId) : null));
+  }
+
   /** A session that is open already comes to a terminal of this window. */
   function beginHere(pane: Pane, sessionId: string): void {
     noteWhere(sessionId, pane.hostId, pane.kind === "local");
-    if (pane.muxName || pane.projectId) setSessionMultiplexed(sessionId, true);
+    if (pane.muxName || pane.projectId) noteMux(sessionId, pane);
     shellsSince.current.set(sessionId, Date.now());
     void attachOutput(sessionId);
     void showTunnels(sessionId);
@@ -2260,7 +2267,7 @@ function Workspace({
     // behind a zoomed one for instance, is not measured before it is seen.
     getTerminalInstance(sessionId)?.resize(size.cols, size.rows);
     paneSizes.current.set(pane.id, size);
-    if (opened.multiplexed) setSessionMultiplexed(sessionId, true);
+    if (opened.multiplexed) noteMux(sessionId, pane);
     if (kept && !opened.native && !blank) {
       void attachOutput(sessionId, undefined, (deliver) =>
         reconnectInPlace(sessionId, {

@@ -1,0 +1,278 @@
+// Bursts of output as a real tmux 3.7b passes them on, played into the real
+// xterm.js through the real registry: the rows tmux left out are put back from
+// what it has kept. `missingRowsRecordings.json` was written by a recorder, in a
+// terminal of 40 columns by 12 rows: every byte the client of tmux got, as
+// Latin-1, the changes of its size in between, and the answer of `capture-pane`
+// at the end and before such a change, as the backend hands it over.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { Terminal } from "@xterm/xterm";
+
+import type { KeptRowsDto } from "../../lib/generated/KeptRowsDto";
+import { mockKeptRows } from "../../lib/ipc.mock";
+import { noteCut, rowsMissing, rowsSettled, setSessionMux } from "../missingRows";
+import { getNotices } from "../notices";
+import { setSessionMultiplexed } from "../paste";
+import { createTerminal, disposeTerminal, writeTerminal } from "../registry";
+import { lendWidths } from "../unicode";
+import recorded from "./missingRowsRecordings.json";
+
+interface Recording {
+  steps: (string | number[] | KeptRowsDto)[];
+  kept: KeptRowsDto;
+}
+const RECORDINGS = recorded as unknown as Record<string, Recording>;
+const bytes = (text: string): Uint8Array => Uint8Array.from(text, (char) => char.charCodeAt(0));
+
+const textOf = (terminal: Terminal): string[] => {
+  const { normal } = terminal.buffer;
+  const rows = Array.from({ length: normal.length }, (_, row) =>
+    (normal.getLine(row)?.translateToString(true) ?? "").trimEnd(),
+  );
+  while (rows.at(-1) === "") rows.pop();
+  return rows;
+};
+const parsed = (terminal: Terminal): Promise<void> =>
+  new Promise((resolve) => terminal.write("", resolve));
+
+let opened = 0;
+function open(t: TestContext, mux: string | null, scrollback = 5000): { id: string; terminal: Terminal } {
+  const id = `missing-${++opened}`;
+  const { terminal } = createTerminal(id, { onInput: () => undefined, onResize: () => undefined });
+  t.after(() => disposeTerminal(id));
+  terminal.options.scrollback = scrollback;
+  terminal.resize(40, 12);
+  setSessionMultiplexed(id, true);
+  setSessionMux(id, mux);
+  return { id, terminal };
+}
+
+async function play(
+  { id, terminal }: ReturnType<typeof open>,
+  steps: Recording["steps"],
+  size = 700,
+): Promise<void> {
+  for (const step of steps) {
+    if (typeof step === "string") {
+      const all = bytes(step);
+      for (let at = 0; at < all.length; at += size) writeTerminal(id, all.subarray(at, at + size));
+    } else if (Array.isArray(step)) {
+      await parsed(terminal);
+      terminal.resize(step[0], step[1]);
+    } else {
+      mockKeptRows(() => step);
+      await rowsSettled(id);
+    }
+  }
+  await parsed(terminal);
+}
+
+/** Every row tmux has kept, as this terminal draws it. */
+async function keptRows(id: string, { cols, text }: KeptRowsDto): Promise<string[]> {
+  const terminal = new Terminal({ cols, rows: 1, scrollback: 100_000, allowProposedApi: true });
+  lendWidths(id, terminal);
+  await new Promise<void>((resolve) => terminal.write(text, resolve));
+  const rows = textOf(terminal);
+  terminal.dispose();
+  return rows;
+}
+
+for (const [name, { steps, kept }] of Object.entries(RECORDINGS)) {
+  test(`a burst through tmux arrives whole: ${name}`, async (t) => {
+    mockKeptRows(() => kept);
+    const without = open(t, null);
+    await play(without, steps);
+    const all = await keptRows(without.id, kept);
+    const holes = textOf(without.terminal);
+    assert.notDeepEqual(holes.slice(-all.length), all.slice(-holes.length), "tmux has left rows out");
+
+    for (const size of [1, 37, 700, 100_000]) {
+      const session = open(t, "rig");
+      await play(session, steps, size);
+      const asked = mockKeptRows(() => kept);
+      await rowsSettled(session.id);
+      const rows = textOf(session.terminal);
+      const same = (count: number): void =>
+        assert.deepEqual(rows.slice(-count), all.slice(-count), name);
+      if (name === "a screen that was cleared") {
+        // tmux keeps what was on the screen then. Here it has gone with it.
+        const start = rows.indexOf("row 1");
+        assert.deepEqual(rows.slice(0, start), all.slice(0, start));
+        const first = rows.slice(start, rows.lastIndexOf("$ cat short"));
+        assert.deepEqual(first, all.slice(all.indexOf("row 1")).slice(0, first.length));
+        assert.equal(first.at(-1), "row 289");
+        same(302);
+      } else if (name === "history that is full") {
+        // What tmux has dropped, it cannot give back.
+        same(all.length);
+        assert.ok(rowsMissing(session.id, 0, 20));
+        assert.equal(rowsMissing(session.id, rows.length - all.length, Infinity), false);
+        continue;
+      } else {
+        same(Math.max(all.length, rows.length));
+      }
+      assert.equal(rowsMissing(session.id, 0, Infinity), false);
+      assert.equal(asked.length, 1, "one question for all of them");
+      assert.ok(asked[0].rows <= 5000);
+    }
+  });
+}
+
+test("a terminal without tmux asks nothing, and is written to as before", async (t) => {
+  const asked = mockKeptRows(() => RECORDINGS["short rows"].kept);
+  const session = open(t, null);
+  await play(session, RECORDINGS["short rows"].steps);
+  await rowsSettled(session.id);
+  assert.equal(asked.length, 0);
+  assert.equal(rowsMissing(session.id, 0, Infinity), false);
+});
+
+test("output that comes line by line asks nothing", async (t) => {
+  const asked = mockKeptRows(() => null);
+  const session = open(t, "rig");
+  for (let i = 0; i < 400; i++) writeTerminal(session.id, bytes(`line ${i}\x1b[K\r\n`));
+  await rowsSettled(session.id);
+  assert.equal(asked.length, 0);
+});
+
+test("nothing is put in, and the app says so, when tmux shows something else or nobody answers", async (t) => {
+  const { steps, kept } = RECORDINGS["short rows"];
+  const others: Record<string, KeptRowsDto | null> = {
+    "no session": null,
+    "another width": { ...kept, cols: 39 },
+    "another height": { ...kept, rows: 13 },
+    "a row too few": { ...kept, above: kept.above + 1 },
+    "another screen": { ...kept, text: kept.text.replace("row 295", "row 2!5") },
+    "rows that are not those": { ...kept, text: kept.text.replace(/row \d\r/g, "other\r").replace(/row 1?\d\d\r/g, "other\r") },
+  };
+  for (const [name, answer] of Object.entries(others)) {
+    const asked = mockKeptRows(() => answer);
+    const session = open(t, "rig");
+    await play(session, steps);
+    const before = textOf(session.terminal);
+    for (let i = 0; i < 5; i++) await rowsSettled(session.id, 60);
+    if (name !== "rows that are not those") assert.deepEqual(textOf(session.terminal), before, name);
+    assert.ok(rowsMissing(session.id, 0, Infinity), name);
+    assert.ok(asked.length >= 1 && asked.length <= 3, `${name}: ${asked.length} questions`);
+    assert.ok(getNotices(session.id).some(({ key }) => key === "rowsMissing"), name);
+  }
+});
+
+test("rows that tmux never had one above the other are left alone", async (t) => {
+  const { steps, kept } = RECORDINGS["short rows"];
+  mockKeptRows(() => kept);
+  const session = open(t, "rig");
+  const [all] = steps as string[];
+  const half = all.lastIndexOf("\x1b[H");
+  writeTerminal(session.id, bytes(all.slice(0, half)));
+  noteCut(session.id);
+  writeTerminal(session.id, bytes(all.slice(half)));
+  await rowsSettled(session.id, 100);
+  await parsed(session.terminal);
+  const rows = textOf(session.terminal);
+  assert.ok(rows.length < 200, `${rows.length} rows`);
+  assert.ok(rowsMissing(session.id, 0, Infinity));
+});
+
+test("the rows in view stay", async (t) => {
+  const { steps, kept } = RECORDINGS["two bursts"];
+  mockKeptRows(() => kept);
+  const session = open(t, "rig");
+  await play(session, steps);
+  const { terminal } = session;
+  const { active } = terminal.buffer;
+  const row = textOf(terminal).lastIndexOf("row 300");
+  terminal.scrollToLine(row - 3);
+  const view = (): string[] => textOf(terminal).slice(active.viewportY, active.viewportY + 4);
+  const before = view();
+  const length = active.length;
+  await rowsSettled(session.id);
+  assert.ok(active.length > length + 100);
+  assert.deepEqual(view(), before);
+});
+
+test("a full terminal drops its oldest rows for those that are put in, and markers stay on theirs", async (t) => {
+  const { steps, kept } = RECORDINGS["two bursts"];
+  mockKeptRows(() => kept);
+  const session = open(t, "rig", 200);
+  await play(session, steps);
+  const { terminal } = session;
+  const { active } = terminal.buffer;
+  const markers = [1, 5, 11, 12].map((up) => {
+    const marker = terminal.registerMarker(-up);
+    return { marker, text: textOf(terminal)[marker.line] };
+  });
+  await rowsSettled(session.id);
+  const all = await keptRows(session.id, kept);
+  assert.equal(active.length, 212);
+  assert.deepEqual(textOf(terminal), all.slice(-textOf(terminal).length));
+  for (const { marker, text } of markers) {
+    // One of them is the row that had come only in part.
+    assert.ok(marker.isDisposed || textOf(terminal)[marker.line].startsWith(text));
+  }
+  assert.ok(!markers[0].marker.isDisposed);
+  writeTerminal(session.id, bytes("\r\nmore\r\nand more"));
+  await parsed(terminal);
+  assert.deepEqual(textOf(terminal).slice(-3), [all.at(-1), "more", "and more"]);
+  assert.equal(active.length, 212);
+});
+
+test("what comes from the host while the answer is on its way stays below the rows that are put in", async (t) => {
+  const { steps, kept } = RECORDINGS["short rows"];
+  let late: (() => void) | undefined;
+  const session = open(t, "rig");
+  mockKeptRows(() => {
+    late?.();
+    return kept;
+  });
+  await play(session, steps);
+  late = () => {
+    writeTerminal(session.id, bytes("ls\r\nfile\r\n$ "));
+    late = undefined;
+  };
+  // The screen is another one by then: that answer is of no use.
+  await rowsSettled(session.id, 60);
+  assert.ok(rowsMissing(session.id, 0, Infinity));
+  const next = kept.text.replace(/\$ $|\$$/, "$ ls\r\nfile\r\n$ ");
+  mockKeptRows(() => ({ ...kept, above: kept.above + 2, text: next }));
+  await rowsSettled(session.id);
+  assert.deepEqual(textOf(session.terminal), await keptRows(session.id, { ...kept, text: next }));
+});
+
+test("the text of the host does nothing but stand there", async (t) => {
+  const { steps, kept } = RECORDINGS["short rows"];
+  // The backend lets none of it through. If it did:
+  const evil = "\x1b]52;c;aGk=\x07\x1b]0;title\x07\x1b[6n\x1b[c\x1b]8;;http://127.0.0.1/\x07";
+  mockKeptRows(() => ({ ...kept, text: evil + kept.text }));
+  const id = `missing-${++opened}`;
+  const sent: string[] = [];
+  const { terminal } = createTerminal(id, {
+    onInput: (data) => sent.push(new TextDecoder().decode(data)),
+    onResize: () => undefined,
+  });
+  t.after(() => disposeTerminal(id));
+  const titles: string[] = [];
+  terminal.onTitleChange((title) => titles.push(title));
+  terminal.resize(40, 12);
+  setSessionMultiplexed(id, true);
+  setSessionMux(id, "rig");
+  await play({ id, terminal }, steps);
+  const answered = sent.length;
+  const titled = titles.length;
+  await rowsSettled(id);
+  assert.ok(textOf(terminal).includes("row 200"));
+  assert.equal(sent.length, answered);
+  assert.equal(titles.length, titled);
+});
+
+test("a terminal that is closed while the answer is on its way is left alone", async (t) => {
+  const { steps, kept } = RECORDINGS["short rows"];
+  const session = open(t, "rig");
+  mockKeptRows(() => {
+    disposeTerminal(session.id);
+    return kept;
+  });
+  await play(session, steps);
+  await rowsSettled(session.id);
+  assert.equal(rowsMissing(session.id, 0, Infinity), false);
+});

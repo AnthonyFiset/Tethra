@@ -24,6 +24,7 @@ import {
   sessionRunsAgentCommand,
   sessionRunsScreenCommand,
 } from "../terminal/blocks";
+import { noteCut } from "../terminal/missingRows";
 import { getTerminalInstance, resetTuiState, writeTerminal } from "../terminal/registry";
 import { REATTACH_LIMIT_MS, REATTACH_QUIET_MS, seedFromPaneState } from "./reattach";
 import {
@@ -274,7 +275,7 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     if (!same) options.onChanged?.();
     for (const event of held.splice(0)) deliver(event);
   };
-  const write = (text: string): void => writeTerminal(sessionId, encoder.encode(text));
+  const write = (text: string): void => writeTerminal(sessionId, encoder.encode(text), true);
 
   async function answer(): Promise<PaneStateDto | null> {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -308,10 +309,14 @@ export function reconnectInPlace(sessionId: string, options: ReconnectOptions): 
     terminal.write("", () => resetTuiState(sessionId));
     if (end && end.at !== "cursor") deliverBlockEvent(sessionId, shellMark("commandEnd"));
     if (divider !== null) {
+      // The line of the app is between two screens that tmux has never had one
+      // below the other.
+      noteCut(sessionId);
       const { cols } = terminal;
       const text = dividerText(divider, { cols, at: new Date(clock()) });
       const line = `${at(row ?? 0)}${ESC}[2m${text}${ESC}[22m${ESC}[K`;
       write(row === undefined ? `${line}${at(bottom)}\n${at(0)}` : `${line}\r\n`);
+      noteCut(sessionId);
     }
   }
 

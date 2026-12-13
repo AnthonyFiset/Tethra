@@ -36,6 +36,8 @@ function unicode11(): IUnicodeVersionProvider {
 
 interface Widths {
   setMultiplexed(on: boolean): void;
+  /** Gives another terminal the widths of tmux. */
+  lend(to: Terminal): void;
   opened(): void;
 }
 
@@ -71,15 +73,16 @@ export function installUnicode(ctx: FeatureContext): void {
       return widths.charProperties(code, preceding);
     },
   });
-  terminal.unicode.register({
+  const ofTmux = (room: () => boolean): IUnicodeVersionProvider => ({
     version: TMUX,
     wcwidth,
     charProperties: (code, preceding) => {
       if (code >= 0x20 && code < 0x7f) return NARROW;
       notice(code);
-      return tmuxProperties(code, preceding, wcwidth, canWiden);
+      return tmuxProperties(code, preceding, wcwidth, room);
     },
   });
+  terminal.unicode.register(ofTmux(canWiden));
 
   let multiplexed = false;
   const choose = (): void => {
@@ -96,6 +99,10 @@ export function installUnicode(ctx: FeatureContext): void {
     setMultiplexed: (on) => {
       multiplexed = on;
       choose();
+    },
+    lend: (to) => {
+      to.unicode.register(ofTmux(() => to.buffer.active.cursorX < to.cols));
+      to.unicode.activeVersion = TMUX;
     },
     opened: () => {
       open = true;
@@ -115,6 +122,11 @@ export function installUnicode(ctx: FeatureContext): void {
 /** Say whether the app started a session inside a multiplexer. */
 export function setMultiplexedWidths(sessionId: string, multiplexed: boolean): void {
   sessions.get(sessionId)?.setMultiplexed(multiplexed);
+}
+
+/** Has `to` count cells as tmux does. Its rows can then be the session's. */
+export function lendWidths(sessionId: string, to: Terminal): void {
+  sessions.get(sessionId)?.lend(to);
 }
 
 /** Say that a session's terminal has been opened. */

@@ -852,7 +852,7 @@ test("a command's status in words, for its rail", () => {
 
 test("what is said of a copy: what it holds, and what it leaves out", () => {
   const output = (lines: number, over = {}) => ({
-    text: "", command: null, output: { lines, soFar: false, startGone: false, endGone: false, ...over },
+    text: "", command: null, output: { lines, soFar: false, startGone: false, endGone: false, gaps: false, ...over },
   });
   const says = (copied: Parameters<typeof copiedText>[0]) => Object.values(copiedText(copied));
   const thousands = (9612).toLocaleString();
@@ -866,6 +866,7 @@ test("what is said of a copy: what it holds, and what it leaves out", () => {
 
   assert.deepEqual(says(output(9612, { startGone: true })), [`Copied ${thousands} lines; older lines have left scrollback`, false]);
   assert.deepEqual(says(output(7, { endGone: true })), ["Copied 7 lines; the lines after them were cleared", false]);
+  assert.deepEqual(says(output(7, { gaps: true })), ["Copied 7 lines; some lines between them did not arrive here", false]);
   assert.deepEqual(says(output(1, { soFar: true })), ["Copied 1 line of output so far", false]);
   assert.deepEqual(
     says({ ...output(2, { soFar: true, startGone: true }), command: "part" }),

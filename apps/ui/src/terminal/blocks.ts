@@ -9,6 +9,7 @@ import {
   markAgentLaunched,
   resetTuiState,
 } from "./registry";
+import { rowsMissing } from "./missingRows";
 import { placeToShow } from "./sessionPlace";
 import { askForPromptEnd, isAsked, noteAnswer } from "./blockAsk";
 import { disposeBlockOverlay, scheduleBlockOverlaySync } from "./blockOverlay";
@@ -824,6 +825,51 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
       else takeBack(terminal, tracker);
     }),
   );
+}
+
+/** The rows of a session that its blocks stand on. */
+export function rowsOfBlocks(sessionId: string): number[] {
+  const tracker = trackers.get(sessionId);
+  if (!tracker) return [];
+  const rows: number[] = [];
+  const note = (anchor: RowAnchor | null | undefined): void => {
+    const row = lineOf(anchor);
+    if (row !== null) rows.push(row);
+  };
+  for (const block of tracker.live?.block ? [...tracker.blocks, tracker.live.block] : tracker.blocks) {
+    eachRow(block, (anchor) => {
+      note(anchor);
+      return anchor;
+    });
+  }
+  note(tracker.live?.a);
+  note(tracker.posD?.marker);
+  return rows;
+}
+
+/**
+ * Has `put` put rows into the scrollback of a session, and keeps its blocks on
+ * their rows. `put` says where a row of before is after it; below zero: gone.
+ * The markers of the terminal have moved by themselves then.
+ */
+export function keepBlocksOver(sessionId: string, put: () => (row: number) => number): void {
+  const tracker = trackers.get(sessionId);
+  const held = tracker?.rows?.places();
+  const starts = tracker?.blocks.map((block) => lineOf(block.a)) ?? [];
+  const now = put();
+  if (!tracker) return;
+  if (held && tracker.rows) {
+    for (const [anchor, row] of held) held.set(anchor, row < 0 ? -1 : now(row));
+    tracker.rows.moveTo(held);
+  }
+  // Rows that went in between a block and what is below it: how far the two are
+  // apart is seen anew.
+  const below = [...starts.slice(1), lineOf(tracker.live?.a)];
+  tracker.blocks.forEach((block, i) => {
+    const a = starts[i];
+    const next = below[i] ?? null;
+    if (a !== null && next !== null && now(next) - now(a) !== next - a) block.below = null;
+  });
 }
 
 /** Takes back that a row goes on with the line above it. xterm does so for a
@@ -1967,6 +2013,8 @@ export interface BlockText {
     startGone: boolean;
     /** Later lines were cleared from the screen. */
     endGone: boolean;
+    /** Rows between them never came: see missingRows.ts. */
+    gaps: boolean;
   } | null;
 }
 
@@ -2025,6 +2073,7 @@ export function getBlockText(
       soFar: block.running,
       startGone: now.startGone,
       endGone: now.endGone,
+      gaps: rowsMissing(sessionId, now.from, now.endRow),
     },
   };
 }
@@ -2066,7 +2115,8 @@ export function getBlocksText(
     texts.push(parts.join("\n"));
     all.blocks += 1;
     all.partly ||= command?.command === "part";
-    all.partly ||= Boolean(output?.output?.startGone || output?.output?.endGone);
+    const read = output?.output;
+    all.partly ||= Boolean(read?.startGone || read?.endGone || read?.gaps);
     all.soFar ||= Boolean(output?.output?.soFar);
   }
   all.text = texts.join(what === "command" ? "\n" : "\n\n");
