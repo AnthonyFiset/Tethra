@@ -680,8 +680,37 @@ impl Lab {
         }
 
         // What stands in for the user's own rc file.
+        // Ubuntu 26.04's /etc/profile sources systemd's OSC 3008 prompt. It
+        // writes those sequences into the terminal and into a file a
+        // command's output was sent to, and it leaves PROMPT_COMMAND an
+        // array. The lab is about this app's own marks, so that prompt goes
+        // before the test's own lines.
+        let quiet_distro = match shell {
+            Shell::Bash => {
+                // Only while systemd's functions are still defined, so a
+                // start-up file that is read again does not throw away the
+                // prompt command it just added to.
+                "if declare -F __systemd_osc_context_precmdline >/dev/null 2>&1; then\n\
+  unset -f __systemd_osc_context_precmdline __systemd_osc_context_ps0 \\\n\
+    __systemd_osc_context_common __systemd_osc_context_escape\n\
+  case ${PS0-} in *__systemd_osc_context_ps0*) PS0= ;; esac\n\
+  case $(declare -p PROMPT_COMMAND 2>/dev/null) in 'declare -a'*)\n\
+    __tethra_sd_kept=()\n\
+    for __tethra_sd_part in \"${PROMPT_COMMAND[@]}\"; do\n\
+      [ \"$__tethra_sd_part\" = __systemd_osc_context_precmdline ] && continue\n\
+      __tethra_sd_kept+=(\"$__tethra_sd_part\")\n\
+    done\n\
+    if [ \"${#__tethra_sd_kept[@]}\" -eq 0 ]; then unset PROMPT_COMMAND\n\
+    else PROMPT_COMMAND=(\"${__tethra_sd_kept[@]}\")\n\
+    fi\n\
+    unset __tethra_sd_kept __tethra_sd_part\n\
+  esac\n\
+fi\n"
+            }
+            _ => "",
+        };
         let user_rc = format!(
-            "PS1={}\nPATH={}:\"$PATH\"\n{rc}",
+            "PS1={}\nPATH={}:\"$PATH\"\n{quiet_distro}{rc}",
             sh_quote(shell.ps1()),
             sh_quote(&bin.display().to_string())
         );

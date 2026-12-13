@@ -677,7 +677,10 @@ __tethra_order() {
         [ "${PROMPT_COMMAND[${#PROMPT_COMMAND[@]} - 1]}" = "$__tethra_last" ]; then
         return 0
       fi
-      __tethra_locked PROMPT_COMMAND && return 0
+      # An array, as systemd's OSC 3008 prompt leaves on Ubuntu 26.04, still
+      # has to stay out when PS1 cannot be changed: assigning it would print
+      # a message at every prompt.
+      __tethra_locked PROMPT_COMMAND || __tethra_locked PS1 && return 0
       for part in "${PROMPT_COMMAND[@]}"; do
         __tethra_theirs "$part"
         [ -z "$__tethra_r" ] || kept+=("$__tethra_r")

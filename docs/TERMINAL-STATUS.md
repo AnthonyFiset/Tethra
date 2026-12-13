@@ -33,7 +33,10 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
   the foreground program is `sleep`. Ubuntu's zshrc runs `compinit` and can ask a question; the host tests set
   `skip_global_compinit` in the shell's environment and in its `.zshenv`, which is where
   that file looks, and the pane lab does the same, so that question is not asked and does not
-  eat the first character typed at the prompt. The shell-hook suite passes with `TETHRA_REQUIRE_SHELLS=1`.
+  eat the first character typed at the prompt. On bash 5.3 a prompt command that is already an array, as
+  Ubuntu 26.04's systemd OSC 3008 integration leaves it, stays out when `PS1` cannot be changed. The shell
+  lab drops that integration before the test's own lines, so its sequences are not this app's marks. The
+  shell-hook suite passes with `TETHRA_REQUIRE_SHELLS=1` on this machine; the 26.04 run is what found the array.
   Tests that need a Unix shell are not part of the Windows job. The Windows build's unused-import failure on
   `PathBuf` (unix-only) is fixed, and a shell name on `PATH` that is not a shell is not asked to read the hooks.
   The hook files and the Rust sources the tests read stay LF on a Windows checkout,
@@ -43,9 +46,9 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
   The Mac runner installs tmux before the app tests, which require it. A signal
   to the rig's process group is not read as "ps does not run": `ps` is asked from
   a session of its own. The Windows test build does not compile a Unix-only helper
-  (`until_quiet`). A replay counts frames for a full second, and only after the
-  window's clock has started: WebKit's first moments are often no frames and
-  then the usual rate, and a 300 ms slice of headless Chrome on the CI Mac
+  (`until_quiet`). A replay counts frames for a full second, and waits until that
+  second shows a running clock: WebKit's first second can be two or three frames
+  and the next the usual rate. A 300 ms slice of headless Chrome on the CI Mac
   falls under the old line while the page is still being painted. The two
   engines take a scenario in turn, so one browser is not the other's missing
   frames. A prompt redrawn from an old pane does not by itself mean the new
