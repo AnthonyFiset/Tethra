@@ -24,6 +24,7 @@ import { installProgramReplies } from "./programReplies";
 import { installSizeReports } from "./sizeReports";
 import { installTitles } from "./titles";
 import { installUnicode } from "./unicode";
+import { installWheel } from "./wheel";
 
 /** The preferences the terminal core enforces. */
 export type TermCorePref =
@@ -125,6 +126,7 @@ const FEATURES: Array<(ctx: FeatureContext) => void> = [
   installSizeReports,
   installProgramReplies,
   installTitles,
+  installWheel,
 ];
 
 /** Install every feature on a new terminal and return the context they share. */
