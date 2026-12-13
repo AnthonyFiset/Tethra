@@ -597,6 +597,8 @@
 }
 
 .tin-menu {
+  /* Above the whole box: the directory and the branch stay in view. */
+  bottom: calc(100% + var(--tin-menu-up, var(--tin-row)));
   left: var(--tin-menu-x);
   box-sizing: border-box;
   width: min(560px, 100% - 2 * var(--tin-menu-x));
@@ -784,7 +786,7 @@
 /* The shell is busy with a completion. It stands where the list will. */
 .tin-wait {
   position: absolute;
-  bottom: 100%;
+  bottom: calc(100% + var(--tin-row));
   left: var(--tin-menu-x);
   display: flex;
   align-items: center;

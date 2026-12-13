@@ -59,20 +59,24 @@ export function InputMenu({
   const take = useRef(onTake);
   take.current = onTake;
 
-  // It may take what there is between the line and the top of the pane.
+  // It stands above all of the box, which says where a command runs, and may
+  // take what there is from there to the top of the pane.
   useLayoutEffect(() => {
     const menu = ref.current;
     const line = menu?.parentElement;
+    const box = line?.parentElement;
     const pane = menu?.closest(".tin-panel")?.parentElement;
-    if (!menu || !line || !pane) return;
+    if (!menu || !line || !box || !pane) return;
     const fit = () => {
-      const room = line.getBoundingClientRect().top - pane.getBoundingClientRect().top - MARGIN;
+      const { top } = box.getBoundingClientRect();
+      const room = top - pane.getBoundingClientRect().top - MARGIN;
+      menu.style.setProperty("--tin-menu-up", `${line.getBoundingClientRect().top - top}px`);
       menu.style.setProperty("--tin-menu-room", `${Math.max(0, Math.floor(room))}px`);
     };
     fit();
     const sized = new ResizeObserver(fit);
     sized.observe(pane);
-    sized.observe(line);
+    sized.observe(box);
     return () => sized.disconnect();
   }, []);
 
