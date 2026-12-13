@@ -561,7 +561,7 @@ fn a_cleared_session_keeps_the_line_of_its_cursor_and_nothing_else() {
             lab.press(SHORT, "Enter");
             becomes("cat goes on", &|kept| kept == "two\ntwo");
             lab.press(SHORT, "C-c");
-            lab.type_text(SHORT, r"printf '\033[?1049h\033[Hits own screen'; read -r l");
+            lab.type_text(SHORT, r"printf '\033[?1049h\033[Hits own screen'; read l");
             lab.press(SHORT, "Enter");
             becomes("the other screen", &|kept| kept.ends_with("its own screen"));
             assert_eq!(clear(&login, 0), Some(false));
