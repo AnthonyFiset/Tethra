@@ -1,3 +1,14 @@
+import { displaySafe } from "../terminal/pure/displaySafe";
+
+/**
+ * A name or a path as it is shown. Whoever made the file has chosen it, and a
+ * name can hold characters that make it read like another one. For the host
+ * and the disk it stays what it is.
+ */
+export function shownName(name: string): string {
+  return displaySafe(name, 4096);
+}
+
 export function parentPath(path: string): string {
   if (!path || path === "." || path === "/") {
     return path || ".";

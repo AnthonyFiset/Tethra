@@ -13,7 +13,7 @@ import { IconButton } from "../components/ui/Button";
 import { Tooltip } from "../components/ui/Tooltip";
 import type { FileEntryDto } from "../lib/generated/FileEntryDto";
 import { cn } from "../lib/cn";
-import { formatBytes, formatUnixTime } from "./path";
+import { formatBytes, formatUnixTime, shownName } from "./path";
 
 const DRAG_MIME = "application/x-tethra-file";
 
@@ -102,11 +102,11 @@ export function FilePane({
           {title}
         </span>
         <span
-          title={path}
+          title={shownName(path)}
           className="min-w-0 flex-1 truncate font-mono text-micro text-fg-muted"
           data-selectable
         >
-          {path}
+          {shownName(path)}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">
           {parentPath !== path && (
@@ -135,7 +135,7 @@ export function FilePane({
 
       {error && (
         <div className="border-b border-danger/30 bg-danger/10 px-3 py-2 text-micro text-danger">
-          {error}
+          {shownName(error)}
         </div>
       )}
 
@@ -194,7 +194,7 @@ export function FilePane({
                   <td className="max-w-0 px-2.5 py-1">
                     <span className="flex items-center gap-2">
                       <FileIcon type={entry.fileType} />
-                      <span className="truncate">{entry.name}</span>
+                      <span className="truncate">{shownName(entry.name)}</span>
                     </span>
                   </td>
                   <td className="px-2.5 py-1 text-right font-mono text-micro whitespace-nowrap">
@@ -206,7 +206,7 @@ export function FilePane({
                   <td className="px-1 py-1">
                     <span className="flex items-center justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                       <IconButton
-                        label={`Rename ${entry.name}`}
+                        label={`Rename ${shownName(entry.name)}`}
                         size="sm"
                         onClick={(event) => {
                           event.stopPropagation();
@@ -216,7 +216,7 @@ export function FilePane({
                         <Pencil size={12} />
                       </IconButton>
                       <IconButton
-                        label={`Delete ${entry.name}`}
+                        label={`Delete ${shownName(entry.name)}`}
                         size="sm"
                         className="hover:text-danger"
                         onClick={(event) => {

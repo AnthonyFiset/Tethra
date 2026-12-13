@@ -16,7 +16,7 @@ import {
   sftpRemoteRename,
 } from "../lib/ipc";
 import { FilePane, type DragPayload } from "./FilePane";
-import { joinPath, parentPath } from "./path";
+import { joinPath, parentPath, shownName } from "./path";
 import { TransferQueuePanel } from "./TransferQueuePanel";
 import { TransferQueueRunner } from "./transferQueue";
 
@@ -147,9 +147,9 @@ export function SftpBrowser({
     const recursive =
       entry.fileType === "dir"
         ? window.confirm(
-            `Delete folder "${entry.name}" and everything inside it?`,
+            `Delete folder "${shownName(entry.name)}" and everything inside it?`,
           )
-        : window.confirm(`Delete "${entry.name}"?`);
+        : window.confirm(`Delete "${shownName(entry.name)}"?`);
     if (!recursive) return;
     try {
       if (side === "local") {
