@@ -1,4 +1,4 @@
-import { displaySafe } from "../terminal/pure/displaySafe";
+import { DISPLAY_MARK, displaySafe } from "../terminal/pure/displaySafe";
 import { sizeText } from "../terminal/pure/sizeText";
 
 /**
@@ -7,7 +7,9 @@ import { sizeText } from "../terminal/pure/sizeText";
  * and the disk it stays what it is.
  */
 export function shownName(name: string): string {
-  return displaySafe(name, 4096);
+  // Of a control character a sentence shows nothing, or a space; in a name it
+  // is a difference.
+  return displaySafe(name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, DISPLAY_MARK), 4096);
 }
 
 export function parentPath(path: string): string {

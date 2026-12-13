@@ -35,10 +35,18 @@ test("a name that turns its own letters round is shown in the order it has", () 
   assert.doesNotMatch(html, /[\u202a-\u202e\u2066-\u2069\u200b]/);
   // In its row, on the two buttons for it, and the folder twice in the header.
   assert.equal(html.split(SEEN).length - 1, 5);
-  for (const label of [`Rename ${SEEN}`, `Delete ${SEEN}`, "Rename line1 line2", "漢字 👩\u200d👧.txt"]) {
+  for (const label of [`Rename ${SEEN}`, `Delete ${SEEN}`, "漢字 👩\u200d👧.txt"]) {
     assert.ok(html.includes(label), label);
   }
   assert.ok(html.includes(`>a${DISPLAY_MARK}b<`));
+});
+
+test("no two names read as the same one", () => {
+  // In a sentence a line break is a space and a control character is nothing.
+  const html = folder(["two lines", "two\nlines", "two\tlines", "end", "end\u0001", "end\u0085"]);
+  for (const [seen, times] of [["two lines", 1], [`two${DISPLAY_MARK}lines`, 2], ["end", 1], [`end${DISPLAY_MARK}`, 2]] as const) {
+    assert.equal(html.split(`>${seen}<`).length - 1, times, seen);
+  }
 });
 
 test("so it is in the list of transfers, with the file that is under way and what went wrong", () => {
