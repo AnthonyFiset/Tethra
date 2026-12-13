@@ -23,9 +23,9 @@ use serde::Serialize;
 use ssh_client_core::model::PtySize;
 use ssh_client_core::ssh::{
     Action, ExecResult, KeptHistory, MuxClient, ProbeAnswer, PtyExec, PtyOpenResult,
-    SessionManager, UnlockedTime,
+    SessionManager, UnlockedTime, kept_rows_script, parse_kept_rows,
 };
-use ssh_client_core::terminal::{HookShell, SessionSecret};
+use ssh_client_core::terminal::{HookShell, SessionSecret, stage0_encode};
 use ssh_client_core::vault::Vault;
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::mpsc;
@@ -33,8 +33,8 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::mux::{
-    PaneReport, PaneState, PaneStateDto, mux_kept_script, mux_name, mux_pane_state_script,
-    parse_kept, parse_pane_state,
+    PaneReport, PaneState, PaneStateDto, local_script_output, mux_kept_script, mux_name,
+    mux_pane_state_script, parse_kept, parse_pane_state,
 };
 use crate::{AppState, OpenTerminalResultDto, output_pump, parse_uuid, redacted_error, tunnel};
 
@@ -589,6 +589,69 @@ pub async fn mux_kept_output(
     let answer = answer.map_err(host_error)?;
     parse_kept(&String::from_utf8_lossy(&answer.stdout))
         .ok_or_else(|| "the host has nothing to show".into())
+}
+
+/// How long a host gets for the rows that a terminal did not get. The terminal
+/// is in use meanwhile.
+const KEPT_ROWS_LIMIT: Duration = Duration::from_secs(10);
+/// No more rows than this are asked for, whatever the terminal could hold.
+const KEPT_ROWS_MAX: u32 = 100_000;
+
+/// The newest rows of a terminal as tmux has kept them. See
+/// [`ssh_client_core::ssh::KeptRows`].
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub struct KeptRowsDto {
+    cols: u32,
+    rows: u32,
+    /// How many rows above the screen there are in the text.
+    above: u32,
+    /// There was nothing further up.
+    whole: bool,
+    full_screen: bool,
+    /// Text and colours, nothing else: the backend lets no other control
+    /// sequence through.
+    text: String,
+}
+
+/// The newest `rows` rows above the screen of the tmux session `mux_session`,
+/// and its screen, for the terminal that shows it. A window asks after a burst
+/// of output, of which tmux draws only a part. The question travels beside the
+/// PTY, like [`mux_pane_state`]; for a terminal on this machine it is asked
+/// here. `None`: there is no such session, or it does not answer.
+#[tauri::command]
+pub async fn mux_kept_rows(
+    state: State<'_, AppState>,
+    session_id: String,
+    mux_session: String,
+    rows: u32,
+) -> Result<Option<KeptRowsDto>, String> {
+    ensure_unlocked(state.repo.vault(), &state.manager).await?;
+    let id = parse_uuid(&session_id, "session")?;
+    let rows = rows.clamp(1, KEPT_ROWS_MAX);
+    let script = stage0_encode(&kept_rows_script(mux_name(&mux_session)?, rows));
+    let side = {
+        let sessions = state.sessions.lock().await;
+        sessions.get(&id).map(|handle| handle.side_exec())
+    };
+    let answer = if let Some(side) = side {
+        let answer = side.exec(&script, KEPT_ROWS_LIMIT).await;
+        answer.map_err(host_error)?.stdout
+    } else {
+        if !state.local_sessions.lock().await.contains_key(&id) {
+            return Err("session not found".into());
+        }
+        local_script_output(script, KEPT_ROWS_LIMIT).await?
+    };
+    Ok(parse_kept_rows(&answer, rows).map(|kept| KeptRowsDto {
+        cols: kept.cols,
+        rows: kept.rows,
+        above: kept.above,
+        whole: kept.whole,
+        full_screen: kept.full_screen,
+        text: kept.text,
+    }))
 }
 
 /// The ids of sessions that are being opened for a terminal which had them

@@ -2284,6 +2284,28 @@ export function mockFileDrag(event: OsFileDragEvent): void {
 if (typeof window !== "undefined") {
   (window as unknown as Record<string, unknown>).__tethraFileDrag = mockFileDrag;
 }
+
+type KeptRowsDto = import("./generated/KeptRowsDto").KeptRowsDto;
+/** What tmux has kept, as a test says it. Without one no host answers. */
+let keptRows: ((sessionId: string, rows: number) => KeptRowsDto | null) | undefined;
+const keptRowsAsked: { sessionId: string; muxSession: string; rows: number }[] = [];
+
+export async function muxKeptRows(
+  sessionId: string,
+  muxSession: string,
+  rows: number,
+): Promise<KeptRowsDto | null> {
+  keptRowsAsked.push({ sessionId, muxSession, rows });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return keptRows?.(sessionId, rows) ?? null;
+}
+
+/** Mock only: answers for `muxKeptRows`. Returns the questions from here on. */
+export function mockKeptRows(answer: typeof keptRows): typeof keptRowsAsked {
+  keptRows = answer;
+  keptRowsAsked.length = 0;
+  return keptRowsAsked;
+}
 // endregion: term-core
 
 // region: appearance
