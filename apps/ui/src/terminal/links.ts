@@ -289,19 +289,19 @@ function tellOf(terminal: Terminal, { link, range }: PlacedLink, gesture: string
   });
 }
 
-/** Where the search for a link begins, and the rows of the screen from there on, the nearest first. */
-function outwards(terminal: Terminal): { x: number; rows: Array<{ y: number; distance: number }> } {
+/** The column where the search for a link begins, and the lines on the screen, the nearest first. */
+function outwards(terminal: Terminal): { x: number; lines: number[] } {
   const { viewportY, baseY, cursorX, cursorY } = terminal.buffer.active;
   const selected = terminal.getSelectionPosition()?.start;
   const anchor = selected ?? { x: cursorX, y: baseY + cursorY };
   const row = Math.min(terminal.rows - 1, Math.max(0, anchor.y - viewportY));
-  const rows: Array<{ y: number; distance: number }> = [];
+  const lines: number[] = [];
   for (let distance = 0; distance < terminal.rows; distance++) {
     for (const at of distance === 0 ? [row] : [row - distance, row + distance]) {
-      if (at >= 0 && at < terminal.rows) rows.push({ y: viewportY + at + 1, distance });
+      if (at >= 0 && at < terminal.rows) lines.push(viewportY + at + 1);
     }
   }
-  return { x: anchor.x, rows };
+  return { x: anchor.x, lines };
 }
 
 /** The one of these links of line `y` that is nearest to column `x`. */
@@ -336,11 +336,11 @@ function nearby(terminal: Terminal, placed: PlacedLink): NearbyLink {
 export async function findNearbyLink(sessionId: string): Promise<NearbyLink | undefined> {
   const terminal = ports.get(sessionId)?.ctx.terminal;
   if (!terminal) return undefined;
-  const { x, rows } = outwards(terminal);
+  const { x, lines } = outwards(terminal);
   let address: PlacedLink | undefined;
-  /** The rows that come before the one of the address. */
+  /** The lines that come before the one of the address. */
   const before: number[] = [];
-  for (const { y } of rows) {
+  for (const y of lines) {
     address = nearestOn(terminal, y, x, linksOnLine(terminal, y));
     if (address) break;
     before.push(y);
