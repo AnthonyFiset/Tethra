@@ -139,7 +139,7 @@ function placeOfFirst(
   part: Int32Array,
   kept: Int32Array,
   whole: boolean,
-  enough: boolean,
+  fills: boolean,
   fits: (place: number) => boolean,
   starts: boolean,
   old: number,
@@ -166,7 +166,7 @@ function placeOfFirst(
   const seen = proves(part.subarray(length - best));
   const agreed = length - best;
   // What ends where the kept rows begin fills the terminal with them.
-  const fillsIt = enough && (best === top || (best === length && seen && old > 0));
+  const fillsIt = fills && (best === top || (best === length && seen && old > 0));
   const certain = whole || fillsIt || proves(part.subarray(agreed, Math.max(agreed, old)));
   if (top === null || places > 1 || !certain) return { top: null, seen };
   if (best === length) return { top, seen };
@@ -183,6 +183,15 @@ function agreesAnywhere(part: Int32Array, all: Int32Array): boolean {
 }
 
 export function planFill(shown: Shown, kept: Kept): Plan {
+  const plan = planWith(shown, kept, kept.enough === true);
+  // With every gap closed, the terminal is full with what was kept, and it does
+  // not matter what stood further up. With one left open the rows above it stay.
+  if (!kept.enough || plan.moved || plan.closed.length === shown.gaps.length) return plan;
+  return planWith(shown, kept, false);
+}
+
+/** `fills`: what was kept fills the terminal, and the rows above it leave. */
+function planWith(shown: Shown, kept: Kept, fills: boolean): Plan {
   const { rows, gaps, screen } = shown;
   const nothing: Plan = { moved: true, fills: [], closed: [], more: false };
   if (kept.rows.length < screen || rows.length < screen) return nothing;
@@ -223,6 +232,13 @@ export function planFill(shown: Shown, kept: Kept): Plan {
   };
   const room = (gap: number): number => (gaps[gap].cut ? 0 : needed(gap));
 
+  /** Output that repeats itself has the same rows at several places. */
+  const isOnce = (i: number): boolean => {
+    let places = 0;
+    for (let at = h.length - length(i); at >= 0 && places < 2; at--) if (stands(i, at)) places += 1;
+    return places === 1;
+  };
+
   /** No row of the terminal can stand further up than this. */
   const earliest = (row: number): number => {
     const { since } = shown;
@@ -260,8 +276,7 @@ export function planFill(shown: Shown, kept: Kept): Plan {
     };
     // As below: what is above piece 0 stays open in any case.
     const old = i > 0 && kept.dropped ? to - from : older(i);
-    const { whole, enough = false } = kept;
-    return placeOfFirst(x.subarray(from, to), h, whole || isBelow(from), enough, fits, starts, old);
+    return placeOfFirst(x.subarray(from, to), h, kept.whole || isBelow(from), fills, fits, starts, old);
   };
   /** The piece at the top, or the one that what was kept begins in. */
   let first = low.findIndex((at) => at !== null) - 1;
@@ -289,7 +304,7 @@ export function planFill(shown: Shown, kept: Kept): Plan {
       // More of it is asked for first. Where tmux has no more, there is nothing
       // else to go by: the places above it stay open, and say so.
       if (!kept.whole && !kept.dropped && !kept.enough) continue;
-      if (!proves(x.subarray(pieces[i].from, pieces[i].to))) continue;
+      if (!proves(x.subarray(pieces[i].from, pieces[i].to)) || !isOnce(i)) continue;
     }
     anchored = true;
     for (let at = Math.max(above + free, earliest(pieces[i].from)); at <= last; at++) {

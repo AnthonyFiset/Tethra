@@ -125,6 +125,39 @@ test("output that repeats itself is not taken for its own end", () => {
   assert.deepEqual(full.closed, [0]);
 });
 
+/** A word for each row, `_` for an empty one. */
+const words = (text: string): string[] => text.split(" ").map((word) => (word === "_" ? "" : word));
+
+test("what stood further up counts as gone only where no place stays open", () => {
+  // Two texts only: the first two rows fit in front of what was kept by chance.
+  const rows = words("b b _ b b b a _ _ _ a b b _ a a");
+  const gaps = [
+    { from: 2, to: 2 },
+    { from: 3, to: 3 },
+    { from: 8, to: 10 },
+  ];
+  const kept = { rows: words("b a _ a b b b a a a a b b _ a a"), whole: false, enough: true };
+  const plan = planFill({ rows, gaps, screen: 3, most: 16 }, kept);
+  assert.deepEqual(filled(rows, gaps, kept, plan).slice(-16), kept.rows);
+});
+
+test("rows that the output has printed twice do not say which time they are from", () => {
+  // The same nine rows five times, and tmux has kept not quite three of them.
+  const once = words("_ k c d e _ g _ i");
+  const output = Array.from({ length: 5 }, () => once).flat();
+  const rows = words("e _ d e _ g _ i _ k c d e _ d e _ k c d e _ g _ i");
+  const gaps = [
+    { from: 1, to: 2 },
+    { from: 8, to: 8 },
+    { from: 13, to: 13 },
+    { from: 14, to: 14 },
+    { from: 17, to: 17 },
+  ];
+  const kept = { rows: output.slice(-25), whole: false, enough: true };
+  const plan = planFill({ rows, gaps, screen: 3, most: 25, before: { row: 0, gap: 0 } }, kept);
+  assert.deepEqual([plan.fills, plan.closed], [[], []]);
+});
+
 test("whatever is left out, only what stood there is put in", () => {
   // A small generator of its own, so that a failure comes again.
   let state = 20_260;
