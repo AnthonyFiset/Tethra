@@ -353,7 +353,7 @@ fn bells_are_counted_outside_strings() {
 /// itself. What it lets through and what it stops, case by case.
 #[test]
 fn the_prompt_reset_check_allows_mode_resets_only() {
-    const RESETS: &str = "\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?1004l\x1b[>4m\x1b[<u";
+    const RESETS: &str = "\x1b(B\x0f\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?1004l\x1b[>4m\x1b[<u";
     const MARKS: &str = "\x1b]133;D;0\x07\x1b]133;A\x07";
     const ENVELOPE: &str = "\x1bPtmux;\x1b\x1b]133;D;0\x07\x1b\x1b]133;A\x07\x1b\\";
     const ZSH_MARK: &str = "\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m   \r \r";
@@ -594,6 +594,8 @@ fn install_programs(lab: &Lab) {
         "mousedie",
         "printf 'MOUSE-OUT-1\\nMOUSE-OUT-2\\n\\033[?1000h\\033[?1003h\\033[?1006h\\033[?25l\\033[31m'",
     );
+    // Exits with line pieces in the place of letters, the two ways there are.
+    lab.add_program("linesdie", "printf 'LINES-OUT\\n\\033(0\\033)0\\016'");
     // An inline full-screen program that dies mid-frame: four rows drawn, the
     // cursor parked three rows up, then killed.
     lab.add_program(
@@ -1096,6 +1098,48 @@ fn mouse_modes_left_on_are_reset() {
                             screen.join("\n")
                         );
                     }
+                }
+            }
+        }
+    }
+}
+
+/// A program that is killed, or a file that was shown, can leave the terminal
+/// with line pieces in the place of letters. What is typed next is letters.
+#[test]
+fn letters_are_letters_again_at_the_next_prompt() {
+    for shell in Shell::ALL {
+        for place in Place::ALL {
+            let Some(mut lab) = Lab::start(shell, place) else {
+                continue;
+            };
+            install_programs(&lab);
+            let turn = lab.run_line("linesdie");
+            match place {
+                Place::Direct => {
+                    let written = turn.after_output(b"\x0e");
+                    check_prompt_reset(shell, written, ResetRules::ROW)
+                        .unwrap_or_else(|problem| panic!("{shell:?}: {problem}"));
+                    for letters in [&b"\x1b(B"[..], b"\x0f"] {
+                        assert!(
+                            written.windows(letters.len()).any(|bytes| bytes == letters),
+                            "{shell:?}: no {} before the prompt in {}",
+                            show(letters),
+                            show(written)
+                        );
+                    }
+                }
+                Place::Tmux => {
+                    lab.run_line("echo LETTERS-OUT");
+                    let rows = lab.tmux(&["capture-pane", "-e", "-p"]);
+                    let row = rows.lines().find(|row| row.contains("LETTERS-OUT"));
+                    assert!(row.is_some(), "{shell:?}: {rows}");
+                    // That is how tmux writes line pieces.
+                    assert!(
+                        !rows.contains('\x0e'),
+                        "{shell:?}: {}",
+                        show(rows.as_bytes())
+                    );
                 }
             }
         }

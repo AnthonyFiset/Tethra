@@ -81,6 +81,9 @@ fn an_answer_is_read_whole_or_not_at_all() {
         assert_eq!(parse(&whole[..end], 5000), None, "cut at {end}");
     }
     // A line may look like the end of the answer.
+    // A start-up file that prints something need not end the line.
+    let open = [b"hello, ".as_slice(), &whole[b"motd\n".len()..]].concat();
+    assert_eq!(parse(&open, 5000), Some(kept(2)));
     let tricky = parse(&answer("tethra-kept|end\nh1\n", 2), 5000).expect("an answer");
     assert_eq!(tricky.lines, b"tethra-kept|end\r\nh1\r\n");
     // Without a history tmux gives the first row of the screen.

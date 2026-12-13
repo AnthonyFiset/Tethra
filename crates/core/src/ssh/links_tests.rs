@@ -34,6 +34,9 @@ const NAME: Option<&str> = Some("tethra-ab12cd34");
 
 /// What a server does with the question whether it has that session.
 const HAS_SESSION: &str = "has-session";
+/// And two answers to it.
+const THERE: &str = "echo 'tethra-session|there'";
+const NO_TMUX: &str = "echo 'tethra-session|bare'";
 
 async fn probe(manager: &SessionManager, pty: &PtyOpenResult) -> ProbeAnswer {
     let answer = manager.probe(&pty.handle.probe()).await;
@@ -278,6 +281,142 @@ async fn a_new_host_that_says_nothing_is_given_up_on() {
         .await
         .expect("they end");
     assert!(first.is_err() && second.is_err());
+}
+
+/// A port that takes a call, says `greeting` and nothing more. The first word
+/// that comes back says that somebody has called, the second that they have
+/// gone.
+pub(super) async fn says_only(
+    greeting: &'static [u8],
+) -> (u16, tokio::sync::mpsc::Receiver<&'static str>) {
+    let listener = listen().await;
+    let port = listener.local_addr().expect("an address").port();
+    let (told, hears) = tokio::sync::mpsc::channel(2);
+    tokio::spawn(async move {
+        let (mut caller, _) = listener.accept().await.expect("a call");
+        caller.write_all(greeting).await.expect("the line stands");
+        let _ = caller.read_u8().await;
+        let _ = told.send("called").await;
+        let _ = tokio::io::copy(&mut caller, &mut tokio::io::sink()).await;
+        let _ = told.send("gone").await;
+    });
+    (port, hears)
+}
+
+/// Let time pass for timers, and for nothing else.
+pub(super) async fn time_passes(time: Duration) {
+    // What is on its way arrives first.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// The wrong port, or a host that has frozen: the connection stands, and
+/// nothing comes of it.
+#[tokio::test]
+async fn a_host_that_does_not_say_who_it_is_is_given_up_on() {
+    let server = TestServer::start().await;
+    for greeting in [b"".as_slice(), b"SSH-2.0-OpenSSH_9.6\r\n"] {
+        let (manager, host_id, hosts) = server.client_and_hosts().await;
+        let (port, mut hears) = says_only(greeting).await;
+        let mut host = hosts.get(host_id).await.expect("the host");
+        host.port = port;
+        hosts.insert(host).await;
+        let opening = tokio::spawn(async move {
+            let opened = manager.open_pty(host_id, PtySize::new(80, 24)).await;
+            opened.map(|_| ())
+        });
+        assert_eq!(hears.recv().await, Some("called"));
+
+        time_passes(Duration::from_secs(31)).await;
+        let opened = tokio::time::timeout(SOON, opening).await;
+        let opened = opened.expect("it ends").expect("no panic");
+        let Err(Error::Ssh(message)) = opened else {
+            panic!("{opened:?}");
+        };
+        assert!(message.contains("timed out"), "{message}");
+        // Nothing is left of it, also nothing that goes on waiting.
+        let gone = tokio::time::timeout(SOON, hears.recv()).await;
+        assert_eq!(gone, Ok(Some("gone")));
+    }
+}
+
+#[tokio::test]
+async fn a_login_that_gets_no_answer_is_given_up() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    server.keep_everybody_waiting();
+    let opening = tokio::spawn(async move {
+        let opened = manager.open_pty(host_id, PtySize::new(80, 24)).await;
+        opened.map(|_| ())
+    });
+    server.somebody_waits().await;
+
+    // Somebody may have to look for their phone.
+    time_passes(Duration::from_secs(55)).await;
+    assert!(!opening.is_finished(), "too soon");
+    time_passes(Duration::from_secs(10)).await;
+    let opened = tokio::time::timeout(SOON, opening).await;
+
+    let opened = opened.expect("it ends").expect("no panic");
+    let Err(Error::Ssh(message)) = opened else {
+        panic!("{opened:?}");
+    };
+    assert!(message.contains("timed out"), "{message}");
+}
+
+/// The time that a host has is not that of whoever looks at its key.
+#[tokio::test]
+async fn a_person_may_take_their_time_over_a_new_host() {
+    let server = TestServer::start().await;
+    let person = Arc::new(Person {
+        takes: Duration::from_secs(300),
+        ..Default::default()
+    });
+    let asking = Arc::clone(&person) as Arc<dyn HostKeyPolicy>;
+    let (manager, host_id, _) = server.client_that_asks(asking).await;
+    let opening = tokio::spawn(async move {
+        let opened = manager.open_pty(host_id, PtySize::new(80, 24)).await;
+        opened.map(|pty| pty.handle.is_open())
+    });
+    while person.asked.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    time_passes(Duration::from_secs(301)).await;
+
+    let opened = tokio::time::timeout(LIMIT, opening).await.expect("it ends");
+    assert!(opened.expect("no panic").expect("a terminal"));
+}
+
+/// A shell without a terminal prints its prompt and takes no keys. sshd starts
+/// one all the same when it has no terminal left or may not give one.
+#[tokio::test]
+async fn a_host_that_gives_no_terminal_is_not_taken_for_one_that_does() {
+    let server = TestServer::start().await;
+    server.stand_in("", "echo '$ '; cat").await;
+    let (manager, host_id, hosts) = server.client_and_hosts().await;
+    let size = PtySize::new(80, 24);
+    for agent in [false, true] {
+        let mut host = hosts.get(host_id).await.expect("the host");
+        host.forward_agent = agent;
+        hosts.insert(host).await;
+
+        server.has_terminals(false);
+        for name in [None, NAME] {
+            let opened = manager.open_pty_named(host_id, size, name).await;
+            let refused = opened.map(|_| ()).expect_err("there is none");
+            assert!(matches!(refused, Error::NoTerminal), "{refused}");
+        }
+        server.has_terminals(true);
+        let mut pty = open(&manager, host_id).await;
+        still_echoes(&mut pty, "here").await;
+        pty.handle.close().await.expect("close");
+    }
+    // The connection was good for the next attempt.
+    assert!(server.seen().logins() <= 2, "{}", server.seen().logins());
 }
 
 /// Servers allow ten channels on a connection unless told otherwise, and a
@@ -870,7 +1009,7 @@ async fn a_connection_that_works_passes_the_probe() {
 #[tokio::test]
 async fn the_probe_ends_a_terminal_whose_connection_is_dead() {
     let server = TestServer::start().await;
-    server.stand_in(HAS_SESSION, "exit 0").await;
+    server.stand_in(HAS_SESSION, THERE).await;
     let (manager, host_id) = server.client().await;
     let mut pty = open_named(&manager, host_id, NAME).await;
     server.set_line(0, Line::Silent).await;
@@ -987,7 +1126,7 @@ async fn a_host_out_of_reach_is_tried_once_for_all_its_terminals() {
 #[tokio::test]
 async fn the_probe_waits_longer_for_a_shell_that_would_be_lost() {
     let server = TestServer::start().await;
-    server.stand_in(HAS_SESSION, "exit 127").await;
+    server.stand_in(HAS_SESSION, NO_TMUX).await;
     let (manager, host_id) = server.client().await;
     let mut plain = open(&manager, host_id).await;
     let mut named = open_named(&manager, host_id, NAME).await;
@@ -1013,7 +1152,7 @@ async fn the_probe_waits_longer_for_a_shell_that_would_be_lost() {
 #[tokio::test]
 async fn the_probe_does_not_take_a_busy_app_for_a_dead_connection() {
     let server = TestServer::start().await;
-    server.stand_in(HAS_SESSION, "exit 0").await;
+    server.stand_in(HAS_SESSION, THERE).await;
     let (manager, host_id) = server.client().await;
     let mut pty = open_named(&manager, host_id, NAME).await;
     let terminal = server.terminal().await;

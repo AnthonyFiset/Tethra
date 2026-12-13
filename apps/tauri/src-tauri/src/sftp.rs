@@ -19,12 +19,22 @@ use crate::local_fs::FileEntryDto;
 use crate::session_cmds::keep_unless_locked;
 use crate::{AppState, parse_uuid, redacted_error};
 
-pub type SftpSessions = Arc<Mutex<HashMap<Uuid, SftpBrowserSession>>>;
-pub type ActiveTransfers = Arc<Mutex<HashMap<Uuid, TransferControl>>>;
+pub type SftpSessions = Arc<Mutex<HashMap<Uuid, Arc<SftpBrowserSession>>>>;
+/// The transfers that run, each with the file browser it was asked for in.
+pub type ActiveTransfers = Arc<Mutex<HashMap<Uuid, (Uuid, TransferControl)>>>;
 
 pub struct SftpBrowserSession {
     pub host_id: Uuid,
-    pub session: Mutex<SftpSession>,
+    pub session: SftpSession,
+}
+
+/// A file browser that is open. The table is free again before anything is
+/// asked of the host: one that takes its time, or never ends, holds up no other
+/// browser, not the lock, and no window that looks for its tabs after it.
+async fn browser(state: &AppState, session_id: Uuid) -> Result<Arc<SftpBrowserSession>, String> {
+    let sessions = state.sftp_sessions.lock().await;
+    let browser = sessions.get(&session_id).map(Arc::clone);
+    browser.ok_or_else(|| "SFTP session not found".to_string())
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -137,14 +147,12 @@ pub async fn sftp_open(
         .to_string_lossy()
         .into_owned();
 
-    let browser = SftpBrowserSession {
-        host_id,
-        session: Mutex::new(sftp),
-    };
+    let session = sftp;
+    let browser = Arc::new(SftpBrowserSession { host_id, session });
     let table = &state.sftp_sessions;
     let kept = keep_unless_locked(&state.manager, then, table, session_id, browser);
     if let Err(browser) = kept.await {
-        let _ = browser.session.into_inner().close().await;
+        let _ = browser.session.close().await;
         return Err(redacted_error(ssh_client_core::Error::VaultLocked));
     }
 
@@ -157,15 +165,14 @@ pub async fn sftp_open(
 #[tauri::command]
 pub async fn sftp_close(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    cancel_transfers_for_session(&state, session_id).await;
-    let session = state
+    cancel_transfers_for_session(&state.active_transfers, session_id).await;
+    let browser = state
         .sftp_sessions
         .lock()
         .await
         .remove(&session_id)
         .ok_or_else(|| "SFTP session not found".to_string())?;
-    let sftp = session.session.into_inner();
-    sftp.close().await.map_err(redacted_error)
+    browser.session.close().await.map_err(redacted_error)
 }
 
 #[tauri::command]
@@ -175,11 +182,7 @@ pub async fn sftp_remote_list(
     path: String,
 ) -> Result<Vec<FileEntryDto>, String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    let sessions = state.sftp_sessions.lock().await;
-    let browser = sessions
-        .get(&session_id)
-        .ok_or_else(|| "SFTP session not found".to_string())?;
-    let sftp = browser.session.lock().await;
+    let sftp = &browser(&state, session_id).await?.session;
     let entries = sftp.list(&path).await.map_err(redacted_error)?;
     let parent = if path.is_empty() { "." } else { path.as_str() };
     Ok(entries
@@ -203,11 +206,7 @@ pub async fn sftp_remote_canonicalize(
     path: String,
 ) -> Result<String, String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    let sessions = state.sftp_sessions.lock().await;
-    let browser = sessions
-        .get(&session_id)
-        .ok_or_else(|| "SFTP session not found".to_string())?;
-    let sftp = browser.session.lock().await;
+    let sftp = &browser(&state, session_id).await?.session;
     let resolved = sftp.canonicalize(&path).await.map_err(redacted_error)?;
     Ok(resolved.to_string_lossy().into_owned())
 }
@@ -219,11 +218,7 @@ pub async fn sftp_remote_mkdir(
     path: String,
 ) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    let sessions = state.sftp_sessions.lock().await;
-    let browser = sessions
-        .get(&session_id)
-        .ok_or_else(|| "SFTP session not found".to_string())?;
-    let sftp = browser.session.lock().await;
+    let sftp = &browser(&state, session_id).await?.session;
     sftp.mkdir(&path).await.map_err(redacted_error)
 }
 
@@ -235,11 +230,7 @@ pub async fn sftp_remote_rename(
     to: String,
 ) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    let sessions = state.sftp_sessions.lock().await;
-    let browser = sessions
-        .get(&session_id)
-        .ok_or_else(|| "SFTP session not found".to_string())?;
-    let sftp = browser.session.lock().await;
+    let sftp = &browser(&state, session_id).await?.session;
     sftp.rename(&from, &to).await.map_err(redacted_error)
 }
 
@@ -254,11 +245,7 @@ pub async fn sftp_remote_remove(
         return Err("invalid remove path".into());
     }
     let session_id = parse_uuid(&session_id, "session")?;
-    let sessions = state.sftp_sessions.lock().await;
-    let browser = sessions
-        .get(&session_id)
-        .ok_or_else(|| "SFTP session not found".to_string())?;
-    let sftp = browser.session.lock().await;
+    let sftp = &browser(&state, session_id).await?.session;
     match file_type.as_str() {
         "dir" => sftp.remove_dir(&path).await.map_err(redacted_error),
         _ => sftp.remove_file(&path).await.map_err(redacted_error),
@@ -300,20 +287,14 @@ pub async fn sftp_transfer(
     let session_id = parse_uuid(&session_id, "session")?;
     let transfer_id = parse_uuid(&transfer_id, "transfer")?;
 
-    let host_id = {
-        let sessions = state.sftp_sessions.lock().await;
-        let browser = sessions
-            .get(&session_id)
-            .ok_or_else(|| "SFTP session not found".to_string())?;
-        browser.host_id
-    };
+    let host_id = browser(&state, session_id).await?.host_id;
 
     let control = TransferControl::new();
     state
         .active_transfers
         .lock()
         .await
-        .insert(transfer_id, control.clone());
+        .insert(transfer_id, (session_id, control.clone()));
 
     // A transfer that is broken off says how far it was.
     let counted = AtomicU64::new(offset);
@@ -554,7 +535,7 @@ pub async fn sftp_cancel_transfer(
     transfer_id: String,
 ) -> Result<(), String> {
     let transfer_id = parse_uuid(&transfer_id, "transfer")?;
-    if let Some(control) = state.active_transfers.lock().await.get(&transfer_id) {
+    if let Some((_, control)) = state.active_transfers.lock().await.get(&transfer_id) {
         control.cancel();
         Ok(())
     } else {
@@ -563,7 +544,7 @@ pub async fn sftp_cancel_transfer(
 }
 
 pub async fn close_all_sftp(state: &AppState) {
-    for transfer in state.active_transfers.lock().await.values() {
+    for (_, transfer) in state.active_transfers.lock().await.values() {
         transfer.cancel();
     }
     state.active_transfers.lock().await.clear();
@@ -573,15 +554,15 @@ pub async fn close_all_sftp(state: &AppState) {
         std::mem::take(&mut *guard)
     };
     for (_id, browser) in sessions {
-        let sftp = browser.session.into_inner();
-        let _ = sftp.close().await;
+        let _ = browser.session.close().await;
     }
 }
 
-async fn cancel_transfers_for_session(state: &AppState, session_id: Uuid) {
-    let _ = session_id;
-    for control in state.active_transfers.lock().await.values() {
-        control.cancel();
+async fn cancel_transfers_for_session(transfers: &ActiveTransfers, session_id: Uuid) {
+    for (browser, control) in transfers.lock().await.values() {
+        if *browser == session_id {
+            control.cancel();
+        }
     }
 }
 
@@ -590,4 +571,26 @@ pub fn export_bindings(cfg: &ts_rs::Config) {
     FileEntryDto::export_all(cfg).expect("export FileEntryDto");
     TransferEvent::export_all(cfg).expect("export TransferEvent");
     SftpOpenResult::export_all(cfg).expect("export SftpOpenResult");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_file_browser_that_closes_cancels_its_own_transfers_only() {
+        let (closed, open) = (Uuid::now_v7(), Uuid::now_v7());
+        let transfers = ActiveTransfers::default();
+        let start = async |browser| {
+            let control = TransferControl::new();
+            let transfer = (browser, control.clone());
+            transfers.lock().await.insert(Uuid::now_v7(), transfer);
+            control
+        };
+        let (own, others) = (start(closed).await, start(open).await);
+
+        cancel_transfers_for_session(&transfers, closed).await;
+
+        assert_eq!((own.is_cancelled(), others.is_cancelled()), (true, false));
+    }
 }

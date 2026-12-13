@@ -4,10 +4,15 @@
 //! port can be bound once, however many terminals are open there. The host's
 //! automatic tunnels start with its first terminal, and everything that runs
 //! stops with its last one. A window names a host by one of its terminals.
+//!
+//! A tunnel has a connection of its own, which can end while the terminals go on
+//! with theirs, or come back with new ones: see [`watch_over`].
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use ssh_client_core::model::{TunnelDefinition, TunnelDirection};
@@ -236,7 +241,7 @@ pub async fn auto_start_for_host(app: AppHandle, session_id: Uuid, host_id: Uuid
         let target_host = def.target_host.clone();
         let target_port = def.target_port;
         let allow_lan = def.allow_lan;
-        match start_tunnel_inner(state, session_id, host_id, def).await {
+        match start_tunnel(app, session_id, host_id, def).await {
             Ok(status) => {
                 tell_terminals(app, state, host_id, &status).await;
             }
@@ -268,12 +273,102 @@ pub async fn auto_start_for_host(app: AppHandle, session_id: Uuid, host_id: Uuid
     }
 }
 
+/// Starts a tunnel and watches over it.
+async fn start_tunnel(
+    app: &AppHandle,
+    session_id: Uuid,
+    host_id: Uuid,
+    def: TunnelDefinition,
+) -> Result<TunnelStatusDto, String> {
+    let state = app.state::<AppState>();
+    let tunnel_id = def.id;
+    let (status, over) = start_tunnel_inner(&state, session_id, host_id, def).await?;
+    tauri::async_runtime::spawn(watch_over(
+        app.clone(),
+        session_id,
+        host_id,
+        tunnel_id,
+        over,
+    ));
+    Ok(status)
+}
+
+/// A tunnel whose connection ends sooner than this is not started again. It
+/// would most likely go on like that.
+const STARTED_FOR_GOOD: Duration = Duration::from_secs(60);
+
+/// Waits until a tunnel is over. If its connection has ended by itself it is
+/// started again, as long as a terminal is open on its host. When that does not
+/// work, the terminals are told that it has stopped.
+async fn watch_over(
+    app: AppHandle,
+    session_id: Uuid,
+    host_id: Uuid,
+    tunnel_id: Uuid,
+    mut over: Over,
+) {
+    let state = &*app.state::<AppState>();
+    let key = (host_id, tunnel_id);
+    loop {
+        let started = Instant::now();
+        over.await;
+        let mut live = state.tunnels.lock().await;
+        // Whoever stops one takes it from the table first. Another one may be in
+        // its place.
+        if !live.get(&key).is_some_and(|live| live.handle.is_over()) {
+            return;
+        }
+        live.remove(&key);
+        drop(live);
+        tracing::info!(%host_id, "the connection of a tunnel has ended");
+
+        // As it is set up now.
+        let host = state.repo.get_host(host_id).await;
+        let def = host.ok().and_then(|host| {
+            let mut tunnels = host.tunnels.into_iter();
+            tunnels.find(|tunnel| tunnel.id == tunnel_id)
+        });
+        let Some(def) = def else { return };
+        let again = if started.elapsed() < STARTED_FOR_GOOD {
+            Err("the connection of this tunnel has ended".to_owned())
+        } else {
+            let status = TunnelStatusDto {
+                state: "starting".into(),
+                ..status_stopped(session_id, &def)
+            };
+            tell_terminals(&app, state, host_id, &status).await;
+            start_tunnel_inner(state, session_id, host_id, def.clone()).await
+        };
+        match again {
+            Ok((status, next)) => {
+                tell_terminals(&app, state, host_id, &status).await;
+                over = next;
+            }
+            Err(error) => {
+                // Somebody was faster.
+                if !state.tunnels.lock().await.contains_key(&key) {
+                    let status = TunnelStatusDto {
+                        state: "error".into(),
+                        error: Some(error),
+                        ..status_stopped(session_id, &def)
+                    };
+                    tell_terminals(&app, state, host_id, &status).await;
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// Returns when a tunnel is over.
+type Over = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 async fn start_tunnel_inner(
     state: &AppState,
     session_id: Uuid,
     host_id: Uuid,
     def: TunnelDefinition,
-) -> Result<TunnelStatusDto, String> {
+) -> Result<(TunnelStatusDto, Over), String> {
     let key = (host_id, def.id);
     if state.tunnels.lock().await.contains_key(&key) {
         return Err("tunnel is already active".into());
@@ -283,6 +378,7 @@ async fn start_tunnel_inner(
     let opener = opener(state);
     let handle = opener.start(host_id, &def).await.map_err(redacted_error)?;
     let bound_port = handle.bound_port;
+    let over = Box::pin(handle.over());
     let status = status_active(session_id, &def, bound_port);
     // The connection took its time. By now the last terminal may be gone, or
     // another one may have started the same tunnel. And a lock may have come
@@ -295,7 +391,7 @@ async fn start_tunnel_inner(
         Entry::Occupied(_) => "tunnel is already active",
         Entry::Vacant(free) => {
             free.insert(LiveTunnel { handle, bound_port });
-            return Ok(status);
+            return Ok((status, over));
         }
     };
     drop((hosts, live));
@@ -400,7 +496,7 @@ pub async fn tunnel_start(
         .find(|t| t.id == tunnel_id)
         .ok_or_else(|| "tunnel definition not found on host".to_string())?;
 
-    match start_tunnel_inner(&state, session_id, host_id, def.clone()).await {
+    match start_tunnel(&app, session_id, host_id, def.clone()).await {
         Ok(status) => {
             tell_terminals(&app, &state, host_id, &status).await;
             Ok(status)

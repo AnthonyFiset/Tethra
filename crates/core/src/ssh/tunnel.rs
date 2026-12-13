@@ -8,12 +8,12 @@ use russh::client::{ChannelOpenHandle, Handle, Msg, Session};
 use russh::keys::PrivateKeyWithHashAlg;
 use russh::{Channel, Disconnect};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use super::approval::{Action, ApprovalGate};
 use super::fingerprint::presented_from_public_key;
-use super::links::client_config;
+use super::links::{Asking, WireEnd, call, let_in};
 use super::session::{AuthProvider, HostKeyDecision, HostKeyPolicy, HostStore, load_private_key};
 use crate::model::{AuthMaterial, KnownHostKey, TunnelDefinition, TunnelDirection};
 use crate::{Error, Result};
@@ -27,15 +27,29 @@ pub enum TunnelState {
     Stopped,
 }
 
-/// Handle that keeps a tunnel alive until [`TunnelHandle::stop`].
+/// Handle that keeps a tunnel alive until [`TunnelHandle::stop`], or until its
+/// connection ends.
 pub struct TunnelHandle {
     stop: Option<oneshot::Sender<()>>,
     join: Option<tokio::task::JoinHandle<()>>,
+    /// Closed once it is over.
+    runs: watch::Receiver<()>,
     /// Bound port actually listening (local) or granted by remote (remote).
     pub bound_port: u16,
 }
 
 impl TunnelHandle {
+    /// Whether nothing goes through it any more.
+    pub fn is_over(&self) -> bool {
+        self.runs.has_changed().is_err()
+    }
+
+    /// Returns once it is over, whoever has ended it. Its port is free then.
+    pub fn over(&self) -> impl Future<Output = ()> + Send + use<> {
+        let mut runs = self.runs.clone();
+        async move { while runs.changed().await.is_ok() {} }
+    }
+
     pub async fn stop(mut self) {
         if let Some(tx) = self.stop.take() {
             let _ = tx.send(());
@@ -60,6 +74,9 @@ impl Drop for TunnelHandle {
 /// How long a host may take to let a tunnel go. Whoever stops one waits for it,
 /// and a host that cannot be reached any more never answers.
 const GOODBYE_LIMIT: Duration = Duration::from_secs(1);
+
+/// How long to wait when a call could not be taken. It stays in line.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 async fn say_goodbye(goodbye: impl Future<Output = std::result::Result<(), russh::Error>>) {
     let _ = tokio::time::timeout(GOODBYE_LIMIT, goodbye).await;
@@ -108,19 +125,28 @@ impl TunnelOpener {
         })?;
         let bound_port = listener.local_addr()?.port();
 
-        let (forward_tx, _forward_rx) = mpsc::unbounded_channel::<Channel<Msg>>();
-        let session = Arc::new(self.connect(host_id, forward_tx).await?);
+        let (forward_tx, mut forward_rx) = mpsc::unbounded_channel::<Channel<Msg>>();
+        let (session, wire_end) = self.connect(host_id, forward_tx).await?;
+        let session = Arc::new(session);
 
         let target_host = def.target_host.clone();
         let target_port = u32::from(def.target_port);
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+        let (running, runs) = watch::channel(());
 
         let join = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = &mut stop_rx => break,
+                    // The host forwards nothing through this one. The queue
+                    // closes with the connection.
+                    unasked = forward_rx.recv() => if unasked.is_none() { break },
                     accepted = listener.accept() => {
-                        let Ok((socket, peer)) = accepted else { continue };
+                        let Ok((socket, peer)) = accepted else {
+                            // No more files may be opened, most likely.
+                            tokio::time::sleep(ACCEPT_PAUSE).await;
+                            continue;
+                        };
                         let session = Arc::clone(&session);
                         let target_host = target_host.clone();
                         tokio::spawn(async move {
@@ -142,18 +168,21 @@ impl TunnelOpener {
             drop(listener);
             say_goodbye(session.disconnect(Disconnect::ByApplication, "tunnel stopped", "en"))
                 .await;
+            drop((wire_end, running));
         });
 
         Ok(TunnelHandle {
             stop: Some(stop_tx),
             join: Some(join),
+            runs,
             bound_port,
         })
     }
 
     async fn start_remote(&self, host_id: Uuid, def: &TunnelDefinition) -> Result<TunnelHandle> {
         let (forward_tx, mut forward_rx) = mpsc::unbounded_channel::<Channel<Msg>>();
-        let session = Arc::new(self.connect(host_id, forward_tx).await?);
+        let (session, wire_end) = self.connect(host_id, forward_tx).await?;
+        let session = Arc::new(session);
 
         let bind_addr = def.bind_addr().to_string();
         let requested_port = u32::from(def.bind_port);
@@ -175,6 +204,7 @@ impl TunnelOpener {
         let target_host = def.target_host.clone();
         let target_port = def.target_port;
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+        let (running, runs) = watch::channel(());
         let cancel_addr = bind_addr.clone();
         let cancel_port = u32::from(bound_port);
 
@@ -202,65 +232,70 @@ impl TunnelOpener {
                     .await
             })
             .await;
+            drop((wire_end, running));
         });
 
         Ok(TunnelHandle {
             stop: Some(stop_tx),
             join: Some(join),
+            runs,
             bound_port,
         })
     }
 
+    /// Connect to a host and log in. The connection ends soon after the
+    /// [`WireEnd`] has gone.
     async fn connect(
         &self,
         host_id: Uuid,
         forward_tx: mpsc::UnboundedSender<Channel<Msg>>,
-    ) -> Result<Handle<TunnelHandler>> {
+    ) -> Result<(Handle<TunnelHandler>, WireEnd)> {
         let host = self.hosts.get(host_id).await?;
         let auth = self.auth.credentials_for(&host).await?;
 
         let accepted = Arc::new(Mutex::new(None));
+        let asking = Asking::default();
         let handler = TunnelHandler {
             host_id,
             known: host.known_host_key.clone(),
             policy: Arc::clone(&self.policy),
+            asking: asking.clone(),
             accepted: Arc::clone(&accepted),
             forward_tx,
         };
 
-        let address = (host.hostname.as_str(), host.port);
-        let mut session = russh::client::connect(client_config(), address, handler).await?;
+        let (mut session, wire_end) = call(&host, &asking, handler).await?;
 
         if let Some(key) = accepted.lock().await.take() {
             self.hosts.set_known_host_key(host_id, key).await?;
         }
 
-        let ok = match &auth {
-            AuthMaterial::Password { password } => session
-                .authenticate_password(host.username.clone(), password.expose())
-                .await?
-                .success(),
-            AuthMaterial::PrivateKey { key, passphrase } => {
-                let key_pair = load_private_key(key, passphrase.as_ref())?;
-                let hash = session.best_supported_rsa_hash().await?.flatten();
-                session
-                    .authenticate_publickey(
-                        host.username.clone(),
-                        PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash),
-                    )
+        let login = async {
+            Ok(match &auth {
+                AuthMaterial::Password { password } => session
+                    .authenticate_password(host.username.clone(), password.expose())
                     .await?
-                    .success()
-            }
-            AuthMaterial::DefaultKeys => {
-                super::session::authenticate_with_default_keys(&mut session, &host.username).await?
-            }
+                    .success(),
+                AuthMaterial::PrivateKey { key, passphrase } => {
+                    let key_pair = load_private_key(key, passphrase.as_ref())?;
+                    let hash = session.best_supported_rsa_hash().await?.flatten();
+                    session
+                        .authenticate_publickey(
+                            host.username.clone(),
+                            PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash),
+                        )
+                        .await?
+                        .success()
+                }
+                AuthMaterial::DefaultKeys => {
+                    let username = &host.username;
+                    super::session::authenticate_with_default_keys(&mut session, username).await?
+                }
+            })
         };
+        let_in(login).await?;
 
-        if !ok {
-            return Err(Error::AuthenticationFailed);
-        }
-
-        Ok(session)
+        Ok((session, wire_end))
     }
 }
 
@@ -268,6 +303,8 @@ struct TunnelHandler {
     host_id: Uuid,
     known: Option<KnownHostKey>,
     policy: Arc<dyn HostKeyPolicy>,
+    /// Held while the policy makes up its mind.
+    asking: Asking,
     accepted: Arc<Mutex<Option<KnownHostKey>>>,
     forward_tx: mpsc::UnboundedSender<Channel<Msg>>,
 }
@@ -293,11 +330,10 @@ impl russh::client::Handler for TunnelHandler {
             });
         }
 
-        match self
+        let decision = self
             .policy
-            .decide(self.host_id, &presented, self.known.as_ref())
-            .await?
-        {
+            .decide(self.host_id, &presented, self.known.as_ref());
+        match self.asking.during(decision).await? {
             HostKeyDecision::AcceptAndRemember => {
                 let known = presented.to_known();
                 *self.accepted.lock().await = Some(known);
@@ -373,8 +409,12 @@ async fn pipe_remote_connection(
 mod tests {
     use std::time::Instant;
 
+    use super::super::links_tests::{says_only, time_passes};
+    use super::super::session_end_tests::SOON;
     use super::super::test_server::{Line, TestServer, listen};
+    use super::super::{AlwaysApprove, InMemoryHostStore, StaticAuthProvider, TofuHostKeyPolicy};
     use super::*;
+    use crate::model::Host;
 
     /// Whoever opens the next terminal on the host waits for this.
     #[tokio::test]
@@ -402,9 +442,77 @@ mod tests {
                 begun.elapsed()
             );
         }
-        TcpListener::bind(("127.0.0.1", free))
-            .await
-            .expect("the port is free again");
+        // Another test may take it for a moment.
+        let free_again = async {
+            while TcpListener::bind(("127.0.0.1", free)).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let free_again = tokio::time::timeout(Duration::from_secs(30), free_again).await;
+        assert!(free_again.is_ok(), "somebody still listens there");
+    }
+
+    /// The terminals of the host have connections of their own, and go on.
+    #[tokio::test]
+    async fn a_tunnel_is_over_when_its_connection_is() {
+        let server = TestServer::start().await;
+        let (opener, host_id) = server.tunnels().await;
+        let free = listen().await.local_addr().expect("its address").port();
+        let tunnels = [
+            TunnelDefinition::new_local(free, 80),
+            TunnelDefinition {
+                direction: TunnelDirection::Remote,
+                ..TunnelDefinition::new_local(8080, 80)
+            },
+        ];
+        for (which, def) in tunnels.iter().enumerate() {
+            let tunnel = opener.start(host_id, def).await.expect("it starts");
+            assert!(!tunnel.is_over());
+
+            server.hang_up(which).await;
+
+            let over = tokio::time::timeout(SOON, tunnel.over()).await;
+            assert!(over.is_ok(), "{:?} goes on", def.direction);
+            assert!(tunnel.is_over());
+        }
+        // Its port is free, and this time somebody here ends it.
+        let tunnel = opener.start(host_id, &tunnels[0]).await.expect("it starts");
+        let over = tunnel.over();
+        tunnel.stop().await;
+        assert!(tokio::time::timeout(SOON, over).await.is_ok());
+    }
+
+    /// Nobody else would end the connection that it was making.
+    #[tokio::test]
+    async fn a_tunnel_gives_up_on_a_host_that_does_not_say_who_it_is() {
+        let (port, mut hears) = says_only(b"SSH-2.0-OpenSSH_9.6\r\n").await;
+        let hosts = Arc::new(InMemoryHostStore::new());
+        let host = Host::new("a host", "127.0.0.1", "tester").with_port(port);
+        let host_id = hosts.insert(host).await;
+        let opener = TunnelOpener::new(
+            hosts,
+            Arc::new(StaticAuthProvider::password("any")),
+            Arc::new(TofuHostKeyPolicy),
+            Arc::new(AlwaysApprove),
+        );
+        let starting = tokio::spawn(async move {
+            let def = TunnelDefinition {
+                direction: TunnelDirection::Remote,
+                ..TunnelDefinition::new_local(8080, 80)
+            };
+            opener.start(host_id, &def).await.map(|_| ())
+        });
+        assert_eq!(hears.recv().await, Some("called"));
+
+        time_passes(Duration::from_secs(31)).await;
+        let started = tokio::time::timeout(SOON, starting).await;
+        let started = started.expect("it ends").expect("no panic");
+        let Err(Error::Ssh(message)) = started else {
+            panic!("{started:?}");
+        };
+        assert!(message.contains("timed out"), "{message}");
+        let gone = tokio::time::timeout(SOON, hears.recv()).await;
+        assert_eq!(gone, Ok(Some("gone")));
     }
 
     #[test]

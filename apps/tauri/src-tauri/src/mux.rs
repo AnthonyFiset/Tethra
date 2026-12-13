@@ -17,7 +17,7 @@ use crate::{AppState, parse_uuid, redacted_error};
 #[path = "mux_script_tests.rs"]
 mod script_tests;
 
-use crate::session_cmds::{SessionProbe, host_error, run_on_host};
+use crate::session_cmds::{SessionProbe, for_login_shell, host_error, run_on_host};
 
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -248,9 +248,16 @@ fn probe_script(extra_commands: &[String]) -> String {
         ));
     }
     format!(
-        r#"{PATH_PRELUDE}# Load login PATH when possible (Homebrew shellenv lives in zprofile).
-[ -f "$HOME/.zprofile" ] && . "$HOME/.zprofile" >/dev/null 2>&1 || true
-[ -f "$HOME/.bash_profile" ] && . "$HOME/.bash_profile" >/dev/null 2>&1 || true
+        r#"{PATH_PRELUDE}# The PATH of a login, where it can be had (Homebrew's shellenv lives in
+# zprofile). Each file is read by the shell it was written for.
+_login_path() {{
+  [ -f "$HOME/$2" ] && command -v "$1" >/dev/null 2>&1 || return 0
+  _p=$("$1" -c '. "$1" >/dev/null 2>&1; printf "\nTETHRA_PATH=%s\n" "$PATH"' "$1" "$HOME/$2" 2>/dev/null </dev/null | sed -n 's/^TETHRA_PATH=//p')
+  [ -z "$_p" ] || PATH=$_p
+}}
+_login_path zsh .zprofile
+_login_path bash .bash_profile
+export PATH
 echo TETHRA_PROBE_BEGIN
 echo uname=$(uname -s 2>/dev/null || echo unknown)
 if command -v tmux >/dev/null 2>&1; then echo tmux=1; else echo tmux=0; fi
@@ -264,7 +271,9 @@ echo TETHRA_PROBE_END
     )
 }
 
-fn parse_probe(stdout: &str, want_tools: &[String]) -> ToolsProbeDto {
+/// Read the answer of [`probe_script`]. `None`: that was not a whole answer,
+/// and it must not pass for a machine that has none of these tools.
+fn parse_probe(stdout: &str, want_tools: &[String]) -> Option<ToolsProbeDto> {
     let mut uname = String::new();
     let mut has_tmux = false;
     let mut has_zellij = false;
@@ -274,6 +283,7 @@ fn parse_probe(stdout: &str, want_tools: &[String]) -> ToolsProbeDto {
     let mut cmd_hits: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
 
     let mut in_block = false;
+    let mut whole = false;
     for line in stdout.lines() {
         let line = line.trim();
         if line == "TETHRA_PROBE_BEGIN" {
@@ -281,6 +291,7 @@ fn parse_probe(stdout: &str, want_tools: &[String]) -> ToolsProbeDto {
             continue;
         }
         if line == "TETHRA_PROBE_END" {
+            whole = in_block;
             break;
         }
         if !in_block {
@@ -300,6 +311,10 @@ fn parse_probe(stdout: &str, want_tools: &[String]) -> ToolsProbeDto {
                 _ => {}
             }
         }
+    }
+
+    if !whole {
+        return None;
     }
 
     let platform = if uname.is_empty() {
@@ -363,20 +378,30 @@ fn parse_probe(stdout: &str, want_tools: &[String]) -> ToolsProbeDto {
         }
     }
 
-    ToolsProbeDto {
+    Some(ToolsProbeDto {
         platform,
         uname: if uname.is_empty() { None } else { Some(uname) },
         has_tmux,
         has_zellij,
         has_brew,
         missing,
-    }
+    })
+}
+
+/// The login shell of whoever uses this machine, to be given one command line.
+/// It sets up their `PATH`, which an app that no terminal has started lacks.
+fn login_shell() -> Command {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+    // csh and tcsh take `-l` only by itself. Their start-up file is read anyway.
+    let flags = if shell.ends_with("csh") { "-c" } else { "-lc" };
+    let mut command = Command::new(shell);
+    command.arg(flags);
+    command
 }
 
 fn run_local_probe(script: &str) -> Result<String, String> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
-    let output = Command::new(&shell)
-        .args(["-lc", script])
+    let output = login_shell()
+        .arg(for_login_shell(script))
         .output()
         .map_err(|error| format!("local probe failed: {error}"))?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -405,23 +430,25 @@ pub async fn probe_host_tools(
         .collect();
     let script = probe_script(&want);
 
-    let stdout = if let Some(id) = host_id {
+    let (stdout, whose) = if let Some(id) = host_id {
         let host_id = parse_uuid(&id, "host")?;
-        run_on_host(
+        let stdout = run_on_host(
             &state,
             host_id,
             "probe_host_tools",
             &script,
             TOOLS_PROBE_LIMIT,
         )
-        .await?
+        .await?;
+        (stdout, "the host")
     } else {
-        tokio::task::spawn_blocking(move || run_local_probe(&script))
+        let stdout = tokio::task::spawn_blocking(move || run_local_probe(&script))
             .await
-            .map_err(|error| error.to_string())??
+            .map_err(|error| error.to_string())??;
+        (stdout, "this computer")
     };
 
-    Ok(parse_probe(&stdout, &want))
+    parse_probe(&stdout, &want).ok_or_else(|| format!("{whose} did not say which tools it has"))
 }
 
 fn missing_hint(platform: &str) -> MuxEnsureResultDto {
@@ -643,14 +670,23 @@ pub async fn end_idle_mux_session(
 const NOTHING_THERE: &str = r#"*"no server running"*|*"No such file or directory"*|*"Connection refused"*|*"can't find session"*"#;
 
 const MUX_KILL_FAILED: &str = "TETHRA_KILL_FAILED ";
+const MUX_KILL_DONE: &str = "TETHRA_KILL_DONE";
 const MUX_KEPT: &str = "TETHRA_KEPT";
 
-/// Read what [`mux_kill_script`] or [`mux_kill_single_script`] printed.
+/// Read what [`mux_kill_script`] or [`mux_kill_single_script`] printed. Either
+/// says so when it has done what it can: a host that has run nothing has ended
+/// nothing.
 fn mux_killed(stdout: &str) -> Result<(), String> {
     let mut lines = stdout.lines();
-    match lines.find_map(|line| line.strip_prefix(MUX_KILL_FAILED)) {
-        Some(why) => Err(format!("tmux: {}", clip(why, 200))),
-        None => Ok(()),
+    if let Some(why) = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(MUX_KILL_FAILED))
+    {
+        Err(format!("tmux: {}", clip(why, 200)))
+    } else if lines.any(|line| line == MUX_KILL_DONE || line == MUX_KEPT) {
+        Ok(())
+    } else {
+        Err("the host did not say that it has ended".into())
     }
 }
 
@@ -669,6 +705,7 @@ fi
 if command -v zellij >/dev/null 2>&1; then
   zellij kill-session '{name}' 2>/dev/null || zellij delete-session -f '{name}' 2>/dev/null || true
 fi
+echo {MUX_KILL_DONE}
 "#
     )
 }
@@ -797,9 +834,8 @@ pub(crate) async fn local_script_output(
     limit: Duration,
 ) -> Result<Vec<u8>, String> {
     let run = tokio::task::spawn_blocking(move || {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
-        let output = Command::new(shell)
-            .args(["-lc", &script])
+        let output = login_shell()
+            .arg(&script)
             .stdin(std::process::Stdio::null())
             .output();
         output.map(|output| output.stdout)
@@ -812,11 +848,10 @@ pub(crate) async fn local_script_output(
 }
 
 async fn run_local_script(script: &str) -> Result<String, String> {
-    let script = script.to_string();
+    let script = for_login_shell(script);
     tokio::task::spawn_blocking(move || {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
-        let output = Command::new(shell)
-            .args(["-lc", &script])
+        let output = login_shell()
+            .arg(&script)
             .output()
             .map_err(|error| format!("local script failed: {error}"))?;
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -2386,7 +2421,7 @@ tethra-pane|end
 
         fn run(&self, login_shell: &Path, script: &str) -> PaneReport {
             let mut shell = std::process::Command::new(login_shell);
-            shell.arg("-c").arg(script);
+            shell.arg("-c").arg(handed_to(login_shell, script));
             let (ended_well, stdout, stderr) = self.printed(&mut shell, WAIT);
             assert!(
                 ended_well && stderr.is_empty(),
@@ -2467,14 +2502,25 @@ tethra-pane|end
 
     /// The shells an SSH server may run the script with: the three almost
     /// every host has, and dash and ksh where this machine has them, because
-    /// each reads a script a little differently.
+    /// each reads a script a little differently. And two that cannot read one.
     pub(super) fn login_shells() -> Vec<PathBuf> {
         let mut shells: Vec<PathBuf> = ["sh", "bash", "zsh"]
             .into_iter()
             .filter_map(installed)
             .collect();
-        shells.extend(["dash", "ksh"].into_iter().filter_map(base_program));
+        let others = ["dash", "ksh", "tcsh", "fish"];
+        shells.extend(others.into_iter().filter_map(base_program));
         shells
+    }
+
+    /// What `login_shell` gets to read. Each of those that can be the `sh` of a
+    /// host gets the script as it is, the others the line that brings it there.
+    pub(super) fn handed_to(login_shell: &Path, script: &str) -> String {
+        if login_shell.ends_with("tcsh") || login_shell.ends_with("fish") {
+            for_login_shell(script)
+        } else {
+            script.to_owned()
+        }
     }
 
     /// The shells a pane may run.

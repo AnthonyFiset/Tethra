@@ -1003,6 +1003,9 @@ impl TerminalEngine {
         self.release_frame();
         self.prefilter = Prefilter::default();
         self.processor.advance(&mut self.term, b"\x1bc");
+        // The colors a program has set are not among what that puts back.
+        let colors = b"\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07";
+        self.processor.advance(&mut self.term, colors);
         self.paste_mode_unvouched = false;
         self.term.selection = None;
         self.search_active = None;
@@ -1144,7 +1147,7 @@ impl TerminalEngine {
         outcome
     }
 
-    fn what_is_selected(&self) -> Option<Selected> {
+    fn what_is_selected(&mut self) -> Option<Selected> {
         Some(Selected {
             text: self.selected_text()?,
             selection: self.term.selection.clone()?,
@@ -1287,7 +1290,15 @@ impl TerminalEngine {
         self.term.selection = Some(sel);
     }
 
-    pub fn selected_text(&self) -> Option<String> {
+    pub fn selected_text(&mut self) -> Option<String> {
+        let selected = self.term.selection.as_ref()?.to_range(&self.term)?;
+        // A row can begin with the second half of a wide character: a program has
+        // deleted the first. alacritty looks for that one in front of the row, and
+        // then takes nothing of it.
+        for line in selected.start.line.0..=selected.end.line.0 {
+            let first = &mut self.term.grid_mut()[Line(line)][Column(0)];
+            first.flags.remove(Flags::WIDE_CHAR_SPACER);
+        }
         self.term.selection_to_string().filter(|s| !s.is_empty())
     }
 
@@ -3011,6 +3022,48 @@ mod tests {
         let snap = eng.snapshot(false, true);
         assert!(snap.cells[2].selected && snap.cells[2].ch == ' ');
         assert_eq!(eng.selected_text().unwrap_or_default().trim_end(), "abcdef");
+    }
+
+    #[test]
+    fn a_terminal_that_is_reset_has_the_colors_of_its_theme_again() {
+        let mut eng = TerminalEngine::with_defaults(10, 4);
+        let text = b"\x1b[31mr\x1b[0mt";
+        eng.feed(text);
+        let before = colors(&eng, 2);
+        eng.feed(b"\x1b]4;1;#0d0d0d\x07\x1b]10;#0d0d0d\x07\x1b]11;#101010\x07");
+        assert_ne!(colors(&eng, 2), before);
+        let _ = eng.reset();
+        eng.feed(text);
+        assert_eq!(colors(&eng, 2), before);
+    }
+
+    /// A program can delete or print over one half of a wide character.
+    #[test]
+    fn a_row_that_begins_with_half_a_character_is_copied_like_any_other() {
+        for (halves, second) in [
+            ("", "\u{6f22}\u{5b57} row"),
+            ("\x1b[2;1H\x1b[P", " \u{5b57} row"),
+            ("\x1b[2;1Hx", "x \u{5b57} row"),
+        ] {
+            let mut eng = TerminalEngine::with_defaults(24, 4);
+            eng.feed("first row\r\n\u{6f22}\u{5b57} row\r\nthird row".as_bytes());
+            eng.feed(halves.as_bytes());
+            let all = format!("first row\n{second}\nthird row");
+            let copied = |eng: &mut TerminalEngine| eng.selected_text().unwrap_or_default();
+
+            eng.select_all();
+            assert_eq!(copied(&mut eng).trim_end(), all, "{halves:?}");
+            // That row alone, and from there on.
+            eng.start_selection(0, 1, 3, Side::Left);
+            assert_eq!(copied(&mut eng).trim_end(), second, "{halves:?}");
+            eng.start_selection(0, 1, 1, Side::Left);
+            eng.update_selection(8, 2, Side::Right);
+            assert_eq!(
+                copied(&mut eng),
+                format!("{second}\nthird row"),
+                "{halves:?}"
+            );
+        }
     }
 
     /// As in xterm.js it is the program's own affair, whatever is done for the

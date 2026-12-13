@@ -9,6 +9,7 @@ import { paletteColour } from "../programReplies";
 import {
   createTerminal,
   disposeTerminal,
+  resetTerminal,
   scheduleFlushBlockPhases,
   suppressTerminalUserInput,
   writeTerminal,
@@ -255,6 +256,24 @@ test("on a host without tmux a question at the prompt does not make tmux of it",
   print(ASK.primary + ASK.background);
   await wait();
   assert.deepEqual(sent, [KIND.primary + theme().background]);
+});
+
+test("a terminal that is reset has the colours of its theme again", async (t) => {
+  const { id, terminal, print, wait } = bench(t);
+  const back: number[] = [];
+  // All 256, the text, the background and the cursor.
+  for (const which of [104, 110, 111, 112]) {
+    terminal.parser.registerOscHandler(which, (data) => {
+      if (!data) back.push(which);
+      return false;
+    });
+  }
+  print(`${ESC}]10;#0d0d0d\u0007${ESC}]4;1;#0d0d0d\u0007nobody can read this`);
+  await wait();
+  assert.deepEqual(back, []);
+  resetTerminal(id);
+  await wait();
+  assert.deepEqual(back, [104, 110, 111, 112]);
 });
 
 test("more questions than any program has get no answer", async (t) => {

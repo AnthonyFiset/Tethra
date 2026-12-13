@@ -167,11 +167,7 @@ tmux -u -L tethra display-message -p {pane} '{ANSWER}#{{history_size}}|#{{pane_h
 
 fn parse(answer: &[u8], asked: usize) -> Option<Kept> {
     // A start-up file of the login shell may print before it.
-    let start = if answer.starts_with(ANSWER.as_bytes()) {
-        0
-    } else {
-        find(answer, format!("\n{ANSWER}").as_bytes())? + 1
-    };
+    let start = find(answer, ANSWER.as_bytes())?;
     let mut rest = &answer[start..];
     let mut line = || {
         let end = rest.iter().position(|byte| *byte == b'\n')?;
@@ -238,11 +234,7 @@ tmux -u -L tethra display-message -p {pane} '{ANSWER}#{{history_size}}|#{{histor
 /// What [`kept_rows_script`] printed, when it was asked for `asked` rows.
 pub fn parse_kept_rows(answer: &[u8], asked: u32) -> Option<KeptRows> {
     // A start-up file of the login shell may print before it.
-    let start = if answer.starts_with(ANSWER.as_bytes()) {
-        0
-    } else {
-        find(answer, format!("\n{ANSWER}").as_bytes())? + 1
-    };
+    let start = find(answer, ANSWER.as_bytes())?;
     let rest = &answer[start + ANSWER.len()..];
     let end = rest.iter().position(|byte| *byte == b'\n')?;
     let facts = std::str::from_utf8(&rest[..end]).ok()?;

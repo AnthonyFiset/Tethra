@@ -1310,7 +1310,11 @@ export function resetTerminal(sessionId: string): void {
     resetNativeMetalSession(sessionId);
     return;
   }
-  terminals.get(sessionId)?.terminal.reset();
+  const terminal = getTerminalInstance(sessionId);
+  terminal?.reset();
+  // xterm keeps the colours that a program has set, and text in the colour of
+  // its background with them.
+  terminal?.write("\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07");
 }
 
 export function getTerminalSelection(sessionId: string): string {

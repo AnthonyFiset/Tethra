@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::agent_forward::{LocalAgentEndpoint, proxy_agent_channel};
 use super::fingerprint::{PresentedHostKey, presented_from_public_key};
+use super::links::Asking;
 use super::session::{HostKeyDecision, HostKeyPolicy};
 use crate::Error;
 use crate::model::KnownHostKey;
@@ -17,6 +18,8 @@ pub(crate) struct ClientHandler {
     pub host_id: Uuid,
     pub known: Option<KnownHostKey>,
     pub policy: Arc<dyn HostKeyPolicy>,
+    /// Held while the policy makes up its mind.
+    pub asking: Asking,
     /// Set when the policy accepts and wants the key remembered.
     pub accepted: Arc<Mutex<Option<KnownHostKey>>>,
     /// When set, incoming `auth-agent@openssh.com` channels are spliced here.
@@ -51,11 +54,10 @@ impl russh::client::Handler for ClientHandler {
             });
         }
 
-        match self
+        let decision = self
             .policy
-            .decide(self.host_id, &presented, self.known.as_ref())
-            .await?
-        {
+            .decide(self.host_id, &presented, self.known.as_ref());
+        match self.asking.during(decision).await? {
             HostKeyDecision::AcceptAndRemember => {
                 let known = presented.to_known();
                 *self.accepted.lock().await = Some(known);

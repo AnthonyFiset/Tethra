@@ -16,7 +16,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use russh::Disconnect;
-use russh::client::{Config, Handle};
+use russh::client::{Config, Handle, Handler};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
@@ -42,17 +42,29 @@ const IDLE_MAX: usize = 2;
 /// terminal and to whatever it may come to need.
 const COMMANDS_MAX: usize = 4;
 
-/// How every connection is watched over. A host that has sent nothing for 15
-/// seconds is asked for a sign of life; when the fourth question is due and
-/// none has been answered, the connection has ended.
+/// How long a host may take from the moment it is called until it has shown its
+/// key.
+const GREETING_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long it may take to let us in after that. Some ask elsewhere first, and
+/// some send a person a question on their phone.
+const LOGIN_LIMIT: Duration = Duration::from_secs(60);
+
+/// How every connection is watched over. A host that has sent nothing for 30
+/// seconds is asked for a sign of life; when the next question is due and it
+/// has not answered, the connection has ended.
+///
+/// The library looks at this clock before the login too, and then does nothing
+/// but look at it again, without a pause, until the host says something. So
+/// the first 30 seconds are no shorter than [`GREETING_LIMIT`].
 ///
 /// Silence as such has no limit. While the app is behind with the output of a
 /// terminal, nothing is read from the connection, and that can take any time.
-pub(super) fn client_config() -> Arc<Config> {
+fn client_config() -> Arc<Config> {
     Arc::new(Config {
         inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(15)),
-        keepalive_max: 3,
+        keepalive_interval: Some(GREETING_LIMIT),
+        keepalive_max: 1,
         ..Default::default()
     })
 }
@@ -263,6 +275,65 @@ enum Hold {
     Held(oneshot::Receiver<()>),
     LetGo(Pin<Box<Sleep>>),
     Cut,
+}
+
+/// Says whether a person is looking at the key of a host right now.
+#[derive(Clone, Default)]
+pub(super) struct Asking(watch::Sender<bool>);
+
+impl Asking {
+    /// Wait for the answer of whoever is asked.
+    pub(super) async fn during<T>(&self, answer: impl Future<Output = T>) -> T {
+        self.0.send_replace(true);
+        let answer = answer.await;
+        self.0.send_replace(false);
+        answer
+    }
+
+    /// Returns after `limit`, which starts over when somebody has been asked.
+    async fn nobody_for(&self, limit: Duration) {
+        let mut asking = self.0.subscribe();
+        // It cannot fail: this holds a sender.
+        while timeout(limit, asking.wait_for(|asking| *asking))
+            .await
+            .is_ok()
+        {
+            let _ = asking.wait_for(|asking| !asking).await;
+        }
+    }
+}
+
+/// Call a host and hear who it is. `asking` is in the hands of the `handler`,
+/// which looks at the key. The connection ends soon after the [`WireEnd`] has
+/// gone, also when this is given up.
+pub(super) async fn call<H>(
+    host: &Host,
+    asking: &Asking,
+    handler: H,
+) -> Result<(Handle<H>, WireEnd)>
+where
+    H: Handler<Error = Error> + Send + 'static,
+{
+    let call = async {
+        let (wire, wire_end) = dial(host).await.map_err(russh::Error::IO)?;
+        let session = russh::client::connect_stream(client_config(), wire, handler).await?;
+        Ok((session, wire_end))
+    };
+    tokio::select! {
+        biased;
+        called = call => called,
+        () = asking.nobody_for(GREETING_LIMIT) => Err(Error::Ssh("the call timed out".into())),
+    }
+}
+
+/// Wait until a host has let us in or not.
+pub(super) async fn let_in(login: impl Future<Output = Result<bool>>) -> Result<()> {
+    let answer = timeout(LOGIN_LIMIT, login).await;
+    if answer.map_err(|_elapsed| Error::Ssh("the login timed out".into()))?? {
+        Ok(())
+    } else {
+        Err(Error::AuthenticationFailed)
+    }
 }
 
 /// Open a socket to a host.
