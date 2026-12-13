@@ -823,6 +823,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   spoken.set("role", "status");
   /** The command that ran when the overlay was last drawn. */
   let ran: string | null = null;
+  /** The last one that had ended then; undefined: it was not drawn yet. */
+  let over: string | null | undefined;
   /** How many blocks were chosen when that was last said. */
   let saidChosen = 1;
   let banner: Banner | null = null;
@@ -1056,14 +1058,17 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   /** Says that a command failed or that a long one ended, and how many blocks
    * are chosen once it is more than one. */
   function announce(snapshot: BlockChromeSnapshot): void {
-    const running = snapshot.blocks.find((block) => block.running)?.id ?? null;
-    if (ran !== null && ran !== running) {
-      const ended = snapshot.blocks.find((block) => block.id === ran);
-      const words = ended && endedText(ended);
-      if (words) spoken.text(words);
-    }
-    // The same words again are news only after something else was there.
-    if (running !== null && running !== ran) spoken.text("");
+    const { blocks } = snapshot;
+    const running = blocks.find((block) => block.running)?.id ?? null;
+    const ended = blocks.filter((block) => block.entry === "command" && !block.running).at(-1);
+    // Most commands are over before they were ever drawn while they ran. With
+    // the one before gone as well, the last one that is left is an old one.
+    const isNews = over !== undefined && (over === null || blocks.some((block) => block.id === over));
+    const words = ended && ended.id !== over && isNews ? endedText(ended) : null;
+    over = ended?.id ?? null;
+    // The same words again are news only where the text is not the same.
+    if (words) spoken.text(words === spoken.el.textContent ? `${words}\u00a0` : words);
+    else if (running !== null && running !== ran) spoken.text("");
     ran = running;
     const { choice } = snapshot;
     if (!choice || choice.first === choice.last) {

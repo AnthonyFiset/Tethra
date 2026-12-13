@@ -334,6 +334,25 @@ test("the overlay is empty for as long as a full-screen program owns the session
   }
 });
 
+test("a command that fails is said, also where it was over before it was ever drawn", async (t) => {
+  const { page, replay, changed } = await open(t);
+  const said = (): string => page.one(".tethra-block-spoken").textContent;
+  const after = async (bytes: string): Promise<string> => {
+    await replay.feed(bytes);
+    changed();
+    return said();
+  };
+  // What was there when the tab came is no news.
+  assert.equal(await after(prompt() + run("false") + prompt(1)), "");
+  assert.equal(await after(run("make") + prompt(2)), "make. Failed with exit status 2");
+  assert.equal(await after(run("make") + prompt(2)), "make. Failed with exit status 2\u00a0", "once more");
+  assert.equal(await after(run("make") + prompt(2)), "make. Failed with exit status 2", "and again");
+  // One that is drawn while it runs.
+  assert.equal(await after(run("make all")), "");
+  assert.equal(await after(prompt(1)), "make all. Failed with exit status 1");
+  assert.equal(await after(run("true") + prompt(0)), "make all. Failed with exit status 1", "that one went well");
+});
+
 test("a button keeps the focus while output arrives and its block moves", async (t) => {
   const { page, replay, changed } = await open(t);
   await replay.play();
