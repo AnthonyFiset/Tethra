@@ -132,7 +132,6 @@ export function isShown(el: HTMLElement): boolean {
   return el.getClientRects().length > 0 && el.closest('[aria-hidden="true"]') === null;
 }
 
-
 /** An element, and what was last written to it: only what is different is
  * written. Nothing else writes to it. */
 class Part<E extends HTMLElement = HTMLElement> {

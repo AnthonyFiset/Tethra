@@ -1371,13 +1371,14 @@ export interface BlockTool {
   blocked: string | null;
 }
 
+/** Whether the menu has a way back to the agent that runs in the session. */
+const ofAgent = (context: BlockChromeSnapshot["context"]): boolean =>
+  Boolean(context.isAgentSession && context.onJumpToAgent);
+
 /**
  * The toolbar's buttons for a block, in their order. The menu has everything
  * they do and what is left out here. None for a block nothing can be done with.
  */
-const ofAgent = (context: BlockChromeSnapshot["context"]): boolean =>
-  Boolean(context.isAgentSession && context.onJumpToAgent);
-
 export function blockTools(
   block: BlockChromeEntry,
   context: BlockChromeSnapshot["context"],

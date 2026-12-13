@@ -1,0 +1,196 @@
+// Where the rows of a terminal stand over the prompt box, and what is drawn
+// with them: ../blockChrome.ts over a real terminal, with the page's part of it
+// (../rowsStage.ts) written down.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+
+import { createBlockLayer } from "../blockChrome";
+import { describeBlock } from "../blockModel";
+import { getBlockChromeSnapshot, readWaitingPrompt, sessionFullScreen, startedSince } from "../blocks";
+import { FakeElement, Page, rowsAt } from "./blockPage";
+import { RECORDING_KEY } from "./blockRecordingsShell";
+import { openMarkedReplay } from "./blockReplay";
+
+const ROW = 17;
+const ROWS = 12;
+
+const mark = (letter: string, rest = ""): string => `\x1b]133;${letter}${rest};k=${RECORDING_KEY}\x07`;
+/** A prompt of one row, or of two with an empty row above them. */
+const prompt = (status?: number, head = ""): string =>
+  `${status === undefined ? "" : mark("D", `;${status}`)}${mark("A", ";v=2;sh=zsh")}${head}% ${mark("B")}`;
+const run = (line: string, output = ""): string =>
+  `${line}\r\n${mark("C", `;cmdline_url=${encodeURIComponent(line)}`)}${output}`;
+const PLACE = "\x1b]7;file://rig/home/rig/proj\x07";
+
+let sessions = 0;
+
+async function open(t: TestContext, atBox = () => true) {
+  const sessionId = `at-box-${++sessions}`;
+  const replay = await openMarkedReplay({ cols: 60, rows: ROWS, key: RECORDING_KEY, steps: [] } as never, sessionId);
+  const { terminal } = replay;
+  const page = new Page().enter();
+  const ground = new FakeElement(page, "div");
+  let down = 0;
+  const layer = createBlockLayer({
+    root: page.host,
+    terminal,
+    snapshot: () => getBlockChromeSnapshot(sessionId),
+    fullScreen: () => sessionFullScreen(sessionId),
+    request: () => {},
+    shown: () => true,
+    sticky: () => true,
+    atBox,
+    measure: () => rowsAt(ROWS, ROW),
+    stage: {
+      rowHeight: () => ROW,
+      room: () => ROWS,
+      put: (to) => {
+        down = to;
+      },
+      ground: ground as unknown as HTMLElement,
+      dispose: () => {},
+    },
+  });
+  t.after(() => {
+    layer.dispose();
+    replay.close();
+  });
+  return {
+    sessionId,
+    terminal,
+    page,
+    ground,
+    layer,
+    /** Writes to the terminal and gives the rows the picture is moved by. */
+    async say(text: string): Promise<number> {
+      await replay.feed(text);
+      layer.forget();
+      layer.draw();
+      return down / ROW;
+    },
+    scroll(lines: number): number {
+      terminal.scrollLines(lines);
+      layer.draw();
+      return down / ROW;
+    },
+  };
+}
+
+test("the last row that says something stands at the foot, and the prompt that waits is not shown", async (t) => {
+  const { say, page, layer } = await open(t);
+  assert.equal(await say(prompt()), ROWS - 1 / ROW, "nothing but the prompt: all is empty");
+  // "% echo one", "one" and the prompt below them.
+  assert.equal(await say(run("echo one", "one\r\n") + prompt(0)), ROWS - 2);
+  assert.equal(page.host.style.getPropertyValue("--block-down"), `${(ROWS - 2) * ROW}px`);
+  assert.equal(layer.endInView(), true);
+  const blank = page.one(".tethra-block-overlay-blank");
+  assert.deepEqual(blank.edges, [8 + 2 * ROW, 8 + 3 * ROW], "over the row of the prompt");
+  // What is typed is in the box.
+  assert.equal(await say("ls -l"), ROWS - 2);
+});
+
+test("while a command runs the rows only go up, and the next prompt is measured anew", async (t) => {
+  const { say } = await open(t);
+  await say(prompt());
+  // The cursor's empty row is in use: the output comes there.
+  assert.equal(await say(run("make")), ROWS - 2);
+  assert.equal(await say("a\r\nb\r\nc"), ROWS - 4);
+  // A program that draws its lines again, and fewer of them.
+  assert.equal(await say("\x1b[2A\r\x1b[J"), ROWS - 4);
+  assert.equal(await say(`a\r\n${prompt(0)}`), ROWS - 2);
+});
+
+test("nothing is moved on the other screen, without the box, and where no mark is signed", async (t) => {
+  const { say, layer } = await open(t);
+  await say(prompt() + run("vim notes"));
+  assert.equal(await say("\x1b[?1049h\x1b[2J~\r\n~"), 0);
+  assert.equal(layer.endInView(), true, "it has no rows to go back to");
+  assert.notEqual(await say(`\x1b[?1049l${prompt(0)}`), 0);
+
+  const top = await open(t, () => false);
+  assert.equal(await top.say(prompt() + run("echo one", "one\r\n") + prompt(0)), 0);
+
+  const bare = await open(t);
+  const unsigned = (text: string) => text.replaceAll(`;k=${RECORDING_KEY}`, "");
+  assert.equal(await bare.say("Welcome\r\n"), 0, "before the first mark");
+  assert.equal(await bare.say(unsigned(prompt() + run("echo one", "one\r\n") + prompt(0))), 0);
+});
+
+test("scrolling back fills the empty part first, and the end is in view until then", async (t) => {
+  const { say, scroll, layer } = await open(t);
+  const many = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\r\n");
+  assert.equal(await say(prompt() + run("seq 30", `${many}\r\n`) + prompt(0)), 1, "the row of the prompt");
+  // Ctrl+L: the rows above are there, and the screen is empty again.
+  assert.equal(await say(`\x1b[H\x1b[2J${prompt()}${run("echo", "one\r\n")}${prompt(0)}`), ROWS - 2);
+  assert.equal(scroll(-3), ROWS - 5);
+  assert.equal(layer.endInView(), true);
+  assert.equal(scroll(-(ROWS - 5)), 0);
+  assert.equal(layer.endInView(), true);
+  assert.equal(scroll(-1), 0);
+  assert.equal(layer.endInView(), false);
+  assert.equal(scroll(1000), ROWS - 2);
+});
+
+test("a prompt of several rows is hidden whole, and comes back over a command that ran", async (t) => {
+  const { say, page, sessionId } = await open(t);
+  const head = "\r\n~/proj on main (kube: web)\r\n";
+  assert.equal(await say(PLACE + prompt(undefined, head)), ROWS - 1 / ROW);
+  assert.deepEqual(page.one(".tethra-block-overlay-blank").edges, [8, 8 + 3 * ROW]);
+  assert.deepEqual(readWaitingPrompt(sessionId)?.map((line) => line.trim()), ["", "~/proj on main (kube: web)", "%"]);
+
+  // The empty row, its head, its line and the output: four rows.
+  assert.equal(await say(run("ls", "file\r\n") + prompt(0, head)), ROWS - 4);
+  const header = page.one(".tethra-block-chrome-group");
+  assert.deepEqual(header.edges, [8 + 2 * ROW, 8 + 3 * ROW], "its head stays readable");
+  // The prompt above says where it ran; a screen reader is told all the same.
+  assert.doesNotMatch(header.textContent, /proj/);
+  const block = getBlockChromeSnapshot(sessionId)!.blocks[0];
+  assert.match(describeBlock(block, 1), /proj/);
+
+  assert.equal(readWaitingPrompt(sessionId)?.length, 3);
+  await say(run("sleep 5"));
+  assert.equal(readWaitingPrompt(sessionId), null, "a command runs");
+});
+
+test("prompts left empty above the one that waits are free as well", async (t) => {
+  const { say } = await open(t);
+  await say(prompt() + run("echo one", "one\r\n") + prompt(0));
+  assert.equal(await say(`\r\n${prompt()}`), ROWS - 2);
+  assert.equal(await say(`\r\n${prompt()}`), ROWS - 2);
+});
+
+test("a line the shell printed above its prompt is not taken for the prompt", async (t) => {
+  const { say, page, sessionId } = await open(t);
+  await say(prompt() + run("true") + prompt(0) + run("true") + prompt(0));
+  const free = await say(run("true") + prompt(0, "You have mail.\r\n"));
+  assert.equal(free, ROWS - 4, "three commands and the notice");
+  assert.deepEqual(page.one(".tethra-block-overlay-blank").edges, [8 + 4 * ROW, 8 + 5 * ROW]);
+  assert.deepEqual(readWaitingPrompt(sessionId)?.map((line) => line.trim()), ["%"]);
+});
+
+test("a failed command has a ground under its rows; one that was stopped, and one with selected text, has none", async (t) => {
+  const { say, ground, terminal, layer } = await open(t);
+  await say(prompt() + run("ls nowhere", "no such file\r\n") + prompt(1));
+  await say(run("sleep 9", "^C\r\n") + prompt(130));
+  await say(run("echo one", "one\r\n") + prompt(0));
+  const tints = () => ground.querySelectorAll(".tethra-block-failed").map((el) => el.edges);
+  assert.deepEqual(tints(), [[8, 8 + 2 * ROW]], "both rows of the first, and no other");
+  let selected: unknown = { start: { x: 2, y: 1 }, end: { x: 6, y: 1 } };
+  Object.defineProperty(terminal, "getSelectionPosition", { value: () => selected });
+  layer.draw();
+  assert.deepEqual(tints(), [], "the selection is easier to see without it");
+  selected = undefined;
+  layer.draw();
+  assert.equal(tints().length, 1);
+});
+
+test("the commands that were started since are counted", async (t) => {
+  const { say, sessionId } = await open(t);
+  await say(prompt() + run("a") + prompt(0));
+  const { newest } = startedSince(sessionId);
+  assert.equal(startedSince(sessionId, newest).commands, 0);
+  await say(run("b") + prompt(0) + `\r\n${prompt()}`);
+  assert.equal(startedSince(sessionId, newest).commands, 1, "a prompt left empty is none");
+  await say(run("c"));
+  assert.equal(startedSince(sessionId, newest).commands, 2, "one that runs counts");
+});
