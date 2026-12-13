@@ -99,6 +99,15 @@ export function screenResized(sessionId: string, terminal: Terminal): void {
   screen.moved += more;
 }
 
+/** The host has dropped the rows above the screen that a program has, and the
+ * terminal does, too. What is drawn from now on begins with the first row. */
+export function noneAbove(sessionId: string): void {
+  const screen = screens.get(sessionId);
+  if (!screen) return;
+  screen.above?.dispose();
+  Object.assign(screen, { above: null, moved: 0, has: true, back: false, history: 0, exact: true });
+}
+
 export function screenTaken(sessionId: string): TakenScreen | null {
   return screens.get(sessionId) ?? null;
 }

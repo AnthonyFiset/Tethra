@@ -81,6 +81,11 @@ fn every_script_finds_tmux_and_names_its_sessions_exactly() {
             mux_kept_script(SHORT).expect("a plain name"),
             vec!["'=tethra-lab0:'"],
         ),
+        (
+            "clear",
+            mux_clear_script(SHORT, 0).expect("a plain name"),
+            vec!["\"$_t\""],
+        ),
     ];
     for (what, script, exact) in scripts {
         assert!(script.starts_with(PATH_PRELUDE), "{what}: {script}");
@@ -500,6 +505,72 @@ fn what_a_session_has_kept_comes_back_as_text() {
         .arg(gone.replace("-L tethra ", &format!("-L {LAB_LABEL} ")));
     let (_, stdout, _) = lab.printed(&mut shell, WAIT);
     assert_eq!(parse_kept(&stdout), None);
+}
+
+/// Clear is for good: nothing of before is on the screen or above it. What is
+/// typed stays at its prompt, and the shell and its programs go on from there.
+#[test]
+fn a_cleared_session_keeps_the_line_of_its_cursor_and_nothing_else() {
+    let Some(lab) = Lab::start() else { return };
+    let all = || {
+        let kept = lab.tmux(&["capture-pane", "-p", "-S", "-", "-t", "=tethra-lab0:"]);
+        kept.trim_end().to_owned()
+    };
+    let becomes = |what: &str, wanted: &dyn Fn(&str) -> bool| {
+        let by = Instant::now() + WAIT;
+        while !wanted(&all()) {
+            assert!(Instant::now() < by, "{what}: {}", all());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let clear = |login: &Path, keep: u32| {
+        let script = mux_clear_script(SHORT, keep).expect("a plain name");
+        parse_mux_clear(&run(&lab, login, &script))
+    };
+    for shell in ["bash", "zsh"].into_iter().filter_map(installed) {
+        for login in login_shells() {
+            lab.session(SHORT, &shell, &lab.home());
+            lab.type_text(SHORT, "for i in $(seq 1 60); do echo secret $i; done");
+            lab.press(SHORT, "Enter");
+            becomes("printed", &|kept| kept.ends_with("secret 60\nlab>"));
+            lab.type_text(SHORT, "echo typed before");
+            becomes("typed", &|kept| kept.ends_with("lab> echo typed before"));
+            assert_eq!(clear(&login, 0), Some(true), "{}", login.display());
+            becomes("cleared", &|kept| kept == "lab> echo typed before");
+            lab.press(SHORT, "Enter");
+            let next = "lab> echo typed before\ntyped before\nlab>";
+            becomes("the next command", &|kept| kept == next);
+
+            // The two rows above the cursor's are of its prompt.
+            assert_eq!(clear(&login, 2), Some(true));
+            assert_eq!(all(), next, "there is nothing above them");
+            assert_eq!(clear(&login, 1), Some(true));
+            becomes("cleared down to the row above", &|kept| {
+                kept == "typed before\nlab>"
+            });
+
+            // A program that has printed some lines, and one with the other screen.
+            lab.type_text(SHORT, "cat");
+            lab.press(SHORT, "Enter");
+            lab.type_text(SHORT, "one");
+            lab.press(SHORT, "Enter");
+            becomes("cat", &|kept| kept.ends_with("one\none"));
+            assert_eq!(clear(&login, 0), Some(true));
+            becomes("cleared below cat", &str::is_empty);
+            lab.type_text(SHORT, "two");
+            lab.press(SHORT, "Enter");
+            becomes("cat goes on", &|kept| kept == "two\ntwo");
+            lab.press(SHORT, "C-c");
+            lab.type_text(SHORT, r"printf '\033[?1049h\033[Hits own screen'; sleep 60");
+            lab.press(SHORT, "Enter");
+            becomes("the other screen", &|kept| kept.ends_with("its own screen"));
+            assert_eq!(clear(&login, 0), Some(false));
+            assert_eq!(all(), "its own screen");
+            lab.tmux(&["kill-session", "-t", "=tethra-lab0"]);
+        }
+    }
+    // No such session: nothing is said, and nothing written anywhere.
+    assert_eq!(clear(Path::new("/bin/sh"), 0), None);
 }
 
 #[test]

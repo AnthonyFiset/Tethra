@@ -4070,12 +4070,13 @@ export function endWithSession(sessionId: string, terminal: Terminal): void {
  * ED3 (`CSI 3 J`) destroyed the scrollback on purpose — the project launch
  * wipe, or a user `clear`. Every finished block's rows are gone with it, so
  * drop them instead of keeping headerless ghosts. The live cycle is kept —
- * its prompt is re-marked by the next mark.
+ * its prompt is re-marked by the next mark. `behind`: a program has the screen
+ * and gives it back as it was.
  */
-export function forgetFinishedBlocks(sessionId: string): void {
+export function forgetFinishedBlocks(sessionId: string, behind = false): void {
   const tracker = trackers.get(sessionId);
   // Nothing of what a program has drawn over is there any more.
-  forgetScreen(sessionId);
+  if (!behind) forgetScreen(sessionId);
   if (!tracker || (tracker.blocks.length === 0 && !tracker.newest)) return;
   for (const block of tracker.blocks) disposeBlock(block);
   tracker.blocks = [];

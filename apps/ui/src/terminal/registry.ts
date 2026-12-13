@@ -85,6 +85,7 @@ import {
   shownCwd,
 } from "./sessionPlace";
 import { endLostCommand } from "./lostMarks";
+import { clearInMux } from "./muxClear";
 import { installMissingRows, rowsMissing, type Filler } from "./missingRows";
 import { pushNotice } from "./notices";
 import { createOutputFlow, type OutputFlow } from "./outputFlow";
@@ -1273,12 +1274,7 @@ export function clearTerminalViewport(sessionId: string): void {
     clearNativeMetalSession(sessionId);
     return;
   }
-  const record = terminals.get(sessionId);
-  if (!record) return;
-  record.flow.after(() => {
-    record.terminal.clear();
-    scheduleBlockOverlaySync(sessionId);
-  });
+  terminals.get(sessionId)?.flow.after(() => clearTerminal(sessionId));
 }
 
 export function focusTerminal(sessionId: string): void {
@@ -1328,10 +1324,25 @@ export function clearTerminal(sessionId: string): void {
     clearNativeMetalSession(sessionId);
     return;
   }
-  const terminal = getTerminalInstance(sessionId);
-  terminal?.clear();
+  const record = terminals.get(sessionId);
+  if (!record) return;
+  const { terminal, flow, filler } = record;
+  const onCleared = (): void => scheduleBlockOverlaySync(sessionId);
+  const mux = filler.mux();
+  if (mux === null) {
+    terminal.clear();
+    onCleared();
+  } else {
+    const isThere = (): boolean => terminals.get(sessionId) === record;
+    void clearInMux({ sessionId, terminal, flow, mux, isThere, onCleared }).then((cleared) => {
+      // Nobody answers at the host. What is here goes all the same.
+      if (cleared || !isThere()) return;
+      terminal.clear();
+      onCleared();
+    });
+  }
   // Its rows are gone, and xterm would leave the mark of it on empty ones.
-  terminal?.clearSelection();
+  terminal.clearSelection();
 }
 
 export function resetTerminal(sessionId: string): void {

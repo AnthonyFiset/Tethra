@@ -143,6 +143,7 @@ const CLEARED_MAX = 50;
 export interface Filler {
   /** Says in which session of tmux the terminal is; null: in none. */
   setMux(name: string | null): void;
+  mux(): string | null;
   write(output: Uint8Array, received: number, onParsed?: () => void): void;
   cut(): void;
   /** Whether another width has to wait a moment: lines that are broken at other
@@ -715,6 +716,7 @@ export function installMissingRows(host: FillHost): Filler {
       mux = takesRows(terminal) ? name : null;
       runs = createScrollRuns();
     },
+    mux: () => mux,
     write(output, received, onParsed) {
       if (mux === null) {
         flow.write(output, received, onParsed);
