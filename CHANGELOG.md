@@ -46,6 +46,8 @@
 - **Re-run cannot run several lines by itself:** in a shell that does not tell a paste from typing, such as the Mac's own bash, each line of the command ran as it arrived. The app now shows every line and asks first.
 - **Copy output takes all of it:** it stopped at the last 20,000 rows and did not say so. It also works while the command runs, and the app says how many lines it copied and whether older ones had already left the scrollback.
 - **Fast output in persistent and project tabs has no holes:** tmux passed on only part of it, so `cat` of 1,000 short lines left about 530 in the scrollback and in "Copy output". The missing rows are put back in a moment later, where it is certain that they stood there; elsewhere the app says that rows are missing.
+- **A pager leaves nothing behind in a persistent tab:** the pages that `less`, `man` or vim went through stayed in the scrollback, in the place of the rows that were on the screen before, and the commands there lost their headers. Once the program has given the screen back, those rows are there again. The wheel turns the pages of every such program, also of one that another command has started.
+- **An editor has the whole window, whatever opened it:** in a persistent tab the prompt box stayed below the editor that `git commit` or `crontab -e` had opened. It makes way now, as it does for an editor started by its name.
 - **A command ends after a flood of output:** where tmux threw output away because the app could not keep up, the command behind it could seem to run for ever.
 - **"Share block" is called "Copy block":** it goes to the clipboard and nowhere else.
 - **Commands keep their status and buttons while `ssh` or `mosh` runs:** the ones before it lost them for as long as it did.

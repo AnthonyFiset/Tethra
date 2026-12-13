@@ -423,7 +423,7 @@ def kept_rows(tmux):
     (kept_rows_script in crates/core/src/ssh/kept_history.rs)."""
     answer = subprocess.run(
         [tmux["real"], "-u", "-L", tmux["socket"]]
-        + ["display-message", "-p", "#{history_size} #{pane_width} #{pane_height}", ";"]
+        + ["display-message", "-p", "#{history_size} #{pane_width} #{pane_height} #{alternate_on}", ";"]
         + ["capture-pane", "-p", "-e", "-J", "-S", "-"],
         env=tmux_env(tmux),
         capture_output=True,
@@ -432,9 +432,10 @@ def kept_rows(tmux):
     if answer.returncode != 0:
         raise CaptureError("tmux does not say what it has kept: %s" % answer.stderr.decode("utf-8", "replace").strip())
     facts, _, text = answer.stdout.partition(b"\n")
-    history, cols, rows = (int(fact) for fact in facts.split())
+    history, cols, rows, other = (int(fact) for fact in facts.split())
     text = b"\r\n".join(text.split(b"\n")[:-1])
-    return {"cols": cols, "rows": rows, "history": history, "text": base64.b64encode(text).decode("ascii")}
+    told = {"cols": cols, "rows": rows, "history": history, "text": base64.b64encode(text).decode("ascii")}
+    return {**told, "fullScreen": True} if other else told
 
 
 def set_size(fd, size):

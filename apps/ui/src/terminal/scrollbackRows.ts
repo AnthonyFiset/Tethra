@@ -74,6 +74,43 @@ export interface RowsToPut {
   over?: boolean;
 }
 
+/**
+ * Takes rows `from` up to `to` out of the scrollback; none of them is on the
+ * screen. The rows in view stay, if they are no others than those, and a
+ * selection stays on its text or goes. Returns where a row of before is now;
+ * for one that went, that is the row which is in its place.
+ */
+export function takeRowsOut(terminal: Terminal, from: number, to: number): (row: number) => number {
+  const core = coreOf(terminal);
+  const buffer = bufferOf(terminal);
+  const count = to - from;
+  if (!core || !buffer || count <= 0) return (row) => row;
+  const now = (row: number): number => (row < from ? row : Math.max(from, row - count));
+  const atBottom = buffer.ydisp >= buffer.ybase;
+  const selection = core._selectionService?._model;
+  const ends = [selection?.selectionStart, selection?.selectionEnd].filter((end) => end !== undefined);
+  const last = terminal.getSelectionPosition()?.end.y ?? -1;
+  if (ends.some((end) => end[1] < to) && Math.max(last, ...ends.map((end) => end[1])) >= from) {
+    terminal.clearSelection();
+  } else if (selection?.isSelectAllActive === true) terminal.clearSelection();
+  else for (const end of ends) end[1] = now(end[1]);
+  buffer.lines.splice(from, count);
+  buffer.ybase -= count;
+  buffer.ydisp = atBottom ? buffer.ybase : Math.min(now(buffer.ydisp), buffer.ybase);
+  moved(terminal, core, buffer);
+  return now;
+}
+
+/** Tells xterm that its rows are others now. */
+function moved(terminal: Terminal, core: Core, buffer: NormalBuffer): void {
+  // New output brings the end into view again, unless the user went up.
+  if (core._bufferService && buffer.ydisp >= buffer.ybase) core._bufferService.isUserScrolling = false;
+  core._bufferService?._onScroll?.fire(buffer.ydisp);
+  // Find keeps the text of rows until the cursor moves.
+  core._onCursorMove?.fire();
+  terminal.refresh(0, terminal.rows - 1);
+}
+
 /** As many at once as a call takes arguments. */
 const AT_ONCE = 1000;
 
@@ -146,9 +183,6 @@ export function putRows(
 
   buffer.ybase = Math.max(0, lines.length - terminal.rows);
   buffer.ydisp = atBottom ? buffer.ybase : Math.max(0, Math.min(now(inView), buffer.ybase));
-  core._bufferService?._onScroll?.fire(buffer.ydisp);
-  // Find keeps the text of rows until the cursor moves.
-  core._onCursorMove?.fire();
-  terminal.refresh(0, terminal.rows - 1);
+  moved(terminal, core, buffer);
   return now;
 }

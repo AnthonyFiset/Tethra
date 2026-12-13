@@ -448,6 +448,46 @@ describe("each check fails on what it exists to catch", () => {
     failsWith(["screen-text"], /asks nothing of the screen/, wants([{ snap: "end" }]));
   });
 
+  test("screen-text: rows of the whole terminal, also above the screen", () => {
+    const wants = (item: Loose, all?: string[]) => (r: Loose, s: Loose) => {
+      s.expect.screen = [{ snap: "end", ...item }];
+      r.snaps[1].all = all;
+    };
+    const rows = ["% seq 3", "row 1", "row 2", "row 3", "% ls", "file"];
+    assert.equal(verdictAfter(["screen-text"], wants({ nowhere: "page" }, rows)).verdict, "PASS");
+    failsWith(["screen-text"], /end: 3 rows of the whole terminal hold "row": "row 1"/, wants({ nowhere: "row" }, rows));
+    failsWith(["screen-text"], /end: nothing is known of the rows above the screen/, wants({ nowhere: "page" }));
+    assert.equal(verdictAfter(["screen-text"], wants({ counts: [1, 3, "row #"] }, rows)).verdict, "PASS");
+    failsWith(["screen-text"], /end: "% ls" stands where "row 4" has to/, wants({ counts: [1, 4, "row #"] }, rows));
+    failsWith(["screen-text"], /end: the row "row 2" is not there once/, wants({ counts: [1, 3, "row #"] }, [...rows, "row 2"]));
+    failsWith(["screen-text"], /"counts" must be \[first number, last number, a row with # for the number\]/, wants({ counts: [1, 3, "row"] }, rows));
+  });
+
+  test("screen-text: the finished commands, each with the rows from its own down to the end of its output", () => {
+    const rows = ["% seq 2", "row 1", "row 2", "% true", "% ls", "file", "% "];
+    const blocks = () => [
+      { kind: "ok", commandText: "seq 2", promptLine: 0, endLine: 2 },
+      { kind: "ok", commandText: "true", promptLine: 3, endLine: 3 },
+      { kind: "ok", commandText: "gone", promptLine: -100000, endLine: -100000 },
+      { kind: "failed", commandText: "ls", promptLine: 4, endLine: 5 },
+      { kind: "active", commandText: "", promptLine: 6, endLine: 6 },
+    ];
+    const wants = (commands: unknown, change?: (all: Loose[]) => void) => (r: Loose, s: Loose) => {
+      s.expect.screen = [{ snap: "end", commands }];
+      r.snaps[1].all = rows;
+      r.snaps[1].state.blocks = blocks();
+      change?.(r.snaps[1].state.blocks);
+    };
+    const right = [["seq 2", "row 2"], ["true", null], ["ls", "file"]];
+    assert.equal(verdictAfter(["screen-text"], wants(right)).verdict, "PASS");
+    failsWith(["screen-text"], /the commands are .*\["ls",null\]/, wants(right, (all) => (all[3].endLine = 4)));
+    failsWith(["screen-text"], /\["true","it stands on \\"row 2\\""\]/, wants(right, (all) => (all[1].promptLine = 2)));
+    failsWith(["screen-text"], /the commands are .* expected \[\["ls","file"\]\]/, wants([["ls", "file"]]));
+    for (const wrong of ["ls", [["ls"]], [["", null]], [["ls", 1]]]) {
+      failsWith(["screen-text"], /"commands" must list \[command, the last row of its output or null\]/, wants(wrong));
+    }
+  });
+
   test("screen-text: the headers of a look are the commands it names, on their rows, and no others", () => {
     const wants =
       (headers: unknown, change?: (header: Loose) => void) =>

@@ -10,11 +10,14 @@
  * further. A turn the other way starts anew.
  *
  * Everywhere else xterm goes on as before: programs that take the mouse get
- * their reports, and where there is scrollback the wheel scrolls it.
+ * their reports, and where there is scrollback the wheel scrolls it. In a tab
+ * that runs in tmux xterm does not see that a program has the other screen
+ * (takenScreen.ts), and there is scrollback above it.
  */
 
 import type { FeatureContext } from "./features";
 import { pixels } from "./sizeReports";
+import { hasOtherScreen } from "./takenScreen";
 
 const ESC = "\u001b";
 const LINES = 1;
@@ -47,13 +50,14 @@ export function createWheel(): Wheel {
   };
 }
 
-export function installWheel({ terminal, onDispose }: FeatureContext): void {
+export function installWheel({ sessionId, terminal, onDispose }: FeatureContext): void {
   const wheel = createWheel();
   onDispose(terminal.buffer.onBufferChange(() => wheel.reset()));
   terminal.attachCustomWheelEventHandler((event) => {
     const { mouseTrackingMode, applicationCursorKeysMode } = terminal.modes;
     const takesTheMouse = mouseTrackingMode !== "none" && mouseTrackingMode !== "x10";
-    if (takesTheMouse || terminal.buffer.active.type === "normal") return true;
+    const scrolls = terminal.buffer.active.type === "normal" && !hasOtherScreen(sessionId);
+    if (takesTheMouse || scrolls) return true;
     const height = pixels(terminal)?.cell.height;
     // With Shift the wheel goes sideways.
     if (!height || event.shiftKey || event.deltaY === 0) return true;

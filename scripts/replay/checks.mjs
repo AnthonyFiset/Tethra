@@ -626,14 +626,14 @@ function audit(report, kinds) {
  * look it is about and what must be, or must not be, on the screen there.
  */
 export function screenItemProblem(item) {
-  const strange = Object.keys(item ?? {}).filter((field) => !["snap", "row", "text", "includes", "excludes", "headers", "counts"].includes(field));
+  const strange = Object.keys(item ?? {}).filter((field) => !["snap", "row", "text", "includes", "excludes", "nowhere", "headers", "counts", "commands"].includes(field));
   if (strange.length > 0) return `${text(item)}: unknown field ${strange.map(text).join(", ")}`;
   if (typeof item?.snap !== "string") return `${text(item)}: "snap" must name a look`;
   if ("row" in item !== "text" in item) return `${text(item)}: "row" and "text" belong together`;
   if ("row" in item && !(Number.isInteger(item.row) && typeof item.text === "string")) {
     return `${text(item)}: "row" must be a whole number and "text" a string`;
   }
-  for (const field of ["includes", "excludes"]) {
+  for (const field of ["includes", "excludes", "nowhere"]) {
     if (field in item && !(typeof item[field] === "string" && item[field] !== "")) return `${text(item)}: "${field}" must be a text`;
   }
   const header = ([first, last, label]) => Number.isInteger(first) && Number.isInteger(last) && typeof label === "string" && label !== "";
@@ -646,7 +646,11 @@ export function screenItemProblem(item) {
       return `${text(item)}: "counts" must be [first number, last number, a row with # for the number]`;
     }
   }
-  if (!["row", "includes", "excludes", "headers", "counts"].some((field) => field in item)) return `${text(item)}: asks nothing of the screen`;
+  const command = ([label, last]) => typeof label === "string" && label !== "" && (last === null || typeof last === "string");
+  if ("commands" in item && !(Array.isArray(item.commands) && item.commands.every((one) => Array.isArray(one) && one.length === 2 && command(one)))) {
+    return `${text(item)}: "commands" must list [command, the last row of its output or null]`;
+  }
+  if (!["row", "includes", "excludes", "nowhere", "headers", "counts", "commands"].some((field) => field in item)) return `${text(item)}: asks nothing of the screen`;
   return null;
 }
 
@@ -676,6 +680,18 @@ function screenText(scenario, report) {
       const found = text(drawn.map((header) => [...header.rows, header.label]));
       if (found !== text(item.headers)) reasons.push(`${look.label}: the headers are ${found}, expected ${text(item.headers)}`);
     }
+    if ("commands" in item) {
+      // In the whole terminal: those that have rows, from the one that says the
+      // command down to where its output ends.
+      const rows = look.all ?? [];
+      const found = look.state.blocks
+        .filter((block) => block.kind !== "active" && block.promptLine >= 0 && !block.startGone)
+        .map(({ commandText, promptLine, endLine }) => {
+          if (!(rows[promptLine] ?? "").endsWith(commandText)) return [commandText, `it stands on ${text(rows[promptLine])}`];
+          return [commandText, endLine > promptLine ? (rows[endLine] ?? "").trimEnd() : null];
+        });
+      if (text(found) !== text(item.commands)) reasons.push(`${look.label}: the commands are ${text(found)}, expected ${text(item.commands)}`);
+    }
     if ("counts" in item) {
       // In the whole terminal: each of them once, one directly below the other.
       const [first, last, line] = item.counts;
@@ -692,6 +708,11 @@ function screenText(scenario, report) {
     if ("excludes" in item) {
       const row = screen.findIndex((candidate) => candidate.includes(item.excludes));
       if (row >= 0) reasons.push(`${look.label}: row ${row} holds ${text(item.excludes)}: ${text(screen[row])}`);
+    }
+    if ("nowhere" in item) {
+      const holds = (look.all ?? []).filter((candidate) => candidate.includes(item.nowhere));
+      if (holds.length > 0) reasons.push(`${look.label}: ${holds.length} rows of the whole terminal hold ${text(item.nowhere)}: ${text(holds[0])}`);
+      else if (!look.all) reasons.push(`${look.label}: nothing is known of the rows above the screen`);
     }
   }
   if (wanted.length === 0) reasons.push('the scenario names no "expect.screen" rows');

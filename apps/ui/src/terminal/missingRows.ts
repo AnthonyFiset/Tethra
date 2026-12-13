@@ -10,8 +10,14 @@
  * So the places where rows can be missing are noted while the output is parsed
  * (pure/scrollRuns.ts). Once the output is calm, tmux is asked for the rows it
  * has kept, one question for all the places. Where it is certain which rows
- * belong there (pure/missingRows.ts), they are put in. Nothing is ever taken
- * out or moved around, and where a place stays open, copying says so.
+ * belong there (pure/missingRows.ts), they are put in. Where a place stays
+ * open, copying says so.
+ *
+ * The other way round, a pager or an editor leaves rows behind that tmux has
+ * never had among its own. Whether a program has the other screen is asked here
+ * as well (takenScreen.ts), and once it has given it back, what it has drawn
+ * goes for the rows that tmux has in that place (pure/givenBack.ts). Nothing
+ * else is ever taken out or moved around.
  *
  * Terminals without tmux have nothing to do with any of this.
  */
@@ -20,11 +26,13 @@ import { Terminal, type IBuffer, type IMarker } from "@xterm/xterm";
 
 import type { KeptRowsDto } from "../lib/generated/KeptRowsDto";
 import { muxKeptRows } from "../lib/ipc";
-import { keepBlocksOver, rowsOfBlocks, rowsOfCommands } from "./blocks";
+import { keepBlocksOver, putBlocksBack, rowsOfBlocks, rowsOfCommands } from "./blocks";
 import type { OutputFlow } from "./outputFlow";
+import { planGivenBack } from "./pure/givenBack";
 import { planFill, type Gap, type Kept, type Plan } from "./pure/missingRows";
 import { createScrollRuns, rowsPassedOver, type ScrollRuns, type Stop } from "./pure/scrollRuns";
-import { marginsOf, putRows, takesRows } from "./scrollbackRows";
+import { marginsOf, putRows, takeRowsOut, takesRows } from "./scrollbackRows";
+import { forgetScreen, isGivenBack, screenTaken, type TakenScreen } from "./takenScreen";
 import { lendWidths } from "./unicode";
 
 /** The output is calm after this long without any. */
@@ -53,6 +61,11 @@ export const ROWS_MAX = 100_000;
  * with so many texts among them. */
 const ABOVE = 40;
 const ABOVE_TEXTS = 4;
+/** The host is asked so soon after tmux has drawn the screen which one a program
+ * has, and no output has to stop for it. While it goes on like that the pauses
+ * get twice as long each time, so many times. */
+const LOOK_MS = 100;
+const LOOKS_MAX = 5;
 /** How long another width waits for them, and how long after that none does. */
 const WIDTH_MS = 400;
 const WIDTH_PAUSE_MS = 2000;
@@ -74,6 +87,8 @@ export interface FillHost {
   onThrownAway?(isCalm: () => boolean): void;
   /** No program had the other screen of tmux when the host was asked at `at`. */
   onNoOtherScreen?(at: number): void;
+  /** The host has said whether the program that runs has it. */
+  onScreenTold?(): void;
   /** The backend, which a test replaces. */
   ask?: typeof muxKeptRows;
 }
@@ -131,8 +146,8 @@ export interface Filler {
   write(output: Uint8Array, received: number, onParsed?: () => void): void;
   cut(): void;
   /** Whether another width has to wait a moment: lines that are broken at other
-   * places are not found again next to a place where rows are missing. `then`
-   * is called when it need not any more. */
+   * places are not found again next to a place where rows are missing, or where
+   * some have to go. `then` is called when it need not any more. */
   holdsWidth(then: () => void): boolean;
   settled(limit: number): Promise<void>;
   missingIn(from: number, to: number): boolean;
@@ -163,6 +178,10 @@ export function installMissingRows(host: FillHost): Filler {
   let busy = 0;
   let again = 0;
   let againIn = AGAIN_MS;
+  let lookTimer: ReturnType<typeof setTimeout> | undefined;
+  let lookNotBefore = 0;
+  /** For this command the host was asked so many times which screen it has. */
+  let looks: { by: TakenScreen["by"]; times: number } | null = null;
   let lastOutput = 0;
   /** Output since it was calm. tmux throws some away where much of it waits
    * for its client, and draws the whole screen after that. */
@@ -188,6 +207,12 @@ export function installMissingRows(host: FillHost): Filler {
   const normalNow = (): IBuffer => terminal.buffer.normal;
   const isOpen = (place: Place): boolean => place.state === "open";
   const hasOpen = (): boolean => places.some(isOpen);
+  /** A program has given the screen back, and what it has drawn is there. */
+  const leftBehind = (): TakenScreen | null => {
+    const screen = screenTaken(sessionId);
+    return screen && (screen.has || screen.named) && isGivenBack(screen) ? screen : null;
+  };
+  const hasWork = (): boolean => hasOpen() || leftBehind() !== null;
   /** Nobody has to wait any longer. */
   const release = (): void => {
     const due = waiting;
@@ -239,7 +264,11 @@ export function installMissingRows(host: FillHost): Filler {
   /** The answer, or that there is none, was of no use. */
   const inVain = (): false => {
     if (lastOutput >= askedAt) busy += 1;
-    else for (const place of places.filter(isOpen)) place.tries += 1;
+    else {
+      for (const place of places.filter(isOpen)) place.tries += 1;
+      const screen = leftBehind();
+      if (screen && ++screen.tries >= TRIES) forgetScreen(sessionId);
+    }
     return false;
   };
   /** Those that were given up although the host has never told: it did not
@@ -354,8 +383,24 @@ export function installMissingRows(host: FillHost): Filler {
   const schedule = (wait = CALM_MS): void => {
     clearTimeout(timer);
     timer = undefined;
-    if (disposed || mux === null || !hasOpen()) return;
+    if (disposed || mux === null || !hasWork()) return;
     timer = setTimeout(() => void question(), Math.max(wait, notBefore - Date.now()));
+  };
+  /** tmux has drawn the screen while a command runs, and it is not known yet
+   * whether for a program that has taken it. */
+  const isUnsure = (): boolean => {
+    const screen = screenTaken(sessionId);
+    return screen !== null && screen.unsure && !isGivenBack(screen);
+  };
+  const look = (): void => {
+    if (lookTimer !== undefined || disposed || mux === null || !isUnsure()) return;
+    lookTimer = setTimeout(
+      () => {
+        lookTimer = undefined;
+        void whoseScreen();
+      },
+      Math.max(LOOK_MS, lookNotBefore - Date.now()),
+    );
   };
 
   /** So many rows are asked for at the most. */
@@ -433,6 +478,59 @@ export function installMissingRows(host: FillHost): Filler {
     return { row: known.row.isDisposed ? 0 : known.row.line + 1, place };
   };
 
+  const remember = (answer: KeptRowsDto, keptRows: readonly string[]): void => {
+    forget();
+    const { baseY } = normalNow();
+    if (baseY === 0) return;
+    const above = keptRows.slice(Math.max(0, answer.above - ABOVE), answer.above);
+    known = { row: markRow(baseY - 1), history: answer.history, above };
+  };
+
+  /** What a program has drawn goes, and what tmux has in that place comes
+   * there. "done": so it is now. */
+  const putBack = (
+    screen: TakenScreen,
+    answer: KeptRowsDto,
+    kept: Terminal,
+    keptRows: readonly string[],
+  ): "done" | "moved" | "more" | "unsure" => {
+    const normal = normalNow();
+    const lost = screen.above?.isDisposed ?? false;
+    const first = screen.above && !lost ? screen.above.line + 1 : 0;
+    const counted = screen.history !== null && screen.cols === terminal.cols;
+    // With a line of the app's own among them they are not all from tmux.
+    const isCut = places.some((place) => place.cut && place.to.line > first);
+    const plan = isCut
+      ? "unsure"
+      : planGivenBack(
+          {
+            rows: { length: normal.length, at: (row) => normal.getLine(row)?.translateToString(true) },
+            first,
+            lost,
+            screen: terminal.rows,
+            place: counted ? screen.history! - screen.moved : null,
+            exact: screen.exact,
+          },
+          { rows: keptRows, more: answer.history - answer.above, whole: answer.whole },
+        );
+    if (typeof plan === "string") return plan;
+    const { from, to, put, above } = plan;
+    // Below the first row all is as tmux has it.
+    const right = Math.min(first, from);
+    drop(new Set(places.filter((place) => place.to.line >= right)));
+    for (const { above } of cleared) if (above.line >= right) above.dispose();
+    cleared = cleared.filter(({ above }) => !above.isDisposed);
+    if (from < to || put.from < put.to) {
+      const start = above === null || screen.cols !== terminal.cols ? null : above - screen.moved;
+      putBlocksBack(sessionId, from, start, () => {
+        takeRowsOut(terminal, from, to);
+        putRows(terminal, kept, [{ gap: { from, to: from }, from: put.from, to: put.to }]);
+      });
+      host.onFilled();
+    }
+    return "done";
+  };
+
   /** Puts in what is certain. Returns whether more rows could tell more. */
   const settle = (answer: KeptRowsDto, kept: Terminal, rows: number): boolean => {
     tidy();
@@ -444,6 +542,19 @@ export function installMissingRows(host: FillHost): Filler {
     if (count !== answer.above + answer.rows) return inVain();
     const keptRows: string[] = [];
     for (let row = 0; row < count; row++) keptRows.push(all.getLine(row)?.translateToString(true) ?? "");
+
+    const screen = leftBehind();
+    if (screen) {
+      const told = putBack(screen, answer, kept, keptRows);
+      if (told === "moved") return inVain();
+      if (told === "more" && rows < limitNow()) return true;
+      forgetScreen(sessionId);
+      tidy();
+    }
+    if (!hasOpen()) {
+      if (screen) remember(answer, keptRows);
+      return false;
+    }
 
     // tmux has told its rows before, and those are further up than it did now.
     // With them the place of every later row is known.
@@ -476,12 +587,7 @@ export function installMissingRows(host: FillHost): Filler {
       keepBlocksOver(sessionId, () => putRows(terminal, kept, puts));
     }
     drop(new Set(plan.closed.map((gap) => before[gap])));
-    forget();
-    const { baseY } = normalNow();
-    if (baseY > 0) {
-      const above = keptRows.slice(Math.max(0, answer.above - ABOVE), answer.above);
-      known = { row: markRow(baseY - 1), history: answer.history, above };
-    }
+    remember(answer, keptRows);
     tidy();
     busy = 0;
     againIn = AGAIN_MS;
@@ -495,9 +601,42 @@ export function installMissingRows(host: FillHost): Filler {
   const behind = <T>(then: () => T): Promise<T | undefined> =>
     new Promise((resolve) => flow.after(() => resolve(disposed ? undefined : then())));
 
+  /** Asks for so many rows above the screen, and whether a program has the
+   * other one. null: there is no answer. */
+  const askHost = async (name: string, rows: number): Promise<KeptRowsDto | null> => {
+    const screen = screenTaken(sessionId);
+    if (screen) screen.unsure = false;
+    const answer = await ask(sessionId, name, rows).catch(() => null);
+    if (disposed || !answer || !screen || screen !== screenTaken(sessionId)) return answer;
+    if (answer.fullScreen) {
+      screen.has = true;
+      screen.back = false;
+      if (answer.cols === screen.cols) screen.history ??= answer.history;
+    } else if (screen.has) screen.back = true;
+    // Nothing is known of what tmux has drawn since.
+    else if (!screen.unsure && !isGivenBack(screen)) forgetScreen(sessionId);
+    host.onScreenTold?.();
+    return answer;
+  };
+
+  const whoseScreen = async (): Promise<void> => {
+    const screen = screenTaken(sessionId);
+    if (disposed || asking || mux === null || !screen || !isUnsure()) return;
+    if (looks?.by !== screen.by) looks = { by: screen.by, times: 0 };
+    asking = true;
+    const begun = Date.now();
+    await askHost(mux, 1);
+    asking = false;
+    const pause = Math.max(PAUSE_MS, 10 * (Date.now() - begun));
+    lookNotBefore = Date.now() + pause * 2 ** Math.min(looks.times, LOOKS_MAX);
+    looks.times += 1;
+    schedule(Math.max(0, CALM_MS - (Date.now() - lastOutput)));
+    look();
+  };
+
   /** Asks for so many rows above the screen. Returns whether more could help. */
   const fetch = async (name: string, rows: number): Promise<boolean> => {
-    const answer = await ask(sessionId, name, rows).catch(() => null);
+    const answer = await askHost(name, rows);
     if (disposed) return false;
     covered = answer?.fullScreen ?? false;
     if (covered) for (const place of places) place.covered = true;
@@ -528,15 +667,16 @@ export function installMissingRows(host: FillHost): Filler {
     clearTimeout(timer);
     timer = undefined;
     tidy();
-    if (disposed || asking || mux === null || !hasOpen()) return;
+    if (disposed || asking || mux === null || !hasWork()) return;
     if (terminal.buffer.active.type !== "normal" || host.hasScreen()) return;
     asking = true;
     const begun = (askedAt = Date.now());
     const name = mux;
     const limit = limitNow();
     const first = places.find(isOpen);
-    const since = normalNow().length - (first ? firstOf(first) : 0);
-    const rows = Math.min(limit, Math.max(ROWS_MIN, since * TIMES));
+    const since = first ? normalNow().length - firstOf(first) : 0;
+    // With nothing left of what was before, all that there is room for.
+    const rows = leftBehind()?.above?.isDisposed ? limit : Math.min(limit, Math.max(ROWS_MIN, since * TIMES));
     try {
       let more = await fetch(name, rows);
       if (more && rows < limit) more = await fetch(name, limit);
@@ -564,8 +704,9 @@ export function installMissingRows(host: FillHost): Filler {
     // Where the connection was lost the line of the app says what is missing.
     if (given.some((place) => !place.covered && !place.cut && !place.told)) host.onMissing();
     for (const place of given) place.told = true;
-    if (!hasOpen()) release();
+    if (!hasWork()) release();
     else if (!covered) schedule(Math.max(0, CALM_MS - (Date.now() - lastOutput)));
+    look();
   };
 
   const filler: Filler = {
@@ -600,7 +741,8 @@ export function installMissingRows(host: FillHost): Filler {
       flow.write(output.subarray(done), received, () => {
         onParsed?.();
         takeUpAgain();
-        if (hasOpen()) schedule();
+        if (hasWork()) schedule();
+        look();
       });
     },
     cut() {
@@ -613,8 +755,8 @@ export function installMissingRows(host: FillHost): Filler {
     holdsWidth(then) {
       tidy();
       const since = Date.now() - widthHeld;
-      if (since < WIDTH_MS && hasOpen()) return true;
-      if (mux === null || !hasOpen() || since < WIDTH_PAUSE_MS) return false;
+      if (since < WIDTH_MS && hasWork()) return true;
+      if (mux === null || !hasWork() || since < WIDTH_PAUSE_MS) return false;
       widthHeld = Date.now();
       void filler.settled(WIDTH_MS).then(() => {
         widthHeld -= WIDTH_MS;
@@ -633,7 +775,7 @@ export function installMissingRows(host: FillHost): Filler {
             clearTimeout(late);
             resolve();
           });
-          if (!hasOpen()) return release();
+          if (!hasWork()) return release();
           notBefore = 0;
           if (!asking) void question();
         });
@@ -678,6 +820,7 @@ export function installMissingRows(host: FillHost): Filler {
     dispose() {
       disposed = true;
       clearTimeout(timer);
+      clearTimeout(lookTimer);
       release();
       drop(new Set(places));
       begun?.row.dispose();

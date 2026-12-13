@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { Terminal } from "@xterm/xterm";
 
 import { createTerminal, disposeTerminal, writeTerminal } from "../registry";
+import { noteDrawnAnew, screenTaken } from "../takenScreen";
 import { createWheel } from "../wheel";
 
 const ESC = "\u001b";
@@ -73,4 +74,28 @@ test("a program that does not take the mouse gets arrows, and nobody else does",
   await print(`${ESC}[?1049l`);
   assert.equal(turn(170), true);
   assert.deepEqual(sent, []);
+
+  // In tmux, which keeps the other screen to itself, by what is known of it.
+  const by = { running: true };
+  const arrows = (): string[] => {
+    const scrolls = turn(34);
+    assert.equal(scrolls, sent.length === 0);
+    return sent.splice(0);
+  };
+  noteDrawnAnew(id, terminal, { by, named: false, forSize: false });
+  assert.deepEqual(arrows(), [], "the host has not said whose screen it is");
+  const screen = screenTaken(id)!;
+  Object.assign(screen, { unsure: false, has: true });
+  assert.deepEqual(arrows(), [`${ESC}OB`.repeat(2)]);
+  noteDrawnAnew(id, terminal, { by, named: false, forSize: false });
+  assert.deepEqual(arrows(), [], "it can have given it back");
+  Object.assign(screen, { unsure: false, back: true });
+  assert.deepEqual(arrows(), [], "it has");
+  by.running = false;
+  const less = { running: true };
+  Object.assign(screen, { has: false });
+  noteDrawnAnew(id, terminal, { by: less, named: true, forSize: false });
+  assert.deepEqual(arrows(), [`${ESC}OB`.repeat(2)], "less is known for taking it");
+  less.running = false;
+  assert.deepEqual(arrows(), [], "and it is over");
 });

@@ -2535,10 +2535,17 @@ if (typeof window !== "undefined") {
   };
   /** What tmux has kept, when it is asked for the rows it did not pass on. The
    * text is in base64. */
-  w.__tethraKeptRows = ({ text, history, ...size }: { cols: number; rows: number; history: number; text: string }) => {
+  w.__tethraKeptRows = ({
+    text,
+    history,
+    fullScreen = false,
+    ...size
+  }: Pick<KeptRowsDto, "cols" | "rows" | "history" | "text"> & { fullScreen?: boolean }) => {
     const read = new TextDecoder().decode(Uint8Array.from(atob(text), (char) => char.charCodeAt(0)));
-    mockKeptRows(() => ({ ...size, above: history, history, whole: true, fullScreen: false, text: read }));
+    mockKeptRows(() => ({ ...size, above: history, history, whole: true, fullScreen, text: read }));
   };
+  /** How often it was asked since that was said. */
+  w.__tethraKeptRowsAsked = () => keptRowsAsked.length;
   /** Points the feed hook at a session that is on no host: a local tab. */
   w.__tethraFeedInto = (sessionId: string) => {
     lastTerminalSession = sessionId;

@@ -23,8 +23,11 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import * as ipc from "@ui/lib/ipc";
+import { mockKeptRows } from "@ui/lib/ipc.mock";
 import { disposeBlockTracker, getBlockChromeSnapshot, noteSubmittedCommand, type BlockChromeEntry } from "@ui/terminal/blocks";
 import { deliverBlockEvent } from "@ui/terminal/blockEvents";
+import { rowsSettled, setSessionMux } from "@ui/terminal/missingRows";
+import { setSessionMultiplexed } from "@ui/terminal/paste";
 import { createTerminal, deliverPlace, disposeTerminal, writeTerminal } from "@ui/terminal/registry";
 
 const SCENARIO_DIR = path.join("apps", "ui", "tests", "replay", "scenarios");
@@ -39,6 +42,8 @@ interface Step {
   reattach?: boolean;
   /** How often the output of a program was printed. */
   flood?: number;
+  /** What tmux said of its rows after the step. */
+  kept?: { cols: number; rows: number; history: number; text: string; fullScreen?: true };
 }
 
 interface PlacedEvent {
@@ -48,6 +53,7 @@ interface PlacedEvent {
 
 interface Scenario {
   name: string;
+  via?: string;
   cols: number;
   rows: number;
   steps: Step[];
@@ -117,6 +123,10 @@ async function replay(t: TestContext, scenario: Scenario): Promise<Replayed> {
     ({ sessionId } = await ipc.openTerminal("host-mini", cols, rows));
     const { terminal } = createTerminal(sessionId, { onInput: () => {}, onResize: () => {} });
     terminal.resize(cols, rows);
+    if (scenario.via === "tmux") {
+      setSessionMultiplexed(sessionId, true);
+      setSessionMux(sessionId, "rig");
+    }
     return terminal;
   };
   let terminal = await open();
@@ -141,6 +151,16 @@ async function replay(t: TestContext, scenario: Scenario): Promise<Replayed> {
     if (step.out) {
       assert.equal(feed(step.out), true, "the feed hook has a session to write to");
       await settled(terminal);
+    }
+    if (step.kept) {
+      const { text, history, fullScreen = false, ...size } = step.kept;
+      const read = new TextDecoder().decode(decodeBase64(text));
+      const asked = mockKeptRows(() => ({ ...size, above: history, history, whole: true, fullScreen, text: read }));
+      await rowsSettled(sessionId);
+      // The app asks a moment later whose screen it is, once.
+      for (let waited = 0; fullScreen && asked.length === 0 && waited < 100; waited++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
     }
   }
   await settled(terminal);

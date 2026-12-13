@@ -432,9 +432,10 @@ function scenarioProblems(file, identity, fixtures) {
       readable = false;
     }
     if (step.kept) {
-      const { text, ...numbers } = step.kept;
-      if (!text || !isBase64(text) || Object.keys(numbers).sort().join() !== "cols,history,rows" || !Object.values(numbers).every(Number.isInteger)) {
-        problems.push(`step ${index}: "kept" must hold "cols", "rows", "history" and, as base64, "text"`);
+      const { text, fullScreen = true, ...numbers } = step.kept;
+      const fits = Object.keys(numbers).sort().join() === "cols,history,rows" && Object.values(numbers).every(Number.isInteger);
+      if (!text || !isBase64(text) || fullScreen !== true || !fits) {
+        problems.push(`step ${index}: "kept" must hold "cols", "rows", "history" and, as base64, "text"; "fullScreen" can only be true`);
         readable = false;
       }
     }

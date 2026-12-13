@@ -26,6 +26,7 @@ import {
 } from "../terminal/blocks";
 import { noteCut } from "../terminal/missingRows";
 import { getTerminalInstance, resetTuiState, writeTerminal } from "../terminal/registry";
+import { keepsScreen } from "../terminal/takenScreen";
 import { REATTACH_LIMIT_MS, REATTACH_QUIET_MS, seedFromPaneState } from "./reattach";
 import {
   type PaneActivity,
@@ -207,6 +208,7 @@ function activityOf(sessionId: string, is: PaneActivity): PaneActivity {
   // left on tells nothing about the rows: those are output, and output stays.
   const picture =
     is !== "prompt" ||
+    keepsScreen(sessionId) ||
     getTerminalInstance(sessionId)?.buffer.active.type === "alternate" ||
     (sessionRunsScreenCommand(sessionId) && !sessionRunsAgentCommand(sessionId));
   if (picture) return "tui";

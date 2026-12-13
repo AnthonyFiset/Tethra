@@ -25,7 +25,10 @@
 //                      the end, when a clear took the others
 //   expect.checks      the checks to judge (scripts/replay/checks.mjs)
 //   expect.screen      for the check "screen-text": {"snap": <a look's name>}
-//                      with "row" and "text", "includes" or "excludes"
+//                      with "row" and "text", "includes" or "excludes"; in
+//                      the whole terminal "nowhere", "counts" for numbered
+//                      rows that have to be there once, one below the other,
+//                      or "commands" for the finished commands that have rows
 // Written by the recording: markKey, captured (shell and tmux versions, the
 // id of the hook sources), scrub (the stamp), events, steps.
 //
@@ -198,7 +201,7 @@ const ITEM_KINDS = {
   local: [],
   enter: ["shift", "send", "kept"],
   key: ["ctrl", "alt", "shift", "send"],
-  pty: ["flood"],
+  pty: ["flood", "kept"],
   paste: ["send", "asks"],
   resize: [],
   reattach: ["asked"],
@@ -242,7 +245,8 @@ function checkItem(item) {
  *                                With "kept": true (via "tmux" only) what tmux has
  *                                kept of its rows is recorded after it, and the
  *                                page gets that for its question which rows
- *                                tmux did not pass on
+ *                                tmux did not pass on. A "pty" item can have it
+ *                                too: with a pager open tmux says so
  *   {"key": "Tab"}               one named key, with "ctrl"/"alt"/"shift"; "send" overrides
  *                                the bytes the shell receives
  *   {"local": "/clear"}          typed in the box, nothing may reach the shell

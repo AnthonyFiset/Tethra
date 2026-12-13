@@ -602,6 +602,10 @@ try {
     else if (step.out) feedShellOutput(step.out);
     await parsed(`step ${index} (${step.label})`);
     if (step.kept) await hooks.rowsSettled(sessionId);
+    // The app asks a moment later whose screen it is, once.
+    for (let waited = 0; step.kept?.fullScreen && !window.__tethraKeptRowsAsked() && waited < 2000; waited += 20) {
+      await pause(20);
+    }
 
     if ((step.key || step.paste) && typeof step.box === "string" && !record.noBox) {
       const deadline = performance.now() + boxLimit;
