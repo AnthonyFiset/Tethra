@@ -15,6 +15,7 @@ use ssh_client_core::ssh::PtyHandle;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::session_cmds::reply::describes_the_terminal;
 use crate::{LocalSessions, Sessions, redacted_error, shell_line};
 
 const NO_SESSION: &str = "terminal session not found";
@@ -41,7 +42,12 @@ pub(crate) async fn write(
         return pty.write(&data).map_err(|error| error.to_string());
     };
     drop(sessions);
-    tokio::task::spawn_blocking(move || input.write(data))
+    let answers = describes_the_terminal(&data);
+    let write = move || match answers {
+        true => input.answer(data),
+        false => input.write(data),
+    };
+    tokio::task::spawn_blocking(write)
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())

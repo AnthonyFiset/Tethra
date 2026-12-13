@@ -77,6 +77,13 @@ pub trait LocalPtyInput: Send {
     /// in it does not read.
     fn write(&self, data: Vec<u8>) -> Result<()>;
 
+    /// As `write`, for what the terminal tells a program about itself. It is
+    /// dropped while the terminal hands on whole lines only: no program can
+    /// read an answer then, and it would stand at the next prompt as typed.
+    fn answer(&self, data: Vec<u8>) -> Result<()> {
+        self.write(data)
+    }
+
     /// Does not wait for the terminal, which may still be taking what was
     /// written before.
     fn resize(&self, size: PtySize) -> Result<()>;

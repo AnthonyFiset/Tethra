@@ -15,6 +15,11 @@
  * when there are more questions than a program has, and at a prompt, where
  * nobody has asked.
  *
+ * On this computer the app also sees how the terminal is read, and drops an
+ * answer while whole lines are (platform-desktop, local_pty.rs). On a host it
+ * cannot, so a question in the output of a command that runs on is answered
+ * there, and the answer is typed when the command ends.
+ *
  * In a session whose screen the app's tmux draws, tmux is who asks. It answers
  * its programs by itself, colours with what it has heard from here.
  * - It takes the answers about colours off its input whenever they come, so

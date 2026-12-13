@@ -10,7 +10,7 @@
 //! Also here: which key a terminal's shell signs its marks with. That never
 //! leaves this process.
 
-mod reply;
+pub(crate) mod reply;
 
 use std::collections::{HashMap, HashSet};
 use std::pin::pin;
