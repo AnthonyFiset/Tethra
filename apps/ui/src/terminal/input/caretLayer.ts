@@ -23,7 +23,10 @@ export interface LayerText {
 export interface LayerParts {
   /** Everything in front of the cursor. */
   before: string;
-  /** What the cursor stands on: one character, or a blank at the end. */
+  /**
+   * What the cursor stands on: one character, or a blank at the end. Nothing
+   * in front of a line end: that has no shape, and a blank could need room.
+   */
   at: string;
   /** `at` is the beginning of the suggestion. */
   atSuggested: boolean;
@@ -41,12 +44,14 @@ function firstCharacter(text: string): string {
 /** How the text falls apart around the cursor. */
 export function layerParts({ text, caret, suggestion }: LayerText): LayerParts {
   if (caret === null) {
-    return { before: text, at: "", atSuggested: false, after: "", suggestion };
+    // Without something in it, the last row is none.
+    const open = text.endsWith("\n") && suggestion === "" ? " " : suggestion;
+    return { before: text, at: "", atSuggested: false, after: "", suggestion: open };
   }
   const before = text.slice(0, caret);
   const rest = text.slice(caret);
   if (rest !== "") {
-    const at = firstCharacter(rest);
+    const at = rest.startsWith("\n") ? "" : firstCharacter(rest);
     return { before, at, atSuggested: false, after: rest.slice(at.length), suggestion };
   }
   // At the end it stands on a blank. That goes to the next row when this one
@@ -85,9 +90,10 @@ function partsOf({ text, command, found }: LayerText): readonly Part[] {
 /** Everything the layer draws, in order. `tokens` are those of the line. */
 export function layerPieces(shown: LayerText, tokens: readonly Part[]): LayerPiece[] {
   const { before, at, atSuggested, after, suggestion } = layerParts(shown);
+  const atEnd = shown.caret !== null && at === "";
   const pieces: LayerPiece[] = [];
   const add = (kind: LayerPiece["kind"], text: string, caret = false) => {
-    if (text !== "") pieces.push({ kind, caret, text });
+    if (text !== "" || (caret && atEnd)) pieces.push({ kind, caret, text });
   };
   const caret = before.length;
   const behind = caret + at.length;
@@ -169,7 +175,7 @@ export class CaretLayer {
     const made = pieces.slice(front, pieces.length - back).map(({ kind, caret, text }) => {
       const span = page.createElement("span");
       span.dataset.kind = kind;
-      if (caret) span.className = "tin-caret";
+      if (caret) span.className = text === "" ? "tin-caret tin-caret-end" : "tin-caret";
       span.textContent = text;
       return span;
     });
