@@ -52,7 +52,7 @@ pub const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Label of the lab's tmux socket. Together with a private `TMUX_TMPDIR` it
 /// keeps every lab on a server of its own; it is never the app's `tethra`.
-const TMUX_LABEL: &str = "tethra-sh";
+pub const TMUX_LABEL: &str = "tethra-sh";
 pub const TMUX_SESSION: &str = "lab";
 
 /// Where the shells and tmux are looked for.
@@ -1348,7 +1348,7 @@ pub fn persistent_tab_script() -> String {
 }
 
 /// The same for a host whose shell integration is switched off.
-fn plain_tab_script() -> String {
+pub fn plain_tab_script() -> String {
     in_the_lab(&ssh_persistent_plain_script(TMUX_SESSION))
 }
 

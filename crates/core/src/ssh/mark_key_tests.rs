@@ -355,7 +355,9 @@ async fn a_host_is_asked_for_the_empty_row() {
         let (manager, host_id, _hosts) = server.client_and_hosts().await;
         for name in [None, Some(NAME)] {
             let size = PtySize::new(80, 24);
-            let opened = manager.open_pty_spaced(host_id, size, name, row).await;
+            let opened = manager
+                .open_pty_spaced(host_id, size, name, row, None)
+                .await;
             opened.expect("open");
         }
         let mut shells = 0;

@@ -761,6 +761,55 @@ async fn a_host_that_gives_no_answer_is_not_waited_for(shell: Shell) {
 }
 
 /// Each of these functions as a test of its own on both hosts.
+/// A tab opens in the folder it is told, in tmux and without it, and at home
+/// where there is no such folder, or none to get into. The name comes from the
+/// host, so it can be anything.
+async fn a_tab_starts_in_the_folder_it_is_given(shell: Shell) {
+    let rig = Rig::behind(shell).await;
+    // The rig's home is a folder on this Mac.
+    let work = format!("{}/folders", rig.home());
+    let names = [
+        "it's \"so\" $(touch run) `touch run` ; touch run & %s \\134 #",
+        "-two\nlines\nTETHRA_EOF_WRAP\ntouch run\nTETHRA_EOF_HOOK\n",
+        "wörk __TETHRA_MARK_KEY__",
+    ];
+    let mut cases = Vec::new();
+    for name in names {
+        let folder = format!("{work}/{name}");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        cases.push((folder.clone(), folder));
+    }
+    let closed = format!("{work}/closed");
+    std::fs::create_dir_all(&closed).expect("a folder");
+    let nobody = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&closed, nobody).expect("a folder nobody gets into");
+    for folder in [format!("{work}{}", "/folder".repeat(570)), closed] {
+        cases.push((folder, rig.home()));
+    }
+    for (number, (folder, expected)) in cases.iter().enumerate() {
+        let session = format!("folder{number}");
+        for session in [Some(session.as_str()), None] {
+            let size = Tab::size();
+            let opening = rig
+                .mgr
+                .open_pty_spaced(rig.host_id, size, session, false, Some(folder));
+            let opened = in_time(rig.patience, "open a tab", opening).await;
+            let mut tab = Tab::new(opened.unwrap_or_else(|err| panic!("open a tab: {err}")));
+            tab.first_prompt().await;
+            let line = "printf %s \"$PWD\" >\"$HOME/where\"; echo to''ld";
+            assert_eq!(tab.run(line, "told").await, Some(0));
+            let is = std::fs::read_to_string(format!("{}/where", rig.home())).expect("where");
+            assert_eq!(&is, expected, "{session:?}");
+            let text = tab.text();
+            assert!(
+                !text.contains("cd:") && !text.contains("ermission"),
+                "{text}"
+            );
+        }
+    }
+    assert!(!Path::new(&format!("{}/run", rig.home())).exists());
+}
+
 macro_rules! on_both_hosts {
     ($($test:ident),* $(,)?) => {
         mod zsh {
@@ -803,5 +852,6 @@ on_both_hosts![
     tab_command_and_files_are_on_the_same_host,
     a_transfer_goes_on_behind_what_has_arrived,
     a_folder_can_be_sent_once_more,
+    a_tab_starts_in_the_folder_it_is_given,
     a_host_that_gives_no_answer_is_not_waited_for,
 ];

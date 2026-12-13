@@ -1154,6 +1154,7 @@ async fn open_terminal(
     native_config: Option<terminal_metal::NativeTerminalConfig>,
     prompt_row: Option<bool>,
     session_id: Option<String>,
+    cwd: Option<String>,
 ) -> Result<OpenTerminalResultDto, String> {
     let mux_session = match mux_session.as_deref().map(str::trim) {
         Some(name) if !name.is_empty() => {
@@ -1192,6 +1193,7 @@ async fn open_terminal(
             PtySize::new(cols, rows),
             mux_session.as_deref(),
             prompt_row.unwrap_or(false),
+            cwd.as_deref(),
         )
         .await
         .map_err(redacted_error)?;
@@ -1239,11 +1241,8 @@ async fn open_local_terminal(
     } else {
         spec.args.retain(|a| a != "-l" && a != "--login");
     }
-    if let Some(dir) = cwd {
-        let path = std::path::PathBuf::from(dir);
-        if path.is_dir() {
-            spec.cwd = Some(path);
-        }
+    if let Some(dir) = cwd.as_deref().and_then(shell_integration::start_directory) {
+        spec.cwd = Some(dir);
     }
     let spec = shell_integration::wrap_local_shell(spec, prompt_row.unwrap_or(false));
     let secret = SessionSecret::in_environment(&spec.env);

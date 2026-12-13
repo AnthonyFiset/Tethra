@@ -26,6 +26,49 @@ pub fn with_prompt_row(command: &str, row: bool) -> String {
     command.replace(PROMPT_ROW_PLACEHOLDER, if row { "1" } else { "0" })
 }
 
+/// Where a script for a host has the directory that its shell starts in. A
+/// script that still has it starts the shell where the login put it.
+const START_DIR_PLACEHOLDER: &str = "__TETHRA_START_DIR__";
+
+/// The longest path a system takes, in bytes.
+const START_DIR_MAX: usize = 4096;
+
+/// Whether a shell on a host can be told to start in `dir`. A path that is not
+/// absolute says nothing without the shell it came from.
+pub fn is_start_dir(dir: &str) -> bool {
+    dir.starts_with('/') && dir.len() <= START_DIR_MAX && !dir.contains('\0')
+}
+
+/// `script` for a shell that starts in `dir`, or in the home directory where
+/// there is no such directory on the host, or none the user may enter.
+///
+/// A directory can be called anything, and what is told here may come from the
+/// host. So the script gets no character of the name but letters, digits and
+/// three that mean nothing to `sh`; every other byte travels as an octal
+/// escape, which `printf` reads and nothing else. It cannot end a quote or a
+/// here-document, nor pass for one of the placeholders.
+pub fn with_start_dir(script: &str, dir: Option<&str>) -> String {
+    let encoded: String = dir
+        .filter(|dir| is_start_dir(dir))
+        .unwrap_or_default()
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'.' | b'-' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("\\{byte:03o}"),
+        })
+        .collect();
+    script.replace(START_DIR_PLACEHOLDER, &encoded)
+}
+
+/// `sh` lines that go to that directory. The `x` keeps the line ends that a
+/// name ends with: `$( )` drops them.
+const GO_TO_START_DIR: &str = r#"_sd=$(printf '__TETHRA_START_DIR__x')
+[ "$_sd" = x ] || { cd "${_sd%x}" && export PWD; } 2>/dev/null || :
+unset _sd
+"#;
+
 /// Prepend common user tool paths (Homebrew, etc.) so non-login SSH sessions
 /// still find `brew` / `tmux` / CLIs the way Terminal.app does.
 const PATH_BOOTSTRAP: &str = r#"
@@ -76,7 +119,7 @@ pub fn ssh_default_wrapper_script() -> String {
         r#"export COLORTERM="${{COLORTERM:-truecolor}}"
 # Inside tmux the variable says tmux, which programs there go by.
 [ -n "${{TMUX:-}}" ] || {{ TERM_PROGRAM=Tethra; export TERM_PROGRAM; }}
-{path_bootstrap}{find_login_shell}case "${{_shell##*/}}" in
+{start_dir}{path_bootstrap}{find_login_shell}case "${{_shell##*/}}" in
   zsh)
     _td=$(mktemp -d "${{TMPDIR:-/tmp}}/tethra-si.XXXXXX") || exec "$_shell" -l -i
     # Where the system's own file moves ZDOTDIR, zsh would not read the file
@@ -115,6 +158,7 @@ pub fn ssh_default_wrapper_script() -> String {
   *) exec "$_shell" ;;
 esac
 "#,
+        start_dir = GO_TO_START_DIR,
         path_bootstrap = PATH_BOOTSTRAP.trim_start(),
         find_login_shell = FIND_LOGIN_SHELL,
         zsh_hook = without_comments(ZSH_INTEGRATION),
@@ -168,7 +212,8 @@ pub fn stage0_encode(script: &str) -> String {
 }
 
 /// [`ssh_default_wrapper_script`] as the command for a host. The places for
-/// the key and for [`with_prompt_row`] are in it.
+/// the key and for [`with_prompt_row`] are in it; its shell starts in the home
+/// directory.
 pub fn ssh_default_wrapper_command() -> String {
     stage0_encode(&ssh_default_wrapper_script())
 }
@@ -557,14 +602,14 @@ pub fn ssh_persistent_wrapper_command(mux_session: &str) -> String {
 /// without them tmux shows: a status bar, the alternate screen, Ctrl-b taken
 /// from the program in the tab.
 ///
-/// A session that exists is attached to, whatever runs in it. Without tmux
-/// on the host the tab is that shell alone.
+/// A session that exists is attached to, whatever runs in it. A new one starts
+/// where this script is. Without tmux on the host the tab is that shell alone.
 pub fn ssh_persistent_plain_script(mux_session: &str) -> String {
     // `-l` alone: a login shell on a terminal is interactive by itself, csh
     // takes no other option beside it, and `zsh -l -i` is how a shell with
     // its hooks is known on the host.
     format!(
-        r#"if command -v tmux >/dev/null 2>&1; then
+        r#"{start_dir}if command -v tmux >/dev/null 2>&1; then
 {attach}
   if tmux -L tethra has-session -t '={name}' 2>/dev/null; then
     exec tmux -u -L tethra new-session -A -s '{name}'
@@ -587,10 +632,17 @@ TETHRA_TMUX_EOF
 fi
 exec "${{SHELL:-/bin/sh}}" -l
 "#,
+        start_dir = GO_TO_START_DIR,
         conf = tmux_conf_lines().join("\n"),
         attach = indented(&tmux_attach_lines()),
         name = mux_session,
     )
+}
+
+/// The tab of a host whose shell integration is switched off, when it is to
+/// start in a directory: the user's login shell with nothing loaded into it.
+pub fn ssh_plain_script() -> String {
+    format!("{GO_TO_START_DIR}exec \"${{SHELL:-/bin/sh}}\" -l\n")
 }
 
 /// [`ssh_persistent_plain_script`] as the command for a host.
@@ -713,6 +765,58 @@ mod tests {
             assert_eq!(script.matches(&quoted).count(), count);
             assert_eq!(script.matches(MARK_KEY_PLACEHOLDER).count(), count);
             assert_eq!(line.matches(MARK_KEY_PLACEHOLDER).count(), count);
+        }
+    }
+
+    /// The name of a directory is data on its whole way, also where the script
+    /// carries a here-document that its own text could end.
+    #[test]
+    fn no_directory_gets_into_a_script_as_anything_but_digits_and_letters() {
+        let hostile = [
+            "/a'b\"c $(touch x) `touch y` ; & | %s \\ é\n/-rf !!",
+            "/x\nTETHRA_EOF_WRAP\ntouch z\nTETHRA_EOF_HOOK\nTETHRA_EOF_START\n",
+            "/__TETHRA_MARK_KEY__/__TETHRA_PROMPT_ROW__/__TETHRA_START_DIR__",
+        ];
+        for script in [
+            ssh_default_wrapper_script(),
+            ssh_persistent_wrapper_script("tethra-test1"),
+            ssh_persistent_plain_script("tethra-test1"),
+            ssh_plain_script(),
+        ] {
+            assert_eq!(script.matches(START_DIR_PLACEHOLDER).count(), 1);
+            let (before, after) = script.split_once(START_DIR_PLACEHOLDER).expect("a place");
+            for dir in hostile {
+                let filled = with_start_dir(&script, Some(dir));
+                let place = filled
+                    .strip_prefix(before)
+                    .and_then(|rest| rest.strip_suffix(after))
+                    .expect("nothing else has changed");
+                assert!(
+                    place
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"/.-\\".contains(&byte)),
+                    "{place}"
+                );
+                assert_eq!(printed(place), dir);
+            }
+            // Nowhere to go: the place is empty.
+            let home = script.replace(START_DIR_PLACEHOLDER, "");
+            let long = format!("/{}", "a".repeat(START_DIR_MAX));
+            for dir in [
+                None,
+                Some(""),
+                Some("~"),
+                Some("-"),
+                Some("C:/a"),
+                Some("/a\0b"),
+            ] {
+                assert_eq!(with_start_dir(&script, dir), home);
+            }
+            assert_eq!(with_start_dir(&script, Some(&long)), home);
+            // The longest name of the most expensive kind still fits a command.
+            let long = format!("/{}", "_".repeat(START_DIR_MAX - 1));
+            let line = stage0_encode(&with_start_dir(&script, Some(&long)));
+            assert!(line.len() < 128 * 1024, "{} bytes", line.len());
         }
     }
 
@@ -1011,7 +1115,7 @@ mod tests {
             assert!(!cmd.contains(other), "{other}");
         }
         // No tmux, or no room for the file: the tab opens all the same.
-        assert!(cmd.starts_with("if command -v tmux >/dev/null 2>&1; then\n"));
+        assert!(cmd.contains("\nif command -v tmux >/dev/null 2>&1; then\n"));
         assert!(cmd.ends_with("\nexec \"${SHELL:-/bin/sh}\" -l\n"));
         assert!(cmd.contains("-f /dev/null new-session -A -s 'tethra-test1'\n"));
         assert!(!cmd.contains("exit 1"));

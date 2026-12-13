@@ -15,7 +15,9 @@ use platform::{LocalPty, PtySize, ShellSpec};
 use platform_desktop::DesktopLocalPty;
 use uuid::Uuid;
 
-use super::{OpenToOthers, current_user, private_directory, wrap, wrap_local_shell};
+use super::{
+    OpenToOthers, current_user, private_directory, start_directory, wrap, wrap_local_shell,
+};
 
 /// How long a shell may take to do something it must do. Only a test that
 /// fails waits this long.
@@ -1133,4 +1135,49 @@ fn what_the_app_was_given_is_passed_on() {
     for own in [&*ours, "/tmp/tethra-shell-integration/zdot"] {
         assert_eq!(theirs(&[("ZDOTDIR", own)]), None, "{own}");
     }
+}
+
+/// The name of a folder is handed to the system and to no shell. One that a
+/// shell could not be started in is not asked for.
+#[test]
+fn a_shell_starts_in_a_folder_that_lets_it_in_and_nowhere_else() {
+    let root = std::env::temp_dir().join(format!("tethra-start-{}", Uuid::now_v7()));
+    let odd = root.join("it's \"so\" $(touch run)\n-rf 日本");
+    let closed = root.join("closed");
+    let link = root.join("link");
+    for dir in [&odd, &closed] {
+        fs::create_dir_all(dir).expect("a folder");
+    }
+    symlink(&odd, &link).expect("a link");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).expect("permissions");
+    let file = root.join("file");
+    fs::write(&file, "").expect("a file");
+
+    for dir in [&odd, &link] {
+        let start = start_directory(dir.to_str().expect("a name")).expect("it lets us in");
+        let spec = ShellSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "printf '<%s>' \"$PWD\"".into()],
+            cwd: Some(start),
+            env: Vec::new(),
+        };
+        let (_session, mut output) = DesktopLocalPty
+            .spawn(spec, PtySize::new(400, 30))
+            .expect("spawn");
+        let mut heard = Vec::new();
+        while let Some(chunk) = output.blocking_recv() {
+            heard.extend_from_slice(&chunk);
+        }
+        let heard = String::from_utf8_lossy(&heard).replace("\r\n", "\n");
+        assert_eq!(heard, format!("<{}>", dir.display()));
+    }
+    let gone = root.join("gone");
+    let deep = format!("/{}", "folder/".repeat(570));
+    for dir in [&closed, &file, &gone] {
+        assert_eq!(start_directory(dir.to_str().expect("a name")), None);
+    }
+    for dir in ["", "~", "-", "folder", "/a\0b", &deep] {
+        assert_eq!(start_directory(dir), None, "{dir:?}");
+    }
+    fs::remove_dir_all(&root).expect("clean up");
 }
