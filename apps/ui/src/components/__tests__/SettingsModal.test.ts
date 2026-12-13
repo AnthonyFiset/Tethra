@@ -9,7 +9,16 @@ import { createElement } from "react";
 // The build of the renderer that needs no Node built-in, as in the app.
 import { renderToString } from "react-dom/server.browser";
 
-import { PREFS, resetPref, setMaterialPref, setPref, type MaterialPref } from "../../lib/prefs";
+import {
+  getPref,
+  PREF_NAMES,
+  PREFS,
+  resetPref,
+  resetTerminalPrefs,
+  setMaterialPref,
+  setPref,
+  type MaterialPref,
+} from "../../lib/prefs";
 import { TERMINAL_CAPS, type TerminalCaps } from "../../terminal/capabilities";
 import { WARP_DARK } from "../../terminal/theme/__tests__/themeFiles";
 import { learnEditors } from "../../terminal/fileLinks";
@@ -181,6 +190,29 @@ test("a row offers its default back only where it stands at something else", asy
     const text = readFileSync(source, "utf8");
     const count = (what: RegExp) => [...text.matchAll(what)].length;
     assert.equal(count(/\bonReset=\{/g), count(/\batDefault=\{/g), source);
+  }
+});
+
+test("the reset of the terminal's settings leaves no row of the section out", async () => {
+  // The rows that say what they stand at, and not at what they came with.
+  const changed = async (): Promise<string[]> => {
+    const rows = (await render("terminal")).split(/data-settings-row="/).slice(1);
+    return rows.filter((row) => row.includes("· Reset")).map((row) => row.slice(0, row.indexOf('"')));
+  };
+  // Each takes the first of these that it can be, and is something else then.
+  const values = [
+    true, false, 16, 500, 800, "top", "compact", "click", "home", "never", "end", "off", "all", "block",
+    "compose", "xterm", "vscode", "workspace", "below", "clusters", "Menlo",
+  ];
+  for (const name of PREF_NAMES) {
+    for (const value of values) if (getPref(name) === PREFS[name].def) setPref(name, value as never);
+  }
+  try {
+    assert.deepEqual(await changed(), await rowsOf("terminal"), "all of them are changed");
+    resetTerminalPrefs();
+    assert.deepEqual(await changed(), []);
+  } finally {
+    for (const name of PREF_NAMES) resetPref(name);
   }
 });
 
