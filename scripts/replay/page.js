@@ -236,10 +236,13 @@ try {
   // own: whatever the app sets is moved by the difference, so the terminal
   // grows and shrinks as it does in the app and comes back to the size the
   // bytes were drawn for. The end of the replay checks that it did.
+  // tmux draws the whole screen again for every size it is told, and a
+  // recording holds only what it drew for one: there the rows stay as many.
   const recorded = { cols: scenario.cols, rows: scenario.rows };
   const holdSize = (terminal) => {
     const setSize = terminal.resize.bind(terminal);
-    terminal.resize = (cols, rows) => {
+    terminal.resize = (cols, asked) => {
+      const rows = scenario.via === "tmux" ? natural.rows : asked;
       setSize(Math.max(2, cols - natural.cols + recorded.cols), Math.max(1, rows - natural.rows + recorded.rows));
       // Who fits the terminal clears the picture first and counts on the new size
       // to draw it again; moved, the size may be the one the terminal has.
