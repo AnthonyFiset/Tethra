@@ -131,6 +131,30 @@ test("scrolling back fills the empty part first, and the end is in view until th
   assert.equal(scroll(1000), ROWS - 2);
 });
 
+test("under a header that stays there is no empty row, and nothing moves when the command ends", async (t) => {
+  const { say, scroll, layer } = await open(t);
+  const many = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\r\n");
+  // The shell leaves an empty row above its prompt.
+  const next = `\r\n${prompt(0)}`;
+  await say(prompt());
+  assert.equal(await say(run("seq 30", `${many}\r\n`)), 0);
+  // Two rows more are on the screen. The last line of the output was on the
+  // row above the last one, and is two rows further up now.
+  assert.equal(await say(next), 1);
+  // The box is taller by a row: it takes the one that is free above it.
+  layer.place(ROW);
+  assert.equal(scroll(0), 1);
+  layer.place(2 * ROW);
+  assert.equal(scroll(0), 0);
+  layer.place(0);
+  // Back to where the command begins, and its own header is in view.
+  assert.equal(scroll(-1), 1);
+  assert.equal(scroll(-1), 0);
+  assert.equal(scroll(1000), 1);
+  // An output that has room stands at the box, below what is empty.
+  assert.equal(await say(`\x1b[H\x1b[2J${prompt()}${run("echo", "one\r\n")}${next}`), ROWS - 2);
+});
+
 test("a prompt of several rows is hidden whole, and comes back over a command that ran", async (t) => {
   const { say, page, sessionId } = await open(t);
   const head = "\r\n~/proj on main (kube: web)\r\n";

@@ -798,6 +798,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   let boxed = false;
   /** Pixels of the terminal under a prompt box that has grown over it. */
   let covered = 0;
+  /** A header stays at the top of the window, over rows that are above it. */
+  let pinned = false;
   /** The last row that says something is in view. */
   let endInView = true;
   /** Over the part of the window where no row stands. */
@@ -875,7 +877,11 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       // On whole device pixels, where the browser puts the rows themselves. One
       // pixel of them stays in view: xterm draws nothing while none does.
       const dpr = window.devicePixelRatio || 1;
-      const wanted = Math.min(rowsDown(free, view) * height - covered, view.room * height - 1);
+      const wanted = Math.min(
+        rowsDown(free, view) * height - covered,
+        // Such a header is as tall as one row: the rows go on right below it.
+        pinned ? height : view.room * height - 1,
+      );
       down = Math.round(wanted * dpr) / dpr;
       endInView ||= baseY - viewportY <= free.free;
     }
@@ -918,6 +924,12 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       options.sticky?.() ?? false,
       planChrome(view, snapshot),
     );
+    const pins = drawings[0]?.sticky ?? false;
+    if (pins !== pinned) {
+      // What was measured holds: it goes along.
+      pinned = pins;
+      placeRows();
+    }
     last = { snapshot, drawings, frame };
     hovered = blockAtPointer();
     const focused = focusedBlock();
@@ -1088,6 +1100,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     const had = root.el.contains(document.activeElement);
     root.hold();
     ground?.hold();
+    pinned = false;
     placeRows();
     pinnedTo(0);
     if (had) options.leave?.();
