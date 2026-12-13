@@ -115,6 +115,9 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 >   `mux_kept_rows` says so (`alternate_on`). Once the program has ended, the rows from before are looked up among what
 >   tmux has kept and put back, with the headers of their commands. A screen that is taken for less than a tenth of a
 >   second is not noticed in time.
+> - **What Ctrl+L and `clear` take off the screen** tmux keeps, and the terminal does not. Both rules above compare with
+>   those rows in their places (`cleared` in `terminal/missingRows.ts`) and never put them back. They stay known until
+>   the width changes. Whatever else makes the rows here differ from those of tmux has to be told to both rules as well.
 > - **Clear** has to reach tmux, which draws again from its own copy: `muxClear.ts` asks the host first
 >   (`mux_clear`), and the terminal follows. Where nobody answers only the terminal is emptied. Keys wait in the
 >   input lane until the host has answered (3.5 seconds at most), so what is run next is not taken along.
