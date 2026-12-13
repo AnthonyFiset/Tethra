@@ -628,7 +628,15 @@ impl SftpSession {
         let mut seen = 0;
         let mut folders = vec![(remote_root.to_path_buf(), local_root.to_path_buf(), 0)];
         while let Some((remote_dir, local_dir, depth)) = folders.pop() {
-            let (entries, strays) = self.list_with_strays(&remote_dir).await?;
+            let (entries, strays) = match self.list_with_strays(&remote_dir).await {
+                // One below the first can be closed to this user. It is there,
+                // so the host still answers: all the others are saved.
+                Err(Error::Sftp(why)) if depth > 0 && self.stat(&remote_dir).await.is_ok() => {
+                    notes.push(format!("skipped {}: {why}", remote_dir.display()));
+                    continue;
+                }
+                listed => listed?,
+            };
             seen += entries.len() + strays.len();
             if seen > most {
                 let folder = remote_root.display();
@@ -757,7 +765,7 @@ mod tests {
     use std::time::Duration;
 
     use super::super::links_tests::time_passes;
-    use super::super::test_server::{ENDLESS, FILE, TestServer};
+    use super::super::test_server::{CLOSED, ENDLESS, FILE, TestServer};
     use super::{SftpSession, TransferControl, goes_on_at};
     use crate::Error;
 
@@ -866,6 +874,39 @@ mod tests {
             panic!("{walked:?}");
         };
         assert_eq!(why, "wide holds more than 500 files and folders");
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_closed_is_left_out_and_the_rest_is_saved() {
+        let home = tempfile::tempdir().expect("a home");
+        let photos = home.path().join("photos");
+        let (_server, files) = browser(|folder| match folder {
+            "photos" => vec![
+                (CLOSED.into(), true),
+                ("cat.txt".into(), false),
+                ("open".into(), true),
+            ],
+            _ => vec![("dog.txt".into(), false)],
+        })
+        .await;
+
+        let saved = files
+            .get_tree("photos", &photos, &TransferControl::new(), |_| Ok(()))
+            .await
+            .expect("the rest is saved");
+        assert_eq!((saved.files_done, saved.failures.len()), (2, 0));
+        assert!(photos.join("open/dog.txt").exists());
+        assert!(!photos.join(CLOSED).exists());
+        let [note] = &saved.notes[..] else {
+            panic!("{:?}", saved.notes);
+        };
+        assert!(note.starts_with("skipped photos/closed: "), "{note}");
+
+        // The one that a person has chosen cannot be left out.
+        let saved = files
+            .get_tree(CLOSED, &photos, &TransferControl::new(), |_| Ok(()))
+            .await;
+        assert!(matches!(saved, Err(Error::Sftp(_))), "{saved:?}");
     }
 
     fn nine_folders() -> Vec<(String, bool)> {

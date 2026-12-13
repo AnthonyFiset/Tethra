@@ -647,6 +647,9 @@ pub(crate) const FILE: &[u8] = b"from the host";
 /// A folder that has always more in it.
 pub(crate) const ENDLESS: &str = "endless";
 
+/// A folder that nobody may look into, wherever it is.
+pub(crate) const CLOSED: &str = "closed";
+
 /// The server's end of a client's file browser.
 struct Files {
     listing: Listing,
@@ -676,6 +679,9 @@ impl russh_sftp::server::Handler for Files {
     }
 
     async fn opendir(&mut self, id: u32, path: String) -> Result<sftp::Handle, Self::Error> {
+        if path.ends_with(CLOSED) {
+            return Err(sftp::StatusCode::PermissionDenied);
+        }
         self.told.remove(&path);
         Ok(sftp::Handle { id, handle: path })
     }
