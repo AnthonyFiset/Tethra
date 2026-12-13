@@ -359,6 +359,20 @@ define_class!(
                     });
                     return Bool::YES;
                 }
+                // The menu has Cmd+D for these two. With Shift, a US keyboard
+                // reports the other character of the key.
+                if chars == "\\" || chars == "|" {
+                    let action = if shift {
+                        NativeTerminalAction::SplitDown
+                    } else {
+                        NativeTerminalAction::SplitRight
+                    };
+                    self.ivars().shared.emit(NativeTerminalEvent::Action {
+                        session_id: self.ivars().shared.session_id,
+                        action,
+                    });
+                    return Bool::YES;
+                }
                 if lower == "0" && !shift {
                     self.ivars().shared.emit(NativeTerminalEvent::Action {
                         session_id: self.ivars().shared.session_id,

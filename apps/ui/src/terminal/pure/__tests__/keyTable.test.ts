@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { keyAction, zoomStep, type ChordEvent } from "../keyTable";
+import { keyAction, paneStep, splitStep, zoomStep, type ChordEvent } from "../keyTable";
 
 /** "Cmd+Shift+a" as the event it makes. */
 function chord(text: string): ChordEvent {
@@ -83,5 +83,50 @@ test("the zoom keys, with the Shift that the plus sign needs and no other modifi
   };
   for (const [text, expected] of Object.entries(table)) {
     assert.equal(zoomStep(chord(text), true), expected, text);
+  }
+});
+
+test("the keys of the panes of a tab, and no key that a shell or an editor has", () => {
+  const says = (text: string, mac: boolean): string | undefined =>
+    paneStep(chord(text), mac) ?? splitStep(chord(text), mac);
+  const mac: Record<string, string | undefined> = {
+    "Cmd+Option+ArrowLeft": "left",
+    "Cmd+Option+ArrowRight": "right",
+    "Cmd+Option+ArrowUp": "up",
+    "Cmd+Option+ArrowDown": "down",
+    "Cmd+d": "right",
+    "Cmd+Shift+D": "down",
+    "Cmd+\\": "right",
+    "Cmd+Shift+|": "down",
+    "Cmd+Shift+\\": "down",
+    "Cmd+ArrowLeft": undefined,
+    "Option+ArrowLeft": undefined,
+    "Cmd+Option+Shift+ArrowLeft": undefined,
+    "Cmd+Ctrl+Option+ArrowLeft": undefined,
+    "Cmd+Option+d": undefined,
+    "Ctrl+d": undefined,
+    "Ctrl+\\": undefined,
+    d: undefined,
+  };
+  const others: Record<string, string | undefined> = {
+    "Ctrl+Option+ArrowLeft": "left",
+    "Ctrl+Option+ArrowDown": "down",
+    "Ctrl+Shift+D": "right",
+    "Ctrl+Shift+E": "down",
+    "Ctrl+\\": "right",
+    "Ctrl+Shift+|": "down",
+    "Ctrl+d": undefined, // ends a shell
+    "Ctrl+e": undefined, // the end of the line
+    "Option+ArrowLeft": undefined, // a word back
+    "Ctrl+ArrowLeft": undefined,
+    "Cmd+Option+ArrowLeft": undefined,
+    "Cmd+d": undefined,
+  };
+  for (const [table, isMac] of [[mac, true], [others, false]] as const) {
+    for (const [text, way] of Object.entries(table)) {
+      assert.equal(says(text, isMac), way, `${text} ${isMac ? "on a Mac" : "elsewhere"}`);
+      // None of them is for the program in the terminal.
+      if (way) assert.equal(on(isMac)(text), "app", text);
+    }
   }
 });

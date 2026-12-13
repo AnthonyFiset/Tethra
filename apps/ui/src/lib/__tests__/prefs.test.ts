@@ -290,6 +290,7 @@ test("the preferences other parts of the app rely on: names, keys, defaults, val
     ["screenReaderMode", "tethra.terminal.screenReaderMode", false],
     ["unicodeWidths", "tethra.terminal.unicodeWidths", "legacy", ["legacy", "clusters"]],
     ["kittyKeyboard", "tethra.terminal.kittyKeyboard", false],
+    ["newTabFolder", "tethra.sessions.newTabFolder", "current", ["current", "home"]],
     ["closeTabOnExit", "tethra.sessions.closeTabOnExit", "clean", ["clean", "always", "never"]],
     ["closeRunning", "tethra.sessions.closeRunning", "ask", ["ask", "detach", "end"]],
     ["restoreWorkspace", "tethra.sessions.restoreWorkspace", true],
@@ -718,6 +719,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
   setPref("osc52", "off");
   setPref("optionKey", "compose");
   setPref("linkOpen", "click");
+  setPref("newTabFolder", "home");
   setPref("closeTabOnExit", "never");
   setPref("blockStickyHeader", false);
   setPref("blockSpacing", "compact");
@@ -743,6 +745,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
     "osc52",
     "optionKey",
     "linkOpen",
+    "newTabFolder",
     "closeTabOnExit",
     "closeRunning",
     "blockStickyHeader",

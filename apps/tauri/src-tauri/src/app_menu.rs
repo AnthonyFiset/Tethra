@@ -71,7 +71,7 @@ fn build_macos<R: Runtime>(
     let file = SubmenuBuilder::new(app, "File")
         .item(&item(
             "file.new_terminal",
-            "New Terminal Tab",
+            "New Tab",
             Some("CmdOrCtrl+T"),
         )?)
         .item(&item(
@@ -108,6 +108,18 @@ fn build_macos<R: Runtime>(
         .item(&item("edit.select_all", "Select All", Some("CmdOrCtrl+A"))?)
         .build()?;
 
+    // Split Right and Split Down answer to Cmd with a backslash as well. An item
+    // shows one key, so the page and the native view listen for the other.
+    let pane = |id: &str, title: &str, arrow: &str| {
+        item(id, title, Some(&format!("CmdOrCtrl+Alt+{arrow}")))
+    };
+    let panes = SubmenuBuilder::new(app, "Go to Pane")
+        .item(&pane("view.pane_left", "Left", "Left")?)
+        .item(&pane("view.pane_right", "Right", "Right")?)
+        .item(&pane("view.pane_up", "Above", "Up")?)
+        .item(&pane("view.pane_down", "Below", "Down")?)
+        .build()?;
+
     let view = SubmenuBuilder::new(app, "View")
         .item(&item(
             "view.toggle_sidebar",
@@ -123,18 +135,19 @@ fn build_macos<R: Runtime>(
         .item(&item(
             "view.split_right",
             "Split Right",
-            Some("CmdOrCtrl+\\"),
+            Some("CmdOrCtrl+D"),
         )?)
         .item(&item(
             "view.split_down",
             "Split Down",
-            Some("CmdOrCtrl+Shift+\\"),
+            Some("CmdOrCtrl+Shift+D"),
         )?)
         .item(&item(
             "view.zoom_pane",
             "Zoom Pane",
             Some("CmdOrCtrl+Shift+Enter"),
         )?)
+        .item(&panes)
         .separator()
         .item(&item(
             "view.text_bigger",

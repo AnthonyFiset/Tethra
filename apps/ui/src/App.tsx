@@ -244,7 +244,9 @@ import { injectShellText } from "./terminal/inject";
 import { promptEditorCommand } from "./terminal/input/commands";
 import { wireNativeEngine } from "./terminal/nativeWiring";
 import { clearAllScrollback, clearScrollbackSnapshot } from "./terminal/scrollback";
-import { actionCwd } from "./terminal/sessionPlace";
+import { neighbourOf } from "./terminal/layout";
+import { type PaneDirection, paneStep, splitStep } from "./terminal/pure/keyTable";
+import { actionCwd, siblingCwd } from "./terminal/sessionPlace";
 import { copyChosen, rerunLastBlock } from "./terminal/blockMenuBridge";
 import {
   hasChoice,
@@ -302,6 +304,12 @@ interface ProjectLaunch {
 }
 
 const LOCAL_COLOR = "#8B8B8B";
+
+/** Where the command of the menu goes, if it is one that goes to a pane. */
+function paneDirectionOf(commandId: string): PaneDirection | undefined {
+  const [, way] = /^view\.pane_(left|right|up|down)$/.exec(commandId) ?? [];
+  return way as PaneDirection | undefined;
+}
 
 /** How long "Load missed output" is offered, counted while the terminal is seen. */
 const MISSED_OFFER_MS = 5 * 60_000;
@@ -659,6 +667,7 @@ function Workspace({
   }
   const menuHandlerRef = useRef<(commandId: string) => void>(() => undefined);
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  const paneKeyRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
   const commandEcho = useRef(new CommandEcho());
   const lockedRef = useRef(!status.unlocked);
   lockedRef.current = !status.unlocked;
@@ -1714,6 +1723,11 @@ function Workspace({
     // Behind the lock screen no session is the one the user works in.
     const active = status.unlocked ? currentPane() : undefined;
     const terminal = terminalInView(staysInDrawer(commandId));
+    const beside = paneDirectionOf(commandId);
+    if (beside) {
+      if (terminal) goToPaneBeside(beside);
+      return;
+    }
 
     switch (commandId) {
       case "app.settings":
@@ -1736,12 +1750,7 @@ function Workspace({
           .catch((reason: unknown) => setError(String(reason)));
         break;
       case "file.new_terminal":
-        if (active && active.kind !== "sftp" && active.hostId !== "local") {
-          const host = hosts.find((h) => h.id === active.hostId);
-          if (host) connect(host);
-        } else if (hosts[0]) {
-          connect(hosts[0]);
-        }
+        openTabLikeActive();
         break;
       case "file.new_local":
         openLocal();
@@ -1857,10 +1866,10 @@ function Workspace({
         goLauncher();
         break;
       case "view.split_right":
-        splitPane("horizontal");
+        if (terminal) splitPane("horizontal");
         break;
       case "view.split_down":
-        splitPane("vertical");
+        if (terminal) splitPane("vertical");
         break;
       case "view.zoom_pane":
         toggleZoom();
@@ -2102,18 +2111,51 @@ function Workspace({
 
   function openLocal(): void {
     setError(undefined);
-    openTab({ kind: "local", hostId: "local", title: "Local", color: LOCAL_COLOR });
+    const front = paneInFront();
+    openTab(shellLike(front?.kind === "local" ? front : undefined));
   }
 
-  /** Another tab at the host of the one in front, else at the first host. */
+  /** The pane in front, unless a page stands there. */
+  function paneInFront(): PaneView | undefined {
+    return panesVisible ? currentPane() : undefined;
+  }
+
+  /**
+   * Another tab of what is in front: a shell on the same machine. Where nothing
+   * is in front that is this one. A connection is only ever made to a host that
+   * the user is at.
+   */
   function openTabLikeActive(): void {
-    const hostId = currentPane()?.hostId;
-    const host =
-      hostId && hostId !== "local"
-        ? hosts.find((entry) => entry.id === hostId)
-        : hosts[0];
-    if (host) connect(host, { forceNew: true });
-    else openLocal();
+    setError(undefined);
+    openTab(shellLike(paneInFront()));
+  }
+
+  /** A shell of its own on the machine of `pane`, in its folder; without one, here. */
+  function shellLike(pane: PaneView | undefined): Omit<NewPane, "id" | "sessionId"> {
+    const startIn = pane && folderOf(pane);
+    if (!pane || pane.hostId === "local") {
+      return { kind: "local", hostId: "local", title: "Local", color: LOCAL_COLOR, startIn };
+    }
+    const host = hosts.find((entry) => entry.id === pane.hostId);
+    return {
+      kind: "terminal",
+      hostId: pane.hostId,
+      title: host?.label ?? pane.title,
+      color: host?.color ?? pane.color,
+      muxName: newMuxName(),
+      startIn,
+    };
+  }
+
+  /**
+   * The folder that another shell on the machine of `pane` starts in: that of
+   * its project, or the one its own shell has signed for. Nothing where the
+   * user wants the home folder.
+   */
+  function folderOf(pane: PaneView): string | undefined {
+    if (getPref("newTabFolder") === "home") return undefined;
+    if (pane.projectId) return projects.find(({ id }) => id === pane.projectId)?.location.path;
+    return siblingCwd(pane.sessionId) ?? pane.startIn;
   }
 
   async function openSession(pane: Pane): Promise<Opened> {
@@ -2155,7 +2197,14 @@ function Workspace({
             historyRows: historyWanted(last),
             former: pane.client,
           })
-        : await openTerminal(pane.hostId, size.cols, size.rows, pane.muxName, nativeOpts);
+        : await openTerminal(
+            pane.hostId,
+            size.cols,
+            size.rows,
+            pane.muxName,
+            nativeOpts,
+            pane.startIn,
+          );
     noteWhere(opened.sessionId, pane.hostId, false);
     console.info(
       `[tethra-open] ${pane.title} open_terminal ${(performance.now() - t0).toFixed(0)}ms`,
@@ -2935,26 +2984,24 @@ function Workspace({
     if (!beside || beside.kind === "sftp") return;
     setError(undefined);
     enterWorkspace();
-    const host = hosts.find((entry) => entry.id === beside.hostId);
     store.dispatch({
       t: "splitPane",
       besideId: beside.id,
       orientation,
       splitId: crypto.randomUUID(),
       at: Date.now(),
-      pane: {
-        id: crypto.randomUUID(),
-        ...(beside.kind === "terminal"
-          ? {
-              kind: "terminal",
-              hostId: beside.hostId,
-              title: host?.label ?? beside.title,
-              color: host?.color ?? beside.color,
-              muxName: newMuxName(),
-            }
-          : { kind: "local", hostId: "local", title: "Local", color: LOCAL_COLOR }),
-      },
+      pane: { ...shellLike(beside), id: crypto.randomUUID() },
     });
+  }
+
+  /** Gives the keys to the pane beside the one that has them, if there is one. */
+  function goToPaneBeside(direction: PaneDirection): void {
+    const tab = activeTabOf(store.getState());
+    const next = tab && neighbourOf(tab.layout, tab.focus, direction);
+    if (!next) return;
+    activatePane(next);
+    const { sessionId, kind } = viewOf(store.getState().panes[next]);
+    if (kind !== "sftp") focusSessionInputAfterEvent(sessionId);
   }
 
   function toggleZoom(): void {
@@ -3326,9 +3373,12 @@ function Workspace({
       event.preventDefault();
       runMenuShortcut("file.close_tab");
     }
-    if (event.key.toLowerCase() === "t" && event.shiftKey) {
-      event.preventDefault();
-      runMenuShortcut("file.reopen_tab");
+    if (event.key.toLowerCase() === "t") {
+      // Ctrl+T, which it would be elsewhere, is the shell's.
+      if (event.shiftKey || isMac) {
+        event.preventDefault();
+        runMenuShortcut(event.shiftKey ? "file.reopen_tab" : "file.new_terminal");
+      }
     }
     if (event.key.toLowerCase() === "n" && event.shiftKey) {
       event.preventDefault();
@@ -3341,17 +3391,30 @@ function Workspace({
         setAssistOpen(true);
       }
     }
-    // With Shift, a US keyboard reports the other character of the key.
-    if (event.key === "\\" || event.key === "|") {
-      event.preventDefault();
-      runMenuShortcut(event.shiftKey ? "view.split_down" : "view.split_right");
-    }
     if (event.key === "Enter" && event.shiftKey) {
       event.preventDefault();
       runMenuShortcut("view.zoom_pane");
     }
   }
   keyHandlerRef.current = handleAppKey;
+
+  /**
+   * The keys of the panes of a tab. They are looked at before the terminal and
+   * the prompt box are asked, which know other uses for an arrow with
+   * modifiers; where no terminal is in view they are whoever's they were.
+   */
+  function handlePaneKey(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.isComposing || !terminalInView(false)) return;
+    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+    const step = paneStep(event, isMac);
+    const split = splitStep(event, isMac);
+    if (!step && !split) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat && split) return;
+    runMenuShortcut(step ? `view.pane_${step}` : `view.split_${split}`);
+  }
+  paneKeyRef.current = handlePaneKey;
 
   useEffect(() => {
     // The lock screen takes no shortcut of the app behind it.
@@ -3360,8 +3423,13 @@ function Workspace({
       // Always the handler of the last render: it knows the tabs of now.
       keyHandlerRef.current(event);
     };
+    const onPaneKey = (event: KeyboardEvent) => paneKeyRef.current(event);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onPaneKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onPaneKey, true);
+    };
   }, [status.unlocked]);
 
   const inWorkspace = appMode === "workspace";
@@ -3964,6 +4032,7 @@ function Workspace({
         onSplitRight={() => splitPane("horizontal")}
         onSplitDown={() => splitPane("vertical")}
         onToggleZoom={() => toggleZoom()}
+        onGoToPane={frontTab?.layout.type === "split" ? goToPaneBeside : undefined}
         onNewWindow={() => openNewWindow()}
         onMoveToNewWindow={() => void moveActiveToNewWindow()}
         onAddHost={() => {

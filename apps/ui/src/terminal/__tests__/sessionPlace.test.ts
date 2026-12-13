@@ -14,7 +14,14 @@ import { TEST_MARK_KEY } from "../../lib/shellMarks";
 import { deliverBlockEvent } from "../blockEvents";
 import { registerNativeMetalSession } from "../nativeMetal";
 import * as registry from "../registry";
-import { actionCwd, setSessionLocal } from "../sessionPlace";
+import {
+  type PlaceEvent,
+  actionCwd,
+  forgetPlace,
+  notePlace,
+  setSessionLocal,
+  siblingCwd,
+} from "../sessionPlace";
 
 const ESC = "\u001b";
 const BEL = "\u0007";
@@ -229,4 +236,20 @@ test("no code starts a local shell in a directory that was only reported", () =>
       assert.doesNotMatch(call, /\bcwd\b|getTerminalCwd/, `${file} must ask actionCwd()`);
     }
   }
+});
+
+test("another shell on the machine of a session starts where that session has signed to be", () => {
+  const sessionId = "sibling";
+  const says = (path: string, verified: boolean): void =>
+    void notePlace(sessionId, { kind: "cwd", host: "web1", path, verified } as PlaceEvent);
+  says("/srv/app", true);
+  assert.equal(siblingCwd(sessionId), undefined, "whose machine it is was not said yet");
+  setSessionLocal(sessionId, false);
+  assert.equal(siblingCwd(sessionId), "/srv/app");
+  assert.equal(actionCwd(sessionId), undefined, "and it is none on this computer");
+  // A program that prints a directory, or a shell behind `ssh`, changes nothing.
+  says("/tmp/trap", false);
+  assert.equal(siblingCwd(sessionId), "/srv/app");
+  forgetPlace(sessionId);
+  assert.equal(siblingCwd(sessionId), undefined);
 });

@@ -94,6 +94,16 @@ export function actionCwd(sessionId: string): string | undefined {
   return local.get(sessionId) ? places.get(sessionId)?.signedCwd : undefined;
 }
 
+/**
+ * The directory that another shell may start in on the machine of this one,
+ * wherever that is: where this shell is, in its own signed words. Only for a
+ * shell on the same machine: elsewhere the name means something else, or
+ * nothing.
+ */
+export function siblingCwd(sessionId: string): string | undefined {
+  return local.has(sessionId) ? places.get(sessionId)?.signedCwd : undefined;
+}
+
 /** The session's terminal has gone. */
 export function forgetPlace(sessionId: string): void {
   places.delete(sessionId);

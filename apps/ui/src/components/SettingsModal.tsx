@@ -19,7 +19,13 @@ import {
 import { updateCheck } from "../lib/ipc";
 import type { SurfaceId } from "../surfaces/SurfaceShell";
 import { useChrome } from "../lib/ChromeContext";
-import { modKeyLabel, shiftModLabel, type ChromeStyle } from "../lib/chrome";
+import {
+  modKeyLabel,
+  paneModLabel,
+  shiftModLabel,
+  splitKeyLabels,
+  type ChromeStyle,
+} from "../lib/chrome";
 import {
   DEFAULTS,
   PREFS,
@@ -935,6 +941,15 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           }}
         />
       )}
+      {TERMINAL_CAPS.newTabFolder && (
+        <ChoiceRow
+          row="terminal.newTabFolder"
+          title="New tabs and splits start in"
+          detail="The folder of the tab in front is used on its own machine only: here, or on the same host. A tab that comes back keeps the folder it had."
+          pref="newTabFolder"
+          labels={{ current: "The folder of the tab in front", home: "The home folder" }}
+        />
+      )}
       {TERMINAL_CAPS.closeTabOnExit && (
         <ChoiceRow
           row="terminal.closeTabOnExit"
@@ -1065,6 +1080,7 @@ function KeyboardSection({
 }): React.JSX.Element {
   const mod = modKeyLabel(chrome);
   const shiftMod = shiftModLabel(chrome);
+  const split = splitKeyLabels(chrome);
   const [query, setQuery] = useState("");
   const rows = [
     ["Command palette", `${mod}K`],
@@ -1076,9 +1092,12 @@ function KeyboardSection({
     ["Find in terminal", chrome === "mac" ? "⌘F" : "Ctrl+Shift+F"],
     ["Commands of this session", chrome === "mac" ? "⌘R" : "Ctrl+Shift+R"],
     ["Close tab", `${mod}W`],
-    ["New tab", `${mod}T`],
-    ["Split right", chrome === "mac" ? "⌘\\" : "Ctrl+\\"],
-    ["Split down", chrome === "mac" ? "⇧⌘\\" : "Ctrl+Shift+\\"],
+    // Elsewhere Ctrl+T is the shell's.
+    ...(chrome === "mac" ? [["New tab", "⌘T"]] : []),
+    ["New local tab", `${shiftMod}N`],
+    ["Split right", `${split.right} or ${mod}\\`],
+    ["Split down", `${split.down} or ${shiftMod}\\`],
+    ["Go to the pane beside", `${paneModLabel(chrome)}arrow`],
     ["Zoom pane", chrome === "mac" ? "⇧⌘↩" : "Ctrl+Shift+Enter"],
     ["Copy", chrome === "mac" ? "⌘C" : "Ctrl+Shift+C"],
     ["Paste", chrome === "mac" ? "⌘V" : "Ctrl+Shift+V"],

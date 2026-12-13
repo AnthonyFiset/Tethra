@@ -28,6 +28,37 @@ function commandOnly(ev: ChordEvent): boolean {
   return ev.metaKey && !ev.ctrlKey && !ev.altKey;
 }
 
+/** A way to go from one pane to the one beside it. */
+export type PaneDirection = "left" | "right" | "up" | "down";
+
+const ARROWS = new Map<string, PaneDirection>([
+  ["ArrowLeft", "left"],
+  ["ArrowRight", "right"],
+  ["ArrowUp", "up"],
+  ["ArrowDown", "down"],
+]);
+
+/** The way that a key asks to go between panes: Option+Cmd with an arrow, elsewhere Ctrl+Alt. */
+export function paneStep(ev: ChordEvent, mac: boolean): PaneDirection | undefined {
+  const held = ev.altKey && !ev.shiftKey && (mac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey);
+  return held ? ARROWS.get(ev.key) : undefined;
+}
+
+/**
+ * Where a key asks for another pane. On a Mac that is Cmd+D and Shift+Cmd+D,
+ * as in other terminals. Elsewhere Ctrl+D ends a shell, so it is Ctrl+Shift
+ * with D and E. The chords with a backslash work everywhere.
+ */
+export function splitStep(ev: ChordEvent, mac: boolean): "right" | "down" | undefined {
+  if (ev.altKey || !(mac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey)) return undefined;
+  // With Shift, a US keyboard reports the other character of the key.
+  if (ev.key === "\\" || ev.key === "|") return ev.shiftKey ? "down" : "right";
+  const key = ev.key.toLowerCase();
+  if (mac) return key === "d" ? (ev.shiftKey ? "down" : "right") : undefined;
+  if (!ev.shiftKey) return undefined;
+  return key === "d" ? "right" : key === "e" ? "down" : undefined;
+}
+
 /** The line-editing chords of every text field on a Mac, as a shell knows them. */
 const COMMAND_SENDS = new Map([
   ["Backspace", "\u0015"], // delete to the start of the line
@@ -43,6 +74,7 @@ export function keyAction(ev: ChordEvent, mac: boolean): KeyAction {
   if (ev.key === "Enter" && ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
     return { kind: "send", data: "\u001b\r" };
   }
+  if (paneStep(ev, mac) || splitStep(ev, mac)) return { kind: "app" };
   if (!mac || !commandOnly(ev)) return { kind: "terminal" };
   if (!ev.shiftKey) {
     const data = COMMAND_SENDS.get(ev.key);
