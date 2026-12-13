@@ -1,7 +1,7 @@
 /** What terminals show, for another window that goes on with them. */
 import { SerializeAddon } from "@xterm/addon-serialize";
 
-import { rowsSettled } from "../terminal/missingRows";
+import { givePlaces, rowsSettled } from "../terminal/missingRows";
 import { getTerminalInstance } from "../terminal/registry";
 import type { TerminalText } from "../terminal/windows";
 
@@ -18,14 +18,14 @@ export async function terminalTexts(
     sessionIds.map(async (sessionId) => {
       const terminal = getTerminalInstance(sessionId);
       if (!terminal) return;
-      // The other window cannot tell any more where rows are missing.
+      // Rows that are missing: those that do not come in time are asked for there.
       await rowsSettled(sessionId);
       await new Promise<void>((resolve) => terminal.write("", resolve));
       const { cols, rows } = terminal;
       const serialize = new SerializeAddon();
       try {
         terminal.loadAddon(serialize);
-        texts[sessionId] = { text: serialize.serialize(), cols, rows };
+        texts[sessionId] = { text: serialize.serialize(), cols, rows, places: givePlaces(sessionId) };
       } catch (reason) {
         // It comes without what it showed. That is no reason to keep the tab.
         console.warn("[tethra] what a terminal shows could not be read", reason);

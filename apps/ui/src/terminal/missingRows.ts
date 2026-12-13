@@ -97,6 +97,17 @@ interface Place {
   told: boolean;
 }
 
+/** A place, for a terminal that goes on with the same rows in another window.
+ * Its rows are counted from the one the cursor is on upwards. */
+export interface MovedPlace {
+  from: number;
+  to: number;
+  cut: boolean;
+  seen: boolean;
+  /** tmux has told all it has. */
+  settled: boolean;
+}
+
 /** Rows that were on the screen when a program cleared it. tmux has put them
  * above the screen, where this terminal has none of them. */
 interface Cleared {
@@ -119,6 +130,9 @@ export interface Filler {
   holdsWidth(then: () => void): boolean;
   settled(limit: number): Promise<void>;
   missingIn(from: number, to: number): boolean;
+  /** The places, for another terminal that has the same text. */
+  give(): MovedPlace[];
+  take(moved: readonly MovedPlace[]): void;
   dispose(): void;
 }
 
@@ -573,6 +587,34 @@ export function installMissingRows(host: FillHost): Filler {
           place.state !== "seen" && place.to.line > from && (place.from.isDisposed ? 0 : place.from.line) <= to,
       );
     },
+    give() {
+      tidy();
+      const { baseY, cursorY } = normalNow();
+      const up = (marker: IMarker): number => baseY + cursorY - (marker.isDisposed ? 0 : marker.line);
+      return places.map(({ from, to, cut, state, settled }) => {
+        return { from: up(from), to: up(to), cut, seen: state === "seen", settled };
+      });
+    },
+    take(moved) {
+      if (mux === null || terminal.buffer.active.type !== "normal") return;
+      const { baseY, cursorY } = normalNow();
+      for (const { from, to, cut, seen, settled } of moved) {
+        if (to > baseY + cursorY) continue;
+        places.push({
+          from: terminal.registerMarker(-Math.min(from, baseY + cursorY)),
+          to: terminal.registerMarker(-to),
+          order: ++order,
+          tries: 0,
+          state: seen ? "seen" : settled ? "missing" : "open",
+          covered: false,
+          cut,
+          settled,
+          told: settled,
+        });
+      }
+      tidy();
+      schedule();
+    },
     dispose() {
       disposed = true;
       clearTimeout(timer);
@@ -602,6 +644,16 @@ export function noteCut(sessionId: string): void {
  */
 export function rowsSettled(sessionId: string, limit = PATIENCE_MS): Promise<void> {
   return fillers.get(sessionId)?.settled(limit) ?? Promise.resolve();
+}
+
+/** Where rows are missing in a session, for the window it goes to. */
+export function givePlaces(sessionId: string): MovedPlace[] {
+  return fillers.get(sessionId)?.give() ?? [];
+}
+
+/** A session has come with its text, which is parsed, and with these places. */
+export function takePlaces(sessionId: string, places: readonly MovedPlace[]): void {
+  fillers.get(sessionId)?.take(places);
 }
 
 /** Whether rows can be missing between these rows of a session. */

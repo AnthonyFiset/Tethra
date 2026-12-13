@@ -9,6 +9,7 @@ import {
 import { SOLID } from "../lib/materials";
 import { lockedSince } from "../sessions/lockState";
 import type { Pane, TabState } from "../sessions/tabState";
+import type { MovedPlace } from "./missingRows";
 import { currentTheme } from "./theme";
 
 const CHANNEL = "tethra-workspace";
@@ -33,6 +34,8 @@ export interface TerminalText {
   text: string;
   cols: number;
   rows: number;
+  /** Where rows are missing in it. */
+  places?: readonly MovedPlace[];
 }
 
 /**

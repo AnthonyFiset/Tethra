@@ -259,7 +259,7 @@ import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
 import { focusSessionInput, focusSessionInputAfterEvent } from "./terminal/input/focus";
 import { noteUserBytes } from "./terminal/inputLane";
-import { setSessionMux } from "./terminal/missingRows";
+import { setSessionMux, takePlaces } from "./terminal/missingRows";
 import { setSessionMultiplexed } from "./terminal/paste";
 import { homesOf } from "./terminal/pure/homePath";
 import { placeToShow, setSessionHome, setSessionLocal } from "./terminal/sessionPlace";
@@ -1092,7 +1092,7 @@ function Workspace({
     for (const { id: paneId, sessionId } of panes) {
       if (!sessionId) continue;
       const terminal = getTerminalInstance(sessionId);
-      const { text, ...before } = texts[sessionId] ?? { text: "", ...readLastPtySize() };
+      const { text, places, ...before } = texts[sessionId] ?? { text: "", places: [], ...readLastPtySize() };
       let wanted = onTheirWay.current.get(sessionId);
       if (!onTheirWay.current.has(sessionId)) {
         // It has no connection. One that has come meanwhile has drawn already.
@@ -1119,7 +1119,10 @@ function Workspace({
         if (onTheirWay.current.has(sessionId)) onTheirWay.current.set(sessionId, wanted);
         writeTerminal(sessionId, new TextEncoder().encode(text));
       }
-      terminal.write("", goOn);
+      terminal.write("", () => {
+        if (text) takePlaces(sessionId, places ?? []);
+        goOn();
+      });
     }
   }
 
