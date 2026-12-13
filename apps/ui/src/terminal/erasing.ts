@@ -23,9 +23,9 @@ export function noteClearAsked(sessionId: string): void {
  *
  * With Ctrl+L at its prompt the user wants an empty screen, not to lose what is
  * on it: the rows above the prompt go to the scrollback before the shell erases
- * them. Whatever else erases the screen draws it anew or, as `clear`, was run to
- * empty it, and behaves as in every terminal. So does Ctrl+L where tmux draws
- * the screen: the rows are in its own hands.
+ * them. tmux does the same with its own history. Whatever else erases the screen
+ * draws it anew or, as `clear`, was run to empty it, and behaves as in every
+ * terminal.
  */
 export function watchErasing(sessionId: string, terminal: Terminal): IDisposable {
   /** The selected text when rows of it were erased. */
@@ -46,7 +46,8 @@ export function watchErasing(sessionId: string, terminal: Terminal): IDisposable
   const heard = [
     terminal.parser.registerCsiHandler({ final: "J" }, ([what = 0]) => {
       const { cursorX, cursorY } = terminal.buffer.active;
-      if (what === 2 || (what === 0 && cursorX === 0 && cursorY === 0)) keepRows();
+      // tmux begins with the second row, and erases the first one after that.
+      if (what === 2 || (what === 0 && cursorX === 0 && cursorY <= 1)) keepRows();
       const { baseY } = terminal.buffer.active;
       const selected = terminal.getSelectionPosition();
       if (selected && what !== 3) {

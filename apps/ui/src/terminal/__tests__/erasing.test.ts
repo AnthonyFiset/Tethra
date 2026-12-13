@@ -44,6 +44,8 @@ test("Ctrl+L at the prompt keeps the rows above it, and nothing else that erases
   const kept = ["rig@rig ~/proj needle % echo one", "one"];
   assert.deepEqual(await after(true, ended), kept);
   assert.deepEqual(await after(true, ended, `\u001b[H\u001b[J${PROMPT}`), kept);
+  // As tmux writes it.
+  assert.deepEqual(await after(true, ended, `\u001b[2;1H\u001b[J\u001b[H\u001b[K${PROMPT}`), kept);
   assert.deepEqual(await after(false, ended), []);
   // It went to a program, which draws its screen anew.
   assert.deepEqual(await after(true, PROMPT + starts("top") + "one\r\n"), []);
@@ -83,4 +85,18 @@ test("a command ends with its session, and nobody knows how", async (t) => {
   assert.deepEqual(blocks().at(-1), [true, null]);
   endWithSession(session.id, session.terminal);
   assert.deepEqual(blocks(), [[false, 0], [false, null]]);
+});
+
+test("a long command keeps its header when tmux draws the end of its output anew", async (t) => {
+  // As the first command there is, and after others.
+  for (const before of ["", ran("seq 20", "row\r\n".repeat(20))]) {
+    const session = await open(t);
+    session.terminal.options.scrollback = 40;
+    const numbers = Array.from({ length: 100 }, (_, at) => `${at + 1}`);
+    await session.feed(PROMPT + before + ran("seq 100", `${numbers.join("\r\n")}\r\n`));
+    // The screen is erased and drawn once more: no row of the command has its mark.
+    await session.feed(`\u001b[H\u001b[J${numbers.slice(-11).join("\r\n")}\r\nrig@rig ~/proj needle % `);
+    const last = getBlockChromeSnapshot(session.id)!.blocks.find(({ commandText }) => commandText === "seq 100");
+    assert.deepEqual([last?.startGone, last?.endLine], [true, 50]);
+  }
 });

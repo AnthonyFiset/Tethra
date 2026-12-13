@@ -1937,11 +1937,11 @@ export function keepEndAbove(sessionId: string, terminal: Terminal, row: number)
   });
 }
 
-/** The first row of the prompt at which the shell waits for a line. Nothing but
- * the shell draws then. null: a command runs, or tmux draws what is shown. */
+/** The first row of the prompt at which the shell waits for a line; null: a
+ * command runs, or the rows have moved and the prompt is not found yet. */
 export function waitingPromptRow(sessionId: string): number | null {
   const tracker = trackers.get(sessionId);
-  if (!tracker || tracker.state !== "input" || tracker.redrawn || tracker.redraws) return null;
+  if (!tracker || tracker.state !== "input" || tracker.adrift) return null;
   return lineOf(tracker.live?.a);
 }
 
@@ -3197,6 +3197,7 @@ function settle(
       }
     }
     if (tracker.redrawn) alignPrompt(sessionId, terminal, tracker, live);
+    findEndAgain(terminal, tracker, lineOf(live.a));
     return;
   }
   const block = live.block;
@@ -3209,6 +3210,22 @@ function settle(
   if (block.verified) place(terminal, block);
   else readAhead(terminal, block);
   if (!needsAnotherLook(block)) block.settle = null;
+}
+
+/**
+ * After much output tmux erases the screen and draws the end of it anew, and
+ * the mark of where the output ended goes with that. When its first rows have
+ * left the scrollback as well, with all that was older, the rows that are left
+ * above the prompt are that command's.
+ */
+function findEndAgain(terminal: Terminal, tracker: BlockTracker, prompt: number | null): void {
+  const index = tracker.blocks.length - 1;
+  const last = tracker.blocks[index];
+  if (last?.kind !== "command" || !prompt || hasRows(last)) return;
+  if (!scrollbackFull(terminal) || !last.above || lineOf(last.above) !== null) return;
+  if (endAbove(terminal, tracker, index) !== 0) return;
+  disposePlace(last.d);
+  last.d = placeAt(terminal, { row: prompt, col: 0 });
 }
 
 /** Finds the prompt, and the blocks above it where they may have moved. */
@@ -3537,6 +3554,10 @@ function closeBlock(
   if (lineOf(block.a) !== null || lineOf(block.out) !== null) {
     block.above?.dispose();
     block.above = null;
+  } else if (!block.above && block.verified) {
+    // The terminal was empty above it: what is there now came later.
+    block.above = markerAt(terminal, pos.row);
+    block.above.dispose();
   }
   block.anchors?.b?.marker.dispose();
   block.anchors?.c?.dispose();
