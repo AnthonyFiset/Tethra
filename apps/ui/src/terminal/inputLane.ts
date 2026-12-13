@@ -11,10 +11,11 @@
 
 import { sendTerminalInput } from "../lib/ipc";
 
-let inputListener: (sessionId: string) => void = () => undefined;
+let inputListener: (sessionId: string, clears: boolean) => void = () => undefined;
 
-/** Name who is told that the user typed, pasted or had something inserted. */
-export function bindUserInputListener(listener: (sessionId: string) => void): void {
+/** Name who is told that the user typed, pasted or had something inserted, and
+ * whether the last of it was Ctrl+L. */
+export function bindUserInputListener(listener: (sessionId: string, clears: boolean) => void): void {
   inputListener = listener;
 }
 
@@ -23,8 +24,8 @@ export function bindUserInputListener(listener: (sessionId: string) => void): vo
  * it for everything that goes through it; a caller that writes to the PTY
  * itself says it first.
  */
-export function noteUserBytes(sessionId: string): void {
-  inputListener(sessionId);
+export function noteUserBytes(sessionId: string, bytes?: Uint8Array | string): void {
+  inputListener(sessionId, typeof bytes === "string" ? bytes.endsWith("\f") : bytes?.at(-1) === 0x0c);
 }
 
 /**
@@ -55,7 +56,7 @@ export function sendBody(
   bytes: Uint8Array,
   send: typeof sendTerminalInput = sendTerminalInput,
 ): Promise<void> {
-  noteUserBytes(sessionId);
+  noteUserBytes(sessionId, bytes);
   return send(sessionId, bytes, { force: true });
 }
 
@@ -145,11 +146,11 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
 
   const lane: InputLane = {
     user: (data) => {
-      if (data !== "" && !isTerminalReport(data)) noteUserBytes(sessionId);
+      if (data !== "" && !isTerminalReport(data)) noteUserBytes(sessionId, data);
       send(encoder.encode(data));
     },
     userBytes: (bytes) => {
-      if (!isMouseReport(bytes)) noteUserBytes(sessionId);
+      if (!isMouseReport(bytes)) noteUserBytes(sessionId, bytes);
       send(bytes);
     },
     reply: (data) => {
@@ -158,7 +159,7 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
     },
     typed: (bytes) => {
       if (disposed || bytes.length === 0) return Promise.resolve();
-      noteUserBytes(sessionId);
+      noteUserBytes(sessionId, bytes);
       return new Promise((resolve, reject) => {
         inTurn({
           write: () => void sendBody(sessionId, bytes, sink.send).then(resolve, reject),

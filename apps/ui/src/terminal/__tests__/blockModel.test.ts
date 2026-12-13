@@ -570,7 +570,7 @@ test("at the foot of the screen nothing stands over a prompt's own rows while it
   const at = (first: number, last: number, all = blocks) =>
     drawingsOf({ ...view(rows, 7), viewportStart: first, viewportEnd: last }, snapshot(all), 10)
       .filter((d) => d.block.id !== "block-1")
-      .map((d) => [d.block.id, d.top, d.divided, d.cover, d.rail, d.room]);
+      .map((d) => [d.block.id, d.top, d.divided, d.cover && { kind: d.cover.kind, lastRow: d.cover.lastRow }, d.rail, d.room]);
   // The empty row alone, then the prompt's first text, then the command.
   assert.deepEqual(at(0, 2), [["block-2", 2.5, true, null, null, 0]]);
   assert.deepEqual(at(0, 3), [["block-2", 2.5, true, null, { firstRow: 3, lastRow: 3 }, 0]]);
@@ -578,9 +578,11 @@ test("at the foot of the screen nothing stands over a prompt's own rows while it
   // Where the rows stay nothing is written at the end of the empty one either.
   const stays = [entry({ id: "block-2", promptLine: 2, ...left, coverable: false })];
   assert.deepEqual(at(0, 2, stays), [["block-2", 2.5, true, null, null, 0]]);
-  // The prompt that waits is the same, and keeps the line above it.
-  for (const last of [5, 6]) assert.deepEqual(at(3, last).at(-1), ["live", 2.5, true, null, null, 0]);
-  assert.deepEqual(at(3, 7).at(-1), ["live", 2.5, true, { kind: "live", lastRow: 4 }, null, 0]);
+  // Of the prompt that waits nothing is seen, so no line stands above it.
+  assert.deepEqual(at(3, 7).at(-1), ["live", 2.5, false, { kind: "live", lastRow: 4 }, null, 0]);
+  for (const last of [5, 6]) {
+    assert.deepEqual(at(3, last).at(-1), ["live", 2.5, false, { kind: "live", lastRow: last - 3 }, null, 0]);
+  }
 });
 
 test("a prompt that was left has a line above it only where a row of it can be read", () => {
@@ -652,7 +654,7 @@ test("the end of a row says what there is room for: how the command ended, then 
   const at = formatBlockTime(65_000);
   const says = (room: number, over: Partial<BlockChromeEntry> = {}, tools = 0, cols = 80, size = 11) => {
     const block = entry({ ...RAW[1], exitCode: 127, meta, ...over });
-    const end = rowEnd({ block, top: 0, bottom: 1, divided: false, row: 0, firstRow: 0, lastRow: 0, cut: { above: false, below: false }, cover: null, sticky: false, rail: { firstRow: 0, lastRow: 0 }, room }, tools, cols, size);
+    const end = rowEnd({ block, top: 0, bottom: 1, divided: false, row: 0, firstRow: 0, lastRow: 0, cut: { above: false, below: false }, cover: null, ownPlace: false, sticky: false, rail: { firstRow: 0, lastRow: 0 }, room }, tools, cols, size);
     return end && [end.status, end.took, end.at].filter((text) => text !== "");
   };
   // From plenty of room to none: the last one goes first, and whole, also
@@ -701,11 +703,12 @@ test("the toolbar stands where the pointer or the keyboard is, and stays where i
   assert.equal(on("block-3", ["block-1", "block-2"]), `block-3: ${all}`);
   // It is not given away when its block scrolls out of view.
   assert.equal(on("gone", ["block-1"]), null);
-  // The live prompt has nothing to offer, but for the agent of the session.
+  // The live prompt has nothing to offer. The way to the agent of the session
+  // is on the newest command.
   assert.equal(on(null, ["active"]), null);
   const agent = { isAgentSession: true, onJumpToAgent: () => undefined };
-  assert.equal(on(null, [null], agent), "active resting: more");
-  assert.equal(on(null, ["active"], agent), "active: more");
+  assert.equal(on(null, [null], agent), `block-3 resting: ${all}`);
+  assert.equal(on(null, ["active"], agent), `block-3 resting: ${all}`);
   assert.equal(on(null, ["block-1"], agent), `block-1: ${all}`);
 
   // Where the rows stay it needs a blank end of the first one, and leaves the
@@ -740,7 +743,7 @@ test("the buttons never stand over how a command ended, at any width and size of
         });
         const drawing: BlockDrawing = {
           block, top: 0, bottom: rows, divided: false, firstRow: 0, row: 0, lastRow: rows - 1,
-          cut: { above: false, below: false }, cover: { kind: "header", lastRow: rows - 1 }, sticky: false, rail: null, room: 0,
+          cut: { above: false, below: false }, cover: { kind: "header", lastRow: rows - 1, rows, above: 0 }, ownPlace: false, sticky: false, rail: null, room: 0,
         };
         const place = toolsPlace([drawing], context, block.id, []);
         assert.equal(place?.tools.length, 4);
@@ -752,7 +755,7 @@ test("the buttons never stand over how a command ended, at any width and size of
         const { meta, ownRow, afterTools } = headerText(block, rows, cols, 0);
         const width = cols * cell;
         const toolsFrom = width - afterTools * character - tools.length * 24;
-        const status = 12 * character;
+        const status = meta.status === "" ? 0 : 12 * character;
         const inPlace = Math.max(18, meta.cwd.length + 2);
         const beside = (meta.at === "" ? 0 : 19) + (meta.cwd === "" ? 0 : inPlace);
         const statusFrom = ownRow ? 0 : width - beside * character - status;
@@ -934,7 +937,8 @@ test("the command has a header's room first, and nothing beside it is ever cut",
     const { meta, afterTools } = headerText(block, 1, cols, 70_000);
     const place = meta.cwd || meta.branch ? Math.max(18, [meta.cwd, meta.branch].filter(Boolean).join("--").length + 2) : 0;
     const times = meta.at ? 19 : 0;
-    const status = `${meta.status}`.length + 4;
+    // Where hardly the command has room the glyph alone says that it failed.
+    const status = meta.status === "" ? 0 : meta.status.length + 4;
     if (meta.at || meta.cwd || meta.branch) {
       assert.ok(2 + command.length + 2 + status + place + times <= cols, `${cols}: ${JSON.stringify(meta)}`);
     }
@@ -974,17 +978,13 @@ test("a header's text: how the command ended, the command and what is left out o
   assert.equal(title(long, 81), "");
   assert.equal(title(long, 80), long);
   assert.equal(title("make", 80, { incomplete: true }), "make\n(the shell reported only part of this command)");
-  assert.equal(title(long, 70, { entry: "live" }), "");
 
   const tone = (over: Partial<BlockChromeEntry>) => headerText(entry(over), 1, 100, 70_000).tone;
   assert.equal(tone({ status: "failed", exitCode: 1 }), "failed");
   assert.equal(tone({ status: "unknown", exitCode: null }), "none");
   assert.equal(tone({ status: "running", running: true }), "active");
-  // A prompt that was left without running anything; the live one, which shows
-  // nothing of what is typed at it.
+  // A prompt that was left without running anything.
   assert.equal(tone({ entry: "promptOnly", status: "none" }), "none");
-  const live = headerText(entry({ entry: "live", status: "none", commandText: "typed" }), 1, 100, 70_000);
-  assert.deepEqual([live.tone, live.label, live.more], ["active", null, ""]);
 });
 
 test("what is said beside a command is smaller than the terminal's text, and can be read", () => {

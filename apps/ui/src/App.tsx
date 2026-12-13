@@ -214,6 +214,7 @@ import {
   disposeTerminal,
   focusTerminal,
   getTerminalInstance,
+  endTerminalBlocks,
   getTerminalSelectionForCopy,
   getTuiState,
   pasteTerminalText,
@@ -1322,7 +1323,8 @@ function Workspace({
         }
         if (event.phase === "commandEnd" && typeof exitCode === "number") {
           applyPtyAttention(sessionId, {
-            state: exitCode === 0 ? "done" : "failed",
+            // Who stops a command with Ctrl+C knows that it has ended.
+            state: exitCode === 0 || exitCode === 130 ? "done" : "failed",
             message: undefined,
           }, "exit");
         } else if (
@@ -1366,6 +1368,8 @@ function Workspace({
         );
       } else if (event.kind === "closed") {
         reattachSeeds.current.get(sessionId)?.cancel();
+        // Where tmux keeps the session, what ran in it goes on.
+        if (event.end.kind === "exited" && !event.end.mux_alive) endTerminalBlocks(sessionId);
         store.dispatch({
           t: "ended",
           sessionId,

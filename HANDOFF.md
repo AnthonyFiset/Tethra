@@ -75,6 +75,12 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 > - **Blocks** (`terminal/blocks.ts`, `blockModel.ts`, `blockStore.ts`, `blockOverlay.ts`): a block begins at the
 >   first row of its prompt. Only the row with the typed line is covered by a header; the rows of the prompt above
 >   it stay readable. Where the app cannot tell which rows a command has (tmux redrew the pane), it draws no header.
+> - **A header and the rows it covers have the same cells.** `headerText` breaks the command into rows itself, and its text
+>   begins in column 2. So a cell of the terminal is a character of the header, and xterm's own selection works over both:
+>   `shownRows.ts` says what is seen on a covered row, `selectedText.ts` copies that and `find.ts` looks in it. The header
+>   draws the marks of both behind its text. Ask `selectedText`, never `terminal.getSelection()`, for text that leaves the
+>   terminal.
+> - **Not there for output:** filtering the rows of a command by a text, and bookmarks on commands.
 > - **The prompt box** (`terminal/input/`) shows the shell's line and cursor; the shell stays the owner of both.
 >   `sessionLine.ts` is the model, `editorSurface.ts` the text field, `caretLayer.ts` what is drawn. What is typed
 >   goes through one lane (`terminal/inputLane.ts`) in order, pastes and drops included (`terminal/paste.ts`).

@@ -202,11 +202,13 @@ test("the keys that blocks take, and the ones they leave alone", () => {
   for (const name of [...chords, "ArrowUp", "a", "Ctrl+c", "Meta+Alt+ArrowUp", "Ctrl+Meta+ArrowUp"]) {
     assert.equal(prompt_(name, false), null, name);
   }
-  // With a choice on show, what is typed and what the app has is still theirs.
-  for (const name of ["Enter", "ArrowUp", "a", "Ctrl+c", "Tab", "Meta+v", "Meta+k", "Meta+a", "Alt+Escape"]) {
+  // With a choice on show, what is typed goes where it would and ends it.
+  for (const name of ["Enter", "a", "Backspace"]) assert.deepEqual(prompt_(name, true), { do: "drop" }, name);
+  // What else the prompt and the app have is still theirs.
+  for (const name of ["ArrowUp", "Ctrl+c", "Tab", "Meta+v", "Meta+k", "Meta+a", "Alt+Escape"]) {
     assert.equal(prompt_(name, true), null, name);
   }
-  assert.deepEqual(prompt_("Escape", true), { do: "drop" });
+  assert.deepEqual(prompt_("Escape", true), { do: "letGo" });
   assert.deepEqual(prompt_("Shift+Meta+ArrowUp", true), { do: "step", to: "previous", extend: true });
 
   const list = (name: string, mac = true): unknown => listKey(at(name), mac)?.do ?? null;
@@ -290,9 +292,12 @@ test("what is typed at the list goes to the prompt, and the choice stays on show
     if (name === "Tab") press("x");
   }
   assert.equal(typed.at(-1), "x");
-  // Escape is the shell's at the prompt, and ends the choice as well.
-  assert.equal(press("Escape"), false);
+  // Escape only ends the choice: a shell would take the next letter with it.
+  press("Meta+ArrowUp", "y");
+  assert.notEqual(chosen(), null);
+  assert.equal(press("Escape"), true);
   assert.equal(chosen(), null);
+  assert.equal(press("Escape"), false, "nothing is chosen, and it is the shell's");
 });
 
 test("Enter puts the command at the prompt, once, and runs nothing", async (t) => {

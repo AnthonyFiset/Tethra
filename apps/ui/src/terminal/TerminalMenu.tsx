@@ -17,6 +17,10 @@ export interface MenuEntry {
   label: string;
   shortcut?: string;
   disabled?: boolean;
+  /** Why it is disabled. */
+  reason?: string;
+  /** Stands above it: what this line and those after it are about. */
+  heading?: string;
   run: () => void;
 }
 
@@ -45,6 +49,8 @@ export interface TerminalMenuActions {
   splitRight?: () => void;
   splitDown?: () => void;
   close?: () => void;
+  /** What can be done with the command that is under the pointer. */
+  command?: MenuEntry[];
 }
 
 /** The lines of the menu in order, in groups that a rule separates. */
@@ -75,6 +81,7 @@ export function terminalMenuGroups(actions: TerminalMenuActions): MenuEntry[][] 
       ...entry("Split down", actions.splitDown, { shortcut: "⇧⌘D" }),
     ],
     entry("Close tab", actions.close, { shortcut: "⌘W" }),
+    actions.command ?? [],
   ].filter((group) => group.length > 0);
 }
 
@@ -233,6 +240,7 @@ export function TerminalMenu({
       type: "button" as const,
       role: "menuitem" as const,
       disabled: entry.disabled,
+      title: entry.reason,
       className:
         focused === entry.label ? "is-active outline-2 -outline-offset-2 outline-accent" : undefined,
       onFocus: () => setFocused(entry.label),
@@ -263,7 +271,7 @@ export function TerminalMenu({
       aria-label="Terminal"
       aria-describedby={about?.length ? aboutId : undefined}
       onKeyDown={onMenuKey}
-      className="tethra-block-menu max-h-[calc(100vh-16px)] overflow-y-auto"
+      className="tethra-block-menu max-h-[calc(100vh-16px)] max-w-80 overflow-y-auto"
       style={{ ...place, zIndex: 2147483001 }}
     >
       {about && about.length > 0 && (
@@ -275,12 +283,17 @@ export function TerminalMenu({
       )}
       {groups.map((entries, index) => [
         index > 0 && <div key={`rule-${index}`} className="tethra-menu-sep" />,
-        ...entries.map((entry) => (
+        ...entries.flatMap((entry) => [
+          entry.heading && (
+            <div key="heading" className="truncate px-2 pt-1 pb-0.5 font-mono text-micro text-fg-subtle">
+              {entry.heading}
+            </div>
+          ),
           <button key={entry.label} {...itemProps(entry)}>
             {entry.label}
             {entry.shortcut && <span className="tethra-menu-shortcut">{entry.shortcut}</span>}
-          </button>
-        )),
+          </button>,
+        ]),
       ])}
     </div>,
     document.body,

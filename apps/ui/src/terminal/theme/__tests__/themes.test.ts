@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import { PREFS } from "../../../lib/prefs";
 import { contrastRatio } from "../color";
-import { resolveTheme } from "../resolve";
+import { FAIL_CONTRAST_SHARE, resolveTheme } from "../resolve";
 import { BUILT_IN_THEMES } from "../themes";
 import { TETHRA_DARK } from "../themes/tethra-dark";
 import type { Hex, TerminalThemeDef, TermVarName } from "../types";
@@ -45,6 +45,7 @@ const SURFACES: TermVarName[] = [
   "--term-surface-hover",
   "--term-block-active-bg",
   "--term-block-hover-bg",
+  "--term-block-fail-bg",
 ];
 
 /**
@@ -151,6 +152,21 @@ test("on every shipped theme, a mark that says something by its colour can be se
   // The borders of find matches, which stand on the terminal's background.
   const borders: TermVarName[] = ["--term-search-match-border", "--term-search-active-border"];
   assert.deepEqual(tooClose(borders, ["--term-bg"], 3), []);
+});
+
+test("on every shipped theme, a failed command has a red ground that no readable colour loses contrast on", () => {
+  for (const def of BUILT_IN_THEMES) {
+    const ground = resolveTheme(def).vars["--term-block-fail-bg"] as Hex;
+    const red = (hex: Hex) => parseInt(hex.slice(1, 3), 16) - parseInt(hex.slice(3, 5), 16);
+    assert.ok(red(ground) - red(def.background) >= 5, `${def.id}: ${ground} on ${def.background} cannot be seen`);
+    for (const ink of [def.foreground, ...def.ansi]) {
+      const has = contrastRatio(ink, def.background);
+      // What can hardly be read on the theme's own background is no measure.
+      if (has < 3) continue;
+      const share = contrastRatio(ink, ground) / has;
+      assert.ok(share >= FAIL_CONTRAST_SHARE - 0.005, `${def.id}: ${ink} keeps ${share.toFixed(3)}`);
+    }
+  }
 });
 
 test("a theme needs exactly sixteen ANSI colours", () => {

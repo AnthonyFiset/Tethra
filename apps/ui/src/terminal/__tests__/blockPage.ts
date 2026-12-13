@@ -282,7 +282,11 @@ export class FakeElement extends Target {
   }
 
   private px(name: string): number {
-    return Number.parseFloat(this.styles.get(name) ?? "0");
+    const value = this.styles.get(name) ?? "0";
+    // What stands at the top of the window, however far the rows are moved.
+    const atTop = /^calc\((-?[\d.]+)px - var\(--block-down, 0px\)\)$/.exec(value);
+    if (!atTop) return Number.parseFloat(value);
+    return Number(atTop[1]) - Number.parseFloat(this.page.host.style.getPropertyValue("--block-down") || "0");
   }
 
   /** Where the element is, from what was written to it and what it stands on:

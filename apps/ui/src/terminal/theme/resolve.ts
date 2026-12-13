@@ -82,6 +82,29 @@ function surface(def: TerminalThemeDef, share: number): Hex {
   return mix(fg, bg, Math.max(thinned, 0.01));
 }
 
+/** The share of its contrast that text keeps on the ground of a failed command. */
+export const FAIL_CONTRAST_SHARE = 0.95;
+
+/**
+ * The ground under a failed command: the background, gone red. Every colour a
+ * program can print stands on it, so it gets its hue and hardly any of red's
+ * lightness: once mixed it is moved back, to black in a dark theme and to white
+ * in a light one, until text has as good as the contrast it had.
+ */
+function failGround(danger: Hex, { background: bg, appearance }: TerminalThemeDef): Hex {
+  const end: Hex = appearance === "dark" ? "#000000" : "#ffffff";
+  const text: Hex = appearance === "dark" ? "#ffffff" : "#000000";
+  const least = FAIL_CONTRAST_SHARE * contrastRatio(text, bg);
+  for (let share = 0.16; share > 0.01; share -= 0.01) {
+    const red = mix(danger, bg, share);
+    for (let back = 0; back < 0.6; back += 0.02) {
+      const ground = mix(end, red, back);
+      if (contrastRatio(text, ground) >= least) return ground;
+    }
+  }
+  return bg;
+}
+
 /**
  * Find colours come from the theme's yellow, so a match never looks like the
  * selection, and are bounded so default text stays readable on the active
@@ -154,8 +177,7 @@ export function resolveTheme(def: TerminalThemeDef): ResolvedTheme {
     bg,
     derived("--term-surface", () => surface(def, 0.05)),
     derived("--term-surface-hover", () => surface(def, 0.09)),
-    // Fills of command blocks, opaque so they can sit over scrolling text. A
-    // failed block is marked by its edge alone: it has no fill.
+    // Fills of command blocks, opaque so they can sit over scrolling text.
     derived("--term-block-hover-bg", () => surface(def, 0.04)),
     derived("--term-block-active-bg", () => {
       const tinted = mix(accentAsked, bg, 0.07);
@@ -206,6 +228,7 @@ export function resolveTheme(def: TerminalThemeDef): ResolvedTheme {
   derived("--term-block-active-outline", () => mix(accent, bg, 0.5));
   derived("--term-block-divider", () => mix(fg, bg, 0.1));
   derived("--term-block-fail-edge", () => danger);
+  derived("--term-block-fail-bg", () => failGround(danger, def));
 
   // The accent itself. A focus line needs 3:1 against the background, and a
   // thinned accent loses it: at 55% Tethra Dark's has 2.5:1.

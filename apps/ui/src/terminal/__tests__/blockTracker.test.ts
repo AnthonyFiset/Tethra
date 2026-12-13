@@ -430,12 +430,13 @@ test("a prompt starts where the shell says, however tall the prompts before it w
     assert.deepEqual(live(replay.sessionId), [0, 0, 0]);
     await replay.feed("true" + enter + drawn(shell, "$ "));
     assert.deepEqual(live(replay.sessionId), [1, 1, 1]);
-    // Another theme: the next prompt already starts on the first row of it, and
-    // only the line the command is typed on is replaced.
+    // Another theme. A prompt that waits with more above it than the ones before
+    // had may have a message there: what there is can be seen, and only the line
+    // the command is typed on is replaced. The block starts with all of it.
     await replay.feed("true" + enter + drawn(shell, "\r\n~/proj\r\n$ "));
-    assert.deepEqual(live(replay.sessionId), [2, 4, 4]);
+    assert.deepEqual(live(replay.sessionId), [4, 4, 4]);
     await replay.feed("true" + enter + drawn(shell, "~/proj\r\n$ "));
-    assert.deepEqual(live(replay.sessionId), [5, 6, 6]);
+    assert.deepEqual(live(replay.sessionId), [5, 5, 6], "it stood there the last time");
     await replay.feed("true" + enter + drawn(shell, "$ "));
     assert.deepEqual(live(replay.sessionId), [7, 7, 7]);
     const typed = seenBlocks(replay.sessionId).map((block) => block.rows);
@@ -451,7 +452,7 @@ test("a prompt starts where the shell says, however tall the prompts before it w
   const notices = await open(t, K);
   await notices.feed(drawn("bash", "x\r\n".repeat(9) + "$ "));
   await notices.feed("true" + enter + drawn("bash", "~/proj\r\n$ "));
-  assert.deepEqual(live(notices.sessionId), [10, 11, 11]);
+  assert.deepEqual(live(notices.sessionId), [10, 10, 11]);
 
   // Drawn again on a cleared screen, in one line this time: what scrolled out
   // above the screen is not a part of it.
@@ -472,7 +473,7 @@ test("a prompt that starts with the line end of the output before it starts on t
   await replay.feed(ran(K, "false", "", 1) + ask);
   assert.deepEqual(outputs(replay.sessionId), ["abc", ""]);
   assert.deepEqual(statusRails(replay.sessionId), [["ok", 1, 3], ["failed", 4, 5]]);
-  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 5, 5], ["live", 8, 8]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 5, 5], ["live", 7, 8]]);
 });
 
 test("a prompt does not start above the end of the command before it, wherever its mark came to stand", async (t) => {
@@ -634,11 +635,11 @@ test("an end of prompt that arrives at the start of a row is looked at again", a
   const below = await open(t, K);
   await below.feed(ask + "~/proj\r\n" + mark("B", K));
   await type(below, "ls");
-  assert.deepEqual(live(below.sessionId), [["live", 1, 1]]);
+  assert.deepEqual(live(below.sessionId), [["live", 0, 1]]);
   assert.equal(readActiveShellInputLine(below.sessionId), "ls");
   for (const text of ["~/proj", "~/proj *"]) {
     await below.feed(`\x1b[H\x1b[2J${text}\r\n` + mark("B", K) + "ls");
-    assert.deepEqual(live(below.sessionId), [["live", 1, 1]]);
+    assert.deepEqual(live(below.sessionId), [["live", 0, 1]]);
     assert.equal(readActiveShellInputLine(below.sessionId), "ls");
   }
 
@@ -725,7 +726,7 @@ test("a command start that arrives on the typed row, or before the line is there
     await replay.feed(ask + line);
     assert.equal(commands(replay.sessionId)[0].commandText, "echo hi", how);
     assert.deepEqual(outputs(replay.sessionId), ["hi"], how);
-    assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["live", 4, 4]], how);
+    assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["live", 3, 4]], how);
     assert.deepEqual(statusRails(replay.sessionId), [["ok", 0, 2]], how);
 
     // On the last row of the window there is no row below the line yet.
@@ -959,21 +960,21 @@ test("only the line a command was typed on is replaced, however the rows of its 
     const { blocks } = getBlockChromeSnapshot(replay.sessionId)!;
     return blocks.map((b) => [b.promptLine, b.headLines]);
   };
-  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 9, 9]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 8, 9]]);
   assert.deepEqual(places(), [[0, 1], [4, 1], [8, 1]]);
   // Each first line of a prompt takes two rows now.
   replay.terminal.resize(40, 24);
   await replay.feed("");
-  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 7, 7], ["live", 12, 12]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 2, 2], ["header", 7, 7], ["live", 10, 12]]);
   assert.deepEqual(places(), [[0, 1], [5, 1], [10, 1]]);
   replay.terminal.resize(90, 24);
   await replay.feed("");
-  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 9, 9]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 8, 9]]);
 
   // And where tmux draws them, with a row of another command above.
   const row = (line: string): string[] => [head, `> ${line}`];
   await replay.feed(allRows(["run 0", "", ...row("one"), "run 1", "", ...row("two"), "run 2", "", ...row("")], 24, 3));
-  assert.deepEqual(replacedRows(replay.sessionId), [["header", 3, 3], ["header", 7, 7], ["live", 11, 11]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 3, 3], ["header", 7, 7], ["live", 10, 11]]);
 
   // What is copied is what was typed and what came of it.
   const id = getBlockChromeSnapshot(replay.sessionId)!.blocks[0].id;
@@ -994,7 +995,7 @@ test("a prompt that is drawn again in a short form on Enter has the header on th
     await replay.feed(tall + lines + again(lines) + mark(`C;cmdline_url=${encodeURIComponent(command)}`, K));
     await replay.feed(`a\r\nb\r\n${mark("D;0", K)}\r\n${tall}`);
     const live = short + 5 + up;
-    assert.deepEqual(replacedRows(replay.sessionId), [["header", short, short + 1], ["live", live, live]]);
+    assert.deepEqual(replacedRows(replay.sessionId), [["header", short, short + 1], ["live", live - up, live]]);
     assert.deepEqual(outputs(replay.sessionId), ["a\nb"]);
   }
 });

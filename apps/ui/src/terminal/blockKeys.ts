@@ -43,9 +43,14 @@ export type BlockKey =
   | { do: "tools" }
   /** End the choice and go back to the prompt. */
   | { do: "leave" }
+  /** End the choice, and nothing else. A shell takes Esc for the first half of a
+   * key, and would keep the next letter. */
+  | { do: "letGo" }
   /** End the choice. The key is the session's all the same. */
   | { do: "drop" }
   | { do: "scroll"; pages: 1 | -1 }
+  /** Go to the last row. The keyboard stays where it is. */
+  | { do: "end" }
   /** Go back to the prompt and type the key there. */
   | { do: "type" }
   /** Go back to the prompt. Whoever has the key types something there. */
@@ -101,17 +106,27 @@ function chord(event: BlockKeyEvent, mac: boolean): BlockKey {
 }
 
 /**
- * What a key does while the prompt or the terminal has the keyboard. Only
- * Command with the up arrow means anything to blocks while none is chosen.
+ * What a key does while the prompt or the terminal has the keyboard. While no
+ * block is chosen only Command with an arrow means anything: up goes to the
+ * blocks, and down goes back to the last row when that is out of view (`away`).
  */
-export function promptKey(event: BlockKeyEvent, mac: boolean, chosen: boolean): BlockKey {
+export function promptKey(
+  event: BlockKeyEvent,
+  mac: boolean,
+  chosen: boolean,
+  away = false,
+): BlockKey {
   const found = chord(event, mac);
   if (!chosen) {
-    const enters = found?.do === "step" && found.to === "previous" && !found.extend;
-    return enters ? found : null;
+    if (found?.do !== "step" || found.extend) return null;
+    if (found.to === "previous") return found;
+    return found.to === "next" && away ? { do: "end" } : null;
   }
   const bare = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
-  if (event.key === "Escape" && bare) return { do: "drop" };
+  if (event.key === "Escape" && bare) return { do: "letGo" };
+  // What is typed goes where it would, and is not about the blocks.
+  const types = event.key.length === 1 && !event.metaKey && !event.ctrlKey;
+  if (types || (event.key === "Enter" && bare) || event.key === "Backspace") return { do: "drop" };
   return found;
 }
 
@@ -177,6 +192,8 @@ export interface BlockSurface {
   openMenu(): void;
   scrollPages(pages: 1 | -1): void;
   scrollToPrompt(): void;
+  /** Whether the last row that says something is in view. */
+  endInView(): boolean;
 }
 
 export interface BlockKeyPlace {
@@ -201,7 +218,7 @@ export function pressBlockKey(event: KeyboardEvent, place: BlockKeyPlace): void 
       ? listKey(event, mac)
       : at === "tools"
         ? toolKey(event, mac)
-        : promptKey(event, mac, hasChoice(sessionId));
+        : promptKey(event, mac, hasChoice(sessionId), !surface.endInView());
   if (!what) return;
   const used = (): void => {
     event.preventDefault();
@@ -236,6 +253,10 @@ export function pressBlockKey(event: KeyboardEvent, place: BlockKeyPlace): void 
       }
       return;
     }
+    case "end":
+      used();
+      surface.scrollToPrompt();
+      return;
     case "copy":
       if (place.selection || !hasChoice(sessionId)) return;
       used();
@@ -269,6 +290,10 @@ export function pressBlockKey(event: KeyboardEvent, place: BlockKeyPlace): void 
       // From the buttons Tab only goes on to the prompt.
       if (at === "list") endChoice(sessionId);
       focusSessionInput(sessionId);
+      return;
+    case "letGo":
+      once();
+      endChoice(sessionId);
       return;
     case "drop":
       endChoice(sessionId);

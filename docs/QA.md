@@ -217,9 +217,9 @@ so a piece of work for one window has to look where it is first:
 
 Mandatory real-app assertions for full-screen apps (each caught a shipped bug):
 1. **Launch `claude` in a local shell**: after the first frame `screenApp` is
-   true, `layout().promptPanel` is null (panel hidden), `snapshot().overlay`
-   is empty, and the viewport holds ONLY the app's frame — no PS1 row, no
-   previous output bleeding through.
+   true, `layout().promptPanel` is null (panel hidden), and the rows from
+   claude's own header down hold ONLY the app's frame — no PS1 row, no
+   previous output bleeding through. Commands above it keep their headers.
 2. **Project launch on a remote host**: the app puts the launch script into a
    file on the host and types one line that reads it (` . '…/tethra-launch.…'`).
    The scrollback must NOT contain that line, nor the script (`for _p in …`,
@@ -329,7 +329,8 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
 4. **Header consistency**: every finished command that is still on screen
    shows a header with its own text (a long one may be cut if it ends in an
    ellipsis), its own exit colour and the directory and branch that the shell
-   had reported when it ran, on its own prompt. Check `headers-match`; scenarios `plain-commands-*` (local,
+   had reported when it ran, on its own prompt. Where the prompt has rows of
+   its own above the command, the header leaves directory and branch out. Check `headers-match`; scenarios `plain-commands-*` (local,
    through the SSH wrapper and inside tmux). The recorded Ubuntu `apt`
    session is not converted yet: replay it by hand, see below.
 5. **Torture replay**: not converted yet; by hand, see below.
@@ -407,6 +408,12 @@ it ended, and for the exit status in words where a failed command's row has
 room. (The duration and the time follow it where there is more room, as plain
 text over cells that are blank.) The judge reads from the recorded bytes
 whether the marks carry the scenario's key (`markKey`).
+
+Where the rows stand is judged in every scenario whose marks are signed, with
+no name in `expect.checks`: while a prompt waits and nothing is scrolled back,
+the last row that says something ends right above the prompt box. A terminal's
+own state cannot show that, since its rows stay the same wherever they are
+drawn. A failure says `place:`.
 
 A check that had nothing to look at fails: no check passes by not looking.
 A scenario that names no check is an `ERROR`, and an item of

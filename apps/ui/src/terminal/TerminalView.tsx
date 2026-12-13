@@ -1,5 +1,5 @@
 import type { Terminal } from "@xterm/xterm";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { readClipboardText } from "../lib/ipc";
 import { cn } from "../lib/cn";
 import {
@@ -19,9 +19,13 @@ import {
   syncNativeMetalFrame,
 } from "./nativeMetal";
 import {
+  placeTerminalRows,
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
+  syncBlockOverlayNow,
+  blockForMenu,
 } from "./blockOverlay";
+import { drawRowsNow } from "./rowsStage";
 import { DropHint } from "./DropHint";
 import { installFileDrop } from "./fileDrop";
 import { LinkConfirmDialog } from "./LinkConfirmDialog";
@@ -38,7 +42,11 @@ import {
 } from "./links";
 import { middleClickPastes, pasteText } from "./paste";
 import { TerminalFindBar } from "./TerminalFindBar";
-import { TerminalMenu, terminalMenuGroups } from "./TerminalMenu";
+import { TerminalMenu, terminalMenuGroups, type MenuEntry } from "./TerminalMenu";
+import { canOpenFind, openFind } from "./blockFind";
+import { actionsOnSeveral, copyBlocks, runBlockAction } from "./blockMenuBridge";
+import { blockActions, labelOf } from "./blockModel";
+import { chooseBlock, type BlockChromeEntry } from "./blocks";
 import { getNotices, subscribeNotices } from "./notices";
 import { TerminalNotices } from "./TerminalNotices";
 import type { TooltipLine } from "./pure/linkMessages";
@@ -76,13 +84,41 @@ interface MenuState {
   selection: string;
   /** The link the menu was opened on. */
   link?: HoveredLink;
+  /** The command whose rows it was opened on, or the chosen one. */
+  command?: BlockChromeEntry;
   /** It was opened with a key, and this is what there is to know of the link. */
   about?: TooltipLine[];
 }
 
+/** The actions of the command's own menu. Where it is one of several that are
+ * chosen they are for all of those. */
+function commandEntries(sessionId: string, block: BlockChromeEntry): MenuEntry[] {
+  const several = actionsOnSeveral(sessionId, block.id);
+  const entries: MenuEntry[] = (several ?? blockActions(block)).items.map(({ id, label, blocked }) => ({
+    label,
+    disabled: blocked !== null,
+    reason: blocked ?? undefined,
+    run: () =>
+      void (several && id !== "rerun"
+        ? copyBlocks(sessionId, several.ids, id)
+        : runBlockAction(sessionId, block.id, id)),
+  }));
+  if (block.entry === "command" && canOpenFind(sessionId)) {
+    entries.push({
+      label: several ? "Find in these blocks" : "Find in block",
+      run: () => {
+        if (several || chooseBlock(sessionId, block.id)) openFind(sessionId);
+      },
+    });
+  }
+  const { text } = labelOf(block.commandText, block.incomplete);
+  const heading = several ? `${several.ids.length} blocks` : text || "Command not known";
+  return entries.map((entry, at) => (at === 0 ? { ...entry, heading } : entry));
+}
+
 /** Whether a mouse event landed on the terminal's own text area. */
 function onTerminalText(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest(".xterm") !== null;
+  return target instanceof Element && target.closest(".xterm, .tethra-rows-empty") !== null;
 }
 
 /**
@@ -170,6 +206,7 @@ export function TerminalView({
         y: top + ((row + 1) * height) / rows,
         selection: getTerminalSelectionForCopy(sessionId),
         link: near?.link,
+        command: blockForMenu(sessionId) ?? undefined,
         about: near?.about ?? [],
       });
     };
@@ -221,11 +258,16 @@ export function TerminalView({
     let fitRaf: number | undefined;
     const observer = new ResizeObserver(() => {
       if (!visibleRef.current) return;
+      // In the frame that is about to be drawn. The terminal gets its rows in
+      // the next one, and the two have to look the same.
+      placeTerminalRows(sessionId);
       if (fitRaf !== undefined) window.cancelAnimationFrame(fitRaf);
       fitRaf = window.requestAnimationFrame(() => {
         fitRaf = undefined;
         fitTerminal(sessionId);
-        scheduleBlockOverlaySync(sessionId);
+        const terminal = getTerminalInstance(sessionId);
+        if (terminal) drawRowsNow(terminal);
+        syncBlockOverlayNow(sessionId);
       });
     });
     observer.observe(container);
@@ -241,6 +283,15 @@ export function TerminalView({
       setBlockOverlayHost(sessionId, null, null);
     };
   }, [sessionId]);
+
+  // xterm draws nothing while nobody sees it, and begins again a frame after it
+  // can be seen: that frame would have the rows of before, where they stood.
+  useLayoutEffect(() => {
+    const terminal = visible ? getTerminalInstance(sessionId) : undefined;
+    if (!terminal || isNativeMetalSession(sessionId)) return;
+    drawRowsNow(terminal, true);
+    syncBlockOverlayNow(sessionId);
+  }, [visible, sessionId]);
 
   // The pane may have gone, or changed again, before the page is laid out.
   // Then the frame asked for here must not come any more: a pane that has left
@@ -338,6 +389,7 @@ export function TerminalView({
           y: event.clientY,
           selection: getTerminalSelectionForCopy(sessionId),
           link: getHoveredLink(sessionId),
+          command: blockForMenu(sessionId, event.clientY) ?? undefined,
         });
       }}
     >
@@ -395,6 +447,7 @@ export function TerminalView({
             splitRight: onSplitRight,
             splitDown: onSplitDown,
             close: onClose,
+            command: menu.command && commandEntries(sessionId, menu.command),
           })}
           about={menu.about}
           keyboard={menu.about !== undefined}

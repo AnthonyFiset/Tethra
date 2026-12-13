@@ -208,6 +208,11 @@
   color: inherit;
 }
 
+.tin-says {
+  max-width: 45%;
+  color: var(--tin-fg-subtle);
+}
+
 /* The whole path, laid out but never shown: its width gives the width of a character. */
 .tin-measure {
   position: absolute;

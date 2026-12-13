@@ -357,6 +357,11 @@ try {
       ...describe(element, screen, cell),
       label: element.textContent,
     }));
+    // What the terminal's rows have to stand in: from its top to where the
+    // prompt box begins, or to its own foot.
+    const around = screenElement.closest(".xterm").getBoundingClientRect();
+    const promptBody = box()?.closest(".tin-body")?.getBoundingClientRect();
+    const foot = promptBody && promptBody.height > 0 ? Math.min(around.bottom, promptBody.top) : around.bottom;
     const input = box();
     let inputState = { present: false };
     if (input) {
@@ -375,6 +380,9 @@ try {
       kind,
       state,
       cell: Math.round(cell * 100) / 100,
+      /** Pixels from the first row up to the top of the window, and from below
+       * the last one down to its foot. */
+      place: { above: screen.top - around.top, below: foot - screen.bottom },
       headers,
       blanks,
       groups,

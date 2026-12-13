@@ -46,6 +46,7 @@ const UNICODE_WIDTHS = ["legacy", "clusters"] as const;
 const METAL_LAYERS = ["above", "below"] as const;
 const BLOCK_SPACINGS = ["comfortable", "compact"] as const;
 const NEW_TAB_FOLDERS = ["current", "home"] as const;
+const OUTPUT_PLACES = ["box", "top"] as const;
 const CLOSE_TAB_ON_EXIT = ["clean", "always", "never"] as const;
 const CLOSE_RUNNING = ["ask", "detach", "end"] as const;
 
@@ -78,6 +79,8 @@ export type UnicodeWidthsPref = (typeof UNICODE_WIDTHS)[number];
 export type MetalLayerPref = (typeof METAL_LAYERS)[number];
 /** An empty row between a command and the next prompt, or none. */
 export type BlockSpacingPref = (typeof BLOCK_SPACINGS)[number];
+/** Where output stands that does not fill the window: next to the prompt box, or at the top. */
+export type OutputPlacePref = (typeof OUTPUT_PLACES)[number];
 /**
  * Close the tab when its shell ends: after a clean exit or when the user left
  * it, always, or never.
@@ -107,6 +110,7 @@ const KEYS = {
   blocksUi: "tethra.terminal.blocksUi",
   blockStickyHeader: "tethra.terminal.blockStickyHeader",
   blockSpacing: "tethra.terminal.blockSpacing",
+  outputPlace: "tethra.terminal.outputPlace",
   terminalEngine: "tethra.terminal.engine",
   metalLayer: "tethra.terminal.metalLayer",
   /** Read by the migration only: `bellMode` took its place. */
@@ -174,6 +178,7 @@ export const DEFAULTS = {
   blockStickyHeader: true,
   /** The shell leaves the row, so a tab keeps what it was opened with. */
   blockSpacing: "comfortable" as BlockSpacingPref,
+  outputPlace: "box" as OutputPlacePref,
   terminalEngine: "auto" as TerminalEnginePref,
   metalLayer: "above" as MetalLayerPref,
   /** Whether `bellMode` is anything but "off"; kept for the old on/off control. */
@@ -512,6 +517,7 @@ export const PREFS = {
   blocksUi: flag(KEYS.blocksUi, DEFAULTS.blocksUi, false),
   blockStickyHeader: flag(KEYS.blockStickyHeader, DEFAULTS.blockStickyHeader),
   blockSpacing: choice(KEYS.blockSpacing, BLOCK_SPACINGS, DEFAULTS.blockSpacing),
+  outputPlace: choice(KEYS.outputPlace, OUTPUT_PLACES, DEFAULTS.outputPlace),
   inputSuggestions: flag(KEYS.inputSuggestions, DEFAULTS.inputSuggestions),
   inputCompletionMenu: flag(KEYS.inputCompletionMenu, DEFAULTS.inputCompletionMenu),
 

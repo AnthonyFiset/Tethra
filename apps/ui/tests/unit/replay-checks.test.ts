@@ -4,7 +4,7 @@
 //
 //   row 0   rig@rig ~ % ls        a finished command with its header
 //   row 1   file                  its output
-//   row 2   rig@rig ~ %           the prompt being typed at, with the active header
+//   row 2   rig@rig ~ %           the prompt being typed at, which the box shows
 //
 // Every check is seen to pass on that session and to fail on one changed in
 // the way the check exists to catch.
@@ -45,6 +45,7 @@ function look(label: string, kind: string): Loose {
     label,
     step: 3,
     kind,
+    cell: 17,
     state: {
       rows: 6,
       viewportY: 0,
@@ -61,9 +62,8 @@ function look(label: string, kind: string): Loose {
     },
     headers: [
       { shown: true, rows: [0, 0], alpha: 1, state: "ok", label: "ls", meta: "~/proj \u00b7 main \u00b7 0s" },
-      { shown: true, rows: [2, 2], alpha: 1, state: "active", label: null, meta: "~/proj \u00b7 main" },
     ],
-    blanks: [],
+    blanks: [{ shown: true, rows: [2, 2], alpha: 1 }],
     groups: [],
     box: { present: true, shown: true, value: "", readOnly: false },
     prompts: [
@@ -92,11 +92,21 @@ function report(): Loose {
 
 const EVERYDAY = ["box-mirror", "keys-sent", "no-raw-prompt", "no-output-cover", "cursor-row", "headers-match", "audit-mid", "audit-end"];
 
+/** The rows moved to where they belong: the last one that says something ends
+ * one padding above the box. */
+function nextToTheBox({ state, blanks, cell }: Loose): Loose {
+  const hidden = (row: number) => blanks.some((b: Loose) => b.shown && b.alpha === 1 && b.rows[0] <= row && row <= b.rows[1]);
+  let used = state.rows - 1;
+  while (used >= 0 && ((state.screen[used] ?? "").trim() === "" || hidden(used))) used -= 1;
+  return { above: 0, below: 8 - (state.rows - 1 - used) * cell };
+}
+
 /** The verdict on the session after `change`, judged by `checks`. */
 function verdictAfter(checks: string[], change: (report: Loose, scenario: Loose) => void, status = "required") {
   const theScenario = scenario(checks, status);
   const theReport = report();
   change(theReport, theScenario);
+  for (const one of theReport.snaps) one.place ??= nextToTheBox(one);
   return judge(theScenario, theReport);
 }
 
@@ -288,7 +298,7 @@ describe("each check fails on what it exists to catch", () => {
       const instead = (alpha: number) => (r: Loose) =>
         eachLook(r, (l) => {
           l.headers = l.headers.slice(1);
-          l[kind] = [{ shown: true, rows: [0, 0], alpha }];
+          l[kind].push({ shown: true, rows: [0, 0], alpha });
         });
       assert.equal(verdictAfter(["no-raw-prompt"], instead(1)).verdict, "PASS", kind);
       failsWith(["no-raw-prompt"], /prompt row 0 is not covered by anything opaque: "rig@rig ~ % ls"/, instead(0));
@@ -315,12 +325,26 @@ describe("each check fails on what it exists to catch", () => {
     );
   });
 
-  test("cursor-row: only the bare active header may sit on the row being typed on", () => {
-    failsWith(["cursor-row"], /shows "ls", it may show its mark only/, (r) => eachLook(r, (l) => (l.headers[1].label = "ls")));
-    failsWith(["cursor-row"], /the header of a finished command \("ls"\) is on the row being typed on/, (r) => {
-      eachLook(r, (l) => (l.headers[1] = { shown: true, rows: [2, 2], alpha: 1, state: "ok", label: "ls" }));
+  test("cursor-row: the row being typed on is quiet, and no header is on it", () => {
+    failsWith(["cursor-row"], /a header \("ls"\) is on the rows being typed on/, (r) => {
+      eachLook(r, (l) => l.headers.push({ shown: true, rows: [2, 2], alpha: 1, state: "ok", label: "ls" }));
     });
-    failsWith(["cursor-row"], /no header on the row being typed on \(row 2\)/, (r) => eachLook(r, (l) => l.headers.pop()));
+    failsWith(["cursor-row"], /the row being typed on \(row 2\) is on show/, (r) => eachLook(r, (l) => (l.blanks = [])));
+    failsWith(["cursor-row"], /the row being typed on \(row 2\) is on show/, (r) => eachLook(r, (l) => (l.blanks[0].alpha = 0.4)));
+  });
+
+  test("place: the last row that says something is right above the box, whatever the scenario names", () => {
+    const at = (below: number) => (r: Loose) => eachLook(r, (l) => (l.place = { above: 0, below }));
+    // Six rows of 17: "file" is on the second one.
+    assert.equal(verdictAfter(["cursor-row"], at(8 - 4 * 17)).verdict, "PASS");
+    failsWith(["cursor-row"], /place: .*row 1\) ends 76 px above the box, not 8/, at(8));
+    failsWith(["cursor-row"], /place: .*ends 25 px above the box/, at(8 - 3 * 17));
+    failsWith(["cursor-row"], /place: .*ends -9 px above the box/, at(8 - 5 * 17));
+    // Scrolled back, and while no box has the line, there is nothing to ask.
+    for (const change of [(l: Loose) => (l.state.viewportY = -1), (l: Loose) => (l.box.shown = false)]) {
+      const { reasons } = verdictAfter(["audit-end"], (r) => (at(8)(r), eachLook(r, change)));
+      assert.deepEqual(reasons.filter((reason) => reason.startsWith("place: ")), []);
+    }
   });
 
   test("headers-match: a finished command without its own header, text and state", () => {
@@ -362,6 +386,7 @@ describe("each check fails on what it exists to catch", () => {
     const fullScreen = (l: Loose): void => {
       l.state.alternate = true;
       l.headers = [];
+      l.blanks = [];
       l.box = { present: false };
     };
     assert.equal(verdictAfter(["tui-owns-screen"], (r) => fullScreen(r.snaps[0])).verdict, "PASS");
@@ -533,6 +558,7 @@ describe("a recording whose marks are not signed", () => {
       l.state.cols = 40;
       l.state.blocks[0].commandText = "";
       l.headers = [];
+      l.blanks = [];
       l.rails = [{ shown: true, rows: [0, 1], alpha: 0, state: "ok" }];
       l.tags = [];
     });
@@ -647,9 +673,8 @@ describe("where the prompts are", () => {
         ];
         l.headers = [
           { shown: true, rows: [1, 1], alpha: 1, state: "ok", label: "ls", meta: "~/proj \u00b7 main" },
-          { shown: true, rows: [4, 4], alpha: 1, state: "active", label: null },
         ];
-        l.blanks = [{ shown: true, rows: [0, 0], alpha: 1 }, { shown: true, rows: [3, 3], alpha: 1 }];
+        l.blanks = [{ shown: true, rows: [0, 0], alpha: 1 }, { shown: true, rows: [3, 4], alpha: 1 }];
         l.prompts = [
           { a: 0, b: 0, col: 0, c: 2, d: 3, ran: true, ended: true, exit: 0 },
           { a: 3, b: 3, col: 0, c: null, d: null, ran: false, ended: false, exit: null },
@@ -660,9 +685,11 @@ describe("where the prompts are", () => {
     // The first row of the prompt is a prompt row too: left bare, it is raw prompt text.
     failsWith(["no-raw-prompt"], /prompt row 0 is not covered: "~\/proj"/, (r) => {
       twoRows(r);
-      eachLook(r, (l) => (l.blanks = []));
+      eachLook(r, (l) => l.blanks.shift());
     });
-    // With its end marked on the second row, the first row is the prompt's own and stays readable.
+    // With its end marked on the second row, the first row is the prompt's own:
+    // it stays readable over a command, whose header then leaves out the place,
+    // and is quiet while the box has the line.
     const twoRowsMarked = (r: Loose): void => {
       twoRows(r);
       eachLook(r, (l) => {
@@ -670,13 +697,18 @@ describe("where the prompts are", () => {
           prompt.b = (prompt.a ?? 0) + 1;
           prompt.col = 2;
         }
-        l.blanks = [];
+        l.headers[0].meta = "0s";
+        l.blanks.shift();
       });
     };
     assert.deepEqual(verdictAfter(EVERYDAY, twoRowsMarked), { verdict: "PASS", reasons: [] });
-    failsWith(["no-output-cover"], /row 3 belongs to the prompt, above its command, but is covered: "~\/proj"/, (r) => {
+    failsWith(["no-output-cover"], /row 0 belongs to the prompt, above its command, but is covered: "~\/proj"/, (r) => {
       twoRowsMarked(r);
-      eachLook(r, (l) => (l.blanks = [{ shown: true, rows: [3, 3], alpha: 1 }]));
+      eachLook(r, (l) => l.blanks.push({ shown: true, rows: [0, 0], alpha: 1 }));
+    });
+    failsWith(["headers-match"], /and the prompt above it says where the command ran/, (r) => {
+      twoRowsMarked(r);
+      eachLook(r, (l) => (l.headers[0].meta = "~/proj \u00b7 main"));
     });
     failsWith(["no-raw-prompt"], /prompt row 1 is not covered: "% ls"/, (r) => {
       twoRowsMarked(r);

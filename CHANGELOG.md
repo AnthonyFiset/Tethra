@@ -45,11 +45,26 @@
 - **Blocks are easier to tell apart:** a line stands between commands, and each header shows the directory, branch, duration and time in columns, at the terminal's font size. A failed command has its own sign and its exit status in words, not only a colour. In a narrow window what does not fit is left out whole and is in the tooltip.
 - **An empty row between commands:** each command stands apart from the one above it, in zsh and bash, unless your prompt brings a row of its own. "Space between commands" in Settings switches it off for new tabs.
 - **A command starts where its prompt starts:** with a prompt of two or more rows the line between commands stands above the whole prompt, in the middle of the empty row, and the rows of the prompt stay readable.
+- **Output stands next to the prompt box:** what does not fill the window stands right above the box, and the empty part is at the top. Scrolling back fills that part first. "Where short output stands" in Settings puts output at the top again.
+- **The prompt is shown once:** while the prompt box has the line, the terminal no longer shows the shell's prompt above it. What that prompt says beside the directory and the branch, such as a Python environment or a Kubernetes context, stands in the box's first row.
+- **Directory and branch are not said twice:** where a prompt has rows of its own above a command, the command's header leaves them out.
+- **A failed command has a red ground,** faint enough to read every colour on, in all themes. A command that was stopped with Ctrl+C is called "stopped" and no longer counts as failed.
+- **A way back to the last row:** a button above the prompt box goes there when you have scrolled up, and says how many commands have come since. Cmd+Down does the same, or Ctrl+Shift+Down on Windows and Linux.
 - **Headers stay after a change of the window:** they could vanish when a long prompt took fewer rows, while a command of several lines was typed, and in bash inside tmux.
 - **The header of a long command stays in view** while its output is scrolled, and one press goes back to its start. It can be switched off.
 - **Commands can be chosen with the keyboard:** Cmd+Up goes from the prompt to the last command, the arrows go on from there and Shift takes more; a click on a header does the same. Cmd+C copies what is chosen as plain text, Enter puts the command at the prompt without running it, Shift+F10 opens the menu and Esc goes back. What is typed always goes to the prompt. On Windows and Linux it is Ctrl+Shift+Up. Screen readers get the commands as a list that says how each one ended.
 - **Find within one command:** with a command chosen, Cmd+F looks through its rows only and counts only what is found there; a press in the find bar looks through all of the terminal again. "Find in block" in the menu of a command does the same.
 - **Every command keeps its header** as long as its rows are in the scrollback. Only the last 80 had one.
+- **A command keeps its header when its first lines are gone:** after `seq 1 20000` the header, the status and the actions of the command were gone with the lines that had left the scrollback. Copying its output still says that older lines are missing.
+- **Headers stay while an agent draws:** the commands above a program that draws below its own command, such as an AI agent, no longer lose their headers, and neither does the program itself.
+- **Find starts where you look:** at the last match on the screen, and Enter goes up from there, Shift+Enter down. It finds what can be seen: a match in a command is marked in its header, and the prompt under a header is no longer counted.
+- **The mouse selects across headers:** a drag can begin and end on one, the selected part of it looks selected, and what is copied is the command without its prompt. A double click on a word in a header selects it.
+- **A click on the output of a command chooses the command,** as a click on its header does. A second click, Esc or typing lets go of it, and what is typed goes to the prompt.
+- **Boxes and blocks in a command of several lines** no longer reach into the lines above and below in its header.
+- **The menu in the output has the actions of the command** it is opened on, below the usual entries: copy the command, its output or both, find in it, run it again. Opened with the keyboard it has those of the chosen command, or of the last one.
+- **Ctrl+L keeps what was on the screen:** the lines go to the scrollback, with the headers of their commands. `clear` and "Clear" in the menu still empty it.
+- **A selection goes with its text:** it stayed on the empty rows when a program erased the ones it was on.
+- **No command runs on in a session that has ended:** its header showed "running" and a clock that went on.
 - **Commands with joined emoji have a header:** zsh writes the invisible sign that joins a family or a flag as `<200d>`, and the app did not know the command again.
 - **Headers stay on their own command in persistent tabs:** after the window changed its size or the tab was connected again, a header could stand on an older run of the same command. Where the app cannot tell, it shows none.
 - **Commands in persistent tabs keep their headers when the window changes its width:** tmux breaks the rows anew, and the headers of all commands on the screen were lost.

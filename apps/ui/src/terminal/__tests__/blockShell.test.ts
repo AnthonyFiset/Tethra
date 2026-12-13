@@ -116,7 +116,7 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
   // A prompt of two rows.
   z13_twoline: {
     blocks: [ran("echo two-line", [0, 1], 0), ran("false", [3, 4], 1)],
-    replaced: [["header", 1, 1], ["header", 4, 4], ["live", 6, 6]],
+    replaced: [["header", 1, 1], ["header", 4, 4], ["live", 5, 6]],
   },
   // Ctrl+L while typing: the screen is cleared and the prompt drawn again on
   // the first row. The rows `echo before` ran on were erased.
@@ -137,7 +137,7 @@ const EXPECTED: Record<string, { blocks: SeenBlock[]; replaced: Array<[string, n
   // A transient prompt: two rows while typing, redrawn as one when accepted.
   z19_transient: {
     blocks: [ran("echo transient", [0, 0], 0), ran("false", [2, 2], 1)],
-    replaced: [["header", 0, 0], ["header", 2, 2], ["live", 4, 4]],
+    replaced: [["header", 0, 0], ["header", 2, 2], ["live", 3, 4]],
   },
   // Spelling correction: `gti` was typed, zsh asked and ran `git`. The rows
   // show `gti status -sb`, and that is what the header that replaces them says.
@@ -558,11 +558,11 @@ test("a prompt whose own text changes while a line is typed at it is still the l
   const replay = await open(t, "z26_vimode");
   await replay.playThrough("\x1b");
   assert.deepEqual(screenText(replay.terminal).slice(4, 6), ["[NORMAL] proj", "% echo x"]);
-  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", 5, 5]);
+  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", 4, 5]);
   assert.equal(readActiveShellInputLine(replay.sessionId), "echo x");
   await replay.play();
   assert.deepEqual(seenBlocks(replay.sessionId).at(-1), ran("echo xy", [4, 5], 0));
-  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 8, 8]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["header", 1, 1], ["header", 5, 5], ["live", 7, 8]]);
 });
 
 test("a command run again shows the status of that run, on that run's rows", async (t) => {
@@ -662,14 +662,14 @@ test("a screen that is drawn anew as it was keeps the live prompt, and no other 
   await replay.play();
   const { terminal } = replay;
   const cursor = cursorRow(terminal);
-  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", cursor, cursor]);
+  assert.deepEqual(replacedRows(replay.sessionId).at(-1), ["live", cursor - 1, cursor]);
   // tmux does this: it erases the screen and prints its rows. The shell is
   // not asked, so it marks nothing again.
   const rows = screenText(terminal).slice(0, cursor + 1);
   const anew = (lines: string[]) => replay.feed(`\x1b[H\x1b[2J${lines.join("\r\n")} `);
   await anew(rows);
   assert.deepEqual(screenText(terminal).slice(0, cursor + 1), rows);
-  assert.deepEqual(replacedRows(replay.sessionId), [["live", cursor, cursor]]);
+  assert.deepEqual(replacedRows(replay.sessionId), [["live", cursor - 1, cursor]]);
 
   // Drawn anew with another row below the prompt: the prompt is not where it
   // was, and the row that reads like it one row higher is left alone.
@@ -789,13 +789,16 @@ test("while a shell on another machine runs the commands before it keep their he
     await replay.feed("\x1b[?1049l");
     assert.equal(replacedRows(replay.sessionId).length, 4, line);
   }
-  // A full-screen program here hides them all, and reads every key too.
+  // A program that has the screen here reads every key too. While it draws in
+  // the rows below its own command, those above keep their headers.
   const replay = await open(t, "z24_failed_then_ok");
   await replay.play();
   assert.equal(sessionWantsRawInput(replay.sessionId), false);
   await replay.feed(`vim x\r\n\x1b]133;C;cmdline_url=vim x;k=${RECORDING_KEY}\x07`);
-  assert.deepEqual(replacedRows(replay.sessionId), []);
+  assert.equal(replacedRows(replay.sessionId).length, 4);
   assert.equal(sessionWantsRawInput(replay.sessionId), true);
+  await replay.feed("\x1b[?1049h\x1b[Hx");
+  assert.deepEqual(replacedRows(replay.sessionId), []);
   // So does nothing else that merely runs.
   const plain = await open(t, "z24_failed_then_ok");
   await plain.play();

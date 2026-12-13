@@ -57,6 +57,7 @@ export const TERM_DERIVED_VARS = [
   "--term-block-hover-bg",
   "--term-block-divider",
   "--term-block-fail-edge",
+  "--term-block-fail-bg",
   // Panes.
   "--term-focus-ring",
   "--term-scrollbar-thumb",
