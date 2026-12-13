@@ -100,3 +100,20 @@ test("a long command keeps its header when tmux draws the end of its output anew
     assert.deepEqual([last?.startGone, last?.endLine], [true, 50]);
   }
 });
+
+test("headers stay while tmux draws the screen again and again for a program that hides the cursor", async (t) => {
+  const session = await open(t);
+  const { id } = session;
+  const drawn = ["rig@rig ~/proj needle % echo one", "one", "rig@rig ~/proj needle % agent", "thinking"];
+  const frame = (word: string): string =>
+    `\u001b[H${[...drawn, word].map((row) => `${row}\u001b[K`).join("\r\n")}${"\r\n\u001b[K".repeat(7)}`;
+  const rows = () => getBlockChromeSnapshot(id)!.blocks.map(({ promptLine }) => promptLine);
+  // It sets the margins before it draws.
+  await session.feed(`${PROMPT}${ran("echo one", "one\r\n")}${starts("agent")}\u001b[1;1H\u001b[1;12r\u001b[4;1Hthinking\r\n\u001b[?25l`);
+  for (const word of ["1", "2", "3"]) {
+    await session.feed(frame(word));
+    assert.deepEqual(rows(), [0, 2], `${word}: while it draws`);
+    await session.feed("\u001b[5;3H");
+    assert.deepEqual(rows(), [0, 2], word);
+  }
+});

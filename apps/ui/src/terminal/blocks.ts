@@ -307,6 +307,8 @@ interface BlockTracker {
   /** It started to draw all of the screen again since the blocks were last put
    * on their rows. */
   drawnAgain: boolean;
+  /** When it began to, by `Date.now()`; 0: it is done. */
+  drawnAt: number;
   /** It has drawn them since the window changed its size. */
   drawnForSize: boolean;
   /** The size changed, and nothing says yet that the shell has drawn its
@@ -452,6 +454,7 @@ function ensure(sessionId: string): BlockTracker {
       redrawn: false,
       redraws: false,
       drawnAgain: false,
+      drawnAt: 0,
       drawnForSize: true,
       resized: false,
       resizedAtInput: 0,
@@ -817,7 +820,13 @@ function watchRows(sessionId: string, terminal: Terminal, tracker: BlockTracker)
       homed = Number(row) <= 1 && tracker.live !== null;
       if (homed && tracker.live) tracker.live.homes += 1;
       const hidden = getTuiState(sessionId)?.cursorHidden;
-      if (home && tracker.redrawn && hidden) tracker.drawnAgain = tracker.drawnForSize = true;
+      if (home && tracker.redrawn && hidden) {
+        tracker.drawnAgain = tracker.drawnForSize = true;
+        tracker.drawnAt = Date.now();
+      } else if (!home && terminal.buffer.active.cursorY === terminal.rows - 1) {
+        // From the last row it goes to where the program has its cursor.
+        tracker.drawnAt = 0;
+      }
       // Where it goes to the start of a row it begins a line there. A row that
       // is full, with the next one drawn after it, is not a line of both.
       if (Number(row) > 1 && Number(col) <= 1 && tracker.drawnAgain && hidden) {
@@ -1298,6 +1307,9 @@ function findRunning(terminal: Terminal, tracker: BlockTracker, block: Block): n
   return rows.length === 1 && onlyOnce(tracker).has(block) ? rows[0] : null;
 }
 
+/** tmux has drawn a screen after that time, in milliseconds. */
+const DRAWS_MS = 150;
+
 /** While a command runs: what `settle` does at a prompt. */
 function alignRunning(sessionId: string, terminal: Terminal, tracker: BlockTracker): void {
   const block = tracker.live?.block;
@@ -1309,8 +1321,24 @@ function alignRunning(sessionId: string, terminal: Terminal, tracker: BlockTrack
     if (cutAtTop(terminal, tracker)) align(terminal, tracker, at);
     return;
   }
-  const drawing = getTuiState(sessionId)?.cursorHidden ?? false;
-  const row = drawing ? null : findRunning(terminal, tracker, block);
+  // tmux hides the cursor while it draws, and so does many a program for as long
+  // as it runs: what tells that all rows are there is the end of drawing, or
+  // that nothing more came.
+  const left = getTuiState(sessionId)?.cursorHidden && tracker.drawnAt > 0 ? tracker.drawnAt + DRAWS_MS - Date.now() : 0;
+  if (left > 0) {
+    // Rows that are drawn where they were keep their marks meanwhile.
+    const last = tracker.blocks.length > tracker.cold ? tracker.blocks.at(-1) : undefined;
+    const grid = gridOf(terminal);
+    const { baseY } = terminal.buffer.normal;
+    const stands = readsAt(grid, block, at) !== null && (!last || standsAbove(grid, last, at!, baseY) === true);
+    if (stands && !tracker.resized) return;
+    setTimeout(() => {
+      if (trackers.get(sessionId) !== tracker) return;
+      tracker.stirred = true;
+      syncChrome(sessionId);
+    }, left);
+  }
+  const row = left > 0 ? null : findRunning(terminal, tracker, block);
   if (row === null) {
     tracker.adrift = true;
     return;
