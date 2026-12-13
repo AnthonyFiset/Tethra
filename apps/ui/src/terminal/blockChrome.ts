@@ -124,6 +124,13 @@ export function measureRows(root: HTMLElement, terminal: Terminal): RowFrame | n
   };
 }
 
+/** Whether a press selects text also while a program has the mouse: with Option
+ * or Shift, as xterm has it on this system. */
+function selectsAnyway(terminal: Terminal, event: MouseEvent): boolean {
+  const own = terminal as { _core?: { _selectionService?: { shouldForceSelection?(event: MouseEvent): boolean } } };
+  return own._core?._selectionService?.shouldForceSelection?.(event) ?? false;
+}
+
 /** Whether any of the element can be seen. A session behind another one keeps
  * its place and its size and is transparent. */
 export function isShown(el: HTMLElement): boolean {
@@ -1329,6 +1336,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     }
     // With Shift it is the choice that goes on to here, unless text is selected.
     if (event.shiftKey && !terminal.hasSelection()) return;
+    // A press on a header is not one for the program that listens to the mouse.
+    if (terminal.modes.mouseTrackingMode !== "none" && !selectsAnyway(terminal, event)) return;
     dragged = true;
     const screen = terminal.element?.querySelector(".xterm-screen");
     screen?.dispatchEvent(new MouseEvent("mousedown", event));

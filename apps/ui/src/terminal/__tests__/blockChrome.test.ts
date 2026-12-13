@@ -732,6 +732,28 @@ test("the wheel over a header, a rail or a button is the terminal's", async (t) 
   assert.equal(page.fire(page.all(".tethra-block-rail")[0], "wheel", { deltaY: -40 }).prevented, false);
 });
 
+test("a press on a header begins a selection, but is none for a program that has the mouse", async (t) => {
+  class Press {
+    constructor(readonly type: string) {}
+  }
+  Object.defineProperty(globalThis, "MouseEvent", { value: Press, configurable: true });
+  t.after(() => Reflect.deleteProperty(globalThis, "MouseEvent"));
+  const pressed: string[] = [];
+  const screen = { style: {}, dispatchEvent: ({ type }: Press) => void pressed.push(type) };
+  const { page, replay, changed } = await open(t, "z24_failed_then_ok", undefined, {
+    querySelector: (selector: string) => (selector === ".xterm-screen" ? screen : null),
+  });
+  giveSelection(replay.terminal);
+  await replay.play();
+  changed();
+  const press = () => page.fire(page.all(".tethra-block-chrome-group")[0], "mousedown", { detail: 1 });
+  press();
+  assert.deepEqual(pressed, ["mousedown"]);
+  await replay.feed("\u001b[?1000h\u001b[?1006h");
+  press();
+  assert.deepEqual(pressed, ["mousedown"]);
+});
+
 test("an agent's session always offers its menu on its newest command, and says when the agent waits", async (t) => {
   const { page, replay, changed } = await open(t);
   const asked: string[] = [];
