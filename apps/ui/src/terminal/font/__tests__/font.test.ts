@@ -1,6 +1,7 @@
 // The terminal's font as plain data and as custom properties (../index.ts),
 // and the lists of families it is made of.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 
@@ -15,22 +16,37 @@ function reset(t: TestContext, ...names: PrefName[]): void {
 test("the glyph font leads the grid's list, and is in no other", () => {
   for (const family of [PREFS.fontFamily.def, "Menlo", "SF Mono", "", 'x", "y']) {
     assert.match(gridFamilies(family), /^"Tethra Blocks", /, family);
-    assert.doesNotMatch(textFamilies(family), /Tethra/, family);
+    assert.doesNotMatch(textFamilies(family), /Tethra Blocks/, family);
   }
+});
+
+test("icons come from the same installed fonts in both engines, and no letter does", () => {
+  const css = readFileSync("apps/ui/src/styles.css", "utf8");
+  const rule = /@font-face \{\s*font-family: "Tethra Icons";[^}]*\}/.exec(css)?.[0] ?? "";
+  const rust = readFileSync("crates/terminal-metal/src/fonts.rs", "utf8");
+  const names: string[] = /const ICONS: [^=]*= \[([^\]]*)\]/.exec(rust)?.[1].match(/"[^"]+"/g) ?? [];
+  assert.ok(names.length > 10);
+  const inCss: string[] = rule.match(/(?<=local\()"[^"]+"/g) ?? [];
+  // The page also asks for some by another of their names.
+  assert.deepEqual(inCss.filter((name) => names.includes(name)), names);
+  // Nothing is fetched, and nothing below the private use area but the four
+  // power signs and a circle. U+F8FF is Apple's own.
+  assert.doesNotMatch(rule, /url\(/);
+  assert.match(rule, /unicode-range: U\+23FB-23FE, U\+2B58, U\+E000-F8FE, U\+F0001-F1AFF;/);
 });
 
 test("the app's own font stands behind every other, so no name leaves a terminal without one", () => {
   assert.equal(
     textFamilies("Menlo"),
-    '"Menlo", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, Menlo, monospace',
+    '"Menlo", "JetBrains Mono Variable", "JetBrains Mono", "Tethra Icons", ui-monospace, Menlo, monospace',
   );
   assert.equal(
     textFamilies(PREFS.fontFamily.def),
-    '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, Menlo, monospace',
+    '"JetBrains Mono Variable", "JetBrains Mono", "Tethra Icons", ui-monospace, Menlo, monospace',
   );
   assert.equal(
     textFamilies("Menlo", "Symbols Nerd Font Mono"),
-    '"Menlo", "Symbols Nerd Font Mono", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, Menlo, monospace',
+    '"Menlo", "Symbols Nerd Font Mono", "JetBrains Mono Variable", "JetBrains Mono", "Tethra Icons", ui-monospace, Menlo, monospace',
   );
   assert.match(textFamilies("SF Mono"), /^"SF Mono", ui-monospace, "JetBrains/);
 });
@@ -94,7 +110,7 @@ test("the stylesheets get the font without the glyph font, with its size, height
     fontCss(currentTerminalFont()),
     [
       ":root {",
-      '  --term-font-family: "Menlo", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, Menlo, monospace;',
+      '  --term-font-family: "Menlo", "JetBrains Mono Variable", "JetBrains Mono", "Tethra Icons", ui-monospace, Menlo, monospace;',
       "  --term-font-size: 14px;",
       "  --term-line-height: 1;",
       "  --term-font-weight: 500;",

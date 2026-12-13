@@ -12,6 +12,13 @@ export const BUNDLED_NAME = "JetBrains Mono";
 const GLYPHS = "Tethra Blocks";
 
 /**
+ * The signs that prompt themes and file lists draw with characters no standard
+ * gives a meaning to. It is whichever font for them is installed (styles.css),
+ * holds those characters alone, and none where there is no such font.
+ */
+const ICONS = "Tethra Icons";
+
+/**
  * The fixed-width font of macOS itself. A page cannot use it by this name,
  * only as the keyword ui-monospace.
  */
@@ -32,13 +39,15 @@ export function quoteFamily(family: string): string {
 /**
  * The font list for text in the terminal's face: the chosen family, the one
  * for symbols it lacks, and the app's own behind them, so that a name that
- * means nothing still leaves the terminal its font.
+ * means nothing still leaves the terminal its font. Icons stand behind those,
+ * and before the fonts of the system: Menlo has two old ligatures in their
+ * place.
  */
 export function textFamilies(family: string, fallback = ""): string {
   const names = [family, fallback, BUNDLED_FAMILY, BUNDLED_NAME].map(quoteFamily);
   const list = [...new Set(names)].filter((name) => name !== '""');
   if (family === SYSTEM_MONO) list.splice(1, 0, "ui-monospace");
-  return [...new Set([...list, "ui-monospace", "Menlo", "monospace"])].join(", ");
+  return [...new Set([...list, quoteFamily(ICONS), "ui-monospace", "Menlo", "monospace"])].join(", ");
 }
 
 /**

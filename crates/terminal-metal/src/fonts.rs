@@ -87,6 +87,31 @@ macro_rules! files {
 /// every weight from 100 to 800.
 static FILES: [[&[u8]; 6]; 2] = [files!("normal"), files!("italic")];
 
+/// Fonts with the icons of prompt themes and file lists, in characters that are
+/// free for anybody's use. The first that is installed gives them. The other
+/// engine has the same list (styles.css).
+const ICONS: [&str; 19] = [
+    "Symbols Nerd Font Mono",
+    "Symbols Nerd Font",
+    "MesloLGS NF",
+    "MesloLGS Nerd Font Mono",
+    "MesloLGS Nerd Font",
+    "JetBrainsMono Nerd Font Mono",
+    "JetBrainsMono Nerd Font",
+    "Hack Nerd Font Mono",
+    "Hack Nerd Font",
+    "FiraCode Nerd Font Mono",
+    "FiraCode Nerd Font",
+    "CaskaydiaCove Nerd Font Mono",
+    "CaskaydiaCove Nerd Font",
+    "CaskaydiaMono Nerd Font Mono",
+    "SauceCodePro Nerd Font Mono",
+    "SauceCodePro Nerd Font",
+    "RobotoMono Nerd Font Mono",
+    "UbuntuMono Nerd Font Mono",
+    "DejaVuSansM Nerd Font Mono",
+];
+
 /// What a terminal's text is to be drawn in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontRequest {
@@ -151,11 +176,15 @@ impl FontSet {
     /// Finds what is asked for. There is always something to draw with: a
     /// name that cannot be used gives the bundled font.
     pub fn resolve(request: &FontRequest, scale: f32) -> Self {
+        Self::resolve_with(request, scale, &ICONS)
+    }
+
+    fn resolve_with(request: &FontRequest, scale: f32, icons: &[&str]) -> Self {
         let scale = f64::from(scale.max(1.0));
         let size_pt = request.size_pt.clamp(8.0, 48.0);
         let size_px = size_pt * scale;
 
-        let (source, families) = families(request);
+        let (source, families) = families(request, icons);
         let face = |weight: u16, italic: bool| families.face(weight, italic, size_px);
         let regular = face(request.weight, false);
 
@@ -199,9 +228,11 @@ struct Families {
     /// None: the bundled font is the one that was asked for.
     chosen: Option<Vec<SystemFace>>,
     fallback: Vec<SystemFace>,
+    /// Behind everything else: none of its letters is ever used.
+    icons: Vec<SystemFace>,
 }
 
-fn families(request: &FontRequest) -> (FontSource, Families) {
+fn families(request: &FontRequest, icons: &[&str]) -> (FontSource, Families) {
     let name = plain_name(&request.family);
     let fallback = plain_name(&request.fallback);
     let fallback = if fallback.is_empty() || fallback == BUNDLED {
@@ -217,7 +248,15 @@ fn families(request: &FontRequest) -> (FontSource, Families) {
             None => (FontSource::Missing(name.into()), None),
         }
     };
-    (source, Families { chosen, fallback })
+    let icons = icons.iter().find_map(|name| system_faces(name));
+    (
+        source,
+        Families {
+            chosen,
+            fallback,
+            icons: icons.unwrap_or_default(),
+        },
+    )
 }
 
 /// The name a font goes by: variable and static files of one have different
@@ -261,6 +300,9 @@ impl Families {
             unsafe { kCTFontFamilyNameAttribute },
             &*CFString::from_str("Menlo"),
         )]));
+        if let Some(face) = best(&self.icons, 400, false) {
+            behind.push(face.descriptor.clone());
+        }
 
         // Only a macOS that does not read the bundled files has none to lead.
         let (lead, has_weight, has_italic) =
@@ -711,5 +753,23 @@ mod tests {
         assert_eq!(with("Courier New"), [BUNDLED, "Courier New"]);
         assert_eq!(with("No Such Mono"), with(""));
         assert_ne!(with(""), with("Courier New"));
+    }
+
+    #[test]
+    fn icons_come_from_the_first_font_for_them_that_is_installed() {
+        // Wingdings comes with macOS and has its signs where icons are.
+        let with = |icons: &[&str], text: &str| {
+            let set = FontSet::resolve_with(&FontRequest::default(), 2.0, icons);
+            (set_in(&set.regular, text), set.cell_w_px, set.cell_h_px)
+        };
+        let installed = ["No Such Icons", "Wingdings", "Webdings"];
+        let (fonts, ..) = with(&installed, "A\u{f04a}");
+        assert_eq!(fonts, [BUNDLED, "Wingdings"]);
+        let (without, ..) = with(&["No Such Icons"], "A\u{f04a}");
+        assert_eq!(without[0], BUNDLED);
+        assert_ne!(without[1], "Wingdings");
+        // Neither the letters nor the cell change.
+        let text = "Aq09→é";
+        assert_eq!(with(&installed, text), with(&[], text));
     }
 }

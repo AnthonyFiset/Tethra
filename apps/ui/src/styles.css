@@ -45,6 +45,30 @@
   font-display: block;
 }
 
+/*
+ * The icons of prompt themes and file lists (powerlevel10k, starship, eza,
+ * lsd), in characters that are free for anybody's use. The app has no font for
+ * them, and the letters of its own do not include them: they come from the
+ * first of these that is installed. Those with nothing but icons go first, and
+ * of a patched text font the kind whose icons are one cell wide. The range
+ * keeps the letters of such a font out, and Apple's own sign at U+F8FF.
+ */
+@font-face {
+  font-family: "Tethra Icons";
+  src: local("Symbols Nerd Font Mono"), local("SymbolsNerdFontMono-Regular"),
+    local("Symbols Nerd Font"), local("SymbolsNerdFont-Regular"), local("MesloLGS NF"),
+    local("MesloLGS-NF-Regular"), local("MesloLGS Nerd Font Mono"), local("MesloLGS Nerd Font"),
+    local("JetBrainsMono Nerd Font Mono"), local("JetBrainsMono NFM"),
+    local("JetBrainsMono Nerd Font"), local("Hack Nerd Font Mono"), local("Hack Nerd Font"),
+    local("FiraCode Nerd Font Mono"), local("FiraCode Nerd Font"),
+    local("CaskaydiaCove Nerd Font Mono"), local("CaskaydiaCove Nerd Font"),
+    local("CaskaydiaMono Nerd Font Mono"), local("SauceCodePro Nerd Font Mono"),
+    local("SauceCodePro Nerd Font"), local("RobotoMono Nerd Font Mono"),
+    local("UbuntuMono Nerd Font Mono"), local("DejaVuSansM Nerd Font Mono"),
+    local("DejaVuSansMono Nerd Font Mono");
+  unicode-range: U+23FB-23FE, U+2B58, U+E000-F8FE, U+F0001-F1AFF;
+}
+
 /* How far in a row of the terminal begins: see .xterm-rows below. */
 :root {
   --term-row-bias: 0.08px;

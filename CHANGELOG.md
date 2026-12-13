@@ -124,6 +124,7 @@
 - **Light mode:** Settings has Light, Dark and Match system. The window, its menus and the terminal change together, and each side keeps the theme chosen for it.
 - **Themes for the terminal:** eleven, four of them light: Tethra, Catppuccin, Gruvbox and Solarized in dark and light, Dracula, Nord and Tokyo Night.
 - **Themes of your own:** Settings > Appearance takes the theme files of Warp, iTerm2, kitty and Ghostty, chosen there or dropped on the page. Each stands beside the others of its side, dark or light, and can be removed. A file it cannot use is refused with the reason.
+- **Icons of prompt themes and file lists:** the signs of powerlevel10k, starship, eza and lsd were blank unless the terminal's own font had them. They now come from an icon font that is installed, such as Symbols Nerd Font or MesloLGS NF, whatever font the letters are in.
 - **Fonts:** Settings lists the fixed-width fonts of this computer, and any other can be typed by its name; size, line height and weight are beside it. A font that is not installed, or whose letters differ in width, is refused with the reason.
 - **Text that cannot be read is corrected:** the terminal's own sixteen colors keep a minimum contrast, also in front of each other, as in a black `FAIL` on red. Settings has the strength.
 - **Italic text** has the italic letters of JetBrains Mono. It was drawn slanted.
