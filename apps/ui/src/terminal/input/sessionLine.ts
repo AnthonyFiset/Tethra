@@ -50,6 +50,7 @@ import {
   editedAt,
   lineEnd,
   lineStart,
+  placeIn,
   plainBefore,
   shows,
   steps,
@@ -234,6 +235,8 @@ interface Change extends LineEdit {
    */
   asked: "leaving" | "keys" | { number: number } | null;
   settle(made: boolean): void;
+  /** `from` is only what was shown, and the place is still to be found in the line. */
+  elsewhere: boolean;
 }
 
 /** A paste whose turn has not come. `settle(false)`: it is not to go in any more. */
@@ -569,8 +572,16 @@ export class SessionLine {
   /** Puts the shell's cursor at `offset` in the line. False when that cannot be done. */
   moveTo(offset: number): boolean {
     if (this.typedLocal !== null) return false;
-    const { at } = this.ahead;
-    return at.caret === offset || this.change({ start: offset, end: offset, text: "" });
+    const { at, certain } = this.ahead;
+    const edit = { start: offset, end: offset, text: "" };
+    if ((certain && at.caret === offset) || this.change(edit)) return true;
+    // It is a place in what is shown. The line will be another one by then, and
+    // the place is looked for in that.
+    const known = this.waiting.every((held) => held.kind !== "paste" && held.kind !== "question");
+    if (!known || !this.told || !this.line.reachable || offset > at.text.length) return false;
+    this.waiting.push({ ...this.changeOf(edit, at, () => undefined), elsewhere: true });
+    this.advance();
+    return true;
   }
 
   /** Has the shell put a candidate on the line. Nothing is typed for that: it does it by itself. */
@@ -809,6 +820,7 @@ export class SessionLine {
     let lost = false;
     for (const held of this.waiting) {
       if (held.kind === "change") {
+        if (held.elsewhere) return { at, certain: false, still: false };
         at = held.goal;
         lost = false;
         continue;
@@ -853,6 +865,7 @@ export class SessionLine {
       loose: false,
       asked: null,
       settle,
+      elsewhere: false,
     };
   }
 
@@ -1107,6 +1120,14 @@ export class SessionLine {
     } else {
       if (!line.reachable) return false;
       if (!line.settled) return patient ? null : false;
+      if (change.elsewhere) {
+        const place = placeIn(at.text, change.from, start);
+        if (place === null) return true;
+        change.start = change.end = place;
+        change.from = at.text;
+        change.elsewhere = false;
+        return this.makeInShell(change);
+      }
       // It may be one that the line has been meanwhile.
       if (at.text !== change.from) return this.now() - change.since < PASSING_MS ? null : false;
       if (start < end || at.caret !== start) {

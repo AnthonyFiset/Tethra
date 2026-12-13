@@ -315,6 +315,17 @@ test("the end of a line is looked for behind what only the shell knows the outco
   (await box.type("c").settle()).has("one\natwocb\nthree", 9);
   box.key(BACKSPACE, RIGHT);
   (await box.settle()).has("one\natwob\nthree", 9);
+  // Also in a text that is not shown yet as it will be.
+  box.line.moveTo(0);
+  box.key("\x1bb").do({ kind: "goTo", end: "start", bytes: null }).type("1");
+  assert.equal(box.line.view.text, "one\natwob\nthree");
+  box.line.moveTo(8);
+  box.type("2");
+  (await box.settle()).has("1one\natwo2b\nthree", 10);
+  box.key(BACKSPACE).line.moveTo(1);
+  box.key(BACKSPACE).line.moveTo(8);
+  (await box.settle()).has("one\natwob\nthree", 8);
+  box.key(RIGHT);
   box.line.insertText({ start: 9, end: 9 }, "\n1\n2", "shortcut");
   box.do({ kind: "goTo", end: "start", bytes: null }).type("c");
   box.do({ kind: "deleteTo", end: "end", bytes: null });

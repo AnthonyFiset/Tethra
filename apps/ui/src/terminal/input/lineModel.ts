@@ -188,3 +188,13 @@ function fit(
   }
   return { length, blanks };
 }
+
+/**
+ * Where `offset` of `before` is in `after`, if that is the same but for one
+ * part. Null in that part.
+ */
+export function placeIn(after: string, before: string, offset: number): number | null {
+  if (after.startsWith(before.slice(0, offset))) return offset;
+  const behind = before.length - offset;
+  return after.endsWith(before.slice(offset)) ? after.length - behind : null;
+}
