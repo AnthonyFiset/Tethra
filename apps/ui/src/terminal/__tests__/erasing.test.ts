@@ -101,6 +101,76 @@ test("a long command keeps its header when tmux draws the end of its output anew
   }
 });
 
+test("a command keeps the rows it has in the scrollback when its last ones are erased", async (t) => {
+  const numbers = Array.from({ length: 100 }, (_, at) => `${at + 1}`);
+  const clear = "\u001b[H\u001b[2J";
+  // With the first rows of it in the scrollback, and with those gone.
+  for (const [scrollback, start] of [[1000, 0], [40, 0]] as const) {
+    const session = await open(t);
+    const { id, terminal } = session;
+    const erasing = watchErasing(id, terminal);
+    t.after(() => erasing.dispose());
+    terminal.options.scrollback = scrollback;
+    await session.feed(PROMPT + ran("seq 100", `${numbers.join("\r\n")}\r\n`));
+    const { baseY } = terminal.buffer.active;
+    await session.feed(`${starts("draw")}${clear}drawn\r\n${mark("D;0")}${PROMPT}`);
+    const found = getBlockChromeSnapshot(id)!.blocks.find(({ commandText }) => commandText === "seq 100");
+    // The program's own command pushed one row up before it erased the screen.
+    const last = Math.min(baseY + 1, scrollback) - 1;
+    assert.deepEqual([found?.promptLine, found?.endLine, found?.startGone], [start, last, scrollback === 40]);
+  }
+});
+
+/** A terminal that keeps 40 rows above its screen, after `seq 100`. */
+async function afterLong(t: TestContext): Promise<MarkedReplay & { id: string; rows: string[] }> {
+  const session = await open(t);
+  const erasing = watchErasing(session.id, session.terminal);
+  t.after(() => erasing.dispose());
+  session.terminal.options.scrollback = 40;
+  const numbers = Array.from({ length: 100 }, (_, at) => `${at + 1}`);
+  await session.feed(PROMPT + ran("seq 100", `${numbers.join("\r\n")}\r\n`));
+  return Object.assign(session, { rows: numbers });
+}
+const found = (id: string, command: string) => {
+  const block = getBlockChromeSnapshot(id)!.blocks.find(({ commandText }) => commandText === command);
+  return block && [block.promptLine, block.endLine, block.startGone];
+};
+/** All rows as tmux draws them: from the first one on, each to its end. */
+const drawn = (rows: string[]): string =>
+  `\u001b[1;1H\u001b[1;12r\u001b[?25l\u001b[H${rows.map((row) => `${row}\u001b[K`).join("\r\n")}`;
+
+test("a long command keeps its rows when tmux draws the screen for another one", async (t) => {
+  const { id, rows, feed } = await afterLong(t);
+  const less = "rig@rig ~/proj needle % less file";
+  await feed(`${starts("less file")}\u001b[1;1H\u001b[1;12r`);
+  await feed(`${drawn(Array.from({ length: 12 }, (_, at) => `line ${at}`))}\u001b[12;2H`);
+  // It left its screen, and what was there before is back.
+  await feed(`${drawn([...rows.slice(-10), less, ""])}\u001b[12;1H\u001b[?25h`);
+  await feed(`${mark("D;0")}${PROMPT}`);
+  const top = found(id, "less file")![0] as number;
+  assert.equal(top >= 40, true);
+  const [first, last, startGone] = found(id, "seq 100")!;
+  assert.deepEqual([first, startGone], [0, true]);
+  assert.equal((last as number) >= 39 && (last as number) < top, true, `${last} ${top}`);
+});
+
+test("a long command keeps its header when the window gets higher", async (t) => {
+  const { id, terminal, feed } = await afterLong(t);
+  assert.deepEqual(found(id, "seq 100"), [0, 50, true]);
+  terminal.resize(60, 20);
+  await feed("");
+  assert.deepEqual(found(id, "seq 100"), [0, 50, true]);
+});
+
+test("a command that erased the screen gets none of the rows of the one before", async (t) => {
+  const { id, feed } = await afterLong(t);
+  await feed(`${starts("draw")}\u001b[1;1H\u001b[1;12r\u001b[H\u001b[2J${mark("D;0")}${PROMPT}`);
+  await feed(`${drawn(["rig@rig ~/proj needle % ", ...Array<string>(11).fill("")])}\u001b[1;25H\u001b[?25h`);
+  await feed("x");
+  assert.equal(found(id, "draw")?.[2] ?? false, false);
+  assert.deepEqual(found(id, "seq 100")?.slice(0, 1), [0]);
+});
+
 test("headers stay while tmux draws the screen again and again for a program that hides the cursor", async (t) => {
   const session = await open(t);
   const { id } = session;

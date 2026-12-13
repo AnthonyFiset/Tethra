@@ -40,14 +40,17 @@ export function watchErasing(sessionId: string, terminal: Terminal): IDisposable
     const look = core?._inputHandler?._eraseAttrData?.();
     if (!core?.scroll || look === undefined) return;
     for (let left = prompt - baseY; left > 0; left--) core.scroll(look);
-    keepEndAbove(sessionId, terminal, terminal.buffer.active.baseY);
   };
 
   const heard = [
     terminal.parser.registerCsiHandler({ final: "J" }, ([what = 0]) => {
       const { cursorX, cursorY } = terminal.buffer.active;
       // tmux begins with the second row, and erases the first one after that.
-      if (what === 2 || (what === 0 && cursorX === 0 && cursorY <= 1)) keepRows();
+      if (what === 2 || (what === 0 && cursorX === 0 && cursorY <= 1)) {
+        keepRows();
+        const { type, baseY: top } = terminal.buffer.active;
+        if (type === "normal") keepEndAbove(sessionId, terminal, top);
+      }
       const { baseY } = terminal.buffer.active;
       const selected = terminal.getSelectionPosition();
       if (selected && what !== 3) {
