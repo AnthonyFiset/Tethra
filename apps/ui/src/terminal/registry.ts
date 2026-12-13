@@ -38,6 +38,7 @@ import {
 import { createFind, type FindMatch, type Rows, type TerminalFind } from "./find";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import { cellsByMemory, keepCell, type Measured } from "./cellMemory";
+import { watchClientExit } from "./clientExit";
 import { limitCounts } from "./countLimits";
 import { installFeatures } from "./features";
 import { currentTerminalFont } from "./font";
@@ -675,7 +676,7 @@ export function createTerminal(
   // xterm asks the last one first. With Ctrl+L the rows above the prompt go up,
   // and only then does the filler note what is left on the screen: it would
   // count them twice.
-  disposables.push(filler, watchErasing(sessionId, terminal));
+  disposables.push(filler, watchErasing(sessionId, terminal), watchClientExit(terminal, () => filler.mux() !== null));
 
   const record: TerminalRecord = {
     terminal,
