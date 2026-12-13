@@ -106,11 +106,12 @@ const covers = (element, row) => element.shown && element.rows[0] <= row && row 
 // groups one block's chrome is see-through and lies over the same rows.
 const hides = (element, row) => covers(element, row) && element.alpha >= 0.95;
 
-// An engine that saves power paints 30 times a second instead of 60: Chrome
-// does on a laptop whose battery runs low. That is 9 frames in 300 ms, or 8
-// when one is late, and a page that gets them is being painted. A hidden or
-// starved one gets none or a few.
-const MIN_FRAMES = 6;
+// An engine that saves power paints 30 times a second instead of 60. Headless
+// Chrome on the CI Mac paints nearer 20, and a 300 ms slice of that rate falls
+// under 6 frames often enough to fail a page that is being painted. The count
+// is a full second. Eight frames in that second is a clock that is running. A
+// hidden or starved page gets none or a few.
+const MIN_FRAMES = 8;
 
 function freshFrames(_scenario, report) {
   const env = report.env ?? {};
@@ -120,7 +121,7 @@ function freshFrames(_scenario, report) {
   }
   if (!(env.framesAtStart >= MIN_FRAMES) || !(env.framesAtEnd >= MIN_FRAMES)) {
     reasons.push(
-      `the page was not being painted: ${env.framesAtStart} and ${env.framesAtEnd} frames in 300 ms, at least ${MIN_FRAMES} needed`,
+      `the page was not being painted: ${env.framesAtStart} and ${env.framesAtEnd} frames in 1000 ms, at least ${MIN_FRAMES} needed`,
     );
   }
   return reasons;

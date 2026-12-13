@@ -127,9 +127,12 @@ describe("the verdict", () => {
   test("a page that was not painted, or not visible, is an ERROR whatever it shows", () => {
     const starved = verdictAfter(EVERYDAY, (r) => (r.env.framesAtEnd = 3));
     assert.equal(starved.verdict, "ERROR");
-    assert.match(starved.reasons[0], /^fresh-frames: .*18 and 3 frames in 300 ms/);
-    // Half the usual rate is still painting: an engine does that to save power.
-    assert.equal(verdictAfter(EVERYDAY, (r) => Object.assign(r.env, { framesAtStart: 9, framesAtEnd: 8 })).verdict, "PASS");
+    assert.match(starved.reasons[0], /^fresh-frames: .*18 and 3 frames in 1000 ms/);
+    // Power-save is about 30 frames in the one-second window, and 8 is still
+    // a clock that is running. Fewer than that is not.
+    assert.equal(verdictAfter(EVERYDAY, (r) => Object.assign(r.env, { framesAtStart: 30, framesAtEnd: 24 })).verdict, "PASS");
+    assert.equal(verdictAfter(EVERYDAY, (r) => Object.assign(r.env, { framesAtStart: 8, framesAtEnd: 8 })).verdict, "PASS");
+    assert.equal(verdictAfter(EVERYDAY, (r) => (r.env.framesAtStart = 7)).verdict, "ERROR");
     assert.equal(verdictAfter(EVERYDAY, (r) => (r.env.framesAtStart = 5)).verdict, "ERROR");
     const hidden = verdictAfter(EVERYDAY, (r) => (r.env.visibleAtStart = "hidden"));
     assert.equal(hidden.verdict, "ERROR");

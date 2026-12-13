@@ -42,9 +42,14 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
   The Mac runner installs tmux before the app tests, which require it. A signal
   to the rig's process group is not read as "ps does not run": `ps` is asked from
   a session of its own. The Windows test build does not compile a Unix-only helper
-  (`until_quiet`). A replay counts frames after a fresh page's first window, and
-  the two engines take a scenario in turn, so one browser is not the other's
-  missing frames.
+  (`until_quiet`). A replay counts frames for a full second, and only after the
+  window's clock has started: WebKit's first moments are often no frames and
+  then the usual rate, and a 300 ms slice of headless Chrome on the CI Mac
+  falls under the old line while the page is still being painted. The two
+  engines take a scenario in turn, so one browser is not the other's missing
+  frames. A prompt redrawn from an old pane does not by itself mean the new
+  shell can be asked; the completion test accepts that only until the shell's
+  own prompt has said what it offers.
 - The real Mac app in an isolated copy: `scripts/app-qa.mjs`, 16 of 16, and more than 20 drivers that are not in the
   repository (blocks, typing, splits, tabs, pagers, lost connections, the lock, transfers, slow hosts).
 - Random sessions in the real app: short and long output, bursts, `less`, vi, Ctrl+L, zoom, lost connections and locks in

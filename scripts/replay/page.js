@@ -187,11 +187,16 @@ function keyCode(key) {
 try {
   window.__tethraSkipFixture = true;
   report.env.visibleAtStart = document.visibilityState;
-  // A fresh page, WebKit's in particular, delivers a handful of frames and
-  // then the usual rate. The first window is that start, not a page that has
-  // stopped being painted. What is counted is the rate after it.
-  await framesIn(300);
-  report.env.framesAtStart = await framesIn(300);
+  // A new window, WebKit's in particular, delivers no frames and then the
+  // usual rate. That quiet stretch is the clock starting, not a page that has
+  // stopped. The count is a full second after a frame has arrived: a short
+  // slice of headless Chrome on the CI Mac falls under the old line even
+  // while the page is being painted.
+  const clock = performance.now();
+  while (performance.now() - clock < 3000) {
+    if ((await framesIn(200)) > 0) break;
+  }
+  report.env.framesAtStart = await framesIn(1000);
 
   const hooks = await until("the replay hooks of the page", () => window.__tethraReplay, limits.ready);
   const sel = window.__tethraSelectors;
@@ -656,5 +661,5 @@ try {
 }
 
 report.env.visibleAtEnd = document.visibilityState;
-report.env.framesAtEnd = await framesIn(300);
+report.env.framesAtEnd = await framesIn(1000);
 return JSON.stringify(report);

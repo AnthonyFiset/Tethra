@@ -133,7 +133,7 @@ describe("node scripts/replay.mjs run", () => {
     test("a replay that the page was not painted for is made once more; what was judged stands", (t) => {
       const busy = replay(t, { reports: [report(3), report(18)] });
       assert.equal(busy.status, 0, busy.output);
-      assert.match(busy.output, /^PASS {2}one .*\n {6}second try; the first: fresh-frames: .* 3 and 18 frames in 300 ms/m);
+      assert.match(busy.output, /^PASS {2}one .*\n {6}second try; the first: fresh-frames: .* 3 and 18 frames in 1000 ms/m);
       assert.match(busy.output, /^replay: 2 scenarios in chrome: 2 passed$/m);
       const brokeOff = { ...report(18), error: "the page was not being painted: 0 frames in 3000 ms", starved: true };
       const held = replay(t, { reports: [brokeOff, report(18)] });
