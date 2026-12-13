@@ -787,6 +787,18 @@ export interface BlockLayer extends BlockSurface {
  * so does a command of a few lines. */
 const FILLED_FROM = 4;
 
+/** Kept by terminal: a pane that changes its place is drawn by a new layer. */
+interface Fill {
+  /** The first row of the prompt at which the shell waits, and the last row
+   * that was above the screen when it came. */
+  cameAt: { prompt: IMarker; above: IMarker | null } | null;
+  /** So many rows the view was moved back to fill the window, the one at its
+   * top, and the size it had; null: it stands at the end, or where the user has
+   * scrolled to. */
+  moved: { rows: number; top: IMarker; cols: number; height: number } | null;
+}
+const fills = new WeakMap<Terminal, Fill>();
+
 export function createBlockLayer(options: LayerOptions): BlockLayer {
   const { terminal } = options;
   const root = new Part(options.root);
@@ -829,12 +841,6 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   let ran: string | null = null;
   /** The last one that had ended then; undefined: it was not drawn yet. */
   let over: string | null | undefined;
-  /** The prompt at which the shell waits, and the last row that was above the
-   * screen when it came. */
-  let cameAt: { prompt: string; above: IMarker | null } | null = null;
-  /** So many rows the view was moved back to fill the window, and to that one;
-   * null: it stands at the end, or where the user has scrolled to. */
-  let filled: { rows: number; to: number } | null = null;
   /** How many blocks were chosen when that was last said. */
   let saidChosen = 1;
   let banner: Banner | null = null;
@@ -898,22 +904,35 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   function fillWindow(snapshot: BlockChromeSnapshot): boolean {
     const { type, baseY, viewportY, cursorY } = terminal.buffer.active;
     if (type !== "normal") return false;
+    const { cols, rows } = terminal;
+    const mark = (row: number): IMarker => terminal.registerMarker(row - baseY - cursorY);
+    const fill = fills.get(terminal) ?? { cameAt: null, moved: null };
+    fills.set(terminal, fill);
     const newest = snapshot.blocks[snapshot.blocks.length - 1];
-    const prompt = newest?.entry === "live" && newest.verified ? newest.id : null;
-    if (prompt !== cameAt?.prompt) {
-      cameAt?.above?.dispose();
+    const prompt = newest?.entry === "live" && newest.verified ? newest.promptLine : null;
+    if (prompt === null || fill.cameAt?.prompt.line !== prompt) {
+      fill.cameAt?.prompt.dispose();
+      fill.cameAt?.above?.dispose();
       // Above the screen nothing is drawn again, and the marker stays.
-      cameAt = prompt ? { prompt, above: baseY > 0 ? terminal.registerMarker(-cursorY - 1) : null } : null;
+      fill.cameAt = prompt === null ? null : { prompt: mark(prompt), above: baseY > 0 ? mark(baseY - 1) : null };
+    }
+    const { cameAt, moved } = fill;
+    if (cameAt && prompt === baseY && baseY > 0 && cursorY < rows - 1 && cameAt.above?.line !== baseY - 1) {
+      // With the prompt at its top the screen was cleared, and is to be empty.
+      cameAt.above?.dispose();
+      cameAt.above = mark(baseY - 1);
     }
     const scrolled = baseY - viewportY;
-    if (scrolled > 0 && (!filled || (viewportY !== filled.to && scrolled !== filled.rows))) {
-      filled = null;
-      return false;
-    }
+    const ours =
+      moved !== null &&
+      (scrolled === moved.rows || viewportY === moved.top.line || cols !== moved.cols || rows !== moved.height);
+    moved?.top.dispose();
+    fill.moved = null;
+    if (scrolled > 0 && !ours) return false;
     const top = cameAt?.above && !cameAt.above.isDisposed ? cameAt.above.line + 1 : 0;
     const out = cameAt && free && boxed && options.atBox?.() ? Math.min(free.free, baseY - top) : 0;
     const pushed = out < FILLED_FROM ? 0 : out;
-    filled = pushed > 0 ? { rows: pushed, to: baseY - pushed } : null;
+    if (pushed > 0) fill.moved = { rows: pushed, top: mark(baseY - pushed), cols, height: rows };
     if (scrolled === pushed) return false;
     terminal.scrollToLine(baseY - pushed);
     return true;
@@ -1576,7 +1595,6 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       stopClock();
       clear();
       stage.dispose();
-      cameAt?.above?.dispose();
     },
   };
 }

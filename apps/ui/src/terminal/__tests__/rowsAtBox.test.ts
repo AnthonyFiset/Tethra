@@ -39,7 +39,7 @@ async function open(t: TestContext, atBox = () => true) {
   const ground = new FakeElement(page, "div");
   let down = 0;
   let room = ROWS;
-  const layer = createBlockLayer({
+  const layerOf = () => createBlockLayer({
     root: page.host,
     terminal,
     snapshot: () => getBlockChromeSnapshot(sessionId),
@@ -59,6 +59,7 @@ async function open(t: TestContext, atBox = () => true) {
       dispose: () => {},
     },
   });
+  let layer = layerOf();
   t.after(() => {
     layer.dispose();
     replay.close();
@@ -75,6 +76,12 @@ async function open(t: TestContext, atBox = () => true) {
       layer.forget();
       layer.draw();
       return down / ROW;
+    },
+    /** The pane changes its place: what is drawn over its rows is made anew. */
+    moved(): void {
+      layer.dispose();
+      layer = layerOf();
+      layer.draw();
     },
     scroll(lines: number): number {
       terminal.scrollLines(lines);
@@ -182,6 +189,41 @@ test("what a command of many lines pushes out of the screen comes back into view
   // Ctrl+L: the screen is to be empty.
   await say(`\x1b[H\x1b[2J${prompt()}`);
   assert.equal(seen()[0], 0);
+});
+
+test("the view is at the end again however a command of many lines was left", async (t) => {
+  const { say, moved, sessionId, terminal } = await open(t);
+  const many = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\r\n");
+  const back = (): number => terminal.buffer.active.baseY - terminal.buffer.active.viewportY;
+  const typed = async (): Promise<void> => {
+    const lines = Array.from({ length: 8 }, (_, i) => `echo ${i}`);
+    setLineInBox(sessionId, lines.join("\n"), false);
+    await say(lines.join("\r\n"));
+    assert.equal(back(), 7);
+  };
+  /** Ctrl+C: the next prompt is there before anything is drawn. */
+  const givenUp = async (): Promise<void> => {
+    setLineInBox(sessionId, "", false);
+    await say(`^C\r\n${prompt()}`);
+    assert.equal(back(), 0);
+  };
+  await say(prompt() + run("seq 30", `${many}\r\n`) + prompt(0));
+  await typed();
+  moved();
+  assert.equal(back(), 7, "the pane was split");
+  await givenUp();
+  // The scrollback is full: the rows above move up with each new one.
+  terminal.options.scrollback = terminal.buffer.active.baseY;
+  await typed();
+  await givenUp();
+  // Ctrl+L in tmux: the rows go up, and the prompt with them to the top.
+  await say(`${"\n".repeat(ROWS - 1)}\x1b[1;3H`);
+  assert.equal(back(), 0);
+  // Also with the command in the box.
+  await say(`\x1b[${ROWS};1H\r\n${prompt()}`);
+  await typed();
+  await say(`${"\n".repeat(ROWS - 8)}\x1b[8;7H`);
+  assert.equal(back(), 0);
 });
 
 test("the header of a long command stands on the rows that are scrolled back to", async (t) => {
