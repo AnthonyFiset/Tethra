@@ -119,13 +119,16 @@ jobs:
 
       - run: scripts/ci-check.sh --step clippy
       - run: scripts/ci-check.sh --step test-metal
+
+      # test-tethra requires tmux when TETHRA_REQUIRE_SHELLS=1. A hosted Mac
+      # does not have it until this step.
+      - name: Install tmux
+        run: brew install tmux
+
       - run: scripts/ci-check.sh --step test-tethra
       - run: scripts/ci-check.sh --step test-platform
       - run: scripts/ci-check.sh --step dev-profile
       - run: scripts/ci-check.sh --step replay-ui
-
-      - name: Install tmux for the rig
-        run: brew install tmux
 
       - run: scripts/ci-check.sh --step rig-qa
 

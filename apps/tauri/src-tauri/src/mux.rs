@@ -2372,7 +2372,8 @@ tethra-pane|end
             }
             let command = format!(
                 "exec env -i HOME='{home}' SHELL='{shell}' TMPDIR='{root}' PATH='{path}' \
-                 TERM=xterm-256color BASH_SILENCE_DEPRECATION_WARNING=1 PS1='lab> ' \
+                 TERM=xterm-256color BASH_SILENCE_DEPRECATION_WARNING=1 \
+                 skip_global_compinit=1 PS1='lab> ' \
                  /bin/sh '{wrapper}'",
                 home = self.home().display(),
                 shell = shell.display(),

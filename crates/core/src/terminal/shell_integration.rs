@@ -847,13 +847,22 @@ mod tests {
             .then(|| format!("{program}: {}", String::from_utf8_lossy(&output.stderr)))
     }
 
+    /// Whether `shell` can say if a text is one it could run. A name on PATH
+    /// that is not a shell, such as the Windows bash stub, exits and says
+    /// nothing: it is not asked about the texts.
+    fn can_read(shell: &str) -> bool {
+        objection(shell, &["-n"], ":\n").is_none()
+    }
+
     /// The texts are read by whatever `sh` is on the host, and what they
     /// carry by the shell it is for, with its comments and without.
     #[test]
     fn every_text_is_one_its_shell_can_read() {
         for script in scripts() {
             for shell in ["sh", "dash", "bash", "ksh"] {
-                assert_eq!(objection(shell, &["-n"], &script), None);
+                if can_read(shell) {
+                    assert_eq!(objection(shell, &["-n"], &script), None, "{shell}");
+                }
             }
         }
         for (shell, text) in [
@@ -862,9 +871,11 @@ mod tests {
             ("zsh", ZSH_INTEGRATION),
             ("zsh", ZSH_BOOTSTRAP_ZSHENV),
         ] {
-            assert_eq!(objection(shell, &["-n"], text), None);
             let short = without_comments(text);
-            assert_eq!(objection(shell, &["-n"], &short), None);
+            if can_read(shell) {
+                assert_eq!(objection(shell, &["-n"], text), None, "{shell}");
+                assert_eq!(objection(shell, &["-n"], &short), None, "{shell}");
+            }
             assert!(short.len() < text.len());
             // Nothing in them ends the text they are written with.
             assert!(!text.contains("TETHRA_EOF"));

@@ -165,6 +165,9 @@ mod tests {
             (HookShell::Zsh, ZSH_BOOTSTRAP_ZSHENV, "\n  source \""),
             (HookShell::Bash, BASH_BOOTSTRAP_RCFILE, " && . /etc/profile"),
         ] {
+            // A Windows checkout may store the file with CR LF. The bytes the
+            // shell is given are LF; the check is of the text, not the ends.
+            let startup = startup.replace("\r\n", "\n");
             let (before, _) = startup.split_once(first_file).expect("reads a file");
             let taken: Vec<&str> = before
                 .lines()
