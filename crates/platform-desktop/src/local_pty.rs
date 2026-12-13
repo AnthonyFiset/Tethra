@@ -62,7 +62,7 @@ impl LocalPty for DesktopLocalPty {
     ) -> Result<(Box<dyn LocalPtySession>, mpsc::Receiver<Bytes>)> {
         let pair = native_pty_system()
             .openpty(to_portable_size(size))
-            .map_err(local_error)?;
+            .map_err(no_terminal)?;
 
         let mut command = CommandBuilder::new(&spec.program);
         command.args(&spec.args);
@@ -465,6 +465,27 @@ fn local_error(error: impl std::fmt::Display) -> PlatformError {
     PlatformError::LocalPty(error.to_string())
 }
 
+/// Why there is no terminal. The library tells the system's error in words only,
+/// as Rust prints it.
+fn no_terminal(error: impl std::fmt::Display) -> PlatformError {
+    // EAGAIN is 35 on a Mac and 11 elsewhere.
+    const ENXIO: i32 = 6;
+    const EAGAIN: i32 = if cfg!(target_vendor = "apple") {
+        35
+    } else {
+        11
+    };
+    let said = error.to_string();
+    let all_taken = [ENXIO, EAGAIN]
+        .iter()
+        .any(|code| said.contains(&format!("{{ code: {code},")));
+    if all_taken {
+        PlatformError::NoFreeTerminal
+    } else {
+        local_error(said)
+    }
+}
+
 /// How a program that has ended did so.
 fn exited(
     child: &mut (dyn portable_pty::Child + Send + Sync),
@@ -533,6 +554,30 @@ mod tests {
         let local = DesktopLocalPty;
         assert!(local.is_available());
         assert!(local.default_shell().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_computer_without_a_free_terminal_says_so() {
+        // As the library puts it.
+        let refused = |kind: std::io::ErrorKind, code| {
+            let error = std::io::Error::from_raw_os_error(code);
+            assert_eq!(error.kind(), kind, "{error}");
+            no_terminal(format!("failed to openpty: {error:?}")).to_string()
+        };
+        let busy = if cfg!(target_vendor = "apple") {
+            35
+        } else {
+            11
+        };
+        let none_left = "This computer has no free terminal left. \
+                         Close some tabs or other terminal windows, then try again.";
+        let not_configured = std::io::Error::from_raw_os_error(6).kind();
+        assert_eq!(refused(not_configured, 6), none_left);
+        assert_eq!(refused(std::io::ErrorKind::WouldBlock, busy), none_left);
+        // Too many open files: no tab would help.
+        let files = refused(std::io::Error::from_raw_os_error(24).kind(), 24);
+        assert!(files.starts_with("local PTY error: "), "{files}");
     }
 
     /// Input goes in beside the session, in order, and does not keep it open.

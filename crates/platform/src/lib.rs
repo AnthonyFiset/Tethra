@@ -30,6 +30,11 @@ pub enum PlatformError {
     Power(String),
     #[error("local PTY error: {0}")]
     LocalPty(String),
+    /// The system has a number of terminals for everybody, and all are taken.
+    #[error(
+        "This computer has no free terminal left. Close some tabs or other terminal windows, then try again."
+    )]
+    NoFreeTerminal,
     #[error("unsupported on this platform")]
     Unsupported,
 }
