@@ -13,6 +13,12 @@ function reset(t: TestContext, ...names: PrefName[]): void {
   t.after(() => names.forEach(resetPref));
 }
 
+test("what is typed into the prompt box has the weight of the terminal's text", () => {
+  const css = readFileSync("apps/ui/src/terminal/input/input.css", "utf8");
+  const rule = /\n\.tin-text \{[^}]*\}/.exec(css)?.[0] ?? "";
+  assert.match(rule, /font-weight: var\(--term-font-weight\b/);
+});
+
 test("the glyph font leads the grid's list, and is in no other", () => {
   for (const family of [PREFS.fontFamily.def, "Menlo", "SF Mono", "", 'x", "y']) {
     assert.match(gridFamilies(family), /^"Tethra Blocks", /, family);

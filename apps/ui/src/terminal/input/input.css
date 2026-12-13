@@ -283,7 +283,7 @@
   padding: var(--tin-pad-y) var(--tin-pad-x);
   font-family: var(--tin-font);
   font-size: var(--tin-size);
-  font-weight: 400;
+  font-weight: var(--term-font-weight, 400);
   line-height: var(--tin-cell);
   letter-spacing: 0;
   font-kerning: none;
