@@ -1,5 +1,6 @@
 //! The characters that are drawn here and by no font: box drawing, block
-//! elements, and the separators and marks of prompts.
+//! elements, the separators and marks of prompts, and the curl of an
+//! underline.
 //!
 //! They have to touch what is drawn in the cells beside them, whatever the
 //! font and the height of a row, so they are made for the cell in its own
@@ -630,6 +631,26 @@ fn draw(width: u32, height: u32, inside: impl Fn(f32, f32) -> bool) -> Vec<u8> {
         }
     }
     covered
+}
+
+/// A line in waves, one cell of it, as high as [`curl_height`] says. It goes on
+/// from cell to cell.
+pub fn curl(width: u32, line: u32) -> Vec<u8> {
+    let height = curl_height(line);
+    let (w, line) = (width as f32, line as f32);
+    let waves = (w / (line * 5.0)).round().max(1.0);
+    let turn = waves * std::f32::consts::TAU / w;
+    let reach = (height as f32 - line) / 2.0;
+    draw(width, height, |x, y| {
+        let (sin, cos) = (x * turn).sin_cos();
+        // Measured across the line and not straight up.
+        let slope = 1.0f32.hypot(cos * turn * reach);
+        (y - height as f32 / 2.0 - sin * reach).abs() <= line / 2.0 * slope
+    })
+}
+
+pub fn curl_height(line: u32) -> u32 {
+    line * 2
 }
 
 #[cfg(test)]

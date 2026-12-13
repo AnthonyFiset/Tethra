@@ -33,9 +33,9 @@ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use crate::atlas::{CachedGlyph, CellMetrics, GlyphAtlas, GlyphKey};
 use crate::fonts::FontRequest;
 use crate::geometry::{PAD_X_PT, PAD_Y_PT, grid_for_frame, scrollbar_thumb};
-use crate::signs::Sign;
+use crate::signs::{Sign, curl_height};
 use crate::theme::Rgba;
-use crate::vt::{CursorStylePref, RenderSnapshot};
+use crate::vt::{CursorStylePref, RenderSnapshot, Underline};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -354,24 +354,12 @@ impl MetalRenderer {
                 fg = snapshot.cursor_text;
             }
 
-            if cell.underline {
-                self.fg_quads.push(QuadInstance {
-                    pos: [x, y + m.underline_y_px],
-                    size: [span_w, m.underline_thickness_px],
-                    color: fg.to_array(),
-                });
-            } else if cell.double_underline {
-                let t = m.underline_thickness_px;
-                self.fg_quads.push(QuadInstance {
-                    pos: [x, y + (m.underline_y_px - t).max(0.0)],
-                    size: [span_w, t],
-                    color: fg.to_array(),
-                });
-                self.fg_quads.push(QuadInstance {
-                    pos: [x, y + (m.underline_y_px + t).min(m.height_px - t)],
-                    size: [span_w, t],
-                    color: fg.to_array(),
-                });
+            if cell.underline != Underline::None {
+                let color = match cell.underline_color {
+                    Some([r, g, b]) => Rgba::from_rgb(r, g, b),
+                    None => fg,
+                };
+                self.underline(cell.underline, (x, y), (cell.col, span_w), color);
             }
             if cell.strikeout {
                 self.fg_quads.push(QuadInstance {
@@ -415,6 +403,68 @@ impl MetalRenderer {
             if !cached.empty {
                 self.glyphs.push(instance(&cached, x, y, fg));
             }
+        }
+    }
+
+    /// The line under a character that begins in column `col` and is `width`
+    /// wide. It stays in the cell, and below the baseline as far as there is
+    /// room.
+    fn underline(
+        &mut self,
+        style: Underline,
+        (x, y): (f32, f32),
+        (col, width): (u16, f32),
+        color: Rgba,
+    ) {
+        let m = self.atlas.metrics;
+        let t = m.underline_thickness_px;
+        let baseline = m.height_px - m.descent_px;
+        let top = |height: f32| {
+            let top = (m.underline_y_px - t).max(baseline + t);
+            y + top.min(m.height_px - height).max(0.0)
+        };
+        let color_of = color.to_array();
+        let mut rect = |from: f32, width: f32, y: f32| {
+            self.fg_quads.push(QuadInstance {
+                pos: [x + from, y],
+                size: [width, t],
+                color: color_of,
+            });
+        };
+        // How long a dot or a dash is. The gaps are as long.
+        let part = match style {
+            Underline::None => return,
+            Underline::Single => return rect(0.0, width, y + m.underline_y_px),
+            Underline::Double => {
+                let top = top(t * 3.0);
+                rect(0.0, width, top);
+                rect(0.0, width, top + t * 2.0);
+                return;
+            }
+            Underline::Curly => {
+                let top = top(curl_height(t as u32) as f32);
+                let wave = self.atlas.get_or_rasterize(&GlyphKey::Curl);
+                if !wave.empty {
+                    let cells = (width / m.width_px) as u32;
+                    self.glyphs.extend(
+                        (0..cells).map(|n| instance(&wave, x + n as f32 * m.width_px, top, color)),
+                    );
+                }
+                return;
+            }
+            Underline::Dotted => t,
+            Underline::Dashed => t * 2.0,
+        };
+        // Counted from the first column of the row, so that the step is the
+        // same over all cells whatever their width.
+        let step = part * 2.0;
+        let mut at = -(f32::from(col) * m.width_px).rem_euclid(step);
+        while at < width {
+            let (from, to) = (at.max(0.0), (at + part).min(width));
+            if from < to {
+                rect(from, to - from, y + m.underline_y_px);
+            }
+            at += step;
         }
     }
 
@@ -1089,8 +1139,8 @@ mod tests {
             bg,
             bold: false,
             italic: false,
-            underline: false,
-            double_underline: false,
+            underline: Underline::None,
+            underline_color: None,
             strikeout: false,
             wide: false,
             wide_spacer: false,
@@ -1992,6 +2042,121 @@ mod tests {
                     let mut both = near.iter().zip(&other);
                     assert!(both.all(|(a, b)| a.abs_diff(*b) <= 8), "{ch:?} {size}");
                 }
+            }
+        }
+    }
+
+    /// A page of text as the engine shows it, without its cursor.
+    struct Page {
+        px: Vec<u8>,
+        width: usize,
+        m: CellMetrics,
+    }
+
+    impl Page {
+        fn of(r: &mut MetalRenderer, (cols, rows): (usize, usize), text: &str) -> Self {
+            let mut engine = TerminalEngine::new(cols, rows, 10);
+            engine.feed(b"\x1b[?25l");
+            engine.feed(text.as_bytes());
+            let m = r.metrics();
+            let w = (PAD_X_PT * 2.0 * m.scale + m.width_px * cols as f32) as u32;
+            let h = (PAD_Y_PT * 2.0 * m.scale + m.height_px * rows as f32) as u32;
+            let px = render_offscreen(r, &engine.snapshot(true, true), w, h);
+            let width = w as usize;
+            Self { px, width, m }
+        }
+
+        /// The pixels of some cells beside each other, row by row, as red,
+        /// green and blue.
+        fn cells(&self, cols: std::ops::Range<usize>, row: usize) -> Vec<Vec<[u8; 3]>> {
+            let (w, h) = (self.m.width_px as usize, self.m.height_px as usize);
+            let pad = |pt: f32| (pt * self.m.scale).round() as usize;
+            let (x, y) = (pad(PAD_X_PT) + cols.start * w, pad(PAD_Y_PT) + row * h);
+            let pixel = |x: usize, y: usize| {
+                let at = (y * self.width + x) * 4;
+                [self.px[at + 2], self.px[at + 1], self.px[at]]
+            };
+            (y..y + h)
+                .map(|y| (x..x + cols.len() * w).map(|x| pixel(x, y)).collect())
+                .collect()
+        }
+
+        fn is_blank(&self, cols: std::ops::Range<usize>, row: usize) -> bool {
+            let back = TerminalPalette::default().background.to_rgb8();
+            self.cells(cols, row).iter().flatten().all(|px| *px == back)
+        }
+    }
+
+    /// Each style looks like itself, in the color a program gave it, goes on
+    /// evenly from cell to cell, and stays below the text and in its cells.
+    #[test]
+    fn an_underline_has_its_style_and_its_color() {
+        let Some(sizes) = cells_of_many_sizes() else {
+            return;
+        };
+        let back = TerminalPalette::default().background.to_rgb8();
+        for (size, mut r) in sizes {
+            let m = r.metrics();
+            let (w, h) = (m.width_px as usize, m.height_px as usize);
+            let t = m.underline_thickness_px as usize;
+            let baseline = h - m.descent_px as usize;
+            for style in 1..=5 {
+                let what = format!("style {style}, {size}");
+                let text = format!("\r\n  \x1b[4:{style};58:2::255:0:0m        \x1b[m  ");
+                let page = Page::of(&mut r, (12, 3), &text);
+                for (cols, row) in [(0..12, 0), (0..2, 1), (10..12, 1), (0..12, 2)] {
+                    assert!(page.is_blank(cols, row), "it leaves its cells, {what}");
+                }
+                let line = page.cells(2..10, 1);
+                let inked = |px: &[u8; 3]| *px != back;
+                let rows: Vec<usize> = (0..h).filter(|y| line[*y].iter().any(inked)).collect();
+                assert!(rows[0] >= baseline, "{what}");
+                let high = if matches!(style, 2 | 3) { t * 2 } else { t };
+                assert_eq!(rows.len(), high, "{what}");
+                let column = |x: usize| rows.iter().map(|y| line[*y][x]).collect::<Vec<_>>();
+                if style == 3 {
+                    let strength = |px: &[u8; 3]| usize::from(px[0] - back[0]);
+                    for x in 0..w * 8 {
+                        let ink: usize = column(x).iter().map(strength).sum();
+                        assert!(ink > t * 150, "a gap at {x}, {what}");
+                        assert_eq!(column(x), column(x % w), "{what}");
+                        assert!(column(x).iter().all(|px| px[1] <= back[1]), "{what}");
+                    }
+                    assert!((0..w).any(|x| strength(&column(x)[0]) > 150), "{what}");
+                    assert!((0..w).any(|x| strength(&column(x)[0]) < 100), "{what}");
+                    continue;
+                }
+                let strict = rows.iter().flat_map(|y| &line[*y]);
+                assert!(
+                    strict.clone().all(|px| *px == back || *px == [255, 0, 0]),
+                    "{what}"
+                );
+                let step = match style {
+                    4 => t * 2,
+                    5 => t * 4,
+                    _ => 0,
+                };
+                // The same step from the first column of the row on.
+                for x in 0..w * 8 {
+                    let on = step == 0 || (x + 2 * w) % step < step / 2;
+                    assert_eq!(column(x).iter().all(inked), on, "at {x}, {what}");
+                }
+                if style == 2 {
+                    assert_eq!(rows[t] - rows[t - 1], t + 1, "{what}");
+                }
+            }
+            // One without a color of its own has that of the text.
+            let page = Page::of(&mut r, (4, 1), "\x1b[32;4m  \x1b[4:3m  ");
+            let green = |px: &[u8; 3]| px[1] > 80 && px[1] / 2 > px[0];
+            for cols in [0..2, 2..4] {
+                let inked = page.cells(cols, 0).concat();
+                assert!(inked.iter().any(green), "{size}");
+            }
+            // A wide character has it under both of its cells.
+            let page = Page::of(&mut r, (4, 1), "\x1b[4:3;58:2::255:0:0m漢");
+            let red = |px: &[u8; 3]| px[0] > 200 && px[1] < 60;
+            for cols in [0..1, 1..2] {
+                assert!(page.cells(cols, 0).iter().flatten().any(red), "{size}");
             }
         }
     }

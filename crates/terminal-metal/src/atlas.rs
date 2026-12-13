@@ -66,6 +66,8 @@ pub enum GlyphKey {
     },
     /// A character that [`Signs`] has a picture of.
     Sign(char),
+    /// The wave of an underline, from its top.
+    Curl,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -372,6 +374,11 @@ impl GlyphAtlas {
             GlyphKey::Sign(ch) => {
                 let picture = self.signs.picture(*ch);
                 self.place_exactly(self.metrics.height_px as u32, &picture)
+            }
+            GlyphKey::Curl => {
+                let line = self.metrics.underline_thickness_px as u32;
+                let picture = signs::curl(self.metrics.width_px as u32, line);
+                self.place_exactly(signs::curl_height(line), &picture)
             }
         }
     }
