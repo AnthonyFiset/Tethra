@@ -12,7 +12,8 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
 
 ## Before the merge, in this order
 
-1. CI on the pull request. **The branch had never been built on Linux or Windows before it.**
+1. CI on the pull request. It is the first time the branch is built on Linux. **It has no Windows job:** Windows is
+   first built by `release.yml`, when a tag is pushed. Build it on a Windows machine before that.
 2. A person works in it for a day on a Mac, with their own prompt, plugins and hosts, and goes through "What only a
    person can check" in `QA.md`, section 3 (half an hour).
 3. Choose the version number; the app still says 0.5.1.
