@@ -1274,7 +1274,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     if (on === null) return;
     const line = text.lines.find(({ row }) => row === Math.floor(on) - drawing.row + drawing.cover!.above);
     const at = line && wordsBetween(line, 0, col + 1);
-    if (!line || !at) return;
+    // Beside the command, on a time for instance, there is no word of it.
+    if (!line || !at || col >= columnOf(line, line.to)) return;
     const ends = event.detail > 2 ? { from: 0, to: words.length } : wordAt(words, at.to - 1, separators());
     const begins = text.lines.find(({ from, to }) => from <= ends.from && ends.from < to);
     const stops = text.lines.find(({ from, to }) => from < ends.to && ends.to <= to) ?? text.lines.at(-1);
