@@ -7,7 +7,7 @@
 // output that changes nothing about a block leaves its elements alone: a button
 // keeps the focus, a tooltip stays open, and nothing is laid out anew.
 
-import type { Terminal } from "@xterm/xterm";
+import type { IMarker, Terminal } from "@xterm/xterm";
 import { drawBlockIcon, type BlockIconName } from "./blockIcons";
 import { blockNumber } from "./blockChoice";
 import { focusButton, type BlockSurface } from "./blockKeys";
@@ -783,6 +783,10 @@ export interface BlockLayer extends BlockSurface {
   dispose(): void;
 }
 
+/** So many empty rows at the top are left as they are: a prompt takes some, and
+ * so does a command of a few lines. */
+const FILLED_FROM = 4;
+
 export function createBlockLayer(options: LayerOptions): BlockLayer {
   const { terminal } = options;
   const root = new Part(options.root);
@@ -825,6 +829,12 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   let ran: string | null = null;
   /** The last one that had ended then; undefined: it was not drawn yet. */
   let over: string | null | undefined;
+  /** The prompt at which the shell waits, and the last row that was above the
+   * screen when it came. */
+  let cameAt: { prompt: string; above: IMarker | null } | null = null;
+  /** So many rows the view was moved back to fill the window, and to that one;
+   * null: it stands at the end, or where the user has scrolled to. */
+  let filled: { rows: number; to: number } | null = null;
   /** How many blocks were chosen when that was last said. */
   let saidChosen = 1;
   let banner: Banner | null = null;
@@ -879,6 +889,36 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     );
   }
 
+  /**
+   * The shell draws a command of many lines on its own screen while it is in
+   * the box, and that copy is hidden. What it has pushed out of the screen
+   * comes back into view, or the window would be all but empty above the box.
+   * Returns whether the view has moved.
+   */
+  function fillWindow(snapshot: BlockChromeSnapshot): boolean {
+    const { type, baseY, viewportY, cursorY } = terminal.buffer.active;
+    if (type !== "normal") return false;
+    const newest = snapshot.blocks[snapshot.blocks.length - 1];
+    const prompt = newest?.entry === "live" && newest.verified ? newest.id : null;
+    if (prompt !== cameAt?.prompt) {
+      cameAt?.above?.dispose();
+      // Above the screen nothing is drawn again, and the marker stays.
+      cameAt = prompt ? { prompt, above: baseY > 0 ? terminal.registerMarker(-cursorY - 1) : null } : null;
+    }
+    const scrolled = baseY - viewportY;
+    if (scrolled > 0 && (!filled || (viewportY !== filled.to && scrolled !== filled.rows))) {
+      filled = null;
+      return false;
+    }
+    const top = cameAt?.above && !cameAt.above.isDisposed ? cameAt.above.line + 1 : 0;
+    const out = cameAt && free && boxed && options.atBox?.() ? Math.min(free.free, baseY - top) : 0;
+    const pushed = out < FILLED_FROM ? 0 : out;
+    filled = pushed > 0 ? { rows: pushed, to: baseY - pushed } : null;
+    if (scrolled === pushed) return false;
+    terminal.scrollToLine(baseY - pushed);
+    return true;
+  }
+
   /** Moves the rows, and all that stands on them, to where they belong. */
   function placeRows(): void {
     const height = stage.rowHeight();
@@ -920,6 +960,10 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     if (snapshot && terminal.buffer.active.type === "normal") {
       forgetMoved();
       measureFree(view, snapshot);
+      if (fillWindow(snapshot)) {
+        draw();
+        return;
+      }
     }
     if (!snapshot || options.fullScreen()) {
       clear();
@@ -1532,6 +1576,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       stopClock();
       clear();
       stage.dispose();
+      cameAt?.above?.dispose();
     },
   };
 }

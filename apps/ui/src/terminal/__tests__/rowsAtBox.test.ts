@@ -145,6 +145,45 @@ test("scrolling back fills the empty part first, and the end is in view until th
   assert.equal(scroll(1000), ROWS - 2);
 });
 
+test("what a command of many lines pushes out of the screen comes back into view", async (t) => {
+  const { say, scroll, layer, sessionId, terminal } = await open(t);
+  const many = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\r\n");
+  await say(prompt() + run("seq 30", `${many}\r\n`) + prompt(0));
+  const seen = (): [number, string] => {
+    const { baseY, viewportY } = terminal.buffer.active;
+    return [baseY - viewportY, terminal.buffer.active.getLine(viewportY)!.translateToString(true)];
+  };
+  assert.deepEqual(seen(), [0, "line 19"]);
+  const typed = async (count: number): Promise<void> => {
+    const lines = Array.from({ length: count }, (_, i) => `echo ${i}`);
+    setLineInBox(sessionId, lines.join("\n"), false);
+    await say(lines.join("\r\n"));
+  };
+  await typed(8);
+  // The shell's copy of it has pushed seven rows up, and is not to be seen.
+  assert.deepEqual(seen(), [7, "line 19"]);
+  assert.equal(layer.endInView(), true);
+  // It is given up by the keys: the rows of the copy are empty.
+  setLineInBox(sessionId, "", false);
+  await say("\x1b[7A\r% \x1b[J");
+  assert.deepEqual(seen(), [7, "line 19"]);
+  // Whoever scrolls is left where he is.
+  scroll(-2);
+  await say("");
+  assert.deepEqual(seen(), [9, "line 17"]);
+  scroll(1000);
+  assert.deepEqual(seen(), [7, "line 19"]);
+  // With the next command the view is at the end again.
+  setLineInBox(sessionId, null, false);
+  await say(`${run("ls", "a\r\nb\r\n")}`);
+  assert.equal(seen()[0], 0);
+  await say(prompt(0));
+  assert.equal(seen()[0], 0);
+  // Ctrl+L: the screen is to be empty.
+  await say(`\x1b[H\x1b[2J${prompt()}`);
+  assert.equal(seen()[0], 0);
+});
+
 test("the header of a long command stands on the rows that are scrolled back to", async (t) => {
   const { say, scroll, layer, page } = await open(t);
   const header = () => {
