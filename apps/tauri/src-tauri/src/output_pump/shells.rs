@@ -528,8 +528,19 @@ async fn a_zsh_in_tmux_is_asked_what_there_is_to_complete() {
         let (mut tab, _) = tab_on_host(&home, &shell).await;
         tab.pane().await;
         if comes_back {
-            // What a prompt offers is said with the prompt.
-            assert!(shell_line::ask(tab.id, LineOp::Complete).is_none());
+            // The pane can still show the prompt it had. What this shell
+            // offers is said with its own prompt. That prompt can already
+            // have been heard by the time the old text is on screen; only
+            // a screen that has not said so yet cannot be asked.
+            let heard = tab.events().iter().any(|event| {
+                event["kind"] == "lineReport"
+                    && event["body"]
+                        .as_str()
+                        .is_some_and(|body| body.starts_with("I;"))
+            });
+            if !heard {
+                assert!(shell_line::ask(tab.id, LineOp::Complete).is_none());
+            }
         }
         let from = tab.events().len();
         tab.run("true").await;
