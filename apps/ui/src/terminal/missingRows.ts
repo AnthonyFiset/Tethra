@@ -20,7 +20,7 @@ import { Terminal, type IBuffer, type IMarker } from "@xterm/xterm";
 
 import type { KeptRowsDto } from "../lib/generated/KeptRowsDto";
 import { muxKeptRows } from "../lib/ipc";
-import { keepBlocksOver, rowsOfBlocks } from "./blocks";
+import { keepBlocksOver, rowsOfBlocks, rowsOfCommands } from "./blocks";
 import type { OutputFlow } from "./outputFlow";
 import { planFill, type Gap, type Kept, type Plan } from "./pure/missingRows";
 import { createScrollRuns, rowsPassedOver, type ScrollRuns, type Stop } from "./pure/scrollRuns";
@@ -383,6 +383,7 @@ export function installMissingRows(host: FillHost): Filler {
           begun && !begun.row.isDisposed
             ? { row: there(begun.row.line) + (begun.typed ? 1 : 0), gap: places.findIndex(isOpen) }
             : undefined,
+        begins: new Set(rowsOfCommands(sessionId).map((row) => there(row))),
       },
       kept,
     );

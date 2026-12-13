@@ -40,6 +40,8 @@ export interface Shown {
   /** The rows above `row` were there before the output began that gap `gap`
    * and those below it are in. */
   before?: { row: number; gap: number };
+  /** The rows at which commands begin, with their prompts. */
+  begins?: ReadonlySet<number>;
 }
 
 export interface Kept {
@@ -78,6 +80,9 @@ export interface Plan {
  * is enough only of rows that the output has not printed itself: a program that
  * prints the same 1,000 rows six times has all of them at six places. */
 const PROOF = 4;
+
+/** The line of a command is within so many rows of where its prompt begins. */
+const PROMPT_ROWS = 8;
 
 /** Whether there are enough of them in `rows`. */
 function proves(rows: Int32Array): boolean {
@@ -367,9 +372,34 @@ function planWith(shown: Shown, kept: Kept, fills: boolean): Plan {
   const at = low[highest] ?? null;
   const gap = highest - 1;
   const foundAbove = gap === first ? seen : low[gap] !== null;
-  if (at !== null && !gaps[gap].cut && !plan.closed.includes(gap) && rows.length + added >= shown.most) {
+  const isFull = rows.length + added >= shown.most;
+
+  /** The output is longer than what was kept, and that fills the terminal. Then
+   * it does not matter where in it the pieces above that place were. */
+  const isLonger = (place: number): boolean => {
+    if (!kept.enough) return false;
+    let begin = gaps[gap].to - 1;
+    while (begin >= 0 && !shown.begins?.has(begin)) begin -= 1;
+    if (gaps.some(({ cut, to }, i) => cut && i < gap && to > begin)) return false;
+    // All of the terminal is this output.
+    if (begin < 0 && isFull) return true;
+    const texts = kept.rows.slice(0, place).map(plainRow);
+    // tmux dropped the row, so what it has came after it. A shell can have
+    // written to the row or taken something away, and tmux not have told.
+    const isGone = (row: number): boolean => {
+      const old = plainRow(rows[row]);
+      return old !== "" && !texts.some((text) => text !== "" && (text.startsWith(old) || old.startsWith(text)));
+    };
+    const until = Math.min(begin + PROMPT_ROWS, gaps.find(({ from }) => from > begin)?.from ?? 0);
+    for (let row = begin; row >= 0 && row < until; row++) if (isGone(row)) return true;
+    let last = (shown.before?.row ?? 0) - 1;
+    while (last > begin && x[last] === 0) last -= 1;
+    return last > begin && isGone(last);
+  };
+  if (at !== null && !gaps[gap].cut && !plan.closed.includes(gap)) {
+    const fillsAll = isLonger(at);
     const free = shown.most - (rows.length - gaps[gap].to) - added;
-    if (free <= 0 || (!foundAbove && free <= at)) {
+    if ((isFull && free <= 0) || ((fillsAll || (isFull && !foundAbove)) && free <= at)) {
       if (free > 0) plan.fills.unshift({ gap, from: at - free, to: at, over: true });
       for (let i = gap; i >= 0; i--) plan.closed.unshift(i);
     }

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { planFill, plainRow, type Gap, type Kept, type Plan } from "../missingRows";
+import { planFill, plainRow, type Gap, type Kept, type Plan, type Shown } from "../missingRows";
 
 const named = (prefix: string, from: number, to: number): string[] =>
   Array.from({ length: to - from + 1 }, (_, i) => `${prefix}${from + i}`);
@@ -141,21 +141,65 @@ test("what stood further up counts as gone only where no place stays open", () =
   assert.deepEqual(filled(rows, gaps, kept, plan).slice(-16), kept.rows);
 });
 
-test("rows that the output has printed twice do not say which time they are from", () => {
-  // The same nine rows five times, and tmux has kept not quite three of them.
-  const once = words("_ k c d e _ g _ i");
-  const output = Array.from({ length: 5 }, () => once).flat();
-  const rows = words("e _ d e _ g _ i _ k c d e _ d e _ k c d e _ g _ i");
-  const gaps = [
+/** The same nine rows five times, of which the terminal has some pieces. */
+const ONCE = words("_ k c d e _ g _ i");
+const AGAIN = {
+  rows: words("e _ d e _ g _ i _ k c d e _ d e _ k c d e _ g _ i"),
+  gaps: [
     { from: 1, to: 2 },
     { from: 8, to: 8 },
     { from: 13, to: 13 },
     { from: 14, to: 14 },
     { from: 17, to: 17 },
-  ];
-  const kept = { rows: output.slice(-25), whole: false, enough: true };
-  const plan = planFill({ rows, gaps, screen: 3, most: 25, before: { row: 0, gap: 0 } }, kept);
+  ],
+  screen: 3,
+};
+const FIVE_TIMES = Array.from({ length: 5 }, () => ONCE).flat();
+
+test("rows that the output has printed twice do not say which time they are from", () => {
+  // tmux has dropped the first ones, and kept not quite three times of them.
+  const kept = { rows: FIVE_TIMES.slice(-25), whole: false, dropped: true };
+  const plan = planFill({ ...AGAIN, most: 1000 }, kept);
   assert.deepEqual([plan.fills, plan.closed], [[], []]);
+});
+
+test("output that is longer than the terminal fills it, wherever its rows were", () => {
+  const kept = { rows: FIVE_TIMES.slice(-30), whole: false, enough: true };
+  const run = [...named("old ", 1, 8), "$ cat it it it it it"];
+  const rows = [...run, ...AGAIN.rows];
+  const gaps = AGAIN.gaps.map(({ from, to }) => ({ from: from + 9, to: to + 9 }));
+  const shown = { rows, gaps, screen: 3, most: 30, begins: new Set([8]) };
+  const full = planFill(shown, kept);
+  assert.deepEqual(filled(rows, gaps, kept, full).slice(-30), kept.rows);
+  assert.deepEqual([full.closed, full.more], [[0, 1, 2, 3, 4], false]);
+  // A shell that says nothing: what came last before the output is known.
+  const silent = { ...shown, begins: undefined, before: { row: 9, gap: 0 } };
+  assert.deepEqual(planFill(silent, kept), full);
+  // The prompt has two rows, and the first one is in the output, too.
+  const twoRows = { ...shown, rows: rows.map((row, i) => (i === 7 ? "k" : row)), begins: new Set([7]) };
+  assert.deepEqual(planFill(twoRows, kept), full);
+  // The row of the command has left the terminal, so that is full.
+  const only = { ...AGAIN, most: 25 };
+  const some = { ...kept, rows: kept.rows.slice(-25) };
+  assert.deepEqual(filled(AGAIN.rows, AGAIN.gaps, some, planFill(only, some)).slice(-25), some.rows);
+
+  const left = (now: Partial<Shown>, has: Partial<Kept> = {}): number[][] => {
+    const { fills, closed } = planFill({ ...shown, ...now }, { ...kept, ...has });
+    return [fills.map(({ gap }) => gap), closed];
+  };
+  const open = [[], []];
+  // It is not longer: the command is in what tmux has kept, or what the shell
+  // has made of its row.
+  assert.deepEqual(left({}, { rows: ["$ cat it it it it it", ...kept.rows.slice(1)] }), open);
+  assert.deepEqual(left({}, { rows: ["$ cat it", ...kept.rows.slice(1)] }), open);
+  // Another command begins between the pieces.
+  assert.deepEqual(left({ begins: new Set([8, rows.length - 12]) }), open);
+  // Nobody knows where the output began.
+  assert.deepEqual(left({ begins: undefined, most: 1000 }), open);
+  // A line of the app's own is in between.
+  assert.deepEqual(left({ gaps: gaps.map((gap, i) => (i === 1 ? { ...gap, cut: true } : gap)) }), open);
+  // tmux could have more.
+  assert.deepEqual(left({}, { enough: false }), open);
 });
 
 test("whatever is left out, only what stood there is put in", () => {
@@ -217,11 +261,13 @@ test("whatever is left out, only what stood there is put in", () => {
     const most = random(3) === 0 ? rows.length + random(30) : 1000;
     const kept: Kept = { rows: truth.slice(dropped), whole: dropped === 0, enough: truth.length - dropped >= most };
     const before = old > 0 ? { row: is.filter((at) => at < old).length, gap: 0 } : undefined;
+    // The last of the old rows is the command.
+    const begins = before && before.row > 0 && random(2) === 0 ? new Set([before.row - 1]) : undefined;
     // Some row is known to have come after some other.
     const row = random(rows.length);
     const place = Math.max(0, is[row] - random(40)) - dropped;
     const since = random(2) === 0 && place >= 0 ? { row, place } : undefined;
-    const plan = planFill({ rows, gaps, screen, most, since, before }, kept);
+    const plan = planFill({ rows, gaps, screen, most, since, before, begins }, kept);
     const label = `run ${run}`;
     assert.equal(plan.moved, false, label);
 

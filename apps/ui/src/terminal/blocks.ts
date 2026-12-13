@@ -851,6 +851,13 @@ export function rowsOfBlocks(sessionId: string): number[] {
   return rows;
 }
 
+/** The rows of a session at which its commands begin, with their prompts. */
+export function rowsOfCommands(sessionId: string): number[] {
+  const tracker = trackers.get(sessionId);
+  const anchors = [...(tracker?.blocks ?? []), tracker?.live?.block, tracker?.live].map((begun) => begun?.a);
+  return anchors.map(lineOf).filter((row) => row !== null);
+}
+
 /**
  * Has `put` put rows into the scrollback of a session, and keeps its blocks on
  * their rows. `put` says where a row of before is after it; below zero: gone.
