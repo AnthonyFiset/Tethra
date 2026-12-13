@@ -6,7 +6,7 @@
 
 - **A command's output stays on screen:** 0.5.1 erased it at the next prompt after programs it took for full-screen ones by their name, such as `claude -p`, `top -l 1`, `man -k`, `less` and `more`, and after an agent started from a project had exited. When a command ends, Tethra now only switches off the terminal modes the program left on. A persistent tab created by 0.5.1 keeps the old behaviour until its shell is restarted.
 - **A few characters cannot freeze the app:** thirteen of them, in a file shown with `cat` or in what a host prints, had the terminal scroll two billion times, and every tab stood still. Thousands of accents on one letter held it up for seconds.
-- **"Clear" in a persistent tab is for good:** only the picture was emptied. What had been cleared, a printed key for example, came back after the next pager, with another size of the window or after an unlock. What tmux has kept goes too now.
+- **"Clear" in a persistent tab is for good:** only the picture was emptied. What had been cleared, a printed key for example, came back after the next pager, with another size of the window or after an unlock. What tmux has kept goes too now, and what is run right after "Clear" stays, however far away the host is.
 - **Killed full-screen programs:** a program that dies in the alternate screen no longer leaves a persistent tab stuck on its last frame, whatever the program is called.
 - **Block boundaries after large output:** a command's end mark and its exit status no longer arrive before the end of the output that came before them when more than 64 KiB was waiting to be drawn.
 - **Lines that look like a prompt are no longer painted over:** text such as `root@web1:~# apt update` in a file, or the prompts of a shell inside `sudo -i`, `docker exec` or a further `ssh`, vanished as soon as the tab's own shell was back at its prompt.
@@ -80,7 +80,7 @@
 - **Ctrl+L keeps what was on the screen:** the lines go to the scrollback, with the headers of their commands. `clear` and "Clear" in the menu still empty it.
 - **A selection goes with its text:** it stayed on the empty rows when a program erased the ones it was on.
 - **No command runs on in a session that has ended:** its header showed "running" and a clock that went on.
-- **Commands with joined emoji have a header:** zsh writes the invisible sign that joins a family or a flag as `<200d>`, and the app did not know the command again.
+- **Commands with joined emoji have a header:** zsh writes the invisible sign that joins a family or a flag as `<200d>`, and the app did not know the command again. The flags of England, Scotland and Wales stand in the prompt box too.
 - **Headers stay on their own command in persistent tabs:** after the window changed its size or the tab was connected again, a header could stand on an older run of the same command. Where the app cannot tell, it shows none.
 - **Commands in persistent tabs keep their headers when the window changes its width:** tmux breaks the rows anew, and the headers of all commands on the screen were lost.
 - **A large paste can be stopped with Esc,** shows how far it is, and no longer freezes the window. Keys typed meanwhile wait until it is over; from the prompt box they used to land in the middle of it.
@@ -123,7 +123,9 @@
 - **Keys per project:** an agent could work with the key of another project, or with none, depending on what had been opened before. Each project's agent now gets its own key, and no other session gets it. A tmux server that 0.5.1 started keeps the key it has until it ends. On their way to a host the keys no longer stand on a command line, where other users of that host could read them.
 - **Hosts with another login shell than zsh or bash:** with dash the terminal closed as soon as it opened. csh, tcsh, dash and ksh open now, also on a host where tmux cannot start. With csh, tcsh and fish the app can also tell which sessions still run and end them, and it finds tmux.
 - **Hosts with a tmux older than 3.3:** the first tab opened on a page with a tmux error, and what was typed went nowhere until that page was closed.
-- **A dead connection is noticed within seconds** after the computer wakes up or the network changes.
+- **A dead connection is noticed within seconds** after the computer wakes up or the network changes. One that merely says nothing is given up after about a minute and a half, so a network that is away for less does not end the shell of a host without tmux.
+- **A host is called at all its addresses:** where the first one that its name stands for does not answer, because it is off or the network here has no IPv6, the next is called a second later. Opening a tab failed before the second had its turn.
+- **The last words of a program stay on the screen:** when the tmux session of a tab ended, with an agent that had reported a failure for example, all that was left to read was `[exited]`.
 - **A persistent tab stays as it was when its connection is lost:** after the computer slept or the network changed, its scrollback and every command in it were gone. The tab now goes on where it was, with a half-typed line and what still runs, and says when output may be missing; "Load missed output" shows it.
 - **A tab that comes back shows its history:** after a relaunch, on another computer or opened from the host's card, a persistent tab had one screen and nothing above it, though tmux keeps thousands of lines. They are above the screen now, in their colours, up to 5,000. Settings has fewer or none.
 - **The same session on another computer:** where its window has another size, tmux shows both what fits the smaller one, and lines of a long output do not reach the scrollback. The tab says so, and "Use it only here" ends the other ones. What Tethra itself has left on the host after a lost connection is ended when it connects again.
@@ -131,11 +133,12 @@
 - **Ending a tmux session cannot end another one** whose name begins the same.
 - **One host out of reach no longer silences the others:** sessions on every other host can ask for attention again, and an agent that began to wait while the computer slept is reported after it wakes up.
 - **Tunnels that start with a host** start once, with its first terminal, and stop with its last. Each further tab on the host tried to start them again.
-- **A tunnel that has lost its connection** is started again while a tab is open on its host, and says so where that fails. It went on being called active, and every call to its port was closed.
+- **A tunnel that has lost its connection** is started again while a tab is open on its host, and says so where that fails. It went on being called active, and every call to its port was closed. It can be stopped while it starts.
 - **A host that answers only half is given up:** one that took the connection and never finished the login left its tab at "Connecting" for ever and kept a processor busy. One that gives no terminal says so in the tab instead of showing a prompt that takes no keys.
 - **A tab can be closed while its program floods the screen** or does not read what was pasted into it.
 - **Fewer logins:** the commands the app runs on a host share one connection instead of logging in each time.
 - **A paused upload arrives whole:** "Resume" took the length of the file on this computer for what the host had. Nothing more was sent, and the part that was there was called complete. Uploads and downloads now go on behind what has arrived.
+- **Two names that are one on this Mac:** of `Makefile` and `makefile` in a folder on the host, the download kept one and did not say that the other was gone. The first one stays now, and the other is named among what could not be saved.
 - **Folders in the file browser:** one that was paused can be sent or fetched again from the list, which used to fail every time. An upload without a fault no longer ends with "1 of 3 failed". A folder that the host keeps closed is left out and named, and all the others arrive. Closing one file browser no longer cancels the transfers of the others.
 - **A folder from a host stays in the folder you chose:** the host gives the names of the files in it, and one such as `../../.zshrc` was written where it said. Such names are left out and listed now, a folder without an end no longer ends the app, and a transfer can be stopped while the host still lists.
 - **A file name cannot pass for another one:** the file browser marks hidden characters and those that turn the direction of the text, with which `gpj.command` could read as a picture.

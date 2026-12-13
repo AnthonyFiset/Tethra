@@ -116,7 +116,10 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 >   tmux has kept and put back, with the headers of their commands. A screen that is taken for less than a tenth of a
 >   second is not noticed in time.
 > - **Clear** has to reach tmux, which draws again from its own copy: `muxClear.ts` asks the host first
->   (`mux_clear`), and the terminal follows. Where nobody answers only the terminal is emptied.
+>   (`mux_clear`), and the terminal follows. Where nobody answers only the terminal is emptied. Keys wait in the
+>   input lane until the host has answered (3.5 seconds at most), so what is run next is not taken along.
+> - **When tmux's client ends** it empties the screen before it says `[exited]`. `terminal/clientExit.ts` leaves what stood
+>   there, the last words of an agent for example. After `[detached` the screen is emptied as tmux wants it.
 > - **Scripts beside the terminal** run in the login shell of the account, which can be csh, tcsh or fish. They travel in
 >   `stage0_encode`, and their answer stands behind a mark, because a start-up file may print something first. No
 >   answer means "not known", never "no".
@@ -124,7 +127,8 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 >   entries. `countLimits.ts` cuts the counts that xterm.js would carry out one by one, `links.rs` gives up a host
 >   that does not greet within 30 seconds or lets nobody in within another 60 (the time somebody looks at its key does
 >   not count). Its keepalive must not be shorter than the first of these: before the login russh goes round without a
->   pause once that clock has run out.
+>   pause once that clock has run out. Two questions may stay without an answer: with one, half a minute without a
+>   network ended every shell outside tmux. All addresses of a name are called, each a second after the one before it.
 > - **One client per computer:** what a lost connection leaves behind at the host is ended by the tab that comes back
 >   (`ssh/mux_client.rs`). A host without tmux has no such client, and nobody may be told one.
 > - **The tabs of a window** are noted in `localStorage` (`sessions/workspaceRecord.ts`): order, splits, directories,
