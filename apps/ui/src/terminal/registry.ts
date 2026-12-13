@@ -516,7 +516,7 @@ export function createTerminal(
     ),
   );
 
-  disposables.push(watchErasing(sessionId, terminal), limitCounts(terminal));
+  disposables.push(limitCounts(terminal));
   limitMarks(terminal);
 
   // ED3 outside the alternate screen: scrollback wiped on purpose (project
@@ -672,7 +672,10 @@ export function createTerminal(
     onMissing: () =>
       notify({ key: "rowsMissing", tone: "warning", text: ROWS_MISSING, rateLimitMs: 60_000 }),
   });
-  disposables.push(filler);
+  // xterm asks the last one first. With Ctrl+L the rows above the prompt go up,
+  // and only then does the filler note what is left on the screen: it would
+  // count them twice.
+  disposables.push(filler, watchErasing(sessionId, terminal));
 
   const record: TerminalRecord = {
     terminal,

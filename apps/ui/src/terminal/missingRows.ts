@@ -418,17 +418,15 @@ export function installMissingRows(host: FillHost): Filler {
     }
     return rows;
   };
-  /**
-   * What belongs where, with the rows put in front that were cleared from the
-   * screen. null: those do not fit to what tmux has kept.
-   */
+  /** What belongs where, with the rows put in front that were cleared from the
+   * screen. */
   const planOver = (
     gaps: readonly Gap[],
     tied: readonly number[],
     since: { row: number; place: number } | null,
     kept: Kept,
     gone: readonly Cleared[],
-  ): Plan | null => {
+  ): Plan => {
     const first = Math.max(0, gaps[0].from - kept.rows.length);
     const parts = gone.filter(({ above }) => !above.isDisposed && above.line >= first);
     const rows: string[] = [];
@@ -444,7 +442,7 @@ export function installMissingRows(host: FillHost): Filler {
         return isAbove ? sum + more.length : sum;
       }, row - first);
     const most = (terminal.options.scrollback ?? 0) + terminal.rows;
-    const plan = planFill(
+    return planFill(
       {
         rows,
         gaps: gaps.map(({ from, to, cut }, i) => {
@@ -463,7 +461,6 @@ export function installMissingRows(host: FillHost): Filler {
       },
       kept,
     );
-    return parts.length === 0 || plan.moved || plan.closed.includes(0) ? plan : null;
   };
 
   /**
@@ -580,9 +577,14 @@ export function installMissingRows(host: FillHost): Filler {
       enough: answer.above >= (terminal.options.scrollback ?? 0),
       dropped: answer.above === answer.history,
     };
-    const plan = planOver(gaps, tied, since, told, cleared) ?? planOver(gaps, tied, since, told, []);
-    if (!plan) return false;
+    let plan = planOver(gaps, tied, since, told, cleared);
     if (plan.moved) return inVain();
+    if (cleared.length > 0 && gaps.some(({ cut }, gap) => !cut && !plan.closed.includes(gap))) {
+      // What was cleared from the screen can be gone from tmux as well: it is as
+      // closes the most places. One where a connection was lost never closes.
+      const without = planOver(gaps, tied, since, told, []);
+      if (without.closed.length >= plan.closed.length) plan = without;
+    }
     if (plan.fills.length > 0) {
       const puts = plan.fills.map(({ gap, from, to, over }) => ({
         gap: gaps[gap],
