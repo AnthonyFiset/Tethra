@@ -345,6 +345,40 @@ test("after a connection that missed nothing, rows are still found that are olde
   assert.equal(rowsMissing(id, 0, Infinity), false);
 });
 
+test("a hole below a lost connection is closed too where tmux has kept a lot", async (t) => {
+  const line = (i: number): string => `line ${i} of the output`;
+  const lines = (from: number, to: number): string[] => Array.from({ length: to - from }, (_, i) => line(from + i));
+  const screen = (from: number): string =>
+    `\x1b[?25l\x1b[H${lines(from, from + 11).join("\x1b[K\r\n")}\x1b[K\r\n\x1b[K\x1b[?25h`;
+  const session = open(t, "rig");
+  const { id, terminal } = session;
+  const say = (text: string): void => writeTerminal(id, bytes(text));
+  say(`${lines(0, 3000).join("\r\n")}\r\n`);
+  say(`\x1b[12;1H${"\n".repeat(12)}\x1b[1;1H`);
+  noteCut(id);
+  say("Reconnected. Output may be missing here.\x1b[K\x1b[12;1H\n\x1b[1;1H");
+  noteCut(id);
+  say(`\x1b[H\x1b[2J${screen(3010)}`);
+  // tmux throws some of this away, and draws its screen.
+  for (const row of lines(3021, 3080)) say(`${row}\r\n`);
+  say(screen(3189));
+  const asked: number[] = [];
+  mockKeptRows((_, rows) => {
+    asked.push(rows);
+    const above = Math.min(rows, 3189);
+    const text = `${lines(3189 - above, 3200).join("\r\n")}\r\n`;
+    return { cols: 40, rows: 12, above, history: 3189, whole: above === 3189, fullScreen: false, text };
+  });
+  await rowsSettled(id);
+  await parsed(terminal);
+  const rows = textOf(terminal);
+  const cut = rows.findIndex((row) => row.startsWith("Reconnected"));
+  assert.deepEqual(rows.slice(cut + 1), lines(3010, 3200));
+  assert.deepEqual(asked, [1000, 5000]);
+  assert.equal(rowsMissing(id, cut + 1, Infinity), false);
+  assert.deepEqual(getNotices(id), []);
+});
+
 test("a hole is found below a lost connection, also after Ctrl+L", async (t) => {
   const mark = (body: string): string => `\x1b]133;${body};k=${RECORDING_KEY}\x07`;
   const prompt = "rig@rig ~ % ";

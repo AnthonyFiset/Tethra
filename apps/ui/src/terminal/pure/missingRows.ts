@@ -74,7 +74,7 @@ export interface Plan {
   fills: Fill[];
   /** The gaps that nothing is missing in, or that are filled now. */
   closed: number[];
-  /** More rows from further up could tell about the first gap. */
+  /** More rows from further up could tell about the first gap that is no cut. */
   more: boolean;
 }
 
@@ -420,6 +420,8 @@ function planWith(shown: Shown, kept: Kept, fills: boolean): Plan {
       for (let i = gap; i >= 0; i--) plan.closed.unshift(i);
     }
   }
-  plan.more = !kept.whole && !plan.closed.includes(0) && !gaps[0].cut;
+  // With that one found, the place of what is below it is known as well.
+  const uncut = gaps.findIndex(({ cut }) => !cut);
+  plan.more = !kept.whole && uncut >= 0 && !plan.closed.includes(uncut);
   return plan;
 }

@@ -70,6 +70,20 @@ test("more is asked for while the rows above the first place are further up", ()
   assert.deepEqual([whole.fills, whole.more], [[{ gap: 0, from: 9, to: 590 }], false]);
 });
 
+test("more is asked for also where a connection was lost above the first place", () => {
+  const all = named("row ", 1, 600);
+  const cuts = [{ from: 400, to: 400, cut: true }, { from: 401, to: 401, cut: true }];
+  const rows = [...named("row ", 1, 400), "Reconnected", ...named("row ", 450, 500), ...named("row ", 591, 600)];
+  const shown = { rows, gaps: [...cuts, { from: 452, to: 452 }], screen: 10, most: 1000 };
+  const part = planFill(shown, { rows: all.slice(-200), whole: false });
+  assert.deepEqual([part.fills, part.more], [[], true]);
+  const whole = planFill(shown, { rows: all, whole: true });
+  assert.deepEqual([whole.fills, whole.closed, whole.more], [[{ gap: 2, from: 500, to: 590 }], [2], false]);
+  // What is missing at the place itself nobody can tell.
+  const calm = { ...shown, rows: [...rows.slice(0, 401), ...named("row ", 450, 600)], gaps: cuts };
+  assert.equal(planFill(calm, { rows: all.slice(-200), whole: false }).more, false);
+});
+
 test("the same output twice is told apart by what is known to be older", () => {
   const run = ["$ cat file", ...named("row ", 1, 40)];
   const kept: Kept = { rows: [...run, ...run, "$ "], whole: true };
