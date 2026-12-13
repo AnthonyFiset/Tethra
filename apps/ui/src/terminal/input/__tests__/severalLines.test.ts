@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm";
 import type { PromptState } from "../../promptState";
+import { narrowed, parseAnswer } from "../completion";
 import { lineEnd, lineStart } from "../lineModel";
 import { SessionLine, type LineAction } from "../sessionLine";
 import { parseCan, parseLine } from "../shellLine";
@@ -145,6 +146,10 @@ class Box {
   readonly line: SessionLine;
   readonly gaveUp: boolean[] = [];
   uncovered = false;
+  offers = false;
+  asked = 0;
+  /** What there was to choose from, each time. */
+  readonly choices: (string[] | undefined)[] = [];
   now = 1000;
 
   private constructor(readonly terminal: Terminal) {
@@ -165,14 +170,19 @@ class Box {
         reported: () => reported,
         runs: () => false,
         send: (bytes) => this.zsh.take(bytes),
-        offers: () => false,
-        complete: () => Promise.resolve(false),
+        offers: () => this.offers,
+        complete: () => {
+          this.asked += 1;
+          return Promise.resolve(true);
+        },
         can: () => CAN,
         edit: (...edit) => Promise.resolve(this.zsh.edit(edit)),
         recall: () => Promise.resolve(false),
         escapeHangs: () => false,
         escapeTaken: () => undefined,
-        choices: () => undefined,
+        choices: (answer) => {
+          this.choices.push(narrowed(answer, this.line.view)?.map(({ candidate }) => candidate.shown));
+        },
         paste: (text, _, prepare) => {
           void Promise.resolve(prepare?.()).then(
             () => this.zsh.take(`\x1b[200~${text}\x1b[201~`),
@@ -419,6 +429,23 @@ test("a line that comes to be a single one is never seen as an older one", async
   await box.settle();
   assert.deepEqual(box.zsh.ran, ["echo ab\nc"]);
   assert.equal(box.line.view.text, "");
+});
+
+test("Tab in a command of several lines opens the list, as in one line", async (t) => {
+  const box = await Box.open(t, "echo a\ngit c");
+  await box.settle();
+  box.offers = true;
+  box.key("\t");
+  await tick();
+  assert.equal(box.asked, 1);
+  // What the candidates have in common is on the line before the shell tells it.
+  box.zsh.set("echo a\ngit ch");
+  box.line.answered(parseAnswer("C;2;11;13;13;echo a\\x0agit ch;checkout;;;;cherry;;;"));
+  assert.deepEqual(box.choices, [["checkout", "cherry"]]);
+  box.shows("echo a\ngit ch", 13);
+  assert.ok(box.zsh.idle, "no Tab goes to the shell");
+  await box.settle();
+  box.has("echo a\ngit ch", 13);
 });
 
 test("a line that the shell does not tell is shown by the shell", async (t) => {

@@ -643,13 +643,21 @@ export class SessionLine {
     const behind = this.waiting.includes(question) ? this.waiting.length - 1 : this.waiting.length;
     const stale = asked.stale || (!wanted && behind > 0);
     const before = this.line.shown;
-    if (!stale && isPlain(answer) && !tooLong(answer, before)) this.line.told(answer.at);
+    const follows = isPlain(answer, this.told !== null);
+    if (!stale && follows && !tooLong(answer, before)) {
+      if (!this.told) this.line.told(answer.at);
+      // The shell says it before it tells the line as it is now.
+      else {
+        this.told = { ...this.told, ...answer.at, suggestion: "" };
+        this.fresh = true;
+      }
+    }
     if (!stale) this.answer = answer;
     if (wanted) this.pickAnswered(question, wanted, answer);
     else question.worked = true;
     this.refresh();
     if (wanted) return;
-    const listed = answer.candidates.length > 0 && isPlain(answer);
+    const listed = answer.candidates.length > 0 && follows;
     if (!stale && (tooLong(answer, before) || (answer.total > 1 && !listed))) {
       // The box could not follow in such a line. The shell can.
       this.carryOut({ kind: "send", bytes: TAB });

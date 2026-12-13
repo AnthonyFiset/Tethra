@@ -66,9 +66,13 @@ export function tooLong({ total, at }: Answer, line: LineAt): boolean {
   return total === 0 && at.text === "" && line.text !== "";
 }
 
-/** The terminal shows the line as it is: nothing in it is drawn as something else. */
-export function isPlain({ at }: Answer): boolean {
-  return !CONTROL.test(at.text);
+/**
+ * The terminal shows the line as it is: nothing in it is drawn as something
+ * else. `told`: the shell tells the line, and the ends of its lines and its tabs
+ * are known from that.
+ */
+export function isPlain({ at }: Answer, told = false): boolean {
+  return !CONTROL.test(told ? at.text.replace(/[\n\t]/g, " ") : at.text);
 }
 
 export function isDirectory({ shown }: Candidate): boolean {
