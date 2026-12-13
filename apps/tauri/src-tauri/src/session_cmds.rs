@@ -415,10 +415,9 @@ pub async fn end_other_clients(
         return Err("the host does not say which of them is this one".into());
     };
     let said = side.exec(&command, KEY_LIMIT).await.map_err(host_error)?;
-    if String::from_utf8_lossy(&said.stdout)
-        .lines()
-        .any(|line| line == "ended")
-    {
+    // It is the last word. A start-up file may have left the line open.
+    let said = String::from_utf8_lossy(&said.stdout);
+    if said.trim_end().ends_with("ended") {
         Ok(())
     } else {
         Err("the host did not say that they are gone".into())
@@ -493,6 +492,16 @@ pub async fn attach_terminal(
     serve_with_history(&app, &state, terminal, opened, history_rows.unwrap_or(0)).await
 }
 
+/// The command line that has the account's login shell, whichever that is, run
+/// the `sh` script `script`: csh, tcsh and fish understand little of one.
+///
+/// The script starts with the word splitting of every shell, which the way
+/// there has switched off, and on a new line, because a start-up file may have
+/// left one open.
+pub(crate) fn for_login_shell(script: &str) -> String {
+    stage0_encode(&format!("unset IFS\necho\n{script}"))
+}
+
 /// Run a script of the app's own on a host and return what it printed. `what`
 /// is its short name, for whoever approves it. The host has `limit` to answer,
 /// including the login if there is no connection to it.
@@ -510,7 +519,8 @@ pub(crate) async fn run_on_host(
     };
     let approved = state.approval_gate.approve(&action).await;
     approved.map_err(host_error)?;
-    let done = state.manager.exec_within(host_id, script, limit).await;
+    let command = for_login_shell(script);
+    let done = state.manager.exec_within(host_id, &command, limit).await;
     let done = done.map_err(host_error)?;
     Ok(String::from_utf8_lossy(&done.stdout).into_owned())
 }
@@ -585,7 +595,8 @@ pub async fn mux_kept_output(
     let Some((side, Some(name))) = asked else {
         return Err("the host keeps no output of this terminal".into());
     };
-    let answer = side.exec(&mux_kept_script(&name)?, KEPT_OUTPUT_LIMIT).await;
+    let script = for_login_shell(&mux_kept_script(&name)?);
+    let answer = side.exec(&script, KEPT_OUTPUT_LIMIT).await;
     let answer = answer.map_err(host_error)?;
     parse_kept(&String::from_utf8_lossy(&answer.stdout))
         .ok_or_else(|| "the host has nothing to show".into())
@@ -767,7 +778,7 @@ where
     let Ok(script) = mux_pane_state_script(name) else {
         return unknown;
     };
-    match run(script, PANE_STATE_LIMIT).await {
+    match run(for_login_shell(&script), PANE_STATE_LIMIT).await {
         Ok(answer) => parse_pane_state(&String::from_utf8_lossy(&answer.stdout)),
         Err(_) => unknown,
     }
@@ -1292,7 +1303,7 @@ mod tests {
     #[test]
     fn whatever_reaches_a_host_checks_the_lock_before_anything_else() {
         let source = include_str!("session_cmds.rs");
-        let steps: [(&str, &[&str]); 6] = [
+        let steps: [(&str, &[&str]); 7] = [
             (
                 "pub async fn attach_terminal(",
                 &[
@@ -1330,8 +1341,17 @@ mod tests {
                 ],
             ),
             (
+                "pub async fn mux_kept_output(",
+                &[
+                    "parse_uuid(",
+                    "state.sessions",
+                    "for_login_shell(",
+                    "side.exec(",
+                ],
+            ),
+            (
                 "pub(crate) async fn run_on_host(",
-                &["approval_gate", "exec_within("],
+                &["approval_gate", "for_login_shell(script)", "exec_within("],
             ),
         ];
         for (command, steps) in steps {
@@ -1389,7 +1409,7 @@ mod tests {
             serde_json::to_value(report.dto()).unwrap()["state"],
             "prompt"
         );
-        let script = mux_pane_state_script("tethra-ab12cd34").unwrap();
+        let script = for_login_shell(&mux_pane_state_script("tethra-ab12cd34").unwrap());
         assert_eq!(*asked.lock().unwrap(), [(script, Duration::from_secs(2))]);
     }
 

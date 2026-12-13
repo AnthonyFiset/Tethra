@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::pane_state_tests::{LAB_LABEL, Lab, WAIT, installed, login_shells};
+use super::pane_state_tests::{LAB_LABEL, Lab, WAIT, handed_to, installed, login_shells};
 use super::*;
 
 const SHORT: &str = "tethra-lab0";
@@ -23,7 +23,7 @@ fn run(lab: &Lab, login_shell: &Path, script: &str) -> String {
     let script = script.replace("-L tethra ", &format!("-L {LAB_LABEL} "));
     assert!(!script.contains("-L tethra"), "{script}");
     let mut shell = std::process::Command::new(login_shell);
-    shell.arg("-c").arg(script);
+    shell.arg("-c").arg(handed_to(login_shell, &script));
     let (ended_well, stdout, stderr) = lab.printed(&mut shell, WAIT);
     assert!(
         ended_well && stderr.is_empty(),
@@ -141,9 +141,10 @@ fn a_session_with_another_window_does_not_end_with_its_idle_tab() {
             run(&lab, &login, &mux_kill_script(SHORT));
         }
         lab.session(SHORT, &bash, &lab.home());
-        assert_eq!(end(), "", "{}", login.display());
+        assert_eq!(end().trim(), MUX_KILL_DONE, "{}", login.display());
         assert!(!has_session(&lab, SHORT), "{}", login.display());
-        assert_eq!(end(), "", "it is gone already: {}", login.display());
+        let again = end();
+        assert_eq!(again.trim(), MUX_KILL_DONE, "{}", login.display());
         assert!(has_session(&lab, LONG), "{}", login.display());
         run(&lab, &login, &mux_kill_script(LONG));
     }
@@ -181,6 +182,48 @@ fn a_tmux_that_cannot_reach_its_sessions_does_not_say_that_there_are_none() {
                 login.display()
             );
         }
+    }
+}
+
+/// A login shell that cannot run a script, or one whose start-up file ends it,
+/// prints nothing or a complaint. Nothing follows from that.
+#[test]
+fn a_host_that_has_run_nothing_has_said_nothing() {
+    for said in ["", "Welcome to web-1\n", "tcsh: Illegal variable name.\n"] {
+        assert!(mux_killed(said).is_err(), "{said:?}");
+        assert!(parse_probe(said, &[]).is_none(), "{said:?}");
+    }
+    assert!(parse_probe("TETHRA_PROBE_BEGIN\nuname=Linux\n", &[]).is_none());
+    assert_eq!(mux_killed(&format!("hello\n{MUX_KILL_DONE}\n")), Ok(()));
+}
+
+/// The directories that a login adds to the `PATH` count, whatever the login
+/// shell is and whatever else is in the files that add them.
+#[test]
+fn the_tools_of_a_login_are_found_behind_every_login_shell() {
+    let Some(lab) = Lab::start() else { return };
+    let program = |dir: &str, name: &str| {
+        let dir = lab.home().join(dir);
+        std::fs::create_dir_all(&dir).expect("a directory");
+        std::os::unix::fs::symlink("/usr/bin/true", dir.join(name)).expect("a program");
+    };
+    program("of zsh", "claude");
+    program("of bash", "codex");
+    let file = |name: &str, text: &str| {
+        std::fs::write(lab.home().join(name), text).expect("a start-up file");
+    };
+    file(".zprofile", "echo hello\npath+=(\"$HOME/of zsh\")\n");
+    file(
+        ".bash_profile",
+        "printf hello\ndirs=(\"$HOME/of bash\")\nPATH=\"$PATH:${dirs[0]}\"\n",
+    );
+    let want = ["claude", "codex", "no-such-tool"].map(str::to_owned);
+    for login in login_shells() {
+        let said = run(&lab, &login, &probe_script(&want));
+        let probe = parse_probe(&said, &want).expect("an answer");
+        let missing = probe.missing.iter().map(|tool| tool.id.as_str());
+        let missing: Vec<&str> = missing.filter(|id| want.iter().any(|w| w == id)).collect();
+        assert_eq!(missing, ["no-such-tool"], "{}: {said}", login.display());
     }
 }
 
